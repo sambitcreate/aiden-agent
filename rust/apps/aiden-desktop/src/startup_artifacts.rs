@@ -186,8 +186,8 @@ pub fn recover_and_migrate_at_launch(app: &mut App) {
     }
 }
 
-/// The chat-scoped store only the Electron app reads today (`generativeUiArtifactStore.hasPending`).
-/// Both apps share the profile, so a chat with pending generative-UI records (matched by chat id) is
+/// A chat's staged visuals (`generativeUiArtifactStore.hasPending`), read from the files both apps
+/// share. A chat with pending generative-UI records (matched by chat id) is
 /// never treated as empty; an unreadable store preserves the candidate, as TS does. Subagent runs
 /// (`subagentRunStore.listByChat`) and Pi journal history are read through their own stores.
 fn electron_chat_state_present(user_data: &std::path::Path, chat_id: &str) -> Result<bool, EmptyChatMigrationError> {

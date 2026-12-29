@@ -225,15 +225,6 @@ pub fn parse_goal_command(text: &str) -> Option<GoalCommand> {
     }
 }
 
-pub fn parse_until_command(text: &str) -> Option<String> {
-    let trimmed = text.trim();
-    let rest = trimmed.strip_prefix("/until")?;
-    if !rest.is_empty() && !rest.chars().next().is_some_and(char::is_whitespace) {
-        return None;
-    }
-    Some(rest.trim().to_owned())
-}
-
 pub fn validate_goal_objective(value: &str) -> Result<String, String> {
     let objective = value.trim();
     if objective.is_empty() {

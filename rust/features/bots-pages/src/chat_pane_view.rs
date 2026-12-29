@@ -1,5 +1,6 @@
 //! Rune view for the local Bot chat pane (`renderer/main/bots/bot-chat-pane.tsx`).
 
+use std::collections::HashMap;
 use std::rc::Rc;
 
 use aiden_ui::components::button::{Button, Size, Variant};
@@ -64,11 +65,19 @@ pub struct BotChatPaneViewHooks<S> {
     pub moves: bool,
     /// Adds what the app lays over the conversation (Find in chat) to the finished transcript.
     pub over_transcript: Option<TranscriptOverlay>,
+    /// The connector apps the host drew for each [`BotTranscriptRow::McpApps`] row, by row id.
+    pub connector_apps: HashMap<String, Vec<El>>,
 }
 
 impl<S> Default for BotChatPaneViewHooks<S> {
     fn default() -> Self {
-        Self { render_approval_card: None, resolve_shared_image: None, moves: false, over_transcript: None }
+        Self {
+            render_approval_card: None,
+            resolve_shared_image: None,
+            moves: false,
+            over_transcript: None,
+            connector_apps: HashMap::new(),
+        }
     }
 }
 
@@ -79,6 +88,7 @@ impl<S> Clone for BotChatPaneViewHooks<S> {
             resolve_shared_image: self.resolve_shared_image.clone(),
             moves: self.moves,
             over_transcript: self.over_transcript.clone(),
+            connector_apps: self.connector_apps.clone(),
         }
     }
 }
@@ -1491,6 +1501,12 @@ pub fn bot_chat_pane_view_with_hooks_and_composer<S: 'static>(
                     p,
                     t,
                 ));
+            }
+            BotTranscriptRow::McpApps { id, .. } => {
+                if let Some(apps) = hooks.connector_apps.get(id).filter(|apps| !apps.is_empty()) {
+                    transcript = transcript
+                        .child(col().key(format!("bcp-apps-{id}")).w_full().min_w(0.0).gap(8.0).children(apps.clone()));
+                }
             }
             BotTranscriptRow::Stopped { id } => {
                 transcript = transcript.child(el().key(format!("bcp-stopped-{id}")).role("note").child(text(

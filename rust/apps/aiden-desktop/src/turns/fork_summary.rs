@@ -44,7 +44,9 @@ pub fn desktop_fork_summaries(
             let Some(chat_id) = chat.get("id").and_then(Value::as_str) else { return };
             ui.send(UiEvent::App(AppEvent::RemoteChatChanged { chat_id: chat_id.to_owned(), stream_id: None }));
         }),
-        report_failure: Arc::new(|line| eprintln!("chat: {line}")),
+        report_failure: Arc::new(|line| {
+            eprintln!("chat: {}", aiden_shared::redaction::redact_untrusted_error(line, 1_024))
+        }),
         clock: env.clock.clone(),
     };
     let service = ForkSummaryService::new(ForkSummaryOptions {

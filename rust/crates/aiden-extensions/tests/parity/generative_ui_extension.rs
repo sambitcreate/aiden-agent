@@ -424,7 +424,7 @@ fn a_reconcile_failure_on_a_plain_on_request_turn_comes_back_for_the_log_and_fai
             GenerativeUiTurnStore::availability(&self.0)
         }
         fn usage_by_chat(&self, chat_id: &str) -> Result<(u64, usize), String> {
-            self.0.usage_by_chat(chat_id)
+            GenerativeUiTurnStore::usage_by_chat(&self.0, chat_id)
         }
         fn reconcile_persisted(&self, _chat: &RecoveryChat) -> Result<(), String> {
             Err(FAILURE.to_owned())

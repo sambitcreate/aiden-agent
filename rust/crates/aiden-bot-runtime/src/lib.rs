@@ -77,6 +77,10 @@ pub mod durable_jobs;
 pub mod error;
 pub mod harness_host;
 pub mod live_projection;
+pub mod mcp {
+    pub mod apps;
+    pub(crate) mod rule_facts;
+}
 mod pi_session;
 pub mod proactive;
 pub mod profile_lock;

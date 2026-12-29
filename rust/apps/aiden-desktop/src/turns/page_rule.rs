@@ -2,13 +2,35 @@
 
 use std::sync::Arc;
 
-use aiden_approvals::approval_rules::{ApprovalRuleSubject, approval_rule_host_of};
+use aiden_approvals::approval_rules::{ApprovalRule, ApprovalRuleOwner, ApprovalRuleSubject, approval_rule_host_of};
 use aiden_approvals::gate::PageRule;
 use aiden_approvals::rules_page::{ApprovalRuleBook, file_approval_rule_store};
 use aiden_approvals::source_workspace::{WorktreeSource, resolve_page_rule_with_source, resolve_worktree_source};
 use aiden_approvals::workspace_tool_approval::{file_write_rule_tool, shell_rule_tool, stricter_page_rule};
 use aiden_config::PortableConfigStores;
 use aiden_json::Value;
+
+/// Every rule on Settings → Approvals (`approvalRules.list`); an error when they can't be read.
+pub(crate) fn approval_rules(stores: &PortableConfigStores) -> Result<Vec<ApprovalRule>, String> {
+    let root = stores.roots().user_data.clone();
+    let book = ApprovalRuleBook::new(Arc::new(file_approval_rule_store(move || root.clone(), || 0)));
+    book.list().map_err(|error| error.to_string())
+}
+
+/// Reads [`approval_rules`] for one Bot: the ones for everything on this computer and its own.
+pub(crate) fn bot_approval_rules(
+    stores: Arc<PortableConfigStores>,
+) -> aiden_bot_runtime::bot_tool_assembly::BotPageRulesFn {
+    Arc::new(move |bot_id| {
+        let mut rules = approval_rules(&stores)?;
+        rules.retain(|rule| match &rule.owner {
+            ApprovalRuleOwner::Mac => true,
+            ApprovalRuleOwner::Bot { bot_id: own } => own == bot_id,
+            ApprovalRuleOwner::Workspace { .. } => false,
+        });
+        Ok(rules)
+    })
+}
 
 /// The rules page's answer for this call, read from `approval-rules.json` (plan §3.5). A managed
 /// worktree also answers to its project's Block and Ask rules.
@@ -38,9 +60,6 @@ fn rule_for_tool(
     args: &Value,
     workspace_id: Option<&str>,
 ) -> Option<PageRule> {
-    let root = stores.roots().user_data.clone();
-    let book = ApprovalRuleBook::new(Arc::new(file_approval_rule_store(move || root.clone(), || 0)));
-    let Ok(rules) = book.list() else { return Some(PageRule::Unreadable) };
     let connector = tool_name.split_once("__").and_then(|(server_id, tool)| {
         (!server_id.is_empty() && !tool.is_empty()).then(|| (server_id.to_owned(), tool.to_owned()))
     });
@@ -51,6 +70,12 @@ fn rule_for_tool(
         workspace_id: workspace_id.map(str::to_owned),
         ..ApprovalRuleSubject::default()
     };
+    page_rule_of(stores, subject)
+}
+
+/// `pageRuleFor`: the rules page's answer for one subject.
+pub(crate) fn page_rule_of(stores: &PortableConfigStores, subject: ApprovalRuleSubject) -> Option<PageRule> {
+    let Ok(rules) = approval_rules(stores) else { return Some(PageRule::Unreadable) };
     resolve_page_rule_with_source(&rules, subject, |id| match stores.list_workspaces() {
         Ok(workspaces) => resolve_worktree_source(id, &workspaces),
         Err(_) => WorktreeSource::Unresolved,

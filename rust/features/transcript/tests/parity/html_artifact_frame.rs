@@ -557,7 +557,7 @@ fn settled_inline_visual_enables_offscreen_containment_with_its_measured_height_
     assert!(!frame(&h, &visual).offscreen_contain(expanded(&h)));
 }
 
-/// ts: a reloaded visual opens at its last settled height until its guest measures it
+/// rust-only: v0.74's `html-artifact-frame.test.tsx:463`, a reloaded visual opens at its last settled height until its guest measures it
 #[test]
 fn a_reloaded_visual_opens_at_its_last_settled_height_until_its_guest_measures_it() {
     let visual = artifact(25, "Revenue");
@@ -573,7 +573,7 @@ fn a_reloaded_visual_opens_at_its_last_settled_height_until_its_guest_measures_i
     assert_eq!(box_height(&h, &visual), 300.0);
 }
 
-/// ts: a draft's height beats a stored one for the frame that replaces it
+/// rust-only: v0.74's `html-artifact-frame.test.tsx:478`, a draft's height beats a stored one for the frame that replaces it
 #[test]
 fn a_draft_s_height_beats_a_stored_one_for_the_frame_that_replaces_it() {
     let visual = artifact(26, "Revenue");
@@ -585,7 +585,7 @@ fn a_draft_s_height_beats_a_stored_one_for_the_frame_that_replaces_it() {
     assert_eq!(box_height(&h, &visual), 480.0);
 }
 
-/// ts: a visual's height is kept once it settles, with one write for a burst of resizes
+/// rust-only: v0.74's `html-artifact-frame.test.tsx:492`, a visual's height is kept once it settles, with one write for a burst of resizes
 #[test]
 fn a_visual_s_height_is_kept_once_it_settles_with_one_write_for_a_burst_of_resizes() {
     let visual = artifact(27, "Revenue");
@@ -614,7 +614,7 @@ fn a_visual_s_height_is_kept_once_it_settles_with_one_write_for_a_burst_of_resiz
     );
 }
 
-/// ts: an unchanged height after the settled write is not written again at unmount
+/// rust-only: v0.74's `html-artifact-frame.test.tsx:521`, an unchanged height after the settled write is not written again at unmount
 #[test]
 fn an_unchanged_height_after_the_settled_write_is_not_written_again_at_unmount() {
     let visual = artifact(28, "Revenue");
@@ -628,7 +628,7 @@ fn an_unchanged_height_after_the_settled_write_is_not_written_again_at_unmount()
     assert_eq!(h.state().remembered_html_heights.len(), 1);
 }
 
-/// ts: leaving a visual before it settles keeps its latest height, and a known height is not rewritten
+/// rust-only: v0.74's `html-artifact-frame.test.tsx:535`, leaving a visual before it settles keeps its latest height, and a known height is not rewritten
 #[test]
 fn leaving_a_visual_before_it_settles_keeps_its_latest_height_and_a_known_height_is_not_rewritten() {
     let unchanged = artifact(29, "Revenue");

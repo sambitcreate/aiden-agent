@@ -43,6 +43,9 @@ use rune::{El, Key, TextEdit, Tx, col, el, row, text};
 use crate::app::App;
 use crate::hosts::kit;
 
+mod menu_parts;
+use menu_parts::{radio_row, section_label, separator};
+
 /// `[data-draft-worktree-send]`: the send view (its state is the element's value).
 pub const SEND_VIEW_KEY: &str = "draft-worktree-send";
 /// `[data-worktree-send-progress]`: the progress row.
@@ -86,8 +89,11 @@ pub struct ActiveSend {
     pub text: String,
     /// Its attachments.
     pub attachments: Vec<aiden_protocol::chat::Attachment>,
-    /// The explicitly chosen `$skill`, sent with the message.
+    /// The explicitly chosen `$skill`, sent with the message, and whether `/visualize` was.
     pub skill: Option<aiden_slash::core::SelectedSkillInvocation>,
+    pub visualize: bool,
+    /// The objective of the goal it sets (`/goal`), which is also its text.
+    pub goal: Option<String>,
     /// NOTE O-browser5a: its grabbed browser elements (`grabbedElements`).
     pub grabbed_elements: Vec<aiden_shared::browser_element_grab::GrabbedElementContextV1>,
     /// The request being made (a Use <branch> answer rewrites its settings).
@@ -98,6 +104,17 @@ pub struct ActiveSend {
     rx: Option<Receiver<WorkerEvent>>,
     /// The worktree is ready but its draft is not shown: the chat is saved there when it is.
     ready_workspace: Option<String>,
+}
+
+impl ActiveSend {
+    /// The message as the person typed it, with its command, for when it returns to the composer.
+    fn typed(&self) -> String {
+        match (&self.goal, self.visualize) {
+            (Some(_), _) => format!("/goal {}", self.text),
+            (None, true) => format!("/visualize {}", self.text),
+            (None, false) => self.text.clone(),
+        }
+    }
 }
 
 /// The composer's worktree state.
@@ -583,6 +600,8 @@ pub fn begin(s: &mut App, draft: &SubmittedDraft) -> Result<bool, String> {
             attachments: draft.attachments.clone(),
             skill: draft.skill.clone(),
             grabbed_elements: draft.grabbed_elements.clone(),
+            visualize: std::mem::take(&mut s.turns.next_visualize),
+            goal: s.turns.next_goal.take(),
             request,
             view,
             rx: None,
@@ -741,20 +760,25 @@ fn commit_send(s: &mut App, key: &str, workspace_id: Option<&str>) {
             s.shell.expanded.remove(&group);
         }
     }
-    let ActiveSend { text, attachments, skill, grabbed_elements, .. } = send;
+    let typed = send.typed();
+    let ActiveSend { text, attachments, skill, grabbed_elements, visualize, goal, .. } = send;
     if let Err(error) = s.set_draft_git_mode(ChatDraftGitMode::Checkout) {
         // Still in New worktree mode, the send would start another worktree: the text returns to
         // the composer instead.
-        s.composer.edit = TextEdit::new(&text);
+        s.composer.edit = TextEdit::new(&typed);
         s.composer.attachments = attachments;
         s.composer.grabbed_elements = grabbed_elements;
         s.toast_error_now(&error.to_string(), None);
         s.sync();
         return;
     }
+    s.turns.next_visualize = visualize;
+    s.turns.next_goal = goal;
     if let Err(error) = s.send_message_with_grabbed(&text, attachments.clone(), skill, &grabbed_elements) {
+        s.turns.next_visualize = false;
+        s.turns.next_goal = None;
         // The send failed after the worktree was made: the text returns to the composer.
-        s.composer.edit = TextEdit::new(&text);
+        s.composer.edit = TextEdit::new(&typed);
         s.composer.attachments = attachments;
         s.composer.grabbed_elements = grabbed_elements;
         s.toast_error_now(&error, None);
@@ -772,7 +796,7 @@ pub fn decide(s: &mut App, decision: WorktreeSendDecision, tx: &mut Tx) {
     match decision {
         WorktreeSendDecision::Cancel => {
             let Some(send) = s.worktree_sends.sends.remove(&key) else { return };
-            s.composer.edit = TextEdit::new(&send.text);
+            s.composer.edit = TextEdit::new(send.typed());
             s.composer.attachments = send.attachments;
             s.composer.grabbed_elements = aiden_feature_composer::grab::merge_failed_send_grabbed_elements(
                 &send.grabbed_elements,
@@ -1348,74 +1372,6 @@ pub fn draft_hint(s: &App) -> Option<El> {
             .mt(4.0)
             .max_w(384.0),
     )
-}
-
-/// The `RadioRow` of the Work in menu (`min-h-8 rounded-control px-2 gap-2 text-regular`, a
-/// 16 pill dot: checked accent with a 6 foreground dot, unchecked `bg-control-hover
-/// shadow-control-pressed`).
-#[allow(clippy::too_many_arguments, reason = "mirrors RadioRow's props")]
-fn radio_row(
-    key: String,
-    label: &str,
-    meta: Option<String>,
-    icon: Option<&'static rune::Icon>,
-    checked: bool,
-    disabled: bool,
-    choose: impl Fn(&mut App) + 'static,
-    p: &Pal,
-    t: &Type,
-) -> El {
-    let mut dot = el().size(16.0, 16.0).radius(RADII.pill).items_center().justify_center().a11y_hidden();
-    if checked {
-        dot = dot.fill(p.fill_accent.rest).child(el().size(6.0, 6.0).radius(RADII.pill).fill(p.fill_accent.foreground));
-    } else {
-        dot = dot.fill(p.control_hover);
-        for shadow in p.elevation.control_pressed.iter().map(aiden_ui::pal::to_shadow) {
-            dot = dot.box_shadow(shadow);
-        }
-    }
-    let name = match &meta {
-        Some(meta) => format!("{label} {meta}"),
-        None => label.to_owned(),
-    };
-    let mut r = row()
-        .key(key)
-        .role("radio")
-        .label(name)
-        .checked(checked)
-        .focusable(!disabled)
-        .w_full()
-        .min_h(32.0)
-        .items_center()
-        .gap(8.0)
-        .px(8.0)
-        .radius(RADII.control)
-        .child(dot);
-    if disabled {
-        r = r.disabled(true).opacity(0.45);
-    } else {
-        r = r.hover_fill(p.list_hover).on_press(move |s: &mut App| {
-            if !checked {
-                choose(s);
-            }
-        });
-    }
-    if let Some(icon) = icon {
-        r = r.child(rune::icon(icon, 16.0).color(p.text3).a11y_hidden());
-    }
-    r = r.child(text(label.to_owned()).font(t.regular).color(p.text).truncate().grow(1.0).min_w(0.0).a11y_hidden());
-    if let Some(meta) = meta {
-        r = r.child(text(meta).font(t.small).color(p.text3).truncate().max_w(144.0).a11y_hidden());
-    }
-    r
-}
-
-fn separator(p: &Pal) -> El {
-    el().h(1.0).mx(8.0).my(4.0).fill(p.separator).a11y_hidden()
-}
-
-fn section_label(words: &str, p: &Pal, t: &Type) -> El {
-    text(words.to_owned()).font(t.small).color(p.text3).px(8.0).pt(6.0).pb(2.0).a11y_hidden()
 }
 
 /// `BranchNameRow`.

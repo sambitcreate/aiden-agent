@@ -8,10 +8,13 @@
 
 use sha2::{Digest, Sha256};
 
+use aiden_shared::credential_text::redact_multiline_credential_blocks;
+
 use crate::run_store_v2::SubagentStructuredOutputStatus;
 use crate::safe_text::{
     contains_high_confidence_secret_including_encodings, redact_secret_named_same_line_values,
     redact_sensitive_next_line_blocks, sanitize_credential_text, sanitize_subagent_text,
+    sanitize_subagent_text_and_paths,
 };
 
 /// TS imports `compileResultSchema` / `isStorableResultSchema` from
@@ -248,15 +251,13 @@ fn redact_structured_string(
     if stripped.is_empty() {
         return String::new();
     }
-    // `redactMultilineCredentialBlocks`: the Rust safe-text port redacts PEM / PuTTY private-key
-    // blocks inside `sanitize_credential_text`, so the block step folds into it below.
-    let mut safe = redact_sensitive_next_line_blocks(&stripped, false);
+    let mut safe = redact_sensitive_next_line_blocks(&redact_multiline_credential_blocks(&stripped), false);
     safe = redact_secret_named_same_line_values(&sanitize_credential_text(&safe));
     if safe != stripped {
         safe = replace_inline_redacted_assignment(&safe);
     }
     if strip_absolute_paths {
-        safe = replace_inline_redacted_assignment(&sanitize_subagent_text(&safe));
+        safe = replace_inline_redacted_assignment(&sanitize_subagent_text_and_paths(&safe));
     }
     if contains_high_confidence_secret_including_encodings(&safe) {
         safe = REDACTED_CREDENTIAL.to_owned();

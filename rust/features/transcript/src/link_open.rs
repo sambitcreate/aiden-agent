@@ -42,7 +42,7 @@ pub fn host_of(url: &str) -> String {
 }
 
 /// Routes a link click through the transcript's `LinkOpenerState` (`openLink`).
-pub fn open_link<H: TranscriptHost + 'static>(h: &mut H, href: &str, options: OpenLinkOptions, tx: &mut Tx) -> bool {
+pub fn open_link<H: TranscriptHost + ?Sized>(h: &mut H, href: &str, options: OpenLinkOptions, tx: &mut Tx) -> bool {
     let (handled, effects) = {
         let ui = h.transcript_ui_mut();
         let (handled, effects) = ui.link_opener.open_link(href, options);

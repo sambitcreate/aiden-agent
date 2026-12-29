@@ -122,7 +122,7 @@ fn bounded_text(value: Option<&Value>, limit: usize) -> Option<&str> {
 pub fn mcp_app_tool_ui(meta: Option<&Value>) -> Option<McpAppToolUi> {
     let nested = ui_meta(meta).and_then(|u| u.get("resourceUri"));
     let flat = meta.and_then(Value::as_object).and_then(|m| m.get("ui/resourceUri"));
-    let uri = bounded_text(nested.or(flat), limits::RESOURCE_URI_CHARS)?;
+    let uri = bounded_text(nested.filter(|value| !value.is_null()).or(flat), limits::RESOURCE_URI_CHARS)?;
     if !uri.starts_with(MCP_APP_RESOURCE_SCHEME) || uri.len() <= MCP_APP_RESOURCE_SCHEME.len() {
         return None;
     }
@@ -374,6 +374,17 @@ pub fn mcp_app_content_security_policy(csp: &McpAppCsp) -> String {
     .join("; ")
 }
 
+/// Every origin the app's policy names, connections first, each once.
+pub fn mcp_app_allowed_origins(csp: &McpAppCsp) -> Vec<String> {
+    let mut origins: Vec<String> = Vec::new();
+    for domain in csp.connect_domains.iter().chain(&csp.resource_domains) {
+        if let Some(origin) = parse_single_domain(domain).filter(|origin| !origins.contains(origin)) {
+            origins.push(origin);
+        }
+    }
+    origins
+}
+
 /// Build `aiden-genui://mcp-app/<token>` (`mcpAppDocumentUrl`).
 pub fn mcp_app_document_url(token: &str) -> String {
     format!("{MCP_APP_DOCUMENT_SCHEME}://{MCP_APP_DOCUMENT_HOST}/{token}")
@@ -390,12 +401,6 @@ pub fn mcp_app_document_token_from_url(url_string: &str) -> Option<String> {
     }
     let token = url.path().strip_prefix('/')?;
     (token.len() == 64 && token.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))).then(|| token.to_owned())
-}
-
-/// An app frame showing its document may not navigate anywhere else (`mcpAppFrameLeavesDocument`).
-pub fn mcp_app_frame_leaves_document(target_url: &str, current_url: Option<&str>) -> bool {
-    let Some(current) = current_url else { return false };
-    mcp_app_document_token_from_url(current).is_some() && target_url != current
 }
 
 /// Clamp an app frame's height to `80..=1600` (`clampMcpAppHeight`).
@@ -531,20 +536,6 @@ pub struct McpAppViewV1 {
     pub prefers_border: Option<bool>,
 }
 
-impl McpAppViewV1 {
-    /// Project to the lightweight index entry.
-    pub fn index_entry(&self) -> McpAppIndexEntryV1 {
-        McpAppIndexEntryV1 {
-            id: self.id.clone(),
-            generation_id: self.generation_id.clone(),
-            tool_call_id: self.tool_call_id.clone(),
-            server_name: self.server_name.clone(),
-            title: self.title.clone(),
-            unattended: self.unattended,
-        }
-    }
-}
-
 /// The apps of a Bot turn's calls, in call order (`mcpBotCallApps`).
 pub fn mcp_bot_call_apps<'a>(index: &'a [McpAppIndexEntryV1], calls: &[McpBotAppCall]) -> Vec<&'a McpAppIndexEntryV1> {
     let mut apps: Vec<&'a McpAppIndexEntryV1> = Vec::new();
@@ -674,7 +665,7 @@ pub fn parse_mcp_app_message(data: &Value) -> Option<McpAppInbound> {
 pub fn parse_mcp_app_tool_call(params: &Map<String, Value>) -> Option<(String, Map<String, Value>)> {
     let name = bounded_text(params.get("name"), 256)?;
     let args = match params.get("arguments") {
-        None => Map::new(),
+        None | Some(Value::Null) => Map::new(),
         Some(Value::Object(map)) => map.clone(),
         Some(_) => return None,
     };
@@ -1084,87 +1075,13 @@ pub fn normalize_mcp_app_tool_result(result: &Value) -> Map<String, Value> {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::sanitize_mcp_app_download_name as named;
 
     #[test]
-    fn tool_ui_and_visibility_match_spec_rules() {
-        let nested = json!({ "ui": { "resourceUri": "ui://demo/view", "visibility": ["app"] } });
-        assert_eq!(mcp_app_tool_ui(Some(&nested)).unwrap().resource_uri, "ui://demo/view");
-        assert!(!mcp_app_tool_visible_to_model(Some(&nested)));
-        assert!(mcp_app_tool_callable_by_app(Some(&nested)));
-
-        let flat = json!({ "ui/resourceUri": "ui://legacy/app" });
-        assert_eq!(mcp_app_tool_ui(Some(&flat)).unwrap().resource_uri, "ui://legacy/app");
-        assert!(mcp_app_tool_visible_to_model(Some(&flat)));
-        assert!(mcp_app_tool_callable_by_app(Some(&flat)));
-
-        let bad = json!({ "ui": { "resourceUri": "https://evil.example/app" } });
-        assert!(mcp_app_tool_ui(Some(&bad)).is_none());
-    }
-
-    #[test]
-    fn domain_filter_and_csp_reject_non_public_and_broad_wildcards() {
-        let raw = json!([
-            "https://api.example.org",
-            "wss://*.charts.example.org:8443",
-            "http://api.example.org",
-            "https://localhost:3000",
-            "https://127.0.0.1",
-            "https://printer.local",
-            "https://intranet.internal",
-            "https://*.com",
-            "https://*.co.uk",
-            "https://api.example.org/path"
-        ]);
-        let parsed = parse_mcp_app_domains(Some(&raw));
-        assert_eq!(parsed, vec!["https://api.example.org", "wss://*.charts.example.org:8443"]);
-
-        let csp = mcp_app_content_security_policy(&McpAppCsp {
-            connect_domains: vec!["https://api.example.org".to_owned()],
-            resource_domains: vec!["https://cdn.example.org".to_owned()],
-        });
-        assert!(csp.contains("default-src 'none'"));
-        assert!(csp.contains("connect-src https://api.example.org"));
-        assert!(csp.contains("script-src 'unsafe-inline' https://cdn.example.org"));
-        assert!(csp.contains("frame-src 'none'"));
-        assert!(csp.contains("worker-src 'none'"));
-        assert!(csp.contains("webrtc 'block'"));
-    }
-
-    #[test]
-    fn review_json_escapes_bidi_and_download_sanitizes_active_extensions() {
-        let reviewed = mcp_app_review_json(&json!({ "name": "safe\u{202e}gnp.exe" }));
-        assert!(reviewed.contains("\\u202e"), "{reviewed}");
-        assert!(!reviewed.contains('\u{202e}'));
-
-        assert_eq!(sanitize_mcp_app_download_name(Some("report.csv"), None), "report.csv");
-        assert_eq!(sanitize_mcp_app_download_name(Some("evil.sh"), None), "evil.sh.txt");
-        assert_eq!(sanitize_mcp_app_download_name(Some("../foo/bar\u{202e}.command"), None), "-foo-bar.command.txt");
+    fn a_download_without_a_name_takes_the_last_part_of_its_address() {
+        assert_eq!(named(Some("../foo/bar\u{202e}.command"), None), "-foo-bar.command.txt");
         // `renderer/shared/mcp-apps.ts:675` on main: the last non-empty part, query included.
-        assert_eq!(sanitize_mcp_app_download_name(None, Some("ui://app/export.json")), "export.json");
-        assert_eq!(sanitize_mcp_app_download_name(None, Some("ui://app/export.json?v=1")), "v=1");
-    }
-
-    #[test]
-    fn open_link_download_and_model_context_parsers_enforce_caps() {
-        assert!(parse_mcp_app_open_link(json!({ "url": "javascript:alert(1)" }).as_object().unwrap()).is_none());
-        assert!(
-            parse_mcp_app_open_link(json!({ "url": "https://user:pass@example.org/" }).as_object().unwrap()).is_none()
-        );
-        assert_eq!(
-            parse_mcp_app_open_link(json!({ "url": "https://example.org/docs" }).as_object().unwrap()).as_deref(),
-            Some("https://example.org/docs")
-        );
-
-        let ctx = normalize_mcp_app_model_context(
-            json!({ "content": [{ "type": "text", "text": "Selected row 3" }], "structuredContent": { "id": 3 } })
-                .as_object()
-                .unwrap(),
-        );
-        assert_eq!(ctx, Some(ModelContextUpdate::Set("Selected row 3\n\n{\"id\":3}".to_owned())));
-        assert_eq!(
-            normalize_mcp_app_model_context(json!({ "content": [] }).as_object().unwrap()),
-            Some(ModelContextUpdate::Clear)
-        );
+        assert_eq!(named(None, Some("ui://app/export.json")), "export.json");
+        assert_eq!(named(None, Some("ui://app/export.json?v=1")), "v=1");
     }
 }

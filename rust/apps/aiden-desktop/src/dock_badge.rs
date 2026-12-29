@@ -134,6 +134,32 @@ pub fn detect_system_clock_format(env: &aiden_core::EnvSnapshot) -> ClockFormat 
     })
 }
 
+/// `navigator.language`: the Mac's language and region, or the shell's locale; `None` when neither
+/// says.
+pub fn detect_system_locale(env: &aiden_core::EnvSnapshot) -> Option<String> {
+    let shell = ["LC_ALL", "LANG"].iter().find_map(|key| env.non_empty(key));
+    static OS_LOCALE: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
+    let system = OS_LOCALE.get_or_init(|| {
+        #[cfg(target_os = "macos")]
+        {
+            let mut defaults = std::process::Command::new("defaults");
+            let limit = std::time::Duration::from_secs(2);
+            let read = aiden_core::run_bounded_command(defaults.args(["read", "-g", "AppleLocale"]), limit, 64 * 1024);
+            if let Ok(locale) = read {
+                return language_tag(&locale);
+            }
+        }
+        None
+    });
+    system.clone().or_else(|| language_tag(shell?))
+}
+
+/// `en_US@calendar=…` and `en_US.UTF-8` as a language tag; the C locale names no language.
+fn language_tag(locale: &str) -> Option<String> {
+    let name = locale.split(['.', '@']).next()?.trim().replace('_', "-");
+    (!name.is_empty() && name != "C" && name != "POSIX").then_some(name)
+}
+
 /// A local approval prompt settled when leaving its chat (`DetachedPromptLog` -> Unavailable row).
 #[derive(Debug, Clone)]
 pub struct DetachedApproval {

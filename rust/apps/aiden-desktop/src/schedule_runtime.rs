@@ -49,6 +49,7 @@ use aiden_schedule::{
     ScheduledTaskMode, ScheduledTaskPermission, format_scheduled_task_cadence, format_scheduled_task_trigger_label,
     is_silent_assistant_schedule_response,
 };
+use aiden_shared::redaction::redact_untrusted_error;
 use async_trait::async_trait;
 use serde_json::{Value, json};
 use tokio::sync::{Notify, oneshot, watch};
@@ -265,6 +266,8 @@ async fn ask<T>(ui: &UiSender, build: impl FnOnce(oneshot::Sender<T>) -> Schedul
 }
 
 mod pending_turns;
+#[cfg(test)]
+mod tests;
 use pending_turns::PendingTurn;
 pub(crate) use pending_turns::{poll, turn_settled};
 
@@ -1485,6 +1488,9 @@ async fn finish_llm(
     if let Some(error) = terminal.error {
         let lower = error.to_lowercase();
         let blocked = ["blocked", "read-only", "denied"].iter().any(|word| contains_word(&lower, word));
+        // The record and the task's card show this, and a later turn sends the card to the model. A
+        // provider's own words never come this far (`decideGenerationTerminal`), a host's refusal does.
+        let error = redact_untrusted_error(&error, 64 * 1024);
         return Ok(TaskRunExecution {
             result: if blocked { ScheduledRunResult::Blocked } else { ScheduledRunResult::Error },
             output: terminal.content,
@@ -1691,7 +1697,8 @@ impl TaskRunChatDeliveryDeps for DeliveryDeps {
             let detail = if result.stderr.trim().is_empty() {
                 format!("Process exited with code {}.", result.exit_code.map_or("null".to_owned(), |c| c.to_string()))
             } else {
-                result.stderr.trim().to_owned()
+                // It goes into a chat, to the model and to phones; `set -x` and `curl -v` print keys.
+                redact_untrusted_error(result.stderr.trim(), 64 * 1024)
             };
             TaskRunExecution {
                 result: ScheduledRunResult::Error,

@@ -15,6 +15,21 @@ use super::post_turn::{DISPLAY_IMAGE_CLEANUP_LABEL, HTML_ARTIFACT_COMMIT_LABEL};
 use crate::app::UiSender;
 use crate::remote_api::DesktopRemoteDeps;
 
+/// The images a turn showed, as a picture of one of its native visuals may draw them.
+pub(crate) fn snapshot_images(images: &[PendingImage]) -> Vec<SnapshotAttachment> {
+    let attachments = images.iter().map(|image| &image.artifact.attachment);
+    attachments
+        .map(|attachment| SnapshotAttachment {
+            id: attachment.id.clone(),
+            name: attachment.name.clone(),
+            mime_type: attachment.mime_type.clone(),
+            kind: "image".to_owned(),
+            size: attachment.size,
+            data: Some(attachment.data.clone()),
+        })
+        .collect()
+}
+
 /// Everything one turn presented.
 #[derive(Debug, Default)]
 pub(crate) struct TurnVisuals {
@@ -93,22 +108,7 @@ impl TurnVisuals {
     /// `visualSnapshots.enqueue`: phones get an image of each visual, drawn offscreen after the
     /// reply is saved (turns/visual_snapshots.rs), with the reply's own images for `<Image>`.
     pub fn enqueue_snapshots(&self, extensions: &DesktopExtensions, chat_id: &str, message_id: &str) {
-        let images: Vec<SnapshotAttachment> = self
-            .images
-            .iter()
-            .map(|image| {
-                let attachment = &image.artifact.attachment;
-                SnapshotAttachment {
-                    id: attachment.id.clone(),
-                    name: attachment.name.clone(),
-                    mime_type: attachment.mime_type.clone(),
-                    kind: "image".to_owned(),
-                    size: attachment.size,
-                    data: Some(attachment.data.clone()),
-                }
-            })
-            .collect();
-        extensions.enqueue_visual_snapshots(chat_id, message_id, &self.ui, &self.html, &images);
+        extensions.enqueue_visual_snapshots(chat_id, message_id, &self.ui, &self.html, &snapshot_images(&self.images));
     }
 
     /// A paired device's reply was saved: its snapshots are drawn and its staged copies go.

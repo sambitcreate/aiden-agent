@@ -5,8 +5,8 @@ use aiden_composer_core::draft_store::{DraftDelivery, StageOptions};
 use aiden_composer_core::placeholder::BACKGROUND_RESPONSE_READINESS_MESSAGE;
 use aiden_feature_composer::fake::FakeComposerHost;
 use aiden_feature_composer::{
-    COMPOSER_INPUT_KEY, attachment_intake_blocked, deliver_composer_images, deliver_draft, receive_dropped_paths,
-    request_attach, settle_send,
+    COMPOSER_INPUT_KEY, SendCommand, attachment_intake_blocked, deliver_composer_images, deliver_draft,
+    receive_dropped_paths, request_attach, settle_send,
 };
 use aiden_protocol::{Attachment, AttachmentKind};
 use aiden_shared::attachment_contract::{MAX_ATTACHMENT_INLINE_BYTES, MAX_ATTACHMENTS_PER_MESSAGE};
@@ -247,7 +247,7 @@ fn mounted_composer_fills_in_an_argument_command_when_picked_and_runs_it_from_se
     h.settle();
     assert_eq!(h.state().sent.len(), 1, "draft was {:?}, toasts {:?}", h.state().draft(), h.state().toasts);
     assert_eq!(h.state().sent[0].0.text, "chart sales by month");
-    assert_eq!(h.state().sent_visualize, [true]);
+    assert_eq!(h.state().sent_commands, [SendCommand::Visualize]);
     assert_eq!(h.state().draft(), "");
 
     // Text that only looks like a command is still an ordinary message.
@@ -259,7 +259,7 @@ fn mounted_composer_fills_in_an_argument_command_when_picked_and_runs_it_from_se
     assert_eq!(h.state().sent.len(), 2);
     assert_eq!(h.state().sent[1].0.text, "/visualizer is a word I made up");
     // `options === undefined`: only the command's send carried the visualize option.
-    assert_eq!(h.state().sent_visualize, [true], "an ordinary message carries no options");
+    assert_eq!(h.state().sent_commands, [SendCommand::Visualize], "an ordinary message carries no options");
 
     // A remote host's chat has no Aiden slash commands, so the text goes to that host as written.
     h.update(|s, _| s.slash_commands_enabled = false);
@@ -270,7 +270,7 @@ fn mounted_composer_fills_in_an_argument_command_when_picked_and_runs_it_from_se
     h.settle();
     assert_eq!(h.state().sent.len(), 3);
     assert_eq!(h.state().sent[2].0.text, "/btw what changed?");
-    assert_eq!(h.state().sent_visualize, [true], "the remote host's text carries no options either");
+    assert_eq!(h.state().sent_commands, [SendCommand::Visualize], "the remote host's text carries no options either");
     assert_eq!(h.state().sent[2].1, h.state().sent[1].1, "sent the same way as an ordinary message, not as /btw");
 }
 

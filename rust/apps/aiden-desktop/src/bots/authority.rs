@@ -416,32 +416,13 @@ impl DesktopBotCatalog {
                         let Some(manager) = mcp_inspect.lock().unwrap_or_else(PoisonError::into_inner).clone() else {
                             return Err("MCP manager is not ready.".to_owned());
                         };
-                        let turn = manager.turn_tools_admitting(
-                            Some(std::slice::from_ref(&server.id)),
-                            None,
-                            false,
-                            false,
-                            None,
-                        );
+                        let listed = manager
+                            .inspect_tools_for_bot_catalog(&server.id, &|| sig.aborted())
+                            .map_err(|error| error.message().to_owned())?;
                         if sig.aborted() {
                             return Err(sig.reason());
                         }
-                        let mut remote = Vec::new();
-                        for meta in turn.metadata {
-                            if meta.identity.as_ref().is_some_and(|id| id.server_id == server.id)
-                                && let Some(desc) = meta.descriptor
-                            {
-                                remote.push(BotMcpRemoteTool {
-                                    name: desc.name,
-                                    description: desc.description,
-                                    input_schema: desc.input_schema,
-                                    output_schema: desc.output_schema,
-                                    annotations: desc.annotations,
-                                    execution: desc.execution,
-                                });
-                            }
-                        }
-                        Ok(remote)
+                        Ok(listed.into_iter().map(BotMcpRemoteTool::from).collect())
                     }),
                     reconcile_incarnations: Arc::new(move |pairs| {
                         let inputs: Vec<BotCapabilityIncarnationInput> = pairs

@@ -330,7 +330,7 @@ pub const INITIAL_VISUAL_HEIGHT: f32 = crate::html_frame::INITIAL_VISUAL_HEIGHT;
 
 /// `.aiden-inline-visual-caption`: `flex items-center gap-2px min-h-28 mt-2`, quiet at rest
 /// (opacity .7) and clear while the visual is hovered or holds focus.
-fn caption(key: String, title: &str, actions: Vec<El>, theme: &MarkdownTheme) -> El {
+pub(crate) fn caption(key: String, title: &str, actions: Vec<El>, theme: &MarkdownTheme) -> El {
     let p = &theme.pal;
     let t = &theme.ty;
     row()
@@ -346,12 +346,12 @@ fn caption(key: String, title: &str, actions: Vec<El>, theme: &MarkdownTheme) ->
 }
 
 /// `.aiden-inline-visual-frame` (`rounded-card overflow-hidden`) at `height`.
-fn visual_frame(key: String, height: f32) -> El {
+pub(crate) fn visual_frame(key: String, height: f32) -> El {
     el().key(key).w_full().h(height).radius(RADII.card).clip_rounded(RADII.card)
 }
 
 /// `[data-guest-focused]`: `outline: 2px solid var(--focus-ring); outline-offset: -2px`.
-fn guest_focus_ring(frame: El, focused: bool, p: &aiden_ui::Pal) -> El {
+pub(crate) fn guest_focus_ring(frame: El, focused: bool, p: &aiden_ui::Pal) -> El {
     if focused { frame.border(aiden_ui::focus::RING_WIDTH, p.focus_ring) } else { frame }
 }
 

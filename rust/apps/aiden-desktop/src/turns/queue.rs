@@ -491,6 +491,7 @@ pub fn tick(app: &mut App) -> bool {
             // NOTE O-browser5a: a queued message keeps its grabbed browser elements.
             app.turns.next_grabbed_elements = row.grabbed_elements.clone().unwrap_or_default();
             app.turns.next_input_source = row.options.as_ref().and_then(|o| o.input_source.clone());
+            app.turns.next_visualize = row.options.as_ref().and_then(|o| o.visualize) == Some(true);
             let sent = queued_skill(&row).and_then(|skill| {
                 let skill = skill.map(|invocation| SelectedSkillInvocation {
                     workspace_id: app.skill_workspace_id().unwrap_or_default(),
@@ -507,6 +508,7 @@ pub fn tick(app: &mut App) -> bool {
                     app.record_submitted_prompt(&chat_id, skill);
                 }
                 Err(error) => {
+                    app.turns.next_visualize = false; // a missing skill refuses the send before the turn takes it
                     app.queue.queue(&chat_id).settle(&row.id, SettleOutcome::Failed);
                     app.turns.turn_errors.entry(chat_id.clone()).or_insert(error);
                 }

@@ -684,6 +684,16 @@ impl GenerativeUiArtifactStore {
             .collect())
     }
 
+    /// `usageByChat(chatId)`: bytes and number of the chat's staged, uncommitted visuals.
+    pub fn usage_by_chat(&self, chat_id: &str) -> Result<(u64, usize), GenerativeUiStoreError> {
+        let rows = self.uncommitted()?;
+        if !bounded_identity(chat_id) {
+            return Err(err_msg("Invalid generative-ui artifact chat identity."));
+        }
+        let own: Vec<HtmlRow> = rows.into_iter().filter(|row| row.chat_id == chat_id).collect();
+        Ok((total_size(&own), own.len()))
+    }
+
     /// `pendingChatIds()`: the chats that hold uncommitted artifacts, readable or not.
     pub fn pending_chat_ids(&self) -> Result<Vec<String>, GenerativeUiStoreError> {
         let mut ids: Vec<String> = Vec::new();

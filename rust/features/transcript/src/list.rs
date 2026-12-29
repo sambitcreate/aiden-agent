@@ -528,6 +528,12 @@ fn reply_view<H: TranscriptHost + 'static>(
                             let fragment = activity_timeline_fragment(timeline, &visible_steps);
                             out.extend(feed(format!("{row_key}-{key}"), Some(&fragment)));
                         }
+                        if let Some(items) = html_slots.by_row_key.get(key) {
+                            for item in items {
+                                let is_wide = reply.html_wide.contains(&item.media_id);
+                                out.push(crate::visuals::html_visual_view::<H>(host, item, is_wide, theme));
+                            }
+                        }
                         if let Some(drafts) = html_slots.drafts_by_row_key.get(key) {
                             for (call_id, draft) in drafts {
                                 out.push(crate::visuals::html_draft_view::<H>(
@@ -537,12 +543,6 @@ fn reply_view<H: TranscriptHost + 'static>(
                                     theme,
                                     host.now_ms() / 1000.0,
                                 ));
-                            }
-                        }
-                        if let Some(items) = html_slots.by_row_key.get(key) {
-                            for item in items {
-                                let is_wide = reply.html_wide.contains(&item.media_id);
-                                out.push(crate::visuals::html_visual_view::<H>(host, item, is_wide, theme));
                             }
                         }
                         // Images sit at their producing call's row (`imageGenerationRowSlots`).
@@ -573,6 +573,7 @@ fn reply_view<H: TranscriptHost + 'static>(
                                 ));
                             }
                         }
+                        out.extend(crate::mcp_app_view::row_slot::<H>(host, &timeline.generation_id, steps, theme));
                         if has_subagent_card && subagent_activity_key == Some(key.as_str()) {
                             out.extend(render_subagents(key));
                         }
@@ -1424,19 +1425,17 @@ pub fn view_with_chrome<H: TranscriptHost + 'static>(host: &H, cx: &Cx<H>, chrom
     if let Some(menu) = crate::attachments::image_context_menu_overlay(host, &theme) {
         root = root.child(menu.paint_order(OVERLAY_PAINT_ORDER));
     }
-    if let Some(lightbox) =
-        crate::attachments::image_lightbox_overlay(host, &theme, size.map_or((width, 800.0), |s| (s[0], s[1])))
-    {
+    let bounds = size.map_or((width, 800.0), |s| (s[0], s[1]));
+    if let Some(lightbox) = crate::attachments::image_lightbox_overlay(host, &theme, bounds) {
         root = root.child(lightbox.paint_order(OVERLAY_PAINT_ORDER));
     }
-    if let Some(expanded) =
-        crate::visuals::html_visual_expanded_overlay(host, &theme, size.map_or((width, 800.0), |s| (s[0], s[1])))
-    {
+    if let Some(expanded) = crate::visuals::html_visual_expanded_overlay(host, &theme, bounds) {
         root = root.child(expanded.paint_order(OVERLAY_PAINT_ORDER));
     }
-    if let Some(prompt) =
-        crate::link_open::link_open_overlay(host, &theme, size.map_or((width, 800.0), |s| (s[0], s[1])))
-    {
+    if let Some(expanded) = crate::mcp_app_view::expanded_overlay(host, &theme, bounds) {
+        root = root.child(expanded.paint_order(OVERLAY_PAINT_ORDER));
+    }
+    if let Some(prompt) = crate::link_open::link_open_overlay(host, &theme, bounds) {
         root = root.child(prompt.paint_order(OVERLAY_PAINT_ORDER));
     }
     // The menu opens where the link was right-clicked (`clientX`/`clientY`), mapped from window
@@ -1461,9 +1460,7 @@ pub fn view_with_chrome<H: TranscriptHost + 'static>(host: &H, cx: &Cx<H>, chrom
                 .instant_changes(),
         );
     }
-    if let Some(ctx_menu) =
-        crate::link_open::link_context_menu_overlay(host, &theme, size.map_or((width, 800.0), |s| (s[0], s[1])))
-    {
+    if let Some(ctx_menu) = crate::link_open::link_context_menu_overlay(host, &theme, bounds) {
         root = root.child(ctx_menu.paint_order(OVERLAY_PAINT_ORDER));
     }
     root
@@ -1797,6 +1794,9 @@ pub fn sync_with_tx<H: TranscriptHost + 'static>(host: &mut H, mut tx: Option<&m
     }
     // `HtmlArtifactFrame` mounts, preview fetches, settle timers and theme pushes.
     if let Some(due) = crate::html_frame::sync(host) {
+        next = Some(next.map_or(due, |n| n.min(due)));
+    }
+    if let Some(due) = crate::mcp_app_frame::sync(host) {
         next = Some(next.map_or(due, |n| n.min(due)));
     }
     next

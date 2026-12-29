@@ -323,11 +323,15 @@ fn cancelling_a_browser_sign_in_releases_the_port() {
 }
 
 #[test]
-fn a_failed_exchange_quotes_the_server_only_to_the_flow() {
+fn a_failed_exchange_never_quotes_the_answer() {
     for (response, expected) in [
-        (answer(400, "bad code"), "OpenAI Codex token exchange failed (400): bad code"),
-        (answer(500, ""), "OpenAI Codex token exchange failed (500): Internal Server Error"),
-        (answer(200, "{}"), "OpenAI Codex token exchange response missing fields: {}"),
+        (answer(400, "bad code"), "OpenAI Codex token exchange failed (400)"),
+        (
+            answer(400, "{\"error\":\"invalid_grant\",\"code\":\"bad code\"}"),
+            "OpenAI Codex token exchange failed (400): invalid_grant",
+        ),
+        (answer(500, ""), "OpenAI Codex token exchange failed (500)"),
+        (answer(200, "{\"access_token\":\"opaque\"}"), "OpenAI Codex token exchange response missing fields"),
         (
             answer(200, "{\"access_token\":\"opaque\",\"refresh_token\":\"r\",\"expires_in\":1}"),
             "Failed to extract accountId from token",
@@ -470,6 +474,6 @@ fn refreshing_rotates_the_token_and_keeps_the_account() {
 
     fetch.set(|_| Ok(answer(401, "{\"error\":\"invalid_grant\"}")));
     let refused = (provider.refresh)(&stored).unwrap_err();
-    assert_eq!(refused.message, "OpenAI Codex token refresh failed (401): {\"error\":\"invalid_grant\"}");
+    assert_eq!(refused.message, "OpenAI Codex token refresh failed (401): invalid_grant");
     assert!(aiden_providers::codex_auth_failure::is_codex_authentication_failure(&refused.message));
 }

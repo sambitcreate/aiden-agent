@@ -321,6 +321,11 @@ pub trait RuntimeExtension: Send + Sync {
     fn volatile_system_prompt(&self) -> Option<String> {
         None
     }
+    /// What this extension says about the turn's own prompt, journaled right after it with the
+    /// other turn notes so the cached prefix never changes. Read once, only for a turn with a prompt.
+    async fn turn_note(&self) -> Option<String> {
+        None
+    }
     /// Pi-native tools contributed to this runtime.
     fn tools(&self) -> Vec<Arc<dyn AgentTool>> {
         Vec::new()

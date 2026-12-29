@@ -1210,9 +1210,9 @@ impl Inner {
             self.deps.path_env.as_deref(),
         )
         .unwrap_or_default();
-        let cleaned = sanitize_subagent_snapshot_text(&raw.replace('\0', ""));
-        let scalars = cleaned.chars().count();
-        let truncated = scalars > MAX_SUBAGENT_WORKTREE_DIFF_CHARS;
+        let (raw, shortened) = shorten_diff(&raw.replace('\0', ""));
+        let cleaned = sanitize_subagent_snapshot_text(&raw);
+        let truncated = shortened || cleaned.chars().count() > MAX_SUBAGENT_WORKTREE_DIFF_CHARS;
         let diff = if truncated {
             format!(
                 "{}\n... [diff truncated]",
@@ -1223,6 +1223,32 @@ impl Inner {
         };
         Ok(SubagentWorktreeDiff { summary, diff, truncated })
     }
+}
+
+/// The most bytes of one diff line that are shown. The filter behind it takes quadratic time on a line, and
+/// a minified file is one line.
+const MAX_DIFF_LINE_BYTES: usize = 2 * 1024;
+
+/// The part of a diff that can be shown, with its long lines cut, and whether anything is missing. The
+/// filter would otherwise read megabytes to show the first [`MAX_SUBAGENT_WORKTREE_DIFF_CHARS`].
+fn shorten_diff(raw: &str) -> (String, bool) {
+    let (mut out, mut shortened) = (String::new(), false);
+    for line in raw.split_inclusive('\n') {
+        if out.len() > 4 * MAX_SUBAGENT_WORKTREE_DIFF_CHARS {
+            return (out, true);
+        }
+        if line.len() <= MAX_DIFF_LINE_BYTES {
+            out.push_str(line);
+            continue;
+        }
+        // Between two words, so that no half of a credential is left.
+        let head = &line[..line.floor_char_boundary(MAX_DIFF_LINE_BYTES)];
+        let end = head.rfind([' ', '\t', ',', ';']).unwrap_or(line.floor_char_boundary(1));
+        out.push_str(&head[..end]);
+        out.push_str(" ... [line shortened]\n");
+        shortened = true;
+    }
+    (out, shortened)
 }
 
 async fn blocking<T: Send + 'static>(

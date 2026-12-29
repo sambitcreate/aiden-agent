@@ -313,6 +313,17 @@ fn test(pattern: &LazyLock<Option<Regex>>, message: &str) -> bool {
     pattern.as_ref().is_some_and(|re| re.is_match(message))
 }
 
+/// What a log may say about a provider's error text: its category and HTTP status. Main's log keeps
+/// a classification too, never the message, which can repeat the key a gateway refused.
+pub fn provider_error_log_label(message: &str) -> String {
+    static STATUS: LazyLock<Option<Regex>> = LazyLock::new(|| Regex::new(r"(?-u:\b)([45]\d\d)(?-u:\b)").ok());
+    let category = request_failure_category(message).as_str();
+    match STATUS.as_ref().and_then(|re| re.captures(message)) {
+        Some(status) => format!("{category}, HTTP {}", &status[1]),
+        None => category.to_owned(),
+    }
+}
+
 fn request_failure_category(message: &str) -> ProviderFailureCategory {
     use ProviderFailureCategory as C;
     // More specific provider categories win over their common HTTP status.
@@ -521,4 +532,16 @@ pub fn compaction_failure_log_metadata(reason: CompactionReason, _error_message:
     let mut out = Object::new();
     out.insert("reason", Value::from(reason.as_str()));
     Value::Object(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::provider_error_log_label;
+
+    // rust-only: main logs `projectDiagnosticError`, never the message.
+    #[test]
+    fn a_log_label_never_repeats_the_provider() {
+        assert_eq!(provider_error_log_label("401 Invalid key: q7Zp0xW3vN8mT2"), "authentication, HTTP 401");
+        assert_eq!(provider_error_log_label("the model said q7Zp0xW3vN8mT2"), "unknown");
+    }
 }

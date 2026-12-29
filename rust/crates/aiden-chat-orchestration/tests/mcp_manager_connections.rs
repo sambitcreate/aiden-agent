@@ -21,6 +21,10 @@ use aiden_mcp::server::{McpServer, McpTransport};
 use aiden_mcp::status_events::McpLiveState;
 use tokio::sync::watch;
 
+#[path = "mcp_manager/apps_handshake.rs"]
+mod apps_handshake;
+#[path = "mcp_manager/connector_apps.rs"]
+mod connector_apps;
 #[path = "mcp_manager/failures_and_quit.rs"]
 mod failures_and_quit;
 #[path = "mcp_manager/scheduled_checks.rs"]

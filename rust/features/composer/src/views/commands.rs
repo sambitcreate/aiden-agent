@@ -15,7 +15,7 @@ use super::shell::{
     COMPOSER_INPUT_KEY, SLASH_KEY, active_design_controls, active_skill_catalog, skill_option_key, skill_rows,
     slash_option_key, slash_rows, submit_with_alternate,
 };
-use crate::{ComposerHost, DesignModeSource};
+use crate::{ComposerHost, DesignModeSource, SendCommand};
 
 /// What the composer says when the app could not run a command it offered.
 const ACTION_UNAVAILABLE: &str = "That app action is unavailable right now.";
@@ -286,15 +286,6 @@ pub(super) fn pick_command(
     } else {
         run_action(h, command, session, "", tx);
     }
-}
-
-/// How a command's words go to the model.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum SendCommand {
-    /// `/visualize`: the turn draws a visual.
-    Visualize,
-    /// `/goal`: the message is the chat's new goal.
-    Goal,
 }
 
 /// What became of a command the person sent.

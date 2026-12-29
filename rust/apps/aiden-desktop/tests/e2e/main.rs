@@ -345,6 +345,7 @@ mod environment_overview;
 mod focus_regions;
 mod helper_permissions;
 #[cfg(target_os = "macos")]
+#[cfg(target_os = "macos")]
 mod html_guest_expand;
 mod html_guest_worker;
 mod idle_wakes;
@@ -380,4 +381,9 @@ mod terminal_drawer;
 mod terminal_sessions;
 mod type_to_compose;
 mod updates_ui;
+mod visuals {
+    mod connector_apps;
+    mod guest_page_engine;
+    mod turns;
+}
 mod workspace_remove;

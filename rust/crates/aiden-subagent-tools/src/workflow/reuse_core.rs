@@ -4,7 +4,8 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::LazyLock;
 
-use aiden_subagents::safe_text::{is_safe_subagent_identifier, sanitize_subagent_text};
+use aiden_shared::redaction::redact_credential_tokens;
+use aiden_subagents::safe_text::is_safe_subagent_identifier;
 use aiden_subagents::wire::SubagentWorkflowIsolation;
 use regex::Regex;
 use serde::{Deserialize, Serialize};
@@ -236,7 +237,7 @@ fn redact_payload_recursively(val: &serde_json::Value, depth: usize) -> serde_js
         return serde_json::Value::String("[truncated]".to_owned());
     }
     match val {
-        serde_json::Value::String(s) => serde_json::Value::String(sanitize_subagent_text(s)),
+        serde_json::Value::String(s) => serde_json::Value::String(redact_credential_tokens(s, "[REDACTED]")),
         serde_json::Value::Array(arr) => {
             serde_json::Value::Array(arr.iter().map(|i| redact_payload_recursively(i, depth + 1)).collect())
         }
@@ -770,4 +771,20 @@ pub fn evaluate_workflow_step_reuse_eligibility(input: &EvaluateStepReuseInput<'
         }
     }
     StepReuseEvaluationResult::Reusable { entry: entry.clone() }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use aiden_shared::redaction::{clear_secret_group, register_secret_values};
+
+    // rust-only
+    #[test]
+    fn a_registered_secret_is_redacted_at_any_depth_of_a_saved_payload() {
+        let secret = "lin_api_Wm40rkYa81vDz2";
+        register_secret_values("test:reuse", [secret]);
+        let saved = redact_payload_recursively(&serde_json::json!({"a": [{"b": format!("x {secret}")}]}), 0);
+        assert_eq!(saved, serde_json::json!({"a": [{"b": "x [REDACTED]"}]}));
+        clear_secret_group("test:reuse");
+    }
 }

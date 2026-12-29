@@ -246,7 +246,7 @@
     "rust": [
       "rust/crates/aiden-chats/tests/parity/generative_ui_artifact_store.rs"
     ],
-    "reason": "9/9 cases ported in aiden-chats::generative_ui_store; wired in aiden-desktop DesktopExtensions.",
+    "reason": "All 9 cases of the file in this checkout are ported in aiden-chats::generative_ui_store; wired in aiden-desktop DesktopExtensions. The file on main at f50cd3847e (sha256 10ae637a5ffc3ed12650c211df816c046b33d172bfb643c964c8b4df0b65d901) has 20 cases. Its 6 height cases (lines 265, 295, 307, 341, 359, 386) are ported here as rust-only tests until this checkout has them. Its 5 content-addressed blob cases (399, 483, 522, 559, 633) belong to the storage package, which covers them in rust/crates/aiden-chats/tests/parity/artifact_blobs.rs, except that no test there runs deleteChat and stage at the same time (483): every change of the Rust store holds one lock.",
     "portedAgainst": {
       "commit": "c72afd766",
       "sha256": "413085dd4cd735dbb7e21cad591a86997ea003a790309a70fae5cdf1c746a291"

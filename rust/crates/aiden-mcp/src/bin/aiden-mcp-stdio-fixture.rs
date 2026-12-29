@@ -17,6 +17,42 @@ fn write_report(path: &str, report: Value) {
     std::fs::write(path, report.to_string()).ok();
 }
 
+/// `--apps <file>`: a connector with an MCP App. `show_board` shows it, `list_cards` only reads, and
+/// `move_card` changes something and is for the app alone. Every call it runs is a line in `<file>`.
+fn app_connector_reply(method: &str, message: &Value, calls: &str) -> Option<Value> {
+    let params = |name: &str| message["params"][name].as_str().unwrap_or_default();
+    Some(match method {
+        "resources/read" => json!({ "contents": [{
+            "uri": params("uri"),
+            "mimeType": "text/html;profile=mcp-app",
+            "text": "<!doctype html><html><head><title>Board</title></head><body>Board</body></html>",
+            "_meta": { "ui": { "csp": { "connectDomains": ["https://api.example.org"] } } },
+        }] }),
+        "tools/list" => {
+            let schema = json!({ "type": "object", "properties": { "card": { "type": "string" } } });
+            json!({ "tools": [
+                {
+                    "name": "show_board", "title": "Board", "inputSchema": schema,
+                    "annotations": { "readOnlyHint": true },
+                    "_meta": { "ui": { "resourceUri": "ui://fixture/board" } },
+                },
+                { "name": "list_cards", "inputSchema": schema, "annotations": { "readOnlyHint": true } },
+                {
+                    "name": "move_card", "title": "Move card", "inputSchema": schema,
+                    "_meta": { "ui": { "visibility": ["app"] } },
+                },
+            ] })
+        }
+        "tools/call" => {
+            let line = format!("{} {}\n", params("name"), message["params"]["arguments"]);
+            let file = std::fs::OpenOptions::new().create(true).append(true).open(calls);
+            file.and_then(|mut file| file.write_all(line.as_bytes())).ok();
+            json!({ "content": [{ "type": "text", "text": format!("{} done", params("name")) }] })
+        }
+        _ => return None,
+    })
+}
+
 fn main() {
     let environment = EnvSnapshot::capture_all();
     let mode = var(&environment, "AIDEN_MCP_STDIO_FIXTURE").unwrap_or_else(|| "tool".to_owned());
@@ -72,6 +108,7 @@ fn main() {
     let reply_length: usize =
         var(&environment, "AIDEN_MCP_MAX_REPLY").and_then(|value| value.parse().ok()).unwrap_or(0);
     let pushes = std::env::args().any(|arg| arg == "--push");
+    let app_calls = std::env::args().skip_while(|arg| arg != "--apps").nth(1);
     let stdin = std::io::stdin();
     let mut stdout = std::io::stdout();
     for line in stdin.lock().lines() {
@@ -82,6 +119,11 @@ fn main() {
             std::process::exit(0);
         }
         let Some(id) = message.get("id").cloned() else { continue };
+        if let Some(result) = app_calls.as_deref().and_then(|calls| app_connector_reply(method, &message, calls)) {
+            writeln!(stdout, "{}", json!({ "jsonrpc": "2.0", "id": id, "result": result })).ok();
+            stdout.flush().ok();
+            continue;
+        }
         let result = match method {
             "initialize" => {
                 let protocol = message
@@ -103,7 +145,7 @@ fn main() {
                 {
                     result["instructions"] = json!(instructions);
                 }
-                if flag("--resources").is_some() {
+                if flag("--resources").is_some() || flag("--apps").is_some() {
                     result["capabilities"]["resources"] = json!({});
                 }
                 // `--push`: its note can be subscribed to, and each tool call changes it.

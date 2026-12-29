@@ -75,6 +75,8 @@ pub struct CallToolResult {
     pub structured_content: Option<Value>,
     /// The server's error flag, when present.
     pub is_error: Option<bool>,
+    /// The server's `_meta`, when present: data for its app, never for the model.
+    pub meta: Option<Value>,
 }
 
 impl CallToolResult {
@@ -87,6 +89,9 @@ impl CallToolResult {
         }
         if let Some(is_error) = self.is_error {
             object.insert("isError", Value::Bool(is_error));
+        }
+        if let Some(meta) = &self.meta {
+            object.insert("_meta", meta.clone());
         }
         Value::Object(object)
     }
@@ -109,7 +114,8 @@ pub fn parse_mcp_call_tool_result(value: &Value) -> Result<CallToolResult, McpEr
             return Err(McpError::io("Invalid MCP tools/call result: isError must be a boolean."));
         }
     };
-    Ok(CallToolResult { content, structured_content: object.get("structuredContent").cloned(), is_error })
+    let structured_content = object.get("structuredContent").cloned();
+    Ok(CallToolResult { content, structured_content, is_error, meta: object.get("_meta").cloned() })
 }
 
 /// `callMcpTool`: call only behind the complete-inventory guard.

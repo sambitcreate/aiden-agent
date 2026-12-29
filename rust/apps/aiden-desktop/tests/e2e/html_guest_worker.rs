@@ -72,7 +72,7 @@ impl BrowserEngine for GuestEngine {
     fn interact(&self, _tab_id: &str, _action: &str, _args: serde_json::Value) -> EngineResult<serde_json::Value> {
         Ok(serde_json::json!({}))
     }
-    fn create_offline_page(&self, _tab_id: &str, _url: &str, _width: f32, _height: f32) -> EngineResult<()> {
+    fn create_guest_page(&self, _page: &aiden_browser::guest_page::GuestPage) -> EngineResult<()> {
         self.in_create.store(true, Ordering::SeqCst);
         let released = self.released.lock().expect("gate");
         drop(self.wake.wait_timeout_while(released, Duration::from_secs(5), |open| !*open).expect("gate"));

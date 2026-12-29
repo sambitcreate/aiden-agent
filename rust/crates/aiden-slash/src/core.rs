@@ -4,6 +4,7 @@
 //! Draft offsets (`token_start`, `token_end`, carets) are UTF-8 byte offsets into the draft;
 //! the TypeScript uses UTF-16 units. They agree on ASCII drafts.
 
+use std::borrow::Cow;
 use std::cmp::Ordering;
 use std::collections::BTreeSet;
 use std::sync::LazyLock;
@@ -508,6 +509,20 @@ pub fn parse_submitted_slash_command<'c>(
 /// [`parse_submitted_slash_command`] against [`SLASH_COMMANDS`].
 pub fn parse_submitted_slash_command_default(draft: &str) -> Option<(&'static SlashCommandDefinition, SlashSession)> {
     parse_submitted_slash_command(draft, &SLASH_COMMANDS)
+}
+
+/// `text` that somebody else wrote (a connector's app, a visual) as a draft Send delivers as
+/// words: one that starts with a command's name becomes a quote, so Send never runs it.
+pub fn quote_leading_command(text: &str) -> Cow<'_, str> {
+    let space = |c: char| c.is_whitespace() || is_js_whitespace(c);
+    let start = text.trim_start_matches(space);
+    let name = start.strip_prefix('/').and_then(|rest| rest.split(space).next()).map(normalized);
+    let runs = name.is_some_and(|name| {
+        SLASH_COMMANDS.iter().any(|command| {
+            normalized(command.name) == name || command.aliases.iter().any(|alias| normalized(alias) == name)
+        })
+    });
+    if runs { Cow::Owned(format!("> {start}")) } else { Cow::Borrowed(text) }
 }
 
 /// Remove exactly the trigger token; whitespace and formatting stay byte-for-byte.
