@@ -2165,14 +2165,14 @@ impl CliBackgroundSubagents {
     /// Quiets wake notices for `chat_id` after a user stop (`backgroundSubagents.quietChat`).
     pub async fn quiet_chat(&self, chat_id: &str) {
         if let Some(notices) = &self.notices {
-            notices.quiet_chat(chat_id).await;
+            notices.quiet_chat(chat_id);
         }
     }
 
     /// Resumes wake notices for `chat_id` when a new user turn starts (`backgroundSubagents.resumeChat`).
     pub async fn resume_chat(&self, chat_id: &str) {
         if let Some(notices) = &self.notices {
-            notices.resume_chat(chat_id).await;
+            notices.resume_chat(chat_id);
         }
     }
 

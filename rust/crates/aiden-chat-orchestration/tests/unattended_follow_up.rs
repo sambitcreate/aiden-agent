@@ -60,9 +60,9 @@ impl ToolCatalog for Tools {
         self.own.clone()
     }
 
-    fn mcp_turn(&self, _chat_id: &str, _turn: &TurnToolContext<'_>) -> McpTurnTools {
+    fn mcp_turn(&self, _chat_id: &str, _turn: &TurnToolContext<'_>) -> Result<McpTurnTools, String> {
         self.connects.fetch_add(1, Ordering::SeqCst);
-        McpTurnTools {
+        Ok(McpTurnTools {
             tools: vec![self.mcp.clone() as Arc<dyn AgentTool>],
             metadata: vec![McpAgentTool {
                 name: MCP_TOOL.to_owned(),
@@ -82,7 +82,7 @@ impl ToolCatalog for Tools {
                 ..McpAgentTool::default()
             }],
             ..McpTurnTools::default()
-        }
+        })
     }
 
     fn window_only_tool_names(&self, _chat_id: &str, tools: &[Arc<dyn AgentTool>]) -> BTreeSet<String> {

@@ -234,6 +234,21 @@ impl App {
         true
     }
 
+    /// Every unsaved edit is given up, those put aside too: the editor holds what is saved again.
+    pub(crate) fn drop_file_edits(&mut self) {
+        self.dismiss_file_question();
+        let ui = &mut self.environment_ui;
+        for session in ui.files.sessions.values_mut() {
+            session.draft = None;
+        }
+        ui.file_save_error = None;
+        if ui.file_dirty {
+            ui.file_editor = TextEdit::new(&ui.file_saved_content);
+            ui.measure_editor();
+        }
+        self.workspace_changes.unsaved.publish(HashMap::new());
+    }
+
     /// A removed workspace or worktree takes what Files kept for its folder with it.
     pub(crate) fn forget_files_of(&mut self, folder: &Path) {
         let ui = &mut self.environment_ui;

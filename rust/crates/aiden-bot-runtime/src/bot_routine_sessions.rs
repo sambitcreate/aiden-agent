@@ -20,6 +20,23 @@ use crate::error::BotSignal;
 /// How often a blocked reply wait looks at the routine's own abort signal.
 const ABORT_POLL: Duration = Duration::from_millis(20);
 
+/// Does `work` for a routine's run with a stop that fires when the run is cancelled.
+pub async fn stopped_with_run<F: Future>(run: &BotAbortSignal, work: impl FnOnce(BotSignal) -> F) -> F::Output {
+    let stop = BotSignal::new();
+    let work = work(stop.clone());
+    tokio::pin!(work);
+    let cancelled = async {
+        while !run.aborted() {
+            tokio::time::sleep(ABORT_POLL).await;
+        }
+    };
+    tokio::select! {
+        done = &mut work => return done,
+        () = cancelled => stop.abort(run.reason()),
+    }
+    work.await
+}
+
 /// What a routine needs that the session service does not own. Each one left out keeps the refusal a
 /// host that can't tell must give.
 #[derive(Clone, Default)]
@@ -54,20 +71,22 @@ impl BotSessionServiceRoutinePorts {
     }
 }
 
+/// A Bot's state as a routine sees it.
+pub fn routine_state_of(state: BotSessionState) -> RoutineSessionState {
+    match state {
+        // A model that cannot be used now is refused by the send, which says why.
+        BotSessionState::Idle | BotSessionState::ModelError { .. } => RoutineSessionState::Idle,
+        BotSessionState::NeedsModel => RoutineSessionState::NeedsModel,
+        BotSessionState::Running { .. } => RoutineSessionState::Running,
+        BotSessionState::Interrupted { submission_id } => RoutineSessionState::Interrupted { submission_id },
+        BotSessionState::Paused { since, by, interrupted } => RoutineSessionState::Paused { since, by, interrupted },
+    }
+}
+
 impl BotRoutineExecutorPorts for BotSessionServiceRoutinePorts {
     fn state(&self, bot_id: &str) -> Result<RoutineSessionState, String> {
         let (service, bot_id) = (self.service.clone(), bot_id.to_owned());
-        let state = block_on_handle(&self.handle, async move { service.state(&bot_id).await })?;
-        Ok(match state {
-            // A model that cannot be used now is refused by the send, which says why.
-            BotSessionState::Idle | BotSessionState::ModelError { .. } => RoutineSessionState::Idle,
-            BotSessionState::NeedsModel => RoutineSessionState::NeedsModel,
-            BotSessionState::Running { .. } => RoutineSessionState::Running,
-            BotSessionState::Interrupted { submission_id } => RoutineSessionState::Interrupted { submission_id },
-            BotSessionState::Paused { since, by, interrupted } => {
-                RoutineSessionState::Paused { since, by, interrupted }
-            }
-        })
+        block_on_handle(&self.handle, async move { service.state(&bot_id).await }).map(routine_state_of)
     }
 
     fn submission_for_request(&self, bot_id: &str, request_id: &str) -> Result<Option<String>, String> {
@@ -75,7 +94,12 @@ impl BotRoutineExecutorPorts for BotSessionServiceRoutinePorts {
         block_on_handle(&self.handle, async move { service.submission_for_request(&bot_id, &request_id).await })
     }
 
-    fn send(&self, bot_id: &str, request: BotRoutineSendRequest) -> Result<BotRoutineSendResult, BotRoutineSendError> {
+    fn send(
+        &self,
+        bot_id: &str,
+        request: BotRoutineSendRequest,
+        signal: &BotAbortSignal,
+    ) -> Result<BotRoutineSendResult, BotRoutineSendError> {
         let mut input = BotSendInput::new(request.text);
         input.request_id = Some(request.request_id);
         input.if_not_interrupted = request.if_not_interrupted;
@@ -91,8 +115,10 @@ impl BotRoutineExecutorPorts for BotSessionServiceRoutinePorts {
                 model_authored_prompt: origin.model_authored_prompt,
             })
         });
-        let (service, bot_id) = (self.service.clone(), bot_id.to_owned());
-        let sent = block_on_handle(&self.handle, async move { service.try_send(&bot_id, input).await });
+        let (service, bot_id, run) = (self.service.clone(), bot_id.to_owned(), signal.clone());
+        let sent = block_on_handle(&self.handle, async move {
+            stopped_with_run(&run, |stop| service.try_send(&bot_id, BotSendInput { stop: Some(stop), ..input })).await
+        });
         sent.map(|sent| BotRoutineSendResult { submission_id: sent.submission_id, deduped: sent.deduped }).map_err(
             |error| BotRoutineSendError {
                 message: error.message,

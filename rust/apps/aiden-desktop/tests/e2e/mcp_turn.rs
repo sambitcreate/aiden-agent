@@ -41,6 +41,23 @@ fn fixture_bin() -> PathBuf {
     candidate
 }
 
+/// Saves the connector `Silent`, whose program runs and never says anything, and approves it.
+pub(crate) fn add_silent_server(app: &AppHarness) {
+    approve_and_save(
+        app,
+        &McpServer {
+            id: "mcp-silent".to_owned(),
+            name: "Silent".to_owned(),
+            transport: McpTransport::Stdio,
+            command: Some("/bin/sleep".to_owned()),
+            args: vec!["600".to_owned()],
+            enabled: true,
+            exposure: aiden_mcp::exposure::McpExposure::Direct,
+            ..McpServer::default()
+        },
+    );
+}
+
 /// Saves the fixture as the connector `mcp-fixture` and approves its launch on this device.
 pub(crate) fn add_fixture_server(app: &AppHarness, args: &[&str]) {
     // "Always visible" (`exposure: direct`): the workspace chat runs in the codemode lane, where an
@@ -56,27 +73,97 @@ pub(crate) fn add_fixture_server(app: &AppHarness, args: &[&str]) {
         exposure: aiden_mcp::exposure::McpExposure::Direct,
         ..McpServer::default()
     };
+    approve_and_save(app, &server);
+}
+
+/// Saves `server` as the only connector and approves its launch on this device.
+fn approve_and_save(app: &AppHarness, server: &McpServer) {
     let approvals_path = app.state().paths.user_data.join("mcp-stdio-approvals.json");
     let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("rt");
     rt.block_on(async {
         let approvals = McpStdioApprovalStore::new(move || approvals_path.clone());
-        approvals.approve(&server).await.expect("approve stdio server");
+        approvals.approve(server).await.expect("approve stdio server");
     });
-    app.state()
-        .services
-        .stores
-        .portable
-        .update(
-            |doc| {
-                if let Some(obj) = doc.as_object_mut() {
-                    obj.insert("mcpServers", Value::Array(vec![server.to_value()]));
-                }
-                Ok(())
-            },
-            &|| true,
-            None,
-        )
-        .expect("save mcpServers");
+    save_servers(app, std::slice::from_ref(server));
+}
+
+/// Waits until the saved connector `id` is connected. A save in Settings starts that in the background
+/// (`prewarmMcpServers([saved])`), and so does this.
+pub(crate) fn connect_as_a_save_does(app: &mut AppHarness, id: &str) {
+    app.state().services.mcp.prewarm(Some(id));
+    app.wait_until("the connector to connect", |a| a.state().services.mcp.has_existing_connector(id));
+}
+
+/// The connector `mcp-fixture` behind a shell command the test controls. Each start is counted.
+pub(crate) struct ShellConnector {
+    pub(crate) server: McpServer,
+    starts: PathBuf,
+    ready: PathBuf,
+}
+
+impl ShellConnector {
+    /// Saves and approves it. `before` runs at each start, before the command becomes the fixture; it
+    /// finds the path of the ready file in `$ready`.
+    pub(crate) fn add(app: &AppHarness, before: &str) -> Self {
+        let file = |name: &str| app.paths().user_data.join(name);
+        let (starts, ready) = (file("connector-starts.txt"), file("connector-ready.txt"));
+        let command = format!(r#"ready="$3"; echo $$ >> "$1"; {before}; exec "$2""#);
+        let bin = fixture_bin();
+        let paths = [&starts, &bin, &ready].map(|path| path.to_string_lossy().into_owned());
+        let server = McpServer {
+            id: "mcp-fixture".to_owned(),
+            name: "Fixture".to_owned(),
+            transport: McpTransport::Stdio,
+            command: Some("/bin/sh".to_owned()),
+            args: ["-c".to_owned(), command, "sh".to_owned()].into_iter().chain(paths).collect(),
+            enabled: true,
+            exposure: aiden_mcp::exposure::McpExposure::Direct,
+            ..McpServer::default()
+        };
+        approve_and_save(app, &server);
+        Self { server, starts, ready }
+    }
+
+    /// One that ends at once unless it is ready.
+    pub(crate) fn add_that_needs_to_be_ready(app: &AppHarness) -> Self {
+        Self::add(app, r#"[ -e "$ready" ] || exit 1"#)
+    }
+
+    pub(crate) fn set_ready(&self, ready: bool) {
+        if ready {
+            std::fs::write(&self.ready, "ready").expect("the ready file");
+        } else {
+            std::fs::remove_file(&self.ready).expect("no ready file");
+        }
+    }
+
+    /// One that starts and then never says a word.
+    pub(crate) fn add_silent(app: &AppHarness) -> Self {
+        Self::add(app, r#"[ -e "$ready" ] || exec sleep 60"#)
+    }
+
+    pub(crate) fn starts(&self) -> usize {
+        self.pids().len()
+    }
+
+    fn pids(&self) -> Vec<String> {
+        std::fs::read_to_string(&self.starts)
+            .map_or_else(|_| Vec::new(), |text| text.lines().map(str::to_owned).collect())
+    }
+
+    /// Waits for the process of a start that was ended early to go. One that runs into its 10 seconds
+    /// counts as a failure of the connector.
+    pub(crate) fn wait_for_the_start_to_end(&self, app: &mut AppHarness) {
+        app.wait_until("the connector's process to go", |_| !self.runs());
+        let known = app.state().services.mcp.live_statuses();
+        let failure = known.iter().filter(|status| status.server_id == self.server.id).find_map(|s| s.error.as_ref());
+        assert_eq!(failure, None, "it ran until its time was over");
+    }
+
+    /// Whether a process of any start is still there.
+    pub(crate) fn runs(&self) -> bool {
+        self.pids().iter().any(|pid| crate::inline_visuals::process_alive(pid))
+    }
 }
 
 #[test]
@@ -159,7 +246,7 @@ fn mcp_stdio_fixture_tool_reaches_desktop_turn_lazily() {
     });
 }
 
-fn save_servers(app: &AppHarness, servers: &[McpServer]) {
+pub(crate) fn save_servers(app: &AppHarness, servers: &[McpServer]) {
     let values: Vec<Value> = servers.iter().map(McpServer::to_value).collect();
     app.state()
         .services

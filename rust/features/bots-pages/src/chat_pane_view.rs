@@ -608,6 +608,19 @@ fn handoff_card<S: 'static>(
     card_group(format!("{prefix}-handoff-card"), format!("{} needs you", state.bot_name), children, p, t)
 }
 
+/// Ends the reply, or a message the Bot has yet to take.
+fn stop_button<S: 'static>(on_action: &Cb<S>, p: &Pal, t: &Type) -> El {
+    let on_action = on_action.clone();
+    Button::<S>::new("bcp-stop-generating", "Stop")
+        .aria_label("Stop generating")
+        .icon(&aiden_icons::lucide::SQUARE)
+        .icon_only()
+        .size(Size::Small)
+        .variant(Variant::Filled)
+        .on_press(move |s: &mut S, _tx: &mut Tx| on_action(s, BotChatPaneAction::Stop))
+        .build(p, t)
+}
+
 /// The panel's copy of the hand-off card while it floats over the chat (`BotPanelHandoff`).
 pub fn bot_panel_handoff<S: 'static>(state: &BotChatPaneState, on_action: Cb<S>, p: &Pal, t: &Type) -> El {
     match state.handoff() {
@@ -1753,6 +1766,14 @@ pub fn bot_chat_pane_view_with_hooks_and_composer<S: 'static>(
             BotTranscriptRow::WakeUp { id, wake_up_id, fire_at } => {
                 transcript = transcript.child(wake_up_row(state, id, wake_up_id, *fire_at, &on_action, p, t));
             }
+            BotTranscriptRow::ConnectorsLeftOut { id, connectors } => {
+                let mut note = col().key(format!("bcp-connectors-left-out-{id}")).role("note").gap(2.0);
+                for connector in connectors {
+                    let line = format!("{} was left out of this reply: {}", connector.name, connector.reason);
+                    note = note.child(text(line, t.small, p.text3));
+                }
+                transcript = transcript.child(note);
+            }
             BotTranscriptRow::RoutinesSkipped { id, routines, .. } => {
                 let count = routines.len();
                 let title = format!("{count} {} skipped while paused", if count == 1 { "routine" } else { "routines" });
@@ -2324,17 +2345,7 @@ pub fn bot_chat_pane_view_with_hooks_and_composer<S: 'static>(
                 p,
                 t,
             ));
-            let cb_stop = on_action.clone();
-            actions = actions.child(
-                Button::<S>::new("bcp-stop-generating", "Stop")
-                    .aria_label("Stop generating")
-                    .icon(&aiden_icons::lucide::SQUARE)
-                    .icon_only()
-                    .size(Size::Small)
-                    .variant(Variant::Filled)
-                    .on_press(move |s: &mut S, _tx: &mut Tx| cb_stop(s, BotChatPaneAction::Stop))
-                    .build(p, t),
-            );
+            actions = actions.child(stop_button(&on_action, p, t));
         } else {
             let cb_attach = on_action.clone();
             actions = actions.child(
@@ -2365,19 +2376,26 @@ pub fn bot_chat_pane_view_with_hooks_and_composer<S: 'static>(
                     .on_press(move |s: &mut S, _tx: &mut Tx| cb_voice(s, BotChatPaneAction::ToggleVoiceInput))
                     .build(p, t),
             );
-            let cb_send = on_action.clone();
-            let disabled = blocked;
-            actions = actions.child(button(
-                "bcp-send",
-                "Send message",
-                Variant::Accent,
-                Size::Small,
-                disabled,
-                cb_send,
-                BotChatPaneAction::Send,
-                p,
-                t,
-            ));
+            // The Bot has yet to take the message: it may still wait for a connector.
+            let stops = state.can_stop() && !has_handoff;
+            if stops {
+                actions = actions.child(stop_button(&on_action, p, t));
+            }
+            if !stops || !state.nothing_to_send() {
+                let cb_send = on_action.clone();
+                let disabled = blocked;
+                actions = actions.child(button(
+                    "bcp-send",
+                    "Send message",
+                    Variant::Accent,
+                    Size::Small,
+                    disabled,
+                    cb_send,
+                    BotChatPaneAction::Send,
+                    p,
+                    t,
+                ));
+            }
         }
         composer_card = composer_card.child(actions);
         footer = footer.child(composer_card);

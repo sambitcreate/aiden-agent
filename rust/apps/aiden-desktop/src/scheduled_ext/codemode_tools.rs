@@ -46,21 +46,19 @@ fn workspace_tools(folder: &Path) -> Tools {
         .collect()
 }
 
-/// `collectMcpAgentTools(servers, { strict: true })`: every approved server answers, or no check.
+/// `collectMcpAgentTools(servers, { strict: true })`: every approved server answers, or no check. A
+/// check that is cancelled is dropped, which ends the wait.
 async fn mcp_tools(
     mcp: &Arc<McpManager>,
     ids: Vec<String>,
     bindings: Option<Vec<ScheduledMcpServerBinding>>,
 ) -> Result<Tools, String> {
-    let mcp = Arc::clone(mcp);
-    tokio::task::spawn_blocking(move || {
-        if let Some(bindings) = &bindings {
-            assert_mcp_bindings(&mcp, bindings)?;
-        }
-        mcp.strict_tools(Some(&ids), None)
-    })
-    .await
-    .map_err(|error| error.to_string())?
+    if let Some(bindings) = bindings {
+        let mcp = Arc::clone(mcp);
+        let checked = tokio::task::spawn_blocking(move || assert_mcp_bindings(&mcp, &bindings)).await;
+        checked.map_err(|error| error.to_string())??;
+    }
+    mcp.strict_tools_or_drop(Some(&ids), None).await.map(|listed| listed.tools)
 }
 
 impl DesktopChecks {

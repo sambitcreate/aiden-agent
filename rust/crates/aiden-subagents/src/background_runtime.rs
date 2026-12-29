@@ -30,6 +30,8 @@ use crate::run_store_v2::{
 use crate::safe_text::{collapse_subagent_text_to_single_line, sanitize_subagent_text};
 use crate::wire::{SubagentContextModeV2, SubagentExecutionModeV2, SubagentRunSnapshotV2, SubagentRunStateV2};
 
+mod quiet;
+
 pub const MAX_BACKGROUND_TASK_CHARS_V2: usize = 8_000;
 pub const MAX_SUBAGENT_NOTICE_REPORT_CHARS: usize = 8_000;
 /// TS `SUBAGENT_NOTICE_COALESCE_MS`: a group's first terminal run waits this long for siblings.
@@ -2000,7 +2002,8 @@ pub struct BackgroundSubagentNotices {
     lifecycle: Arc<BackgroundSubagentLifecycleV2>,
     poster: Arc<dyn NoticePoster>,
     pending_groups: Mutex<HashSet<(String, String)>>,
-    quiet_chats: Mutex<HashSet<String>>,
+    /// A Stop and the next message arrive on the caller's own thread, so this one is not awaited.
+    quiet_chats: std::sync::Mutex<HashSet<String>>,
     deleted_chats: Mutex<HashSet<String>>,
 }
 
@@ -2010,7 +2013,7 @@ impl BackgroundSubagentNotices {
             lifecycle,
             poster,
             pending_groups: Mutex::new(HashSet::new()),
-            quiet_chats: Mutex::new(HashSet::new()),
+            quiet_chats: std::sync::Mutex::default(),
             deleted_chats: Mutex::new(HashSet::new()),
         }
     }
@@ -2030,10 +2033,6 @@ impl BackgroundSubagentNotices {
         self.pending_groups.lock().await.len()
     }
 
-    pub async fn quiet_chat(&self, chat_id: &str) {
-        self.quiet_chats.lock().await.insert(chat_id.to_owned());
-    }
-
     /// TS `postEscalationNotice`: a background helper's `need_decision` posts an info notice to
     /// its parent chat (waking it unless the chat is quiet). `None` once the chat is deleted.
     pub async fn post_escalation_notice(
@@ -2045,7 +2044,7 @@ impl BackgroundSubagentNotices {
         if self.deleted_chats.lock().await.contains(chat_id) {
             return None;
         }
-        let wake = !self.quiet_chats.lock().await.contains(chat_id);
+        let wake = !self.is_quiet(chat_id);
         Some(
             self.poster
                 .post(SubagentNoticePayload {
@@ -2061,14 +2060,6 @@ impl BackgroundSubagentNotices {
                 })
                 .await,
         )
-    }
-
-    pub async fn resume_chat(&self, chat_id: &str) {
-        self.quiet_chats.lock().await.remove(chat_id);
-    }
-
-    pub async fn is_quiet(&self, chat_id: &str) -> bool {
-        self.quiet_chats.lock().await.contains(chat_id)
     }
 
     pub async fn chat_deleted(&self, chat_id: &str) {
@@ -2123,7 +2114,7 @@ impl BackgroundSubagentNotices {
             group_runs.iter().filter(|r| !r.snapshot.state.is_terminal()).cloned().collect();
 
         let all_stopped = delivered.iter().all(|r| r.snapshot.state == SubagentRunStateV2::Stopped);
-        let wake = force_wake.unwrap_or(!self.is_quiet(chat_id).await && !all_stopped);
+        let wake = force_wake.unwrap_or(!self.is_quiet(chat_id) && !all_stopped);
         let payload = build_subagent_notice_payload(chat_id, group_id, &delivered, &still_running, wake);
         let outcome = self.poster.post(payload).await;
         if outcome != NoticePostOutcome::Dropped {

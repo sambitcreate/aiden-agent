@@ -8,7 +8,9 @@ use aiden_bots::capability::credential_signatures_core::pi_credential_grant_iden
 use aiden_bots::capability::inventory_support::{BotResolvedSkill, ModelMetadata, ModelOverrides};
 use aiden_bots::capability::shared::{hex_encode, hmac_sha256};
 use aiden_bots::managed_workspace::BotManagedWorkspaceCore;
-use aiden_bots::mcp_inventory::{BotMcpServer, project_bot_composio_inventory};
+use aiden_bots::mcp_inventory::{
+    BOT_MCP_DISCOVERY_DEADLINE_MS, BotMcpScopeCache, BotMcpServer, project_bot_composio_inventory,
+};
 
 use aiden_remote_host::handles::ApprovedRootView;
 use aiden_remote_host::state::ApprovedRoot;
@@ -17,6 +19,7 @@ use aiden_subagents::feature_flag::subagents_enabled;
 
 use super::super::*;
 use super::authority::InventoryFiles;
+use super::connections::{AwayConnections, listed_in_time};
 use crate::serve_parity::mcp_and_oauth::{mcp_credential_signature, report_mcp_unavailable};
 
 /// How long one reading of the inventory serves a turn's checks (`runtimeReuse`, `bots.ts:392`).
@@ -42,6 +45,9 @@ fn unavailable(error: impl ToString) -> CapabilityError {
 #[derive(Clone)]
 pub(in crate::serve_startup) struct CliBotCatalog {
     service: Arc<BotCapabilityCatalogMainService>,
+    /// What is known of each connection's tools.
+    mcp_scopes: BotMcpScopeCache,
+    away: AwayConnections,
 }
 
 fn bound(bindings: &[AppBotBinding]) -> Result<Vec<BoundBotCustomSelection>, BotApplicationError> {
@@ -57,6 +63,14 @@ fn retained(providers: &[AppRetainedProvider]) -> Vec<BotRetainedProvider> {
 }
 
 impl CliBotCatalog {
+    pub(super) fn mcp_scopes(&self) -> &BotMcpScopeCache {
+        &self.mcp_scopes
+    }
+
+    pub(super) fn away(&self) -> &AwayConnections {
+        &self.away
+    }
+
     /// The capabilities `audience_id` may choose from for a Bot, keeping what the Bot holds already.
     pub(in crate::serve_startup) fn snapshot_for(
         &self,
@@ -184,6 +198,13 @@ pub(in crate::serve_startup) fn cli_bot_catalog(inventory: &CliBotInventory<'_>)
     let subagents = subagents_enabled(&env.iter().map(|(k, v)| (k.to_owned(), v.to_owned())).collect());
     let web_search_env: Vec<(String, String)> = env.iter().map(|(k, v)| (k.to_owned(), v.to_owned())).collect();
     let skills = CliBotSkills::new(agent_dir, env, Arc::clone(key_store), Arc::clone(&inventory.managed_workspace));
+    let (clock, leases) = (Arc::clone(&inventory.clock), Arc::clone(&inventory.inventory_leases));
+    let known = BotMcpScopeCache::new(BotMcpScopeCacheOptions {
+        now: Arc::new(move || clock.now_ms()),
+        generation: Arc::new(move || leases.revision()),
+        ..BotMcpScopeCacheOptions::default()
+    });
+    let away = AwayConnections::default();
     let ports = create_bot_capability_inventory_ports(BotCapabilityInventoryPortDeps {
         load_opaque_selection_key: Some(Arc::new(move || keys.load().map_err(unavailable))),
         load_notice_status: Some(Arc::new(move |audience_id: &str| notices.notice_status(audience_id))),
@@ -193,7 +214,7 @@ pub(in crate::serve_startup) fn cli_bot_catalog(inventory: &CliBotInventory<'_>)
             provider_credential_signature(&signature_dir, &key, &provider.id).map(Some)
         })),
         list_mcp_servers: Some(Arc::new(move || mcp_servers(&runtime, &mcp).map_err(CapabilityError::Message))),
-        inspect_mcp_scopes: Some(mcp_scopes(inventory, Arc::clone(&incarnations) as _)),
+        inspect_mcp_scopes: Some(mcp_scopes(inventory, Arc::clone(&incarnations) as _, known.clone(), away.clone())),
         list_skills: Some(Arc::new(move |target| skills.list(target).map_err(CapabilityError::Message))),
         // Read at every request, never a copy from the start.
         list_approved_locations: Some(Arc::new(move || {
@@ -228,7 +249,8 @@ pub(in crate::serve_startup) fn cli_bot_catalog(inventory: &CliBotInventory<'_>)
             now: Some(Arc::new(move || clock.now_ms())),
         }),
     };
-    CliBotCatalog { service: Arc::new(BotCapabilityCatalogMainService::new(Arc::new(ports), hooks)) }
+    let service = Arc::new(BotCapabilityCatalogMainService::new(Arc::new(ports), hooks));
+    CliBotCatalog { service, mcp_scopes: known, away }
 }
 
 /// The providers a Bot may use (`listCliProviders`, bots.ts:351).
@@ -291,15 +313,11 @@ type McpScopes = Arc<dyn Fn(&BotAbortSignal) -> Result<Vec<SubagentMcpScopeV2>, 
 fn mcp_scopes(
     inventory: &CliBotInventory<'_>,
     incarnations: Arc<dyn aiden_bots::capability::incarnation_store::BotCapabilityIncarnationStore>,
+    cache: BotMcpScopeCache,
+    away: AwayConnections,
 ) -> McpScopes {
     let runtime = tokio::runtime::Handle::current();
     let (agent_dir, pool) = (inventory.agent_dir.to_path_buf(), inventory.mcp.clone());
-    let (clock, leases) = (Arc::clone(&inventory.clock), Arc::clone(&inventory.inventory_leases));
-    let cache = BotMcpScopeCache::new(BotMcpScopeCacheOptions {
-        now: Arc::new(move || clock.now_ms()),
-        generation: Arc::new(move || leases.revision()),
-        ..BotMcpScopeCacheOptions::default()
-    });
     let deps = BotMcpInventoryDeps {
         list_servers: {
             let (runtime, pool) = (runtime.clone(), pool.clone());
@@ -319,10 +337,14 @@ fn mcp_scopes(
             if signal.aborted() {
                 return Err(signal.reason());
             }
-            let tools = blocking_here(|| {
-                runtime.block_on(async { pool.listed_tools(&configured(&pool, server).await?).await })
-            })?;
-            Ok(project_bot_composio_inventory(server, &tools))
+            if let Some(reason) = away.just_refused(&server.id) {
+                return Err(reason);
+            }
+            let limit = u64::try_from(BOT_MCP_DISCOVERY_DEADLINE_MS).unwrap_or_default();
+            let asking = async { listed_in_time(&pool, &configured(&pool, server).await?, limit).await };
+            let tools = blocking_here(|| runtime.block_on(asking));
+            away.answered(&server.id, &tools);
+            Ok(project_bot_composio_inventory(server, &tools?))
         }),
         reconcile_incarnations: Arc::new(move |entries| {
             let inputs: Vec<BotCapabilityIncarnationInput> = entries

@@ -383,7 +383,7 @@ fn old_limits(file: &Path) -> Result<serde_json::Map<String, Value>, String> {
 }
 
 /// A Bot must not get more than such a file left it, and what the file says has no equal here.
-fn refuse_old_limits(agent_dir: &Path, bot_id: &str) -> Result<(), String> {
+pub(super) fn refuse_old_limits(agent_dir: &Path, bot_id: &str) -> Result<(), String> {
     let [grants, meta] = old_limit_files(agent_dir);
     let (grants, meta) = (old_limits(&grants)?, old_limits(&meta)?);
     let limited = |saved: &Value| {

@@ -345,6 +345,8 @@ pub fn commit_quit(s: &mut App) -> bool {
     if let Err(error) = outcome {
         eprintln!("aiden: Computer Use was not saved; Aiden stays open: {error}");
         s.services.computer_use.resume_after_cancelled_quit();
+        #[cfg(unix)]
+        super::quit_signals::quit_called_off();
         crate::updates_ui::restart_called_off(s);
         s.toast_error_now("Aiden is still open because Computer Use settings could not be saved.", None);
         return false;

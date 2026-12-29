@@ -3,6 +3,7 @@
 //! way out of the chat waits and says so there; nothing that happens beside the person takes the
 //! edit along, and quitting names each file.
 
+use aiden_desktop::app::{AppEvent, UiEvent};
 use aiden_desktop::command_palette::PaletteMode;
 use aiden_desktop::environment_ui::{FILE_EDITOR_KEY, FILE_SAVE_KEY, TOOLS_SURFACE_KEY};
 use aiden_desktop::view::COMPOSER_INPUT_KEY;
@@ -181,6 +182,35 @@ fn quitting_names_an_unsaved_file_that_waits_in_another_workspace() {
 
     quit(&mut app);
     app.click_button("Discard Edits and Close");
+    app.wait_until("the quit", |a| a.state().services.quit.is_committed());
+}
+
+/// Aiden can go on without its window. "Discard" let go of every file then, so no later quit asks,
+/// and a paired phone may remove the workspace.
+#[test]
+fn edits_discarded_with_the_window_are_gone_in_every_workspace() {
+    let mut app = editing(two_workspaces().with_platform(aiden_core::Platform::MacOs));
+    let (first, second) = (folder(&app, WORKSPACE), folder(&app, "Second"));
+    std::fs::create_dir_all(&second).expect("folder");
+    std::fs::write(second.join("plan.md"), "second\n").expect("plan");
+    select(&mut app, "Second");
+    open(&mut app, "plan.md");
+    app.fill(FILE_EDITOR_KEY, "edited too\n");
+    app.pump();
+    assert_eq!(app.state().unsaved_files().len(), 2);
+
+    app.h.update(|s, tx| assert_eq!(s.handle_close_request(tx), rune::CloseResponse::Defer));
+    app.wait_until("the question", |a| a.role("alertdialog", "Discard unsaved edits?").is_some());
+    app.click_button("Discard Edits and Close");
+    app.wait_until("the window to close", |a| a.state().shell_cores.window.destroyed);
+    assert!(!app.state().services.quit.is_committed(), "Aiden goes on without its window");
+    assert!(app.state().unsaved_files().is_empty(), "{:?}", app.state().unsaved_files());
+    assert_eq!(editor_text(&app), "second\n");
+    for folder in [&first, &second] {
+        assert_eq!(app.state().workspace_changes.unsaved.file_in(folder), None);
+    }
+
+    app.state().services.ui.send(UiEvent::App(AppEvent::QuitRequested));
     app.wait_until("the quit", |a| a.state().services.quit.is_committed());
 }
 

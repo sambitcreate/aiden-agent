@@ -44,6 +44,7 @@ use aiden_subagents::wire::{
 use futures_util::future::BoxFuture;
 use serde_json::{Value, json};
 use tokio::sync::Notify;
+use tokio_util::sync::CancellationToken;
 
 use super::detach::SubagentBackgroundBridge;
 use super::launch::{
@@ -442,11 +443,17 @@ impl SubagentBackgroundBridge {
         Ok(lines.join("\n"))
     }
 
-    /// TS bridge `manage(action)`: the `subagent` tool's management actions in this chat.
-    pub async fn manage(&self, action: SubagentManagementToolAction) -> Result<String, String> {
+    /// TS bridge `manage(action, signal)`: the `subagent` tool's management actions in this chat,
+    /// for the reply `signal` ends.
+    pub async fn manage(
+        &self,
+        action: SubagentManagementToolAction,
+        signal: Option<CancellationToken>,
+    ) -> Result<String, String> {
         if !(self.detach_input().is_background_enabled)() {
             return Err("Background subagent management is disabled.".to_owned());
         }
+        let signal = signal.unwrap_or_default();
         let management = self.management()?.clone();
         let scope = self.run_scope();
         let notice_scope =
@@ -493,7 +500,7 @@ impl SubagentBackgroundBridge {
                     return Err("No matching background subagent run was found in this chat.".to_owned());
                 }
                 // TS: subscribe to `onTerminal` / `onNeedsAttention`, re-check right after
-                // subscribing (subscribe-vs-complete race), and stop at the timeout.
+                // subscribing (subscribe-vs-complete race), and stop at the timeout or with the reply.
                 let notify = management.runtime.settled();
                 let deadline = tokio::time::Instant::now() + std::time::Duration::from_millis(timeout_ms);
                 while !settled(&targets) {
@@ -507,6 +514,7 @@ impl SubagentBackgroundBridge {
                     tokio::select! {
                         () = notified => {}
                         () = tokio::time::sleep_until(deadline) => break,
+                        () = signal.cancelled() => break,
                     }
                     targets = select(self.scoped_chat_runs().await?);
                 }

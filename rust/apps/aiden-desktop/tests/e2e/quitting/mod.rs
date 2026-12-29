@@ -2,6 +2,7 @@
 
 #[cfg(target_os = "macos")]
 mod browser_engine;
+mod closed_window;
 #[cfg(unix)]
 mod hooks;
 mod mid_turn;
