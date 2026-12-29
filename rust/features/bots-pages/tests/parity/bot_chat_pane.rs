@@ -4257,9 +4257,6 @@ fn approval_card_host_slot_receives_bot_metadata_and_mounts_custom_card() {
     }
 
     let hooks = BotChatPaneViewHooks {
-        moves: false,
-        over_transcript: None,
-        resolve_shared_image: None,
         render_approval_card: Some(Rc::new(
             |props: &BotApprovalCardSlotProps,
              cb: &aiden_feature_bots_pages::ActionCallback<SlotHarness, BotChatPaneAction>,
@@ -4286,6 +4283,7 @@ fn approval_card_host_slot_receives_bot_metadata_and_mounts_custom_card() {
                     )
             },
         )),
+        ..Default::default()
     };
 
     let mut pane = pane_with(snapshot());

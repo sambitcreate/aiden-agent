@@ -6,6 +6,7 @@ use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
 
+mod attachments;
 mod routines;
 
 pub(super) use self::routines::{
@@ -3415,19 +3416,6 @@ fn save_bot_access(
     Ok(())
 }
 
-/// The text files of a send, as the words Bots read them in.
-fn text_files_body(attachments: &[BotChatAttachment]) -> Result<String, String> {
-    let files = attachments
-        .iter()
-        .filter(|attachment| !attachment.mime_type.starts_with("image/"))
-        .map(|attachment| match &attachment.path {
-            Some(path) => crate::attachment_intake::read_attachment(std::path::Path::new(path)),
-            None => Err(format!("Couldn’t read {}.", attachment.name)),
-        })
-        .collect::<Result<Vec<_>, _>>()?;
-    Ok(aiden_shared::attachment_contract::text_attachment_body(&files))
-}
-
 /// Opens the file dialog the Bot composer asked for, and drains settled remote Bot peer events.
 pub(crate) fn pick_bot_files(app: &mut App, tx: &mut Tx) {
     if poll_remote_bot(app, tx) {
@@ -3555,26 +3543,6 @@ pub(super) fn attach_bot_files(app: &mut App, bot_id: &str, paths: &[PathBuf]) {
     app.sync();
 }
 
-/// Reads the composer's photos for a send.
-fn read_attachments(attachments: &[BotChatAttachment]) -> Result<Vec<BotInputAttachment>, String> {
-    use base64::Engine as _;
-    attachments
-        .iter()
-        .filter(|attachment| attachment.mime_type.starts_with("image/"))
-        .map(|attachment| {
-            let data = match (&attachment.data, &attachment.path) {
-                (Some(data), _) => data.clone(),
-                (None, Some(path)) => {
-                    let bytes = std::fs::read(path).map_err(|_| format!("Couldn’t read {}.", attachment.name))?;
-                    base64::engine::general_purpose::STANDARD.encode(bytes)
-                }
-                (None, None) => return Err(format!("Couldn’t read {}.", attachment.name)),
-            };
-            Ok(BotInputAttachment { mime_type: attachment.mime_type.clone(), data })
-        })
-        .collect()
-}
-
 pub(crate) fn handle_bot_pane_action(app: &mut App, action: BotChatPaneAction) {
     super::composer_sync::detach(app);
     let effects = app.bots_ui.chat_pane.dispatch(action, &mut app.bots_ui.chat_edits);
@@ -3618,11 +3586,11 @@ pub(super) fn run_effects(app: &mut App, effects: Vec<BotChatEffect>) {
             BotChatEffect::Send { bot_id, request_id, text, queue, photos } => {
                 let files = app.bots_ui.chat_pane.sending_attachments.get(&request_id).cloned().unwrap_or_default();
                 let expected_images = files.iter().filter(|file| file.mime_type.starts_with("image/")).count();
-                match read_attachments(&files).and_then(|attachments| {
+                match attachments::read_attachments(&files).and_then(|attachments| {
                     if files.len() != photos || attachments.len() != expected_images {
                         return Err("The attached photo is no longer available. Attach it again and resend.".to_owned());
                     }
-                    Ok((attachments, text_files_body(&files)?))
+                    Ok((attachments, attachments::text_files_body(&files)?))
                 }) {
                     Ok((attachments, files)) => app.services.bots.send_message_async(
                         &bot_id,
