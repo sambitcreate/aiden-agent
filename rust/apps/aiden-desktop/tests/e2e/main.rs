@@ -314,6 +314,8 @@ mod browser_throttling;
 mod browser_trust;
 mod browser_trust_isolation;
 mod browser_user_documents;
+#[cfg(unix)]
+mod browser_window_free;
 mod browser_workspace_documents;
 mod chat_activity_core;
 mod chat_renderer_mutations;

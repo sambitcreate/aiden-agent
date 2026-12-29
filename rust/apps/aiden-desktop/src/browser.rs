@@ -295,11 +295,13 @@ impl App {
         // NOTE O-browser13: the tab strip's favicons load off the main thread.
         changed |= crate::browser_favicons::tick(self);
         let tabs = self.browser.strip_state.as_ref().map_or(&[][..], |state| state.tabs.as_slice());
-        if !tabs.is_empty() && self.services.browser.engine().is_running() {
+        // The page of an opening tab may be what starts the engine.
+        let opening = tabs.iter().any(|tab| self.services.browser.tab_opening(&tab.id));
+        if !tabs.is_empty() && (opening || self.services.browser.engine().is_running()) {
             // Frozen and hibernated pages paint nothing and say nothing.
             let parked = |tab: &BrowserTab| {
                 use aiden_browser::residency::TabResidency::{Frozen, Hibernated};
-                matches!(self.services.browser.tab_residency(&tab.id), Frozen { .. } | Hibernated { .. })
+                !opening && matches!(self.services.browser.tab_residency(&tab.id), Frozen { .. } | Hibernated { .. })
             };
             let every = if tabs.iter().all(parked) { 1_000 } else { 33 };
             tx.wake_after(std::time::Duration::from_millis(every));
@@ -396,8 +398,7 @@ impl App {
         let ws = self.active_browser_workspace_id();
         let chat_id = self.active_browser_chat_id();
         self.browser.nav_intent_seq += 1;
-        match self.services.browser.create_tab(UserAction::explicit(), &ws, Some(&raw), None, chat_id.as_deref(), true)
-        {
+        match self.services.browser.open_tab(UserAction::explicit(), &ws, Some(&raw), None, chat_id.as_deref(), true) {
             Ok(result) => {
                 self.browser.launcher_error = None;
                 self.browser.launcher_url = TextEdit::new("");
@@ -506,7 +507,7 @@ impl App {
     /// (may be a different chat than the currently open one).
     pub fn browser_background_create_for_chat(&mut self, workspace_id: &str, url: &str, chat_id: &str) {
         let is_current_chat = self.active_browser_chat_id().as_deref() == Some(chat_id);
-        if let Ok(result) = self.services.browser.create_tab(
+        if let Ok(result) = self.services.browser.open_tab(
             UserAction::explicit(),
             workspace_id,
             Some(url),
@@ -641,7 +642,7 @@ impl App {
         let res = self
             .services
             .browser
-            .create_tab(UserAction::explicit(), workspace_id, Some(&url), None, chat_id, true)
+            .open_tab(UserAction::explicit(), workspace_id, Some(&url), None, chat_id, true)
             .map_err(|e| e.to_string())?;
         self.accept_browser_snapshot(res.state);
         self.reveal_browser_surface(tx);
@@ -679,7 +680,7 @@ impl App {
         let created = self
             .services
             .browser
-            .create_tab(UserAction::explicit(), workspace_id, Some(&url), None, chat_id, true)
+            .open_tab(UserAction::explicit(), workspace_id, Some(&url), None, chat_id, true)
             .map_err(|e| e.to_string());
         if let Ok(BrowserCommandResult { tab_id: Some(id), .. }) = &created {
             // The preview's lease follows the tab until it navigates away or closes.
@@ -693,14 +694,14 @@ impl App {
     }
 
     /// Toolbar Back / Forward / Reload (`run({ action: "back" | "forward" | "reload" })`): the engine
-    /// moves the page and the tab takes its committed URL and title; a failure shows in the
-    /// panel's `browser-action-error` alert like React's `run` catch.
+    /// moves the page and its events bring the committed URL and title; a step it refuses at once
+    /// shows in the panel's `browser-action-error` alert like React's `run` catch.
     fn browser_history_step(&mut self, tab_id: &str, step: BrowserHistoryStep) {
         let ws = self.active_browser_workspace_id();
-        match self.services.browser.history_tab(&ws, tab_id, step) {
-            Ok(res) => {
+        match self.services.browser.step_tab(&ws, tab_id, step) {
+            Ok(state) => {
                 self.browser.ui.error = None;
-                self.accept_browser_snapshot(res.state);
+                self.accept_browser_snapshot(state);
             }
             Err(err) => self.browser.ui.error = Some(err.to_string()),
         }
@@ -815,7 +816,7 @@ impl BrowserHost for App {
             BrowserPanelCommand::Create { url, profile_id } => {
                 let ws = self.active_browser_workspace_id();
                 let chat_id = self.active_browser_chat_id();
-                match self.services.browser.create_tab(
+                match self.services.browser.open_tab(
                     UserAction::explicit(),
                     &ws,
                     url.as_deref(),

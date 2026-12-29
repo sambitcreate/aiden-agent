@@ -123,7 +123,7 @@ fn a_sidecar_with_no_binary_reports_unavailable_without_starting() {
     let engine = SidecarBrowserEngine {
         binary_path: None,
         next_id: AtomicU64::new(1),
-        process: Mutex::new(None),
+        process: Arc::default(),
         closed: AtomicBool::new(false),
         frames: Arc::new(Mutex::new(HashMap::new())),
         find_states: Arc::new(Mutex::new(HashMap::new())),

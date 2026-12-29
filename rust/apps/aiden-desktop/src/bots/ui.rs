@@ -1620,26 +1620,25 @@ fn apply_browser_result(
     }
 }
 
+fn step_bot_page(app: &mut App, workspace_id: &str, tab_id: &str, step: BrowserHistoryStep) {
+    match app.services.bots.runtime.browser.step_tab(workspace_id, tab_id, step) {
+        Ok(state) => apply_browser_state(app, &state),
+        Err(error) => app.toast_error_now(&error.to_string(), None),
+    }
+}
+
 pub(super) fn handle_bot_browser_action(app: &mut App, action: BotBrowserToolbarAction) {
     let workspace_id = app.bots_ui.browser_tab.workspace_id.clone();
     match &action {
         BotBrowserToolbarAction::ToggleMenu => {}
         BotBrowserToolbarAction::GoBack { tab_id } => {
-            let result = app.services.bots.runtime.browser.history_tab(&workspace_id, tab_id, BrowserHistoryStep::Back);
-            apply_browser_result(app, result);
+            step_bot_page(app, &workspace_id, tab_id, BrowserHistoryStep::Back)
         }
         BotBrowserToolbarAction::GoForward { tab_id } => {
-            let result =
-                app.services.bots.runtime.browser.history_tab(&workspace_id, tab_id, BrowserHistoryStep::Forward);
-            apply_browser_result(app, result);
+            step_bot_page(app, &workspace_id, tab_id, BrowserHistoryStep::Forward);
         }
         BotBrowserToolbarAction::Reload { tab_id, ignore_cache } => {
-            let result = app.services.bots.runtime.browser.history_tab(
-                &workspace_id,
-                tab_id,
-                BrowserHistoryStep::Reload { ignore_cache: *ignore_cache },
-            );
-            apply_browser_result(app, result);
+            step_bot_page(app, &workspace_id, tab_id, BrowserHistoryStep::Reload { ignore_cache: *ignore_cache });
         }
         BotBrowserToolbarAction::Stop { tab_id } => {
             let result = app.services.bots.runtime.browser.stop_tab(&workspace_id, tab_id);

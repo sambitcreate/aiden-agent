@@ -52,3 +52,4 @@ mod generative_ui_visual_viewer;
 mod html_snapshot_worker;
 mod tab_residency;
 mod visual_viewer_document;
+mod window_never_waits;

@@ -8,7 +8,7 @@
 //! [`BrowserEngineError::SidecarUnavailable`] and NEVER fabricate page content.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -22,6 +22,9 @@ use serde::{Deserialize, Serialize};
 mod clear_data;
 mod favicons;
 mod html_snapshot;
+mod input;
+mod opening;
+mod page_loads;
 mod requests;
 mod snapshot_worker;
 mod tab_residency;
@@ -29,6 +32,8 @@ mod tab_residency;
 pub use clear_data::{BrowsingData, PrivateSessionPart};
 pub use favicons::PageIcon;
 pub use html_snapshot::{HtmlSnapshotOutput, HtmlSnapshotRequest};
+pub use input::EngineInput;
+pub use opening::HistoryAnswer;
 pub use tab_residency::{TabStep, TabSweep};
 
 pub use crate::bot_boundary::{
@@ -341,6 +346,21 @@ pub trait BrowserEngine: Send + Sync {
     /// Navigate forward.
     fn go_forward(&self, tab_id: &str) -> Result<EnginePageInfo, BrowserEngineError>;
 
+    /// Whether the engine is another process, whose answer the person's window never waits for.
+    fn answers_later(&self) -> bool {
+        false
+    }
+
+    /// Start a history step and hand back its answer, for another thread to wait for.
+    fn begin_history(&self, tab_id: &str, step: BrowserHistoryStep) -> Result<HistoryAnswer, BrowserEngineError> {
+        let done = match step {
+            BrowserHistoryStep::Back => self.go_back(tab_id),
+            BrowserHistoryStep::Forward => self.go_forward(tab_id),
+            BrowserHistoryStep::Reload { ignore_cache } => self.reload(tab_id, ignore_cache),
+        };
+        Ok(Box::new(move || done.map(drop)))
+    }
+
     /// Close a page.
     fn close_page(&self, tab_id: &str) -> Result<(), BrowserEngineError>;
 
@@ -444,6 +464,18 @@ pub trait BrowserEngine: Send + Sync {
         _modifiers: u32,
     ) -> Result<(), BrowserEngineError> {
         Ok(())
+    }
+
+    /// The person's own input, in the order it came: an engine in another process takes it without
+    /// anybody waiting for the page.
+    fn post_input(&self, tab_id: &str, input: EngineInput<'_>) -> Result<(), BrowserEngineError> {
+        match input {
+            EngineInput::Mouse { kind, x, y, button, modifiers, clicks } => {
+                self.send_mouse(tab_id, kind, x, y, button, modifiers, clicks)
+            }
+            EngineInput::Wheel { x, y, dx, dy, modifiers } => self.send_wheel(tab_id, x, y, dx, dy, modifiers),
+            EngineInput::Key { kind, key, text, modifiers } => self.send_key(tab_id, kind, key, text, modifiers),
+        }
     }
 
     /// Run Find-in-Page on `tab_id`.
@@ -713,6 +745,7 @@ struct SidecarProcess {
     child: Child,
     stdin: ChildStdin,
     waiters: PendingWaiters,
+    loads: Arc<page_loads::PageLoads>,
 }
 
 /// Real out-of-process CEF sidecar engine client speaking newline-delimited JSON (`aiden-ndjson-v1`)
@@ -730,7 +763,7 @@ pub struct SidecarBrowserEngine {
     nav_events: Arc<Mutex<HashMap<String, Vec<EngineNavEvent>>>>,
     binary_path: Option<PathBuf>,
     next_id: AtomicU64,
-    process: Mutex<Option<SidecarProcess>>,
+    process: Arc<Mutex<Option<SidecarProcess>>>,
     /// Set by [`BrowserEngine::shutdown`]: no page starts the engine again while Aiden quits.
     closed: AtomicBool,
     frames: Arc<Mutex<HashMap<String, EngineFrame>>>,
@@ -775,7 +808,7 @@ impl SidecarBrowserEngine {
         Self {
             binary_path,
             next_id: AtomicU64::new(1),
-            process: Mutex::new(None),
+            process: Arc::default(),
             closed: AtomicBool::new(false),
             frames: Arc::new(Mutex::new(HashMap::new())),
             find_states: Arc::new(Mutex::new(HashMap::new())),
@@ -800,7 +833,7 @@ impl SidecarBrowserEngine {
         Self {
             binary_path: Some(std::fs::canonicalize(&path).unwrap_or(path)),
             next_id: AtomicU64::new(1),
-            process: Mutex::new(None),
+            process: Arc::default(),
             closed: AtomicBool::new(false),
             frames: Arc::new(Mutex::new(HashMap::new())),
             find_states: Arc::new(Mutex::new(HashMap::new())),
@@ -952,6 +985,8 @@ impl SidecarBrowserEngine {
             let popups_bg = Arc::clone(&self.popups);
             let guests_bg = Arc::clone(&self.guest_events);
             let navs_bg = Arc::clone(&self.nav_events);
+            let loads = Arc::<page_loads::PageLoads>::default();
+            let loads_bg = Arc::clone(&loads);
             let design_bg = Arc::clone(&self.design_handler);
             let mut page_seq: u64 = 0;
             // NOTE O-browser10: the sidecar reports `crashed`; each false -> true flip is one
@@ -1075,6 +1110,7 @@ impl SidecarBrowserEngine {
                                         // NOTE O-browser14: ordered navigation notifications.
                                         "nav" => {
                                             if let Some((tab_id, event)) = EngineNavEvent::from_params(&val) {
+                                                loads_bg.heard(&tab_id, &event);
                                                 let mut navs = navs_bg.lock().unwrap_or_else(|e| e.into_inner());
                                                 let queue = navs.entry(tab_id).or_default();
                                                 if queue.len() >= 1024 {
@@ -1116,6 +1152,7 @@ impl SidecarBrowserEngine {
                             }
                         }
                     }
+                    loads_bg.engine_ended();
                     let mut pending = waiters_bg.lock().unwrap_or_else(|e| e.into_inner());
                     for (_, tx) in pending.drain() {
                         drop(
@@ -1126,69 +1163,10 @@ impl SidecarBrowserEngine {
                 .map_err(|e| BrowserEngineError::Protocol(e.to_string()))?;
             // They were the old process's pages'.
             self.favicons.lock().unwrap_or_else(|e| e.into_inner()).clear();
-            *guard = Some(SidecarProcess { child, stdin, waiters });
+            *guard = Some(SidecarProcess { child, stdin, waiters, loads });
             self.generation.fetch_add(1, Ordering::SeqCst);
         }
         guard.as_mut().ok_or_else(|| BrowserEngineError::Protocol("sidecar state unavailable".to_owned()))
-    }
-
-    /// Send a request whose reply nobody waits for, in order with every other request, to a
-    /// running engine only. A lease release is synchronous in TS (`setBackgroundThrottling`), so
-    /// it must not wait behind a page action the engine is still running.
-    fn notify(&self, method: &str, params: serde_json::Value) -> Result<(), BrowserEngineError> {
-        let id = self.next_id.fetch_add(1, Ordering::Relaxed);
-        let mut guard =
-            self.process.lock().map_err(|_| BrowserEngineError::Protocol("sidecar lock poisoned".to_owned()))?;
-        let Some(proc) = guard.as_mut() else { return Ok(()) };
-        let req = SidecarRequest { id, method: method.to_owned(), params };
-        let line = serde_json::to_string(&req).map_err(|e| BrowserEngineError::Protocol(e.to_string()))?;
-        writeln!(proc.stdin, "{line}")
-            .and_then(|()| proc.stdin.flush())
-            .map_err(|err| BrowserEngineError::ProcessCrashed(err.to_string()))
-    }
-
-    /// Create the page of a tab (`create_page`); with `wait` answer once it loaded.
-    fn open_page(
-        &self,
-        workspace_id: &str,
-        tab_id: &str,
-        profile_id: &str,
-        url: Option<&str>,
-        wait: bool,
-    ) -> Result<EnginePageInfo, BrowserEngineError> {
-        // The page that starts the engine: hand it the preview grants set while it was stopped.
-        if !self.is_running() {
-            let pending = self.preview_grants.lock().unwrap_or_else(|e| e.into_inner()).clone();
-            if let Some(params) = pending {
-                let _ = self.rpc("preview_grants_set", params)?;
-            }
-        }
-        // `session.fromPartition(browserPartition(profile.id, profile.kind === "incognito"))`.
-        let partition = crate::core_helpers::browser_partition(profile_id, profile_id == "incognito");
-        // NOTE O-browser12: `session.setUserAgent(browserGuestUserAgent(session.getUserAgent()))` and
-        // `applyBrowserGuestIdentityHeaders`: the engine reports its Chromium major (`hello`).
-        let chromium_major =
-            self.rpc("hello", serde_json::json!({}))?.get("chromiumMajor").and_then(serde_json::Value::as_u64);
-        let guest_identity = chromium_major.map(|major| guest_identity(major, node_platform()));
-        let result = self.rpc(
-            "create_page",
-            serde_json::json!({
-                "workspaceId": workspace_id,
-                "tabId": tab_id,
-                "profileId": profile_id,
-                "partition": partition,
-                "url": url,
-                "wait": wait,
-                // NOTE O-browser9: `applyBrowserGuestIdentityHeaders` gives `https://accounts.google.com`
-                // a current Firefox `User-Agent` and no client hints; the engine applies it.
-                "signInUserAgent": crate::core_helpers::browser_google_sign_in_user_agent(
-                    node_platform(),
-                    aiden_core::Clock::now_ms(&aiden_core::SystemClock::new()),
-                ),
-                "guestIdentity": guest_identity,
-            }),
-        )?;
-        serde_json::from_value(result).map_err(|e| BrowserEngineError::Protocol(e.to_string()))
     }
 }
 
@@ -1317,6 +1295,14 @@ impl BrowserEngine for SidecarBrowserEngine {
         }
         let result = self.rpc("navigate", params)?;
         serde_json::from_value(result).map_err(|e| BrowserEngineError::Protocol(e.to_string()))
+    }
+
+    fn answers_later(&self) -> bool {
+        true
+    }
+
+    fn begin_history(&self, tab_id: &str, step: BrowserHistoryStep) -> Result<HistoryAnswer, BrowserEngineError> {
+        self.send_history(tab_id, step)
     }
 
     fn reports_navigation_events(&self) -> bool {
@@ -1486,23 +1472,7 @@ impl BrowserEngine for SidecarBrowserEngine {
         modifiers: u32,
         click_count: i32,
     ) -> Result<(), BrowserEngineError> {
-        if !self.is_running() {
-            return Ok(());
-        }
-        let _ = self.rpc(
-            "input_mouse",
-            serde_json::json!({
-                "tabId": tab_id,
-                "kind": if kind == "leave" { "move" } else { kind },
-                "leave": kind == "leave",
-                "x": x,
-                "y": y,
-                "button": button,
-                "mods": modifiers,
-                "clicks": click_count,
-            }),
-        )?;
-        Ok(())
+        self.input_and_wait(tab_id, EngineInput::Mouse { kind, x, y, button, modifiers, clicks: click_count })
     }
 
     fn send_wheel(
@@ -1514,21 +1484,7 @@ impl BrowserEngine for SidecarBrowserEngine {
         delta_y: i32,
         modifiers: u32,
     ) -> Result<(), BrowserEngineError> {
-        if !self.is_running() {
-            return Ok(());
-        }
-        let _ = self.rpc(
-            "input_wheel",
-            serde_json::json!({
-                "tabId": tab_id,
-                "x": x,
-                "y": y,
-                "dx": delta_x,
-                "dy": delta_y,
-                "mods": modifiers,
-            }),
-        )?;
-        Ok(())
+        self.input_and_wait(tab_id, EngineInput::Wheel { x, y, dx: delta_x, dy: delta_y, modifiers })
     }
 
     fn send_key(
@@ -1539,23 +1495,11 @@ impl BrowserEngine for SidecarBrowserEngine {
         text: Option<&str>,
         modifiers: u32,
     ) -> Result<(), BrowserEngineError> {
-        if !self.is_running() {
-            return Ok(());
-        }
-        // Named keys (`Enter`, `ArrowLeft`, …) travel as `named`; printable keys as `text`.
-        let named = is_named_key(key);
-        let text = if named { None } else { text.or(Some(key)) };
-        let _ = self.rpc(
-            "input_key",
-            serde_json::json!({
-                "tabId": tab_id,
-                "down": kind != "up",
-                "text": text,
-                "named": named.then_some(key),
-                "mods": modifiers,
-            }),
-        )?;
-        Ok(())
+        self.input_and_wait(tab_id, EngineInput::Key { kind, key, text, modifiers })
+    }
+
+    fn post_input(&self, tab_id: &str, input: EngineInput<'_>) -> Result<(), BrowserEngineError> {
+        self.input_in_order(tab_id, input)
     }
 
     fn find(
@@ -2214,63 +2158,6 @@ impl BrowserService {
             presentation_chat_id,
         });
     }
-
-    /// The engine's popups, as `setWindowOpenHandler` routes them: an address `browserUrl` refuses
-    /// is dropped; with links set to open externally the host gets the URL for the system
-    /// browser; otherwise it opens as a new shown tab in the source tab's workspace and profile,
-    /// owned per `resolveBrowserPopupPresentation` (the source tab's owner, else the chat that
-    /// presented it). At the tab limit it loads in place. Deviation: Electron allows a
-    /// feature-bearing `new-window` (OAuth) as its own child window; the sidecar has no OS
-    /// windows, so it opens as a tab.
-    pub fn open_engine_popups(&self) -> Vec<BrowserPopupOutcome> {
-        let mut out = Vec::new();
-        for popup in self.engine().take_popups() {
-            if crate::core_helpers::browser_url(&popup.url).is_err() {
-                continue;
-            }
-            let source = {
-                let guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-                guard.workspaces.iter().find_map(|(ws_id, ws)| {
-                    ws.tabs.iter().find(|t| t.id == popup.tab_id).map(|t| {
-                        let presented_by =
-                            ws.selected_tab_by_chat.iter().find_map(|(cid, tid)| (tid == &t.id).then(|| cid.clone()));
-                        (ws_id.clone(), t.profile_id.clone(), t.presentation_chat_id.clone(), presented_by)
-                    })
-                })
-            };
-            let Some((workspace_id, profile_id, presentation_chat_id, presented_by)) = source else { continue };
-            if self.defaults().link_opening == crate::link_routing::BrowserLinkOpening::External {
-                out.push(BrowserPopupOutcome::External(popup.url));
-                continue;
-            }
-            let presentation = crate::chat_presentation::resolve_browser_popup_presentation(
-                presentation_chat_id.as_deref(),
-                presented_by.as_deref(),
-            );
-            match self.create_tab(
-                UserAction::explicit(),
-                &workspace_id,
-                Some(&popup.url),
-                Some(&profile_id),
-                presentation.presentation_chat_id.as_deref(),
-                true,
-            ) {
-                Ok(result) => {
-                    let tab_id = result.tab_id.unwrap_or_default();
-                    self.residency.popup_opened(&tab_id, &popup.tab_id, &popup.url);
-                    let show_chat = crate::chat_presentation::resolve_browser_show_chat_id(
-                        presentation.initiating_chat_id.as_deref(),
-                        presentation.presentation_chat_id.as_deref(),
-                    );
-                    self.emit_show(&workspace_id, &tab_id, show_chat.map(str::to_owned));
-                    out.push(BrowserPopupOutcome::Tab { workspace_id, tab_id });
-                }
-                Err(_) => drop(self.navigate_tab(&workspace_id, &popup.tab_id, &popup.url)),
-            }
-        }
-        out
-    }
-
     /// Take every pending show event (the window's `browserApi.onEvent` listener).
     pub fn take_show_events(&self) -> Vec<BrowserShowEvent> {
         std::mem::take(&mut *self.show_events.lock().unwrap_or_else(|e| e.into_inner()))
@@ -3263,183 +3150,6 @@ impl BrowserService {
             files.commit_consumer(workspace_id, tab_id, url);
         }
     }
-
-    /// Create a new browser tab (`action: "create"` or `"open_link"`).
-    /// Calls the real `BrowserEngine` when a URL is supplied or page creation is requested;
-    /// if the engine fails with `SidecarUnavailable`, still records the error on the returned error
-    /// (never fakes loaded page content!).
-    pub fn create_tab(
-        &self,
-        action: UserAction,
-        workspace_id: &str,
-        url: Option<&str>,
-        profile_id: Option<&str>,
-        chat_id: Option<&str>,
-        show: bool,
-    ) -> Result<BrowserCommandResult, BrowserEngineError> {
-        let (tab_id, resolved_profile, defaults) = {
-            let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-            let ws = guard.workspaces.entry(workspace_id.to_owned()).or_default();
-            if ws.tabs.len() >= MAX_BROWSER_TABS {
-                return Err(BrowserEngineError::CommandFailed(format!(
-                    "Close a browser tab before opening more than {MAX_BROWSER_TABS}."
-                )));
-            }
-            let seq = guard.next_tab_seq;
-            guard.next_tab_seq += 1;
-            // A Bot's tabs always use its own profile; no other workspace may open it
-            // (`botIdForBrowserWorkspace` in service.ts).
-            let bot_profile = crate::bot_workspaces::bot_id_for_browser_workspace(workspace_id)
-                .map(|bot_id| crate::bot_profile::bot_browser_profile_id(&bot_id))
-                .transpose()
-                .map_err(BrowserEngineError::CommandFailed)?;
-            let pid = if let Some(bot_profile) = bot_profile {
-                bot_profile
-            } else {
-                if profile_id.is_some_and(crate::bot_profile::is_bot_browser_profile_id) {
-                    return Err(BrowserEngineError::CommandFailed("This browser profile belongs to a Bot.".to_owned()));
-                }
-                let selected = profile_id
-                    .filter(|id| guard.profiles.iter().any(|p| p.id == *id))
-                    .map(str::to_owned)
-                    .unwrap_or_else(|| guard.defaults.profile_id.clone());
-                if crate::bot_profile::is_bot_browser_profile_id(&selected) {
-                    return Err(BrowserEngineError::CommandFailed("This browser profile belongs to a Bot.".to_owned()));
-                }
-                selected
-            };
-            self.deleting.refuse(&pid)?;
-            (format!("tab-{seq}"), pid, guard.defaults.clone())
-        };
-
-        // `browserUrl(url)`: the service refuses privileged schemes and embedded credentials and
-        // normalizes bare hosts before the engine sees the address.
-        let normalized =
-            url.map(crate::core_helpers::browser_url).transpose().map_err(BrowserEngineError::CommandFailed)?;
-        let preview = self.begin_preview_navigation(workspace_id, normalized.as_deref())?;
-        // NOTE O-browser8: `did-start-navigation` -> `tab.pendingNavigationUrl = url`.
-        if let Some(url) = normalized.as_deref() {
-            self.crash_recovery.navigation_started(&tab_id, url);
-        }
-        let create =
-            || self.engine().create_page(action, workspace_id, &tab_id, &resolved_profile, normalized.as_deref());
-        // `profileId === "incognito" ? this.privateSession.open(open) : open(...)`: a private tab
-        // waits for the last private close's cleanup and is refused if it failed.
-        let page_info = if resolved_profile == "incognito" {
-            let _runtime = self.private_runtime().and_then(crate::scheduling::PrivateRuntime::enter);
-            crate::scheduling::block_on(self.private_session().open(|_session| create()))
-                .map_err(BrowserEngineError::CommandFailed)??
-        } else {
-            create()?
-        };
-        let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-        if let Err(refused) = self.still_open_to(&guard, workspace_id, &resolved_profile) {
-            drop(guard);
-            drop(self.engine().close_page(&tab_id));
-            return Err(refused);
-        }
-        // `new BrowserBackgroundThrottling(view.webContents)`, then `this.hide(tab)` unless shown.
-        let throttling = self.tab_throttling(&tab_id);
-        crate::scheduling::lock(&self.throttling).insert(tab_id.clone(), throttling);
-        let mut visibility = vec![(tab_id.clone(), show)];
-        let ws = guard.workspaces.entry(workspace_id.to_owned()).or_default();
-        ws.revision += 1;
-        // NOTE O-browser14: `activateTab` on a shown create: a floating previous page hands its
-        // floating frame to the new tab (`plan.transferFloating`), so "New browser tab" in the
-        // floating frame opens the new page there.
-        let transfer_floating_from = show
-            .then(|| ws.active_tab_id.as_deref().and_then(|aid| ws.tabs.iter().find(|t| t.id == aid)))
-            .flatten()
-            .filter(|prev| prev.floating)
-            .and_then(|prev| {
-                let plan = plan_browser_tab_activation(&TabActivationParams {
-                    target: ActivationTarget { id: &tab_id, presentation_chat_id: chat_id },
-                    previous: Some(ActivationPrevious {
-                        id: &prev.id,
-                        visible: prev.visible == Some(true),
-                        floating: prev.floating,
-                        presentation_chat_id: prev.presentation_chat_id.as_deref(),
-                        presented_by_chat_id: ws
-                            .selected_tab_by_chat
-                            .iter()
-                            .find_map(|(cid, tid)| (tid == &prev.id).then_some(cid.as_str())),
-                    }),
-                    initiating_chat_id: chat_id,
-                    explicit_initiator: false,
-                    foreground_intent: ws.foreground_intent.as_ref(),
-                    preserve_foreground: false,
-                });
-                plan.transfer_floating.then(|| prev.id.clone())
-            });
-        if let Some(prev_id) = &transfer_floating_from
-            && let Some(prev) = ws.tabs.iter_mut().find(|t| &t.id == prev_id)
-        {
-            prev.floating = false;
-        }
-        if show {
-            for t in &mut ws.tabs {
-                if t.visible == Some(true) {
-                    visibility.push((t.id.clone(), false));
-                }
-                t.visible = Some(false);
-            }
-        }
-        let title = if page_info.title.trim().is_empty() {
-            if page_info.url.is_empty() || page_info.url == "about:blank" {
-                "New tab".to_owned()
-            } else {
-                page_info.url.clone()
-            }
-        } else {
-            page_info.title.clone()
-        };
-        let tab = BrowserTab {
-            presentation_chat_id: chat_id.map(str::to_owned),
-            selected_in_chat: chat_id.map(|_| true),
-            id: tab_id.clone(),
-            workspace_id: workspace_id.to_owned(),
-            profile_id: resolved_profile,
-            url: page_info.url.clone(),
-            title: title.clone(),
-            favicon: None,
-            loading: false,
-            can_go_back: page_info.can_go_back,
-            can_go_forward: page_info.can_go_forward,
-            error: None,
-            crashed: false,
-            audible: false,
-            muted: false,
-            viewport: defaults.viewport,
-            appearance: defaults.appearance,
-            zoom: defaults.zoom,
-            recording: false,
-            grabbing: Some(false),
-            agent_controlling: false,
-            floating: transfer_floating_from.is_some(),
-            picture_in_picture: Some(false),
-            visible: Some(show),
-            held_for_person: None,
-        };
-        ws.tabs.push(tab);
-        ws.active_tab_id = Some(tab_id.clone());
-        if let Some(cid) = chat_id {
-            ws.selected_tab_by_chat.insert(cid.to_owned(), tab_id.clone());
-        }
-        if !page_info.url.is_empty() && page_info.url != "about:blank" {
-            ws.history.retain(|h| h.url != page_info.url);
-            ws.history.insert(0, BrowserHistoryEntry { url: page_info.url.clone(), title, visited_at: 0 });
-            ws.history.truncate(200);
-        }
-        let state = self.build_state(&guard, workspace_id);
-        drop(guard);
-        self.commit_preview_consumer(workspace_id, &tab_id, &page_info.url);
-        if let Some(preview) = preview {
-            preview.release();
-        }
-        self.sync_engine_visibility(visibility);
-        Ok(BrowserCommandResult { state, tab_id: Some(tab_id), value: None })
-    }
-
     /// Select a tab (`action: "select"`).
     pub fn select_tab(
         &self,
@@ -3472,11 +3182,14 @@ impl BrowserService {
         self.crash_recovery.forget(tab_id);
         self.navigation.forget(tab_id);
         self.bot_tabs.lock().unwrap_or_else(|e| e.into_inner()).remove(tab_id);
+        let opening = self.residency.is_opening(tab_id);
         self.residency.forget(tab_id);
         if let Some(preview) = self.preview_navigations.lock().unwrap_or_else(|e| e.into_inner()).remove(tab_id) {
             preview.release();
         }
-        drop(self.engine().close_page(tab_id));
+        if !opening {
+            drop(self.engine().close_page(tab_id));
+        }
         // `browserFileService.releaseConsumer(tab.state.id)`: the last tab showing a preview
         // closes its listener.
         if let Some(files) = self.files.get() {
@@ -3491,15 +3204,11 @@ impl BrowserService {
         };
         let closed = ws.tabs.remove(pos);
         // The last private tab wipes the private session (`this.privateSession.clear()`).
-        let private_closed =
-            guard.profiles.iter().any(|p| p.id == closed.profile_id && p.kind == BrowserProfileKind::Incognito)
-                && !guard.workspaces.values().any(|w| w.tabs.iter().any(|t| t.profile_id == closed.profile_id));
-        if private_closed && closed.profile_id == "incognito" {
-            let runtime = self.private_runtime().and_then(crate::scheduling::PrivateRuntime::enter);
-            if runtime.is_some() {
-                self.private_session().clear();
-            }
-            drop(runtime);
+        self.clear_private_session_after(&guard, &closed.profile_id);
+        if opening {
+            // It may have got a page meanwhile. The window does not wait for an engine that is starting.
+            let (engine, tab_id) = (self.engine(), tab_id.to_owned());
+            std::thread::spawn(move || engine.close_page(&tab_id));
         }
         let ws = guard.workspaces.entry(workspace_id.to_owned()).or_default();
         ws.revision += 1;
@@ -3594,6 +3303,18 @@ impl BrowserService {
             let state = self.get_state(workspace_id);
             return Ok(BrowserCommandResult { state, tab_id: Some(tab_id.to_owned()), value: None });
         }
+        self.begin_history_step(workspace_id, tab_id, step);
+        let engine = self.engine();
+        let info = match step {
+            BrowserHistoryStep::Back => engine.go_back(tab_id)?,
+            BrowserHistoryStep::Forward => engine.go_forward(tab_id)?,
+            BrowserHistoryStep::Reload { ignore_cache } => engine.reload(tab_id, ignore_cache)?,
+        };
+        self.apply_page_info(workspace_id, tab_id, info)
+    }
+
+    /// What a history step ends on the tab before the engine takes it.
+    fn begin_history_step(&self, workspace_id: &str, tab_id: &str, step: BrowserHistoryStep) {
         self.note_navigation_start(workspace_id, tab_id);
         // NOTE O-browser10: the person's reload (and a history step's `did-start-navigation`)
         // cancels a scheduled crash recovery; reload also clears the crash (`case "reload"`).
@@ -3607,13 +3328,6 @@ impl BrowserService {
                 ws.revision += 1;
             }
         }
-        let engine = self.engine();
-        let info = match step {
-            BrowserHistoryStep::Back => engine.go_back(tab_id)?,
-            BrowserHistoryStep::Forward => engine.go_forward(tab_id)?,
-            BrowserHistoryStep::Reload { ignore_cache } => engine.reload(tab_id, ignore_cache)?,
-        };
-        self.apply_page_info(workspace_id, tab_id, info)
     }
 
     fn apply_page_info(
@@ -3715,7 +3429,9 @@ impl BrowserService {
         tab_id: &str,
         muted: bool,
     ) -> Result<BrowserCommandResult, BrowserEngineError> {
-        drop(self.engine().set_page_state(tab_id, None, None, None, Some(muted)));
+        if !self.residency.is_opening(tab_id) {
+            drop(self.engine().set_page_state(tab_id, None, None, None, Some(muted)));
+        }
         let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         let ws = guard.workspaces.entry(workspace_id.to_owned()).or_default();
         let Some(tab) = ws.tabs.iter_mut().find(|t| t.id == tab_id) else {
@@ -3850,6 +3566,10 @@ impl BrowserService {
                 ws.revision += 1;
             }
         }
+        if self.residency.is_opening(tab_id) {
+            // The page takes it as it opens.
+            return Ok(self.get_state(workspace_id));
+        }
         self.wake_tab(tab_id, true).map_err(|e| e.to_string())?;
         drop(self.engine().set_page_state(tab_id, Some(&viewport), None, None, None));
         // NOTE O-browser10: `fillMeasurements.store`: a fill viewport takes the page's measured CSS
@@ -3871,7 +3591,9 @@ impl BrowserService {
 
     /// Update a tab's zoom factor (`action: "zoom"`).
     pub fn set_zoom(&self, workspace_id: &str, tab_id: &str, zoom: f64) -> BrowserState {
-        drop(self.engine().set_page_state(tab_id, None, Some(zoom), None, None));
+        if !self.residency.is_opening(tab_id) {
+            drop(self.engine().set_page_state(tab_id, None, Some(zoom), None, None));
+        }
         let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         let ws = guard.workspaces.entry(workspace_id.to_owned()).or_default();
         if let Some(tab) = ws.tabs.iter_mut().find(|t| t.id == tab_id) {
@@ -3897,7 +3619,10 @@ impl BrowserService {
         // NOTE O-browser10: `case "stop"`: no recovery overrides the person's stop, the pending
         // navigation is dropped, and a crashed page says how to recover.
         self.crash_recovery.cancel(tab_id, true);
-        self.engine().stop_load(tab_id)?;
+        // A tab that has no page yet stops as soon as it gets one.
+        if !self.residency.stop_opening(tab_id) {
+            self.engine().stop_load(tab_id)?;
+        }
         let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         let ws = guard.workspaces.entry(workspace_id.to_owned()).or_default();
         if let Some(tab) = ws.tabs.iter_mut().find(|t| t.id == tab_id) {
@@ -3918,7 +3643,9 @@ impl BrowserService {
         tab_id: &str,
         appearance: BrowserAppearance,
     ) -> Result<BrowserCommandResult, BrowserEngineError> {
-        drop(self.engine().set_page_state(tab_id, None, None, Some(appearance), None));
+        if !self.residency.is_opening(tab_id) {
+            drop(self.engine().set_page_state(tab_id, None, None, Some(appearance), None));
+        }
         let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         let ws = guard.workspaces.entry(workspace_id.to_owned()).or_default();
         let Some(tab) = ws.tabs.iter_mut().find(|t| t.id == tab_id) else {
@@ -4236,6 +3963,10 @@ impl BrowserService {
                         if tab.url != url {
                             committed.push((tab.id.clone(), url.clone()));
                         }
+                        // The page names itself after it committed.
+                        if let Some(visit) = ws.history.first_mut().filter(|visit| visit.url == url) {
+                            visit.title.clone_from(&title);
+                        }
                         tab.url = url;
                         tab.title = title;
                         tab.loading = loading;
@@ -4463,6 +4194,13 @@ impl BrowserService {
                 self.navigation.committed(tab_id);
                 self.crash_recovery.committed(tab_id);
                 self.finish_preview_navigation(tab_id);
+                if let Some(url) = event.url.as_deref() {
+                    let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+                    let tab = guard.workspaces.get(workspace_id).and_then(|ws| ws.tabs.iter().find(|t| t.id == tab_id));
+                    if let Some(profile_id) = tab.map(|tab| tab.profile_id.clone()) {
+                        self.note_visit(&mut guard, workspace_id, &profile_id, url, url);
+                    }
+                }
                 self.with_tab_state(workspace_id, tab_id, |tab| {
                     let changed = tab.error.is_some() || tab.crashed;
                     tab.error = None;
@@ -4929,7 +4667,7 @@ impl BrowserService {
         if kind != "move" {
             self.note_human_input(tab_id);
         }
-        self.engine().send_mouse(tab_id, kind, x, y, button, modifiers, click_count)
+        self.engine().post_input(tab_id, EngineInput::Mouse { kind, x, y, button, modifiers, clicks: click_count })
     }
 
     /// Forward wheel scroll input to `tab_id`.
@@ -4943,7 +4681,7 @@ impl BrowserService {
         modifiers: u32,
     ) -> Result<(), BrowserEngineError> {
         self.note_human_input(tab_id);
-        self.engine().send_wheel(tab_id, x, y, delta_x, delta_y, modifiers)
+        self.engine().post_input(tab_id, EngineInput::Wheel { x, y, dx: delta_x, dy: delta_y, modifiers })
     }
 
     /// Forward keyboard input to `tab_id`.
@@ -4956,7 +4694,7 @@ impl BrowserService {
         modifiers: u32,
     ) -> Result<(), BrowserEngineError> {
         self.note_human_input(tab_id);
-        self.engine().send_key(tab_id, kind, key, text, modifiers)
+        self.engine().post_input(tab_id, EngineInput::Key { kind, key, text, modifiers })
     }
 
     /// Find text on `tab_id`.
