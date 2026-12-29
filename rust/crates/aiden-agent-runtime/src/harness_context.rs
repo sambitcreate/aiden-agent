@@ -465,6 +465,7 @@ pub fn project_next_context_usage(
         usage_anchor_index: anchor_index,
         compressible_history_messages,
         should_compact: should_compact_budget(context_tokens, limits.context_window, limits.reserve_tokens),
+        compacted: projected.iter().any(|message| matches!(message, AgentMessage::CompactionSummary(_))),
     }
 }
 

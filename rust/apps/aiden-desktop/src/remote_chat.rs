@@ -682,6 +682,7 @@ fn to_composer_pressure(p: RemoteContextPressure) -> ChatContextPressure {
         percent_of_window: p.percent_of_window,
         percent_of_usable_input: p.percent_of_usable_input,
         should_compact: p.should_compact,
+        compacted: None,
         message_tokens: p.message_tokens,
         static_tokens: p.static_tokens,
         provider_usage_tokens: None,

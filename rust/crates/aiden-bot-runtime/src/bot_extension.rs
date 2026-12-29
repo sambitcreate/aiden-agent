@@ -49,6 +49,7 @@ use crate::bot_call_decision::{BotCallDecision, BotCallFacts, decide_bot_call};
 use crate::bot_execution::{BotBeforeCompact, BotBeforeCompactHook};
 use crate::bot_handoffs::{BotRuleHandoffRequest, record_rule_handoff_entry};
 use crate::bot_input_entry::{BOT_MESSAGE_INPUT_KIND, BOT_ROUTINE_INPUT_KIND, BotMessageInputMetadata};
+use crate::bot_owner_request::{BotRunInputForJudge, owner_request_of};
 use crate::bot_tool_assembly::{
     BotAssemblyApproval, BotAssemblyCall, BotAssemblyEvidence, BotAssemblyPolicyDecision, BotAssemblyTurnContext,
     BotAsyncBool, BotPlanAdmit, BotPlanExecutionHooks, BotPlanPort, BotPlanStart, BotToolAssembly,
@@ -75,6 +76,9 @@ pub use crate::proactive::context_read::{
 use crate::tools::{
     BotLiveApproval, BotToolCall, BotToolCallCheck, BotToolCandidate, to_aiden, to_aiden_object, to_serde,
 };
+
+mod reply_language;
+use reply_language::ReplyLanguage;
 
 /// Extension name installed into a Bot harness's registry.
 pub const BOT_EXTENSION_NAME: &str = "aiden-bot";
@@ -1381,6 +1385,7 @@ struct Runtime {
     hook_client: Mutex<Option<(String, RuntimeHooks)>>,
     session_start: Mutex<String>,
     session_context: Mutex<Option<(String, String)>>,
+    reply_language: ReplyLanguage,
     stop_continuations: Mutex<VecDeque<(String, u32)>>,
     context_marks: Mutex<HashMap<String, ContextToolNamesMark>>,
     executed_approvals: Mutex<HashMap<String, ExecutedApproval>>,
@@ -2064,7 +2069,16 @@ impl Runtime {
         conversation: &DurableConversation,
         owner: &[RunInput],
     ) -> Result<Option<String>, String> {
-        use crate::bot_owner_request::{BotRunInputForJudge, owner_request_of};
+        Ok(self.input_words(conversation, owner)?.and_then(|inputs| owner_request_of(&inputs)))
+    }
+
+    /// The committed text of the inputs a run serves (`readRunInputEntries`), or `None` when any
+    /// can't be read.
+    fn input_words(
+        &self,
+        conversation: &DurableConversation,
+        owner: &[RunInput],
+    ) -> Result<Option<Vec<BotRunInputForJudge>>, String> {
         let mut inputs = Vec::with_capacity(owner.len());
         for input in owner {
             let Some(entry_id) = input.entry_id else { return Ok(None) };
@@ -2097,7 +2111,7 @@ impl Runtime {
                 text: texts.join("\n\n"),
             });
         }
-        Ok(owner_request_of(&inputs))
+        Ok(Some(inputs))
     }
 
     async fn policy_check(
@@ -3841,6 +3855,9 @@ impl Runtime {
             *lock(&self.admitted) = true;
         }
         self.start_session(&conversation, &request).await;
+        if let Ok(Some(inputs)) = self.input_words(&conversation, &owner) {
+            self.reply_language.heard(&inputs);
+        }
         let request_ids: Vec<Option<String>> = owner.iter().map(|input| input.request_id.clone()).collect();
         if self.config.spending.is_some() {
             self.record_assistant_responses(&conversation, &request_ids, &entries).await;
@@ -3931,6 +3948,11 @@ impl Runtime {
             } else {
                 *lock(&self.session_context) = None;
             }
+        }
+        if let Some(reminder) = self.reply_language.reminder(|| run_key_of(&conversation))
+            && let Some(latest) = messages.iter_mut().rfind(|message| message["role"] == "user")
+        {
+            *latest = with_appended_text(latest.take(), &reminder);
         }
         let final_owner = self.read_run_owner(&conversation, "request").await?.unwrap_or_default();
         let final_expired = self.expired(&final_owner);
@@ -4076,6 +4098,7 @@ impl BotExtensionRuntimeHandle {
 
 impl Runtime {
     async fn before_compact(&self, mut compaction: BotBeforeCompact) -> Option<String> {
+        self.reply_language.compacting(&compaction);
         let (reason, conversation) = (compaction.reason.as_str(), compaction.conversation.as_ref());
         if let Some(client) = self.hooks().await {
             let mut payload = HookPayload::new(HookEvent::PreCompact, "", "");
@@ -4169,6 +4192,7 @@ pub async fn install_bot_extension_runtime(
         hook_client: Mutex::new(None),
         session_start: Mutex::new("pending".to_owned()),
         session_context: Mutex::new(None),
+        reply_language: ReplyLanguage::default(),
         stop_continuations: Mutex::new(VecDeque::new()),
         context_marks: Mutex::new(HashMap::new()),
         executed_approvals: Mutex::new(HashMap::new()),

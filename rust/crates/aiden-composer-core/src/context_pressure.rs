@@ -111,6 +111,10 @@ pub struct ChatContextPressure {
     pub percent_of_usable_input: f64,
     /// Compaction triggers before the next request.
     pub should_compact: bool,
+    /// Whether the projected history already includes a compaction summary. A paired computer never
+    /// says so: the remote contract does not know the field.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub compacted: Option<bool>,
     /// Message tokens.
     pub message_tokens: f64,
     /// System prompt and tool schema tokens.
@@ -279,6 +283,10 @@ pub fn parse_chat_context_pressure(value: &Value) -> Option<ChatContextPressure>
         percent_of_window: safe_non_negative(candidate.get("percentOfWindow"))?,
         percent_of_usable_input: safe_non_negative(candidate.get("percentOfUsableInput"))?,
         should_compact: candidate.get("shouldCompact")?.as_bool()?,
+        compacted: match candidate.get("compacted") {
+            None => None,
+            Some(value) => Some(value.as_bool()?),
+        },
         message_tokens: safe_non_negative(candidate.get("messageTokens"))?,
         static_tokens,
         provider_usage_tokens: optional_non_negative(candidate, "providerUsageTokens").ok()?,

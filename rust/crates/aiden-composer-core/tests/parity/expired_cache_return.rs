@@ -27,6 +27,7 @@ fn pressure() -> ChatContextPressure {
         percent_of_window: 14.0,
         percent_of_usable_input: 15.0,
         should_compact: false,
+        compacted: None,
         message_tokens: 120_000.0,
         static_tokens: 20_000.0,
         provider_usage_tokens: None,

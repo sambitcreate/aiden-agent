@@ -169,8 +169,10 @@ expired, so the next message resends ~Nk tokens.", "Compact first?", "Dismiss co
 labels, "The agent can't read or change this folder."), drag hint sr text.
 
 Context meter (`context-meter.tsx:50-62, 108-150`): "Aiden will compact context before the next request.",
-"Compacting context…", "Context compacted.", "Approaching the limit. Aiden compacts before a request would
-cross it.", "Context healthy. No compaction needed before the next request.", "Context usage, N percent",
+"Compacting context…", "Approaching the limit. Aiden compacts before a request would cross it.",
+"Context compacted." (since v0.75.0 for as long as the chat goes on from a summary, after every warning, and
+with "For a new task, start a new chat so Aiden starts clean instead of from a summary." behind it and behind
+"Approaching the limit."), "Context healthy. No compaction needed before the next request.", "Context usage, N percent",
 "Projected context for the next request", "1% per tile", "~X of Y usable", row terms, "View context details".
 
 Thinking control: "Off", "Low", "Med", "High", "XHigh", "Max", "Hide", "{Provider} thinking level",
