@@ -1377,16 +1377,68 @@ test("desktop E2E and unit work are sharded with independent Apple and iOS check
     jobs.unit.strategy.matrix.lane,
     readRegistry().lanes.map((lane) => lane.name),
   );
-  // Pull requests keep one lane on the scarce macOS runners; main runs them all there.
+  // Only the macos lane runs on scarce macOS runners (both on PRs and main);
+  // validateRegistry() enforces zero Darwin-divergent tests outside macos.
   assert.deepEqual(
     jobs.unit.strategy.matrix.include
       .filter((entry) => entry.runner.startsWith("macos-"))
       .map((entry) => entry.lane),
     ["macos"],
   );
+  assert.equal(jobs.unit["runs-on"], "${{ matrix.runner }}");
+  const releaseJobs = parse(await readFile(releaseWorkflowUrl, "utf8")).jobs;
+  assert.deepEqual(
+    releaseJobs.unit.strategy.matrix.include.map((entry) => entry.lane),
+    readRegistry().lanes.map((lane) => lane.name),
+  );
+  assert.deepEqual(
+    releaseJobs.unit.strategy.matrix.include
+      .filter((entry) => entry.runner.startsWith("macos-"))
+      .map((entry) => entry.lane),
+    ["macos"],
+  );
+  const releaseRunner = releaseJobs.unit.steps.find((step) =>
+    step.run?.includes("scripts/run-ci-tests.mjs"),
+  );
   assert.equal(
-    jobs.unit["runs-on"],
-    "${{ github.event_name == 'pull_request' && matrix.runner || 'macos-26' }}",
+    releaseRunner?.run,
+    "node scripts/run-ci-tests.mjs --lane ${{ matrix.lane }} --parallel --summary",
+  );
+  const nightlyDoc = parse(
+    await readFile(new URL("../.github/workflows/unit-macos-nightly.yml", import.meta.url), "utf8"),
+  );
+  assert.ok(
+    Array.isArray(nightlyDoc.on?.schedule) && nightlyDoc.on.schedule.length > 0,
+    "unit-macos-nightly.yml must run on a daily schedule",
+  );
+  assert.ok(
+    Object.prototype.hasOwnProperty.call(nightlyDoc.on ?? {}, "workflow_dispatch"),
+    "unit-macos-nightly.yml must allow manual workflow_dispatch",
+  );
+  const nightlyUnit = nightlyDoc.jobs.unit;
+  assert.equal(nightlyUnit["runs-on"], "macos-26");
+  assert.equal(
+    nightlyUnit["continue-on-error"],
+    undefined,
+    "unit-macos-nightly.yml must fail red on Mac-only unit regressions",
+  );
+  assert.equal(nightlyUnit.strategy["fail-fast"], false);
+  assert.deepEqual(
+    nightlyUnit.strategy.matrix.lane,
+    readRegistry().lanes.map((lane) => lane.name),
+  );
+  const nightlyCheckout = nightlyUnit.steps.find((step) =>
+    step.uses?.startsWith("actions/checkout@"),
+  );
+  assert.equal(nightlyCheckout?.with?.["fetch-depth"], 0);
+  assert.equal(nightlyCheckout?.with?.filter, "blob:none");
+  assert.equal(nightlyCheckout?.with?.["persist-credentials"], false);
+  const nightlyRunner = nightlyUnit.steps.find((step) =>
+    step.run?.includes("scripts/run-ci-tests.mjs"),
+  );
+  assert.equal(
+    nightlyRunner?.run,
+    "node scripts/run-ci-tests.mjs --lane ${{ matrix.lane }} --parallel --summary",
   );
   const playwrightCache = jobs.unit.steps.find((step) => step.id === "playwright-cache");
   assert.equal(playwrightCache.if, "${{ matrix.chromium == true }}");
@@ -1425,7 +1477,10 @@ test("desktop E2E and unit work are sharded with independent Apple and iOS check
     browserLanes.toSorted(),
   );
   const runner = jobs.unit.steps.find((step) => step.run?.includes("scripts/run-ci-tests.mjs"));
-  assert.equal(runner.run, "node scripts/run-ci-tests.mjs --lane ${{ matrix.lane }} --summary");
+  assert.equal(
+    runner.run,
+    "node scripts/run-ci-tests.mjs --lane ${{ matrix.lane }} --parallel --summary",
+  );
   assert.equal(
     runner.env.AIDEN_CI_TEST_SELECTION,
     "${{ runner.temp }}/ci-test-selection/ci-test-selection.json",
@@ -1861,7 +1916,7 @@ test("every darwin-divergent E2E spec appears in map.macos or map.hostOnly", () 
   );
 });
 
-test("core-git, runtime-subagents, and renderer-other hold zero unallowlisted Darwin-divergent unit tests", () => {
+test("all non-macos unit lanes hold zero unallowlisted Darwin-divergent unit tests", () => {
   const registry = readRegistry();
   const allowlist = new Set(
     (registry.darwinDivergentUnitAllowlist ?? []).map((entry) => entry.file),
@@ -4397,6 +4452,7 @@ test("workflows pin actions to 40-char SHAs, resolve dependencies, and configure
     "release.yml:macos-e2e-diagnostics",
     "release.yml:release",
     "release.yml:unit",
+    "unit-macos-nightly.yml:unit",
   ]);
   assert.deepEqual(packagingJobs.toSorted(), [
     "ci.yml:linux",
@@ -4408,6 +4464,7 @@ test("workflows pin actions to 40-char SHAs, resolve dependencies, and configure
   const ciJobs = parsed.get("ci.yml").doc.jobs;
   const releaseJobs = parsed.get("release.yml").doc.jobs;
   const linuxInstallerJobs = parsed.get("linux-installers.yml").doc.jobs;
+  const nightlyUnitJobs = parsed.get("unit-macos-nightly.yml").doc.jobs;
 
   // Sharded E2E jobs rely on upstream build/linux-build to populate Electron caches and stay restore-only.
   for (const jobName of ["e2e", "linux-e2e"]) {
@@ -4463,10 +4520,18 @@ test("workflows pin actions to 40-char SHAs, resolve dependencies, and configure
     );
   }
 
-  // Playwright Chromium cache and ldd-guarded deps in release.yml unit as well as ci.yml unit.
-  const releasePlaywright = releaseJobs.unit.steps.find((step) => step.id === "playwright-cache");
-  assert.equal(releasePlaywright?.uses, CACHE_ACTION);
-  assert.ok(String(releasePlaywright?.with?.path ?? "").includes("~/Library/Caches/ms-playwright"));
+  // Playwright Chromium cache in release.yml unit and unit-macos-nightly.yml unit, plus ldd-guarded deps on Linux.
+  for (const [label, job] of [
+    ["release-unit", releaseJobs.unit],
+    ["unit-macos-nightly", nightlyUnitJobs.unit],
+  ]) {
+    const playwrightCache = job.steps.find((step) => step.id === "playwright-cache");
+    assert.equal(playwrightCache?.uses, CACHE_ACTION, label);
+    assert.ok(
+      String(playwrightCache?.with?.path ?? "").includes("~/Library/Caches/ms-playwright"),
+      label,
+    );
+  }
   const releasePlaywrightDeps = releaseJobs.unit.steps.find(
     (step) => step.name === "Install Playwright Chromium system dependencies",
   );
@@ -4475,8 +4540,9 @@ test("workflows pin actions to 40-char SHAs, resolve dependencies, and configure
     /ldd "\$chrome_bin" \| grep -q '=> not found'/u,
   );
 
-  // Cargo caches across all 9 Rust job instances, isolating fedora:44 keys from ubuntu-24.04.
+  // Cargo caches across all Rust job instances, isolating fedora:44 keys from ubuntu-24.04.
   assert.ok(hasCachePath(ciJobs.unit, "build/computer-use-broker-test"));
+  assert.ok(hasCachePath(nightlyUnitJobs.unit, "build/computer-use-broker-test"));
   assert.ok(hasCachePath(ciJobs.linux, "native/linux-managed-payload/target"));
   assert.ok(hasCachePath(ciJobs["linux-rpm"], "native/linux-managed-payload/target"));
   assert.ok(hasCachePath(linuxInstallerJobs.build, "native/linux-managed-payload/target"));
@@ -4500,12 +4566,13 @@ test("workflows pin actions to 40-char SHAs, resolve dependencies, and configure
   assert.ok(hasCachePath(ciJobs.static, ".eslintcache"));
   assert.ok(hasCachePath(ciJobs.static, "build/rust-static-check"));
 
-  // CLI npm lockfile caching across server-bundle.yml, ci.yml static, ci.yml unit, and release.yml unit.
+  // CLI npm lockfile caching across server-bundle.yml, ci.yml static, ci.yml unit, release.yml unit, and unit-macos-nightly.yml unit.
   for (const [label, job] of [
     ["server-bundle", parsed.get("server-bundle.yml").doc.jobs.bundle],
     ["ci-static", ciJobs.static],
     ["ci-unit", ciJobs.unit],
     ["release-unit", releaseJobs.unit],
+    ["unit-macos-nightly", nightlyUnitJobs.unit],
   ]) {
     const setupNode = job.steps.find((step) => step.uses?.startsWith("actions/setup-node@"));
     assert.match(

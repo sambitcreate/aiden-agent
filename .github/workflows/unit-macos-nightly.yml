@@ -1,0 +1,87 @@
+name: Nightly macOS unit tests
+
+on:
+  schedule:
+    # Daily at 09:00 UTC (staggered 1 hour from Xcode 27 nightly to avoid macOS slot contention).
+    - cron: "0 9 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: unit-macos-nightly-${{ github.run_id }}
+  cancel-in-progress: false
+
+jobs:
+  unit:
+    name: Desktop macOS nightly tests (${{ matrix.lane }})
+    runs-on: macos-26
+    timeout-minutes: 35
+    strategy:
+      fail-fast: false
+      matrix:
+        lane:
+          [
+            core-git,
+            runtime-subagents,
+            runtime-bots,
+            renderer-components,
+            renderer-ui,
+            renderer-other,
+            cli-unit,
+            macos,
+          ]
+        include:
+          - lane: core-git
+            chromium: true
+          - lane: macos
+            chromium: true
+    steps:
+      - name: Check out source
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          fetch-depth: 0
+          filter: blob:none
+          persist-credentials: false
+      - name: Use Node.js 22
+        uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+        with:
+          node-version: 22.23.4
+          cache: npm
+          cache-dependency-path: |
+            package-lock.json
+            packages/cli/package-lock.json
+      - name: Restore Cargo cache
+        if: ${{ matrix.lane == 'macos' }}
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            build/computer-use-broker-test
+          key: cargo-computer-use-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('native/computer-use-broker/rust-toolchain.toml', 'native/computer-use-broker/Cargo.lock') }}
+          restore-keys: |
+            cargo-computer-use-${{ runner.os }}-${{ runner.arch }}-
+      - name: Restore Electron binary cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: ~/Library/Caches/electron
+          key: electron-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('package-lock.json') }}
+      - name: Install locked dependencies
+        run: npm ci
+      - name: Restore Playwright Chromium cache
+        id: playwright-cache
+        if: ${{ matrix.chromium == true }}
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: ~/Library/Caches/ms-playwright
+          key: playwright-chromium-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('package-lock.json') }}
+      - name: Install Playwright Chromium for containment
+        if: ${{ matrix.chromium == true && steps.playwright-cache.outputs.cache-hit != 'true' }}
+        run: npx playwright install --with-deps chromium
+      - name: Run assigned regression tests and prerequisites
+        env:
+          AIDEN_SKIP_VIRTUALIZED_LAUNCH_CONSTRAINT_TESTS: "1"
+        run: node scripts/run-ci-tests.mjs --lane ${{ matrix.lane }} --parallel --summary
