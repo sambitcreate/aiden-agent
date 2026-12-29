@@ -380,6 +380,14 @@ Chromium's `Storage.clearDataForOrigin` (origin `*`; cookies, local storage, Ind
 runs, and removes the profile's folder while it is stopped. Emptying a cache on a busy disk can outlast the
 engine's 10 s for one command, so the host asks again for up to a minute, on its own thread.
 
+**The window never waits for a page.** Electron's `loadURL`, `goBack`, `reload` and `sendInputEvent` return at
+once. The Rust engine is another process that takes one request at a time, so the window opens a tab with
+`BrowserService::open_tab` (the tab is there at once, loading, and a thread opens its page), walks its history with
+`step_tab`, and posts the pointer and keys with `BrowserEngine::post_input`; title, address and errors come with the
+page's events. Everything goes down one pipe in the order it was made. Only an agent's `create_tab` waits until the
+page loaded, and it waits in the client (`engine/page_loads.rs`), so the engine answers other tabs meanwhile. The
+launcher's recent pages follow main's `did-navigate` rule: no private tabs, no local previews, the newest ten.
+
 ### 3.3 Key types
 
 ```rust

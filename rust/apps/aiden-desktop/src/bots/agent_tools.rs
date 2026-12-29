@@ -39,6 +39,7 @@ use aiden_bots::skills::{BotSkillProposalService, execute_propose_skill_tool, pr
 use aiden_bots::workspace_chats::tool::{BotWorkspaceChatsCall, BotWorkspaceChatsDeps, BotWorkspaceChatsTool};
 use aiden_json::Object;
 use aiden_pi_ai::types::Content;
+use aiden_tools::foreground::ReadScope;
 use serde_json::{Value, json};
 
 fn entry_appender(call: &BotToolCall) -> impl Fn(&str, Value) -> Result<(), String> + Send + Sync + Clone + 'static {
@@ -244,7 +245,9 @@ pub fn share_image_candidate(authority: &BotRuntimeEffectiveAuthority) -> BotToo
         device: authority.managed_home.incarnation.device.clone(),
         inode: authority.managed_home.incarnation.inode.clone(),
     };
+    let reads = ReadScope::owned_by(format!("bot:{}", authority.bot_id));
     let options = move |share| BotShareImageToolOptions {
+        reads: reads.clone(),
         workspace_root: root.clone(),
         expected_workspace_identity: Some(identity.clone()),
         share,

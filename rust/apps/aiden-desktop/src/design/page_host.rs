@@ -15,7 +15,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use aiden_browser::design_page::{BRIDGE_NONCE_PLACEHOLDER, DesignPage, DesignPageKind, DesignPageMessage};
-use aiden_browser::engine::{BrowserEngine, BrowserEngineError};
+use aiden_browser::engine::{BrowserEngine, BrowserEngineError, EngineInput};
 use aiden_design_canvas::app_frames::app_bridge_source::app_bridge_injection;
 use aiden_design_core::app_frame_events::DesignAppFrameEvent;
 use aiden_feature_design_mode::canvas_shell::design_canvas_state::DesignCanvasShell;
@@ -447,7 +447,17 @@ impl DesignPageHost {
         let (tab, (width, height, _)) = (page.tab_id.clone(), page.size);
         match input {
             PageInput::Move { x, y } => self.on_engine(move |engine| {
-                drop(engine.send_mouse(&tab, "move", x * width, y * height, "left", 0, 0));
+                drop(engine.post_input(
+                    &tab,
+                    EngineInput::Mouse {
+                        kind: "move",
+                        x: x * width,
+                        y: y * height,
+                        button: "left",
+                        modifiers: 0,
+                        clicks: 0,
+                    },
+                ));
             }),
             PageInput::Press { phase, x, y, clicks } => {
                 let kind = match phase {
@@ -457,12 +467,18 @@ impl DesignPageHost {
                 };
                 let clicks = clicks.clamp(1, 3) as i32;
                 self.on_engine(move |engine| {
-                    drop(engine.send_mouse(&tab, kind, x * width, y * height, "left", 0, clicks));
+                    drop(engine.post_input(
+                        &tab,
+                        EngineInput::Mouse { kind, x: x * width, y: y * height, button: "left", modifiers: 0, clicks },
+                    ));
                 });
             }
             PageInput::Wheel { x, y, dx, dy, mods } => self.on_engine(move |engine| {
                 let (dx, dy) = (dx.round() as i32, dy.round() as i32);
-                drop(engine.send_wheel(&tab, x * width, y * height, dx, dy, modifier_bits(mods)));
+                drop(engine.post_input(
+                    &tab,
+                    EngineInput::Wheel { x: x * width, y: y * height, dx, dy, modifiers: modifier_bits(mods) },
+                ));
             }),
             PageInput::Key { key, mods, down } => {
                 let (name, text) = key_name_and_text(&key);
@@ -470,7 +486,10 @@ impl DesignPageHost {
                 let text = text.filter(|_| down && !(mods.cmd || mods.ctrl));
                 self.on_engine(move |engine| {
                     let kind = if down { "down" } else { "up" };
-                    drop(engine.send_key(&tab, kind, &name, text.as_deref(), modifier_bits(mods)));
+                    drop(engine.post_input(
+                        &tab,
+                        EngineInput::Key { kind, key: &name, text: text.as_deref(), modifiers: modifier_bits(mods) },
+                    ));
                 });
             }
         }

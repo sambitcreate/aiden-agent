@@ -1,0 +1,70 @@
+//! Rust-only: a Bot's page that goes back or opens another one shows it without the person doing
+//! anything more. Main publishes `did-navigate` for every workspace (`main/services/browser/service.ts`
+//! 1055-1090); here the window has to look, because the engine's process cannot wake it.
+
+use aiden_browser::bot_workspaces::bot_id_for_browser_workspace;
+use aiden_browser::engine::UserAction;
+use aiden_core::Platform;
+use aiden_e2e::AppHarness;
+
+use super::{launch_with, open_chat, open_panel};
+use crate::browser_window_free::Held;
+
+/// Planner's Browser view on a page that has loaded, which the panel shows.
+fn planner(bot_id: &str) -> (AppHarness, Held) {
+    let mut app = launch_with(Platform::MacOs, bot_id);
+    let engine = Held::install(&mut app);
+    engine.let_go("create");
+    open_chat(&mut app);
+    // Opening the panel asks which browser is Planner's.
+    open_panel(&mut app);
+    let workspace_of = |a: &AppHarness| a.state().bots_ui.browser_tab.workspace_id.clone();
+    app.wait_until("Planner's browser", |a| bot_id_for_browser_workspace(&workspace_of(a)).is_some());
+    let workspace = workspace_of(&app);
+    let address = Some("http://127.0.0.1:9/slow");
+    let browser = &app.state().services.browser;
+    browser.open_tab(UserAction::explicit(), &workspace, address, None, None, true).expect("a page");
+    app.wait_until("Planner's browser in Activity", |a| a.button("Planner’s browser").is_some());
+    app.click_button("Planner’s browser");
+    app.wait_until("the page", |a| shows(a, "Slow page"));
+    assert!(app.state().browser.strip_state.is_none(), "the person has no page of their own");
+    (app, engine)
+}
+
+fn shows(app: &AppHarness, title: &str) -> bool {
+    let tabs = &app.state().bots_ui.browser_tab.tabs;
+    app.state().bots_ui.panel_tab == "browser" && tabs.last().is_some_and(|tab| tab.title == title && !tab.loading)
+}
+
+/// Every look at the browser asks for the next one, so no input is needed for what the page does.
+#[track_caller]
+fn looks_again_by_itself(app: &mut AppHarness) {
+    let mut asked = String::new();
+    app.h.update(|s, tx| {
+        s.browser_live_tick(tx);
+        asked = format!("{tx:?}");
+    });
+    let wakes = asked.split_once("wakes: [").and_then(|(_, rest)| rest.split_once(']')).expect("the wakes asked for").0;
+    assert!(wakes.contains("100ms"), "the wakes asked for: {wakes:?}");
+}
+
+#[test]
+fn back_in_a_bots_browser_shows_the_page_it_went_to() {
+    let (mut app, engine) = planner("bot-planner-goes-back");
+    app.click_key("bp-nav-back");
+    app.wait_until("the engine to hold the step", |_| engine.holds("back"));
+    looks_again_by_itself(&mut app);
+    engine.let_go("back");
+    app.wait_until("the page before", |a| shows(a, "Page before"));
+    let page = app.state().bots_ui.browser_tab.tabs[0].clone();
+    assert_eq!(page.url, "http://127.0.0.1:9/before");
+    assert!(page.can_go_back && !page.can_go_forward);
+}
+
+#[test]
+fn a_page_a_bots_page_opens_finishes_loading() {
+    let (mut app, _engine) = planner("bot-planner-opens");
+    app.click_key("bp-nav-reload");
+    app.wait_until("the page it opened", |a| shows(a, "Opened page"));
+    assert_eq!(app.state().bots_ui.browser_tab.tabs.len(), 2);
+}

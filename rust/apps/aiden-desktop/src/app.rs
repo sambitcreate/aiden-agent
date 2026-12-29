@@ -1784,6 +1784,9 @@ impl App {
         crate::hosts::approval_rules::follow(&app);
         app.reconcile_mcp_credential_cleanup();
         app.workspace_changes.runtime.chat_application.set(app.chat_application());
+        app.services
+            .artifacts
+            .set_workspace_operations(crate::environment_ui::operations::WorkspaceOperations::of(&app));
         crate::workspaces::prepare_no_workspace_chats(&app);
         app.reload_workspaces();
         // main/index.ts: recover staged artifacts, then the one-time legacy empty-chat cleanup,

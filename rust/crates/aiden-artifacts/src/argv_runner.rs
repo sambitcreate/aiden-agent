@@ -138,6 +138,16 @@ fn kill_pgid(pid: u32) {
     }
 }
 
+/// Kills the commands of a plan that is dropped before it ended, as when its runtime goes away.
+struct KillLeftBehind(Arc<Mutex<Vec<u32>>>);
+
+impl Drop for KillLeftBehind {
+    fn drop(&mut self) {
+        let left = std::mem::take(&mut *self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner));
+        left.into_iter().for_each(kill_pgid);
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Target {
     Out,
@@ -211,6 +221,7 @@ async fn run_argv_plan_inner(options: ArgvPlanOptions, allow_abs_argv0: bool) ->
     let stopped = Arc::new(AtomicBool::new(false));
     let background_stopped = Arc::new(AtomicBool::new(false));
     let active_pids = Arc::new(Mutex::new(Vec::<u32>::new()));
+    let _left_behind = KillLeftBehind(Arc::clone(&active_pids));
     let stop_notify = Arc::new(tokio::sync::Notify::new());
 
     let stop_all = {

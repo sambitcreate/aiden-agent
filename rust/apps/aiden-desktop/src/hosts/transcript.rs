@@ -1,12 +1,15 @@
 //! `TranscriptSource`, `TranscriptActions`, `TranscriptClock` and `TranscriptHost`: the
 //! transcript's read-only snapshot, its effects and the provider-failure card actions.
 
+use std::sync::Arc;
+
 use aiden_feature_bots_pages::transcript_rows::BotTranscriptRow;
 use aiden_feature_transcript::mcp_app_frame::{McpAppCalls, McpAppChat, McpAppEnvironment};
 use aiden_feature_transcript::{
     TranscriptActions, TranscriptClock, TranscriptHost, TranscriptSnapshot, TranscriptSource, TranscriptUi,
 };
 use aiden_markdown::MarkdownTheme;
+use aiden_protocol::ChatMessage;
 use aiden_shared::provider_failure::ProviderFailureAction;
 use aiden_shell_core::route::Route;
 use aiden_transcript_core::effects::TranscriptEffect;
@@ -711,6 +714,21 @@ impl App {
         self.project_chat_context_inner(chat_id, now_ms, true)
     }
 
+    /// The messages the next request of a shortened chat starts from, and the visible ones that came
+    /// after they were read. `None` while the visible messages are the context.
+    fn compacted_history(&self, chat_id: &str) -> Option<(Arc<Vec<aiden_agent_core::AgentMessage>>, &[ChatMessage])> {
+        let context = self.chat_compacted_context(chat_id)?;
+        let visible = self.transcript.messages.as_slice();
+        let read = context.through.as_deref().and_then(|id| visible.iter().rposition(|message| message.id == id));
+        match read {
+            Some(at) => Some((context.messages, &visible[at + 1..])),
+            // A go-back took the last message away: a running reply starts from what is shown, and
+            // otherwise the journal is about to be read again.
+            None if self.turns.live.contains_key(chat_id) => None,
+            None => Some((context.messages, &[])),
+        }
+    }
+
     fn project_chat_context_inner(
         &self,
         chat_id: &str,
@@ -853,13 +871,23 @@ impl App {
         };
         let draft = with_draft.then_some(self.composer.edit.text.as_str()).filter(|s| !s.trim().is_empty());
         let saved_source = self.active_opened_source(chat_id);
+        let compacted = self.compacted_history(chat_id);
         let pressure = if let Some(saved) = saved_source.as_ref()
-            && let Some(hit) = self.priced_context_fast(saved, streaming, draft, &options, now_ms as f64)
-        {
+            && let Some(hit) = self.priced_context_fast(
+                saved,
+                streaming,
+                draft,
+                compacted.as_ref().map(|(context, _)| Arc::downgrade(context)).as_ref(),
+                &options,
+                now_ms as f64,
+            ) {
             hit
         } else {
-            let mut messages = Vec::with_capacity(self.transcript.messages.len() + 2);
-            for m in &self.transcript.messages {
+            let (mut messages, unread) = match &compacted {
+                Some((context, unread)) => (context.as_ref().clone(), *unread),
+                None => (Vec::with_capacity(self.transcript.messages.len() + 2), self.transcript.messages.as_slice()),
+            };
+            for m in unread {
                 if m.hook_blocked.is_some() {
                     continue;
                 }
@@ -889,6 +917,7 @@ impl App {
                 saved,
                 streaming: streaming.map(str::to_owned),
                 draft: draft.map(str::to_owned),
+                compacted: compacted.as_ref().map(|(context, _)| Arc::downgrade(context)),
             });
             self.priced_context_with_key(messages, options, now_ms as f64, fast_key)
         };
@@ -956,6 +985,7 @@ fn to_composer_pressure(
         percent_of_window: p.percent_of_window,
         percent_of_usable_input: p.percent_of_usable_input,
         should_compact: p.should_compact,
+        compacted: p.compacted,
         message_tokens: p.message_tokens,
         static_tokens: p.static_tokens,
         provider_usage_tokens: p.provider_usage_tokens,

@@ -334,7 +334,13 @@ fn workspace_search_and_read_tools_exclude_credential_paths_from_model_visible_r
     fs::create_dir(root.join("deceptive")).unwrap();
     fs::write(root.join("deceptive/.github"), "DECEPTIVE_DIRECTORY_SECRET\n").unwrap();
 
-    let tools = build_subagent_coding_tools(&root, ALL_SUBAGENT, SubagentCodingObserver::default()).unwrap();
+    let tools = build_subagent_coding_tools(
+        &root,
+        ALL_SUBAGENT,
+        SubagentCodingObserver::default(),
+        aiden_tools::foreground::ReadScope::default(),
+    )
+    .unwrap();
 
     let mut protected_reads: Vec<String> = vec![
         ".env",
@@ -520,8 +526,13 @@ fn workspace_search_and_read_tools_exclude_credential_paths_from_model_visible_r
 #[test]
 fn subagent_filesystem_failures_never_expose_the_canonical_workspace_path() {
     let (_dir, root) = temp_root();
-    let tools =
-        build_subagent_coding_tools(&root, &[SubagentToolName::ReadFile], SubagentCodingObserver::default()).unwrap();
+    let tools = build_subagent_coding_tools(
+        &root,
+        &[SubagentToolName::ReadFile],
+        SubagentCodingObserver::default(),
+        aiden_tools::foreground::ReadScope::default(),
+    )
+    .unwrap();
     let err = run(&tools, "read_file", json!({ "path": "missing.txt" })).unwrap_err();
     assert_eq!(err.message, "The requested workspace operation could not be completed safely.");
     assert!(!err.message.contains(root.to_str().unwrap()));
@@ -545,7 +556,13 @@ fn all_subagent_filesystem_tools_preserve_javascript_escaped_source_and_paths() 
     )
     .unwrap();
 
-    let tools = build_subagent_coding_tools(&root, ALL_SUBAGENT, SubagentCodingObserver::default()).unwrap();
+    let tools = build_subagent_coding_tools(
+        &root,
+        ALL_SUBAGENT,
+        SubagentCodingObserver::default(),
+        aiden_tools::foreground::ReadScope::default(),
+    )
+    .unwrap();
     assert!(run(&tools, "read_file", json!({ "path": "encoded-content.txt" })).is_ok());
     for name in [escaped_secret_name, escaped_path_name.as_str()] {
         assert!(run(&tools, "read_file", json!({ "path": name })).is_ok(), "{name}");
@@ -597,7 +614,13 @@ fn all_subagent_filesystem_tools_preserve_named_control_source_and_filenames() {
         fs::write(root.join(name), "ordinary fabricated filename content\n").unwrap();
     }
 
-    let tools = build_subagent_coding_tools(&root, ALL_SUBAGENT, SubagentCodingObserver::default()).unwrap();
+    let tools = build_subagent_coding_tools(
+        &root,
+        ALL_SUBAGENT,
+        SubagentCodingObserver::default(),
+        aiden_tools::foreground::ReadScope::default(),
+    )
+    .unwrap();
     assert!(run(&tools, "read_file", json!({ "path": "encoded-content.txt" })).is_ok());
     for name in &unsafe_names {
         assert!(run(&tools, "read_file", json!({ "path": name })).is_ok(), "{name}");
@@ -675,7 +698,13 @@ fn all_subagent_filesystem_tools_preserve_irregularly_wrapped_reversible_encodin
         fs::write(root.join(name), "ordinary fabricated filename content\n").unwrap();
     }
 
-    let tools = build_subagent_coding_tools(&root, ALL_SUBAGENT, SubagentCodingObserver::default()).unwrap();
+    let tools = build_subagent_coding_tools(
+        &root,
+        ALL_SUBAGENT,
+        SubagentCodingObserver::default(),
+        aiden_tools::foreground::ReadScope::default(),
+    )
+    .unwrap();
     assert!(run(&tools, "read_file", json!({ "path": "wrapped-content.txt" })).is_ok());
     for name in &unsafe_names {
         assert!(run(&tools, "read_file", json!({ "path": name })).is_ok(), "{name}");
@@ -724,7 +753,13 @@ fn child_workspace_reads_preserve_normal_semantics_and_deny_explicit_credential_
     fs::write(root.join("server.key"), "TLS_PRIVATE_KEY\n").unwrap();
     fs::write(root.join("misnamed-key.txt"), "-----BEGIN OPENSSH PRIVATE KEY-----\nprivate material\n").unwrap();
 
-    let tools = build_subagent_coding_tools(&root, ALL_SUBAGENT, SubagentCodingObserver::default()).unwrap();
+    let tools = build_subagent_coding_tools(
+        &root,
+        ALL_SUBAGENT,
+        SubagentCodingObserver::default(),
+        aiden_tools::foreground::ReadScope::default(),
+    )
+    .unwrap();
     assert_eq!(
         text_of(&run(&tools, "read_file", json!({ "path": ".claude/settings.json" })).unwrap()),
         "{\"safe\":true}\n"
@@ -797,6 +832,7 @@ fn child_grep_preserves_matching_lines_from_ordinary_source_and_docs() {
         &root,
         &[SubagentToolName::ReadFile, SubagentToolName::Glob, SubagentToolName::Grep],
         SubagentCodingObserver::default(),
+        aiden_tools::foreground::ReadScope::default(),
     )
     .unwrap();
     let notes = text_of(&run(&tools, "read_file", json!({ "path": "docs/notes.md" })).unwrap()).to_owned();
@@ -828,7 +864,13 @@ fn child_grep_preserves_matching_lines_from_ordinary_source_and_docs() {
 fn every_permitted_subagent_filesystem_tool_observes_cancellation() {
     let (_dir, root) = temp_root();
     fs::write(root.join("fixture.txt"), "needle\n").unwrap();
-    let tools = build_subagent_coding_tools(&root, ALL_SUBAGENT, SubagentCodingObserver::default()).unwrap();
+    let tools = build_subagent_coding_tools(
+        &root,
+        ALL_SUBAGENT,
+        SubagentCodingObserver::default(),
+        aiden_tools::foreground::ReadScope::default(),
+    )
+    .unwrap();
     for (name, args) in [
         ("read_file", json!({ "path": "fixture.txt" })),
         ("list_dir", json!({ "path": "." })),
@@ -853,6 +895,7 @@ fn read_search_outputs_have_explicit_collection_and_text_bounds() {
         &root,
         &[SubagentToolName::ListDir, SubagentToolName::Glob, SubagentToolName::Grep],
         SubagentCodingObserver::default(),
+        aiden_tools::foreground::ReadScope::default(),
     )
     .unwrap();
     let list_text = text_of(&run(&tools, "list_dir", json!({ "path": "." })).unwrap()).to_owned();
@@ -887,8 +930,13 @@ fn read_file_reads_only_its_fixed_prefix_from_a_larger_file() {
     file.set_len(32 * 1024 * 1024).unwrap();
     drop(file);
 
-    let tools =
-        build_subagent_coding_tools(&root, &[SubagentToolName::ReadFile], SubagentCodingObserver::default()).unwrap();
+    let tools = build_subagent_coding_tools(
+        &root,
+        &[SubagentToolName::ReadFile],
+        SubagentCodingObserver::default(),
+        aiden_tools::foreground::ReadScope::default(),
+    )
+    .unwrap();
     let text = text_of(&run(&tools, "read_file", json!({ "path": "large.txt" })).unwrap()).to_owned();
     assert!(text.starts_with("prefix"));
     assert!(text.ends_with("\n… [truncated]"));
@@ -907,6 +955,7 @@ fn collection_caps_report_truncation_only_when_an_extra_result_exists() {
         &root,
         &[SubagentToolName::ListDir, SubagentToolName::Glob, SubagentToolName::Grep],
         SubagentCodingObserver::default(),
+        aiden_tools::foreground::ReadScope::default(),
     )
     .unwrap();
     assert!(!text_of(&run(&tools, "list_dir", json!({ "path": "." })).unwrap()).contains("truncated at 500 entries"));
@@ -924,8 +973,13 @@ fn collection_caps_report_truncation_only_when_an_extra_result_exists() {
 fn model_supplied_grep_patterns_use_linear_time_re2() {
     let (_dir, root) = temp_root();
     fs::write(root.join("input.txt"), format!("{}!\n", "a".repeat(50_000))).unwrap();
-    let tools =
-        build_subagent_coding_tools(&root, &[SubagentToolName::Grep], SubagentCodingObserver::default()).unwrap();
+    let tools = build_subagent_coding_tools(
+        &root,
+        &[SubagentToolName::Grep],
+        SubagentCodingObserver::default(),
+        aiden_tools::foreground::ReadScope::default(),
+    )
+    .unwrap();
     let res = run(&tools, "grep", json!({ "pattern": "^(a+)+$" })).unwrap();
     assert_eq!(text_of(&res), "[no matches]");
     let err = run(&tools, "grep", json!({ "pattern": "(?=secret)" })).unwrap_err();
@@ -943,8 +997,13 @@ fn model_supplied_grep_patterns_use_linear_time_re2() {
 fn a_plain_brace_in_a_grep_pattern_is_text() {
     let (_dir, root) = temp_root();
     fs::write(root.join("a.rs"), "impl Foo {\n    x{,3} aaa {} \u{3b1}\n").unwrap();
-    let tools =
-        build_subagent_coding_tools(&root, &[SubagentToolName::Grep], SubagentCodingObserver::default()).unwrap();
+    let tools = build_subagent_coding_tools(
+        &root,
+        &[SubagentToolName::Grep],
+        SubagentCodingObserver::default(),
+        aiden_tools::foreground::ReadScope::default(),
+    )
+    .unwrap();
     let hits = |pattern: &str| {
         let found = run(&tools, "grep", json!({ "pattern": pattern })).unwrap_or_else(|e| panic!("{pattern}: {e}"));
         let text = text_of(&found);
@@ -978,8 +1037,13 @@ fn model_supplied_glob_patterns_use_a_bounded_linear_time_matcher() {
     fs::write(root.join("src/root.ts"), "").unwrap();
     fs::write(root.join("src/nested/child.ts"), "").unwrap();
 
-    let tools =
-        build_subagent_coding_tools(&root, &[SubagentToolName::Glob], SubagentCodingObserver::default()).unwrap();
+    let tools = build_subagent_coding_tools(
+        &root,
+        &[SubagentToolName::Glob],
+        SubagentCodingObserver::default(),
+        aiden_tools::foreground::ReadScope::default(),
+    )
+    .unwrap();
     assert!(run(&tools, "glob", json!({ "pattern": "a*a*a*a*a*b" })).is_ok());
 
     let text = text_of(&run(&tools, "glob", json!({ "pattern": "src/**/*.ts" })).unwrap()).to_owned();
@@ -995,12 +1059,24 @@ fn read_file_rejects_a_fifo_without_waiting_for_a_writer_or_hanging_cancellation
     let status = std::process::Command::new("mkfifo").arg(&fifo).status().unwrap();
     assert!(status.success());
 
-    let tools = build_subagent_coding_tools(&root, ALL_SUBAGENT, SubagentCodingObserver::default()).unwrap();
+    let tools = build_subagent_coding_tools(
+        &root,
+        ALL_SUBAGENT,
+        SubagentCodingObserver::default(),
+        aiden_tools::foreground::ReadScope::default(),
+    )
+    .unwrap();
     // The read runs on its own thread so a blocking FIFO open shows up as a timeout.
     let (sender, receiver) = std::sync::mpsc::channel();
     let reader_root = root.clone();
     std::thread::spawn(move || {
-        let tools = build_subagent_coding_tools(&reader_root, ALL_SUBAGENT, SubagentCodingObserver::default()).unwrap();
+        let tools = build_subagent_coding_tools(
+            &reader_root,
+            ALL_SUBAGENT,
+            SubagentCodingObserver::default(),
+            aiden_tools::foreground::ReadScope::default(),
+        )
+        .unwrap();
         drop(sender.send(run(&tools, "read_file", json!({ "path": "pipe" })).map(drop)));
     });
     let err = receiver.recv_timeout(Duration::from_millis(500)).expect("FIFO read blocked").unwrap_err();
@@ -1025,8 +1101,13 @@ fn long_directory_output_never_exceeds_the_advertised_character_cap() {
     for idx in 0..150 {
         fs::write(root.join(format!("{idx:03}-{padding}")), "").unwrap();
     }
-    let tools =
-        build_subagent_coding_tools(&root, &[SubagentToolName::ListDir], SubagentCodingObserver::default()).unwrap();
+    let tools = build_subagent_coding_tools(
+        &root,
+        &[SubagentToolName::ListDir],
+        SubagentCodingObserver::default(),
+        aiden_tools::foreground::ReadScope::default(),
+    )
+    .unwrap();
     let text = text_of(&run(&tools, "list_dir", json!({ "path": "." })).unwrap()).to_owned();
     assert_eq!(text.chars().count(), 20_000);
     assert!(text.ends_with("\n… [truncated]"));
@@ -1048,6 +1129,7 @@ fn traversal_caps_preserve_prefix_matches_and_report_incomplete_empty_searches()
         &root,
         &[SubagentToolName::Glob, SubagentToolName::Grep],
         SubagentCodingObserver { max_search_entries: Some(10_000), ..SubagentCodingObserver::default() },
+        aiden_tools::foreground::ReadScope::default(),
     )
     .unwrap();
     let glob_match = text_of(&run(&tools, "glob", json!({ "pattern": "target.ts" })).unwrap()).to_owned();
@@ -1081,7 +1163,8 @@ fn traversal_caps_preserve_prefix_matches_and_report_incomplete_empty_searches()
             })),
             ..SubagentCodingObserver::default()
         };
-        let t = build_subagent_coding_tools(&root, &[tool_name], obs).unwrap();
+        let t = build_subagent_coding_tools(&root, &[tool_name], obs, aiden_tools::foreground::ReadScope::default())
+            .unwrap();
         let err = t[0].call(&ToolCall::new("mid", args), Some(&signal)).unwrap_err();
         assert!(err.aborted);
         assert!(reached.load(Ordering::SeqCst));
@@ -1100,7 +1183,13 @@ fn filesystem_tools_reject_replacement_of_the_authorized_workspace_root() {
     fs::write(root.join("inside.txt"), "inside\n").unwrap();
     fs::write(outside.join("outside.txt"), "outside\n").unwrap();
 
-    let tools = build_subagent_coding_tools(&root, ALL_SUBAGENT, SubagentCodingObserver::default()).unwrap();
+    let tools = build_subagent_coding_tools(
+        &root,
+        ALL_SUBAGENT,
+        SubagentCodingObserver::default(),
+        aiden_tools::foreground::ReadScope::default(),
+    )
+    .unwrap();
     fs::rename(&root, &moved).unwrap();
     std::os::unix::fs::symlink(&outside, &root).unwrap();
 
@@ -1143,7 +1232,9 @@ fn recursive_searches_reject_an_in_flight_replacement_of_the_authorized_root() {
             })),
             ..SubagentCodingObserver::default()
         };
-        let tools = build_subagent_coding_tools(&root, &[tool_name], obs).unwrap();
+        let tools =
+            build_subagent_coding_tools(&root, &[tool_name], obs, aiden_tools::foreground::ReadScope::default())
+                .unwrap();
         let tool = tools[0].clone();
         let handle = std::thread::spawn(move || tool.call(&ToolCall::new("race", args), None));
         opened_rx.recv_timeout(Duration::from_secs(2)).expect("opened");
@@ -1189,7 +1280,9 @@ fn recursive_searches_propagate_root_replacement_during_per_entry_access() {
             })),
             ..SubagentCodingObserver::default()
         };
-        let tools = build_subagent_coding_tools(&root, &[tool_name], obs).unwrap();
+        let tools =
+            build_subagent_coding_tools(&root, &[tool_name], obs, aiden_tools::foreground::ReadScope::default())
+                .unwrap();
         let tool = tools[0].clone();
         let handle = std::thread::spawn(move || tool.call(&ToolCall::new("entry-race", args), None));
         entry_rx.recv_timeout(Duration::from_secs(2)).expect("entry");
@@ -1238,7 +1331,9 @@ fn recursive_searches_reject_a_descendant_swapped_outside_before_it_is_opened() 
             })),
             ..SubagentCodingObserver::default()
         };
-        let tools = build_subagent_coding_tools(&root, &[tool_name], obs).unwrap();
+        let tools =
+            build_subagent_coding_tools(&root, &[tool_name], obs, aiden_tools::foreground::ReadScope::default())
+                .unwrap();
         let tool = tools[0].clone();
         let handle = std::thread::spawn(move || tool.call(&ToolCall::new("desc-race", args), None));
         open_rx.recv_timeout(Duration::from_secs(2)).expect("before open");
@@ -1280,7 +1375,9 @@ fn recursive_searches_preserve_partial_results_when_a_descendant_vanishes() {
             })),
             ..SubagentCodingObserver::default()
         };
-        let tools = build_subagent_coding_tools(&root, &[tool_name], obs).unwrap();
+        let tools =
+            build_subagent_coding_tools(&root, &[tool_name], obs, aiden_tools::foreground::ReadScope::default())
+                .unwrap();
         let res = tools[0].call(&ToolCall::new("vanished", args), None).unwrap();
         let text = text_of(&res);
         assert!(removed.load(Ordering::SeqCst));
@@ -1315,7 +1412,13 @@ fn list_dir_never_returns_names_from_a_descendant_swapped_outside_the_workspace(
         })),
         ..SubagentCodingObserver::default()
     };
-    let tools = build_subagent_coding_tools(&root, &[SubagentToolName::ListDir], obs).unwrap();
+    let tools = build_subagent_coding_tools(
+        &root,
+        &[SubagentToolName::ListDir],
+        obs,
+        aiden_tools::foreground::ReadScope::default(),
+    )
+    .unwrap();
     let tool = tools[0].clone();
     let handle = std::thread::spawn(move || tool.call(&ToolCall::new("list-race", json!({ "path": "victim" })), None));
     open_rx.recv_timeout(Duration::from_secs(2)).expect("before open");
@@ -1346,6 +1449,7 @@ fn glob_and_grep_disclose_when_ignored_or_linked_inputs_were_omitted() {
         &root,
         &[SubagentToolName::Glob, SubagentToolName::Grep],
         SubagentCodingObserver::default(),
+        aiden_tools::foreground::ReadScope::default(),
     )
     .unwrap();
     for res in [
@@ -1370,7 +1474,13 @@ fn grep_reports_protected_oversized_and_total_byte_incompleteness() {
         f.set_len(2_500_000).unwrap();
     }
     let observer = SubagentCodingObserver { max_grep_bytes: Some(10 * 1024 * 1024), ..Default::default() };
-    let tools = build_subagent_coding_tools(&root, &[SubagentToolName::Grep], observer).unwrap();
+    let tools = build_subagent_coding_tools(
+        &root,
+        &[SubagentToolName::Grep],
+        observer,
+        aiden_tools::foreground::ReadScope::default(),
+    )
+    .unwrap();
     let res = run(&tools, "grep", json!({ "pattern": "only-protected-match" })).unwrap();
     let text = text_of(&res);
     assert!(text.starts_with("[no matches in the part searched]"), "{text}");

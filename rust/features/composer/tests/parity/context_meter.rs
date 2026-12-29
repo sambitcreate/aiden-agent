@@ -24,6 +24,7 @@ fn pressure() -> ChatContextPressure {
         percent_of_window: 31.25,
         percent_of_usable_input: 41.6,
         should_compact: false,
+        compacted: None,
         message_tokens: 30_000.0,
         static_tokens: 10_000.0,
         provider_usage_tokens: None,
@@ -76,6 +77,52 @@ fn the_runtime_compaction_rule_outranks_the_presentation_threshold() {
     );
     assert_eq!(context_meter_phase(&pressure(), false, true), ContextMeterPhase::Compacted);
     assert_eq!(context_meter_phase(&with(|p| p.should_compact = true), true, false), ContextMeterPhase::Compacting);
+    // v0.75.0: a chat that goes on from a summary says so, after every warning.
+    let compacted = |f: fn(&mut ChatContextPressure)| {
+        let mut p = with(f);
+        p.compacted = Some(true);
+        p
+    };
+    assert_eq!(context_meter_phase(&compacted(|_| {}), false, false), ContextMeterPhase::Compacted);
+    assert_eq!(
+        context_meter_phase(&compacted(|p| p.percent_of_usable_input = 85.0), false, false),
+        ContextMeterPhase::Approaching
+    );
+    assert_eq!(
+        context_meter_phase(&compacted(|p| p.should_compact = true), false, false),
+        ContextMeterPhase::CompactionPending
+    );
+    assert_eq!(context_meter_phase(&compacted(|_| {}), true, false), ContextMeterPhase::Compacting);
+}
+
+/// rust-only: v0.75.0 context-breakdown.test.tsx: ContextMeter popover shows the compacted new-chat
+/// hint after both automatic and manual compaction
+#[test]
+fn the_popover_hints_at_a_new_chat_once_the_chat_was_compacted() {
+    const HINT: &str = "For a new task, start a new chat so Aiden starts clean instead of from a summary.";
+    let opened = |pressure: ChatContextPressure, recently: bool| {
+        let mut host = FakeComposerHost::new();
+        host.snap.has_messages = true;
+        host.snap.show_context_meter = true;
+        host.snap.recently_compacted = recently;
+        host.snap.context = Some(pressure);
+        let mut h = mount(host);
+        assert!(h.click("context-meter"));
+        h.settle();
+        subtree_texts(&h, "context-meter-details").join(" ")
+    };
+    let said = format!("Context compacted. {HINT}");
+    assert!(opened(with(|p| p.compacted = Some(true)), false).contains(&said));
+    assert!(opened(pressure(), true).contains(&said));
+    let approaching = opened(
+        with(|p| {
+            p.compacted = Some(true);
+            p.percent_of_usable_input = 85.0;
+        }),
+        false,
+    );
+    let warning = format!("Approaching the limit. Aiden compacts before a request would cross it. {HINT}");
+    assert!(approaching.contains(&warning), "{approaching}");
 }
 
 /// ts: renders nothing until main supplies a projection
