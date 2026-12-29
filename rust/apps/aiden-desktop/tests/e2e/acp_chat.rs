@@ -6,8 +6,9 @@
 //! Covers: Google sign-in from the setup dialog's "Sign in with Google" button (the agent's
 //! authorization URL is opened in the browser, its loopback redirect completes sign-in, and the
 //! catalog is discovered from the signed-in agent), a streamed reply, a permission request that
-//! becomes a real desktop approval card (Allow writes the file in the workspace), and Stop
-//! cancelling a live ACP turn.
+//! becomes a real desktop approval card (Allow writes the file in the workspace), Stop
+//! cancelling a live ACP turn, an agent that hangs up on a tool call that waits for approval, and
+//! an agent that dies with a cause in its error output.
 
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
@@ -47,6 +48,9 @@ fn fake_agent_bin() -> PathBuf {
     candidate
 }
 
+/// What the runtime says when it dies at its start: while `<log>.dies` exists.
+const DYING_WORDS: &str = "panic: no route to https://u:p@internal.example/v1";
+
 /// Lays out `<userData>/acp/antigravity/runtime` the way a finished install leaves it:
 /// `<platform>/active.json` and the version dir with its completion marker and both release
 /// members at their exact sizes (sparse). The runtime executable starts the fake agent with the
@@ -65,8 +69,10 @@ fn install_fake_runtime(user_data: &Path, agent: &Path, log: &Path) {
         if member.name == asset.executable {
             write!(
                 file,
-                "#!/bin/sh\nFAKE_AGENT_NAME={ANTIGRAVITY_AGENT_NAME} FAKE_AGENT_VERSION=agy_acp_server_{ANTIGRAVITY_VERSION} \
-                 FAKE_AGENT_LOG=\"{}\" exec \"{}\" \"$@\"\n",
+                "#!/bin/sh\n\
+                 if [ -e \"{0}.dies\" ]; then rm \"{0}.dies\"; echo '{DYING_WORDS}' >&2; exit 1; fi\n\
+                 FAKE_AGENT_NAME={ANTIGRAVITY_AGENT_NAME} FAKE_AGENT_VERSION=agy_acp_server_{ANTIGRAVITY_VERSION} \
+                 FAKE_AGENT_LOG=\"{0}\" exec \"{1}\" \"$@\"\n",
                 log.display(),
                 agent.display()
             )
@@ -129,6 +135,18 @@ fn antigravity_chat_streams_asks_for_approval_and_stops_through_the_acp_harness(
     });
     assert!(log_lines(&log).is_empty(), "opening the dialog never launches the agent");
     assert!(app.opener.requests().is_empty());
+
+    // An agent that dies at sign-in says why (#1216), with the address hidden.
+    let dies = app.root().join("fake-acp-agent.log.dies");
+    std::fs::write(&dies, "").expect("let the first start fail");
+    app.click_button("Sign in with Google");
+    app.wait_until("the sign-in names the cause of the crash", |a| {
+        a.has_text_containing("The agent stopped unexpectedly (code 1). panic: no route to [redacted]")
+    });
+    assert!(!dies.exists() && log_lines(&log).is_empty());
+    app.wait_until("sign-in can start again", |a| {
+        a.button("Sign in with Google").is_some() && !a.is_disabled("button", "Sign in with Google")
+    });
 
     // `Sign in with Google`: the agent's authorization URL is opened in the browser right away
     // (`ProviderAuthFlowCoordinator.notify`) and offered as "Open sign-in page".
@@ -252,7 +270,36 @@ fn antigravity_chat_streams_asks_for_approval_and_stops_through_the_acp_harness(
     app.wait_until("stop settled", |a| a.button("Stop generating").is_none() && a.state().turns.live.is_empty());
     app.wait_until("the agent saw the cancel", |_| !logged(&log, "cancel").is_empty());
 
-    // 4. Quit stops every agent process (`AntigravityService.shutdown`), and the next launch
+    // 4. The agent hangs up on its own call of an Aiden tool while the approval card waits (#1210):
+    //    the card goes with the call, the chat it would have started never exists, and work goes on.
+    let gone = app.root().join("agent-gone");
+    let call = serde_json::json!({
+        "name": "aiden_child_chats",
+        "arguments": { "action": "start", "chats": [{ "title": "Never started", "task": "echo:from the child" }] },
+        "until": gone,
+    });
+    let cancels = logged(&log, "cancel").len();
+    app.send(&format!("bridge-disconnect:{call}"));
+    app.wait_until("the bridged tool's approval card", |a| a.button("Allow once").is_some());
+    assert_eq!(logged(&log, "cancel").len(), cancels, "the agent still waits for the person");
+    std::fs::write(&gone, "").expect("tell the agent to hang up");
+    app.wait_until("the card leaves with the agent's call", |a| a.button("Allow once").is_none());
+    app.wait_until("the turn settles", |a| a.button("Stop generating").is_none() && a.state().turns.live.is_empty());
+    assert_eq!(logged(&log, "bridgeDisconnected").len(), 1);
+    app.wait_until("the agent hears that its turn ended", |_| logged(&log, "cancel").len() > cancels);
+    assert_eq!(logged(&log, "cancel").len(), cancels + 1, "Aiden ended the agent's orphaned turn");
+    assert_eq!(app.state().services.chats.list(None).expect("chats").len(), 1, "a dropped call never acts");
+
+    // 5. An agent that dies says why (#1216): the cause in its last error output picks the card's
+    //    text, which stays one of Aiden's own (`providerFailurePresentation`).
+    app.send("crash:proxyconnect tcp: dial tcp 127.0.0.1:3128: connect: connection refused");
+    app.wait_until("the crash is a connection problem, not an unknown one", |a| {
+        a.has_text_containing("reach the model provider") && a.state().turns.live.is_empty()
+    });
+    app.send("echo:back online");
+    app.wait_for_reply("back online");
+
+    // 6. Quit stops every agent process (`AntigravityService.shutdown`), and the next launch
     //    restores the discovered catalog from Pi's models store without starting the agent.
     let pids: Vec<i64> = logged(&log, "initialize").iter().filter_map(|e| e.get("pid")?.as_i64()).collect();
     assert!(!pids.is_empty());

@@ -153,6 +153,8 @@ pub trait GenerationApprovalPort: Send + Sync {
         cancel: CancellationToken,
     ) -> GenerationToolApprovalOutcome;
     fn take_approval_scope(&self, stream_id: &str, public_tool_call_id: &str) -> Option<GenerationApprovalScope>;
+    /// The agent went away from its call of an Aiden tool: an approval that waits for it ends.
+    fn tool_call_dropped(&self, _tool_call_id: &str) {}
 }
 
 #[async_trait]
@@ -397,6 +399,10 @@ impl AcpTurnHost for AcpGenerationHost {
 
     fn bridgeable_tools(&self, tools: &[Tool]) -> Vec<Tool> {
         tools.iter().filter(|t| !AGENT_DUPLICATED_TOOL_NAMES.contains(&t.name.as_str())).cloned().collect()
+    }
+
+    fn bridged_call_dropped(&self, tool_call_id: &str) {
+        self.options.approvals.tool_call_dropped(tool_call_id);
     }
 
     fn notice(&self, _text: &str) {

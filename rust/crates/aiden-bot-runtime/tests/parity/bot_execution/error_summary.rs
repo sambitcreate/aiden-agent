@@ -114,11 +114,16 @@ fn classify_distinguishes_definite_unbilled_rejections_from_ambiguous_failures()
         ("ETIMEDOUT", C::Timeout, false),
         ("fetch failed", C::Network, false),
         ("something odd", C::Unknown, false),
+        // An external agent's crash carries the cause from its error output (v0.75).
+        ("The agent stopped unexpectedly (code 1). Error: connect ECONNREFUSED 127.0.0.1:3128", C::Network, false),
+        ("The agent stopped unexpectedly (code 1). Error: request timed out", C::Timeout, false),
     ];
     for (error, category, free) in cases {
         let found = classify_bot_provider_error(&failure(error));
         assert_eq!((found.category, found.unbilled_pre_execution), (category, free), "{error}");
     }
+    let expired = failure("The agent stopped unexpectedly (code 1). Error: 401 Unauthorized: token expired");
+    assert_eq!(classify_bot_provider_error(&expired).category, C::Authentication);
     assert_eq!(C::Authentication.settings_section(), Some(BotProviderErrorSettingsSection::Providers));
     assert_eq!(C::ModelUnavailable.settings_section(), Some(BotProviderErrorSettingsSection::Model));
     assert_eq!(C::ServiceUnavailable.settings_section(), None);
