@@ -14,9 +14,10 @@ pub const OPENAI_CODEX_BASE_URL: &str = "https://chatgpt.com/backend-api";
 /// The renderer channel for Codex sign-in status.
 pub const CODEX_PROVIDER_STATUS_CHANGED_CHANNEL: &str = "providers:auth:status-changed";
 
+use aiden_pi_ai::catalog::{is_reachable, reachable_models, without_transport};
+
 /// `PI_DEFAULT_MODEL_PER_PROVIDER` (Pi 1.8.0 `defaultModelPerProvider`). Never routes by price.
 /// One table, kept in aiden-pi-ai next to the pinned catalog it must agree with.
-use aiden_pi_ai::catalog::PROVIDERS_WITHOUT_TRANSPORT;
 pub use aiden_pi_ai::catalog::{PI_DEFAULT_MODEL_PER_PROVIDER, pi_default_model_for};
 
 /// `providerDisplayLabel`: stable product copy for unclear upstream names.
@@ -156,11 +157,11 @@ pub fn pi_provider_model_metadata(provider_id: &str, model: &aiden_pi_ai::types:
     }
 }
 
-/// `builtinProviderRecord`: one Pi built-in as the renderer's `Provider`, with every model the
-/// pinned catalog ships. `has_key` is whether this machine already has a usable credential.
+/// `builtinProviderRecord`: one Pi built-in as the renderer's `Provider`, with every model of the
+/// pinned catalog that this app can send to. `has_key` is whether this machine already has a usable credential.
 pub fn builtin_provider_record(provider: &aiden_pi_ai::catalog_generated::BuiltinProvider, has_key: bool) -> Provider {
     let id = provider.id;
-    let models = aiden_pi_ai::catalog::pinned_models(id);
+    let models = reachable_models(id);
     let model_ids: Vec<String> = models.iter().map(|model| model.id.clone()).collect();
     let metadata: BTreeMap<String, ProviderModelMetadata> =
         models.iter().map(|model| (model.id.clone(), pi_provider_model_metadata(id, model))).collect();
@@ -217,24 +218,27 @@ pub fn registered_builtin_provider_ids() -> Vec<&'static str> {
 }
 
 /// Replace a built-in record's models with the ones its catalog currently serves
-/// (`provider.getModels()`): a dynamic catalog ships no pinned models.
+/// (`provider.getModels()`), as far as this app can send to them: a dynamic catalog ships no pinned
+/// models.
 pub fn with_registry_models(mut record: Provider, models: &[aiden_pi_ai::types::Model]) -> Provider {
     if models.is_empty() {
         return record;
     }
-    record.models = models.iter().map(|model| model.id.clone()).collect();
+    let models = || models.iter().filter(|model| is_reachable(model));
+    record.models = models().map(|model| model.id.clone()).collect();
     record.model_metadata =
-        Some(models.iter().map(|model| (model.id.clone(), pi_provider_model_metadata(&record.id, model))).collect());
+        Some(models().map(|model| (model.id.clone(), pi_provider_model_metadata(&record.id, model))).collect());
     record.default_model = pi_default_model_for(&record.id, &record.models);
     record
 }
 
 /// `providerRegistry.builtinProviders()` (minus Codex, whose subscription sign-in has its own UI,
-/// and the providers this app has no transport for) as renderer records. `has_key` answers whether that provider's credential is available.
+/// and the providers this app can't send to) as renderer records. `has_key` answers whether that
+/// provider's credential is available.
 pub fn builtin_provider_records(has_key: &dyn Fn(&str) -> bool) -> Vec<Provider> {
     registered_builtin_provider_ids()
         .into_iter()
-        .filter(|id| *id != OPENAI_CODEX_PROVIDER_ID && !PROVIDERS_WITHOUT_TRANSPORT.contains(id))
+        .filter(|id| *id != OPENAI_CODEX_PROVIDER_ID && without_transport(id).is_none())
         .filter_map(registered_builtin_provider)
         .map(|provider| builtin_provider_record(provider, has_key(provider.id)))
         .collect()

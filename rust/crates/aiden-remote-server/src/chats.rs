@@ -1861,11 +1861,11 @@ impl ChatService {
             self.deps.models.refuse_selection(provider_id, allow_existing_pinned_gemini)?;
         }
         let unavailable = || {
-            HostError::service(
-                ErrorCode::InvalidRequest,
-                "Choose a configured Aiden provider and model before starting this turn.",
-                400,
-            )
+            let unsupported = provider_id.and_then(|id| self.deps.models.unsupported(id, model_id));
+            let reason = unsupported.unwrap_or_else(|| {
+                "Choose a configured Aiden provider and model before starting this turn.".to_owned()
+            });
+            HostError::service(ErrorCode::InvalidRequest, reason, 400)
         };
         let projection = self.deps.models.list().map_err(|_| unavailable())?;
         let providers = projection.get("providers").and_then(Value::as_array).cloned().unwrap_or_default();

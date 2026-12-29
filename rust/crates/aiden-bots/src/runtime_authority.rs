@@ -620,6 +620,15 @@ fn binding_drift_classification(err: &BotCapabilityBindingDriftError) -> BotRunt
     }
 }
 
+/// The refusal for access that drifted. A model whose provider this app can't send to says so.
+fn binding_drift(err: BotCapabilityBindingDriftError) -> BotRuntimeAuthorityError {
+    let refusal = BotRuntimeAuthorityError::new(binding_drift_classification(&err));
+    match err.unsupported {
+        Some(message) => BotRuntimeAuthorityError { message, ..refusal },
+        None => refusal,
+    }
+}
+
 fn provider_authority(p: &BoundBotProviderModel) -> BotRuntimeProviderAuthority {
     BotRuntimeProviderAuthority {
         source_provider_id: p.source_provider_id.clone(),
@@ -1107,7 +1116,7 @@ impl BotRuntimeAuthorityResolver {
                 Ok(a) => a,
                 Err(BotRuntimeCapabilityStoreError::Drift(drift)) => {
                     return Err(cleanup_err(
-                        AdmitOnceErr::Authority(BotRuntimeAuthorityError::new(binding_drift_classification(&drift))),
+                        AdmitOnceErr::Authority(binding_drift(drift)),
                         &policy_lease,
                         &inventory_lease,
                     ));
@@ -1243,11 +1252,10 @@ impl BotRuntimeAuthorityResolver {
                     skills_enabled,
                     grant_c.as_ref(),
                 ) {
-                    let cls = match err {
-                        BotRuntimeCapabilityStoreError::Drift(d) => binding_drift_classification(&d),
-                        _ => BotRuntimeAuthorityFailure::CapabilityChanged,
-                    };
-                    return Err(BotRuntimeAuthorityError::new(cls));
+                    return Err(match err {
+                        BotRuntimeCapabilityStoreError::Drift(drift) => binding_drift(drift),
+                        _ => BotRuntimeAuthorityError::new(BotRuntimeAuthorityFailure::CapabilityChanged),
+                    });
                 }
                 if pl.assert_current().is_err() || il.assert_current().is_err() {
                     return Err(BotRuntimeAuthorityError::new(BotRuntimeAuthorityFailure::CapabilityChanged));

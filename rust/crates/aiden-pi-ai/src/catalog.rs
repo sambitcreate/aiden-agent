@@ -2,9 +2,12 @@
 //! copied verbatim into `data/providers/`). Nothing here fetches; models.dev and other catalogs
 //! stay manual-only in the app.
 
+use std::sync::LazyLock;
+
 use aiden_json::Value;
 
 use crate::catalog_generated::{BUILTIN_PROVIDERS, BuiltinProvider, builtin_provider, provider_data};
+use crate::transport::can_reach;
 use crate::types::Model;
 
 fn flatten_chat(text: &str) -> Vec<Model> {
@@ -62,20 +65,39 @@ pub fn provider(id: &str) -> Option<&'static BuiltinProvider> {
     builtin_provider(id)
 }
 
-/// Providers of Pi's catalog that are left out because this app cannot talk to them yet. Nothing
-/// offers them; what is saved for them stays as it is.
-pub const PROVIDERS_WITHOUT_TRANSPORT: &[&str] = &["google-vertex"];
-
-/// `getProviders()` without the [`PROVIDERS_WITHOUT_TRANSPORT`].
-pub fn usable_provider_ids() -> impl Iterator<Item = &'static str> {
-    builtin_provider_ids().into_iter().filter(|id| !PROVIDERS_WITHOUT_TRANSPORT.contains(id))
+/// Whether this app can send to `model`, so that it may be offered.
+pub fn is_reachable(model: &Model) -> bool {
+    can_reach(&model.api, &model.base_url)
 }
 
-/// What a person reads who still has one of the [`PROVIDERS_WITHOUT_TRANSPORT`] chosen; `None` for
+/// The [`pinned_models`] that this app can send to. Only these are offered; what is saved for the
+/// others stays as it is.
+pub fn reachable_models(provider: &str) -> Vec<Model> {
+    let mut models = pinned_models(provider);
+    models.retain(is_reachable);
+    models
+}
+
+/// Pi's providers with no [`reachable_models`]. Nothing offers them.
+static UNREACHABLE_PROVIDERS: LazyLock<Vec<&'static str>> = LazyLock::new(|| {
+    builtin_provider_ids().into_iter().filter(|id| !pinned_models(id).iter().any(is_reachable)).collect()
+});
+
+/// What a person reads who still has a provider chosen that this app can't send to; `None` for
 /// every other provider.
 pub fn without_transport(provider_id: &str) -> Option<String> {
-    let provider = provider(provider_id).filter(|found| PROVIDERS_WITHOUT_TRANSPORT.contains(&found.id))?;
-    Some(format!("{} doesn't work in this version of Aiden yet. Choose another provider.", provider.name))
+    let provider = provider(provider_id).filter(|found| UNREACHABLE_PROVIDERS.contains(&found.id))?;
+    Some(provider_not_supported(provider.name))
+}
+
+/// [`without_transport`] by the provider's name.
+pub fn provider_not_supported(name: &str) -> String {
+    format!("{name} doesn't work in this version of Aiden yet. Choose another provider.")
+}
+
+/// The same for one model of a provider whose other models work.
+pub fn model_not_supported(name: &str, provider: &str) -> String {
+    format!("{name} from {provider} doesn't work in this version of Aiden yet. Choose another model.")
 }
 
 /// `models.getAvailable(provider)`: a provider's pinned models once it has stored auth; none

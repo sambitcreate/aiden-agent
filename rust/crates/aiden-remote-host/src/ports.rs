@@ -116,6 +116,12 @@ pub trait ModelsPort: Send + Sync {
     fn refuse_selection(&self, _provider_id: &str, _allow_existing_pinned_gemini: bool) -> HostResult<()> {
         Ok(())
     }
+
+    /// Why this model is not in [`Self::list`], when that is because this app can't send to it.
+    /// Default: not known.
+    fn unsupported(&self, _provider_id: &str, _model_id: Option<&str>) -> Option<String> {
+        None
+    }
 }
 
 /// Read-only workspaces.
