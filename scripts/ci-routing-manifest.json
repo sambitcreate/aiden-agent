@@ -117,6 +117,8 @@
     "renderer/shared/provider-thinking.ts",
     "renderer/shared/scheduled-task-presentation.ts",
     "renderer/shared/scheduled-task-trigger.ts",
+    "renderer/shared/settings-destinations.ts",
+    "renderer/shared/settings-section-core.ts",
     "renderer/shared/settings-section.ts",
     "renderer/shared/slash-commands.ts",
     "renderer/shared/spending.ts",

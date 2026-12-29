@@ -30,9 +30,13 @@ import { createBotPlanLifecycle } from "../bot-plans/lifecycle.js";
 // schedules the background review, and compaction flushes memory and steers
 // its summary.
 
-import { app, ipcMain, logger, Notification, powerMonitor } from "../../platform.js";
+import { app, ipcMain, logger, powerMonitor } from "../../platform.js";
 import { isShutdownCommitted } from "../../process-quit-fence.js";
 import { createBotSessionLifecycleController } from "./bot-session-lifecycle-core.js";
+import {
+  areNotificationPreviewsEnabled,
+  showFormattedOsNotification,
+} from "../os-notification-main.js";
 import { isAidenAppWindowFocused } from "../../windows/bot-bubbles-overlay-registry.js";
 import { requestAppPath } from "../app-navigation.js";
 import {
@@ -1555,15 +1559,20 @@ const planLifecycle = createBotPlanLifecycle({
 });
 
 // A card that opens while no Aiden window is focused also says so in a Mac
-// notification ("Ada needs you to: …"); clicking it opens the Bot's chat.
+// notification ("Ada needs you to: …" or "Needs your input" when previews are
+// off); clicking it opens the Bot's chat.
 const handoffNotifier = createBotHandoffNotifier({
   // A focused bubble mini chat isn't the app in front: the main window may be hidden.
   isAppFocused: isAidenAppWindowFocused,
+  previewsEnabled: areNotificationPreviewsEnabled,
   show: ({ title, body, onClick }) => {
-    if (!Notification.isSupported()) return;
-    const notification = new Notification({ title, body });
-    notification.on("click", onClick);
-    notification.show();
+    showFormattedOsNotification(
+      { title, body },
+      {
+        onClick,
+        onError: (stage) => logger.warn("bots", `Hand-off notification ${stage} failed.`),
+      },
+    );
   },
   botName: async (botId) => (await botStore.get(botId))?.name,
   onClick: async (botId) => {
@@ -1577,11 +1586,15 @@ watchBotHandoffs(botHandoffs, handoffNotifier);
 const accessRequestNotifier = createBotHandoffNotifier({
   // A focused bubble mini chat isn't the app in front: the main window may be hidden.
   isAppFocused: isAidenAppWindowFocused,
+  previewsEnabled: areNotificationPreviewsEnabled,
   show: ({ title, body, onClick }) => {
-    if (!Notification.isSupported()) return;
-    const notification = new Notification({ title, body });
-    notification.on("click", onClick);
-    notification.show();
+    showFormattedOsNotification(
+      { title, body },
+      {
+        onClick,
+        onError: (stage) => logger.warn("bots", `Access request notification ${stage} failed.`),
+      },
+    );
   },
   botName: async (botId) => (await botStore.get(botId))?.name,
   onClick: async (botId) => {

@@ -1113,6 +1113,13 @@ function WorkspaceChatSidebar({
   const qc = useQueryClient();
   const { workspaces, activeId, select, isReady: workspaceRegistryReady } = useActiveWorkspace();
   const environmentGuards = useEnvironmentGuards();
+  const {
+    agentBusy: environmentAgentBusy,
+    cancelAgent: cancelEnvironmentAgent,
+    editorState: envEditorState,
+    gitOperationBusy: envGitOperationBusy,
+  } = environmentGuards;
+  const { dirty: envEditorDirty, saving: envEditorSaving } = envEditorState;
   const environmentActions = useEnvironmentActions();
   const chatActivity = useChatActivityState();
   const readMarkers = useChatReadMarkers();
@@ -1406,11 +1413,7 @@ function WorkspaceChatSidebar({
         workspaces,
         activeChatId,
         rowState: (chatId) =>
-          chatRowStateFor(
-            chatActivity,
-            chatId,
-            chatId === activeChatId && environmentGuards.agentBusy,
-          ),
+          chatRowStateFor(chatActivity, chatId, chatId === activeChatId && environmentAgentBusy),
         unread: (chat) =>
           chat.id !== activeChatId &&
           isChatUnread(chat.lastAssistantAt, readMarkers, chat.id, chat.lastAssistantSequence),
@@ -1441,7 +1444,7 @@ function WorkspaceChatSidebar({
     capabilities.platform,
     chatActivity,
     chats.data,
-    environmentGuards.agentBusy,
+    environmentAgentBusy,
     inboxActive,
     peerHosts.hosts,
     pendingAttention.data,
@@ -1594,16 +1597,15 @@ function WorkspaceChatSidebar({
   const appleRenameDetail = foundationModels.isLoading
     ? "Checking Apple Foundation Models availability."
     : (foundationModels.data?.detail ?? "Apple Foundation Models are unavailable.");
-  const workspaceActionBlocked =
-    environmentGuards.editorState.saving || environmentGuards.gitOperationBusy;
-  const workspaceSwitchBlocked = workspaceActionBlocked || environmentGuards.editorState.dirty;
+  const workspaceActionBlocked = envEditorSaving || envGitOperationBusy;
+  const workspaceSwitchBlocked = workspaceActionBlocked || envEditorDirty;
   const settingsBlockedReason = environmentWorkBlockedReason({
-    gitBusy: environmentGuards.gitOperationBusy,
-    saving: environmentGuards.editorState.saving,
-    dirty: environmentGuards.editorState.dirty,
+    gitBusy: envGitOperationBusy,
+    saving: envEditorSaving,
+    dirty: envEditorDirty,
   });
   const updateRestartBlockedReason = environmentWorkBlockedReason(
-    { gitBusy: environmentGuards.gitOperationBusy, saving: environmentGuards.editorState.saving },
+    { gitBusy: envGitOperationBusy, saving: envEditorSaving },
     "restarting",
   );
   const openChat = React.useCallback(
@@ -1621,7 +1623,7 @@ function WorkspaceChatSidebar({
         targetWorkspaceId !== activeId &&
         workspacesById.has(targetWorkspaceId)
       ) {
-        if (environmentGuards.agentBusy) environmentGuards.cancelAgent?.();
+        if (environmentAgentBusy) cancelEnvironmentAgent?.();
         select(targetWorkspaceId);
       }
       try {
@@ -1635,8 +1637,8 @@ function WorkspaceChatSidebar({
     },
     [
       activeId,
-      environmentGuards.agentBusy,
-      environmentGuards.cancelAgent,
+      cancelEnvironmentAgent,
+      environmentAgentBusy,
       navigate,
       select,
       settingsBlockedReason,
@@ -1903,9 +1905,9 @@ function WorkspaceChatSidebar({
     async (id: string, allowDirtyDiscard = false) => {
       const blocked = environmentWorkBlockedReason(
         {
-          gitBusy: environmentGuards.gitOperationBusy,
-          saving: environmentGuards.editorState.saving,
-          dirty: environmentGuards.editorState.dirty && !allowDirtyDiscard,
+          gitBusy: envGitOperationBusy,
+          saving: envEditorSaving,
+          dirty: envEditorDirty && !allowDirtyDiscard,
         },
         "switching workspaces",
       );
@@ -1913,7 +1915,7 @@ function WorkspaceChatSidebar({
         toast.info(blocked);
         return false;
       }
-      if (environmentGuards.agentBusy) environmentGuards.cancelAgent?.();
+      if (environmentAgentBusy) cancelEnvironmentAgent?.();
       const list = await chatsApi.list(id);
       if (list.length === 0 && appendReconciliationRequired) {
         toast.error("Reload Aiden before creating a chat in this workspace.");
@@ -1934,13 +1936,12 @@ function WorkspaceChatSidebar({
     [
       activeId,
       appendReconciliationRequired,
-      environmentGuards.agentBusy,
-      environmentGuards.cancelAgent,
-      environmentGuards.editorState.dirty,
-      environmentGuards.editorState.saving,
-      environmentGuards.gitOperationBusy,
+      cancelEnvironmentAgent,
+      environmentAgentBusy,
+      envEditorDirty,
+      envEditorSaving,
+      envGitOperationBusy,
       navigate,
-      qc,
       select,
     ],
   );
@@ -2210,11 +2211,11 @@ function WorkspaceChatSidebar({
   modalsContextRef.current = {
     activeId,
     activeChatId,
-    agentBusy: environmentGuards.agentBusy,
-    cancelAgent: environmentGuards.cancelAgent,
-    gitOperationBusy: environmentGuards.gitOperationBusy,
+    agentBusy: environmentAgentBusy,
+    cancelAgent: cancelEnvironmentAgent,
+    gitOperationBusy: envGitOperationBusy,
     setGitOperationBusy: environmentActions.setGitOperationBusy,
-    editorState: environmentGuards.editorState,
+    editorState: envEditorState,
     workspaces,
     clearRowSelection: rowSelection.clear,
     rovingRef,
@@ -2242,7 +2243,7 @@ function WorkspaceChatSidebar({
     const rowState = chatRowStateFor(
       chatActivity,
       chat.id,
-      chat.id === activeChatId && environmentGuards.agentBusy,
+      chat.id === activeChatId && environmentAgentBusy,
     );
     // The open chat is being viewed, so its own output never reads as unread.
     const unread =
@@ -3143,7 +3144,7 @@ function WorkspaceChatSidebar({
           <LazySidebarModals
             command={modalCommand}
             contextRef={modalsContextRef}
-            editorState={environmentGuards.editorState}
+            editorState={envEditorState}
             refusedDesignVersion={refusedDesignVersion}
           />
         </React.Suspense>

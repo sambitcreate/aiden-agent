@@ -144,7 +144,7 @@ export function PairingRequestSheet() {
     [queryClient],
   );
 
-  const prompts = requests.data ?? [];
+  const prompts = React.useMemo(() => requests.data ?? [], [requests.data]);
   const { current, waiting, busy } = nextPairingRequest(
     prompts,
     answered,
