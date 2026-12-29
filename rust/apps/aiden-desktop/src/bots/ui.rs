@@ -18,8 +18,6 @@ use aiden_bot_runtime::bot_handoffs::BotHandoffAnswerOutcome;
 use aiden_bot_runtime::bot_questions::BotQuestionAnswerOutcome;
 use aiden_bot_runtime::bot_resume_operations::BotResumeOperationOptions;
 use aiden_bot_runtime::bot_session_service::{BotRoutineRepairInput, BotSendInput};
-use aiden_bots::application_service::{AppBotAccessUpdate, UpdateBotAccessInput};
-use aiden_bots::capability::shared::{BotCapabilityOption, BotCustomSelection, BotFileScopeKind, BotFileScopeOption};
 use aiden_bots::types::BotDefinition;
 use aiden_browser::engine::BrowserHistoryStep;
 use aiden_browser::types::{BrowserHoldReason, BrowserState};
@@ -45,7 +43,7 @@ use aiden_feature_bots_pages::chat_header::{
 };
 use aiden_feature_bots_pages::chat_mode::{BOT_CHAT_COMPOSER_SURFACES, bot_mode_composer_bar};
 use aiden_feature_bots_pages::chat_pane::{
-    BotCard, BotChatEffect, BotChatPaneAction, BotChatPaneEdits, BotChatPaneState, BotPaneText, BotQuestionResponse,
+    BotChatEffect, BotChatPaneAction, BotChatPaneEdits, BotChatPaneState, BotPaneText, BotQuestionResponse,
 };
 use aiden_feature_bots_pages::chat_pane_view::{BotChatPaneViewHooks, bot_chat_pane_view_with_hooks_and_composer};
 use aiden_feature_bots_pages::chat_pause::{
@@ -99,7 +97,6 @@ use aiden_generation_core::contracts::UsageOwner;
 use aiden_shell_core::route::Route;
 use aiden_ui::ShapeExt as _;
 use aiden_ui::components::button::{Button, Size, Variant};
-use aiden_ui::components::field::{Density, Focus, textarea};
 use aiden_ui::components::overlay::{
     DialogActions, DialogFrame, DialogLayer, DialogSize, DialogState, dialog, dialog_footer,
 };
@@ -109,6 +106,7 @@ use super::BotChatMessage;
 use super::left_sends::{self, LeftSends};
 use super::message_boxes::MessageBoxes;
 use super::message_files::{attach_bot_files, attach_remote_bot_files, read_attachments, text_files_body};
+use super::tool_access;
 use aiden_feature_bots_pages::chat_places::{
     BotChatPlacesAction, BotChatPlacesDialogState, BotChatPlacesView, bot_chat_places_dialog, bot_chat_places_summary,
     started_chat_working,
@@ -288,16 +286,6 @@ pub struct BotPeerExchangeView {
     pub error: Option<String>,
     /// Stops already sent whose outcome isn't known.
     pub saved_stops: Vec<BotPeerAttempt>,
-}
-
-/// A Bot's proposed instructions while the person edits them.
-#[derive(Debug, Clone)]
-pub struct HeldInstructionsEdit {
-    pub bot_id: String,
-    pub change_id: String,
-    pub edit: TextEdit,
-    pub focused: bool,
-    pub error: Option<String>,
 }
 
 /// A delete confirmation waiting in the window overlay.
@@ -537,8 +525,7 @@ pub struct BotsUiState {
     /// What the side panel keeps besides which view shows.
     pub side_panel: super::side_panel::BotSidePanel,
     user_data: PathBuf,
-    /// The instructions a Bot proposed, open for the person to change first.
-    pub held_instructions: Option<HeldInstructionsEdit>,
+    pub instructions: super::instructions::Instructions,
     /// The shared image shown in full.
     pub image_preview: Option<(String, rune::Image)>,
     /// Which chat's saved details were read last, and when.
@@ -555,7 +542,7 @@ pub struct BotsUiState {
     pub photo_model_choice: Option<(String, String)>,
     /// Whether the model picker is choosing the model for photos.
     pub picking_photo_model: bool,
-    pub disable_tool_dialog_open: bool,
+    pub tool_access: super::tool_access::BotToolAccess,
     pub advanced_saved_notice: bool,
     pub inbox_summaries: HashMap<String, BotInboxSummary>,
     pub seen_reply_at: HashMap<String, f64>,
@@ -666,6 +653,8 @@ fn default_advanced_state() -> BotAdvancedState {
         platform: std::env::consts::OS.to_owned(),
         saved_name: String::new(),
         saved_description: None,
+        saved_instructions: String::new(),
+        tools: Default::default(),
         saved_model_id: String::new(),
         saved_model_label: "Default model".to_owned(),
         saved_model_supports_images: true,
@@ -829,7 +818,7 @@ impl BotsUiState {
             pick_photo_for: None,
             side_panel: Default::default(),
             user_data: profile_dir.clone(),
-            held_instructions: None,
+            instructions: Default::default(),
             image_preview: None,
             chat_details_read: None,
             live_epochs: Default::default(),
@@ -845,7 +834,7 @@ impl BotsUiState {
             model_choice: None,
             photo_model_choice: None,
             picking_photo_model: false,
-            disable_tool_dialog_open: false,
+            tool_access: Default::default(),
             advanced_saved_notice: false,
             inbox_summaries: HashMap::new(),
             seen_reply_at: HashMap::new(),
@@ -1023,7 +1012,7 @@ impl BotsUiState {
             self.chat_pane = BotChatPaneState::default();
             self.chat_edits = BotChatPaneEdits::default();
             self.live_epochs.clear();
-            self.held_instructions = None;
+            self.instructions.close();
             self.image_preview = None;
             self.peer_exchange = None;
             self.close_editors();
@@ -1037,7 +1026,8 @@ impl BotsUiState {
             self.chat_header.paused = false;
             self.composer_mode_bar_open = false;
             self.composer_slash_dismissed = None;
-            self.disable_tool_dialog_open = false;
+            self.tool_access = Default::default();
+            self.advanced.tools = Default::default();
             self.model_choice = None;
             self.photo_model_choice = None;
         }
@@ -1133,8 +1123,11 @@ impl BotModelPickerHost for App {
         let choice = Some((provider_id.to_owned(), model_id.to_owned()));
         let photos = std::mem::take(&mut self.bots_ui.picking_photo_model);
         // Tools waiting on Save stay waiting: choosing a model saves only the model.
-        let saved =
-            if photos { save_bot_access(self, None, choice, &[]) } else { save_bot_access(self, choice, None, &[]) };
+        let saved = if photos {
+            tool_access::save_model(self, None, choice)
+        } else {
+            tool_access::save_model(self, choice, None)
+        };
         match saved {
             Ok(()) => load_bot_settings(self),
             Err(error) => self.toast_error_now(&error, None),
@@ -3081,7 +3074,7 @@ pub(super) fn open_bot_settings_panel(app: &mut App) {
 /// Reads the Settings view as it opens.
 pub(super) fn load_settings_view(app: &mut App) {
     app.bots_ui.advanced_saved_notice = false;
-    app.bots_ui.disable_tool_dialog_open = false;
+    app.bots_ui.advanced.tools.picking = false;
     app.bots_ui.advanced.platform = match app.env.platform {
         aiden_core::Platform::MacOs => "darwin".to_owned(),
         aiden_core::Platform::Linux => "linux".to_owned(),
@@ -3091,7 +3084,7 @@ pub(super) fn load_settings_view(app: &mut App) {
 }
 
 /// Reads what the settings panel shows from the Bot and its access. Unsaved edits stay.
-fn load_bot_settings(app: &mut App) {
+pub(super) fn load_bot_settings(app: &mut App) {
     let Some(bot_id) = app.bots_ui.active_bot_id.clone() else { return };
     let bot = match app.services.bots.get_bot(&bot_id) {
         Ok(Some(bot)) => bot,
@@ -3102,6 +3095,7 @@ fn load_bot_settings(app: &mut App) {
         }
     };
     show_bot_settings(app, &bot);
+    tool_access::load(app);
     let runtime = Arc::clone(&app.services.bots.runtime);
     app.bots_ui.advanced.global_bot_messaging_enabled = super::tools::bots_may_message(&app.services.stores);
     app.bots_ui.advanced.global_schedules_enabled = app.scheduled.settings_state.settings.enabled;
@@ -3153,6 +3147,7 @@ fn show_bot_settings(app: &mut App, bot: &BotDefinition) {
     let state = &mut ui.advanced;
     state.saved_name.clone_from(&bot.name);
     state.saved_description.clone_from(&bot.description);
+    state.saved_instructions.clone_from(&bot.instructions);
     state.saved_thinking_level = bot
         .thinking_level
         .and_then(|level| serde_json::from_value(serde_json::json!(level)).ok())
@@ -3168,6 +3163,16 @@ fn show_bot_settings(app: &mut App, bot: &BotDefinition) {
         daily_limit: interruptions.daily_limit,
     };
     ui.advanced_edits.sync(&ui.advanced);
+}
+
+/// Shows `bot` as it was just saved, when it is the open one.
+pub(super) fn show_saved_bot(app: &mut App, bot: &BotDefinition) {
+    if let Some(listed) = app.bots_ui.cached_bots.iter_mut().find(|listed| listed.id == bot.id) {
+        listed.clone_from(bot);
+    }
+    if app.bots_ui.active_bot_id.as_ref() == Some(&bot.id) {
+        show_bot_settings(app, bot);
+    }
 }
 
 /// Saves part of the open Bot's settings and shows what was saved.
@@ -3199,11 +3204,7 @@ pub(super) fn save_interruptions(app: &mut App, next: &BotInterruptions) {
 /// tried again.
 fn save_bot_settings(app: &mut App) -> Result<(), String> {
     app.bots_ui.advanced.validate_save()?;
-    let disabled = app.bots_ui.advanced.draft.disabled_tools.clone();
-    if !disabled.is_empty() {
-        save_bot_access(app, None, None, &disabled)?;
-        app.bots_ui.advanced.draft.disabled_tools.clear();
-    }
+    tool_access::save_changes(app)?;
     let draft = app.bots_ui.advanced.draft.clone();
     if draft.name.is_some() || draft.description.is_some() || draft.thinking_level.is_some() {
         let thinking = match draft.thinking_level {
@@ -3230,16 +3231,20 @@ fn save_bot_settings(app: &mut App) -> Result<(), String> {
 
 pub(super) fn handle_bot_advanced_action(app: &mut App, action: BotAdvancedAction) {
     match action {
-        BotAdvancedAction::DisableTool(tool) => {
-            if !app.bots_ui.advanced.draft.disabled_tools.contains(&tool) {
-                app.bots_ui.advanced.draft.disabled_tools.push(tool);
-            }
+        BotAdvancedAction::PickTool(open) => tool_access::pick(app, open),
+        BotAdvancedAction::DisableTool(id) => {
+            tool_access::switch(app, &id, false);
             app.bots_ui.advanced_saved_notice = false;
         }
-        BotAdvancedAction::EnableTool(tool) => {
-            app.bots_ui.advanced.draft.disabled_tools.retain(|t| t != &tool);
+        BotAdvancedAction::EnableTool(id) => {
+            tool_access::switch(app, &id, true);
             app.bots_ui.advanced_saved_notice = false;
         }
+        BotAdvancedAction::UseEveryTool => {
+            tool_access::use_everything(app);
+            app.bots_ui.advanced_saved_notice = false;
+        }
+        BotAdvancedAction::OpenInstructions => super::instructions::open(app),
         BotAdvancedAction::EnableGlobalSchedules => {
             aiden_feature_scheduled::ScheduledSettingsHost::scheduled_settings_set_enabled(app, true);
             app.bots_ui.advanced.global_schedules_enabled = app.scheduled.settings_state.settings.enabled;
@@ -3249,6 +3254,7 @@ pub(super) fn handle_bot_advanced_action(app: &mut App, action: BotAdvancedActio
         }
         BotAdvancedAction::Revert => {
             app.bots_ui.advanced.revert();
+            tool_access::revert(app);
             app.bots_ui.advanced_edits.sync(&app.bots_ui.advanced);
             app.bots_ui.advanced_saved_notice = false;
         }
@@ -3339,108 +3345,6 @@ pub(super) fn handle_bot_advanced_action(app: &mut App, action: BotAdvancedActio
         }
     }
     app.sync();
-}
-
-/// The widest file access a Custom Bot can name: the whole computer when offered, else its own
-/// folder with the approved locations. The two can't be combined.
-fn widest_file_scopes(scopes: &[BotFileScopeOption]) -> Vec<String> {
-    let offered = |kind: BotFileScopeKind| {
-        scopes.iter().filter(move |scope| scope.available && scope.kind == kind).map(|scope| scope.id.clone())
-    };
-    if let Some(whole) = offered(BotFileScopeKind::FullMac).next() {
-        return vec![whole];
-    }
-    match offered(BotFileScopeKind::BotHome).next() {
-        Some(home) => std::iter::once(home).chain(offered(BotFileScopeKind::ApprovedLocation)).collect(),
-        None => Vec::new(),
-    }
-}
-
-/// Saves the Bot's access: `model` or its own, `photo_model` or the saved one, and its grants minus
-/// the tools in `disabled`.
-fn save_bot_access(
-    app: &mut App,
-    model: Option<(String, String)>,
-    photo_model: Option<(String, String)>,
-    disabled: &[String],
-) -> Result<(), String> {
-    let Some(bot_id) = app.bots_ui.active_bot_id.clone() else { return Ok(()) };
-    let runtime = &app.services.bots.runtime;
-    let policy = runtime.capability_store.get_bot_policy(&bot_id).map_err(|e| e.to_string())?;
-    let catalog = runtime.capability_catalog_snapshot()?.catalog;
-    let saved_model = runtime.app_service.model_selection(DESKTOP_AUDIENCE_ID, &bot_id).map_err(|e| e.to_string())?;
-    let (provider_id, model_id) = model.or(saved_model).ok_or("Choose a model for this Bot first.")?;
-    let turned_off = |tool: &str| disabled.iter().any(|name| name == tool);
-    let full = policy.access_mode == "full";
-    let web_search = runtime.capability_store.get_bot_web_search_enabled(&bot_id).map_err(|e| e.to_string())?;
-    // An Everything Bot without web search is still an Everything Bot.
-    let only_web_search = full && disabled.iter().all(|name| name == "Web search");
-    // Otherwise it becomes a Custom Bot with every other tool on and the widest files it can name,
-    // so turning a tool off only ever narrows what it can reach.
-    let mut custom = policy.custom.unwrap_or_else(|| {
-        let offered = |options: &[BotCapabilityOption]| -> Vec<String> {
-            options.iter().filter(|option| option.available).map(|option| option.id.clone()).collect()
-        };
-        BotCustomSelection {
-            provider_id: String::new(),
-            model_id: String::new(),
-            shell_enabled: catalog.shell_available,
-            file_scope_ids: widest_file_scopes(&catalog.file_scopes),
-            connection_ids: offered(&catalog.connections),
-            skill_ids: offered(&catalog.skills),
-            other_capability_ids: offered(&catalog.other_capabilities),
-        }
-    });
-    custom.provider_id.clone_from(&provider_id);
-    custom.model_id.clone_from(&model_id);
-    if turned_off("Run commands") {
-        custom.shell_enabled = false;
-    }
-    for (tool, label) in [("Web search", "web search"), ("Browser", "browser")] {
-        if turned_off(tool) {
-            let ids: Vec<&str> = catalog
-                .other_capabilities
-                .iter()
-                .filter(|capability| capability.label.to_lowercase().contains(label))
-                .map(|capability| capability.id.as_str())
-                .collect();
-            custom.other_capability_ids.retain(|id| !ids.contains(&id.as_str()));
-        }
-    }
-    let record = RecordedBotAccessUpdate {
-        bot_id: bot_id.clone(),
-        expected_revision: policy.revision.clone(),
-        access_mode: if only_web_search { "full" } else { "custom" }.to_owned(),
-        provider_id: provider_id.clone(),
-        model_id: model_id.clone(),
-        shell_enabled: custom.shell_enabled,
-        file_scope_ids: custom.file_scope_ids.clone(),
-        connection_ids: custom.connection_ids.clone(),
-        skill_ids: custom.skill_ids.clone(),
-        other_capability_ids: custom.other_capability_ids.clone(),
-    };
-    runtime
-        .app_service
-        .update_bot_access(&UpdateBotAccessInput {
-            audience_id: DESKTOP_AUDIENCE_ID.to_owned(),
-            bot_id,
-            expected_revision: policy.revision,
-            refuse_drifted_grants: None,
-            no_wider_than_full: full,
-            access: AppBotAccessUpdate {
-                access_mode: record.access_mode.clone(),
-                catalog_revision: catalog.revision,
-                confirmed_foreground: only_web_search.then_some(true),
-                web_search_enabled: only_web_search.then_some(web_search && !turned_off("Web search")),
-                provider_id: only_web_search.then_some(provider_id),
-                model_id: only_web_search.then_some(model_id),
-                custom: (!only_web_search).then_some(custom),
-                vision_model: photo_model.map(Some), // none keeps the saved one
-            },
-        })
-        .map_err(|e| e.to_string())?;
-    app.bots_ui.recorded_access_updates.push(record);
-    Ok(())
 }
 
 /// Opens the file dialog the Bot composer asked for, and drains settled remote Bot peer events.
@@ -3661,9 +3565,7 @@ pub(crate) fn run_effects(app: &mut App, effects: Vec<BotChatEffect>) {
             BotChatEffect::StartVoiceInput { bot_id } => super::chat_sync::start_voice(app, &bot_id),
             BotChatEffect::StopVoiceInput { .. } => super::chat_sync::stop_voice(app),
             BotChatEffect::EditHeldInstructions { bot_id, change_id, instructions } => {
-                let edit = TextEdit::new(instructions.as_str());
-                app.bots_ui.held_instructions =
-                    Some(HeldInstructionsEdit { bot_id, change_id, edit, focused: false, error: None });
+                super::instructions::open_proposed(app, &bot_id, change_id, instructions);
             }
             BotChatEffect::Connect { plugin_id, .. } => {
                 app.bots_ui.chat_pane.on_connection_result(Ok(()));
@@ -3723,101 +3625,6 @@ pub(super) fn land_proposal(
         Err(error) if reason.is_some() => pane.on_proposal_why_not(proposal_id, Err(error)),
         Err(error) => pane.on_proposal_result(proposal_id, decision, reason, None, None, Some(error)),
     }
-}
-
-fn save_held_instructions(app: &mut App) {
-    let Some(held) = app.bots_ui.held_instructions.clone() else { return };
-    let text = held.edit.text.clone();
-    match app.services.bots.update_bot(&held.bot_id, |input| input.instructions = text) {
-        Ok(_) => {
-            app.bots_ui.held_instructions = None;
-            let card = BotCard::Settings { change_id: held.change_id };
-            app.services.bots.answer_card_async(&held.bot_id, card, "edited".to_owned());
-        }
-        Err(error) => {
-            if let Some(held) = &mut app.bots_ui.held_instructions {
-                held.error = Some(error);
-            }
-        }
-    }
-    app.sync();
-}
-
-fn held_instructions_edit(app: &mut App) -> &mut TextEdit {
-    &mut app
-        .bots_ui
-        .held_instructions
-        .get_or_insert_with(|| HeldInstructionsEdit {
-            bot_id: String::new(),
-            change_id: String::new(),
-            edit: TextEdit::new(""),
-            focused: false,
-            error: None,
-        })
-        .edit
-}
-
-fn held_instructions_dialog(s: &App, held: &HeldInstructionsEdit) -> El {
-    let (p, t, m) = kit(s);
-    let state = DialogState::new();
-    let mut body = col().w_full().gap(8.0).child(textarea::<App>(
-        "bot-held-instructions",
-        "Instructions",
-        &held.edit,
-        held_instructions_edit,
-        "",
-        (held.error.is_some(), false),
-        Density::Default,
-        Focus {
-            focused: held.focused,
-            set: |app: &mut App, on| {
-                if let Some(held) = &mut app.bots_ui.held_instructions {
-                    held.focused = on;
-                }
-            },
-        },
-        &p,
-        &t,
-    ));
-    if let Some(error) = &held.error {
-        body = body.child(
-            el().key("bot-held-instructions-error")
-                .role("alert")
-                .child(text(error.clone()).font(t.small).color(p.status(aiden_ui::pal::Tone::Red).ink)),
-        );
-    }
-    let footer = dialog_footer(
-        DialogActions {
-            key: "bot-held-instructions",
-            cancel_label: None,
-            confirm_label: Some("Save"),
-            confirm_hidden: false,
-            confirm_disabled: false,
-            confirm_destructive: false,
-            on_cancel: Box::new(|app: &mut App, _: &mut Tx| app.bots_ui.held_instructions = None),
-            on_confirm: Box::new(|app: &mut App, _: &mut Tx| save_held_instructions(app)),
-        },
-        &state,
-        &p,
-        &t,
-    );
-    dialog(
-        DialogFrame {
-            key: "bot-held-instructions-dialog",
-            title: "Edit instructions",
-            description: None,
-            size: DialogSize::Default,
-            layer: DialogLayer::Modal,
-            viewport: s.viewport(),
-        },
-        &state,
-        body,
-        Some(footer),
-        |app: &mut App, _: &mut Tx| app.bots_ui.held_instructions = None,
-        &m,
-        &p,
-        &t,
-    )
 }
 
 /// A shared image at its natural size, up to what the dialog has room for.
@@ -4128,9 +3935,7 @@ pub fn overlays(s: &App, cx: &Cx<App>) -> Vec<El> {
     if let Some(state) = &s.bots_ui.chat_places {
         out.push(chat_places_view(s, state));
     }
-    if let Some(held) = &s.bots_ui.held_instructions {
-        out.push(held_instructions_dialog(s, held));
-    }
+    out.extend(super::instructions::view(s));
     if let Some((name, image)) = &s.bots_ui.image_preview {
         out.push(image_preview_dialog(s, name, image));
     }
@@ -5910,7 +5715,8 @@ mod tests {
         let mut h = Harness::mount(app, |s, cx| route_view(s, cx, "/bots/bot-ui-test"), (1280.0, 800.0), true);
         // One card at a time: the next skill is only offered once this one is answered.
         for (name, decision, settled) in [("daily-brief", "add", "added"), ("weekly-review", "dismiss", "dismissed")] {
-            let card = BotCard::Skill { proposal_id: project_skill(h.state(), name) };
+            let card =
+                aiden_feature_bots_pages::chat_pane::BotCard::Skill { proposal_id: project_skill(h.state(), name) };
             h.state().services.bots.answer_card_async("bot-ui-test", card.clone(), decision.to_owned());
             wait_for(&mut h, "the skill answer lands", |s| s.bots_ui.chat_pane.card_receipt(&card) == Some(settled));
         }

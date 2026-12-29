@@ -32,7 +32,7 @@ fn echo(app: &mut AppHarness, prompt: &str) {
 }
 
 /// The tools each request that carries `prompt` offered.
-fn offered(app: &AppHarness, prompt: &str) -> Vec<String> {
+pub(super) fn offered(app: &AppHarness, prompt: &str) -> Vec<String> {
     let requests = app.provider.requests();
     let bodies = requests.iter().map(|request| aiden_json::to_string(&request.body));
     bodies
@@ -55,7 +55,7 @@ fn wait_for_start(app: &mut AppHarness, what: &str, shown: &str) {
     assert!(arrived, "{what}: {:?} {:?} {}", pane.pending_sends, pane.error, app.h.tree());
 }
 
-fn never_ask(app: &AppHarness) {
+pub(super) fn never_ask(app: &AppHarness) {
     let mut patch = aiden_json::Object::new();
     patch.insert("approvalMode", "never".into());
     app.state().services.stores.patch_settings(patch).expect("the approval mode");

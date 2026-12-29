@@ -34,7 +34,7 @@ fn catalog_fixture() -> BotCapabilityCatalog {
     }
 }
 
-fn catalog() -> BotCapabilityCatalog {
+pub(super) fn catalog() -> BotCapabilityCatalog {
     BotCapabilityCatalog {
         file_scopes: vec![
             BotFileScopeOption::new("fs-mac", "Your whole Mac", BotFileScopeKind::FullMac, true),
@@ -55,7 +55,7 @@ fn catalog() -> BotCapabilityCatalog {
     }
 }
 
-fn state(access: BotAccessViewAccess, web_search_enabled: Option<bool>) -> BotAccessState {
+pub(super) fn state(access: BotAccessViewAccess, web_search_enabled: Option<bool>) -> BotAccessState {
     BotAccessState {
         access,
         model_selection: Some(BotModelSelection::new("prov-vision", "model-vision")),
@@ -64,7 +64,7 @@ fn state(access: BotAccessViewAccess, web_search_enabled: Option<bool>) -> BotAc
     }
 }
 
-fn custom_access() -> BotCustomAccess {
+pub(super) fn custom_access() -> BotCustomAccess {
     BotCustomAccess {
         provider_id: "prov-vision".to_owned(),
         model_id: "model-vision".to_owned(),
