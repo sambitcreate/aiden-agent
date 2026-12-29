@@ -3,14 +3,15 @@
 use std::collections::BTreeSet;
 
 use aiden_composer_core::history::{
-    BOT_FAILED_TURN_TEXT, BOT_SILENT_REPLY, BotEntry, CLOSED_COMPOSER_HISTORY, ReplyStatus,
-    composer_history_from_bot_entries, composer_history_from_messages, detach_composer_history,
-    dismiss_composer_history, follow_composer_history, format_history_prompt_preview, format_history_reply_preview,
-    open_composer_history, reconcile_composer_history, resolve_composer_history_index, select_composer_history_entry,
-    step_composer_history_down, step_composer_history_up,
+    BOT_FAILED_TURN_TEXT, BotEntry, CLOSED_COMPOSER_HISTORY, ReplyStatus, composer_history_from_bot_entries,
+    composer_history_from_messages, detach_composer_history, dismiss_composer_history, follow_composer_history,
+    format_history_prompt_preview, format_history_reply_preview, open_composer_history, reconcile_composer_history,
+    resolve_composer_history_index, select_composer_history_entry, step_composer_history_down,
+    step_composer_history_up,
 };
 use aiden_json::{Value, json};
 use aiden_protocol::ChatMessage;
+use aiden_shared::silent_reply::BOT_SILENT_REPLY;
 
 fn msg(id: &str, role: &str, content: &str, extra: Value) -> ChatMessage {
     let mut value = json!({ "id": id, "role": role, "content": content, "createdAt": 1000 });
@@ -231,6 +232,37 @@ fn composerhistoryfrombotentries_handles_failed_turn_silent_replies_stopped_turn
     );
     assert_eq!(history[0].attachment_count, Some(2));
     assert_eq!(history[0].fork_message_id, None);
+}
+
+/// rust-only: v0.75.0 "composerHistoryFromBotEntries ignores marker-shaped silent lookalikes while keeping genuine short replies"
+#[test]
+fn composerhistoryfrombotentries_ignores_marker_shaped_silent_lookalikes_while_keeping_genuine_short_replies() {
+    let silent = ["[silent]", "[[SILENT]]", "[NO_UPDATE]", "(no update)", "[[]]"];
+    let spoken = ["No reply.", "No updates today.", "Silent mode is on."];
+    let entries: Vec<BotEntry> = (1..)
+        .zip(silent.iter().chain(&spoken))
+        .flat_map(|(at, reply)| {
+            let (user, answer) = (format!("u{at}"), format!("a{at}"));
+            [
+                json!({ "id": user, "type": "user", "text": "Any updates?", "imageCount": 0, "at": 2 * at }),
+                json!({ "id": answer, "type": "assistant", "text": *reply, "toolCalls": [], "stopReason": "stop", "at": 2 * at + 1 }),
+            ]
+        })
+        .map(|entry| BotEntry::from_value(&entry))
+        .collect();
+    assert_eq!(
+        shape(&composer_history_from_bot_entries(&entries)),
+        vec![
+            row("u1", ReplyStatus::None, None),
+            row("u2", ReplyStatus::None, None),
+            row("u3", ReplyStatus::None, None),
+            row("u4", ReplyStatus::None, None),
+            row("u5", ReplyStatus::None, None),
+            row("u6", ReplyStatus::Answered, Some("No reply.")),
+            row("u7", ReplyStatus::Answered, Some("No updates today.")),
+            row("u8", ReplyStatus::Answered, Some("Silent mode is on.")),
+        ]
+    );
 }
 
 /// ts: formatHistoryReplyPreview preserves snake_case identifiers, strips nested markdown prefixes, and safely clips surrogate pairs

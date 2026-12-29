@@ -30,6 +30,7 @@ use aiden_core::{IdSource, SequentialIds};
 use aiden_json::Value;
 
 mod lanes;
+mod silent_replies;
 
 type GetHook = Arc<dyn Fn(&str) -> Result<Option<BotMessageDelivery>, BotMessageLedgerUnavailable> + Send + Sync>;
 type UpdateHook = Arc<

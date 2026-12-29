@@ -5,6 +5,7 @@
 use std::collections::HashSet;
 use std::sync::OnceLock;
 
+use aiden_shared::silent_reply::is_silent_reply;
 use regex::Regex;
 use serde_json::json;
 use sha2::{Digest, Sha256};
@@ -128,9 +129,9 @@ pub fn scheduled_task_generation_mode(
     }
 }
 
-/// Whether an Assistant-profile task returned the exact `[SILENT]` marker.
+/// Whether an Assistant-profile task answered `[SILENT]`, or a marker that looks like it.
 pub fn is_silent_assistant_schedule_response(execution_profile: Option<&str>, content: &str) -> bool {
-    execution_profile == Some(ASSISTANT_SCHEDULE_EXECUTION_PROFILE) && content.trim() == "[SILENT]"
+    execution_profile == Some(ASSISTANT_SCHEDULE_EXECUTION_PROFILE) && is_silent_reply(content)
 }
 
 fn is_emoji_char(ch: Option<char>) -> bool {

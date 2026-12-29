@@ -81,13 +81,14 @@ use aiden_shared::bots::connections::connection_suggestion_for;
 use aiden_shared::bots::handoffs::bot_handoff_result_line;
 use aiden_shared::bots::messages::bot_message_row_label;
 use aiden_shared::js::trim;
+use aiden_shared::silent_reply::may_become_silent_reply;
 
 use super::handoffs::{BotHandoffAudience, legacy_handoff_notice, state_view_for_audience, to_remote_bot_handoff};
 use super::issues::{StoredBotIssue, to_remote_bot_issues};
 use super::ux::{bot_approval_card_for_audience, bot_template_fields, project_bot_ux_entry};
 use super::{BotImageContent, BotNotificationAudience, BotSessionAudience, RemoteBotSessionHost};
 use replay::{LegacyFrame, SessionReplay};
-use turns::{TurnState, continue_turn, input_answered};
+use turns::{TurnState, continue_turn, input_answered, is_silent_answer};
 
 mod replay;
 mod routines;
@@ -2402,7 +2403,7 @@ pub fn project_bot_transcript(entries: &[SjValue]) -> Vec<SjValue> {
         if kind == "aiden.peer-message" || kind == "aiden.peer-input" {
             if kind == "aiden.peer-input" {
                 current_turn = Some(turns.len());
-                turns.push(TurnState { silent: false, retry_text: None });
+                turns.push(TurnState { silent: false, retry_text: None, may_be_quiet: true });
                 pending_hidden = false;
                 pending_routine = None;
             }
@@ -2437,6 +2438,9 @@ pub fn project_bot_transcript(entries: &[SjValue]) -> Vec<SjValue> {
                 } else {
                     words_to_retry(data, &text)
                 },
+                may_be_quiet: pending_hidden
+                    || pending_routine.is_some()
+                    || matches!(kind, "aiden.bot-message-input" | "aiden.routine-input"),
             });
             current_turn = Some(turn_index);
             if kind == "aiden.bot-message-input" {
@@ -2559,8 +2563,9 @@ pub fn project_bot_transcript(entries: &[SjValue]) -> Vec<SjValue> {
             if let Some(at) = at {
                 entry.insert("at".into(), at.into());
             }
-            let silent_answer = tool_calls.is_empty() && text.trim() == "[SILENT]";
-            if silent_answer && let Some(t) = current_turn {
+            if let Some(t) = current_turn
+                && is_silent_answer(turns.get(t), &text, tool_calls.len())
+            {
                 turns[t].silent = true;
             }
             mapped.push((SjValue::Object(entry), current_turn));
@@ -2667,8 +2672,9 @@ pub fn project_bot_transcript(entries: &[SjValue]) -> Vec<SjValue> {
             continue;
         }
         if entry_type == "assistant"
-            && sv_str(&entry, "text").is_some_and(|t| t.trim() == "[SILENT]")
-            && entry.get("toolCalls").and_then(SjValue::as_array).is_some_and(Vec::is_empty)
+            && let (Some(text), Some(calls)) =
+                (sv_str(&entry, "text"), entry.get("toolCalls").and_then(SjValue::as_array))
+            && is_silent_answer(owner.and_then(|index| turns.get(index)), text, calls.len())
         {
             continue;
         }
@@ -3161,10 +3167,7 @@ pub fn live_partial_text(docs: &HashMap<String, SjValue>) -> Option<String> {
     }
     let text = text_of_content(Some(content));
     let trimmed = trim(&text);
-    if trimmed.is_empty() {
-        return None;
-    }
-    if "[SILENT]".starts_with(trimmed) {
+    if trimmed.is_empty() || may_become_silent_reply(trimmed) {
         return None;
     }
     Some(text)

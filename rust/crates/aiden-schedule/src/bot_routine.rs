@@ -51,7 +51,7 @@ pub(crate) fn sanitize_stored_bot_routine_read_scope(task: &mut ScheduledTask) {
 }
 
 /// The token a Bot replies with to stay silent.
-pub const BOT_ROUTINE_SILENT_TOKEN: &str = "[SILENT]";
+pub const BOT_ROUTINE_SILENT_TOKEN: &str = aiden_shared::silent_reply::BOT_SILENT_REPLY;
 /// The instruction appended to every routine message.
 pub const BOT_ROUTINE_SILENT_INSTRUCTION: &str = "If there is nothing new to report, reply exactly [SILENT].";
 pub const BOT_ROUTINE_NAME_LIMIT: usize = 120;
@@ -282,7 +282,7 @@ pub fn bot_routine_message(prompt: &str, notes: &str, event_block: &str) -> Stri
 
 /// `isSilentBotRoutineReply`.
 pub fn is_silent_bot_routine_reply(text: &str) -> bool {
-    text.trim() == BOT_ROUTINE_SILENT_TOKEN
+    aiden_shared::silent_reply::is_silent_reply(text)
 }
 
 /// What a routine submission carries to the Bot session (`BotRoutineSessionPort.send` input).
