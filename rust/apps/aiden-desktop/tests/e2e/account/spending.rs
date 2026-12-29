@@ -7,6 +7,7 @@ use std::sync::Arc;
 
 use aiden_bots::application_service::{AppBotAccessUpdate, UpdateBotAccessInput};
 use aiden_bots::memory::review::BotMemoryReviewOutcome;
+use aiden_core::{Clock as _, SystemClock};
 use aiden_desktop::bots::runtime::DESKTOP_AUDIENCE_ID;
 use aiden_e2e::{AppHarness, E2E_ASSISTANT_RESPONSE, Options, ScriptedCall, ToolScenario};
 use aiden_fake_provider::FakeProvider;
@@ -312,8 +313,9 @@ fn a_bots_memory_work_pauses_it_with_a_key_and_never_with_an_account() {
 
 /// The app works on by itself.
 fn a_second_passes(app: &mut AppHarness) {
-    let started = std::time::Instant::now();
-    app.wait_until("a second", |_| started.elapsed() > std::time::Duration::from_secs(1));
+    let clock = SystemClock::new();
+    let until = clock.now_ms() + 1_000;
+    app.wait_until("a second", |_| clock.now_ms() > until);
 }
 
 /// `beforeDispatch` of a Bot's requests (bot-session-main.ts:777-787): a reply that starts while the review
