@@ -406,7 +406,7 @@ jobs:
   static:
     name: Desktop TypeScript and lint
     needs: changes
-    if: ${{ !failure() && !cancelled() && (needs.changes.outputs.desktop == 'true' || needs.changes.outputs.cli == 'true') }}
+    if: ${{ !failure() && !cancelled() && (needs.changes.outputs.desktop == 'true' || needs.changes.outputs.cli == 'true' || needs.changes.outputs.linux == 'true') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
@@ -432,21 +432,68 @@ jobs:
       - name: Install CLI locked dependencies
         if: ${{ needs.changes.outputs.cli == 'true' }}
         run: npm --prefix packages/cli ci
+      - name: Restore TypeScript incremental cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: build/tsbuildinfo
+          key: tsbuildinfo-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('package-lock.json', 'tsconfig.json', 'scripts/tsconfig.json', 'tests/e2e/tsconfig.json') }}-${{ github.sha }}
+          restore-keys: |
+            tsbuildinfo-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('package-lock.json', 'tsconfig.json', 'scripts/tsconfig.json', 'tests/e2e/tsconfig.json') }}-
+            tsbuildinfo-${{ runner.os }}-${{ runner.arch }}-
+      - name: Restore ESLint cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: .eslintcache
+          key: eslint-cache-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('package-lock.json', 'eslint.config.js') }}-${{ github.sha }}
+          restore-keys: |
+            eslint-cache-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('package-lock.json', 'eslint.config.js') }}-
+            eslint-cache-${{ runner.os }}-${{ runner.arch }}-
+      - name: Restore Rust static-check cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            build/rust-static-check
+          key: rust-static-check-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('native/**/Cargo.lock', 'native/**/Cargo.toml', 'native/**/rust-toolchain.toml') }}
+          restore-keys: |
+            rust-static-check-${{ runner.os }}-${{ runner.arch }}-
       - name: Verify TypeScript
-        run: npm run type-check && npm run type-check:e2e
+        id: type-check
+        background: true
+        run: npm run type-check
+      - name: Verify E2E TypeScript
+        id: type-check-e2e
+        background: true
+        run: npm run type-check:e2e
       - name: Verify CLI TypeScript
+        id: type-check-cli
         if: ${{ needs.changes.outputs.cli == 'true' }}
+        background: true
         run: npm --prefix packages/cli run type-check
       - name: Verify Rust static checks
+        id: check-rust
+        background: true
         run: npm run check:rust
       - name: Verify lint
-        run: npm run lint
+        id: lint
+        background: true
+        run: npm run lint -- --cache --cache-location .eslintcache --cache-strategy content
       - name: Verify Aiden design rules
+        id: check-aiden-rules
+        background: true
         run: npm run check:aiden-rules
       - name: Verify frozen SQLite migrations
+        id: check-frozen-migrations
+        background: true
         run: npm run check:frozen-migrations
       - name: Verify unused files, dependencies, and exports
+        id: check-knip
+        background: true
         run: npm run check:knip
+      - name: Wait for static checks
+        wait-all:
 
   wire-budget:
     name: HTTP and SSE wire-transfer budget
@@ -1402,10 +1449,6 @@ jobs:
         if: ${{ needs.changes.outputs.linux == 'true' }}
         run: npm ci
 
-      - name: Verify TypeScript and lint
-        if: ${{ needs.changes.outputs.linux == 'true' }}
-        run: npm run type-check && npm run lint
-
       - name: Run Pi extension, Linux contract, and native helper tests
         if: ${{ needs.changes.outputs.linux == 'true' }}
         run: |
@@ -1433,6 +1476,7 @@ jobs:
         env:
           # dist:linux is a distribution build and the checks below launch it.
           AIDEN_ANALYTICS: "0"
+          XZ_DEFAULTS: "-T0"
         run: |
           set -euo pipefail
           if [[ "${{ matrix.arch }}" == "x64" ]]; then
@@ -1498,6 +1542,7 @@ jobs:
             release/linux-distribution/rpm.sha256
           if-no-files-found: error
           retention-days: 1
+          compression-level: 0
           # Run-scoped, not attempt-scoped: re-running only linux-rpm must still
           # find the RPM from the linux attempt that built it, and a linux
           # re-run replaces it.
@@ -1527,6 +1572,7 @@ jobs:
             release/linux-distribution/deb.sha256
           if-no-files-found: error
           retention-days: 1
+          compression-level: 0
           # Run-scoped, not attempt-scoped: re-running only linux-arch must still
           # find the DEB from the linux attempt that built it, and a linux
           # re-run replaces it.
@@ -1782,7 +1828,6 @@ jobs:
 
       - name: Verify Fedora Pi extensions, contracts, and native helpers
         run: |
-          npm run type-check
           npm run test:pi-extensions
           npm run test:linux-contracts
           npm run test:linux-native

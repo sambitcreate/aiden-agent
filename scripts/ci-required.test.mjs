@@ -112,6 +112,34 @@ test("a job selected by several areas may skip only when all of them are false",
     { job: "static", reason: "unexpected-skip" },
   ]);
 
+  // Linux-only changes also rely on static for TypeScript and ESLint.
+  const linuxOnly = Object.fromEntries(
+    Object.keys(allTrue).map((area) => [area, area === "linux"]),
+  );
+  const linuxSkipped = Object.fromEntries(
+    Object.keys(REQUIRED_JOB_RULES)
+      .filter(
+        (job) =>
+          ![
+            "changes",
+            "policy",
+            "dependency-review",
+            "static",
+            "linux-build",
+            "linux-e2e",
+          ].includes(job),
+      )
+      .map((job) => [job, { result: "skipped" }]),
+  );
+  assert.equal(evaluateRequiredGate(needsFor(linuxOnly, linuxSkipped).needs, linuxOnly).ok, true);
+  assert.deepEqual(
+    evaluateRequiredGate(
+      needsFor(linuxOnly, { ...linuxSkipped, static: { result: "skipped" } }).needs,
+      linuxOnly,
+    ).failures,
+    [{ job: "static", reason: "unexpected-skip" }],
+  );
+
   // A catalog-only change runs the catalog contracts and the desktop unit lanes.
   const catalogOnly = Object.fromEntries(
     Object.keys(allTrue).map((area) => [area, area === "catalog"]),
