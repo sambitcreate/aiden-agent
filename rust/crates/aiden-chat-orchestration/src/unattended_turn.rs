@@ -22,7 +22,7 @@ use std::sync::{Arc, RwLock};
 use aiden_extensions::chat_turn_tool_policy::{
     ChatToolSurface, ChatTurnAudience, ChatTurnAudienceOptions, ChatTurnAudienceParams, ChatTurnOwnerScope,
     TurnToolRefusal, chat_turn_args_tool_refusal, chat_turn_audience_for, chat_turn_tool_refusal,
-    first_turn_tool_refusal, windowless_chat_turn,
+    first_turn_tool_refusal, refused_for_want_of_window, windowless_chat_turn,
 };
 use aiden_json::{Object, Value};
 
@@ -55,6 +55,9 @@ pub struct UnattendedTurn {
     pub owed: bool,
     /// `screenedPromptAnswersPerson(...)`: an owed turn for a message the person wrote.
     pub answers_person: bool,
+    /// A goal round that started without its chat's window (`attendedTurnOwner`): attended, its
+    /// cards wait for the person, but no window on this computer owns it.
+    pub off_screen: bool,
     /// `options.excludeToolNames`: tools this turn never declares.
     pub excluded_tool_names: BTreeSet<String>,
 }
@@ -80,6 +83,7 @@ impl UnattendedTurn {
             quick_chat: extra.get("quickChat").and_then(Value::as_bool) == Some(true),
             owed: extra.get("owedTurn").and_then(Value::as_bool) == Some(true),
             answers_person: extra.get("answersPerson").and_then(Value::as_bool) == Some(true),
+            off_screen: extra.get("offScreen").and_then(Value::as_bool) == Some(true),
             excluded_tool_names: extra
                 .get("excludeToolNames")
                 .and_then(Value::as_array)
@@ -122,9 +126,10 @@ impl UnattendedTurn {
     }
 
     /// `windowlessChatTurn(ownerScope)` for this turn's owner: an unattended owner
-    /// (`createUnattendedOwner`) and an owed turn's are neither a window nor a paired device.
+    /// (`createUnattendedOwner`), an owed turn's and that of a goal round off screen
+    /// (`attendedTurnOwner`) are neither a window nor a paired device.
     pub fn windowless(&self) -> bool {
-        (self.unattended || self.owed)
+        (self.unattended || self.owed || self.off_screen)
             && windowless_chat_turn(&ChatTurnOwnerScope {
                 window: false,
                 remote: false,
@@ -162,6 +167,26 @@ impl UnattendedTurn {
             chat_turn_tool_refusal(surface, audience.clone()),
             chat_turn_args_tool_refusal(audience),
         ]))))
+    }
+
+    /// [`Self::refusal`] for the turn of `chat_id`. A goal round off screen that asks for a tool
+    /// only the chat's window can run tells its goal (`goalTurnHooks().windowToolRefused`), so the
+    /// goal bar offers Continue here.
+    pub fn refusal_in(&self, chat_id: &str, window_only_tool_names: BTreeSet<String>) -> Option<TurnToolRefusal> {
+        let refuse = self.refusal(window_only_tool_names.clone())?;
+        if !self.goal_round || !self.windowless() {
+            return Some(refuse);
+        }
+        let mut audience = self.audience();
+        audience.window_only_tool_names = Some(Arc::new(RwLock::new(window_only_tool_names)));
+        let chat_id = chat_id.to_owned();
+        Some(Arc::new(move |name, args| {
+            let reason = refuse(name, args)?;
+            if refused_for_want_of_window(&audience, name) {
+                aiden_goals::goal_turn_hooks().window_tool_refused(&chat_id);
+            }
+            Some(reason)
+        }))
     }
 }
 
@@ -257,6 +282,28 @@ mod tests {
 
     fn aiden_hooks_screened(extra: &Object) -> bool {
         extra.get("screenedPrompt").and_then(|prompt| prompt.get("messageId")).is_some()
+    }
+
+    #[test]
+    fn a_goal_round_is_windowless_only_when_it_started_off_screen() {
+        let mut extra = Object::new();
+        extra.insert("goalRound", Value::Bool(true));
+        let on_screen = UnattendedTurn::of(&extra);
+        assert!(!on_screen.windowless());
+        let names = || BTreeSet::from(["browser".to_owned()]);
+        let refuse = on_screen.refusal_in("chat", names()).expect("refusal");
+        assert_eq!(refuse("computer_use", &json!({})), None);
+        assert_eq!(refuse("browser", &json!({})), None);
+
+        extra.insert("offScreen", Value::Bool(true));
+        let off_screen = UnattendedTurn::of(&extra);
+        assert!(off_screen.windowless());
+        let refuse = off_screen.refusal_in("chat", names()).expect("refusal");
+        for name in ["computer_use", "form_fill", "browser"] {
+            let reason = refuse(name, &json!({})).unwrap_or_default();
+            assert!(reason.contains("not available in this round"), "{name}: {reason}");
+        }
+        assert_eq!(refuse("read_file", &json!({})), None);
     }
 
     #[test]
