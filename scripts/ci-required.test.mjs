@@ -21,7 +21,8 @@ const allTrue = {
 
 function needsFor(decisions = allTrue, overrides = {}) {
   const needs = {
-    android: { result: "success" },
+    "android-ui": { result: "success" },
+    "android-verify": { result: "success" },
     apple: { result: "success" },
     build: { result: "success" },
     catalog: { result: "success" },
@@ -57,7 +58,8 @@ test("a conditional job may be skipped only for its explicitly false area", () =
     "mac-e2e": false,
   };
   const { needs } = needsFor(decisions, {
-    android: { result: "skipped" },
+    "android-ui": { result: "skipped" },
+    "android-verify": { result: "skipped" },
     build: { result: "skipped" },
     catalog: { result: "skipped" },
     e2e: { result: "skipped" },
@@ -70,6 +72,11 @@ test("a conditional job may be skipped only for its explicitly false area", () =
   const unexpected = evaluateRequiredGate(allAreaNeeds, allTrue);
   assert.equal(unexpected.ok, false);
   assert.deepEqual(unexpected.failures, [{ job: "verify", reason: "unexpected-skip" }]);
+
+  const { needs: androidUiSkipped } = needsFor(allTrue, { "android-ui": { result: "skipped" } });
+  assert.deepEqual(evaluateRequiredGate(androidUiSkipped, allTrue).failures, [
+    { job: "android-ui", reason: "unexpected-skip" },
+  ]);
 });
 
 test("a job selected by several areas may skip only when all of them are false", () => {
@@ -85,7 +92,8 @@ test("a job selected by several areas may skip only when all of them are false",
     "mac-e2e": false,
   };
   const { needs: cliNeeds } = needsFor(cliOnly, {
-    android: { result: "skipped" },
+    "android-ui": { result: "skipped" },
+    "android-verify": { result: "skipped" },
     apple: { result: "skipped" },
     build: { result: "skipped" },
     catalog: { result: "skipped" },
@@ -136,7 +144,8 @@ test("a desktop PR without macOS-only specs skips macOS build and E2E but still 
     "mac-e2e": false,
   };
   const skippedPlatforms = {
-    android: { result: "skipped" },
+    "android-ui": { result: "skipped" },
+    "android-verify": { result: "skipped" },
     apple: { result: "skipped" },
     build: { result: "skipped" },
     catalog: { result: "skipped" },

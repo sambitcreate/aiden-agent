@@ -957,8 +957,8 @@ jobs:
           retention-days: 7
           if-no-files-found: warn
 
-  android:
-    name: Android build and APK
+  android-verify:
+    name: Android verify and APK
     needs: changes
     if: ${{ needs.changes.outputs.android == 'true' }}
     permissions:
@@ -966,7 +966,7 @@ jobs:
       id-token: write
       attestations: write
     runs-on: ubuntu-24.04
-    timeout-minutes: 45
+    timeout-minutes: 30
     defaults:
       run:
         working-directory: android
@@ -988,35 +988,23 @@ jobs:
         with:
           packages: platform-tools
 
-      - name: Enable Android emulator acceleration
-        shell: bash
-        run: |
-          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' \
-            | sudo tee /etc/udev/rules.d/99-kvm4all.rules
-          sudo udevadm control --reload-rules
-          sudo udevadm trigger --name-match=kvm
-
-      - name: Restore Android 36 SDK and test image
+      - name: Restore Android 36 SDK
         id: android-sdk-cache
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
         with:
           path: |
             ${{ env.ANDROID_SDK_ROOT }}/platforms/android-36
             ${{ env.ANDROID_SDK_ROOT }}/build-tools/36.0.0
-            ${{ env.ANDROID_SDK_ROOT }}/emulator
-            ${{ env.ANDROID_SDK_ROOT }}/system-images/android-36/google_apis/x86_64
-          key: android-sdk-36-x86_64-v1-${{ hashFiles('android/app/build.gradle.kts', 'android/gradle/libs.versions.toml') }}
+          key: android-sdk-verify-36-v1-${{ hashFiles('android/app/build.gradle.kts', 'android/gradle/libs.versions.toml') }}
           restore-keys: |
-            android-sdk-36-x86_64-v1-
+            android-sdk-verify-36-v1-
 
-      - name: Install Android SDK and test image
+      - name: Install Android SDK
         if: ${{ steps.android-sdk-cache.outputs.cache-hit != 'true' }}
         run: >-
           sdkmanager
           "platforms;android-36"
           "build-tools;36.0.0"
-          "emulator"
-          "system-images;android-36;google_apis;x86_64"
 
       - name: Verify Android
         run: >-
@@ -1034,18 +1022,6 @@ jobs:
           :app:assembleRelease
           --build-cache
           --stacktrace
-
-      - name: Run Android Compose UI tests
-        uses: ReactiveCircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d
-        with:
-          api-level: 36
-          target: google_apis
-          arch: x86_64
-          profile: pixel_7_pro
-          working-directory: ./android
-          emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim -no-metrics
-          disable-animations: true
-          script: ./gradlew :app:connectedDebugAndroidTest --build-cache --stacktrace
 
       - name: Assemble installable debug APK
         if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
@@ -1075,6 +1051,87 @@ jobs:
             android/app/build/outputs/apk/debug/app-debug.apk.sha256
           if-no-files-found: error
           retention-days: 14
+          compression-level: 0
+
+  android-ui:
+    name: Android Compose UI (shard ${{ matrix.shard }})
+    needs: changes
+    if: ${{ needs.changes.outputs.android == 'true' }}
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [0, 1, 2]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: android
+    steps:
+      - name: Check out source
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+
+      - name: Use Java 21
+        uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3
+        with:
+          distribution: temurin
+          java-version: "21"
+          cache: gradle
+
+      - name: Set up Android SDK tools
+        uses: android-actions/setup-android@9fc6c4e9069bf8d3d10b2204b1fb8f6ef7065407
+        with:
+          packages: platform-tools
+
+      - name: Enable Android emulator acceleration
+        id: kvm_setup
+        background: true
+        shell: bash
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' \
+            | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+
+      - name: Restore Android 36 SDK and test image
+        id: android-sdk-cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: |
+            ${{ env.ANDROID_SDK_ROOT }}/platforms/android-36
+            ${{ env.ANDROID_SDK_ROOT }}/build-tools/36.0.0
+            ${{ env.ANDROID_SDK_ROOT }}/emulator
+            ${{ env.ANDROID_SDK_ROOT }}/system-images/android-36/google_apis/x86_64
+          key: android-sdk-36-x86_64-v1-${{ hashFiles('android/app/build.gradle.kts', 'android/gradle/libs.versions.toml') }}
+          restore-keys: |
+            android-sdk-36-x86_64-v1-
+
+      - name: Install Android SDK and test image
+        if: ${{ steps.android-sdk-cache.outputs.cache-hit != 'true' }}
+        run: >-
+          sdkmanager
+          "platforms;android-36"
+          "build-tools;36.0.0"
+          "emulator"
+          "system-images;android-36;google_apis;x86_64"
+
+      - name: Wait for Android emulator acceleration
+        wait: kvm_setup
+
+      - name: Run Android Compose UI tests
+        uses: ReactiveCircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d
+        with:
+          api-level: 36
+          target: google_apis
+          arch: x86_64
+          profile: pixel_7_pro
+          working-directory: ./android
+          emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim -no-metrics
+          disable-animations: true
+          script: ./gradlew :app:connectedDebugAndroidTest -Pandroid.testInstrumentationRunnerArguments.numShards=3 -Pandroid.testInstrumentationRunnerArguments.shardIndex=${{ matrix.shard }} --build-cache --stacktrace
 
   cli-linux:
     name: Headless CLI on Linux
@@ -1132,7 +1189,8 @@ jobs:
         linux-e2e,
         apple,
         ios,
-        android,
+        android-verify,
+        android-ui,
         cli-linux,
       ]
     runs-on: ubuntu-24.04
