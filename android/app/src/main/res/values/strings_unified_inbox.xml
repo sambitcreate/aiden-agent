@@ -45,6 +45,12 @@
 
     <string name="unified_inbox_next">Next</string>
     <string name="unified_inbox_next_hint">Opens the next chat that needs you</string>
+    <string name="inbox_catch_up_next_count">Next (%1$d)</string>
+    <plurals name="inbox_catch_up_next_count_cd">
+        <item quantity="one">Next in Catch Up, %1$d remaining</item>
+        <item quantity="other">Next in Catch Up, %1$d remaining</item>
+    </plurals>
+    <string name="inbox_catch_up_done_button">Done</string>
     <string name="unified_inbox_discard_title">Discard attachments?</string>
     <string name="unified_inbox_discard_message">They aren’t kept when you move to the next chat. Your message text is saved.</string>
     <string name="unified_inbox_discard_confirm">Discard attachments</string>

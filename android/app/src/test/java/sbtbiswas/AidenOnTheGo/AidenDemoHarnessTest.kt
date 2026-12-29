@@ -870,6 +870,86 @@ class AidenDemoHarnessTest {
         Unit
     }
 
+    @Test
+    fun demoCapabilitiesAdvertiseSeamlessSyncPaths() = runBlocking {
+        val session = AidenDemoBootstrap.start(AidenDemoLaunch(AidenDemoScenario.FULL), FIXED_NOW)
+        for (instanceId in listOf(AidenDemoIds.STUDIO, AidenDemoIds.LAPTOP)) {
+            val installation = requireNotNull(session.installation(instanceId))
+            assertTrue(installation.deviceCapabilities.contains(AidenRemoteCapability.INBOX_EVENTS))
+            assertTrue(installation.deviceCapabilities.contains(AidenRemoteCapability.RUNS_PROMPT_SNAPSHOT))
+            val client = requireNotNull(session.client(instanceId))
+            val server = client.server()
+            assertTrue(server.capabilities.contains(AidenRemoteCapability.INBOX_EVENTS))
+            assertTrue(server.capabilities.contains(AidenRemoteCapability.RUNS_PROMPT_SNAPSHOT))
+            val hint = withTimeout(4_000) { client.inboxEvents().first() }
+            assertEquals(AidenInboxHintEvent.Ready, hint)
+        }
+    }
+
+    @Test
+    fun concurrentMultiHostRequestsDoNotCorruptDemoFixtures() {
+        val session = AidenDemoBootstrap.start(AidenDemoLaunch(AidenDemoScenario.FULL), FIXED_NOW)
+        val http = OkHttpClient.Builder()
+            .addInterceptor(session.interceptor)
+            .build()
+        val failures = java.util.Collections.synchronizedList(mutableListOf<Throwable>())
+        val threads = 8
+        val iterations = 15
+        val pool = java.util.concurrent.Executors.newFixedThreadPool(threads)
+        try {
+            val futures = (0 until threads).map { worker ->
+                val studio = worker % 2 == 0
+                val host = if (studio) "demo-studio.aiden.local" else "demo-laptop.aiden.local"
+                val botId = if (studio) AidenDemoIds.BOT_SCOUT else AidenDemoIds.BOT_COURIER
+                val chatId = if (studio) AidenDemoIds.CHAT_STUDIO_1 else "chat_laptop_1"
+                pool.submit {
+                    try {
+                        repeat(iterations) { step ->
+                            val message = Request.Builder()
+                                .url("https://$host/api/aiden/v1/bots/$botId/messages")
+                                .header("Idempotency-Key", "concurrent-$worker-$step")
+                                .post("{\"text\":\"Ping $worker-$step\"}".toRequestBody("application/json".toMediaType()))
+                                .build()
+                            http.newCall(message).execute().use { response ->
+                                assertEquals(200, response.code)
+                                response.body?.string()
+                            }
+                            val botSession = Request.Builder()
+                                .url("https://$host/api/aiden/v1/bots/$botId/session")
+                                .get()
+                                .build()
+                            http.newCall(botSession).execute().use { response ->
+                                assertEquals(200, response.code)
+                                response.body?.string()
+                            }
+                            val chat = Request.Builder()
+                                .url("https://$host/api/aiden/v1/chats/$chatId")
+                                .get()
+                                .build()
+                            http.newCall(chat).execute().use { response ->
+                                assertEquals(200, response.code)
+                                response.body?.string()
+                            }
+                        }
+                    } catch (error: Throwable) {
+                        failures += error
+                    }
+                }
+            }
+            futures.forEach { future ->
+                future.get(30, java.util.concurrent.TimeUnit.SECONDS)
+            }
+        } finally {
+            pool.shutdownNow()
+            http.dispatcher.executorService.shutdown()
+            http.connectionPool.evictAll()
+        }
+        assertTrue(
+            "Concurrent demo requests failed: ${failures.firstOrNull()}",
+            failures.isEmpty()
+        )
+    }
+
     private companion object {
         val FIXED_NOW: Instant = Instant.parse("2026-11-24T12:00:00.000Z")
     }

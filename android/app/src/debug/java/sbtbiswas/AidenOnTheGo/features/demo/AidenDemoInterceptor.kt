@@ -91,13 +91,17 @@ class AidenDemoInterceptor internal constructor(internal val world: AidenDemoWor
         } else if (contentType.contains("json", ignoreCase = true) || contentType.isEmpty()) {
             val parsed = runCatching { json.parseToJsonElement(String(rawBody, Charsets.UTF_8)) }.getOrNull()
             if (parsed == null || parsed !is JsonObject) {
-                return buildResponse(request, fixture.invalidRequest("That request body is not a JSON object."))
+                return synchronized(fixture) {
+                    buildResponse(request, fixture.invalidRequest("That request body is not a JSON object."))
+                }
             }
             parsed
         } else {
             null
         }
-        val reply = respond(fixture, method, segments, request, body, rawBody, call)
+        val reply = synchronized(fixture) {
+            respond(fixture, method, segments, request, body, rawBody, call)
+        }
         return if (reply is DemoHeldSse) {
             holdingSseResponse(request, reply, call)
         } else {
@@ -664,11 +668,20 @@ class AidenDemoInterceptor internal constructor(internal val world: AidenDemoWor
                 var lastSnapshot = AidenDemoJson.text(session)
                 val initialFrame = botSnapshotFrame(botId, session)
                 return heldSse(initialFrame) {
-                    val current = fixture.botSessionPayload(botId) ?: return@heldSse ""
-                    val text = AidenDemoJson.text(current)
-                    if (text == lastSnapshot) return@heldSse ""
-                    lastSnapshot = text
-                    botSnapshotFrame(botId, current)
+                    synchronized(fixture) {
+                        val current = fixture.botSessionPayload(botId)
+                        if (current == null) {
+                            ""
+                        } else {
+                            val text = AidenDemoJson.text(current)
+                            if (text == lastSnapshot) {
+                                ""
+                            } else {
+                                lastSnapshot = text
+                                botSnapshotFrame(botId, current)
+                            }
+                        }
+                    }
                 }
             }
             rest == listOf("messages") && method == "POST" ->

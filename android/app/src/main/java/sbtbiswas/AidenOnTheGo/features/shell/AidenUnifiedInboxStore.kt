@@ -52,6 +52,7 @@ data class AidenUnifiedInboxState(
     val done: List<AidenUnifiedInboxEntry> = emptyList(),
     val machineCount: Int = 0,
     val showsMachineBadges: Boolean = false,
+    val selectedMachineId: String? = null,
     val catchUpQueue: AidenCatchUpQueue? = null,
     val catchUpCurrent: AidenUnifiedInboxEntry? = null,
     val catchUpRemainingCount: Int = 0,
@@ -112,6 +113,7 @@ class AidenUnifiedInboxStore(
     val hosts: StateFlow<List<AidenUnifiedInboxHostInput>> = _hosts.asStateFlow()
 
     private var selectedSegment: AidenInboxSegment = AidenInboxSegment.NEEDS_YOU
+    private var selectedMachineId: String? = null
     private var catchUpQueue: AidenCatchUpQueue? = null
     private var catchUpEnding: AidenCatchUpEnding? = null
 
@@ -137,6 +139,7 @@ class AidenUnifiedInboxStore(
     @Synchronized
     fun setHosts(hosts: List<AidenUnifiedInboxHostInput>) {
         _hosts.value = hosts.toList()
+        settleCatchUpHost()
         syncPrompts()
         publishState()
     }
@@ -162,6 +165,12 @@ class AidenUnifiedInboxStore(
     }
 
     fun setSegment(segment: AidenInboxSegment) = selectSegment(segment)
+
+    @Synchronized
+    fun selectMachine(instanceId: String?) {
+        selectedMachineId = instanceId
+        publishState()
+    }
 
     /** Re-reads prompt cards after a host grant or connection changed without new rows. */
     @Synchronized
@@ -191,21 +200,25 @@ class AidenUnifiedInboxStore(
         return promptLoader.entry(key)
     }
 
+    @Synchronized
     fun answerApproval(entry: AidenUnifiedInboxEntry, choice: AidenInboxApprovalChoice) {
         val key = promptKeyFor(entry) ?: return
         answerApproval(key, choice)
     }
 
+    @Synchronized
     fun answerApproval(key: AidenPendingPromptKey, choice: AidenInboxApprovalChoice) {
         promptLoader.answer(key, choice)
         publishState()
     }
 
+    @Synchronized
     fun answerQuestion(entry: AidenUnifiedInboxEntry, reply: AidenInboxQuestionReply) {
         val key = promptKeyFor(entry) ?: return
         answerQuestion(key, reply)
     }
 
+    @Synchronized
     fun answerQuestion(key: AidenPendingPromptKey, reply: AidenInboxQuestionReply) {
         promptLoader.reply(key, reply)
         publishState()
@@ -256,7 +269,7 @@ class AidenUnifiedInboxStore(
     @Synchronized
     fun advanceCatchUp(): AidenUnifiedInboxEntry? {
         val queue = catchUpQueue ?: return null
-        val next = queue.advance()
+        val next = advancePastDeadHosts(queue, queue.advance())
         if (next == null) {
             catchUpQueue = null
             catchUpEnding = queue.finish()
@@ -269,7 +282,13 @@ class AidenUnifiedInboxStore(
     @Synchronized
     fun skipCatchUp(): AidenUnifiedInboxEntry? {
         val queue = catchUpQueue ?: return null
-        val next = queue.skip()
+        val current = queue.current
+        val first = if (current != null && !catchUpHostIsLive(current)) {
+            queue.advance()
+        } else {
+            queue.skip()
+        }
+        val next = advancePastDeadHosts(queue, first)
         if (next == null) {
             catchUpQueue = null
             catchUpEnding = queue.finish()
@@ -299,21 +318,73 @@ class AidenUnifiedInboxStore(
         publishState()
     }
 
+    private fun catchUpHostIsLive(entry: AidenUnifiedInboxEntry): Boolean {
+        val host = _hosts.value.firstOrNull {
+            it.instanceId == entry.instanceId && it.deviceId == entry.deviceId
+        } ?: return false
+        return host.isOnline && !host.isBlocked
+    }
+
+    private fun advancePastDeadHosts(
+        queue: AidenCatchUpQueue,
+        first: AidenUnifiedInboxEntry?
+    ): AidenUnifiedInboxEntry? {
+        var entry = first
+        while (entry != null && !catchUpHostIsLive(entry)) {
+            entry = queue.advance()
+        }
+        return entry
+    }
+
+    private fun settleCatchUpHost() {
+        val queue = catchUpQueue ?: return
+        val current = queue.current ?: return
+        if (catchUpHostIsLive(current)) return
+        val next = advancePastDeadHosts(queue, queue.advance())
+        if (next == null) {
+            catchUpQueue = null
+            catchUpEnding = queue.finish()
+        }
+    }
+
     // MARK: Publishing
 
     @Synchronized
     private fun publishState() {
         val hosts = _hosts.value
+        val machineIds = hosts.asSequence()
+            .filterNot { it.isBlocked }
+            .map { it.instanceId }
+            .toSet()
+        if (selectedMachineId != null && selectedMachineId !in machineIds) {
+            selectedMachineId = null
+        }
+        val machineId = selectedMachineId
         val snapshot = AidenUnifiedInbox.make(hosts, now())
         val promptEntries = promptLoader.entries.value
         val promptFailures = promptLoader.failures.value
         val handled = handledEntryKeys(snapshot)
         val segment = selectedSegment
         val queue = catchUpQueue
+        val entries = AidenUnifiedInbox.entries(snapshot, segment)
+        val sections = AidenUnifiedInbox.sections(snapshot, segment)
+        val visibleEntries = if (machineId == null) {
+            entries
+        } else {
+            entries.filter { it.instanceId == machineId }
+        }
+        val visibleSections = if (machineId == null) {
+            sections
+        } else {
+            sections.mapNotNull { section ->
+                val filtered = section.entries.filter { it.instanceId == machineId }
+                if (filtered.isEmpty()) null else section.copy(entries = filtered)
+            }
+        }
         _state.value = AidenUnifiedInboxState(
             segment = segment,
-            entries = AidenUnifiedInbox.entries(snapshot, segment),
-            sections = AidenUnifiedInbox.sections(snapshot, segment),
+            entries = visibleEntries,
+            sections = visibleSections,
             needsYouCount = (snapshot.needsYouCount - handled.size).coerceAtLeast(0),
             runningCount = snapshot.runningCount,
             needsYou = snapshot.needsYou,
@@ -322,6 +393,7 @@ class AidenUnifiedInboxStore(
             done = snapshot.done,
             machineCount = snapshot.machineCount,
             showsMachineBadges = snapshot.showsMachineBadges,
+            selectedMachineId = machineId,
             catchUpQueue = queue,
             catchUpCurrent = queue?.current,
             catchUpRemainingCount = queue?.remainingCount ?: 0,
@@ -360,13 +432,15 @@ class AidenUnifiedInboxStore(
         if (!host.isOnline || host.client == null) return AIDEN_NO_PROMPT_ACCESS
         val installation = host.installation
         val server = host.server
-        if (installation != null && server != null) return aidenInboxPromptAccess(installation, server)
-        return AidenInboxPromptAccess(
-            canObserve = true,
-            canRespondToApprovals = true,
-            canWriteSchedules = true,
-            canRespondToQuestions = true
-        )
+        if (installation == null && server == null) {
+            return AidenInboxPromptAccess(
+                canObserve = true,
+                canRespondToApprovals = true,
+                canWriteSchedules = true,
+                canRespondToQuestions = true
+            )
+        }
+        return aidenInboxPromptAccess(installation, server)
     }
 
     private fun promptClient(instanceId: String): AidenRemoteClient {

@@ -9,6 +9,7 @@ import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
+import okhttp3.OkHttpClient
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
@@ -42,18 +43,23 @@ import sbtbiswas.AidenOnTheGo.models.AidenCatchUpQueue
 import sbtbiswas.AidenOnTheGo.models.AidenChatSummary
 import sbtbiswas.AidenOnTheGo.models.AidenChatSummaryActivity
 import sbtbiswas.AidenOnTheGo.models.AidenInboxSegment
+import sbtbiswas.AidenOnTheGo.models.AidenInstallation
 import sbtbiswas.AidenOnTheGo.models.AidenRemoteQuestion
 import sbtbiswas.AidenOnTheGo.models.AidenRemoteQuestionOption
 import sbtbiswas.AidenOnTheGo.models.AidenRemoteRunQuestion
+import sbtbiswas.AidenOnTheGo.models.AidenServer
 import sbtbiswas.AidenOnTheGo.models.AidenUnifiedInbox
 import sbtbiswas.AidenOnTheGo.models.AidenUnifiedInboxHostInput
 import sbtbiswas.AidenOnTheGo.models.AidenUnifiedInboxRowState
 import sbtbiswas.AidenOnTheGo.models.AidenUnifiedInboxSectionKind
 import sbtbiswas.AidenOnTheGo.models.AidenWorkspace
 import sbtbiswas.AidenOnTheGo.models.AidenWorkspacePermission
+import sbtbiswas.AidenOnTheGo.networking.AidenRemoteClient
 import sbtbiswas.AidenOnTheGo.networking.AidenRemoteRunApproval
 import sbtbiswas.AidenOnTheGo.networking.AidenRemoteRunEvent
 import sbtbiswas.AidenOnTheGo.protocol.AidenCurrentRunPrompt
+import sbtbiswas.AidenOnTheGo.protocol.AidenRemoteCapability
+import sbtbiswas.AidenOnTheGo.protocol.AidenRemoteProtocol
 import java.time.Duration
 import java.time.Instant
 
@@ -640,6 +646,189 @@ class AidenUnifiedInboxAndCatchUpTest {
         assertEquals("third", store.skipCatchUp()?.id)
         assertNull(store.skipCatchUp())
         assertEquals(AidenCatchUpEnding.LEFT_EARLY, store.state.value.catchUpEnding)
+    }
+
+    @Test
+    fun catchUpSkipsDeadHostsMidRunAndAutoAdvancesWhenHostsChange() = runTest {
+        val studio = host(
+            instanceId = "mac-studio",
+            chats = listOf(
+                chat("first", updatedAt = ago(20), rowState = "needs_approval"),
+                chat("third", updatedAt = ago(5), rowState = "needs_input")
+            )
+        )
+        val laptop = host(
+            instanceId = "macbook",
+            chats = listOf(chat("second", updatedAt = ago(10), rowState = "needs_approval"))
+        )
+        val store = AidenUnifiedInboxStore(scope = backgroundScope, now = { now })
+
+        // Advancing skips an offline host's queued row.
+        store.setHosts(listOf(studio, laptop))
+        assertEquals("first", store.startCatchUp()?.id)
+        store.setHosts(listOf(studio, laptop.copy(isOnline = false)))
+        assertEquals("third", store.advanceCatchUp()?.id)
+        assertEquals("third", store.state.value.catchUpCurrent?.id)
+        assertEquals(1, store.state.value.catchUpRemainingCount)
+
+        // The current host going offline finishes Catch Up when no online host remains.
+        store.setHosts(listOf(studio.copy(isOnline = false), laptop.copy(isOnline = false)))
+        assertNull(store.state.value.catchUpQueue)
+        assertNull(store.state.value.catchUpCurrent)
+        assertEquals(AidenCatchUpEnding.ALL_CAUGHT_UP, store.state.value.catchUpEnding)
+
+        // Unpairing the current host auto-advances; advancing past the removed host finishes.
+        store.dismissCatchUpEnding()
+        store.setHosts(listOf(studio, laptop))
+        assertEquals("first", store.startCatchUp()?.id)
+        store.removeHost("mac-studio")
+        assertEquals("second", store.state.value.catchUpCurrent?.id)
+        assertNull(store.advanceCatchUp())
+        assertNull(store.state.value.catchUpQueue)
+        assertEquals(AidenCatchUpEnding.ALL_CAUGHT_UP, store.state.value.catchUpEnding)
+
+        // Blocking the current host's machine auto-advances past its rows too.
+        store.dismissCatchUpEnding()
+        store.setHosts(listOf(studio, laptop))
+        assertEquals("first", store.startCatchUp()?.id)
+        store.setHosts(listOf(studio.copy(isBlocked = true), laptop))
+        assertEquals("second", store.state.value.catchUpCurrent?.id)
+        store.finishCatchUp()
+        store.dismissCatchUpEnding()
+
+        // Skipping while the next host is offline skips dead rows and leaves the run early.
+        store.setHosts(listOf(studio, laptop))
+        assertEquals("first", store.startCatchUp()?.id)
+        store.setHosts(listOf(studio, laptop.copy(isOnline = false)))
+        assertEquals("third", store.skipCatchUp()?.id)
+        assertEquals("third", store.state.value.catchUpCurrent?.id)
+        store.setHosts(listOf(studio.copy(isBlocked = true), laptop.copy(isOnline = false)))
+        assertNull(store.state.value.catchUpQueue)
+        assertEquals(AidenCatchUpEnding.LEFT_EARLY, store.state.value.catchUpEnding)
+    }
+
+    @Test
+    fun machineFilterScopesVisibleRowsWhileKeepingGlobalCountsAndResetsOnUnpair() = runTest {
+        val studio = host(
+            instanceId = "mac-studio",
+            machineName = "Studio Mac",
+            chats = listOf(
+                chat("studio_approval", updatedAt = ago(20), rowState = "needs_approval"),
+                chat("studio_update", updatedAt = ago(2), unread = true),
+                chat("studio_done", updatedAt = ago(30), doneAt = ago(30), lastAssistantAt = ago(40))
+            )
+        )
+        val laptop = host(
+            instanceId = "macbook",
+            machineName = "MacBook Pro",
+            chats = listOf(
+                chat("laptop_approval", updatedAt = ago(10), rowState = "needs_input"),
+                chat("laptop_update", updatedAt = ago(1), unread = true),
+                chat("laptop_done", updatedAt = ago(20), doneAt = ago(20), lastAssistantAt = ago(25))
+            )
+        )
+        val store = AidenUnifiedInboxStore(scope = backgroundScope, now = { now })
+        store.setHosts(listOf(studio, laptop))
+        assertNull(store.state.value.selectedMachineId)
+        assertEquals(2, store.state.value.needsYouCount)
+        assertEquals(listOf("studio_approval", "laptop_approval"), store.state.value.entries.map { it.id })
+
+        store.selectMachine("macbook")
+        val filteredNeedsYou = store.state.value
+        assertEquals("macbook", filteredNeedsYou.selectedMachineId)
+        assertEquals(2, filteredNeedsYou.needsYouCount)
+        assertEquals(listOf("laptop_approval"), filteredNeedsYou.entries.map { it.id })
+        assertEquals(
+            listOf("laptop_approval"),
+            filteredNeedsYou.sections.flatMap { it.entries }.map { it.id }
+        )
+
+        store.setSegment(AidenInboxSegment.RECENT)
+        val filteredRecent = store.state.value
+        assertEquals(listOf("laptop_update"), filteredRecent.entries.map { it.id })
+        assertEquals(listOf(AidenUnifiedInboxSectionKind.UPDATES), filteredRecent.sections.map { it.kind })
+        assertEquals(listOf("laptop_update"), filteredRecent.sections.single().entries.map { it.id })
+
+        store.setSegment(AidenInboxSegment.DONE)
+        assertEquals(listOf("laptop_done"), store.state.value.entries.map { it.id })
+
+        store.selectMachine(null)
+        assertEquals(listOf("laptop_done", "studio_done"), store.state.value.entries.map { it.id })
+
+        store.selectMachine("macbook")
+        store.removeHost("macbook")
+        val afterUnpair = store.state.value
+        assertNull(afterUnpair.selectedMachineId)
+        assertEquals(1, afterUnpair.needsYouCount)
+        assertEquals(listOf("studio_done"), afterUnpair.entries.map { it.id })
+    }
+
+    @Test
+    fun promptAccessFailsClosedUntilHostServerInfoArrives() = runTest {
+        val capabilities = listOf(
+            AidenRemoteCapability.CHAT_READ,
+            AidenRemoteCapability.RUNS_OBSERVE,
+            AidenRemoteCapability.RUNS_CONTROL,
+            AidenRemoteCapability.APPROVAL_RESPOND,
+            AidenRemoteCapability.QUESTIONS_RESPOND,
+            AidenRemoteCapability.SCHEDULE_WRITE
+        )
+        val installation = AidenInstallation(
+            instanceId = "mac-studio",
+            deviceId = "device_mac-studio",
+            name = "Studio Mac",
+            endpoint = "https://demo-studio.aiden.local/api/aiden/v1",
+            serverSpkiSha256 = "sha256/AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
+            deviceCapabilities = capabilities,
+            serverCapabilities = capabilities,
+            createdAt = now
+        )
+        val server = AidenServer(
+            instanceId = "mac-studio",
+            name = "Studio Mac",
+            capabilities = capabilities,
+            serverCapabilities = capabilities,
+            features = listOf(AidenRemoteProtocol.PHONE_RUN_CONTROL_FEATURE),
+            serverTime = now
+        )
+        val client = AidenRemoteClient(
+            endpoint = "https://demo-studio.aiden.local/api/aiden/v1",
+            credential = null,
+            customOkHttpClient = OkHttpClient.Builder()
+                .addInterceptor { throw java.io.IOException("network disabled in test") }
+                .build()
+        )
+        val baseHost = AidenUnifiedInboxHostInput(
+            instanceId = "mac-studio",
+            deviceId = "device_mac-studio",
+            machineName = "Studio Mac",
+            isOnline = true,
+            chats = listOf(chat("approval_chat", updatedAt = ago(5), rowState = "needs_approval")),
+            workspaces = listOf(workspace()),
+            client = client,
+            supportsPromptSnapshot = false,
+            installation = installation,
+            server = server
+        )
+        val key = AidenPendingPromptKey("mac-studio", "approval_chat")
+        val store = AidenUnifiedInboxStore(scope = backgroundScope, now = { now })
+
+        // Installation is known but /server has not answered: access fails closed.
+        store.setHosts(listOf(baseHost.copy(server = null)))
+        assertEquals(1, store.state.value.needsYouCount)
+        assertNull(store.state.value.promptEntries[key])
+        assertFalse(store.state.value.showsPromptCard(store.state.value.needsYou.single()))
+
+        // Once /server info arrives, negotiated access lets the card load.
+        store.setHosts(listOf(baseHost))
+        assertEquals(AidenInboxPromptCardState.Loading(asksApproval = true), store.state.value.promptEntries[key])
+
+        store.stopReading()
+        runCurrent()
+
+        // A later refresh without server info closes access again.
+        store.setHosts(listOf(baseHost.copy(server = null)))
+        assertNull(store.state.value.promptEntries[key])
     }
 
     @Test

@@ -94,7 +94,8 @@ internal object AidenDemoContent {
     )
 
     val optInCapabilities: List<String> = listOf(
-        "runs:observe", "runs:control", "simulators:mobile",
+        "runs:observe", "runs:control", "runs:prompt-snapshot", "inbox:events",
+        "simulators:mobile",
         "bot:cards", "bot:messaging", "bot:activity", "bot:handoffs",
         "bot:handoff-notes", "bot:handoff-on-mac", "bot:allowed", "bot:plans",
         "bot:access-requests", "approval:cards", "approvals:settings",
