@@ -226,6 +226,46 @@ fn a_terminal_opened_while_the_helper_is_silent_does_not_cost_the_old_ones() {
     app.quit(vec![pane, new], false);
 }
 
+/// rust-only: main gives the helper 5 s and then ends every shell (opencode-pty-daemon-client.ts).
+#[test]
+fn a_helper_that_is_slow_to_answer_at_the_restart_keeps_the_shells() {
+    let temp = tempfile::tempdir().unwrap();
+    let app = App::launch(temp.path());
+    let pane = app.open();
+    let shell = pane.shell_pid().unwrap();
+    let helper = Helper::of(temp.path());
+    helper.signal("-STOP");
+    let busy = std::thread::spawn(move || {
+        std::thread::park_timeout(Duration::from_secs(6));
+        helper.signal("-CONT");
+    });
+    app.quit(vec![pane], true);
+    busy.join().unwrap();
+    assert!(session_has_members(shell), "it waits for the next app");
+    let mut app = App::launch(temp.path());
+    eventually("the shell back", || app.arrived());
+    let pane = app.resume_only();
+    assert_eq!(pane.shell_pid(), Some(shell));
+    app.quit(vec![pane], false);
+    assert!(!session_has_members(shell));
+}
+
+/// rust-only: one that never answers cannot say where its shells are, so they end with it.
+#[test]
+fn a_helper_that_never_answers_at_the_restart_is_ended_with_its_shells() {
+    let temp = tempfile::tempdir().unwrap();
+    let app = App::launch(temp.path());
+    let pane = app.open();
+    let shell = pane.shell_pid().unwrap();
+    Helper::of(temp.path()).signal("-STOP");
+    let clock = SystemClock::new();
+    let started = clock.monotonic();
+    app.quit(vec![pane], true);
+    // The window allows its terminals 12 s (kernel_features/teardown.rs).
+    assert!(clock.monotonic() - started < Duration::from_secs(12));
+    eventually("the shell to end", || !session_has_members(shell));
+}
+
 #[test]
 fn shells_nobody_got_to_yet_are_left_to_the_next_restart() {
     let temp = tempfile::tempdir().unwrap();

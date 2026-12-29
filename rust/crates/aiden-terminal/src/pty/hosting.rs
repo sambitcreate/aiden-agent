@@ -16,6 +16,11 @@ use crate::sessions::{AUDIT_FAILED, WORKSPACE_EXIT_TIMEOUT, WorkspaceSessions};
 /// A helper too busy to answer keeps the shells until its ticket expires, so it is asked again.
 const ADOPTION_PAUSE: Duration = Duration::from_secs(1);
 
+/// How long a quit tries to leave the shells to the next app. After that they can only be ended.
+const HAND_OVER_LIMIT: Duration = Duration::from_secs(7);
+/// How much of it goes into shells that are still being taken over from the last app.
+const HAND_OVER_ARRIVALS: Duration = Duration::from_secs(3);
+
 /// The part of a quit that waits, for a thread of its own.
 pub type EndTerminals = Box<dyn FnOnce() + Send>;
 
@@ -241,7 +246,7 @@ impl Hosting {
             let left = || deadline.saturating_sub(clock.monotonic());
             if restarting {
                 hosting.detach(panes);
-                hosting.hand_over(left(), &sessions);
+                hosting.hand_over(&sessions);
             } else {
                 drop(panes);
                 if let Some(helper) = &hosting.helper {
@@ -257,18 +262,19 @@ impl Hosting {
 
     /// Leaves the shells to the next app. The earlier app's, if this one never got to them, stay
     /// where they are: their ticket still holds.
-    fn hand_over(mut self, limit: Duration, sessions: &WorkspaceSessions) {
+    fn hand_over(mut self, sessions: &WorkspaceSessions) {
         let Some(helper) = self.helper.clone() else { return };
         helper.leave();
         let clock = SystemClock::new();
-        let deadline = clock.monotonic() + limit;
+        let started = clock.monotonic();
+        let left = |limit: Duration| (started + limit).saturating_sub(clock.monotonic());
         for arrival in std::mem::take(&mut self.arriving) {
-            let left = deadline.saturating_sub(clock.monotonic());
-            self.welcome(arrival.shells.recv_timeout(left).unwrap_or_default(), &arrival.closed, sessions);
+            let shells = arrival.shells.recv_timeout(left(HAND_OVER_ARRIVALS)).unwrap_or_default();
+            self.welcome(shells, &arrival.closed, sessions);
         }
         let mut handed: Vec<_> = self.detached.into_iter().filter_map(DetachedPty::settle).collect();
         handed.extend(helper.take_handed().unwrap_or_default());
-        match helper.prepare_handoff(handed) {
+        match helper.prepare_handoff(handed, left(HAND_OVER_LIMIT)) {
             Ok(_) => helper.release(),
             Err(error) => {
                 eprintln!("aiden: terminals could not be kept for the restart: {error}");

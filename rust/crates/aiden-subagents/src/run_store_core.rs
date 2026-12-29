@@ -25,7 +25,7 @@ use crate::wire::{
 
 pub const SUBAGENT_RUN_STORE_V1_VERSION: u8 = 1;
 pub const MAX_STORED_SUBAGENT_RUNS: usize = 512;
-pub const MAX_SUBAGENT_CHAT_TOMBSTONES: usize = 256;
+pub const MAX_SUBAGENT_CHAT_TOMBSTONES: usize = 512;
 const MAX_NATIVE_GENERATION_CONFLICT_RETRIES: usize = 1;
 
 /// Persisted V1 run-store database.

@@ -1148,8 +1148,8 @@ impl std::fmt::Debug for DesktopDevicesState {
 }
 
 impl DesktopDevicesState {
-    pub fn new(paths: &AppPaths, platform: Platform, env: &EnvSnapshot, opener: Arc<dyn aiden_core::Opener>) -> Self {
-        let host_platform = match platform {
+    pub fn new(paths: &AppPaths, launch: &crate::app::LaunchEnv) -> Self {
+        let host_platform = match launch.platform {
             Platform::MacOs => "darwin",
             Platform::Linux => "linux",
             Platform::Other => "other",
@@ -1157,9 +1157,9 @@ impl DesktopDevicesState {
         .to_owned();
         // `main/services/devices/feature-flag.ts`: macOS only, with the `AIDEN_EXPERIMENTAL_DEVICES`
         // kill switch (any value other than `1`/`true` turns the feature off).
-        let enabled_by_flag = is_devices_enabled(&host_platform, env.get(DEVICES_FEATURE_FLAG));
+        let enabled_by_flag = is_devices_enabled(&host_platform, launch.env_snapshot.get(DEVICES_FEATURE_FLAG));
         let ssh_store_dir = paths.user_data.join("devices");
-        let env_map: HashMap<String, String> = env.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
+        let env_map: HashMap<String, String> = launch.child_env.iter().cloned().collect();
         let proxy_origins = renderer_proxy_origins(&env_map);
         let mut using_production_ports = false;
         let mut service = TEST_PORTS_FACTORY.with(|slot| slot.borrow().clone()).map_or_else(
@@ -1177,7 +1177,7 @@ impl DesktopDevicesState {
                 )
             },
             |factory| {
-                let ports = factory(&ssh_store_dir, env);
+                let ports = factory(&ssh_store_dir, &launch.env_snapshot);
                 DeviceService::new(ssh_store_dir.clone(), enabled_by_flag, ports)
             },
         );
@@ -1227,7 +1227,7 @@ impl DesktopDevicesState {
             ..DevicesUiState::default()
         };
         let mut state = Self {
-            opener,
+            opener: Arc::clone(&launch.opener),
             enabled_by_flag,
             host_platform,
             service,

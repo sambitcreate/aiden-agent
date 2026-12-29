@@ -7,7 +7,9 @@ use super::*;
 use aiden_desktop::terminal::{TERMINAL_INPUT_KEY, TERMINAL_NEW_TAB_KEY};
 use aiden_desktop::view::COMPOSER_INPUT_KEY;
 
-use crate::terminal::hosting::{app_executable, hide_helper, is_running, open_terminal, run, shells};
+use crate::terminal::hosting::{
+    app_executable, helper_pid, hide_helper, is_running, open_terminal, run, shells, signal,
+};
 use crate::terminal::terminal_output_text;
 
 fn with_an_update_ready() -> (AppHarness, tempfile::TempDir) {
@@ -46,6 +48,26 @@ fn a_terminal_is_open_again_after_an_update_restarts_aiden() {
 
     drop(app);
     assert!(!is_running(shell), "a plain quit ends it");
+}
+
+/// rust-only: main gives the helper 5 s to say where the shells are, and then ends them all.
+#[test]
+fn a_terminal_survives_an_update_while_its_helper_is_busy() {
+    let (mut app, _fixture) = with_an_update_ready();
+    let shell = open_terminal(&mut app);
+    run(&mut app, "echo $((40+2))-before", "42-before");
+    restart_with_an_installer_that_works(&mut app);
+    let helper = helper_pid(&app.paths().user_data);
+    signal("-STOP", helper);
+    let busy = std::thread::spawn(move || {
+        std::thread::park_timeout(std::time::Duration::from_secs(6));
+        signal("-CONT", helper);
+    });
+    let mut app = app.relaunch();
+    busy.join().expect("the helper goes on");
+    assert!(is_running(shell), "it waits for the next app");
+    app.wait_until("the terminal back", |a| shells(a) == [shell]);
+    app.wait_until("its screen", |a| terminal_output_text(a).contains("42-before"));
 }
 
 /// `runShutdownAndQuit` (main/index.ts:1382): the installer did not start, so nobody comes for them.

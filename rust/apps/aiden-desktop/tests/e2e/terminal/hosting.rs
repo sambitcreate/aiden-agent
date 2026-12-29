@@ -204,14 +204,28 @@ fn a_tab_that_ends_under_its_close_question_takes_the_question_along() {
     app.wait_until("the question to go", |a| a.h.by_key(TERMINAL_CLOSE_DIALOG_KEY).is_none());
 }
 
-/// Nobody can reach the helper until the answer is called.
-pub(crate) fn hide_helper(user_data: &Path) -> impl FnOnce() + use<> {
+/// The running helper, as it registered itself.
+fn registration(user_data: &Path) -> serde_json::Value {
     let registration = std::fs::read_dir(user_data.join("pty-helper"))
         .expect("the helper's folder")
         .flatten()
         .find_map(|entry| std::fs::read(entry.path().join("service.json")).ok())
         .expect("a running helper");
-    let registration: serde_json::Value = serde_json::from_slice(&registration).expect("its registration");
+    serde_json::from_slice(&registration).expect("its registration")
+}
+
+pub(crate) fn helper_pid(user_data: &Path) -> u32 {
+    registration(user_data)["pid"].as_u64().and_then(|pid| u32::try_from(pid).ok()).expect("its process")
+}
+
+pub(crate) fn signal(signal: &str, pid: u32) {
+    let sent = Command::new("/bin/kill").args([signal, &pid.to_string()]).status().expect("kill");
+    assert!(sent.success(), "{signal} for {pid}");
+}
+
+/// Nobody can reach the helper until the answer is called.
+pub(crate) fn hide_helper(user_data: &Path) -> impl FnOnce() + use<> {
+    let registration = registration(user_data);
     let socket = PathBuf::from(registration["socket"].as_str().expect("its socket"));
     let aside = socket.with_extension("aside");
     std::fs::rename(&socket, &aside).expect("hide the socket");

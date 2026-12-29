@@ -93,6 +93,9 @@ pub struct Options {
     pub workspace_permission: Option<String>,
     /// Extra environment variable overrides merged into `LaunchEnv::env_snapshot` (`appEnvironment`).
     pub env_vars: Vec<(String, String)>,
+    /// What the person's environment holds beyond that: the programs the app starts may get it, and
+    /// the app itself never reads it.
+    pub person_env: Vec<(String, String)>,
     /// A first turn requests a model-generated chat title (`chatTitleService.startForFirstTurn`).
     /// On by default, like the TS e2e app: its fake provider answers the tool-free title request
     /// with the same deterministic reply, so a first turn leaves the chat titled
@@ -120,6 +123,7 @@ impl Default for Options {
             loopback_transcript_images: false,
             workspace_permission: None,
             env_vars: Vec::new(),
+            person_env: Vec::new(),
             chat_titles: true,
             fake_openrouter: false,
             executable: None,
@@ -169,6 +173,12 @@ impl Options {
     /// Overrides one environment variable in `LaunchEnv::env_snapshot` (TS `appEnvironment`).
     pub fn with_env(mut self, key: &str, value: &str) -> Self {
         self.env_vars.push((key.to_owned(), value.to_owned()));
+        self
+    }
+
+    /// Sets a variable of the person's own, which only the programs the app starts may see.
+    pub fn with_person_env(mut self, key: &str, value: &str) -> Self {
+        self.person_env.push((key.to_owned(), value.to_owned()));
         self
     }
 
@@ -541,7 +551,7 @@ impl AppHarness {
             }
         }
         env_names::assert_known(env_pairs.iter().map(|(name, _)| name.as_str()));
-        let env = LaunchEnv {
+        let mut env = LaunchEnv {
             platform: options.platform.unwrap_or_else(Platform::current),
             env_snapshot: aiden_core::EnvSnapshot::from_pairs(env_pairs),
             clock: clock.clone(),
@@ -558,6 +568,11 @@ impl AppHarness {
             redirect,
             transcript_image_allow_address,
         };
+        if !options.person_env.is_empty() {
+            let whole = env.child_env.iter().chain(&options.person_env).cloned();
+            let whole = aiden_core::EnvSnapshot::from_pairs(whole.collect::<Vec<_>>());
+            env = env.with_whole_environment(&whole);
+        }
         // Tests never touch the real Keychain / Secret Service (COMMON.md rule 7): every credential
         // store the app builds encrypts through a process-local in-memory keyring.
         aiden_desktop::providers::services::install_memory_keyring_for_test();

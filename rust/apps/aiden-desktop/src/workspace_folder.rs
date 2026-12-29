@@ -231,7 +231,7 @@ pub fn git_service_from_env(launch: &crate::app::LaunchEnv) -> GitService {
         // `ExecPlatform::Linux` covers Linux and other POSIX hosts; Windows is unsupported for v1.0.
         aiden_core::Platform::Linux | aiden_core::Platform::Other => ExecPlatform::Linux,
     };
-    let env = aiden_core::EnvSnapshot::from_pairs(launch.child_env.iter().cloned());
+    let env = launch.program_env();
     let clock = Arc::clone(&launch.clock);
     // NOTE R-git: Electron's defaults remove managed worktrees through the native helper
     // (per-entry manifest, crash resume); `aiden_worktrees::git_remover` is its port.

@@ -49,7 +49,8 @@ The Rust app's shells run in `aiden-pty` (`rust/crates/aiden-terminal/src/helper
 | Event | What happens to the shells |
 |---|---|
 | The window shows another workspace | The drawer closes and they keep running in the helper, without a pane. Coming back opens the drawer again with each screen restored from the helper's checkpoint. The window shows at most 8; the rest wait out of sight and Aiden says so. |
-| The app restarts for an update | The app writes a one-use ticket that lasts 120 seconds, and the next app claims it. Output from the time between is shown and saved to history once. |
+| The app restarts for an update | The app writes a one-use ticket that lasts 120 seconds, and the next app claims it. Output from the time between is shown and saved to history once. A busy helper has 7 seconds to answer the quit (Electron gives it 5); one that never answers is ended with its shells. A claim the next app gave up waiting for does not use the ticket up. |
+| A shell started without the helper, because it was missing or took over 5 seconds to start | It ends with the app, also at an update. `aiden: a terminal runs without the helper` on standard error says why. |
 | Nobody claims the ticket | The helper hangs the shells up and exits. |
 | The update's installer does not start | The app claims its own ticket back and ends that helper before it exits. |
 | The app quits, or crashes | The helper sees its owner's connection close without a ticket, hangs the shells up, kills what is left and exits. A normal quit asks it to and waits, up to 5 seconds. |

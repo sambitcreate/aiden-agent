@@ -394,7 +394,7 @@ impl ProviderServices {
         }));
         let antigravity = Arc::new(aiden_acp::antigravity::AntigravityService::new(
             paths.user_data.join("acp").join("antigravity"),
-            snapshot.clone(),
+            env.program_env(),
             None,
         ));
         let antigravity_provider = antigravity.create_provider();

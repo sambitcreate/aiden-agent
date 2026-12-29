@@ -362,7 +362,7 @@ fn git_service_for(s: &App) -> GitService {
         // `ExecPlatform::Linux` covers Linux and other POSIX hosts; Windows is unsupported for v1.0.
         Platform::Linux | Platform::Other => ExecPlatform::Linux,
     };
-    let env = aiden_core::EnvSnapshot::from_pairs(s.env.child_env.iter().cloned());
+    let env = s.env.program_env();
     let clock = Arc::clone(&s.env.clock);
     GitService::workspace_summary_reader(GitServiceOptions {
         git_binary: None,
