@@ -21,6 +21,7 @@ use serde_json::json;
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
+use crate::file_mutation::workspace_write::ManagedWorktreeInfo;
 use crate::workflow::lanes_core::{
     EvaluatedStageOutcomeKind, EvaluatedWorkflowStageOutcome, MAX_WORKFLOW_STAGE0_CONCURRENCY,
     MIN_WORKFLOW_STAGE0_CONCURRENCY, StageHandoffBuildResult, SubagentPipelineLaneRequest, SubagentPipelineRequest,
@@ -126,6 +127,8 @@ pub type OnLaneWorktreeFinalizedFn = Arc<dyn Fn(String, String, SubagentWorktree
 #[derive(Debug, Clone)]
 pub struct AllocatedLaneWorktree {
     pub worktree_root: PathBuf,
+    /// TS `effectiveWorkspace.managedWorktree`: part of what a run's authority is bound to.
+    pub managed_worktree: ManagedWorktreeInfo,
     pub summary: SubagentWorktreeSummary,
 }
 

@@ -16,35 +16,38 @@ use crate::chats::ChatBackend;
 /// What a host drops once a chat's delete landed (its journal, tool effects, window state).
 pub type OnChatDeleted = Arc<dyn Fn(&str) + Send + Sync>;
 
-/// Refuses a delete the host cannot allow yet; its message is shown to the person.
-pub type ChatDeleteGuard = Arc<dyn Fn(&str) -> Result<(), String> + Send + Sync>;
+/// Deletes the chat with everything the host keeps of it, while the named revision is still the
+/// chat's. It closes the chat to new turns itself.
+pub type ChatRemover = Arc<dyn Fn(&str, &str) -> HostResult<()> + Send + Sync>;
 
 /// The chat store with the shared deletion gate around `remove`.
 pub struct GatedChats {
     store: Arc<ChatStore>,
     gate: Arc<ChatDeletionGate>,
     on_deleted: OnChatDeleted,
-    guard: Option<ChatDeleteGuard>,
-    before_delete: Option<OnChatDeleted>,
+    remover: Option<ChatRemover>,
 }
 
 impl GatedChats {
     /// `store` whose deletes hold `gate` and run `on_deleted` before releasing it.
     pub fn new(store: Arc<ChatStore>, gate: Arc<ChatDeletionGate>, on_deleted: OnChatDeleted) -> Self {
-        Self { store, gate, on_deleted, guard: None, before_delete: None }
+        Self { store, gate, on_deleted, remover: None }
     }
 
-    /// Asks `guard` before any delete starts.
-    pub fn with_guard(mut self, guard: ChatDeleteGuard) -> Self {
-        self.guard = Some(guard);
+    /// Deletes through the host's own chat service instead of the store alone.
+    pub fn with_remover(mut self, remover: ChatRemover) -> Self {
+        self.remover = Some(remover);
         self
     }
 
-    /// Runs `hook` after the deletion gate closes admission and before the chat is removed
-    /// (e.g., draining per-chat post-turn settlement writes).
-    pub fn with_before_delete(mut self, hook: OnChatDeleted) -> Self {
-        self.before_delete = Some(hook);
-        self
+    fn remove_from_store(&self, chat_id: &str, revision: &str) -> HostResult<()> {
+        let deletion = self.gate.begin(chat_id).map_err(|_| deleting())?;
+        let removed = ChatBackend::remove(&*self.store, chat_id, revision);
+        if removed.is_ok() {
+            (self.on_deleted)(chat_id);
+        }
+        deletion.release();
+        removed
     }
 }
 
@@ -93,24 +96,14 @@ impl ChatBackend for GatedChats {
     /// `deletion.begin(id)` before the first delete; released once the chat and its journals
     /// settled, so no turn is admitted in between.
     fn remove(&self, chat_id: &str, revision: &str) -> HostResult<()> {
-        if let Some(guard) = &self.guard {
-            guard(chat_id).map_err(|message| HostError::service(ErrorCode::OperationInProgress, message, 409))?;
-        }
-        let deletion = self.gate.begin(chat_id).map_err(|_| deleting())?;
-        if let Some(before_delete) = &self.before_delete {
-            std::thread::scope(|scope| {
-                drop(scope.spawn(|| before_delete(chat_id)).join());
+        // Journal stores may drive their own runtime, so the delete runs off the handler's.
+        std::thread::scope(|scope| {
+            let delete = scope.spawn(|| match &self.remover {
+                Some(remover) => remover(chat_id, revision).inspect(|()| (self.on_deleted)(chat_id)),
+                None => self.remove_from_store(chat_id, revision),
             });
-        }
-        let removed = ChatBackend::remove(&*self.store, chat_id, revision);
-        if removed.is_ok() {
-            // Journal stores may drive their own runtime, so the cleanup runs off the handler's.
-            std::thread::scope(|scope| {
-                drop(scope.spawn(|| (self.on_deleted)(chat_id)).join());
-            });
-        }
-        deletion.release();
-        removed
+            delete.join().unwrap_or_else(|_| Err(HostError::msg("Aiden could not delete this chat.")))
+        })
     }
 
     fn read_image(&self, sha256: &str, size: u64) -> HostResult<Option<Vec<u8>>> {
@@ -137,6 +130,6 @@ impl ChatBackend for GatedChats {
 }
 
 /// `This chat is already being deleted.` as a retryable conflict.
-fn deleting() -> HostError {
+pub fn deleting() -> HostError {
     HostError::service(ErrorCode::OperationInProgress, "This chat is being deleted.", 409)
 }

@@ -1292,6 +1292,9 @@ pub struct CliBackgroundSubagentsOptions {
     pub notice_poster: Option<Arc<dyn NoticePoster>>,
     pub home_dir: Option<PathBuf>,
     pub workspaces: Vec<DiscoverWorkspace>,
+    /// The server's hook service, which sets up helper worktrees and stops with the server. One of
+    /// its own when `None`.
+    pub hooks: Option<Arc<HookService>>,
     /// Optional callback receiving worktree setup hook notices (defaults to stderr).
     pub on_worktree_hook_notice: Option<CliLogSink>,
     /// Optional custom `StreamFn` used by the default background child runner and acceptance
@@ -1766,51 +1769,35 @@ impl CliBackgroundSubagents {
             resolver: Arc::new(GitExecutableResolver::system(Arc::clone(&clock))),
         })));
         let hooks_dir = agent_dir.join("hooks");
-        let hook_service = HookService::new(HookServiceDeps::new(hooks_dir, home_dir.clone()));
+        let hook_service = options
+            .hooks
+            .clone()
+            .unwrap_or_else(|| Arc::new(HookService::new(HookServiceDeps::new(hooks_dir, home_dir.clone()))));
         let mut wt_deps = SubagentWorktreeManagerDeps::new(
-            git,
+            Arc::clone(&git),
             agent_dir.join("subagent-worktrees"),
             agent_dir.join("subagent-worktrees-meta"),
             Arc::clone(&now),
             Some(git_path),
         );
         wt_deps.check_capacity = true;
-        let hook_workspaces = options.workspaces.clone();
-        let hook_agent_dir = agent_dir.clone();
+        let hook_git = Arc::clone(&git);
         let hook_notice_sink = options.on_worktree_hook_notice.clone();
-        wt_deps.run_worktree_setup_hooks = Some(Arc::new(move |source_folder, source_root, worktree_path, branch| {
+        let worktree_hooks = Arc::clone(&hook_service);
+        wt_deps.close_worktree = Some(Arc::new(move |worktree| {
+            Ok(Box::new(crate::serve_startup::close_worktree(&worktree_hooks, worktree)?))
+        }));
+        wt_deps.run_worktree_setup_hooks = Some(Arc::new(move |created| {
             let service = hook_service.clone();
-            let source_canon = fs::canonicalize(source_folder).ok();
-            let workspace_id = hook_workspaces
-                .iter()
-                .find(|w| {
-                    w.workspace_root == source_folder
-                        || source_canon
-                            .as_ref()
-                            .is_some_and(|sc| fs::canonicalize(&w.workspace_root).ok().as_ref() == Some(sc))
-                })
-                .and_then(|w| w.workspace_id.clone())
-                .or_else(|| {
-                    load_cli_workspaces(&hook_agent_dir).ok().and_then(|records| {
-                        records
-                            .into_iter()
-                            .find(|r| {
-                                Path::new(&r.folder_path) == source_folder
-                                    || source_canon
-                                        .as_ref()
-                                        .is_some_and(|sc| fs::canonicalize(&r.folder_path).ok().as_ref() == Some(sc))
-                            })
-                            .map(|r| r.id)
-                    })
-                })
-                .unwrap_or_default();
+            let text = |path: &Path| path.to_string_lossy().into_owned();
             let input = WorktreeSetupHookInput {
-                source_folder_path: source_folder.to_string_lossy().into_owned(),
-                source_root: source_root.to_string_lossy().into_owned(),
-                worktree_path: worktree_path.to_string_lossy().into_owned(),
-                workspace_path: source_folder.to_string_lossy().into_owned(),
-                workspace_id,
-                branch: branch.to_owned(),
+                source_folder_path: text(created.source_folder),
+                source_root: text(created.source_root),
+                worktree_path: text(created.worktree_path),
+                // The hooks set up the new worktree, so they run in it, never in the project.
+                workspace_path: text(created.worktree_path),
+                workspace_id: created.workspace_id.to_owned(),
+                branch: created.branch.to_owned(),
             };
             let result = tokio::task::block_in_place(|| {
                 tokio::runtime::Handle::current().block_on(async move {
@@ -1818,12 +1805,15 @@ impl CliBackgroundSubagents {
                     let svc = service.clone();
                     let dispatcher: Arc<dyn Fn() -> Arc<dyn aiden_hooks::HookDispatcher> + Send + Sync> =
                         Arc::new(move || {
-                            Arc::new(aiden_chat_orchestration::service::ServiceDispatcher(svc.clone()))
+                            Arc::new(aiden_chat_orchestration::service::ServiceDispatcher(svc.as_ref().clone()))
                                 as Arc<dyn aiden_hooks::HookDispatcher>
                         });
-                    run_worktree_setup_hooks_with_result(&input, dispatcher).await
+                    run_worktree_setup_hooks_with_result(&input, dispatcher, None).await
                 })
             });
+            if !result.ran_hooks.is_empty() {
+                hook_git.invalidate_worktree_display_cache(created.worktree_path);
+            }
             for notice in &aiden_hooks::hook_lines_for_log(&result.notices) {
                 if let Some(sink) = &hook_notice_sink {
                     sink(notice);

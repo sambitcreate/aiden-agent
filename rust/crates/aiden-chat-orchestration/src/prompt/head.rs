@@ -140,6 +140,10 @@ pub fn plan_workspace_prompt_head(turn: WorkspaceHeadTurn<'_>) -> Result<PromptH
             tool_names.push(tool.name().to_owned());
         }
     }
+    // A model with Tool calling off gets no tool, so its prompt speaks of none.
+    if turn.model_options.as_ref().is_some_and(PromptModelOptions::tools_off) {
+        tool_names.clear();
+    }
     let base = build_workspace_chat_base_prompt(&WorkspaceChatBasePromptInput {
         folder_path: turn.folder_path,
         branch: plan.head.branch.clone(),

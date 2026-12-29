@@ -468,6 +468,7 @@ impl aiden_subagent_tools::workflow::lanes_executor::WorkflowLaneWorktreeManager
         self.allocations.fetch_add(1, Ordering::SeqCst);
         Ok(aiden_subagent_tools::workflow::lanes_executor::AllocatedLaneWorktree {
             worktree_root: self.root.clone(),
+            managed_worktree: crate::fake_managed_worktree(),
             summary: serde_json::from_value(json!({
                 "branch": "aiden/subagent-new",
                 "disposition": "active",

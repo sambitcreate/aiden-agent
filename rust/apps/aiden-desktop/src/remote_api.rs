@@ -65,6 +65,7 @@ use aiden_skills::HostSkills;
 
 mod agents;
 mod approvals;
+pub(crate) mod chat_deletion;
 pub mod inbox_hints;
 mod media;
 pub(crate) mod phone_chats;
@@ -102,9 +103,7 @@ pub struct DesktopRemoteDeps {
     pub usage: Arc<UsageStore>,
     /// The desktop's persistent Pi journals.
     pub sessions: Arc<Sessions>,
-    /// The desktop's tool-effect records.
-    pub effects: Arc<aiden_agent_runtime::effects::EffectStore>,
-    /// The window's `chatDeletionGate` and post-turn settlement queue drained on phone delete.
+    /// The window's `chatDeletionGate` and post-turn settlement queue.
     pub deletion: Arc<aiden_chats::deletion::ChatDeletionGate>,
     pub post_turn_settlement: Arc<aiden_chat_orchestration::PostTurnSettlementQueue>,
     /// The window's fork-summary service (set once the background runtime starts).
@@ -129,6 +128,8 @@ pub struct DesktopRemoteDeps {
     pub user_data: PathBuf,
     /// The window's Git service: the host feed reads repository identities from its status cache.
     pub git: Arc<aiden_git::GitService>,
+    /// The WorktreeSetup hooks of a worktree a phone makes.
+    pub worktree_setup: crate::worktree_delete::setup::WorktreeSetup,
     /// The host family (Git's executable/protocol family for workspace summaries).
     pub platform: Platform,
     /// Where the app's stores and window report what paired devices may be showing.
@@ -179,8 +180,8 @@ pub struct DesktopRemoteDeps {
     /// Sends the alerts of paired phones, and what this computer's Bots alert about.
     pub push_sender: Arc<dyn aiden_remote_server::push::PushSender>,
     pub bot_push: Option<push::BotPushSources>,
-    /// Optional guard refusing deletion of an active chat.
-    pub chat_delete_guard: aiden_remote_server::chat_deletion::ChatDeleteGuard,
+    /// Holds the chat service that a phone's delete goes through.
+    pub workspace_runtime: Arc<crate::workspace_host::WorkspaceRuntime>,
     /// Shared attachment store across workspace chats and Bot sessions (revoked on device unlink).
     pub attachments: Arc<aiden_remote_host::attachments::AttachmentStore>,
     /// The window's helpers: a phone reads and controls them as the Subagents panel does. Weak, as
@@ -1364,31 +1365,20 @@ impl DesktopRemoteRuntime {
             Arc::new(move || ids.uuid()) as Arc<dyn Fn() -> String + Send + Sync>
         };
         let on_deleted: aiden_remote_server::chat_deletion::OnChatDeleted = {
-            let (sessions, effects, ui) =
-                (Arc::clone(&self.deps.sessions), Arc::clone(&self.deps.effects), self.deps.ui.clone());
-            let (helpers, runtime) = (Arc::clone(&self.deps.helpers), tokio::runtime::Handle::current());
+            let ui = self.deps.ui.clone();
             Arc::new(move |chat_id: &str| {
-                // Before the phone hears that the chat is gone: what a helper asked is refused by then.
-                if !runtime.block_on(helpers.stop_chat_helpers(chat_id)) {
-                    eprintln!("aiden: a helper of a deleted chat did not stop in time");
-                }
-                if let Err(error) = effects.delete_chat(chat_id) {
-                    eprintln!("aiden: could not delete the chat's tool effects: {error}");
-                }
-                if let Err(error) = sessions.delete_chat(chat_id) {
-                    eprintln!("aiden: could not delete the chat's journal: {error}");
-                }
                 ui.try_send(UiEvent::App(AppEvent::RemoteChatDeleted { chat_id: chat_id.to_owned() }));
             })
         };
-        let before_delete = crate::turns::post_turn::before_remote_delete(Arc::clone(&self.deps.post_turn_settlement));
         let gated_chats = aiden_remote_server::chat_deletion::GatedChats::new(
             self.deps.chats.clone(),
             Arc::clone(&self.deps.deletion),
             on_deleted,
         )
-        .with_guard(Arc::clone(&self.deps.chat_delete_guard))
-        .with_before_delete(before_delete);
+        .with_remover(chat_deletion::remover(
+            Arc::clone(&self.deps.workspace_runtime),
+            Arc::clone(&self.deps.deletion),
+        ));
         let mut service = ChatService::new(ChatServiceDeps {
             store: Arc::new(gated_chats),
             streams: streams.clone(),
@@ -1960,59 +1950,6 @@ impl TurnRunner for DesktopRemoteTurns {
 /// `answerQuestionnaireAsHost(promptId, response)` for the window's own runs.
 pub type WindowQuestionAnswer = Arc<dyn Fn(&str, &Value) -> AskOutcome + Send + Sync>;
 
-/// The desktop's `createAidenRemoteNewWorktrees` dependencies (TS `aiden-remote-service-main.ts`):
-/// `getWorkspace`/`listWorkspaces` from `config.json`, `branches` from Git, and `ensure`/`record`
-/// through the window's first-message coordinator and its ledger.
-struct DesktopNewWorktreeDeps {
-    stores: Arc<aiden_config::PortableConfigStores>,
-    git: Arc<aiden_git::GitService>,
-    user_data: PathBuf,
-    ids: Arc<dyn IdSource>,
-    clock: Arc<dyn Clock>,
-}
-
-impl aiden_worktrees::RemoteNewWorktreeDependencies for DesktopNewWorktreeDeps {
-    type Owner = ();
-
-    fn get_workspace(&self, workspace_id: &str) -> Option<aiden_worktrees::RemoteWorktreeWorkspace> {
-        let workspace = self.stores.get_workspace(workspace_id).ok().flatten()?;
-        aiden_worktrees::RemoteWorktreeWorkspace::from_value(&workspace)
-    }
-
-    fn branches(&self, folder_path: &str) -> Result<aiden_git::GitBranches, String> {
-        self.git.branches(std::path::Path::new(folder_path), None).map_err(|error| error.message)
-    }
-
-    fn ensure(
-        &self,
-        request: &aiden_worktrees::FirstMessageWorktreeRequest,
-        seed: &str,
-        _owner: &(),
-    ) -> Result<aiden_worktrees::FirstMessageWorktreeInfo, aiden_worktrees::RemoteNewWorktreeEnsureError> {
-        crate::worktree_send::ensure_remote_first_message_worktree(
-            self.stores.clone(),
-            Arc::clone(&self.git),
-            self.user_data.clone(),
-            Arc::clone(&self.ids),
-            Arc::clone(&self.clock),
-            request,
-            seed,
-        )
-        .map_err(|failure| (*failure).into())
-    }
-
-    fn owner(&self, _device_id: &str) {}
-
-    fn record(&self, key: &str) -> Option<aiden_worktrees::FirstMessageWorktreeRecord> {
-        crate::worktree_send::first_message_worktree_record(&self.user_data, Arc::clone(&self.clock), key)
-    }
-
-    fn list_workspaces(&self) -> Option<Vec<aiden_worktrees::RemoteWorktreeWorkspace>> {
-        let workspaces = self.stores.list_workspaces().ok()?;
-        Some(workspaces.iter().filter_map(aiden_worktrees::RemoteWorktreeWorkspace::from_value).collect())
-    }
-}
-
 fn desktop_new_worktrees(deps: &DesktopRemoteDeps) -> aiden_remote_server::chats::NewWorktrees {
     let platform = match deps.platform {
         Platform::MacOs => aiden_git::ExecPlatform::Darwin,
@@ -2028,9 +1965,10 @@ fn desktop_new_worktrees(deps: &DesktopRemoteDeps) -> aiden_remote_server::chats
         clock: Arc::clone(&deps.clock),
         resolver: Arc::new(aiden_git::GitExecutableResolver::system(Arc::clone(&deps.clock))),
     }));
-    let service = Arc::new(aiden_worktrees::create_remote_new_worktrees(DesktopNewWorktreeDeps {
+    let service = Arc::new(aiden_worktrees::create_remote_new_worktrees(crate::worktree_send::WorktreeMaker {
         stores: deps.stores.clone(),
-        git: Arc::clone(&git),
+        git,
+        setup: deps.worktree_setup.clone(),
         user_data: deps.user_data.clone(),
         ids: Arc::clone(&deps.ids),
         clock: Arc::clone(&deps.clock),
@@ -2079,15 +2017,13 @@ fn desktop_new_worktrees(deps: &DesktopRemoteDeps) -> aiden_remote_server::chats
     // The chat couldn't move into the worktree just made for it: remove it, never by force (TS
     // `workspaceWorktreeApplicationService.remove(..., { force: false })`).
     let discard: aiden_remote_server::chats::NewWorktreeDiscard = {
-        let stores = deps.stores.clone();
+        let ui = deps.ui.clone();
         Arc::new(move |workspace_id: &str| {
-            let stores = stores.clone();
-            let git = Arc::clone(&git);
+            let ui = ui.clone();
             let workspace_id = workspace_id.to_owned();
             Box::pin(async move {
                 tokio::task::spawn_blocking(move || {
-                    crate::worktree_delete::discard_unused_worktree(&stores, &git, &workspace_id)
-                        .map_err(HostError::msg)
+                    crate::worktree_delete::discard_unused_worktree(&ui, &workspace_id).map_err(HostError::msg)
                 })
                 .await
                 .map_err(|_| HostError::msg("The worktree could not be removed."))?
