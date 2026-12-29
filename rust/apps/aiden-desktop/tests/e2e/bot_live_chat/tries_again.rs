@@ -36,7 +36,8 @@ fn a_bot_whose_model_fails_twice_still_answers() {
     assert!(!app.try_wait_until(2_500, &|a| asked(a, "And milk?") > 1), "a refused key is not tried again");
 }
 
-/// rust-only: a reply whose connection breaks after the first words is asked for again
+/// rust-only: a reply whose connection breaks after the first words is asked for again. Those words stay in
+/// the chat, as in main (pi-durable's `appendAssistant` before a retry)
 #[test]
 fn a_bot_whose_connection_breaks_still_answers() {
     let mut app = launch(Options::default().empty());
@@ -49,7 +50,8 @@ fn a_bot_whose_connection_breaks_still_answers() {
     app.press("Enter");
     app.wait_until("the answer", |a| a.has_text_containing("The whole answer.") && !running(a, BOT));
     assert_eq!(asked(&app, "Tell me."), 2);
-    assert!(!app.has_text_containing("Half an") && !app.has_text_containing("Connection lost"));
+    assert!(!app.has_text_containing("Connection lost"));
+    assert!(completion_bodies(&app).iter().all(|body| !body.contains("Half an")), "the same request goes again");
 }
 
 /// rust-only: Stop ends the wait before the next try, and nothing more goes to the model
