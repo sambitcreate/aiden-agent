@@ -334,7 +334,7 @@ test("a missing key fails without a request", async () => {
     {},
   );
   assert.equal(result.stopReason, "error");
-  assert.match(result.errorMessage ?? "", /Settings → Image Generation/u);
+  assert.match(result.errorMessage ?? "", /Settings → Web & Media → Image Generation/u);
   assert.equal(requests.length, 0);
 });
 

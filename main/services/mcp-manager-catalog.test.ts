@@ -557,7 +557,7 @@ test("McpManager: stdio approval revocation blocks cached catalog in resolveCach
       (error: unknown) =>
         error instanceof Error &&
         (error as { code?: string }).code === "mcp-stdio-approval-required" &&
-        /Approve it in Settings → Connectors/u.test(error.message),
+        /Approve it in Settings → Skills & Connectors → Connectors/u.test(error.message),
     );
     assert.equal(restarted.counterFor(stdioServer.id).connects, 0);
     await restarted.mcpManager.closeAll({ final: true });

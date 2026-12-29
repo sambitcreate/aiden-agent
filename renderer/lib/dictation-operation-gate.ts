@@ -2,6 +2,7 @@ import { localSupervisedBudgetMs, MAX_TIMER_DELAY_MS } from "../shared/local-spe
 import { voiceSetupMessage } from "../shared/voice-provider";
 import { cloudTranscriptionBudgetMs } from "./cloud-transcription-chunks";
 import { stripIpcErrorPrefix } from "./ipc-error";
+import { settingsPathLabel } from "./settings-section";
 
 /** Invalidates async capture/transcription work when dictation is cancelled. */
 export class DictationOperationGate {
@@ -120,10 +121,10 @@ export function voiceErrorMessage(error: unknown): string {
   ).replace(/^Error:\s*/iu, "");
   // Name the provider the failing transcription path actually needs.
   if (/set up openai/iu.test(message)) {
-    return "OpenAI needs an API key for voice input. Add it in Settings → Providers, then try again.";
+    return `OpenAI needs an API key for voice input. Add it in ${settingsPathLabel("providers")}, then try again.`;
   }
   if (/providers|api key|set up google gemini/iu.test(message)) {
-    return "Gemini needs an API key. Add it in Settings → Providers, then try again.";
+    return `Gemini needs an API key. Add it in ${settingsPathLabel("providers")}, then try again.`;
   }
   if (/timed out|timeout/iu.test(message)) {
     return "Transcription took too long. Try again with a shorter recording.";
@@ -137,7 +138,7 @@ export function voiceErrorMessage(error: unknown): string {
     return "On-device transcription couldn’t finish. Try again.";
   }
   if (/on-device|isn.t downloaded|download and select/iu.test(message)) {
-    return "On-device transcription isn’t ready. Download and select a model in Settings → Voice & Speech.";
+    return `On-device transcription isn’t ready. Download and select a model in ${settingsPathLabel("voice")}.`;
   }
   if (/429|rate limit|quota/iu.test(message)) {
     return "The transcription service is busy or rate-limited. Try again shortly.";

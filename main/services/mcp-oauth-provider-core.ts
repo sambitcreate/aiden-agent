@@ -84,6 +84,7 @@ import {
   type McpRemoteOAuthProvider,
 } from "./mcp-remote-transport.js";
 import type { McpServer } from "./types.js";
+import { settingsPathLabel } from "../../renderer/shared/settings-section.js";
 
 export interface McpOAuthSessionStore {
   get(serverId: string, isCurrent?: () => boolean): Promise<McpOAuthSession>;
@@ -157,7 +158,7 @@ export function withInProcessMcpRefreshLock<T>(
 export class McpOAuthSignInRequiredError extends Error {
   readonly code = "mcp-oauth-sign-in-required";
   constructor() {
-    super("This MCP server needs sign-in. Open Settings → Connectors and click Authorize.");
+    super(`This MCP server needs sign-in. Open ${settingsPathLabel("mcp")} and click Authorize.`);
     this.name = "McpOAuthSignInRequiredError";
   }
 }
@@ -469,7 +470,7 @@ export class AidenMcpOAuthProvider implements McpRemoteOAuthProvider {
     if (identity.clientSecret !== undefined && isMcpFieldSecretMarker(identity.clientSecret)) {
       // Never send the marker itself as a secret.
       throw new Error(
-        "The saved OAuth client secret for this MCP server is missing on this device. Enter it again in Settings → Connectors.",
+        `The saved OAuth client secret for this MCP server is missing on this device. Enter it again in ${settingsPathLabel("mcp")}.`,
       );
     }
     return {

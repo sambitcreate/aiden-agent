@@ -41,6 +41,7 @@ import type { BotDefinition } from "../../shared/bots";
 
 import { useAppCapabilities } from "../../lib/app-capabilities";
 import { localComputerNoun } from "../../shared/computer-noun";
+import { settingsPathLabel } from "../../lib/settings-section";
 type Draft = {
   /** The routine being edited; a new one otherwise. */
   id?: string;
@@ -408,7 +409,7 @@ export function BotEventRoutines({
           description={
             link.link
               ? routineLinkDescription(platform)
-              : "Turn on remote access in Settings → Connections to use this routine's link."
+              : `Turn on remote access in ${settingsPathLabel("remoteAccess")} to use this routine's link.`
           }
         >
           {link.link ? (

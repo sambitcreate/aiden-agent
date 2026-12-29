@@ -19,6 +19,7 @@ import {
   type TtsDeliveryPreset,
   type TtsModelId,
 } from "../../renderer/shared/tts.js";
+import { settingsPathLabel } from "../../renderer/shared/settings-section.js";
 
 export const AIDEN_VOICE_TOOL_NAME = "aiden_voice";
 
@@ -197,7 +198,7 @@ export function createAidenVoiceTool(port: VoiceControlPort): AgentTool {
         case "set_tts_prefs": {
           if (args.enabled === true) {
             throw new Error(
-              "Enabling cloud Text-to-Speech requires explicit user confirmation. Open Settings → Voice with aiden_open instead.",
+              `Enabling cloud Text-to-Speech requires explicit user confirmation. Open ${settingsPathLabel("tts")} with aiden_open instead.`,
             );
           }
           if (args.model !== undefined && !isTtsModelId(args.model)) {
@@ -225,7 +226,7 @@ export function createAidenVoiceTool(port: VoiceControlPort): AgentTool {
         case "set_dictation_prefs": {
           if (args.dictationEnabled === true || args.aidenLiveEnabled === true) {
             throw new Error(
-              "Enabling microphone dictation or Aiden Live requires explicit user confirmation. Open Settings → Voice with aiden_open instead.",
+              `Enabling microphone dictation or Aiden Live requires explicit user confirmation. Open ${settingsPathLabel("voice")} with aiden_open instead.`,
             );
           }
           const patch: Parameters<VoiceControlPort["updateDictationPrefs"]>[0] = {};

@@ -236,7 +236,7 @@ test("the Output mini-gallery shows at most four granted images and a hint when 
 
 test("the model picker points to Image Generation settings when no image model is configured", () => {
   const bare = render(<ModelPicker models={[]} onChange={noop} />);
-  assert.match(bare.text, /Add an image key in Settings → Image Generation\./u);
+  assert.match(bare.text, /Add an image key in Settings → Web & Media → Image Generation\./u);
   assert.equal(bare.buttons.length, 0);
   const linked = render(<ModelPicker models={[]} onChange={noop} onOpenSettings={noop} />);
   assert.deepEqual(

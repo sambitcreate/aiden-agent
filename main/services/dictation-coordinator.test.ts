@@ -341,7 +341,7 @@ test("pill errors stay up long enough to read, longer for longer guidance", asyn
 
   const short = await failWith("No speech detected.");
   const long = await failWith(
-    "OpenAI needs an API key for voice input. Add it in Settings → Providers, then try again.",
+    "OpenAI needs an API key for voice input. Add it in Settings → Models & Providers → Providers, then try again.",
   );
   const runaway = await failWith("x".repeat(5_000));
   assert.ok(short >= 4_000, `short errors stay at least 4 s (got ${short})`);
@@ -679,7 +679,7 @@ test("hybrid unmappable shortcut latches toggle and ignores release", async () =
   assert.equal(subject.coordinator.currentStage, "transcribing");
 });
 
-const SETUP_MESSAGE = "Download a voice model in Settings → Voice & Speech.";
+const SETUP_MESSAGE = "Download a voice model in Settings → Voice & Speech → Voice.";
 
 test("needs-setup never starts recording and shows the setup message", async () => {
   let shows = 0;

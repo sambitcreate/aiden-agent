@@ -13,6 +13,7 @@ import {
   MCP_FIELD_SECRET_PREFIX,
   isMcpFieldSecretMarker,
 } from "../../renderer/shared/mcp-field-secrets.js";
+import { settingsPathLabel } from "../../renderer/shared/settings-section.js";
 
 export { MCP_FIELD_SECRET_PREFIX, isMcpFieldSecretMarker };
 
@@ -47,7 +48,7 @@ export interface McpFieldSecretRecord {
 export class McpFieldSecretDestinationError extends Error {
   constructor(readonly serverName: string) {
     super(
-      `The address or command of “${serverName}” changed outside Aiden, so its saved header and environment values were not sent. Enter them again in Settings → Connectors.`,
+      `The address or command of “${serverName}” changed outside Aiden, so its saved header and environment values were not sent. Enter them again in ${settingsPathLabel("mcp")}.`,
     );
   }
 }
@@ -97,7 +98,7 @@ export class McpFieldSecretMissingError extends Error {
     readonly field: string,
   ) {
     super(
-      `The saved value for ${field} of “${serverName}” is missing on this device. Enter it again in Settings → Connectors.`,
+      `The saved value for ${field} of “${serverName}” is missing on this device. Enter it again in ${settingsPathLabel("mcp")}.`,
     );
   }
 }
