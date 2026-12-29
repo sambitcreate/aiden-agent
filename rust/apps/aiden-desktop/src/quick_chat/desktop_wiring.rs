@@ -453,3 +453,18 @@ pub fn refresh_quick_chat(s: &mut App) {
     crate::quick_chat::window::sync_main_bridge(s);
     s.quick_chat_bridge.send_to_window(crate::quick_chat::window::QuickChatWindowCommand::Refresh);
 }
+
+impl App {
+    /// `sweepOrphanedEphemeralChats` (`main/index.ts:3590`): the temporary chats a quit or a crash
+    /// left behind go, before Quick Chat can open a new one.
+    pub(crate) fn sweep_left_temporary_chats(&mut self) {
+        match self.chat_application().sweep_orphaned_ephemeral_chats() {
+            Ok(0) => {}
+            Ok(_) => {
+                self.reload_workspaces();
+                self.reload_chats();
+            }
+            Err(error) => eprintln!("aiden: could not sweep orphaned temporary chats at startup: {error}"),
+        }
+    }
+}
