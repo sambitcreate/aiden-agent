@@ -11,14 +11,11 @@
     <string name="bot_attachment_failed_description">Couldn’t upload %1$s</string>
     <string name="bot_attachment_uploading">Uploading %1$d%%</string>
     <string name="bot_attachment_waiting">Waiting to upload</string>
-    <string name="bot_attachment_camera_name">Camera Photo.jpg</string>
     <string name="bot_attachment_image_description">Image attachment, %1$s</string>
     <string name="bot_attachment_file_description">File attachment, %1$s</string>
     <string name="bot_attachment_preview_description">Attachment preview, %1$s</string>
     <string name="bot_attachment_preview_close">Close preview</string>
     <string name="bot_attachment_read_failed">That file couldn’t be read.</string>
-    <string name="bot_attachment_camera_failed">The camera couldn’t take a photo.</string>
-    <string name="bot_attachment_camera_permission">Camera access is disabled. Enable it in Settings to attach a photo.</string>
     <plurals name="bot_attachment_failed_many">
         <item quantity="one">One attachment couldn’t be added. The others are ready to send.</item>
         <item quantity="other">%1$d attachments couldn’t be added. The others are ready to send.</item>

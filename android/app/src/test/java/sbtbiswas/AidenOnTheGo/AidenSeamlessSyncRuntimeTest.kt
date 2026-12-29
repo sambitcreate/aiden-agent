@@ -10,11 +10,15 @@ import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
+import okhttp3.OkHttpClient
+import okhttp3.mockwebserver.MockResponse
+import okhttp3.mockwebserver.MockWebServer
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -23,6 +27,7 @@ import org.junit.Test
 import sbtbiswas.AidenOnTheGo.features.bots.AidenBotSessionController
 import sbtbiswas.AidenOnTheGo.features.bots.AidenBotSessionResumeTransport
 import sbtbiswas.AidenOnTheGo.features.bots.AidenBotSessionTransport
+import sbtbiswas.AidenOnTheGo.features.bots.AidenRemoteBotSessionTransport
 import sbtbiswas.AidenOnTheGo.features.bots.aidenBotStreamGone
 import sbtbiswas.AidenOnTheGo.features.remote.AidenInboxEventsSource
 import sbtbiswas.AidenOnTheGo.features.remote.AidenInboxHintController
@@ -72,6 +77,7 @@ import sbtbiswas.AidenOnTheGo.models.AidenRemoteQuestionOption
 import sbtbiswas.AidenOnTheGo.models.AidenRemoteRunQuestion
 import sbtbiswas.AidenOnTheGo.models.AidenStreamInputMode
 import sbtbiswas.AidenOnTheGo.models.AidenApprovalResponse
+import sbtbiswas.AidenOnTheGo.networking.AidenRemoteClient
 import sbtbiswas.AidenOnTheGo.networking.AidenRemoteRunApproval
 import sbtbiswas.AidenOnTheGo.networking.AidenRemoteRunEvent
 import sbtbiswas.AidenOnTheGo.protocol.AidenCurrentRunPrompt
@@ -685,6 +691,33 @@ class AidenSeamlessSyncRuntimeTest {
         assertEquals("${session.epoch}:${session.seq + 1}", transport.eventOpens[1])
         controller.stopFollowing()
         runCurrent()
+    }
+
+    @Test
+    fun remoteBotSessionTransportKeepsResumeTransportAndSendsLastEventId() = runTest {
+        val server = MockWebServer()
+        server.enqueue(
+            MockResponse()
+                .setResponseCode(200)
+                .setHeader("Content-Type", "text/event-stream")
+        )
+        server.start()
+        try {
+            val client = AidenRemoteClient(
+                endpoint = server.url("/").toString().trimEnd('/'),
+                credential = "test-token",
+                customOkHttpClient = OkHttpClient()
+            )
+            val transport: AidenBotSessionTransport = AidenRemoteBotSessionTransport(client)
+            assertTrue(transport is AidenBotSessionResumeTransport)
+            (transport as AidenBotSessionResumeTransport).events("bot_sync_01", "epoch_sync_01:6").toList()
+            val request = server.takeRequest()
+            assertEquals("GET", request.method)
+            assertEquals("/bots/bot_sync_01/session/events", request.path)
+            assertEquals("epoch_sync_01:6", request.getHeader("Last-Event-ID"))
+        } finally {
+            server.shutdown()
+        }
     }
 
     @Test

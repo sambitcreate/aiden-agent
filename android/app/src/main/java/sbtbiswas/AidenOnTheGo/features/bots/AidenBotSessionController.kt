@@ -30,6 +30,17 @@ interface AidenBotSessionTransport {
     fun events(botId: String): Flow<AidenBotSessionEvent>
     /** `whenBusy` is Steer or Queue while the Bot works; only a Mac announcing `bot-activity-v1` takes it. */
     suspend fun send(botId: String, text: String, key: UUID, whenBusy: AidenStreamInputMode? = null): AidenBotSessionSendResponse
+    /**
+     * Revision 33 (`bot-attachments-v1`): a message may carry staged upload references
+     * (`attachmentIds`) and an empty [text]. Transports that predate attachments ignore them.
+     */
+    suspend fun send(
+        botId: String,
+        text: String,
+        key: UUID,
+        whenBusy: AidenStreamInputMode?,
+        attachmentIds: List<String>
+    ): AidenBotSessionSendResponse = send(botId, text, key, whenBusy)
     suspend fun resumeStatus(botId: String): AidenBotResumeStatus = throw AidenRemoteClientException.InvalidResponse()
     suspend fun resumeWithAcknowledgement(botId: String, key: UUID, request: AidenBotResumeRequest): AidenBotSessionStateView {
         if(request.acknowledgeUnknownCost == true) throw AidenRemoteClientException.InvalidResponse()
@@ -128,7 +139,16 @@ class AidenRemoteBotSessionTransport(private val client: AidenRemoteClient) :
     override fun events(botId: String) = client.botSessionEvents(botId)
     override fun events(botId: String, lastEventId: String?) = client.botSessionEvents(botId, lastEventId)
     override suspend fun send(botId: String, text: String, key: UUID, whenBusy: AidenStreamInputMode?) =
-        client.sendBotMessage(botId, text, key, whenBusy, supportsBotActivity = whenBusy != null)
+        send(botId, text, key, whenBusy, emptyList())
+    override suspend fun send(botId: String, text: String, key: UUID, whenBusy: AidenStreamInputMode?, attachmentIds: List<String>) =
+        client.sendBotMessage(
+            botId,
+            text,
+            key,
+            whenBusy,
+            supportsBotActivity = whenBusy != null,
+            attachmentIds = attachmentIds
+        )
     override suspend fun resumeStatus(botId: String) = client.botRoutineResumeStatus(botId)
     override suspend fun resumeWithAcknowledgement(botId: String, key: UUID, request: AidenBotResumeRequest) = client.resumeBotSession(botId,key,request)
     override suspend fun resume(botId: String, key: UUID) = client.resumeBotSession(botId, key)
@@ -1245,14 +1265,23 @@ class AidenBotSessionController(
      *
      * Returns true when the message was taken (its bubble shows), false when refused.
      */
-    suspend fun send(text: String, whenBusy: AidenStreamInputMode? = null): Boolean {
+    suspend fun send(
+        text: String,
+        whenBusy: AidenStreamInputMode? = null,
+        attachmentIds: List<String> = emptyList()
+    ): Boolean {
         val trimmed = text.trim()
-        if (trimmed.isEmpty() || trimmed.codePointCount(0, trimmed.length) > AidenBotSessionWire.MAX_MESSAGE_LENGTH) return false
+        if (trimmed.isEmpty() && attachmentIds.isEmpty()) return false
+        if (trimmed.codePointCount(0, trimmed.length) > AidenBotSessionWire.MAX_MESSAGE_LENGTH) return false
+        if (attachmentIds.size > AidenBotSessionWire.MAX_MESSAGE_ATTACHMENTS ||
+            attachmentIds.toSet().size != attachmentIds.size ||
+            attachmentIds.any { !AidenBotSessionWire.isAttachmentId(it) }
+        ) return false
         val current = _state.value
         if (!current.canSend || current.composerHeldForPlan) return false
         _state.update { it.copy(actionError = null, notice = null) }
         val mode = if (current.offersBusyModes) whenBusy ?: AidenStreamInputMode.QUEUE else null
-        if (!enqueue(trimmed, mode, retryOf = null)) return false
+        if (!enqueue(trimmed, mode, retryOf = null, attachmentIds = attachmentIds)) return false
         ensureRestored()
         flushNow()
         return true
@@ -1262,9 +1291,21 @@ class AidenBotSessionController(
      * Adds a message, unless the chat already holds as many (or as much) as it can keep for a
      * later launch: then it says so, and nothing is stored that the next launch couldn't read.
      */
-    private fun enqueue(text: String, mode: AidenStreamInputMode?, retryOf: String?): Boolean {
+    private fun enqueue(
+        text: String,
+        mode: AidenStreamInputMode?,
+        retryOf: String?,
+        attachmentIds: List<String> = emptyList()
+    ): Boolean {
         val current = _state.value
-        val next = current.outbox + AidenBotOutgoingMessage.create(text, mode, current.isRunning, retryOf, nowMs())
+        val next = current.outbox + AidenBotOutgoingMessage.create(
+            text,
+            mode,
+            current.isRunning,
+            retryOf,
+            nowMs(),
+            attachmentIds = attachmentIds
+        )
         if (!fits(next)) {
             _state.update { it.copy(notice = AidenBotSessionNotice.OUTBOX_FULL) }
             return false
@@ -1554,7 +1595,13 @@ class AidenBotSessionController(
         val writes = stateWrites
         _state.update { it.copy(isSending = true) }
         try {
-            val receipt = bounded { transport.send(botId, request.text, key, request.sentMode) }
+            val receipt = bounded {
+                if (request.attachmentIds.isEmpty()) {
+                    transport.send(botId, request.text, key, request.sentMode)
+                } else {
+                    transport.send(botId, request.text, key, request.sentMode, request.attachmentIds)
+                }
+            }
             // A message the Mac took starts a new turn: a Stop from a finished turn doesn't carry
             // into it. One queued behind a running turn leaves that turn's Stop in place.
             if (!current.isRunning) {

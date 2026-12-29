@@ -6,57 +6,23 @@ import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
-import kotlinx.serialization.Serializable
-import kotlinx.serialization.SerializationException
-import kotlinx.serialization.encodeToString
-import kotlinx.serialization.json.Json
-import okhttp3.Call
-import okhttp3.Callback
-import okhttp3.MediaType.Companion.toMediaType
-import okhttp3.OkHttpClient
-import okhttp3.Request
-import okhttp3.RequestBody
-import okhttp3.RequestBody.Companion.toRequestBody
-import okhttp3.Response
 import sbtbiswas.AidenOnTheGo.features.chat.ComposerVoiceDraftComposer
 import sbtbiswas.AidenOnTheGo.features.remote.AidenAttachmentPreparation
 import sbtbiswas.AidenOnTheGo.models.AidenAttachmentContent
-import sbtbiswas.AidenOnTheGo.models.AidenAttachmentImageValidation
 import sbtbiswas.AidenOnTheGo.models.AidenAttachmentKind
 import sbtbiswas.AidenOnTheGo.models.AidenAttachmentReference
 import sbtbiswas.AidenOnTheGo.models.AidenAttachmentUpload
-import sbtbiswas.AidenOnTheGo.models.AidenBotSessionSendResponse
 import sbtbiswas.AidenOnTheGo.models.AidenBotSessionWire
-import sbtbiswas.AidenOnTheGo.models.AidenBotWire
-import sbtbiswas.AidenOnTheGo.models.AidenBotWireJson
 import sbtbiswas.AidenOnTheGo.models.AidenInstallation
 import sbtbiswas.AidenOnTheGo.models.AidenServer
-import sbtbiswas.AidenOnTheGo.models.AidenStreamInputMode
-import sbtbiswas.AidenOnTheGo.models.AidenWorkspaceEnvironmentValidation
 import sbtbiswas.AidenOnTheGo.models.AidenWorkspaceFileDocument
-import sbtbiswas.AidenOnTheGo.models.AidenWorkspaceFileWriteRequest
-import sbtbiswas.AidenOnTheGo.networking.AidenProgressRequestBody
-import sbtbiswas.AidenOnTheGo.networking.AidenRawAttachmentUpload
 import sbtbiswas.AidenOnTheGo.networking.AidenRemoteClient
-import sbtbiswas.AidenOnTheGo.protocol.AidenBotContractException
-import sbtbiswas.AidenOnTheGo.protocol.AidenBotPrivateResponseScope
-import sbtbiswas.AidenOnTheGo.protocol.AidenBotPrivateResponseValidator
-import sbtbiswas.AidenOnTheGo.protocol.AidenRawJsonDuplicateKeyScanner
-import sbtbiswas.AidenOnTheGo.protocol.AidenRetryAfter
 import sbtbiswas.AidenOnTheGo.protocol.AidenRemoteClientException
 import sbtbiswas.AidenOnTheGo.protocol.AidenRemoteContractException
-import sbtbiswas.AidenOnTheGo.protocol.AidenRemoteProtocol
-import java.io.ByteArrayOutputStream
-import java.io.IOException
-import java.io.InputStream
 import java.time.Instant
 import java.util.Base64
 import java.util.UUID
-import java.util.concurrent.ConcurrentHashMap
-import kotlin.coroutines.resume
-import kotlin.coroutines.resumeWithException
 
 /** `bot-attachments-v1` (contract revision 33) bounds and image/text preparation helpers. */
 object AidenBotAttachmentPolicy {
@@ -70,12 +36,6 @@ object AidenBotAttachmentPolicy {
     const val MAX_TEXT_SCALARS = AidenAttachmentPreparation.MAXIMUM_TEXT_SCALARS
     const val MAX_FILENAME_LENGTH = 255
     const val MAX_MIME_TYPE_LENGTH = 120
-
-    /**
-     * The Bot session controller trims text before sending and rejects an empty body.
-     * A photos-only message is sent with this sentinel and translated back to `text: ""` on the wire.
-     */
-    const val ATTACHMENT_ONLY_SENTINEL = "\u200B"
 
     private val REMOTE_ID = Regex("^att_[A-Za-z0-9_-]{43}$")
     private val IMAGE_EXTENSIONS = setOf("png", "jpg", "jpeg", "webp", "heic", "heif", "bmp", "gif")
@@ -362,6 +322,20 @@ class AidenBotAttachmentController(
         val rejected = inputs.size - staged.size
         return rejected + upload(staged.map { it.id })
     }
+
+    /**
+     * Stages and uploads one captured photo or file's bytes off the main thread (the in-app camera
+     * path). Returns how many could not be added: 0 when uploaded, 1 when rejected or failed.
+     */
+    suspend fun stageBytes(filename: String, mimeType: String, bytes: ByteArray): Int =
+        withContext(Dispatchers.IO) {
+            val input = if (AidenBotAttachmentPolicy.isImage(mimeType, filename)) {
+                AidenBotAttachmentInput.image(filename, bytes, mimeType)
+            } else {
+                AidenBotAttachmentInput.file(filename, mimeType, bytes)
+            }
+            attach(listOf(input))
+        }
 
     /** Uploads the staged items in order; returns how many failed. */
     suspend fun upload(ids: List<String>): Int {
@@ -667,301 +641,24 @@ private suspend fun aidenDefaultPrepareText(bytes: ByteArray, filename: String, 
 
 /** Concrete `bot-attachments-v1` routes over the paired [AidenRemoteClient]. */
 class AidenRemoteBotAttachmentTransport(private val client: AidenRemoteClient) : AidenBotAttachmentTransport {
-    private val http = AidenBotAttachmentHttp(client)
-
     override suspend fun uploadAttachment(
         botId: String,
         upload: AidenAttachmentUpload,
         rawImages: Boolean,
         onProgress: ((Float) -> Unit)?
-    ): AidenAttachmentReference = http.uploadBotAttachment(botId, upload, rawImages, onProgress)
+    ): AidenAttachmentReference = client.uploadBotAttachment(botId, upload, rawImages, onProgress)
 
     override suspend fun removeAttachment(botId: String, attachmentId: String) {
-        http.removeBotAttachment(botId, attachmentId)
+        client.removeBotAttachment(botId, attachmentId)
     }
 
     override suspend fun downloadAttachmentContent(botId: String, attachmentId: String): AidenAttachmentContent =
-        http.downloadBotAttachment(botId, attachmentId)
+        client.botAttachmentContent(botId, attachmentId)
 
     override suspend fun writeConversationFile(
         chatId: String,
         fileId: String,
         content: String,
         expectedVersion: String
-    ): AidenWorkspaceFileDocument = http.writeBotConversationFile(chatId, fileId, content, expectedVersion)
-}
-
-/**
- * Adds the stageable `attachmentIds` to a Bot message's `POST /bots/{id}/messages` body while
- * keeping the existing Bot session transport (feed, controls, receipts) untouched.
- */
-class AidenBotAttachmentAwareSessionTransport(
-    client: AidenRemoteClient,
-    private val delegate: AidenBotSessionTransport,
-    private val readyReferences: () -> List<AidenAttachmentReference>,
-    private val now: () -> Instant = { Instant.now() }
-) : AidenBotSessionTransport by delegate {
-    private val http = AidenBotAttachmentHttp(client)
-    private val retainedByKey = ConcurrentHashMap<UUID, List<AidenAttachmentReference>>()
-    private val retainedByMessage = ConcurrentHashMap<String, List<AidenAttachmentReference>>()
-
-    /**
-     * Binds the staged references to the next message with this text before the
-     * attachment controller clears them, so a message queued while offline still
-     * carries them when the feed connects (and a retry keeps them).
-     */
-    fun expectAttachments(botId: String, text: String, references: List<AidenAttachmentReference>) {
-        val valid = references.filter { it.isValid(now()) }
-        if (valid.isEmpty()) return
-        retainedByMessage[messageKey(botId, text)] = valid
-    }
-
-    fun forgetAttachments(botId: String, text: String) {
-        retainedByMessage.remove(messageKey(botId, text))
-    }
-
-    override suspend fun send(
-        botId: String,
-        text: String,
-        key: UUID,
-        whenBusy: AidenStreamInputMode?
-    ): AidenBotSessionSendResponse {
-        val live = readyReferences().filter { it.isValid(now()) }
-        val messageKey = messageKey(botId, text)
-        val cached = retainedByKey[key] ?: retainedByMessage[messageKey]
-        val references = (cached ?: live).filter { it.isValid(now()) }
-        if (references.isEmpty()) {
-            return delegate.send(botId, text, key, whenBusy)
-        }
-        retainedByKey[key] = references
-        retainedByMessage[messageKey] = references
-        val wireText = if (text == AidenBotAttachmentPolicy.ATTACHMENT_ONLY_SENTINEL) "" else text
-        val response = http.sendBotMessage(botId, wireText, whenBusy, references.map { it.id }, key)
-        retainedByKey.remove(key)
-        if (retainedByMessage[messageKey] === references) retainedByMessage.remove(messageKey)
-        return response
-    }
-
-    private fun messageKey(botId: String, text: String): String = "$botId\u0000$text"
-}
-
-@Serializable
-private data class AidenBotAttachmentSendBody(
-    val text: String,
-    val whenBusy: AidenStreamInputMode? = null,
-    val attachmentIds: List<String>? = null
-)
-
-private class AidenBotAttachmentHttpResponse(
-    val code: Int,
-    val bytes: ByteArray,
-    val contentType: String?
-)
-
-internal class AidenBotAttachmentHttp(private val client: AidenRemoteClient) {
-    private val http: OkHttpClient by lazy {
-        client.customOkHttpClient ?: AidenRemoteClient.createOkHttpClient("", null, client.endpoint)
-    }
-    private val json = Json {
-        ignoreUnknownKeys = true
-        encodeDefaults = true
-        explicitNulls = false
-    }
-
-    suspend fun uploadBotAttachment(
-        botId: String,
-        upload: AidenAttachmentUpload,
-        rawImages: Boolean,
-        onProgress: ((Float) -> Unit)?
-    ): AidenAttachmentReference {
-        AidenBotWire.validateIdentifier(botId, "botId", AidenRemoteProtocol.MAX_BOT_IDENTIFIER_LENGTH)
-        val raw = if (rawImages) AidenRawAttachmentUpload.from(upload) else null
-        val bodyBytes = if (raw != null) raw.data else json.encodeToString(AidenAttachmentUpload.serializer(), upload).toByteArray(Charsets.UTF_8)
-        val mediaType = (if (raw != null) raw.mimeType else "application/json").toMediaType()
-        val headers = if (raw != null) mapOf(AidenRawAttachmentUpload.NAME_HEADER to raw.encodedName) else emptyMap()
-        val response = execute(
-            method = "POST",
-            path = "/bots/$botId/attachments",
-            body = AidenProgressRequestBody(bodyBytes, mediaType, onProgress),
-            headers = headers,
-            acceptedStatus = setOf(201)
-        )
-        AidenBotPrivateResponseValidator.validate(response.bytes, AidenBotPrivateResponseScope.Root("botAttachmentUpload"))
-        return try {
-            AidenBotWireJson.json.decodeFromString(AidenAttachmentReference.serializer(), String(response.bytes, Charsets.UTF_8))
-        } catch (_: SerializationException) {
-            throw AidenBotContractException.InvalidField("attachment reference")
-        }
-    }
-
-    suspend fun removeBotAttachment(botId: String, attachmentId: String) {
-        AidenBotWire.validateIdentifier(botId, "botId", AidenRemoteProtocol.MAX_BOT_IDENTIFIER_LENGTH)
-        if (!AidenBotAttachmentPolicy.isValidAttachmentId(attachmentId)) {
-            throw AidenBotContractException.InvalidField("attachmentId")
-        }
-        execute(
-            method = "DELETE",
-            path = "/bots/$botId/attachments/$attachmentId",
-            body = null,
-            acceptedStatus = setOf(204)
-        )
-    }
-
-    suspend fun downloadBotAttachment(botId: String, attachmentId: String): AidenAttachmentContent {
-        AidenBotWire.validateIdentifier(botId, "botId", AidenRemoteProtocol.MAX_BOT_IDENTIFIER_LENGTH)
-        if (!AidenBotAttachmentPolicy.isValidAttachmentId(attachmentId)) {
-            throw AidenBotContractException.InvalidField("attachmentId")
-        }
-        val response = execute(
-            method = "GET",
-            path = "/bots/$botId/attachments/$attachmentId/content",
-            body = null,
-            accept = "image/jpeg, image/png",
-            acceptedStatus = setOf(200),
-            maximumBytes = AidenAttachmentImageValidation.MAXIMUM_BYTES
-        )
-        val mimeType = response.contentType?.substringBefore(';')?.trim()?.lowercase()
-            ?: throw AidenRemoteClientException.InvalidResponse()
-        val data = AidenAttachmentImageValidation.validatedData(response.bytes, mimeType)
-            ?: throw AidenRemoteClientException.InvalidResponse()
-        return AidenAttachmentContent(data = data, mimeType = mimeType)
-    }
-
-    suspend fun writeBotConversationFile(
-        chatId: String,
-        fileId: String,
-        content: String,
-        expectedVersion: String
-    ): AidenWorkspaceFileDocument {
-        val bodyBytes = json.encodeToString(
-            AidenWorkspaceFileWriteRequest.serializer(),
-            AidenWorkspaceFileWriteRequest(content = content, expectedVersion = expectedVersion)
-        ).toByteArray(Charsets.UTF_8)
-        val response = execute(
-            method = "PUT",
-            path = "/bot-conversations/$chatId/files/$fileId",
-            body = jsonBody(bodyBytes),
-            acceptedStatus = setOf(200)
-        )
-        val document = try {
-            json.decodeFromString(AidenWorkspaceFileDocument.serializer(), String(response.bytes, Charsets.UTF_8))
-        } catch (_: SerializationException) {
-            throw AidenRemoteClientException.InvalidResponse()
-        }
-        return AidenWorkspaceEnvironmentValidation.validated(document, fileId)
-    }
-
-    suspend fun sendBotMessage(
-        botId: String,
-        text: String,
-        whenBusy: AidenStreamInputMode?,
-        attachmentIds: List<String>,
-        idempotencyKey: UUID
-    ): AidenBotSessionSendResponse {
-        AidenBotWire.validateIdentifier(botId, "botId", AidenRemoteProtocol.MAX_BOT_IDENTIFIER_LENGTH)
-        if (attachmentIds.size > AidenBotAttachmentPolicy.MAX_ATTACHMENTS ||
-            attachmentIds.toSet().size != attachmentIds.size ||
-            attachmentIds.any { !AidenBotAttachmentPolicy.isValidAttachmentId(it) }
-        ) {
-            throw AidenBotContractException.InvalidField("attachmentIds")
-        }
-        if (text.codePointCount(0, text.length) > AidenBotSessionWire.MAX_MESSAGE_LENGTH ||
-            (attachmentIds.isEmpty() && text.isBlank())
-        ) {
-            throw AidenBotContractException.InvalidField("text")
-        }
-        val bodyBytes = json.encodeToString(
-            AidenBotAttachmentSendBody.serializer(),
-            AidenBotAttachmentSendBody(
-                text = text,
-                whenBusy = whenBusy,
-                attachmentIds = attachmentIds.takeIf { it.isNotEmpty() }
-            )
-        ).toByteArray(Charsets.UTF_8)
-        val response = execute(
-            method = "POST",
-            path = "/bots/$botId/messages",
-            body = jsonBody(bodyBytes),
-            idempotencyKey = idempotencyKey,
-            acceptedStatus = setOf(200, 201, 202)
-        )
-        AidenRawJsonDuplicateKeyScanner.validate(response.bytes)
-        AidenBotPrivateResponseValidator.validate(response.bytes, AidenBotPrivateResponseScope.Root("botSessionSend"))
-        return try {
-            AidenBotWireJson.json.decodeFromString(
-                AidenBotSessionSendResponse.serializer(),
-                String(response.bytes, Charsets.UTF_8)
-            )
-        } catch (_: SerializationException) {
-            throw AidenBotContractException.InvalidField("bot response")
-        }
-    }
-
-    private fun jsonBody(bytes: ByteArray): RequestBody = bytes.toRequestBody("application/json".toMediaType())
-
-    private suspend fun execute(
-        method: String,
-        path: String,
-        body: RequestBody?,
-        headers: Map<String, String> = emptyMap(),
-        idempotencyKey: UUID? = null,
-        accept: String = "application/json",
-        acceptedStatus: Set<Int>,
-        maximumBytes: Int = AidenRemoteProtocol.MAX_JSON_BODY_BYTES
-    ): AidenBotAttachmentHttpResponse = withContext(Dispatchers.IO) {
-        val credential = client.credential
-        if (credential.isNullOrEmpty()) throw AidenRemoteClientException.MissingCredential
-        val builder = Request.Builder()
-            .url("${client.endpoint.trimEnd('/')}$path")
-            .addHeader("Aiden-Protocol-Version", "1")
-            .addHeader("Accept", accept)
-            .addHeader("Authorization", "Bearer $credential")
-        if (idempotencyKey != null) builder.addHeader("Idempotency-Key", idempotencyKey.toString().lowercase())
-        for ((key, value) in headers) builder.addHeader(key, value)
-        when (method) {
-            "GET" -> builder.get()
-            "POST" -> builder.post(body ?: jsonBody(ByteArray(0)))
-            "PUT" -> builder.put(body ?: jsonBody(ByteArray(0)))
-            "DELETE" -> if (body != null) builder.delete(body) else builder.delete()
-            else -> throw IllegalArgumentException("Unsupported method")
-        }
-        val response = http.newCall(builder.build()).awaitResponse()
-        response.use { reply ->
-            val bytes = readBounded(reply.body?.byteStream(), maximumBytes)
-            if (reply.code !in acceptedStatus) {
-                throw AidenRemoteClient.parseError(reply.code, bytes, AidenRetryAfter.parseHeader(reply.header("Retry-After")))
-            }
-            AidenBotAttachmentHttpResponse(reply.code, bytes, reply.header("Content-Type"))
-        }
-    }
-}
-
-private fun readBounded(stream: InputStream?, maximumBytes: Int): ByteArray {
-    if (stream == null) return ByteArray(0)
-    stream.use { input ->
-        val output = ByteArrayOutputStream(minOf(maximumBytes, 64 * 1024))
-        val buffer = ByteArray(16 * 1024)
-        var total = 0
-        while (true) {
-            val read = input.read(buffer)
-            if (read < 0) break
-            total += read
-            if (total > maximumBytes) throw AidenRemoteContractException.PayloadTooLarge
-            output.write(buffer, 0, read)
-        }
-        return output.toByteArray()
-    }
-}
-
-private suspend fun Call.awaitResponse(): Response = suspendCancellableCoroutine { continuation ->
-    continuation.invokeOnCancellation { cancel() }
-    enqueue(object : Callback {
-        override fun onFailure(call: Call, e: IOException) {
-            if (continuation.isActive) continuation.resumeWithException(e)
-        }
-
-        override fun onResponse(call: Call, response: Response) {
-            if (continuation.isActive) continuation.resume(response) else response.close()
-        }
-    })
+    ): AidenWorkspaceFileDocument = client.writeBotConversationFile(chatId, fileId, content, expectedVersion)
 }

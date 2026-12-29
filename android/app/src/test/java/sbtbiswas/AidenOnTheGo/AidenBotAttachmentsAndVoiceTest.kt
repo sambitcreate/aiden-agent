@@ -1,7 +1,9 @@
 package sbtbiswas.AidenOnTheGo
 
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.emptyFlow
@@ -21,13 +23,17 @@ import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
-import sbtbiswas.AidenOnTheGo.features.bots.AidenBotAttachmentAwareSessionTransport
 import sbtbiswas.AidenOnTheGo.features.bots.AidenBotAttachmentController
 import sbtbiswas.AidenOnTheGo.features.bots.AidenBotAttachmentInput
 import sbtbiswas.AidenOnTheGo.features.bots.AidenBotAttachmentPolicy
 import sbtbiswas.AidenOnTheGo.features.bots.AidenBotAttachmentTransport
+import sbtbiswas.AidenOnTheGo.features.bots.AidenBotSessionController
+import sbtbiswas.AidenOnTheGo.features.bots.AidenBotSessionKey
+import sbtbiswas.AidenOnTheGo.features.bots.AidenBotSessionResumeTransport
+import sbtbiswas.AidenOnTheGo.features.bots.AidenBotSessionStore
 import sbtbiswas.AidenOnTheGo.features.bots.AidenBotSessionTransport
 import sbtbiswas.AidenOnTheGo.features.bots.AidenBotVoiceDraft
+import sbtbiswas.AidenOnTheGo.features.bots.AidenRemoteBotSessionTransport
 import sbtbiswas.AidenOnTheGo.features.bots.StagedBotAttachmentStatus
 import sbtbiswas.AidenOnTheGo.models.AidenAttachmentContent
 import sbtbiswas.AidenOnTheGo.models.AidenAttachmentKind
@@ -51,9 +57,11 @@ import sbtbiswas.AidenOnTheGo.models.AidenStreamInputMode
 import sbtbiswas.AidenOnTheGo.models.AidenWorkspaceFileDocument
 import sbtbiswas.AidenOnTheGo.networking.AidenRemoteClient
 import java.io.IOException
+import java.nio.file.Files
 import java.time.Instant
 import java.util.Base64
 import java.util.UUID
+import java.util.concurrent.Executor
 
 class AidenBotAttachmentsAndVoiceTest {
     private class FakeTransport : AidenBotAttachmentTransport {
@@ -348,18 +356,31 @@ class AidenBotAttachmentsAndVoiceTest {
     }
 
 
-    private class DelegateSessionTransport : AidenBotSessionTransport {
+    private class RecordingSessionTransport(
+        private val session: AidenBotSession
+    ) : AidenBotSessionTransport, AidenBotSessionResumeTransport {
         val sentTexts = mutableListOf<String>()
+        val sentAttachmentIds = mutableListOf<List<String>>()
 
-        override suspend fun session(botId: String): AidenBotSession = throw UnsupportedOperationException()
-        override fun events(botId: String): Flow<AidenBotSessionEvent> = emptyFlow()
+        override suspend fun session(botId: String): AidenBotSession = session
+        override fun events(botId: String): Flow<AidenBotSessionEvent> = events(botId, null)
+        override fun events(botId: String, lastEventId: String?): Flow<AidenBotSessionEvent> = emptyFlow()
         override suspend fun send(
             botId: String,
             text: String,
             key: UUID,
             whenBusy: AidenStreamInputMode?
+        ): AidenBotSessionSendResponse = send(botId, text, key, whenBusy, emptyList())
+
+        override suspend fun send(
+            botId: String,
+            text: String,
+            key: UUID,
+            whenBusy: AidenStreamInputMode?,
+            attachmentIds: List<String>
         ): AidenBotSessionSendResponse {
             sentTexts += text
+            sentAttachmentIds += attachmentIds
             return AidenBotSessionSendResponse("1", false, AidenBotSessionState.IDLE, false)
         }
 
@@ -397,7 +418,7 @@ class AidenBotAttachmentsAndVoiceTest {
     }
 
     @Test
-    fun attachmentAwareTransportSendsAttachmentIdsAndAttachmentsOnlyAsEmptyText() = runBlocking {
+    fun remoteBotSessionTransportSendsNativeAttachmentIdsAndKeepsResumeInterface() = runBlocking {
         val server = MockWebServer()
         server.enqueue(
             MockResponse()
@@ -412,19 +433,11 @@ class AidenBotAttachmentsAndVoiceTest {
                 credential = "test-token",
                 customOkHttpClient = OkHttpClient()
             )
-            val delegate = DelegateSessionTransport()
-            val reference = AidenAttachmentReference(
-                id = "att_" + "C".repeat(43),
-                name = "notes.txt",
-                mimeType = "text/plain",
-                kind = AidenAttachmentKind.TEXT,
-                size = 5,
-                expiresAt = Instant.now().plusSeconds(600)
-            )
-            var ready = listOf(reference)
-            val transport = AidenBotAttachmentAwareSessionTransport(client, delegate, readyReferences = { ready })
+            val transport: AidenBotSessionTransport = AidenRemoteBotSessionTransport(client)
+            assertTrue(transport is AidenBotSessionResumeTransport)
             val key = UUID.randomUUID()
-            val receipt = transport.send("bot_fixture", AidenBotAttachmentPolicy.ATTACHMENT_ONLY_SENTINEL, key, null)
+            val attachmentId = "att_" + "C".repeat(43)
+            val receipt = transport.send("bot_fixture", "", key, null, listOf(attachmentId))
             assertEquals("18", receipt.submissionId)
 
             val request = server.takeRequest()
@@ -434,14 +447,66 @@ class AidenBotAttachmentsAndVoiceTest {
             assertEquals(key.toString().lowercase(), request.getHeader("Idempotency-Key"))
             val body = AidenBotWireJson.json.parseToJsonElement(request.body.readUtf8()).jsonObject
             assertEquals("", body.getValue("text").jsonPrimitive.content)
-            assertEquals(listOf(reference.id), body.getValue("attachmentIds").jsonArray.map { it.jsonPrimitive.content })
+            assertEquals(listOf(attachmentId), body.getValue("attachmentIds").jsonArray.map { it.jsonPrimitive.content })
             assertFalse(body.containsKey("whenBusy"))
-
-            ready = emptyList()
-            transport.send("bot_fixture", "Plain message", key, AidenStreamInputMode.QUEUE)
-            assertEquals(listOf("Plain message"), delegate.sentTexts)
+            assertEquals(setOf("text", "attachmentIds"), body.keys)
         } finally {
             server.shutdown()
+        }
+    }
+
+    @Test
+    fun attachmentsOnlySendUsesNativeAttachmentIdsAndSurvivesOutboxDiskRoundTrip() = runBlocking {
+        val root = Files.createTempDirectory("aiden-bot-attachments-outbox").toFile()
+        try {
+            val attachmentIds = listOf("att_" + "D".repeat(43))
+            val key = AidenBotSessionKey("instance_fixture", "device_fixture", "bot_fixture_attach")
+            val store = AidenBotSessionStore(root, io = Executor { it.run() }, nowMs = { 1_000L })
+            val session = AidenBotSession(
+                botId = "bot_fixture_attach",
+                epoch = "epoch_fixture",
+                seq = 1,
+                state = AidenBotSessionState.IDLE,
+                interrupted = false,
+                entries = emptyList(),
+                hasOlder = false,
+                question = null,
+                approval = null
+            )
+            val transport = RecordingSessionTransport(session)
+            val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+            val controller = AidenBotSessionController(
+                botId = session.botId,
+                transport = transport,
+                scope = scope,
+                sessionKey = key,
+                store = store,
+                nowMs = { 1_000L }
+            )
+            controller.refetch()
+            assertFalse("blank text without attachments is still refused", controller.send("   "))
+            assertTrue(controller.send("", null, attachmentIds))
+
+            assertEquals(listOf(""), transport.sentTexts)
+            assertEquals(listOf(attachmentIds), transport.sentAttachmentIds)
+            val sent = controller.state.value.outgoing.single()
+            assertEquals(attachmentIds, sent.attachmentIds)
+            assertEquals("", sent.text)
+
+            val recordFile = root.walkTopDown().first { it.isFile }
+            val stored = recordFile.readText()
+            assertTrue(stored.contains(attachmentIds.single()))
+            assertFalse(stored.contains("\u200B"))
+            controller.stopFollowing()
+
+            val reopened = AidenBotSessionStore(root, io = Executor { it.run() }, nowMs = { 1_000L })
+            val owner = Any()
+            assertNull(reopened.adoptOutbox(key, owner))
+            val restored = reopened.restoreOutbox(key, owner)
+            assertEquals(attachmentIds, restored.messages.single().attachmentIds)
+            assertEquals("", restored.messages.single().text)
+        } finally {
+            root.deleteRecursively()
         }
     }
 
