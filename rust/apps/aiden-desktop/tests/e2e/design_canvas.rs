@@ -16,6 +16,7 @@ use crate::design_mode::{
     type_slash_command,
 };
 
+mod canvas_read;
 #[cfg(target_os = "macos")]
 mod live_pages;
 mod turn_notes;
@@ -330,6 +331,27 @@ fn double_click_item(app: &mut AppHarness, name: &str) {
     app.h.click_node(&node);
     app.h.click_node(&node);
     app.pump();
+}
+
+/// The system can end Aiden without the window asking first. The canvas saves a little after each
+/// edit; an edit still waiting for that is saved on the way out.
+#[test]
+fn a_note_made_right_before_the_app_ends_is_saved() {
+    let mut app = open_design_chat();
+    app.wait_until("the chat's claim", |a| canvas_doc(a).is_some_and(|d| chat_pages(&d).len() == 1));
+    let sync = |a: &AppHarness| {
+        let sync = &a.state().design_pane.shell.sync;
+        (sync.design_dirty(), sync.design_saving())
+    };
+    app.wait_until("nothing left to save", |a| sync(a) == (false, false));
+    app.h.update(|s, _| {
+        s.design_pane.shell.add_note(None).expect("a note");
+    });
+    assert_eq!(sync(&app), (true, false), "the note still waits for its save");
+    assert!(saved_kind(&app, "note").is_none());
+
+    let app = app.relaunch();
+    assert!(saved_kind(&app, "note").is_some(), "the note is in the saved canvas");
 }
 
 /// ts: the drawing tools make text, an artboard, shapes, an arrow that follows its boxes, and pencil and pen lines

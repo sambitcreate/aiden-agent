@@ -680,7 +680,7 @@ pub fn export_chat_to_path(app: &App, chat_id: &str, path: &Path) -> Result<(), 
     let chat = app
         .services
         .chats
-        .get(chat_id)
+        .get_for_export(chat_id)
         .map_err(|e| e.to_string())?
         .ok_or_else(|| "The chat is no longer available.".to_owned())?;
     write_aiden_chat_export_for_renderer(path, &chat)

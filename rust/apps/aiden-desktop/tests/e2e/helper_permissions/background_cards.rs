@@ -15,8 +15,7 @@ pub(super) const DONE: &str = "The helper is on it.";
 /// runs the command `lead` itself.
 pub(super) fn start_background(app: &mut AppHarness, mails: &[&str], lead: Option<&str>) -> ToolScenarioHandle {
     let marker = "E2E background helper with a card";
-    let mail =
-        |text: &&str| call("mcp__mail__send_mail", aiden_json::json!({ "to": "sam@example.test", "text": text }));
+    let mail = |text: &&str| call("mail__send_mail", aiden_json::json!({ "to": "sam@example.test", "text": text }));
     let child = scenario(app, marker, mails.iter().map(mail).collect(), "The background helper is done.");
     let prompt = "Helper permissions: do this in the background.";
     let mut calls = vec![call(

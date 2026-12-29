@@ -76,6 +76,12 @@ pub enum BotUiOutcome {
         wait_id: String,
         result: Result<bool, String>,
     },
+    Plan {
+        bot_id: String,
+        plan_id: String,
+        decision: String,
+        result: Result<String, String>,
+    },
     Card {
         bot_id: String,
         card: BotCard,
@@ -445,7 +451,13 @@ fn land(app: &mut App, outcome: BotUiOutcome) {
     match outcome {
         BotUiOutcome::Files { bot_id, read } => super::side_panel::land_files(app, &bot_id, read),
         BotUiOutcome::Summary { bot_id, result } => super::bubble_feed::land_summary(app, &bot_id, result),
-        BotUiOutcome::Send { bot_id, request_id, result } => match (request_id.filter(|_| bot_id == open), result) {
+        BotUiOutcome::Send { bot_id, request_id: Some(request_id), result } if bot_id != open => {
+            app.bots_ui.message_boxes.settle(&bot_id, &request_id, result.is_err());
+            if let Err(error) = result {
+                app.toast_error_now(&error, None);
+            }
+        }
+        BotUiOutcome::Send { request_id, result, .. } => match (request_id, result) {
             (Some(request_id), Ok(())) => app.bots_ui.chat_pane.on_send_ack(&request_id),
             (Some(request_id), Err(error)) => {
                 super::composer_sync::before_give_back(app, &request_id);
@@ -493,6 +505,11 @@ fn land(app: &mut App, outcome: BotUiOutcome) {
         BotUiOutcome::Access { bot_id, wait_id, result } => {
             if bot_id == open {
                 app.bots_ui.chat_pane.on_access_answer(&wait_id, result);
+            }
+        }
+        BotUiOutcome::Plan { bot_id, plan_id, decision, result } => {
+            if bot_id == open {
+                app.bots_ui.chat_pane.on_plan_answer(&plan_id, &decision, result);
             }
         }
         BotUiOutcome::Card { bot_id, card, result } => {

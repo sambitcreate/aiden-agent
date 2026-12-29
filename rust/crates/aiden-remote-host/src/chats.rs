@@ -425,9 +425,17 @@ fn is_visual_tool_call_id(value: &str) -> bool {
     })
 }
 
-fn project_attachments(message: &Object) -> Vec<Value> {
-    let attachments =
+/// A message's stored attachments of the kinds the contract knows (`image` and `text`). A phone
+/// refuses the whole chat for any other, so a PDF is left out.
+pub fn attachments_for_a_phone(message: &Object) -> Vec<Value> {
+    let mut attachments =
         aiden_chats::message_fields::safe_stored_attachments(message.get("attachments")).unwrap_or_default();
+    attachments.retain(|a| matches!(a.get("kind").and_then(Value::as_str), Some("image" | "text")));
+    attachments
+}
+
+fn project_attachments(message: &Object) -> Vec<Value> {
+    let attachments = attachments_for_a_phone(message);
     // `assistantImagePlacements` (contract revision 44): the call that produced each assistant image.
     let placements = (message.get("role").and_then(Value::as_str) == Some("assistant")).then(|| {
         let content = message.get("content").and_then(Value::as_str).unwrap_or_default();

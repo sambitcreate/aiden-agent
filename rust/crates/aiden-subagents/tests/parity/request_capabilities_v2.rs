@@ -701,14 +701,14 @@ fn per_task_model_and_effort_are_optional_independently_revalidated_and_never_wi
                 "label": "Inspect",
                 "task": "Inspect files",
                 "model": "openrouter/qwen/qwen3",
-                "effort": "low"
+                "effort": "max"
             }]
         }),
         &opts(),
     )
     .unwrap();
     assert_eq!(chosen.tasks[0].model.as_deref(), Some("openrouter/qwen/qwen3"));
-    assert_eq!(chosen.tasks[0].effort.as_deref(), Some("low"));
+    assert_eq!(chosen.tasks[0].effort.as_deref(), Some("max"));
     assert_eq!(
         effective_subagent_task_capabilities(&chosen, &chosen.tasks[0]),
         effective_subagent_task_capabilities(&plain, &plain.tasks[0])
@@ -719,6 +719,7 @@ fn per_task_model_and_effort_are_optional_independently_revalidated_and_never_wi
         json!({ "model": " anthropic/x" }),
         json!({ "model": 7 }),
         json!({ "effort": "turbo" }),
+        json!({ "effort": "minimal" }),
     ] {
         let mut task = json!({ "role": "scout", "label": "Inspect", "task": "Inspect files" });
         for (k, v) in invalid.as_object().unwrap() {

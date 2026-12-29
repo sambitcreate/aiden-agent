@@ -438,3 +438,18 @@ fn bot_helper_child_compaction_keeps_isolated_summary_request() {
     assert_ne!(isolated_summary[0], turn_system);
     assert!(isolated_summary[0]["content"].as_str().unwrap().contains("context summarization assistant"));
 }
+
+/// rust-only: a PDF the Electron app attached is not sent to a model, and must not stop a helper
+/// from starting with the chat's context.
+#[test]
+fn a_pdf_in_the_chat_is_left_out_of_a_helpers_context_and_does_not_refuse_it() {
+    let mut messages = persisted_messages();
+    let user = messages.iter_mut().find(|m| m["attachments"].is_array()).unwrap();
+    user["attachments"].as_array_mut().unwrap().push(json!({
+        "id": "pdf", "name": "report.pdf", "mimeType": "application/pdf", "kind": "document", "size": 9,
+        "sha256": "a".repeat(64)
+    }));
+    let with_pdf = capture_persisted_subagent_context("chat-fork", 30, &messages, None).unwrap();
+    let without = capture_persisted_subagent_context("chat-fork", 30, &persisted_messages(), None).unwrap();
+    assert_eq!(serde_json::to_value(&with_pdf.messages).unwrap(), serde_json::to_value(&without.messages).unwrap());
+}

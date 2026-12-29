@@ -9,6 +9,7 @@
 #![forbid(unsafe_code)]
 
 pub mod context;
+mod document_index;
 pub mod folder_moves;
 pub mod policy;
 pub mod shared;

@@ -330,6 +330,19 @@ fn calendar_approval(can_allow: bool) -> Value {
     })
 }
 
+fn file(name: &str, mime_type: &str, kind: &str, data: &str) -> RemoteBotAttachment {
+    let [name, mime_type, kind, data] = [name, mime_type, kind, data].map(str::to_owned);
+    RemoteBotAttachment { name, mime_type, kind, data }
+}
+
+fn image_file(name: &str, data: &str) -> RemoteBotAttachment {
+    file(name, "image/png", "image", data)
+}
+
+fn text_file(name: &str, data: &str) -> RemoteBotAttachment {
+    file(name, "text/plain", "text", data)
+}
+
 fn approval_answers(h: &Harness<RemoteHarness>) -> Vec<(String, Value)> {
     picked(h, |effect| match effect {
         RemoteBotChatEffect::RespondApproval { resource_id, body, .. } => Some((resource_id.clone(), body.clone())),
@@ -342,12 +355,34 @@ fn approval_answers(h: &Harness<RemoteHarness>) -> Vec<(String, Value)> {
 fn a_draft_in_the_message_box_keeps_the_approval_keys() {
     let waiting = session(json!({ "state": "running", "approval": calendar_approval(true) }));
     let mut h = mount(host(), &waiting);
-    set_text(&mut h, "rb-composer", "and tomorrow?");
+    // Each key does its own work on the words: it sends them or deletes them.
+    for key in ["Meta+Backspace", "Meta+Enter"] {
+        set_text(&mut h, "rb-composer", "and tomorrow?");
+        h.focus("rb-composer");
+        h.press(key);
+        h.settle();
+        assert_eq!(approval_answers(&h), [], "{key}");
+    }
+}
+
+/// rust-only (`approvalShortcutTargetIsFree`, renderer/lib/approval-shortcuts.ts:67): a file in the
+/// box keeps the approval keys like words do; in the empty box they answer the card
+#[test]
+fn a_file_in_the_message_box_keeps_the_approval_keys_and_an_empty_box_gives_them_up() {
+    let waiting = session(json!({ "state": "running", "approval": calendar_approval(true) }));
+    let mut h = mount(host(), &waiting);
+    let list = text_file("pantry.txt", "Lentils");
+    h.update(|s, _| s.view.add_attachments(vec![list]));
+    h.settle();
     h.focus("rb-composer");
     h.press("Meta+Backspace");
-    h.press("Meta+Enter");
     h.settle();
     assert_eq!(approval_answers(&h), []);
+    h.update(|s, _| s.view.attachments.clear());
+    h.settle();
+    h.press("Meta+Enter");
+    h.settle();
+    assert_eq!(approval_answers(&h), [("w1".to_owned(), json!({ "decision": "allow" }))]);
 }
 
 /// rust-only: an approval leaves the moment it is answered, and a refused answer brings it back with the host's words
@@ -1013,12 +1048,7 @@ fn photos_go_up_before_the_message_and_come_back_if_it_is_refused() {
     let mut view = host();
     view.host_features.push("bot-attachments-v1".to_owned());
     let mut h = mount(view, &session(json!({})));
-    let photo = |name: &str| RemoteBotAttachment {
-        name: name.to_owned(),
-        mime_type: "image/png".to_owned(),
-        kind: "image".to_owned(),
-        data: "iVBORw==".to_owned(),
-    };
+    let photo = |name: &str| image_file(name, "iVBORw==");
     h.update(|s, _| s.view.attachments = vec![photo("a.png"), photo("b.png")]);
     h.settle();
     set_text(&mut h, "rb-composer", "Which one?");
@@ -1047,12 +1077,7 @@ fn photos_go_up_before_the_message_and_come_back_if_it_is_refused() {
 #[test]
 fn a_photo_for_a_host_too_old_for_photos_stays_in_the_composer() {
     let mut h = mount(host(), &session(json!({})));
-    let photo = RemoteBotAttachment {
-        name: "a.png".to_owned(),
-        mime_type: "image/png".to_owned(),
-        kind: "image".to_owned(),
-        data: "iVBORw==".to_owned(),
-    };
+    let photo = image_file("a.png", "iVBORw==");
     h.update(|s, _| s.view.attachments = vec![photo]);
     h.settle();
     click_named(&mut h, "Send message");
@@ -1336,12 +1361,7 @@ fn paired_bot_chat_supports_find_bar_attach_photo_notice_tool_activity_and_rende
         "Attach button requests file picker"
     );
     h.update(|s, _| {
-        s.view.add_attachments(vec![RemoteBotAttachment {
-            name: "receipt.png".to_owned(),
-            mime_type: "image/png".to_owned(),
-            kind: "image".to_owned(),
-            data: "AAAA".to_owned(),
-        }]);
+        s.view.add_attachments(vec![image_file("receipt.png", "AAAA")]);
     });
     h.settle();
     assert!(all_text(&h).contains("receipt.png"), "staged photo chip rendered");
@@ -1350,14 +1370,7 @@ fn paired_bot_chat_supports_find_bar_attach_photo_notice_tool_activity_and_rende
 
     // Staging enforces the 10-photo protocol limit and 16 MiB inline-byte cap before uploading.
     h.update(|s, _| {
-        let eleven: Vec<RemoteBotAttachment> = (0..11)
-            .map(|i| RemoteBotAttachment {
-                name: format!("pic-{i}.png"),
-                mime_type: "image/png".to_owned(),
-                kind: "image".to_owned(),
-                data: "AAAA".to_owned(),
-            })
-            .collect();
+        let eleven: Vec<RemoteBotAttachment> = (0..11).map(|i| image_file(&format!("pic-{i}.png"), "AAAA")).collect();
         s.view.add_attachments(eleven);
     });
     h.settle();
@@ -1366,12 +1379,7 @@ fn paired_bot_chat_supports_find_bar_attach_photo_notice_tool_activity_and_rende
     h.update(|s, _| {
         s.view.attachments.clear();
         s.view.toasts.clear();
-        s.view.add_attachments(vec![RemoteBotAttachment {
-            name: "huge.txt".to_owned(),
-            mime_type: "text/plain".to_owned(),
-            kind: "text".to_owned(),
-            data: "x".repeat(16 * 1024 * 1024 + 1),
-        }]);
+        s.view.add_attachments(vec![text_file("huge.txt", &"x".repeat(16 * 1024 * 1024 + 1))]);
     });
     h.settle();
     assert!(h.state().view.attachments.is_empty(), "oversized file refused at staging");
@@ -1382,20 +1390,7 @@ fn paired_bot_chat_supports_find_bar_attach_photo_notice_tool_activity_and_rende
         s.view.attachments.clear();
         s.view.toasts.clear();
         let nine_mib = "a".repeat(9 * 1024 * 1024);
-        s.view.add_attachments(vec![
-            RemoteBotAttachment {
-                name: "part1.txt".to_owned(),
-                mime_type: "text/plain".to_owned(),
-                kind: "text".to_owned(),
-                data: nine_mib.clone(),
-            },
-            RemoteBotAttachment {
-                name: "part2.txt".to_owned(),
-                mime_type: "text/plain".to_owned(),
-                kind: "text".to_owned(),
-                data: nine_mib,
-            },
-        ]);
+        s.view.add_attachments(vec![text_file("part1.txt", &nine_mib), text_file("part2.txt", &nine_mib)]);
     });
     h.settle();
     assert_eq!(h.state().view.attachments.len(), 1, "second 9 MiB text file refused by cumulative 16 MiB cap");
@@ -1408,16 +1403,7 @@ fn paired_bot_chat_supports_find_bar_attach_photo_notice_tool_activity_and_rende
         s.view.toasts.clear();
         // 8 MiB decoded == (8 * 1024 * 1024 / 3) * 4 base64 chars (~11,184,812 chars, padded to 4-byte boundary).
         let eight_mib_b64 = "A".repeat(((8 * 1024 * 1024) / 3) * 4);
-        s.view.add_attachments(
-            (0..3)
-                .map(|i| RemoteBotAttachment {
-                    name: format!("big-{i}.png"),
-                    mime_type: "image/png".to_owned(),
-                    kind: "image".to_owned(),
-                    data: eight_mib_b64.clone(),
-                })
-                .collect(),
-        );
+        s.view.add_attachments((0..3).map(|i| image_file(&format!("big-{i}.png"), &eight_mib_b64)).collect());
     });
     h.settle();
     assert_eq!(h.state().view.attachments.len(), 2, "third 8 MiB photo refused by cumulative 16 MiB cap");
@@ -1429,18 +1415,8 @@ fn paired_bot_chat_supports_find_bar_attach_photo_notice_tool_activity_and_rende
         s.view.attachments.clear();
         s.view.toasts.clear();
         let nine_mib = "b".repeat(9 * 1024 * 1024);
-        s.view.attachments.push(RemoteBotAttachment {
-            name: "s1.txt".to_owned(),
-            mime_type: "text/plain".to_owned(),
-            kind: "text".to_owned(),
-            data: nine_mib.clone(),
-        });
-        s.view.attachments.push(RemoteBotAttachment {
-            name: "s2.txt".to_owned(),
-            mime_type: "text/plain".to_owned(),
-            kind: "text".to_owned(),
-            data: nine_mib,
-        });
+        s.view.attachments.push(text_file("s1.txt", &nine_mib));
+        s.view.attachments.push(text_file("s2.txt", &nine_mib));
         let fx = s.view.dispatch(RemoteBotChatAction::Send, &mut s.edits);
         s.effects.extend(fx);
     });
@@ -1462,12 +1438,7 @@ fn paired_bot_chat_supports_find_bar_attach_photo_notice_tool_activity_and_rende
         "no photo warning before user tries to attach a photo"
     );
     h.update(|s, _| {
-        s.view.add_attachments(vec![RemoteBotAttachment {
-            name: "photo.png".to_owned(),
-            mime_type: "image/png".to_owned(),
-            kind: "image".to_owned(),
-            data: "AAAA".to_owned(),
-        }]);
+        s.view.add_attachments(vec![image_file("photo.png", "AAAA")]);
     });
     h.settle();
     assert!(

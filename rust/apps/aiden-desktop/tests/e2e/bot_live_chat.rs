@@ -1,6 +1,9 @@
 //! A Bot chat end to end through the real runtime: nothing here injects a snapshot.
 
+mod browser_actions;
 mod composer;
+#[cfg(target_os = "macos")]
+mod computer_use;
 mod connectors;
 mod folder_answer_ends;
 mod folder_answers;
@@ -10,11 +13,13 @@ mod keyring;
 mod limits;
 mod limits_of_tools;
 mod long_chats;
+mod message_box;
 pub(crate) mod outside_content;
 mod pause_and_stop;
 mod peer_dismiss;
 mod peer_open_work;
 mod person_answers;
+mod plans;
 mod self_readout;
 mod settings_links;
 mod spent_once;
@@ -41,7 +46,9 @@ const QUESTION: &str = "What should I cook tonight?";
 const ANSWER: &str = "Lemon chicken with rice.";
 
 pub(crate) fn create_bot(app: &mut AppHarness, name: &str) -> String {
-    app.click_role("button", "Bots");
+    if app.role("navigation", "Bots").is_none() {
+        app.click_role("button", "Bots");
+    }
     app.wait_until("Bots navigation", |a| a.role("navigation", "Bots").is_some());
     app.click_role("button", "Create");
     app.wait_until("New bot menuitem", |a| a.role("menuitem", "New bot").is_some());
