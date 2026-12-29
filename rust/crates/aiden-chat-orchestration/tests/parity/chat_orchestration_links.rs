@@ -185,6 +185,28 @@ async fn a_failed_save_keeps_the_link_in_memory_and_the_next_save_writes_it() {
     assert_eq!(saved.links[0].took_over_at, Some(2_000));
 }
 
+/// rust-only: main's `markChildTainted` changes the link in the same tick.
+#[tokio::test]
+async fn a_mark_for_outside_content_is_there_at_once_and_saved_after() {
+    let mem = MemoryStorage::new();
+    let store = Arc::new(ChatLinkStore::new(mem.clone()));
+    store.add(make_link("child-1")).await.unwrap();
+    let runtime = tokio::runtime::Handle::current();
+    store.mark_child_tainted_now("child-1", &runtime);
+    assert!(store.get("child-1").unwrap().child_tainted, "no save was waited for");
+    while !mem.saved_doc().unwrap().links[0].child_tainted {
+        tokio::task::yield_now().await;
+    }
+
+    // Before the saved links were read: they are read first.
+    let reopened = Arc::new(ChatLinkStore::new(mem.clone()));
+    store.add(make_link("child-2")).await.unwrap();
+    reopened.mark_child_tainted_now("child-2", &runtime);
+    while !reopened.get("child-2").is_some_and(|link| link.child_tainted) {
+        tokio::task::yield_now().await;
+    }
+}
+
 /// ts: a chat keeps its first link, an edit can't damage or move a link, and deleting a lead frees its chats
 #[tokio::test]
 async fn a_chat_keeps_its_first_link_an_edit_cant_damage_or_move_a_link() {

@@ -86,6 +86,12 @@ impl ApprovalPolicy for AskPolicy {
         }
     }
 
+    fn run_holds_outside(&self, chat_id: &str) {
+        if let Some(taints) = &self.run_taints {
+            taints.run_holds_outside(chat_id);
+        }
+    }
+
     fn interrupted_child_chat_starts(&self, lead_chat_id: &str, call_keys: &[String]) -> Option<String> {
         aiden_chat_orchestration::child_chats::service::interrupted_starts_note(
             self.child_links.as_deref()?,

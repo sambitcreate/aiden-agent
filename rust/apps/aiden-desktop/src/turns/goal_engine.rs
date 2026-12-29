@@ -1419,6 +1419,7 @@ impl App {
                 drop(lease.settle_async_work(false));
             }
             self.turns.live.remove(chat_id);
+            self.settle_refused_run(chat_id, stream_id);
             return Ok(false);
         }
         if self.transcript.chat_id == chat_id {

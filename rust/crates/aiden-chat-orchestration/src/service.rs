@@ -626,6 +626,11 @@ pub trait ApprovalPolicy: Send + Sync {
     /// `child_chats` starts and sends read whether it holds outside content now. Default: ignored.
     fn register_live_run_taint(&self, _chat_id: &str, _tainted: Arc<dyn Fn() -> bool + Send + Sync>) {}
 
+    /// `onOutside: () => chatLinks.markChildTainted(chatId)`: outside content entered the live run of
+    /// `chat_id`. The chat that started it must know by the time the run's words can be read, so an
+    /// implementation keeps this before it returns. Called again at will. Default: ignored.
+    fn run_holds_outside(&self, _chat_id: &str) {}
+
     /// `childChats.interruptedStarts(chatId, starts)`: for the recovery boundary of a turn whose
     /// `child_chats` start calls Aiden quit in the middle of, the chats they had already made.
     /// Default: none known.
@@ -2719,6 +2724,7 @@ impl AgentHooks for ServiceHooks {
         messages: Vec<AgentMessage>,
         _signal: &CancelSignal,
     ) -> Result<Vec<AgentMessage>, AgentError> {
+        self.run_approval.observe_request(&messages);
         let mut out = if self.context_window > 0.0 { self.context_transform.transform(&messages) } else { messages };
         if let Some(hook) = self.service.upgrade().and_then(|inner| lock(&inner.turn_continuation).clone()) {
             out = hook.transform_context(&self.stream_id, out);
@@ -3401,7 +3407,11 @@ fn build_run_approval(
     let run = crate::run_approval::RunApproval::new(&chat_messages, complete)
         .with_connectors(connectors)
         .with_goal_objective(&chat_messages, objective.as_deref())
-        .with_started_chat_trust(&chat_messages, deps.approvals.started_chat_run_trust(chat_id));
+        .with_started_chat_trust(&chat_messages, deps.approvals.started_chat_run_trust(chat_id))
+        .with_on_outside({
+            let (approvals, chat_id) = (deps.approvals.clone(), chat_id.to_owned());
+            Arc::new(move || approvals.run_holds_outside(&chat_id))
+        });
     // `isConnectorTool`: a server admitted after the turn started is a connection tool too.
     let run = match late {
         Some(late) => run.with_late_connectors(Arc::new(move || run_connector_tools(&late.metadata()))),

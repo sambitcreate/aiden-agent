@@ -578,15 +578,27 @@ pub struct DesktopChildChats {
 
 /// `leadRunTaint.tainted`: chat id → whether its live run holds outside content now. A run that
 /// ended reads as gone (its approval state dropped), and the saved history answers instead.
-#[derive(Default)]
 pub struct LiveRunTaints {
     runs: Mutex<HashMap<String, Arc<dyn Fn() -> bool + Send + Sync>>>,
+    links: Arc<ChatLinkStore>,
+    rt_handle: Arc<Mutex<Option<tokio::runtime::Handle>>>,
 }
 
 impl LiveRunTaints {
     /// The run of `chat_id` that just started reads its taint through `tainted`.
     pub fn register(&self, chat_id: &str, tainted: Arc<dyn Fn() -> bool + Send + Sync>) {
         self.runs.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(chat_id.to_owned(), tainted);
+    }
+
+    /// `onOutside`: a run of `chat_id` holds outside content. A chat that another one started has
+    /// it on its link from here on, so whatever its lead reads of it says so.
+    pub fn run_holds_outside(&self, chat_id: &str) {
+        let runtime = tokio::runtime::Handle::try_current()
+            .ok()
+            .or_else(|| self.rt_handle.lock().unwrap_or_else(PoisonError::into_inner).clone());
+        if let Some(runtime) = runtime {
+            self.links.mark_child_tainted_now(chat_id, &runtime);
+        }
     }
 
     /// Whether `chat_id`'s run holds outside content: its live run's taint, else its saved history.
@@ -847,6 +859,11 @@ impl DesktopChildChats {
             }))
         };
 
+        let live_taints = Arc::new(LiveRunTaints {
+            runs: Mutex::default(),
+            links: Arc::clone(&links),
+            rt_handle: Arc::clone(&rt_handle),
+        });
         Arc::new(Self {
             links,
             child_chats,
@@ -857,7 +874,7 @@ impl DesktopChildChats {
             rt_handle,
             deletions: Mutex::new(None),
             ui,
-            live_taints: Arc::new(LiveRunTaints::default()),
+            live_taints,
             bots,
         })
     }
