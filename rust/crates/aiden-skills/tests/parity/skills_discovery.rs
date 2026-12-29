@@ -480,6 +480,20 @@ fn malformed_or_non_string_yaml_metadata_does_not_admit_a_skill_or_hide_valid_ne
         "name: !!unknown tagged",
         "metadata: &identity alias-name\nname: *identity",
         "metadata: &loop [*loop]\ndescription: *loop",
+        // Added in v0.75.0, which reads an unquoted colon as text only in plain values.
+        "name: !!unknown a: b",
+        "name: duplicate\nname: duplicate\ndescription: Use when: x",
+        "description: { nested: value: extra }",
+        "description: [first: second]",
+        "description: - item: value",
+        "description: ? key: value",
+        "description: : value",
+        "description: ] foo: bar",
+        "description: } foo: bar",
+        "description: , foo: bar",
+        "description: 1.5",
+        "description: -2e3",
+        "description: 0x1F",
     ];
     for (index, metadata) in invalid.iter().enumerate() {
         write_skill(
@@ -492,6 +506,52 @@ fn malformed_or_non_string_yaml_metadata_does_not_admit_a_skill_or_hide_valid_ne
     let runtime = tokio::runtime::Runtime::new().unwrap();
     let skills = runtime.block_on(discover_skill_candidates(None, home.path(), &NoHooks));
     assert_eq!(skills.iter().map(|skill| skill.name.as_str()).collect::<Vec<_>>(), vec!["valid"]);
+}
+
+/// rust-only: v0.75.0 "unquoted colons in top-level plain scalars are recovered in memory for LF and CRLF files"
+#[test]
+fn unquoted_colons_in_top_level_plain_scalars_are_text_in_lf_and_crlf_files() {
+    let home = temp("aiden-skills-unquoted-colon-");
+    let root = home.path().join(".aiden").join("skills");
+    let fixtures = [
+        (
+            "---\nname: lf-colon-space\ndescription: Use when: reviewing pull requests\n---\nInstructions.\n",
+            "lf-colon-space",
+            "Use when: reviewing pull requests",
+        ),
+        (
+            "\u{feff}---\r\nname: crlf-colon-space\r\ndescription: Use when: debugging: prod issues\r\n---\r\nInstructions.\r\n",
+            "crlf-colon-space",
+            "Use when: debugging: prod issues",
+        ),
+        ("---\nname: trailing-colon\ndescription: Use when:\n---\nInstructions.\n", "trailing-colon", "Use when:"),
+        (
+            "---\r\nname: embedded-quotes\r\ndescription: Explain \"strict\" mode when: enabled\r\n---\r\nInstructions.\r\n",
+            "embedded-quotes",
+            "Explain \"strict\" mode when: enabled",
+        ),
+        (
+            "---\nname: inline-comments # note: keep short\ndescription: Use when: writing C# code # internal: note\ndisable-model-invocation: true # see: docs\n---\nInstructions.\n",
+            "inline-comments",
+            "Use when: writing C# code",
+        ),
+        // Text that begins with a digit, and dates and times: YAML 1.2 has no such numbers.
+        ("---\nname: colon\ndescription: 3D: make models\n---\nInstructions.", "colon", "3D: make models"),
+        ("---\nname: dash\ndescription: 2-step helper\n---\nInstructions.", "dash", "2-step helper"),
+        ("---\nname: 2026-01-01\ndescription: 12:30\n---\nInstructions.", "2026-01-01", "12:30"),
+        ("---\nname: infinity\ndescription: nan\n---\nInstructions.", "infinity", "nan"),
+    ];
+    for (content, name, _) in &fixtures {
+        write_skill(&root, name, content);
+    }
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let skills = runtime.block_on(discover_skill_candidates(None, home.path(), &NoHooks));
+    assert_eq!(skills.len(), fixtures.len());
+    for (_, name, description) in fixtures {
+        let skill = skills.iter().find(|skill| skill.name == name).expect(name);
+        assert_eq!((skill.description.as_str(), skill.instructions.as_str()), (description, "Instructions."), "{name}");
+        assert_eq!(skill.model_invocable, Some(name != "inline-comments"), "{name}");
+    }
 }
 
 /// ts: nested skill names cannot shadow a separately authored skill

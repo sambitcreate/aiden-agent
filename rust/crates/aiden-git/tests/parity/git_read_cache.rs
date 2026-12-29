@@ -354,6 +354,61 @@ fn keeps_the_default_freshness_deadline_and_invalidates_linked_consumers_on_muta
     );
 }
 
+/// rust-only: main's one-second display cache answers a read that `git:changed` asked for with the
+/// branch before an outside checkout (`repositorySignature` does not look at `HEAD`).
+#[test]
+fn a_read_after_an_outside_change_is_not_answered_from_before_it() {
+    let repo = create_repository();
+    repo.git(&["branch", "other"]);
+    let old_read = Gate::new();
+    let release = Gate::new();
+    let hold = Arc::new(AtomicBool::new(false));
+    let service = Arc::new(service_with_ttl(&repo, 60_000, None).with_command_observer({
+        let (old_read, release, hold) = (old_read.clone(), release.clone(), Arc::clone(&hold));
+        Arc::new(move |_cwd: &Path, args: &[String]| {
+            if args.first().map(String::as_str) == Some("status") && hold.swap(false, Ordering::SeqCst) {
+                old_read.open();
+                release.wait();
+            }
+        })
+    }));
+    let current = |service: &GitService| service.branches(repo.path(), None).unwrap().current;
+    let shown = |service: &GitService| service.info(repo.path(), None).unwrap().branch;
+
+    // A kept value.
+    assert_eq!(current(&service).as_deref(), Some("main"));
+    repo.git(&["checkout", "-q", "other"]);
+    service.note_outside_change();
+    assert_eq!(current(&service).as_deref(), Some("other"));
+    assert_eq!(shown(&service).as_deref(), Some("other"));
+
+    // A read under way: Git has answered it, and the checkout comes before it is done.
+    service.note_outside_change();
+    hold.store(true, Ordering::SeqCst);
+    let before = {
+        let (service, path) = (Arc::clone(&service), repo.path().to_path_buf());
+        std::thread::spawn(move || service.branches(&path, None))
+    };
+    let started = old_read.wait_timeout(Duration::from_secs(30));
+    repo.git(&["checkout", "-q", "main"]);
+    service.note_outside_change();
+    let (answered, answer) = std::sync::mpsc::channel();
+    let after = {
+        let (service, path) = (Arc::clone(&service), repo.path().to_path_buf());
+        std::thread::spawn(move || answered.send(service.branches(&path, None).unwrap().current))
+    };
+    // The later read answers while the earlier one is still held.
+    let joined = answer.recv_timeout(Duration::from_secs(30));
+    release.open();
+    before.join().unwrap().unwrap();
+    after.join().unwrap().ok();
+    assert!(started, "the earlier read reached Git");
+    assert_eq!(joined.expect("the later read waited for the earlier one").as_deref(), Some("main"));
+    // What the earlier read kept is not used either.
+    assert_eq!(current(&service).as_deref(), Some("main"));
+    assert_eq!(shown(&service).as_deref(), Some("main"));
+}
+
 /// ts: GitService keeps nested readers independent across ancestor replacement
 #[test]
 fn keeps_nested_readers_independent_across_ancestor_replacement() {

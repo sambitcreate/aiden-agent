@@ -225,7 +225,7 @@ fn the_list_closes_on_a_press_outside_it() {
 }
 
 /// On `fix/login` with pull request 7 on GitHub; `other` has pull request 9.
-fn two_branches() -> (AppHarness, Arc<FakeGitHub>) {
+pub(super) fn two_branches() -> (AppHarness, Arc<FakeGitHub>) {
     let mut app = launch(|dir| {
         repo(dir);
         git(dir, &["branch", "other"]);

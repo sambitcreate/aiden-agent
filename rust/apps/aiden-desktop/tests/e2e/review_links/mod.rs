@@ -6,6 +6,7 @@ mod changes;
 mod compare;
 mod outcomes;
 mod pull_requests;
+mod stale_branch;
 
 use std::path::Path;
 use std::process::Command;
