@@ -26,6 +26,7 @@ use aiden_subagents::supervisor::{ResolvedSupervisorChildModel, SubagentRunIdent
 
 use super::super::DesktopSubagentRuntime;
 use super::DesktopSupervisorHooks;
+use crate::subagents_ui::child_usage;
 use crate::turns::generation::PiRuntime;
 
 /// `invokeWatchdog`: what a review says when there is no model for it.
@@ -64,13 +65,6 @@ fn accounting(
     model: &Model,
 ) -> (Option<CheckSpendingRefusalFn>, Option<RecordUsageFn>, Option<RecordUsageFn>) {
     let Some(bridge) = pi.usage_limit_bridge() else { return (None, None, None) };
-    let providers = pi.provider_book();
-    let local = providers.get(&model.provider).is_some_and(|provider| {
-        aiden_provider_prefs::helpers::is_local_provider_deployment(
-            provider.deployment.as_deref(),
-            Some(provider.base_url.as_str()),
-        )
-    });
     let owner = SpendingOwner::chat(chat_id);
     let refusal: CheckSpendingRefusalFn = {
         let (spending, owner) = (Arc::clone(&bridge.limits.spending), owner.clone());
@@ -80,33 +74,23 @@ fn accounting(
         })
     };
     let spent: RecordUsageFn = {
-        let spending = Arc::clone(&bridge.limits.spending);
-        Arc::new(move |answer: WatchdogModelResponse| {
-            let total = answer.message.as_ref().map(|message| message.usage.cost.total);
-            let cost = aiden_limits::spending_service::response_cost_usd(total);
-            if cost > 0.0 && aiden_limits::spending_service::spend_counts(local, || Ok(None)) {
-                drop(spending.record(&owner, cost));
-            }
-            Box::pin(async {})
-        })
-    };
-    let recorder = bridge.limits.usage_recorder(providers);
-    let used: RecordUsageFn = {
-        let (model, clock) = (model.clone(), Arc::clone(&bridge.clock));
+        let (spending, provider_id) = (Arc::clone(&bridge.limits.spending), model.provider.clone());
         Arc::new(move |answer: WatchdogModelResponse| {
             if let Some(message) = answer.message.as_deref() {
-                recorder.record(&aiden_chat_orchestration::usage::ResponseUsage::from_assistant(
-                    message,
-                    &model,
-                    local,
-                    "subagent",
-                    clock.now_ms() as f64,
-                ));
+                drop(spending.record_answer(&owner, &provider_id, message.usage.cost.total));
             }
             Box::pin(async {})
         })
     };
-    (Some(refusal), Some(spent), Some(used))
+    let used = child_usage::answer_recorder(pi, model, "subagent").map(|record| {
+        Arc::new(move |answer: WatchdogModelResponse| {
+            if let Some(message) = answer.message.as_deref() {
+                record(message);
+            }
+            Box::pin(async {}) as futures_util::future::BoxFuture<'static, ()>
+        }) as RecordUsageFn
+    });
+    (Some(refusal), Some(spent), used)
 }
 
 /// The review's one request over the shared helper call: no tools, a short answer, no prompt cache.

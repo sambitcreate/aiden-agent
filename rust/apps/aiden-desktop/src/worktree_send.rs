@@ -1011,13 +1011,13 @@ impl WorktreeApplicationDependencies for AppDeps<'_> {
         self.worker.maker.git.branches(repository, None).map(|b| b.branches).map_err(|e| e.message)
     }
     fn create_workspace_id(&mut self) -> String {
-        self.worker.maker.ids.uuid()
+        aiden_subagents::new_ids::new_safe_uuid(self.worker.maker.ids.as_ref())
     }
     fn create_ownership_token(&mut self) -> String {
         self.worker.maker.ids.uuid().to_ascii_lowercase()
     }
     fn save_workspace(&mut self, managed: &ManagedWorktree, name: &str) -> Result<String, String> {
-        let id = self.worker.maker.ids.uuid();
+        let id = aiden_subagents::new_ids::new_safe_uuid(self.worker.maker.ids.as_ref());
         // The pending ledger record is durable before the workspace exists, so an interrupted
         // attempt is adopted or rolled back on Retry, never duplicated.
         (self.on_branch_resolved)(WorktreeFromBaseResolved {

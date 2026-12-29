@@ -965,7 +965,8 @@ pub struct BotDispatchCoordinator {
     lanes: Arc<Mutex<HashMap<String, ScopeLane>>>,
 }
 
-/// Active lease held by a dispatch across one or more budget scopes.
+/// Active lease held by a dispatch across one or more budget scopes. While it is being acquired it also
+/// names the scope it waits for, so dropping it leaves every queue too.
 pub struct BotDispatchLease {
     id: u64,
     scopes: Vec<String>,
@@ -1006,7 +1007,7 @@ impl BotDispatchCoordinator {
     }
 
     /// Acquire exclusive dispatch leases for all `scopes` in canonical sorted order.
-    /// Aborting `signal` cancels waiting cleanly without holding or leaking any scope.
+    /// Aborting `signal`, or dropping the future as Stop does, ends the wait and keeps no scope.
     pub async fn acquire(
         &self,
         _dispatch_id: &str,
@@ -1020,13 +1021,14 @@ impl BotDispatchCoordinator {
         sorted.sort();
         sorted.dedup();
         let id = self.next_id.fetch_add(1, Ordering::SeqCst) + 1;
-        let mut acquired = Vec::with_capacity(sorted.len());
+        let mut lease =
+            BotDispatchLease { id, scopes: Vec::with_capacity(sorted.len()), lanes: Arc::clone(&self.lanes) };
 
         for scope in sorted {
+            lease.scopes.push(scope.clone());
             let waiter = {
                 let mut map = lock(&self.lanes);
-                let lane =
-                    map.entry(scope.clone()).or_insert_with(|| ScopeLane { holder: None, waiters: VecDeque::new() });
+                let lane = map.entry(scope).or_insert_with(|| ScopeLane { holder: None, waiters: VecDeque::new() });
                 if lane.holder.is_none() {
                     lane.holder = Some(id);
                     None
@@ -1047,26 +1049,21 @@ impl BotDispatchCoordinator {
                         break;
                     }
                     if signal.aborted() {
-                        release_coordinator_scopes(&self.lanes, id, &acquired);
-                        release_coordinator_scopes(&self.lanes, id, &[scope]);
                         return Err(signal.reason_or("Dispatch acquisition aborted."));
                     }
                     tokio::select! {
                         () = notify.notified() => {}
                         () = signal.cancelled() => {
                             if !granted.load(Ordering::SeqCst) {
-                                release_coordinator_scopes(&self.lanes, id, &acquired);
-                                release_coordinator_scopes(&self.lanes, id, &[scope]);
                                 return Err(signal.reason_or("Dispatch acquisition aborted."));
                             }
                         }
                     }
                 }
             }
-            acquired.push(scope);
         }
 
-        Ok(BotDispatchLease { id, scopes: acquired, lanes: Arc::clone(&self.lanes) })
+        Ok(lease)
     }
 }
 
