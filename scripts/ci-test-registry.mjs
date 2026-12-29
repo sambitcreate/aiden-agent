@@ -1806,11 +1806,29 @@ function extractNpmRunScriptName(tokens) {
   return scriptName;
 }
 
+const THIRD_PARTY_RUNNER_PREFIX = /^(?:blacksmith|depot|namespace-profile|nscloud|warp)-/iu;
+
+export const CI_RUNNER_VAR_PLATFORMS = Object.freeze({
+  CI_RUNNER_MACOS_26: "darwin",
+  CI_RUNNER_XCODE_27: "darwin",
+  CI_RUNNER_LINUX_X64: "linux",
+  CI_RUNNER_LINUX_X64_HEAVY: "linux",
+  CI_RUNNER_LINUX_ARM64: "linux",
+  CI_RUNNER_ANDROID_KVM: "linux",
+});
+
 export function runnerLabelToPlatform(runner) {
   if (typeof runner !== "string") return null;
   const trimmed = runner.trim().toLowerCase();
   if (trimmed.startsWith("macos-") || trimmed.startsWith("xcode-")) return "darwin";
   if (trimmed.startsWith("ubuntu-") || trimmed.startsWith("linux")) return "linux";
+  if (THIRD_PARTY_RUNNER_PREFIX.test(trimmed)) {
+    if (/(?:^|-)win(?:dows)?(?:$|-|\d)/iu.test(trimmed)) return null;
+    if (/(?:^|-)(?:macos|xcode|darwin)(?:$|-|\d)/iu.test(trimmed)) return "darwin";
+    if (/(?:^|-)(?:ubuntu|linux|debian|fedora|arch|android)(?:$|-|\d)/iu.test(trimmed)) {
+      return "linux";
+    }
+  }
   return null;
 }
 
@@ -1840,8 +1858,12 @@ function extractJobPlatforms(job) {
         }
       }
     }
-    for (const literal of runner.matchAll(/['"](macos-[^'"]+|ubuntu-[^'"]+)['"]/giu)) {
-      const mapped = runnerLabelToPlatform(literal[1]);
+    for (const varMatch of runner.matchAll(/\bvars\.(CI_RUNNER_[A-Z0-9_]+)\b/gu)) {
+      const mapped = CI_RUNNER_VAR_PLATFORMS[varMatch[1]];
+      if (mapped) platforms.add(mapped);
+    }
+    for (const literal of runner.matchAll(/'([^']+)'|"([^"]+)"/gu)) {
+      const mapped = runnerLabelToPlatform(literal[1] ?? literal[2]);
       if (mapped) platforms.add(mapped);
     }
   }

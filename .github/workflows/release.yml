@@ -30,7 +30,7 @@ jobs:
     # build or secret-bearing steps and its publish output gates every builder.
     permissions:
       contents: write
-    runs-on: ubuntu-24.04
+    runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && vars.CI_RUNNER_LINUX_X64 || 'ubuntu-24.04' }}
     timeout-minutes: 5
     outputs:
       version: ${{ steps.version.outputs.version }}
@@ -77,7 +77,7 @@ jobs:
     if: ${{ vars.RELEASES_ENABLED == 'true' && github.ref == 'refs/heads/main' && needs.prepare.outputs.publish == 'true' }}
     permissions:
       contents: read
-    runs-on: ubuntu-24.04
+    runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && vars.CI_RUNNER_LINUX_X64 || 'ubuntu-24.04' }}
     timeout-minutes: 10
     steps:
       - name: Check out source
@@ -114,7 +114,7 @@ jobs:
     name: macOS release build and static checks
     needs: [prepare, dependency-audit]
     if: ${{ vars.RELEASES_ENABLED == 'true' && github.ref == 'refs/heads/main' && needs.prepare.outputs.publish == 'true' }}
-    runs-on: macos-26
+    runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && vars.CI_RUNNER_MACOS_26 || 'macos-26' }}
     timeout-minutes: 25
     outputs:
       artifact-name: ${{ steps.bundle.outputs.name }}
@@ -198,7 +198,7 @@ jobs:
     name: Desktop release tests (${{ matrix.lane }})
     needs: prepare
     if: ${{ vars.RELEASES_ENABLED == 'true' && github.ref == 'refs/heads/main' && needs.prepare.outputs.publish == 'true' }}
-    runs-on: ${{ matrix.runner }}
+    runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && ((matrix.runner == 'macos-26' && vars.CI_RUNNER_MACOS_26) || (matrix.runner == 'ubuntu-24.04' && vars.CI_RUNNER_LINUX_X64_HEAVY)) || matrix.runner }}
     timeout-minutes: 35
     strategy:
       fail-fast: false
@@ -286,7 +286,7 @@ jobs:
     name: Apple native Swift tests
     needs: prepare
     if: ${{ vars.RELEASES_ENABLED == 'true' && github.ref == 'refs/heads/main' && needs.prepare.outputs.publish == 'true' }}
-    runs-on: macos-26
+    runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && vars.CI_RUNNER_MACOS_26 || 'macos-26' }}
     timeout-minutes: 15
     env:
       DEVELOPER_DIR: /Applications/Xcode_26.6.app/Contents/Developer
@@ -311,7 +311,7 @@ jobs:
     name: macOS release E2E (${{ matrix.shard }}/${{ strategy.job-total }})
     needs: [prepare, macos-build]
     if: ${{ vars.RELEASES_ENABLED == 'true' && github.ref == 'refs/heads/main' && needs.prepare.outputs.publish == 'true' }}
-    runs-on: macos-26
+    runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && vars.CI_RUNNER_MACOS_26 || 'macos-26' }}
     timeout-minutes: 35
     strategy:
       fail-fast: false
@@ -383,7 +383,7 @@ jobs:
     name: macOS release worker smoke and production diagnostics
     needs: [prepare, macos-build]
     if: ${{ vars.RELEASES_ENABLED == 'true' && github.ref == 'refs/heads/main' && needs.prepare.outputs.publish == 'true' }}
-    runs-on: macos-26
+    runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && vars.CI_RUNNER_MACOS_26 || 'macos-26' }}
     timeout-minutes: 25
     steps:
       - name: Check out source
@@ -451,6 +451,7 @@ jobs:
       contents: read
       id-token: write
       attestations: write
+    # Keep attested macOS release builds on GitHub-hosted runners so --deny-self-hosted-runners verification passes.
     runs-on: macos-26
     timeout-minutes: 60
     environment: release
@@ -636,6 +637,7 @@ jobs:
             runner: ubuntu-24.04
           - arch: arm64
             runner: ubuntu-24.04-arm
+    # Keep attested Linux release builds on GitHub-hosted runners so --deny-self-hosted-runners verification passes.
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 90
     environment: release
@@ -827,6 +829,7 @@ jobs:
       - prepare
       - release
       - linux-release
+    # Keep attested release publishing on GitHub-hosted runners so --deny-self-hosted-runners verification passes.
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     environment: release

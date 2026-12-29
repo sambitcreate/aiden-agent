@@ -1042,3 +1042,80 @@ test("collectReport reads real colourised job logs the way gh >= 2.97 serves the
   );
   assert.doesNotMatch(report, /pwned|ZXZpbA|example\.invalid/u);
 });
+
+test("summarizeJobs recognizes xcode-* and third-party runner labels", () => {
+  const createdAt = "2026-12-28T10:00:00Z";
+  const summary = summarizeJobs(
+    [
+      {
+        name: "iOS build (Xcode 27)",
+        status: "completed",
+        conclusion: "success",
+        created_at: "2026-12-28T10:00:05Z",
+        started_at: "2026-12-28T10:00:10Z",
+        completed_at: "2026-12-28T10:02:10Z",
+        labels: ["xcode-27"],
+        steps: [],
+      },
+      {
+        name: "iOS build (Blacksmith)",
+        status: "completed",
+        conclusion: "success",
+        created_at: "2026-12-28T10:00:05Z",
+        started_at: "2026-12-28T10:00:10Z",
+        completed_at: "2026-12-28T10:01:10Z",
+        labels: ["self-hosted", "blacksmith-6vcpu-macos-26"],
+        steps: [],
+      },
+      {
+        name: "Static (Depot)",
+        status: "completed",
+        conclusion: "success",
+        created_at: "2026-12-28T10:00:05Z",
+        started_at: "2026-12-28T10:00:10Z",
+        completed_at: "2026-12-28T10:01:00Z",
+        labels: ["self-hosted", "depot-ubuntu-24.04-8"],
+        steps: [],
+      },
+      {
+        name: "macOS E2E (Namespace profile)",
+        status: "completed",
+        conclusion: "success",
+        created_at: "2026-12-28T10:00:05Z",
+        started_at: "2026-12-28T10:00:10Z",
+        completed_at: "2026-12-28T10:01:40Z",
+        labels: ["self-hosted", "namespace-profile-macos-26"],
+        steps: [],
+      },
+      {
+        name: "Android (Namespace nscloud)",
+        status: "completed",
+        conclusion: "success",
+        created_at: "2026-12-28T10:00:05Z",
+        started_at: "2026-12-28T10:00:10Z",
+        completed_at: "2026-12-28T10:02:40Z",
+        labels: ["nscloud-ubuntu-24.04-amd64-8x16"],
+        steps: [],
+      },
+      {
+        name: "Linux build (WarpBuild)",
+        status: "completed",
+        conclusion: "success",
+        created_at: "2026-12-28T10:00:05Z",
+        started_at: "2026-12-28T10:00:10Z",
+        completed_at: "2026-12-28T10:01:25Z",
+        labels: ["self-hosted", "warp-ubuntu-2404-x64-4x"],
+        steps: [],
+      },
+    ],
+    createdAt,
+  );
+  assert.deepEqual(summary.totals, {
+    "xcode-27": 120,
+    "blacksmith-6vcpu-macos-26": 60,
+    "depot-ubuntu-24.04-8": 50,
+    "namespace-profile-macos-26": 90,
+    "nscloud-ubuntu-24.04-amd64-8x16": 150,
+    "warp-ubuntu-2404-x64-4x": 75,
+  });
+});

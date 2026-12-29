@@ -935,3 +935,43 @@ not block, so it was left alone, and no check, timeout or retry was changed.
 - **Release preflight gates**: `.github/workflows/release.yml` runs a blocking `ubuntu-24.04` `dependency-audit` job scanning root npm and both Rust `Cargo.lock` files before `macos-build` and `linux-release`. `.github/workflows/server-bundle.yml` scans the full `packages/cli/package-lock.json` graph before `npm run cli:dist`, packaging, and attestation.
 - **Waivers and template exclusions (`osv-scanner.toml`)**: Temporary waivers for pre-existing advisories live in root `osv-scanner.toml` with explicit `effectiveUntil` dates and reasons. Template fixtures (`resources/design-app-template/package-lock.json` and `resources/design-board-runner/package-lock.json`) are excluded from release blocking and automated lockfile mutation.
 - **Local reproduction (`npm run audit:deps`)**: Contributors can run `npm run audit:deps` locally (using `osv-scanner` on `PATH` or `OSV_SCANNER_BIN`) to run the same six-manifest OSV-Scanner check against `osv-scanner.toml`. It stays separate from offline `npm run verify:static`.
+
+## Runner overrides
+
+Workflows default 100% to pinned stock GitHub-hosted runners (`macos-26`, `xcode-27`, `ubuntu-24.04`, `ubuntu-24.04-arm`). Repository Actions variables let maintainers opt into faster managed runners per tier without editing workflow files, and roll back instantaneously if a runner provider has an outage:
+
+| Repository variable         | Stock fallback     | Jobs covered                                                                                                                                                                                        | Notes                                                                                                             |
+| --------------------------- | ------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------- |
+| `CI_RUNNER_MACOS_26`        | `macos-26`         | `ci.yml` (`build`, `e2e`, `verify`, `unit` macOS/`main`, `apple`, `ios`), `release.yml` (`macos-build`, `unit` macOS, `apple`, `macos-e2e`, `macos-e2e-diagnostics`), both iOS TestFlight workflows | Highest impact: removes the 5-slot GitHub macOS concurrency queue.                                                |
+| `CI_RUNNER_XCODE_27`        | `xcode-27`         | `ci.yml` (`ios-27`)                                                                                                                                                                                 | Non-blocking Xcode 27 preview job.                                                                                |
+| `CI_RUNNER_LINUX_X64`       | `ubuntu-24.04`     | Lightweight/standard Linux x64 jobs in `ci.yml`, `release.yml` (`prepare`, `dependency-audit`), and `server-bundle.yml` (`dependency-audit`)                                                        | General Linux x64 jobs.                                                                                           |
+| `CI_RUNNER_LINUX_X64_HEAVY` | `ubuntu-24.04`     | CPU/IO-heavy Linux x64 jobs: `ci.yml` (`static`, `unit` Linux lanes, `linux` x64, `linux-e2e`, `linux-rpm`), `release.yml` (`unit` Linux lanes), `linux-installers.yml` (x64)                       | Ideal for 8-vCPU+ Linux runners without over-provisioning tiny gate jobs.                                         |
+| `CI_RUNNER_LINUX_ARM64`     | `ubuntu-24.04-arm` | `ci.yml` (`linux` arm64), `linux-installers.yml` (arm64)                                                                                                                                            | Native Linux arm64 builds.                                                                                        |
+| `CI_RUNNER_ANDROID_KVM`     | `ubuntu-24.04`     | `ci.yml` (`android` on PRs and merge groups only)                                                                                                                                                   | Separate from `CI_RUNNER_LINUX_X64_HEAVY` because `android` runs a KVM-accelerated emulator requiring `/dev/kvm`. |
+
+### Security, attestation, and hardware constraints
+
+- **Fork-PR safety**: Every `vars.CI_RUNNER_*` expression is gated on `(github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)`. Pull requests from external forks always fall back to free stock GitHub-hosted runners and never consume third-party runner capacity or billing.
+- **Attested release boundary (`--deny-self-hosted-runners`)**: Published macOS/Linux desktop releases (`release.yml:release`, `release.yml:linux-release`, `release.yml:publish`), keyed server bundles (`server-bundle.yml:bundle`), and `main` pushes of `ci.yml:android` generate GitHub SLSA attestations verified with `gh attestation verify --deny-self-hosted-runners` (`install.sh`, `docs/releasing.md`, `docs/linux.md`, `docs/development.md`). Because third-party managed runners register with GitHub as `self-hosted`, those attested jobs remain pinned to GitHub-hosted runners (`ci.yml:android` excludes `push` to `refs/heads/main` from `CI_RUNNER_ANDROID_KVM`).
+- **`/dev/kvm` requirement (`CI_RUNNER_ANDROID_KVM`)**: `ci.yml:android` runs `ReactiveCircus/android-emulator-runner` with hardware KVM acceleration. Only point `CI_RUNNER_ANDROID_KVM` at runners that expose `/dev/kvm` on Linux x64 (for example, Namespace Linux AMD64 or Blacksmith Linux x64). Depot GitHub Actions runners do **not** expose `/dev/kvm` and must not be assigned to `CI_RUNNER_ANDROID_KVM`.
+- **Policy & timing parser support**: `scripts/ci-test-registry.mjs`, `scripts/check-ci-policy.test.mjs`, and `scripts/ci-timings.mjs` classify pinned third-party runner prefixes (`blacksmith-*`, `depot-*`, `namespace-profile-*`, `nscloud-*`, `warp-*`) alongside stock GitHub labels. Floating `-latest` runner labels remain strictly forbidden across both stock and third-party labels.
+
+### Account eligibility (personal repo vs. GitHub Organization)
+
+`sambitcreate/aiden-agent` is currently a public repository under a personal GitHub `User` account:
+
+- **Works today without an organization transfer**: **Namespace** (`namespace.so`) supports personal GitHub accounts for Linux AMD64 (with `/dev/kvm`), Linux ARM64, and Apple Silicon macOS (M4 Pro / M5 Max).
+- **Requires transferring the repository to a GitHub Organization**: **Blacksmith** (`blacksmith.sh`), **Depot GitHub Actions Runners** (`depot.dev`), **WarpBuild** (`warpbuild.com`), and **GitHub Larger Runners** all require a GitHub Organization due to GitHub's org-level runner registration API (GitHub Larger Runners also require a GitHub Team or Enterprise Cloud plan and are billed even on public repositories).
+
+### 1-click activation and instant rollback
+
+1. Install the chosen runner provider's GitHub App and configure version-pinned runner labels (never `-latest`).
+2. Activate one or more tiers in **Settings → Secrets and variables → Actions → Variables** (or via CLI):
+   ```sh
+   gh variable set CI_RUNNER_MACOS_26 --body "namespace-profile-macos-26"
+   gh variable set CI_RUNNER_LINUX_X64_HEAVY --body "namespace-profile-linux-x64-8c"
+   ```
+3. **Instant rollback** (no commit required): delete or clear the variable so the next workflow run falls back immediately to stock GitHub-hosted runners:
+   ```sh
+   gh variable delete CI_RUNNER_MACOS_26
+   ```

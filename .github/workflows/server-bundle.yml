@@ -28,7 +28,7 @@ jobs:
     if: ${{ github.ref == 'refs/heads/main' }}
     permissions:
       contents: read
-    runs-on: ubuntu-24.04
+    runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && vars.CI_RUNNER_LINUX_X64 || 'ubuntu-24.04' }}
     timeout-minutes: 10
     steps:
       - name: Check out source
@@ -76,6 +76,7 @@ jobs:
             runner: ubuntu-24.04-arm
           - platform: darwin-arm64
             runner: macos-26
+    # Keep attested server bundles on GitHub-hosted runners so --deny-self-hosted-runners verification passes.
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 30
     environment: release

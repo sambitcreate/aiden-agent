@@ -24,13 +24,22 @@ import {
 } from "./ci-related-tests.mjs";
 import { PLAN_DECISIONS, REQUIRED_JOB_RULES } from "./ci-required.mjs";
 import {
+  CI_RUNNER_VAR_PLATFORMS,
   PROJECT_ROOT,
   readPackageManifest,
   readRegistry,
+  runnerLabelToPlatform,
   validateRegistry,
 } from "./ci-test-registry.mjs";
 import { REQUIRED_HELPERS } from "./verify-linux-package.mjs";
 import { assertOpencodePtyArtifactManifest } from "./opencode-pty-pins.mjs";
+
+const TRUSTED_RUNNER_GUARD =
+  "(github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)";
+
+function expectedRunnerOverride(varName, fallback) {
+  return `\${{ ${TRUSTED_RUNNER_GUARD} && vars.${varName} || '${fallback}' }}`;
+}
 
 const repoRoot = fileURLToPath(new URL("..", import.meta.url));
 const packageJsonUrl = new URL("../package.json", import.meta.url);
@@ -1293,7 +1302,7 @@ test("desktop E2E and unit work are sharded with independent Apple and iOS check
   );
   assert.equal(
     jobs.unit["runs-on"],
-    "${{ github.event_name == 'pull_request' && matrix.runner || 'macos-26' }}",
+    `\${{ ${TRUSTED_RUNNER_GUARD} && ((github.event_name == 'pull_request' && matrix.runner == 'ubuntu-24.04' && vars.CI_RUNNER_LINUX_X64_HEAVY) || ((github.event_name != 'pull_request' || matrix.runner == 'macos-26') && vars.CI_RUNNER_MACOS_26)) || (github.event_name == 'pull_request' && matrix.runner || 'macos-26') }}`,
   );
   const playwrightCache = jobs.unit.steps.find((step) => step.id === "playwright-cache");
   assert.equal(playwrightCache.if, "${{ matrix.chromium == true }}");
@@ -1419,7 +1428,10 @@ test("desktop E2E and unit work are sharded with independent Apple and iOS check
     true,
     "e2e-spec-timings: save must share the cross-OS archive scope",
   );
-  assert.equal(jobs["e2e-spec-timings"]["runs-on"], "ubuntu-24.04");
+  assert.equal(
+    jobs["e2e-spec-timings"]["runs-on"],
+    expectedRunnerOverride("CI_RUNNER_LINUX_X64", "ubuntu-24.04"),
+  );
   assert.ok(!jobs.required.needs.includes("e2e-spec-timings"));
   for (const lane of jobs.unit.strategy.matrix.lane) {
     const result = spawnSync(
@@ -1539,7 +1551,10 @@ test("desktop E2E and unit work are sharded with independent Apple and iOS check
     jobs.e2e.steps.some((step) => step.with?.name === "${{ needs.build.outputs.artifact-name }}"),
   );
 
-  assert.equal(jobs["linux-build"]["runs-on"], "ubuntu-24.04");
+  assert.equal(
+    jobs["linux-build"]["runs-on"],
+    expectedRunnerOverride("CI_RUNNER_LINUX_X64", "ubuntu-24.04"),
+  );
   assert.equal(
     jobs["linux-build"].if,
     "${{ needs.changes.outputs.desktop == 'true' || needs.changes.outputs.linux == 'true' }}",
@@ -3247,7 +3262,10 @@ test("CI supersedes older PR and merge-group runs, isolates main pushes and disp
     workflow.concurrency.group,
     "ci-${{ (github.event_name == 'pull_request' || github.event_name == 'merge_group') && github.ref || github.run_id }}",
   );
-  assert.equal(workflow.jobs.static["runs-on"], "ubuntu-24.04");
+  assert.equal(
+    workflow.jobs.static["runs-on"],
+    expectedRunnerOverride("CI_RUNNER_LINUX_X64_HEAVY", "ubuntu-24.04"),
+  );
   const staticSteps = workflow.jobs.static.steps;
   assert.ok(
     staticSteps.some((step) => step.run === "npm run type-check && npm run type-check:e2e"),
@@ -3649,11 +3667,11 @@ test("iOS-only PRs retain shipping and TestFlight policy checks when desktop lan
 
 test("the Xcode 27 iOS check never gates a PR or release builds", async () => {
   const { jobs } = parse(await readFile(workflowUrl, "utf8"));
-  assert.equal(jobs.ios["runs-on"], "macos-26");
+  assert.equal(jobs.ios["runs-on"], expectedRunnerOverride("CI_RUNNER_MACOS_26", "macos-26"));
   assert.equal(jobs.ios.env.DEVELOPER_DIR, "/Applications/Xcode_26.6.app/Contents/Developer");
   assert.equal(jobs.ios["continue-on-error"], undefined, "the Xcode 26.6 job must stay blocking");
   const preview = jobs["ios-27"];
-  assert.equal(preview["runs-on"], "xcode-27");
+  assert.equal(preview["runs-on"], expectedRunnerOverride("CI_RUNNER_XCODE_27", "xcode-27"));
   assert.equal(preview.env.DEVELOPER_DIR, "/Applications/Xcode_27.1.app/Contents/Developer");
   assert.equal(preview["continue-on-error"], true, "the preview image must not block");
   assert.equal(preview.if, jobs.ios.if, "both iOS jobs run for the same changes");
@@ -3782,9 +3800,15 @@ function isRootElectronInstallStep(job, step) {
 function resolveJobOsSet(job) {
   const runners = [];
   const runsOn = String(job["runs-on"] ?? "");
+  const oses = new Set();
   if (!runsOn.includes("${{")) {
     runners.push(runsOn);
   } else {
+    for (const varMatch of runsOn.matchAll(/\bvars\.(CI_RUNNER_[A-Z0-9_]+)\b/gu)) {
+      const mapped = CI_RUNNER_VAR_PLATFORMS[varMatch[1]];
+      if (mapped === "linux") oses.add("linux");
+      if (mapped === "darwin") oses.add("macos");
+    }
     for (const match of runsOn.matchAll(/['"]([^'"]+)['"]/gu)) {
       runners.push(match[1]);
     }
@@ -3796,11 +3820,11 @@ function resolveJobOsSet(job) {
       if (entry?.os) runners.push(String(entry.os));
     }
   }
-  const oses = new Set();
   if (job.container) oses.add("linux");
   for (const runner of runners) {
-    if (/^(?:ubuntu-|linux)/iu.test(runner)) oses.add("linux");
-    if (/^(?:macos-|xcode-)/iu.test(runner)) oses.add("macos");
+    const platform = runnerLabelToPlatform(runner);
+    if (platform === "linux") oses.add("linux");
+    if (platform === "darwin") oses.add("macos");
   }
   return oses;
 }
@@ -3905,6 +3929,15 @@ function findLineNumber(raw, token) {
   return index >= 0 ? index + 1 : 1;
 }
 
+const NON_RUNNER_EXPRESSION_LITERALS = new Set([
+  "pull_request",
+  "push",
+  "merge_group",
+  "workflow_dispatch",
+  "schedule",
+  "refs/heads/main",
+]);
+
 function collectJobRunnerLabels(job) {
   const runners = [];
   const runsOn = job["runs-on"];
@@ -3915,7 +3948,7 @@ function collectJobRunnerLabels(job) {
       return;
     }
     for (const match of value.matchAll(/['"]([^'"]+)['"]/gu)) {
-      runners.push(match[1]);
+      if (!NON_RUNNER_EXPRESSION_LITERALS.has(match[1])) runners.push(match[1]);
     }
   };
   if (Array.isArray(runsOn)) {
@@ -4228,6 +4261,35 @@ test("container digest and runner pinning policy rejects unpinned images and flo
       assertWorkflowRunnersPinned("sample.yml", floatingWorkflowRaw, parse(floatingWorkflowRaw)),
     /\.github\/workflows\/sample\.yml:3 \(lint\): floating runner label "ubuntu-latest"/u,
   );
+
+  for (const floatingThirdParty of [
+    "blacksmith-6vcpu-macos-latest",
+    "depot-ubuntu-latest",
+    "warp-ubuntu-latest-x64-4x",
+    "namespace-profile-latest",
+  ]) {
+    const raw = ["jobs:", "  build:", `    runs-on: ${floatingThirdParty}`].join("\n");
+    assert.throws(
+      () => assertWorkflowRunnersPinned("third-party.yml", raw, parse(raw)),
+      new RegExp(`floating runner label "${floatingThirdParty}"`, "u"),
+    );
+  }
+
+  for (const [pinnedRunner, expectedOs] of [
+    ["blacksmith-6vcpu-macos-26", "macos"],
+    ["blacksmith-8vcpu-ubuntu-2404", "linux"],
+    ["depot-macos-26", "macos"],
+    ["depot-ubuntu-24.04-8", "linux"],
+    ["namespace-profile-macos-26", "macos"],
+    ["namespace-profile-linux-x64", "linux"],
+    ["nscloud-ubuntu-24.04-amd64-8x16", "linux"],
+    ["warp-macos-26-arm64-6x", "macos"],
+  ]) {
+    const raw = ["jobs:", "  build:", `    runs-on: ${pinnedRunner}`].join("\n");
+    const doc = parse(raw);
+    assert.doesNotThrow(() => assertWorkflowRunnersPinned("pinned.yml", raw, doc));
+    assert.deepEqual([...resolveJobOsSet(doc.jobs.build)], [expectedOs]);
+  }
 
   const floatingMatrixRaw = [
     "jobs:",
@@ -5663,7 +5725,7 @@ test("dependency review, scheduled OSV-Scanner, release preflight audits, and os
   // 1. PR dependency-review job in ci.yml
   const depReview = ciDocYaml.jobs["dependency-review"];
   assert.ok(depReview, "ci.yml must define dependency-review job");
-  assert.equal(depReview["runs-on"], "ubuntu-24.04");
+  assert.equal(depReview["runs-on"], expectedRunnerOverride("CI_RUNNER_LINUX_X64", "ubuntu-24.04"));
   assert.ok(depReview["timeout-minutes"] > 0, "dependency-review must declare timeout-minutes");
   assert.equal(depReview.if, "${{ github.event_name == 'pull_request' }}");
   assert.deepEqual(depReview.permissions, { contents: "read" });
@@ -5760,7 +5822,10 @@ test("dependency review, scheduled OSV-Scanner, release preflight audits, and os
   // 3. Release preflight audit in release.yml
   const releaseAudit = releaseYaml.jobs["dependency-audit"];
   assert.ok(releaseAudit, "release.yml must define dependency-audit job");
-  assert.equal(releaseAudit["runs-on"], "ubuntu-24.04");
+  assert.equal(
+    releaseAudit["runs-on"],
+    expectedRunnerOverride("CI_RUNNER_LINUX_X64", "ubuntu-24.04"),
+  );
   assert.ok(releaseAudit["timeout-minutes"] > 0);
   assert.deepEqual(releaseAudit.permissions, { contents: "read" });
   const releaseAuditCheckout = releaseAudit.steps.find((s) =>
@@ -5790,7 +5855,10 @@ test("dependency review, scheduled OSV-Scanner, release preflight audits, and os
   // 4. Server bundle preflight audit in server-bundle.yml (Linux-only Docker action gates matrix)
   const serverBundleAudit = serverBundleYaml.jobs["dependency-audit"];
   assert.ok(serverBundleAudit, "server-bundle.yml must define dependency-audit job");
-  assert.equal(serverBundleAudit["runs-on"], "ubuntu-24.04");
+  assert.equal(
+    serverBundleAudit["runs-on"],
+    expectedRunnerOverride("CI_RUNNER_LINUX_X64", "ubuntu-24.04"),
+  );
   assert.ok(serverBundleAudit["timeout-minutes"] > 0);
   assert.deepEqual(serverBundleAudit.permissions, { contents: "read" });
   const serverBundleAuditCheckout = serverBundleAudit.steps.find((s) =>
@@ -5961,4 +6029,71 @@ test("pull-request unit test selection gives every main/ and renderer/ file beha
     [],
     `Expected every main/ and renderer/ file under mode: "related" to run at least one behavioral unit suite, but found only supplemental suites for: ${maskedFiles.join(", ")}`,
   );
+});
+
+test("CI_RUNNER_* workflow overrides are fork-safe, attested-job-safe, and documented", async () => {
+  const workflowFiles = (await readdir(workflowsDirUrl))
+    .filter((entry) => entry.endsWith(".yml") || entry.endsWith(".yaml"))
+    .sort();
+  const seenVars = new Set();
+
+  for (const workflowName of workflowFiles) {
+    const raw = await readFile(new URL(workflowName, workflowsDirUrl), "utf8");
+    const doc = parse(raw);
+    for (const [jobName, job] of Object.entries(doc.jobs ?? {})) {
+      const runsOn = String(job?.["runs-on"] ?? "");
+      const varRefs = [...runsOn.matchAll(/\bvars\.(CI_RUNNER_[A-Z0-9_]+)\b/gu)].map((m) => m[1]);
+      const attests = (job.steps ?? []).some((step) =>
+        String(step?.uses ?? "").startsWith("actions/attest@"),
+      );
+
+      for (const varName of varRefs) {
+        assert.ok(
+          varName in CI_RUNNER_VAR_PLATFORMS,
+          `${workflowName}:${jobName}: unknown runner override variable vars.${varName}`,
+        );
+        seenVars.add(varName);
+      }
+
+      if (varRefs.length > 0) {
+        assert.ok(
+          runsOn.includes(TRUSTED_RUNNER_GUARD),
+          `${workflowName}:${jobName}: vars.CI_RUNNER_* override must guard untrusted fork PRs with ${TRUSTED_RUNNER_GUARD}`,
+        );
+        assert.ok(
+          /\|\|\s*(?:'(?:macos-26|xcode-27|ubuntu-24\.04(?:-arm)?)'|matrix\.runner|\(github\.event_name == 'pull_request' && matrix\.runner \|\| 'macos-26'\))/u.test(
+            runsOn,
+          ),
+          `${workflowName}:${jobName}: vars.CI_RUNNER_* override must fall back to a pinned stock runner`,
+        );
+      }
+
+      if (attests) {
+        if (workflowName === "ci.yml" && jobName === "android") {
+          assert.deepEqual(varRefs, ["CI_RUNNER_ANDROID_KVM"]);
+          assert.ok(
+            runsOn.includes("!(github.event_name == 'push' && github.ref == 'refs/heads/main')"),
+            "ci.yml:android must keep attested main pushes on stock GitHub-hosted ubuntu-24.04",
+          );
+        } else {
+          assert.deepEqual(
+            varRefs,
+            [],
+            `${workflowName}:${jobName}: attested job must stay on GitHub-hosted runners so --deny-self-hosted-runners passes`,
+          );
+        }
+      }
+    }
+  }
+
+  assert.deepEqual(
+    [...seenVars].sort(),
+    Object.keys(CI_RUNNER_VAR_PLATFORMS).sort(),
+    "All six documented CI_RUNNER_* variables must be wired in workflows",
+  );
+
+  const ciDoc = await readFile(new URL("../docs/ci.md", import.meta.url), "utf8");
+  for (const varName of Object.keys(CI_RUNNER_VAR_PLATFORMS)) {
+    assert.ok(ciDoc.includes(`\`${varName}\``), `docs/ci.md must document ${varName}`);
+  }
 });

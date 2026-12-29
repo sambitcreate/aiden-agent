@@ -439,7 +439,11 @@ export function summarizeJobs(jobs, createdAt, options = {}) {
     // Total wait before execution (waiting on jobs + runner queue).
     startOffset: secondsAllowingSmallSkew(createdAt, job.started_at),
     platform:
-      (job.labels ?? []).find((label) => /^(macos|ubuntu|windows)-/u.test(label)) ?? "unknown",
+      (job.labels ?? []).find((label) =>
+        /^(?:macos|xcode|ubuntu|windows|blacksmith|depot|namespace-profile|nscloud|warp)-/iu.test(
+          label,
+        ),
+      ) ?? "unknown",
     steps: (job.steps ?? [])
       .filter((step) => step.conclusion !== "skipped")
       .map((step) => ({

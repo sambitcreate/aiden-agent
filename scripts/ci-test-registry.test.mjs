@@ -1108,7 +1108,25 @@ test("workflowScripts require verified platforms and areas matching parsed workf
   assert.equal(runnerLabelToPlatform("xcode-27"), "darwin");
   assert.equal(runnerLabelToPlatform("macos-26"), "darwin");
   assert.equal(runnerLabelToPlatform("ubuntu-24.04"), "linux");
+  assert.equal(runnerLabelToPlatform("ubuntu-24.04-arm"), "linux");
   assert.equal(runnerLabelToPlatform("windows-latest"), null);
+  assert.equal(runnerLabelToPlatform("blacksmith-6vcpu-macos-26"), "darwin");
+  assert.equal(runnerLabelToPlatform("blacksmith-8vcpu-ubuntu-2404"), "linux");
+  assert.equal(runnerLabelToPlatform("blacksmith-4vcpu-ubuntu-2404-arm"), "linux");
+  assert.equal(runnerLabelToPlatform("blacksmith-4vcpu-windows-2025"), null);
+  assert.equal(runnerLabelToPlatform("depot-macos-26"), "darwin");
+  assert.equal(runnerLabelToPlatform("depot-ubuntu-24.04-8"), "linux");
+  assert.equal(runnerLabelToPlatform("depot-ubuntu-24.04-arm-4"), "linux");
+  assert.equal(runnerLabelToPlatform("depot-windows-2025"), null);
+  assert.equal(runnerLabelToPlatform("namespace-profile-macos-26"), "darwin");
+  assert.equal(runnerLabelToPlatform("namespace-profile-xcode-27"), "darwin");
+  assert.equal(runnerLabelToPlatform("namespace-profile-linux-x64"), "linux");
+  assert.equal(runnerLabelToPlatform("namespace-profile-android-kvm"), "linux");
+  assert.equal(runnerLabelToPlatform("nscloud-macos-26-arm64-6x14"), "darwin");
+  assert.equal(runnerLabelToPlatform("nscloud-ubuntu-24.04-amd64-8x16"), "linux");
+  assert.equal(runnerLabelToPlatform("warp-macos-26-arm64-6x"), "darwin");
+  assert.equal(runnerLabelToPlatform("warp-ubuntu-2404-x64-4x"), "linux");
+  assert.equal(runnerLabelToPlatform("warp-windows-2025-x64-4x"), null);
 });
 
 test("darwinDivergentUnitAllowlist entries are validated and fail closed when unknown or stale", () => {
