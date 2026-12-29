@@ -48,8 +48,10 @@ pub enum SubagentControlResultV2 {
     },
 }
 
-pub const MAX_SUBAGENT_CONTROL_WAITERS_PER_RUN: usize = 8;
-pub const MAX_SUBAGENT_CONTROL_STEERING_PER_RUN: usize = 16;
+pub const MAX_SUBAGENT_CONTROL_WAITERS_PER_RUN: usize = 32;
+pub const MAX_SUBAGENT_CONTROL_STEERING_PER_RUN: usize = 8;
+/// The most text (in UTF-16 units, as main counts it) that may wait to steer one run.
+pub const MAX_SUBAGENT_CONTROL_STEERING_CHARS_PER_RUN: usize = 32_000;
 
 pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
@@ -138,6 +140,10 @@ pub struct SubagentControlRegistration {
     pub hooks: SubagentControlHooks,
 }
 
+fn utf16_len(value: &str) -> usize {
+    value.encode_utf16().count()
+}
+
 struct PendingSteerItem {
     instruction: String,
     done: oneshot::Sender<Result<SubagentRunSnapshotV2, String>>,
@@ -151,6 +157,8 @@ struct Entry {
     active_waiters: usize,
     steering_queue: VecDeque<PendingSteerItem>,
     steering_busy: bool,
+    /// Length of the instruction being delivered, which left the queue but still counts.
+    steering_active_chars: usize,
     terminal_notify: Arc<Notify>,
     stop_notify: Arc<Notify>,
 }
@@ -211,6 +219,7 @@ impl SubagentControlRegistryV2 {
                 active_waiters: 0,
                 steering_queue: VecDeque::new(),
                 steering_busy: false,
+                steering_active_chars: 0,
                 terminal_notify: Arc::new(Notify::new()),
                 stop_notify: Arc::new(Notify::new()),
             },
@@ -256,6 +265,7 @@ impl SubagentControlRegistryV2 {
                 drop(item.done.send(Err("Subagent run ended before steering could be delivered.".to_owned())));
             }
             entry.steering_busy = false;
+            entry.steering_active_chars = 0;
             entry.stop_notify.notify_waiters();
             entry.terminal_notify.notify_waiters();
         }
@@ -443,7 +453,11 @@ impl SubagentControlRegistryV2 {
                         return Err("Cannot steer a terminal subagent run.".to_owned());
                     }
                     let in_flight = usize::from(entry.steering_busy) + entry.steering_queue.len();
-                    if in_flight >= MAX_SUBAGENT_CONTROL_STEERING_PER_RUN {
+                    let waiting_chars = entry.steering_active_chars
+                        + entry.steering_queue.iter().map(|item| utf16_len(&item.instruction)).sum::<usize>();
+                    if in_flight >= MAX_SUBAGENT_CONTROL_STEERING_PER_RUN
+                        || waiting_chars + utf16_len(instruction) > MAX_SUBAGENT_CONTROL_STEERING_CHARS_PER_RUN
+                    {
                         return Err("Subagent steering queue is full.".to_owned());
                     }
                     let Some(steer_fn) = entry.hooks.steer.clone() else {
@@ -477,12 +491,17 @@ impl SubagentControlRegistryV2 {
                                         )));
                                     }
                                     entry.steering_busy = false;
+                                    entry.steering_active_chars = 0;
                                     break;
                                 }
                                 match entry.steering_queue.pop_front() {
-                                    Some(item) => item,
+                                    Some(item) => {
+                                        entry.steering_active_chars = utf16_len(&item.instruction);
+                                        item
+                                    }
                                     None => {
                                         entry.steering_busy = false;
+                                        entry.steering_active_chars = 0;
                                         break;
                                     }
                                 }
@@ -514,6 +533,7 @@ impl SubagentControlRegistryV2 {
                                                 drop(rem.done.send(Err(err.clone())));
                                             }
                                             entry.steering_busy = false;
+                                            entry.steering_active_chars = 0;
                                         }
                                         drop(next_item.done.send(Err(err)));
                                         break;
@@ -657,6 +677,7 @@ impl SubagentControlRegistryV2 {
                 drop(item.done.send(Err("Subagent run was stopped by its owner.".to_owned())));
             }
             entry.steering_busy = false;
+            entry.steering_active_chars = 0;
             entry.stop_notify.notify_waiters();
             entry.terminal_notify.notify_waiters();
             stopped

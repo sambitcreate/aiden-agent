@@ -9,6 +9,7 @@ use std::sync::{Arc, Mutex};
 use aiden_agent_core::{AgentError, AgentTool, AgentToolResult, CancelSignal, ToolFailure, ToolUpdates};
 use aiden_agent_runtime::RuntimeExtension;
 use aiden_generation_core::runtime_events::{PiRuntimeAgentEvent, PiRuntimeEventEnvelope, PiRuntimeEventPayload};
+use aiden_json::schema::literals;
 use aiden_json::{Object, Value, json};
 use aiden_pi_ai::Content;
 use aiden_shared::js::is_safe_integer;
@@ -1298,16 +1299,16 @@ pub fn create_todo_extension_runtime(
     let parameters = json!({
         "type": "object",
         "properties": {
-            "action": { "type": "string", "enum": ["create", "update", "list", "get", "delete", "clear"] },
+            "action": literals(&["create", "update", "list", "get", "delete", "clear"]),
             "subject": { "type": "string", "minLength": 1, "maxLength": MAX_TODO_SUBJECT_CODE_POINTS * 2 },
             "description": { "type": "string", "maxLength": MAX_TODO_DESCRIPTION_BYTES },
             "activeForm": { "type": "string", "maxLength": MAX_TODO_LABEL_CODE_POINTS * 2 },
-            "status": { "type": "string", "enum": ["pending", "in_progress", "completed", "deleted"] },
+            "status": literals(&["pending", "in_progress", "completed", "deleted"]),
             "blockedBy": { "type": "array", "items": { "type": "integer", "minimum": 1 }, "maxItems": MAX_TODO_TASKS, "uniqueItems": true },
             "addBlockedBy": { "type": "array", "items": { "type": "integer", "minimum": 1 }, "maxItems": MAX_TODO_TASKS, "uniqueItems": true },
             "removeBlockedBy": { "type": "array", "items": { "type": "integer", "minimum": 1 }, "maxItems": MAX_TODO_TASKS, "uniqueItems": true },
             "owner": { "type": "string", "maxLength": MAX_TODO_LABEL_CODE_POINTS * 2 },
-            "metadata": { "type": "object" },
+            "metadata": { "type": "object", "patternProperties": { "^.*$": {} } },
             "id": { "type": "integer", "minimum": 1 },
             "includeDeleted": { "type": "boolean" }
         },

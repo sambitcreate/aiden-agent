@@ -138,7 +138,7 @@ fn a_helper_moved_to_the_background_keeps_its_cards() {
     app.resize((1440.0, 900.0));
     let fake = add_connector(&app, &["send_mail"]);
     let marker = "E2E helper that is moved to the background";
-    let mail = |text: &str| call("mcp__mail__send_mail", aiden_json::json!({ "to": "sam@example.test", "text": text }));
+    let mail = |text: &str| call("mail__send_mail", aiden_json::json!({ "to": "sam@example.test", "text": text }));
     let child = scenario(&app, marker, vec![mail("first mail"), mail("second mail")], "The moved helper is done.");
     let prompt = "Helper permissions: start it here, then let it go on alone.";
     let task = aiden_json::json!({

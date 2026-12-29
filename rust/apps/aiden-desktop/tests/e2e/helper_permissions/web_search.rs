@@ -81,7 +81,7 @@ fn ask(app: &mut AppHarness, stage: bool) -> aiden_fake_provider::ToolScenarioHa
             "action": "run_pipeline",
             "pipeline": {
                 "label": "One stage",
-                "capabilities": { "web": true },
+                "capabilities": { "workspaceRead": true, "web": true },
                 "lanes": [{ "laneId": "lane-a", "label": "Lane A", "stages": [
                     { "key": "look", "role": "scout", "label": "Look it up", "task": marker }
                 ] }]

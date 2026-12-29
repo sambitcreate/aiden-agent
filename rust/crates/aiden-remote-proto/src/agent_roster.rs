@@ -135,8 +135,7 @@ pub const CHAT_AGENT_WORKFLOW_LANE_STATUSES: [&str; 5] = ["running", "completed"
 /// `SUBAGENT_WORKFLOW_ISOLATIONS`.
 pub const CHAT_AGENT_WORKFLOW_ISOLATIONS: [&str; 2] = ["shared", "lane-worktree"];
 
-/// `GENERATION_THINKING_LEVELS`.
-pub const GENERATION_THINKING_LEVELS: [&str; 6] = ["off", "minimal", "low", "medium", "high", "xhigh"];
+pub use aiden_shared::generation_thinking::GENERATION_THINKING_LEVELS;
 
 /// `AidenRemoteChatAgentWorktree`.
 #[derive(Debug, Clone, PartialEq)]
