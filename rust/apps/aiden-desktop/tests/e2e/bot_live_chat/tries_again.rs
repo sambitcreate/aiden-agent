@@ -2,7 +2,7 @@
 //! `harness-host.ts:55-58` (`retry`), `screenshot-trimming.ts:98-120`.
 
 use aiden_bot_runtime::bot_session_service::{BotInputAttachment, BotSendInput};
-use aiden_e2e::{AppHarness, Options};
+use aiden_e2e::{AppHarness, CutOffEnd, CutOffPart, Options};
 use aiden_json::json;
 
 use super::completion_bodies;
@@ -34,6 +34,22 @@ fn a_bot_whose_model_fails_twice_still_answers() {
     app.press("Enter");
     app.wait_until("the refusal", |a| asked(a, "And milk?") == 1 && !a.state().bots_ui.chat_pane.is_running());
     assert!(!app.try_wait_until(2_500, &|a| asked(a, "And milk?") > 1), "a refused key is not tried again");
+}
+
+/// rust-only: a reply whose connection breaks after the first words is asked for again
+#[test]
+fn a_bot_whose_connection_breaks_still_answers() {
+    let mut app = launch(Options::default().empty());
+    create_bot(&app, BOT);
+    open(&mut app, BOT);
+    let part = |text: &str, end| CutOffPart { text: text.to_owned(), end };
+    let parts = [part("Half an", CutOffEnd::Break), part("The whole answer.", CutOffEnd::Stop)];
+    app.provider.cut_off_completions("Tell me.", &parts).expect("scripted break");
+    app.fill("bcp-composer", "Tell me.");
+    app.press("Enter");
+    app.wait_until("the answer", |a| a.has_text_containing("The whole answer.") && !running(a, BOT));
+    assert_eq!(asked(&app, "Tell me."), 2);
+    assert!(!app.has_text_containing("Half an") && !app.has_text_containing("Connection lost"));
 }
 
 /// rust-only: Stop ends the wait before the next try, and nothing more goes to the model

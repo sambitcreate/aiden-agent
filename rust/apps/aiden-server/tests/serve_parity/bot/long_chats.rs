@@ -110,6 +110,18 @@ async fn a_model_that_fails_twice_is_asked_again_and_no_call_runs_twice() {
     host.close().await;
 }
 
+/// The connection breaks after the first words: the words go, and the request goes again.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_reply_whose_connection_breaks_is_asked_for_again() {
+    let tmp = temp_dir();
+    let host = Host::open(tmp.path()).await;
+    host.script([Reply::Break("Half an"), Reply::Say("The whole answer.")]);
+    assert_eq!(send(&host, "Hello").await.unwrap()["reply"], "The whole answer.");
+    assert_eq!(host.asked(), 2);
+    assert_eq!(request(&host, 0)["messages"], request(&host, 1)["messages"]);
+    host.close().await;
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn stop_pause_and_quit_end_the_wait_for_another_try() {
     for how in ["stop", "pause", "quit"] {

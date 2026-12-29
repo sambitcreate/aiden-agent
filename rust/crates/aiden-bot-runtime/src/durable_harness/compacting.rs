@@ -1,7 +1,7 @@
 //! Shortening a conversation: the summary that takes the place of its older entries.
 
 use aiden_agent_runtime::media::limits::classify_media_rejection;
-use aiden_agent_runtime::media::{PICTURES_REFUSED, newest_message_has_images};
+use aiden_agent_runtime::media::{PICTURES_REFUSED, newest_images_never_went_through};
 
 use super::*;
 
@@ -110,7 +110,7 @@ impl DurableConversation {
     pub(super) fn name_refused_pictures(&self, failed: &mut AssistantMessage) -> Result<(), DurableError> {
         if classify_media_rejection(failed).is_some() {
             let entries = self.context(None)?.entries;
-            if newest_message_has_images(entries.iter().flat_map(|entry| &entry.model).filter_map(media_turn)) {
+            if newest_images_never_went_through(entries.iter().flat_map(|entry| &entry.model).filter_map(media_turn)) {
                 failed.error_message = Some(PICTURES_REFUSED.to_owned());
             }
         }

@@ -52,7 +52,7 @@ use crate::harness_contributions::{
     snapshot_extension,
 };
 use crate::media::limits::classify_media_rejection;
-use crate::media::{media_turns, newest_message_has_images};
+use crate::media::{media_turns, newest_images_never_went_through};
 use crate::ports::{
     CompactionFailure, CompactionPort, ProviderHookStream, ProviderPayloadCallback, ProviderPayloadContext,
     ProviderRequestContext, ProviderRequestOptions, ProviderResponseCallback, ProviderResponseContext,
@@ -2468,7 +2468,7 @@ impl RuntimeHarness {
                     observer(&fields);
                 }
                 let pictures_refused = final_message.as_ref().and_then(classify_media_rejection).is_some()
-                    && newest_message_has_images(media_turns(&self.live_messages()));
+                    && newest_images_never_went_through(media_turns(&self.live_messages()));
                 let failure = pf::provider_failure_from_terminal_outcome(&pf_outcome);
                 Some(pf::ProviderFailureV1 { pictures_refused, ..failure })
             }

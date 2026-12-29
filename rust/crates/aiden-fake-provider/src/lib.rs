@@ -101,8 +101,10 @@ pub struct ToolScenarioState {
 pub enum CutOffEnd {
     /// `finish_reason: "length"`.
     Length,
-    /// The connection drops after the text.
+    /// The connection closes after the text, in a reply that says nothing about its length.
     Drop,
+    /// The connection breaks after the text, in a chunked reply without its last chunk.
+    Break,
     /// `finish_reason: "stop"`.
     Stop,
 }
@@ -749,11 +751,19 @@ fn complete(shared: &Shared, stream: &mut TcpStream, body: &Value) -> io::Result
     {
         let part = parts.remove(0);
         drop(inner);
+        let text = chunk(STREAM_ID, json!({ "role": "assistant", "content": part.text }), None);
+        if part.end == CutOffEnd::Break {
+            let mut headers = sse_headers();
+            headers.push(("transfer-encoding".to_owned(), "chunked".to_owned()));
+            http::write_head(stream, 200, &headers)?;
+            write!(stream, "{:x}\r\n{text}\r\n", text.len())?;
+            return stream.flush();
+        }
         http::write_head(stream, 200, &sse_headers())?;
-        stream.write_all(chunk(STREAM_ID, json!({ "role": "assistant", "content": part.text }), None).as_bytes())?;
+        stream.write_all(text.as_bytes())?;
         stream.flush()?;
         let reason = match part.end {
-            CutOffEnd::Drop => return Ok(()),
+            CutOffEnd::Drop | CutOffEnd::Break => return Ok(()),
             CutOffEnd::Length => "length",
             CutOffEnd::Stop => "stop",
         };

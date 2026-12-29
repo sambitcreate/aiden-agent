@@ -226,7 +226,9 @@ fn spawn_reader(mut reader: impl std::io::Read + Send + 'static, chunks: SyncSen
                     }
                 }
                 Err(e) => {
-                    chunks.send(Err(RequestFailure::Body(e.to_string()))).ok();
+                    // The words every retry rule knows. Main's runtime says "terminated", which they know
+                    // too, but which tells a person nothing.
+                    chunks.send(Err(RequestFailure::Body(format!("Connection lost: {e}")))).ok();
                     break;
                 }
             }

@@ -254,6 +254,32 @@ fn the_pictures_of_an_unanswered_message_are_never_cut() {
     assert_eq!(sent, ["m1", "m2", "m3"]);
 }
 
+/// rust-only: once the model took the message in, a tool image and the message together carry no more than
+/// went through already, or than the learned limit: the oldest picture makes room
+#[test]
+fn pictures_that_went_through_make_room_for_the_newest_tool_image() {
+    let names = ["a", "b", "c", "d", "e", "f", "g", "h", "i", "j"];
+    let step = || reply(tool_reply(&[("look", "computer_use", json!({}))]));
+    for count in [8, 10] {
+        let (chat, sent) = cut(vec![pictures("Compare.", &names[..count])], step());
+        assert_eq!(sent, names[..count]);
+        let (mut chat, sent) = cut(chat, screenshot("one", "computer_use", "one"));
+        assert_eq!(sent, [&names[1..count], &["one"]].concat());
+        chat.push(step());
+        let (_, sent) = cut(chat, screenshot("two", "computer_use", "two"));
+        assert_eq!(sent, [&names[1..count], &["two"]].concat(), "the older tool image goes first");
+    }
+
+    for (count, cap) in [(1, 1), (5, 5), (5, 3)] {
+        let limits = ScreenshotTrimLimits { max_images: cap, keep_images: 1, ..SCREENSHOT_TRIM_LIMITS };
+        let sent = |chat: &[AgentMessage]| measure_inline_media(&trim_request_media(chat.to_vec(), limits)).image_count;
+        let mut chat = vec![pictures("Compare.", &names[..count])];
+        assert_eq!(sent(&chat), count, "whole the first time");
+        chat.extend([step(), screenshot("one", "computer_use", "one")]);
+        assert_eq!(sent(&chat), cap);
+    }
+}
+
 /// rust-only: pictures the provider refused stay in their message's request, and out of every later one
 #[test]
 fn refused_pictures_leave_once_the_person_writes_again() {

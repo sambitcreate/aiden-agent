@@ -7,7 +7,8 @@
 //! cut in one go. Between cuts earlier messages stay byte-identical.
 //!
 //! The cut is a pure function of the transcript and the active limits, so a retried or resumed
-//! request renders the same bytes. The images of a message the model has yet to answer are never cut.
+//! request renders the same bytes. The images of the person's newest message are never cut before the
+//! model took them in, and after that only when nothing else makes room.
 //! Workspace chats, child agents and Bots all trim through this
 //! module, counting the person's attachments and every tool result together. Only the outbound
 //! request is trimmed; the stored transcript keeps every image.
@@ -105,8 +106,10 @@ pub enum MediaTurn {
 pub enum ModelReply {
     /// It answered.
     Answered,
-    /// It goes on with tools, or its request failed.
-    Unfinished,
+    /// It took them in and goes on with tools.
+    UsesTools,
+    /// Its request failed or was stopped.
+    Failed,
     /// The provider refused the request for its pictures.
     Refused,
 }
@@ -118,10 +121,10 @@ impl ModelReply {
             StopReason::Error => match error {
                 Some(PICTURES_REFUSED) => Self::Refused,
                 Some(error) if limits::media_rejection(error).is_some() => Self::Refused,
-                _ => Self::Unfinished,
+                _ => Self::Failed,
             },
-            StopReason::Aborted => Self::Unfinished,
-            _ if calls_tools => Self::Unfinished,
+            StopReason::Aborted => Self::Failed,
+            _ if calls_tools => Self::UsesTools,
             _ => Self::Answered,
         }
     }
@@ -129,12 +132,14 @@ impl ModelReply {
 
 /// Which images a request leaves out, in transcript order.
 ///
-/// `screenshotsLeftOut`, except that the images of the person's newest message are never cut before it
-/// is answered: main counts them like any other, so of five new pictures after four old ones the model
-/// saw three (ELECTRON-DEFECTS.md). Pictures the provider refused go once the person writes again, or no
-/// later request could be sent. A longer history never brings back an image a shorter one left out.
+/// `screenshotsLeftOut`, except that the images of the person's newest message all reach the model: main
+/// counts them like any other, so of five new pictures after four old ones the model saw three
+/// (ELECTRON-DEFECTS.md). While the model works on that message with tools, the oldest of them go only when
+/// they leave no room for the newest tool image. Pictures the provider refused go once the person writes
+/// again, or no later request could be sent. A longer history never brings back an image a shorter one left
+/// out.
 pub fn images_left_out(turns: impl IntoIterator<Item = MediaTurn>, limits: ScreenshotTrimLimits) -> Vec<bool> {
-    let mut kept = KeptImages { limits, sizes: Vec::new(), out: Vec::new(), held: 0..0, count: 0, bytes: 0 };
+    let mut kept = KeptImages { limits, ..KeptImages::default() };
     let mut last = None;
     for turn in turns {
         match &turn {
@@ -151,24 +156,29 @@ pub fn images_left_out(turns: impl IntoIterator<Item = MediaTurn>, limits: Scree
                     kept.release(last == Some(MediaTurn::Model(ModelReply::Refused)));
                     let first = kept.sizes.len();
                     kept.held = first..first + sizes.len();
+                    kept.taken_in = false;
                 }
                 sizes.iter().for_each(|size| kept.add(*size));
             }
             MediaTurn::Tool { sizes } => sizes.iter().for_each(|size| kept.add(*size)),
             MediaTurn::Model(ModelReply::Answered) => kept.release(false),
-            MediaTurn::Model(ModelReply::Unfinished | ModelReply::Refused) => {}
+            MediaTurn::Model(ModelReply::UsesTools) => kept.take_in(),
+            MediaTurn::Model(ModelReply::Failed | ModelReply::Refused) => {}
         }
         last = Some(turn);
     }
     kept.out
 }
 
+#[derive(Default)]
 struct KeptImages {
     limits: ScreenshotTrimLimits,
     sizes: Vec<usize>,
     out: Vec<bool>,
     /// The images of the person's newest message, until it is answered.
     held: Range<usize>,
+    /// Whether a request with the held images went through.
+    taken_in: bool,
     count: usize,
     bytes: usize,
 }
@@ -190,21 +200,51 @@ impl KeptImages {
 
     /// Cuts the oldest images in one go once the kept ones pass the high-water mark.
     fn cut_if_full(&mut self) {
-        let limits = self.limits;
+        let limits = self.room();
         if self.count <= limits.max_images && self.bytes <= limits.max_bytes {
             return;
         }
         let drop_all_allowed = limits.allow_drop_all || limits.max_images == 0 || limits.keep_images == 0;
-        for index in 0..self.sizes.len() {
+        let newest = self.sizes.len() - 1;
+        let newest_stays = (limits.max_images >= 1 && self.sizes[newest] <= limits.max_bytes) || !drop_all_allowed;
+        let candidates = 0..if newest_stays { newest } else { newest + 1 };
+        for index in candidates.clone() {
             if self.count <= limits.keep_images && self.bytes <= limits.keep_bytes {
                 return;
             }
-            let newest_stays = index + 1 == self.sizes.len()
-                && ((limits.max_images >= 1 && self.sizes[index] <= limits.max_bytes) || !drop_all_allowed);
-            if !self.out[index] && !self.held.contains(&index) && !newest_stays {
+            if !self.out[index] && !self.held.contains(&index) {
                 self.leave_out(index);
             }
         }
+        if !self.taken_in {
+            return;
+        }
+        for index in candidates {
+            if self.count <= limits.max_images && self.bytes <= limits.max_bytes {
+                return;
+            }
+            if !self.out[index] {
+                self.leave_out(index);
+            }
+        }
+    }
+
+    /// The limits, with room for a message that went through although it is over the shared defaults.
+    fn room(&self) -> ScreenshotTrimLimits {
+        if !self.taken_in || self.limits != SCREENSHOT_TRIM_LIMITS {
+            return self.limits;
+        }
+        ScreenshotTrimLimits {
+            max_images: self.limits.max_images.max(self.held.len()),
+            max_bytes: self.limits.max_bytes.max(self.sizes[self.held.clone()].iter().sum()),
+            ..self.limits
+        }
+    }
+
+    /// The model goes on with tools: it has seen the held images.
+    fn take_in(&mut self) {
+        self.taken_in = true;
+        self.fit_learned_limits();
     }
 
     /// The person's message is answered or another follows: its images are like any other from now on.
@@ -212,20 +252,27 @@ impl KeptImages {
         let held = std::mem::replace(&mut self.held, 0..0);
         if refused {
             held.filter(|index| !self.out[*index]).collect::<Vec<_>>().into_iter().for_each(|i| self.leave_out(i));
-        } else if self.limits != SCREENSHOT_TRIM_LIMITS {
-            // Tighter limits come from a refusal, which these images may have caused.
+        } else {
+            self.fit_learned_limits();
+        }
+    }
+
+    /// Tighter limits come from a refusal, which the images that were held may have caused.
+    fn fit_learned_limits(&mut self) {
+        if self.limits != SCREENSHOT_TRIM_LIMITS {
             self.cut_if_full();
         }
     }
 }
 
-/// Whether the person's newest message has pictures, which nothing but the person can make fewer.
-pub fn newest_message_has_images(turns: impl Iterator<Item = MediaTurn>) -> bool {
-    let sizes = turns.filter_map(|turn| match turn {
-        MediaTurn::Person { sizes } => Some(sizes),
-        MediaTurn::Tool { .. } | MediaTurn::Model(_) => None,
-    });
-    sizes.last().is_some_and(|sizes| !sizes.is_empty())
+/// Whether the person's newest message has pictures that never went through, which nothing but the person
+/// can make fewer.
+pub fn newest_images_never_went_through(turns: impl Iterator<Item = MediaTurn>) -> bool {
+    turns.fold(false, |waiting, turn| match turn {
+        MediaTurn::Person { sizes } => !sizes.is_empty(),
+        MediaTurn::Model(ModelReply::Answered | ModelReply::UsesTools) => false,
+        MediaTurn::Tool { .. } | MediaTurn::Model(ModelReply::Failed | ModelReply::Refused) => waiting,
+    })
 }
 
 /// The note a cut image leaves: `tool_name` is `None` for the person's attachment.

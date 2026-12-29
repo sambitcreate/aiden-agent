@@ -36,12 +36,19 @@ pub enum Reply {
     After(Arc<Notify>, Box<Reply>),
     /// Writes the first words, and the rest once the test says so.
     Parts(&'static str, Arc<Notify>, &'static str),
+    /// Writes these words, and then the connection breaks.
+    Break(&'static str),
     /// Answers, and says that it read this many tokens.
     SayAfter(&'static str, u64),
     /// Refuses the request with this HTTP status and error.
     Refuse(u16, &'static str),
     /// Answers only once the test is over.
     Hold,
+}
+
+/// The start of a reply that says `text`, without its end.
+fn first_words(text: &str) -> String {
+    openai_sse_text(text, "stop").split_inclusive("\n\n").next().unwrap().to_owned()
 }
 
 fn calls_sse(calls: Vec<(&str, Value)>) -> String {
@@ -116,10 +123,11 @@ impl Host {
                     }
                     Some(Reply::Calls(calls)) => calls_sse(calls),
                     Some(Reply::Parts(first, told, rest)) => {
-                        let first = openai_sse_text(first, "stop");
-                        let first = first.split_inclusive("\n\n").next().unwrap().to_owned();
-                        let body = ServedBody::Gated(first, told, openai_sse_text(rest, "stop"));
+                        let body = ServedBody::Gated(first_words(first), told, openai_sse_text(rest, "stop"));
                         return (200, "text/event-stream".to_owned(), body);
+                    }
+                    Some(Reply::Break(words)) => {
+                        return (200, "text/event-stream".to_owned(), ServedBody::Broken(first_words(words)));
                     }
                     Some(Reply::Refuse(status, error)) => {
                         let error = json!({ "error": { "message": error } }).to_string();
