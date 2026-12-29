@@ -1161,19 +1161,10 @@ fun AidenChatDetailScreen(
 
                 // A pending question occupies the composer without discarding its draft.
                 if (pendingQuestion == null) {
-                    if (showAgentSlider) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 16.dp, vertical = 4.dp)
-                        ) {
-                            agentSliderTriggerSlot()
-                        }
-                    }
                     AidenComposerView(
                     draft = draft,
                     onDraftChange = { viewModel.updateDraft(it) },
+                    modelSlot = if (showAgentSlider) agentSliderTriggerSlot else null,
                     onSend = {
                         voiceInput.stopBeforeSubmittingDraft()
                         // Sending is an explicit request to watch the reply.
