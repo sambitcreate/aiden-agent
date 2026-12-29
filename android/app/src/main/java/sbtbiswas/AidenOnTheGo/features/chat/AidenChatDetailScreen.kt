@@ -916,13 +916,10 @@ fun AidenChatDetailScreen(
                             }
                         }
                         if (onCatchUpExit != null && catchUpRemaining != null) {
-                            IconButton(onClick = onCatchUpExit) {
-                                Icon(
-                                    Icons.Default.Close,
-                                    contentDescription = stringResource(R.string.action_close),
-                                    tint = palette.foreground
-                                )
-                            }
+                            AidenCatchUpExitToolbarButton(
+                                holdsAttachments = holdsAttachments,
+                                onExit = onCatchUpExit
+                            )
                         }
                         AidenCatchUpNextToolbarButton(
                             remainingCount = catchUpRemaining,

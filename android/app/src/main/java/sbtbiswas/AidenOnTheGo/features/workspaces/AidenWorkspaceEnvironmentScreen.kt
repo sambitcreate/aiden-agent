@@ -38,6 +38,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import sbtbiswas.AidenOnTheGo.features.remote.AidenConnectionState
 import sbtbiswas.AidenOnTheGo.features.remote.AidenRemoteCoordinator
+import sbtbiswas.AidenOnTheGo.navigation.LocalAidenShowsUpNavigation
 import sbtbiswas.AidenOnTheGo.models.*
 import sbtbiswas.AidenOnTheGo.ui.theme.AidenGroupOrientation
 import sbtbiswas.AidenOnTheGo.ui.theme.AidenMotion
@@ -76,6 +77,7 @@ fun AidenWorkspaceEnvironmentScreen(
 @Composable
 private fun AidenWorkspaceFilesContent(workspaceId: String, coordinator: AidenRemoteCoordinator, onNavigateBack: () -> Unit, initialReference: String?) {
     val palette = AidenTheme.palette
+    val showsUp = LocalAidenShowsUpNavigation.current
     val resources = LocalResources.current
     val scope = rememberCoroutineScope()
     val client = coordinator.client.collectAsStateWithLifecycle().value
@@ -162,20 +164,22 @@ private fun AidenWorkspaceFilesContent(workspaceId: String, coordinator: AidenRe
                     }
                 },
                 navigationIcon = {
-                    IconButton(
-                        onClick = {
-                            if (selectedFile != null) {
-                                if (isDirty) {
-                                    showDiscardConfirmDialog = true
+                    if (showsUp || selectedFile != null) {
+                        IconButton(
+                            onClick = {
+                                if (selectedFile != null) {
+                                    if (isDirty) {
+                                        showDiscardConfirmDialog = true
+                                    } else {
+                                        controller.closeSelectedFile()
+                                    }
                                 } else {
-                                    controller.closeSelectedFile()
+                                    onNavigateBack()
                                 }
-                            } else {
-                                onNavigateBack()
                             }
+                        ) {
+                            Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = stringResource(R.string.action_back), tint = palette.foreground)
                         }
-                    ) {
-                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = stringResource(R.string.action_back), tint = palette.foreground)
                     }
                 },
                 actions = {

@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Close
@@ -21,6 +22,7 @@ import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.SdStorage
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.filled.Tune
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -38,6 +40,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
@@ -55,17 +58,22 @@ import sbtbiswas.AidenOnTheGo.features.bots.AidenBotSessionScreen
 import sbtbiswas.AidenOnTheGo.features.bots.AidenBotStatusChip
 import sbtbiswas.AidenOnTheGo.features.bots.AidenBotTileStatus
 import sbtbiswas.AidenOnTheGo.features.bots.aidenBotErrorTextColor
-import sbtbiswas.AidenOnTheGo.features.shell.AidenCatchUpNextToolbarButton as ShellAidenCatchUpNextToolbarButton
 import sbtbiswas.AidenOnTheGo.features.bots.AidenRemoteBotAttachmentTransport
 import sbtbiswas.AidenOnTheGo.features.bots.AidenRemoteBotDeleter
 import sbtbiswas.AidenOnTheGo.features.remote.AidenRemoteCoordinator
 import sbtbiswas.AidenOnTheGo.models.aidenCanonicalBotConversations
+import sbtbiswas.AidenOnTheGo.navigation.LocalAidenShowsUpNavigation
 import sbtbiswas.AidenOnTheGo.networking.AidenNetworkAvailability
 import sbtbiswas.AidenOnTheGo.notifications.AidenRemoteLiveNotificationManager
 import sbtbiswas.AidenOnTheGo.persistence.AidenChatCache
 import sbtbiswas.AidenOnTheGo.persistence.AidenChatDraftStore
 import sbtbiswas.AidenOnTheGo.config.AidenVoiceInputStore
+import sbtbiswas.AidenOnTheGo.ui.theme.AidenDialogConfirmButton
+import sbtbiswas.AidenOnTheGo.ui.theme.AidenDialogDismissButton
+import sbtbiswas.AidenOnTheGo.ui.theme.AidenShape
 import sbtbiswas.AidenOnTheGo.ui.theme.AidenTheme
+import sbtbiswas.AidenOnTheGo.ui.theme.AidenUi
+import sbtbiswas.AidenOnTheGo.ui.theme.LocalAidenHaptics
 
 /**
  * Opens a Bot's chat by Bot id. A Mac advertising `bot-durable-session-v1` serves the
@@ -190,9 +198,76 @@ fun aidenCatchUpShowsNext(catchUpRemaining: Int?, onCatchUpNext: (() -> Unit)?):
 
 fun aidenCatchUpNeedsDiscardPrompt(holdsAttachments: Boolean): Boolean = holdsAttachments
 
+/** Guard facts for the Catch Up Close action in Chat and Bot Chat top bars. */
+data class AidenCatchUpExitGuard(
+    val showsButton: Boolean,
+    val needsDiscardPrompt: Boolean
+)
+
+fun aidenCatchUpExitGuard(
+    holdsAttachments: Boolean,
+    onCatchUpExit: (() -> Unit)?
+): AidenCatchUpExitGuard = AidenCatchUpExitGuard(
+    showsButton = onCatchUpExit != null,
+    needsDiscardPrompt = onCatchUpExit != null && aidenCatchUpNeedsDiscardPrompt(holdsAttachments)
+)
+
+/** Label for the Catch Up Next action: one chat left becomes Done, earlier chats show the count. */
+fun aidenCatchUpNextLabel(
+    remainingCount: Int?,
+    nextLabel: String = "Next",
+    doneLabel: String = "Done"
+): String {
+    val remaining = (remainingCount ?: 0).coerceAtLeast(0)
+    return if (remaining > 1) "$nextLabel ($remaining)" else doneLabel
+}
+
+@Composable
+private fun AidenCatchUpDiscardDialog(
+    onDismiss: () -> Unit,
+    onConfirm: () -> Unit
+) {
+    val palette = AidenTheme.palette
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        shape = AidenShape.Dialog,
+        containerColor = palette.raised,
+        titleContentColor = palette.foreground,
+        textContentColor = palette.secondary,
+        title = {
+            Text(
+                text = stringResource(R.string.unified_inbox_discard_title),
+                style = MaterialTheme.typography.titleLarge,
+                fontWeight = FontWeight.Bold
+            )
+        },
+        text = {
+            Text(
+                text = stringResource(R.string.unified_inbox_discard_message),
+                style = MaterialTheme.typography.bodyMedium,
+                color = palette.secondary
+            )
+        },
+        confirmButton = {
+            AidenDialogConfirmButton(
+                text = stringResource(R.string.unified_inbox_discard_confirm),
+                destructive = true,
+                onClick = onConfirm
+            )
+        },
+        dismissButton = {
+            AidenDialogDismissButton(
+                text = stringResource(R.string.unified_inbox_discard_stay),
+                onClick = onDismiss
+            )
+        },
+        modifier = Modifier.testTag("unified_inbox_discard_dialog")
+    )
+}
+
 /**
- * The Catch Up Next action in Chat and Bot Chat top bars. [remainingCount] is accepted here so
- * callers pass the queue's remaining count and the shared button can surface it.
+ * The Catch Up Next action in Chat and Bot Chat top bars. One chat left reads Done;
+ * earlier ones surface how many remain, and staged attachments ask before moving on.
  */
 @Composable
 fun AidenCatchUpNextToolbarButton(
@@ -203,13 +278,100 @@ fun AidenCatchUpNextToolbarButton(
     enabled: Boolean = true
 ) {
     val guard = aidenCatchUpNextGuard(remainingCount, onNext, holdsAttachments)
+    val next = onNext ?: return
     if (!guard.showsButton) return
-    ShellAidenCatchUpNextToolbarButton(
-        onNext = onNext,
-        holdsAttachments = guard.needsDiscardPrompt,
-        modifier = modifier,
-        enabled = enabled
+    val palette = AidenTheme.palette
+    val haptics = LocalAidenHaptics.current
+    var confirming by remember { mutableStateOf(false) }
+    val label = aidenCatchUpNextLabel(
+        remainingCount = guard.remainingCount,
+        nextLabel = stringResource(R.string.unified_inbox_next),
+        doneLabel = stringResource(R.string.action_done)
     )
+    val hint = stringResource(R.string.unified_inbox_next_hint)
+    val description = if (guard.remainingCount > 1) "$label, $hint" else label
+    Surface(
+        onClick = {
+            if (enabled) {
+                haptics.selection()
+                if (guard.needsDiscardPrompt) confirming = true else next()
+            }
+        },
+        enabled = enabled,
+        shape = RoundedCornerShape(50),
+        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+        contentColor = palette.foreground,
+        modifier = modifier
+            .heightIn(min = AidenUi.MinimumTouchTarget)
+            .testTag("unified_inbox_next")
+            .semantics { contentDescription = description }
+    ) {
+        Box(
+            modifier = Modifier
+                .padding(horizontal = 14.dp, vertical = 10.dp)
+                .clearAndSetSemantics {},
+            contentAlignment = Alignment.Center
+        ) {
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelLarge,
+                fontWeight = FontWeight.SemiBold,
+                color = palette.foreground,
+                maxLines = 1
+            )
+        }
+    }
+    if (confirming) {
+        AidenCatchUpDiscardDialog(
+            onDismiss = { confirming = false },
+            onConfirm = {
+                confirming = false
+                haptics.warning()
+                next()
+            }
+        )
+    }
+}
+
+/** The Catch Up Close action; staged attachments ask for confirmation before leaving. */
+@Composable
+fun AidenCatchUpExitToolbarButton(
+    holdsAttachments: Boolean,
+    onExit: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val guard = aidenCatchUpExitGuard(holdsAttachments, onExit)
+    if (!guard.showsButton) return
+    val palette = AidenTheme.palette
+    val haptics = LocalAidenHaptics.current
+    var confirming by remember { mutableStateOf(false) }
+    val closeLabel = stringResource(R.string.action_close)
+    IconButton(
+        onClick = {
+            if (guard.needsDiscardPrompt) {
+                confirming = true
+            } else {
+                onExit()
+            }
+        },
+        modifier = modifier
+    ) {
+        Icon(
+            Icons.Default.Close,
+            contentDescription = closeLabel,
+            tint = palette.foreground
+        )
+    }
+    if (confirming) {
+        AidenCatchUpDiscardDialog(
+            onDismiss = { confirming = false },
+            onConfirm = {
+                confirming = false
+                haptics.warning()
+                onExit()
+            }
+        )
+    }
 }
 
 /**
@@ -260,16 +422,19 @@ fun AidenBotChatTopBarWithCatchUp(
         return
     }
     val palette = AidenTheme.palette
+    val showsUp = LocalAidenShowsUpNavigation.current
     var menuOpen by remember { mutableStateOf(false) }
     val openProfileLabel = stringResource(R.string.bot_chat_open_profile_cd, identity.name)
     TopAppBar(
         navigationIcon = {
-            IconButton(onClick = onBack) {
-                Icon(
-                    Icons.AutoMirrored.Filled.ArrowBack,
-                    contentDescription = stringResource(R.string.action_back),
-                    tint = palette.foreground
-                )
+            if (showsUp) {
+                IconButton(onClick = onBack) {
+                    Icon(
+                        Icons.AutoMirrored.Filled.ArrowBack,
+                        contentDescription = stringResource(R.string.action_back),
+                        tint = palette.foreground
+                    )
+                }
             }
         },
         title = {
@@ -283,7 +448,7 @@ fun AidenBotChatTopBarWithCatchUp(
             ) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    modifier = Modifier.heightIn(min = 40.dp).padding(start = 6.dp, end = 14.dp)
+                    modifier = Modifier.heightIn(min = AidenUi.MinimumTouchTarget).padding(start = 6.dp, end = 14.dp)
                 ) {
                     val avatar = identity.avatar
                     if (avatar != null) {
@@ -339,13 +504,10 @@ fun AidenBotChatTopBarWithCatchUp(
                 }
             }
             if (onCatchUpExit != null) {
-                IconButton(onClick = onCatchUpExit) {
-                    Icon(
-                        Icons.Default.Close,
-                        contentDescription = stringResource(R.string.action_close),
-                        tint = palette.foreground
-                    )
-                }
+                AidenCatchUpExitToolbarButton(
+                    holdsAttachments = holdsAttachments,
+                    onExit = onCatchUpExit
+                )
             }
             AidenCatchUpNextToolbarButton(
                 remainingCount = catchUpRemaining,

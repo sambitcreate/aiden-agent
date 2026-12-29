@@ -37,6 +37,7 @@ import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.ImeAction
 import sbtbiswas.AidenOnTheGo.features.shared.AidenStillBottomSheet
+import sbtbiswas.AidenOnTheGo.navigation.LocalAidenShowsUpNavigation
 import sbtbiswas.AidenOnTheGo.persistence.AidenReadSnapshotKeys
 import sbtbiswas.AidenOnTheGo.ui.theme.AidenActivityDot
 import sbtbiswas.AidenOnTheGo.ui.theme.AidenEmptyState
@@ -133,6 +134,7 @@ fun AidenGitScreen(
     comparisonTransport: AidenGitComparisonTransport? = null
 ) {
     val palette = AidenTheme.palette
+    val showsUp = LocalAidenShowsUpNavigation.current
     val resources = LocalResources.current
     val scope = rememberCoroutineScope()
     val client = coordinator.client.collectAsStateWithLifecycle().value
@@ -275,16 +277,18 @@ fun AidenGitScreen(
             TopAppBar(
                 title = { Text(if (selectedDiff != null) selectedDiff!!.displayPath else stringResource(R.string.git_review_title), fontWeight = FontWeight.Bold) },
                 navigationIcon = {
-                    IconButton(
-                        onClick = {
-                            if (selectedDiff != null) {
-                                selectedDiff = null
-                            } else {
-                                onNavigateBack()
+                    if (showsUp || selectedDiff != null) {
+                        IconButton(
+                            onClick = {
+                                if (selectedDiff != null) {
+                                    selectedDiff = null
+                                } else {
+                                    onNavigateBack()
+                                }
                             }
+                        ) {
+                            Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = stringResource(R.string.action_back), tint = palette.foreground)
                         }
-                    ) {
-                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = stringResource(R.string.action_back), tint = palette.foreground)
                     }
                 },
                 actions = {

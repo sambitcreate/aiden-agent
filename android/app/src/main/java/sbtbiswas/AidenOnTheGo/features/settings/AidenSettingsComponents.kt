@@ -59,6 +59,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import sbtbiswas.AidenOnTheGo.R
+import sbtbiswas.AidenOnTheGo.navigation.LocalAidenShowsUpNavigation
 import sbtbiswas.AidenOnTheGo.ui.theme.AidenSectionLabel
 import sbtbiswas.AidenOnTheGo.ui.theme.AidenSkeletonBlock
 import sbtbiswas.AidenOnTheGo.ui.theme.AidenSkeletonListRow
@@ -105,6 +106,7 @@ fun AidenSettingsScaffold(
     content: LazyListScope.() -> Unit
 ) {
     val palette = AidenTheme.palette
+    val showsUp = LocalAidenShowsUpNavigation.current
     val scrollBehavior = TopAppBarDefaults.exitUntilCollapsedScrollBehavior()
     val layoutDirection = LocalLayoutDirection.current
     Scaffold(
@@ -115,7 +117,7 @@ fun AidenSettingsScaffold(
             LargeTopAppBar(
                 title = { Text(title, maxLines = 1, overflow = TextOverflow.Ellipsis) },
                 navigationIcon = {
-                    if (onNavigateBack != null) {
+                    if (showsUp && onNavigateBack != null) {
                         IconButton(onClick = onNavigateBack) {
                             Icon(navigationIcon, contentDescription = navigationContentDescription)
                         }

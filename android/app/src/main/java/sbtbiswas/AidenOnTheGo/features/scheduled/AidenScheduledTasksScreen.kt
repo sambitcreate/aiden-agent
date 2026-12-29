@@ -40,6 +40,7 @@ import kotlinx.coroutines.launch
 import sbtbiswas.AidenOnTheGo.notifications.AidenScheduledRunNotifier
 import sbtbiswas.AidenOnTheGo.features.remote.AidenConnectionState
 import sbtbiswas.AidenOnTheGo.features.remote.AidenRemoteCoordinator
+import sbtbiswas.AidenOnTheGo.navigation.LocalAidenShowsUpNavigation
 import sbtbiswas.AidenOnTheGo.models.*
 import sbtbiswas.AidenOnTheGo.networking.AidenRemoteClient
 import sbtbiswas.AidenOnTheGo.protocol.AidenRemoteCapability
@@ -144,6 +145,7 @@ fun AidenScheduledTasksScreen(
     mutationTransport: AidenScheduledTaskMutationTransport? = null
 ) {
     val palette = AidenTheme.palette
+    val showsUp = LocalAidenShowsUpNavigation.current
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
     val notifier = remember { AidenScheduledRunNotifier(context.applicationContext) }
@@ -495,10 +497,12 @@ fun AidenScheduledTasksScreen(
                     )
                 },
                 navigationIcon = {
-                    IconButton(onClick = {
-                        if (selectedTaskId != null) selectedTaskId = null else onNavigateBack()
-                    }) {
-                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = stringResource(R.string.action_back), tint = palette.foreground)
+                    if (showsUp || selectedTaskId != null) {
+                        IconButton(onClick = {
+                            if (selectedTaskId != null) selectedTaskId = null else onNavigateBack()
+                        }) {
+                            Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = stringResource(R.string.action_back), tint = palette.foreground)
+                        }
                     }
                 },
                 actions = {

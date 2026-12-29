@@ -35,6 +35,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 import sbtbiswas.AidenOnTheGo.R
 import sbtbiswas.AidenOnTheGo.features.remote.AidenRemoteCoordinator
+import sbtbiswas.AidenOnTheGo.navigation.LocalAidenShowsUpNavigation
 import sbtbiswas.AidenOnTheGo.models.AidenBotAvatarView
 import sbtbiswas.AidenOnTheGo.models.AidenBotLastTurnEnd
 import sbtbiswas.AidenOnTheGo.models.AidenBotSessionEntry
@@ -198,12 +199,15 @@ fun AidenBotChatTopBar(
     statusSummary: String? = null
 ) {
     val palette = AidenTheme.palette
+    val showsUp = LocalAidenShowsUpNavigation.current
     var menuOpen by remember { mutableStateOf(false) }
     val openProfileLabel = stringResource(R.string.bot_chat_open_profile_cd, identity.name)
     TopAppBar(
         navigationIcon = {
-            IconButton(onClick = onBack) {
-                Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = stringResource(R.string.action_back), tint = palette.foreground)
+            if (showsUp) {
+                IconButton(onClick = onBack) {
+                    Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = stringResource(R.string.action_back), tint = palette.foreground)
+                }
             }
         },
         title = {
@@ -217,7 +221,7 @@ fun AidenBotChatTopBar(
             ) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    modifier = Modifier.heightIn(min = 40.dp).padding(start = 6.dp, end = 14.dp)
+                    modifier = Modifier.heightIn(min = AidenUi.MinimumTouchTarget).padding(start = 6.dp, end = 14.dp)
                 ) {
                     val avatar = identity.avatar
                     if (avatar != null) {

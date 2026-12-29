@@ -74,6 +74,7 @@ import sbtbiswas.AidenOnTheGo.features.remote.AidenPreviewNavigation
 import sbtbiswas.AidenOnTheGo.features.remote.AidenRemoteCoordinator
 import sbtbiswas.AidenOnTheGo.features.remote.AidenSandboxedHtmlView
 import sbtbiswas.AidenOnTheGo.features.remote.pairing
+import sbtbiswas.AidenOnTheGo.navigation.LocalAidenShowsUpNavigation
 import sbtbiswas.AidenOnTheGo.models.AidenInboxDuration
 import sbtbiswas.AidenOnTheGo.models.AidenVisualDocumentRequest
 import sbtbiswas.AidenOnTheGo.models.AidenVisualDocumentScheme
@@ -174,6 +175,7 @@ fun AidenWorkspaceArtifactsScreen(
     }
 
     val palette = AidenTheme.palette
+    val showsUp = LocalAidenShowsUpNavigation.current
     val now = rememberArtifactNow()
     val filtered = remember(state.artifacts, searchQuery) {
         val query = searchQuery.trim()
@@ -211,12 +213,14 @@ fun AidenWorkspaceArtifactsScreen(
                     }
                 },
                 navigationIcon = {
-                    IconButton(onClick = onNavigateBack) {
-                        Icon(
-                            Icons.AutoMirrored.Filled.ArrowBack,
-                            contentDescription = stringResource(R.string.action_back),
-                            tint = palette.foreground
-                        )
+                    if (showsUp) {
+                        IconButton(onClick = onNavigateBack) {
+                            Icon(
+                                Icons.AutoMirrored.Filled.ArrowBack,
+                                contentDescription = stringResource(R.string.action_back),
+                                tint = palette.foreground
+                            )
+                        }
                     }
                 },
                 actions = {

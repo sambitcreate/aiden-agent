@@ -52,16 +52,22 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.builtins.ListSerializer
 import sbtbiswas.AidenOnTheGo.R
 import sbtbiswas.AidenOnTheGo.config.AidenPalette
 import sbtbiswas.AidenOnTheGo.features.remote.AidenConnectionState
 import sbtbiswas.AidenOnTheGo.features.remote.AidenHostRegistry
 import sbtbiswas.AidenOnTheGo.features.remote.AidenHostSummaryState
+import sbtbiswas.AidenOnTheGo.features.remote.AidenPairingIdentity
 import sbtbiswas.AidenOnTheGo.features.remote.AidenRemoteCoordinator
+import sbtbiswas.AidenOnTheGo.features.remote.pairing
 import sbtbiswas.AidenOnTheGo.features.shared.AidenProviderIcon
 import sbtbiswas.AidenOnTheGo.features.shell.AidenUnifiedMachineFilter
 import sbtbiswas.AidenOnTheGo.networking.AidenRemoteClient
 import sbtbiswas.AidenOnTheGo.models.*
+import sbtbiswas.AidenOnTheGo.navigation.LocalAidenShowsUpNavigation
+import sbtbiswas.AidenOnTheGo.persistence.AidenReadSnapshotCache
 import sbtbiswas.AidenOnTheGo.protocol.AidenRemoteCapability
 import sbtbiswas.AidenOnTheGo.protocol.AidenRemoteClientException
 import sbtbiswas.AidenOnTheGo.protocol.AidenRemoteErrorCode
@@ -192,6 +198,57 @@ fun aidenUsageFilterBotMachineSpends(
 /** Paired computers that are offline and therefore left out of the aggregate. */
 fun aidenUsageOfflineExcluded(readings: List<AidenUsageHostReading>): List<AidenUsageHostReading> =
     readings.filter { it.phase == AidenUsageHostPhase.OFFLINE && !it.isCounted }
+
+/** Merges each connected computer's provider catalog once per provider id, keeping host order. */
+internal fun aidenUsageMergeProviders(hostCatalogs: List<List<AidenProvider>>): List<AidenProvider> {
+    val merged = LinkedHashMap<String, AidenProvider>()
+    for (catalog in hostCatalogs) {
+        for (provider in catalog) {
+            if (provider.id !in merged) merged[provider.id] = provider
+        }
+    }
+    return merged.values.toList()
+}
+
+/** Mirrors the snapshot AidenUsageBotSpendCache stores so a non-active host can persist its spend. */
+@Serializable
+private data class AidenUsageBotSpendSnapshotRecord(
+    val botId: String,
+    val name: String,
+    val avatar: AidenBotAvatarRecipe,
+    val spentUsd: Double,
+    val limitUsd: Double?,
+    val periodStartEpochMs: Long
+)
+
+private val aidenUsageBotSpendSnapshotSerializer =
+    ListSerializer(AidenUsageBotSpendSnapshotRecord.serializer())
+
+internal fun aidenUsageBotSpendCacheKey(deviceId: String): String = "usage-by-bot\u0000$deviceId"
+
+internal fun aidenUsageStoreBotSpend(
+    cache: AidenReadSnapshotCache,
+    instanceId: String,
+    deviceId: String,
+    spend: List<AidenUsageBotSpend>
+): Boolean = cache.store(
+    instanceId,
+    aidenUsageBotSpendCacheKey(deviceId),
+    spend.map { row ->
+        val recipe = when (val semantic = row.avatar) {
+            is AidenBotSemanticAvatar.Recipe -> semantic.recipe
+        }
+        AidenUsageBotSpendSnapshotRecord(
+            botId = row.botId,
+            name = row.name,
+            avatar = recipe,
+            spentUsd = row.spentUsd,
+            limitUsd = row.limitUsd,
+            periodStartEpochMs = row.periodStart.toEpochMilli()
+        )
+    },
+    aidenUsageBotSpendSnapshotSerializer
+)
 
 private fun AidenUsageTokens.plusTokens(other: AidenUsageTokens): AidenUsageTokens = AidenUsageTokens(
     input = input + other.input,
@@ -355,7 +412,7 @@ fun AidenUsageSheet(
                     modifier = Modifier.weight(1f)
                 )
                 TextButton(contentPadding = AidenButtonDefaults.TextContentPadding, onClick = onDismiss, modifier = Modifier.heightIn(min = 48.dp)) {
-                    Text(stringResource(R.string.action_done), color = palette.accent)
+                    Text(stringResource(R.string.action_done), color = palette.accentText)
                 }
             }
         }
@@ -419,6 +476,7 @@ private fun AidenSingleHostUsageScreen(
     modifier: Modifier = Modifier
 ) {
     val palette = AidenTheme.palette
+    val showsUp = LocalAidenShowsUpNavigation.current
     val locale = Locale.getDefault()
     val integer = remember(locale) { NumberFormat.getIntegerInstance(locale) }
     val installations by coordinator.installationStore.installations.collectAsStateWithLifecycle()
@@ -572,7 +630,7 @@ private fun AidenSingleHostUsageScreen(
             TopAppBar(
                 title = { Text(stringResource(R.string.usage_title), fontWeight = FontWeight.SemiBold) },
                 navigationIcon = {
-                    if (onNavigateBack != null) {
+                    if (showsUp && onNavigateBack != null) {
                         IconButton(onClick = onNavigateBack) {
                             Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = stringResource(R.string.action_back), tint = palette.foreground)
                         }
@@ -639,13 +697,36 @@ private data class AidenMultiHostUsageEntry(
     val botPhase: AidenUsageHostPhase = AidenUsageHostPhase.LOADING
 )
 
+/**
+ * Whether a reply from [client] still belongs to the current pairing of [instanceId]: the
+ * host connection must still hold the same client and the pairing saved for the computer,
+ * so an unpaired or re-paired host can never publish stale data.
+ */
+internal fun aidenUsageClientCurrent(
+    connectionClient: AidenRemoteClient?,
+    connectionPairing: AidenPairingIdentity?,
+    installationPairing: AidenPairingIdentity?,
+    client: AidenRemoteClient
+): Boolean = connectionClient === client &&
+    connectionPairing != null &&
+    connectionPairing == installationPairing
+
 private fun aidenUsageClientCurrent(
     coordinator: AidenRemoteCoordinator,
     hostRegistry: AidenHostRegistry,
     instanceId: String,
     client: AidenRemoteClient
-): Boolean = hostRegistry.connection(instanceId)?.client === client &&
-    coordinator.installationStore.installations.value.any { it.instanceId == instanceId }
+): Boolean {
+    val connection = hostRegistry.connection(instanceId) ?: return false
+    val installation = coordinator.installationStore.installations.value
+        .firstOrNull { it.instanceId == instanceId } ?: return false
+    return aidenUsageClientCurrent(
+        connectionClient = connection.client,
+        connectionPairing = connection.pairing,
+        installationPairing = installation.pairing,
+        client = client
+    )
+}
 
 /**
  * Usage across every paired computer: each reachable computer answers its own usage and
@@ -662,6 +743,7 @@ private fun AidenMultiHostUsageScreen(
     modifier: Modifier = Modifier
 ) {
     val palette = AidenTheme.palette
+    val showsUp = LocalAidenShowsUpNavigation.current
     val locale = Locale.getDefault()
     val integer = remember(locale) { NumberFormat.getIntegerInstance(locale) }
     val now = remember { Instant.now() }
@@ -797,11 +879,11 @@ private fun AidenMultiHostUsageScreen(
                         } catch (e: CancellationException) {
                             throw e
                         } catch (e: Exception) {
+                            if (!aidenUsageClientCurrent(coordinator, hostRegistry, instanceId, client)) return@async
                             if (window == AidenUsageWindow.MONTH && AidenUsageWindow.refusesMonth(e)) {
                                 fallbackRequested = true
                                 return@async
                             }
-                            if (!aidenUsageClientCurrent(coordinator, hostRegistry, instanceId, client)) return@async
                             val server = e as? AidenRemoteClientException.Server
                             if (server?.isCredentialRevoked == true) {
                                 updateEntry(instanceId) {
@@ -829,69 +911,89 @@ private fun AidenMultiHostUsageScreen(
                             updateEntry(instanceId) { it.copy(botPhase = AidenUsageHostPhase.LOADING) }
                             null
                         }
-                        true -> async {
-                            try {
-                                val pair = coroutineScope {
-                                    val spending = async { client.botSpending() }
-                                    val bots = async {
-                                        try {
-                                            client.bots().bots
-                                        } catch (e: CancellationException) {
-                                            throw e
-                                        } catch (_: Exception) {
-                                            null
+                        true -> {
+                            val deviceId = state.installation.deviceId
+                            async {
+                                try {
+                                    val pair = coroutineScope {
+                                        val spending = async { client.botSpending() }
+                                        val bots = async {
+                                            try {
+                                                client.bots().bots
+                                            } catch (e: CancellationException) {
+                                                throw e
+                                            } catch (_: Exception) {
+                                                null
+                                            }
+                                        }
+                                        spending.await() to bots.await()
+                                    }
+                                    if (!aidenUsageClientCurrent(coordinator, hostRegistry, instanceId, client)) return@async
+                                    val named = AidenUsageBotSpend.named(pair.first, pair.second.orEmpty())
+                                    updateEntry(instanceId) {
+                                        it.copy(botSpend = named, botPhase = AidenUsageHostPhase.ANSWERED)
+                                    }
+                                    withContext(Dispatchers.IO) {
+                                        if (aidenUsageClientCurrent(coordinator, hostRegistry, instanceId, client)) {
+                                            aidenUsageStoreBotSpend(
+                                                coordinator.readSnapshotCache,
+                                                instanceId,
+                                                deviceId,
+                                                named
+                                            )
                                         }
                                     }
-                                    spending.await() to bots.await()
-                                }
-                                if (!aidenUsageClientCurrent(coordinator, hostRegistry, instanceId, client)) return@async
-                                val named = AidenUsageBotSpend.named(pair.first, pair.second.orEmpty())
-                                updateEntry(instanceId) {
-                                    it.copy(botSpend = named, botPhase = AidenUsageHostPhase.ANSWERED)
-                                }
-                            } catch (e: CancellationException) {
-                                throw e
-                            } catch (e: Exception) {
-                                if (!aidenUsageClientCurrent(coordinator, hostRegistry, instanceId, client)) return@async
-                                val server = e as? AidenRemoteClientException.Server
-                                when {
-                                    server?.isCredentialRevoked == true -> {
-                                        updateEntry(instanceId) {
-                                            it.copy(botSpend = null, botPhase = AidenUsageHostPhase.NOT_SHARED)
+                                } catch (e: CancellationException) {
+                                    throw e
+                                } catch (e: Exception) {
+                                    if (!aidenUsageClientCurrent(coordinator, hostRegistry, instanceId, client)) return@async
+                                    val server = e as? AidenRemoteClientException.Server
+                                    when {
+                                        server?.isCredentialRevoked == true -> {
+                                            updateEntry(instanceId) {
+                                                it.copy(botSpend = null, botPhase = AidenUsageHostPhase.NOT_SHARED)
+                                            }
+                                            coordinator.removeInstallation(instanceId)
                                         }
-                                        coordinator.removeInstallation(instanceId)
-                                    }
-                                    server?.statusCode == 404 || server?.body?.code == AidenRemoteErrorCode.NOT_FOUND -> {
-                                        updateEntry(instanceId) {
-                                            it.copy(botSpend = null, botPhase = AidenUsageHostPhase.NOT_SHARED)
+                                        server?.statusCode == 404 || server?.body?.code == AidenRemoteErrorCode.NOT_FOUND -> {
+                                            updateEntry(instanceId) {
+                                                it.copy(botSpend = null, botPhase = AidenUsageHostPhase.NOT_SHARED)
+                                            }
                                         }
-                                    }
-                                    else -> updateEntry(instanceId) {
-                                        it.copy(botPhase = AidenUsageHostPhase.FAILED)
+                                        else -> updateEntry(instanceId) {
+                                            it.copy(botPhase = AidenUsageHostPhase.FAILED)
+                                        }
                                     }
                                 }
                             }
                         }
                     }
                 }
-                val providerJob = connectedTargets.firstOrNull()?.let { state ->
-                    val client = hostRegistry.connection(state.instanceId)?.client ?: return@let null
+                val providerJobs = connectedTargets.map { state ->
+                    val instanceId = state.instanceId
+                    val client = hostRegistry.connection(instanceId)?.client ?: return@map null
                     async {
                         try {
                             val fresh = client.modelCatalog().providers
-                            if (aidenUsageClientCurrent(coordinator, hostRegistry, state.instanceId, client)) {
-                                providers = fresh
+                            if (aidenUsageClientCurrent(coordinator, hostRegistry, instanceId, client)) {
+                                fresh
+                            } else {
+                                null
                             }
                         } catch (e: CancellationException) {
                             throw e
                         } catch (_: Exception) {
                             // Keep the last providers; artwork is optional.
+                            null
                         }
                     }
                 }
                 usageJobs.filterNotNull().forEach { it.await() }
                 botJobs.filterNotNull().forEach { it.await() }
-                providerJob?.await()
+                val freshProviders = providerJobs.filterNotNull().mapNotNull { it.await() }
+                if (freshProviders.isNotEmpty()) {
+                    providers = aidenUsageMergeProviders(freshProviders)
+                }
             }
         }
         if (fallbackRequested && !monthRefused) {
@@ -983,7 +1085,7 @@ private fun AidenMultiHostUsageScreen(
             TopAppBar(
                 title = { Text(stringResource(R.string.usage_title), fontWeight = FontWeight.SemiBold) },
                 navigationIcon = {
-                    if (onNavigateBack != null) {
+                    if (showsUp && onNavigateBack != null) {
                         IconButton(onClick = onNavigateBack) {
                             Icon(
                                 Icons.AutoMirrored.Filled.ArrowBack,
@@ -1134,7 +1236,9 @@ private fun AidenUsageFilterChip(
             }
     ) {
         Box(
-            modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
+            modifier = Modifier
+                .padding(horizontal = 14.dp, vertical = 8.dp)
+                .clearAndSetSemantics {},
             contentAlignment = Alignment.Center
         ) {
             Text(

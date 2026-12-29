@@ -8,8 +8,10 @@ import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
+import sbtbiswas.AidenOnTheGo.features.chat.aidenCatchUpExitGuard
 import sbtbiswas.AidenOnTheGo.features.chat.aidenCatchUpNeedsDiscardPrompt
 import sbtbiswas.AidenOnTheGo.features.chat.aidenCatchUpNextGuard
+import sbtbiswas.AidenOnTheGo.features.chat.aidenCatchUpNextLabel
 import sbtbiswas.AidenOnTheGo.features.chat.aidenCatchUpShowsNext
 import sbtbiswas.AidenOnTheGo.features.remote.AidenConnectionIssue
 import sbtbiswas.AidenOnTheGo.features.remote.AidenConnectionState
@@ -23,14 +25,19 @@ import sbtbiswas.AidenOnTheGo.features.shared.AidenMachineKind
 import sbtbiswas.AidenOnTheGo.features.workspaces.AidenUsageBotMachineSpend
 import sbtbiswas.AidenOnTheGo.features.workspaces.AidenUsageBotSection
 import sbtbiswas.AidenOnTheGo.features.workspaces.AidenUsageBotSpend
+import sbtbiswas.AidenOnTheGo.features.workspaces.AidenUsageBotSpendCache
 import sbtbiswas.AidenOnTheGo.features.workspaces.AidenUsageHostPhase
 import sbtbiswas.AidenOnTheGo.features.workspaces.AidenUsageHostReading
 import sbtbiswas.AidenOnTheGo.features.workspaces.AidenUsageOverview
 import sbtbiswas.AidenOnTheGo.features.workspaces.AidenUsageWindow
+import sbtbiswas.AidenOnTheGo.features.workspaces.aidenUsageBotSpendCacheKey
+import sbtbiswas.AidenOnTheGo.features.workspaces.aidenUsageClientCurrent
 import sbtbiswas.AidenOnTheGo.features.workspaces.aidenUsageFilterBotMachineSpends
 import sbtbiswas.AidenOnTheGo.features.workspaces.aidenUsageFilterReadings
 import sbtbiswas.AidenOnTheGo.features.workspaces.aidenUsageMergedSummary
+import sbtbiswas.AidenOnTheGo.features.workspaces.aidenUsageMergeProviders
 import sbtbiswas.AidenOnTheGo.features.workspaces.aidenUsageOfflineExcluded
+import sbtbiswas.AidenOnTheGo.features.workspaces.aidenUsageStoreBotSpend
 import sbtbiswas.AidenOnTheGo.models.AidenBotAvatarColor
 import sbtbiswas.AidenOnTheGo.models.AidenBotAvatarRecipe
 import sbtbiswas.AidenOnTheGo.models.AidenBotAvatarShape
@@ -41,6 +48,7 @@ import sbtbiswas.AidenOnTheGo.models.AidenChatSummary
 import sbtbiswas.AidenOnTheGo.models.AidenChatSummaryActivity
 import sbtbiswas.AidenOnTheGo.models.AidenInstallation
 import sbtbiswas.AidenOnTheGo.models.AidenMachinePreferencesStore
+import sbtbiswas.AidenOnTheGo.models.AidenProvider
 import sbtbiswas.AidenOnTheGo.models.AidenServer
 import sbtbiswas.AidenOnTheGo.models.AidenServerHost
 import sbtbiswas.AidenOnTheGo.models.AidenUsageDay
@@ -50,6 +58,8 @@ import sbtbiswas.AidenOnTheGo.models.AidenUsageTokens
 import sbtbiswas.AidenOnTheGo.models.AidenUsageTotals
 import sbtbiswas.AidenOnTheGo.models.AidenWorkspace
 import sbtbiswas.AidenOnTheGo.models.AidenWorkspacePermission
+import sbtbiswas.AidenOnTheGo.networking.AidenRemoteClient
+import sbtbiswas.AidenOnTheGo.persistence.AidenReadSnapshotCache
 import sbtbiswas.AidenOnTheGo.protocol.AidenRemoteCapability
 import java.time.Instant
 
@@ -423,6 +433,55 @@ class AidenMultiHostUsageAndCatchUpUiTest {
     }
 
     @Test
+    fun usageClientCurrentRejectsMismatchedPairingWithSameInstanceId() {
+        val client = AidenRemoteClient("https://mac-a.local:7443", "credential")
+        val otherClient = AidenRemoteClient("https://mac-a.local:7443", "credential")
+        val pairing = AidenPairingIdentity("mac-a", "phone-a", Instant.parse("2026-01-01T00:00:00Z"))
+        val otherDevice = AidenPairingIdentity("mac-a", "phone-b", Instant.parse("2026-01-01T00:00:00Z"))
+        val rePaired = AidenPairingIdentity("mac-a", "phone-a", Instant.parse("2026-02-01T00:00:00Z"))
+
+        assertTrue(aidenUsageClientCurrent(client, pairing, pairing, client))
+        assertFalse(aidenUsageClientCurrent(client, otherDevice, pairing, client))
+        assertFalse(aidenUsageClientCurrent(client, rePaired, pairing, client))
+        assertFalse(aidenUsageClientCurrent(otherClient, pairing, pairing, client))
+        assertFalse(aidenUsageClientCurrent(null, pairing, pairing, client))
+        assertFalse(aidenUsageClientCurrent(client, pairing, null, client))
+    }
+
+    @Test
+    fun usageProviderCatalogMergeDeduplicatesAcrossHosts() {
+        val openAiFirst = AidenProvider(id = "openai", label = "OpenAI", models = emptyList())
+        val anthropic = AidenProvider(id = "anthropic", label = "Anthropic", models = emptyList())
+        val openAiDuplicate = AidenProvider(id = "openai", label = "OpenAI duplicate", models = emptyList())
+        val ollama = AidenProvider(id = "ollama", label = "Ollama", models = emptyList())
+
+        val merged = aidenUsageMergeProviders(
+            listOf(
+                listOf(openAiFirst, anthropic),
+                listOf(openAiDuplicate),
+                listOf(ollama, anthropic.copy(label = "Anthropic duplicate"))
+            )
+        )
+
+        assertEquals(listOf("openai", "anthropic", "ollama"), merged.map { it.id })
+        assertEquals("OpenAI", merged.first().label)
+        assertEquals("Anthropic", merged[1].label)
+    }
+
+    @Test
+    fun usageBotSpendCacheRoundTripsNonActiveHostSpend() {
+        val cache = AidenReadSnapshotCache(tempFolder.newFolder("bot-spend-snapshots"))
+        val deviceId = "phone-mac-b"
+        val rows = listOf(botSpend("writer", "Writer", 2.50), botSpend("scout", "Scout", 1.25))
+
+        assertEquals("usage-by-bot\u0000$deviceId", aidenUsageBotSpendCacheKey(deviceId))
+        assertTrue(aidenUsageStoreBotSpend(cache, "mac-b", deviceId, rows))
+        val loaded = AidenUsageBotSpendCache.load(cache, "mac-b", deviceId)
+        assertEquals(rows, loaded)
+        assertNull(AidenUsageBotSpendCache.load(cache, "mac-b", "phone-other"))
+    }
+
+    @Test
     fun catchUpNextGuardsRemainingCountAndDiscardPrompt() {
         val next: () -> Unit = {}
         val showing = aidenCatchUpNextGuard(catchUpRemaining = 3, onCatchUpNext = next, holdsAttachments = false)
@@ -450,5 +509,19 @@ class AidenMultiHostUsageAndCatchUpUiTest {
         assertFalse(aidenCatchUpShowsNext(2, null))
         assertFalse(aidenCatchUpNeedsDiscardPrompt(false))
         assertTrue(aidenCatchUpNeedsDiscardPrompt(true))
+
+        assertEquals("Next (3)", aidenCatchUpNextLabel(3))
+        assertEquals("Done", aidenCatchUpNextLabel(1))
+        assertEquals("Done", aidenCatchUpNextLabel(0))
+
+        val exitWithoutAttachments = aidenCatchUpExitGuard(holdsAttachments = false, onCatchUpExit = next)
+        assertTrue(exitWithoutAttachments.showsButton)
+        assertFalse(exitWithoutAttachments.needsDiscardPrompt)
+        val exitWithAttachments = aidenCatchUpExitGuard(holdsAttachments = true, onCatchUpExit = next)
+        assertTrue(exitWithAttachments.showsButton)
+        assertTrue(exitWithAttachments.needsDiscardPrompt)
+        val exitHidden = aidenCatchUpExitGuard(holdsAttachments = true, onCatchUpExit = null)
+        assertFalse(exitHidden.showsButton)
+        assertFalse(exitHidden.needsDiscardPrompt)
     }
 }
