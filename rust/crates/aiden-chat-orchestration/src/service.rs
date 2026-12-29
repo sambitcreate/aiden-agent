@@ -1905,13 +1905,12 @@ impl GenerationService {
             tool_recovery_requested,
             run_approval: build_run_approval(
                 &self.0,
-                &params.chat_id,
+                JudgedChat { id: &params.chat_id, goal_round: unattended_turn.goal_round },
                 &model,
                 deployment,
                 &usage_owner,
                 &usage_recorder,
                 &mcp_turn,
-                unattended_turn.goal_round,
             ),
             chat_hooks: chat_hooks.clone(),
             projector: compaction_projector.clone(),
@@ -3312,21 +3311,28 @@ impl SummaryRuntimePort for RuntimeSummary {
     }
 }
 
+/// The chat whose calls a run's judge reads.
+struct JudgedChat<'a> {
+    id: &'a str,
+    /// A round of the chat's goal, which works toward the goal's objective.
+    goal_round: bool,
+}
+
 /// The run's Auto approval state: the saved chat's request and taint, and a judge built on first
 /// use on the approval model named in Advanced, else the chat's own model (`runApprovalJudge`).
 /// A named model that can't be resolved, or no async runtime to run the request on, leaves the
 /// judge without a model, so every judged call shows its card.
 fn build_run_approval(
     inner: &Arc<Inner>,
-    chat_id: &str,
+    chat: JudgedChat<'_>,
     model: &Model,
     deployment: Deployment,
     owner: &UsageOwner,
     recorder: &Arc<dyn UsageRecorder>,
     mcp_turn: &crate::mcp::McpTurnTools,
-    goal_round: bool,
 ) -> Arc<crate::run_approval::RunApproval> {
-    let objective = goal_round.then(|| aiden_goals::goal_turn_hooks().objective(chat_id)).flatten();
+    let chat_id = chat.id;
+    let objective = chat.goal_round.then(|| aiden_goals::goal_turn_hooks().objective(chat_id)).flatten();
     let connectors = run_connector_tools(&mcp_turn.metadata);
     let late = mcp_turn.late.clone();
     let chat_messages: Vec<Value> = lock(&inner.chat_store)
