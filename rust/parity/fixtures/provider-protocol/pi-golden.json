@@ -3279,6 +3279,414 @@
       ]
     },
     {
+      "name": "anthropic-copilot",
+      "model": {
+        "id": "claude-sonnet-4-5",
+        "name": "Claude Sonnet 4.5",
+        "api": "anthropic-messages",
+        "provider": "github-copilot",
+        "baseUrl": "http://127.0.0.1:8765",
+        "reasoning": false,
+        "input": [
+          "text",
+          "image"
+        ],
+        "cost": {
+          "input": 3,
+          "output": 15,
+          "cacheRead": 0.3,
+          "cacheWrite": 3.75
+        },
+        "contextWindow": 200000,
+        "maxTokens": 64000,
+        "headers": {
+          "Editor-Version": "vscode/1.107.0",
+          "Copilot-Integration-Id": "vscode-chat"
+        },
+        "compat": {
+          "sendSessionAffinityHeaders": true
+        }
+      },
+      "context": {
+        "systemPrompt": "You are Aiden.",
+        "messages": [
+          {
+            "role": "user",
+            "content": [
+              {
+                "type": "text",
+                "text": "What is this?"
+              },
+              {
+                "type": "image",
+                "data": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==",
+                "mimeType": "image/png"
+              }
+            ],
+            "timestamp": 1
+          }
+        ]
+      },
+      "options": {
+        "apiKey": "tid=golden;exp=1",
+        "sessionId": "copilot-1"
+      },
+      "request": {
+        "url": "http://127.0.0.1:8765/v1/messages?beta=true",
+        "method": "POST",
+        "headers": {
+          "accept": "application/json",
+          "anthropic-dangerous-direct-browser-access": "true",
+          "anthropic-version": "2023-06-01",
+          "authorization": "Bearer tid=golden;exp=1",
+          "content-type": "application/json",
+          "copilot-integration-id": "vscode-chat",
+          "copilot-vision-request": "true",
+          "editor-version": "vscode/1.107.0",
+          "openai-intent": "conversation-edits",
+          "user-agent": "pi/1.8.0 (darwin; node/v22.23.4; arm64)",
+          "x-initiator": "user",
+          "x-stainless-arch": "arm64",
+          "x-stainless-lang": "js",
+          "x-stainless-os": "MacOS",
+          "x-stainless-package-version": "0.129.0",
+          "x-stainless-retry-count": "0",
+          "x-stainless-runtime": "node",
+          "x-stainless-runtime-version": "v22.23.4",
+          "x-stainless-timeout": "600"
+        },
+        "body": "{\"model\":\"claude-sonnet-4-5\",\"messages\":[{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"What is this?\"},{\"type\":\"image\",\"source\":{\"type\":\"base64\",\"media_type\":\"image/png\",\"data\":\"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==\"},\"cache_control\":{\"type\":\"ephemeral\"}}]}],\"max_tokens\":64000,\"stream\":true,\"system\":[{\"type\":\"text\",\"text\":\"You are Aiden.\",\"cache_control\":{\"type\":\"ephemeral\"}}]}"
+      },
+      "response": {
+        "status": 200,
+        "chunksBase64": [
+          "ZXZlbnQ6IG1lc3NhZ2Vfc3RhcnQKZGF0YTogeyI=",
+          "dHlwZSI6Im1lc3NhZ2Vfc3RhcnQiLCJtZXNzYWc=",
+          "ZSI6eyJpZCI6Im1zZ19nb2xkZW4iLCJ0eXBlIjo=",
+          "Im1lc3NhZ2UiLCJyb2xlIjoiYXNzaXN0YW50Iiw=",
+          "Im1vZGVsIjoiY2xhdWRlLXNvbm5ldC00LTUiLCI=",
+          "Y29udGVudCI6W10sInVzYWdlIjp7ImlucHV0X3Q=",
+          "b2tlbnMiOjEyMDAsIm91dHB1dF90b2tlbnMiOjE=",
+          "LCJjYWNoZV9yZWFkX2lucHV0X3Rva2VucyI6ODA=",
+          "MCwiY2FjaGVfY3JlYXRpb25faW5wdXRfdG9rZW4=",
+          "cyI6NjQsImNhY2hlX2NyZWF0aW9uIjp7ImVwaGU=",
+          "bWVyYWxfMWhfaW5wdXRfdG9rZW5zIjowfX19fQo=",
+          "CmV2ZW50OiBwaW5nCmRhdGE6IHsidHlwZSI6InA=",
+          "aW5nIn0KCmV2ZW50OiBjb250ZW50X2Jsb2NrX3M=",
+          "dGFydApkYXRhOiB7InR5cGUiOiJjb250ZW50X2I=",
+          "bG9ja19zdGFydCIsImluZGV4IjowLCJjb250ZW4=",
+          "dF9ibG9jayI6eyJ0eXBlIjoidGV4dCIsInRleHQ=",
+          "IjoiIn19CgpldmVudDogY29udGVudF9ibG9ja18=",
+          "ZGVsdGEKZGF0YTogeyJ0eXBlIjoiY29udGVudF8=",
+          "YmxvY2tfZGVsdGEiLCJpbmRleCI6MCwiZGVsdGE=",
+          "Ijp7InR5cGUiOiJ0ZXh0X2RlbHRhIiwidGV4dCI=",
+          "OiJBIHBpeCJ9fQoKZXZlbnQ6IGNvbnRlbnRfYmw=",
+          "b2NrX2RlbHRhCmRhdGE6IHsidHlwZSI6ImNvbnQ=",
+          "ZW50X2Jsb2NrX2RlbHRhIiwiaW5kZXgiOjAsImQ=",
+          "ZWx0YSI6eyJ0eXBlIjoidGV4dF9kZWx0YSIsInQ=",
+          "ZXh0IjoiZWwuIn19CgpldmVudDogY29udGVudF8=",
+          "YmxvY2tfc3RvcApkYXRhOiB7InR5cGUiOiJjb24=",
+          "dGVudF9ibG9ja19zdG9wIiwiaW5kZXgiOjB9Cgo=",
+          "ZXZlbnQ6IG1lc3NhZ2VfZGVsdGEKZGF0YTogeyI=",
+          "dHlwZSI6Im1lc3NhZ2VfZGVsdGEiLCJkZWx0YSI=",
+          "Onsic3RvcF9yZWFzb24iOiJlbmRfdHVybiIsInM=",
+          "dG9wX3NlcXVlbmNlIjpudWxsfSwidXNhZ2UiOns=",
+          "Im91dHB1dF90b2tlbnMiOjQyfX0KCmV2ZW50OiA=",
+          "bWVzc2FnZV9zdG9wCmRhdGE6IHsidHlwZSI6Im0=",
+          "ZXNzYWdlX3N0b3AifQoK"
+        ]
+      },
+      "events": [
+        {
+          "type": "start"
+        },
+        {
+          "type": "text_start",
+          "contentIndex": 0
+        },
+        {
+          "type": "text_delta",
+          "contentIndex": 0,
+          "delta": "A pix"
+        },
+        {
+          "type": "text_delta",
+          "contentIndex": 0,
+          "delta": "el."
+        },
+        {
+          "type": "text_end",
+          "contentIndex": 0,
+          "content": "A pixel."
+        },
+        {
+          "type": "done",
+          "reason": "stop",
+          "message": {
+            "role": "assistant",
+            "content": [
+              {
+                "type": "text",
+                "text": "A pixel."
+              }
+            ],
+            "api": "anthropic-messages",
+            "provider": "github-copilot",
+            "model": "claude-sonnet-4-5",
+            "usage": {
+              "input": 1200,
+              "output": 42,
+              "cacheRead": 800,
+              "cacheWrite": 64,
+              "totalTokens": 2106,
+              "cost": {
+                "input": 0.0036,
+                "output": 0.00063,
+                "cacheRead": 0.00023999999999999998,
+                "cacheWrite": 0.00024,
+                "total": 0.00471,
+                "totalFromProvider": false
+              },
+              "cacheWrite1h": 0
+            },
+            "stopReason": "stop",
+            "timestamp": 1767225600000,
+            "responseId": "msg_golden",
+            "rawStopReason": "end_turn"
+          }
+        }
+      ]
+    },
+    {
+      "name": "anthropic-copilot-tool-result",
+      "model": {
+        "id": "claude-sonnet-4-5",
+        "name": "Claude Sonnet 4.5",
+        "api": "anthropic-messages",
+        "provider": "github-copilot",
+        "baseUrl": "http://127.0.0.1:8765",
+        "reasoning": false,
+        "input": [
+          "text",
+          "image"
+        ],
+        "cost": {
+          "input": 3,
+          "output": 15,
+          "cacheRead": 0.3,
+          "cacheWrite": 3.75
+        },
+        "contextWindow": 200000,
+        "maxTokens": 64000,
+        "headers": {
+          "Editor-Version": "vscode/1.107.0",
+          "Copilot-Integration-Id": "vscode-chat"
+        },
+        "compat": {
+          "sendSessionAffinityHeaders": true
+        }
+      },
+      "context": {
+        "tools": [
+          {
+            "name": "bash",
+            "description": "Run a shell command.",
+            "parameters": {
+              "type": "object",
+              "properties": {
+                "command": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "command"
+              ]
+            }
+          }
+        ],
+        "messages": [
+          {
+            "role": "user",
+            "content": "Run ls",
+            "timestamp": 1
+          },
+          {
+            "role": "assistant",
+            "content": [
+              {
+                "type": "toolCall",
+                "id": "toolu_9",
+                "name": "bash",
+                "arguments": {
+                  "command": "ls"
+                }
+              }
+            ],
+            "api": "anthropic-messages",
+            "provider": "github-copilot",
+            "model": "claude-sonnet-4-5",
+            "usage": {
+              "input": 0,
+              "output": 0,
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "totalTokens": 0,
+              "cost": {
+                "input": 0,
+                "output": 0,
+                "cacheRead": 0,
+                "cacheWrite": 0,
+                "total": 0
+              }
+            },
+            "stopReason": "toolUse",
+            "timestamp": 2
+          },
+          {
+            "role": "toolResult",
+            "toolCallId": "toolu_9",
+            "toolName": "bash",
+            "content": [
+              {
+                "type": "text",
+                "text": "a.txt"
+              }
+            ],
+            "isError": false,
+            "timestamp": 3
+          }
+        ]
+      },
+      "options": {
+        "apiKey": "tid=golden;exp=1",
+        "cacheRetention": "none"
+      },
+      "request": {
+        "url": "http://127.0.0.1:8765/v1/messages?beta=true",
+        "method": "POST",
+        "headers": {
+          "accept": "application/json",
+          "anthropic-dangerous-direct-browser-access": "true",
+          "anthropic-version": "2023-06-01",
+          "authorization": "Bearer tid=golden;exp=1",
+          "content-type": "application/json",
+          "copilot-integration-id": "vscode-chat",
+          "editor-version": "vscode/1.107.0",
+          "openai-intent": "conversation-edits",
+          "user-agent": "pi/1.8.0 (darwin; node/v22.23.4; arm64)",
+          "x-initiator": "agent",
+          "x-stainless-arch": "arm64",
+          "x-stainless-lang": "js",
+          "x-stainless-os": "MacOS",
+          "x-stainless-package-version": "0.129.0",
+          "x-stainless-retry-count": "0",
+          "x-stainless-runtime": "node",
+          "x-stainless-runtime-version": "v22.23.4",
+          "x-stainless-timeout": "600"
+        },
+        "body": "{\"model\":\"claude-sonnet-4-5\",\"messages\":[{\"role\":\"user\",\"content\":\"Run ls\"},{\"role\":\"assistant\",\"content\":[{\"type\":\"tool_use\",\"id\":\"toolu_9\",\"name\":\"bash\",\"input\":{\"command\":\"ls\"}}]},{\"role\":\"user\",\"content\":[{\"type\":\"tool_result\",\"tool_use_id\":\"toolu_9\",\"content\":\"a.txt\",\"is_error\":false}]}],\"max_tokens\":64000,\"stream\":true,\"tools\":[{\"name\":\"bash\",\"description\":\"Run a shell command.\",\"eager_input_streaming\":true,\"input_schema\":{\"type\":\"object\",\"properties\":{\"command\":{\"type\":\"string\"}},\"required\":[\"command\"]}}]}"
+      },
+      "response": {
+        "status": 200,
+        "chunksBase64": [
+          "ZXZlbnQ6IG1lc3NhZ2Vfc3RhcnQKZGF0YTogeyI=",
+          "dHlwZSI6Im1lc3NhZ2Vfc3RhcnQiLCJtZXNzYWc=",
+          "ZSI6eyJpZCI6Im1zZ19nb2xkZW4iLCJ0eXBlIjo=",
+          "Im1lc3NhZ2UiLCJyb2xlIjoiYXNzaXN0YW50Iiw=",
+          "Im1vZGVsIjoiY2xhdWRlLXNvbm5ldC00LTUiLCI=",
+          "Y29udGVudCI6W10sInVzYWdlIjp7ImlucHV0X3Q=",
+          "b2tlbnMiOjEyMDAsIm91dHB1dF90b2tlbnMiOjE=",
+          "LCJjYWNoZV9yZWFkX2lucHV0X3Rva2VucyI6ODA=",
+          "MCwiY2FjaGVfY3JlYXRpb25faW5wdXRfdG9rZW4=",
+          "cyI6NjQsImNhY2hlX2NyZWF0aW9uIjp7ImVwaGU=",
+          "bWVyYWxfMWhfaW5wdXRfdG9rZW5zIjowfX19fQo=",
+          "CmV2ZW50OiBwaW5nCmRhdGE6IHsidHlwZSI6InA=",
+          "aW5nIn0KCmV2ZW50OiBjb250ZW50X2Jsb2NrX3M=",
+          "dGFydApkYXRhOiB7InR5cGUiOiJjb250ZW50X2I=",
+          "bG9ja19zdGFydCIsImluZGV4IjowLCJjb250ZW4=",
+          "dF9ibG9jayI6eyJ0eXBlIjoidGV4dCIsInRleHQ=",
+          "IjoiIn19CgpldmVudDogY29udGVudF9ibG9ja18=",
+          "ZGVsdGEKZGF0YTogeyJ0eXBlIjoiY29udGVudF8=",
+          "YmxvY2tfZGVsdGEiLCJpbmRleCI6MCwiZGVsdGE=",
+          "Ijp7InR5cGUiOiJ0ZXh0X2RlbHRhIiwidGV4dCI=",
+          "OiJPbmUgZiJ9fQoKZXZlbnQ6IGNvbnRlbnRfYmw=",
+          "b2NrX2RlbHRhCmRhdGE6IHsidHlwZSI6ImNvbnQ=",
+          "ZW50X2Jsb2NrX2RlbHRhIiwiaW5kZXgiOjAsImQ=",
+          "ZWx0YSI6eyJ0eXBlIjoidGV4dF9kZWx0YSIsInQ=",
+          "ZXh0IjoiaWxlLiJ9fQoKZXZlbnQ6IGNvbnRlbnQ=",
+          "X2Jsb2NrX3N0b3AKZGF0YTogeyJ0eXBlIjoiY28=",
+          "bnRlbnRfYmxvY2tfc3RvcCIsImluZGV4IjowfQo=",
+          "CmV2ZW50OiBtZXNzYWdlX2RlbHRhCmRhdGE6IHs=",
+          "InR5cGUiOiJtZXNzYWdlX2RlbHRhIiwiZGVsdGE=",
+          "Ijp7InN0b3BfcmVhc29uIjoiZW5kX3R1cm4iLCI=",
+          "c3RvcF9zZXF1ZW5jZSI6bnVsbH0sInVzYWdlIjo=",
+          "eyJvdXRwdXRfdG9rZW5zIjo0Mn19CgpldmVudDo=",
+          "IG1lc3NhZ2Vfc3RvcApkYXRhOiB7InR5cGUiOiI=",
+          "bWVzc2FnZV9zdG9wIn0KCg=="
+        ]
+      },
+      "events": [
+        {
+          "type": "start"
+        },
+        {
+          "type": "text_start",
+          "contentIndex": 0
+        },
+        {
+          "type": "text_delta",
+          "contentIndex": 0,
+          "delta": "One f"
+        },
+        {
+          "type": "text_delta",
+          "contentIndex": 0,
+          "delta": "ile."
+        },
+        {
+          "type": "text_end",
+          "contentIndex": 0,
+          "content": "One file."
+        },
+        {
+          "type": "done",
+          "reason": "stop",
+          "message": {
+            "role": "assistant",
+            "content": [
+              {
+                "type": "text",
+                "text": "One file."
+              }
+            ],
+            "api": "anthropic-messages",
+            "provider": "github-copilot",
+            "model": "claude-sonnet-4-5",
+            "usage": {
+              "input": 1200,
+              "output": 42,
+              "cacheRead": 800,
+              "cacheWrite": 64,
+              "totalTokens": 2106,
+              "cost": {
+                "input": 0.0036,
+                "output": 0.00063,
+                "cacheRead": 0.00023999999999999998,
+                "cacheWrite": 0.00024,
+                "total": 0.00471,
+                "totalFromProvider": false
+              },
+              "cacheWrite1h": 0
+            },
+            "stopReason": "stop",
+            "timestamp": 1767225600000,
+            "responseId": "msg_golden",
+            "rawStopReason": "end_turn"
+          }
+        }
+      ]
+    },
+    {
       "name": "anthropic-tool-schema-dialect",
       "model": {
         "id": "claude-sonnet-4-5",

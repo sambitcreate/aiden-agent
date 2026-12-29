@@ -16,6 +16,7 @@ pub const CODEX_PROVIDER_STATUS_CHANGED_CHANNEL: &str = "providers:auth:status-c
 
 /// `PI_DEFAULT_MODEL_PER_PROVIDER` (Pi 1.8.0 `defaultModelPerProvider`). Never routes by price.
 /// One table, kept in aiden-pi-ai next to the pinned catalog it must agree with.
+use aiden_pi_ai::catalog::PROVIDERS_WITHOUT_TRANSPORT;
 pub use aiden_pi_ai::catalog::{PI_DEFAULT_MODEL_PER_PROVIDER, pi_default_model_for};
 
 /// `providerDisplayLabel`: stable product copy for unclear upstream names.
@@ -228,12 +229,12 @@ pub fn with_registry_models(mut record: Provider, models: &[aiden_pi_ai::types::
     record
 }
 
-/// `providerRegistry.builtinProviders()` (minus Codex, whose subscription sign-in has its own UI)
-/// as renderer records. `has_key` answers whether that provider's credential is available.
+/// `providerRegistry.builtinProviders()` (minus Codex, whose subscription sign-in has its own UI,
+/// and the providers this app has no transport for) as renderer records. `has_key` answers whether that provider's credential is available.
 pub fn builtin_provider_records(has_key: &dyn Fn(&str) -> bool) -> Vec<Provider> {
     registered_builtin_provider_ids()
         .into_iter()
-        .filter(|id| *id != OPENAI_CODEX_PROVIDER_ID)
+        .filter(|id| *id != OPENAI_CODEX_PROVIDER_ID && !PROVIDERS_WITHOUT_TRANSPORT.contains(id))
         .filter_map(registered_builtin_provider)
         .map(|provider| builtin_provider_record(provider, has_key(provider.id)))
         .collect()

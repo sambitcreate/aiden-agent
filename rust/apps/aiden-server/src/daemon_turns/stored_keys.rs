@@ -1,14 +1,19 @@
 //! The server's own keys in the process's secret registry, so that command output, provider errors
-//! and `serve.log` never show one: saved provider credentials (`auth.json`), keys in `models.json`,
-//! and provider and web search keys from the environment.
+//! and `serve.log` never show one: saved provider credentials (`auth.json`), keys and header
+//! secrets in `models.json`, and provider and web search keys from the environment.
 
+use std::collections::BTreeMap;
 use std::path::Path;
 
 use aiden_core::EnvSnapshot;
 use aiden_json::{Object, Value};
+use aiden_mcp::secret_groups::extract_header_secrets;
 use aiden_pi_ai::catalog_generated::BUILTIN_PROVIDERS;
 use aiden_pi_ai::env_api_keys::api_key_env_vars;
 use aiden_secrets::stored_secrets::{credential_secrets, remember_stored_secrets, retain_stored_secrets};
+
+use super::config_value::variables;
+use super::request_headers::{ConfiguredHeaders, all_written};
 
 fn is_provider_api_key_env(name: &str) -> bool {
     BUILTIN_PROVIDERS.iter().any(|p| api_key_env_vars(p.id).is_some_and(|vars| vars.contains(&name)))
@@ -40,14 +45,53 @@ pub(super) fn remember_filled_in_key(file: &Path, id: &str, configured: &str, ke
     remember_stored_secrets(file, &format!("{id}{FILLED_IN}"), configured, [key]);
 }
 
-/// Mask the `apiKey` values of `models.json`; `providers` is its provider map.
-pub(super) fn remember_configured_keys(file: &Path, providers: Option<&Object>) {
-    let key_of = |id: &str| providers?.get(id.strip_suffix(FILLED_IN).unwrap_or(id))?.get("apiKey")?.as_str();
-    retain_stored_secrets(file, key_of);
-    for id in providers.into_iter().flatten().map(|(id, _)| id) {
-        if let Some(key) = key_of(id) {
-            remember_stored_secrets(file, id, key, [key]);
+/// The entry of one header; `whose` is the model it belongs to, or empty for the whole provider.
+fn header_entry(provider_id: &str, whose: &str, name: &str) -> String {
+    format!("{provider_id}#header:{whose}:{name}")
+}
+
+/// What to mask of a header sent as `value`: a value under a name that says it is a secret, the
+/// credential behind its scheme, and whatever came from an environment variable.
+fn header_secrets(name: &str, written: &str, value: &str) -> Vec<String> {
+    let mut secrets = extract_header_secrets(&BTreeMap::from([(name.to_owned(), value.to_owned())]));
+    if !variables(written).is_empty() {
+        secrets.push(value.to_owned());
+        secrets.extend(value.split_whitespace().skip(1).map(str::to_owned));
+    }
+    secrets
+}
+
+/// Mask the values that the `configured` headers were `sent` with.
+pub(super) fn remember_filled_in_headers(
+    file: &Path,
+    provider_id: &str,
+    configured: &ConfiguredHeaders,
+    sent: &[(String, String)],
+) {
+    for ((name, written), (_, value)) in configured.values().iter().zip(sent) {
+        let entry = format!("{}{FILLED_IN}", header_entry(provider_id, configured.whose(), name));
+        remember_stored_secrets(file, &entry, written, header_secrets(name, written, value));
+    }
+}
+
+/// Mask the `apiKey` and header values of `models.json`; `providers` is its provider map.
+pub(super) fn remember_configured_secrets(file: &Path, providers: Option<&Object>) {
+    let mut written = BTreeMap::new();
+    for (id, settings) in providers.into_iter().flatten() {
+        let Some(settings) = settings.as_object() else { continue };
+        if let Some(key) = settings.get("apiKey").and_then(Value::as_str) {
+            written.insert(id.to_string(), (key.to_owned(), vec![key.to_owned()]));
         }
+        for (whose, name, value) in all_written(settings) {
+            let secrets = extract_header_secrets(&BTreeMap::from([(name.clone(), value.clone())]));
+            written.insert(header_entry(id, &whose, &name), (value, secrets));
+        }
+    }
+    retain_stored_secrets(file, |entry| {
+        written.get(entry.strip_suffix(FILLED_IN).unwrap_or(entry)).map(|(value, _)| value.as_str())
+    });
+    for (entry, (value, secrets)) in written {
+        remember_stored_secrets(file, &entry, &value, secrets);
     }
 }
 
