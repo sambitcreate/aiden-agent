@@ -468,3 +468,18 @@ fn adapt_subagent_run_snapshot_v2_to_v1_validates_once_and_returns_fresh_array_c
         source.projection_notices.as_ref().unwrap().as_ptr()
     );
 }
+
+/// A model's id is text (`safeText(value.modelId, 160)`, renderer/shared/subagent-runs.ts:441), not one
+/// of Aiden's own ids: every OpenRouter model has a slash in its own.
+#[test]
+fn a_helper_on_an_openrouter_model_has_a_valid_record() {
+    for state in ["running", "completed"] {
+        for id in ["google/gemini-2.5-flash", "deepseek/deepseek-chat-v3.1:free", "@cf/meta/llama-3.1-8b-instruct"] {
+            let record = merge(v2(state), json!({ "modelId": id }));
+            assert!(parse_subagent_run_snapshot_v2(&record).is_some(), "{state} {id}");
+        }
+    }
+    for id in ["", " ", "two\nlines", "model api_key=abcdefghijklmnop"] {
+        assert!(parse_subagent_run_snapshot_v2(&merge(v2("running"), json!({ "modelId": id }))).is_none(), "{id:?}");
+    }
+}
