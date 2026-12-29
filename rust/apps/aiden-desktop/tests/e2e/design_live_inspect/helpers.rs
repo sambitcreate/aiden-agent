@@ -4,7 +4,7 @@
 use std::path::Path;
 use std::time::Duration;
 
-use aiden_e2e::{AppHarness, Node, Stopwatch};
+use aiden_e2e::{AppHarness, Node, RealWait, Stopwatch};
 use aiden_feature_design_mode::inspect::{INSPECT_OUTLINE_KEY, INSPECT_POPOVER_KEY, inspect_row_value_key};
 use rune::Mods;
 use serde_json::{Value, json};
@@ -34,10 +34,9 @@ pub(crate) fn launch_live_with(seed: impl FnOnce(&Path)) -> AppHarness {
 
 /// `page.waitForTimeout`, with the app running.
 pub(crate) fn run_for(app: &mut AppHarness, ms: u64) {
-    let watch = Stopwatch::start();
+    let mut watch = RealWait::start();
     while !watch.passed(Duration::from_millis(ms)) {
-        app.pump();
-        aiden_e2e::pause(Duration::from_millis(20));
+        watch.round(app);
     }
 }
 

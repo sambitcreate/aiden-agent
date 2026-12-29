@@ -16,5 +16,6 @@ pub mod ipc;
 pub mod live_feedback;
 pub mod page_text;
 pub mod present;
+pub mod save_notice;
 pub mod text_editing;
 pub mod tweaks;

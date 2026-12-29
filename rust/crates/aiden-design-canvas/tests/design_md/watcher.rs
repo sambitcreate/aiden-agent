@@ -328,11 +328,13 @@ async fn settle() {
 }
 
 async fn until(mut cond: impl FnMut() -> bool) {
-    for _ in 0..2000 {
+    // The folders are read on other threads, which takes real time: count that, not turns.
+    let since = tokio::time::Instant::now();
+    while since.elapsed() < std::time::Duration::from_secs(10) {
         if cond() {
             return;
         }
-        tokio::task::yield_now().await;
+        tokio::time::sleep(std::time::Duration::from_millis(1)).await;
     }
     panic!("timed out waiting for condition");
 }

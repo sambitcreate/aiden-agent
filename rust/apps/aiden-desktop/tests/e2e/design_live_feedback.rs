@@ -8,8 +8,10 @@
 //!
 //! Deviations: screenshots are not taken, and the axe audits are `audit_names`.
 
+use std::time::Duration;
+
 use aiden_design_core::design_app::DesignAppPhase;
-use aiden_e2e::{AppHarness, Node, ScriptedCall, ToolScenario};
+use aiden_e2e::{AppHarness, Node, RealWait, ScriptedCall, ToolScenario};
 use aiden_feature_composer::COMPOSER_INPUT_KEY;
 use aiden_feature_design_mode::frame_helpers::app_frame_error_card::ERROR_CARD_MESSAGE_KEY;
 use aiden_feature_design_mode::panels::element_chips::ELEMENT_CHIPS_LIST_KEY;
@@ -90,6 +92,23 @@ fn dots(app: &AppHarness) -> usize {
     elements.iter().filter(|e| !e.exiting && e.key.as_deref().is_some_and(|k| k.ends_with("-updated-dot"))).count()
 }
 
+/// Waits for a save's toast; a timeout says which toasts were shown instead.
+#[track_caller]
+fn wait_save_toast(app: &mut AppHarness, seconds: u64, text: &str) {
+    let mut said = std::collections::BTreeSet::new();
+    let mut watch = RealWait::start();
+    while !toast_with(app, text) {
+        let shown = app.state().design_pane.shell.toasts.titles();
+        said.extend(shown);
+        assert!(
+            !watch.passed(Duration::from_secs(seconds)),
+            "no toast says {text:?} after {seconds} s; {} dots; said: {said:?}",
+            dots(app),
+        );
+        watch.round(app);
+    }
+}
+
 /// Holds the window "unfocused" for the dots' clear, so they stay until let go.
 fn hold_dots(app: &mut AppHarness, held: bool) {
     app.h.update(move |s, _| s.design_pane.set_window_focused(!held));
@@ -151,7 +170,7 @@ fn save_toasts() {
         })
         .expect("enqueue the scenario");
     app.send(prompt);
-    poll_until(&mut app, 45, "the save's toast", |a| toast_with(a, "App.tsx saved · 2 frames updated"));
+    wait_save_toast(&mut app, 45, "App.tsx saved · 2 frames updated");
     app.click_button("Show");
     poll_until(&mut app, 60, "the turn to end", |a| scenario.state().completed && a.state().turns.live.is_empty());
     assert_eq!(scenario.state().error, None);
@@ -174,7 +193,7 @@ fn save_toasts() {
 
     // B. The person's own save: both frames load the stylesheet, and the toast names no file.
     edit_file(&app, "src/pricing.css", |css| format!("{css}\n#site-footer {{ color: #3b6cf6; }}\n"));
-    poll_until(&mut app, 10, "the person's toast", |a| toast_with(a, "Updated 2 frames"));
+    wait_save_toast(&mut app, 10, "Updated 2 frames");
     assert!(!toast_with(&app, ".css"));
     clear_toasts(&mut app);
 
@@ -221,7 +240,11 @@ fn thrown_error() {
     // K. The card passes the audit.
     assert_eq!(audit_names(&app, "app-frame-error-card"), Vec::<String>::new());
 
-    // canvas_read lists the error, with the data note.
+    // canvas_read lists the error, with the data note. The canvas tells main of an error 250 ms after
+    // it shows it (APP_FRAME_ERROR_REPORT_MS in main's app-node.tsx); a scripted turn can be faster.
+    poll_until(&mut app, 10, "the canvas to report the error", |a| {
+        a.state().design_pane.shell.app_nodes.get(&probe).is_some_and(|node| node.reported_error().is_some())
+    });
     let read = canvas_read(&mut app, "Feedback test: read the canvas with the error.");
     for text in ["Probe render failed", &source, "aboutErrors"] {
         assert!(read.contains(text), "{text} in {read}");

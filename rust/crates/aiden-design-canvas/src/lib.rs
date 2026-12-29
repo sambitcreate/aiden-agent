@@ -9,3 +9,4 @@ pub mod canvas_store;
 pub mod canvas_tools;
 pub mod components;
 pub mod design_md;
+mod status_outbox;
