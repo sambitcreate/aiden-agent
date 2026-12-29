@@ -1,5 +1,8 @@
 //! Shortening a conversation: the summary that takes the place of its older entries.
 
+use aiden_agent_runtime::media::limits::classify_media_rejection;
+use aiden_agent_runtime::media::{PICTURES_REFUSED, newest_images_never_went_through};
+
 use super::*;
 
 /// What a summary reads as in the conversation (pi-durable `compaction.js:13-14`).
@@ -102,6 +105,23 @@ impl DurableConversation {
         let _ = self.inner.notifier.send(());
     }
 
+    /// Gives `failed` the person's words when the provider refused the pictures they just sent: those are
+    /// never cut (see [`super::trim_request_images`]), so only the person can make them fewer.
+    pub(super) fn name_refused_pictures(&self, failed: &mut AssistantMessage) -> Result<(), DurableError> {
+        if classify_media_rejection(failed).is_some() {
+            let entries = self.context(None)?.entries;
+            if newest_images_never_went_through(entries.iter().flat_map(|entry| &entry.model).filter_map(media_turn)) {
+                failed.error_message = Some(PICTURES_REFUSED.to_owned());
+            }
+        }
+        Ok(())
+    }
+
+    /// The model the conversation answers with.
+    pub(crate) fn model(&self) -> Option<DurableModelRef> {
+        lock(&self.inner.agent).model.clone()
+    }
+
     /// The turn ends without an answer, and the chat says why.
     pub(super) fn fail_turn(&self, error: String) -> Result<TurnEnd, DurableError> {
         let message = json!({
@@ -121,17 +141,18 @@ impl DurableConversation {
         }
     }
 
-    /// Ask the model's side whether the request that ended with `refused` can go again, shorter. If it
-    /// can, what it had written so far is saved and the turn goes back to before its request.
-    pub(super) async fn recover_overflow(
+    /// Ask the model's side whether the request that ended with `failed` can go again, shorter or later.
+    /// If it can, what it had written so far is saved and the turn goes back to before its request.
+    pub(super) async fn recover(
         &self,
-        refused: &AssistantMessage,
+        failed: &AssistantMessage,
+        before: ModelFailures,
         signal: &BotSignal,
     ) -> Result<Option<Result<bool, String>>, DurableError> {
         let recovered = tokio::select! {
             biased;
             () = signal.cancelled() => None,
-            recovered = self.inner.models.recover_overflow(self.clone(), refused.clone(), signal.clone()) => {
+            recovered = self.inner.models.recover(self.clone(), failed.clone(), before, signal.clone()) => {
                 (!signal.aborted()).then_some(recovered)
             }
         };

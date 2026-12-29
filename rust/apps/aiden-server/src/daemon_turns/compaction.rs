@@ -24,8 +24,8 @@ use aiden_shared::provider_failure::provider_error_log_label;
 
 use super::summary::{CompactionInput, compact_without_memory_facts};
 use super::{
-    CanonicalDirectoryIdentity, CliAuthorityCheck, CliModelRuntime, CliWorkspace, DaemonChats, DaemonGenerationRun,
-    OneShotTurn, TurnEvent, WorkspaceAccess, WrittenCompaction, access_for, access_for_workspace,
+    CanonicalDirectoryIdentity, CliAuthorityCheck, CliModelRuntime, CliWorkspace, DaemonBotTurn, DaemonChats,
+    DaemonGenerationRun, OneShotTurn, TurnEvent, WorkspaceAccess, WrittenCompaction, access_for, access_for_workspace,
     assert_canonical_directory_identity, bridge_cancel_to_signal, lock,
 };
 
@@ -73,6 +73,8 @@ pub(super) struct TurnCompaction<'a, F> {
     pub(super) workspace_root: Option<&'a Path>,
     pub(super) pinned_workspace: Option<&'a CanonicalDirectoryIdentity>,
     pub(super) has_workspace_access: bool,
+    /// The Bot of an old Bot chat. Its access and its memory are its own, not the workspace's.
+    pub(super) bot: Option<&'a DaemonBotTurn>,
     pub(super) hooks: Option<&'a SurfaceHooks>,
     pub(super) report_hooks: &'a HookLinesReporter,
     pub(super) thinking_level: Option<&'a str>,
@@ -188,8 +190,11 @@ impl DaemonChats {
     ) -> Result<bool, String> {
         let TurnCompaction { stream_id, chat_id, run, session, model, .. } = *turn;
         let Some((preparation, tail_shortened)) = plan(branch, settings, model) else { return Ok(false) };
+        if let Some(bot) = turn.bot {
+            (bot.revalidate_before_effect)().await?;
+        }
         let told = lock(&self.memory_facts_told).get(chat_id).cloned().unwrap_or_default();
-        let approved = self.approved_memory_facts(turn.workspace_root);
+        let approved = self.approved_memory_facts(turn.workspace_root.filter(|_| turn.bot.is_none()));
         // Repeating a request that was too large would only fail again.
         let prefix = (reason == CompactionReason::Threshold)
             .then(|| lock(&self.session_prefixes).get(chat_id).cloned())
@@ -257,7 +262,9 @@ impl DaemonChats {
                     .map_err(|e| e.0)?;
                 lock(&self.session_prefixes).remove(chat_id);
                 // The chat's next SessionStart hook is told that its history was compacted.
-                mark_workspace_chat_compacted(chat_id);
+                if turn.bot.is_none() {
+                    mark_workspace_chat_compacted(chat_id);
+                }
                 let kept = turn.session.branch().await.map_err(|e| e.0)?;
                 let written = WrittenCompaction {
                     summary: summary.text,
@@ -295,7 +302,8 @@ impl DaemonChats {
         let pinned = turn.pinned_workspace.cloned();
         let (workspace_id, folder) = (turn.workspace.id.clone(), turn.workspace.folder_path.clone());
         let state_dir = self.state_dir.clone();
-        let has_workspace_access = turn.has_workspace_access;
+        // A Bot's turn is stopped when its access ends, which this asks first.
+        let has_workspace_access = turn.has_workspace_access && turn.bot.is_none();
         Arc::new(move || {
             if run.stop_requested() {
                 return Err("Compaction cancelled.".to_owned());

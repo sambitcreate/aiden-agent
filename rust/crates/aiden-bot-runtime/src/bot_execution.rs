@@ -22,6 +22,7 @@ use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
+use aiden_agent_runtime::retry::RetryPolicy;
 use aiden_bots::routine_models::{
     BotCostApprovalFacts, BotExecutionClaim, BotExecutionModelChoice, BotProviderResponseFacts,
     BotProviderResponseSlot, BotRoutineClaimInput, SpendingDispatchInput as BotSpendingDispatchInput,
@@ -51,9 +52,10 @@ use crate::bot_session_service::{
 use crate::durable_harness::{
     ASSISTANT_ENTRY_KIND, DurableConversation, DurableExtension, DurableModelProvider, DurableModelRef,
     DurableModelRequest, DurablePartialSink, DurableRegistry, DurableTool, DurableToolExecute, EntryScanOrder,
-    WeakDurableRegistry, WeakToolExecute,
+    ModelFailures, WeakDurableRegistry, WeakToolExecute,
 };
 use crate::error::{BotSignal, HARNESS_CLOSING, random_uuid};
+use crate::pi_session::{COMPACTION_TASK, GENERATION_TASK};
 
 use empty_claim::empty_claim;
 use error_summary::BotProviderErrorSettingsSection;
@@ -224,6 +226,9 @@ pub struct BotExecutionDoc {
     /// Those of them that went again after the provider had refused them as too long.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub overflow_rounds: Vec<usize>,
+    /// The requests that went again after a passing failure, once for each time.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub retried_rounds: Vec<usize>,
 }
 
 /// Version-2 SQLite memo envelope for a provider response (SQLite is an untrusted hint;
@@ -1538,14 +1543,6 @@ pub fn usage_with_cost(total_usd: f64) -> Usage {
 // Execution service configuration
 // ---------------------------------------------------------------------------
 
-/// Retry configuration surface (matching the TS session settings).
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
-pub struct BotExecutionRetryConfig {
-    pub enabled: bool,
-    pub max_retries: u32,
-    pub base_delay_ms: u64,
-}
-
 /// Callback invoked when a turn blocks on unknown cost, images, or unavailable setup.
 pub type BotExecutionBlockedCallback = Arc<
     dyn Fn(
@@ -1575,7 +1572,8 @@ pub struct BotExecutionServiceOptions {
     pub hooks: BotSessionServiceHooks,
     pub execution: Arc<dyn BotExecutionPort>,
     pub compaction: BotExecutionCompactionConfig,
-    pub retry: Option<BotExecutionRetryConfig>,
+    /// How a request that failed for a passing reason goes again (`HarnessSettings.retry`).
+    pub retry: Option<RetryPolicy>,
     pub execution_blocked: Option<BotExecutionBlockedCallback>,
     pub provider_error: Option<BotExecutionProviderErrorCallback>,
     pub on_background_compaction_enter: Option<BotExecutionBackgroundCompactionEnter>,
@@ -1663,6 +1661,8 @@ struct ActiveRun {
     helpers: Mutex<Vec<BotExecutionRuntimeV2>>,
     helper_kinds: Mutex<HashSet<String>>,
     released: AtomicBool,
+    /// See [`ExecutionInner::ended_deferred`].
+    ended_deferred: AtomicBool,
 }
 
 impl ActiveRun {
@@ -1727,7 +1727,7 @@ fn strip_message_timestamps(messages: &[Value]) -> Vec<Value> {
         .collect()
 }
 
-fn assistant_text(message: &AssistantMessage) -> String {
+pub(crate) fn assistant_text(message: &AssistantMessage) -> String {
     message
         .content
         .iter()
@@ -1743,7 +1743,7 @@ fn assistant_text(message: &AssistantMessage) -> String {
 struct ExecutionInner {
     port: Arc<dyn BotExecutionPort>,
     compaction: BotExecutionCompactionConfig,
-    _retry: BotExecutionRetryConfig,
+    retry: Option<RetryPolicy>,
     execution_blocked: Option<BotExecutionBlockedCallback>,
     provider_error: Option<BotExecutionProviderErrorCallback>,
     on_background_compaction_enter: Option<BotExecutionBackgroundCompactionEnter>,
@@ -1933,6 +1933,7 @@ impl ExecutionInner {
             helpers: Mutex::new(Vec::new()),
             helper_kinds: Mutex::new(HashSet::new()),
             released: AtomicBool::new(false),
+            ended_deferred: AtomicBool::new(false),
         });
         if let Some(existing) = self.active_run(bot_id) {
             existing.release();
@@ -2243,9 +2244,10 @@ impl ExecutionInner {
         Ok(StreamOutcome { message, dispatch_id: dispatch_id.to_owned(), memo_key })
     }
 
-    /// [`Self::report_provider_error`], unless the turn first tries a shorter conversation.
+    /// [`Self::report_provider_error`], unless the request may go again.
     fn report_answered_error(&self, env: &OpEnv, message: &AssistantMessage) {
-        if env.kind != "pi.generation" || !self.may_recover(message) {
+        let goes_again = matches!(env.kind.as_str(), GENERATION_TASK | COMPACTION_TASK) && self.may_recover(message);
+        if !goes_again {
             self.report_provider_error(&env.bot_id, &env.claim, message);
         }
     }
@@ -2386,7 +2388,7 @@ impl ExecutionInner {
             if let Some(after) = &env.runtime.after_dispatch {
                 settle_dispatch(after, dispatch_id, &message, BotResponseOrigin::DeferredOrUnknown).await?;
             }
-            self.report_answered_error(env, &message);
+            self.report_provider_error(&env.bot_id, &env.claim, &message);
         }
         Ok(StreamOutcome { message, dispatch_id: dispatch_id.to_owned(), memo_key })
     }
@@ -3790,7 +3792,7 @@ impl DurableModelProvider for ExecutionModelProvider {
         let _base = Arc::clone(&self.base);
         Box::pin(async move {
             let message = inner.run_generation(&bot_id, request, signal, partial).await?;
-            if !inner.may_recover(&message) {
+            if !inner.may_recover(&message) || inner.ended_deferred(&bot_id) {
                 inner.report_reply(&bot_id, &message).await;
             }
             Ok(message)
@@ -3802,18 +3804,25 @@ impl DurableModelProvider for ExecutionModelProvider {
         Box::pin(async move { inner.make_room(&bot_id, &conversation, signal).await })
     }
 
-    fn recover_overflow(
+    fn recover(
         &self,
         conversation: DurableConversation,
-        refused: AssistantMessage,
+        failed: AssistantMessage,
+        before: ModelFailures,
         signal: BotSignal,
     ) -> BoxFuture<Result<bool, String>> {
         let (inner, bot_id) = (Arc::clone(&self.inner), self.bot_id.clone());
-        Box::pin(async move { inner.recover_overflow(&bot_id, &conversation, &refused, signal).await })
+        Box::pin(async move { inner.recover(&bot_id, &conversation, &failed, before, signal).await })
     }
 }
 
 impl ExecutionInner {
+    /// Whether the turn's request ended as a job the provider took on and failed later. Its cost is
+    /// settled apart, so it is never sent again (`settledTerminal`, bot-execution.ts:1091-1097).
+    fn ended_deferred(&self, bot_id: &str) -> bool {
+        self.active_run(bot_id).is_some_and(|run| run.ended_deferred.load(Ordering::SeqCst))
+    }
+
     /// Before the answer is saved: whoever waits for it reads it as soon as the run is done.
     async fn report_reply(&self, bot_id: &str, message: &AssistantMessage) {
         let Some(run) = self.active_run(bot_id) else { return };
@@ -3843,7 +3852,9 @@ impl ExecutionInner {
         self.wrap_registry_tools(bot_id);
         let messages = request.messages.clone();
         let index = self.generation_round(&conversation, run.start_entry_id);
-        let sent_again = read_bot_execution_doc(&conversation, &run.task_id)?.overflow_rounds.contains(&index);
+        let doc = read_bot_execution_doc(&conversation, &run.task_id)?;
+        let sent_before =
+            doc.overflow_rounds.iter().chain(&doc.retried_rounds).filter(|round| **round == index).count();
         let context = StreamContext {
             system_prompt: request.system_prompt.clone().filter(|prompt| !prompt.is_empty()),
             tools: self.tool_declarations(bot_id, &tool_names),
@@ -3851,9 +3862,7 @@ impl ExecutionInner {
         };
         let mut env =
             self.env_for(&run, &conversation, run.runtime.clone(), "pi.generation", "stream", tool_names.clone());
-        if sent_again {
-            env.attempt = 2;
-        }
+        env.attempt = u32::try_from(sent_before).unwrap_or(u32::MAX).saturating_add(1);
         let handle = Arc::new(BotExecutionRuntimeHandle::new(
             Arc::clone(self),
             run.bot_id.clone(),
@@ -3938,7 +3947,11 @@ impl ExecutionInner {
                 }
             };
             match deferred_operation.await {
-                Ok(outcome) => Ok(outcome.message),
+                Ok(outcome) => {
+                    let failed = matches!(outcome.message.stop_reason, StopReason::Error | StopReason::Aborted);
+                    run.ended_deferred.store(failed, Ordering::SeqCst);
+                    Ok(outcome.message)
+                }
                 Err(error) => self.finish_op_error(&run, &conversation, error).await,
             }
         } else {
@@ -4031,7 +4044,7 @@ pub fn create_bot_execution_service(options: BotExecutionServiceOptions) -> Resu
     let inner = Arc::new(ExecutionInner {
         port: execution,
         compaction,
-        _retry: retry.unwrap_or_default(),
+        retry,
         execution_blocked,
         provider_error,
         on_background_compaction_enter,

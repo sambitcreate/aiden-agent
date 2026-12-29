@@ -984,7 +984,7 @@
         "reason": "main c4eed4f557 (#1147) replaced this rule: the person's images and every tool result's images now share one budget. The replacement case runs as all_inline_images_share_one_rolling_budget_with_distinct_notes. Temporary: remove this exclusion when origin/main is merged and its replacement case is in the TypeScript."
       }
     ],
-    "reason": "3 of this checkout's 4 cases run against the Rust code; main's replacement for the fourth and its two learned-limit cases run beside them.",
+    "reason": "3 of this checkout's 4 cases run against the Rust code; main's replacement for the fourth and its two learned-limit cases run beside them. On purpose not as main: the pictures of the person's newest message are never cut before it is answered (ELECTRON-DEFECTS.md, P0-BOT-SERVE-AND-RETRY row C8).",
     "portedAgainst": {
       "commit": "2e21b8587",
       "sha256": "ca52239c58408a61fc7a3942fc41bf5dca0eca46e8f276b19aa41b063f3b675e"
