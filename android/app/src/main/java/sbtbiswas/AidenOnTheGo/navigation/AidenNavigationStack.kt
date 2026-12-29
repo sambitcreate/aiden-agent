@@ -46,6 +46,11 @@ sealed class AidenScreen {
     data class Settings(val page: AidenSettingsPage = AidenSettingsPage.ROOT) : AidenScreen()
     data object Installations : AidenScreen()
     data object PairDesktop : AidenScreen()
+    data object Search : AidenScreen()
+    data object Machines : AidenScreen()
+    data class MachineDetail(val instanceId: String) : AidenScreen()
+    data object ScheduledTasks : AidenScreen()
+    data object CatchUpFinished : AidenScreen()
 
     /**
      * Stable identity for saved per-entry UI state. Voice start is a one-shot
@@ -75,6 +80,11 @@ sealed class AidenScreen {
             is Settings -> if (screen.page == AidenSettingsPage.ROOT) "settings" else "settings$SEPARATOR${screen.page.token}"
             Installations -> "installations"
             PairDesktop -> "pair"
+            Search -> "search"
+            Machines -> "machines"
+            is MachineDetail -> "machine$SEPARATOR${screen.instanceId}"
+            ScheduledTasks -> "scheduled"
+            CatchUpFinished -> "catch-up-finished"
         }
 
         fun decode(token: String): AidenScreen? {
@@ -85,8 +95,12 @@ sealed class AidenScreen {
                 kind == "bot-new" -> BotEditor(null)
                 kind == "usage" && id.isEmpty() -> Usage
                 kind == "settings" && id.isEmpty() -> Settings()
-                kind == "installations" -> Installations
-                kind == "pair" -> PairDesktop
+                kind == "installations" && id.isEmpty() -> Installations
+                kind == "pair" && id.isEmpty() -> PairDesktop
+                kind == "search" && id.isEmpty() -> Search
+                kind == "machines" && id.isEmpty() -> Machines
+                kind == "scheduled" && id.isEmpty() -> ScheduledTasks
+                kind == "catch-up-finished" && id.isEmpty() -> CatchUpFinished
                 id.isEmpty() -> null
                 kind == "chat" -> ChatDetail(id)
                 kind == "bot" -> BotProfile(id)
@@ -101,6 +115,7 @@ sealed class AidenScreen {
                 kind == "files" -> WorkspaceFiles(id)
                 kind == "artifacts" -> WorkspaceArtifacts(id)
                 kind == "git" -> WorkspaceGit(id)
+                kind == "machine" -> MachineDetail(id)
                 kind == "settings" -> AidenSettingsPage.fromToken(id)?.let(::Settings)
                 else -> null
             }

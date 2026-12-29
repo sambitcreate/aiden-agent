@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- iOS v3 unified shell (features/shell/AidenAppShellV3Screen.kt) -->
+    <string name="shell_v3_open_menu">Open menu</string>
+    <string name="shell_v3_error_create_chat">Aiden couldn’t start a chat on %1$s.</string>
+    <string name="shell_v3_error_no_workspace">Add a workspace on %1$s before starting a chat.</string>
+    <string name="shell_v3_error_computer_unavailable">Connect to %1$s to start a chat.</string>
+    <string name="shell_v3_rename_failed">Aiden couldn’t rename that chat.</string>
+    <string name="shell_v3_worktree_unavailable">New worktrees start from a workspace on your computer.</string>
+    <string name="shell_v3_delete_bot_title">Delete %1$s?</string>
+    <string name="shell_v3_delete_bot_body">This permanently erases %1$s’s chat, memory, instructions, routines, files, and photo. This can’t be undone.</string>
+    <string name="shell_v3_delete_bot_confirm">Delete Bot</string>
+</resources>

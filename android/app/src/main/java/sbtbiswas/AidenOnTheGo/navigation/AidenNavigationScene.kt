@@ -54,7 +54,8 @@ val AidenScreen.chatId: String?
 fun AidenScreen.supportsSplitView(): Boolean = when (this) {
     AidenScreen.ProductShell,
     is AidenScreen.BotEditor,
-    AidenScreen.PairDesktop -> false
+    AidenScreen.PairDesktop,
+    AidenScreen.Search -> false
     is AidenScreen.ChatDetail,
     is AidenScreen.BotChat,
     is AidenScreen.BotProfile,
@@ -69,6 +70,10 @@ fun AidenScreen.supportsSplitView(): Boolean = when (this) {
     is AidenScreen.WorkspaceGit,
     is AidenScreen.Settings,
     AidenScreen.Installations,
+    AidenScreen.Machines,
+    is AidenScreen.MachineDetail,
+    AidenScreen.ScheduledTasks,
+    AidenScreen.CatchUpFinished,
     AidenScreen.Usage -> true
 }
 

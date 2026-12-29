@@ -5,18 +5,27 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.launch
 import sbtbiswas.AidenOnTheGo.auth.AndroidAidenSecureStore
 import sbtbiswas.AidenOnTheGo.config.AidenAppearanceMode
 import sbtbiswas.AidenOnTheGo.config.AidenAppearanceStore
 import sbtbiswas.AidenOnTheGo.config.AidenVoiceInputStore
 import sbtbiswas.AidenOnTheGo.features.demo.AidenDemoSession
+import sbtbiswas.AidenOnTheGo.features.remote.AidenHostRegistry
 import sbtbiswas.AidenOnTheGo.features.remote.AidenRemoteCoordinator
+import sbtbiswas.AidenOnTheGo.features.shell.AidenUnifiedInboxStore
 import sbtbiswas.AidenOnTheGo.features.settings.AidenApprovalSettingsController
 import sbtbiswas.AidenOnTheGo.features.settings.AidenRemoteClientApprovalSettings
 import sbtbiswas.AidenOnTheGo.features.settings.AidenRemoteClientSettings
 import sbtbiswas.AidenOnTheGo.features.settings.AidenSettingsStore
+import sbtbiswas.AidenOnTheGo.features.workspaces.AidenInboxPromptCopy
 import sbtbiswas.AidenOnTheGo.intents.AidenIntentCatalogStore
+import sbtbiswas.AidenOnTheGo.models.AidenAppNavigationV3Store
+import sbtbiswas.AidenOnTheGo.models.AidenMachinePreferencesStore
+import sbtbiswas.AidenOnTheGo.models.AidenRecentSearchesStore
+import sbtbiswas.AidenOnTheGo.models.AidenUnifiedInboxHostInput
+import sbtbiswas.AidenOnTheGo.protocol.AidenRemoteCapability
 import sbtbiswas.AidenOnTheGo.networking.AidenConnectivityNetworkAvailability
 import sbtbiswas.AidenOnTheGo.notifications.AidenRemoteLiveNotificationManager
 import sbtbiswas.AidenOnTheGo.persistence.AidenChatCache
@@ -80,6 +89,18 @@ class AidenAppContainer(
     private val settingsCache = AidenSettingsCache(File(filesDir, "settings_cache"))
     val settingsStore = AidenSettingsStore(settingsCache, scope)
     val approvalSettings = AidenApprovalSettingsController(scope)
+    val machinePreferencesStore = AidenMachinePreferencesStore(filesDir)
+    val navigationV3Store = AidenAppNavigationV3Store(filesDir)
+    val recentSearchesStore = AidenRecentSearchesStore(filesDir)
+    val hostRegistry = AidenHostRegistry(
+        installationStore = installationStore,
+        scope = scope,
+        httpClientProvider = demoSession?.let { session -> { session.httpClient } }
+    )
+    val unifiedInboxStore = AidenUnifiedInboxStore(
+        scope = scope,
+        inboxPromptCopy = AidenInboxPromptCopy.fromResources(appContext.resources)
+    )
 
     init {
         // Settings follows the active client; its cache is dropped with the pairing.
@@ -94,9 +115,47 @@ class AidenAppContainer(
                 settingsCache.retainOnly(installations.mapTo(HashSet()) { it.instanceId })
             }
         }
+        // Keep the unified Inbox fed from every paired computer's live connection.
+        scope.launch {
+            combine(hostRegistry.hostStates, machinePreferencesStore.snapshot) { hostStates, preferences ->
+                hostStates.map { host ->
+                    val saved = preferences.saved(host.instanceId)
+                    val machineName = saved?.nameOverride?.trim()?.takeIf { it.isNotEmpty() }
+                        ?: host.installation.name
+                    AidenUnifiedInboxHostInput(
+                        instanceId = host.instanceId,
+                        deviceId = host.installation.deviceId,
+                        machineName = machineName,
+                        isOnline = host.isOnline,
+                        chats = host.chats,
+                        bots = host.bots,
+                        workspaces = host.workspaces,
+                        client = hostRegistry.connection(host.instanceId)?.client,
+                        supportsPromptSnapshot = host.installation.hasNegotiatedAccess(
+                            AidenRemoteCapability.RUNS_PROMPT_SNAPSHOT
+                        ),
+                        supportsReadState = host.serverInfo?.supportsChatReadState == true,
+                        supportsTriage = host.serverInfo?.supportsChatTriage == true &&
+                            host.installation.hasNegotiatedAccess(AidenRemoteCapability.CHAT_WRITE),
+                        isBlocked = saved?.isHidden == true,
+                        installation = host.installation,
+                        server = host.serverInfo
+                    )
+                }
+            }.collect { hosts -> unifiedInboxStore.setHosts(hosts) }
+        }
+        // Every paired computer connects concurrently; a pairing change refreshes the set.
+        scope.launch {
+            installationStore.installations.collect { installations ->
+                if (installations.isNotEmpty()) hostRegistry.refreshAll()
+            }
+        }
     }
 
     internal fun close() {
+        hostRegistry.close()
+        machinePreferencesStore.close()
+        unifiedInboxStore.stopReading()
         scope.cancel()
         demoSession?.httpClient?.let { client ->
             client.dispatcher.executorService.shutdown()
