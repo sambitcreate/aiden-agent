@@ -739,6 +739,11 @@ fn complete(shared: &Shared, stream: &mut TcpStream, body: &Value) -> io::Result
             headers.push(("content-type".to_owned(), "application/json; charset=utf-8".to_owned()));
             let status = limit.status;
             drop(inner);
+            // 413 is how a provider says that the conversation is too long for its model.
+            let (message, error_type) = match status {
+                413 => ("This model's maximum context length is 32768 tokens.", "context_length_exceeded"),
+                _ => (message, error_type),
+            };
             return http::write_response(stream, status, &headers, &error_body(message, Some(error_type)));
         }
     }

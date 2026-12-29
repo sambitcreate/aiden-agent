@@ -657,7 +657,7 @@ pub struct Menu {
     pub shown_commands: Vec<CommandId>,
     /// How often the menu bar was built again for that.
     pub rebuilds: u64,
-    commands_seen_at: i64,
+    look: Look,
     /// `lastUnavailable`: the global shortcuts the system refused, with what to tell the person.
     refused: BTreeMap<CommandId, String>,
 }
@@ -708,21 +708,45 @@ impl Menu {
     }
 }
 
-/// How often the menu bar looks at what can run, at most: a reply that streams polls every frame.
-const FOLLOW_COMMANDS_MS: i64 = 250;
+/// How soon the menu bar looks again at what can run while polls crowd (a reply that streams polls
+/// every frame): soon after a look that found a change, else seldom, since a look reads the whole
+/// chat list and the open chat.
+const LOOK_AGAIN_MS: i64 = 250;
+const LOOK_SELDOM_MS: i64 = 1_000;
+
+/// Polls this far apart do not crowd: each looks, and asks for no later one.
+const QUIET_POLL_MS: i64 = 100;
+
+/// What changes the commands most: the page, and whether its reply runs.
+type Place = (aiden_shell_core::route::Route, bool);
+
+/// When the menu bar last looked at what can run.
+#[derive(Default)]
+struct Look {
+    polled_at: i64,
+    at: i64,
+    place: Option<Place>,
+    changed: bool,
+}
 
 /// `app:setMenuCommands`: enables in the menu bar what the window can run now. Another chat, page or
-/// panel changes that, and an item that is off does nothing, whatever its key.
+/// panel changes that, and an item that is off does nothing, whatever its key. An idle window is not
+/// woken for it: only a poll that puts its look off asks for a later one.
 pub(crate) fn follow_commands(s: &mut App, tx: &mut Tx) {
     let now = s.now();
-    let wait = s.menu.commands_seen_at + FOLLOW_COMMANDS_MS - now;
-    if (1..=FOLLOW_COMMANDS_MS).contains(&wait) {
+    let crowded = (0..QUIET_POLL_MS).contains(&(now - s.menu.look.polled_at));
+    s.menu.look.polled_at = now;
+    let place = (s.route().clone(), s.open_chat_busy());
+    let every = if s.menu.look.changed { LOOK_AGAIN_MS } else { LOOK_SELDOM_MS };
+    let wait = s.menu.look.at + every - now;
+    if crowded && s.menu.look.place.as_ref() == Some(&place) && (1..=every).contains(&wait) {
         s.periodic_wakes.ask(tx, "menu-commands", std::time::Duration::from_millis(wait.unsigned_abs()));
         return;
     }
-    s.menu.commands_seen_at = now;
     let commands = runnable_commands(s);
-    if commands != s.menu.shown_commands {
+    let changed = commands != s.menu.shown_commands;
+    s.menu.look = Look { polled_at: now, at: now, place: Some(place), changed };
+    if changed {
         s.menu.shown_commands = commands;
         s.menu.rebuilds += 1;
         s.menu.refresh_native(s);

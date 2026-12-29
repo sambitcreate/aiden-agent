@@ -1951,6 +1951,7 @@ impl App {
             let (settings, local) = (search_stores.settings.load().ok(), search_stores.local.load().ok());
             tools.web_search_for_turn(settings.as_ref(), local.as_ref()).1
         })));
+        drop(s.bots.runtime.services.computer_use.set(Arc::clone(&s.computer_use)));
         s.subagents.attach_chats(&s.child_chats.links, &tools, &s.stores);
         // NOTE D-remote-d: keep the computer awake while Aiden works (TS `startKeepAwake`), over
         // the host-run, usage-limit, goal, check and check-back services the window already runs.

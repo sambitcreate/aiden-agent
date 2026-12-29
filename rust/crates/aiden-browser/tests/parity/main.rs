@@ -50,5 +50,6 @@ mod favicons;
 mod generative_ui_containment;
 mod generative_ui_visual_viewer;
 mod html_snapshot_worker;
+mod page_action_checks;
 mod tab_residency;
 mod visual_viewer_document;

@@ -536,3 +536,34 @@ fn flag_off_a_failed_load_emits_nothing() {
     off.committed("tab10", &format!("{ORIGIN}/"), 500);
     assert_eq!(off.events(), []);
 }
+
+/// A page that posts without a pause loses its own oldest messages, and nothing else.
+#[test]
+fn a_page_that_floods_takes_no_event_from_the_other_pages() {
+    let window = Window::new(true);
+    let say = |event| (window.hear)(event);
+    say(DesignPageEvent::Load { tab_id: "calm".to_owned() });
+    say(DesignPageEvent::Load { tab_id: "loud".to_owned() });
+    for sent in 0..10_000 {
+        say(DesignPageEvent::Message {
+            tab_id: "loud".to_owned(),
+            origin: ORIGIN.to_owned(),
+            data: serde_json::json!(sent),
+        });
+    }
+    say(DesignPageEvent::Gone { tab_id: "calm".to_owned() });
+
+    let mut heard = Vec::new();
+    let mut messages = Vec::new();
+    for notice in window.broker.take_notices() {
+        match notice {
+            PageNotice::Load { tab_id } => heard.push(format!("load {tab_id}")),
+            PageNotice::Gone { tab_id } => heard.push(format!("gone {tab_id}")),
+            PageNotice::Message { data, .. } => messages.push(data.as_i64().unwrap()),
+            PageNotice::AppFrame(event) => panic!("unexpected {event:?}"),
+        }
+    }
+    assert_eq!(heard, ["load calm", "load loud", "gone calm"]);
+    assert!(messages.len() < 10_000, "the flood is bounded");
+    assert_eq!(messages.last(), Some(&9_999), "the newest ones are kept");
+}

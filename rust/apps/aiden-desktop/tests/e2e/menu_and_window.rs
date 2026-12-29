@@ -252,6 +252,19 @@ fn e2e_the_menu_bar_follows_what_can_run() {
     assert!(!app.state().menu.shown_commands.contains(&CommandId::ChatRename));
 }
 
+/// Another page is in the menu bar at once, however many frames are drawn just then.
+#[test]
+fn e2e_another_page_is_in_the_menu_bar_at_once() {
+    let mut app = launched();
+    app.send("Start the conversation");
+    app.wait_for_reply(aiden_e2e::E2E_ASSISTANT_RESPONSE);
+    app.advance_clock(1_000);
+    assert!(app.state().menu.shown_commands.contains(&CommandId::ChatRename));
+    app.h.update(|s, _| s.navigate(Route::Settings { section: None }));
+    app.pump();
+    assert!(!app.state().menu.shown_commands.contains(&CommandId::ChatRename));
+}
+
 /// The menu shows what can be done now, as main's does after each `app:setMenuCommands`.
 #[test]
 fn e2e_the_menu_offers_a_chats_commands_while_one_is_open() {

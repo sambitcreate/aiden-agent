@@ -106,6 +106,13 @@ impl BotToolCall {
         }
     }
 
+    /// `entries()`: the whole conversation, newest first, also what a compaction summarized away. The
+    /// model's own context (`DurableConversation::all_entries`) lacks that, even the input a run answers.
+    pub fn history(&self) -> BotResult<Vec<EntryRecord>> {
+        let read = self.full_entries.as_ref().ok_or_else(|| BotError::new("This Bot conversation can't be read."))?;
+        read()
+    }
+
     /// The mapped input ids of the calling run.
     pub fn input_ids(&self) -> BotResult<Vec<String>> {
         match &self.run_input_ids {

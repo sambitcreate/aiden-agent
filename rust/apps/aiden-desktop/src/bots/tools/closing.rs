@@ -27,6 +27,7 @@ impl DesktopBotServices {
         self.routine_preflight.dispose();
         self.run_watchdog.dispose();
         self.memory_review.shutdown();
+        self.browser_tools.shutdown();
         if let Some(stop) = locked(&self.attention_stop).take() {
             stop.stop();
         }

@@ -20,7 +20,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use aiden_browser::engine::{BrowserEngine, SidecarBrowserEngine};
-use aiden_e2e::{AppHarness, Node, Stopwatch};
+use aiden_e2e::{AppHarness, Node, RealWait, Stopwatch};
 use aiden_feature_composer::COMPOSER_INPUT_KEY;
 use aiden_feature_design_mode::canvas_core::canvas_focus_requests::CANVAS_REGION_KEY;
 use serde_json::Value;
@@ -88,10 +88,9 @@ fn activate(app: &mut AppHarness, id: &str, selector: &str) {
 
 /// `page.waitForTimeout`, with the app running.
 fn run_for(app: &mut AppHarness, time: Duration) {
-    let watch = Stopwatch::start();
+    let mut watch = RealWait::start();
     while !watch.passed(time) {
-        app.pump();
-        aiden_e2e::pause(Duration::from_millis(20));
+        watch.round(app);
     }
 }
 

@@ -42,6 +42,9 @@ use super::server_core::{
     framework_default_port, framework_label, install_command, is_safe_script_name,
 };
 use super::toolchain::AppToolchain;
+use crate::status_outbox::StatusOutbox;
+
+mod statuses;
 
 /// Grace period after last visible canvas leaves before stopping servers.
 pub const DESIGN_APP_PRESENCE_GRACE_MS: u64 = 60_000;
@@ -570,6 +573,8 @@ struct Entry {
     last_job_id: Option<String>,
     port: Option<u16>,
     stops: u64,
+    /// Somebody asked for its address while the last look had missed it, and was refused.
+    refused: bool,
 }
 
 struct CachedDetection {
@@ -716,6 +721,7 @@ struct InnerState {
 struct ServersInner {
     deps: DesignAppServersDeps,
     state: Mutex<InnerState>,
+    statuses: StatusOutbox<DesignAppsSnapshot>,
     next_attempt_id: AtomicU64,
     _unsub_job: Mutex<Option<Box<dyn FnOnce() + Send>>>,
     _unsub_presence: Mutex<Option<Box<dyn FnOnce() + Send>>>,
@@ -939,6 +945,7 @@ impl DesignAppServers {
                 polling: false,
                 next_id: 1,
             }),
+            statuses: StatusOutbox::default(),
             next_attempt_id: AtomicU64::new(1),
             _unsub_job: Mutex::new(None),
             _unsub_presence: Mutex::new(None),
@@ -2003,10 +2010,10 @@ impl DesignAppServers {
         if host != "127.0.0.1" && host != "[::1]" {
             return None;
         }
-        let guard = self.lock_state();
-        for entry in guard.entries.values() {
+        let mut guard = self.lock_state();
+        for entry in guard.entries.values_mut() {
             if let Some(ref attached) = entry.attached {
-                if attached.lost || attached.port != port {
+                if attached.port != port {
                     continue;
                 }
                 let exact = if host == "127.0.0.1" {
@@ -2014,9 +2021,10 @@ impl DesignAppServers {
                 } else {
                     attached.held.iter().any(|a| a == "::1")
                 };
-                if exact {
+                if exact && !attached.lost {
                     return Some((entry.workspace_id.clone(), entry.app_root.clone()));
                 }
+                entry.refused = true;
                 continue;
             }
             let Some(ref watch) = entry.server else {
@@ -2036,6 +2044,7 @@ impl DesignAppServers {
             if held {
                 return Some((entry.workspace_id.clone(), entry.app_root.clone()));
             }
+            entry.refused = true;
         }
         None
     }
@@ -2156,6 +2165,7 @@ impl DesignAppServers {
             last_job_id: None,
             port: None,
             stops: 0,
+            refused: false,
         });
         key
     }
@@ -3784,7 +3794,7 @@ impl DesignAppServers {
         let socket_addrs: Vec<SocketAddress> =
             sockets.iter().map(|s| SocketAddress { address: s.address.clone(), port: s.port }).collect();
 
-        let (running, planned, ws_id, ws_path, status_port) = {
+        let (running, planned, ws_id, ws_path, status_port, again) = {
             let mut guard = self.lock_state();
             let Some(e) = guard.entries.get_mut(key) else {
                 return;
@@ -3796,9 +3806,18 @@ impl DesignAppServers {
                 return;
             }
             w.failed_reads = 0;
+            let serves = |held: &[SocketAddress]| {
+                held.iter().any(|s| {
+                    Some(s.port) == e.status.port && (s.address == "127.0.0.1" || s.address == "::ffff:127.0.0.1")
+                })
+            };
+            let again = w.running && !serves(&w.held) && serves(&socket_addrs);
             w.held = socket_addrs.clone();
-            (w.running, w.planned, e.workspace_id.clone(), w.workspace_path.clone(), e.status.port)
+            (w.running, w.planned, e.workspace_id.clone(), w.workspace_path.clone(), e.status.port, again)
         };
+        if again {
+            self.serves_again(key);
+        }
 
         if !running {
             let owned: Vec<u16> =
@@ -3907,6 +3926,7 @@ impl DesignAppServers {
             } else {
                 RebindResult::Pending
             };
+            let mut again = false;
             let detach_prob = {
                 let mut guard = self.lock_state();
                 let Some(e) = guard.entries.get_mut(key) else {
@@ -3924,7 +3944,7 @@ impl DesignAppServers {
                         a.ppid = nppid;
                         a.ident = nident;
                         a.lost_ticks = 0;
-                        a.lost = false;
+                        again = std::mem::take(&mut a.lost);
                         None
                     }
                     RebindResult::Refused(p) => Some(attach_problem_to_design_app_problem(p)),
@@ -3940,21 +3960,26 @@ impl DesignAppServers {
             };
             if let Some(p) = detach_prob {
                 self.detach_if(key, attach_gen, Some(p), false);
+            } else if again {
+                self.serves_again(key);
             }
             return;
         }
 
-        {
+        let again = {
             let mut guard = self.lock_state();
             if let Some(e) = guard.entries.get_mut(key)
                 && let Some(ref mut a) = e.attached
                 && a.watch_gen == attach_gen
             {
                 a.lost_ticks = 0;
-                a.lost = false;
+                std::mem::take(&mut a.lost)
             } else {
                 return;
             }
+        };
+        if again {
+            self.serves_again(key);
         }
         if !exposed_sockets(&sockets).is_empty() {
             self.detach_if(key, attach_gen, Some(DesignAppProblem::AttachNotLoopback), false);
@@ -4398,111 +4423,6 @@ impl DesignAppServers {
         }
         self.emit(&ws_id);
         status
-    }
-
-    fn snapshot_now(&self, workspace_id: &str) -> DesignAppsSnapshot {
-        let available = self.available();
-        let guard = self.lock_state();
-        let cached = guard.cache.get(workspace_id);
-        let known: Vec<&Entry> = guard.entries.values().filter(|e| e.workspace_id == workspace_id).collect();
-        let mut apps: Vec<DesignAppStatus> = known.iter().map(|e| e.status.clone()).collect();
-        let target = if !available {
-            DesignAppsTarget::Unavailable
-        } else if let Some(c) = cached {
-            match design_target(&c.detection) {
-                super::server_core::DesignTarget::Single(_) => DesignAppsTarget::Single,
-                super::server_core::DesignTarget::Choose(_) => DesignAppsTarget::Choose,
-                super::server_core::DesignTarget::ReactNonweb(_) => DesignAppsTarget::ReactNonweb,
-                super::server_core::DesignTarget::None(_) => DesignAppsTarget::None,
-            }
-        } else {
-            DesignAppsTarget::None
-        };
-        let mut candidates = Vec::new();
-        let mut chosen = Vec::new();
-        if let Some(c) = cached {
-            for app in &c.detection.apps {
-                if app.kind != AppKind::Web {
-                    continue;
-                }
-                candidates.push(DesignAppCandidate {
-                    app_root: app.root.clone(),
-                    framework: app.framework,
-                    framework_label: app_label(app.framework, is_mock_app(app)),
-                    script: app.script.clone(),
-                    name: app.name.clone(),
-                    mock: is_mock_app(app).then_some(true),
-                });
-            }
-            chosen = configured_roots(c.config.as_ref(), &c.detection);
-            for root in self.toggle_roots(&c.detection, c.config.as_ref()) {
-                if known.iter().any(|e| e.app_root == root) {
-                    continue;
-                }
-                let resolved = self.resolve_app(&c.detection, c.config.as_ref(), &root, None);
-                let label =
-                    app_label(resolved.as_ref().and_then(|a| a.framework), resolved.as_ref().is_some_and(is_mock_app));
-                apps.push(blank_design_app_status(
-                    workspace_id,
-                    &root,
-                    resolved.as_ref(),
-                    DesignAppSource::Started,
-                    label,
-                ));
-            }
-            for root in attach_roots(c.config.as_ref()) {
-                if known.iter().any(|e| e.app_root == root.root) {
-                    continue;
-                }
-                let app = c.detection.apps.iter().find(|cand| cand.root == root.root && cand.kind == AppKind::Web);
-                let mut app_no_script = app.cloned();
-                if let Some(ref mut a) = app_no_script {
-                    a.script = None;
-                }
-                let label = app_label(
-                    app_no_script.as_ref().and_then(|a| a.framework),
-                    app_no_script.as_ref().is_some_and(is_mock_app),
-                );
-                let mut blank = blank_design_app_status(
-                    workspace_id,
-                    &root.root,
-                    app_no_script.as_ref(),
-                    DesignAppSource::Attached,
-                    label,
-                );
-                blank.url = root.url;
-                if root.refused {
-                    blank.problem = Some(DesignAppProblem::AttachUrlInvalid);
-                }
-                apps.push(blank);
-            }
-        }
-        let offer = if available
-            && cached.is_some()
-            && matches!(target, DesignAppsTarget::ReactNonweb | DesignAppsTarget::None)
-        {
-            guard.mock_offers.get(workspace_id).cloned()
-        } else {
-            None
-        };
-        let mock = offer.map(|o| DesignMockState { offer: o, problem: guard.mock_problems.get(workspace_id).cloned() });
-        DesignAppsSnapshot { workspace_id: workspace_id.to_owned(), target, apps, candidates, chosen, mock }
-    }
-
-    fn emit(&self, workspace_id: &str) {
-        let listeners: Vec<StatusListener> = {
-            let guard = self.lock_state();
-            if guard.status_listeners.is_empty() {
-                return;
-            }
-            guard.status_listeners.iter().map(|(_, l)| Arc::clone(l)).collect()
-        };
-        let snapshot = self.snapshot_now(workspace_id);
-        for l in listeners {
-            if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| l(snapshot.clone()))).is_err() {
-                self.log_diag("design-app-status-listener-failed", serde_json::json!({ "error": "panic" }));
-            }
-        }
     }
 
     fn origins_changed(&self) {
