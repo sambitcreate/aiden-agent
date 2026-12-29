@@ -1,5 +1,5 @@
 -- The schema Electron runs each time it opens memory-v1.sqlite, copied unchanged from
--- main/services/memory-store.ts (openDatabase) at 2edd2fadf5. It moves the document index from the
+-- main/services/memory-store.ts (openDatabase) at 949c8031c2 (v0.75.0). It moves the document index from the
 -- triggers of v0.74 (memory_documents_ai, _ad) to a queue its indexer worker empties.
 CREATE TABLE IF NOT EXISTS memory_facts (
   id TEXT PRIMARY KEY,

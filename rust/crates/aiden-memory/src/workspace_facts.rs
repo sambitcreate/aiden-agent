@@ -79,7 +79,7 @@ impl WorkspaceMemoryFacts {
         }))
     }
 
-    /// Active, unexpired facts, newest first. Replaced versions are not shown.
+    /// Active, unexpired, unarchived facts, newest first. Replaced versions are not shown.
     pub fn list(&self, workspace_id: &Value) -> Result<Vec<WorkspaceMemoryFactView>, String> {
         self.list_at(workspace_id, (self.now)())
     }
@@ -91,7 +91,11 @@ impl WorkspaceMemoryFacts {
             .list(&scope)
             .map_err(|error| error.to_string())?
             .into_iter()
-            .filter(|fact| fact.state == "active" && fact.expires_at.is_none_or(|expires| expires > now))
+            .filter(|fact| {
+                fact.state == "active"
+                    && fact.archived_at.is_none()
+                    && fact.expires_at.is_none_or(|expires| expires > now)
+            })
             .map(|fact| WorkspaceMemoryFactView {
                 id: fact.id,
                 text: fact.text,

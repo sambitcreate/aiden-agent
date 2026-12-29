@@ -615,6 +615,11 @@ Schema is fixed by `memory-store.ts:299-380`: tables `memory_facts`, `memory_doc
 is 100 ms in the desktop (`memory-store-main.ts:9`) and 5,000 ms by default (`memory-store.ts:83`).
 The CLI writes the same file concurrently, so WAL and the busy timeout are mandatory.
 
+Since v0.75.0 `memory_facts` also has `archived_at` and `last_used_at` (added on opening an older
+file). A scope with 2,000 facts archives the least recently used ones instead of refusing a new
+fact; facts the person typed and always-on facts are never archived. An archived fact stays
+`active`, is neither listed nor counted, and comes back when a search finds it or it is saved again.
+
 v0.1: open with `rusqlite` (bundled, so FTS5 is available) only if the file exists, set the busy
 timeout, do not run `CREATE`, `ALTER`, migrations, imports or `incremental_vacuum`, and read
 always-on and searchable facts for prompt context when `memory_enabled_for_chat` allows

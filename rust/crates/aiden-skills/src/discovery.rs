@@ -399,6 +399,12 @@ fn parse_inline_value(rest: &str) -> Result<YamlNode, ()> {
         validate_flow(rest)?;
         return Ok(YamlNode::Other);
     }
+    // These cannot begin plain text on the line of its key.
+    if rest.starts_with([']', '}', ','])
+        || rest.strip_prefix(['-', '?', ':']).is_some_and(|after| after.starts_with([' ', '\t']))
+    {
+        return Err(());
+    }
     if rest.starts_with('"') {
         let (value, after) = parse_double_quoted(rest)?;
         if !is_comment(after) {
@@ -422,7 +428,7 @@ fn parse_inline_value(rest: &str) -> Result<YamlNode, ()> {
         "false" | "False" | "FALSE" => return Ok(YamlNode::Bool(false)),
         _ => {}
     }
-    if is_yaml_scalar_non_string(plain) {
+    if is_yaml_number(plain) {
         return Ok(YamlNode::Other);
     }
     Ok(YamlNode::Str(plain.to_owned()))
@@ -445,20 +451,32 @@ fn strip_plain_comment(value: &str) -> &str {
     value
 }
 
-/// Plain scalars that YAML 1.2 core resolves to a non-string (numbers, booleans, null, dates).
-fn is_yaml_scalar_non_string(value: &str) -> bool {
-    if value.parse::<f64>().is_ok() {
+/// Plain scalars that YAML 1.2 core resolves to a number. Dates (`2026-01-01`) and base-60 numbers
+/// (`12:30`) are text there, and so are descriptions like `3D: make models` and `2-step helper`.
+fn is_yaml_number(value: &str) -> bool {
+    let digits = |text: &str| text.bytes().all(|byte| byte.is_ascii_digit());
+    if let Some(octal) = value.strip_prefix("0o") {
+        return !octal.is_empty() && octal.bytes().all(|byte| matches!(byte, b'0'..=b'7'));
+    }
+    if let Some(hex) = value.strip_prefix("0x") {
+        return !hex.is_empty() && hex.bytes().all(|byte| byte.is_ascii_hexdigit());
+    }
+    if matches!(value, ".nan" | ".NaN" | ".NAN") {
         return true;
     }
-    if value.starts_with('-') && value[1..].parse::<f64>().is_ok() {
+    let unsigned = value.strip_prefix(['-', '+']).unwrap_or(value);
+    if matches!(unsigned, ".inf" | ".Inf" | ".INF") {
         return true;
     }
-    if value.starts_with('+') && value[1..].parse::<f64>().is_ok() {
-        return true;
-    }
-    // `2024-01-01` and `12:30:00`: core-schema timestamps/sexagesimals are not strings.
-    let bytes = value.as_bytes();
-    bytes.first().is_some_and(|byte| byte.is_ascii_digit()) && (value.contains('-') || value.contains(':'))
+    let (mantissa, exponent) = match unsigned.split_once(['e', 'E']) {
+        Some((mantissa, exponent)) => (mantissa, Some(exponent.strip_prefix(['-', '+']).unwrap_or(exponent))),
+        None => (unsigned, None),
+    };
+    let (whole, fraction) = mantissa.split_once('.').unwrap_or((mantissa, ""));
+    digits(whole)
+        && digits(fraction)
+        && !(whole.is_empty() && fraction.is_empty())
+        && exponent.is_none_or(|exponent| !exponent.is_empty() && digits(exponent))
 }
 
 fn parse_double_quoted(value: &str) -> Result<(String, &str), ()> {

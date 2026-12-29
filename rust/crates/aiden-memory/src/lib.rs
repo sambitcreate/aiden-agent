@@ -10,6 +10,7 @@
 
 pub mod context;
 mod document_index;
+mod fact_archive;
 pub mod folder_moves;
 pub mod policy;
 pub mod shared;
