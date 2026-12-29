@@ -41,6 +41,23 @@ fn fixture_bin() -> PathBuf {
     candidate
 }
 
+/// Saves the connector `Silent`, whose program runs and never says anything, and approves it.
+pub(crate) fn add_silent_server(app: &AppHarness) {
+    approve_and_save(
+        app,
+        &McpServer {
+            id: "mcp-silent".to_owned(),
+            name: "Silent".to_owned(),
+            transport: McpTransport::Stdio,
+            command: Some("/bin/sleep".to_owned()),
+            args: vec!["600".to_owned()],
+            enabled: true,
+            exposure: aiden_mcp::exposure::McpExposure::Direct,
+            ..McpServer::default()
+        },
+    );
+}
+
 /// Saves the fixture as the connector `mcp-fixture` and approves its launch on this device.
 pub(crate) fn add_fixture_server(app: &AppHarness, args: &[&str]) {
     // "Always visible" (`exposure: direct`): the workspace chat runs in the codemode lane, where an

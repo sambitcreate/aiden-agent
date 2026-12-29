@@ -1,5 +1,5 @@
 //! Steering-aware foreground subagent batch coordinator
-//! (1:1 port of `main/services/subagents/subagent-chat-batch.ts`).
+//! (1:1 port of `main/services/subagents/subagent-chat-batch.ts`), one per generation.
 //!
 //! Ordinarily the `subagent` tool returns the settled batch directly. When the
 //! person steers while helpers are working, `SubagentChatBatch` lets the parent
@@ -8,13 +8,22 @@
 
 use std::future::Future;
 use std::pin::Pin;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-use serde_json::{Value, json};
-use tokio::sync::{Notify, oneshot};
+use aiden_agent_core::{AgentMessage, AgentToolResultMessage, CancelSignal};
+use aiden_json::Object;
+use aiden_pi_ai::{Content, StopReason, ToolCall};
+use tokio::sync::watch;
 use tokio_util::sync::CancellationToken;
 
 pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
+
+const QUEUED_GUIDANCE: &str =
+    "New guidance arrived before this helper call could start. Read it before dispatching helpers.";
+const STILL_WORKING: &str = "The helpers are still working. Respond to the new chat message. Their findings will arrive automatically for one combined answer.";
+const NOTHING_STARTED: &str = "Nothing was started: the current helpers are still working, and only their reports will arrive automatically. Call again with these tasks after they finish.";
+const ENDED_EARLY: &str = "The helper batch ended before it could return its findings.";
+const CANCELLED: &str = "Subagent chat batch cancelled.";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum FinishTurnAction {
@@ -23,30 +32,48 @@ pub enum FinishTurnAction {
 
 #[derive(Debug, Clone)]
 pub struct ChatBatchTurnInfo {
-    pub stop_reason: String,
+    pub stop_reason: StopReason,
     pub tool_results_len: usize,
 }
 
 struct DeferredReport {
     tool_call_id: String,
+    work: u64,
     result: Option<String>,
     delivered: bool,
 }
 
+/// One dispatched batch, its result once it ended.
+#[derive(Clone)]
+struct Work {
+    id: u64,
+    done: watch::Receiver<Option<Result<String, String>>>,
+}
+
+impl Work {
+    /// Waits for the batch to end (`None` when its task is gone without an answer).
+    async fn ended(mut self) -> Option<Result<String, String>> {
+        self.done.wait_for(Option::is_some).await.ok().and_then(|done| done.clone())
+    }
+}
+
+type QueuedInputProbe = Arc<dyn Fn() -> bool + Send + Sync>;
+
+#[derive(Default)]
 struct BatchState {
-    active_done: Option<Arc<Notify>>,
-    active_result: Option<Arc<Mutex<Option<String>>>>,
+    works: u64,
+    active: Option<Work>,
     reports: Vec<DeferredReport>,
     follow_up_credit: bool,
-    has_queued_input: Option<Arc<dyn Fn() -> bool + Send + Sync>>,
+    has_queued_input: Option<QueuedInputProbe>,
 }
 
 /// Coordinates steering and deferred synthesis reports for foreground subagent batches.
 pub struct SubagentChatBatch {
     state: Arc<Mutex<BatchState>>,
-    wake: Arc<Notify>,
+    /// Counts the person's inputs: a wait that started before one sees it, however soon it comes.
+    wake: watch::Sender<u64>,
     controller: CancellationToken,
-    active_task: Arc<tokio::sync::Mutex<Option<tokio::task::JoinHandle<()>>>>,
 }
 
 impl Default for SubagentChatBatch {
@@ -55,183 +82,133 @@ impl Default for SubagentChatBatch {
     }
 }
 
+fn lock(state: &Mutex<BatchState>) -> MutexGuard<'_, BatchState> {
+    state.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
 impl SubagentChatBatch {
     pub fn new() -> Self {
-        Self {
-            state: Arc::new(Mutex::new(BatchState {
-                active_done: None,
-                active_result: None,
-                reports: Vec::new(),
-                follow_up_credit: false,
-                has_queued_input: None,
-            })),
-            wake: Arc::new(Notify::new()),
-            controller: CancellationToken::new(),
-            active_task: Arc::new(tokio::sync::Mutex::new(None)),
-        }
+        Self { state: Arc::default(), wake: watch::channel(0).0, controller: CancellationToken::new() }
     }
 
-    pub fn set_has_queued_input(&self, f: Arc<dyn Fn() -> bool + Send + Sync>) {
-        self.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner).has_queued_input = Some(f);
+    pub fn set_has_queued_input(&self, probe: QueuedInputProbe) {
+        lock(&self.state).has_queued_input = Some(probe);
     }
 
     fn has_queued_input(&self) -> bool {
-        let cb = self.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner).has_queued_input.clone();
-        cb.is_some_and(|f| f())
+        let probe = lock(&self.state).has_queued_input.clone();
+        probe.is_some_and(|probe| probe())
     }
 
     /// Notifies the batch that new user guidance arrived; grants one follow-up renewal credit
     /// and wakes any waiting `run()` / `finish_turn()` call so the parent can respond.
     pub fn user_input(&self) {
-        self.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner).follow_up_credit = true;
-        self.wake.notify_waiters();
+        lock(&self.state).follow_up_credit = true;
+        self.wake.send_modify(|inputs| *inputs += 1);
     }
 
-    /// Runs a foreground subagent tool invocation under steering coordination.
-    pub async fn run<F>(&self, tool_call_id: &str, follow_up: bool, execute: F) -> Result<String, String>
-    where
-        F: FnOnce(CancellationToken, bool) -> BoxFuture<'static, Result<String, String>> + Send + 'static,
-    {
-        self.run_with_signal(tool_call_id, follow_up, None, execute).await
-    }
-
-    pub async fn run_with_signal<F>(
+    /// Runs a foreground subagent tool invocation under steering coordination. `execute` gets the
+    /// batch's scope (the call's `signal`, or the generation's end) and whether the person's
+    /// message renewed the helper budget for this one follow-up.
+    pub async fn run<F>(
         &self,
         tool_call_id: &str,
         follow_up: bool,
-        signal: Option<CancellationToken>,
+        signal: Option<CancelSignal>,
         execute: F,
     ) -> Result<String, String>
     where
         F: FnOnce(CancellationToken, bool) -> BoxFuture<'static, Result<String, String>> + Send + 'static,
     {
         if self.has_queued_input() {
-            return Ok("New guidance arrived before this helper call could start. Read it before dispatching helpers."
-                .to_owned());
+            return Ok(QUEUED_GUIDANCE.to_owned());
         }
-
-        let (renewed, prior_done) = {
-            let mut st = self.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-            let renewed = follow_up && st.follow_up_credit;
-            if st.active_done.is_some() && !renewed {
-                return Ok(
-                    "Nothing was started: the current helpers are still working, and only their reports will arrive automatically. Call again with these tasks after they finish."
-                        .to_owned(),
-                );
+        let scope = self.controller.child_token();
+        // Before the work starts, so input that comes at once is not missed.
+        let mut woken = self.wake.subscribe();
+        let (ended, done) = watch::channel(None);
+        let (work, prior, renewed) = {
+            let mut state = lock(&self.state);
+            let renewed = follow_up && state.follow_up_credit;
+            // Only a single follow-up the person asked for queues behind the batch; anything
+            // else, a mixed follow-up batch included, starts nothing.
+            if state.active.is_some() && !renewed {
+                return Ok(NOTHING_STARTED.to_owned());
             }
             if renewed {
-                st.follow_up_credit = false;
+                state.follow_up_credit = false;
             }
-            (renewed, st.active_done.clone())
+            if scope.is_cancelled() || signal.as_ref().is_some_and(CancelSignal::is_cancelled) {
+                return Err(CANCELLED.to_owned());
+            }
+            state.works += 1;
+            let work = Work { id: state.works, done };
+            (work.clone(), state.active.replace(work), renewed)
         };
+        let (state, work_scope, id) = (Arc::clone(&self.state), scope.clone(), work.id);
+        tokio::spawn(async move {
+            let running = async {
+                // One batch owns the generation ledger at a time. A follow-up may arrive while a
+                // sibling is still finishing. Its history is loaded at dispatch.
+                if let Some(prior) = prior {
+                    prior.ended().await;
+                }
+                if work_scope.is_cancelled() {
+                    return Err(CANCELLED.to_owned());
+                }
+                execute(work_scope.clone(), renewed).await
+            };
+            tokio::pin!(running);
+            let stopped = async {
+                match &signal {
+                    Some(signal) => signal.cancelled().await,
+                    None => std::future::pending().await,
+                }
+            };
+            let result = tokio::select! {
+                result = &mut running => result,
+                () = stopped => {
+                    work_scope.cancel();
+                    running.await
+                }
+            };
+            let mut state = lock(&state);
+            let report = result.clone().unwrap_or_else(|_| ENDED_EARLY.to_owned());
+            for waiting in state.reports.iter_mut().filter(|report| report.work == id) {
+                waiting.result = Some(report.clone());
+            }
+            if state.active.as_ref().is_some_and(|active| active.id == id) {
+                state.active = None;
+            }
+            ended.send_replace(Some(result));
+        });
 
-        let scope = self.controller.child_token();
-        if let Some(ref sig) = signal {
-            if sig.is_cancelled() {
-                scope.cancel();
-            } else {
-                let s = scope.clone();
-                let sig_clone = sig.clone();
-                tokio::spawn(async move {
-                    sig_clone.cancelled().await;
-                    s.cancel();
-                });
+        if !self.has_queued_input() {
+            tokio::select! {
+                biased;
+                () = scope.cancelled() => return Err(CANCELLED.to_owned()),
+                result = work.clone().ended() => {
+                    if scope.is_cancelled() {
+                        return Err(CANCELLED.to_owned());
+                    }
+                    return result.unwrap_or_else(|| Err(ENDED_EARLY.to_owned()));
+                }
+                _ = woken.changed() => {}
             }
         }
         if scope.is_cancelled() {
-            return Err("Subagent chat batch cancelled.".to_owned());
+            return Err(CANCELLED.to_owned());
         }
-
-        let done_notify = Arc::new(Notify::new());
-        let result_slot: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
-        let (tx, rx) = oneshot::channel::<Result<String, String>>();
-        let tool_call_id_owned = tool_call_id.to_owned();
-
-        {
-            let mut st = self.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-            st.active_done = Some(done_notify.clone());
-            st.active_result = Some(result_slot.clone());
-        }
-
-        let state_bg = self.state.clone();
-        let scope_bg = scope.clone();
-        let done_bg = done_notify.clone();
-        let result_bg = result_slot.clone();
-        let call_id_bg = tool_call_id_owned.clone();
-
-        let handle = tokio::spawn(async move {
-            if let Some(prior) = prior_done {
-                let notified = prior.notified();
-                tokio::select! {
-                    _ = notified => {}
-                    _ = scope_bg.cancelled() => {}
-                }
-            }
-            let outcome = if scope_bg.is_cancelled() {
-                Err("Subagent chat batch cancelled.".to_owned())
-            } else {
-                execute(scope_bg.clone(), renewed).await
-            };
-            let settled_text = match &outcome {
-                Ok(text) => text.clone(),
-                Err(_) => "The helper batch ended before it could return its findings.".to_owned(),
-            };
-            *result_bg.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(settled_text.clone());
-            {
-                let mut st = state_bg.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-                for rep in &mut st.reports {
-                    if rep.tool_call_id == call_id_bg && rep.result.is_none() {
-                        rep.result = Some(settled_text.clone());
-                    }
-                }
-                if st.active_done.as_ref().is_some_and(|n| Arc::ptr_eq(n, &done_bg)) {
-                    st.active_done = None;
-                    st.active_result = None;
-                }
-            }
-            done_bg.notify_waiters();
-            drop(tx.send(outcome));
+        let mut state = lock(&self.state);
+        // The batch may have ended in between: its report is ready then.
+        let result = work.done.borrow().clone().map(|result| result.unwrap_or_else(|_| ENDED_EARLY.to_owned()));
+        state.reports.push(DeferredReport {
+            tool_call_id: tool_call_id.to_owned(),
+            work: work.id,
+            result,
+            delivered: false,
         });
-        *self.active_task.lock().await = Some(handle);
-
-        let wake_notified = self.wake.notified();
-        tokio::pin!(wake_notified);
-
-        if self.has_queued_input() {
-            self.register_deferred_report(&tool_call_id_owned, &result_slot);
-            return Ok(
-                "The helpers are still working. Respond to the new chat message. Their findings will arrive automatically for one combined answer."
-                    .to_owned(),
-            );
-        }
-
-        tokio::select! {
-            res = rx => {
-                if scope.is_cancelled() {
-                    return Err("Subagent chat batch cancelled.".to_owned());
-                }
-                match res {
-                    Ok(inner) => inner,
-                    Err(_) => Err("Subagent chat batch ended unexpectedly.".to_owned()),
-                }
-            }
-            _ = &mut wake_notified => {
-                if scope.is_cancelled() {
-                    return Err("Subagent chat batch cancelled.".to_owned());
-                }
-                self.register_deferred_report(&tool_call_id_owned, &result_slot);
-                Ok("The helpers are still working. Respond to the new chat message. Their findings will arrive automatically for one combined answer.".to_owned())
-            }
-            _ = scope.cancelled() => {
-                Err("Subagent chat batch cancelled.".to_owned())
-            }
-        }
-    }
-
-    fn register_deferred_report(&self, tool_call_id: &str, result_slot: &Arc<Mutex<Option<String>>>) {
-        let already = result_slot.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone();
-        let mut st = self.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        st.reports.push(DeferredReport { tool_call_id: tool_call_id.to_owned(), result: already, delivered: false });
+        Ok(STILL_WORKING.to_owned())
     }
 
     /// Called at the end of a parent turn: if deferred reports are still undelivered, waits for
@@ -239,112 +216,95 @@ impl SubagentChatBatch {
     pub async fn finish_turn(
         &self,
         turn: &ChatBatchTurnInfo,
-        signal: Option<&CancellationToken>,
+        signal: Option<&CancelSignal>,
     ) -> Option<FinishTurnAction> {
-        if turn.tool_results_len > 0 || turn.stop_reason == "error" || turn.stop_reason == "aborted" {
+        if turn.tool_results_len > 0 || matches!(turn.stop_reason, StopReason::Error | StopReason::Aborted) {
             return None;
         }
-        let (has_undelivered, active_done) = {
-            let st = self.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-            (st.reports.iter().any(|r| !r.delivered), st.active_done.clone())
+        let mut woken = self.wake.subscribe();
+        let active = {
+            let state = lock(&self.state);
+            if !state.reports.iter().any(|report| !report.delivered) {
+                return None;
+            }
+            state.active.clone()
         };
-        if !has_undelivered {
-            return None;
-        }
-        if let Some(done) = active_done {
-            let done_fut = done.notified();
-            let wake_fut = self.wake.notified();
-            if let Some(sig) = signal {
-                tokio::select! {
-                    _ = done_fut => {}
-                    _ = wake_fut => {}
-                    _ = sig.cancelled() => {}
+        if let Some(active) = active
+            && !self.has_queued_input()
+        {
+            let stopped = async {
+                match signal {
+                    Some(signal) => signal.cancelled().await,
+                    None => std::future::pending().await,
                 }
-            } else {
-                tokio::select! {
-                    _ = done_fut => {}
-                    _ = wake_fut => {}
-                }
+            };
+            tokio::select! {
+                _ = active.ended() => {}
+                _ = woken.changed() => {}
+                () = stopped => {}
             }
         }
-        if signal.is_some_and(CancellationToken::is_cancelled) {
-            return None;
-        }
-        Some(FinishTurnAction::Continue)
+        (!signal.is_some_and(CancelSignal::is_cancelled)).then_some(FinishTurnAction::Continue)
     }
 
-    /// Replaces receipt toolResult entries in `messages` with any ready deferred reports, or
-    /// appends a synthetic toolCall+toolResult pair if the original receipt was compacted away.
-    pub fn context(&self, messages: &[Value]) -> Vec<Value> {
-        let mut st = self.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        if !st.reports.iter().any(|r| r.result.is_some()) {
-            return messages.to_vec();
+    /// Replaces receipt tool results in one request's `messages` with every deferred report that is
+    /// ready, or appends a tool call with its result if the original receipt was compacted away.
+    /// The transcript keeps the receipts, so every later request needs this again.
+    pub fn context(&self, mut messages: Vec<AgentMessage>, now: f64) -> Vec<AgentMessage> {
+        let mut state = lock(&self.state);
+        for message in &mut messages {
+            let AgentMessage::ToolResult(receipt) = message else { continue };
+            if receipt.tool_name != "subagent" {
+                continue;
+            }
+            let ready = state.reports.iter_mut().find(|report| report.tool_call_id == receipt.tool_call_id);
+            if let Some((report, text)) = ready.and_then(|report| report.result.clone().map(|text| (report, text))) {
+                report.delivered = true;
+                receipt.content = vec![Content::text(text)];
+            }
         }
-        let mut out: Vec<Value> = messages
-            .iter()
-            .map(|msg| {
-                let role = msg.get("role").and_then(Value::as_str);
-                let tool_name = msg.get("toolName").and_then(Value::as_str);
-                let call_id = msg.get("toolCallId").and_then(Value::as_str);
-                if role == Some("toolResult")
-                    && tool_name == Some("subagent")
-                    && let Some(cid) = call_id
-                    && let Some(rep) = st.reports.iter_mut().find(|r| r.tool_call_id == cid && r.result.is_some())
-                {
-                    rep.delivered = true;
-                    let mut cloned = msg.clone();
-                    if let Some(obj) = cloned.as_object_mut() {
-                        obj.insert(
-                            "content".to_owned(),
-                            json!([{ "type": "text", "text": rep.result.as_deref().unwrap_or_default() }]),
-                        );
-                    }
-                    return cloned;
-                }
-                msg.clone()
-            })
-            .collect();
-
-        for rep in &mut st.reports {
-            if rep.delivered {
-                continue;
-            }
-            let Some(ref text) = rep.result else {
-                continue;
-            };
-            let Some(assistant) =
-                out.iter().rev().find(|m| m.get("role").and_then(Value::as_str) == Some("assistant")).cloned()
-            else {
-                continue;
-            };
-            let id = format!("{}_report", rep.tool_call_id);
-            let mut synth_call = assistant;
-            if let Some(obj) = synth_call.as_object_mut() {
-                obj.insert(
-                    "content".to_owned(),
-                    json!([{ "type": "toolCall", "id": id, "name": "subagent", "arguments": {} }]),
-                );
-                obj.insert("stopReason".to_owned(), json!("toolUse"));
-            }
-            out.push(synth_call);
-            out.push(json!({
-                "role": "toolResult",
-                "toolName": "subagent",
-                "toolCallId": id,
-                "isError": false,
-                "content": [{ "type": "text", "text": text }],
+        for report in state.reports.iter_mut().filter(|report| !report.delivered) {
+            let Some(text) = &report.result else { continue };
+            let last = messages.iter().rev().find_map(|message| match message {
+                AgentMessage::Assistant(assistant) => Some(assistant.clone()),
+                _ => None,
+            });
+            let Some(mut call) = last else { continue };
+            let id = format!("{}_report", report.tool_call_id);
+            call.content = vec![Content::ToolCall(ToolCall {
+                id: id.clone(),
+                name: "subagent".to_owned(),
+                arguments: Object::new(),
+                thought_signature: None,
+                namespace: None,
+                arguments_error: None,
+            })];
+            call.stop_reason = StopReason::ToolUse;
+            call.timestamp = now;
+            messages.push(AgentMessage::Assistant(call));
+            messages.push(AgentMessage::ToolResult(AgentToolResultMessage {
+                tool_call_id: id,
+                tool_name: "subagent".to_owned(),
+                content: vec![Content::text(text.clone())],
+                is_error: false,
+                details: None,
+                usage: None,
+                duration_ms: None,
+                timestamp: now,
             }));
-            rep.delivered = true;
+            report.delivered = true;
         }
-        out
+        messages
     }
 
+    /// Ends the generation's batches: nothing starts any more, and the running one is stopped and
+    /// waited for.
     pub async fn close(&self) {
         self.controller.cancel();
-        self.wake.notify_waiters();
-        let handle = self.active_task.lock().await.take();
-        if let Some(h) = handle {
-            drop(h.await);
+        self.wake.send_modify(|inputs| *inputs += 1);
+        let active = lock(&self.state).active.clone();
+        if let Some(active) = active {
+            active.ended().await;
         }
     }
 }

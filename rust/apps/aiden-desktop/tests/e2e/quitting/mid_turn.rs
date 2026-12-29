@@ -169,21 +169,19 @@ fn a_scheduled_run_the_quit_cut_off_keeps_its_answer_and_goes_on_from_it() {
     app.wait_until("the Resume card", |a| a.has_text(INTERRUPTED));
 }
 
-/// `prepareComputerUseForQuit`: a grant the person took back must not return at the next launch.
+/// Locks (`uchg`) or unlocks (`nouchg`) the settings: a locked file (Finder's "Locked") still
+/// reads, but nothing can take its place.
 #[cfg(target_os = "macos")]
-#[test]
-fn a_quit_waits_until_computer_use_is_safely_off() {
-    let mut app = launch(Options::default());
+pub(super) fn lock_settings(app: &AppHarness, flag: &str) {
     let file = app.paths().user_data.join("settings.json");
-    // A locked file (Finder's "Locked") still reads, but nothing can take its place.
-    let locked = |flag: &str| {
-        let status = std::process::Command::new("/usr/bin/chflags").arg(flag).arg(&file).status();
-        assert!(status.expect("run chflags").success(), "chflags {flag}");
-    };
-    let quit_from_the_menu = |app: &mut AppHarness| {
-        app.h.update(|s, tx| assert!(menu::popup_pick(s, "role:quit", tx)));
-        app.pump();
-    };
+    let status = std::process::Command::new("/usr/bin/chflags").arg(flag).arg(&file).status();
+    assert!(status.expect("run chflags").success(), "chflags {flag}");
+}
+
+/// Computer Use was switched off, but the settings are locked and still say that it is on. The
+/// settings can be saved again once `lock_settings(app, "nouchg")` ran.
+#[cfg(target_os = "macos")]
+pub(super) fn switch_off_that_is_not_saved(app: &mut AppHarness) {
     app.h.update(|s, _| {
         let on = s.services.stores.settings.mutate(|document| {
             let settings = document
@@ -195,14 +193,27 @@ fn a_quit_waits_until_computer_use_is_safely_off() {
         });
         on.expect("Computer Use on");
     });
-    locked("uchg");
+    lock_settings(app, "uchg");
     app.h.update(|s, _| assert!(s.services.computer_use.set_enabled(false).is_err(), "the switch is not saved"));
+}
+
+#[cfg(target_os = "macos")]
+pub(super) const NOT_SAVED: &str = "Aiden is still open because Computer Use settings could not be saved.";
+
+/// `prepareComputerUseForQuit`: a grant the person took back must not return at the next launch.
+#[cfg(target_os = "macos")]
+#[test]
+fn a_quit_waits_until_computer_use_is_safely_off() {
+    let mut app = launch(Options::default());
+    let quit_from_the_menu = |app: &mut AppHarness| {
+        app.h.update(|s, tx| assert!(menu::popup_pick(s, "role:quit", tx)));
+        app.pump();
+    };
+    switch_off_that_is_not_saved(&mut app);
     quit_from_the_menu(&mut app);
-    locked("nouchg");
+    lock_settings(&app, "nouchg");
     assert!(!app.state().services.quit.is_committed(), "Aiden stays open");
-    app.wait_until("the reason", |a| {
-        a.has_text("Aiden is still open because Computer Use settings could not be saved.")
-    });
+    app.wait_until("the reason", |a| a.has_text(NOT_SAVED));
     // It still works, and quits once the setting can be saved.
     app.send("Still here?");
     app.wait_for_reply(E2E_ASSISTANT_RESPONSE);

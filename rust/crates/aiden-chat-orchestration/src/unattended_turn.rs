@@ -51,6 +51,10 @@ pub struct UnattendedTurn {
     pub workflow_resume_grant: Option<String>,
     /// The person asked in Quick Chat, an auxiliary window (`isAuxiliaryWindow`).
     pub quick_chat: bool,
+    /// The turn an earlier run owed the chat (`startOwedTurn`): no window or device owns it.
+    pub owed: bool,
+    /// `screenedPromptAnswersPerson(...)`: an owed turn for a message the person wrote.
+    pub answers_person: bool,
     /// `options.excludeToolNames`: tools this turn never declares.
     pub excluded_tool_names: BTreeSet<String>,
 }
@@ -74,6 +78,8 @@ impl UnattendedTurn {
                 .filter(|id| !id.is_empty())
                 .map(str::to_owned),
             quick_chat: extra.get("quickChat").and_then(Value::as_bool) == Some(true),
+            owed: extra.get("owedTurn").and_then(Value::as_bool) == Some(true),
+            answers_person: extra.get("answersPerson").and_then(Value::as_bool) == Some(true),
             excluded_tool_names: extra
                 .get("excludeToolNames")
                 .and_then(Value::as_array)
@@ -93,6 +99,7 @@ impl UnattendedTurn {
             &ChatTurnAudienceOptions {
                 unattended: self.unattended,
                 windowless: self.windowless(),
+                answers_person: self.answers_person,
                 goal_round: self.goal_round,
                 lead_chat_turn: self.lead_chat_turn,
                 scheduled_run: self.scheduled_run,
@@ -115,9 +122,9 @@ impl UnattendedTurn {
     }
 
     /// `windowlessChatTurn(ownerScope)` for this turn's owner: an unattended owner
-    /// (`createUnattendedOwner`) is neither a window nor a paired device.
+    /// (`createUnattendedOwner`) and an owed turn's are neither a window nor a paired device.
     pub fn windowless(&self) -> bool {
-        self.unattended
+        (self.unattended || self.owed)
             && windowless_chat_turn(&ChatTurnOwnerScope {
                 window: false,
                 remote: false,
@@ -134,9 +141,9 @@ impl UnattendedTurn {
     /// sources (the browser, Aiden's settings tools); a windowless turn refuses their calls.
     /// A turn Aiden started without being unattended (a goal round, a lead chat's send, a
     /// scheduled run) gets the same refusal for its audience, so a round cannot start chats or
-    /// chain check-backs.
+    /// chain check-backs. So does an owed turn, whose calls no window can serve.
     pub fn refusal(&self, window_only_tool_names: BTreeSet<String>) -> Option<TurnToolRefusal> {
-        if !self.unattended && !self.goal_round && !self.lead_chat_turn && !self.scheduled_run {
+        if !self.unattended && !self.owed && !self.goal_round && !self.lead_chat_turn && !self.scheduled_run {
             return None;
         }
         let surface = ChatToolSurface {
@@ -228,6 +235,28 @@ mod tests {
             assert_eq!(refuse("read_file", &json!({})), None, "{key}");
         }
         assert!(!UnattendedTurn::of(&Object::new()).aiden_started());
+    }
+
+    #[test]
+    fn an_owed_turn_has_no_window_and_is_the_persons_only_for_their_own_message() {
+        let turn = |answers_person| {
+            let extra = crate::service::owed_turn_extra("m-1", None, answers_person);
+            assert!(aiden_hooks_screened(&extra));
+            UnattendedTurn::of(&extra)
+        };
+        let (own, notice) = (turn(true), turn(false));
+        assert!(own.windowless() && notice.windowless());
+        assert!(!own.aiden_started() && notice.aiden_started());
+        for (turn, sets_check_back) in [(&own, true), (&notice, false)] {
+            let refuse = turn.refusal(BTreeSet::from(["browser".to_owned()])).expect("refusal");
+            assert!(refuse("browser", &json!({})).is_some() && refuse("computer_use", &json!({})).is_some());
+            assert_eq!(refuse("check_back", &json!({ "action": "set" })).is_none(), sets_check_back);
+            assert_eq!(refuse("read_file", &json!({})), None);
+        }
+    }
+
+    fn aiden_hooks_screened(extra: &Object) -> bool {
+        extra.get("screenedPrompt").and_then(|prompt| prompt.get("messageId")).is_some()
     }
 
     #[test]

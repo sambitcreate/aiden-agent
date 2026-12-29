@@ -132,6 +132,13 @@ mod tests {
             })
             .unwrap();
         app.start_turn_with(chat_id, PROMPT, Vec::new()).expect("the first turn starts");
+        // The title is asked for once the turn has begun, before the window hears of it.
+        loop {
+            let event = app.services.events.recv_timeout(Duration::from_secs(10)).expect("the turn begins");
+            if matches!(event, UiEvent::Turns(crate::turns::Event::Started { .. })) {
+                break;
+            }
+        }
         app.services.titles.get().expect("a title service").wait_for_first_turn(chat_id);
         let chat = app.services.chats.get(chat_id).unwrap().expect("the chat");
         chat.get("title").and_then(Value::as_str).unwrap_or_default().to_owned()

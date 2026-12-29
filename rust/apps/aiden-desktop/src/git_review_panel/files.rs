@@ -21,7 +21,8 @@ fn status_letter(status: ReviewFileStatus) -> &'static str {
 /// Adds the reply filter's notice, the file list and the diff to `body`.
 pub(super) fn view(s: &App, mut body: El, p: &Pal, t: &Type) -> El {
     let (files, matching) = listed_files(s);
-    if let Some(request) = filter(s) {
+    let looking = matching == 0 && s.git_reviewing();
+    if let Some(request) = filter(s).filter(|request| request.handled || !looking) {
         body = body.child(filter_notice(request, matching, p, t)).child(line(p));
     }
     let comparing = s.environment_ui.review_subtab == ReviewSubtab::Compare;

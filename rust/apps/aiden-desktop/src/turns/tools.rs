@@ -441,9 +441,9 @@ impl ToolCatalog for WorkspaceTools {
         // tool_search; every other chat declares its connectors' tools directly.
         if self.codemode_lane(chat_id, turn) {
             // `collectMcpAgentTools(..., { deferral })`: a slow server joins the turn late.
-            return Ok(mcp.turn_tools_deferring(None, Some(&workspace), allow_provider_auth));
+            return Ok(mcp.turn_tools_deferring(None, Some(&workspace), allow_provider_auth, turn.stop));
         }
-        Ok(mcp.turn_tools_admitting(None, Some(&workspace), false, allow_provider_auth))
+        Ok(mcp.turn_tools_admitting(None, Some(&workspace), false, allow_provider_auth, turn.stop))
     }
 }
 

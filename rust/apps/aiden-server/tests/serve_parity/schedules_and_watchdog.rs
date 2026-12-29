@@ -601,6 +601,45 @@ async fn scheduled_inference_counts_openai_encrypted_reasoning_against_budget() 
     assert!(err.contains("response budget exhausted"), "{err}");
 }
 
+/// rust-only: stopping a scheduled run does not wait for a connector that never answers
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_stopped_scheduled_run_does_not_wait_for_a_silent_connector() {
+    let dir = temp_dir();
+    let (agent, env) = test_env(dir.path());
+    write_models_json(&agent, "cli-test", "openai-completions", "http://127.0.0.1:9/v1");
+    let started = dir.path().join("started");
+    let silent = json!([{
+        "id": "silent", "name": "Silent", "enabled": true, "transport": "stdio", "command": "/bin/sh",
+        "args": ["-c", "touch \"$0\"; exec sleep 60", started.to_str().unwrap()],
+    }]);
+    fs::write(agent.join("aiden-mcp.json"), silent.to_string()).unwrap();
+    let task = ScheduledInferenceTask {
+        id: "sched-silent".to_owned(),
+        provider_id: "cli-test".to_owned(),
+        model: "test".to_owned(),
+        permission: Some("read-only".to_owned()),
+        prompt: "Write the daily report".to_owned(),
+        mcp_server_ids: vec!["silent".to_owned()],
+        web_search_enabled: false,
+    };
+    let cancel = CancellationToken::new();
+    let stop = cancel.clone();
+    let run = run_scheduled_inference_with_authority(&agent, dir.path(), &task, &env, cancel, || Ok(()));
+    let mut run = std::pin::pin!(run);
+    let server_starts = async {
+        while !started.exists() {
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+    };
+    tokio::select! {
+        run = &mut run => panic!("the run ended before its server started: {run:?}"),
+        () = server_starts => stop.cancel(),
+    }
+    // A server has 10 s to connect.
+    let run = tokio::time::timeout(std::time::Duration::from_secs(5), run).await.expect("the run waits for the server");
+    assert_eq!(run.unwrap_err(), "Scheduled inference cancelled.");
+}
+
 /// ts: generation watchdog resets only on model and tool activity and releases both deadlines
 #[tokio::test]
 async fn generation_watchdog_resets_only_on_model_and_tool_activity() {

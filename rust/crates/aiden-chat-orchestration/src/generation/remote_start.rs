@@ -45,6 +45,8 @@ pub struct RemoteGenerationStart {
     /// Whether `handoff` succeeded and submitted `StartTurn` (only post-handoff failures write a
     /// terminal initialization assistant message, as TS `llm-client.ts` does).
     handed_off: AtomicBool,
+    /// A Stop ended the turn before it began: it is accepted, and gets no title.
+    stopped: AtomicBool,
     /// The start's error, for the caller's refusal.
     refusal: Mutex<Option<AgentCommandError>>,
     /// `chatTitleService`: a started turn's first-turn title (`None`: the seed title stays).
@@ -74,6 +76,7 @@ impl RemoteGenerationStart {
             turn_id,
             owner_id,
             handed_off: AtomicBool::new(false),
+            stopped: AtomicBool::new(false),
             refusal: Mutex::default(),
             titles: None,
         }
@@ -168,7 +171,10 @@ impl ChatGenerationStartDependencies for RemoteGenerationStart {
                 }
             }
             match rx.await {
-                Ok(Ok(_)) => true,
+                Ok(Ok(receipt)) => {
+                    self.stopped.store(receipt.stopped, Ordering::Release);
+                    true
+                }
                 Ok(Err(error)) => {
                     *lock(&self.refusal) = Some(error);
                     false
@@ -185,7 +191,7 @@ impl ChatGenerationStartDependencies for RemoteGenerationStart {
     fn start_title(&self, input: ChatTitleStartInput) {
         // `chatTitleService.startForFirstTurn`: the request runs on its own thread, so the
         // phone's start never waits for it. Without a title service the seed title stays.
-        if let Some(titles) = &self.titles {
+        if let Some(titles) = self.titles.as_ref().filter(|_| !self.stopped.load(Ordering::Acquire)) {
             titles.start_for_first_turn(&input.chat_id, &input.provider_id, &input.model);
         }
     }

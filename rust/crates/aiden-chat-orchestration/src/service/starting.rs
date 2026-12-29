@@ -29,7 +29,7 @@ pub(super) struct Starting {
     owner: GenerationOwner,
     /// The level the chat had when the turn was admitted.
     pub(super) thinking_level: String,
-    /// The turn's own signal while it is prepared.
+    /// The turn's own signal, from its admission to its end.
     pub(super) signal: CancelSignal,
     stop: Mutex<Option<EarlyStop>>,
     /// The turn is in `live` now, where a Stop finds it.
@@ -42,8 +42,8 @@ pub(super) enum StartingStop {
     Unknown,
     /// Someone else's turn, which their Stop cannot end.
     NotOwner,
-    /// The turn was stopped.
-    Stopped,
+    /// The turn of this chat was stopped; `true` for the first Stop.
+    Stopped(String, bool),
 }
 
 /// Ends the preparation however it went, so the chat never stays busy.
@@ -74,11 +74,15 @@ impl GenerationService {
         let service = self.clone();
         tokio::task::spawn_blocking(move || {
             let preparation = Preparation { service: &service, stream_id: stream_id.clone() };
+            service.continuation_began(&stream_id, &owner, &params);
             let result = service.start_turn(stream_id.clone(), owner.clone(), params, &starting);
+            if result.is_err() {
+                service.continuation_ended(&stream_id);
+            }
             let stopped = result.is_err().then(|| *lock(&starting.stop)).flatten();
             match (result, stopped) {
                 (Err(_), Some((origin, take_back))) if origin != GenerationCancellationOrigin::ApplicationShutdown => {
-                    reply(Ok(StartReceipt { stream_id: stream_id.clone() }));
+                    reply(Ok(StartReceipt { stream_id: stream_id.clone(), stopped: true }));
                     let _settling = service.settling();
                     drop(preparation);
                     service.emit_stopped_start(&stream_id, &owner, origin, take_back);
@@ -120,7 +124,8 @@ impl GenerationService {
         {
             let mut all = lock(&self.0.starting);
             let taken = all.contains_key(stream_id)
-                || all.values().any(|entry| entry.chat_id == params.chat_id)
+                // A turn that has been handed over counts as long as it is in `live`, and no longer.
+                || all.values().any(|entry| entry.is_preparing() && entry.chat_id == params.chat_id)
                 || lock(&self.0.live).contains_key(stream_id)
                 || self.runs_or_owes(&params.chat_id);
             if taken {
@@ -139,6 +144,8 @@ impl GenerationService {
             self.end_starting(stream_id);
             return Err(error);
         }
+        // Before any later Stop is read, so that Stop is the last word on the chat's follow-ups.
+        self.person_wrote_turn(params);
         Ok(starting)
     }
 
@@ -200,14 +207,14 @@ impl GenerationService {
                 origin == CancelOrigin::UserStopTakeBack && entry.owner.kind == GenerationOwnerKind::Renderer;
             let mut stop = lock(&entry.stop);
             if stop.is_some() {
-                return StartingStop::Stopped;
+                return StartingStop::Stopped(entry.chat_id.clone(), false);
             }
             *stop = Some((origin.recorded(), take_back));
             drop(stop);
             entry.clone()
         };
         entry.signal.cancel();
-        StartingStop::Stopped
+        StartingStop::Stopped(entry.chat_id.clone(), true)
     }
 
     /// Stops every turn still being prepared because the app is quitting.

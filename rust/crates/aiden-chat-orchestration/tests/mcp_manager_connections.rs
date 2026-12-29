@@ -206,6 +206,38 @@ fn a_disconnect_during_an_in_flight_connect_never_publishes_the_stale_client() {
     mcp.disconnect(SERVER_ID);
 }
 
+/// `raceDeadline(…, signal)`: a turn stopped while its server is still connecting waits no longer,
+/// whether the turn takes the server's tools directly or late. The server's own attempt goes on.
+#[test]
+fn a_stopped_turn_does_not_wait_for_a_server_that_is_still_connecting() {
+    for late in [false, true] {
+        let fake = FakeService::new();
+        let (mcp, _dir) = manager(&fake);
+        fake.hold();
+        let stop = aiden_agent_core::CancelSignal::new();
+        let (turn, turned) = std::sync::mpsc::channel();
+        {
+            let (mcp, stop) = (Arc::clone(&mcp), stop.clone());
+            std::thread::spawn(move || {
+                let tools = if late {
+                    mcp.turn_tools_deferring_within(None, None, false, Some(&stop), 60_000)
+                } else {
+                    mcp.turn_tools_admitting(None, None, false, false, Some(&stop))
+                };
+                turn.send(tools.tools.len()).unwrap();
+            });
+        }
+        fake.wait_for_initialize();
+        stop.cancel();
+        assert_eq!(turned.recv_timeout(Duration::from_secs(5)), Ok(0), "late {late}: the turn waits on");
+
+        fake.release();
+        assert_eq!(names(&mcp.turn_tools(None, None, false).tools), vec!["remote__lookup".to_owned()]);
+        assert_eq!(fake.initializes(), 1, "the next turn uses the attempt the stopped one began");
+        mcp.disconnect(SERVER_ID);
+    }
+}
+
 /// `status` → `statusClients.run`: a Settings probe a disconnect superseded mid-connect reports
 /// not connected instead of answering for the replacement, and never becomes the live client.
 #[test]

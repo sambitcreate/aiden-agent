@@ -10,7 +10,6 @@ use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -32,6 +31,7 @@ mod in_helper;
 mod ingest;
 mod processes;
 mod tail;
+mod watch;
 
 pub use hosting::{EndTerminals, EndWorkspace, Hosting, close_from_elsewhere};
 pub use in_helper::DetachedPty;
@@ -45,6 +45,7 @@ use processes::{
 pub use processes::{foreground_command_name, parse_foreground_command_from_ps, parse_pty_device, stty_resize_args};
 use tail::OutputTail;
 pub use tail::{OUTPUT_KEPT_CHARS, OUTPUT_TAIL_CHARS, OutputSnapshot};
+use watch::ForegroundWatch;
 
 /// How often the tab's foreground program is read (`FOREGROUND_POLL_MS`).
 pub const FOREGROUND_POLL_MS: u64 = 1_000;
@@ -124,8 +125,8 @@ pub struct LocalPty {
     hosted: Option<HostedShell>,
     typed: Arc<AtomicBool>,
     stop: Arc<AtomicBool>,
-    /// Dropped with the session: ends the foreground monitor's wait at once.
-    stop_tx: Option<Sender<()>>,
+    /// When the foreground program is read. Ends with the session.
+    watch: Arc<ForegroundWatch>,
     shared: Arc<Mutex<SharedSession>>,
     /// What starting the shell needs, until it starts.
     pending: Option<PendingStart>,
@@ -169,7 +170,7 @@ impl Drop for LocalPty {
     /// its jobs. One that ignores the hang-up is killed after [`KILL_GRACE_MS`].
     fn drop(&mut self) {
         self.stop.store(true, Ordering::SeqCst);
-        self.stop_tx.take();
+        self.watch.end();
         self.close_hosted();
         let Some(mut child) = self.child.take() else { return };
         if matches!(child.try_wait(), Ok(Some(_))) {
@@ -280,7 +281,7 @@ impl LocalPty {
             hosted: None,
             typed: Arc::new(AtomicBool::new(false)),
             stop: Arc::new(AtomicBool::new(false)),
-            stop_tx: None,
+            watch: Arc::new(ForegroundWatch::new(true)),
             shared,
             pending: Some(PendingStart {
                 launch: Launch {
@@ -353,8 +354,7 @@ impl LocalPty {
     fn start_under_script(&mut self, launch: Launch) {
         let Launch { cwd, env, original_shell, history_path, clock, .. } = launch;
         let (cols, rows) = self.with_screen(|vt| (vt.cols(), vt.rows()));
-        let (stop_tx, stop_rx) = channel::<()>();
-        self.stop_tx = Some(stop_tx);
+        self.renew_watch();
         let path_env = env.as_ref().and_then(|pairs| pairs.iter().find(|(k, _)| k == "PATH").map(|(_, v)| v.as_str()));
         let mut cmd = build_pty_command(&self.resolved_shell, original_shell.as_deref(), cols, rows, path_env);
         if let Some(pairs) = &env {
@@ -376,7 +376,7 @@ impl LocalPty {
                 let log = Arc::new(Mutex::new(HistoryLog::open(history_path)));
                 let ingest = || {
                     let (shared, wake) = (Arc::clone(&self.shared), Arc::clone(&self.wake));
-                    Ingest::new(shared, Arc::clone(&clock), wake, Arc::clone(&log))
+                    Ingest::new(shared, Arc::clone(&clock), wake, Arc::clone(&log), Arc::clone(&self.watch))
                 };
                 if let Some(stdout) = child.stdout.take() {
                     read_stream(stdout, ingest(), Arc::clone(&self.stdin), true);
@@ -388,7 +388,7 @@ impl LocalPty {
                     ShellRef::Under(pid),
                     self.resolved_shell.clone(),
                     Arc::clone(&self.shared),
-                    stop_rx,
+                    Arc::clone(&self.watch),
                     Arc::clone(&self.wake),
                     self.sessions.clone().map(|sessions| (sessions, self.workspace_id.clone())),
                 );
@@ -400,6 +400,19 @@ impl LocalPty {
                 self.fail_to_start(&format!("Failed to start terminal: {err}"), clock.now_ms());
             }
         }
+    }
+
+    /// Whether the tab's window is the active one. The foreground program is read every
+    /// [`FOREGROUND_POLL_MS`] only while it is, and once at once when it becomes that
+    /// (`isSessionOwnerActive`).
+    pub fn set_window_active(&self, active: bool) {
+        self.watch.set_active(active);
+    }
+
+    /// A start watches anew: what an earlier try started stops.
+    fn renew_watch(&mut self) {
+        self.watch.end();
+        self.watch = Arc::new(ForegroundWatch::new(self.watch.is_active()));
     }
 
     /// Shows why no shell runs here and ends the session.
@@ -428,6 +441,7 @@ impl LocalPty {
             Some(hosted) => hosted.write(bytes),
             None => write_to(&self.stdin, bytes),
         }
+        self.watch.typed();
     }
 
     /// Pastes `text` as the shell receives a paste: wrapped in bracketed-paste markers when the
@@ -829,14 +843,14 @@ fn read_stream<R: Read + Send + 'static>(
     }));
 }
 
-/// Polls the tab's foreground program every [`FOREGROUND_POLL_MS`] off the UI thread
+/// Polls the tab's foreground program off the UI thread, whenever `watch` says
 /// (`pollForegroundCommands`): a program must hold across two polls before the tab shows it, and
 /// going back to the shell reports at once.
 fn spawn_foreground_monitor(
     process: ShellRef,
     shell: String,
     shared: Arc<Mutex<SharedSession>>,
-    stop: Receiver<()>,
+    watch: Arc<ForegroundWatch>,
     wake: Arc<WakePacer>,
     sessions: Option<(WorkspaceSessions, String)>,
 ) {
@@ -857,12 +871,11 @@ fn spawn_foreground_monitor(
             if lock(&shared).exited {
                 break;
             }
-            match stop.recv_timeout(Duration::from_millis(SHELL_LOOKUP_MS)) {
-                Err(RecvTimeoutError::Timeout) => {}
-                Ok(()) | Err(RecvTimeoutError::Disconnected) => break,
+            if watch.ends_within(Duration::from_millis(SHELL_LOOKUP_MS)) {
+                break;
             }
         }
-        while let Err(RecvTimeoutError::Timeout) = stop.recv_timeout(Duration::from_millis(FOREGROUND_POLL_MS)) {
+        while watch.next() {
             if lock(&shared).exited {
                 break;
             }
