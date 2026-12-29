@@ -192,7 +192,7 @@ jobs:
           if-no-files-found: error
           retention-days: 1
 
-  # Run the four unit-test lanes on separate runners (matching ci.yml) to avoid
+  # Run the eight unit-test lanes on separate runners (matching ci.yml) to avoid
   # 3-vCPU contention flakes on a single macOS VM.
   unit:
     name: Desktop release tests (${{ matrix.lane }})
@@ -209,7 +209,15 @@ jobs:
             chromium: true
           - lane: runtime-subagents
             runner: ubuntu-24.04
+          - lane: runtime-bots
+            runner: ubuntu-24.04
+          - lane: renderer-components
+            runner: ubuntu-24.04
+          - lane: renderer-ui
+            runner: ubuntu-24.04
           - lane: renderer-other
+            runner: ubuntu-24.04
+          - lane: cli-unit
             runner: ubuntu-24.04
           - lane: macos
             runner: macos-26
@@ -280,7 +288,7 @@ jobs:
       - name: Run assigned regression tests and prerequisites
         env:
           AIDEN_SKIP_VIRTUALIZED_LAUNCH_CONSTRAINT_TESTS: "1"
-        run: node scripts/run-ci-tests.mjs --lane ${{ matrix.lane }} --summary
+        run: node scripts/run-ci-tests.mjs --lane ${{ matrix.lane }} --parallel --summary
 
   apple:
     name: Apple native Swift tests

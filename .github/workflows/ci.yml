@@ -503,21 +503,40 @@ jobs:
     needs: changes
     # Catalog refreshes run these too: the runtime takes model limits from it.
     if: ${{ needs.changes.outputs.desktop == 'true' || needs.changes.outputs.catalog == 'true' }}
-    # macOS slots are the scarce runner, so pull requests keep only the macos
-    # lane there. Main runs every lane on macOS to catch what Ubuntu cannot see.
-    runs-on: ${{ github.event_name == 'pull_request' && matrix.runner || 'macos-26' }}
+    # macOS slots are the scarce runner. validateRegistry() enforces zero
+    # Darwin-divergent unit tests outside the macos lane, so only macos runs on
+    # macos-26 (matching release.yml) while Linux-clean lanes stay on Ubuntu.
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 25
     strategy:
       fail-fast: false
       matrix:
-        lane: [core-git, runtime-subagents, renderer-other, macos]
+        lane:
+          [
+            core-git,
+            runtime-subagents,
+            runtime-bots,
+            renderer-components,
+            renderer-ui,
+            renderer-other,
+            cli-unit,
+            macos,
+          ]
         include:
           - lane: core-git
             runner: ubuntu-24.04
             chromium: true
           - lane: runtime-subagents
             runner: ubuntu-24.04
+          - lane: runtime-bots
+            runner: ubuntu-24.04
+          - lane: renderer-components
+            runner: ubuntu-24.04
+          - lane: renderer-ui
+            runner: ubuntu-24.04
           - lane: renderer-other
+            runner: ubuntu-24.04
+          - lane: cli-unit
             runner: ubuntu-24.04
           - lane: macos
             runner: macos-26
@@ -585,7 +604,7 @@ jobs:
         env:
           AIDEN_SKIP_VIRTUALIZED_LAUNCH_CONSTRAINT_TESTS: "1"
           AIDEN_CI_TEST_SELECTION: ${{ runner.temp }}/ci-test-selection/ci-test-selection.json
-        run: node scripts/run-ci-tests.mjs --lane ${{ matrix.lane }} --summary
+        run: node scripts/run-ci-tests.mjs --lane ${{ matrix.lane }} --parallel --summary
 
   apple:
     name: Apple Foundation Models tests

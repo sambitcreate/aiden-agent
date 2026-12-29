@@ -17,19 +17,21 @@ const nodeExecutable = process.execPath;
 const LANE_ALIASES = new Map([
   ["core", "core-git"],
   ["runtime", "runtime-subagents"],
+  ["bots", "runtime-bots"],
   ["renderer", "renderer-other"],
+  ["cli", "cli-unit"],
 ]);
 
 function usage() {
   console.log(`Usage: node scripts/run-ci-tests.mjs [options]
 
 Unit lanes:
-  --lane <name>       Run one unit lane (repeatable); core/runtime/renderer are aliases
+  --lane <name>       Run one unit lane (repeatable); core/runtime/bots/renderer/cli are aliases
 
 Execution:
   --parallel          Run the selected prerequisites concurrently, then the
-                      unit lanes concurrently, then the preserved commands one
-                      at a time
+                      unit lanes concurrently, then independent preserved
+                      commands with bounded concurrency
 
 Preserved modes:
   --preserved         Run all preserved commands (lane selection includes its assigned modes)
@@ -146,13 +148,14 @@ function parallelTestFlags(laneCount) {
 
 function reporterFlags(options, laneCount, digest) {
   // Naming a second reporter means naming the first: keep Node's own choice
-  // (spec on a terminal, TAP otherwise) unless the lanes run side by side.
-  const output = options.parallel
-    ? parallelTestFlags(laneCount)
-    : [
-        `--test-reporter=${process.stdout.isTTY ? "spec" : "tap"}`,
-        "--test-reporter-destination=stdout",
-      ];
+  // (spec on a terminal, TAP otherwise) unless multiple lanes run side by side.
+  const output =
+    options.parallel && laneCount > 1
+      ? parallelTestFlags(laneCount)
+      : [
+          `--test-reporter=${process.stdout.isTTY ? "spec" : "tap"}`,
+          "--test-reporter-destination=stdout",
+        ];
   return [
     ...output,
     `--test-reporter=${failureDigestReporter}`,
@@ -367,22 +370,37 @@ async function timedRun(command, options, timings, runOptions) {
   }
 }
 
+const PRESERVED_PARALLEL_CONCURRENCY = 2;
+
 /**
  * Runs a group of independent commands: concurrently with each output line
- * prefixed when `--parallel` is set, one at a time otherwise. A concurrent
- * group lets every command finish before reporting all of its failures.
+ * prefixed when `--parallel` is set and multiple commands exist, one at a time
+ * otherwise. A concurrent group lets every command finish before reporting all
+ * of its failures.
  */
-async function runGroup(commands, options, timings, prefix) {
-  if (!options.parallel) {
+async function runGroup(commands, options, timings, prefix, { maxConcurrency } = {}) {
+  if (!options.parallel || commands.length <= 1) {
     for (const command of commands) await timedRun(command, options, timings);
     return;
   }
-  const results = await Promise.allSettled(
-    commands.map((command) => timedRun(command, options, timings, { prefix: prefix(command) })),
-  );
-  const failures = results.filter((result) => result.status === "rejected");
-  if (failures.length > 0)
-    throw new Error(failures.map((failure) => failure.reason.message).join("; "));
+  const limit =
+    typeof maxConcurrency === "number" && maxConcurrency >= 1
+      ? Math.min(maxConcurrency, commands.length)
+      : commands.length;
+  let nextIndex = 0;
+  const failures = [];
+  const workers = Array.from({ length: limit }, async () => {
+    while (nextIndex < commands.length) {
+      const command = commands[nextIndex++];
+      try {
+        await timedRun(command, options, timings, { prefix: prefix(command) });
+      } catch (error) {
+        failures.push(error);
+      }
+    }
+  });
+  await Promise.all(workers);
+  if (failures.length > 0) throw new Error(failures.map((error) => error.message).join("; "));
 }
 
 export async function executePlan(plan, options) {
@@ -408,10 +426,14 @@ export async function executePlan(plan, options) {
     // Each prerequisite builds its own helper into its own output (and stamp)
     // with no shared temp directory or npm pre-hook, so they can overlap.
     await runGroup(prerequisites, options, timings, (command) => `[${command.id}]`);
-    // Lanes share no build step, so they can overlap too. Preserved commands
-    // (browsers, coverage thresholds, Rust, the CLI package) stay serial.
+    // Lanes share no build step, so they can overlap too.
     await runGroup(plan.unitCommands, options, timings, (command) => `[${command.lane}]`);
-    for (const command of preserved) await timedRun(command, options, timings);
+    // Independent preserved commands share no mutable build output once
+    // prerequisites complete, so --parallel overlaps them with bounded
+    // concurrency (2) to avoid saturating 3-vCPU macOS runners.
+    await runGroup(preserved, options, timings, (command) => `[${command.id}]`, {
+      maxConcurrency: PRESERVED_PARALLEL_CONCURRENCY,
+    });
   } finally {
     if (!options.dryRun) printFailureDigests(plan.unitCommands);
     if (options.summary) printTimingSummary(timings);

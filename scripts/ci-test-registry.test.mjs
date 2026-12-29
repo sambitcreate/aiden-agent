@@ -34,13 +34,21 @@ test("CI registry assigns the complete deduplicated serial test union", () => {
     validation.unitFiles.length + validation.preservedFiles.length,
   );
   assert.deepEqual(Object.keys(validation.laneCounts).toSorted(), [
+    "cli-unit",
     "core-git",
     "macos",
+    "renderer-components",
     "renderer-other",
+    "renderer-ui",
+    "runtime-bots",
     "runtime-subagents",
   ]);
-  const laneSizes = Object.values(validation.laneCounts);
-  assert.ok(laneSizes.every((size) => size > 0));
+  for (const lane of registry.lanes) {
+    assert.ok(
+      lane.files.length > 0 || (lane.preserved?.length ?? 0) > 0,
+      `Lane ${lane.name} must own unit files or preserved suites`,
+    );
+  }
 
   const devices = collectSourceTests({ sourceScripts: ["test:devices"] });
   assert.ok(devices.files.size > 0);
@@ -53,7 +61,7 @@ test("Native lease-flock consumers stage the helper before their CI lanes", () =
   const lanes = new Map(readRegistry().lanes.map((lane) => [lane.name, lane]));
   for (const [name, consumer] of [
     ["macos", "main/services/workspace-files.test.ts"],
-    ["runtime-subagents", "main/services/bot-runtime/harness-host.test.ts"],
+    ["runtime-bots", "main/services/bot-runtime/harness-host.test.ts"],
   ]) {
     const lane = lanes.get(name);
     assert.ok(lane?.files.includes(consumer), `${consumer} must be assigned to ${name}`);

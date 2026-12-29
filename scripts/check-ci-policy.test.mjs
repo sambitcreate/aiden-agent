@@ -1284,16 +1284,32 @@ test("desktop E2E and unit work are sharded with independent Apple and iOS check
     jobs.unit.strategy.matrix.lane,
     readRegistry().lanes.map((lane) => lane.name),
   );
-  // Pull requests keep one lane on the scarce macOS runners; main runs them all there.
+  // Only the macos lane runs on scarce macOS runners (both on PRs and main);
+  // validateRegistry() enforces zero Darwin-divergent tests outside macos.
   assert.deepEqual(
     jobs.unit.strategy.matrix.include
       .filter((entry) => entry.runner.startsWith("macos-"))
       .map((entry) => entry.lane),
     ["macos"],
   );
+  assert.equal(jobs.unit["runs-on"], "${{ matrix.runner }}");
+  const releaseJobs = parse(await readFile(releaseWorkflowUrl, "utf8")).jobs;
+  assert.deepEqual(
+    releaseJobs.unit.strategy.matrix.include.map((entry) => entry.lane),
+    readRegistry().lanes.map((lane) => lane.name),
+  );
+  assert.deepEqual(
+    releaseJobs.unit.strategy.matrix.include
+      .filter((entry) => entry.runner.startsWith("macos-"))
+      .map((entry) => entry.lane),
+    ["macos"],
+  );
+  const releaseRunner = releaseJobs.unit.steps.find((step) =>
+    step.run?.includes("scripts/run-ci-tests.mjs"),
+  );
   assert.equal(
-    jobs.unit["runs-on"],
-    "${{ github.event_name == 'pull_request' && matrix.runner || 'macos-26' }}",
+    releaseRunner?.run,
+    "node scripts/run-ci-tests.mjs --lane ${{ matrix.lane }} --parallel --summary",
   );
   const playwrightCache = jobs.unit.steps.find((step) => step.id === "playwright-cache");
   assert.equal(playwrightCache.if, "${{ matrix.chromium == true }}");
@@ -1329,7 +1345,10 @@ test("desktop E2E and unit work are sharded with independent Apple and iOS check
     browserLanes.toSorted(),
   );
   const runner = jobs.unit.steps.find((step) => step.run?.includes("scripts/run-ci-tests.mjs"));
-  assert.equal(runner.run, "node scripts/run-ci-tests.mjs --lane ${{ matrix.lane }} --summary");
+  assert.equal(
+    runner.run,
+    "node scripts/run-ci-tests.mjs --lane ${{ matrix.lane }} --parallel --summary",
+  );
   assert.equal(
     runner.env.AIDEN_CI_TEST_SELECTION,
     "${{ runner.temp }}/ci-test-selection/ci-test-selection.json",
@@ -1691,7 +1710,7 @@ test("every darwin-divergent E2E spec appears in map.macos or map.hostOnly", () 
   );
 });
 
-test("core-git, runtime-subagents, and renderer-other hold zero unallowlisted Darwin-divergent unit tests", () => {
+test("all non-macos unit lanes hold zero unallowlisted Darwin-divergent unit tests", () => {
   const registry = readRegistry();
   const allowlist = new Set(
     (registry.darwinDivergentUnitAllowlist ?? []).map((entry) => entry.file),
