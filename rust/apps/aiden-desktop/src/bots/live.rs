@@ -377,7 +377,13 @@ fn land(app: &mut App, outcome: BotUiOutcome) {
     match outcome {
         BotUiOutcome::Files { bot_id, read } => super::files::land(app, &bot_id, read),
         BotUiOutcome::Summary { bot_id, result } => super::bubble_feed::land_summary(app, &bot_id, result),
-        BotUiOutcome::Send { bot_id, request_id, result } => match (request_id.filter(|_| bot_id == open), result) {
+        BotUiOutcome::Send { bot_id, request_id: Some(request_id), result } if bot_id != open => {
+            app.bots_ui.message_boxes.settle(&bot_id, &request_id, result.is_err());
+            if let Err(error) = result {
+                app.toast_error_now(&error, None);
+            }
+        }
+        BotUiOutcome::Send { request_id, result, .. } => match (request_id, result) {
             (Some(request_id), Ok(())) => app.bots_ui.chat_pane.on_send_ack(&request_id),
             (Some(request_id), Err(error)) => {
                 super::composer_sync::before_give_back(app, &request_id);

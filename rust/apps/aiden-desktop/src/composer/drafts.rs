@@ -1,5 +1,6 @@
-//! What a person typed and did not send. Each chat keeps its own words, in memory while the app
-//! runs and on this computer across a quit or a crash (`renderer/lib/composer-draft-store.ts`).
+//! What a person typed and did not send. Each chat, a Bot's too, keeps its own words, in memory
+//! while the app runs and on this computer across a quit or a crash
+//! (`renderer/lib/composer-draft-store.ts`).
 //!
 //! Text is saved [when the person pauses](aiden_composer_core::draft_store::DraftTimer), and at once
 //! when they leave the chat, clear the box or quit. It lives in [`DRAFTS_FILE`], a file of its own
@@ -11,6 +12,7 @@
 //! words come back too, as the sidebar's draft row: Electron keeps them on disk but gives every
 //! launch a new draft, so nobody sees them again.
 
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
@@ -23,6 +25,7 @@ use aiden_kernel::{Feature, KernelBuilder, KernelError, Phase, Slot, Stage, Tear
 use rune::Tx;
 
 use crate::app::App;
+use crate::bots::message_boxes;
 use crate::remote_chat::background::{draft_owner, is_remote_owner};
 
 /// The saved drafts, in the user data folder: an object of chat id to its draft.
@@ -182,8 +185,16 @@ fn detached_words<'a>(s: &'a App, chat_id: &str) -> &'a str {
     s.detached_sends.get(chat_id).map_or("", |sent| &sent.submitted_text)
 }
 
-/// The words waiting in the other chats.
-fn other_words(s: &App) -> impl Iterator<Item = (&str, &str)> {
+/// The box the person can type in now, and its unsent words: a Bot's while its chat is on screen.
+fn typed_box(s: &App) -> (Cow<'_, str>, &str) {
+    match message_boxes::open_words(s).filter(|_| message_boxes::on_screen(s)) {
+        Some((id, words)) => (id.into(), words),
+        None => (s.composer_owner.as_str().into(), open_words(s)),
+    }
+}
+
+/// The words waiting in every other box.
+fn other_words(s: &App) -> impl Iterator<Item = (Cow<'_, str>, &str)> {
     let parked = s.composer_drafts.iter().map(|(id, (edit, _))| {
         (id.as_str(), if edit.text.is_empty() { detached_words(s, id) } else { edit.text.as_str() })
     });
@@ -192,7 +203,18 @@ fn other_words(s: &App) -> impl Iterator<Item = (&str, &str)> {
         .iter()
         .filter(|(id, _)| !s.composer_drafts.contains_key(*id))
         .map(|(id, sent)| (id.as_str(), sent.submitted_text.as_str()));
-    parked.chain(on_their_way).filter(|(id, text)| *id != s.composer_owner && !text.is_empty())
+    let chats = parked.chain(on_their_way).filter(|(id, _)| *id != s.composer_owner);
+    let bots = s.bots_ui.message_boxes.words();
+    let waiting = if message_boxes::on_screen(s) {
+        Some((s.composer_owner.as_str().into(), open_words(s)))
+    } else {
+        message_boxes::open_words(s).map(|(id, words)| (id.into(), words))
+    };
+    chats
+        .chain(bots)
+        .map(|(id, words)| (Cow::from(id), words))
+        .chain(waiting)
+        .filter(|(id, words)| !id.is_empty() && !words.is_empty() && !s.is_chat_deleted(id))
 }
 
 /// The workspace of a chat that has no record yet.
@@ -205,11 +227,13 @@ fn draft_workspace(s: &App, id: &str) -> Option<String> {
 
 /// Everything unsent now.
 fn unsent(s: &App) -> Drafts {
-    let open = Some((s.composer_owner.as_str(), open_words(s)));
-    open.into_iter()
-        .chain(other_words(s))
+    std::iter::once(typed_box(s))
         .filter(|(id, text)| !id.is_empty() && !text.is_empty() && !s.is_chat_deleted(id))
-        .map(|(id, text)| (id.to_owned(), Saved { text: text.to_owned(), workspace: draft_workspace(s, id) }))
+        .chain(other_words(s))
+        .map(|(id, text)| {
+            let saved = Saved { text: text.to_owned(), workspace: draft_workspace(s, &id) };
+            (id.into_owned(), saved)
+        })
         .collect()
 }
 
@@ -224,20 +248,18 @@ fn tick(s: &mut App, tx: &mut Tx) -> bool {
         saves.retry_at = Some(now + RETRY_AFTER_MS);
     }
     let Some(saves) = s.kernel.slots.peek(&SAVES) else { return false };
-    let owner = &s.composer_owner;
-    let words = open_words(s);
+    let (owner, words) = typed_box(s);
     let asked = |id: &str| saves.asked.get(id).map_or("", |saved| saved.text.as_str());
     let typed = saves.seen != words;
-    let open_differs = !owner.is_empty() && asked(owner) != words;
-    // Other chats' words change only when the person or Aiden puts them there, never by typing.
-    let others = other_words(s).filter(|(id, _)| !s.is_chat_deleted(id));
+    let open_differs = !owner.is_empty() && asked(&owner) != words;
+    // Other boxes' words change only when the person or Aiden puts them there, never by typing.
     let mut others_count = 0;
     let mut others_differ = false;
-    for (id, text) in others {
+    for (id, text) in other_words(s) {
         others_count += 1;
-        others_differ |= asked(id) != text;
+        others_differ |= asked(&id) != text;
     }
-    let asked_others = saves.asked.keys().filter(|id| *id != owner).count();
+    let asked_others = saves.asked.keys().filter(|id| **id != *owner).count();
     others_differ |= others_count != asked_others;
 
     if !open_differs && !others_differ {
@@ -289,7 +311,7 @@ fn drafts_path(s: &App) -> PathBuf {
 /// Hands every unsent draft to the writer.
 fn save(s: &mut App) {
     let unsent = unsent(s);
-    let seen = open_words(s).to_owned();
+    let seen = typed_box(s).1.to_owned();
     let path = drafts_path(s);
     let ui = s.services.ui.clone();
     let Some(saves) = s.kernel.slots.get_mut(&SAVES) else { return };
@@ -353,6 +375,13 @@ pub(crate) fn restore(s: &mut App) {
     };
     let workspaces_were_read = workspaces_were_read(s);
     for (id, Saved { text, workspace }) in &saved {
+        if let Some(bot_id) = id.strip_prefix(message_boxes::BOT_DRAFT) {
+            // Bots that can't be read now say nothing about which of them are gone.
+            if !text.is_empty() && !matches!(s.services.bots.runtime.bot_store.get(bot_id), Ok(None)) {
+                s.bots_ui.message_boxes.restore(id, text);
+            }
+            continue;
+        }
         // A chat on another computer has no record here: its words go when it is deleted or its
         // computer is forgotten.
         let has_chat = is_remote_owner(id) || !matches!(s.services.chats.get_meta(id), Ok(None));

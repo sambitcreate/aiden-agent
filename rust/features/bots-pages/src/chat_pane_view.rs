@@ -19,6 +19,7 @@ use crate::chat_pane::{
 };
 use crate::chat_pause::BotSessionState;
 use crate::composer_busy::{box_is_empty, queue_button};
+use crate::composer_extras::approval_key;
 pub use crate::composer_extras::{BotComposerExtras, ComposerKeyPreview};
 use crate::remote_bot_session::{BotPendingAccessRequest, BotPlanView, RemoteBotHandoff};
 use crate::routine_change_card::{routine_change_card, suggestion_words};
@@ -2214,7 +2215,7 @@ pub fn bot_chat_pane_view_with_hooks_and_composer<S: 'static>(
         let cb_escape = on_action.clone();
         let cb_shortcut = on_action.clone();
         // Without a card to answer, ⌘↩ and ⌘⌫ stay the message box's own keys.
-        let shortcut_offered = state.approval_shortcut_offered();
+        let on_keys = state.approval_on_keys();
         let queues = running && !blocked && !has_handoff;
         let escape_stops = state.escape_stops();
         let input = text_input(&edits.composer, t.regular)
@@ -2241,29 +2242,29 @@ pub fn bot_chat_pane_view_with_hooks_and_composer<S: 'static>(
                 };
                 cb_enter(s, action);
             });
-        let input = composer.attach(input, move |s: &mut S, ev: &KeyEvent| {
+        let input = composer.attach(input, move |s: &mut S, ev: &KeyEvent, tx: &mut Tx| {
             // Heard before the field, which would give up the keyboard on Escape.
             if ev.key == Key::Escape && escape_stops && box_is_empty(&edits_access(s).composer) {
                 cb_escape(s, BotChatPaneAction::Stop);
                 return true;
             }
-            if !(ev.mods.cmd || ev.mods.ctrl) || ev.mods.alt || ev.mods.shift {
-                return false;
-            }
-            let action = match &ev.key {
-                Key::Enter if shortcut_offered => BotChatPaneAction::ApprovalShortcutAllow,
-                Key::Backspace if shortcut_offered => BotChatPaneAction::ApprovalShortcutDeny,
-                Key::Enter if queues => BotChatPaneAction::Queue,
-                _ => return false,
+            let Some(allow) = approval_key(ev) else { return false };
+            let action = match &on_keys {
+                Some(wait_id) => BotChatPaneAction::ApprovalShortcut { wait_id: wait_id.clone(), allow },
+                None if allow && queues => BotChatPaneAction::Queue,
+                None => return false,
             };
-            cb_shortcut(s, action);
+            // A key still held down was pressed for something else than this card.
+            if !tx.key_repeat() {
+                cb_shortcut(s, action);
+            }
             true
         });
         if let Some(palette) = composer.palette.take() {
             footer = footer.child(palette);
         }
         let mut composer_card = composer
-            .measure(col().key("bcp-composer-card"))
+            .mount_card(col().key("bcp-composer-card"))
             .w_full()
             .min_w(0.0)
             .radius(aiden_theme::generated::RADII.card)

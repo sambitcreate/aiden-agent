@@ -30,6 +30,8 @@ mod learning;
 mod lifecycle_effects;
 mod linked_work;
 pub mod live;
+pub(crate) mod message_boxes;
+mod message_files;
 pub mod panel;
 mod peer_tool_host;
 pub mod peers;

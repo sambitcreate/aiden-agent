@@ -26,9 +26,9 @@ pub(super) const REMOTE_BOX: &str = "rb-composer";
 /// Sent-message browsing in the Bot composer on screen.
 #[derive(Debug, Clone, Default)]
 pub struct BotComposerHistory {
-    state: HistoryState,
+    pub(super) state: HistoryState,
     /// The chat it belongs to.
-    chat: Option<DesktopBotsRoute>,
+    pub(super) chat: Option<DesktopBotsRoute>,
     composer_width: f32,
 }
 
@@ -308,6 +308,7 @@ pub(super) fn extras(
         })),
         on_blur: Some(Rc::new(|app: &mut App, ()| detach(app))),
         on_width: Some(Rc::new(|app: &mut App, width: f32| app.bots_ui.composer_history.composer_width = width)),
+        on_files: Some(Rc::new(super::message_files::receive)),
         active_option: highlighted.map(|entry| (HISTORY_LIST_KEY.to_owned(), history_option_key(&entry.id))),
     }
 }

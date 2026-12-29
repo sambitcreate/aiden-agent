@@ -52,6 +52,7 @@ pub mod interruptions_page;
 pub mod issue_card;
 pub mod learning_page;
 pub mod memory_page;
+pub mod message_box;
 pub mod open_work_page;
 mod paired_bot_chat;
 pub mod peers;

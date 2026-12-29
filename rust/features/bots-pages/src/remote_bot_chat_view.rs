@@ -28,7 +28,7 @@ use crate::chat_pane::{
 use crate::chat_pane_view::{open_access_title, plan_progress};
 use crate::chat_pause::BotSessionState;
 use crate::composer_busy::{box_is_empty, queue_button};
-use crate::composer_extras::BotComposerExtras;
+use crate::composer_extras::{ApprovalKeys, BotComposerExtras, approval_key};
 pub use crate::paired_bot_chat::{remote_bot_chat_view, remote_bot_chat_view_with_hooks};
 use crate::remote_bot_session::{
     BotPendingAccessRequest, BotPlanView, RemoteBotActivity, RemoteBotApproval, RemoteBotHandoff,
@@ -388,6 +388,7 @@ pub enum RemoteBotChatAction {
         text: String,
     },
     AnswerApproval {
+        wait_id: String,
         decision: String,
     },
     AnswerHandoff {
@@ -441,8 +442,11 @@ pub enum RemoteBotChatAction {
     NeedsYouNext,
     NeedsYouPrevious,
     ToggleMoreMenu,
-    ApprovalShortcutAllow,
-    ApprovalShortcutDeny,
+    /// ⌘↩ (`allow`) or ⌘⌫, pressed while the approval `wait_id` was on show.
+    ApprovalShortcut {
+        wait_id: String,
+        allow: bool,
+    },
     OpenFind,
     RememberFindFocus(Option<String>),
     CloseFind,
@@ -1872,12 +1876,21 @@ impl RemoteBotChatViewState {
     /// Whether ⌘↩ and ⌘⌫ answer the approval on show; otherwise the message box keeps both keys.
     pub fn approval_shortcut_offered(&self, allow: bool) -> bool {
         self.draft.is_empty()
+            && self.attachments.is_empty()
             && self.slot_shows("approval")
             && self.approval().is_some_and(|approval| !allow || approval.can_allow)
     }
 
-    fn answer_approval(&mut self, decision: &str) {
-        let Some(approval) = self.approval().cloned() else { return };
+    /// What ⌘↩ and ⌘⌫ do to the approval on show.
+    fn approval_keys(&self) -> Option<ApprovalKeys> {
+        let wait_id = self.approval()?.wait_id.clone();
+        let [allow, deny] = [true, false].map(|allow| self.approval_shortcut_offered(allow));
+        Some(ApprovalKeys { wait_id, allow, deny })
+    }
+
+    /// Answers the approval the person was looking at, never one that came after it.
+    fn answer_approval(&mut self, wait_id: &str, decision: &str) {
+        let Some(approval) = self.approval().filter(|approval| approval.wait_id == wait_id).cloned() else { return };
         if decision != "deny" && !approval.can_allow {
             return;
         }
@@ -1948,14 +1961,12 @@ impl RemoteBotChatViewState {
             }
             // The failed turn's id comes first; the host only needs its words.
             RemoteBotChatAction::RetryFailed { text, .. } => self.send(text, Vec::new(), false),
-            RemoteBotChatAction::AnswerApproval { decision } => self.answer_approval(&decision),
-            RemoteBotChatAction::ApprovalShortcutAllow if self.approval_shortcut_offered(true) => {
-                self.answer_approval("allow");
+            RemoteBotChatAction::AnswerApproval { wait_id, decision } => self.answer_approval(&wait_id, &decision),
+            RemoteBotChatAction::ApprovalShortcut { wait_id, allow } => {
+                if self.approval_shortcut_offered(allow) {
+                    self.answer_approval(&wait_id, if allow { "allow" } else { "deny" });
+                }
             }
-            RemoteBotChatAction::ApprovalShortcutDeny if self.approval_shortcut_offered(false) => {
-                self.answer_approval("deny");
-            }
-            RemoteBotChatAction::ApprovalShortcutAllow | RemoteBotChatAction::ApprovalShortcutDeny => {}
             RemoteBotChatAction::AnswerHandoff { outcome } => {
                 if let Some(handoff) = self.handoff().cloned()
                     && let Err(problem) = self.answer_handoff(&handoff, &outcome, None)
@@ -3134,7 +3145,7 @@ pub fn remote_bot_chat_view_with_composer<S: 'static>(
         let has_handoff = state.handoff().is_some();
         let offers_queue = state.offers_queue();
         let (cb_enter, cb_escape, cb_command) = (on_action.clone(), on_action.clone(), on_action.clone());
-        let escape_stops = state.escape_stops();
+        let (escape_stops, approval_keys) = (state.escape_stops(), state.approval_keys());
         // ⌘↩ answers an approval first when one can be allowed here.
         let queues = running && offers_queue && !blocked && !has_handoff && !state.approval_shortcut_offered(true);
         let input = text_input(&edits.composer, t.regular)
@@ -3164,24 +3175,28 @@ pub fn remote_bot_chat_view_with_composer<S: 'static>(
                 };
                 cb_enter(s, action);
             });
-        let input = composer.attach(input, move |s: &mut S, ev: &KeyEvent| {
+        let input = composer.attach(input, move |s: &mut S, ev: &KeyEvent, tx: &mut Tx| {
             // Heard before the field, which would give up the keyboard on Escape.
             if ev.key == Key::Escape && escape_stops && box_is_empty(&edits_access(s).composer) {
                 cb_escape(s, RemoteBotChatAction::Stop);
                 return true;
             }
-            let command = (ev.mods.cmd || ev.mods.ctrl) && !ev.mods.alt && !ev.mods.shift;
-            if !queues || !command || ev.key != Key::Enter {
-                return false;
+            let action = match approval_keys.as_ref().and_then(|keys| keys.answer(ev)) {
+                Some((wait_id, allow)) => RemoteBotChatAction::ApprovalShortcut { wait_id, allow },
+                None if queues && approval_key(ev) == Some(true) => RemoteBotChatAction::Queue,
+                None => return false,
+            };
+            // A key still held down was pressed for something else than this card.
+            if !tx.key_repeat() {
+                cb_command(s, action);
             }
-            cb_command(s, RemoteBotChatAction::Queue);
             true
         });
         if let Some(palette) = composer.palette.take() {
             root = root.child(palette);
         }
         let mut composer_card = composer
-            .measure(col().key("rb-composer-card"))
+            .mount_card(col().key("rb-composer-card"))
             .w_full()
             .min_w(0.0)
             .radius(aiden_theme::generated::RADII.card)
@@ -3301,7 +3316,7 @@ pub fn remote_bot_chat_view_with_composer<S: 'static>(
     // Keyboard shortcuts on the root: ⌘F / Ctrl+F opens Find, ⌘G / ⇧⌘G steps Find, Escape closes
     // Find (returning focus without scrolling), and ⌘⌫ denies / ⌘↩ allows an approval when offered.
     let cb_keys = on_action.clone();
-    let (allow_offered, deny_offered) = (state.approval_shortcut_offered(true), state.approval_shortcut_offered(false));
+    let approval_keys = state.approval_keys();
     let find_open = state.find_open;
     let return_focus_for_esc = state.find_return_focus.clone();
     let rows_for_root_g = find_rows;
@@ -3343,22 +3358,10 @@ pub fn remote_bot_chat_view_with_composer<S: 'static>(
             }
             return true;
         }
-        if ev.key != Key::Enter && ev.key != Key::Backspace {
-            return false;
-        }
-        if ev.mods.alt || ev.mods.shift {
-            return false;
-        }
-        if !ev.mods.cmd && !ev.mods.ctrl {
-            return false;
-        }
-        if !(if ev.key == Key::Enter { allow_offered } else { deny_offered }) {
-            return false;
-        }
-        if ev.key == Key::Enter {
-            cb_keys(s, RemoteBotChatAction::ApprovalShortcutAllow);
-        } else {
-            cb_keys(s, RemoteBotChatAction::ApprovalShortcutDeny);
+        let Some((wait_id, allow)) = approval_keys.as_ref().and_then(|keys| keys.answer(ev)) else { return false };
+        // A key still held down was pressed for something else than this card.
+        if !tx.key_repeat() {
+            cb_keys(s, RemoteBotChatAction::ApprovalShortcut { wait_id, allow });
         }
         true
     });
@@ -3674,7 +3677,8 @@ fn remote_approval_card<S: 'static>(
         ..BotApprovalPrompt::default()
     };
     let answer = |key: &'static str, label: &str, variant: Variant, decision: &str| {
-        let action = RemoteBotChatAction::AnswerApproval { decision: decision.to_owned() };
+        let wait_id = approval.wait_id.clone();
+        let action = RemoteBotChatAction::AnswerApproval { wait_id, decision: decision.to_owned() };
         button(key, label, variant, Size::Small, false, cb.clone(), action, p, t)
     };
     let mut children: Vec<El> = vec![

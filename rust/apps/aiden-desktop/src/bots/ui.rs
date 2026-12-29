@@ -9,7 +9,7 @@ use std::sync::Arc;
 use aiden_bot_runtime::bot_handoffs::BotHandoffAnswerOutcome;
 use aiden_bot_runtime::bot_questions::BotQuestionAnswerOutcome;
 use aiden_bot_runtime::bot_resume_operations::BotResumeOperationOptions;
-use aiden_bot_runtime::bot_session_service::{BotInputAttachment, BotRoutineRepairInput, BotSendInput};
+use aiden_bot_runtime::bot_session_service::{BotRoutineRepairInput, BotSendInput};
 use aiden_bots::application_service::{AppBotAccessUpdate, UpdateBotAccessInput};
 use aiden_bots::capability::shared::{BotCapabilityOption, BotCustomSelection, BotFileScopeKind, BotFileScopeOption};
 use aiden_bots::plans::model::BotPlanDecision;
@@ -43,8 +43,7 @@ use aiden_feature_bots_pages::chat_header::{
 };
 use aiden_feature_bots_pages::chat_mode::{BOT_CHAT_COMPOSER_SURFACES, bot_mode_composer_bar};
 use aiden_feature_bots_pages::chat_pane::{
-    BotCard, BotChatAttachment, BotChatEffect, BotChatPaneAction, BotChatPaneEdits, BotChatPaneState, BotPaneText,
-    BotQuestionResponse,
+    BotCard, BotChatEffect, BotChatPaneAction, BotChatPaneEdits, BotChatPaneState, BotPaneText, BotQuestionResponse,
 };
 use aiden_feature_bots_pages::chat_pane_view::{
     BotChatPaneViewHooks, bot_chat_pane_view_with_hooks_and_composer, bot_panel_handoff,
@@ -110,6 +109,8 @@ use aiden_ui::components::overlay::{
 use rune::{Cx, El, Key, KeyEvent, ScrollSpec, TextEdit, Tx, col, el, row, text};
 
 use super::BotChatMessage;
+use super::message_boxes::MessageBoxes;
+use super::message_files::{attach_bot_files, attach_remote_bot_files, read_attachments, text_files_body};
 use aiden_feature_bots_pages::chat_places::{
     BotChatPlacesAction, BotChatPlacesDialogState, BotChatPlacesView, bot_chat_places_dialog, bot_chat_places_summary,
     started_chat_working,
@@ -637,6 +638,8 @@ pub struct BotsUiState {
     pub saving: Option<&'static str>,
     /// The paired computer's Bot chat currently open on `/host/<hostId>/bots/<botId>/chat`.
     pub remote_bot: Option<ActiveRemoteBot>,
+    /// What was left in the other Bots' message boxes.
+    pub(crate) message_boxes: MessageBoxes,
     /// Pending file picker target `(host_id, bot_id)` for a paired computer's Bot chat.
     pub pick_remote_files_for: Option<(String, String)>,
     /// Persistent composer draft store keyed by `"remote-bot:{host_id}:{bot_id}"` so drafts
@@ -921,6 +924,7 @@ impl BotsUiState {
             started_chats_read_at: 0,
             saving: None,
             remote_bot: None,
+            message_boxes: MessageBoxes::default(),
             pick_remote_files_for: None,
             remote_drafts: aiden_composer_core::draft_store::DraftStore::new(UiStateDraftStorage::new(profile_dir)),
             remote_staged_attachments: HashMap::new(),
@@ -1007,6 +1011,7 @@ impl BotsUiState {
         let changed = !self.chat_pane.bot_id.is_empty() && self.chat_pane.bot_id != bot_id;
         if changed {
             // Another Bot's conversation, draft and cards never show under this one's name.
+            self.leave_box();
             self.chat_pane = BotChatPaneState::default();
             self.chat_edits = BotChatPaneEdits::default();
             self.live_epochs.clear();
@@ -1025,7 +1030,10 @@ impl BotsUiState {
             self.wake_ups.clear();
             self.cancelled_wake_ups.clear();
         }
-        self.chat_pane.bot_id = bot_id.to_owned();
+        if self.chat_pane.bot_id != bot_id {
+            bot_id.clone_into(&mut self.chat_pane.bot_id);
+            self.return_box();
+        }
         self.chat_header.bot_id = bot_id.to_owned();
         self.browser_tab.workspace_id = format!("bot:{bot_id}");
         self.computer_section.bot_id = bot_id.to_owned();
@@ -4054,19 +4062,6 @@ fn save_bot_access(
     Ok(())
 }
 
-/// The text files of a send, as the words Bots read them in.
-fn text_files_body(attachments: &[BotChatAttachment]) -> Result<String, String> {
-    let files = attachments
-        .iter()
-        .filter(|attachment| !attachment.mime_type.starts_with("image/"))
-        .map(|attachment| match &attachment.path {
-            Some(path) => crate::attachment_intake::read_attachment(std::path::Path::new(path)),
-            None => Err(format!("Couldn’t read {}.", attachment.name)),
-        })
-        .collect::<Result<Vec<_>, _>>()?;
-    Ok(aiden_shared::attachment_contract::text_attachment_body(&files))
-}
-
 /// Opens the file dialog the Bot composer asked for, and drains settled remote Bot peer events.
 pub(crate) fn pick_bot_files(app: &mut App, tx: &mut Tx) {
     if poll_remote_bot(app, tx) {
@@ -4086,54 +4081,9 @@ pub(crate) fn pick_bot_files(app: &mut App, tx: &mut Tx) {
         rune::FileDialogOptions { title: "Attach files".to_owned(), ..rune::FileDialogOptions::default() },
         move |app: &mut App, result: rune::FileDialogFilesResult, _tx: &mut Tx| {
             let Ok(Some(paths)) = result else { return };
-            attach_bot_files(app, &bot_id, &paths);
+            attach_bot_files(app, &bot_id, &paths, "selected");
         },
     );
-}
-
-/// Adds picked files to the open paired-computer Bot chat using the shared attachment reader.
-pub(super) fn attach_remote_bot_files(app: &mut App, host_id: &str, bot_id: &str, paths: &[PathBuf]) {
-    let mut incoming = Vec::new();
-    for path in paths {
-        match crate::attachment_intake::read_attachment(path) {
-            Ok(file) => {
-                let kind = if file.kind == aiden_protocol::AttachmentKind::Image { "image" } else { "text" };
-                let data = match file.kind {
-                    aiden_protocol::AttachmentKind::Image => file.data.unwrap_or_default(),
-                    aiden_protocol::AttachmentKind::Text => file.text.map(|t| t.to_string()).unwrap_or_default(),
-                };
-                incoming.push(RemoteBotAttachment {
-                    name: file.name.to_string(),
-                    mime_type: file.mime_type,
-                    kind: kind.to_owned(),
-                    data,
-                });
-            }
-            Err(error) => app.toast_error_now(&error, None),
-        }
-    }
-    if incoming.is_empty() {
-        return;
-    }
-    if let Some(active) = app
-        .bots_ui
-        .remote_bot
-        .as_mut()
-        .filter(|active| active.state.host_id == host_id && active.state.bot_id == bot_id)
-    {
-        active.state.add_attachments(incoming);
-        save_remote_bot_draft(
-            &mut app.bots_ui.remote_drafts,
-            &mut app.bots_ui.remote_staged_attachments,
-            host_id,
-            bot_id,
-            &active.state.draft,
-            &active.state.attachments,
-            app.env.clock.now_ms(),
-        );
-    }
-    show_remote_bot_notices(app);
-    app.sync();
 }
 
 /// Opens the file dialog "Choose photo" asked for.
@@ -4169,49 +4119,6 @@ pub(super) fn use_bot_photo(app: &mut App, bot_id: &str, path: &std::path::Path)
     let kind = aiden_feature_bots::bot_profile_photo::sniff_avatar_mime(&bytes);
     choose_photo(app, ChosenPhotoFile::new(name, kind.map_or("", |kind| kind.as_str()), bytes));
     app.sync();
-}
-
-/// Adds the files the person picked to the composer of the Bot they picked them for.
-pub(super) fn attach_bot_files(app: &mut App, bot_id: &str, paths: &[PathBuf]) {
-    if app.bots_ui.chat_pane.bot_id != bot_id {
-        return;
-    }
-    for path in paths {
-        match crate::attachment_intake::read_attachment(path) {
-            Ok(file) => {
-                let id = format!("attachment-{}", app.env.ids.uuid());
-                app.bots_ui.chat_pane.add_attachment(BotChatAttachment {
-                    id,
-                    name: file.name.to_string(),
-                    mime_type: file.mime_type,
-                    path: Some(path.to_string_lossy().into_owned()),
-                    data: file.data,
-                });
-            }
-            Err(error) => app.toast_error_now(&error, None),
-        }
-    }
-    app.sync();
-}
-
-/// Reads the composer's photos for a send.
-fn read_attachments(attachments: &[BotChatAttachment]) -> Result<Vec<BotInputAttachment>, String> {
-    use base64::Engine as _;
-    attachments
-        .iter()
-        .filter(|attachment| attachment.mime_type.starts_with("image/"))
-        .map(|attachment| {
-            let data = match (&attachment.data, &attachment.path) {
-                (Some(data), _) => data.clone(),
-                (None, Some(path)) => {
-                    let bytes = std::fs::read(path).map_err(|_| format!("Couldn’t read {}.", attachment.name))?;
-                    base64::engine::general_purpose::STANDARD.encode(bytes)
-                }
-                (None, None) => return Err(format!("Couldn’t read {}.", attachment.name)),
-            };
-            Ok(BotInputAttachment { mime_type: attachment.mime_type.clone(), data })
-        })
-        .collect()
 }
 
 pub(crate) fn handle_bot_pane_action(app: &mut App, action: BotChatPaneAction) {
@@ -4766,13 +4673,15 @@ fn confirm_delete_bot(app: &mut App) {
             let _ = app.bots_ui.sidebar.prefs.forget(&confirm.bot_id);
             app.bots_ui.sidebar.prefs_snapshot = app.bots_ui.sidebar.prefs.snapshot();
             app.bots_ui.cached_bots.retain(|bot| bot.id != confirm.bot_id);
-            if app.bots_ui.active_bot_id.as_deref() == Some(confirm.bot_id.as_str()) {
+            let open = app.bots_ui.active_bot_id.as_ref().unwrap_or(&app.bots_ui.chat_pane.bot_id);
+            if *open == confirm.bot_id {
                 app.bots_ui.active_bot_id = None;
                 app.bots_ui.chat_pane = BotChatPaneState::default();
                 app.bots_ui.chat_edits = BotChatPaneEdits::default();
                 app.bots_ui.live_epochs.clear();
                 app.bots_ui.panel_open = false;
             }
+            app.bots_ui.message_boxes.forget(&confirm.bot_id);
             app.navigate(Route::NotFound { pathname: BOTS_PATH.to_owned() });
         }
         Err(error) => {
@@ -5262,7 +5171,7 @@ pub(super) fn save_remote_seen(app: &mut App) {
 }
 
 /// Shows what the open chat has to say the way the rest of the app does.
-fn show_remote_bot_notices(app: &mut App) {
+pub(super) fn show_remote_bot_notices(app: &mut App) {
     let Some(active) = &mut app.bots_ui.remote_bot else { return };
     for (kind, message) in std::mem::take(&mut active.state.toasts) {
         let kind = match kind.as_str() {
@@ -7546,7 +7455,7 @@ mod tests {
                 s,
                 "host-studio",
                 "bot-remote-1",
-                RemoteBotChatAction::AnswerApproval { decision: "allow".to_owned() },
+                RemoteBotChatAction::AnswerApproval { wait_id: "wait-app-1".to_owned(), decision: "allow".to_owned() },
             );
             handle_remote_bot_action(
                 s,

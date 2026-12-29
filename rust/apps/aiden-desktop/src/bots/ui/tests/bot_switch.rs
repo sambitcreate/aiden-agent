@@ -60,3 +60,38 @@ fn a_bot_whose_list_cannot_be_read_never_shows_the_last_bots_routines() {
     wait_until(&mut h, "the failed read", |h| h.by_key("bot-routines-load-error").is_some());
     assert!(h.by_key("bot-routines-try-checkin").is_none(), "not a Bot without routines");
 }
+
+/// rust-only (`settleComposerSubmission` at renderer/lib/composer-draft-store.ts): a message refused
+/// after the person opened another Bot is back in its own Bot's box, before what was typed since.
+#[test]
+fn a_message_refused_after_the_person_left_waits_in_its_own_bots_box() {
+    let (_dir, mut h) = super::bot_composer::opened();
+    let other = aiden_bots::types::BotCreateInput::new("Editor", "Edits");
+    h.state().services.bots.runtime.bot_store.create_with_id("bot-other", &other).expect("second bot");
+    h.type_text("A long message");
+    h.press("Enter");
+    h.settle();
+    let request_id = h.state().bots_ui.chat_pane.pending_sends[0].request_id.clone();
+    let open = |h: &mut Harness<App>, bot_id: &str| {
+        h.update(|s, _| {
+            s.open_bot_route(bot_id);
+            s.sync();
+        });
+        h.settle();
+    };
+    open(&mut h, "bot-other");
+    assert_eq!(h.state().bots_ui.chat_edits.composer.text, "");
+    h.update(|s, tx| {
+        s.services.bots.live.report(crate::bots::live::BotUiOutcome::Send {
+            bot_id: "bot-ui-test".to_owned(),
+            request_id: Some(request_id),
+            result: Err("The spending limit is reached.".to_owned()),
+        });
+        crate::app::poll(s, 0.0, tx);
+    });
+    h.settle();
+    assert_eq!(h.state().bots_ui.chat_edits.composer.text, "", "not in the other Bot's box");
+    open(&mut h, "bot-ui-test");
+    assert_eq!(h.state().bots_ui.chat_edits.composer.text, "A long message");
+    assert!(h.state().bots_ui.chat_pane.pending_sends.is_empty());
+}
