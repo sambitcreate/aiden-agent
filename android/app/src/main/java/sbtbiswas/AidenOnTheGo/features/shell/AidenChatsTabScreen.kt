@@ -1,0 +1,800 @@
+package sbtbiswas.AidenOnTheGo.features.shell
+
+import androidx.annotation.StringRes
+import androidx.compose.foundation.background
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.IntrinsicSize
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.outlined.Add
+import androidx.compose.material.icons.outlined.Archive
+import androidx.compose.material.icons.outlined.ErrorOutline
+import androidx.compose.material.icons.outlined.Forum
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.res.pluralStringResource
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.delay
+import sbtbiswas.AidenOnTheGo.R
+import sbtbiswas.AidenOnTheGo.features.bots.aidenBotRelativeAgo
+import sbtbiswas.AidenOnTheGo.features.chat.AidenChatRenameDialog
+import sbtbiswas.AidenOnTheGo.features.shared.AidenMachineIcon
+import sbtbiswas.AidenOnTheGo.models.AidenChatRowState
+import sbtbiswas.AidenOnTheGo.models.AidenChatSummary
+import sbtbiswas.AidenOnTheGo.models.AidenInbox
+import sbtbiswas.AidenOnTheGo.models.AidenInboxPlacement
+import sbtbiswas.AidenOnTheGo.models.AidenInboxSection
+import sbtbiswas.AidenOnTheGo.ui.theme.AidenEmptyState
+import sbtbiswas.AidenOnTheGo.ui.theme.AidenGroupOrientation
+import sbtbiswas.AidenOnTheGo.ui.theme.AidenPrimaryButton
+import sbtbiswas.AidenOnTheGo.ui.theme.AidenShape
+import sbtbiswas.AidenOnTheGo.ui.theme.AidenSkeletonList
+import sbtbiswas.AidenOnTheGo.ui.theme.AidenTheme
+import sbtbiswas.AidenOnTheGo.ui.theme.AidenWorkingIndicator
+import sbtbiswas.AidenOnTheGo.ui.theme.aidenGroupItemShape
+import sbtbiswas.AidenOnTheGo.ui.theme.aidenReadableWidth
+import java.time.Instant
+
+/** The Chats tab's three views: Home, Inbox (triage), and All (every chat, hidden computers too). */
+enum class AidenChatsSegment(@param:StringRes val titleRes: Int) {
+    HOME(R.string.chats_segment_home),
+    INBOX(R.string.chats_segment_inbox),
+    ALL(R.string.chats_segment_all)
+}
+
+/** One paired computer's chat summaries as the Chats tab last read them. */
+data class AidenUnifiedChatHost(
+    val label: AidenMachineLabel,
+    val deviceId: String,
+    val status: AidenMachineStatus = AidenMachineStatus.ONLINE,
+    val chats: List<AidenChatSummary> = emptyList(),
+    val workspaceNames: Map<String, String> = emptyMap(),
+    val isHiddenFromInbox: Boolean = false,
+    val isBlocked: Boolean = false,
+    val supportsReadState: Boolean = false,
+    val supportsTriage: Boolean = false,
+    val botNeedsYouCount: Int = 0
+) {
+    val instanceId: String get() = label.instanceId
+    val isOnline: Boolean get() = status == AidenMachineStatus.ONLINE
+}
+
+/** One chat on the unified Chats list, with its home machine already resolved. */
+data class AidenUnifiedChatEntry(
+    val id: AidenHostObjectId,
+    val summary: AidenChatSummary,
+    val machineLabel: AidenMachineLabel?,
+    val workspaceName: String?,
+    val isOnline: Boolean,
+    val isHiddenFromInbox: Boolean
+) {
+    val title: String get() = summary.title
+}
+
+data class AidenChatsProjection(
+    val entries: List<AidenUnifiedChatEntry>,
+    val needsYouCount: Int,
+    val machines: List<AidenMachineLabel>,
+    val offlineIds: Set<String>,
+    val showsMachineStrip: Boolean
+) {
+    companion object {
+        fun make(
+            hosts: List<AidenUnifiedChatHost>,
+            filter: AidenUnifiedMachineFilter = AidenUnifiedMachineFilter.All,
+            segment: AidenChatsSegment = AidenChatsSegment.HOME,
+            openChat: AidenHostObjectId? = null,
+            now: Instant = Instant.now()
+        ): AidenChatsProjection {
+            val uniqueHosts = mutableListOf<AidenUnifiedChatHost>()
+            val seenHosts = mutableSetOf<Pair<String, String>>()
+            for (host in hosts) {
+                if (host.isBlocked) continue
+                if (!seenHosts.add(host.instanceId to host.deviceId)) continue
+                uniqueHosts += host
+            }
+            val visibleHosts = uniqueHosts.filter { !it.isHiddenFromInbox }
+            val machines = uniqueHosts
+                .filter { it.status != AidenMachineStatus.REVOKED }
+                .map { it.label }
+            val offlineIds = uniqueHosts
+                .filter { it.status != AidenMachineStatus.ONLINE }
+                .mapTo(mutableSetOf()) { it.instanceId }
+
+            var needsYouCount = 0
+            for (host in visibleHosts) {
+                if (!host.isOnline) continue
+                val openId = openChat?.takeIf {
+                    it.instanceId == host.instanceId && it.deviceId == host.deviceId
+                }?.objectId
+                val uniqueChats = host.chats.distinctBy { it.id }
+                needsYouCount += uniqueChats.count { summary ->
+                    val placement = AidenInbox.placement(
+                        summary = summary,
+                        isOpen = summary.id == openId,
+                        now = now
+                    )
+                    placement.section == AidenInboxSection.NEEDS_YOU
+                }
+                needsYouCount += host.botNeedsYouCount.coerceAtLeast(0)
+            }
+
+            val candidateHosts = when (segment) {
+                AidenChatsSegment.ALL -> uniqueHosts
+                AidenChatsSegment.HOME, AidenChatsSegment.INBOX -> visibleHosts
+            }.filter { filter.matches(it.instanceId) }
+            val showMachineNames = filter == AidenUnifiedMachineFilter.All &&
+                candidateHosts.size > 1
+
+            val entries = mutableListOf<Pair<AidenUnifiedChatEntry, AidenInboxPlacement?>>()
+            for (host in candidateHosts) {
+                val openId = openChat?.takeIf {
+                    it.instanceId == host.instanceId && it.deviceId == host.deviceId
+                }?.objectId
+                val byId = LinkedHashMap<String, AidenChatSummary>()
+                for (summary in host.chats) {
+                    val existing = byId[summary.id]
+                    if (existing == null ||
+                        summary.updatedAt.isAfter(existing.updatedAt) ||
+                        (summary.updatedAt == existing.updatedAt && summary.title >= existing.title)
+                    ) {
+                        byId[summary.id] = summary
+                    }
+                }
+                for (summary in byId.values) {
+                    val placement = AidenInbox.placement(
+                        summary = summary,
+                        isOpen = summary.id == openId,
+                        now = now
+                    )
+                    if (segment == AidenChatsSegment.INBOX && placement.section == null) continue
+                    val id = AidenHostObjectId(host.instanceId, host.deviceId, summary.id)
+                    val entry = AidenUnifiedChatEntry(
+                        id = id,
+                        summary = summary,
+                        machineLabel = if (showMachineNames) host.label else null,
+                        workspaceName = host.workspaceNames[summary.workspaceId],
+                        isOnline = host.isOnline,
+                        isHiddenFromInbox = host.isHiddenFromInbox
+                    )
+                    entries += entry to if (segment == AidenChatsSegment.INBOX) placement else null
+                }
+            }
+
+            val sorted = when (segment) {
+                AidenChatsSegment.HOME, AidenChatsSegment.ALL -> entries.sortedWith { left, right ->
+                    val time = right.first.summary.updatedAt.compareTo(left.first.summary.updatedAt)
+                    if (time != 0) time else left.first.id.compareTo(right.first.id)
+                }
+                AidenChatsSegment.INBOX -> entries.sortedWith { left, right ->
+                    val leftPlacement = left.second ?: return@sortedWith left.first.id.compareTo(right.first.id)
+                    val rightPlacement = right.second ?: return@sortedWith left.first.id.compareTo(right.first.id)
+                    val sectionOrder = inboxSectionOrder(leftPlacement.section) - inboxSectionOrder(rightPlacement.section)
+                    if (sectionOrder != 0) return@sortedWith sectionOrder
+                    when (leftPlacement.section) {
+                        AidenInboxSection.NEEDS_YOU -> {
+                            val tier = leftPlacement.tier - rightPlacement.tier
+                            if (tier != 0) return@sortedWith tier
+                            val time = leftPlacement.sortAt.compareTo(rightPlacement.sortAt)
+                            if (time != 0) time else left.first.id.compareTo(right.first.id)
+                        }
+                        AidenInboxSection.WORKING -> {
+                            val time = leftPlacement.sortAt.compareTo(rightPlacement.sortAt)
+                            if (time != 0) time else left.first.id.compareTo(right.first.id)
+                        }
+                        else -> {
+                            val time = rightPlacement.sortAt.compareTo(leftPlacement.sortAt)
+                            if (time != 0) time else left.first.id.compareTo(right.first.id)
+                        }
+                    }
+                }
+            }
+            return AidenChatsProjection(
+                entries = sorted.map { it.first },
+                needsYouCount = needsYouCount,
+                machines = machines,
+                offlineIds = offlineIds,
+                showsMachineStrip = aidenMachineStripShown(machines)
+            )
+        }
+
+        private fun inboxSectionOrder(section: AidenInboxSection?): Int = when (section) {
+            AidenInboxSection.NEEDS_YOU -> 0
+            AidenInboxSection.WORKING -> 1
+            AidenInboxSection.PINNED -> 2
+            AidenInboxSection.UPDATES -> 3
+            AidenInboxSection.EARLIER -> 4
+            null -> 5
+        }
+    }
+}
+
+
+
+enum class AidenChatBadgeKind { APPROVE, REPLY, WORKING, FAILED, DONE }
+
+enum class AidenChatBadgeTone { ACCENT, WARNING, DANGER, SUCCESS }
+
+data class AidenChatBadge(val kind: AidenChatBadgeKind, val tone: AidenChatBadgeTone)
+
+object AidenChatBadges {
+    fun badgeFor(summary: AidenChatSummary): AidenChatBadge? {
+        when (summary.displayRowState) {
+            AidenChatRowState.NEEDS_APPROVAL -> return AidenChatBadge(AidenChatBadgeKind.APPROVE, AidenChatBadgeTone.WARNING)
+            AidenChatRowState.NEEDS_INPUT -> return AidenChatBadge(AidenChatBadgeKind.REPLY, AidenChatBadgeTone.WARNING)
+            AidenChatRowState.WORKING -> return AidenChatBadge(AidenChatBadgeKind.WORKING, AidenChatBadgeTone.ACCENT)
+            AidenChatRowState.IDLE -> Unit
+        }
+        if (summary.unread && summary.lastRunFailed) {
+            return AidenChatBadge(AidenChatBadgeKind.FAILED, AidenChatBadgeTone.DANGER)
+        }
+        if (summary.doneAt != null &&
+            AidenInbox.holdsDone(AidenInbox.Signals.of(summary, isOpen = false))
+        ) {
+            return AidenChatBadge(AidenChatBadgeKind.DONE, AidenChatBadgeTone.SUCCESS)
+        }
+        return null
+    }
+
+    fun showsUnreadDot(summary: AidenChatSummary): Boolean =
+        summary.unread && !summary.lastRunFailed
+}
+
+/** The Chats tab root: Home / Inbox / All over every paired computer's chats. */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun AidenChatsTabScreen(
+    hosts: List<AidenUnifiedChatHost>,
+    onOpenChat: (AidenHostObjectId, AidenChatSummary) -> Unit,
+    onNewChat: () -> Unit,
+    onAddComputer: () -> Unit,
+    modifier: Modifier = Modifier,
+    onRefresh: () -> Unit = {},
+    isRefreshing: Boolean = false,
+    isLoading: Boolean = false,
+    canNewChat: Boolean = true,
+    initialSegment: AidenChatsSegment = AidenChatsSegment.HOME,
+    openChat: AidenHostObjectId? = null,
+    filter: AidenUnifiedMachineFilter = AidenUnifiedMachineFilter.All,
+    onFilterChange: ((AidenUnifiedMachineFilter) -> Unit)? = null,
+    onRenameChat: (suspend (AidenHostObjectId, AidenChatSummary, String) -> Unit)? = null,
+    onArchiveChat: ((AidenHostObjectId, AidenChatSummary) -> Unit)? = null
+) {
+    val palette = AidenTheme.palette
+    var segment by remember { mutableStateOf(initialSegment) }
+    var localFilter by remember { mutableStateOf(filter) }
+    LaunchedEffect(filter) { localFilter = filter }
+    val activeFilter = if (onFilterChange != null) filter else localFilter
+    val selectFilter: (AidenUnifiedMachineFilter) -> Unit = { next ->
+        if (onFilterChange != null) onFilterChange(next) else localFilter = next
+    }
+    val availableMachineIds = remember(hosts) {
+        hosts.filter { !it.isBlocked && it.status != AidenMachineStatus.REVOKED }.map { it.instanceId }
+    }
+    LaunchedEffect(activeFilter, availableMachineIds) {
+        val settled = activeFilter.settled(availableMachineIds)
+        if (settled != activeFilter) selectFilter(settled)
+    }
+
+    var now by remember { mutableStateOf(Instant.now()) }
+    LaunchedEffect(Unit) {
+        while (true) {
+            delay(30_000)
+            now = Instant.now()
+        }
+    }
+
+    val projection = remember(hosts, activeFilter, segment, openChat, now) {
+        AidenChatsProjection.make(
+            hosts = hosts,
+            filter = activeFilter,
+            segment = segment,
+            openChat = openChat,
+            now = now
+        )
+    }
+    var renaming by remember { mutableStateOf<AidenUnifiedChatEntry?>(null) }
+
+    Scaffold(modifier = modifier, containerColor = palette.canvas) { padding ->
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(padding)
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .aidenReadableWidth()
+                    .padding(top = 8.dp, bottom = 6.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp)
+                ) {
+                    Text(
+                        text = stringResource(R.string.chats_title),
+                        style = MaterialTheme.typography.headlineSmall,
+                        fontWeight = FontWeight.SemiBold,
+                        color = palette.foreground,
+                        modifier = Modifier.weight(1f)
+                    )
+                    AidenShellPrimaryAction(
+                        text = stringResource(R.string.unified_new_chat),
+                        icon = Icons.Outlined.Add,
+                        onClick = onNewChat,
+                        enabled = canNewChat && hosts.any { !it.isBlocked }
+                    )
+                }
+                AidenChatsSegmentRow(
+                    selected = segment,
+                    needsYouCount = projection.needsYouCount,
+                    onSelect = { segment = it },
+                    modifier = Modifier.padding(horizontal = 16.dp)
+                )
+                if (projection.showsMachineStrip) {
+                    AidenUnifiedMachineStrip(
+                        labels = projection.machines,
+                        offlineIds = projection.offlineIds,
+                        filter = activeFilter,
+                        onFilterChange = selectFilter
+                    )
+                }
+            }
+            PullToRefreshBox(
+                isRefreshing = isRefreshing,
+                onRefresh = onRefresh,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f)
+            ) {
+                LazyColumn(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .aidenReadableWidth(),
+                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    when {
+                        isLoading && projection.entries.isEmpty() -> item(key = "loading") {
+                            AidenSkeletonList(
+                                count = 5,
+                                loadingDescription = stringResource(R.string.chats_loading)
+                            )
+                        }
+                        projection.entries.isEmpty() -> item(key = "empty") {
+                            if (hosts.none { !it.isBlocked }) {
+                                AidenEmptyState(
+                                    icon = Icons.Outlined.Forum,
+                                    title = stringResource(R.string.chats_no_computers_title),
+                                    body = stringResource(R.string.chats_no_computers_body),
+                                    action = {
+                                        AidenPrimaryButton(
+                                            text = stringResource(R.string.machines_add_computer),
+                                            onClick = onAddComputer,
+                                            leadingIcon = Icons.Outlined.Add
+                                        )
+                                    }
+                                )
+                            } else if (segment == AidenChatsSegment.INBOX) {
+                                AidenEmptyState(
+                                    icon = Icons.Outlined.Forum,
+                                    title = stringResource(R.string.chats_inbox_empty_title),
+                                    body = stringResource(R.string.chats_inbox_empty_body)
+                                )
+                            } else {
+                                AidenEmptyState(
+                                    icon = Icons.Outlined.Forum,
+                                    title = stringResource(R.string.chats_empty_title),
+                                    body = stringResource(R.string.chats_empty_body)
+                                )
+                            }
+                        }
+                        else -> items(
+                            items = projection.entries,
+                            key = { entry -> "${entry.id.instanceId}|${entry.id.deviceId}|${entry.id.objectId}" }
+                        ) { entry ->
+                            AidenChatCard(
+                                entry = entry,
+                                now = now,
+                                onOpen = { onOpenChat(entry.id, entry.summary) },
+                                canRename = onRenameChat != null,
+                                canArchive = onArchiveChat != null,
+                                onRename = { renaming = entry },
+                                onArchive = { onArchiveChat?.invoke(entry.id, entry.summary) }
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    renaming?.let { entry ->
+        val rename = onRenameChat
+        if (rename != null) {
+            AidenChatRenameDialog(
+                currentTitle = entry.title,
+                onDismissRequest = { renaming = null },
+                onRename = { title -> rename(entry.id, entry.summary, title) }
+            )
+        }
+    }
+}
+
+@Composable
+private fun AidenChatsSegmentRow(
+    selected: AidenChatsSegment,
+    needsYouCount: Int,
+    onSelect: (AidenChatsSegment) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val palette = AidenTheme.palette
+    val inboxDescription = if (needsYouCount > 0) {
+        pluralStringResource(R.plurals.chats_inbox_needs_you_cd, needsYouCount, needsYouCount)
+    } else {
+        stringResource(R.string.chats_segment_inbox)
+    }
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .height(IntrinsicSize.Min)
+            .selectableGroup(),
+        horizontalArrangement = Arrangement.spacedBy(AidenShape.GroupGap)
+    ) {
+        AidenChatsSegment.entries.forEachIndexed { index, option ->
+            val isSelected = option == selected
+            val shape = aidenGroupItemShape(
+                index = index,
+                count = AidenChatsSegment.entries.size,
+                outer = AidenShape.GroupOuter,
+                inner = AidenShape.GroupInner,
+                orientation = AidenGroupOrientation.HORIZONTAL
+            )
+            Surface(
+                shape = shape,
+                color = if (isSelected) palette.accent.copy(alpha = 0.14f) else MaterialTheme.colorScheme.surfaceContainerHigh,
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxHeight()
+                    .heightIn(min = 48.dp)
+                    .selectable(
+                        selected = isSelected,
+                        role = Role.RadioButton,
+                        onClick = { if (!isSelected) onSelect(option) }
+                    )
+                    .semantics {
+                        if (option == AidenChatsSegment.INBOX) contentDescription = inboxDescription
+                    }
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.Center,
+                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 10.dp)
+                ) {
+                    Text(
+                        text = stringResource(option.titleRes),
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
+                        color = if (isSelected) palette.accentText else palette.foreground,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    if (option == AidenChatsSegment.INBOX && needsYouCount > 0) {
+                        Spacer(Modifier.width(6.dp))
+                        var countLabel = needsYouCount.toString()
+                        if (needsYouCount > 99) countLabel = "99+"
+                        Surface(
+                            shape = CircleShape,
+                            color = palette.dangerFill.fill,
+                            contentColor = palette.dangerFill.content
+                        ) {
+                            Text(
+                                text = countLabel,
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.SemiBold,
+                                color = palette.dangerFill.content,
+                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp)
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun AidenChatCard(
+    entry: AidenUnifiedChatEntry,
+    now: Instant,
+    onOpen: () -> Unit,
+    canRename: Boolean,
+    canArchive: Boolean,
+    onRename: () -> Unit,
+    onArchive: () -> Unit
+) {
+    val palette = AidenTheme.palette
+    var menuOpen by remember { mutableStateOf(false) }
+    val badge = remember(entry.summary) { AidenChatBadges.badgeFor(entry.summary) }
+    val showsUnread = remember(entry.summary) { AidenChatBadges.showsUnreadDot(entry.summary) }
+    val interaction = remember { MutableInteractionSource() }
+    val moreLabel = stringResource(R.string.chats_more_options, entry.title)
+    val separator = stringResource(R.string.unified_detail_separator)
+    val relativeTime = aidenBotRelativeAgo(
+        from = entry.summary.updatedAt,
+        now = now,
+        justNow = stringResource(R.string.bots_age_just_now),
+        minutesAgoFormat = stringResource(R.string.bots_age_minutes),
+        hoursAgoFormat = stringResource(R.string.bots_age_hours),
+        daysAgoFormat = stringResource(R.string.bots_age_days)
+    )
+    Surface(
+        onClick = onOpen,
+        shape = MaterialTheme.shapes.large,
+        color = palette.raised,
+        interactionSource = interaction,
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Row(
+            verticalAlignment = Alignment.Top,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            modifier = Modifier.padding(start = 16.dp, top = 14.dp, bottom = 14.dp, end = 4.dp)
+        ) {
+            Column(
+                modifier = Modifier
+                    .weight(1f)
+                    .padding(top = 2.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                Text(
+                    text = entry.title,
+                    style = MaterialTheme.typography.bodyLarge,
+                    fontWeight = FontWeight.SemiBold,
+                    color = palette.foreground,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    val machine = entry.machineLabel
+                    if (machine != null) {
+                        AidenMachineIcon(
+                            kind = machine.kind,
+                            finish = machine.finish,
+                            size = 18.dp,
+                            contentDescription = null,
+                            modifier = Modifier.clearAndSetSemantics { }
+                        )
+                        Text(
+                            text = machine.name,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = palette.secondary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false)
+                        )
+                        if (entry.workspaceName != null || !entry.isOnline) {
+                            Text(
+                                text = separator,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = palette.secondary
+                            )
+                        }
+                    }
+                    if (entry.workspaceName != null) {
+                        Text(
+                            text = entry.workspaceName,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = palette.secondary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false)
+                        )
+                        if (!entry.isOnline) {
+                            Text(
+                                text = separator,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = palette.secondary
+                            )
+                        }
+                    }
+                    if (!entry.isOnline) {
+                        Text(
+                            text = stringResource(R.string.chats_offline),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = palette.secondary,
+                            maxLines = 1
+                        )
+                    }
+                }
+            }
+            Column(
+                horizontalAlignment = Alignment.End,
+                verticalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    if (showsUnread) {
+                        Box(
+                            modifier = Modifier
+                                .size(8.dp)
+                                .background(palette.accent, CircleShape)
+                        )
+                    }
+                    if (badge != null) {
+                        AidenUnifiedChatStatusBadge(badge)
+                    }
+                }
+                Text(
+                    text = relativeTime,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = palette.secondary,
+                    maxLines = 1
+                )
+            }
+            Box {
+                IconButton(
+                    onClick = { menuOpen = true },
+                    modifier = Modifier.size(48.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.MoreVert,
+                        contentDescription = moreLabel,
+                        tint = palette.secondary,
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
+                DropdownMenu(
+                    expanded = menuOpen,
+                    onDismissRequest = { menuOpen = false },
+                    containerColor = palette.raised
+                ) {
+                    DropdownMenuItem(
+                        text = { Text(stringResource(R.string.action_rename)) },
+                        leadingIcon = { Icon(Icons.Filled.Edit, contentDescription = null) },
+                        enabled = canRename,
+                        onClick = {
+                            menuOpen = false
+                            onRename()
+                        },
+                        modifier = Modifier.heightIn(min = 48.dp)
+                    )
+                    DropdownMenuItem(
+                        text = { Text(stringResource(R.string.chats_archive_chat)) },
+                        leadingIcon = { Icon(Icons.Outlined.Archive, contentDescription = null) },
+                        enabled = canArchive,
+                        onClick = {
+                            menuOpen = false
+                            onArchive()
+                        },
+                        modifier = Modifier.heightIn(min = 48.dp)
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun AidenUnifiedChatStatusBadge(badge: AidenChatBadge) {
+    val palette = AidenTheme.palette
+    val fillColor: Color
+    val textColor: Color
+    when (badge.tone) {
+        AidenChatBadgeTone.ACCENT -> {
+            fillColor = palette.accent
+            textColor = palette.accentText
+        }
+        AidenChatBadgeTone.WARNING -> {
+            fillColor = palette.warning
+            textColor = palette.warningText
+        }
+        AidenChatBadgeTone.DANGER -> {
+            fillColor = palette.danger
+            textColor = palette.dangerText
+        }
+        AidenChatBadgeTone.SUCCESS -> {
+            fillColor = palette.success
+            textColor = palette.successText
+        }
+    }
+    val labelRes = when (badge.kind) {
+        AidenChatBadgeKind.APPROVE -> R.string.chats_badge_approve
+        AidenChatBadgeKind.REPLY -> R.string.chats_badge_reply
+        AidenChatBadgeKind.WORKING -> R.string.chats_badge_working
+        AidenChatBadgeKind.FAILED -> R.string.chats_badge_failed
+        AidenChatBadgeKind.DONE -> R.string.chats_badge_done
+    }
+    Surface(
+        shape = CircleShape,
+        color = fillColor.copy(alpha = 0.12f)
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+        ) {
+            when (badge.kind) {
+                AidenChatBadgeKind.WORKING -> AidenWorkingIndicator(
+                    color = textColor,
+                    size = 12.dp,
+                    contentDescription = null
+                )
+                AidenChatBadgeKind.DONE -> Icon(
+                    Icons.Filled.Check,
+                    contentDescription = null,
+                    tint = textColor,
+                    modifier = Modifier.size(12.dp)
+                )
+                AidenChatBadgeKind.FAILED -> Icon(
+                    Icons.Outlined.ErrorOutline,
+                    contentDescription = null,
+                    tint = textColor,
+                    modifier = Modifier.size(13.dp)
+                )
+                AidenChatBadgeKind.APPROVE, AidenChatBadgeKind.REPLY -> Unit
+            }
+            Text(
+                text = stringResource(labelRes),
+                style = MaterialTheme.typography.labelSmall,
+                fontWeight = FontWeight.SemiBold,
+                color = textColor,
+                maxLines = 1
+            )
+        }
+    }
+}
