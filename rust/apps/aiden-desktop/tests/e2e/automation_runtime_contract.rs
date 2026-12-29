@@ -100,7 +100,7 @@ fn reachable_tools(app: &AppHarness, prompt: &str) -> Vec<String> {
 /// (`usageSource === "chat"`) or that need a window, while a chat there may use them all.
 #[test]
 fn a_read_only_run_in_a_full_access_workspace_cannot_change_git_pull_requests_or_aiden() {
-    const CHAT_TOOLS: [&str; 18] = [
+    const CHAT_TOOLS: [&str; 19] = [
         "aiden_git",
         "pull_request",
         "aiden_manage_chats",
@@ -119,13 +119,16 @@ fn a_read_only_run_in_a_full_access_workspace_cannot_change_git_pull_requests_or
         "aiden_window",
         "aiden_voice",
         "create_images_studio",
+        "design_mode",
     ];
     let offered = |app: &AppHarness, prompt: &str| -> Vec<&'static str> {
         let reachable = reachable_tools(app, prompt);
         assert!(!reachable.is_empty(), "{prompt:?} reached the model with tools");
         CHAT_TOOLS.into_iter().filter(|name| reachable.iter().any(|tool| tool == name)).collect()
     };
-    let mut app = AppHarness::launch(Options::default().with_workspace("Website").with_workspace_permission("full"));
+    let mut app = AppHarness::launch(
+        Options::default().with_workspace("Website").with_workspace_permission("full").with_own_ids(0x291),
+    );
     app.finish_lm_studio_onboarding();
     app.h.update(|s, _| {
         s.services.settings.set(&aiden_json::json!({ "memoryEnabled": true })).expect("memory setting");
@@ -161,6 +164,88 @@ fn a_read_only_run_in_a_full_access_workspace_cannot_change_git_pull_requests_or
     assert!(run.iter().any(|tool| tool == "read_file"), "the run reads the project: {run:?}");
     assert!(!run.iter().any(|tool| tool == "write_file" || tool == "run_command"), "{run:?}");
     assert_eq!(offered(&app, prompt), Vec::<&str>::new());
+}
+
+/// rust-only: a task that posts into a chat whose design mode is on gets none of the canvas tools
+/// (`designTurn.localRenderer`: no window owns a scheduled run), with Full access as with
+/// Read-only, while the person's own message there has them.
+#[test]
+fn a_scheduled_run_in_a_design_chat_has_no_canvas_and_cannot_start_the_projects_app() {
+    use aiden_feature_design_mode::app_chrome::design_mode::DesignModeSource;
+
+    const DESIGN_TOOLS: [&str; 6] =
+        ["canvas_read", "canvas_place_frame", "design_system", "design_app", "design_inspect", "design_mode"];
+    let offered = |app: &AppHarness, prompt: &str| -> Vec<&'static str> {
+        let reachable = reachable_tools(app, prompt);
+        DESIGN_TOOLS.into_iter().filter(|name| reachable.iter().any(|tool| tool == name)).collect()
+    };
+    let mut app = AppHarness::launch(
+        Options::default().with_workspace("Website").with_workspace_permission("full").with_own_ids(0x292),
+    );
+    app.finish_lm_studio_onboarding();
+    app.send("Sketch the start page.");
+    app.wait_until("the first answer", |a| a.state().open_chat_id().is_some() && a.state().turns.live.is_empty());
+    let chat_id = app.state().open_chat_id().expect("a chat").to_owned();
+    assert!(app.with_app(|s| s.set_chat_design_mode(&chat_id, true, DesignModeSource::Toggle)));
+    app.pump();
+    let question = "Put a note about the header on the canvas.";
+    app.send(question);
+    app.wait_until("the chat's answer", |a| {
+        !reachable_tools(a, question).is_empty() && a.state().turns.live.is_empty()
+    });
+    assert_eq!(offered(&app, question), DESIGN_TOOLS, "the person's message has the canvas");
+
+    for (permission, prompt) in
+        [("read-only", "Scheduled e2e: look at the start page."), ("full", "Scheduled e2e: improve the start page.")]
+    {
+        let (task_id, _) = save_scheduled_task(&mut app, permission, prompt);
+        let workspace_id = app.state().composer_snap.active_workspace_id.clone().expect("the open workspace");
+        let (id, chat) = (task_id.clone(), chat_id.clone());
+        app = app.relaunch_with(move |profile| {
+            let path = profile.paths.user_data.join("schedules.json");
+            let mut file: serde_json::Value =
+                serde_json::from_str(&std::fs::read_to_string(&path).expect("schedules.json")).expect("JSON");
+            let tasks = file["tasks"].as_array_mut().expect("tasks");
+            let task = tasks.iter_mut().find(|t| t["id"] == id.as_str()).and_then(|t| t.as_object_mut()).expect("task");
+            task.insert("permission".into(), permission.into());
+            task.insert("workspaceId".into(), workspace_id.as_str().into());
+            task.insert("originChatId".into(), chat.as_str().into());
+            std::fs::write(&path, serde_json::to_string(&file).expect("json")).expect("write schedules.json");
+        });
+        let id = task_id.clone();
+        app.h.update(|s, _| s.scheduled_run_now(id.clone()));
+        app.wait_until("the run", |a| !recorded_runs(a, &task_id).is_empty());
+        let run = &recorded_runs(&app, &task_id)[0];
+        assert_eq!(run_field(run, "result"), Some("success"));
+        assert_eq!(run_field(run, "chatId"), Some(chat_id.as_str()), "it ran in the design chat: {run:?}");
+        let tools = reachable_tools(&app, prompt);
+        assert!(tools.iter().any(|tool| tool == "read_file"), "the run reads the project: {tools:?}");
+        assert_eq!(offered(&app, prompt), Vec::<&str>::new(), "{permission}");
+    }
+}
+
+/// rust-only: "Chats can start other chats" (`settings.childChats`) decides whether a chat has
+/// `child_chats`, from its next message on.
+#[test]
+fn chats_cannot_start_chats_once_the_person_turned_it_off() {
+    let mut app = AppHarness::launch(Options::default().with_workspace("Website").with_workspace_permission("full"));
+    app.finish_lm_studio_onboarding();
+    let mut offered = |question: &str, setting: Option<bool>| {
+        if let Some(on) = setting {
+            app.h.update(|s, _| {
+                s.services.settings.set(&aiden_json::json!({ "childChats": on })).expect("the switch is saved");
+                s.reload_settings();
+            });
+        }
+        app.send(question);
+        app.wait_until("the answer", |a| !reachable_tools(a, question).is_empty() && a.state().turns.live.is_empty());
+        app.click_button("New chat in Website");
+        app.pump();
+        reachable_tools(&app, question).iter().any(|tool| tool == "child_chats")
+    };
+    assert!(offered("What is in this folder?", None), "on until the person turns it off");
+    assert!(!offered("What changed here yesterday?", Some(false)), "off");
+    assert!(offered("What is left to do here?", Some(true)), "on again");
 }
 
 /// rust-only: a project automation the Assistant made runs with its folder's coding tools and the

@@ -1,5 +1,5 @@
-//! What a stored account sign-in changes in a request (`Models.applyAuth`), and where it is looked
-//! up: a refresh waits for the provider and for other processes, so never on an async worker, and
+//! What a stored account sign-in and the headers of `models.json` change in a request
+//! (`Models.applyAuth`), and where they are looked up: a refresh waits for the provider and for other processes, so never on an async worker, and
 //! Stop ends only the wait for it. The refresh itself goes on and saves the new token, since the
 //! provider may already have retired the old one (`refreshStoredOAuthCredential`).
 
@@ -70,6 +70,8 @@ pub(super) fn signed(
         options.api_key = key;
     }
     let model = apply(runtime.auth.as_ref(), &runtime.model, &mut options);
+    let key = options.api_key.clone();
+    runtime.headers.add_to(&mut options.headers, &model.provider, key.as_deref(), runtime.auth.as_ref())?;
     if let Some(check) = &runtime.authority {
         check()?;
     }

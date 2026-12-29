@@ -2785,7 +2785,7 @@
     "rust": [
       "rust/apps/aiden-desktop/tests/e2e/keep_going_goals_computer_use.rs"
     ],
-    "reason": "Ported 1:1 through aiden_e2e::AppHarness over FakeCuaDriver (never controls the real screen or TCC); plus a deny-holds-for-the-turn case.",
+    "reason": "Ported 1:1 through aiden_e2e::AppHarness over FakeCuaDriver (never controls the real screen or TCC); plus a deny-holds-for-the-turn case, and a round off screen that is refused the window tools until Continue here.",
     "portedAgainst": {
       "commit": "bc5766395",
       "sha256": "b5b8a9a6026a4fbe209f2e74512bfc984d9b1e5813673d64b41e31a9d9cc0037"

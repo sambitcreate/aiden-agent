@@ -62,6 +62,22 @@ pub fn provider(id: &str) -> Option<&'static BuiltinProvider> {
     builtin_provider(id)
 }
 
+/// Providers of Pi's catalog that are left out because this app cannot talk to them yet. Nothing
+/// offers them; what is saved for them stays as it is.
+pub const PROVIDERS_WITHOUT_TRANSPORT: &[&str] = &["google-vertex"];
+
+/// `getProviders()` without the [`PROVIDERS_WITHOUT_TRANSPORT`].
+pub fn usable_provider_ids() -> impl Iterator<Item = &'static str> {
+    builtin_provider_ids().into_iter().filter(|id| !PROVIDERS_WITHOUT_TRANSPORT.contains(id))
+}
+
+/// What a person reads who still has one of the [`PROVIDERS_WITHOUT_TRANSPORT`] chosen; `None` for
+/// every other provider.
+pub fn without_transport(provider_id: &str) -> Option<String> {
+    let provider = provider(provider_id).filter(|found| PROVIDERS_WITHOUT_TRANSPORT.contains(&found.id))?;
+    Some(format!("{} doesn't work in this version of Aiden yet. Choose another provider.", provider.name))
+}
+
 /// `models.getAvailable(provider)`: a provider's pinned models once it has stored auth; none
 /// without.
 pub fn available_models(provider: &str, has_stored_auth: bool) -> Vec<Model> {

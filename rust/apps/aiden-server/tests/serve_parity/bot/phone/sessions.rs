@@ -19,6 +19,7 @@ use tokio::sync::Notify;
 use crate::serve_parity::bot::phones::Phone;
 use crate::serve_parity::bot::planning::{daily, say};
 use crate::serve_parity::bot::routine_turns::{Host, Reply, TASK, remember};
+use crate::serve_parity::bot::setup::with_file;
 use crate::serve_parity::support::{HttpsSseStream, temp_dir};
 
 type Parsed = Result<aiden_json::Value, aiden_remote_proto::ProtoError>;
@@ -266,12 +267,25 @@ async fn a_phones_requests_are_answered_at_once_and_carried_out_once() {
     host.close().await;
 }
 
+/// Switches the Bot's quiet hours off, so that what it tells is shown at any time of day. A new Bot is
+/// quiet from 22:00 to 07:00 by this computer's clock.
+async fn never_quiet(host: &Host) {
+    let bot = host.bots.command(&["get".into(), host.bot_id.clone()]).await.unwrap();
+    let update = json!({
+        "id": bot["id"], "expectedRevision": bot["revision"], "name": bot["name"],
+        "instructions": bot["instructions"], "avatar": bot["avatar"],
+        "interruptions": { "quietHours": { "enabled": false, "start": "22:00", "end": "07:00" }, "dailyLimit": 5 },
+    });
+    let _ = with_file(&host.bots, &["update"], &update).await.unwrap();
+}
+
 /// `presets`, `memory`, `routines`, `proposals` and `routineNotifications` (remote-bots.ts:252-271): what the
 /// computer offers a phone, and what a phone can change
 #[tokio::test(flavor = "multi_thread")]
 async fn a_phone_has_the_bots_templates_memory_and_routines() {
     let tmp = temp_dir();
     let host = Host::open(tmp.path()).await;
+    never_quiet(&host).await;
     let scheduler = host.scheduler();
     let phone = Phone::pair(&host).await;
     let _ = phone.accept(&["bot:cards"]).await;

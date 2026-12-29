@@ -1,8 +1,9 @@
-//! `api/anthropic-messages.js`: the Anthropic Messages API (API keys and Claude OAuth tokens).
+//! `api/anthropic-messages.js`: the Anthropic Messages API (API keys, Claude OAuth tokens and
+//! GitHub Copilot).
 //!
 //! Not ported (v0.1): message threads (`thread` continuation and its beta), strict JSON-schema
-//! tools and their fallback, workload identity federation, GitHub Copilot headers, OpenRouter
-//! reported cost, mid-output model fallback accounting beyond the cost lookup.
+//! tools and their fallback, workload identity federation, OpenRouter reported cost,
+//! mid-output model fallback accounting beyond the cost lookup.
 
 use std::collections::HashMap;
 
@@ -10,6 +11,7 @@ use aiden_json::{Object, Value};
 
 use super::{
     Headers, HttpRequest, ProtocolStream, body_text, default_user_agent, has_option_header, resolve_cache_retention,
+    set_copilot_headers,
 };
 use crate::error::{RequestFailure, anthropic_sdk_error, connection_error};
 use crate::event::AssistantMessageEvent;
@@ -693,6 +695,15 @@ fn stream_options(model: &Model, messages: &[Message], options: &SimpleStreamOpt
     out
 }
 
+/// GitHub Copilot has a token of its own, also for Claude models: never Anthropic's account rules.
+fn is_copilot(model: &Model) -> bool {
+    model.provider == "github-copilot"
+}
+
+fn uses_claude_account(model: &Model, api_key: Option<&str>) -> bool {
+    !is_copilot(model) && api_key.is_some_and(is_oauth_token)
+}
+
 /// `streamSimple` up to the request.
 pub fn build_request(model: &Model, context: &Context, options: &SimpleStreamOptions) -> Result<HttpRequest, String> {
     if !has_request_auth(options) {
@@ -703,25 +714,30 @@ pub fn build_request(model: &Model, context: &Context, options: &SimpleStreamOpt
     let c = compat(model);
     let normalized = resolve_transcript(&messages, c.supports_mid_convo_system_messages);
     let api_key = options.api_key.clone().filter(|k| !k.is_empty());
-    let oauth = api_key.as_deref().is_some_and(is_oauth_token);
+    let oauth = uses_claude_account(model, api_key.as_deref());
     let (mut params, _) = build_params(model, &normalized, oauth, &resolved);
     let betas = params.remove("betas");
     let mut headers = Headers::default();
     headers.set("accept", Some("application/json"));
     headers.set("content-type", Some("application/json"));
     headers.set("anthropic-version", Some("2023-06-01"));
-    if oauth {
-        if let Some(key) = &api_key {
+    let user_agent = options.user_agent.clone().unwrap_or_else(default_user_agent);
+    if let Some(key) = &api_key {
+        if oauth || is_copilot(model) {
             headers.set("authorization", Some(&format!("Bearer {key}")));
+        } else {
+            headers.set("x-api-key", Some(key));
         }
+    }
+    if is_copilot(model) {
+        headers.set("user-agent", Some(&user_agent));
+        headers.set("anthropic-dangerous-direct-browser-access", Some("true"));
+    } else if oauth {
         headers.set("anthropic-dangerous-direct-browser-access", Some("true"));
         headers.set("user-agent", Some(&format!("claude-cli/{CLAUDE_CODE_VERSION}")));
         headers.set("x-app", Some("cli"));
     } else {
-        if let Some(key) = &api_key {
-            headers.set("x-api-key", Some(key));
-        }
-        headers.set("user-agent", Some(&options.user_agent.clone().unwrap_or_else(default_user_agent)));
+        headers.set("user-agent", Some(&user_agent));
         headers.set("anthropic-dangerous-direct-browser-access", Some("true"));
         let session =
             if resolved.cache_retention == CacheRetention::None { None } else { resolved.session_id.as_deref() };
@@ -735,6 +751,7 @@ pub fn build_request(model: &Model, context: &Context, options: &SimpleStreamOpt
         }
     }
     headers.merge_object(model.headers.as_ref());
+    set_copilot_headers(&mut headers, model, &messages);
     if let Some(Value::Array(list)) = betas {
         let joined = list.iter().filter_map(Value::as_str).collect::<Vec<_>>().join(",");
         headers.set("anthropic-beta", Some(&joined));
@@ -798,7 +815,7 @@ impl Parser {
         let normalized = resolve_transcript(&messages, compat(model).supports_mid_convo_system_messages);
         let mut output = AssistantMessage::pending(model, timestamp);
         let resolved = stream_options(model, &messages, options);
-        let oauth = options.api_key.as_deref().is_some_and(is_oauth_token);
+        let oauth = uses_claude_account(model, options.api_key.as_deref());
         let (_, level) = build_params(model, &normalized, oauth, &resolved);
         output.provider_thinking_level = level;
         Self {
