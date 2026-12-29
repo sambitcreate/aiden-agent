@@ -1063,6 +1063,7 @@ mod full_assembly {
                     workspace_root: build_home.clone(),
                     expected_workspace_identity: Some(incarnation.clone()),
                     share: Arc::new(|_, _| Ok(())),
+                    reads: aiden_tools::foreground::ReadScope::default(),
                 },
             );
             Arc::new(aiden_agent_core::tool::SpecTool(spec))

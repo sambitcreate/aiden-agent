@@ -23,7 +23,7 @@ use regex::Regex;
 
 use crate::coding::line_range::{LineRange, READ_FILE_DESCRIPTION, read_file_parameters, render_file_read};
 use crate::coding::unsearched::{GREP_PATH_DESCRIPTION, MAX_SEARCH_ENTRIES, no_matches};
-use crate::foreground::SEARCH_BUDGET_MS;
+use crate::foreground::{ReadScope, SEARCH_BUDGET_MS};
 use crate::model_file_policy::{ProtectedPathFinalKind, contains_private_key_material, is_protected_credential_path};
 use crate::seam::{ReplayPolicy, ToolCall, ToolError, ToolResult, ToolSpec};
 
@@ -774,18 +774,26 @@ pub fn build_subagent_coding_tools(
     root: impl AsRef<Path>,
     allowed: &[SubagentToolName],
     observer: SubagentCodingObserver,
+    reads: ReadScope,
 ) -> Result<Vec<ToolSpec>, ToolError> {
     let ws = Arc::new(pin_subagent_root(root.as_ref(), observer)?);
     let mut tools = Vec::new();
     if allowed.contains(&SubagentToolName::ReadFile) {
-        tools.push(make_spec(
+        let mut read_file = make_spec(
             "read_file",
             "Read File",
             READ_FILE_DESCRIPTION,
             read_file_parameters(),
             Arc::clone(&ws),
             exec_subagent_read_file,
-        ));
+        );
+        // `withForegroundReadScope`: only `read_file`; the searches stop themselves.
+        let read = Arc::clone(&read_file.execute);
+        read_file.execute = Arc::new(move |call, signal| {
+            let (read, call) = (Arc::clone(&read), call.clone());
+            reads.read("file", signal, move |run| read(&call, Some(run.signal())))
+        });
+        tools.push(read_file);
     }
     if allowed.contains(&SubagentToolName::ListDir) {
         tools.push(make_spec(

@@ -1082,6 +1082,7 @@ pub fn build_production_subagent_child_tools(
         && let Some(ref root) = input.workspace_root
         && !input.read_tool_ceiling.is_empty()
     {
+        let owner_key = format!("subagent:{}", auth.run_id);
         let coding_specs = match input.role {
             Some(role) => {
                 let ceiling: Vec<String> = input
@@ -1113,6 +1114,7 @@ pub fn build_production_subagent_child_tools(
                         has_capability_profile_key: true,
                         capability_profile: Some(&profile),
                         create_subagent_tool: None,
+                        owner_key: Some(&owner_key),
                     },
                     &mut cp::AmbientToolSources {
                         configured_mcp_tools: &mut mcp,
@@ -1127,6 +1129,7 @@ pub fn build_production_subagent_child_tools(
                 root,
                 &input.read_tool_ceiling,
                 aiden_tools::subagent_coding::SubagentCodingObserver::default(),
+                aiden_tools::foreground::ReadScope::owned_by(owner_key),
             )
             .map_err(|e| format!("Failed to mount subagent coding tools: {e}"))?,
         };
@@ -1155,7 +1158,11 @@ pub fn build_production_subagent_child_tools(
                         }
                         let aiden_args = aiden_json::parse(&args.to_string()).unwrap_or(aiden_json::Value::Null);
                         let call = aiden_tools::seam::ToolCall::new(call_id, aiden_args);
-                        let res = (spec_exec.execute)(&call, None).map_err(|e| e.to_string())?;
+                        // A read may wait for its place and its file: never on the runtime's own thread.
+                        let res = tokio::task::spawn_blocking(move || (spec_exec.execute)(&call, None))
+                            .await
+                            .map_err(|e| e.to_string())?
+                            .map_err(|e| e.to_string())?;
                         let body = res
                             .content
                             .iter()

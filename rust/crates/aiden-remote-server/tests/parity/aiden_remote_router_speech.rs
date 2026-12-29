@@ -23,11 +23,16 @@ use tokio_util::sync::CancellationToken;
 use crate::aiden_remote_speech::{MockDeps, make_model};
 use crate::support::{App, Auth, CountingRandom, FakeDevices, error_code};
 
-/// The router with `/speech*` served by an installed `parakeet-v3` (TS `fixture`'s fake speech).
-fn speech_router(capabilities: Vec<Capability>, speech: bool) -> (Router, Arc<MockDeps>) {
+/// An installed `parakeet-v3` that hears "Hello from the Mac".
+pub fn speech_service() -> (AidenRemoteSpeechServiceCore, Arc<MockDeps>) {
     let deps = MockDeps::new(vec![make_model("parakeet-v3", true)]);
     *deps.transcribe_result.lock().unwrap() = Ok("Hello from the Mac".to_owned());
-    let service = AidenRemoteSpeechServiceCore::new(Arc::clone(&deps) as Arc<dyn AidenRemoteSpeechDependencies>);
+    (AidenRemoteSpeechServiceCore::new(Arc::clone(&deps) as Arc<dyn AidenRemoteSpeechDependencies>), deps)
+}
+
+/// The router with `/speech*` served by an installed `parakeet-v3` (TS `fixture`'s fake speech).
+fn speech_router(capabilities: Vec<Capability>, speech: bool) -> (Router, Arc<MockDeps>) {
+    let (service, deps) = speech_service();
     let router = Router::new(RouterDeps {
         instance_id: "instance-1".to_owned(),
         display_name: Arc::new(|| "Studio Mac".to_owned()),
@@ -62,7 +67,7 @@ fn speech_router(capabilities: Vec<Capability>, speech: bool) -> (Router, Arc<Mo
     (router, deps)
 }
 
-fn transcription_body(pcm: &[u8]) -> Vec<u8> {
+pub fn transcription_body(pcm: &[u8]) -> Vec<u8> {
     serde_json::to_vec(&json!({
         "encoding": "pcm_s16le",
         "sampleRate": 16_000,
