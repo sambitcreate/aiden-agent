@@ -18,23 +18,31 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.builtins.ListSerializer
 import sbtbiswas.AidenOnTheGo.R
 import sbtbiswas.AidenOnTheGo.features.bots.AidenBotSemanticAvatarView
+import sbtbiswas.AidenOnTheGo.features.remote.AidenRemoteCoordinator
+import sbtbiswas.AidenOnTheGo.models.AidenBotAvatarRecipe
 import sbtbiswas.AidenOnTheGo.models.AidenBotSpendingList
 import sbtbiswas.AidenOnTheGo.models.AidenBotSummary
 import sbtbiswas.AidenOnTheGo.models.AidenInstallation
 import sbtbiswas.AidenOnTheGo.models.AidenBotSemanticAvatar
 import sbtbiswas.AidenOnTheGo.models.AidenServer
+import sbtbiswas.AidenOnTheGo.networking.AidenRemoteClient
+import sbtbiswas.AidenOnTheGo.persistence.AidenReadSnapshotCache
 import sbtbiswas.AidenOnTheGo.protocol.AidenRemoteCapability
 import sbtbiswas.AidenOnTheGo.ui.theme.AidenSkeletonBlock
 import sbtbiswas.AidenOnTheGo.ui.theme.AidenTheme
@@ -104,11 +112,15 @@ data class AidenUsageBotRow(
     fun amount(locale: Locale = Locale.getDefault()): String = aidenUsageFormattedCost(spentUsd, locale)
 
     /** The line under the name: the computer, the limit, and whether the amount is a saved one. */
-    fun detail(locale: Locale = Locale.getDefault()): String? {
+    fun detail(
+        locale: Locale = Locale.getDefault(),
+        limitFormat: String = "%1\$s limit",
+        lastSaved: String = "Last saved"
+    ): String? {
         val parts = mutableListOf<String>()
         machine?.let { parts += it }
-        limitUsd?.let { parts += "${aidenUsageFormattedCost(it, locale)} limit" }
-        if (isSaved) parts += "Last saved"
+        limitUsd?.let { parts += String.format(locale, limitFormat, aidenUsageFormattedCost(it, locale)) }
+        if (isSaved) parts += lastSaved
         return if (parts.isEmpty()) null else parts.joinToString(" · ")
     }
 
@@ -154,7 +166,7 @@ sealed class AidenUsageBotSection {
                     )
                 }
             }
-            return Rows(rows.sortedWith(compareByDescending<AidenUsageBotRow> { it.spentUsd }.thenByDescending { it.name }))
+            return Rows(rows.sortedWith(compareByDescending<AidenUsageBotRow> { it.spentUsd }.thenBy { it.name }))
         }
 
         /**
@@ -164,14 +176,17 @@ sealed class AidenUsageBotSection {
         fun footer(
             rows: List<AidenUsageBotRow>,
             zone: ZoneId = ZoneId.systemDefault(),
-            locale: Locale = Locale.getDefault()
+            locale: Locale = Locale.getDefault(),
+            thisMonth: String = "Each Bot’s spend this month.",
+            sinceBegan: String = "Each Bot’s spend since its computer’s spending month began.",
+            sinceFormat: String = "Each Bot’s spend since %1\$s."
         ): String {
             val starts = rows.map { it.periodStart.atZone(zone).toLocalDate() }.toSet()
-            if (starts.isNotEmpty() && starts.all { it.dayOfMonth == 1 }) return "Each Bot’s spend this month."
-            if (starts.size != 1) return "Each Bot’s spend since its computer’s spending month began."
+            if (starts.isNotEmpty() && starts.all { it.dayOfMonth == 1 }) return thisMonth
+            if (starts.size != 1) return sinceBegan
             val start = starts.first()
             val formatted = start.format(DateTimeFormatter.ofPattern("MMM d", locale))
-            return "Each Bot’s spend since $formatted."
+            return String.format(locale, sinceFormat, formatted)
         }
     }
 }
@@ -185,6 +200,63 @@ fun aidenUsageBotSpendingOffered(installation: AidenInstallation?, server: Aiden
     if (installation == null || !installation.hasNegotiatedAccess(AidenRemoteCapability.BOT_READ)) return false
     if (server == null) return null
     return server.host?.kind == sbtbiswas.AidenOnTheGo.models.AidenServerHost.Kind.DESKTOP
+}
+
+@Serializable
+private data class AidenUsageBotSpendSnapshot(
+    val botId: String,
+    val name: String,
+    val avatar: AidenBotAvatarRecipe,
+    val spentUsd: Double,
+    val limitUsd: Double?,
+    val periodStartEpochMs: Long
+)
+
+private fun AidenUsageBotSpend.toSnapshot(): AidenUsageBotSpendSnapshot {
+    val recipe = when (val semantic = avatar) {
+        is AidenBotSemanticAvatar.Recipe -> semantic.recipe
+    }
+    return AidenUsageBotSpendSnapshot(
+        botId = botId,
+        name = name,
+        avatar = recipe,
+        spentUsd = spentUsd,
+        limitUsd = limitUsd,
+        periodStartEpochMs = periodStart.toEpochMilli()
+    )
+}
+
+private fun AidenUsageBotSpendSnapshot.toSpend(): AidenUsageBotSpend = AidenUsageBotSpend(
+    botId = botId,
+    name = name,
+    avatar = AidenBotSemanticAvatar.Recipe(avatar),
+    spentUsd = spentUsd,
+    limitUsd = limitUsd,
+    periodStart = Instant.ofEpochMilli(periodStartEpochMs)
+)
+
+/** Saved spend by Bot, scoped to the pairing's device as well as its computer. */
+internal object AidenUsageBotSpendCache {
+    private val serializer = ListSerializer(AidenUsageBotSpendSnapshot.serializer())
+
+    private fun key(deviceId: String): String = "usage-by-bot\u0000$deviceId"
+
+    fun load(cache: AidenReadSnapshotCache, instanceId: String, deviceId: String): List<AidenUsageBotSpend>? =
+        cache.load(instanceId, key(deviceId), serializer)?.map { it.toSpend() }
+
+    fun storeIfCurrent(
+        coordinator: AidenRemoteCoordinator,
+        client: AidenRemoteClient?,
+        instanceId: String,
+        deviceId: String,
+        spend: List<AidenUsageBotSpend>
+    ): Boolean = coordinator.storeReadSnapshotIfCurrent(
+        client = client,
+        instanceId = instanceId,
+        key = key(deviceId),
+        value = spend.map { it.toSnapshot() },
+        serializer = serializer
+    )
 }
 
 /** The By Bot section on the Usage page. */
@@ -258,7 +330,12 @@ fun AidenUsageByBotSection(
                     }
                 }
                 Text(
-                    text = AidenUsageBotSection.footer(rows),
+                    text = AidenUsageBotSection.footer(
+                        rows = rows,
+                        thisMonth = stringResource(R.string.usage_by_bot_footer_month),
+                        sinceBegan = stringResource(R.string.usage_by_bot_footer_began),
+                        sinceFormat = stringResource(R.string.usage_by_bot_footer_since)
+                    ),
                     style = MaterialTheme.typography.bodySmall,
                     color = palette.secondary,
                     modifier = Modifier.padding(horizontal = 4.dp)
@@ -272,16 +349,31 @@ fun AidenUsageByBotSection(
 private fun AidenUsageBotRowView(row: AidenUsageBotRow, totalSpent: Double) {
     val palette = AidenTheme.palette
     val locale = Locale.getDefault()
-    val detail = row.detail(locale)
+    val integer = remember(locale) { NumberFormat.getIntegerInstance(locale) }
+    val detail = row.detail(
+        locale = locale,
+        limitFormat = stringResource(R.string.usage_by_bot_limit),
+        lastSaved = stringResource(R.string.usage_by_bot_last_saved)
+    )
     val amount = row.amount(locale)
     val share = row.shareOf(totalSpent)
     val sharePercent = NumberFormat.getPercentInstance(locale).format(share.toDouble())
-    val usageParts = listOfNotNull(
-        row.tokens?.let { NumberFormat.getIntegerInstance(locale).format(it) + " tokens" },
-        row.runs?.let { if (it == 1) "1 run" else NumberFormat.getIntegerInstance(locale).format(it) + " runs" }
-    )
-    val description = listOfNotNull(row.name, amount, detail, "$sharePercent share", usageParts.takeIf { it.isNotEmpty() }?.joinToString(" · "))
-        .joinToString(", ")
+    val shareDescription = stringResource(R.string.usage_by_bot_share, sharePercent)
+    val tokensPart = row.tokens?.let { count ->
+        pluralStringResource(R.plurals.usage_by_bot_tokens, count, integer.format(count))
+    }
+    val runsPart = row.runs?.let { count ->
+        if (count == 1) stringResource(R.string.usage_run_one)
+        else stringResource(R.string.usage_model_runs, integer.format(count))
+    }
+    val usageParts = listOfNotNull(tokensPart, runsPart)
+    val description = listOfNotNull(
+        row.name,
+        amount,
+        detail,
+        shareDescription,
+        usageParts.takeIf { it.isNotEmpty() }?.joinToString(" · ")
+    ).joinToString(", ")
     Column(
         modifier = Modifier
             .fillMaxWidth()

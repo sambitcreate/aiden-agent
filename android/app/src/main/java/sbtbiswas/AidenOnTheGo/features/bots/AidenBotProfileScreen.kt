@@ -6,7 +6,6 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -26,14 +25,11 @@ import androidx.compose.material.icons.filled.PhotoLibrary
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.outlined.PauseCircle
 import androidx.compose.material.icons.outlined.PlayCircle
-import androidx.compose.material.icons.outlined.SdStorage
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
-import androidx.compose.ui.res.pluralStringResource
 import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalContext
@@ -53,6 +49,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -68,6 +65,7 @@ import sbtbiswas.AidenOnTheGo.ui.theme.AidenTheme
 import sbtbiswas.AidenOnTheGo.ui.theme.AidenTonalButton
 import sbtbiswas.AidenOnTheGo.ui.theme.AidenUi
 import sbtbiswas.AidenOnTheGo.ui.theme.aidenReadableWidth
+import java.time.Instant
 
 /**
  * The patch that saves an inline name or subtitle edit, or null when nothing changed or
@@ -128,6 +126,14 @@ fun AidenBotProfileScreen(
     val client by coordinator.client.collectAsStateWithLifecycle()
     val connectionState by coordinator.connectionState.collectAsStateWithLifecycle()
     val serverInfo by coordinator.serverInfo.collectAsStateWithLifecycle()
+    val botList by coordinator.botCache.botList.collectAsStateWithLifecycle()
+    var profileNow by remember { mutableStateOf(Instant.now()) }
+    LaunchedEffect(Unit) {
+        while (true) {
+            delay(30_000)
+            profileNow = Instant.now()
+        }
+    }
 
     var bot by remember(botId) { mutableStateOf(coordinator.botCache.getBotDetail(botId)) }
     var isLoading by remember(botId) { mutableStateOf(false) }
@@ -244,23 +250,47 @@ fun AidenBotProfileScreen(
     }
     val allowedState = allowedController?.state?.collectAsStateWithLifecycle()?.value
 
-    // Profile → Memory's quiet count (revision 27). A failed read keeps the row without a count.
+    // Profile → Memory's glance (revision 27). A failed read keeps the card opening the page.
     val supportsMemory = serverInfo?.supportsBotMemory == true
-    var memorySummary by remember(botId) { mutableStateOf<AidenBotMemorySummary?>(null) }
+    var memory by remember(botId) { mutableStateOf<AidenBotMemory?>(null) }
+    var memoryLoading by remember(botId) { mutableStateOf(false) }
     LifecycleResumeEffect(client, botId, supportsMemory) {
         val cl = client
         val job = if (cl != null && supportsMemory) scope.launch {
             val requestInstance = coordinator.activeInstanceId
+            memoryLoading = true
             try {
                 val view = cl.botMemory(botId)
-                if (coordinator.holdsReadAuthority(cl, requestInstance)) memorySummary = AidenBotMemorySummary.of(view)
+                if (coordinator.holdsReadAuthority(cl, requestInstance)) memory = view
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Exception) {
-                // Keep the last count; the row still opens the page.
+                // Keep the last memory; the card still opens the page.
+            } finally {
+                if (coordinator.holdsReadAuthority(cl, requestInstance)) memoryLoading = false
             }
         } else null
         onPauseOrDispose { job?.cancel() }
+    }
+
+    // What the Bot can use, from the Mac's catalog for this Bot.
+    var catalog by remember(botId) { mutableStateOf<AidenBotCapabilityCatalog?>(null) }
+    var catalogLoading by remember(botId) { mutableStateOf(false) }
+    LaunchedEffect(client, botId, connectionState) {
+        val cl = client ?: return@LaunchedEffect
+        if (connectionState != AidenConnectionState.CONNECTED) return@LaunchedEffect
+        val requestInstance = coordinator.activeInstanceId
+        catalogLoading = true
+        try {
+            val fresh = cl.botCapabilityCatalog(botId)
+            if (coordinator.holdsReadAuthority(cl, requestInstance)) catalog = fresh
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            // Keep any catalog already read; access still opens Advanced.
+        } finally {
+            if (coordinator.holdsReadAuthority(cl, requestInstance)) catalogLoading = false
+        }
     }
 
     // Each edit shows at once and saves when the Mac is reachable; a failed one goes back (R15).
@@ -432,68 +462,84 @@ fun AidenBotProfileScreen(
             ) {
                 val changePhotoLabel = stringResource(R.string.bot_profile_change_photo)
                 val photoOptionsLabel = stringResource(R.string.bot_profile_photo_options)
-                Box {
-                    Box(
-                        Modifier
-                            .clip(CircleShape)
-                            .clickable(onClickLabel = changePhotoLabel) { showPhotoMenu = true }
-                    ) {
-                        AidenBotCanonicalAvatarView(
-                            coordinator = coordinator,
-                            botId = current.id,
-                            avatar = current.avatar,
-                            name = current.name,
-                            size = 120.dp
-                        )
+                val listed = botList?.bots?.firstOrNull { it.id == current.id }
+                val headerLine = AidenBotProfileGlance.headerLine(
+                    machineName = coordinator.installationStore.activeInstallation?.name,
+                    sessionState = current.sessionState,
+                    paused = current.paused,
+                    lastActive = listed?.lastActiveAt,
+                    now = profileNow,
+                    pausedWord = stringResource(R.string.bots_status_paused),
+                    workingWord = stringResource(R.string.bots_status_working),
+                    needsModelWord = stringResource(R.string.bot_glance_needs_model),
+                    unavailableWord = stringResource(R.string.bot_glance_unavailable),
+                    runsOnFormat = stringResource(R.string.bot_glance_runs_on),
+                    activeAgoFormat = stringResource(R.string.bot_glance_active_ago),
+                    justNow = stringResource(R.string.bots_age_just_now),
+                    minutesAgoFormat = stringResource(R.string.bots_age_minutes),
+                    hoursAgoFormat = stringResource(R.string.bots_age_hours),
+                    daysAgoFormat = stringResource(R.string.bots_age_days)
+                )
+                AidenBotProfileGlanceHeader(
+                    avatar = current.avatar,
+                    name = current.name,
+                    line = headerLine,
+                    coordinator = coordinator,
+                    botId = current.id,
+                    state = if (!current.paused && current.sessionState == AidenBotSessionState.RUNNING) AidenBotAvatarState.THINKING else null,
+                    onAvatarClick = { showPhotoMenu = true },
+                    avatarClickLabel = changePhotoLabel,
+                    avatarOverlay = {
                         // A photo on its way shimmers over the face, never a spinner (R15).
                         if (photoPhase == AidenBotGeneratedAvatarPhase.UPLOADING || photoPhase == AidenBotGeneratedAvatarPhase.REVERTING) {
                             val saving = stringResource(R.string.bot_avatar_saving)
                             AidenSkeletonBlock(
-                                width = 120.dp,
-                                height = 120.dp,
+                                width = 96.dp,
+                                height = 96.dp,
                                 shape = CircleShape,
-                                modifier = Modifier.alpha(0.7f).semantics { stateDescription = saving }
+                                modifier = Modifier.align(Alignment.Center).alpha(0.7f).semantics { stateDescription = saving }
                             )
                         }
-                    }
-                    Surface(
-                        onClick = { showPhotoMenu = true },
-                        shape = CircleShape,
-                        color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                        modifier = Modifier
-                            .align(Alignment.BottomEnd)
-                            .size(36.dp)
-                            .semantics { contentDescription = photoOptionsLabel }
-                    ) {
-                        Box(contentAlignment = Alignment.Center) {
-                            Icon(Icons.Default.MoreHoriz, contentDescription = null, tint = palette.foreground, modifier = Modifier.size(18.dp))
-                        }
-                    }
-                    DropdownMenu(expanded = showPhotoMenu, onDismissRequest = { showPhotoMenu = false }, containerColor = palette.raised) {
-                        DropdownMenuItem(
-                            text = { Text(stringResource(R.string.bot_profile_choose_photo)) },
-                            leadingIcon = { Icon(Icons.Default.PhotoLibrary, contentDescription = null) },
-                            onClick = {
-                                showPhotoMenu = false
-                                photoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
-                            }
-                        )
-                        if (current.avatar.asset != null) {
-                            DropdownMenuItem(
-                                text = { Text(stringResource(R.string.bot_profile_remove_photo)) },
-                                leadingIcon = { Icon(Icons.Default.HideImage, contentDescription = null) },
-                                onClick = {
-                                    showPhotoMenu = false
-                                    scope.launch {
-                                        avatarModel.deleteAvatar(current.id, avatarModel.expectedAvatarRevision(current)) { updated ->
-                                            scope.launch { accept(updated, confirmed = true) }
-                                        }
-                                    }
+                        Box(Modifier.align(Alignment.BottomEnd)) {
+                            Surface(
+                                onClick = { showPhotoMenu = true },
+                                shape = CircleShape,
+                                color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                modifier = Modifier
+                                    .size(36.dp)
+                                    .semantics { contentDescription = photoOptionsLabel }
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Icon(Icons.Default.MoreHoriz, contentDescription = null, tint = palette.foreground, modifier = Modifier.size(18.dp))
                                 }
-                            )
+                            }
+                            DropdownMenu(expanded = showPhotoMenu, onDismissRequest = { showPhotoMenu = false }, containerColor = palette.raised) {
+                                DropdownMenuItem(
+                                    text = { Text(stringResource(R.string.bot_profile_choose_photo)) },
+                                    leadingIcon = { Icon(Icons.Default.PhotoLibrary, contentDescription = null) },
+                                    onClick = {
+                                        showPhotoMenu = false
+                                        photoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+                                    }
+                                )
+                                if (current.avatar.asset != null) {
+                                    DropdownMenuItem(
+                                        text = { Text(stringResource(R.string.bot_profile_remove_photo)) },
+                                        leadingIcon = { Icon(Icons.Default.HideImage, contentDescription = null) },
+                                        onClick = {
+                                            showPhotoMenu = false
+                                            scope.launch {
+                                                avatarModel.deleteAvatar(current.id, avatarModel.expectedAvatarRevision(current)) { updated ->
+                                                    scope.launch { accept(updated, confirmed = true) }
+                                                }
+                                            }
+                                        }
+                                    )
+                                }
+                            }
                         }
                     }
-                }
+                )
                 photoError?.let { Text(it, color = aidenBotErrorTextColor(), style = MaterialTheme.typography.bodySmall) }
 
                 Surface(color = palette.raised, shape = MaterialTheme.shapes.large, modifier = Modifier.fillMaxWidth()) {
@@ -544,40 +590,53 @@ fun AidenBotProfileScreen(
                 if (supportsAllowed) {
                     Surface(onClick = { onNavigateToAllowed(current.id) }, color = palette.raised, shape = MaterialTheme.shapes.large, modifier = Modifier.fillMaxWidth()) {
                         Row(Modifier.heightIn(min = 56.dp).padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
-                            Text("Allowed without asking",style = MaterialTheme.typography.bodyLarge,color = palette.foreground,modifier = Modifier.weight(1f))
+                            Text(stringResource(R.string.bot_profile_allowed_without_asking),style = MaterialTheme.typography.bodyLarge,color = palette.foreground,modifier = Modifier.weight(1f))
                             allowedState?.countSummary?.let { Text(it,color = palette.secondary) }
                             Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight,null,tint = palette.secondary)
                         }
                     }
                 }
                 if (supportsMemory) {
+                    AidenBotMemoryChipsCard(
+                        memory = memory,
+                        onManage = { onNavigateToMemory(current.id) },
+                        isLoading = memoryLoading
+                    )
+                }
+                val currentCatalog = catalog
+                if (currentCatalog != null) {
+                    AidenBotCanUseCard(
+                        items = AidenBotProfileGlance.canUseItems(
+                            access = current.access,
+                            catalog = currentCatalog,
+                            shellLabel = stringResource(R.string.bot_glance_shell)
+                        ),
+                        onManage = { showAdvanced = true }
+                    )
+                } else if (catalogLoading) {
+                    AidenBotCanUseCard(
+                        items = emptyList(),
+                        onManage = { showAdvanced = true },
+                        isLoading = true
+                    )
+                } else {
                     Surface(
-                        onClick = { onNavigateToMemory(current.id) },
+                        onClick = { showAdvanced = true },
                         color = palette.raised,
                         shape = MaterialTheme.shapes.large,
                         modifier = Modifier.fillMaxWidth()
                     ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            modifier = Modifier.heightIn(min = 56.dp).padding(horizontal = 16.dp)
-                        ) {
-                            Icon(Icons.Outlined.SdStorage, contentDescription = null, tint = palette.secondary, modifier = Modifier.size(20.dp))
-                            Spacer(Modifier.width(12.dp))
-                            Text(stringResource(R.string.bot_memory_title), style = MaterialTheme.typography.bodyLarge, color = palette.foreground, modifier = Modifier.weight(1f))
-                            memorySummary?.let { summary ->
-                                Text(
-                                    when (summary) {
-                                        AidenBotMemorySummary.Unreadable -> stringResource(R.string.bot_memory_count_unreadable)
-                                        AidenBotMemorySummary.Empty -> stringResource(R.string.bot_memory_count_empty)
-                                        is AidenBotMemorySummary.Things ->
-                                            pluralStringResource(R.plurals.bot_memory_count, summary.count, summary.count)
-                                    },
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = palette.secondary
-                                )
-                                Spacer(Modifier.width(4.dp))
+                        Column(Modifier.padding(horizontal = 16.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Text(
+                                stringResource(R.string.bot_glance_can_use_title),
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.SemiBold,
+                                color = palette.secondary
+                            )
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Text(current.access.summary, style = MaterialTheme.typography.bodyLarge, color = palette.foreground, modifier = Modifier.weight(1f))
+                                Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, contentDescription = null, tint = palette.secondary)
                             }
-                            Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, contentDescription = null, tint = palette.secondary)
                         }
                     }
                 }

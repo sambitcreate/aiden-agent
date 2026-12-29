@@ -44,8 +44,10 @@ import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.withContext
 import sbtbiswas.AidenOnTheGo.R
 import sbtbiswas.AidenOnTheGo.config.AidenPalette
 import sbtbiswas.AidenOnTheGo.features.remote.AidenConnectionState
@@ -54,6 +56,7 @@ import sbtbiswas.AidenOnTheGo.features.shared.AidenProviderIcon
 import sbtbiswas.AidenOnTheGo.models.*
 import sbtbiswas.AidenOnTheGo.protocol.AidenRemoteCapability
 import sbtbiswas.AidenOnTheGo.protocol.AidenRemoteClientException
+import sbtbiswas.AidenOnTheGo.protocol.AidenRemoteErrorCode
 import sbtbiswas.AidenOnTheGo.ui.theme.AidenButtonDefaults
 import sbtbiswas.AidenOnTheGo.ui.theme.AidenEmptyState
 import sbtbiswas.AidenOnTheGo.ui.theme.AidenMotion
@@ -97,12 +100,16 @@ fun aidenUsageHeatmapDays(summary: AidenUsageSummary): List<AidenUsageHeatmapDay
     }
 }
 
-fun aidenUsageDateRangeText(summary: AidenUsageSummary, locale: Locale = Locale.getDefault()): String {
+fun aidenUsageDateRangeText(
+    summary: AidenUsageSummary,
+    locale: Locale = Locale.getDefault(),
+    fallback: String = "Last 30 days"
+): String {
     return try {
         val formatter = DateTimeFormatter.ofPattern("MMM d", locale)
         "${LocalDate.parse(summary.startDate).format(formatter)}–${LocalDate.parse(summary.endDate).format(formatter)}"
     } catch (_: DateTimeParseException) {
-        "Last 30 days"
+        fallback
     }
 }
 
@@ -145,7 +152,9 @@ fun aidenUsageToggleSelectedDay(selectedDate: String?, tappedDate: String): Stri
 fun aidenUsageDayInspectionLabel(
     day: AidenUsageHeatmapDay?,
     locale: Locale = Locale.getDefault(),
-    emptyLabel: String = "Last 30 days"
+    emptyLabel: String = "Last 30 days",
+    oneToken: String = "token",
+    manyTokens: String = "tokens"
 ): String {
     if (day == null) return emptyLabel
     val date = try {
@@ -154,7 +163,7 @@ fun aidenUsageDayInspectionLabel(
         day.date
     }
     val count = NumberFormat.getIntegerInstance(locale).format(day.tokens)
-    return "$date · $count ${if (day.tokens == 1) "token" else "tokens"}"
+    return "$date · $count ${if (day.tokens == 1) oneToken else manyTokens}"
 }
 
 /** The span encoded in a summary: a `range=month` response is shown as this month, else 30 days. */
@@ -180,7 +189,8 @@ fun AidenUsageSheet(
     val reading = remember(summary, window) {
         AidenUsageHostReading("active", "", AidenUsageHostPhase.ANSWERED, summary)
     }
-    val overview = remember(reading, window) { AidenUsageOverview.make(listOf(reading), window) }
+    val localFormat = stringResource(R.string.usage_provider_local)
+    val overview = remember(reading, window, localFormat) { AidenUsageOverview.make(listOf(reading), window, localFormat) }
     val loadedBotSection = rememberAidenUsageBotSection(coordinator)
     val botSection = botSectionOverride ?: loadedBotSection
     val heatmap = remember(overview) { overview.days }
@@ -261,45 +271,55 @@ fun AidenUsageScreen(
     val serverInfo by coordinator.serverInfo.collectAsStateWithLifecycle()
     val installation = installations.firstOrNull { it.id == activeId }
     var retryKey by remember { mutableIntStateOf(0) }
-    var summary by remember(installation?.id) {
-        mutableStateOf(
-            installation?.let { inst ->
-                val cachedMonth = coordinator.usageCache.load(inst.instanceId, "month")
-                    ?.takeIf { aidenUsageSummaryIsCurrentMonth(it) }
-                cachedMonth ?: coordinator.usageCache.load(inst.instanceId, "30d")
-            }
-        )
-    }
+    var summary by remember(installation?.id) { mutableStateOf<AidenUsageSummary?>(null) }
     var window by remember(installation?.id) {
-        mutableStateOf(aidenUsageChooseWindow(installation, serverInfo, summary))
+        mutableStateOf(aidenUsageChooseWindow(installation, serverInfo, null))
     }
     var phase by remember(installation?.id) { mutableStateOf(AidenUsageHostPhase.LOADING) }
     var monthRefused by remember(installation?.id) { mutableStateOf(false) }
     var errorMessage by remember(installation?.id) { mutableStateOf<String?>(null) }
-    var providers by remember { mutableStateOf<List<AidenProvider>>(emptyList()) }
+    var providers by remember(installation?.id) { mutableStateOf<List<AidenProvider>>(emptyList()) }
     val botSection = rememberAidenUsageBotSection(coordinator, refreshKey = retryKey)
     val now = Instant.now()
+    val loadFailedFallback = stringResource(R.string.usage_load_error_fallback)
+    val localFormat = stringResource(R.string.usage_provider_local)
 
     LaunchedEffect(client, installation?.id, serverInfo, connectionState, retryKey) {
         val inst = installation
-        val cl = client
         if (inst == null) {
             phase = AidenUsageHostPhase.NOT_SHARED
+            summary = null
+            errorMessage = null
             return@LaunchedEffect
         }
         if (!inst.hasNegotiatedAccess(AidenRemoteCapability.SERVER_READ)) {
             phase = AidenUsageHostPhase.NOT_SHARED
             summary = null
+            errorMessage = null
             return@LaunchedEffect
         }
-        val chosen = if (monthRefused) AidenUsageWindow.LAST_30_DAYS else aidenUsageChooseWindow(inst, serverInfo, summary)
-        window = chosen
-        if (summary == null) {
-            summary = coordinator.usageCache.load(inst.instanceId, chosen.range)
-                ?.takeIf { chosen != AidenUsageWindow.MONTH || aidenUsageSummaryIsCurrentMonth(it) }
-                ?: coordinator.usageCache.load(inst.instanceId, "30d")
+        val cl = client
+        val requestInstance = coordinator.activeInstanceId
+        val cachedMonth = withContext(Dispatchers.IO) {
+            coordinator.usageCache.load(inst.instanceId, AidenUsageWindow.MONTH.range)
+                ?.takeIf { aidenUsageSummaryIsCurrentMonth(it) }
         }
-        if (cl == null || connectionState != AidenConnectionState.CONNECTED) {
+        val cachedThirty = withContext(Dispatchers.IO) {
+            coordinator.usageCache.load(inst.instanceId, AidenUsageWindow.LAST_30_DAYS.range)
+        }
+        if (coordinator.activeInstanceId != inst.instanceId) return@LaunchedEffect
+        val chosen = if (monthRefused) AidenUsageWindow.LAST_30_DAYS else aidenUsageChooseWindow(inst, serverInfo, cachedMonth)
+        window = chosen
+        val shown = summary
+        if (shown == null || shown.range != chosen.range ||
+            (chosen == AidenUsageWindow.MONTH && !aidenUsageSummaryIsCurrentMonth(shown))
+        ) {
+            summary = when (chosen) {
+                AidenUsageWindow.MONTH -> cachedMonth
+                AidenUsageWindow.LAST_30_DAYS -> cachedThirty
+            }
+        }
+        if (cl == null || connectionState != AidenConnectionState.CONNECTED || requestInstance != inst.instanceId) {
             phase = if (connectionState == AidenConnectionState.CONNECTING) {
                 AidenUsageHostPhase.LOADING
             } else {
@@ -309,8 +329,7 @@ fun AidenUsageScreen(
         }
         phase = AidenUsageHostPhase.LOADING
         errorMessage = null
-        val requestWindow = chosen
-        val requestInstance = inst.instanceId
+        var requestWindow = chosen
         try {
             val fresh = try {
                 cl.usage(requestWindow.range)
@@ -318,8 +337,11 @@ fun AidenUsageScreen(
                 throw e
             } catch (e: Exception) {
                 if (requestWindow == AidenUsageWindow.MONTH && AidenUsageWindow.refusesMonth(e)) {
+                    if (!coordinator.holdsReadAuthority(cl, requestInstance)) return@LaunchedEffect
                     monthRefused = true
+                    requestWindow = AidenUsageWindow.LAST_30_DAYS
                     window = AidenUsageWindow.LAST_30_DAYS
+                    if (summary?.range != AidenUsageWindow.LAST_30_DAYS.range) summary = cachedThirty
                     cl.usage(AidenUsageWindow.LAST_30_DAYS.range)
                 } else {
                     throw e
@@ -330,21 +352,42 @@ fun AidenUsageScreen(
                 throw AidenRemoteClientException.InvalidResponse()
             }
             summary = fresh
-            coordinator.usageCache.store(requestInstance, fresh)
+            window = aidenUsageWindowForSummary(fresh)
             phase = AidenUsageHostPhase.ANSWERED
             errorMessage = null
+            withContext(Dispatchers.IO) {
+                if (coordinator.holdsReadAuthority(cl, requestInstance)) {
+                    coordinator.usageCache.store(requestInstance, fresh)
+                }
+            }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
             if (!coordinator.holdsReadAuthority(cl, requestInstance)) return@LaunchedEffect
-            errorMessage = e.message ?: "Aiden couldn’t load Usage."
+            val server = e as? AidenRemoteClientException.Server
+            if (server?.isCredentialRevoked == true) {
+                summary = null
+                providers = emptyList()
+                phase = AidenUsageHostPhase.NOT_SHARED
+                coordinator.removeInstallation(inst.id)
+                return@LaunchedEffect
+            }
+            errorMessage = e.message ?: loadFailedFallback
             phase = AidenUsageHostPhase.FAILED
         }
         try {
-            providers = cl.modelCatalog().providers
+            val freshProviders = cl.modelCatalog().providers
+            if (coordinator.holdsReadAuthority(cl, requestInstance)) providers = freshProviders
         } catch (e: CancellationException) {
             throw e
-        } catch (_: Exception) {
+        } catch (e: Exception) {
+            val server = e as? AidenRemoteClientException.Server
+            if (server?.isCredentialRevoked == true && coordinator.holdsReadAuthority(cl, requestInstance)) {
+                summary = null
+                providers = emptyList()
+                phase = AidenUsageHostPhase.NOT_SHARED
+                coordinator.removeInstallation(inst.id)
+            }
             // Keep the last providers; artwork is optional.
         }
     }
@@ -356,7 +399,7 @@ fun AidenUsageScreen(
         phase = phase,
         summary = summary
     )
-    val overview = remember(reading, currentWindow) { AidenUsageOverview.make(listOf(reading), currentWindow) }
+    val overview = remember(reading, currentWindow, localFormat) { AidenUsageOverview.make(listOf(reading), currentWindow, localFormat) }
     var selectedDate by remember(summary?.startDate, summary?.endDate) { mutableStateOf<String?>(null) }
     val availableMonths = remember(summary) { summary?.let(::aidenUsageAvailableMonths).orEmpty() }
     var selectedMonthText by rememberSaveable(summary?.startDate, summary?.endDate) {
@@ -563,7 +606,7 @@ private fun AidenUsageMonthCard(
                                     stringResource(R.string.usage_month_current_badge),
                                     style = MaterialTheme.typography.labelSmall,
                                     fontWeight = FontWeight.SemiBold,
-                                    color = palette.accent,
+                                    color = palette.accentText,
                                     modifier = Modifier.padding(horizontal = 10.dp, vertical = 3.dp)
                                 )
                             }
@@ -645,7 +688,16 @@ private fun AidenUsageHeroCard(
         if (overview.window == AidenUsageWindow.MONTH) R.string.usage_this_month else R.string.usage_last_30_days
     )
     val totalTokensDescription = stringResource(R.string.usage_total_tokens_cd, integer.format(overview.totalTokens))
-    val footer = aidenUsageHeroFooter(readings, overview, locale)
+    val footer = aidenUsageHeroFooter(
+        readings = readings,
+        overview = overview,
+        locale = locale,
+        savedFormat = stringResource(R.string.usage_hero_saved),
+        leftFormat = stringResource(R.string.usage_hero_not_counted),
+        hostedOne = stringResource(R.string.usage_hero_unpriced_one),
+        hostedManyFormat = stringResource(R.string.usage_hero_unpriced_many),
+        andFormat = stringResource(R.string.usage_list_and)
+    )
     val dailyTotalsLabel = stringResource(R.string.usage_daily_totals)
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Text(
@@ -813,7 +865,9 @@ private fun AidenUsageComputersSection(readings: List<AidenUsageHostReading>) {
                     ) {
                         Column(Modifier.weight(1f)) {
                             Text(reading.name, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold, color = palette.foreground)
-                            reading.statusText?.let { Text(it, style = MaterialTheme.typography.labelSmall, color = palette.secondary) }
+                            reading.statusRes?.let { status ->
+                                Text(stringResource(status), style = MaterialTheme.typography.labelSmall, color = palette.secondary)
+                            }
                         }
                         if (reading.isCounted) {
                             Text(
@@ -882,7 +936,10 @@ private fun AidenUsageDetailsCard(summary: AidenUsageSummary, overview: AidenUsa
                                 aidenUsageTokenColor(kind, palette)
                             )
                         }
-                        AidenUsageInsightRow(stringResource(R.string.usage_total_tokens_cd, integer.format(summary.totals.tokens.total)), overview.windowPhrase)
+                        AidenUsageInsightRow(
+                            stringResource(R.string.usage_total_tokens_cd, integer.format(summary.totals.tokens.total)),
+                            stringResource(if (overview.window == AidenUsageWindow.MONTH) R.string.usage_window_this_month else R.string.usage_window_last_30_days)
+                        )
                     }
                 }
             }
@@ -956,9 +1013,17 @@ private fun AidenUsageInspectionPill(selectedDay: AidenUsageHeatmapDay?, emptyLa
         label = "UsagePillFill"
     )
     val ink by animateColorAsState(
-        targetValue = if (inspecting) palette.accent else palette.secondary,
+        targetValue = if (inspecting) palette.accentText else palette.secondary,
         animationSpec = AidenMotion.nonSpatial(reduceMotion),
         label = "UsagePillInk"
+    )
+    val tokenOne = stringResource(R.string.usage_token_one)
+    val tokenMany = stringResource(R.string.usage_token_many)
+    val inspectionLabel = aidenUsageDayInspectionLabel(
+        selectedDay,
+        emptyLabel = emptyLabel,
+        oneToken = tokenOne,
+        manyTokens = tokenMany
     )
     Surface(
         color = fill,
@@ -966,7 +1031,7 @@ private fun AidenUsageInspectionPill(selectedDay: AidenUsageHeatmapDay?, emptyLa
         modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite }
     ) {
         AnimatedContent(
-            targetState = aidenUsageDayInspectionLabel(selectedDay, emptyLabel = emptyLabel),
+            targetState = inspectionLabel,
             transitionSpec = {
                 fadeIn(AidenMotion.nonSpatial(reduceMotion)) togetherWith
                     fadeOut(AidenMotion.nonSpatial(reduceMotion)) using
@@ -987,6 +1052,23 @@ private fun AidenUsageInspectionPill(selectedDay: AidenUsageHeatmapDay?, emptyLa
     }
 }
 
+/** Days in a Monday-first seven-column calendar grid, with leading and trailing empty slots. */
+internal fun aidenUsageHeatmapWeeks(days: List<AidenUsageHeatmapDay>): List<List<AidenUsageHeatmapDay?>> {
+    if (days.isEmpty()) return emptyList()
+    val leading = days.firstOrNull()?.date?.let { key ->
+        try {
+            LocalDate.parse(key).dayOfWeek.value - 1
+        } catch (_: DateTimeParseException) {
+            0
+        }
+    } ?: 0
+    val cells = ArrayList<AidenUsageHeatmapDay?>(days.size + leading)
+    repeat(leading.coerceIn(0, 6)) { cells += null }
+    cells += days
+    while (cells.size % 7 != 0) cells += null
+    return cells.chunked(7)
+}
+
 @Composable
 private fun AidenUsageHeatmap(
     days: List<AidenUsageHeatmapDay>,
@@ -997,28 +1079,40 @@ private fun AidenUsageHeatmap(
     val palette = AidenTheme.palette
     val reduceMotion = aidenReduceMotion()
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        days.chunked(10).forEach { rowDays ->
+        aidenUsageHeatmapWeeks(days).forEach { week ->
             Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
-                rowDays.forEach { day ->
-                    val normalized = (day.tokens.toDouble() / maximumTokens.toDouble()).coerceIn(0.0, 1.0)
-                    val color = if (day.tokens <= 0) palette.sidebar else palette.accent.copy(alpha = (.22 + .78 * sqrt(normalized)).toFloat())
-                    val selected = day.date == selectedDate
-                    val roundness by animateFloatAsState(
-                        targetValue = if (selected) 1f else 0f,
-                        animationSpec = AidenMotion.spatial(reduceMotion),
-                        label = "UsageCellRoundness"
-                    )
-                    val shape = RoundedCornerShape(AidenUsageCellCorner(roundness))
-                    val cellDescription = pluralStringResource(R.plurals.usage_day_tokens_cd, day.tokens, day.date, day.tokens)
-                    Box(
-                        Modifier.weight(1f).aspectRatio(1f)
-                            .clip(shape)
-                            .background(color)
-                            .selectable(selected = selected, role = Role.Button, onClick = { onSelect(day.date) })
-                            .semantics { contentDescription = cellDescription }
-                    )
+                week.forEach { day ->
+                    if (day == null) {
+                        Spacer(Modifier.weight(1f).height(AidenUi.MinimumTouchTarget))
+                    } else {
+                        val normalized = (day.tokens.toDouble() / maximumTokens.toDouble()).coerceIn(0.0, 1.0)
+                        val color = if (day.tokens <= 0) palette.sidebar else palette.accent.copy(alpha = (.22 + .78 * sqrt(normalized)).toFloat())
+                        val selected = day.date == selectedDate
+                        val roundness by animateFloatAsState(
+                            targetValue = if (selected) 1f else 0f,
+                            animationSpec = AidenMotion.spatial(reduceMotion),
+                            label = "UsageCellRoundness"
+                        )
+                        val shape = RoundedCornerShape(AidenUsageCellCorner(roundness))
+                        val cellDescription = pluralStringResource(R.plurals.usage_day_tokens_cd, day.tokens, day.date, day.tokens)
+                        Box(
+                            contentAlignment = Alignment.Center,
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(AidenUi.MinimumTouchTarget)
+                                .selectable(selected = selected, role = Role.Button, onClick = { onSelect(day.date) })
+                                .semantics { contentDescription = cellDescription }
+                        ) {
+                            Box(
+                                Modifier
+                                    .fillMaxWidth()
+                                    .aspectRatio(1f)
+                                    .clip(shape)
+                                    .background(color)
+                            )
+                        }
+                    }
                 }
-                repeat(10 - rowDays.size) { Spacer(Modifier.weight(1f).aspectRatio(1f)) }
             }
         }
     }
@@ -1119,23 +1213,32 @@ internal fun aidenUsageChooseWindow(
 }
 
 /** The hero's footer: saved figures, computers left out, and unpriced hosted runs. */
-fun aidenUsageHeroFooter(readings: List<AidenUsageHostReading>, overview: AidenUsageOverview, locale: Locale = Locale.getDefault()): String? {
+fun aidenUsageHeroFooter(
+    readings: List<AidenUsageHostReading>,
+    overview: AidenUsageOverview,
+    locale: Locale = Locale.getDefault(),
+    savedFormat: String = "Last saved figures from %1\$s.",
+    leftFormat: String = "%1\$s not counted yet.",
+    hostedOne: String = "1 hosted run has no listed price and isn’t in the cost.",
+    hostedManyFormat: String = "%1\$s hosted runs have no listed price and aren’t in the cost.",
+    andFormat: String = "%1\$s and %2\$s"
+): String? {
     val saved = readings.filter { it.showsSavedFigures }.map { it.name }
     val left = readings.filter { !it.isCounted && it.phase != AidenUsageHostPhase.LOADING && it.phase != AidenUsageHostPhase.NOT_SHARED }.map { it.name }
     val lines = mutableListOf<String>()
     fun andList(names: List<String>): String = when (names.size) {
         0 -> ""
         1 -> names[0]
-        else -> names.dropLast(1).joinToString(", ") + " and " + names.last()
+        else -> String.format(locale, andFormat, names.dropLast(1).joinToString(", "), names.last())
     }
-    if (saved.isNotEmpty()) lines += "Last saved figures from ${andList(saved)}."
-    if (left.isNotEmpty()) lines += "${andList(left)} not counted yet."
+    if (saved.isNotEmpty()) lines += String.format(locale, savedFormat, andList(saved))
+    if (left.isNotEmpty()) lines += String.format(locale, leftFormat, andList(left))
     if (overview.showsCost && overview.unpricedHostedRequests > 0) {
         val count = NumberFormat.getIntegerInstance(locale).format(overview.unpricedHostedRequests)
         lines += if (overview.unpricedHostedRequests == 1) {
-            "1 hosted run has no listed price and isn’t in the cost."
+            hostedOne
         } else {
-            "$count hosted runs have no listed price and aren’t in the cost."
+            String.format(locale, hostedManyFormat, count)
         }
     }
     return if (lines.isEmpty()) null else lines.joinToString(" ")
@@ -1154,10 +1257,10 @@ internal fun rememberAidenUsageBotSection(
     val connectionState by coordinator.connectionState.collectAsStateWithLifecycle()
     val serverInfo by coordinator.serverInfo.collectAsStateWithLifecycle()
     val installation = installations.firstOrNull { it.id == activeId }
-    var savedSpend by remember(installation?.id) { mutableStateOf<List<AidenUsageBotSpend>?>(null) }
-    var section by remember(installation?.id) { mutableStateOf<AidenUsageBotSection>(AidenUsageBotSection.Hidden) }
+    var savedSpend by remember(installation?.id, installation?.deviceId) { mutableStateOf<List<AidenUsageBotSpend>?>(null) }
+    var section by remember(installation?.id, installation?.deviceId) { mutableStateOf<AidenUsageBotSection>(AidenUsageBotSection.Hidden) }
 
-    LaunchedEffect(client, installation?.id, serverInfo, connectionState, refreshKey) {
+    LaunchedEffect(client, installation?.id, installation?.deviceId, serverInfo, connectionState, refreshKey) {
         val inst = installation ?: run {
             savedSpend = null
             section = AidenUsageBotSection.Hidden
@@ -1175,13 +1278,26 @@ internal fun rememberAidenUsageBotSection(
                 listOf(AidenUsageBotMachineSpend(inst.instanceId, inst.name, savedSpend.orEmpty(), isSaved = true)),
                 isLoading = false
             )
+        if (savedSpend == null) {
+            val cached = withContext(Dispatchers.IO) {
+                AidenUsageBotSpendCache.load(coordinator.readSnapshotCache, inst.instanceId, inst.deviceId)
+            }
+            if (coordinator.activeInstanceId != inst.instanceId) return@LaunchedEffect
+            if (savedSpend == null) savedSpend = cached
+        }
         val cl = client
-        if (offered == null || cl == null || connectionState != AidenConnectionState.CONNECTED) {
+        val requestInstance = coordinator.activeInstanceId
+        if (offered == null || cl == null || connectionState != AidenConnectionState.CONNECTED || requestInstance != inst.instanceId) {
             val saved = savedSection()
             section = if (saved is AidenUsageBotSection.Rows) saved else AidenUsageBotSection.Hidden
             return@LaunchedEffect
         }
-        if (savedSpend == null) section = AidenUsageBotSection.Loading
+        section = if (savedSpend != null) {
+            val saved = savedSection()
+            if (saved is AidenUsageBotSection.Rows) saved else AidenUsageBotSection.Loading
+        } else {
+            AidenUsageBotSection.Loading
+        }
         try {
             val pair = coroutineScope {
                 val spending = async { cl.botSpending() }
@@ -1196,20 +1312,36 @@ internal fun rememberAidenUsageBotSection(
                 }
                 spending.await() to bots.await()
             }
-            if (coordinator.activeInstanceId != inst.instanceId) return@LaunchedEffect
-            val bots = pair.second ?: coordinator.botCache.botList.value?.bots.orEmpty()
+            if (!coordinator.holdsReadAuthority(cl, requestInstance)) return@LaunchedEffect
+            val fetchedBots = pair.second
+            val cachedBots = coordinator.botCache.botList.value?.bots.orEmpty()
+            if (fetchedBots == null && cachedBots.isEmpty() && pair.first.bots.isNotEmpty()) {
+                val saved = savedSection()
+                section = if (saved is AidenUsageBotSection.Rows) saved else AidenUsageBotSection.Hidden
+                return@LaunchedEffect
+            }
+            val bots = fetchedBots ?: cachedBots
             val named = AidenUsageBotSpend.named(pair.first, bots)
             savedSpend = named
             section = AidenUsageBotSection.make(
                 listOf(AidenUsageBotMachineSpend(inst.instanceId, inst.name, named, isSaved = false)),
                 isLoading = false
             )
+            withContext(Dispatchers.IO) {
+                AidenUsageBotSpendCache.storeIfCurrent(coordinator, cl, requestInstance, inst.deviceId, named)
+            }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            if (coordinator.activeInstanceId != inst.instanceId) return@LaunchedEffect
+            if (!coordinator.holdsReadAuthority(cl, requestInstance)) return@LaunchedEffect
             val server = e as? AidenRemoteClientException.Server
-            if (server?.statusCode == 404 || server?.body?.code == sbtbiswas.AidenOnTheGo.protocol.AidenRemoteErrorCode.NOT_FOUND) {
+            if (server?.isCredentialRevoked == true) {
+                savedSpend = null
+                section = AidenUsageBotSection.Hidden
+                coordinator.removeInstallation(inst.id)
+                return@LaunchedEffect
+            }
+            if (server?.statusCode == 404 || server?.body?.code == AidenRemoteErrorCode.NOT_FOUND) {
                 savedSpend = null
                 section = AidenUsageBotSection.Hidden
             } else {

@@ -49,10 +49,29 @@ import sbtbiswas.AidenOnTheGo.ui.theme.AidenTheme
 import sbtbiswas.AidenOnTheGo.ui.theme.AidenUi
 import java.time.Duration
 import java.time.Instant
+import java.util.Locale
 
 /** Composer placeholder for a Bot chat. */
-fun aidenBotChatPlaceholder(name: String?): String =
-    "Message ${name?.trim()?.ifEmpty { null } ?: "your Bot"}"
+fun aidenBotChatPlaceholder(
+    name: String?,
+    unnamed: String = "Message your Bot",
+    namedFormat: String = "Message %1\$s",
+    locale: Locale = Locale.getDefault()
+): String {
+    val trimmed = name?.trim()?.takeIf { it.isNotEmpty() }
+    return if (trimmed == null) unnamed else String.format(locale, namedFormat, trimmed)
+}
+
+/** The composer placeholder resolved from resources for a Bot chat. */
+@Composable
+fun aidenBotChatPlaceholderText(name: String?): String {
+    val trimmed = name?.trim()?.takeIf { it.isNotEmpty() }
+    return if (trimmed == null) {
+        stringResource(R.string.bot_chat_placeholder_unnamed)
+    } else {
+        stringResource(R.string.bot_chat_placeholder_named, trimmed)
+    }
+}
 
 object AidenBotChatHeaderTags {
     const val PILL = "bot_chat_header_pill"
@@ -71,11 +90,12 @@ data class AidenBotChatIdentity(
 fun rememberAidenBotChatIdentity(coordinator: AidenRemoteCoordinator, botId: String, fallbackName: String): AidenBotChatIdentity {
     val list by coordinator.botCache.botList.collectAsStateWithLifecycle()
     val details by coordinator.botCache.botDetails.collectAsStateWithLifecycle()
+    val defaultName = stringResource(R.string.bot_chat_default_name)
     val summary = list?.bots?.firstOrNull { it.id == botId }
     val detail = details[botId]
     return AidenBotChatIdentity(
         botId = botId,
-        name = detail?.name ?: summary?.name ?: fallbackName.ifBlank { "Bot" },
+        name = detail?.name ?: summary?.name ?: fallbackName.ifBlank { defaultName },
         avatar = detail?.avatar ?: summary?.avatar,
         summary = summary ?: detail?.let { aidenBotSummaryFromDetail(it) }
     )
@@ -116,21 +136,35 @@ fun aidenBotChatStatusSummary(
     status: AidenBotTileStatus?,
     summary: AidenBotSummary?,
     ui: AidenBotSessionUiState?,
-    now: Instant = Instant.now()
+    now: Instant = Instant.now(),
+    doneWord: String = "Done",
+    doneAgoFormat: String = "Done · %1\$s",
+    failedWord: String = "Failed",
+    workingWord: String = "Working",
+    needsYouWord: String = "Needs you",
+    pausedWord: String = "Paused",
+    activeAgoFormat: String = "Active %1\$s",
+    justNow: String = "just now",
+    minutesAgoFormat: String = "%1\$dm ago",
+    hoursAgoFormat: String = "%1\$dh ago",
+    daysAgoFormat: String = "%1\$dd ago"
 ): String? {
     if (status == null) return null
     val lastActive = listOfNotNull(
         summary?.lastActiveAt,
         ui?.let { AidenBotProfileGlance.lastActivity(it.entries) }
     ).maxOrNull()
-    fun ago(): String? = lastActive?.let { aidenBotRelativeAgo(it, now) }
+    fun ago(): String? = lastActive?.let {
+        aidenBotRelativeAgo(it, now, justNow, minutesAgoFormat, hoursAgoFormat, daysAgoFormat)
+    }
+    fun formatted(format: String, value: String): String = String.format(Locale.getDefault(), format, value)
     return when (status) {
-        AidenBotTileStatus.DONE -> ago()?.let { "Done · $it" } ?: "Done"
-        AidenBotTileStatus.FAILED -> "Failed"
-        AidenBotTileStatus.WORKING -> "Working"
-        AidenBotTileStatus.NEEDS_YOU -> "Needs you"
-        AidenBotTileStatus.PAUSED -> "Paused"
-        AidenBotTileStatus.IDLE -> ago()?.let { "Active $it" }
+        AidenBotTileStatus.DONE -> ago()?.let { formatted(doneAgoFormat, it) } ?: doneWord
+        AidenBotTileStatus.FAILED -> failedWord
+        AidenBotTileStatus.WORKING -> workingWord
+        AidenBotTileStatus.NEEDS_YOU -> needsYouWord
+        AidenBotTileStatus.PAUSED -> pausedWord
+        AidenBotTileStatus.IDLE -> ago()?.let { formatted(activeAgoFormat, it) }
     }
 }
 
@@ -207,7 +241,8 @@ fun AidenBotChatTopBar(
                                 fontWeight = FontWeight.SemiBold,
                                 color = palette.foreground,
                                 maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f, fill = false)
                             )
                             if (status != null && status != AidenBotTileStatus.IDLE) {
                                 Spacer(Modifier.width(6.dp))

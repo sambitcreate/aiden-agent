@@ -56,6 +56,7 @@ import kotlinx.coroutines.launch
 import sbtbiswas.AidenOnTheGo.features.chat.AidenMessageImageAttachments
 import sbtbiswas.AidenOnTheGo.features.chat.AidenMessageMediaEdge
 import sbtbiswas.AidenOnTheGo.features.chat.AidenPowerSaveScope
+import sbtbiswas.AidenOnTheGo.features.chat.AidenStreamingRichText
 import sbtbiswas.AidenOnTheGo.R
 import sbtbiswas.AidenOnTheGo.features.chat.AidenQuestionCard
 import sbtbiswas.AidenOnTheGo.features.chat.AidenSpendingNotice
@@ -380,10 +381,28 @@ private fun AidenBotSessionContent(
         }
     }
     val headerStatus = aidenBotChatStatus(identity.summary, ui, clockNow)
-    val headerStatusSummary = aidenBotChatStatusSummary(headerStatus, identity.summary, ui, clockNow)
+    val headerStatusSummary = aidenBotChatStatusSummary(
+        status = headerStatus,
+        summary = identity.summary,
+        ui = ui,
+        now = clockNow,
+        doneWord = stringResource(R.string.bots_status_done),
+        doneAgoFormat = stringResource(R.string.bots_status_done_ago),
+        failedWord = stringResource(R.string.bots_status_failed),
+        workingWord = stringResource(R.string.bots_status_working),
+        needsYouWord = stringResource(R.string.bots_status_needs_you),
+        pausedWord = stringResource(R.string.bots_status_paused),
+        activeAgoFormat = stringResource(R.string.bots_status_active_ago),
+        justNow = stringResource(R.string.bots_age_just_now),
+        minutesAgoFormat = stringResource(R.string.bots_age_minutes),
+        hoursAgoFormat = stringResource(R.string.bots_age_hours),
+        daysAgoFormat = stringResource(R.string.bots_age_days)
+    )
     val introSubtitle = AidenBotIntroCopy.subtitle(
         machine = coordinator.installationStore.activeInstallation?.name,
-        remembers = serverInfo?.supportsBotMemory == true
+        remembers = serverInfo?.supportsBotMemory == true,
+        runsOnFormat = stringResource(R.string.bot_intro_runs_on),
+        remembersText = stringResource(R.string.bot_intro_remembers)
     )
     val introStartedAt = if (ui.session?.hasOlder != true) AidenBotIntroCopy.startedAt(entries) else null
     val partial = ui.session?.partial
@@ -760,7 +779,7 @@ private fun AidenBotSessionContent(
                 draft = draft,
                 onDraftChange = { draft = it.take(AidenBotSessionWire.MAX_MESSAGE_LENGTH) },
                 placeholder = if (ui.composerHeldForPlan) "Review the plan to continue" else when (composerMode) {
-                    AidenBotComposerMode.MESSAGE -> aidenBotChatPlaceholder(identity.name)
+                    AidenBotComposerMode.MESSAGE -> aidenBotChatPlaceholderText(identity.name)
                     AidenBotComposerMode.HANDOFF_NOTE -> stringResource(R.string.bot_handoff_note_placeholder)
                     AidenBotComposerMode.HELD_FOR_SIGN_IN -> stringResource(R.string.bot_handoff_sign_in_placeholder)
                     AidenBotComposerMode.HELD_FOR_NO_NOTE -> stringResource(R.string.bot_handoff_no_note_placeholder)
@@ -839,24 +858,38 @@ private fun AidenBotSessionMessageRow(message: AidenBotSessionEntry.Message) {
 private fun AidenBotAssistantBubble(text: String, streaming: Boolean) {
     val palette = AidenTheme.palette
     val context = LocalContext.current
-    val content = if (streaming) "$text ▍" else text
-    sbtbiswas.AidenOnTheGo.features.chat.AidenMarkdownView(
-        content = content,
-        palette = palette,
-        onOpenUrl = { url ->
-            val uri = url.toUri()
-            if (uri.scheme.equals("https", ignoreCase = true) || uri.scheme.equals("http", ignoreCase = true)) {
-                runCatching {
-                    context.startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW, uri))
-                }
+    val onOpenUrl: (String) -> Unit = { url ->
+        val uri = url.toUri()
+        val scheme = uri.scheme?.lowercase()
+        if (scheme == "https" || scheme == "http" || scheme == "mailto") {
+            runCatching {
+                context.startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW, uri))
             }
-        },
-        onCopy = { copied ->
-            val clipboard = context.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as? android.content.ClipboardManager
-            clipboard?.setPrimaryClip(android.content.ClipData.newPlainText("Aiden", copied))
-        },
-        modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 2.dp)
-    )
+        }
+    }
+    val onCopy: (String) -> Unit = { copied ->
+        val clipboard = context.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as? android.content.ClipboardManager
+        clipboard?.setPrimaryClip(android.content.ClipData.newPlainText("Aiden", copied))
+    }
+    val bubbleModifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 2.dp)
+    if (streaming) {
+        AidenStreamingRichText(
+            text = text,
+            palette = palette,
+            showCursor = true,
+            onCopy = onCopy,
+            onOpenUrl = onOpenUrl,
+            modifier = bubbleModifier
+        )
+    } else {
+        sbtbiswas.AidenOnTheGo.features.chat.AidenMarkdownView(
+            content = text,
+            palette = palette,
+            onOpenUrl = onOpenUrl,
+            onCopy = onCopy,
+            modifier = bubbleModifier
+        )
+    }
 }
 
 /** "I got interrupted while working on this." with Resume and Dismiss. */

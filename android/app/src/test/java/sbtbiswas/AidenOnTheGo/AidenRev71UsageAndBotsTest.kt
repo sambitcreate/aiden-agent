@@ -29,6 +29,7 @@ import sbtbiswas.AidenOnTheGo.features.bots.tileStatus
 import sbtbiswas.AidenOnTheGo.features.workspaces.AidenUsageBotMachineSpend
 import sbtbiswas.AidenOnTheGo.features.workspaces.AidenUsageBotSection
 import sbtbiswas.AidenOnTheGo.features.workspaces.AidenUsageBotSpend
+import sbtbiswas.AidenOnTheGo.features.workspaces.AidenUsageHeatmapDay
 import sbtbiswas.AidenOnTheGo.features.workspaces.AidenUsageHostPhase
 import sbtbiswas.AidenOnTheGo.features.workspaces.AidenUsageHostReading
 import sbtbiswas.AidenOnTheGo.features.workspaces.AidenUsageOverview
@@ -41,6 +42,7 @@ import sbtbiswas.AidenOnTheGo.features.workspaces.aidenUsageCompactTokenCount
 import sbtbiswas.AidenOnTheGo.features.workspaces.aidenUsageDayCount
 import sbtbiswas.AidenOnTheGo.features.workspaces.aidenUsageFormattedCost
 import sbtbiswas.AidenOnTheGo.features.workspaces.aidenUsageHeatmapDays
+import sbtbiswas.AidenOnTheGo.features.workspaces.aidenUsageHeatmapWeeks
 import sbtbiswas.AidenOnTheGo.features.workspaces.aidenUsageHeroFooter
 import sbtbiswas.AidenOnTheGo.features.workspaces.aidenUsageIsCurrentMonth
 import sbtbiswas.AidenOnTheGo.features.workspaces.aidenUsageMonthLabel
@@ -456,6 +458,40 @@ class AidenRev71UsageAndBotsTest {
     }
 
     @Test
+    fun usageHeatmapUsesSevenColumnCalendarWeeks() {
+        val days = listOf(
+            AidenUsageHeatmapDay("2026-08-20", 0),
+            AidenUsageHeatmapDay("2026-08-21", 42),
+            AidenUsageHeatmapDay("2026-08-22", 3),
+            AidenUsageHeatmapDay("2026-08-23", 0)
+        )
+        val weeks = aidenUsageHeatmapWeeks(days)
+        assertEquals(7, weeks.first().size)
+        assertEquals(3, weeks.first().takeWhile { it == null }.size)
+        assertEquals(days.map { it.date }, weeks.flatten().filterNotNull().map { it.date })
+    }
+
+    @Test
+    fun topModelsBreakTiesAlphabetically() {
+        val overview = AidenUsageOverview.make(
+            listOf(
+                reading(
+                    summary = summary(
+                        requests = 6,
+                        models = listOf(
+                            usageModel(modelId = "zeta", modelLabel = "Zeta", requests = 2),
+                            usageModel(modelId = "alpha", modelLabel = "Alpha", requests = 2),
+                            usageModel(modelId = "beta", modelLabel = "Beta", requests = 2)
+                        )
+                    )
+                )
+            ),
+            window = AidenUsageWindow.MONTH
+        )
+        assertEquals(listOf("Alpha", "Beta", "Zeta"), overview.models.map { it.label })
+    }
+
+    @Test
     fun compactTokenCountAndSpokenDayMatchThePage() {
         assertEquals("1.2M", aidenUsageCompactTokenCount(1_234_567, english))
         assertEquals("840K", aidenUsageCompactTokenCount(840_000, english))
@@ -577,6 +613,26 @@ class AidenRev71UsageAndBotsTest {
         assertEquals(1f, aidenUsageBotShare(21.0, 21.0), 0f)
         assertEquals(0.5f, aidenUsageBotShare(10.0, 20.0), 0f)
         assertEquals(0f, aidenUsageBotShare(1.0, 0.0), 0f)
+    }
+
+    @Test
+    fun byBotRowsBreakTiesAlphabetically() {
+        val section = AidenUsageBotSection.make(
+            listOf(
+                AidenUsageBotMachineSpend(
+                    "studio", "Studio",
+                    listOf(
+                        spend("zoo", "Zoo", 5.0),
+                        spend("alpha", "Alpha", 5.0),
+                        spend("mid", "Mid", 9.0)
+                    ),
+                    isSaved = false
+                )
+            ),
+            isLoading = false
+        )
+        val rows = (section as AidenUsageBotSection.Rows).rows
+        assertEquals(listOf("Mid", "Alpha", "Zoo"), rows.map { it.name })
     }
 
     @Test

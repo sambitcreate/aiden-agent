@@ -1,6 +1,7 @@
 package sbtbiswas.AidenOnTheGo.features.bots
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -18,6 +19,7 @@ import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
@@ -38,6 +40,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextField
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -47,6 +50,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.res.stringResource
@@ -73,6 +77,7 @@ import sbtbiswas.AidenOnTheGo.ui.theme.AidenTonalButton
 import sbtbiswas.AidenOnTheGo.ui.theme.AidenUi
 import sbtbiswas.AidenOnTheGo.ui.theme.aidenReduceMotion
 import sbtbiswas.AidenOnTheGo.ui.theme.aidenTextFieldColors
+import java.util.Locale
 import kotlin.math.cos
 import kotlin.math.sin
 
@@ -86,8 +91,9 @@ data class AidenBotHatchPosition(val index: Int, val count: Int)
  * whether there is a computer to choose, so a computer pairing or going away mid-flow never
  * strands the page on a step that no longer exists.
  */
+@Stable
 class AidenBotHatchFlow(initialStep: AidenBotHatchStep = AidenBotHatchStep.LOOK) {
-    var step: AidenBotHatchStep = initialStep
+    var step: AidenBotHatchStep by mutableStateOf(initialStep)
         private set
 
     companion object {
@@ -147,22 +153,15 @@ class AidenBotHatchFlow(initialStep: AidenBotHatchStep = AidenBotHatchStep.LOOK)
 
 /** What Meet your Bot says and shows. */
 object AidenBotHatchCopy {
-    const val bubble = "What can I take off your plate?"
-    const val intro = "Bots are always-on helpers that run on your computer. They remember what matters, follow routines, and ask before they act."
-    const val namePrompt = "Name your Bot"
-    const val nameFooter = "It asks what you want help with in its first message."
-    const val computerTitle = "Where it lives"
-    const val computerFooter = "It works on this computer, even while your phone is away."
-    const val connectionsTitle = "What it can use"
-    const val fullAccess = "It can use everything your computer allows. You can change this later in the Bot’s settings."
-    const val needsModel = "It needs an AI model before it can reply. Choose one on your computer."
-    const val connectLater = "To connect more, like Gmail or Slack, ask it in chat."
-    const val nothingYet = "Nothing is connected on this computer yet. Ask it in chat to connect something."
-
     /** "Meet your Bot" until it has a name, then "Meet Meal Planner". */
-    fun title(name: String): String {
+    fun title(
+        name: String,
+        unnamed: String = "Meet your Bot",
+        namedFormat: String = "Meet %1\$s",
+        locale: Locale = Locale.getDefault()
+    ): String {
         val trimmed = name.trim()
-        return if (trimmed.isEmpty()) "Meet your Bot" else "Meet $trimmed"
+        return if (trimmed.isEmpty()) unnamed else String.format(locale, namedFormat, trimmed)
     }
 
     /** The name the Mac would take for a new Bot. */
@@ -179,7 +178,11 @@ object AidenBotHatchCopy {
     }
 
     /** What a new Bot made with Full Access can reach, as the "Can use" card shows it. */
-    fun canUseItems(catalog: AidenBotCapabilityCatalog): List<AidenBotCapabilityItem> {
+    fun canUseItems(
+        catalog: AidenBotCapabilityCatalog,
+        filesLabel: String = "Files",
+        terminalLabel: String = "Terminal"
+    ): List<AidenBotCapabilityItem> {
         val items = mutableListOf<AidenBotCapabilityItem>()
         for (option in catalog.connections) {
             if (option.available) {
@@ -192,10 +195,10 @@ object AidenBotHatchCopy {
             }
         }
         if (catalog.fileScopes.any { it.available }) {
-            items += AidenBotCapabilityItem("aiden-files", "folder", "Files", AidenBotCapabilityAccess.ALLOWED)
+            items += AidenBotCapabilityItem("aiden-files", "folder", filesLabel, AidenBotCapabilityAccess.ALLOWED)
         }
         if (catalog.shellAvailable) {
-            items += AidenBotCapabilityItem("aiden-terminal", "terminal", "Terminal", AidenBotCapabilityAccess.ALLOWED)
+            items += AidenBotCapabilityItem("aiden-terminal", "terminal", terminalLabel, AidenBotCapabilityAccess.ALLOWED)
         }
         if (catalog.skillsEnabled) {
             for (option in catalog.skills) {
@@ -272,6 +275,15 @@ fun AidenBotHatchScreen(
     val position = flow.position(showsComputer)
     val scrollState = rememberScrollState()
     val focusRequester = remember { FocusRequester() }
+    val wash by animateColorAsState(
+        targetValue = aidenBotWashColor(avatar.color, palette),
+        animationSpec = AidenMotion.nonSpatial(reduceMotion),
+        label = "BotHatchWash"
+    )
+    val closeLabel = stringResource(R.string.action_close)
+    val backLabel = stringResource(R.string.action_back)
+    val unnamedTitle = stringResource(R.string.bot_hatch_title_unnamed)
+    val namedTitleFormat = stringResource(R.string.bot_hatch_title_named)
 
     fun move(forward: Boolean) {
         if (forward) flow.advance(showsComputer) else flow.back(showsComputer)
@@ -289,18 +301,23 @@ fun AidenBotHatchScreen(
         }
     }
 
-    Column(modifier = modifier.fillMaxSize().background(palette.canvas).imePadding()) {
+    Column(
+        modifier = modifier
+            .fillMaxSize()
+            .background(Brush.verticalGradient(listOf(wash, palette.canvas)))
+            .imePadding()
+    ) {
         Row(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(12.dp),
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 8.dp)
+            modifier = Modifier.fillMaxWidth().statusBarsPadding().padding(horizontal = 20.dp, vertical = 8.dp)
         ) {
             IconButton(onClick = onClose, modifier = Modifier.size(AidenUi.MinimumTouchTarget)) {
-                Icon(Icons.Default.Close, contentDescription = "Close", tint = palette.foreground)
+                Icon(Icons.Default.Close, contentDescription = closeLabel, tint = palette.foreground)
             }
             if (!flow.isFirst(showsComputer)) {
                 IconButton(onClick = { move(forward = false) }, modifier = Modifier.size(AidenUi.MinimumTouchTarget)) {
-                    Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back", tint = palette.foreground)
+                    Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = backLabel, tint = palette.foreground)
                 }
             }
         }
@@ -323,7 +340,7 @@ fun AidenBotHatchScreen(
                             modifier = Modifier.padding(top = 12.dp)
                         ) {
                             Text(
-                                text = AidenBotHatchCopy.bubble,
+                                text = stringResource(R.string.bot_hatch_bubble),
                                 style = MaterialTheme.typography.bodyMedium,
                                 fontWeight = FontWeight.SemiBold,
                                 color = palette.foreground,
@@ -334,14 +351,14 @@ fun AidenBotHatchScreen(
                         AidenBotHatchReveal(avatar = avatar, name = name)
                         Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {
                             Text(
-                                text = AidenBotHatchCopy.title(name),
+                                text = AidenBotHatchCopy.title(name, unnamedTitle, namedTitleFormat),
                                 style = MaterialTheme.typography.headlineSmall,
                                 fontWeight = FontWeight.Bold,
                                 color = palette.foreground,
                                 textAlign = TextAlign.Center
                             )
                             Text(
-                                text = AidenBotHatchCopy.intro,
+                                text = stringResource(R.string.bot_hatch_intro),
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = palette.secondary,
                                 textAlign = TextAlign.Center
@@ -356,12 +373,12 @@ fun AidenBotHatchScreen(
                 }
                 AidenBotHatchStep.NAME -> {
                     Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(20.dp)) {
-                        AidenBotHatchStepHeader(avatar = avatar, name = name, title = "What should it be called?")
+                        AidenBotHatchStepHeader(avatar = avatar, name = name, title = stringResource(R.string.bot_hatch_name_title))
                         Column(verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                             TextField(
                                 value = name,
                                 onValueChange = { onNameChange(it.take(80)) },
-                                placeholder = { Text(AidenBotHatchCopy.namePrompt) },
+                                placeholder = { Text(stringResource(R.string.bot_hatch_name_prompt)) },
                                 singleLine = true,
                                 textStyle = MaterialTheme.typography.titleMedium.copy(color = palette.foreground),
                                 colors = aidenTextFieldColors(),
@@ -378,7 +395,7 @@ fun AidenBotHatchScreen(
                                 modifier = Modifier.fillMaxWidth().focusRequester(focusRequester)
                             )
                             Text(
-                                text = AidenBotHatchCopy.nameFooter,
+                                text = stringResource(R.string.bot_hatch_name_footer),
                                 style = MaterialTheme.typography.bodySmall,
                                 color = palette.secondary,
                                 modifier = Modifier.padding(horizontal = 4.dp)
@@ -388,7 +405,7 @@ fun AidenBotHatchScreen(
                 }
                 AidenBotHatchStep.COMPUTER -> {
                     Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(20.dp)) {
-                        AidenBotHatchStepHeader(avatar = avatar, name = name, title = AidenBotHatchCopy.computerTitle)
+                        AidenBotHatchStepHeader(avatar = avatar, name = name, title = stringResource(R.string.bot_hatch_computer_title))
                         Surface(color = palette.raised, shape = MaterialTheme.shapes.large, modifier = Modifier.fillMaxWidth()) {
                             Column(modifier = Modifier.selectableGroup()) {
                                 machines.forEach { machine ->
@@ -409,20 +426,20 @@ fun AidenBotHatchScreen(
                                     ) {
                                         Column(Modifier.weight(1f)) {
                                             Text(machine.name, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold, color = palette.foreground)
-                                            val detail = machine.detail ?: if (machine.isOffline) "Offline" else null
+                                            val detail = machine.detail ?: if (machine.isOffline) stringResource(R.string.bot_hatch_machine_offline) else null
                                             if (detail != null) {
                                                 Text(detail, style = MaterialTheme.typography.bodySmall, color = palette.secondary)
                                             }
                                         }
                                         if (selected) {
-                                            Text("Selected", style = MaterialTheme.typography.labelSmall, color = palette.accent)
+                                            Text(stringResource(R.string.bot_hatch_selected), style = MaterialTheme.typography.labelSmall, color = palette.accentText)
                                         }
                                     }
                                 }
                             }
                         }
                         Text(
-                            text = AidenBotHatchCopy.computerFooter,
+                            text = stringResource(R.string.bot_hatch_computer_footer),
                             style = MaterialTheme.typography.bodySmall,
                             color = palette.secondary,
                             textAlign = TextAlign.Center
@@ -431,12 +448,16 @@ fun AidenBotHatchScreen(
                 }
                 AidenBotHatchStep.CONNECTIONS -> {
                     Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(20.dp)) {
-                        AidenBotHatchStepHeader(avatar = avatar, name = name, title = AidenBotHatchCopy.connectionsTitle)
+                        AidenBotHatchStepHeader(avatar = avatar, name = name, title = stringResource(R.string.bot_hatch_connections_title))
                         when {
                             catalog != null -> {
-                                val items = AidenBotHatchCopy.canUseItems(catalog)
+                                val items = AidenBotHatchCopy.canUseItems(
+                                    catalog,
+                                    filesLabel = stringResource(R.string.bot_hatch_files),
+                                    terminalLabel = stringResource(R.string.bot_hatch_terminal)
+                                )
                                 if (items.isEmpty()) {
-                                    AidenBotHatchNote(AidenBotHatchCopy.nothingYet)
+                                    AidenBotHatchNote(stringResource(R.string.bot_hatch_nothing_yet))
                                 } else {
                                     Surface(color = palette.raised, shape = MaterialTheme.shapes.large, modifier = Modifier.fillMaxWidth()) {
                                         Column(Modifier.padding(vertical = 4.dp)) {
@@ -454,20 +475,22 @@ fun AidenBotHatchScreen(
                                                     Spacer(Modifier.width(12.dp))
                                                     Text(item.title, style = MaterialTheme.typography.bodyMedium, color = palette.foreground, modifier = Modifier.weight(1f))
                                                     item.access?.let { access ->
-                                                        Text(access.title, style = MaterialTheme.typography.bodySmall, color = palette.secondary)
+                                                        Text(stringResource(access.titleRes), style = MaterialTheme.typography.bodySmall, color = palette.secondary)
                                                     }
                                                 }
                                             }
                                         }
                                     }
                                 }
-                                AidenBotHatchNote(if (needsModel) AidenBotHatchCopy.needsModel else AidenBotHatchCopy.fullAccess)
-                                AidenBotHatchNote(AidenBotHatchCopy.connectLater)
+                                AidenBotHatchNote(
+                                    stringResource(if (needsModel) R.string.bot_hatch_needs_model else R.string.bot_hatch_full_access)
+                                )
+                                AidenBotHatchNote(stringResource(R.string.bot_hatch_connect_later))
                             }
                             catalogError != null -> {
                                 AidenBotHatchNote(catalogError)
-                                AidenTonalButton(text = "Try Again", onClick = onRetryCatalog)
-                                AidenBotHatchNote(AidenBotHatchCopy.fullAccess)
+                                AidenTonalButton(text = stringResource(R.string.action_try_again), onClick = onRetryCatalog)
+                                AidenBotHatchNote(stringResource(R.string.bot_hatch_full_access))
                             }
                             else -> {
                                 val loading = stringResource(R.string.bot_advanced_loading)
@@ -501,7 +524,7 @@ fun AidenBotHatchScreen(
                 }
             }
             AidenPrimaryButton(
-                text = if (isLast) "Create Bot" else "Continue",
+                text = stringResource(if (isLast) R.string.bot_hatch_create else R.string.bot_hatch_continue),
                 enabled = canContinue,
                 onClick = {
                     if (!canContinue) return@AidenPrimaryButton
@@ -618,6 +641,7 @@ private fun AidenBotHatchLookPicker(
             val selected = look == selection
             val shape = stringResource(aidenBotAvatarShapeLabel(look.shape))
             val color = stringResource(aidenBotAvatarColorLabel(look.color))
+            val lookDescription = stringResource(R.string.bot_hatch_look_cd, shape, color)
             Box(
                 contentAlignment = Alignment.Center,
                 modifier = Modifier
@@ -625,7 +649,7 @@ private fun AidenBotHatchLookPicker(
                     .clip(RoundedCornerShape(12.dp))
                     .background(if (selected) palette.raised else Color.Transparent)
                     .selectable(selected = selected, role = Role.RadioButton, onClick = { onSelect(look) })
-                    .semantics { contentDescription = "$shape, $color" }
+                    .semantics { contentDescription = lookDescription }
             ) {
                 AidenBotSemanticAvatarView(
                     avatar = AidenBotSemanticAvatar.Recipe(look),

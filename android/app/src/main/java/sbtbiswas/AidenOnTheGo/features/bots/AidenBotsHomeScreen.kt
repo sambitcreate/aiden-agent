@@ -113,35 +113,41 @@ data class AidenBotHomeRow(
             )
 
     /** The line under the name: what needs the person first, then the last message, then the subtitle. */
-    val preview: String
-        get() {
-            // Revision 68: the Mac says the Bot waits on the person. An approval this phone can
-            // see says more below, so it keeps its own line.
-            if (bot.needsYou && conversation?.activityState != AidenBotConversationActivityState.WAITING_FOR_APPROVAL) {
-                return AidenBotSessionCopy.WAITING_FOR_YOU
-            }
-            when (bot.sessionState) {
-                AidenBotSessionState.INTERRUPTED -> return AidenBotSessionCopy.INTERRUPTED_ROW
-                // Revision 37: a Bot the person paused (only `bot:handoffs` phones are told).
-                AidenBotSessionState.PAUSED -> return AidenBotSessionCopy.PAUSED_ROW
-                AidenBotSessionState.NEEDS_MODEL -> return AidenBotSessionCopy.NEEDS_MODEL
-                else -> {}
-            }
-            val conv = conversation
-            if (conv?.activityState == AidenBotConversationActivityState.WAITING_FOR_APPROVAL) {
-                return if (conv.canRespondToApproval) "Needs your OK" else "Waiting for your OK on your computer"
-            }
-            val last = conv?.preview?.trim().orEmpty()
-            if (last.isNotEmpty()) return last
-            return "Say hi to ${bot.name}"
+    val preview: String get() = previewText()
+
+    fun previewText(
+        needsYourOk: String = "Needs your OK",
+        waitingOnComputer: String = "Waiting for your OK on your computer",
+        sayHiFormat: String = "Say hi to %1\$s",
+        locale: Locale = Locale.getDefault()
+    ): String {
+        // Revision 68: the Mac says the Bot waits on the person. An approval this phone can
+        // see says more below, so it keeps its own line.
+        if (bot.needsYou && conversation?.activityState != AidenBotConversationActivityState.WAITING_FOR_APPROVAL) {
+            return AidenBotSessionCopy.WAITING_FOR_YOU
         }
+        when (bot.sessionState) {
+            AidenBotSessionState.INTERRUPTED -> return AidenBotSessionCopy.INTERRUPTED_ROW
+            // Revision 37: a Bot the person paused (only `bot:handoffs` phones are told).
+            AidenBotSessionState.PAUSED -> return AidenBotSessionCopy.PAUSED_ROW
+            AidenBotSessionState.NEEDS_MODEL -> return AidenBotSessionCopy.NEEDS_MODEL
+            else -> {}
+        }
+        val conv = conversation
+        if (conv?.activityState == AidenBotConversationActivityState.WAITING_FOR_APPROVAL) {
+            return if (conv.canRespondToApproval) needsYourOk else waitingOnComputer
+        }
+        val last = conv?.preview?.trim().orEmpty()
+        if (last.isNotEmpty()) return last
+        return String.format(locale, sayHiFormat, bot.name)
+    }
 
     val updatedAt: Instant
         get() = conversation?.updatedAt ?: bot.updatedAt
 }
 
 /** Semantic tone for a Bot status chip. */
-enum class AidenBotStatusTone { NEUTRAL, WARNING, SUCCESS, DANGER }
+enum class AidenBotStatusTone { NEUTRAL, ACCENT, WARNING, SUCCESS, DANGER }
 
 /**
  * The chip on a Bot's row. Revision 71 (`bot:last-active`) gives Done and Failed; an older host
@@ -152,7 +158,7 @@ enum class AidenBotTileStatus(
     val label: String,
     val tone: AidenBotStatusTone
 ) {
-    WORKING(R.string.bots_status_working, "Working", AidenBotStatusTone.NEUTRAL),
+    WORKING(R.string.bots_status_working, "Working", AidenBotStatusTone.ACCENT),
     NEEDS_YOU(R.string.bots_status_needs_you, "Needs you", AidenBotStatusTone.WARNING),
     PAUSED(R.string.bots_status_paused, "Paused", AidenBotStatusTone.NEUTRAL),
     DONE(R.string.bots_status_done, "Done", AidenBotStatusTone.SUCCESS),
@@ -186,17 +192,34 @@ fun AidenBotHomeRow.tileStatus(now: Instant = Instant.now()): AidenBotTileStatus
 }
 
 /** The quiet recency line beside a status chip: "Done · 12m ago", "Active 4m ago", "Failed". */
-fun aidenBotStatusSummary(row: AidenBotHomeRow, now: Instant = Instant.now()): String? {
+fun aidenBotStatusSummary(
+    row: AidenBotHomeRow,
+    now: Instant = Instant.now(),
+    doneWord: String = "Done",
+    doneAgoFormat: String = "Done · %1\$s",
+    failedWord: String = "Failed",
+    workingWord: String = "Working",
+    needsYouWord: String = "Needs you",
+    pausedWord: String = "Paused",
+    activeAgoFormat: String = "Active %1\$s",
+    justNow: String = "just now",
+    minutesAgoFormat: String = "%1\$dm ago",
+    hoursAgoFormat: String = "%1\$dh ago",
+    daysAgoFormat: String = "%1\$dd ago"
+): String? {
     val status = row.tileStatus(now)
     val lastActive = row.bot.lastActiveAt
-    fun ago(): String? = lastActive?.let { aidenBotRelativeAgo(it, now) }
+    fun ago(): String? = lastActive?.let {
+        aidenBotRelativeAgo(it, now, justNow, minutesAgoFormat, hoursAgoFormat, daysAgoFormat)
+    }
+    fun formatted(format: String, value: String): String = String.format(Locale.getDefault(), format, value)
     return when (status) {
-        AidenBotTileStatus.DONE -> ago()?.let { "Done · $it" } ?: "Done"
-        AidenBotTileStatus.FAILED -> "Failed"
-        AidenBotTileStatus.WORKING -> "Working"
-        AidenBotTileStatus.NEEDS_YOU -> "Needs you"
-        AidenBotTileStatus.PAUSED -> "Paused"
-        AidenBotTileStatus.IDLE -> ago()?.let { "Active $it" }
+        AidenBotTileStatus.DONE -> ago()?.let { formatted(doneAgoFormat, it) } ?: doneWord
+        AidenBotTileStatus.FAILED -> failedWord
+        AidenBotTileStatus.WORKING -> workingWord
+        AidenBotTileStatus.NEEDS_YOU -> needsYouWord
+        AidenBotTileStatus.PAUSED -> pausedWord
+        AidenBotTileStatus.IDLE -> ago()?.let { formatted(activeAgoFormat, it) }
     }
 }
 
@@ -206,15 +229,18 @@ fun AidenBotStatusChip(status: AidenBotTileStatus, modifier: Modifier = Modifier
     val palette = AidenTheme.palette
     val toneColor: Color = when (status.tone) {
         AidenBotStatusTone.NEUTRAL -> palette.secondary
+        AidenBotStatusTone.ACCENT -> palette.accent
         AidenBotStatusTone.WARNING -> palette.warning
         AidenBotStatusTone.SUCCESS -> palette.success
         AidenBotStatusTone.DANGER -> palette.danger
     }
     val fill = if (status.tone == AidenBotStatusTone.NEUTRAL) palette.sidebar else toneColor.copy(alpha = .12f)
-    val ink = if (status.tone == AidenBotStatusTone.NEUTRAL) {
-        palette.secondary
-    } else {
-        aidenReadableInk(toneColor, palette.foreground, listOf(palette.canvas, palette.raised))
+    val ink: Color = when (status.tone) {
+        AidenBotStatusTone.NEUTRAL -> palette.secondary
+        AidenBotStatusTone.ACCENT -> palette.accentText
+        AidenBotStatusTone.WARNING -> palette.warningText
+        AidenBotStatusTone.SUCCESS -> palette.successText
+        AidenBotStatusTone.DANGER -> palette.dangerText
     }
     Row(
         verticalAlignment = Alignment.CenterVertically,
@@ -781,8 +807,26 @@ private fun AidenBotHomeRowView(
     var menuOpen by remember { mutableStateOf(false) }
     val workingLabel = stringResource(R.string.bots_status_working)
     val rowStatus = row.tileStatus(now)
-    val statusSummary = aidenBotStatusSummary(row, now)
-        ?: aidenBotRowTime(row.updatedAt, now = now, yesterday = stringResource(R.string.bots_row_yesterday))
+    val statusSummary = aidenBotStatusSummary(
+        row = row,
+        now = now,
+        doneWord = stringResource(R.string.bots_status_done),
+        doneAgoFormat = stringResource(R.string.bots_status_done_ago),
+        failedWord = stringResource(R.string.bots_status_failed),
+        workingWord = stringResource(R.string.bots_status_working),
+        needsYouWord = stringResource(R.string.bots_status_needs_you),
+        pausedWord = stringResource(R.string.bots_status_paused),
+        activeAgoFormat = stringResource(R.string.bots_status_active_ago),
+        justNow = stringResource(R.string.bots_age_just_now),
+        minutesAgoFormat = stringResource(R.string.bots_age_minutes),
+        hoursAgoFormat = stringResource(R.string.bots_age_hours),
+        daysAgoFormat = stringResource(R.string.bots_age_days)
+    ) ?: aidenBotRowTime(row.updatedAt, now = now, yesterday = stringResource(R.string.bots_row_yesterday))
+    val previewText = row.previewText(
+        needsYourOk = stringResource(R.string.bots_preview_needs_your_ok),
+        waitingOnComputer = stringResource(R.string.bots_preview_waiting_on_computer),
+        sayHiFormat = stringResource(R.string.bots_preview_say_hi)
+    )
     Box {
         Row(
             verticalAlignment = Alignment.CenterVertically,
@@ -858,7 +902,7 @@ private fun AidenBotHomeRowView(
                 }
                 Spacer(Modifier.height(3.dp))
                 Text(
-                    text = row.preview,
+                    text = previewText,
                     style = MaterialTheme.typography.bodyMedium,
                     color = palette.secondary,
                     maxLines = 1,

@@ -1,7 +1,11 @@
 package sbtbiswas.AidenOnTheGo.features.bots
 
+import androidx.annotation.StringRes
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -12,6 +16,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Apps
@@ -39,17 +44,28 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.pluralStringResource
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.delay
+import sbtbiswas.AidenOnTheGo.R
+import sbtbiswas.AidenOnTheGo.config.AidenPalette
 import sbtbiswas.AidenOnTheGo.features.remote.AidenRemoteCoordinator
 import sbtbiswas.AidenOnTheGo.models.AidenBotAccessMode
 import sbtbiswas.AidenOnTheGo.models.AidenBotAccessView
+import sbtbiswas.AidenOnTheGo.models.AidenBotAvatarColor
 import sbtbiswas.AidenOnTheGo.models.AidenBotCapabilityCatalog
 import sbtbiswas.AidenOnTheGo.models.AidenBotDetail
 import sbtbiswas.AidenOnTheGo.models.AidenBotFileScopeKind
@@ -68,18 +84,34 @@ import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.util.Locale
 
-/** One of the profile's one-tap tiles. */
-enum class AidenBotGlanceAction(val symbol: String, val title: String) {
-    CHAT("bubble.left", "Chat"),
-    VOICE("waveform", "Voice"),
-    PAUSE("hand.raised", "Pause"),
-    RESUME("play.circle", "Resume")
+/** The soft wash a Bot's colour lays over the page behind its header and hatch screen. */
+fun aidenBotWashColor(color: AidenBotAvatarColor, palette: AidenPalette): Color {
+    val tint = String.format(Locale.US, "#%06X", AidenBotAvatarColors.rgb(color))
+    var strength = if (palette.isDark) 0.18f else 0.24f
+    while (strength > 0f) {
+        val mixed = AidenPalette.mixHex(palette.canvasHex, tint, strength)
+        if (AidenPalette.contrastRatio(palette.foregroundHex, mixed) >= 4.5 &&
+            AidenPalette.contrastRatio(palette.secondaryHex, mixed) >= 3.0
+        ) {
+            return AidenPalette.hexToColor(mixed)
+        }
+        strength -= 0.02f
+    }
+    return palette.canvas
 }
 
-enum class AidenBotCapabilityAccess(val title: String) {
-    ALLOWED("Allowed"),
-    ASKS_FIRST("Asks first"),
-    OFF("Off")
+/** One of the profile's one-tap tiles. */
+enum class AidenBotGlanceAction(val symbol: String, @param:StringRes val titleRes: Int) {
+    CHAT("bubble.left", R.string.bot_glance_action_chat),
+    VOICE("waveform", R.string.bot_glance_action_voice),
+    PAUSE("hand.raised", R.string.bot_glance_action_pause),
+    RESUME("play.circle", R.string.bot_glance_action_resume)
+}
+
+enum class AidenBotCapabilityAccess(@param:StringRes val titleRes: Int) {
+    ALLOWED(R.string.bot_capability_allowed),
+    ASKS_FIRST(R.string.bot_capability_asks_first),
+    OFF(R.string.bot_capability_off)
 }
 
 data class AidenBotCapabilityItem(
@@ -106,14 +138,22 @@ sealed class AidenBotMemoryStatus {
 }
 
 /** Relative age used by Bot recency lines: "just now", "4m ago", "2h ago". */
-fun aidenBotRelativeAgo(from: Instant, now: Instant): String {
+fun aidenBotRelativeAgo(
+    from: Instant,
+    now: Instant,
+    justNow: String = "just now",
+    minutesAgoFormat: String = "%1\$dm ago",
+    hoursAgoFormat: String = "%1\$dh ago",
+    daysAgoFormat: String = "%1\$dd ago",
+    locale: Locale = Locale.getDefault()
+): String {
     val seconds = maxOf(0L, java.time.Duration.between(from, now).seconds)
-    if (seconds < 60L) return "just now"
+    if (seconds < 60L) return justNow
     val minutes = seconds / 60L
-    if (minutes < 60L) return "${minutes}m ago"
+    if (minutes < 60L) return String.format(locale, minutesAgoFormat, minutes)
     val hours = minutes / 60L
-    if (hours < 24L) return "${hours}h ago"
-    return "${hours / 24L}d ago"
+    if (hours < 24L) return String.format(locale, hoursAgoFormat, hours)
+    return String.format(locale, daysAgoFormat, hours / 24L)
 }
 
 /**
@@ -131,17 +171,27 @@ object AidenBotProfileGlance {
         paused: Boolean,
         lastActive: Instant?,
         now: Instant,
-        locale: Locale = Locale.getDefault()
+        locale: Locale = Locale.getDefault(),
+        pausedWord: String = "Paused",
+        workingWord: String = WORKING_WORD,
+        needsModelWord: String = "Needs a model",
+        unavailableWord: String = "Unavailable",
+        runsOnFormat: String = "Runs on %1\$s",
+        activeAgoFormat: String = "active %1\$s",
+        justNow: String = "just now",
+        minutesAgoFormat: String = "%1\$dm ago",
+        hoursAgoFormat: String = "%1\$dh ago",
+        daysAgoFormat: String = "%1\$dd ago"
     ): String? {
         val parts = mutableListOf<String>()
-        val status = statusWord(sessionState, paused)
+        val status = statusWord(sessionState, paused, pausedWord, workingWord, needsModelWord, unavailableWord)
         if (status != null) parts += status
         val machine = machineName?.trim().orEmpty()
-        if (machine.isNotEmpty()) parts += "Runs on $machine"
+        if (machine.isNotEmpty()) parts += String.format(locale, runsOnFormat, machine)
         // A Bot at work is active now; a time would only repeat that.
-        if (lastActive != null && status != WORKING_WORD) {
-            val ago = aidenBotRelativeAgo(minOf(lastActive, now), now)
-            parts += "active $ago"
+        if (lastActive != null && status != workingWord) {
+            val ago = aidenBotRelativeAgo(minOf(lastActive, now), now, justNow, minutesAgoFormat, hoursAgoFormat, daysAgoFormat, locale)
+            parts += String.format(locale, activeAgoFormat, ago)
         }
         return if (parts.isEmpty()) null else parts.joinToString(" · ")
     }
@@ -169,12 +219,19 @@ object AidenBotProfileGlance {
         return shown.lastActiveAtLeast(listed?.lastActiveAt).lastActiveAt
     }
 
-    private fun statusWord(sessionState: AidenBotSessionState?, paused: Boolean): String? {
-        if (paused || sessionState == AidenBotSessionState.PAUSED) return "Paused"
+    private fun statusWord(
+        sessionState: AidenBotSessionState?,
+        paused: Boolean,
+        pausedWord: String,
+        workingWord: String,
+        needsModelWord: String,
+        unavailableWord: String
+    ): String? {
+        if (paused || sessionState == AidenBotSessionState.PAUSED) return pausedWord
         return when (sessionState) {
-            AidenBotSessionState.RUNNING -> WORKING_WORD
-            AidenBotSessionState.NEEDS_MODEL -> "Needs a model"
-            AidenBotSessionState.UNAVAILABLE -> "Unavailable"
+            AidenBotSessionState.RUNNING -> workingWord
+            AidenBotSessionState.NEEDS_MODEL -> needsModelWord
+            AidenBotSessionState.UNAVAILABLE -> unavailableWord
             AidenBotSessionState.IDLE, AidenBotSessionState.INTERRUPTED, AidenBotSessionState.PAUSED, null -> null
         }
     }
@@ -204,7 +261,11 @@ object AidenBotProfileGlance {
     }
 
     /** What the Bot may reach, by name, from its access and the Mac's catalog. */
-    fun canUseItems(access: AidenBotAccessView, catalog: AidenBotCapabilityCatalog): List<AidenBotCapabilityItem> {
+    fun canUseItems(
+        access: AidenBotAccessView,
+        catalog: AidenBotCapabilityCatalog,
+        shellLabel: String = "Shell"
+    ): List<AidenBotCapabilityItem> {
         val custom = if (access.accessMode == AidenBotAccessMode.CUSTOM) access.custom else null
         if (access.accessMode == AidenBotAccessMode.CUSTOM && custom == null) return emptyList()
         fun chosen(id: String, ids: List<String>?): Boolean = ids?.contains(id) ?: true
@@ -228,7 +289,7 @@ object AidenBotProfileGlance {
             }
         }
         if (catalog.shellAvailable && (custom?.shellEnabled ?: true)) {
-            items += AidenBotCapabilityItem("shell", "terminal", "Shell", access = null)
+            items += AidenBotCapabilityItem("shell", "terminal", shellLabel, access = null)
         }
         for (scope in catalog.fileScopes) {
             if (scope.available && chosen(scope.id, custom?.fileScopeIds)) {
@@ -302,11 +363,17 @@ fun aidenBotSummaryFromDetail(detail: AidenBotDetail, listed: AidenBotSummary? =
 /** What the top of a Bot's chat says before anyone has typed. */
 object AidenBotIntroCopy {
     /** "Runs on Studio Mac · Remembers what you tell it"; nil when neither is known. */
-    fun subtitle(machine: String?, remembers: Boolean): String? {
+    fun subtitle(
+        machine: String?,
+        remembers: Boolean,
+        runsOnFormat: String = "Runs on %1\$s",
+        remembersText: String = "Remembers what you tell it",
+        locale: Locale = Locale.getDefault()
+    ): String? {
         val parts = mutableListOf<String>()
         val name = machine?.trim().orEmpty()
-        if (name.isNotEmpty()) parts += "Runs on $name"
-        if (remembers) parts += "Remembers what you tell it"
+        if (name.isNotEmpty()) parts += String.format(locale, runsOnFormat, name)
+        if (remembers) parts += remembersText
         return if (parts.isEmpty()) null else parts.joinToString(" · ")
     }
 
@@ -315,16 +382,19 @@ object AidenBotIntroCopy {
         date: Instant,
         now: Instant,
         zone: ZoneId = ZoneId.systemDefault(),
-        locale: Locale = Locale.getDefault()
+        locale: Locale = Locale.getDefault(),
+        todayFormat: String = "Today %1\$s",
+        yesterdayFormat: String = "Yesterday %1\$s",
+        dateTimeFormat: String = "%1\$s, %2\$s"
     ): String {
         val clockFormatter = DateTimeFormatter.ofPattern("h:mm a", locale).withZone(zone)
         val clock = clockFormatter.format(date)
         val day = date.atZone(zone).toLocalDate()
         val today = now.atZone(zone).toLocalDate()
-        if (day == today) return "Today $clock"
-        if (day == today.minusDays(1)) return "Yesterday $clock"
+        if (day == today) return String.format(locale, todayFormat, clock)
+        if (day == today.minusDays(1)) return String.format(locale, yesterdayFormat, clock)
         val dayFormatter = DateTimeFormatter.ofPattern(if (day.year == today.year) "MMM d" else "MMM d, yyyy", locale)
-        return "${dayFormatter.format(day)}, $clock"
+        return String.format(locale, dateTimeFormat, dayFormatter.format(day), clock)
     }
 
     /** When the conversation began: its first message's time. */
@@ -336,9 +406,14 @@ object AidenBotIntroCopy {
     }
 
     /** The composer's resting line: "Message Meal Planner". */
-    fun composerPlaceholder(name: String?): String {
+    fun composerPlaceholder(
+        name: String?,
+        message: String = "Message",
+        namedFormat: String = "Message %1\$s",
+        locale: Locale = Locale.getDefault()
+    ): String {
         val trimmed = name?.trim().orEmpty()
-        return if (trimmed.isEmpty()) "Message" else "Message $trimmed"
+        return if (trimmed.isEmpty()) message else String.format(locale, namedFormat, trimmed)
     }
 }
 
@@ -351,6 +426,9 @@ fun AidenBotIntroHeader(
 ) {
     if (subtitle == null && startedAt == null) return
     val palette = AidenTheme.palette
+    val todayFormat = stringResource(R.string.bot_intro_today)
+    val yesterdayFormat = stringResource(R.string.bot_intro_yesterday)
+    val dateTimeFormat = stringResource(R.string.bot_intro_datetime)
     var now by remember { mutableStateOf(Instant.now()) }
     LaunchedEffect(startedAt) {
         if (startedAt == null) return@LaunchedEffect
@@ -378,7 +456,13 @@ fun AidenBotIntroHeader(
         }
         if (startedAt != null) {
             Text(
-                text = AidenBotIntroCopy.timestamp(startedAt, now),
+                text = AidenBotIntroCopy.timestamp(
+                    startedAt,
+                    now,
+                    todayFormat = todayFormat,
+                    yesterdayFormat = yesterdayFormat,
+                    dateTimeFormat = dateTimeFormat
+                ),
                 style = MaterialTheme.typography.bodySmall,
                 color = palette.secondary,
                 textAlign = TextAlign.Center
@@ -396,30 +480,47 @@ fun AidenBotProfileGlanceHeader(
     modifier: Modifier = Modifier,
     coordinator: AidenRemoteCoordinator? = null,
     botId: String = "",
-    state: AidenBotAvatarState? = null
+    state: AidenBotAvatarState? = null,
+    onAvatarClick: (() -> Unit)? = null,
+    avatarClickLabel: String? = null,
+    avatarOverlay: (@Composable BoxScope.() -> Unit)? = null
 ) {
     val palette = AidenTheme.palette
+    val wash = aidenBotWashColor(aidenBotAvatarPresentation(avatar.semantic).color, palette)
     Column(
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(10.dp),
-        modifier = modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 18.dp)
+        modifier = modifier
+            .fillMaxWidth()
+            .background(Brush.verticalGradient(listOf(wash, palette.canvas)))
+            .padding(horizontal = 20.dp, vertical = 18.dp)
     ) {
-        if (coordinator != null) {
-            AidenBotCanonicalAvatarView(
-                avatar = avatar,
-                botId = botId.ifEmpty { name },
-                coordinator = coordinator,
-                name = name,
-                size = 96.dp,
-                state = state
-            )
-        } else {
-            AidenBotSemanticAvatarView(
-                avatar = avatar.semantic,
-                name = name,
-                size = 96.dp,
-                state = state
-            )
+        Box(contentAlignment = Alignment.BottomEnd) {
+            val avatarModifier = if (onAvatarClick != null) {
+                Modifier.clip(CircleShape).clickable(onClickLabel = avatarClickLabel, onClick = onAvatarClick)
+            } else {
+                Modifier
+            }
+            Box(modifier = avatarModifier) {
+                if (coordinator != null) {
+                    AidenBotCanonicalAvatarView(
+                        avatar = avatar,
+                        botId = botId.ifEmpty { name },
+                        coordinator = coordinator,
+                        name = name,
+                        size = 96.dp,
+                        state = state
+                    )
+                } else {
+                    AidenBotSemanticAvatarView(
+                        avatar = avatar.semantic,
+                        name = name,
+                        size = 96.dp,
+                        state = state
+                    )
+                }
+            }
+            avatarOverlay?.invoke(this)
         }
         Text(
             text = name,
@@ -428,7 +529,11 @@ fun AidenBotProfileGlanceHeader(
             color = palette.foreground,
             textAlign = TextAlign.Center,
             maxLines = 2,
-            overflow = TextOverflow.Ellipsis
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.clearAndSetSemantics {
+                contentDescription = name
+                heading()
+            }
         )
         if (!line.isNullOrBlank()) {
             Text(
@@ -453,9 +558,23 @@ fun AidenBotMemoryChipsCard(
     val palette = AidenTheme.palette
     val glance = AidenBotProfileGlance.memoryChips(memory)
     val status = AidenBotProfileGlance.memoryStatus(memory)
+    val manageTitle = stringResource(
+        if (status == AidenBotMemoryStatus.EMPTY) R.string.bot_glance_memory_empty_title else R.string.bot_glance_memory_manage
+    )
+    val rememberedTotal = glance.first.size + glance.second
+    val rememberedDescription = if (rememberedTotal > 0) {
+        pluralStringResource(R.plurals.bot_memory_count, rememberedTotal, rememberedTotal)
+    } else null
+    val accessory = when (status) {
+        AidenBotMemoryStatus.UNREADABLE -> stringResource(R.string.bot_memory_count_unreadable)
+        is AidenBotMemoryStatus.REMEMBERS -> if (status.more > 0) {
+            pluralStringResource(R.plurals.bot_glance_more_count, status.more, status.more)
+        } else null
+        else -> null
+    }
     Column(modifier = modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Text(
-            text = "Memory",
+            text = stringResource(R.string.bot_memory_title),
             style = MaterialTheme.typography.titleSmall,
             fontWeight = FontWeight.SemiBold,
             color = palette.secondary,
@@ -468,7 +587,9 @@ fun AidenBotMemoryChipsCard(
                     glance.first.isNotEmpty() -> FlowRow(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp),
-                        modifier = Modifier.fillMaxWidth().padding(16.dp)
+                        modifier = Modifier.fillMaxWidth().padding(16.dp).semantics {
+                            if (rememberedDescription != null) contentDescription = rememberedDescription
+                        }
                     ) {
                         glance.first.forEach { entry ->
                             Text(
@@ -484,15 +605,6 @@ fun AidenBotMemoryChipsCard(
                         }
                     }
                     else -> Spacer(Modifier.size(4.dp))
-                }
-                val manageTitle = when (status) {
-                    AidenBotMemoryStatus.EMPTY -> "Nothing remembered yet"
-                    else -> "Manage memory"
-                }
-                val accessory = when (status) {
-                    AidenBotMemoryStatus.UNREADABLE -> "Couldn’t be read"
-                    is AidenBotMemoryStatus.REMEMBERS -> if (status.more > 0) "${status.more} more" else null
-                    else -> null
                 }
                 if (onManage != null) {
                     Surface(
@@ -531,14 +643,15 @@ fun AidenBotCanUseCard(
     items: List<AidenBotCapabilityItem>,
     modifier: Modifier = Modifier,
     limit: Int = 4,
-    onManage: (() -> Unit)? = null
+    onManage: (() -> Unit)? = null,
+    isLoading: Boolean = false
 ) {
     val palette = AidenTheme.palette
     val shown = items.take(maxOf(limit, 0))
     val hidden = items.size - shown.size
     Column(modifier = modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Text(
-            text = "Can use",
+            text = stringResource(R.string.bot_glance_can_use_title),
             style = MaterialTheme.typography.titleSmall,
             fontWeight = FontWeight.SemiBold,
             color = palette.secondary,
@@ -546,26 +659,31 @@ fun AidenBotCanUseCard(
         )
         Surface(color = palette.raised, shape = MaterialTheme.shapes.large, modifier = Modifier.fillMaxWidth()) {
             Column {
-                if (items.isEmpty()) {
-                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(16.dp)) {
-                        Icon(Icons.Default.Extension, contentDescription = null, tint = palette.secondary, modifier = Modifier.size(18.dp))
-                        Spacer(Modifier.width(12.dp))
-                        Column {
-                            Text("Nothing yet", style = MaterialTheme.typography.bodyMedium, color = palette.foreground)
-                            Text("This Bot only chats.", style = MaterialTheme.typography.bodySmall, color = palette.secondary)
+                when {
+                    isLoading && items.isEmpty() -> AidenSkeletonBlock(height = 16.dp, modifier = Modifier.padding(16.dp))
+                    items.isEmpty() -> {
+                        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(16.dp)) {
+                            Icon(Icons.Default.Extension, contentDescription = null, tint = palette.secondary, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(12.dp))
+                            Column {
+                                Text(stringResource(R.string.bot_memory_count_empty), style = MaterialTheme.typography.bodyMedium, color = palette.foreground)
+                                Text(stringResource(R.string.bot_glance_can_use_empty_body), style = MaterialTheme.typography.bodySmall, color = palette.secondary)
+                            }
                         }
                     }
                 }
-                shown.forEach { item ->
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).padding(horizontal = 16.dp)
-                    ) {
-                        Icon(aidenBotCapabilityIcon(item.symbol), contentDescription = null, tint = palette.secondary, modifier = Modifier.size(18.dp))
-                        Spacer(Modifier.width(12.dp))
-                        Text(item.title, style = MaterialTheme.typography.bodyMedium, color = palette.foreground, modifier = Modifier.weight(1f))
-                        item.access?.let { access ->
-                            Text(access.title, style = MaterialTheme.typography.bodySmall, color = palette.secondary)
+                if (!isLoading || items.isNotEmpty()) {
+                    shown.forEach { item ->
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).padding(horizontal = 16.dp)
+                        ) {
+                            Icon(aidenBotCapabilityIcon(item.symbol), contentDescription = null, tint = palette.secondary, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(12.dp))
+                            Text(item.title, style = MaterialTheme.typography.bodyMedium, color = palette.foreground, modifier = Modifier.weight(1f))
+                            item.access?.let { access ->
+                                Text(stringResource(access.titleRes), style = MaterialTheme.typography.bodySmall, color = palette.secondary)
+                            }
                         }
                     }
                 }
@@ -580,9 +698,9 @@ fun AidenBotCanUseCard(
                             verticalAlignment = Alignment.CenterVertically,
                             modifier = Modifier.heightIn(min = AidenUi.MinimumTouchTarget).padding(horizontal = 16.dp)
                         ) {
-                            Text("Manage", style = MaterialTheme.typography.bodyMedium, color = palette.foreground, modifier = Modifier.weight(1f))
+                            Text(stringResource(R.string.bot_glance_manage), style = MaterialTheme.typography.bodyMedium, color = palette.foreground, modifier = Modifier.weight(1f))
                             if (hidden > 0) {
-                                Text("$hidden more", style = MaterialTheme.typography.bodySmall, color = palette.secondary)
+                                Text(pluralStringResource(R.plurals.bot_glance_more_count, hidden, hidden), style = MaterialTheme.typography.bodySmall, color = palette.secondary)
                                 Spacer(Modifier.width(4.dp))
                             }
                         }

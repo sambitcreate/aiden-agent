@@ -1,5 +1,7 @@
 package sbtbiswas.AidenOnTheGo.features.workspaces
 
+import androidx.annotation.StringRes
+import sbtbiswas.AidenOnTheGo.R
 import sbtbiswas.AidenOnTheGo.models.AidenServer
 import sbtbiswas.AidenOnTheGo.models.AidenUsageDay
 import sbtbiswas.AidenOnTheGo.models.AidenUsageModel
@@ -78,7 +80,18 @@ data class AidenUsageHostReading(
     val showsSavedFigures: Boolean
         get() = isCounted && (phase == AidenUsageHostPhase.OFFLINE || phase == AidenUsageHostPhase.FAILED)
 
-    /** The line under a computer's name in the Computers list. */
+    /** The line under a computer's name in the Computers list, as a string resource. */
+    @get:StringRes
+    val statusRes: Int?
+        get() = when (phase) {
+            AidenUsageHostPhase.ANSWERED -> null
+            AidenUsageHostPhase.LOADING -> if (summary != null) R.string.usage_host_updating else R.string.usage_host_loading
+            AidenUsageHostPhase.OFFLINE -> if (summary != null) R.string.usage_host_offline_saved else R.string.usage_host_offline_not_counted
+            AidenUsageHostPhase.FAILED -> if (summary != null) R.string.usage_host_failed_saved else R.string.usage_host_failed_not_counted
+            AidenUsageHostPhase.NOT_SHARED -> R.string.usage_host_not_shared
+        }
+
+    /** English fallback for the line under a computer's name in the Computers list. */
     val statusText: String?
         get() = when (phase) {
             AidenUsageHostPhase.ANSWERED -> null
@@ -138,7 +151,11 @@ data class AidenUsageOverview(
         const val DAY_COUNT = 30
         const val TOP_MODEL_COUNT = 3
 
-        fun make(readings: List<AidenUsageHostReading>, window: AidenUsageWindow = AidenUsageWindow.LAST_30_DAYS): AidenUsageOverview {
+        fun make(
+            readings: List<AidenUsageHostReading>,
+            window: AidenUsageWindow = AidenUsageWindow.LAST_30_DAYS,
+            localFormat: String = "%1\$s · Local"
+        ): AidenUsageOverview {
             val current = AidenUsageHostReading.currentMonthOnly(readings, window)
             val summaries = current.filter { it.isCounted }.mapNotNull { it.summary }
             val days = aidenUsageHeatmapDays(merging = summaries, count = aidenUsageDayCount(window, summaries))
@@ -160,14 +177,14 @@ data class AidenUsageOverview(
             }
             val top = requestsByModel.values
                 .filter { it.requests > 0 }
-                .sortedWith(compareByDescending<ModelAggregate> { it.requests }.thenByDescending { it.model.modelLabel })
+                .sortedWith(compareByDescending<ModelAggregate> { it.requests }.thenBy { it.model.modelLabel })
                 .take(TOP_MODEL_COUNT)
             val sharedNames = top.groupBy { it.model.modelLabel }.filterValues { it.size > 1 }
             val models = top.map { entry ->
                 AidenUsageModelRow(
                     id = entry.model.id,
                     label = entry.model.modelLabel,
-                    detail = if (sharedNames[entry.model.modelLabel] == null) null else aidenUsageModelPlace(entry.model),
+                    detail = if (sharedNames[entry.model.modelLabel] == null) null else aidenUsageModelPlace(entry.model, localFormat),
                     requests = entry.requests,
                     providerId = entry.model.providerId,
                     providerLabel = entry.model.providerLabel,
@@ -188,8 +205,8 @@ data class AidenUsageOverview(
             )
         }
 
-        private fun aidenUsageModelPlace(model: AidenUsageModel): String =
-            if (model.local) "${model.providerLabel} · Local" else model.providerLabel
+        private fun aidenUsageModelPlace(model: AidenUsageModel, localFormat: String): String =
+            if (model.local) String.format(Locale.getDefault(), localFormat, model.providerLabel) else model.providerLabel
     }
 
     /** Hosted cost shows as a row under the tokens only when it reads as something: never "$0.00". */
@@ -224,8 +241,11 @@ fun aidenUsageShowsCost(window: AidenUsageWindow, hostedCostUsd: Double): Boolea
 fun aidenUsageFormattedCost(hostedCostUsd: Double, locale: Locale = Locale.getDefault()): String =
     NumberFormat.getCurrencyInstance(locale).apply { currency = Currency.getInstance("USD") }.format(hostedCostUsd)
 
-fun aidenUsageWindowPhrase(window: AidenUsageWindow): String =
-    if (window == AidenUsageWindow.MONTH) "this month" else "last 30 days"
+fun aidenUsageWindowPhrase(
+    window: AidenUsageWindow,
+    monthPhrase: String = "this month",
+    last30Phrase: String = "last 30 days"
+): String = if (window == AidenUsageWindow.MONTH) monthPhrase else last30Phrase
 
 /** A token total as the page's large figure: 1.2M, 840K, 0. */
 fun aidenUsageCompactTokenCount(value: Int, locale: Locale = Locale.getDefault()): String {
@@ -277,34 +297,49 @@ fun aidenUsageHeatmapDays(merging: List<AidenUsageSummary>, count: Int): List<Ai
 }
 
 /** What TalkBack reads for the heatmap: active days and the busiest one. */
-fun aidenUsageHeatmapSummary(overview: AidenUsageOverview): String {
+fun aidenUsageHeatmapSummary(
+    overview: AidenUsageOverview,
+    noActivityMonth: String = "No token activity this month",
+    noActivityLastDaysFormat: String = "No token activity in the last %1\$d days",
+    activeMonthFormat: String = "Active on %1\$d of %2\$d days this month; busiest %3\$s, %4\$s tokens",
+    activeLastDaysFormat: String = "Active on %1\$d of the last %2\$d days; busiest %3\$s, %4\$s tokens",
+    locale: Locale = Locale.getDefault()
+): String {
     val active = overview.days.filter { it.tokens > 0 }
     val busiest = active.maxByOrNull { it.tokens }
     if (busiest == null) {
         return if (overview.window == AidenUsageWindow.MONTH) {
-            "No token activity this month"
+            noActivityMonth
         } else {
-            "No token activity in the last ${overview.days.size} days"
+            String.format(locale, noActivityLastDaysFormat, overview.days.size)
         }
     }
-    val day = aidenUsageSpokenDay(busiest.date)
-    val count = NumberFormat.getIntegerInstance().format(busiest.tokens)
+    val day = aidenUsageSpokenDay(busiest.date, locale)
+    val count = NumberFormat.getIntegerInstance(locale).format(busiest.tokens)
     return if (overview.window == AidenUsageWindow.MONTH) {
-        "Active on ${active.size} of ${overview.days.size} days this month; busiest $day, $count tokens"
+        String.format(locale, activeMonthFormat, active.size, overview.days.size, day, count)
     } else {
-        "Active on ${active.size} of the last ${overview.days.size} days; busiest $day, $count tokens"
+        String.format(locale, activeLastDaysFormat, active.size, overview.days.size, day, count)
     }
 }
 
 /** "4m ago", "2h ago", "3d ago", or "just now". */
-fun aidenUsageRelativeAge(from: Instant, now: Instant): String {
+fun aidenUsageRelativeAge(
+    from: Instant,
+    now: Instant,
+    justNow: String = "just now",
+    minutesAgoFormat: String = "%1\$dm ago",
+    hoursAgoFormat: String = "%1\$dh ago",
+    daysAgoFormat: String = "%1\$dd ago",
+    locale: Locale = Locale.getDefault()
+): String {
     val elapsed = max(0L, Duration.between(from, now).seconds)
-    if (elapsed < 60L) return "just now"
+    if (elapsed < 60L) return justNow
     val minutes = elapsed / 60L
-    if (minutes < 60L) return "${minutes}m ago"
+    if (minutes < 60L) return String.format(locale, minutesAgoFormat, minutes)
     val hours = minutes / 60L
-    if (hours < 24L) return "${hours}h ago"
-    return "${hours / 24L}d ago"
+    if (hours < 24L) return String.format(locale, hoursAgoFormat, hours)
+    return String.format(locale, daysAgoFormat, hours / 24L)
 }
 
 // --- Calendar month picker and month breakdown ------------------------------------------------
