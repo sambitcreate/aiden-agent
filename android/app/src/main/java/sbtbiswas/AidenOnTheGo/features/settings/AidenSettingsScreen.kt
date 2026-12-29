@@ -97,6 +97,10 @@ fun AidenSettingsDestination(
                 AidenAgentSliderSettingsScreen(controller = controller, onNavigateBack = onNavigateBack)
             }
         }
+        // Phase 4 Glue wires these pages to the full Notifications, Mac Transcription, and Memory screens.
+        AidenSettingsPage.NOTIFICATIONS,
+        AidenSettingsPage.MAC_TRANSCRIPTION,
+        AidenSettingsPage.MEMORY -> Unit
     }
 }
 

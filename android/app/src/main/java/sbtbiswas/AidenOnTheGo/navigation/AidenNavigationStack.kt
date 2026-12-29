@@ -13,7 +13,10 @@ enum class AidenSettingsPage(val token: String) {
     ABOUT("about"),
     APPROVALS("approvals"),
     APPROVAL_RULES("approval-rules"),
-    AGENT_SLIDER("agent-slider");
+    AGENT_SLIDER("agent-slider"),
+    NOTIFICATIONS("notifications"),
+    MAC_TRANSCRIPTION("mac-transcription"),
+    MEMORY("memory");
 
     companion object {
         fun fromToken(token: String): AidenSettingsPage? = entries.firstOrNull { it.token == token }
@@ -47,6 +50,12 @@ sealed class AidenScreen {
     data object Installations : AidenScreen()
     data object PairDesktop : AidenScreen()
     data object Search : AidenScreen()
+    /** Revision 72 (`live:voice`): a full-screen Live call, optionally scoped to a host, chat, or Bot. */
+    data class LiveVoice(
+        val instanceId: String? = null,
+        val chatId: String? = null,
+        val botId: String? = null
+    ) : AidenScreen()
     data object Machines : AidenScreen()
     data class MachineDetail(val instanceId: String) : AidenScreen()
     data object ScheduledTasks : AidenScreen()
@@ -60,7 +69,12 @@ sealed class AidenScreen {
 
     internal companion object {
         private const val SEPARATOR = '|'
+        private const val LIVE_VOICE_KIND = "live-voice"
+        private const val LIVE_VOICE_MAX_TOKEN_LENGTH = 512
         private val SAFE_ID = Regex("^[A-Za-z0-9._:-]{1,160}$")
+
+        private fun isSafeId(value: String): Boolean =
+            value.length in 1..160 && SAFE_ID.matches(value) && value.none { it.isISOControl() }
 
         fun encode(screen: AidenScreen): String = when (screen) {
             ProductShell -> "shell"
@@ -82,6 +96,7 @@ sealed class AidenScreen {
             Installations -> "installations"
             PairDesktop -> "pair"
             Search -> "search"
+            is LiveVoice -> encodeLiveVoice(screen)
             Machines -> "machines"
             is MachineDetail -> "machine$SEPARATOR${screen.instanceId}"
             ScheduledTasks -> "scheduled"
@@ -91,6 +106,7 @@ sealed class AidenScreen {
         fun decode(token: String): AidenScreen? {
             val kind = token.substringBefore(SEPARATOR)
             val id = token.substringAfter(SEPARATOR, missingDelimiterValue = "")
+            if (kind == LIVE_VOICE_KIND) return decodeLiveVoice(token)
             return when {
                 kind == "shell" -> ProductShell
                 kind == "bot-new" -> BotEditor(null)
@@ -120,6 +136,60 @@ sealed class AidenScreen {
                 kind == "settings" -> AidenSettingsPage.fromToken(id)?.let(::Settings)
                 else -> null
             }
+        }
+
+        private fun encodeLiveVoice(screen: LiveVoice): String {
+            val parts = mutableListOf(LIVE_VOICE_KIND)
+            screen.instanceId?.let { value ->
+                require(isSafeId(value)) { "Live Voice instanceId is unsafe." }
+                parts += "i=$value"
+            }
+            screen.chatId?.let { value ->
+                require(isSafeId(value)) { "Live Voice chatId is unsafe." }
+                parts += "c=$value"
+            }
+            screen.botId?.let { value ->
+                require(isSafeId(value)) { "Live Voice botId is unsafe." }
+                parts += "b=$value"
+            }
+            return parts.joinToString(SEPARATOR.toString())
+        }
+
+        private fun decodeLiveVoice(token: String): LiveVoice? {
+            if (token.length > LIVE_VOICE_MAX_TOKEN_LENGTH) return null
+            if (token == LIVE_VOICE_KIND) return LiveVoice()
+            val parts = token.split(SEPARATOR)
+            if (parts.firstOrNull() != LIVE_VOICE_KIND || parts.size !in 2..4) return null
+            var instanceId: String? = null
+            var chatId: String? = null
+            var botId: String? = null
+            var previousOrder = 0
+            for (part in parts.drop(1)) {
+                val divider = part.indexOf('=')
+                if (divider <= 0) return null
+                val key = part.substring(0, divider)
+                val value = part.substring(divider + 1)
+                if (!isSafeId(value)) return null
+                when (key) {
+                    "i" -> {
+                        if (previousOrder >= 1) return null
+                        previousOrder = 1
+                        instanceId = value
+                    }
+                    "c" -> {
+                        if (previousOrder >= 2) return null
+                        previousOrder = 2
+                        chatId = value
+                    }
+                    "b" -> {
+                        if (previousOrder >= 3) return null
+                        previousOrder = 3
+                        botId = value
+                    }
+                    else -> return null
+                }
+            }
+            return LiveVoice(instanceId, chatId, botId)
         }
     }
 }

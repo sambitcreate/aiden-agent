@@ -909,6 +909,8 @@ class MainActivity : ComponentActivity() {
                                     onBack = navigator::back
                                 )
                             }
+                            // Phase 4 Glue wires this destination to the full-screen Live Voice call.
+                            is AidenScreen.LiveVoice -> Unit
                             AidenScreen.Machines -> {
                                 AidenMachinesScreen(
                                     coordinator = coordinator,

@@ -48,14 +48,16 @@ val AidenScreen.chatId: String?
 
 /**
  * Whether [screen] can sit in the detail pane beside the shell on an expanded window or
- * an unfolded foldable. Only the two full-window setup flows (Bot edit and pairing) stay
- * single-pane; every content destination gets the list-detail layout.
+ * an unfolded foldable. Only full-window flows (Bot edit, pairing, Search, and Live Voice)
+ * stay single-pane; every content destination, including Settings pages, gets the
+ * list-detail layout.
  */
 fun AidenScreen.supportsSplitView(): Boolean = when (this) {
     AidenScreen.ProductShell,
     is AidenScreen.BotEditor,
     AidenScreen.PairDesktop,
-    AidenScreen.Search -> false
+    AidenScreen.Search,
+    is AidenScreen.LiveVoice -> false
     is AidenScreen.ChatDetail,
     is AidenScreen.BotChat,
     is AidenScreen.BotProfile,
