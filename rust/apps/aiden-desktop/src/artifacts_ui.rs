@@ -7,7 +7,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, PoisonError};
 
-use aiden_agent_core::{AgentTool, CancelSignal};
+use aiden_agent_core::AgentTool;
 use aiden_artifacts::file_policy::RegularFileError;
 use aiden_artifacts::handlers::{
     WorkspaceArtifactChatMeta, WorkspaceArtifactChatVisual, WorkspaceArtifactFiles, WorkspaceArtifactHandlerDeps,
@@ -28,7 +28,7 @@ use aiden_config::PortableConfigStores;
 use aiden_core::{Clock, EnvSnapshot};
 use aiden_feature_transcript::TranscriptHost;
 use aiden_feature_transcript::artifacts_panel::{
-    ArtifactsPanelHost, ArtifactsPanelUi, ArtifactsState, ArtifactsWorkspace, artifacts_panel_sync,
+    ArtifactAction, ArtifactsPanelHost, ArtifactsPanelUi, ArtifactsState, ArtifactsWorkspace, artifacts_panel_sync,
     artifacts_panel_view, handle_artifact_page_action,
 };
 use aiden_feature_transcript::visuals::AidenUiEvaluatedAction;
@@ -42,8 +42,10 @@ use crate::environment_ui::EnvironmentTab;
 use crate::remote_api::inbox_hints::{RemoteChange, RemoteChanges};
 
 mod approval;
+mod page_work;
 
 use approval::{ArtifactTurn, ArtifactTurns, on_own_runtime, store_options};
+use page_work::PageWork;
 
 /// The path each owner's native dialog answered, taken by the handler call it was shown for.
 type ChosenFiles = Arc<Mutex<HashMap<String, String>>>;
@@ -161,6 +163,7 @@ pub struct DesktopArtifacts {
     runtime: std::sync::OnceLock<tokio::runtime::Runtime>,
     /// The native dialogs' answers for [`DesktopArtifactFiles`].
     chosen_files: ChosenFiles,
+    page_work: PageWork,
 }
 
 /// The import token's owner: the desktop window (`event.sender` in TS).
@@ -213,6 +216,8 @@ impl DesktopArtifacts {
         let ctx_stores = Arc::clone(&stores);
         let chat_store = Arc::clone(&chats);
         let handler_clock = Arc::clone(&clock);
+        let page_work = PageWork::default();
+        let window_gone = page_work.window_gone.clone();
         let handlers = Arc::new(WorkspaceArtifactHandlers::new(WorkspaceArtifactHandlerDeps {
             store: store.clone(),
             runner: Arc::clone(&runner) as Arc<dyn aiden_artifacts::handlers::WorkspaceArtifactRunnerLike>,
@@ -255,10 +260,10 @@ impl DesktopArtifacts {
                 });
                 Box::pin(async move { found })
             }),
-            resolve_run_context: Arc::new(move |ws_id: &str, _owner: &str| {
+            resolve_run_context: Arc::new(move |_owner: &str, ws_id: &str| {
                 let resolved = find_workspace_in_local(&ctx_stores, ws_id)
                     .map(|(folder_path, permission)| {
-                        (WorkspaceArtifactRunContext { folder_path, permission }, CancelSignal::new())
+                        (WorkspaceArtifactRunContext { folder_path, permission }, window_gone.clone())
                     })
                     .ok_or_else(|| "This workspace no longer exists.".to_owned());
                 Box::pin(async move { resolved })
@@ -275,6 +280,7 @@ impl DesktopArtifacts {
             remote_changes: remote_changes.clone(),
             runtime: std::sync::OnceLock::new(),
             chosen_files,
+            page_work,
         }
     }
 
@@ -428,14 +434,6 @@ impl DesktopArtifacts {
         self.rt().block_on(self.handlers.list(workspace_id))
     }
 
-    pub fn refresh_sync(&self, workspace_id: &str, artifact_id: &str) -> Result<(), String> {
-        self.rt().block_on(self.handlers.refresh(workspace_id, artifact_id, "desktop")).map(|_| ())
-    }
-
-    pub fn approve_sync(&self, workspace_id: &str, artifact_id: &str, digest: &str) -> Result<(), String> {
-        self.rt().block_on(self.handlers.approve(workspace_id, artifact_id, digest)).map(|_| ())
-    }
-
     pub fn rename_sync(&self, workspace_id: &str, artifact_id: &str, title: &str) -> Result<(), String> {
         self.rt().block_on(self.handlers.rename(workspace_id, artifact_id, title)).map(|_| ())
     }
@@ -454,19 +452,6 @@ impl DesktopArtifacts {
 
     pub fn restore_sync(&self, workspace_id: &str, artifact_id: &str, revision: u64) -> Result<(), String> {
         self.rt().block_on(self.handlers.restore(workspace_id, artifact_id, revision)).map(|_| ())
-    }
-
-    pub fn run_action_sync(
-        &self,
-        workspace_id: &str,
-        artifact_id: &str,
-        action_name: &str,
-        args: &[serde_json::Value],
-        digest: &str,
-    ) -> Result<Option<String>, String> {
-        self.rt()
-            .block_on(self.handlers.run("desktop", workspace_id, artifact_id, action_name, args, digest))
-            .map(|r| (!r.output.is_empty()).then_some(r.output))
     }
 
     pub fn save_state_sync(
@@ -526,6 +511,7 @@ pub fn sync_artifacts(app: &mut App) {
         app.artifacts_tab.apply_list_result(ws_id, res);
     }
 
+    follow_the_panel(app);
     let events = app.services.artifacts.take_events();
     for ev in events {
         let views = app.services.artifacts.list_sync(&ev.workspace_id).unwrap_or_default();
@@ -545,6 +531,22 @@ pub fn sync_artifacts(app: &mut App) {
 
     app.artifacts_workspace_cache = active_artifacts_workspace(app);
     artifacts_panel_sync(app);
+}
+
+/// Tells the tab's controller what the person opened or closed in the Environment panel, which decides
+/// what a change does to the tab (`environment-panel.tsx` keeps both in one state).
+fn follow_the_panel(app: &mut App) {
+    let (panel, tab) = (&app.environment_ui, &mut app.artifacts_tab);
+    let open = panel.open_tabs.contains(&EnvironmentTab::Artifacts);
+    let known = tab.open_tabs.iter().any(|name| name == "artifacts");
+    if open && !known {
+        tab.open_artifacts_tab();
+    } else if known && !open {
+        tab.open_tabs.clear();
+    }
+    tab.tools_open = panel.tools_open;
+    let active = open && panel.active_tab == EnvironmentTab::Artifacts;
+    tab.active_tab = if active { "artifacts" } else { "" }.to_owned();
 }
 
 /// Renders the Artifacts tab body inside the Environment panel (`EnvironmentTab::Artifacts`).
@@ -620,16 +622,11 @@ impl ArtifactsPanelHost for App {
     }
 
     fn artifacts_refresh(&mut self, workspace_id: &str, artifact_id: &str) {
-        drop(self.services.artifacts.refresh_sync(workspace_id, artifact_id));
-        let res = self.services.artifacts.list_sync(workspace_id);
-        self.artifacts_tab.apply_list_result(workspace_id, res);
+        self.start_artifact_refresh(workspace_id, artifact_id);
     }
 
     fn artifacts_approve(&mut self, workspace_id: &str, artifact_id: &str, digest: &str) {
-        drop(self.services.artifacts.approve_sync(workspace_id, artifact_id, digest));
-        let res = self.services.artifacts.list_sync(workspace_id);
-        self.artifacts_tab.apply_list_result(workspace_id, res);
-        artifacts_panel_sync(self);
+        self.start_artifact_approval(workspace_id, artifact_id, digest);
     }
 
     fn artifacts_rename(&mut self, workspace_id: &str, artifact_id: &str, title: &str) -> Result<(), String> {
@@ -662,18 +659,8 @@ impl ArtifactsPanelHost for App {
         Ok(true)
     }
 
-    fn artifacts_run_action(
-        &mut self,
-        workspace_id: &str,
-        artifact_id: &str,
-        action_name: &str,
-        args: &[serde_json::Value],
-        digest: &str,
-    ) -> Result<Option<String>, String> {
-        let out = self.services.artifacts.run_action_sync(workspace_id, artifact_id, action_name, args, digest)?;
-        let res = self.services.artifacts.list_sync(workspace_id);
-        self.artifacts_tab.apply_list_result(workspace_id, res);
-        Ok(out)
+    fn artifacts_run_action(&mut self, action: &ArtifactAction) {
+        self.start_artifact_action(action);
     }
 
     fn artifacts_save_state(

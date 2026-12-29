@@ -8,8 +8,9 @@ use aiden_artifacts::types::{
     WorkspaceArtifactRevisionSummary, WorkspaceArtifactSourceV1, WorkspaceArtifactView, WorkspaceArtifactsChangedEvent,
 };
 use aiden_feature_transcript::artifacts_panel::{
-    ArtifactsPanelHost, ArtifactsPanelUi, ArtifactsState, ArtifactsTabController, ArtifactsWorkspace,
-    artifacts_panel_sync, artifacts_panel_view, handle_artifact_page_action,
+    ArtifactAction, ArtifactsPanelHost, ArtifactsPanelUi, ArtifactsState, ArtifactsTabController, ArtifactsWorkspace,
+    artifact_action_ended, artifact_refresh_ended, artifacts_panel_sync, artifacts_panel_view,
+    handle_artifact_page_action,
 };
 use aiden_feature_transcript::fakes::FakeHost;
 use aiden_feature_transcript::visuals::AidenUiEvaluatedAction;
@@ -306,22 +307,14 @@ impl ArtifactsPanelHost for PanelHost {
         self.restores.push((workspace_id.to_owned(), artifact_id.to_owned(), revision));
         self.restore_result.clone()
     }
-    fn artifacts_run_action(
-        &mut self,
-        workspace_id: &str,
-        artifact_id: &str,
-        action_name: &str,
-        args: &[Value],
-        digest: &str,
-    ) -> Result<Option<String>, String> {
+    fn artifacts_run_action(&mut self, action: &ArtifactAction) {
         self.runs.push((
-            workspace_id.to_owned(),
-            artifact_id.to_owned(),
-            action_name.to_owned(),
-            args.to_vec(),
-            digest.to_owned(),
+            action.workspace_id.clone(),
+            action.artifact_id.clone(),
+            action.name.clone(),
+            action.args.clone(),
+            action.digest.clone(),
         ));
-        Ok(Some("ok".to_owned()))
     }
     fn artifacts_save_state(
         &mut self,
@@ -1409,6 +1402,62 @@ fn with_full_access_button_runs_at_once_and_chat_buttons_go_to_chat() {
         vec![AidenUiEvaluatedAction::Compose { text: "Summarize the open PRs".to_owned() }]
     );
     assert_eq!(h.state().runs.len(), 1);
+}
+
+fn merge_page(id: &str) -> WorkspaceArtifactView {
+    let opts = ViewOpts {
+        approved: true,
+        actions: vec![merge_action()],
+        markup: Some(BUTTONS_MARKUP.to_owned()),
+        pulls: Some(json!([{ "number": 12 }])),
+        ..Default::default()
+    };
+    make_view(id, "Open PRs", opts)
+}
+
+/// `press` and `run` (artifacts-panel.tsx:672-745): one button at a time, and its answer replaces the
+/// line that says it runs.
+#[test]
+fn one_page_button_runs_at_a_time_and_its_answer_shows_on_its_own_page() {
+    let mut host = PanelHost::new(vec![merge_page("art1"), merge_page("art2")]);
+    host.workspace.as_mut().unwrap().permission = WorkspaceArtifactPermission::Full;
+    let mut h = mount_panel(host);
+    press_role(&mut h, "button", "Merge #12");
+    assert!(has_text(&h, "Merge pull request\u{2026}"));
+    press_role(&mut h, "button", "Merge #12");
+    assert!(has_text(&h, "Another button on this page is still running."));
+    assert_eq!(h.state().runs.len(), 1);
+
+    let refreshes = h.state().refreshes.len();
+    update_panel(&mut h, |s| artifact_action_ended(s, Err("Merge pull request failed: closed".to_owned())));
+    assert!(has_text(&h, "Merge pull request failed: closed"));
+    assert_eq!(h.state().refreshes.len(), refreshes + 1, "the page reads its data again");
+
+    press_role(&mut h, "button", "Merge #12");
+    assert_eq!(h.state().runs.len(), 2);
+    update_panel(&mut h, |s| s.selected_id = Some("art2".to_owned()));
+    update_panel(&mut h, |s| artifact_action_ended(s, Ok(Some("Merged".to_owned()))));
+    assert!(!has_text(&h, "Merged"), "another page is open");
+    assert!(!has_text(&h, "Merge pull request\u{2026}"));
+}
+
+/// `useArtifactRefresh` (artifacts-panel.tsx:451-478): no second refresh while one runs, a failure
+/// says so on its own page, and the next one that works takes it back.
+#[test]
+fn a_running_refresh_holds_the_button_and_a_failed_one_says_why() {
+    let mut h = mount_panel(PanelHost::new(vec![merge_page("art1")]));
+    update_panel(&mut h, |s| s.ui.work.refresh_started("ws-1", "art1"));
+    assert!(is_button_disabled(&h, "Refresh Open PRs"));
+    let failed = |s: &mut PanelHost, page: &str| {
+        artifact_refresh_ended(s, "ws-1", page, Err("The workspace folder is missing.".to_owned()));
+    };
+    update_panel(&mut h, |s| failed(s, "gone"));
+    assert_eq!(h.state().ui.notice, None);
+    update_panel(&mut h, |s| failed(s, "art1"));
+    assert!(!is_button_disabled(&h, "Refresh Open PRs"));
+    assert!(has_text(&h, "Couldn\u{2019}t refresh: The workspace folder is missing."));
+    update_panel(&mut h, |s| artifact_refresh_ended(s, "ws-1", "art1", Ok(())));
+    assert_eq!(h.state().ui.notice, None);
 }
 
 /// ts: a button whose page is waiting for approval does not run

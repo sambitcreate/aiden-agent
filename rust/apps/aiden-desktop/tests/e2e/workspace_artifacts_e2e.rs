@@ -9,6 +9,7 @@ use aiden_e2e::{AppHarness, Options, ScriptedCall, ToolScenario};
 use aiden_json::{Object, json};
 
 mod agent_calls;
+mod held_commands;
 
 const MARKUP: &str = r#"<Visual title="Release metrics">
   <Stat label="Open PRs" value={4} />

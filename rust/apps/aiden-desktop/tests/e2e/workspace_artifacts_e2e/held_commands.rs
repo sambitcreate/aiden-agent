@@ -1,0 +1,188 @@
+//! A page's commands take as long as they take, and the window goes on meanwhile
+//! (`workspaces:artifacts:refresh`, `:approve` and `:run` are asynchronous in
+//! main/handlers/workspace-artifacts.ts). Files in the workspace hold the commands here.
+
+use std::path::PathBuf;
+
+use aiden_artifacts::store::{WorkspaceArtifactContent, WorkspaceArtifactWriteOptions};
+use aiden_desktop::environment_ui::EnvironmentTab;
+use aiden_e2e::{AppHarness, E2E_WORKSPACE_ID, Options};
+use aiden_genui_core::aiden_ui::{CompileAumOptions, compile_aum};
+use serde_json::json;
+
+use super::on_e2e_thread;
+
+/// A page that lists `pulls` and has a Merge button, under this title.
+fn save_page(app: &AppHarness, title: &str) -> String {
+    let markup = format!(
+        r#"<Visual title="{title}"><Each in={{$pulls}} as="pr"><Text>{{"Pull " + $pr.number}}</Text></Each><Button action={{run("merge")}}>Merge it</Button></Visual>"#
+    );
+    let compiled = compile_aum(&markup, CompileAumOptions { artifact_actions: true, ..Default::default() });
+    let visual = json!({
+        "version": 1, "kind": "ui", "id": title, "title": title, "catalogVersion": 1,
+        "tree": serde_json::to_value(compiled.tree.expect("the page compiles")).unwrap(),
+        "fallbackText": compiled.fallback_text,
+    });
+    let held = |file: &str| format!("while [ -e {file} ]; do sleep 0.05; done");
+    let source = format!("echo read >> reads; {}; cat pulls.json", held("hold-source"));
+    let action = format!("echo $$ >> runs; {}; echo Merged it all", held("hold-action"));
+    let content = WorkspaceArtifactContent {
+        title: title.to_owned(),
+        description: None,
+        visual: serde_json::from_value(visual).unwrap(),
+        markup: Some(markup),
+        markup_dropped: false,
+        initial_state: None,
+        sources: serde_json::from_value(
+            json!([{ "name": "pulls", "kind": "shell", "command": source, "parse": "json" }]),
+        )
+        .unwrap(),
+        actions: serde_json::from_value(
+            json!([{ "name": "merge", "label": "Merge", "command": action, "params": [] }]),
+        )
+        .unwrap(),
+        refresh: serde_json::from_value(json!({ "onOpen": true })).unwrap(),
+    };
+    let store = app.state().services.artifacts.store.clone();
+    let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+    let saved = store.create(E2E_WORKSPACE_ID, content, WorkspaceArtifactWriteOptions::default());
+    runtime.block_on(saved).expect("save the page").id
+}
+
+fn file(app: &AppHarness, name: &str) -> PathBuf {
+    app.workspace_dir().join(name)
+}
+
+fn lines(app: &AppHarness, name: &str) -> Vec<String> {
+    std::fs::read_to_string(file(app, name)).unwrap_or_default().lines().map(str::to_owned).collect()
+}
+
+/// Two pages, the first of them open and not yet allowed to run its commands.
+fn launch() -> (AppHarness, String, String) {
+    let mut app = AppHarness::launch(
+        Options::default().with_workspace("Demo").with_workspace_permission("ask").with_env("AIDEN_ANALYTICS", "0"),
+    );
+    app.resize((1700.0, 900.0));
+    app.finish_lm_studio_onboarding();
+    std::fs::write(file(&app, "pulls.json"), r#"[{ "number": 7 }]"#).unwrap();
+    let (first, second) = (save_page(&app, "Open pulls"), save_page(&app, "Other page"));
+    let shown = first.clone();
+    app.h.update(|s, tx| {
+        use aiden_feature_transcript::artifacts_panel::ArtifactsPanelHost as _;
+        s.environment_ui.tools_open = true;
+        s.environment_ui.select_tab(EnvironmentTab::Artifacts);
+        s.artifacts_reload(tx);
+        s.artifacts_select(&shown, tx);
+        s.sync();
+    });
+    app.wait_until("the page", |a| a.button("Merge it").is_some());
+    (app, first, second)
+}
+
+/// Types a letter into the composer, which must take it at once.
+fn the_window_answers(app: &mut AppHarness, letter: &str) {
+    let before = app.state().composer.edit.text.clone();
+    app.click_key(aiden_feature_composer::COMPOSER_INPUT_KEY);
+    app.type_text(letter);
+    assert_eq!(app.state().composer.edit.text, format!("{before}{letter}"));
+}
+
+fn notice(app: &AppHarness) -> Option<String> {
+    app.state().artifacts_ui.notice.clone()
+}
+
+fn allow_commands(app: &mut AppHarness) {
+    app.click_key("artifacts-review-btn");
+    app.click_key("artifacts-approve-allow");
+}
+
+#[test]
+fn the_window_answers_while_a_page_reads_its_data() {
+    on_e2e_thread("artifact-held-refresh", || {
+        let (mut app, first, second) = launch();
+        let hold = file(&app, "hold-source");
+        std::fs::write(&hold, "").unwrap();
+
+        // Allowing the commands reads the page's data at once.
+        allow_commands(&mut app);
+        app.wait_until("the page to read its data", |a| lines(a, "reads").len() == 1);
+        let refresh = format!("artifacts-refresh-{first}");
+        assert!(app.has_state("button", "Refresh Open pulls", "disabled"), "no second refresh meanwhile");
+        the_window_answers(&mut app, "a");
+        assert!(!app.has_text("Pull 7"));
+        std::fs::remove_file(&hold).unwrap();
+        app.wait_until("the page's data", |a| a.has_text("Pull 7"));
+
+        // Read again by hand, and answered once another page is open: nothing on it changes.
+        std::fs::write(&hold, "").unwrap();
+        std::fs::write(file(&app, "pulls.json"), "no list").unwrap();
+        app.click_key(&refresh);
+        app.wait_until("the second read", |a| lines(a, "reads").len() == 2);
+        app.h.update(|s, tx| {
+            use aiden_feature_transcript::artifacts_panel::ArtifactsPanelHost as _;
+            s.artifacts_select(&second, tx);
+        });
+        app.pump();
+        std::fs::remove_file(&hold).unwrap();
+        app.wait_until("the read to end", |a| !a.state().artifacts_ui.work.refreshing(E2E_WORKSPACE_ID, &first));
+        assert_eq!(notice(&app), None);
+        assert_eq!(app.state().artifacts_ui.rendered_page.as_ref().map(|(page, _)| page), Some(&second));
+    });
+}
+
+#[test]
+fn the_window_answers_while_a_page_button_runs() {
+    on_e2e_thread("artifact-held-action", || {
+        let (mut app, _, second) = launch();
+        allow_commands(&mut app);
+        app.wait_until("the page's data", |a| a.has_text("Pull 7"));
+        let hold = file(&app, "hold-action");
+        std::fs::write(&hold, "").unwrap();
+        let press = |app: &mut AppHarness| app.click_button("Merge it");
+
+        press(&mut app);
+        app.click_key("artifacts-action-run");
+        app.wait_until("the command", |a| lines(a, "runs").len() == 1);
+        assert_eq!(notice(&app).as_deref(), Some("Merge\u{2026}"));
+        the_window_answers(&mut app, "a");
+        press(&mut app);
+        assert_eq!(notice(&app).as_deref(), Some("Another button on this page is still running."));
+        assert!(app.h.by_key("artifacts-action-run").is_none(), "the second press asks nothing");
+        std::fs::write(file(&app, "pulls.json"), r#"[{ "number": 8 }]"#).unwrap();
+        std::fs::remove_file(&hold).unwrap();
+        app.wait_until("what the command said", |a| notice(a).as_deref() == Some("Merged it all"));
+        app.wait_until("the page's new data", |a| a.has_text("Pull 8"));
+        assert_eq!(lines(&app, "runs").len(), 1);
+
+        // Its answer stays off a page opened meanwhile.
+        std::fs::write(&hold, "").unwrap();
+        press(&mut app);
+        app.click_key("artifacts-action-run");
+        app.wait_until("the command again", |a| lines(a, "runs").len() == 2);
+        app.h.update(|s, tx| {
+            use aiden_feature_transcript::artifacts_panel::ArtifactsPanelHost as _;
+            s.artifacts_select(&second, tx);
+        });
+        std::fs::remove_file(&hold).unwrap();
+        app.wait_until("the command to end", |a| a.state().artifacts_ui.work.action().is_none());
+        assert_eq!(notice(&app), None);
+    });
+}
+
+/// In main the window's document owns the command, so it ends with the window.
+#[test]
+fn quitting_stops_a_page_button_that_still_runs() {
+    on_e2e_thread("artifact-action-quit", || {
+        let (mut app, _, _) = launch();
+        allow_commands(&mut app);
+        app.wait_until("the page's data", |a| a.has_text("Pull 7"));
+        std::fs::write(file(&app, "hold-action"), "").unwrap();
+        app.click_button("Merge it");
+        app.click_key("artifacts-action-run");
+        app.wait_until("the command", |a| lines(a, "runs").len() == 1);
+        let shell = lines(&app, "runs")[0].clone();
+        drop(app);
+        let alive = std::process::Command::new("ps").args(["-p", &shell]).output().unwrap().status.success();
+        assert!(!alive, "the command outlived Aiden");
+    });
+}

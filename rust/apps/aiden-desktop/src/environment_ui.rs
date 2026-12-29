@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::rc::Rc;
 
+mod branches;
 pub mod files;
 pub mod launcher;
 
@@ -397,9 +398,6 @@ pub struct EnvironmentUi {
     pub quick_view_opener: Option<String>,
     /// True while a Git mutation (branch checkout/create) is in flight.
     pub git_busy: bool,
-    /// Test hook: when true, branch checkout enters `git_busy` and waits for `finish_held_git_checkout`.
-    pub hold_next_checkout: bool,
-    pub held_checkout_branch: Option<String>,
     /// Cached Git probe for the active workspace folder.
     pub git_probe: WorkspaceGitProbe,
     /// A background `workspace_line_counts` read is running; `line_counts_stale` asks for another.
@@ -472,8 +470,6 @@ impl Default for EnvironmentUi {
             tools_opener: None,
             quick_view_opener: None,
             git_busy: false,
-            hold_next_checkout: false,
-            held_checkout_branch: None,
             git_probe: WorkspaceGitProbe::default(),
             line_counts_in_flight: false,
             line_counts_stale: false,
@@ -1375,50 +1371,6 @@ impl App {
         }
     }
 
-    /// Checks out `branch` in the active workspace's Git repo (or holds in `git_busy` when
-    /// `hold_next_checkout` is enabled for testing).
-    pub fn checkout_branch(&mut self, branch: &str) {
-        if self.environment_ui.hold_next_checkout {
-            self.environment_ui.git_busy = true;
-            self.environment_ui.held_checkout_branch = Some(branch.to_owned());
-            return;
-        }
-        let Some(folder) = self.active_environment_folder() else {
-            return;
-        };
-        // `gitApi.checkout` goes through the shared Git service, so its mutation epoch drops the
-        // cached display reads (a raw `git` spawn would leave the old branch on screen).
-        let git = crate::workspace_folder::shared_git_service(self);
-        match git.checkout(&folder, branch, None) {
-            Ok(()) => self.environment_ui.branch_picker_open = false,
-            Err(error) => self.toast_error_now(&error.message, None),
-        }
-        if let Some(workspace_id) = self.top_bar_workspace_entry().map(|ws| ws.id.clone()) {
-            self.git_changed(&workspace_id);
-        }
-        self.refresh_workspace_git_probe();
-        self.sync();
-    }
-
-    /// Releases a test-held `git:checkout` operation.
-    pub fn finish_held_git_checkout(&mut self) {
-        self.environment_ui.git_busy = false;
-        self.environment_ui.hold_next_checkout = false;
-        if let Some(branch) = self.environment_ui.held_checkout_branch.take()
-            && let Some(folder) = self.active_environment_folder()
-        {
-            let git = crate::workspace_folder::shared_git_service(self);
-            if let Err(error) = git.checkout(&folder, &branch, None) {
-                self.toast_error_now(&error.message, None);
-            }
-        }
-        if let Some(workspace_id) = self.top_bar_workspace_entry().map(|ws| ws.id.clone()) {
-            self.git_changed(&workspace_id);
-        }
-        self.refresh_workspace_git_probe();
-        self.sync();
-    }
-
     /// `git:createWorktree` (`GitBranchPicker`'s "New isolated worktree…"): the branch name is
     /// validated at the boundary (`parseWorktreeCreateParams`) and the worktree goes through the
     /// managed-worktree application service, so it is registered, provisioned and owned like the
@@ -1481,13 +1433,7 @@ impl App {
         self.environment_ui.git_busy = false;
         match workspace {
             Ok(workspace) => {
-                self.environment_ui.create_worktree_open = false;
-                self.environment_ui.create_branch_open = false;
-                self.environment_ui.branch_picker_open = false;
-                self.environment_ui.branch_picker_programmatic = false;
-                self.environment_ui.create_name_focused = false;
-                self.environment_ui.branch_search = TextEdit::new("");
-                self.environment_ui.new_branch_name = TextEdit::new("");
+                self.end_branch_picker();
                 self.reload_workspaces();
                 self.git_changed(&asked.source);
                 // A started chat stays where it is and a new one opens in the worktree; a new chat
@@ -1515,42 +1461,6 @@ impl App {
                 false
             }
         }
-    }
-
-    /// Creates and checks out a new Git branch `name` in the active workspace's repository.
-    pub fn create_and_checkout_branch(&mut self, name: &str) {
-        if self.environment_ui.git_busy || self.environment_ui.git_probe.unborn {
-            return;
-        }
-        let trimmed = name.trim();
-        if trimmed.is_empty() {
-            return;
-        }
-        let Some(folder) = self.active_environment_folder() else {
-            return;
-        };
-        // `gitApi.createBranch` through the shared Git service (validation, mutation epoch); a
-        // failure is a toast, as `GitBranchPicker`'s `create` shows it.
-        let git = crate::workspace_folder::shared_git_service(self);
-        if let Err(error) = git.create_branch(&folder, trimmed, None) {
-            self.toast_error_now(&error.message, None);
-            if let Some(workspace_id) = self.top_bar_workspace_entry().map(|ws| ws.id.clone()) {
-                self.git_changed(&workspace_id);
-            }
-            return;
-        }
-        self.environment_ui.create_branch_open = false;
-        self.environment_ui.create_worktree_open = false;
-        self.environment_ui.branch_picker_open = false;
-        self.environment_ui.branch_picker_programmatic = false;
-        self.environment_ui.create_name_focused = false;
-        self.environment_ui.branch_search = TextEdit::new("");
-        self.environment_ui.new_branch_name = TextEdit::new("");
-        if let Some(workspace_id) = self.top_bar_workspace_entry().map(|ws| ws.id.clone()) {
-            self.git_changed(&workspace_id);
-        }
-        self.refresh_workspace_git_probe();
-        self.sync();
     }
 
     /// `GitBranchPicker`'s `backToList`: returns to the branch search list keeping the query, or

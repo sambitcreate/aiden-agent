@@ -143,6 +143,11 @@ fn steps() -> Vec<TeardownStep<App>> {
             let design = Arc::clone(&s.services.design);
             work(move || design.shutdown())
         }),
+        Step::on_worker("saved pages' commands", order::SUBSYSTEMS, ms(4_000), |s| {
+            let artifacts = Arc::clone(&s.services.artifacts);
+            work(move || artifacts.stop_page_work(ms(3_500)))
+        })
+        .in_group(SUBSYSTEMS),
         Step::on_worker("Bots", order::SUBSYSTEMS, ms(5_000), |s| {
             let bots = Arc::clone(&s.services.bots);
             work(move || bots.shutdown())
