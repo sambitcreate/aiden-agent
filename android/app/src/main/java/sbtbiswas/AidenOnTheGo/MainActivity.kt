@@ -497,6 +497,24 @@ class MainActivity : ComponentActivity() {
                                 )
                             }
                             is AidenScreen.ChatDetail -> {
+                                val catchUpEntry = inboxState.catchUpCurrent
+                                val inCatchUp = catchUpEntry != null &&
+                                    !catchUpEntry.isBot &&
+                                    catchUpEntry.id == screen.chatId &&
+                                    catchUpEntry.instanceId == activeInstallationId
+                                val openCatchUpEntry: (sbtbiswas.AidenOnTheGo.models.AidenUnifiedInboxEntry?) -> Unit = { next ->
+                                    if (next == null) {
+                                        navigator.navigate(navigator.stack.resetTo(AidenScreen.CatchUpFinished))
+                                    } else {
+                                        aidenShellSwitchActiveInstallation(installationStore, next.instanceId)
+                                        val dest: AidenScreen = if (next.isBot) {
+                                            AidenScreen.BotChat(next.botSummary?.id ?: next.id)
+                                        } else {
+                                            AidenScreen.ChatDetail(next.chatSummary?.id ?: next.id)
+                                        }
+                                        navigator.navigate(navigator.stack.resetTo(dest))
+                                    }
+                                }
                                 AidenChatDetailScreen(
                                     chatId = screen.chatId,
                                     coordinator = coordinator,
@@ -512,10 +530,39 @@ class MainActivity : ComponentActivity() {
                                     onNavigateToGit = { workspaceId, opensCommit ->
                                         push(AidenScreen.WorkspaceGit(workspaceId, opensCommit))
                                     },
-                                    onNavigateBack = navigator::back
+                                    onNavigateBack = navigator::back,
+                                    catchUpRemaining = if (inCatchUp) inboxState.catchUpRemainingCount else null,
+                                    onCatchUpNext = if (inCatchUp) {
+                                        { openCatchUpEntry(unifiedInboxStore.advanceCatchUp()) }
+                                    } else null,
+                                    onCatchUpExit = if (inCatchUp) {
+                                        {
+                                            unifiedInboxStore.finishCatchUp()
+                                            unifiedInboxStore.dismissCatchUpEnding()
+                                            navigator.navigate(AidenNavigationStack.Root)
+                                        }
+                                    } else null
                                 )
                             }
                             is AidenScreen.BotChat -> {
+                                val catchUpEntry = inboxState.catchUpCurrent
+                                val inCatchUp = catchUpEntry != null &&
+                                    catchUpEntry.isBot &&
+                                    (catchUpEntry.botSummary?.id ?: catchUpEntry.id) == screen.botId &&
+                                    catchUpEntry.instanceId == activeInstallationId
+                                val openCatchUpEntry: (sbtbiswas.AidenOnTheGo.models.AidenUnifiedInboxEntry?) -> Unit = { next ->
+                                    if (next == null) {
+                                        navigator.navigate(navigator.stack.resetTo(AidenScreen.CatchUpFinished))
+                                    } else {
+                                        aidenShellSwitchActiveInstallation(installationStore, next.instanceId)
+                                        val dest: AidenScreen = if (next.isBot) {
+                                            AidenScreen.BotChat(next.botSummary?.id ?: next.id)
+                                        } else {
+                                            AidenScreen.ChatDetail(next.chatSummary?.id ?: next.id)
+                                        }
+                                        navigator.navigate(navigator.stack.resetTo(dest))
+                                    }
+                                }
                                 AidenBotChatRoute(
                                     botId = screen.botId,
                                     coordinator = coordinator,
@@ -536,7 +583,18 @@ class MainActivity : ComponentActivity() {
                                         navigator.navigate(AidenNavigationStack.Root)
                                     },
                                     onNavigateToBotMemory = { botId -> push(AidenScreen.BotMemory(botId)) },
-                                    onOpenPeerExchange = { id -> push(AidenScreen.BotPeers(screen.botId,id)) }
+                                    onOpenPeerExchange = { id -> push(AidenScreen.BotPeers(screen.botId,id)) },
+                                    catchUpRemaining = if (inCatchUp) inboxState.catchUpRemainingCount else null,
+                                    onCatchUpNext = if (inCatchUp) {
+                                        { openCatchUpEntry(unifiedInboxStore.advanceCatchUp()) }
+                                    } else null,
+                                    onCatchUpExit = if (inCatchUp) {
+                                        {
+                                            unifiedInboxStore.finishCatchUp()
+                                            unifiedInboxStore.dismissCatchUpEnding()
+                                            navigator.navigate(AidenNavigationStack.Root)
+                                        }
+                                    } else null
                                 )
                             }
                             is AidenScreen.BotPeers -> {
@@ -626,7 +684,8 @@ class MainActivity : ComponentActivity() {
                             AidenScreen.Usage -> {
                                 AidenUsageScreen(
                                     coordinator = coordinator,
-                                    onNavigateBack = navigator::back
+                                    onNavigateBack = navigator::back,
+                                    hostRegistry = hostRegistry
                                 )
                             }
                             is AidenScreen.Settings -> {
@@ -673,11 +732,16 @@ class MainActivity : ComponentActivity() {
                             AidenScreen.Machines -> {
                                 AidenMachinesScreen(
                                     coordinator = coordinator,
+                                    preferences = machinePreferencesStore,
+                                    hostRegistry = hostRegistry,
                                     onNavigateBack = navigator::back,
                                     onAddComputer = { push(AidenScreen.PairDesktop) },
                                     onOpenMachine = { instanceId -> push(AidenScreen.MachineDetail(instanceId)) },
                                     onOpenUsage = { _ -> push(AidenScreen.Usage) },
-                                    onOpenScheduledTasks = { _ -> push(AidenScreen.ScheduledTasks) },
+                                    onOpenScheduledTasks = { instanceId ->
+                                        aidenShellSwitchActiveInstallation(installationStore, instanceId)
+                                        push(AidenScreen.ScheduledTasks)
+                                    },
                                     onPairAgain = { _ -> push(AidenScreen.PairDesktop) }
                                 )
                             }
@@ -685,9 +749,14 @@ class MainActivity : ComponentActivity() {
                                 AidenMachineDetailScreen(
                                     instanceId = screen.instanceId,
                                     coordinator = coordinator,
+                                    preferences = machinePreferencesStore,
+                                    hostRegistry = hostRegistry,
                                     onNavigateBack = navigator::back,
                                     onOpenUsage = { push(AidenScreen.Usage) },
-                                    onOpenScheduledTasks = { push(AidenScreen.ScheduledTasks) },
+                                    onOpenScheduledTasks = {
+                                        aidenShellSwitchActiveInstallation(installationStore, screen.instanceId)
+                                        push(AidenScreen.ScheduledTasks)
+                                    },
                                     onPairAgain = { push(AidenScreen.PairDesktop) },
                                     onRemoved = navigator::back
                                 )
