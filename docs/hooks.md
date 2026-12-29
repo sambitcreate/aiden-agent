@@ -38,7 +38,7 @@ Scopes run in order: global, then the workspace (when the chat has a folder), th
 - `type` must be `"command"`. `command` is at most 4,096 characters.
 - `timeout` is a whole number of seconds: 30 by default, 120 at most, or 600 at most for an `async` hook (a larger value is lowered, with a warning).
 - `failClosed` (PreToolUse only) denies the tool when the hook fails, instead of continuing without it. A `failClosed` hook is never turned off after failures (see [Trust](#trust)).
-- `async: true` runs the hook in the background: Aiden doesn't wait for it, so it can't block, ask or change anything, and its context is dropped. Its `systemMessage`, or its error, is shown to you when it finishes. At most 4 background hooks run at once and 32 wait; a hook that finds the queue full is skipped with a notice. Pausing hooks, `AIDEN_HOOKS=0` and quitting Aiden (or stopping `aiden serve`) stop them; a turn ending doesn't. It can't be combined with `failClosed`.
+- `async: true` runs the hook in the background: Aiden doesn't wait for it, so it can't block, ask or change anything, and its context is dropped. Its `systemMessage`, or its error, is shown to you when it finishes. At most 4 background hooks run at once and 32 wait; a hook that finds the queue full is skipped with a notice. Pausing hooks, `AIDEN_HOOKS=0` and quitting Aiden (or stopping `aiden serve`) stop them, and in the Rust app so does deleting the worktree they run in; a turn ending doesn't. It can't be combined with `failClosed`.
 - `envAllow` names up to 32 extra environment variables the hook may see. It can't name a variable Aiden already sets (see [Environment](#environment)).
 - `statusMessage` is accepted.
 

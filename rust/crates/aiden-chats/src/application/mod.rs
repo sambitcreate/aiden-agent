@@ -36,8 +36,8 @@ pub use design::{
     recover_deleted_chat_canvas,
 };
 pub use operations::{
-    OwnedWorkspaceOperation, WorkspaceOperationAdmission, WorkspaceOperationDocumentOwner, WorkspaceOperationRegistry,
-    admit_owned_workspace_operation,
+    OwnedWorkspaceOperation, SETTLEMENT_TIMEOUT_MESSAGE, WorkspaceOperationAdmission, WorkspaceOperationDocumentOwner,
+    WorkspaceOperationRegistry, admit_owned_workspace_operation,
 };
 pub use scratch::{
     AttachScratchFileEntry, InspectAttachFilesResult, ScratchCopyTransaction,
@@ -1372,15 +1372,24 @@ impl<D: ChatApplicationDeps + 'static> ChatApplicationService<D> {
         Ok(())
     }
 
-    /// `sweepOrphanedEphemeralChats()`: startup removes unpromoted temporary chats left behind.
+    /// `sweepOrphanedEphemeralChats()`: startup removes unpromoted temporary chats left behind. The
+    /// chat's own record decides, not only the list: one that was saved meanwhile stays.
     pub fn sweep_orphaned_ephemeral_chats(&self) -> AppResult<usize> {
         let mut swept = 0;
+        let still_temporary = |chat: &Object| {
+            if chat_surface(chat) == "ephemeral" { Ok(()) } else { Err("The chat is not temporary.".to_owned()) }
+        };
         for meta in self.store().list(None)? {
             if chat_surface(&meta) != "ephemeral" {
                 continue;
             }
             let chat_id = text(&meta, "id").unwrap_or_default();
-            match self.remove(chat_id, &ChatMutationOptions { reject_feature_owned: true, ..Default::default() }) {
+            let options = ChatMutationOptions {
+                assert_current: Some(&still_temporary),
+                reject_feature_owned: true,
+                ..Default::default()
+            };
+            match self.remove(chat_id, &options) {
                 Ok(()) => swept += 1,
                 Err(error) => {
                     self.deps.log_error(

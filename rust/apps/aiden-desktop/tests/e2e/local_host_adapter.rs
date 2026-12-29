@@ -56,7 +56,7 @@ fn get(port: u32, path: &str, credential: &str) -> (u16, Value) {
 }
 
 /// An authenticated JSON POST with an idempotency key.
-fn post(port: u32, path: &str, credential: &str, key: &str, body: &Value) -> (u16, Value) {
+pub(super) fn post(port: u32, path: &str, credential: &str, key: &str, body: &Value) -> (u16, Value) {
     let (status, text) = request(
         &format!("https://127.0.0.1:{port}{API}{path}"),
         "POST",

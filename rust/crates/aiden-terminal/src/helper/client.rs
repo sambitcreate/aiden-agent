@@ -45,6 +45,8 @@ const ADOPTION_RETRY_DELAYS: [Duration; 3] = [Duration::ZERO, Duration::from_mil
 /// One try's wait for the last app's helper. Shorter than main's 5 s: the tries go on until the
 /// ticket expires, and a terminal opened meanwhile waits for one round of them.
 const ADOPTION_PING_TIMEOUT: Duration = Duration::from_secs(1);
+/// Between two tries to say where the handed over shells are.
+const HANDOFF_WRITE_PAUSE: Duration = Duration::from_millis(100);
 /// Between two tries to end a shell whose helper does not answer.
 const END_PAUSE: Duration = Duration::from_millis(250);
 /// How long a new shell waits for the helper to be started or taken over for another one.
@@ -405,12 +407,30 @@ fn signal(pid: u32, signal: Signal) {
 
 /// `verifyDaemonProcess`: the process with this number was started as the helper of `directory`.
 fn runs_in(pid: u32, directory: &Path) -> bool {
+    command_of(pid).is_some_and(|command| names_helper(&command, directory))
+}
+
+/// The helper registered in `directory` has ended. `false` when that is not certain.
+fn has_ended(directory: &Path, instance_id: &str) -> bool {
+    let Ok(registration) = read_registration(directory) else { return false };
+    registration.instance_id == instance_id
+        && (!is_alive(registration.pid)
+            || command_of(registration.pid).is_some_and(|command| !names_helper(&command, directory)))
+}
+
+fn names_helper(command: &str, directory: &Path) -> bool {
     let Some(name) = directory.file_name().and_then(|name| name.to_str()) else { return false };
+    command.contains(HELPER_BINARY) && command.contains("--runtime-dir") && command.contains(name)
+}
+
+/// The command line a process runs as, if it could be read.
+fn command_of(pid: u32) -> Option<String> {
     let mut command = Command::new("/bin/ps");
     command.args(["-ww", "-p", &pid.to_string(), "-o", "command="]).stdin(Stdio::null()).stderr(Stdio::null());
-    let output = aiden_core::spawn_lock::spawn(command.stdout(Stdio::piped())).and_then(Child::wait_with_output);
-    let command = output.map(|output| String::from_utf8_lossy(&output.stdout).into_owned()).unwrap_or_default();
-    command.contains(HELPER_BINARY) && command.contains("--runtime-dir") && command.contains(name)
+    let output =
+        aiden_core::spawn_lock::spawn(command.stdout(Stdio::piped())).and_then(Child::wait_with_output).ok()?;
+    let line = String::from_utf8_lossy(&output.stdout).trim().to_owned();
+    (!line.is_empty()).then_some(line)
 }
 
 /// Checks that `binary` is a helper this app may start (`verifyOpencodePtyBinary`).
@@ -559,7 +579,8 @@ impl PtyHelper {
                     self.reap_leftovers(Some(&directory));
                     return Adoption::Adopted(sessions);
                 }
-                Err(error) if error.may_pass() => waited = true,
+                // One that died takes its shells with it, and never answers.
+                Err(error) if error.may_pass() && !has_ended(&directory, &instance_id) => waited = true,
                 Err(_) => {
                     waited = false;
                     break;
@@ -967,11 +988,17 @@ impl PtyHelper {
     }
 
     /// Asks the helper to keep the shells for the next app, and tells that app where they are.
-    /// `false` when no helper runs. Call it only when a restart is certain to follow.
-    pub fn prepare_handoff(&self, sessions: Vec<HandedSession>) -> Result<bool, HelperError> {
+    /// `false` when no helper runs. Call it only when a restart is certain to follow. An error ends
+    /// the shells, so it waits for a busy helper as long as `limit`, and asks only once: a second
+    /// ticket would replace the one a late first answer brings.
+    pub fn prepare_handoff(&self, sessions: Vec<HandedSession>, limit: Duration) -> Result<bool, HelperError> {
         let Ok(live) = self.live() else { return Ok(false) };
+        let deadline = self.clock.monotonic() + limit;
         let answer = {
             let owner = live.owner.lock().unwrap_or_else(PoisonError::into_inner);
+            // A socket takes no timeout of zero.
+            let patience = Some(limit.max(Duration::from_millis(10)));
+            owner.set_read_timeout(patience).map_err(|error| HelperError::connect(&error))?;
             exchange(&owner, &live.registration.token, Request::PrepareHandoff)?
         };
         let Response::Handoff { ticket, expires_at } = answer else { return Err(unexpected(&answer)) };
@@ -985,8 +1012,15 @@ impl PtyHelper {
             sessions,
         };
         let text = serde_json::to_vec_pretty(&descriptor).map_err(|error| HelperError::Protocol(error.to_string()))?;
-        write_private(&self.handoff_path(), &text).map_err(|error| HelperError::Connect(error.to_string()))?;
-        Ok(true)
+        loop {
+            match write_private(&self.handoff_path(), &text) {
+                Ok(()) => return Ok(true),
+                Err(error) if self.clock.monotonic() >= deadline => {
+                    return Err(HelperError::Connect(error.to_string()));
+                }
+                Err(_) => pause(HANDOFF_WRITE_PAUSE),
+            }
+        }
     }
 
     /// Lets go of a helper whose shells were handed off. It waits for the next app.

@@ -121,11 +121,6 @@ impl DesktopWorkspaceHost {
         &self.mutations
     }
 
-    /// The app's async runtime, once it has started.
-    pub(crate) fn runtime_handle(&self) -> Option<tokio::runtime::Handle> {
-        self.runtime.as_ref().and_then(|runtime| runtime.links.handle())
-    }
-
     /// The way to the window from another thread, in the app.
     pub(crate) fn window(&self) -> Option<crate::app_proposals::Window> {
         self.runtime.as_ref().map(|runtime| crate::app_proposals::Window::new(runtime.ui.clone()))
@@ -258,6 +253,7 @@ impl WorkspaceHost for DesktopWorkspaceHost {
     }
     fn cancel_generations(&self, workspace_id: &str) -> Result<(), String> {
         let Some(runtime) = &self.runtime else { return Ok(()) };
+        runtime.subagents.workspace_revoked(workspace_id, runtime.links.handle())?;
         cancel_workspace_generations_and_settle(
             &LiveGenerations { runtime, chats: &self.chats },
             workspace_id,
@@ -376,7 +372,7 @@ impl WorkspaceHost for DesktopWorkspaceHost {
     }
 
     fn create_id(&self) -> String {
-        aiden_subagents::safe_text::new_safe_uuid(self.ids.as_ref())
+        aiden_subagents::new_ids::new_safe_uuid(self.ids.as_ref())
     }
     fn now(&self) -> i64 {
         self.clock.now_ms()

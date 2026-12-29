@@ -765,6 +765,13 @@ impl Host {
         // Arm the snooze wake timer: a chat snoozed before the app closed clears on start, and
         // later snoozes wake on their own (main/services/chat-triage.ts start()).
         drop(triage.start());
+        // A phone's steer or follow-up is the person writing in the chat, so it ends a snooze.
+        if let Some(service) = turns.service() {
+            let triage = Arc::clone(&triage);
+            drop(service.with_on_person_wrote(Arc::new(move |chat_id| {
+                triage.wake(chat_id).map(drop).map_err(|error| error.to_string())
+            })));
+        }
         // A snoozed chat wakes early when one of its phone runs fails
         // (main/services/chat-triage-main.ts `wakeTriageOnAttention(hostRunRegistry, chatTriage)`).
         let triage_wake = aiden_chats::triage::wake_triage_on_attention(

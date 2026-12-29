@@ -184,7 +184,7 @@ impl DesktopArtifacts {
         user_data: PathBuf,
         stores: Arc<PortableConfigStores>,
         chats: Arc<ChatStore>,
-        env_snapshot: &EnvSnapshot,
+        program_env: &EnvSnapshot,
         clock: Arc<dyn Clock>,
         ui: UiSender,
         remote_changes: &RemoteChanges,
@@ -202,7 +202,7 @@ impl DesktopArtifacts {
             notify_ui.wake();
         });
 
-        let env_map: HashMap<String, String> = env_snapshot.iter().map(|(k, v)| (k.to_owned(), v.to_owned())).collect();
+        let env_map: HashMap<String, String> = program_env.iter().map(|(k, v)| (k.to_owned(), v.to_owned())).collect();
         let env_fn = Arc::new(move || env_map.clone());
         let mut runner_deps = WorkspaceArtifactRunnerDeps::production(store.clone(), env_fn, Arc::clone(&notify));
         let runner_clock = Arc::clone(&clock);

@@ -6,6 +6,7 @@ pub mod blocked_prompt;
 pub mod config;
 pub mod dispatcher;
 pub mod handlers;
+pub mod hook_signal;
 pub mod json_file;
 pub mod matcher;
 pub mod merge;
@@ -38,11 +39,12 @@ pub use config::{
     parse_hooks_config, parse_hooks_config_text, tool_call_idempotency_key, validate_hook_handler,
 };
 pub use dispatcher::{
-    ActiveHook, AidenHookDispatcher, HOOK_ASYNC_CONCURRENCY, HOOK_ASYNC_QUEUE_LIMIT, HOOK_RUN_CONCURRENCY,
-    HOOK_RUN_LOG_SIZE, HookDispatcherOptions, HookDispatcherSource, HookHealth, HookRunFn, dedupe_hooks,
-    is_inside_hook_run, normalize_hook_payload, with_hook_run_scope,
+    ActiveHook, AidenHookDispatcher, ClosedFolder, HOOK_ASYNC_CONCURRENCY, HOOK_ASYNC_QUEUE_LIMIT,
+    HOOK_RUN_CONCURRENCY, HOOK_RUN_LOG_SIZE, HookDispatcherOptions, HookDispatcherSource, HookHealth, HookRunFn,
+    dedupe_hooks, is_inside_hook_run, normalize_hook_payload, with_hook_run_scope,
 };
 pub use handlers::{HookHandlerDeps, HookHandlers};
+pub use hook_signal::HookSignal;
 pub use matcher::{
     CompiledHookMatcher, HookMatcherCompileResult, compile_hook_matcher, hook_matcher_matches, matcher_matches_tool,
     matcher_matches_value,
@@ -88,9 +90,10 @@ pub use store::{
 };
 pub use surface::{
     HookLinesReporter, SubagentStop, SurfaceHookTarget, SurfaceHooks, WorktreeSetupHookInput, WorktreeSetupHookResult,
-    bot_hooks_without_folder, bot_surface_hooks, chat_surface_hooks, hook_ask_text, hook_block_text, hook_context_text,
-    hook_lines_for_log, hook_post_tool_additions, hook_stop_continuation, hook_tool_payload, hooks_label,
-    observe_bot_routine_hooks, observe_subagent_stop, run_worktree_setup_hooks, run_worktree_setup_hooks_with_result,
+    bot_hooks_without_folder, bot_surface_hooks, chat_surface_hooks, has_worktree_setup_hooks, hook_ask_text,
+    hook_block_text, hook_context_text, hook_lines_for_log, hook_post_tool_additions, hook_stop_continuation,
+    hook_tool_payload, hooks_label, observe_bot_routine_hooks, observe_subagent_stop, run_worktree_setup_hooks,
+    run_worktree_setup_hooks_with_result,
 };
 pub use tool::{
     HOOKS_TOOL_LOG_EXCERPT_CHARS, HOOKS_TOOL_MAX_LOG_RECORDS, HOOKS_TOOL_NAME, HooksTool, HooksToolApprovalCard,

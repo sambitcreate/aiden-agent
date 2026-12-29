@@ -356,5 +356,5 @@ fn a_new_id_is_drawn_until_it_is_safe() {
     let ids = EveryOtherUnsafe::default();
     assert!(!is_safe_subagent_identifier(&aiden_core::IdSource::uuid(&ids)));
     assert_eq!(aiden_core::IdSource::uuid(&ids), "00000000-0000-4000-8411-000000000001");
-    assert_eq!(aiden_subagents::safe_text::new_safe_uuid(&ids), "00000000-0000-4000-8411-000000000003");
+    assert_eq!(aiden_subagents::new_ids::new_safe_uuid(&ids), "00000000-0000-4000-8411-000000000003");
 }

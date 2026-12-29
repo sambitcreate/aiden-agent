@@ -49,7 +49,8 @@ The Rust app's shells run in `aiden-pty` (`rust/crates/aiden-terminal/src/helper
 | Event | What happens to the shells |
 |---|---|
 | The window shows another workspace | The drawer closes and they keep running in the helper, without a pane. Coming back opens the drawer again with each screen restored from the helper's checkpoint. The window shows at most 8; the rest wait out of sight and Aiden says so. |
-| The app restarts for an update | The app writes a one-use ticket that lasts 120 seconds, and the next app claims it. Output from the time between is shown and saved to history once. |
+| The app restarts for an update | The app writes a one-use ticket that lasts 120 seconds, and the next app claims it. Output from the time between is shown and saved to history once. A busy helper has 7 seconds to answer the quit (Electron gives it 5); one that never answers is ended with its shells. A claim the next app gave up waiting for does not use the ticket up. |
+| A shell started without the helper, because it was missing or took over 5 seconds to start | It ends with the app, also at an update. `aiden: a terminal runs without the helper` on standard error says why. |
 | Nobody claims the ticket | The helper hangs the shells up and exits. |
 | The update's installer does not start | The app claims its own ticket back and ends that helper before it exits. |
 | The app quits, or crashes | The helper sees its owner's connection close without a ticket, hangs the shells up, kills what is left and exits. A normal quit asks it to and waits, up to 5 seconds. |
@@ -58,13 +59,32 @@ The Rust app's shells run in `aiden-pty` (`rust/crates/aiden-terminal/src/helper
 | A pane, or its workspace, closes | SIGHUP to the shell's group, then SIGKILL after 2 seconds. If the helper does not answer, the app keeps asking. |
 | A worktree is removed | The app asks the helper which shells it runs there, those it never heard of too, ends them, waits for them, then audits their POSIX sessions. It refuses if any of that takes more than 5 seconds, or while the last app's shells are still arriving. |
 
-A launch that finds files from an earlier helper takes over a valid ticket and otherwise ends that helper, but only if it answers as Aiden's. While the helper does not answer, the app asks again every second until the ticket expires. A terminal opened in the meantime runs under `script(1)`, because a second helper would leave the first one's shells to end. After taking over, the app also lists the helper's shells, so one the last app had lost comes back too.
+A launch that finds files from an earlier helper takes over a valid ticket and otherwise ends that helper, but only if it answers as Aiden's. While the helper does not answer, the app asks again every second until the ticket expires. A terminal opened in the meantime runs under `script(1)`, because a second helper would leave the first one's shells to end. After taking over, the app also lists the helper's shells, so one the last app had lost comes back too. A helper that died after it answered, or whose process is gone or is another program by now, is not waited for: the ticket is dropped and new terminals start a new helper at once.
+
+The program shown in a terminal's tab is read once a second only while the window is the active one, once more when it becomes active again, and once after each line that is typed (`pty/watch.rs`).
 
 A request that was sent but not answered in time may still have been carried out. So the app does not start that shell a second time, and the helper ends a shell it could not tell anyone about. A process is signalled only while it answers as Aiden's helper or its command line names the helper's folder, never for its number alone.
 
 Aiden may have been started with SIGINT, SIGQUIT or SIGHUP ignored, by `nohup` for one. Shells get the usual reaction to all signals back before they start, so Ctrl+C works in them.
 
 If the helper is missing, not trusted or cannot start, the shell runs under `script(1)` as the app's own child. Those shells end with their pane and with the app.
+
+## Rust desktop: removing a worktree
+
+Everything that still works in a managed worktree is stopped before Aiden touches its folder, in this order. Each step is checked, and one that fails keeps the worktree and its record. The worktree of a started chat that never moved into it goes the same way.
+
+| Step | What stops |
+|---|---|
+| 1 | New work: the workspace is marked as changing, so chats, helpers, terminals and design mode's dev servers of it are refused, and a second change of it too. |
+| 2 | Its open operations, background hooks that run in the folder, and design mode's dev servers there. Electron leaves the last two running in the folder it deletes. No background hook starts there from now on: a reply that step 4 ends would start one for its last tool. |
+| 3 | Its shells, as in the table above. |
+| 4 | Its helpers, a queued background one included, then its replies. |
+| 5 | Checks, background commands and pull request follows of its chats. Follows are only paused: they go on if the removal fails, and end with it otherwise. |
+| 6 | Its scheduled work, which also goes on if the removal fails. |
+
+Its Git watch closes whether or not the folder goes. After the folder is gone, its record, panes, artifacts, saved approvals, canvas and the design grants for its folder go too. A removal that was interrupted finishes at the next launch, also when Git had already removed the branch.
+
+A helper's own worktree has no workspace. The background hooks in it are stopped before it is deleted, on the desktop and in `aiden serve`; if one does not end within 5 s, the worktree is kept. `aiden serve` does the same for a managed worktree a phone removes.
 
 ## Quit and update install
 
@@ -176,9 +196,11 @@ Traced end-to-end across `main/index.ts` (`requestApplicationQuit`, `runShutdown
 
 **Desktop.** The steps, their order and their deadlines are in `rust/apps/aiden-desktop/src/kernel_features/teardown.rs`; `aiden-kernel` runs them (`run_teardown`) when the app is dropped. They follow the list above, then `quit/mod.rs` ends the background runtime (5 s), closes the stores (the subagent runs: 3 s, shared with their last flush) and unties the services. The hard ceiling is 5 s above the sum of all these deadlines. Background subagents are saved as interrupted (3 s) before any helper is told to stop; what stopped helpers still report is saved once the replies are over.
 
-- Every way out goes through `teardown::quit` or `commit_quit`: the menu, **Close → Quit** in Images, the last window, an update, an onboarding reset, and SIGTERM, SIGINT or SIGHUP (`quit_signals.rs` next to it). Each asks first about unsaved edits and image requests in flight; an update that is called off there installs nothing later. A second signal, more than a second after the first, kills the running commands and exits with 130. Quitting then saves Computer Use as off (5 s, or the app stays open) and commits the `QuitFence`. From then on no reply, queued message, title, goal round, Bot turn or scheduled run starts.
+- Every way out goes through `teardown::quit` or `commit_quit`: the menu, **Close → Quit** in Images, the last window, an update, an onboarding reset, and SIGTERM, SIGINT or SIGHUP (`quit_signals.rs` next to it). Each asks first about unsaved edits and image requests in flight; an update that is called off there installs nothing later. A second signal, more than a second after the first, kills the running commands and exits with 130, unless the person answered the first one's question with Cancel: then the next signal asks again. Quitting then saves Computer Use as off (5 s, or the app stays open) and commits the `QuitFence`. From then on no reply, queued message, title, goal round, Bot turn or scheduled run starts.
 - A reply the quit cuts off is saved with its text, its finished steps and `application_shutdown`, so **Resume** works on the next launch. A Stop pressed while the turn is being settled still counts as a Stop. The wait for the replies lasts until the window has been handed each one's end, not only until its run is over.
 - A scheduled run whose reply the quit cuts off records its half answer, its chat and "Stopped before it finished.", and that chat offers **Resume** too. Runs without a reply in flight are cancelled at once. Side questions (`/btw`) end first and are not saved.
+- The person's hooks end after the replies and the helpers, because their end can start one more: the background ones, and the setup of a new worktree that is still waited for (2 s). None starts after that.
+- Closing the window while the app stays open (macOS) asks about unsaved edits too. **Discard** drops them with the window (the open file, the image editor and the design canvases), so a later quit does not ask about work nobody can see. A quit that has something to ask while no window is open opens the window first.
 - Terminals get SIGHUP together, then SIGKILL for those that stay. Main does not wait for that when a terminal runs without its daemon, so such a shell can outlive the app.
 
 **`aiden serve`.** `rust/apps/aiden-server/src/stopping.rs`. New commands and connections are refused first. Then chats (8 s), Bots (6 s), Aiden Remote (6 s) and the scheduler (7 s) stop side by side, then the commands already sent finish (1.5 s), then the socket, the hooks and usage data. Chats close their intake before anything else stops, give background subagents 3 s, and save each running answer as `application_shutdown`. Bots stop only once each running turn is saved as one to resume. A part that misses its deadline is named on stderr and left behind. A second SIGINT, SIGTERM or SIGHUP kills the running commands and exits with 130, and so does a stop that takes 13 s, because `aiden serve stop` sends SIGKILL after 15 s. Main has no deadlines here.

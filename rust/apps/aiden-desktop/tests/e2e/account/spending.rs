@@ -9,12 +9,14 @@ use aiden_bots::application_service::{AppBotAccessUpdate, UpdateBotAccessInput};
 use aiden_desktop::bots::runtime::DESKTOP_AUDIENCE_ID;
 use aiden_e2e::{AppHarness, E2E_ASSISTANT_RESPONSE, Options, ScriptedCall, ToolScenario};
 use aiden_fake_provider::FakeProvider;
+use aiden_feature_settings::SettingsHost as _;
 use aiden_json::{Object, Value, json};
 use aiden_limits::spending_core::ScopeKind;
 
 use super::account_sign_in::{choose, store};
 use super::bot_live_chat::outside_content::{ask, call, create_bot, open};
 use super::goal_loop_wiring::REVIEW_PROMPT;
+use super::helper_workspace::second_model::REVIEW as WATCHDOG_PROMPT;
 use super::subagent_custom_agent_background::{agent_md, write_and_approve_agent};
 
 const PROVIDER: &str = "openrouter";
@@ -179,6 +181,21 @@ fn a_goals_review_pauses_its_chat_with_a_key_and_never_with_an_account() {
                 .goal_for(&chat)
                 .is_some_and(|goal| goal.status == aiden_chat_orchestration::goal::GoalStatus::Done)
         });
+        assert_next_message(&mut app, sign_in);
+    }
+}
+
+#[test]
+fn a_second_models_review_pauses_its_chat_with_a_key_and_never_with_an_account() {
+    for sign_in in BOTH {
+        let mut app = launched(sign_in, WATCHDOG_PROMPT);
+        let verdict = r#"{"severity":"pass","scopeDrift":false,"findings":[]}"#;
+        app.provider.answer_tool_free_completions(WATCHDOG_PROMPT, verdict, None).expect("a reviewer");
+        app.with_app(|app| app.set_subagent_watchdog(Some(json!({ "enabled": true }))).expect("turn it on"));
+        let task = json!({ "role": "scout", "label": "Check the notes", "task": "Read the notes" });
+        ask_a_helper(&mut app, "Ask one scout.", task);
+        assert_eq!(listed(&app), 1.0, "{sign_in:?}");
+        assert_eq!(app.has_text_containing("The helper is done."), sign_in == SignIn::Account);
         assert_next_message(&mut app, sign_in);
     }
 }

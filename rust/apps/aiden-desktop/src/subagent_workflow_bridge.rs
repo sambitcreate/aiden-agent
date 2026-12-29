@@ -191,6 +191,10 @@ impl WorkflowSupervisorHooks for DesktopWorkflowHooks {
         self.scope.workspace_root.is_some()
     }
 
+    fn pending_user_guidance(&self) -> bool {
+        self.runtime.batches.guidance_waits(&self.scope.generation_id)
+    }
+
     fn on_workflow_resume_claimed(&self, workflow_id: &str) {
         self.runtime.workflow_resume_claimed(workflow_id);
     }

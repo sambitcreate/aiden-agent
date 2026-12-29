@@ -12,6 +12,7 @@ mod serve_parity {
     pub mod bot {
         pub mod access;
         pub mod access_files;
+        pub mod connections;
         pub mod cut_short;
         pub mod erase;
         pub mod held_elsewhere;

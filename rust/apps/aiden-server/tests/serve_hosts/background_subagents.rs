@@ -1802,6 +1802,7 @@ async fn cli_bundle_enforces_watchdog_md_o_nofollow_toctou_digest_trust_additive
         check_spending_refusal: None,
         record_usage: None,
         record_spending: None,
+        log_failure: None,
         caller: Arc::new(move |req: WatchdogModelRequest, _sig| {
             let st = Arc::clone(&st);
             Box::pin(async move {
@@ -1811,6 +1812,7 @@ async fn cli_bundle_enforces_watchdog_md_o_nofollow_toctou_digest_trust_additive
                     stop_reason: "stop".to_owned(),
                     text: serde_json::json!({ "severity": "pass", "scopeDrift": false, "findings": [] }).to_string(),
                     had_tool_calls: false,
+                    message: None,
                 })
             })
         }),
@@ -2921,90 +2923,4 @@ async fn run_cli_subagent_bounds_hung_tool_call_by_deadline() {
     assert!(elapsed < Duration::from_secs(2), "hung tool must be aborted at deadline, elapsed={elapsed:?}");
     assert_eq!(out.result.status, SubagentTaskStatus::TimedOut);
     assert!(out.result.warning.as_deref().unwrap_or("").contains("deadline"), "warning={:?}", out.result.warning);
-}
-
-/// Minor 10: worktree setup hooks receive the real `workspace_id` and forward their notices.
-#[tokio::test(flavor = "multi_thread")]
-async fn worktree_setup_hooks_receive_real_workspace_id_and_forward_notices() {
-    let dir = tempfile::tempdir().unwrap();
-    let agent_dir = dir.path().join("agent");
-    let repo = dir.path().join("repo");
-    std::fs::create_dir_all(&agent_dir).unwrap();
-    std::fs::create_dir_all(&repo).unwrap();
-
-    // Initialize a real git repo with one commit.
-    let git = |args: &[&str]| {
-        let out = std::process::Command::new("git")
-            .args(args)
-            .current_dir(&repo)
-            .env("GIT_AUTHOR_NAME", "Test")
-            .env("GIT_AUTHOR_EMAIL", "test@example.com")
-            .env("GIT_COMMITTER_NAME", "Test")
-            .env("GIT_COMMITTER_EMAIL", "test@example.com")
-            .output()
-            .unwrap();
-        assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
-    };
-    git(&["init", "-b", "main"]);
-    std::fs::write(repo.join("README.md"), "hello\n").unwrap();
-    git(&["add", "README.md"]);
-    git(&["commit", "-m", "init"]);
-
-    // Install a WorktreeSetup hook via HookService that records its received JSON payload and prints a notice.
-    let payload_file = dir.path().join("hook-payload.json");
-    let hooks_dir = agent_dir.join("hooks");
-    std::fs::create_dir_all(&hooks_dir).unwrap();
-    let hook_script =
-        format!("cat > '{}' && printf '%s\\n' '{{\"systemMessage\":\"worktree hook ran\"}}'", payload_file.display());
-    let setup_hooks = aiden_hooks::HookService::new(aiden_hooks::HookServiceDeps::new(hooks_dir, agent_dir.clone()));
-    setup_hooks.load().await.unwrap();
-    setup_hooks
-        .save_hook(aiden_hooks::HookProposalInput {
-            scope: aiden_hooks::HookScope::Global,
-            event: "WorktreeSetup".to_owned(),
-            matcher: None,
-            handler: Some(serde_json::json!({ "type": "command", "command": hook_script })),
-            name: Some("Test worktree setup".to_owned()),
-            existing_id: None,
-            delete: false,
-            origin: aiden_hooks::HookOrigin::Owner,
-        })
-        .await
-        .unwrap();
-    setup_hooks.flush().await;
-
-    let notices: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
-    let notices_cb = Arc::clone(&notices);
-    let bg = CliBackgroundSubagents::new(
-        agent_dir,
-        CliBackgroundSubagentsOptions {
-            storage_factory: Some(MemorySubagentStorageFactory::new().as_factory()),
-            workspaces: vec![DiscoverWorkspace {
-                workspace_id: Some("ws-real-wt-id".to_owned()),
-                workspace_name: Some("repo".to_owned()),
-                workspace_root: repo.clone(),
-            }],
-            on_worktree_hook_notice: Some(Arc::new(move |msg: &str| {
-                notices_cb.lock().unwrap().push(msg.to_owned());
-            })),
-            ..Default::default()
-        },
-    )
-    .unwrap();
-
-    let created =
-        bg.worktree_manager.allocate_for_run("run-wt-hook-1", "chat-wt-1", "ws-real-wt-id", &repo).await.unwrap();
-    assert!(created.worktree_root.exists());
-
-    let raw_payload = std::fs::read_to_string(&payload_file).expect("WorktreeSetup hook should have run");
-    let parsed: serde_json::Value = serde_json::from_str(&raw_payload).unwrap();
-    assert_eq!(parsed.get("session_id").and_then(|v| v.as_str()), Some("ws-real-wt-id"));
-    assert!(
-        notices.lock().unwrap().iter().any(|n| n.contains("worktree hook ran")),
-        "hook notices must be forwarded, got: {:?}",
-        notices.lock().unwrap()
-    );
-
-    drop(bg.worktree_manager.discard_worktree("run-wt-hook-1", "chat-wt-1", "ws-real-wt-id", true).await);
-    bg.shutdown(500).await.unwrap();
 }

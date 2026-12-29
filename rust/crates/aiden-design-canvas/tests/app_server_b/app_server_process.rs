@@ -13,7 +13,7 @@ use aiden_design_canvas::app_server_b::canvas_config::{
 use aiden_design_canvas::app_server_b::launch_support::{
     ActionActor, ConsentService, DESIGN_APP_CONSENT_TIMEOUT_MS, DesignAppAttachDeps, DesignAppConsent,
     DesignAppConsentAnswer, DesignAppConsentOwner, DesignAppsSnapshot, DesignWorkspace, FileDesignAppRecords,
-    JobSockets, RealDesignAppAttach, TokioTimerDriver, UnsubscribeFn, WorkspaceMutationGate, WorkspacePermission,
+    JobSockets, RealDesignAppAttach, TokioTimerDriver, UnsubscribeFn, WorkspacePermission,
 };
 use aiden_design_canvas::app_server_b::real_runtime::{
     ChooseAppPortInput, DesignAppJobs, DesignJobState, DetectWebAppOptions, RealBackgroundJobs,
@@ -353,7 +353,7 @@ impl Harness {
                     }
                 })
             }),
-            gate: WorkspaceMutationGate::new(),
+            gate: Arc::new(super::mutation_gate::WorkspaceMutationGate::new()),
             recovery_ready: Arc::new(|| Box::pin(async { true })),
             launch_env: Arc::new(move || (btree_env.clone(), Vec::new())),
             report: Arc::new(move |ev| reports_ref.lock().unwrap().push(ev)),

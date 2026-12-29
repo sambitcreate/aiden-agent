@@ -43,6 +43,7 @@ use crate::wire::{
     SubagentRunState, SubagentTranscriptUpdateV1,
 };
 
+mod guidance;
 mod stage_child;
 pub use stage_child::{SupervisorStageAgent, SupervisorStageBinding, SupervisorStageRun, SupervisorStageUsage};
 
@@ -976,7 +977,12 @@ pub trait SupervisorHooks: Send + Sync {
         Box::pin(async { Err("Background subagent execution is unavailable in this supervisor.".to_owned()) })
     }
 
-    fn manage_action<'a>(&'a self, _action: SubagentManagementToolAction) -> BoxFuture<'a, Result<String, String>> {
+    /// TS `manageAction(action, signal)`: `signal` ends the reply that asked.
+    fn manage_action<'a>(
+        &'a self,
+        _action: SubagentManagementToolAction,
+        _signal: Option<CancellationToken>,
+    ) -> BoxFuture<'a, Result<String, String>> {
         Box::pin(async { Err("Subagent management actions are unavailable in this supervisor.".to_owned()) })
     }
 
@@ -988,6 +994,7 @@ pub trait SupervisorHooks: Send + Sync {
         _identity: &SubagentRunIdentity,
         _task: &SubagentTaskRequest,
         _authority: &SubagentAuthorityV2,
+        _model: &ResolvedSupervisorChildModel,
     ) -> Option<crate::acceptance::SupervisorWatchdogController> {
         None
     }
@@ -1316,35 +1323,6 @@ impl SubagentSupervisor {
         self
     }
 
-    pub fn observe_pending_user_guidance(&self, f: Arc<dyn Fn() -> bool + Send + Sync>) {
-        *self.pending_guidance_fn.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(f);
-    }
-
-    fn has_pending_user_guidance(&self) -> bool {
-        let cb = self.pending_guidance_fn.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone();
-        cb.is_some_and(|f| f())
-    }
-
-    /// Stops all currently live (running + queued) children for user guidance while allowing the
-    /// parent supervisor call to return normally. Returns the number of live children signalled.
-    pub async fn stop_live_children_for_guidance(&self) -> usize {
-        let runs: Vec<ActiveRunHandle> = self.active_runs.lock().await.values().cloned().collect();
-        let mut count = 0usize;
-        for h in runs {
-            if h.detached.load(Ordering::Acquire) {
-                continue;
-            }
-            if !h.guidance_stopped.swap(true, Ordering::AcqRel) {
-                h.stop_flag.store(true, Ordering::Release);
-                *h.cancel_reason.lock().unwrap_or_else(std::sync::PoisonError::into_inner) =
-                    Some(GUIDANCE_STOP_WARNING.to_owned());
-                h.signal.cancel();
-                count += 1;
-            }
-        }
-        count
-    }
-
     /// Flushes projector/run snapshots and optionally helper transcript saves.
     pub async fn flush(&self, options: Option<SupervisorFlushOptions>) {
         if let Some(ref proj) = self.config.projector {
@@ -1529,11 +1507,6 @@ impl SubagentSupervisor {
         }
     }
 
-    /// Manages background/control actions (`status`, `wait`, `stop`, `steer`, `retry`, `resume`, `detach`).
-    pub async fn manage(&self, action: SubagentManagementToolAction) -> Result<String, String> {
-        self.hooks.manage_action(action).await
-    }
-
     /// TS `execute(input)`'s parse options: Bot replies never get structured output, acceptance
     /// gates, custom agents or fork mode, whatever the caller allows.
     pub fn request_parse_options(
@@ -1615,10 +1588,15 @@ impl SubagentSupervisor {
             } else {
                 request.execution.unwrap_or(self.config.default_execution)
             };
-            if effective_execution == SubagentExecutionModeV2::Background {
-                if request.context == SubagentContextModeV2::Fork {
-                    return Err("Background subagents require a fresh context.".to_owned());
-                }
+            let is_background = effective_execution == SubagentExecutionModeV2::Background;
+            if is_background && request.context == SubagentContextModeV2::Fork {
+                return Err("Background subagents require a fresh context.".to_owned());
+            }
+            // Pending user guidance starts nothing, in either mode, and spends no launch budget.
+            if !is_nested && self.has_pending_user_guidance() {
+                return Ok(self.guided_away(&request.tasks));
+            }
+            if is_background {
                 return self.hooks.launch_background_batch(request).await;
             }
 
@@ -1635,28 +1613,6 @@ impl SubagentSupervisor {
                     self.config.policy.reply_clock.mark_limit_reached();
                     return Ok(BOT_SUBAGENT_LIMIT_REACHED_RESULT.to_owned());
                 }
-            }
-
-            // Check pending user guidance before spending any launch budget.
-            if !is_nested && self.has_pending_user_guidance() {
-                let results: Vec<SubagentTaskResult> = request
-                    .tasks
-                    .iter()
-                    .map(|t| {
-                        make_sup_result(
-                            t,
-                            SubagentTaskStatus::Interrupted,
-                            String::new(),
-                            Some(GUIDANCE_STOP_WARNING.to_owned()),
-                        )
-                    })
-                    .collect();
-                return Ok(format_supervisor_results(
-                    &results,
-                    &self.config.provider_id,
-                    &self.config.model_id,
-                    &self.config.thinking_level,
-                ));
             }
 
             // Check shared tree budget ceiling (only a user-renewed single follow-up may continue).
@@ -2374,6 +2330,12 @@ impl SubagentSupervisor {
                 }
             }
 
+            // The person may have written while the batch was being prepared: a steer before the runs
+            // were registered found nothing to stop.
+            if !is_nested && self.has_pending_user_guidance() {
+                self.stop_live_children_for_guidance().await;
+            }
+
             // Wire parent_signal -> batch_signal propagation.
             let parent_cancel_watcher = parent_signal.as_ref().map(|psig| {
                 let ps = psig.clone();
@@ -2549,15 +2511,14 @@ impl SubagentSupervisor {
                 let workspace_id_c = self.config.workspace_id.clone();
                 let tree_pause_c = Arc::clone(&tree_pause);
                 // TS `createWatchdogController(...)` per prepared depth-1 run (never Bots).
-                let watchdog_ctrl = if self.time_limit == SubagentTimeLimit::Bot {
-                    None
-                } else {
-                    slot.prep
-                        .authority
-                        .as_ref()
-                        .filter(|a| a.depth == 1)
-                        .and_then(|a| self.hooks.create_watchdog_controller(&slot.identity, &slot.task, a))
-                };
+                let watchdog_ctrl =
+                    if self.time_limit == SubagentTimeLimit::Bot {
+                        None
+                    } else {
+                        slot.prep.authority.as_ref().filter(|a| a.depth == 1).and_then(|a| {
+                            self.hooks.create_watchdog_controller(&slot.identity, &slot.task, a, &slot.model)
+                        })
+                    };
                 // TS `acceptanceAttestationRequired` (top-level foreground runs; never Bots).
                 let acceptance_attestation_required = !accept_bot
                     && slot.prep.authority.as_ref().is_some_and(|authority| {

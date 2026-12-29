@@ -9,6 +9,8 @@
 mod accessibility;
 #[path = "account/sign_in.rs"]
 mod account_sign_in;
+#[path = "account/spending.rs"]
+mod account_spending;
 mod acp_chat;
 mod agent_flows;
 mod agent_slider_settings;
@@ -93,6 +95,7 @@ mod git_visual_snaps;
 mod github_and_check_backs;
 mod goal_loop_wiring;
 mod guided_setup;
+mod helper_workspace;
 mod hooks_and_goals;
 mod inbox_sidebar;
 mod inline_visuals;
@@ -103,6 +106,7 @@ mod keyboard_shortcuts_dialog;
 mod launch_env;
 mod linux_window_controls;
 mod lmstudio_chat_attachments;
+mod managed_worktree;
 mod managed_worktree_delete_restore;
 mod mcp_credential_cleanup;
 mod mcp_dependents;
@@ -133,10 +137,14 @@ mod quitting;
 mod read_aloud;
 mod read_marks_and_ui_errors;
 mod remote_access_lifecycle;
+#[path = "remote/chat_deletion.rs"]
+mod remote_chat_deletion;
 mod remote_connection_popover;
 mod remote_desktop_host_feed;
 mod remote_desktop_workspace;
 mod remote_keep_awake;
+#[path = "remote/person_turns.rs"]
+mod remote_person_turns;
 #[path = "remote/phone/features.rs"]
 mod remote_phone_features;
 #[path = "remote/phone/forks.rs"]
@@ -362,7 +370,6 @@ mod review_links;
 mod settings_model_picker;
 mod shell_regions;
 mod slash_commands;
-mod spending_sign_ins;
 mod studio_foundation;
 mod subagent_custom_agent_background;
 mod subagent_custom_agent_tools;
@@ -370,7 +377,6 @@ mod subagent_escalation;
 mod subagent_model_selection;
 mod subagent_nested_delegation;
 mod subagent_outbound_approval;
-mod subagent_safe_ids;
 mod subagent_turn_audience;
 mod subagent_usage_limits;
 mod switch_to_auto;

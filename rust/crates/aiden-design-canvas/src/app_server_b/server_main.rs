@@ -20,18 +20,17 @@ use super::canvas_config::{
     configured_roots, parse_attach_url,
 };
 use super::launch_support::{
-    ActionActor, AttachCheck, AttachConsentCard, AttachRecheck, BoxFuture, CancelToken, ConsentCard,
+    ActionActor, AppMutationGate, AttachCheck, AttachConsentCard, AttachRecheck, BoxFuture, CancelToken, ConsentCard,
     ConsentPackageEntry, ConsentRequestInput, ConsentScriptEntry, ConsentService, DesignAppAttachDeps,
     DesignAppConsentOwner, DesignAppConsentResult, DesignAppLogs, DesignAppRecords, DesignAppRunningScan,
     DesignAppScaffoldResult, DesignAppsSnapshot, DesignMockState, DesignWorkspace, GateAdmission, InstallDecision,
     InstallRecordLike, InstallRecordState, JobSockets, LaunchConsentCard, LaunchDirs, LaunchPlanOptions,
     LaunchSurfaceOutcome, LaunchSurfaceProblem, LaunchSurfaceRead, NeedsInstallInput, OwnedRebindInput,
     OwnedRecheckInput, RebindResult, ScaffoldConsentCard, ScaffoldPlacement, ScanRunningServersResult, SocketAddress,
-    TimerDriver, WorkspaceMutationGate, WorkspacePermission, attach_consent_key, attach_origins,
-    attach_problem_to_design_app_problem, blank_design_app_status, deepest_root, exposed_sockets,
-    install_only_added_lockfile, is_address_in_use, is_desktop_owner, is_ipv4_loopback, last_lines, launch_environment,
-    launch_plan, missing_module_hint, mock_package_manager_info, needs_install, race_cancel, ready_port,
-    scaffold_consent_key,
+    TimerDriver, WorkspacePermission, attach_consent_key, attach_origins, attach_problem_to_design_app_problem,
+    blank_design_app_status, deepest_root, exposed_sockets, install_only_added_lockfile, is_address_in_use,
+    is_desktop_owner, is_ipv4_loopback, last_lines, launch_environment, launch_plan, missing_module_hint,
+    mock_package_manager_info, needs_install, race_cancel, ready_port, scaffold_consent_key,
 };
 use super::mock_app::{MockDesignMd, MockDesignMdStarterReason, MockWriteFailureStep, MockWriteResult, mock_files};
 use super::mock_app_core::{DesignMockKind, DesignMockOffer, MockConfigFile, MockFolderState, mock_offer};
@@ -431,7 +430,7 @@ pub struct DesignAppServersDeps {
     /// Workspace lookup.
     pub workspace: WorkspaceLookupFn,
     /// Workspace mutation gate.
-    pub gate: WorkspaceMutationGate,
+    pub gate: Arc<dyn AppMutationGate>,
     /// Recovery completion check.
     pub recovery_ready: RecoveryReadyFn,
     /// Base environment + provider key names.

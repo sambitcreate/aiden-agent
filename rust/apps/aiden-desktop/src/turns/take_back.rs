@@ -259,10 +259,8 @@ impl App {
         if let Some(stream_id) = &live.stream_id {
             background.commands.send(AgentCommand::Cancel { stream_id: stream_id.clone(), owner: owner(), origin });
         }
-        let rt_handle = background.runtime.handle().clone();
         live.stopping = true;
         queue::pause_for_stop(self, &chat_id);
         self.composer_snap.stopping = true;
-        self.services.child_chats.on_lead_stopped(chat_id, &rt_handle);
     }
 }

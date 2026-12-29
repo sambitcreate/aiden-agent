@@ -2,6 +2,12 @@
 //! (1:1 port of `background-lifecycle-v2.ts`, `background-subagent-coordinator-v2.ts`,
 //! `background-subagent-runtime-core.ts`, and `background-subagent-notices.ts`).
 
+mod run_memory;
+
+pub use run_memory::{
+    BackgroundAcceptanceMemory, BackgroundOutputSchemaMemory, BackgroundRunMemory, MAX_RETAINED_OUTPUT_SCHEMAS,
+};
+
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::future::Future;
 use std::pin::Pin;
@@ -23,6 +29,8 @@ use crate::run_store_v2::{
 };
 use crate::safe_text::{collapse_subagent_text_to_single_line, sanitize_subagent_text};
 use crate::wire::{SubagentContextModeV2, SubagentExecutionModeV2, SubagentRunSnapshotV2, SubagentRunStateV2};
+
+mod quiet;
 
 pub const MAX_BACKGROUND_TASK_CHARS_V2: usize = 8_000;
 pub const MAX_SUBAGENT_NOTICE_REPORT_CHARS: usize = 8_000;
@@ -1994,7 +2002,8 @@ pub struct BackgroundSubagentNotices {
     lifecycle: Arc<BackgroundSubagentLifecycleV2>,
     poster: Arc<dyn NoticePoster>,
     pending_groups: Mutex<HashSet<(String, String)>>,
-    quiet_chats: Mutex<HashSet<String>>,
+    /// A Stop and the next message arrive on the caller's own thread, so this one is not awaited.
+    quiet_chats: std::sync::Mutex<HashSet<String>>,
     deleted_chats: Mutex<HashSet<String>>,
 }
 
@@ -2004,7 +2013,7 @@ impl BackgroundSubagentNotices {
             lifecycle,
             poster,
             pending_groups: Mutex::new(HashSet::new()),
-            quiet_chats: Mutex::new(HashSet::new()),
+            quiet_chats: std::sync::Mutex::default(),
             deleted_chats: Mutex::new(HashSet::new()),
         }
     }
@@ -2024,10 +2033,6 @@ impl BackgroundSubagentNotices {
         self.pending_groups.lock().await.len()
     }
 
-    pub async fn quiet_chat(&self, chat_id: &str) {
-        self.quiet_chats.lock().await.insert(chat_id.to_owned());
-    }
-
     /// TS `postEscalationNotice`: a background helper's `need_decision` posts an info notice to
     /// its parent chat (waking it unless the chat is quiet). `None` once the chat is deleted.
     pub async fn post_escalation_notice(
@@ -2039,7 +2044,7 @@ impl BackgroundSubagentNotices {
         if self.deleted_chats.lock().await.contains(chat_id) {
             return None;
         }
-        let wake = !self.quiet_chats.lock().await.contains(chat_id);
+        let wake = !self.is_quiet(chat_id);
         Some(
             self.poster
                 .post(SubagentNoticePayload {
@@ -2055,14 +2060,6 @@ impl BackgroundSubagentNotices {
                 })
                 .await,
         )
-    }
-
-    pub async fn resume_chat(&self, chat_id: &str) {
-        self.quiet_chats.lock().await.remove(chat_id);
-    }
-
-    pub async fn is_quiet(&self, chat_id: &str) -> bool {
-        self.quiet_chats.lock().await.contains(chat_id)
     }
 
     pub async fn chat_deleted(&self, chat_id: &str) {
@@ -2117,7 +2114,7 @@ impl BackgroundSubagentNotices {
             group_runs.iter().filter(|r| !r.snapshot.state.is_terminal()).cloned().collect();
 
         let all_stopped = delivered.iter().all(|r| r.snapshot.state == SubagentRunStateV2::Stopped);
-        let wake = force_wake.unwrap_or(!self.is_quiet(chat_id).await && !all_stopped);
+        let wake = force_wake.unwrap_or(!self.is_quiet(chat_id) && !all_stopped);
         let payload = build_subagent_notice_payload(chat_id, group_id, &delivered, &still_running, wake);
         let outcome = self.poster.post(payload).await;
         if outcome != NoticePostOutcome::Dropped {
@@ -2148,77 +2145,5 @@ impl BackgroundSubagentNotices {
             }
         }
         Ok(posted)
-    }
-}
-
-/// TS `MAX_RETAINED_OUTPUT_SCHEMAS`.
-pub const MAX_RETAINED_OUTPUT_SCHEMAS: usize = 128;
-
-#[derive(Clone)]
-struct RetainedOutputSchema {
-    run_id: String,
-    chat_id: String,
-    workspace_id: String,
-    schema: serde_json::Value,
-}
-
-/// TS `outputSchemasByRunId` + `rememberOutputSchema` / `getOutputSchemaForRun`: the in-memory
-/// output schemas of launched background runs (the run store keeps only digests), scoped to the
-/// launching chat and workspace and capped at [`MAX_RETAINED_OUTPUT_SCHEMAS`], oldest first. A
-/// restart forgets them, so retry/resume of a structured-output run then fails closed.
-#[derive(Default)]
-pub struct BackgroundOutputSchemaMemory {
-    entries: std::sync::Mutex<std::collections::VecDeque<RetainedOutputSchema>>,
-}
-
-impl BackgroundOutputSchemaMemory {
-    pub fn new() -> Self {
-        Self::default()
-    }
-
-    fn lock(&self) -> std::sync::MutexGuard<'_, std::collections::VecDeque<RetainedOutputSchema>> {
-        self.entries.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
-    }
-
-    /// TS `rememberOutputSchema` (re-remembering moves the run to the newest slot).
-    pub fn remember(&self, run_id: &str, chat_id: &str, workspace_id: &str, schema: serde_json::Value) {
-        let mut entries = self.lock();
-        entries.retain(|entry| entry.run_id != run_id);
-        entries.push_back(RetainedOutputSchema {
-            run_id: run_id.to_owned(),
-            chat_id: chat_id.to_owned(),
-            workspace_id: workspace_id.to_owned(),
-            schema,
-        });
-        while entries.len() > MAX_RETAINED_OUTPUT_SCHEMAS {
-            entries.pop_front();
-        }
-    }
-
-    /// TS `outputSchemasByRunId.delete(runId)` (a launch that failed).
-    pub fn forget(&self, run_id: &str) {
-        self.lock().retain(|entry| entry.run_id != run_id);
-    }
-
-    /// TS chat deletion: forgets every schema the chat launched.
-    pub fn forget_chat(&self, chat_id: &str) {
-        self.lock().retain(|entry| entry.chat_id != chat_id);
-    }
-
-    /// TS workspace deletion: forgets every schema launched in the workspace.
-    pub fn forget_workspace(&self, workspace_id: &str) {
-        self.lock().retain(|entry| entry.workspace_id != workspace_id);
-    }
-
-    /// TS `getOutputSchemaForRun(runId, { chatId, workspaceId })`: only the launching chat and
-    /// workspace get the schema back.
-    pub fn get(&self, run_id: &str, chat_id: &str, workspace_id: &str) -> Option<serde_json::Value> {
-        if ![run_id, chat_id, workspace_id].iter().all(|id| crate::safe_text::is_safe_subagent_identifier(id)) {
-            return None;
-        }
-        self.lock()
-            .iter()
-            .find(|entry| entry.run_id == run_id && entry.chat_id == chat_id && entry.workspace_id == workspace_id)
-            .map(|entry| entry.schema.clone())
     }
 }

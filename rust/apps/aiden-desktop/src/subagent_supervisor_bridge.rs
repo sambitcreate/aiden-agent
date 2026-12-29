@@ -13,7 +13,7 @@ use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 use aiden_agent_core::AgentToolResult;
-use aiden_pi_ai::{AssistantMessageEvent, Content, Message, MessageContent, StopReason, Tool, UserMessage};
+use aiden_pi_ai::{AssistantMessageEvent, Content, Message, MessageContent, SimpleStreamOptions, Tool, UserMessage};
 use aiden_subagent_tools::child_harness::{SubagentChildHarness, SubagentChildHarnessSpec};
 use aiden_subagent_tools::file_mutation::workspace_write::{
     SubagentWorkspaceWriteApprovalBrokerV2, WorkspacePermission, WorkspaceWriteBeforeToolCallContext,
@@ -69,6 +69,8 @@ pub(super) mod background_host;
 mod lane_approval;
 #[path = "subagents_ui/stage_runs.rs"]
 pub(super) mod stage_runs;
+#[path = "subagents_ui/watchdog_review.rs"]
+mod watchdog_review;
 
 /// Supervisors are per parent generation (tree/launch budgets); keep the most recent ones.
 const MAX_LIVE_SUPERVISORS: usize = 32;
@@ -194,12 +196,12 @@ impl aiden_agent_core::StreamFn for DesktopChildStream {
         let tools: Vec<Tool> = aiden_pi_ai::transcript::current_tools(&request.messages);
         let messages: Vec<Message> =
             request.messages.into_iter().filter(|message| !matches!(message, Message::System(_))).collect();
-        let (mut stream, abort) = crate::subagent_inference::stream_helper_call_for_chat(
+        let (mut stream, abort) = crate::subagent_inference::stream_helper_call(
             &pi,
             Some(&self.chat_id),
             &self.provider_id,
             &self.model_id,
-            request.reasoning.as_deref(),
+            &SimpleStreamOptions { reasoning: request.reasoning.clone(), ..SimpleStreamOptions::default() },
             system_prompt,
             messages,
             tools,
@@ -594,7 +596,7 @@ impl DesktopSupervisorHooks {
             // TS `preGrantedRunGrant: entry.runGrants.writeRunGrant` (background launches).
             let pre_granted =
                 self.write_grants.lock().unwrap_or_else(PoisonError::into_inner).get(&input.identity.run_id).cloned();
-            if let Ok(broker) = tools.create_workspace_write_broker_with_grant(
+            match tools.create_workspace_write_broker_with_grant(
                 &grant,
                 child_id.clone(),
                 label.clone(),
@@ -605,7 +607,8 @@ impl DesktopSupervisorHooks {
                 Some(signal.clone()),
                 pre_granted,
             ) {
-                write_broker = Some(broker);
+                Ok(broker) => write_broker = Some(broker),
+                Err(error) => eprintln!("aiden: subagents: A helper works without file changes: {error}"),
             }
         }
 
@@ -641,17 +644,20 @@ impl DesktopSupervisorHooks {
                     None => None,
                 }
             };
-            if let Ok(broker) = tools.create_shell_broker_with_grant(
-                &grant,
-                child_id.clone(),
-                label.clone(),
-                role,
-                ws.clone(),
-                lower(ws.permission, self.parent_permission),
-                approval,
-                Some(signal.clone()),
-                shared_grant,
-            ) {
+            if let Ok(broker) = tools
+                .create_shell_broker_with_grant(
+                    &grant,
+                    child_id.clone(),
+                    label.clone(),
+                    role,
+                    ws.clone(),
+                    lower(ws.permission, self.parent_permission),
+                    approval,
+                    Some(signal.clone()),
+                    shared_grant,
+                )
+                .inspect_err(|error| eprintln!("aiden: subagents: A helper works without a shell: {error}"))
+            {
                 let broker = Arc::new(broker);
                 let sig = signal.clone();
                 let b = Arc::clone(&broker);
@@ -867,82 +873,6 @@ enum BrokerShutdown {
     Mcp(Arc<SubagentMcpMutationBrokerV2>),
 }
 
-/// `WatchdogModelCaller` over the desktop model runtime: a tool-free, single-turn call.
-fn pi_watchdog_caller(
-    runtime: Arc<DesktopSubagentRuntime>,
-) -> aiden_subagent_tools::watchdog::runner::WatchdogModelCaller {
-    use aiden_subagent_tools::watchdog::runner::WatchdogModelResponse;
-    Arc::new(move |req, signal| {
-        let runtime = Arc::clone(&runtime);
-        Box::pin(async move {
-            let pi = runtime.pi_runtime.get().ok_or("Model runtime is not ready.")?;
-            let messages = vec![Message::User(UserMessage {
-                content: MessageContent::Text(req.user_prompt),
-                timestamp: runtime.subagent_tools.now_ms() as f64,
-            })];
-            // TS wraps the Watchdog's stream with the same inference isolation.
-            let (mut stream, abort) = crate::subagent_inference::stream_helper_call(
-                &pi,
-                &req.provider_id,
-                &req.model_id,
-                None,
-                req.system_prompt,
-                messages,
-                Vec::new(),
-            )?;
-            let reader = tokio::task::spawn_blocking(move || {
-                let mut last: Option<(aiden_pi_ai::AssistantMessage, StopReason)> = None;
-                let poll = std::time::Duration::from_millis(25);
-                loop {
-                    if signal.is_cancelled() {
-                        abort.abort();
-                        break;
-                    }
-                    let ev = match stream.next_event_timeout(poll) {
-                        Ok(Some(ev)) => ev,
-                        Ok(None) | Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
-                        Err(std::sync::mpsc::RecvTimeoutError::Timeout) => continue,
-                    };
-                    match ev {
-                        AssistantMessageEvent::Done { reason, message } => last = Some((message, reason)),
-                        AssistantMessageEvent::Error { reason, error } => last = Some((error, reason)),
-                        _ => {}
-                    }
-                }
-                last
-            });
-            let Some((msg, stop)) = reader.await.map_err(|e| e.to_string())? else {
-                return Ok(WatchdogModelResponse {
-                    observed_model: None,
-                    stop_reason: "aborted".to_owned(),
-                    text: String::new(),
-                    had_tool_calls: false,
-                });
-            };
-            let text = msg
-                .content
-                .iter()
-                .filter_map(|c| if let Content::Text(t) = c { Some(t.text.as_str()) } else { None })
-                .collect::<Vec<_>>()
-                .join("");
-            let had_tool_calls = msg.content.iter().any(|c| matches!(c, Content::ToolCall(_)));
-            let stop_reason = match stop {
-                StopReason::Error => "error",
-                StopReason::Aborted => "aborted",
-                StopReason::Length => "length",
-                StopReason::ToolUse => "toolUse",
-                _ => "stop",
-            };
-            Ok(WatchdogModelResponse {
-                observed_model: msg.response_model.clone().or_else(|| Some(msg.model.clone())),
-                stop_reason: stop_reason.to_owned(),
-                text,
-                had_tool_calls,
-            })
-        })
-    })
-}
-
 impl DesktopSupervisorHooks {
     /// TS `createForegroundSubagentPersistenceV2({ acceptanceGatesEnabled,
     /// acceptanceReviewerAvailable })` `acceptancePolicyDigests`: the desktop installs the
@@ -1105,66 +1035,6 @@ impl aiden_subagents::acceptance::SubagentAcceptanceReviewerRunnerV2 for Desktop
     }
 }
 
-impl DesktopSupervisorHooks {
-    /// TS `createWatchdogController({ ... })` for one prepared depth-1 run: built before the
-    /// child starts so mid-run checks, the boundary review and a detach share one controller.
-    pub(crate) fn prepared_watchdog_controller(
-        &self,
-        task: &SubagentTaskRequest,
-        authority: &SubagentAuthorityV2,
-    ) -> Option<Arc<aiden_subagent_tools::watchdog::runner::SubagentWatchdogController>> {
-        use aiden_subagent_tools::watchdog::runner::{RunSubagentWatchdogCallInput, run_subagent_watchdog_call};
-        let tools = &self.runtime.subagent_tools;
-        // TS: `createWatchdogController` only for depth-1, non-Bot runs with a workspace; the
-        // canonical workspace root (never a child worktree) resolves approved WATCHDOG.md.
-        let root = self.workspace_root.clone()?;
-        if authority.depth != 1 {
-            return None;
-        }
-        let config = tools.effective_watchdog_config();
-        let (turn_provider, turn_model) = {
-            let (_, p, m) = self.runtime.turn_context(&self.chat_id);
-            (p, m)
-        };
-        let (provider_id, model_id) = match config.model.as_deref().and_then(|m| m.split_once('/')) {
-            Some((p, m)) if !p.is_empty() && !m.is_empty() => (p.to_owned(), m.to_owned()),
-            _ => (turn_provider, turn_model),
-        };
-        let thinking = config.effort.clone().or_else(|| Some(authority.thinking_level.clone()));
-        let caller = pi_watchdog_caller(Arc::clone(&self.runtime));
-        let role = task.role.as_str().to_owned();
-        let label = task.label.clone();
-        let child_task = task.task.clone();
-        let invoke: aiden_subagent_tools::watchdog::runner::WatchdogInvokeFn =
-            Arc::new(move |trigger, changed_files, lsp, recent_work, tool_events, guidance, signal| {
-                let input = RunSubagentWatchdogCallInput {
-                    provider_id: provider_id.clone(),
-                    model_id: model_id.clone(),
-                    thinking_level: thinking.clone(),
-                    trigger,
-                    child_role: role.clone(),
-                    child_label: label.clone(),
-                    child_task: child_task.clone(),
-                    changed_files,
-                    lsp_diagnostics: lsp,
-                    recent_work,
-                    recent_tool_events: tool_events,
-                    trusted_watchdog_guidance: guidance.map(|g| g.content),
-                    verify_response_model: false,
-                    model_aliases: HashMap::new(),
-                    check_spending_refusal: None,
-                    record_usage: None,
-                    record_spending: None,
-                    caller: Arc::clone(&caller),
-                    signal,
-                    timeout_ms: None,
-                };
-                Box::pin(run_subagent_watchdog_call(input))
-            });
-        Some(Arc::new(tools.create_watchdog_controller(root, true, invoke)))
-    }
-}
-
 impl SupervisorHooks for DesktopSupervisorHooks {
     /// TS llm-client `loadPersistedChatForFork`: the chat's saved conversation, only on the V2
     /// run store and only while the chat still belongs to this workspace.
@@ -1232,11 +1102,12 @@ impl SupervisorHooks for DesktopSupervisorHooks {
 
     fn create_watchdog_controller(
         &self,
-        _identity: &aiden_subagents::supervisor::SubagentRunIdentity,
+        identity: &aiden_subagents::supervisor::SubagentRunIdentity,
         task: &SubagentTaskRequest,
         authority: &SubagentAuthorityV2,
+        model: &aiden_subagents::supervisor::ResolvedSupervisorChildModel,
     ) -> Option<aiden_subagents::acceptance::SupervisorWatchdogController> {
-        self.prepared_watchdog_controller(task, authority)
+        self.prepared_watchdog_controller(identity, task, authority, model)
             .map(aiden_subagent_tools::watchdog::runner::supervisor_watchdog_controller)
     }
 
@@ -1724,10 +1595,11 @@ impl SupervisorHooks for DesktopSupervisorHooks {
     fn manage_action<'a>(
         &'a self,
         action: aiden_subagents::contracts::SubagentManagementToolAction,
+        signal: Option<CancellationToken>,
     ) -> BoxFuture<'a, Result<String, String>> {
         Box::pin(async move {
             let host = background_host::host_for(&self.runtime);
-            host.manage(self, action).await
+            host.manage(self, action, signal).await
         })
     }
 }
@@ -2175,9 +2047,12 @@ fn generation_foreground_persistence(
                 let Some(runtime) = runtime.upgrade() else {
                     return Ok(None);
                 };
-                Ok(runtime.subagent_tools.resolve_workspace_record(&workspace_id, root.as_deref()).map(|ws| {
-                    aiden_subagent_tools::file_mutation::workspace_write::subagent_workspace_revision_v2(&ws)
-                }))
+                let tools = &runtime.subagent_tools;
+                let Some(ws) = tools.resolve_workspace_record(&workspace_id, root.as_deref()) else {
+                    return Ok(None);
+                };
+                tools.validate_workspace(&ws.id, ws.folder_path.as_deref()).await?;
+                Ok(Some(aiden_subagent_tools::file_mutation::workspace_write::subagent_workspace_revision_v2(&ws)))
             })
         })
     });
@@ -2194,6 +2069,14 @@ fn supervisors() -> &'static SupervisorRegistry {
     SUPERVISORS.get_or_init(|| Mutex::new(Vec::new()))
 }
 
+/// One `subagent` call: its input, the signal that stops it, and whether the person's message
+/// renewed the reply's helper budget for it.
+pub(super) struct SupervisedCall<'a> {
+    pub params: &'a aiden_json::Value,
+    pub parent_signal: Option<CancellationToken>,
+    pub renewed: bool,
+}
+
 /// Executes a parsed `subagent` task batch (foreground or background) through the generation's
 /// [`SubagentSupervisor`]. Returns the TS-formatted tool result text.
 pub(super) async fn execute_supervised(
@@ -2202,9 +2085,9 @@ pub(super) async fn execute_supervised(
     workspace_id: &str,
     workspace_root: Option<std::path::PathBuf>,
     generation_id: &str,
-    params: &aiden_json::Value,
-    parent_signal: Option<CancellationToken>,
+    call: SupervisedCall<'_>,
 ) -> Result<String, String> {
+    let SupervisedCall { params, parent_signal, renewed } = call;
     // TS `subagent` tool: management actions go to `SubagentSupervisor.manage` (the background
     // bridge), never through the task-batch parser.
     if matches!(
@@ -2213,7 +2096,7 @@ pub(super) async fn execute_supervised(
     ) {
         let action = aiden_subagents::contracts::parse_subagent_management_tool_action(&to_sj(params))?;
         let supervisor = generation_supervisor(runtime, chat_id, workspace_id, workspace_root, generation_id);
-        return supervisor.manage(action).await;
+        return supervisor.manage(action, parent_signal).await;
     }
     let request = parse_subagent_tool_request(
         &to_sj(params),
@@ -2230,7 +2113,7 @@ pub(super) async fn execute_supervised(
         },
     )?;
     let supervisor = generation_supervisor(runtime, chat_id, workspace_id, workspace_root, generation_id);
-    let result = supervisor.execute_with_options(request, parent_signal, false, None).await;
+    let result = supervisor.execute_with_options(request, parent_signal, renewed, None).await;
     supervisor
         .flush(Some(aiden_subagents::supervisor::SupervisorFlushOptions {
             skip_transcripts: true,
@@ -2268,12 +2151,28 @@ pub(super) fn generation_supervisor(
             SubagentExecutionModeV2::Foreground,
             runtime.turn_context(chat_id),
         );
+        // `subagentSupervisor?.observePendingUserGuidance(...)`: asked for each launch, so a run that
+        // ended holds nothing.
+        let (guided, run) = (Arc::downgrade(runtime), generation_id.to_owned());
+        s.observe_pending_user_guidance(Arc::new(move || {
+            guided.upgrade().is_some_and(|runtime| runtime.batches.guidance_waits(&run))
+        }));
         list.push((key, Arc::clone(&s)));
         if list.len() > MAX_LIVE_SUPERVISORS {
             list.remove(0);
         }
         s
     }
+}
+
+/// The supervisor of `generation_id`, if that run has started any helper.
+pub(super) fn live_supervisor(
+    runtime: &DesktopSubagentRuntime,
+    generation_id: &str,
+) -> Option<Arc<SubagentSupervisor>> {
+    let (app, run) = (format!("{:p}\0", std::ptr::from_ref(runtime)), format!("\0{generation_id}"));
+    let list = supervisors().lock().unwrap_or_else(PoisonError::into_inner);
+    list.iter().find(|(key, _)| key.starts_with(&app) && key.ends_with(&run)).map(|(_, found)| Arc::clone(found))
 }
 
 /// Quit: lets go of this app's supervisors and their run records, which hold its services.
@@ -2417,92 +2316,5 @@ pub(super) async fn stop_supervised_run(run_id: &str) -> bool {
 }
 
 #[cfg(test)]
-mod tests {
-    use std::sync::{Arc, Mutex};
-
-    use aiden_subagents::transcript_store::{
-        SubagentObservedEvent, SubagentTranscriptFinishStatus, SubagentTranscriptRecorder,
-        SubagentTranscriptRecorderOptions, SubagentTranscriptSink,
-    };
-    use aiden_subagents::wire::{SubagentTranscriptUpdateV1, SubagentTranscriptV1};
-    use futures_util::future::BoxFuture;
-
-    use super::to_aj;
-
-    /// Saves only what the helper chat reader accepts (`parseSubagentTranscript`), as the desktop
-    /// sink does.
-    #[derive(Default)]
-    struct StrictSink {
-        saves: Mutex<Vec<bool>>,
-    }
-
-    impl SubagentTranscriptSink for StrictSink {
-        fn persist<'a>(
-            &'a self,
-            transcript: SubagentTranscriptV1,
-            _is_final: bool,
-        ) -> BoxFuture<'a, Result<(), String>> {
-            Box::pin(async move {
-                let wire = serde_json::to_value(&transcript).map_err(|e| e.to_string())?;
-                let ok = aiden_transcript_core::subagent_transcript::parse_subagent_transcript(&to_aj(&wire)).is_some();
-                self.saves.lock().unwrap_or_else(std::sync::PoisonError::into_inner).push(ok);
-                if ok { Ok(()) } else { Err("The helper transcript could not be saved.".to_owned()) }
-            })
-        }
-
-        fn publish(&self, _update: SubagentTranscriptUpdateV1) {}
-    }
-
-    /// A helper that thinks, calls a tool that is still running, and later finishes it records a
-    /// transcript the helper chat can read at every save.
-    #[tokio::test]
-    async fn recorded_thinking_and_tool_steps_are_readable_by_the_helper_chat() {
-        let sink = Arc::new(StrictSink::default());
-        let clock = Arc::new(std::sync::atomic::AtomicI64::new(1_000));
-        let mut opts = SubagentTranscriptRecorderOptions::new(
-            "run-strict",
-            "Read the notes.",
-            Arc::clone(&sink) as Arc<dyn SubagentTranscriptSink>,
-        );
-        let c = Arc::clone(&clock);
-        opts.now = Some(Arc::new(move || c.load(std::sync::atomic::Ordering::SeqCst)));
-        let recorder = SubagentTranscriptRecorder::new(opts);
-        let events = [
-            SubagentObservedEvent::MessageStart,
-            SubagentObservedEvent::ThinkingStart,
-            SubagentObservedEvent::ThinkingEnd,
-            SubagentObservedEvent::TextDelta("Asking first.".to_owned()),
-            SubagentObservedEvent::ToolCallStart { id: "provider-1".to_owned(), name: "contact_supervisor".to_owned() },
-            SubagentObservedEvent::MessageEnd { text: "Asking first.".to_owned() },
-            SubagentObservedEvent::ToolExecutionStart {
-                tool_call_id: "provider-1".to_owned(),
-                tool_name: "contact_supervisor".to_owned(),
-                args: serde_json::Value::Null,
-            },
-            SubagentObservedEvent::ToolExecutionStart {
-                tool_call_id: "provider-2".to_owned(),
-                tool_name: "read_file".to_owned(),
-                args: serde_json::json!({ "path": "notes/a.md" }),
-            },
-            SubagentObservedEvent::ToolExecutionEnd {
-                tool_call_id: "provider-2".to_owned(),
-                is_error: false,
-                line_changes: None,
-            },
-            SubagentObservedEvent::ToolExecutionEnd {
-                tool_call_id: "provider-1".to_owned(),
-                is_error: false,
-                line_changes: None,
-            },
-        ];
-        for event in &events {
-            recorder.observe(event);
-            clock.fetch_add(1_000, std::sync::atomic::Ordering::SeqCst);
-            recorder.tick().await;
-        }
-        recorder.finish(SubagentTranscriptFinishStatus::Completed).await;
-        let saves = sink.saves.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone();
-        assert!(saves.len() >= 2, "the recorder saved while the tools ran and at the end: {saves:?}");
-        assert!(saves.iter().all(|ok| *ok), "every save is readable: {saves:?}");
-    }
-}
+#[path = "subagents_ui/supervisor_bridge_tests.rs"]
+mod tests;

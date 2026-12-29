@@ -1077,7 +1077,7 @@ impl BotApplicationService {
     fn mint_chat_id(&self) -> String {
         match &self.deps.mint_chat_id {
             Some(f) => f(),
-            None => aiden_subagents::safe_text::new_safe_uuid(&aiden_core::RandomIds),
+            None => aiden_subagents::new_ids::new_safe_uuid(&aiden_core::RandomIds),
         }
     }
 

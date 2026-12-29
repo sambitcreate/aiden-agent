@@ -380,6 +380,9 @@ pub struct DesktopBotExecutionDeps {
     pub routine_host: Arc<dyn Fn() -> Option<Arc<DesktopBotEventRoutinesHost>> + Send + Sync>,
 }
 
+/// Longest a run waits for the saved providers to be read at launch.
+const PROVIDERS_LIMIT: std::time::Duration = std::time::Duration::from_secs(10);
+
 /// The runtime that holds the peers service; it is made after this port.
 pub type PeersOf = Arc<OnceLock<Weak<DesktopBotRuntime>>>;
 
@@ -551,6 +554,35 @@ impl DesktopBotExecutionDeps {
         Ok(Arc::new(DesktopBotAdmission::new(self.admit(bot_id, None)?)))
     }
 
+    /// See [`super::connectors::connect_chosen`].
+    async fn connect_chosen_connectors(&self, bot_id: &str, stop: &BotSignal) -> Result<(), BotExecutionError> {
+        let Some(runtime) = self.peers.get().and_then(Weak::upgrade) else { return Ok(()) };
+        let binding = match runtime.capability_store.get_bot_policy(bot_id) {
+            Ok(policy) if policy.access_mode == "custom" => runtime.capability_store.get_bot_binding(bot_id),
+            _ => return Ok(()),
+        };
+        let binding = binding.map_err(|error| unavailable(error.to_string()))?;
+        super::connectors::connect_chosen(runtime.services.mcp_manager(), binding, stop).await
+    }
+
+    /// The claim reads what every Bot may use, and that read waits for each connector nothing is known
+    /// of. The wait happens here first, where a Stop ends it.
+    async fn ask_unknown_connectors(&self, stop: &BotSignal) {
+        let Some(runtime) = self.peers.get().and_then(Weak::upgrade) else { return };
+        let manager = runtime.services.mcp_manager();
+        let unknown = super::connectors::usable_connectors(&manager, |id| {
+            !manager.has_existing_connector(id) && runtime.catalog.waits_for_connector(id)
+        });
+        if !unknown.is_empty() {
+            tokio::select! {
+                biased;
+                // A look at the catalog that shared the wait ends with it. That says nothing of them.
+                () = stop.cancelled() => unknown.iter().for_each(|id| runtime.catalog.ask_connector_again(id)),
+                () = manager.try_connectors_or_drop(&unknown) => {}
+            }
+        }
+    }
+
     fn routine_host(&self) -> Result<Arc<DesktopBotEventRoutinesHost>, String> {
         (self.routine_host)().ok_or_else(|| "Routines are still starting. Try again.".to_owned())
     }
@@ -701,6 +733,9 @@ impl DesktopBotExecutionPort {
         let spending = deps.spending().map_err(unavailable)?;
         let grant = deps.routine_models.grant(&claim.bot_id, &claim.id, &claim.request_id).map_err(model_error)?;
         let proof = inspect_bot_routine_model_grant(&grant).map_err(unavailable)?;
+        if claim.connector_server_id.is_none() {
+            deps.connect_chosen_connectors(&claim.bot_id, &signal).await?;
+        }
         let (admitting, authority, bot_id) = (Arc::clone(deps), Arc::clone(&deps.authority), claim.bot_id.clone());
         let admission = ReplyAdmission::new(
             move || admitting.admit(&bot_id, Some(&grant)),
@@ -908,6 +943,29 @@ impl DesktopBotExecutionPort {
 }
 
 impl BotExecutionPort for DesktopBotExecutionPort {
+    fn prepare_claim(
+        &self,
+        bot_id: String,
+        connector_server_id: Option<String>,
+        stop: BotSignal,
+    ) -> BoxFuture<Result<(), BotExecutionError>> {
+        let deps = Arc::clone(&self.deps);
+        Box::pin(async move {
+            // A message can come in while the app still starts.
+            tokio::select! {
+                biased;
+                () = stop.cancelled() => return stopped(&stop, None),
+                () = deps.providers.wait_until_listed(PROVIDERS_LIMIT) => {}
+            }
+            if connector_server_id.is_some() {
+                return Ok(());
+            }
+            deps.connect_chosen_connectors(&bot_id, &stop).await?;
+            deps.ask_unknown_connectors(&stop).await;
+            stopped(&stop, None)
+        })
+    }
+
     fn claim(
         &self,
         bot_id: String,

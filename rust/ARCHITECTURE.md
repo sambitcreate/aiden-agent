@@ -234,7 +234,10 @@ exists from the scaffold on with its final dependency list; until its owner land
 
 - **aiden-core**: `Clock`/`SystemClock`/`FakeClock`, `IdSource`, `Platform`,
   `HostCapabilities`, `HostIntegrations`, `Utf16Index`, `EnvSnapshot` (a values struct; apps
-  build it from the process environment, everything else receives it) and `Opener`.
+  build it from the process environment, everything else receives it) and `Opener`. The desktop app
+  has two: `LaunchEnv::env_snapshot` holds only the names it reads itself (`launch::env_names`), and
+  `LaunchEnv::program_env` the person's whole environment without Aiden's own credentials, for
+  commands, terminals, Git, hooks, checks, jobs and device tools.
 - **aiden-json**: JavaScript JSON semantics. `Value`/`Object` keep JavaScript's own-key order
   (array-index keys ascending, then insertion order); `JsString` keeps lone surrogates;
   `parse` matches `JSON.parse` (with a nesting bound), `to_string`/`to_string_pretty`/

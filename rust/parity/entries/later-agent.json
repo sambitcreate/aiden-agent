@@ -264,7 +264,7 @@
     "rust": [
       "rust/crates/aiden-hooks/tests/parity/agent_surface_hooks.rs"
     ],
-    "reason": "Ported 1:1 in aiden-hooks",
+    "reason": "Ported 1:1 in aiden-hooks. Desktop caller: worktree_delete/setup.rs plans and runs the WorktreeSetup hooks of every new worktree (window, first message, /worktree, started chats, phone, cards, helpers); aiden serve runs them in its worktree manager. Through the app: tests/e2e/managed_worktree/setup_hooks.rs.",
     "portedAgainst": {
       "commit": "c72afd766ad9",
       "sha256": "20c3ecf113ef6c93c26e5ea54418721418335c28eaeade57d80249a62f48fc86"
@@ -1378,7 +1378,7 @@
     "rust": [
       "rust/crates/aiden-worktrees/tests/parity/managed_worktree_admission.rs"
     ],
-    "reason": "aiden-desktop chat_application.rs assert_managed_worktree_admission -> worktree_send::assert_workspace_admission (aiden_worktrees::assert_managed_worktree_admission + FsWorktreeVerifier + removal-journal check) on every chat start/move into a managed worktree workspace.",
+    "reason": "aiden-desktop chat_application.rs assert_managed_worktree_admission -> worktree_send::assert_workspace_admission (aiden_worktrees::assert_managed_worktree_admission + FsWorktreeVerifier + removal-journal check) on every chat start/move into a managed worktree workspace, and subagent_tools.rs validate_workspace before every file change and command of a helper (tests/e2e/helper_workspace/worktree.rs).",
     "portedAgainst": {
       "commit": "c72afd766",
       "sha256": "6623942362897ed570d8ffa05b60e38acefb314f8e57c0871c480ab618c49951"
@@ -1882,7 +1882,7 @@
     "rust": [
       "rust/crates/aiden-mcp/tests/parity/mcp_tool_discovery_core.rs"
     ],
-    "reason": "Implementation: aiden_mcp::discovery (deadlines, parallel settle, strict merge, deferred admission, recent-failure cache, built-tool memo, prewarmer, connection activity, bounded connect). Wired into live desktop and server turns via aiden_chat_orchestration::mcp::McpManager (ToolCatalog::mcp_tools, mcp:status, Settings → Connectors).",
+    "reason": "Implementation: aiden_mcp::discovery (deadlines, parallel settle, strict merge, deferred admission, recent-failure cache, built-tool memo, prewarmer, connection activity, bounded connect). Wired into live desktop and server turns via aiden_chat_orchestration::mcp::McpManager (ToolCatalog::mcp_tools, mcp:status, Settings → Connectors). The strict merge (McpManager::strict_tools) binds Bot turns, desktop routines with chosen connectors and the schedules of serve; through the app: tests/e2e/bot_live_chat/connectors.rs and tests/e2e/automation_runtime_contract.rs.",
     "portedAgainst": {
       "commit": "fef272760",
       "sha256": "16e5b3d65ce3d5ee2826758f1471dcdf405d80fc7676f9b6641c4706a0927db2"

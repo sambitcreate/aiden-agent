@@ -4,7 +4,7 @@
 
 use std::collections::HashMap;
 use std::path::Path;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 use aiden_json::{Value, json};
 use aiden_server::daemon_turns::atomic_json;
@@ -43,6 +43,8 @@ pub struct Authority {
     refreshes: Mutex<Vec<String>>,
     /// What it answers its client.
     renewal: Mutex<Option<(u16, Value)>>,
+    /// What happens between a refresh and its answer.
+    before_renewal: Mutex<Arc<dyn Fn() + Send + Sync>>,
 }
 
 impl Default for Authority {
@@ -52,6 +54,7 @@ impl Default for Authority {
             known: Mutex::new(PUBLIC),
             refreshes: Mutex::default(),
             renewal: Mutex::default(),
+            before_renewal: Mutex::new(Arc::new(|| {})),
         }
     }
 }
@@ -111,6 +114,8 @@ impl Authority {
         if field("resource") != known.resource.then_some(service) {
             return (400, json!({ "error": "invalid_target" }));
         }
+        let before = Arc::clone(&self.before_renewal.lock().unwrap());
+        before();
         self.renewal.lock().unwrap().clone().expect("what the authorization server answers")
     }
 
@@ -118,19 +123,24 @@ impl Authority {
         *self.known.lock().unwrap() = client;
     }
 
-    fn renews_with(&self, status: u16, body: Value) {
+    pub fn renews_with(&self, status: u16, body: Value) {
         *self.renewal.lock().unwrap() = Some((status, body));
     }
 
-    fn refreshes(&self) -> Vec<String> {
+    /// Runs `wait` on the thread of each refresh before it is answered.
+    pub fn waits_before_it_renews(&self, wait: impl Fn() + Send + Sync + 'static) {
+        *self.before_renewal.lock().unwrap() = Arc::new(wait);
+    }
+
+    pub fn refreshes(&self) -> Vec<String> {
         self.refreshes.lock().unwrap().clone()
     }
 }
 
 /// What `aiden mcp login` of main stores: one sign-in of `web`, and how long its token lasts.
-async fn sign_in(agent_dir: &Path, mcp: &Watched, grant: &str, access: &str, expires_at: Option<i64>) {
+pub async fn sign_in(agent_dir: &Path, mcp: &Watched, grant: &str, access: &str, expires_at: Option<i64>) -> String {
     let registration = json!({ "client_id": "registered" });
-    store(agent_dir, mcp, &entry(mcp), Some(registration), (grant, access, expires_at)).await;
+    store(agent_dir, mcp, &entry(mcp), Some(registration), (grant, access, expires_at)).await
 }
 
 /// As [`sign_in`], for the entry `server` and the client the session has registered.
@@ -200,12 +210,12 @@ async fn a_turn_uses_and_renews_the_saved_sign_in() {
     mcp.authority().renews_with(200, renewed());
     mcp.accept(&["current", "renewed"]);
 
-    sign_in(&f.dir, &mcp, "one", "current", from_now(3_600_000)).await;
+    let _ = sign_in(&f.dir, &mcp, "one", "current", from_now(3_600_000)).await;
     assert!(told(&f, "current", vec![echo_after(|| {})]).await[0].contains("echoed"));
     assert_eq!((mcp.calls(), mcp.authority().refreshes()), (vec!["/mcp Bearer current".to_owned()], Vec::new()));
 
     for (index, (access, expires_at)) in [("current", from_now(5_000)), ("refused", None)].into_iter().enumerate() {
-        sign_in(&f.dir, &mcp, "one", access, expires_at).await;
+        let _ = sign_in(&f.dir, &mcp, "one", access, expires_at).await;
         for next in ["renews", "keeps"] {
             let told = told(&f, &format!("{next}-{index}"), vec![echo_after(|| {})]).await;
             assert!(told[0].contains("echoed"), "{}", told[0]);
@@ -222,12 +232,12 @@ async fn a_sign_in_changed_during_a_turn_counts_for_the_next_call() {
     let f = DaemonFixture::new(FixtureOptions::default()).await;
     let mcp = Watched::start();
     mcp.accept(&["first", "second"]);
-    sign_in(&f.dir, &mcp, "one", "first", None).await;
+    let _ = sign_in(&f.dir, &mcp, "one", "first", None).await;
     let runtime = tokio::runtime::Handle::current();
     let (again, other_runtime) = ((f.dir.clone(), mcp.clone()), runtime.clone());
     let sign_in_again = move || {
         let (dir, mcp) = again;
-        other_runtime.block_on(sign_in(&dir, &mcp, "two", "second", None));
+        let _ = other_runtime.block_on(sign_in(&dir, &mcp, "two", "second", None));
     };
     let (dir, server) = (f.dir.clone(), plain(&entry(&mcp)));
     let sign_out = move || {
@@ -371,7 +381,7 @@ async fn a_sign_in_that_cannot_be_renewed_says_what_to_do() {
             assert_eq!(mcp.calls().len(), calls + 1, "{what}");
             assert_eq!(saved(&f.dir, &id).await, before, "{what}");
         }
-        sign_in(&f.dir, &mcp, "one", "current", None).await;
+        let _ = sign_in(&f.dir, &mcp, "one", "current", None).await;
         let before = saved(&f.dir, &id).await;
         let revoked = mcp.clone();
         let steps = vec![echo_after(|| {}), echo_after(move || revoked.accept(&["another"]))];

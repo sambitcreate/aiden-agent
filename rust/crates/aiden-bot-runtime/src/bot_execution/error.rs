@@ -23,6 +23,8 @@ pub enum BotExecutionErrorKind {
     DifferentDecision,
     InvalidOperation,
     AdmissionRefused,
+    /// A connector the Bot may use is not available. It ends the turn: the person tries again.
+    ConnectorUnavailable,
     Aborted,
 }
 
@@ -79,7 +81,9 @@ impl BotExecutionError {
         match self.kind {
             BotExecutionErrorKind::CostUnconfirmed | BotExecutionErrorKind::CostChanged => Some("spending_unconfirmed"),
             BotExecutionErrorKind::SpendingUnknown => Some("spending_unknown"),
-            BotExecutionErrorKind::AdmissionRefused => Some("model_error"),
+            BotExecutionErrorKind::AdmissionRefused | BotExecutionErrorKind::ConnectorUnavailable => {
+                Some("model_error")
+            }
             BotExecutionErrorKind::Unavailable | BotExecutionErrorKind::ModelUnavailable(_) => Some("unavailable"),
             _ => None,
         }

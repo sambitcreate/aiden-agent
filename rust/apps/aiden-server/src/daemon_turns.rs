@@ -59,7 +59,7 @@ use aiden_memory::shared::shared_workspace_scope_id;
 use aiden_memory::writer::MemoryScope as WriterMemoryScope;
 use aiden_pi_ai::catalog::{pi_default_model_for, pinned_models};
 use aiden_pi_ai::catalog_generated::BUILTIN_PROVIDERS;
-use aiden_pi_ai::env_api_keys::{api_key_env_vars, env_api_key};
+use aiden_pi_ai::env_api_keys::env_api_key;
 use aiden_pi_ai::prompt_cache_lifetimes::PromptCacheConfig;
 use aiden_pi_ai::transport::{Client, PayloadFn, prepare_with_payload, stream_simple_with_payload};
 use aiden_pi_ai::types::{
@@ -303,7 +303,7 @@ pub fn workspace_command(agent_dir: &Path, args: &[&str]) -> Result<CliWorkspace
                 return Ok(existing.clone());
             }
             let ws = CliWorkspace {
-                id: aiden_subagents::safe_text::draw_safe_id(|| format!("ws_{}", uuid::Uuid::new_v4().simple())),
+                id: aiden_subagents::new_ids::draw_safe_id(|| format!("ws_{}", uuid::Uuid::new_v4().simple())),
                 folder_path: lexical.clone(),
                 canonical_path: lexical,
                 access: WorkspaceAccess::Ask,
@@ -3310,24 +3310,13 @@ impl ReplyMeter {
     }
 }
 
-fn is_provider_api_key_env(name: &str) -> bool {
-    BUILTIN_PROVIDERS.iter().any(|p| api_key_env_vars(p.id).is_some_and(|vars| vars.contains(&name)))
-}
-
 pub(crate) fn raw_env_pairs(env: &EnvSnapshot) -> Vec<(String, String)> {
     env.iter().map(|(k, v)| (k.to_owned(), v.to_owned())).collect()
 }
 
+/// What `run_command` gets: the person's environment without Aiden's own credentials, as in the app.
 fn coding_tool_env(env: &EnvSnapshot) -> Vec<(String, String)> {
     let mut pairs = agent_run_command_env(env);
-    pairs.retain(|(k, _)| {
-        let upper = k.to_ascii_uppercase();
-        !is_provider_api_key_env(&upper)
-            && !(upper.ends_with("_API_KEY")
-                || upper.ends_with("_SECRET")
-                || upper.ends_with("_SECRET_KEY")
-                || upper.ends_with("_PASSWORD"))
-    });
     if !pairs.iter().any(|(k, _)| k == "PATH") {
         let path = EnvSnapshot::capture_all().get("PATH").unwrap_or("/usr/bin:/bin:/usr/sbin:/sbin").to_owned();
         pairs.push(("PATH".to_owned(), path));
@@ -6411,15 +6400,14 @@ where
         // Gone, off, hidden from the model or kept for some workspaces: the run stops here.
         aiden_mcp::selection::selected_mcp_servers(&mcp_mgr.configured_servers(), Some(&task.mcp_server_ids), None)
             .map_err(|_| "An approved scheduled MCP connection is unavailable.".to_owned())?;
-        let ids_c = task.mcp_server_ids.clone();
-        let mgr_c = Arc::clone(&mcp_mgr);
-        let mcp_tools = tokio::task::spawn_blocking(move || mgr_c.turn_tools(Some(&ids_c), None, false).tools)
-            .await
-            .map_err(|e| e.to_string())?;
-        for tool in mcp_tools {
-            declared_tools.push(tool_declaration(tool.as_ref()));
-            extra_tools.push(tool);
-        }
+        // A stop ends the wait for servers that do not answer, and the attempts to reach them.
+        let mcp_tools = tokio::select! {
+            biased;
+            () = external_cancel.cancelled() => return Err("Scheduled inference cancelled.".to_owned()),
+            tools = mcp_mgr.strict_tools_or_drop(Some(&task.mcp_server_ids), None) => tools?.tools,
+        };
+        declared_tools.extend(mcp_tools.iter().map(|tool| tool_declaration(tool.as_ref())));
+        extra_tools.extend(mcp_tools);
         guard
     } else {
         None

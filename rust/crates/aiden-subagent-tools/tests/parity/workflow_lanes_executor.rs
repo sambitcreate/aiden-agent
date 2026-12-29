@@ -275,6 +275,7 @@ impl WorkflowLaneWorktreeManager for MockWorktreeMgr {
         self.allocate_calls.fetch_add(1, Ordering::SeqCst);
         Ok(AllocatedLaneWorktree {
             worktree_root: PathBuf::from(format!("/tmp/aiden-wf-worktrees/{run_id}")),
+            managed_worktree: crate::fake_managed_worktree(),
             summary: SubagentWorktreeSummary {
                 branch: "aiden/subagent-lane-wt".to_owned(),
                 disposition: SubagentWorktreeDisposition::Active,

@@ -56,6 +56,9 @@ const SCHEDULED_RUNS_GRACE: Duration = Duration::from_millis(2_500);
 /// How long connectors may take to close (`SHUTDOWN_BUDGET_MS.mcpServers`), within the step's budget.
 const CONNECTORS_WAIT: Duration = Duration::from_secs(2);
 
+/// How long the person's hooks may take to end once they are stopped, as in `aiden serve`.
+const HOOKS_WAIT: Duration = Duration::from_secs(2);
+
 const fn ms(ms: u64) -> Duration {
     Duration::from_millis(ms)
 }
@@ -143,6 +146,19 @@ fn steps() -> Vec<TeardownStep<App>> {
             let design = Arc::clone(&s.services.design);
             work(move || design.shutdown())
         }),
+        // `stopBackgroundHooks()` (`hook-service-main.ts:64-71`), after the replies and helpers whose end
+        // starts them. A Bot that ends beside it starts none either.
+        Step::on_worker("hooks", order::SUBSYSTEMS, HOOKS_WAIT + ms(500), |s| {
+            // Without the background half none ran.
+            let handle = s.services.background.as_ref()?.runtime.handle().clone();
+            let setup = s.services.worktree_setup.clone();
+            work(move || {
+                if handle.block_on(async { tokio::time::timeout(HOOKS_WAIT, setup.shut_down()).await }).is_err() {
+                    eprintln!("aiden: a hook did not end before Aiden quit");
+                }
+            })
+        })
+        .in_group(SUBSYSTEMS),
         Step::on_worker("Bots", order::SUBSYSTEMS, ms(5_000), |s| {
             let bots = Arc::clone(&s.services.bots);
             work(move || bots.shutdown())
@@ -182,8 +198,9 @@ fn steps() -> Vec<TeardownStep<App>> {
             })
         })
         .in_group(SUBSYSTEMS),
-        // `flushHistory()` and `prepareRestartHandoff()` or `shutdown()`: 2 s and 5 s.
-        Step::on_worker("terminals", order::SUBSYSTEMS, ms(7_000), crate::terminal::shutdown).in_group(SUBSYSTEMS),
+        // `flushHistory()` and `prepareRestartHandoff()` or `shutdown()`. Main allows 2 s and 5 s,
+        // and ends the shells when the helper is slower; here it gets 7 s, and then 3 s to end.
+        Step::on_worker("terminals", order::SUBSYSTEMS, ms(12_000), crate::terminal::shutdown).in_group(SUBSYSTEMS),
         Step::on_worker("Apple Foundation Models", order::SUBSYSTEMS, ms(2_000), |s| {
             let models = Arc::clone(&s.services.foundation_models);
             work(move || models.settle_stops())
@@ -329,6 +346,8 @@ pub fn commit_quit(s: &mut App) -> bool {
     if let Err(error) = outcome {
         eprintln!("aiden: Computer Use was not saved; Aiden stays open: {error}");
         s.services.computer_use.resume_after_cancelled_quit();
+        #[cfg(unix)]
+        super::quit_signals::quit_called_off();
         crate::updates_ui::restart_called_off(s);
         s.toast_error_now("Aiden is still open because Computer Use settings could not be saved.", None);
         return false;
@@ -515,6 +534,8 @@ mod tests {
             // A reply waits for its helpers.
             ("background subagents", "replies"),
             ("finished replies", "subagents"),
+            // Their end runs the person's hooks once more.
+            ("subagents", "hooks"),
             ("subagents", "spending and usage"),
             ("spending and usage", "usage data"),
             ("usage data", "Remote Access"),

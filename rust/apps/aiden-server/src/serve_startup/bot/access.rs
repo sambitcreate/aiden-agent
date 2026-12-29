@@ -13,10 +13,11 @@ use futures_util::stream::{StreamExt, TryStreamExt};
 
 use super::super::*;
 use super::authority::AdmittedBot;
+use super::connections::unavailable;
 use super::inventory::{approved_root_fingerprint, approved_roots, blocking_here};
 
 /// `MAX_CONCURRENT_BOT_MCP_LOADS`.
-const CONNECTIONS_AT_ONCE: usize = 4;
+pub(super) const CONNECTIONS_AT_ONCE: usize = 4;
 const SKILL_GONE: &str = "A selected Bot skill changed or became unavailable.";
 
 /// A skill the Bot may read.
@@ -207,7 +208,9 @@ impl CliBots {
         }
         let servers = self.host.mcp.offered_servers().await.into_iter();
         let servers = servers.filter(|server| server["id"].as_str().is_some_and(|id| granted.contains(id)));
-        let loads = servers.map(|server| async move { self.host.mcp.agent_tools(&server).await });
+        let loads = servers.map(|server| async move {
+            self.host.mcp.agent_tools(&server).await.map_err(|reason| unavailable(&server, &reason))
+        });
         let loaded = futures_util::stream::iter(loads).buffered(CONNECTIONS_AT_ONCE).try_collect::<Vec<_>>().await?;
         let handles: Vec<McpAgentToolHandle> = loaded.into_iter().flatten().collect();
         let built: Vec<McpAgentTool> = handles

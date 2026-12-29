@@ -3,6 +3,7 @@
 //! way out of the chat waits and says so there; nothing that happens beside the person takes the
 //! edit along, and quitting names each file.
 
+use aiden_desktop::app::{AppEvent, UiEvent};
 use aiden_desktop::command_palette::PaletteMode;
 use aiden_desktop::environment_ui::{FILE_EDITOR_KEY, FILE_SAVE_KEY, TOOLS_SURFACE_KEY};
 use aiden_desktop::view::COMPOSER_INPUT_KEY;
@@ -13,6 +14,7 @@ use aiden_ui::Pal;
 use aiden_ui::pal::Tone;
 
 use super::files::{WORKSPACE, editor_text, folder, launch, open, open_files, select};
+use crate::managed_worktree::setup_hooks::{git, launch_with_repository, save_setup_hook, worktree_on};
 use crate::remote_schedules::{get, launch_and_pair, mutate, text};
 
 const HELD: &str = "Save or discard the open file's edits first";
@@ -183,6 +185,35 @@ fn quitting_names_an_unsaved_file_that_waits_in_another_workspace() {
     app.wait_until("the quit", |a| a.state().services.quit.is_committed());
 }
 
+/// Aiden can go on without its window. "Discard" let go of every file then, so no later quit asks,
+/// and a paired phone may remove the workspace.
+#[test]
+fn edits_discarded_with_the_window_are_gone_in_every_workspace() {
+    let mut app = editing(two_workspaces().with_platform(aiden_core::Platform::MacOs));
+    let (first, second) = (folder(&app, WORKSPACE), folder(&app, "Second"));
+    std::fs::create_dir_all(&second).expect("folder");
+    std::fs::write(second.join("plan.md"), "second\n").expect("plan");
+    select(&mut app, "Second");
+    open(&mut app, "plan.md");
+    app.fill(FILE_EDITOR_KEY, "edited too\n");
+    app.pump();
+    assert_eq!(app.state().unsaved_files().len(), 2);
+
+    app.h.update(|s, tx| assert_eq!(s.handle_close_request(tx), rune::CloseResponse::Defer));
+    app.wait_until("the question", |a| a.role("alertdialog", "Discard unsaved edits?").is_some());
+    app.click_button("Discard Edits and Close");
+    app.wait_until("the window to close", |a| a.state().shell_cores.window.destroyed);
+    assert!(!app.state().services.quit.is_committed(), "Aiden goes on without its window");
+    assert!(app.state().unsaved_files().is_empty(), "{:?}", app.state().unsaved_files());
+    assert_eq!(editor_text(&app), "second\n");
+    for folder in [&first, &second] {
+        assert_eq!(app.state().workspace_changes.unsaved.file_in(folder), None);
+    }
+
+    app.state().services.ui.send(UiEvent::App(AppEvent::QuitRequested));
+    app.wait_until("the quit", |a| a.state().services.quit.is_committed());
+}
+
 /// `color={saveError ? "red" : dirty ? "secondary" : "tertiary"}` (files-panel.tsx:774-791).
 #[test]
 fn the_editors_status_stands_out_when_there_is_something_to_do() {
@@ -300,4 +331,34 @@ fn a_click_on_the_floating_panel_does_not_reach_the_chat_under_it() {
 
 fn in_composer(app: &AppHarness) -> bool {
     app.h.focused().is_some_and(|key| key.ends_with(aiden_feature_composer::COMPOSER_INPUT_KEY))
+}
+
+/// A new worktree opens once the person's setup hooks are done. The open file takes no edit until
+/// then, so there is none that opening the worktree could take along.
+#[test]
+fn a_file_takes_no_edit_while_a_new_worktree_is_set_up() {
+    let mut app = launch_with_repository("ask");
+    app.resize((1600.0, 900.0));
+    std::fs::write(app.workspace_dir().join("notes.md"), "first\n").expect("notes");
+    git(app.workspace_dir(), &["add", "."]);
+    git(app.workspace_dir(), &["commit", "-q", "-m", "Notes"]);
+    open_files(&mut app);
+    open(&mut app, "notes.md");
+    let go = app.root().join("go");
+    save_setup_hook(&app, &format!("while [ ! -e '{}' ]; do sleep 0.05; done", go.display()), false);
+
+    app.h.update(|s, _| {
+        s.create_worktree_from_branch("feature/later", |_| ());
+        s.sync();
+    });
+    app.pump();
+    app.fill(FILE_EDITOR_KEY, "edited\n");
+    assert!(app.state().environment_ui.git_busy, "the hook still ran while the person typed");
+    assert_eq!(editor_text(&app), "first\n");
+    assert!(!app.state().environment_ui.file_dirty);
+    std::fs::write(&go, "").expect("let the hook end");
+    app.wait_until("the worktree opens", |a| {
+        let id = worktree_on(a, "feature/later").map(|(id, _)| id);
+        id.is_some() && a.state().composer_snap.active_workspace_id == id
+    });
 }
