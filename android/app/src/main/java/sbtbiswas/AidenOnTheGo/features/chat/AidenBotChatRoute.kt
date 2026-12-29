@@ -13,6 +13,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.CancellationException
 import sbtbiswas.AidenOnTheGo.R
 import sbtbiswas.AidenOnTheGo.features.bots.AidenBotSessionScreen
+import sbtbiswas.AidenOnTheGo.features.bots.AidenRemoteBotAttachmentTransport
 import sbtbiswas.AidenOnTheGo.features.bots.AidenRemoteBotDeleter
 import sbtbiswas.AidenOnTheGo.features.remote.AidenRemoteCoordinator
 import sbtbiswas.AidenOnTheGo.models.aidenCanonicalBotConversations
@@ -48,6 +49,9 @@ fun AidenBotChatRoute(
 ) {
     val serverInfo by coordinator.serverInfo.collectAsStateWithLifecycle()
     val client by coordinator.client.collectAsStateWithLifecycle()
+    val attachmentTransport = remember(botId, client) {
+        client?.let { AidenRemoteBotAttachmentTransport(it) }
+    }
     val palette = AidenTheme.palette
     // Read while connecting too, from the pairing's saved features, so a durable-session Mac never
     // shows the legacy spinner or creates a legacy chat before `/server` answers.
@@ -55,6 +59,8 @@ fun AidenBotChatRoute(
         AidenBotSessionScreen(
             botId = botId,
             coordinator = coordinator,
+            attachmentTransport = attachmentTransport,
+            voiceInputStore = voiceInputStore,
             onNavigateBack = onNavigateBack,
             onNavigateToBotProfile = onNavigateToBotProfile,
             onBotDeleted = onBotDeleted,

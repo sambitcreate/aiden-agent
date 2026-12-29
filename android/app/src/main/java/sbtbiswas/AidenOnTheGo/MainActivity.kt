@@ -592,6 +592,7 @@ class MainActivity : ComponentActivity() {
                                     appearanceStore = appearanceStore,
                                     voiceInputStore = voiceInputStore,
                                     installationStore = installationStore,
+                                    coordinator = coordinator,
                                     onNavigate = { page -> push(AidenScreen.Settings(page)) },
                                     onOpenInstallations = { push(AidenScreen.Installations) },
                                     onNavigateBack = navigator::back

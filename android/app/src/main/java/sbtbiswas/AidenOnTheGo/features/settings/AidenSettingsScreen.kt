@@ -9,15 +9,26 @@ import androidx.compose.material.icons.outlined.Mic
 import androidx.compose.material.icons.outlined.RecordVoiceOver
 import androidx.compose.material.icons.outlined.SdStorage
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import kotlinx.coroutines.CancellationException
 import sbtbiswas.AidenOnTheGo.R
 import sbtbiswas.AidenOnTheGo.config.AidenAppearanceStore
 import sbtbiswas.AidenOnTheGo.config.AidenVoiceInputStore
+import sbtbiswas.AidenOnTheGo.features.chat.AidenAgentSliderController
+import sbtbiswas.AidenOnTheGo.features.chat.AidenAgentSliderHostSnapshot
+import sbtbiswas.AidenOnTheGo.features.chat.AidenAgentSliderLoadError
+import sbtbiswas.AidenOnTheGo.features.chat.AidenAgentSliderPreferenceTransport
+import sbtbiswas.AidenOnTheGo.features.chat.AidenAgentSliderSettingsUiState
+import sbtbiswas.AidenOnTheGo.features.remote.AidenRemoteCoordinator
 import sbtbiswas.AidenOnTheGo.models.READ_ALOUD_SETUP_GUIDANCE
 import sbtbiswas.AidenOnTheGo.navigation.AidenSettingsPage
 import sbtbiswas.AidenOnTheGo.persistence.AidenInstallationStore
@@ -35,7 +46,8 @@ fun AidenSettingsDestination(
     installationStore: AidenInstallationStore,
     onNavigate: (AidenSettingsPage) -> Unit,
     onOpenInstallations: () -> Unit,
-    onNavigateBack: () -> Unit
+    onNavigateBack: () -> Unit,
+    coordinator: AidenRemoteCoordinator? = null
 ) {
     val installations by installationStore.installations.collectAsStateWithLifecycle()
     val activeId by installationStore.activeInstallationId.collectAsStateWithLifecycle()
@@ -51,6 +63,7 @@ fun AidenSettingsDestination(
                 voiceInputStore = voiceInputStore,
                 connectedDesktopName = active?.name,
                 approvalSettings = approvalSettings.takeIf { approvalsAvailable },
+                coordinator = coordinator,
                 onNavigate = onNavigate,
                 onOpenInstallations = onOpenInstallations,
                 onNavigateBack = onNavigateBack
@@ -72,6 +85,19 @@ fun AidenSettingsDestination(
             onNavigateBack = onNavigateBack
         )
         AidenSettingsPage.APPROVAL_RULES -> AidenApprovalRulesScreen(approvalSettings, approvalsAvailable, onNavigateBack)
+        AidenSettingsPage.AGENT_SLIDER -> {
+            val activeCoordinator = coordinator
+            if (activeCoordinator == null) {
+                AidenAgentSliderSettingsScreen(
+                    state = AidenAgentSliderSettingsUiState(error = AidenAgentSliderLoadError.NOT_CONNECTED),
+                    onRetry = {},
+                    onNavigateBack = onNavigateBack
+                )
+            } else {
+                val controller = rememberAgentSliderSettingsController(activeCoordinator, active?.instanceId)
+                AidenAgentSliderSettingsScreen(controller = controller, onNavigateBack = onNavigateBack)
+            }
+        }
     }
 }
 
@@ -88,17 +114,30 @@ fun AidenSettingsScreen(
     onNavigate: (AidenSettingsPage) -> Unit,
     approvalSettings: AidenApprovalSettingsController? = null,
     onOpenInstallations: () -> Unit,
-    onNavigateBack: () -> Unit
+    onNavigateBack: () -> Unit,
+    coordinator: AidenRemoteCoordinator? = null
 ) {
     val state by store.state.collectAsStateWithLifecycle()
     val voiceMode by voiceInputStore.mode.collectAsStateWithLifecycle()
     val config = AidenTheme.config
+    val agentSliderAvailability = rememberAgentSliderRootAvailability(coordinator)
+    val sliderCoordinator = coordinator?.takeIf { agentSliderAvailability.offered }
+    val sliderInstanceId = agentSliderAvailability.instanceId
     LifecycleEventEffect(Lifecycle.Event.ON_RESUME) { store.refresh() }
 
     AidenSettingsScaffold(
         title = stringResource(R.string.settings_title),
         onNavigateBack = onNavigateBack
     ) {
+        if (sliderCoordinator != null && sliderInstanceId != null) {
+            item(key = "agent-slider") {
+                AidenAgentSliderRootGroup(
+                    coordinator = sliderCoordinator,
+                    instanceId = sliderInstanceId,
+                    onOpen = { onNavigate(AidenSettingsPage.AGENT_SLIDER) }
+                )
+            }
+        }
         item(key = "desktop") {
             AidenSettingsGroup(title = stringResource(R.string.settings_group_desktop)) {
                 row {
@@ -241,4 +280,101 @@ internal fun AidenSettingsMemoryGroup(state: AidenSettingsState, onToggle: (Bool
             }
         }
     }
+}
+
+private data class AidenAgentSliderRootAvailability(
+    val instanceId: String?,
+    val offered: Boolean
+)
+
+@Composable
+private fun rememberAgentSliderRootAvailability(coordinator: AidenRemoteCoordinator?): AidenAgentSliderRootAvailability {
+    if (coordinator == null) return AidenAgentSliderRootAvailability(instanceId = null, offered = false)
+    val installations by coordinator.installationStore.installations.collectAsStateWithLifecycle()
+    val activeId by coordinator.installationStore.activeInstallationId.collectAsStateWithLifecycle()
+    val active = installations.firstOrNull { it.id == activeId }
+    return AidenAgentSliderRootAvailability(
+        instanceId = active?.instanceId,
+        offered = active?.hasNegotiatedAccess(AidenRemoteCapability.CHAT_AGENT_SLIDER) == true
+    )
+}
+
+@Composable
+private fun AidenAgentSliderRootGroup(
+    coordinator: AidenRemoteCoordinator,
+    instanceId: String,
+    onOpen: () -> Unit
+) {
+    val controller = rememberAgentSliderSettingsController(coordinator, instanceId)
+    val state by controller.state.collectAsStateWithLifecycle()
+    val client by coordinator.client.collectAsStateWithLifecycle()
+    LaunchedEffect(controller, client) {
+        controller.loadSettings()
+    }
+    AidenSettingsGroup(title = null) {
+        row {
+            AidenAgentSliderRootRow(
+                catalog = state.settings.catalog,
+                unreadable = state.settings.unreadable,
+                failed = state.settings.error != null,
+                onClick = onOpen
+            )
+        }
+    }
+}
+
+@Composable
+private fun rememberAgentSliderSettingsController(
+    coordinator: AidenRemoteCoordinator,
+    instanceId: String?
+): AidenAgentSliderController {
+    val scope = rememberCoroutineScope()
+    val transport = remember(coordinator) {
+        AidenAgentSliderPreferenceTransport(
+            store = coordinator.modelPreferenceStore,
+            hostLoader = { requestedInstanceId ->
+                val installation = coordinator.installationStore.activeInstallation
+                val currentInstanceId = installation?.instanceId
+                val client = coordinator.client.value
+                if (client == null || installation == null || currentInstanceId == null ||
+                    !installation.hasNegotiatedAccess(AidenRemoteCapability.CHAT_AGENT_SLIDER) ||
+                    (requestedInstanceId != null && requestedInstanceId != currentInstanceId) ||
+                    !coordinator.holdsReadAuthority(client, currentInstanceId)
+                ) {
+                    null
+                } else {
+                    try {
+                        val catalog = client.modelCatalog()
+                        if (coordinator.client.value !== client ||
+                            coordinator.installationStore.activeInstallation?.instanceId != currentInstanceId
+                        ) {
+                            null
+                        } else {
+                            AidenAgentSliderHostSnapshot(
+                                instanceId = currentInstanceId,
+                                catalog = catalog,
+                                permitted = true
+                            )
+                        }
+                    } catch (error: CancellationException) {
+                        throw error
+                    } catch (_: Exception) {
+                        null
+                    }
+                }
+            },
+            chatLoader = { _, _ -> null }
+        )
+    }
+    val controller = remember(scope, transport, instanceId) {
+        AidenAgentSliderController(
+            scope = scope,
+            transport = transport,
+            initialInstanceId = instanceId
+        )
+    }
+    DisposableEffect(controller) {
+        onDispose { controller.close() }
+    }
+    return controller
 }

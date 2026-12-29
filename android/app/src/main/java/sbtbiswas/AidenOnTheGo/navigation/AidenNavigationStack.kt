@@ -12,7 +12,8 @@ enum class AidenSettingsPage(val token: String) {
     ADD_PROVIDER("add-provider"),
     ABOUT("about"),
     APPROVALS("approvals"),
-    APPROVAL_RULES("approval-rules");
+    APPROVAL_RULES("approval-rules"),
+    AGENT_SLIDER("agent-slider");
 
     companion object {
         fun fromToken(token: String): AidenSettingsPage? = entries.firstOrNull { it.token == token }

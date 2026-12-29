@@ -257,6 +257,142 @@ fun AidenChatDetailScreen(
     val follow = rememberAidenTranscriptFollowState(listState)
 
     val readAloudClient by coordinator.client.collectAsStateWithLifecycle()
+    val sliderInstallations by coordinator.installationStore.installations.collectAsStateWithLifecycle()
+    val sliderActiveInstallationId by coordinator.installationStore.activeInstallationId.collectAsStateWithLifecycle()
+    val activeInstallation = sliderInstallations.firstOrNull { it.id == sliderActiveInstallationId }
+    val activeInstanceId = activeInstallation?.instanceId
+    val agentSliderAccess = activeInstallation?.hasNegotiatedAccess(AidenRemoteCapability.CHAT_AGENT_SLIDER) == true
+    val canWriteChat = activeInstallation?.hasNegotiatedAccess(AidenRemoteCapability.CHAT_WRITE) == true
+    val sliderStore = coordinator.modelPreferenceStore
+    val sliderTransport = remember(coordinator, chatId, viewModel) {
+        val preferenceTransport = AidenAgentSliderPreferenceTransport(
+            store = sliderStore,
+            hostLoader = { requestedInstanceId ->
+                val installation = coordinator.installationStore.activeInstallation
+                val currentInstanceId = installation?.instanceId
+                val client = coordinator.client.value
+                if (client == null || installation == null || currentInstanceId == null ||
+                    !installation.hasNegotiatedAccess(AidenRemoteCapability.CHAT_AGENT_SLIDER) ||
+                    (requestedInstanceId != null && requestedInstanceId != currentInstanceId) ||
+                    !coordinator.holdsReadAuthority(client, currentInstanceId)
+                ) {
+                    null
+                } else {
+                    try {
+                        val catalog = client.modelCatalog()
+                        if (coordinator.client.value !== client ||
+                            coordinator.installationStore.activeInstallation?.instanceId != currentInstanceId
+                        ) {
+                            null
+                        } else {
+                            AidenAgentSliderHostSnapshot(
+                                instanceId = currentInstanceId,
+                                catalog = catalog,
+                                permitted = true
+                            )
+                        }
+                    } catch (error: kotlinx.coroutines.CancellationException) {
+                        throw error
+                    } catch (_: Exception) {
+                        null
+                    }
+                }
+            },
+            chatLoader = { requestedInstanceId, requestedChatId ->
+                val installation = coordinator.installationStore.activeInstallation
+                val currentChat = viewModel.chat.value
+                if (installation == null || installation.instanceId != requestedInstanceId ||
+                    currentChat == null || currentChat.id != requestedChatId ||
+                    currentChat.isBotChat
+                ) {
+                    null
+                } else {
+                    val selection = AidenChatModelSelection(
+                        providerId = viewModel.selectedProviderId.value,
+                        modelId = viewModel.selectedModelId.value,
+                        thinkingLevel = viewModel.selectedThinkingLevel.value
+                    )
+                    val isNewChat = currentChat.messages.isEmpty()
+                    val stored = if (isNewChat) {
+                        sliderStore.agentSliderPreference(requestedInstanceId)
+                    } else {
+                        sliderStore.chatAgentSliderPreference(requestedInstanceId, requestedChatId)
+                    }
+                    val chosenStopId = stored?.takeIf { it.selection == selection }?.stopId
+                    AidenAgentSliderChatSnapshot(
+                        instanceId = requestedInstanceId,
+                        chatId = requestedChatId,
+                        selection = selection,
+                        chosenStopId = chosenStopId,
+                        isBotChat = currentChat.isBotChat,
+                        canWrite = installation.hasNegotiatedAccess(AidenRemoteCapability.CHAT_WRITE),
+                        isNewChat = isNewChat
+                    )
+                }
+            }
+        )
+        object : AidenAgentSliderTransport by preferenceTransport {
+            override suspend fun updateChat(
+                instanceId: String,
+                chatId: String,
+                selection: AidenChatModelSelection,
+                chosenStopId: String?
+            ): AidenAgentSliderChatSnapshot {
+                val providerId = selection.providerId
+                val modelId = selection.modelId
+                if (providerId != null && modelId != null) {
+                    viewModel.selectModel(providerId, modelId, selection.thinkingLevel)
+                }
+                return preferenceTransport.updateChat(instanceId, chatId, selection, chosenStopId)
+            }
+        }
+    }
+    val agentSliderController = remember(sliderTransport, activeInstanceId, chatId) {
+        AidenAgentSliderController(
+            scope = scope,
+            transport = sliderTransport,
+            initialInstanceId = activeInstanceId,
+            initialChatId = chatId
+        )
+    }
+    DisposableEffect(agentSliderController) {
+        onDispose { agentSliderController.close() }
+    }
+    val agentSliderState by agentSliderController.state.collectAsStateWithLifecycle()
+    val agentSliderOffered = agentSliderAccess && chat != null && chat?.isBotChat != true &&
+        modelCatalog?.agentSlider != null
+    LaunchedEffect(agentSliderController, agentSliderOffered, readAloudClient, activeInstanceId, chat?.id) {
+        if (!agentSliderOffered) {
+            agentSliderController.updateHostSnapshot(null)
+        } else if (readAloudClient != null && activeInstanceId != null) {
+            agentSliderController.load()
+        }
+    }
+    LaunchedEffect(
+        agentSliderController,
+        agentSliderOffered,
+        selectedProviderId,
+        selectedModelId,
+        selectedThinkingLevel,
+        chat?.messages?.isEmpty(),
+        agentSliderState.chat?.selection,
+        agentSliderState.chat?.hasUnsentPick,
+        agentSliderState.isSavingChat
+    ) {
+        if (!agentSliderOffered || agentSliderState.isSavingChat) return@LaunchedEffect
+        val snapshot = agentSliderState.chat ?: return@LaunchedEffect
+        if (snapshot.hasUnsentPick) return@LaunchedEffect
+        val selection = AidenChatModelSelection(selectedProviderId, selectedModelId, selectedThinkingLevel)
+        if (snapshot.selection == selection) return@LaunchedEffect
+        val instance = activeInstanceId ?: return@LaunchedEffect
+        val stored = if (chat?.messages?.isEmpty() == true) {
+            sliderStore.agentSliderPreference(instance)
+        } else {
+            sliderStore.chatAgentSliderPreference(instance, chatId)
+        }
+        val chosenStopId = stored?.takeIf { it.selection == selection }?.stopId
+        agentSliderController.updateChatSelection(selection, chosenStopId)
+    }
     // Revision 47: a Workspace chat's total, or a Bot chat's month, re-read after each reply
     // settles and after a send the Mac refused.
     val spending = remember(chatId) { AidenSpendingNoticeState() }
@@ -408,6 +544,23 @@ fun AidenChatDetailScreen(
         keyboardController?.hide()
     }
 
+    val composerDefaultModelRoute = modelCatalog?.defaults?.let { defaults ->
+        val providerId = defaults["providerId"]
+        val modelId = defaults["modelId"]
+        if (providerId != null && modelId != null) AidenModelRoute(providerId, modelId) else null
+    }
+    val composerRecentModelRoutes = remember(selectedProviderId, selectedModelId, activeInstanceId) {
+        activeInstanceId
+            ?.let { coordinator.modelPreferenceStore.recentRoutes(it) }
+            .orEmpty()
+            .mapNotNull { recent ->
+                val providerId = recent.providerId ?: return@mapNotNull null
+                val modelId = recent.modelId ?: return@mapNotNull null
+                AidenModelRoute(providerId, modelId)
+            }
+    }
+    val showAgentSlider = agentSliderOffered && agentSliderState.showsSlider
+
     val preparePickedUris: (List<Uri>) -> Unit = { selectedUris ->
         val remainingCapacity = (10 - pendingAttachments.size).coerceAtLeast(0)
         val uris = selectedUris.take(remainingCapacity)
@@ -429,6 +582,21 @@ fun AidenChatDetailScreen(
                         val mime = context.contentResolver.getType(uri) ?: "text/plain"
                         AidenAttachmentPreparation.textUpload(bytes, displayName, mime)
                     }
+                }
+            }
+        }
+    }
+
+    val prepareCapturedPhoto: (AidenCapturedPhoto) -> Unit = { photo ->
+        val remainingCapacity = (10 - pendingAttachments.size).coerceAtLeast(0)
+        if (remainingCapacity > 0) {
+            scope.launch(start = CoroutineStart.UNDISPATCHED) {
+                viewModel.prepareAndUpload(listOf(photo)) { captured ->
+                    AidenAttachmentPreparation.imageUpload(
+                        captured.bytes,
+                        captured.fileName,
+                        coroutineContext::ensureActive
+                    )
                 }
             }
         }
@@ -510,6 +678,32 @@ fun AidenChatDetailScreen(
     var showBotFiles by remember(chatId) { mutableStateOf(false) }
     var confirmingBotDelete by remember(chatId) { mutableStateOf(false) }
     var isDeletingBot by remember(chatId) { mutableStateOf(false) }
+    var showChatMenu by remember(chatId) { mutableStateOf(false) }
+    var showRenameDialog by remember(chatId) { mutableStateOf(false) }
+    var renamedTitle by remember(chatId) { mutableStateOf<String?>(null) }
+    var renamedRevision by remember(chatId) { mutableStateOf<String?>(null) }
+    val chatFallbackTitle = stringResource(R.string.chat_title_fallback)
+    val chatDisplayTitle = renamedTitle ?: chat?.title?.takeIf { it.isNotEmpty() } ?: chatFallbackTitle
+    val canRenameChat = canWriteChat && chat != null &&
+        connectionState == AidenConnectionState.CONNECTED && !isStreaming && !isStartingSend &&
+        !viewModel.isReadOnlyPresentation
+    val renameErrorMessage = stringResource(R.string.chat_rename_error_default)
+    val renameTransport = remember(coordinator, renameErrorMessage) {
+        AidenChatRenameTransport { id, revision, title ->
+            val client = coordinator.client.value ?: throw IllegalStateException(renameErrorMessage)
+            val updated = client.renameChat(id, revision, title)
+            if (updated.id != id) throw IllegalStateException(renameErrorMessage)
+            updated
+        }
+    }
+    LaunchedEffect(chat?.title, chat?.revision, renamedTitle, renamedRevision) {
+        val title = renamedTitle
+        val revision = renamedRevision
+        if (title != null && revision != null && chat?.title == title && chat?.revision == revision) {
+            renamedTitle = null
+            renamedRevision = null
+        }
+    }
 
     if (showBotFiles) {
         AidenBotFilesSheet(chatId = chatId, coordinator = coordinator, onDismiss = { showBotFiles = false })
@@ -542,6 +736,22 @@ fun AidenChatDetailScreen(
                     }
                 }
             }
+        )
+    }
+
+    val renameTargetRevision = renamedRevision ?: chat?.revision
+    if (showRenameDialog && chat != null && renameTargetRevision != null) {
+        AidenChatRenameDialog(
+            chatId = chatId,
+            revision = renameTargetRevision,
+            currentTitle = chatDisplayTitle,
+            transport = renameTransport,
+            onRenamed = { updated ->
+                renamedTitle = updated.title
+                renamedRevision = updated.revision
+                viewModel.loadChat()
+            },
+            onDismissRequest = { showRenameDialog = false }
         )
     }
 
@@ -580,7 +790,7 @@ fun AidenChatDetailScreen(
                     title = {
                         Column {
                             Text(
-                                text = chat?.title?.ifEmpty { stringResource(R.string.chat_title_fallback) } ?: stringResource(R.string.chat_title_fallback),
+                                text = chatDisplayTitle,
                                 style = MaterialTheme.typography.titleMedium,
                                 fontWeight = FontWeight.Bold,
                                 maxLines = 1
@@ -627,6 +837,32 @@ fun AidenChatDetailScreen(
                                 enabled = viewModel.canStopCurrentRun && !isStopping
                             ) {
                                 Icon(Icons.Default.Stop, contentDescription = stringResource(R.string.action_stop), tint = palette.danger)
+                            }
+                        }
+                        if (canWriteChat && chat != null) {
+                            Box {
+                                IconButton(onClick = { showChatMenu = true }) {
+                                    Icon(
+                                        imageVector = Icons.Default.MoreVert,
+                                        contentDescription = stringResource(R.string.action_more_options),
+                                        tint = palette.foreground
+                                    )
+                                }
+                                DropdownMenu(
+                                    expanded = showChatMenu,
+                                    onDismissRequest = { showChatMenu = false },
+                                    shape = MaterialTheme.shapes.large,
+                                    containerColor = MaterialTheme.colorScheme.surfaceContainer
+                                ) {
+                                    DropdownMenuItem(
+                                        text = { Text(stringResource(R.string.action_rename)) },
+                                        onClick = {
+                                            showChatMenu = false
+                                            showRenameDialog = true
+                                        },
+                                        enabled = canRenameChat
+                                    )
+                                }
                             }
                         }
                     },
@@ -858,7 +1094,24 @@ fun AidenChatDetailScreen(
                 }
 
                 // A pending question occupies the composer without discarding its draft.
-                if (pendingQuestion == null) AidenComposerView(
+                if (pendingQuestion == null) {
+                    if (showAgentSlider) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp, vertical = 4.dp)
+                        ) {
+                            AidenAgentSliderTriggerPill(
+                                state = agentSliderState,
+                                onClick = {
+                                    dismissComposerKeyboard()
+                                    agentSliderController.setSheetPresented(true)
+                                }
+                            )
+                        }
+                    }
+                    AidenComposerView(
                     draft = draft,
                     onDraftChange = { viewModel.updateDraft(it) },
                     onSend = {
@@ -889,6 +1142,10 @@ fun AidenChatDetailScreen(
                     },
                     isVoiceListening = voiceInput.isListening,
                     isVoiceBusy = voiceInput.isBusy,
+                    voiceController = voiceInput,
+                    onCancelVoice = { voiceInput.cancelDiscardingRecording() },
+                    onAddPhotoUris = preparePickedUris,
+                    onCameraPhotoCaptured = prepareCapturedPhoto,
                     onToggleVoice = {
                         dismissComposerKeyboard()
                         if (voiceInput.isListening) {
@@ -912,6 +1169,22 @@ fun AidenChatDetailScreen(
                     onRemoveAttachment = { att -> viewModel.removePendingAttachment(att.id) },
                     uploadProgress = uploadProgress,
                     onCancelUpload = { viewModel.cancelUploads() },
+                    attachmentThumbnailLoader = { attachment ->
+                        val reference = pendingAttachments.firstOrNull { it.id == attachment.id }
+                        if (reference == null || reference.kind != AidenAttachmentKind.IMAGE) {
+                            null
+                        } else {
+                            viewModel.attachmentImageData(
+                                AidenMessageAttachment(
+                                    id = reference.id,
+                                    name = reference.name,
+                                    mimeType = reference.mimeType,
+                                    kind = reference.kind,
+                                    size = reference.size
+                                )
+                            )
+                        }
+                    },
                     onAddImage = {
                         dismissComposerKeyboard()
                         imagePickerLauncher.launch(
@@ -939,32 +1212,20 @@ fun AidenChatDetailScreen(
                         else modelCatalog?.providers?.firstOrNull { it.id == selectedProviderId }
                             ?.models?.firstOrNull { it.id == selectedModelId },
                     selectedThinkingLevel = if (chat?.isBotChat == true) null else selectedThinkingLevel,
-                    availableProviders = if (chat == null || chat?.isBotChat == true) emptyList()
+                    availableProviders = if (showAgentSlider || chat == null || chat?.isBotChat == true) emptyList()
                         else modelCatalog?.visibleProviders.orEmpty(),
-                    onSelectModel = if (chat == null || chat?.isBotChat == true) null else { provider, model, level ->
+                    onSelectModel = if (showAgentSlider || chat == null || chat?.isBotChat == true) null else { provider, model, level ->
                         viewModel.selectModel(provider.id, model.id, level)
                     },
-                    defaultModelRoute = modelCatalog?.defaults?.let { defaults ->
-                        val providerId = defaults["providerId"]
-                        val modelId = defaults["modelId"]
-                        if (providerId != null && modelId != null) AidenModelRoute(providerId, modelId) else null
-                    },
+                    defaultModelRoute = composerDefaultModelRoute,
                     // Recents change only on an explicit pick, which also moves the selection.
-                    recentModelRoutes = remember(selectedProviderId, selectedModelId) {
-                        coordinator.installationStore.activeInstallation?.instanceId
-                            ?.let { coordinator.modelPreferenceStore.recentRoutes(it) }
-                            .orEmpty()
-                            .mapNotNull { recent ->
-                                val providerId = recent.providerId ?: return@mapNotNull null
-                                val modelId = recent.modelId ?: return@mapNotNull null
-                                AidenModelRoute(providerId, modelId)
-                            }
-                    },
+                    recentModelRoutes = composerRecentModelRoutes,
                     placeholder = if (chat?.isBotChat == true) aidenBotChatPlaceholder(botIdentity?.name) else stringResource(R.string.chat_composer_placeholder),
                     isReadOnly = false,
                     voiceErrorMessage = voiceInput.errorMessage,
                     modifier = Modifier.fillMaxWidth()
                 )
+                }
             }
         },
         containerColor = palette.canvas
@@ -1315,6 +1576,12 @@ fun AidenChatDetailScreen(
             )
         }
     }
+
+    AidenAgentSliderSheetHost(
+        controller = agentSliderController,
+        defaultModelRoute = composerDefaultModelRoute,
+        recentModelRoutes = composerRecentModelRoutes
+    )
 
     if (showsBackgroundJobs) {
         AidenBackgroundJobsSheet(
