@@ -155,6 +155,7 @@ aiden-fake-provider.workspace = true
 aiden-agent-testkit.workspace = true
 tempfile.workspace = true
 pretty_assertions.workspace = true
+rusqlite.workspace = true
 # A loopback-only `_aiden-agent._tcp` responder for the LAN discovery e2e (never the real LAN).
 mdns-sd.workspace = true
 
