@@ -32,11 +32,8 @@ mod empty_chat_migration;
 mod generative_ui_artifact_store;
 mod image_dimensions;
 mod image_placements;
-<<<<<<< HEAD
 mod new_chat_id;
-=======
 mod newer_electron_chats;
->>>>>>> claude/aiden-rust-rune-handoff-6ad7ea
 mod recent_chat_cache;
 mod staged_artifact_startup_recovery;
 mod startup_chat_reconciliation;
