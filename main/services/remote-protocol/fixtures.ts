@@ -1,51 +1,24 @@
-import type {
-  AidenRemoteChatProjection,
-  AidenRemoteChatSummaryPage,
-  AidenRemoteChatForkResult,
-  AidenRemoteChatForkSummaryProjection,
-} from "../aiden-remote-chats.js";
 import { isRecord } from "../../shared/guards.js";
-import { parseAidenRemoteApprovalSchedule } from "../aiden-remote-approval-schedule.js";
-import type { AidenRemoteApprovalSchedule } from "../aiden-remote-approval-schedule.js";
 import { parseGenerationTimeline } from "../../../renderer/shared/generation-timeline.js";
-import type { GenerationTimeline } from "../../../renderer/shared/generation-timeline.js";
+import { parseAidenRemoteApprovalSchedule } from "../aiden-remote-approval-schedule.js";
 import {
   parseAidenRemoteLiveVoiceStatus,
   parseAidenRemoteLiveVoiceEvent,
   parseAidenRemoteLiveVoiceStartResponse,
 } from "../aiden-remote-live-voice-protocol.js";
-import type {
-  AidenRemoteLiveVoiceStatus,
-  AidenRemoteLiveVoiceStartResponse,
-  AidenRemoteLiveVoiceEvent,
-} from "../aiden-remote-live-voice-protocol.js";
-import type { GenerationThinkingLevel } from "../../../renderer/shared/generation-thinking.js";
 import { MAX_FORK_SUMMARY_INSTRUCTIONS_CHARS } from "../../../renderer/shared/chat-copy-contract.js";
+import { DEVICE_ID_PATTERN } from "../../../renderer/shared/devices.js";
+import { parseAskUserQuestions } from "../../../renderer/shared/ask-user-question.js";
 import {
-  AIDEN_REMOTE_PROTOCOL_VERSION,
+  AIDEN_REMOTE_PRIVATE_BOT_FIXTURE_ROOTS,
   AIDEN_REMOTE_LEGACY_CAPABILITIES,
-  AIDEN_REMOTE_MOBILE_SIMULATORS_FEATURE,
-  AIDEN_REMOTE_PAIRING_REQUESTS_FEATURE,
-  hasOwn,
-  assertExactKeys,
-  dateTimeValue,
-  boundedText,
-  parseCapabilityList,
-  assertBase64Url32,
-  enumMember,
-  AIDEN_REMOTE_SCHEDULE_CARD_CAPABILITIES,
   AIDEN_REMOTE_BOT_IMAGE_CAPABILITIES,
-  assertBoundedString,
-  parseAidenRemoteEmptyRequest,
+  AIDEN_REMOTE_SCHEDULE_CARD_CAPABILITIES,
   AIDEN_REMOTE_BOT_HANDOFF_CAPABILITIES,
-  requestResponseRecord,
   AIDEN_REMOTE_BOT_ISSUE_CAPABILITIES,
-  requiredInteger,
+  AIDEN_REMOTE_PROTOCOL_VERSION,
   AIDEN_REMOTE_MAX_IDENTIFIER_LENGTH,
-  requiredString,
-  parseStrictRfc3339,
   AIDEN_REMOTE_PHONE_DIRECTION_CONTRACT_REVISION,
-  parseAidenRemoteServerHost,
   AIDEN_REMOTE_MAX_SERVER_FEATURES,
   AIDEN_REMOTE_MAX_SERVER_FEATURE_LENGTH,
   AIDEN_REMOTE_CHAT_SUMMARY_FEATURE,
@@ -56,10 +29,7 @@ import {
   AIDEN_REMOTE_CHAT_READ_STATE_FEATURE,
   AIDEN_REMOTE_SPEECH_REQUEST_GZIP_FEATURE,
   AIDEN_REMOTE_PROGRESS_FEATURES,
-  parseAidenRemotePendingQuestion,
-  parseAidenRemoteQuestionRespondRequest,
-  parseAidenRemoteQuestionRespondResponse,
-  parseAidenRemoteSkillCatalog,
+  AIDEN_REMOTE_BOT_MEMORY_EDIT_ERRORS,
   AIDEN_REMOTE_BOT_HANDOFFS_CONTRACT_REVISION,
   AIDEN_REMOTE_BOT_ISSUES_CONTRACT_REVISION,
   AIDEN_REMOTE_SCHEDULE_CARDS_CONTRACT_REVISION,
@@ -91,7 +61,6 @@ import {
   AIDEN_REMOTE_BOT_ALLOWED_CONTRACT_REVISION,
   AIDEN_REMOTE_BOT_PLANS_CONTRACT_REVISION,
   AIDEN_REMOTE_BOT_ACCESS_REQUESTS_CONTRACT_REVISION,
-  assertNoForbiddenWireKeys,
   AIDEN_REMOTE_LIVE_VOICE_CAPABILITIES,
   AIDEN_REMOTE_AGENT_SLIDER_CAPABILITIES,
   AIDEN_REMOTE_AGENT_WORKTREES_CAPABILITIES,
@@ -106,79 +75,114 @@ import {
   AIDEN_REMOTE_AGENT_WORKFLOW_RESUME_CAPABILITIES,
   AIDEN_REMOTE_STREAM_SNAPSHOT_REASON_CAPABILITIES,
   AIDEN_REMOTE_CHAT_CONTINUE_CAPABILITIES,
-  PATH_LIKE,
-  REMOTE_SAFE_ID,
+  AIDEN_REMOTE_RAW_UPLOAD_MIME_TYPES,
+  AIDEN_REMOTE_ATTACHMENT_NAME_HEADER,
+  encodeAidenRemoteAttachmentName,
   AIDEN_REMOTE_ERROR_CODES,
-  characterLength,
-  ERROR_DETAIL_DECISIONS,
-  ERROR_DETAIL_OUTCOMES,
   AIDEN_REMOTE_WORKSPACE_UNAVAILABLE_REASONS,
-  REPOSITORY_CANONICAL_KEY,
   AIDEN_REMOTE_CHAT_FORK_FEATURE,
   AIDEN_REMOTE_CHAT_FORK_SUMMARY_FEATURE,
+  AIDEN_REMOTE_MOBILE_SIMULATORS_FEATURE,
   AIDEN_REMOTE_MOBILE_SIMULATOR_CAPABILITIES,
+  MOBILE_SIMULATOR_INPUT_TAGS,
+  AIDEN_REMOTE_PAIRING_REQUESTS_FEATURE,
+  AIDEN_REMOTE_RUN_EVENT_TYPES,
   AIDEN_REMOTE_HOST_PLATFORMS,
-  parseHostEnvelope,
+  AIDEN_REMOTE_HOST_FEED_EVENT_TYPES,
+  AIDEN_REMOTE_ATTENTION_SUMMARY_MAX,
   AIDEN_REMOTE_RUN_STATES,
-  boundedRevision,
+  AIDEN_REMOTE_CHAT_MESSAGES_WINDOW_MAX_LIMIT,
   AIDEN_REMOTE_BOT_LAST_ACTIVE_CAPABILITIES,
   AIDEN_REMOTE_BOT_MEMORY_TEXT_CAPABILITIES,
-  parseAidenRemoteKeepAwakeStatus,
-  requiredBooleanValue,
   AIDEN_REMOTE_INBOX_EVENTS_CAPABILITIES,
   AIDEN_REMOTE_RUN_PROMPT_SNAPSHOT_CAPABILITIES,
-} from "./core.js";
-import type {
-  AidenRemoteCapability,
-  AidenRemoteServerHost,
-  AidenRemotePendingQuestion,
-  AidenRemoteQuestionRespondRequest,
-  AidenRemoteQuestionRespondResponse,
-  AidenRemoteSkillCatalog,
-  AidenRemoteErrorEnvelope,
-  AidenRemoteHostHealth,
-  AidenRemoteEventType,
-  AidenRemoteKeepAwakeStatus,
-  AidenRemoteKeepAwakeUpdate,
-} from "./core.js";
+} from "./revisions.js";
 import {
+  walkJsonEntries,
+  isPrivateBotWireKey,
+  assertExactKeys,
+  boundedText,
   assertAidenRemoteEndpoint,
-  parseAidenRemoteDeviceCapabilitiesUpdateRequest,
-} from "./pairing.js";
-import type {
-  AidenRemoteDeviceCapabilitiesUpdateRequest,
-  AidenRemoteDeviceCapabilitiesUpdateResponse,
-} from "./pairing.js";
-import { parseAidenRemoteBotApproval } from "./approvals.js";
-import type { AidenRemoteBotApproval } from "./approvals.js";
-import {
-  parseAidenRemoteChatProjection,
+  parseCapabilityList,
+  hasOwn,
+  enumMember,
+  dateTimeValue,
+  assertBoundedString,
+  requiredInteger,
+  requiredString,
+  parseStrictRfc3339,
+  parseBotAvatarView,
+  parseBotConversationItem,
+  parseBotAvatarAsset,
+  assertNoForbiddenWireKeys,
   requiredFixtureRecord,
-  parseAidenRemoteAgentDiscardWorktreeRequest,
-  parseAidenRemoteSpendingStatus,
-  parseAidenRemoteBackgroundJobs,
-  parseAidenRemoteChatNewWorktreeRequest,
-  parseAidenRemoteChatNewWorktreeResponse,
-  parseChatForkSummaryProjection,
-  parseMobileSimulatorListing,
-  MOBILE_SIMULATOR_HUB_ROUTE_PREFIX,
-  MOBILE_SIMULATOR_INPUT_TAGS,
-  parseAidenRemoteWorkspaceArtifactList,
-} from "./workspaces.js";
-import type {
-  AidenRemoteMobileSimulatorCapability,
-  AidenRemoteMobileSimulatorInputVector,
-  AidenRemoteAgentDiscardWorktreeRequest,
-  AidenRemoteSpendingStatus,
-  AidenRemoteBackgroundJobs,
-  AidenRemoteChatNewWorktreeRequest,
-  AidenRemoteChatNewWorktreeResponse,
-  AidenRemoteWorkspaceArtifactList,
-} from "./workspaces.js";
+  characterLength,
+  boundedRevision,
+  requiredBooleanValue,
+} from "./primitives.js";
 import {
-  parseAidenRemoteBotSummary,
+  type AidenRemoteBotCustomSelection,
+  type AidenRemoteBotCapabilityCatalog,
+  type AidenRemoteBotAccessView,
+  type AidenRemoteBotAccessUpdateRequest,
+  type AidenRemoteBotSummary,
+  type AidenRemoteLegacyNonNegotiatingFixture,
+  type AidenRemoteCapability,
+  type AidenRemoteBrowserRecordingsFixture,
+  type AidenRemoteBotImagesFixture,
+  type AidenRemoteScheduleCardsFixture,
+  type AidenRemoteBotAllowedFixture,
+  type AidenRemoteBotPlansFixture,
+  type AidenRemoteBotAccessRequestsFixture,
+  type AidenRemoteBotHandoffsFixture,
+  type AidenRemoteBotIssuesFixture,
+  type AidenRemoteBotAttachmentsFixture,
+  type AidenRemoteBotActivityFixture,
+  type AidenRemoteContractFixture,
+  type AidenRemoteBotCreateFixture,
+  type AidenRemoteBotIdentityFixture,
+  type AidenRemoteBotChatCreateFixture,
+  type AidenRemoteBotPolicyUpdateFixture,
+  type AidenRemoteBotAvatarUploadFixture,
+  type AidenRemoteChatAgentInterruptFixture,
+  type AidenRemoteDeviceCapabilitiesUpdateFixture,
+  type AidenRemoteStreamEvent,
+  type AidenRemoteEventType,
+  type AidenRemoteSpendingFixture,
+  type AidenRemoteBackgroundJobsFixture,
+  type AidenRemoteRawUploadsFixture,
+  type AidenRemoteChatNewWorktreeFixture,
+  type AidenRemoteContinueInNewChatFixture,
+  type AidenRemoteStreamRecoveryFixture,
+  type AidenRemoteAgentSliderFixture,
+  type AidenRemotePhoneDirectionFixture,
+  type AidenRemoteLiveVoiceFixture,
+  type AidenRemoteAgentWorktreesFixture,
+  type AidenRemoteAgentBackgroundFixture,
+  type AidenRemoteAgentControlFixture,
+  type AidenRemoteAgentQuestionsFixture,
+  type AidenRemoteAgentAcceptanceFixture,
+  type AidenRemoteAgentCustomFixture,
+  type AidenRemoteAgentUsageFixture,
+  type AidenRemoteAgentWatchdogFixture,
+  type AidenRemoteAgentWorkflowsFixture,
+  type AidenRemoteAgentWorkflowResumeFixture,
+  type AidenRemoteSeamlessSyncFixture,
+  type AidenRemoteVoiceInputFixture,
+  type AidenRemoteStoppedStepsFixture,
+  type AidenRemoteBackgroundJobsChatSettledFixture,
+  type AidenRemoteErrorEnvelope,
+  type AidenRemoteChatForkFixtureExchange,
+  type AidenRemoteChatForkFixture,
+  type AidenRemoteMobileSimulatorsFixture,
+  type AidenRemotePairingRequestsFixture,
+  type AidenRemoteHostHealth,
+  type AidenRemoteKeepAwakeUpdate,
+} from "./types.js";
+import {
   parseAidenRemoteBotSessionEntry,
-  parseAidenRemoteBotAllowedList,
+  parseAidenRemoteEmptyRequest,
+  parseAidenRemoteBotApproval,
   parseAidenRemoteBotAccessRequest,
   parseAidenRemoteBotSessionEvent,
   parseAidenRemoteBotPlan,
@@ -187,36 +191,44 @@ import {
   parseAidenRemoteBotPlanRespondReceipt,
   parseAidenRemoteBotAccessAnswerRequest,
   parseAidenRemoteBotAccessAnswerReceipt,
-  parseAidenRemoteBotIssue,
   parseAidenRemoteBotHandoff,
-  parseAidenRemoteBotDetail,
   parseAidenRemoteBotHandoffAnswerRequest,
   parseAidenRemoteBotHandoffAnswerReceipt,
   parseAidenRemoteBotHandoffOpenOnMacReceipt,
   parseAidenRemoteBotSessionStateView,
   parseAidenRemoteBotRoutineNotificationList,
-  parseAidenRemoteBotIssueActRequest,
-  parseAidenRemoteBotIssueActReceipt,
   parseAidenRemoteBotMessageRequest,
   parseAidenRemoteBotMessageReceipt,
-  parseAidenRemoteBotIdentityPatchRequest,
-  assertNoPrivateBotWireFields,
-  parseAidenRemoteBotList,
-  parseBotAvatarView,
-  parseAidenRemoteBotCreateRequest,
-  parseBotConversationItem,
-  parseAidenRemoteBotConversationPage,
-  parseAidenRemoteBotConversationQuery,
-  parseAidenRemoteBotChatCreateRequest,
-  parseAidenRemoteBotCapabilityCatalog,
-  parseAidenRemoteBotAccessView,
-  parseAidenRemoteBotAccessUpdateRequest,
   parseAidenRemoteBotQuestionAnswerRequest,
   parseAidenRemoteBotQuestionAnswerReceipt,
   parseAidenRemoteBotRoutineList,
   parseAidenRemoteBotRoutineCreateRequest,
   parseAidenRemoteBotRoutine,
   parseAidenRemoteBotRoutineUpdateRequest,
+  parseAidenRemoteBotRoutineProposalRespondRequest,
+  parseAidenRemoteBotRoutineProposalRespondResult,
+  parseAidenRemoteBotRoutineSuggestionList,
+} from "./bot-sessions.js";
+import {
+  parseAidenRemotePhoneStreamApproval,
+  parseAidenRemotePhoneRunApproval,
+} from "./approvals.js";
+import {
+  parseAidenRemoteBotAllowedList,
+  parseAidenRemoteBotIssue,
+  parseAidenRemoteBotSummary,
+  parseAidenRemoteBotDetail,
+  parseAidenRemoteBotIssueActRequest,
+  parseAidenRemoteBotIssueActReceipt,
+  parseAidenRemoteBotIdentityPatchRequest,
+  parseAidenRemoteBotList,
+  parseAidenRemoteBotCreateRequest,
+  parseAidenRemoteBotConversationPage,
+  parseAidenRemoteBotConversationQuery,
+  parseAidenRemoteBotChatCreateRequest,
+  parseAidenRemoteBotCapabilityCatalog,
+  parseAidenRemoteBotAccessView,
+  parseAidenRemoteBotAccessUpdateRequest,
   parseAidenRemoteBotConnectionRequest,
   parseAidenRemoteBotConnectionRequestReceipt,
   parseAidenRemoteBotPresetList,
@@ -225,588 +237,222 @@ import {
   parseAidenRemoteBotMemory,
   parseAidenRemoteBotMemoryEditRequest,
   parseAidenRemoteBotMemoryEditResponse,
-  AIDEN_REMOTE_BOT_MEMORY_EDIT_ERRORS,
-  parseAidenRemoteBotRoutineProposalRespondRequest,
-  parseAidenRemoteBotRoutineProposalRespondResult,
-  parseAidenRemoteBotRoutineSuggestionList,
   parseAidenRemoteBotAvatarUploadRequest,
-  parseBotAvatarAsset,
-  botSummaryFieldsEqual,
-  botAccessViewsEqual,
-  assertAvailableBotChatModel,
-  validateBotSelectionAgainstCatalog,
-  assertBotAccessRequestMatchesView,
   parseAidenRemoteBotMessagingSettings,
+  parseAidenRemoteHostFeedBot,
   parseAidenRemoteBotSpendingList,
 } from "./bots.js";
-import type {
-  AidenRemoteBotCreateRequest,
-  AidenRemoteBotDetail,
-  AidenRemoteBotIdentityPatchRequest,
-  AidenRemoteBotChatCreateRequest,
-  AidenRemoteBotAccessUpdateRequest,
-  AidenRemoteBotAccessView,
-  AidenRemoteBotAvatarUploadRequest,
-  AidenRemoteBotAvatarAsset,
-  AidenRemoteBotSummary,
-  AidenRemoteBotRoutineNotification,
-  AidenRemoteBotList,
-  AidenRemoteBotAvatarView,
-  AidenRemoteBotConversationItem,
-  AidenRemoteBotConversationPage,
-  AidenRemoteBotConversationQuery,
-  AidenRemoteBotCapabilityCatalog,
-  AidenRemoteBotSession,
-  AidenRemoteBotSessionEvent,
-  AidenRemoteBotMessageRequest,
-  AidenRemoteBotMessageReceipt,
-  AidenRemoteBotSessionStateView,
-  AidenRemoteBotQuestionAnswerRequest,
-  AidenRemoteBotQuestionAnswerReceipt,
-  AidenRemoteBotRoutineList,
-  AidenRemoteBotRoutineCreateRequest,
-  AidenRemoteBotRoutine,
-  AidenRemoteBotRoutineUpdateRequest,
-  AidenRemoteBotConnectionRequest,
-  AidenRemoteBotConnectionRequestReceipt,
-  AidenRemoteBotPresetList,
-  AidenRemoteBotPresetCreateRequest,
-  AidenRemoteBotPresetCreateResult,
-  AidenRemoteBotMemory,
-  AidenRemoteBotMemoryEditRequest,
-  AidenRemoteBotMemoryEditResponse,
-  AidenRemoteBotRoutineProposalRespondRequest,
-  AidenRemoteBotRoutineProposalRespondResult,
-  AidenRemoteBotRoutineSuggestionList,
-  AidenRemoteBotRoutineNotificationList,
-  AidenRemoteBotAllowedList,
-  AidenRemoteBotAccessRequest,
-  AidenRemoteBotPlan,
-  AidenRemoteBotPlanRespondRequest,
-  AidenRemoteBotPlanRespondReceipt,
-  AidenRemoteBotAccessAnswerRequest,
-  AidenRemoteBotAccessAnswerReceipt,
-  AidenRemoteBotIssue,
-  AidenRemoteBotHandoffCapability,
-  AidenRemoteBotHandoff,
-  AidenRemoteBotHandoffAnswerRequest,
-  AidenRemoteBotHandoffAnswerReceipt,
-  AidenRemoteBotHandoffOpenOnMacReceipt,
-  AidenRemoteBotSessionEntry,
-  AidenRemoteBotIssueCapability,
-  AidenRemoteBotIssueActRequest,
-  AidenRemoteBotIssueActReceipt,
-  AidenRemoteBotCustomSelection,
-  AidenRemoteBotSpendingList,
-} from "./bots.js";
 import {
+  parseAidenRemoteServerHost,
+  parseAidenRemoteDeviceCapabilitiesUpdateRequest,
+  parseAidenRemoteAgentSlider,
+  parseAidenRemoteSpendingStatus,
+  parseAidenRemoteKeepAwakeStatus,
+} from "./server-pairing.js";
+import {
+  parseAidenRemoteChatProjection,
   parseAidenRemoteChatSummaryPage,
+  parseAidenRemoteSkillCatalog,
+  REMOTE_SAFE_ID,
+  parseAidenRemoteChatForkResult,
+  parseAidenRemoteBackgroundJobs,
+  parseAidenRemoteChatNewWorktreeRequest,
+  parseAidenRemoteChatNewWorktreeResponse,
+  parseChatForkSummaryProjection,
+} from "./chats.js";
+import {
   parseAidenRemoteChatTaskProgress,
   parseAidenRemoteChatAgentRoster,
-  parseAidenRemoteAgentSlider,
   parseAidenRemoteAgentSteerRequest,
+  parseAidenRemoteAgentDiscardWorktreeRequest,
   parseAidenRemoteAgentQuestionAnswerRequest,
-  parseAidenRemoteChatForkResult,
-  AIDEN_REMOTE_ATTACHMENT_NAME_HEADER,
-  AIDEN_REMOTE_RAW_UPLOAD_MIME_TYPES,
-  encodeAidenRemoteAttachmentName,
-  AIDEN_REMOTE_ATTENTION_SUMMARY_MAX,
-  AIDEN_REMOTE_MESSAGES_WINDOW_METADATA_KEYS,
-  AIDEN_REMOTE_CHAT_MESSAGES_WINDOW_MAX_LIMIT,
-  parseAidenRemoteCurrentRunPromptProjection,
-} from "./chats.js";
-import type {
-  AidenRemoteChatAgentRoster,
-  AidenRemoteChatTaskProgress,
-  AidenRemoteAgentSlider,
-  AidenRemoteAgentSteerRequest,
-  AidenRemoteAgentQuestionAnswerRequest,
-  AidenRemoteCurrentRunPromptProjection,
-} from "./chats.js";
+} from "./chat-agents.js";
 import {
-  parseAidenRemotePhoneStreamApproval,
-  parseRunEventSequence,
   parseAidenRemoteStreamEvent,
   assertOrderedAidenRemoteEvents,
   parseAidenRemoteStreamInputRequest,
   parseAidenRemoteStreamInputResult,
-} from "./streams.js";
-import type {
-  AidenRemoteStreamInputRequest,
-  AidenRemoteStreamInputResult,
-  AidenRemoteStreamEvent,
-} from "./streams.js";
+  parseAidenRemotePendingQuestion,
+  parseAidenRemoteQuestionRespondRequest,
+  parseAidenRemoteQuestionRespondResponse,
+  parseAidenRemoteInboxHintEvent,
+  parseAidenRemoteCurrentRunPromptProjection,
+} from "./streams-runs.js";
+import { parseAidenRemoteWorkspaceArtifactList } from "./workspaces.js";
 
-/** Host feed replay retention; a gap beyond either bound produces a fresh snapshot. */
-export const AIDEN_REMOTE_HOST_FEED_MAX_EVENTS = 1_000;
-
-export const AIDEN_REMOTE_HOST_FEED_MAX_BYTES = 8 * 1_048_576;
-
-/**
- * Item budget of one host-feed `snapshot` frame. A larger host projection is
- * split into `partial` frames so every frame stays well inside the 1 MiB SSE
- * frame limit.
- */
-export const AIDEN_REMOTE_HOST_FEED_SNAPSHOT_CHUNK_BYTES = 256 * 1_024;
-
-/** Event types on `GET /host/events`. */
-export const AIDEN_REMOTE_HOST_FEED_EVENT_TYPES = [
-  "snapshot",
-  "chat.upsert",
-  "chat.remove",
-  "workspace.upsert",
-  "workspace.remove",
-  "bot.upsert",
-  "bot.remove",
-  "run.state",
-] as const;
-
-export type AidenRemoteHostFeedEventType = (typeof AIDEN_REMOTE_HOST_FEED_EVENT_TYPES)[number];
-
-export interface AidenRemoteBotCreateFixture {
-  request: AidenRemoteBotCreateRequest;
-  response: AidenRemoteBotDetail;
-}
-
-export interface AidenRemoteBotIdentityFixture {
-  request: AidenRemoteBotIdentityPatchRequest;
-  response: AidenRemoteBotDetail;
-}
-
-export interface AidenRemoteBotChatCreateFixture {
-  request: AidenRemoteBotChatCreateRequest;
-  response: AidenRemoteChatProjection;
-}
-
-export interface AidenRemoteBotPolicyUpdateFixture {
-  request: AidenRemoteBotAccessUpdateRequest;
-  response: AidenRemoteBotAccessView;
-}
-
-export interface AidenRemoteBotAvatarUploadFixture {
-  request: AidenRemoteBotAvatarUploadRequest;
-  response: AidenRemoteBotAvatarAsset;
-}
-
-/** Revision 16: one child stop and the refreshed current-turn roster it returns. */
-export interface AidenRemoteChatAgentInterruptFixture {
-  agentId: string;
-  response: AidenRemoteChatAgentRoster;
-}
-
-export interface AidenRemoteDeviceCapabilitiesUpdateFixture {
-  request: AidenRemoteDeviceCapabilitiesUpdateRequest;
-  response: AidenRemoteDeviceCapabilitiesUpdateResponse;
-}
-
-export interface AidenRemoteLegacyNonNegotiatingFixture {
-  pairingExchange: {
-    protocolVersion: typeof AIDEN_REMOTE_PROTOCOL_VERSION;
-    instanceId: string;
-    deviceId: string;
-    credential: string;
-    capabilities: (typeof AIDEN_REMOTE_LEGACY_CAPABILITIES)[number][];
-    displayName?: string;
-    endpoint: string;
-    serverSpkiSha256: string;
-  };
-  server: {
-    protocolVersion: typeof AIDEN_REMOTE_PROTOCOL_VERSION;
-    instanceId: string;
-    name: string;
-    appVersion: string;
-    capabilities: (typeof AIDEN_REMOTE_LEGACY_CAPABILITIES)[number][];
-    connectionMode: "lan" | "tailscale" | "both";
-    minimumClientVersion?: string;
-    serverTime: string;
-  };
-}
-
-export interface AidenRemoteContractFixture {
-  contractRevision: number;
-  protocolVersion: typeof AIDEN_REMOTE_PROTOCOL_VERSION;
-  generated: false;
-  notice: string;
-  capabilities: AidenRemoteCapability[];
-  health: { ok: true; protocolVersion: typeof AIDEN_REMOTE_PROTOCOL_VERSION };
-  pairingBootstrap: {
-    protocolVersion: typeof AIDEN_REMOTE_PROTOCOL_VERSION;
-    instanceId: string;
-    endpoint: string;
-    serverSpkiSha256: string;
-    secret: string;
-    expiresAt: string;
-  };
-  pairingExchange: {
-    protocolVersion: typeof AIDEN_REMOTE_PROTOCOL_VERSION;
-    instanceId: string;
-    deviceId: string;
-    credential: string;
-    capabilities: AidenRemoteCapability[];
-    displayName: string;
-    endpoint: string;
-    serverSpkiSha256: string;
-  };
-  server: {
-    protocolVersion: typeof AIDEN_REMOTE_PROTOCOL_VERSION;
-    instanceId: string;
-    name: string;
-    appVersion: string;
-    capabilities: AidenRemoteCapability[];
-    serverCapabilities: AidenRemoteCapability[];
-    connectionMode: "lan" | "tailscale" | "both";
-    minimumClientVersion?: string;
-    features: string[];
-    serverTime: string;
-    /** Revision 71: what kind of computer answers. */
-    host?: AidenRemoteServerHost;
-  };
-  chatSummaries: AidenRemoteChatSummaryPage;
-  workspaces: unknown;
-  browser: unknown;
-  chat: AidenRemoteChatProjection;
-  turnStart: unknown;
-  streamStatus: unknown;
-  streamApproval: unknown;
-  streamInput: {
-    request: AidenRemoteStreamInputRequest;
-    response: AidenRemoteStreamInputResult;
-  };
-  question: {
-    pending: AidenRemotePendingQuestion;
-    respondRequest: AidenRemoteQuestionRespondRequest;
-    respondResponse: AidenRemoteQuestionRespondResponse;
-  };
-  chatSkills: AidenRemoteSkillCatalog;
-  events: AidenRemoteStreamEvent[];
-  fileIndex: unknown;
-  fileDocument: unknown;
-  git: unknown;
-  scheduledTask: unknown;
-  scheduleSettings: unknown;
-  scheduleRunAccepted: unknown;
-  scheduleRun: unknown;
-  scheduleRunNotification: unknown;
-  speechStatus: unknown;
-  speechTranscription: unknown;
-  botSummary: AidenRemoteBotSummary;
-  botMessagingDetail?: AidenRemoteBotDetail;
-  botMessagingPatch?: AidenRemoteBotIdentityPatchRequest;
-  botMessagingSettings?: { enabled: boolean };
-  botMessageNotification?: AidenRemoteBotRoutineNotification;
-  botList: AidenRemoteBotList;
-  botDetail: AidenRemoteBotDetail;
-  botAvatar: AidenRemoteBotAvatarView;
-  botCreate: AidenRemoteBotCreateFixture;
-  botIdentity: AidenRemoteBotIdentityFixture;
-  botConversation: AidenRemoteBotConversationItem;
-  botConversations: AidenRemoteBotConversationPage;
-  botConversationQuery: AidenRemoteBotConversationQuery;
-  botChatCreate: AidenRemoteBotChatCreateFixture;
-  botCapabilityCatalog: AidenRemoteBotCapabilityCatalog;
-  botPolicy: AidenRemoteBotAccessView;
-  botPolicyUpdate: AidenRemoteBotPolicyUpdateFixture;
-  botAvatarUpload: AidenRemoteBotAvatarUploadFixture;
-  botAvatarMetadata: AidenRemoteBotAvatarAsset;
-  botSession: AidenRemoteBotSession;
-  botSessionNeedsModel: AidenRemoteBotSession;
-  botSessionEvents: AidenRemoteBotSessionEvent[];
-  botSessionSend: { request: AidenRemoteBotMessageRequest; response: AidenRemoteBotMessageReceipt };
-  botSessionResume: { request: Record<string, never>; response: AidenRemoteBotSessionStateView };
-  botSessionDismiss: { request: Record<string, never>; response: AidenRemoteBotSessionStateView };
-  botSessionQuestionAnswer: {
-    request: AidenRemoteBotQuestionAnswerRequest;
-    response: AidenRemoteBotQuestionAnswerReceipt;
-  };
-  botRoutines: AidenRemoteBotRoutineList;
-  botRoutineCreate: {
-    request: AidenRemoteBotRoutineCreateRequest;
-    response: AidenRemoteBotRoutine;
-  };
-  botRoutineUpdate: {
-    request: AidenRemoteBotRoutineUpdateRequest;
-    response: AidenRemoteBotRoutine;
-  };
-  botConnectionRequest: {
-    request: AidenRemoteBotConnectionRequest;
-    response: AidenRemoteBotConnectionRequestReceipt;
-  };
-  botPresets: AidenRemoteBotPresetList;
-  botPresetCreate: {
-    request: AidenRemoteBotPresetCreateRequest;
-    response: AidenRemoteBotPresetCreateResult;
-  };
-  /** Revision 27: `GET /bots/{botId}/memory`. */
-  botMemory: AidenRemoteBotMemory;
-  /** Revision 27: one memory edit and the route's error codes. */
-  botMemoryEdit: {
-    request: AidenRemoteBotMemoryEditRequest;
-    response: AidenRemoteBotMemoryEditResponse;
-    errors: Array<{ status: number; code: string }>;
-  };
-  /** Revision 27: answering a routine proposal. */
-  botRoutineProposalRespond: {
-    request: AidenRemoteBotRoutineProposalRespondRequest;
-    response: AidenRemoteBotRoutineProposalRespondResult;
-  };
-  botRoutineSuggestions: AidenRemoteBotRoutineSuggestionList;
-  botRoutineNotifications: AidenRemoteBotRoutineNotificationList;
-  /** Revision 27: a session as a `bot:cards` device sees it. */
-  botSessionCards: AidenRemoteBotSession;
-  /** Revision 30: activity sessions, frames, Chat activity and the phase table every client draws. */
-  botActivity?: AidenRemoteBotActivityFixture;
-  /** Revision 33 (`bot-attachments-v1`): a message carrying staged uploads. */
-  botAttachments?: AidenRemoteBotAttachmentsFixture;
-  /** Revision 37 (`bot:handoffs`): hand-offs and pause, for holders and as legacy devices see them. */
-  botHandoffs?: AidenRemoteBotHandoffsFixture;
-  botAccessRequests?: AidenRemoteBotAccessRequestsFixture;
-  botPlans?: AidenRemoteBotPlansFixture;
-  botAllowed?: AidenRemoteBotAllowedFixture;
-  /** Revision 42 (`bot:issues`): issue cards, their frames, the act route and the phone notification. */
-  botIssues?: AidenRemoteBotIssuesFixture;
-  /** Revision 39 (`schedule:cards`): scheduled-task approval cards and the cards every reader rejects. */
-  scheduleCards?: AidenRemoteScheduleCardsFixture;
-  /** Revision 45 (`bot:images`): a shared image as holders and other devices see it, and its byte route. */
-  botImages?: AidenRemoteBotImagesFixture;
-  browserRecordings?: AidenRemoteBrowserRecordingsFixture;
-  /** Revision 47 (`spending-limits-v1`): spending status, Allow more and the refusals. */
-  spending?: AidenRemoteSpendingFixture;
-  /** Revision 49 (`chat:jobs`): a chat's jobs, a stop, and an unknown job. */
-  backgroundJobs?: AidenRemoteBackgroundJobsFixture;
-  /** Revision 50 (`attachments:raw`): one picture sent as its own bytes, and the refusal without the grant. */
-  rawUploads?: AidenRemoteRawUploadsFixture;
-  /** Revision 53 (`chat:new-worktree`): an empty chat moved into a new worktree, and a chat with messages refused. */
-  chatNewWorktree?: AidenRemoteChatNewWorktreeFixture;
-  /** Revision 60: a user message Aiden Live sent ("By voice"), and values clients must ignore. */
-  voiceInput?: AidenRemoteVoiceInputFixture;
-  /** Revision 62: which cancelled steps read as stopped by the person, and which stay issues. */
-  stoppedSteps?: AidenRemoteStoppedStepsFixture;
-  /** Revision 63: a job stopped after its chat went quiet, beside one the person stopped. */
-  backgroundJobsChatSettled?: AidenRemoteBackgroundJobsChatSettledFixture;
-  /** Revision 64 (`chat:continue-in-new-chat`): a missing-folder refusal with and without details, and the continue fork. */
-  continueInNewChat?: AidenRemoteContinueInNewChatFixture;
-  /** Revision 65 (`stream:snapshot-reasons`): reader-local gap snapshot replay, legacy reason-less projection, and provider reset. */
-  streamRecovery?: AidenRemoteStreamRecoveryFixture;
-  /** Revision 70 (`chat:agent-slider`): a `/models` slider, the turn a stop sends, and the chat it leaves. */
-  agentSlider?: AidenRemoteAgentSliderFixture;
-  /** Revision 71: Bot recency and memory text, keep-awake, spend by Bot and workspace artifacts. */
-  phoneDirection?: AidenRemotePhoneDirectionFixture;
-  /** Revision 72 (`live:voice`): Live status both ways, a started call, and the events a call sends. */
-  liveVoice?: AidenRemoteLiveVoiceFixture;
-  /** Revision 73 (`agents:worktrees`): an agent roster carrying sanitized worktree metadata. */
-  agentWorktrees?: AidenRemoteAgentWorktreesFixture;
-  /** Revision 73 (`agents:background-v1`): a roster with background execution and a completion notice projection. */
-  agentBackground?: AidenRemoteAgentBackgroundFixture;
-  /** Revision 73 (`agents:control-v1`): steer & discard-worktree request bodies and resulting roster. */
-  agentControl?: AidenRemoteAgentControlFixture;
-  /** Revision 73 (`agents:questions-v1`): pending question roster entry and answer request body. */
-  agentQuestions?: AidenRemoteAgentQuestionsFixture;
-  /** Revision 73 (`agents:acceptance-v1`): verifying milestone and closed-enum acceptance status. */
-  agentAcceptance?: AidenRemoteAgentAcceptanceFixture;
-  /** Revision 73 (`agents:custom-v1`): sanitized custom agent display slug. */
-  agentCustom?: AidenRemoteAgentCustomFixture;
-  /** Revision 73 (`agents:usage-v1`): sanitized model label, effort, and numeric usage summary. */
-  agentUsage?: AidenRemoteAgentUsageFixture;
-  /** Revision 73 (`agents:watchdog-v1`): closed opt-in watchdog status enum. */
-  agentWatchdog?: AidenRemoteAgentWatchdogFixture;
-  /** Revision 73 (`agents:workflows-v1`): closed workflow lane/stage summary and milestones. */
-  agentWorkflows?: AidenRemoteAgentWorkflowsFixture;
-  /** Revision 73 (`agents:workflow-resume-v1`): stage_reused milestone and canResumeWorkflow flag. */
-  agentWorkflowResume?: AidenRemoteAgentWorkflowResumeFixture;
-  /** Revision 74 (`inbox:events`, `runs:prompt-snapshot`): phone invalidation hints and direct prompt snapshots. */
-  seamlessSync?: AidenRemoteSeamlessSyncFixture;
-  /** Revision 75: host-owned 1-click App Proposal card refs, views, and digest-pinned decisions. */
-  appProposals?: Record<string, unknown>;
-  taskProgress: AidenRemoteChatTaskProgress;
-  agentRoster: AidenRemoteChatAgentRoster;
-  agentInterrupt: AidenRemoteChatAgentInterruptFixture;
-  deviceCapabilitiesUpdate: AidenRemoteDeviceCapabilitiesUpdateFixture;
-  chatProgressEvents: AidenRemoteStreamEvent[];
-  legacyNonNegotiating: AidenRemoteLegacyNonNegotiatingFixture;
-  error: AidenRemoteErrorEnvelope;
-  /** Revision 19: `GET /health?detail=host`. */
-  hostHealth?: AidenRemoteHostHealth;
-  /** Revision 19: a `GET /host/events` sequence opening with its snapshot. */
-  hostFeedEvents?: AidenRemoteHostFeedFixtureEvent[];
-  /** Revision 19: one complete run stream, ending with `run.ended`. */
-  runEvents?: AidenRemoteHostFeedFixtureEvent[];
-  /**
-   * Revision 19: one `GET /chats/{chatId}/messages` page. Since revision 23
-   * it also carries the chat metadata (`chat-messages-window-metadata-v1`).
-   */
-  messagesWindow?: {
-    chatId: string;
-    revision: string;
-    messages: unknown[];
-    hasOlder: boolean;
-    workspaceId?: string;
-    botId?: string;
-    title?: string;
-    providerId?: string;
-    modelId?: string;
-    createdAt?: string;
-    updatedAt?: string;
-    titlePending?: true;
-  };
-  /** Revision 19: a run-control loser's `409 approval_resolved`. */
-  runControlError?: AidenRemoteErrorEnvelope;
-  /** Revision 20, `pairing-requests-v1`: desktop connection request shapes and match-code vectors. */
-  pairingRequests?: AidenRemotePairingRequestsFixture;
-  /**
-   * Revision 24, `phone-run-control-v1`: a foreign run as a phone holding the
-   * phone-scoped run subset sees it (phone approval projection, no details).
-   */
-  phoneRunEvents?: AidenRemoteHostFeedFixtureEvent[];
-  /** Revision 21, `chat-fork-v1` and `chat-fork-summary-v1`: fork requests, responses and a summary cancel. */
-  chatFork?: AidenRemoteChatForkFixture;
-  /** Revision 26, `mobile-simulators-v1`: listing shapes, input vectors and an MJPEG sample for phones. */
-  mobileSimulators?: AidenRemoteMobileSimulatorsFixture;
-}
-
-export interface AidenRemoteMobileSimulatorsFixture {
-  feature: typeof AIDEN_REMOTE_MOBILE_SIMULATORS_FEATURE;
-  capability: AidenRemoteMobileSimulatorCapability;
-  listing: Record<string, unknown>;
-  sharingOff: Record<string, unknown>;
-  openResponse: { device: Record<string, unknown> };
-  shutdownResponse: { ok: true };
-  hubRoutes: { mjpeg: string; config: string; input: string };
-  inputMessages: AidenRemoteMobileSimulatorInputVector[];
-  screenConfigs: Array<{
-    tag: number;
-    payload: Record<string, unknown>;
-    screen: Record<string, unknown> | null;
-  }>;
-  mjpeg: {
-    contentType: string;
-    streamBase64: string;
-    framesBase64: string[];
-    unlengthedStreamBase64: string;
-    unlengthedFramesBase64: string[];
-  };
-  refusal: AidenRemoteErrorEnvelope;
-}
-
-export interface AidenRemoteChatForkFixtureExchange {
-  request: { messageId: string; position: "after" | "before"; summary?: { focus?: string } };
-  response: AidenRemoteChatForkResult;
-}
-
-export interface AidenRemoteChatForkFixture {
-  features: string[];
-  /** A fork after a reply that asks for a summary. */
-  fork: AidenRemoteChatForkFixtureExchange;
-  /** A fork before a prompt, whose response returns the prompt to edit. */
-  editFork: AidenRemoteChatForkFixtureExchange;
-  /** Settled summaries a Chat read can carry. */
-  summaryStates: AidenRemoteChatForkSummaryProjection[];
-  summaryCancel: { cancelled: boolean };
-}
-
-/** One status poll answer; only `approved` carries the sealed grant envelope. */
-export interface AidenRemotePairingRequestStatusFixture {
-  requestId: string;
-  state: "pending" | "approved" | "denied" | "expired" | "cancelled";
-  expiresAt: string;
-  envelope?: {
-    kind: "aiden-pairing-request-v1";
-    protocolVersion: 1;
-    requestId: string;
-    expiresAt: string;
-    hostPublicKey: string;
-    salt: string;
-    nonce: string;
-    ciphertext: string;
-    tag: string;
-  };
-}
-
-/** Contract fixture section for `/pairing/requests*` (feature `pairing-requests-v1`). */
-export interface AidenRemotePairingRequestsFixture {
-  feature: typeof AIDEN_REMOTE_PAIRING_REQUESTS_FEATURE;
-  create: {
-    request: {
-      deviceName: string;
-      deviceType: "mac" | "linux";
-      publicKey: string;
-      clientVersion?: string;
-    };
-    response: { requestId: string; pollSecret: string; expiresAt: string; hostCommitment: string };
-  };
-  reveal: { request: { requesterNonce: string }; response: { hostNonce: string } };
-  status: AidenRemotePairingRequestStatusFixture[];
-  error: AidenRemoteErrorEnvelope;
-  matchCodeVectors: {
-    requesterPublicKey: string;
-    serverSpkiSha256: string;
-    requestId: string;
-    requesterNonce: string;
-    hostNonce: string;
-    hostCommitment: string;
-    matchCode: string;
-  }[];
-}
-
-/** Envelope shared by the host feed and run streams in fixtures. */
-export interface AidenRemoteHostFeedFixtureEvent {
-  protocolVersion: typeof AIDEN_REMOTE_PROTOCOL_VERSION;
-  streamId: string;
-  sequence: number;
-  timestamp: string;
-  type: string;
-  terminal: boolean;
-  payload: Record<string, unknown>;
-}
-
-/** The longest `preview` a host feed Bot row carries (revision 66). */
-export const AIDEN_REMOTE_HOST_FEED_BOT_PREVIEW_MAX = 140;
-
-/**
- * A host feed Bot row: a Bot summary without `issueCount` (a phone shape),
- * plus revision 52's `needsYou`, `failed` and `lastReplyAt` and revision 66's
- * `preview`, one trimmed plain line, and `summarized`.
- */
-export function parseAidenRemoteHostFeedBot(
-  value: unknown,
-  label = "Host feed Bot",
-): Record<string, unknown> {
-  if (!isRecord(value)) throw new Error(`${label} must be an object.`);
-  if (hasOwn(value, "issueCount")) throw new Error(`${label} carries no issueCount.`);
-  const { needsYou, failed, lastReplyAt, preview, summarized, ...summary } = value;
-  parseAidenRemoteBotSummary(summary);
-  assertExactKeys(
-    summary,
-    [
-      "id",
-      "name",
-      "purpose",
-      "avatar",
-      "health",
-      "createdAt",
-      "updatedAt",
-      "revision",
-      "sessionState",
-      "paused",
-    ],
-    label,
-  );
-  if (needsYou !== undefined && needsYou !== true)
-    throw new Error(`${label} needsYou must be true when present.`);
-  if (failed !== undefined && failed !== true)
-    throw new Error(`${label} failed must be true when present.`);
-  if (summarized !== undefined && summarized !== true)
-    throw new Error(`${label} summarized must be true when present.`);
-  if (lastReplyAt !== undefined) dateTimeValue(lastReplyAt, `${label} lastReplyAt`);
-  if (preview !== undefined) {
-    const text = boundedText(preview, `${label} preview`, AIDEN_REMOTE_HOST_FEED_BOT_PREVIEW_MAX);
-    if (
-      text.trim() !== text ||
-      /[\p{Cc}\p{Cf}\u2028\u2029]/u.test(text.replace(/[\u200C\u200D]/gu, ""))
-    ) {
-      throw new Error(`${label} preview must be one trimmed plain line.`);
-    }
+function isAllowedBotIdentityField(root: string, path: readonly string[]): boolean {
+  const key = path[path.length - 1];
+  if (root === "botIssues") {
+    // Contract revision 42: the act route's receipt is `{ result: "done" |
+    // "not_open" }`; that word is a receipt, not a tool result.
+    if (key === "result" && path.length === 1) return true;
+    const joined = path.join(".");
+    return key === "result" && (joined === "act.response.result" || joined === "notOpen.result");
   }
-  return value;
+  // `openingGreeting` was retired in revision 27 and is never on the wire.
+  if (key !== "instructions") return false;
+  if (root === "botDetail") {
+    return path.length === 1;
+  }
+  if (root === "botHandoffs") {
+    return path.length === 2 && path[0] === "pausedDetail";
+  }
+  if (root === "botCreate" || root === "botIdentity") {
+    return path.length === 2 && (path[0] === "request" || path[0] === "response");
+  }
+  return false;
+}
+
+/**
+ * A waiting question's `header` is the card's short user-facing label, not an
+ * HTTP header. Only that path inside a Bot session may carry the name.
+ */
+function isAllowedBotQuestionHeader(root: string, path: readonly string[]): boolean {
+  const SESSION_ROOTS = new Set(["botSession", "botSessionNeedsModel", "botSessionEvents"]);
+  return SESSION_ROOTS.has(root) && path.slice(-4).join(".") === "question.questions.[].header";
+}
+
+function assertNoPrivateBotWireFields(value: unknown): void {
+  if (!isRecord(value)) return;
+  for (const [root, child] of Object.entries(value)) {
+    if (!AIDEN_REMOTE_PRIVATE_BOT_FIXTURE_ROOTS.has(root)) continue;
+    walkJsonEntries(child, (key, childPath) => {
+      if (
+        isPrivateBotWireKey(key) &&
+        !isAllowedBotIdentityField(root, childPath) &&
+        !isAllowedBotQuestionHeader(root, childPath)
+      ) {
+        throw new Error(`Forbidden private Bot wire key ${key} at ${root}.${childPath.join(".")}.`);
+      }
+    });
+  }
+}
+
+function validateBotSelectionAgainstCatalog(
+  selection: AidenRemoteBotCustomSelection,
+  catalog: AidenRemoteBotCapabilityCatalog,
+  label: string,
+  requireAvailability: boolean,
+): void {
+  const requireCatalogOption = (
+    ids: readonly string[],
+    options: readonly { id: string; available: boolean }[],
+    optionLabel: string,
+  ) => {
+    for (const id of ids) {
+      const option = options.find((candidate) => candidate.id === id);
+      if (!option) throw new Error(`${label} contains an unknown ${optionLabel}.`);
+      if (requireAvailability && !option.available) {
+        throw new Error(`${label} contains an unavailable ${optionLabel}.`);
+      }
+    }
+  };
+  requireCatalogOption(selection.fileScopeIds, catalog.fileScopes, "file scope");
+  requireCatalogOption(selection.connectionIds, catalog.connections, "connection");
+  requireCatalogOption(
+    selection.skillIds,
+    catalog.skills.map((option) => ({
+      ...option,
+      available: option.available || catalog.skillsEnabled === false,
+    })),
+    "skill",
+  );
+  requireCatalogOption(selection.otherCapabilityIds, catalog.otherCapabilities, "capability");
+  if (requireAvailability && selection.shellEnabled && !catalog.shellAvailable) {
+    throw new Error(`${label} enables unavailable shell access.`);
+  }
+  const provider = catalog.providers.find((candidate) => candidate.id === selection.providerId);
+  if (!provider) throw new Error(`${label} contains an unknown provider.`);
+  if (requireAvailability && !provider.available) {
+    throw new Error(`${label} contains an unavailable provider.`);
+  }
+  const model = provider.models.find((candidate) => candidate.id === selection.modelId);
+  if (!model) throw new Error(`${label} contains an unknown provider model.`);
+  if (requireAvailability && !model.available) {
+    throw new Error(`${label} contains an unavailable provider model.`);
+  }
+}
+
+function botSelectionsEqual(
+  left: AidenRemoteBotCustomSelection,
+  right: AidenRemoteBotCustomSelection,
+): boolean {
+  const arraysEqual = (first: readonly string[], second: readonly string[]) =>
+    first.length === second.length && first.every((entry) => second.includes(entry));
+  return (
+    left.providerId === right.providerId &&
+    left.modelId === right.modelId &&
+    left.shellEnabled === right.shellEnabled &&
+    arraysEqual(left.fileScopeIds, right.fileScopeIds) &&
+    arraysEqual(left.connectionIds, right.connectionIds) &&
+    arraysEqual(left.skillIds, right.skillIds) &&
+    arraysEqual(left.otherCapabilityIds, right.otherCapabilityIds)
+  );
+}
+
+function botAccessViewsEqual(
+  left: AidenRemoteBotAccessView,
+  right: AidenRemoteBotAccessView,
+): boolean {
+  return (
+    left.botId === right.botId &&
+    left.revision === right.revision &&
+    left.policyEpoch === right.policyEpoch &&
+    left.summary === right.summary &&
+    left.accessMode === right.accessMode &&
+    (left.accessMode === "full"
+      ? right.accessMode === "full"
+      : right.accessMode === "custom" && botSelectionsEqual(left.custom, right.custom))
+  );
+}
+
+function assertAvailableBotChatModel(
+  providerId: string | undefined,
+  modelId: string | undefined,
+  catalog: AidenRemoteBotCapabilityCatalog,
+  label: string,
+): void {
+  if (providerId === undefined && modelId === undefined) return;
+  if (providerId === undefined || modelId === undefined) {
+    throw new Error(`${label} providerId and modelId must be supplied together.`);
+  }
+  const provider = catalog.providers.find((candidate) => candidate.id === providerId);
+  if (!provider || !provider.available) {
+    throw new Error(`${label} contains an unknown or unavailable provider.`);
+  }
+  const model = provider.models.find((candidate) => candidate.id === modelId);
+  if (!model || !model.available) {
+    throw new Error(`${label} contains an unknown or unavailable provider model.`);
+  }
+}
+
+function assertBotAccessRequestMatchesView(
+  request: AidenRemoteBotAccessUpdateRequest,
+  response: AidenRemoteBotAccessView,
+  label: string,
+): void {
+  if (request.accessMode !== response.accessMode) {
+    throw new Error(`${label} request and response access modes do not agree.`);
+  }
+  if (
+    request.accessMode === "custom" &&
+    (response.accessMode !== "custom" || !botSelectionsEqual(request.custom, response.custom))
+  ) {
+    throw new Error(`${label} request and response Custom selections do not agree.`);
+  }
+}
+
+function botSummaryFieldsEqual(left: AidenRemoteBotSummary, right: AidenRemoteBotSummary): boolean {
+  return (
+    left.id === right.id &&
+    left.name === right.name &&
+    left.purpose === right.purpose &&
+    JSON.stringify(left.avatar) === JSON.stringify(right.avatar) &&
+    left.health === right.health &&
+    left.createdAt === right.createdAt &&
+    left.updatedAt === right.updatedAt &&
+    left.revision === right.revision
+  );
 }
 
 function parseLegacyNonNegotiatingFixture(
@@ -915,139 +561,19 @@ function parseLegacyNonNegotiatingFixture(
   };
 }
 
-export interface AidenRemoteBotActivityFixture {
-  /** §5 in order: every phase id with its word and mark. */
-  phases: Array<{ id: string; word: string; mark: string }>;
-  /** Phases that keep their word under Always "Thinking". */
-  thinkingKeeps: string[];
-  /** "Using {app}" with a sample label. */
-  app: { app: string; word: string };
-  /** Elapsed labels, including a phone whose clock is behind the Mac's. */
-  elapsed: Array<{ startedAt: number; now: number; label: string | null }>;
-  session: AidenRemoteBotSession;
-  events: AidenRemoteBotSessionEvent[];
-  /** A queued message placed in the turn: its bubble carries the same `submissionId`. */
-  entryEvent: AidenRemoteBotSessionEvent;
-  detail: AidenRemoteBotDetail;
-  identityPatch: { request: AidenRemoteBotIdentityPatchRequest; response: AidenRemoteBotDetail };
-  send: { request: AidenRemoteBotMessageRequest; response: AidenRemoteBotMessageReceipt };
+function assertBase64Url32(value: string, label: string): void {
+  if (!/^[A-Za-z0-9_-]{43}$/.test(value) || Buffer.from(value, "base64url").length !== 32) {
+    throw new Error(`${label} must encode exactly 32 random bytes as unpadded base64url.`);
+  }
 }
 
-/** Canonical revision 56 plan examples shared by host and native decoders. */
-export interface AidenRemoteBotAllowedFixture {
-  capability: "bot:allowed";
-  list: AidenRemoteBotAllowedList;
-  paginated: {
-    firstPage: AidenRemoteBotAllowedList;
-    nextPage: AidenRemoteBotAllowedList;
-    afterRemove: AidenRemoteBotAllowedList;
-    afterRemoveNextPage: AidenRemoteBotAllowedList;
-  };
-  remove: { request: Record<string, never>; response: AidenRemoteBotAllowedList };
-  denied: AidenRemoteErrorEnvelope;
-  approval: AidenRemoteBotApproval;
-  legacyApproval: AidenRemoteBotApproval;
-  accessRequest: AidenRemoteBotAccessRequest;
-  legacyAccessRequest: AidenRemoteBotAccessRequest;
-}
-
-export interface AidenRemoteBotPlansFixture {
-  capability: "bot:plans";
-  pending: AidenRemoteBotPlan;
-  active: AidenRemoteBotPlan;
-  readOnlyFolderPlan: AidenRemoteBotPlan;
-  session: AidenRemoteBotSession;
-  events: AidenRemoteBotSessionEvent[];
-  respond: {
-    request: AidenRemoteBotPlanRespondRequest;
-    response: AidenRemoteBotPlanRespondReceipt;
-  };
-  expired: AidenRemoteErrorEnvelope;
-  legacy: { session: AidenRemoteBotSession; events: AidenRemoteBotSessionEvent[] };
-}
-
-export interface AidenRemoteBotAccessRequestsFixture {
-  capability: "bot:access-requests";
-  folder: AidenRemoteBotAccessRequest;
-  wholeMac: AidenRemoteBotAccessRequest;
-  session: AidenRemoteBotSession;
-  events: AidenRemoteBotSessionEvent[];
-  answer: {
-    request: AidenRemoteBotAccessAnswerRequest;
-    response: AidenRemoteBotAccessAnswerReceipt;
-  };
-  expired: AidenRemoteErrorEnvelope;
-  issue: AidenRemoteBotIssue;
-  legacy: {
-    session: AidenRemoteBotSession;
-    events: AidenRemoteBotSessionEvent[];
-    settledSession: AidenRemoteBotSession;
-  };
-}
-
-export interface AidenRemoteBotHandoffsFixture {
-  capability: AidenRemoteBotHandoffCapability;
-  /** Revision 40: a card a password-or-code rule opened, which takes no note. */
-  noNoteHandoff: AidenRemoteBotHandoff;
-  /** Revision 43: a step on the Bot's own screen, as a `bot:handoff-on-mac` holder sees it. */
-  onMacHandoff: AidenRemoteBotHandoff;
-  /** A running session waiting on a hand-off, as a holder sees it. */
-  session: AidenRemoteBotSession;
-  /** The hand-off opening, settling and the person's answer as their message. */
-  events: AidenRemoteBotSessionEvent[];
-  answer: {
-    request: AidenRemoteBotHandoffAnswerRequest;
-    response: AidenRemoteBotHandoffAnswerReceipt;
-  };
-  openOnMac: { request: Record<string, never>; response: AidenRemoteBotHandoffOpenOnMacReceipt };
-  /** `POST /bots/{botId}/pause`. */
-  pause: { request: Record<string, never>; response: AidenRemoteBotSessionStateView };
-  /** `DELETE /bots/{botId}/pause` (no body). */
-  unpause: { response: AidenRemoteBotSessionStateView };
-  pausedSession: AidenRemoteBotSession;
-  pausedSummary: AidenRemoteBotSummary;
-  pausedDetail: AidenRemoteBotDetail;
-  /** A write to a paused Bot from a holder. */
-  pausedError: AidenRemoteErrorEnvelope;
-  /** The same moments for a device without `bot:handoffs`. */
-  legacy: {
-    session: AidenRemoteBotSession;
-    events: AidenRemoteBotSessionEvent[];
-    pausedSession: AidenRemoteBotSession;
-    pausedSummary: AidenRemoteBotSummary;
-    pausedError: AidenRemoteErrorEnvelope;
-  };
-}
-
-export interface AidenRemoteScheduleCardsFixture {
-  capability: (typeof AIDEN_REMOTE_SCHEDULE_CARD_CAPABILITIES)[number];
-  /** `GET /streams/{id}/approval` as a `schedule:cards` holder sees it. */
-  streamApproval: { approval: Record<string, unknown> & { schedule: AidenRemoteApprovalSchedule } };
-  /** A phone run stream whose scheduled-task approval carries the card. */
-  phoneRunEvents: unknown[];
-  /** Named cards covering the layouts every client draws. */
-  cards: Array<{ label: string; schedule: AidenRemoteApprovalSchedule }>;
-  /** Cards every reader drops, falling back to the summary card. */
-  rejected: Array<{ label: string; schedule: unknown }>;
-}
-
-/** Revision 45: one image a Bot shared, as each kind of device reads it. */
-export interface AidenRemoteBotImagesFixture {
-  capability: (typeof AIDEN_REMOTE_BOT_IMAGE_CAPABILITIES)[number];
-  /** What a `bot:images` device is sent. */
-  entry: Extract<AidenRemoteBotSessionEntry, { type: "shared_image" }>;
-  /** What every other device is sent for the same entry: an assistant line pointing to the Mac. */
-  legacyEntry: Extract<AidenRemoteBotSessionEntry, { type: "message" }>;
-  /** The path, under the base path, the device reads the bytes from. */
-  imagePath: string;
-}
-
-/** Revision 46: a recording stop step as the timeline carries it, and where its video is read. */
-export interface AidenRemoteBrowserRecordingsFixture {
-  /** A completed `browser_recording_stop` tool step with its `recording` recap. */
-  step: Record<string, unknown>;
-  /** The path, under the base path, the device reads the video from. */
-  recordingPath: string;
+function requestResponseRecord(
+  value: unknown,
+  label: string,
+): { request: unknown; response: unknown } {
+  if (!isRecord(value)) throw new Error(`${label} fixture must be an object.`);
+  assertExactKeys(value, ["request", "response"], `${label} fixture`);
+  return { request: value.request, response: value.response };
 }
 
 function parseBrowserRecordingsFixture(value: unknown): AidenRemoteBrowserRecordingsFixture {
@@ -1496,30 +1022,6 @@ function parseBotHandoffsFixture(value: unknown): AidenRemoteBotHandoffsFixture 
     pausedError,
     legacy,
   };
-}
-
-export interface AidenRemoteBotAttachmentsFixture {
-  send: { request: AidenRemoteBotMessageRequest; response: AidenRemoteBotMessageReceipt };
-  attachmentsOnly: AidenRemoteBotMessageRequest;
-}
-
-/**
- * Revision 42: what a `bot:issues` device receives for a Bot that needs the
- * person, and the act route it answers a card with.
- */
-export interface AidenRemoteBotIssuesFixture {
-  capability: AidenRemoteBotIssueCapability;
-  /** A session carrying one open card and one the person already settled. */
-  session: AidenRemoteBotSession;
-  /** The cards opening, settling, and a card that only opens settings on the Mac. */
-  events: AidenRemoteBotSessionEvent[];
-  act: { request: AidenRemoteBotIssueActRequest; response: AidenRemoteBotIssueActReceipt };
-  /** The act route's other success: nothing was open under that id. */
-  notOpen: AidenRemoteBotIssueActReceipt;
-  /** A summary carrying `issueCount`. */
-  summary: AidenRemoteBotSummary;
-  /** A phone-feed item for the same Bot's card. */
-  notification: AidenRemoteBotRoutineNotificationList;
 }
 
 function parseBotIssuesFixture(value: unknown): AidenRemoteBotIssuesFixture {
@@ -2869,14 +2371,6 @@ export function parseAidenRemoteContractFixture(value: unknown): AidenRemoteCont
   };
 }
 
-export interface AidenRemoteLiveVoiceFixture {
-  capability: (typeof AIDEN_REMOTE_LIVE_VOICE_CAPABILITIES)[number];
-  status: AidenRemoteLiveVoiceStatus;
-  statusUnavailable: AidenRemoteLiveVoiceStatus;
-  start: AidenRemoteLiveVoiceStartResponse;
-  events: AidenRemoteLiveVoiceEvent[];
-}
-
 function parseLiveVoiceFixture(value: unknown): AidenRemoteLiveVoiceFixture {
   const section = requiredFixtureRecord(value, "Live voice fixture", [
     "capability",
@@ -2903,29 +2397,6 @@ function parseLiveVoiceFixture(value: unknown): AidenRemoteLiveVoiceFixture {
     start: parseAidenRemoteLiveVoiceStartResponse(section.start),
     events,
   };
-}
-
-export interface AidenRemoteAgentSliderFixture {
-  capability: (typeof AIDEN_REMOTE_AGENT_SLIDER_CAPABILITIES)[number];
-  /** A `GET /models` body carrying the slider. */
-  models: {
-    providers: unknown[];
-    defaults: Record<string, string>;
-    agentSlider: AidenRemoteAgentSlider;
-  };
-  /**
-   * The `POST /chats/{chatId}/turns` body a ready stop sends: exactly its
-   * provider, model and level, with `saveSelection` so the host keeps it.
-   */
-  turnRequest: {
-    text: string;
-    providerId: string;
-    modelId: string;
-    thinkingLevel?: GenerationThinkingLevel;
-    saveSelection: true;
-  };
-  /** The chat afterwards: the stop's selection saved as the chat's own. */
-  chat: AidenRemoteChatProjection;
 }
 
 function parseAgentSliderFixture(value: unknown): AidenRemoteAgentSliderFixture {
@@ -2983,11 +2454,6 @@ function parseAgentSliderFixture(value: unknown): AidenRemoteAgentSliderFixture 
   };
 }
 
-export interface AidenRemoteAgentWorktreesFixture {
-  capability: (typeof AIDEN_REMOTE_AGENT_WORKTREES_CAPABILITIES)[number];
-  agentRoster: AidenRemoteChatAgentRoster;
-}
-
 function parseAgentWorktreesFixture(value: unknown): AidenRemoteAgentWorktreesFixture {
   const section = requiredFixtureRecord(value, "Agent worktrees fixture", [
     "capability",
@@ -3012,11 +2478,6 @@ function parseAgentWorktreesFixture(value: unknown): AidenRemoteAgentWorktreesFi
   };
 }
 
-export interface AidenRemoteAgentBackgroundFixture {
-  capability: (typeof AIDEN_REMOTE_AGENT_BACKGROUND_CAPABILITIES)[number];
-  agentRoster: AidenRemoteChatAgentRoster;
-}
-
 function parseAgentBackgroundFixture(value: unknown): AidenRemoteAgentBackgroundFixture {
   const section = requiredFixtureRecord(value, "Agent background fixture", [
     "capability",
@@ -3039,13 +2500,6 @@ function parseAgentBackgroundFixture(value: unknown): AidenRemoteAgentBackground
     capability: AIDEN_REMOTE_AGENT_BACKGROUND_CAPABILITIES[0],
     agentRoster,
   };
-}
-
-export interface AidenRemoteAgentControlFixture {
-  capability: (typeof AIDEN_REMOTE_AGENT_CONTROL_CAPABILITIES)[number];
-  steerRequest: AidenRemoteAgentSteerRequest;
-  discardWorktreeRequest: AidenRemoteAgentDiscardWorktreeRequest;
-  agentRoster: AidenRemoteChatAgentRoster;
 }
 
 function parseAgentControlFixture(value: unknown): AidenRemoteAgentControlFixture {
@@ -3081,12 +2535,6 @@ function parseAgentControlFixture(value: unknown): AidenRemoteAgentControlFixtur
   };
 }
 
-export interface AidenRemoteAgentQuestionsFixture {
-  capability: (typeof AIDEN_REMOTE_AGENT_QUESTIONS_CAPABILITIES)[number];
-  answerRequest: AidenRemoteAgentQuestionAnswerRequest;
-  agentRoster: AidenRemoteChatAgentRoster;
-}
-
 function parseAgentQuestionsFixture(value: unknown): AidenRemoteAgentQuestionsFixture {
   const section = requiredFixtureRecord(value, "Agent questions fixture", [
     "capability",
@@ -3119,11 +2567,6 @@ function parseAgentQuestionsFixture(value: unknown): AidenRemoteAgentQuestionsFi
   };
 }
 
-export interface AidenRemoteAgentAcceptanceFixture {
-  capability: (typeof AIDEN_REMOTE_AGENT_ACCEPTANCE_CAPABILITIES)[number];
-  agentRoster: AidenRemoteChatAgentRoster;
-}
-
 function parseAgentAcceptanceFixture(value: unknown): AidenRemoteAgentAcceptanceFixture {
   const section = requiredFixtureRecord(value, "Agent acceptance fixture", [
     "capability",
@@ -3153,11 +2596,6 @@ function parseAgentAcceptanceFixture(value: unknown): AidenRemoteAgentAcceptance
   };
 }
 
-export interface AidenRemoteAgentCustomFixture {
-  capability: (typeof AIDEN_REMOTE_AGENT_CUSTOM_CAPABILITIES)[number];
-  agentRoster: AidenRemoteChatAgentRoster;
-}
-
 function parseAgentCustomFixture(value: unknown): AidenRemoteAgentCustomFixture {
   const section = requiredFixtureRecord(value, "Agent custom fixture", [
     "capability",
@@ -3182,11 +2620,6 @@ function parseAgentCustomFixture(value: unknown): AidenRemoteAgentCustomFixture 
     capability: AIDEN_REMOTE_AGENT_CUSTOM_CAPABILITIES[0],
     agentRoster,
   };
-}
-
-export interface AidenRemoteAgentUsageFixture {
-  capability: (typeof AIDEN_REMOTE_AGENT_USAGE_CAPABILITIES)[number];
-  agentRoster: AidenRemoteChatAgentRoster;
 }
 
 function parseAgentUsageFixture(value: unknown): AidenRemoteAgentUsageFixture {
@@ -3217,11 +2650,6 @@ function parseAgentUsageFixture(value: unknown): AidenRemoteAgentUsageFixture {
   };
 }
 
-export interface AidenRemoteAgentWatchdogFixture {
-  capability: (typeof AIDEN_REMOTE_AGENT_WATCHDOG_CAPABILITIES)[number];
-  agentRoster: AidenRemoteChatAgentRoster;
-}
-
 function parseAgentWatchdogFixture(value: unknown): AidenRemoteAgentWatchdogFixture {
   const section = requiredFixtureRecord(value, "Agent watchdog fixture", [
     "capability",
@@ -3246,11 +2674,6 @@ function parseAgentWatchdogFixture(value: unknown): AidenRemoteAgentWatchdogFixt
     capability: AIDEN_REMOTE_AGENT_WATCHDOG_CAPABILITIES[0],
     agentRoster,
   };
-}
-
-export interface AidenRemoteAgentWorkflowsFixture {
-  capability: (typeof AIDEN_REMOTE_AGENT_WORKFLOWS_CAPABILITIES)[number];
-  agentRoster: AidenRemoteChatAgentRoster;
 }
 
 function parseAgentWorkflowsFixture(value: unknown): AidenRemoteAgentWorkflowsFixture {
@@ -3289,11 +2712,6 @@ function parseAgentWorkflowsFixture(value: unknown): AidenRemoteAgentWorkflowsFi
   };
 }
 
-export interface AidenRemoteAgentWorkflowResumeFixture {
-  capability: (typeof AIDEN_REMOTE_AGENT_WORKFLOW_RESUME_CAPABILITIES)[number];
-  agentRoster: AidenRemoteChatAgentRoster;
-}
-
 function parseAgentWorkflowResumeFixture(value: unknown): AidenRemoteAgentWorkflowResumeFixture {
   const section = requiredFixtureRecord(value, "Agent workflow resume fixture", [
     "capability",
@@ -3323,13 +2741,6 @@ function parseAgentWorkflowResumeFixture(value: unknown): AidenRemoteAgentWorkfl
     capability: AIDEN_REMOTE_AGENT_WORKFLOW_RESUME_CAPABILITIES[0],
     agentRoster,
   };
-}
-
-export interface AidenRemoteStreamRecoveryFixture {
-  capability: (typeof AIDEN_REMOTE_STREAM_SNAPSHOT_REASON_CAPABILITIES)[number];
-  gapEvents: AidenRemoteStreamEvent[];
-  legacyGapSnapshot: AidenRemoteStreamEvent;
-  resetEvents: AidenRemoteStreamEvent[];
 }
 
 function parseStreamRecoveryFixture(value: unknown): AidenRemoteStreamRecoveryFixture {
@@ -3396,17 +2807,6 @@ function parseStreamRecoveryFixture(value: unknown): AidenRemoteStreamRecoveryFi
   };
 }
 
-/**
- * Revision 62 fixture: a timeline the person stopped, with a step cancelled
- * earlier for another reason. Every client must read `stoppedStepIds` as
- * "stopped" and `issueStepIds` as issues.
- */
-export interface AidenRemoteStoppedStepsFixture {
-  timeline: GenerationTimeline;
-  stoppedStepIds: string[];
-  issueStepIds: string[];
-}
-
 function parseStoppedStepsFixture(value: unknown): AidenRemoteStoppedStepsFixture {
   if (!isRecord(value)) throw new Error("Stopped step fixture must be an object.");
   assertExactKeys(value, ["timeline", "stoppedStepIds", "issueStepIds"], "Stopped step fixture");
@@ -3439,12 +2839,6 @@ function parseStoppedStepsFixture(value: unknown): AidenRemoteStoppedStepsFixtur
   return { timeline, stoppedStepIds, issueStepIds };
 }
 
-/** Revision 60 fixture: the chat as sent, and which of its messages read as "By voice". */
-export interface AidenRemoteVoiceInputFixture {
-  chat: AidenRemoteChatProjection;
-  voiceMessageIds: string[];
-}
-
 function parseVoiceInputFixture(value: unknown): AidenRemoteVoiceInputFixture {
   if (!isRecord(value)) throw new Error("Voice input fixture must be an object.");
   assertExactKeys(value, ["chat", "voiceMessageIds"], "Voice input fixture");
@@ -3465,15 +2859,8 @@ function parseVoiceInputFixture(value: unknown): AidenRemoteVoiceInputFixture {
   return { chat, voiceMessageIds: expected };
 }
 
-export interface AidenRemoteContinueInNewChatFixture {
-  capability: (typeof AIDEN_REMOTE_CHAT_CONTINUE_CAPABILITIES)[number];
-  /** The refusal a device holding the capability hears. */
-  refused: AidenRemoteErrorEnvelope;
-  /** The same refusal to a device without it: the plain sentence, no details. */
-  plainRefusal: AidenRemoteErrorEnvelope;
-  request: { continueIn: { workspaceId: string } };
-  response: AidenRemoteChatForkResult;
-}
+/** An absolute POSIX or Windows path, or a home-relative one. */
+const PATH_LIKE = /(?:^|[\s“"'(:])(?:\/[^\s/]+\/|~\/|[A-Za-z]:\\)/u;
 
 function parseContinueInNewChatFixture(value: unknown): AidenRemoteContinueInNewChatFixture {
   const section = requiredFixtureRecord(value, "Continue in a new chat fixture", [
@@ -3549,17 +2936,9 @@ function parseContinueInNewChatFixture(value: unknown): AidenRemoteContinueInNew
   };
 }
 
-export interface AidenRemoteSpendingFixture {
-  chat: AidenRemoteSpendingStatus;
-  chatReached: AidenRemoteSpendingStatus;
-  chatAllowMore: { request: Record<string, never>; response: AidenRemoteSpendingStatus };
-  bot: AidenRemoteSpendingStatus;
-  none: AidenRemoteSpendingStatus;
-  /** A turn or Bot message over its limit. */
-  refusal: AidenRemoteErrorEnvelope;
-  /** Allow more with a revision that is no longer current. */
-  conflict: AidenRemoteErrorEnvelope;
-}
+const ERROR_DETAIL_DECISIONS = ["allow", "deny", "expired", "cancelled"] as const;
+
+const ERROR_DETAIL_OUTCOMES = ["answered", "expired", "cancelled"] as const;
 
 function parseSpendingFixture(value: unknown): AidenRemoteSpendingFixture {
   if (!isRecord(value)) throw new Error("Spending fixture must be an object.");
@@ -3597,18 +2976,6 @@ function parseSpendingFixture(value: unknown): AidenRemoteSpendingFixture {
   return fixture;
 }
 
-export interface AidenRemoteBackgroundJobsFixture {
-  list: AidenRemoteBackgroundJobs;
-  stop: { jobId: string; request: Record<string, never>; response: AidenRemoteBackgroundJobs };
-  /** Stop or read of a job the chat does not have. */
-  notFound: AidenRemoteErrorEnvelope;
-}
-
-/** Revision 62: a chat's job list with a job stopped after the chat went quiet. */
-export interface AidenRemoteBackgroundJobsChatSettledFixture {
-  list: AidenRemoteBackgroundJobs;
-}
-
 function parseBackgroundJobsChatSettledFixture(
   value: unknown,
 ): AidenRemoteBackgroundJobsChatSettledFixture {
@@ -3644,31 +3011,6 @@ function parseBackgroundJobsFixture(value: unknown): AidenRemoteBackgroundJobsFi
   }
   if (fixture.notFound.error.code !== "not_found") throw new Error("An unknown job is not_found.");
   return fixture;
-}
-
-export interface AidenRemoteRawUploadsFixture {
-  capability: "attachments:raw";
-  request: {
-    method: "POST";
-    path: string;
-    contentType: string;
-    contentLength: number;
-    nameHeader: typeof AIDEN_REMOTE_ATTACHMENT_NAME_HEADER;
-    name: string;
-    encodedName: string;
-    bodyBase64: string;
-  };
-  /** The staged reference, the same as for the JSON envelope. */
-  response: {
-    id: string;
-    name: string;
-    mimeType: string;
-    kind: "image";
-    size: number;
-    expiresAt: string;
-  };
-  /** Raw bytes from a device without the grant. */
-  withoutGrant: AidenRemoteErrorEnvelope;
 }
 
 function parseRawUploadsFixture(value: unknown): AidenRemoteRawUploadsFixture {
@@ -3760,15 +3102,6 @@ function parseRawUploadsFixture(value: unknown): AidenRemoteRawUploadsFixture {
     response: { id, name, mimeType: contentType, kind: "image", size: body.length, expiresAt },
     withoutGrant,
   };
-}
-
-export interface AidenRemoteChatNewWorktreeFixture {
-  request: AidenRemoteChatNewWorktreeRequest;
-  response: AidenRemoteChatNewWorktreeResponse;
-  /** The chat already has messages, so it stays where it is. */
-  notEmpty: AidenRemoteErrorEnvelope;
-  /** Git could not make the worktree (for example the base could not be fetched). */
-  failed: AidenRemoteErrorEnvelope;
 }
 
 function parseChatNewWorktreeFixture(value: unknown): AidenRemoteChatNewWorktreeFixture {
@@ -3890,6 +3223,39 @@ function parseErrorEnvelopeFixture(value: unknown, label: string): AidenRemoteEr
     }
   }
   return value as unknown as AidenRemoteErrorEnvelope;
+}
+
+/** Credential-free `host/owner/name`; never a URL, userinfo, port or local path. */
+const REPOSITORY_CANONICAL_KEY = /^[a-z0-9.-]+(?:\/[A-Za-z0-9._~+-]+)+$/u;
+
+function parseHostEnvelope(
+  value: unknown,
+  label: string,
+  types: readonly string[],
+): {
+  streamId: string;
+  sequence: number;
+  type: string;
+  terminal: boolean;
+  payload: Record<string, unknown>;
+} {
+  if (!isRecord(value)) throw new Error(`${label} must be an object.`);
+  assertExactKeys(
+    value,
+    ["protocolVersion", "streamId", "sequence", "timestamp", "type", "terminal", "payload"],
+    label,
+  );
+  if (value.protocolVersion !== AIDEN_REMOTE_PROTOCOL_VERSION)
+    throw new Error(`${label} protocolVersion must be 1.`);
+  const streamId = assertBoundedString(value, "streamId", 128);
+  const sequence = requiredInteger(value, "sequence");
+  if (sequence < 0) throw new Error(`${label} sequence must not be negative.`);
+  parseStrictRfc3339(requiredString(value, "timestamp"), `${label} timestamp`);
+  const type = requiredString(value, "type");
+  if (!types.includes(type)) throw new Error(`${label} has unknown type ${type}.`);
+  if (typeof value.terminal !== "boolean") throw new Error(`${label} terminal must be boolean.`);
+  if (!isRecord(value.payload)) throw new Error(`${label} payload must be an object.`);
+  return { streamId, sequence, type, terminal: value.terminal, payload: value.payload };
 }
 
 function parseHostFeedWorkspaceRepository(workspace: unknown, label: string): void {
@@ -4039,6 +3405,61 @@ function parseChatForkFixture(value: unknown): AidenRemoteChatForkFixture {
     summaryStates,
     summaryCancel: { cancelled: cancel.cancelled },
   };
+}
+
+const MOBILE_SIMULATOR_HUB_ROUTE_PREFIX = "/simulators/hub/vendor/serve-sim/helper/";
+
+function parseMobileSimulatorListing(value: unknown, label: string): Record<string, unknown> {
+  const listing = requiredFixtureRecord(
+    value,
+    label,
+    ["sharing", "status", "devices"],
+    ["detail", "chatDeviceIds", "toolVersions"],
+  );
+  if (typeof listing.sharing !== "boolean") throw new Error(`${label} sharing must be boolean.`);
+  assertBoundedString(listing, "status", 32);
+  if (listing.detail !== undefined) assertBoundedString(listing, "detail", 2_000);
+  if (!Array.isArray(listing.devices)) throw new Error(`${label} devices must be an array.`);
+  const ids = listing.devices.map((entry, index) => {
+    const device = requiredFixtureRecord(entry, `${label} device ${index}`, [
+      "id",
+      "name",
+      "platform",
+      "version",
+      "booted",
+      "kind",
+    ]);
+    const id = requiredString(device, "id");
+    if (!DEVICE_ID_PATTERN.test(id)) throw new Error(`${label} device ${index} id is invalid.`);
+    assertBoundedString(device, "name", 256);
+    if (device.platform !== "ios" && device.platform !== "android") {
+      throw new Error(`${label} device ${index} platform must be ios or android.`);
+    }
+    assertBoundedString(device, "version", 64);
+    assertBoundedString(device, "kind", 32);
+    if (typeof device.booted !== "boolean")
+      throw new Error(`${label} device ${index} booted must be boolean.`);
+    return id;
+  });
+  if (!listing.sharing && ids.length > 0)
+    throw new Error(`${label} lists no devices while sharing is off.`);
+  if (listing.chatDeviceIds !== undefined) {
+    if (
+      !Array.isArray(listing.chatDeviceIds) ||
+      listing.chatDeviceIds.some((id) => typeof id !== "string" || !ids.includes(id))
+    ) {
+      throw new Error(`${label} chatDeviceIds must name listed devices.`);
+    }
+  }
+  if (listing.toolVersions !== undefined) {
+    const versions = requiredFixtureRecord(listing.toolVersions, `${label} toolVersions`, [
+      "hub",
+      "agent",
+    ]);
+    assertBoundedString(versions, "hub", 64);
+    assertBoundedString(versions, "agent", 64);
+  }
+  return listing;
 }
 
 function decodedFixtureBytes(value: unknown, label: string): Buffer {
@@ -4332,6 +3753,90 @@ function parsePairingRequestsFixture(value: unknown): AidenRemotePairingRequests
   return { ...(section as unknown as AidenRemotePairingRequestsFixture), error };
 }
 
+function parseRunEventSequence(value: unknown, label: string, projection: "host" | "phone"): void {
+  if (!Array.isArray(value) || value.length === 0) {
+    throw new Error(`${label} must be a non-empty array.`);
+  }
+  let runStream: string | undefined;
+  let runSequence = 0;
+  let runEnded = false;
+  value.forEach((entry, index) => {
+    const event = parseHostEnvelope(entry, `Run event ${index}`, AIDEN_REMOTE_RUN_EVENT_TYPES);
+    if (runEnded) throw new Error("A run stream carries nothing after run.ended.");
+    runStream ??= event.streamId;
+    if (event.streamId !== runStream) throw new Error("A run stream fixture names one run.");
+    // run.ended repeats the last event's sequence so a resumed cursor stays valid.
+    const expected = event.type === "run.ended" ? runSequence : runSequence + 1;
+    if (event.sequence !== expected)
+      throw new Error(`Run event ${index} must use sequence ${expected}.`);
+    runSequence = event.sequence;
+    if (event.type === "run.started") {
+      assertExactKeys(event.payload, ["runId", "chatId", "origin"], "Run started");
+      if (event.payload.runId !== runStream) throw new Error("run.started names another run.");
+    } else if (event.type === "run.ended") {
+      assertExactKeys(event.payload, ["runId", "chatId", "state"], "Run ended");
+      if (!event.terminal || event.payload.runId !== runStream)
+        throw new Error("run.ended must be terminal for its run.");
+      if (!["done", "failed", "cancelled"].includes(event.payload.state as string)) {
+        throw new Error("run.ended must carry a terminal run state.");
+      }
+      runEnded = true;
+    } else if (event.type === "approval_resolved") {
+      assertExactKeys(event.payload, ["approvalId", "decision"], "Approval resolved");
+      boundedText(
+        event.payload.approvalId,
+        "Approval resolved approvalId",
+        AIDEN_REMOTE_MAX_IDENTIFIER_LENGTH,
+      );
+    } else if (event.type === "question_resolved") {
+      assertExactKeys(event.payload, ["promptId", "outcome"], "Question resolved");
+      boundedText(
+        event.payload.promptId,
+        "Question resolved promptId",
+        AIDEN_REMOTE_MAX_IDENTIFIER_LENGTH,
+      );
+    } else if (projection === "phone" && event.type === "approval_required") {
+      parseAidenRemotePhoneRunApproval(event.payload);
+    } else if (
+      projection === "phone" &&
+      event.type === "snapshot" &&
+      Array.isArray(event.payload.approvals)
+    ) {
+      // A gap snapshot repeats each waiting approval as the phone would have read it.
+      event.payload.approvals.forEach((approval) => parseAidenRemotePhoneRunApproval(approval));
+    } else if (projection === "phone" && event.type === "question_required") {
+      const payload = event.payload;
+      assertExactKeys(
+        payload,
+        ["promptId", "questions", "toolCallId", "expiresAt"],
+        "Phone run question",
+      );
+      assertBoundedString(payload, "promptId", AIDEN_REMOTE_MAX_IDENTIFIER_LENGTH);
+      assertBoundedString(payload, "toolCallId", 128);
+      if (!parseAskUserQuestions(payload.questions))
+        throw new Error("Phone run question questions are invalid.");
+      if (payload.expiresAt !== undefined)
+        parseStrictRfc3339(requiredString(payload, "expiresAt"), "Question expiry");
+    } else if (event.type !== "snapshot") {
+      // Content events reuse the `/streams` envelope and validation unchanged.
+      parseAidenRemoteStreamEvent(entry);
+    }
+  });
+  if (!runEnded) throw new Error("A run stream fixture ends with run.ended.");
+}
+
+const AIDEN_REMOTE_MESSAGES_WINDOW_METADATA_KEYS = [
+  "workspaceId",
+  "botId",
+  "title",
+  "providerId",
+  "modelId",
+  "thinkingLevel",
+  "createdAt",
+  "updatedAt",
+  "titlePending",
+] as const;
+
 function parseRevision19Fixture(
   value: Record<string, unknown>,
   context: { instanceId: string; contractRevision: number },
@@ -4504,21 +4009,6 @@ function parseRevision19Fixture(
   };
 }
 
-/** Revision 71: the shapes the phone direction batch adds, as a host sends them. */
-export interface AidenRemotePhoneDirectionFixture {
-  capabilities: ["bot:last-active", "bot:memory-text"];
-  /** A `GET /bots` summary for a `bot:last-active` device. */
-  botSummary: AidenRemoteBotSummary;
-  /** A `memory_update` entry for a `bot:cards` + `bot:memory-text` device. */
-  memoryUpdate: Extract<AidenRemoteBotSessionEntry, { type: "memory_update" }>;
-  keepAwake: AidenRemoteKeepAwakeStatus;
-  keepAwakeUpdate: AidenRemoteKeepAwakeUpdate;
-  /** `GET /server/keep-awake` on a computer that can't keep itself awake. */
-  keepAwakeUnsupported: AidenRemoteKeepAwakeStatus;
-  botSpending: AidenRemoteBotSpendingList;
-  workspaceArtifacts: AidenRemoteWorkspaceArtifactList;
-}
-
 export function parseAidenRemotePhoneDirectionFixture(
   value: unknown,
 ): AidenRemotePhoneDirectionFixture {
@@ -4596,86 +4086,6 @@ export function parseAidenRemotePhoneDirectionFixture(
     keepAwakeUnsupported,
     botSpending,
     workspaceArtifacts,
-  };
-}
-
-// ---------------------------------------------------------------------------
-// Contract revision 73: seamless desktop ↔ mobile sync.
-// ---------------------------------------------------------------------------
-
-/** Revision 73: invalidation hint domains emitted on `GET /inbox/events`. */
-export const AIDEN_REMOTE_INBOX_HINT_DOMAINS = [
-  "chats",
-  "bots",
-  "workspaces",
-  "runs",
-  "models",
-  "schedules",
-  "keep_awake",
-  "routine_feed",
-] as const;
-
-export type AidenRemoteInboxHintDomain = (typeof AIDEN_REMOTE_INBOX_HINT_DOMAINS)[number];
-
-/** Revision 73: one event frame on `GET /inbox/events`. */
-export type AidenRemoteInboxHintEvent =
-  | {
-      protocolVersion: typeof AIDEN_REMOTE_PROTOCOL_VERSION;
-      type: "ready";
-    }
-  | {
-      protocolVersion: typeof AIDEN_REMOTE_PROTOCOL_VERSION;
-      type: "hint";
-      domains: AidenRemoteInboxHintDomain[];
-    };
-
-export function parseAidenRemoteInboxHintEvent(value: unknown): AidenRemoteInboxHintEvent {
-  if (!isRecord(value)) throw new Error("Inbox hint event must be an object.");
-  if (value.protocolVersion !== AIDEN_REMOTE_PROTOCOL_VERSION) {
-    throw new Error("Inbox hint event protocolVersion is invalid.");
-  }
-  if (value.type === "ready") {
-    assertExactKeys(value, ["protocolVersion", "type"], "Inbox hint ready event");
-    return {
-      protocolVersion: AIDEN_REMOTE_PROTOCOL_VERSION,
-      type: "ready",
-    };
-  }
-  if (value.type === "hint") {
-    assertExactKeys(value, ["protocolVersion", "type", "domains"], "Inbox hint event");
-    if (
-      !Array.isArray(value.domains) ||
-      value.domains.length < 1 ||
-      value.domains.length > AIDEN_REMOTE_INBOX_HINT_DOMAINS.length
-    ) {
-      throw new Error("Inbox hint event domains must be a non-empty bounded list.");
-    }
-    const seen = new Set<AidenRemoteInboxHintDomain>();
-    const domains: AidenRemoteInboxHintDomain[] = [];
-    for (const entry of value.domains) {
-      const domain = enumMember(entry, AIDEN_REMOTE_INBOX_HINT_DOMAINS, "Inbox hint domain");
-      if (seen.has(domain)) throw new Error(`Inbox hint domain "${domain}" is duplicated.`);
-      seen.add(domain);
-      domains.push(domain);
-    }
-    return {
-      protocolVersion: AIDEN_REMOTE_PROTOCOL_VERSION,
-      type: "hint",
-      domains,
-    };
-  }
-  throw new Error("Inbox hint event type is invalid.");
-}
-
-export interface AidenRemoteSeamlessSyncFixture {
-  capabilities: [
-    (typeof AIDEN_REMOTE_INBOX_EVENTS_CAPABILITIES)[number],
-    (typeof AIDEN_REMOTE_RUN_PROMPT_SNAPSHOT_CAPABILITIES)[number],
-  ];
-  inboxEvents: AidenRemoteInboxHintEvent[];
-  currentRunPrompt: {
-    waiting: AidenRemoteCurrentRunPromptProjection;
-    idle: AidenRemoteCurrentRunPromptProjection;
   };
 }
 

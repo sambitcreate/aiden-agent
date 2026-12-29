@@ -1,24 +1,10 @@
-import type { ChatRunInputMode } from "../../../renderer/shared/chat-run-input.js";
-import { isRecord, hasExactKeys } from "../../shared/guards.js";
+import { BOT_MEMORY_LIMITS } from "../../../renderer/shared/bot-memory.js";
+import { BOT_ISSUE_LIMITS } from "../../../renderer/shared/bot-issues.js";
 import {
-  AIDEN_REMOTE_FORBIDDEN_WIRE_KEYS,
-  normalizePrivateWireKey,
-} from "../../shared/private-wire-keys.js";
-import { isValidJsonString, scanStrictJson } from "../../shared/strict-json.js";
-import type { AidenRemoteChatSummaryProjection } from "../aiden-remote-chats.js";
-import { isInboxBucket } from "../../../renderer/shared/inbox-state.js";
-import {
-  parseAskUserQuestions,
-  ASK_USER_MAX_CUSTOM_ANSWER_LENGTH,
-  ASK_USER_MAX_LABEL_LENGTH,
-  ASK_USER_MAX_OPTIONS,
-  ASK_USER_MAX_QUESTIONS,
-} from "../../../renderer/shared/ask-user-question.js";
-import type {
-  AskUserQuestionV1,
-  AskUserQuestionAnswerV1,
-} from "../../../renderer/shared/ask-user-question.js";
-import { withoutBotHandoffControls } from "../../../renderer/shared/bot-handoffs.js";
+  type AidenRemoteHostCapability,
+  type AidenRemoteHostPlatform,
+  type AidenRemoteChatAgentState,
+} from "./types.js";
 
 export const AIDEN_REMOTE_PROTOCOL_VERSION = 1 as const;
 
@@ -93,7 +79,6 @@ export const AIDEN_REMOTE_SCHEDULE_CARDS_CONTRACT_REVISION = 39 as const;
  * the host's own composer meter shows, reduced to an allowlist of counts. It
  * carries no breakdown, prompt cache, tool or server names, paths or text.
  */
-
 /**
  * Contract revision 42 (provisional; re-claim the next revision after `main`'s
  * at merge by changing only `AIDEN_REMOTE_BOT_ISSUES_CONTRACT_REVISION`): Bot
@@ -119,7 +104,6 @@ export const AIDEN_REMOTE_BOT_ISSUES_CONTRACT_REVISION = 42 as const;
  * as the desktop does instead of after the reply. Older clients ignore the key;
  * an image without it trails the reply.
  */
-
 /**
  * Contract revision 45 (provisional; re-claim the next revision after `main`'s
  * at merge by changing only `AIDEN_REMOTE_BOT_IMAGES_CONTRACT_REVISION`):
@@ -158,7 +142,6 @@ export const AIDEN_REMOTE_SPENDING_LIMITS_CONTRACT_REVISION = 47 as const;
  * approved folder with optional bounded environment files. `workspace-clone-v1`
  * is never advertised to phones.
  */
-
 /**
  * Contract revision 49 (provisional; re-claim the next revision after `main`'s
  * at merge by changing only `AIDEN_REMOTE_BACKGROUND_JOBS_CONTRACT_REVISION`):
@@ -186,6 +169,30 @@ export const AIDEN_REMOTE_BACKGROUND_JOBS_CONTRACT_REVISION = 49 as const;
  */
 export const AIDEN_REMOTE_RAW_UPLOADS_CONTRACT_REVISION = 50 as const;
 
+/** Revision 50: the header that carries a raw picture upload's file name. */
+export const AIDEN_REMOTE_ATTACHMENT_NAME_HEADER = "Aiden-Attachment-Name" as const;
+
+/** Revision 50: the longest percent-encoded name the upload routes take. */
+export const AIDEN_REMOTE_MAX_ENCODED_ATTACHMENT_NAME = 2_048 as const;
+
+/** Revision 50: the picture types the upload routes take as raw bytes. */
+export const AIDEN_REMOTE_RAW_UPLOAD_MIME_TYPES: ReadonlySet<string> = new Set([
+  "image/png",
+  "image/jpeg",
+]);
+
+/**
+ * Revision 50: a file name as `Aiden-Attachment-Name` carries it, the UTF-8
+ * bytes percent-encoded with only RFC 3986 unreserved characters left as they
+ * are, so every client spells a name the same way.
+ */
+export function encodeAidenRemoteAttachmentName(name: string): string {
+  return encodeURIComponent(name).replace(
+    /[!'()*]/gu,
+    (character) => `%${character.charCodeAt(0).toString(16).toUpperCase()}`,
+  );
+}
+
 /*
  * Contract revision 51: chats without a workspace on phones. A workspace may
  * carry `noWorkspace: true`: a hidden folder Aiden made for one such chat.
@@ -205,7 +212,6 @@ export const AIDEN_REMOTE_RAW_UPLOADS_CONTRACT_REVISION = 50 as const;
  * may carry `needsYou: true`, `failed: true` and `lastReplyAt`. Every field is
  * optional; older clients ignore them.
  */
-
 /**
  * Contract revision 53 (provisional; re-claim the next revision after `main`'s
  * at merge by changing only `AIDEN_REMOTE_NEW_WORKTREE_CONTRACT_REVISION`):
@@ -349,7 +355,6 @@ export const AIDEN_REMOTE_BOT_NEEDS_YOU_CONTRACT_REVISION = 68 as const;
  * buttons and `canAllow` are unchanged, and closed revision-69 decoders never
  * see the two keys.
  */
-
 /**
  * Contract revision 70 (claimed when written as 66, then 68 and 69; re-claimed
  * as 70 at merge because `main`'s `approval:plain-words` took 69; recheck
@@ -522,6 +527,7 @@ export const AIDEN_REMOTE_AGENT_WORKFLOW_RESUME_CONTRACT_REVISION = 73 as const;
  * an optional `Last-Event-ID: <epoch>:<seq>` header for ring-journal resume.
  */
 export const AIDEN_REMOTE_SEAMLESS_SYNC_CONTRACT_REVISION = 74 as const;
+
 /**
  * Contract revision 75: host-owned 1-click App Proposals on paired mobile clients
  * (`GET`/`POST /chats/{chatId}/proposals/{proposalId}` and optional `appProposals` refs
@@ -570,6 +576,14 @@ export const AIDEN_REMOTE_MAX_SSE_FRAME_BYTES = 1_048_576;
 
 export const AIDEN_REMOTE_MAX_JSON_RESPONSE_BYTES = 1_048_576;
 
+export const AIDEN_REMOTE_MAX_CHAT_MESSAGES = 10_000;
+
+export const AIDEN_REMOTE_CHAT_SUMMARY_DEFAULT_LIMIT = 100;
+
+export const AIDEN_REMOTE_CHAT_SUMMARY_MAX_LIMIT = 200;
+
+export const AIDEN_REMOTE_CHAT_SUMMARY_MAX_CURSOR_LENGTH = 512;
+
 export const AIDEN_REMOTE_CHAT_SUMMARY_FEATURE = "chat-summaries-v1" as const;
 
 export const AIDEN_REMOTE_SPEECH_REQUEST_GZIP_FEATURE = "speech-request-gzip-v1" as const;
@@ -597,6 +611,9 @@ export const AIDEN_REMOTE_CHAT_TRIAGE_FEATURE = "chat-triage-v1" as const;
  * the optional fields without it.
  */
 export const AIDEN_REMOTE_INBOX_SIGNALS_FEATURE = "inbox-signals-v1" as const;
+
+/** The longest `attentionSummary` a host feed `run.state` carries. */
+export const AIDEN_REMOTE_ATTENTION_SUMMARY_MAX = 200;
 
 export const AIDEN_REMOTE_MAX_SERVER_FEATURES = 32;
 
@@ -663,9 +680,11 @@ export const AIDEN_REMOTE_MAX_IDENTIFIER_LENGTH = 128;
 
 export const AIDEN_REMOTE_MAX_ENDPOINT_UTF8_BYTES = 2_048;
 
-const AIDEN_REMOTE_MAX_JSON_NESTING_DEPTH = 128;
+export const AIDEN_REMOTE_MAX_ENDPOINT_PORT = 65_535;
 
-const AIDEN_REMOTE_MAX_JSON_OBJECT_KEYS = 16_384;
+export const AIDEN_REMOTE_MAX_JSON_NESTING_DEPTH = 128;
+
+export const AIDEN_REMOTE_MAX_JSON_OBJECT_KEYS = 16_384;
 
 export const AIDEN_REMOTE_LEGACY_CAPABILITIES = [
   "server:read",
@@ -693,8 +712,6 @@ export const AIDEN_REMOTE_PROGRESS_CAPABILITIES = [
   "app-controls:read",
   "app-controls:respond",
 ] as const;
-
-export type AidenRemoteProgressCapability = (typeof AIDEN_REMOTE_PROGRESS_CAPABILITIES)[number];
 
 /**
  * Desktop-only opt-in: watching and controlling the serving Mac's iOS
@@ -726,8 +743,6 @@ export const AIDEN_REMOTE_HOST_CAPABILITIES = [
   "runs:observe",
   "runs:control",
 ] as const;
-
-export type AidenRemoteHostCapability = (typeof AIDEN_REMOTE_HOST_CAPABILITIES)[number];
 
 /**
  * Phone-scoped subset of the host run authority (contract revision 24). A
@@ -978,6 +993,8 @@ export const AIDEN_REMOTE_AGENT_BACKGROUND_CAPABILITIES = ["agents:background-v1
  */
 export const AIDEN_REMOTE_AGENT_CONTROL_CAPABILITIES = ["agents:control-v1"] as const;
 
+export const AIDEN_REMOTE_AGENT_STEER_MAX_CHARS = 8_000 as const;
+
 /**
  * Contract revision 73: a device holding `agents:questions-v1` (with
  * `agents:read` and `chat:write`) receives `pendingQuestion` on blocked
@@ -1038,6 +1055,16 @@ export const AIDEN_REMOTE_AGENT_WORKFLOWS_CAPABILITIES = ["agents:workflows-v1"]
 export const AIDEN_REMOTE_AGENT_WORKFLOW_RESUME_CAPABILITIES = [
   "agents:workflow-resume-v1",
 ] as const;
+
+export const AIDEN_REMOTE_AGENT_QUESTION_REPLY_MAX_CHARS = 8_000 as const;
+
+export const AIDEN_REMOTE_AGENT_QUESTION_SUMMARY_MAX_CHARS = 500 as const;
+
+export const AIDEN_REMOTE_AGENT_QUESTION_MIN_OPTIONS = 2 as const;
+
+export const AIDEN_REMOTE_AGENT_QUESTION_MAX_OPTIONS = 5 as const;
+
+export const AIDEN_REMOTE_AGENT_QUESTION_OPTION_MAX_CHARS = 120 as const;
 
 /**
  * Revision 74: phone-only lightweight invalidation hint stream
@@ -1160,8 +1187,6 @@ export const AIDEN_REMOTE_NEGOTIABLE_CAPABILITIES = [
   ...AIDEN_REMOTE_PUSH_ALERTS_CAPABILITIES,
 ] as const;
 
-export type AidenRemoteNegotiableCapability = (typeof AIDEN_REMOTE_NEGOTIABLE_CAPABILITIES)[number];
-
 /**
  * Canonical phone/tablet negotiable vocabulary: the desktop negotiable list
  * without desktop-only grants and `agents:workflow-resume-v1`, which shipped
@@ -1186,8 +1211,6 @@ export const AIDEN_REMOTE_CAPABILITIES = [
   ...AIDEN_REMOTE_BOT_CAPABILITIES,
   ...AIDEN_REMOTE_NEGOTIABLE_CAPABILITIES,
 ] as const;
-
-export type AidenRemoteCapability = (typeof AIDEN_REMOTE_CAPABILITIES)[number];
 
 export const AIDEN_REMOTE_CHAT_TASKS_FEATURE = "chat-tasks-v1" as const;
 
@@ -1253,6 +1276,10 @@ export const AIDEN_REMOTE_CHAT_MESSAGES_WINDOW_FEATURE = "chat-messages-window-v
  */
 export const AIDEN_REMOTE_CHAT_MESSAGES_WINDOW_METADATA_FEATURE =
   "chat-messages-window-metadata-v1" as const;
+
+export const AIDEN_REMOTE_CHAT_MESSAGES_WINDOW_DEFAULT_LIMIT = 50;
+
+export const AIDEN_REMOTE_CHAT_MESSAGES_WINDOW_MAX_LIMIT = 200;
 
 /** Server feature token for the `GET /host/events` host feed (`host:events`). */
 export const AIDEN_REMOTE_HOST_EVENTS_FEATURE = "host-events-v1" as const;
@@ -1330,12 +1357,22 @@ export const AIDEN_REMOTE_CHAT_BROWSER_RECORDINGS_FEATURE = "chat-browser-record
  */
 export const AIDEN_REMOTE_CHAT_CONTEXT_PRESSURE_FEATURE = "chat-context-pressure-v1" as const;
 
+/** Host feed replay retention; a gap beyond either bound produces a fresh snapshot. */
+export const AIDEN_REMOTE_HOST_FEED_MAX_EVENTS = 1_000;
+
+export const AIDEN_REMOTE_HOST_FEED_MAX_BYTES = 8 * 1_048_576;
+
+/**
+ * Item budget of one host-feed `snapshot` frame. A larger host projection is
+ * split into `partial` frames so every frame stays well inside the 1 MiB SSE
+ * frame limit.
+ */
+export const AIDEN_REMOTE_HOST_FEED_SNAPSHOT_CHUNK_BYTES = 256 * 1_024;
+
 export const AIDEN_REMOTE_SSE_HEARTBEAT_MS = 15_000;
 
 /** Host platforms published by the opt-in `GET /health?detail=host` descriptor. */
 export const AIDEN_REMOTE_HOST_PLATFORMS = ["mac", "linux", "windows"] as const;
-
-export type AidenRemoteHostPlatform = (typeof AIDEN_REMOTE_HOST_PLATFORMS)[number];
 
 export function aidenRemoteHostPlatform(
   platform: NodeJS.Platform,
@@ -1346,6 +1383,42 @@ export function aidenRemoteHostPlatform(
   return undefined;
 }
 
+/** Event types on `GET /host/events`. */
+export const AIDEN_REMOTE_HOST_FEED_EVENT_TYPES = [
+  "snapshot",
+  "chat.upsert",
+  "chat.remove",
+  "workspace.upsert",
+  "workspace.remove",
+  "bot.upsert",
+  "bot.remove",
+  "run.state",
+] as const;
+
+/**
+ * Event types on the run streams. Content events share the vocabulary of
+ * `/streams/{streamId}/events`; `run.started`, `run.ended` and the two
+ * resolution events exist only on run streams.
+ */
+export const AIDEN_REMOTE_RUN_EVENT_TYPES = [
+  "snapshot",
+  "run.started",
+  "status",
+  "text_delta",
+  "reasoning_delta",
+  "tool_started",
+  "tool_finished",
+  "timeline",
+  "approval_required",
+  "approval_resolved",
+  "question_required",
+  "question_resolved",
+  "done",
+  "error",
+  "cancelled",
+  "run.ended",
+] as const;
+
 export const AIDEN_REMOTE_RUN_STATES = [
   "working",
   "needs_approval",
@@ -1355,11 +1428,7 @@ export const AIDEN_REMOTE_RUN_STATES = [
   "cancelled",
 ] as const;
 
-export type AidenRemoteRunState = (typeof AIDEN_REMOTE_RUN_STATES)[number];
-
 export const AIDEN_REMOTE_RUN_INPUT_MODES = ["steer", "queue"] as const;
-
-export type AidenRemoteRunInputMode = ChatRunInputMode;
 
 export const AIDEN_REMOTE_RUN_INPUT_MAX_TEXT = 200_000;
 
@@ -1381,8 +1450,6 @@ export const AIDEN_REMOTE_EVENT_TYPES = [
   "cancelled",
   "heartbeat",
 ] as const;
-
-export type AidenRemoteEventType = (typeof AIDEN_REMOTE_EVENT_TYPES)[number];
 
 export const AIDEN_REMOTE_ERROR_CODES = [
   "invalid_request",
@@ -1442,130 +1509,322 @@ export const AIDEN_REMOTE_ERROR_CODES = [
   "plan_expired",
 ] as const;
 
-export type AidenRemoteErrorCode = (typeof AIDEN_REMOTE_ERROR_CODES)[number];
-
-export interface AidenRemoteErrorEnvelope {
-  error: {
-    code: AidenRemoteErrorCode;
-    message: string;
-    requestId: string;
-    retryable: boolean;
-    details?: {
-      currentRevision?: string;
-      retryAfterSeconds?: number;
-      chatId?: string;
-      minimumClientVersion?: string;
-      limit?: number;
-      field?: string;
-      /** The winning decision on `approval_resolved` (run control only). */
-      decision?: AidenRemoteResolvedApprovalDecision;
-      /** The winning outcome on a run-control `question_already_resolved`. */
-      outcome?: AidenRemoteResolvedQuestionOutcome;
-      /** When the winning resolution was committed, on either of the above. */
-      resolvedAt?: string;
-      /**
-       * Revision 64, only to a device holding `chat:continue-in-new-chat`: which
-       * folder is gone on a turn's `workspace_unavailable`. Never a path.
-       */
-      reason?: AidenRemoteWorkspaceUnavailableReason;
-      /** Revision 64: whether `POST /chats/{chatId}/fork` with `continueIn` can continue this chat. */
-      canContinueInNewChat?: boolean;
-    };
-  };
-}
-
 /** Which folder a turn's `workspace_unavailable` found missing. */
 export const AIDEN_REMOTE_WORKSPACE_UNAVAILABLE_REASONS = [
   "folder_missing",
   "worktree_missing",
 ] as const;
 
-export type AidenRemoteWorkspaceUnavailableReason =
-  (typeof AIDEN_REMOTE_WORKSPACE_UNAVAILABLE_REASONS)[number];
+/**
+ * Public chat task-progress contract (version 1). This is a bounded,
+ * renderer-safe projection of the Mac-owned durable todo view; it is never a
+ * transcript, private journal, or child-history channel.
+ */
+export const AIDEN_REMOTE_CHAT_TASK_PROGRESS_VERSION = 1 as const;
 
-export type AidenRemoteResolvedApprovalDecision = "allow" | "deny" | "expired" | "cancelled";
+export const AIDEN_REMOTE_CHAT_AGENT_ROSTER_VERSION = 1 as const;
 
-export type AidenRemoteResolvedQuestionOutcome = "answered" | "expired" | "cancelled";
+export const AIDEN_REMOTE_CHAT_PROGRESS_EPOCH_MAX_LENGTH = 64;
 
-export type AidenRemoteConnectCardStatus = "pending" | "connected" | "dismissed";
+export const AIDEN_REMOTE_CHAT_MAX_TASKS = 256;
 
-/** Optional host-freeze summary reported on reconnect after a noticeable main-process stall. */
-export interface AidenRemoteEventLoopStall {
-  detectedAt: string;
-  durationMs: number;
-  loadAverage?: number;
-  cpuCount: number;
-}
+export const AIDEN_REMOTE_CHAT_MAX_AGENTS = 64;
 
-/** Parse and validate an optional `lastEventLoopStall` payload; returns `undefined` if malformed. */
-export function parseAidenRemoteEventLoopStall(
-  value: unknown,
-): AidenRemoteEventLoopStall | undefined {
-  if (!value || typeof value !== "object" || Array.isArray(value)) return undefined;
-  const candidate = value as Record<string, unknown>;
-  if (
-    typeof candidate.detectedAt !== "string" ||
-    candidate.detectedAt.length === 0 ||
-    candidate.detectedAt.length > 64 ||
-    !Number.isFinite(Date.parse(candidate.detectedAt))
-  ) {
-    return undefined;
-  }
-  if (
-    typeof candidate.durationMs !== "number" ||
-    !Number.isFinite(candidate.durationMs) ||
-    candidate.durationMs <= 0
-  ) {
-    return undefined;
-  }
-  if (
-    typeof candidate.cpuCount !== "number" ||
-    !Number.isInteger(candidate.cpuCount) ||
-    candidate.cpuCount <= 0
-  ) {
-    return undefined;
-  }
-  let loadAverage: number | undefined;
-  if (candidate.loadAverage !== undefined) {
-    if (
-      typeof candidate.loadAverage !== "number" ||
-      !Number.isFinite(candidate.loadAverage) ||
-      candidate.loadAverage <= 0
-    ) {
-      return undefined;
-    }
-    loadAverage = candidate.loadAverage;
-  }
-  return {
-    detectedAt: candidate.detectedAt,
-    durationMs: Math.round(candidate.durationMs),
-    ...(loadAverage === undefined ? {} : { loadAverage }),
-    cpuCount: candidate.cpuCount,
-  };
-}
+export const AIDEN_REMOTE_CHAT_TASK_MAX_SUBJECT_CHARACTERS = 512;
 
-/** `GET /health?detail=host`: non-secret host identity for desktop controllers. */
-export interface AidenRemoteHostHealth {
-  ok: true;
-  protocolVersion: typeof AIDEN_REMOTE_PROTOCOL_VERSION;
-  instanceId: string;
-  displayName: string;
-  platform?: AidenRemoteHostPlatform;
-  contractRevision: number;
-  pairingRequests: boolean;
-  lastEventLoopStall?: AidenRemoteEventLoopStall;
-}
+export const AIDEN_REMOTE_CHAT_TASK_MAX_ACTIVE_FORM_CHARACTERS = 512;
 
-export { AIDEN_REMOTE_FORBIDDEN_WIRE_KEYS };
+export const AIDEN_REMOTE_CHAT_AGENT_MAX_DEPTH = 8;
 
-const AIDEN_REMOTE_PRIVATE_CHILD_PROJECTION_BASES = [
+export const AIDEN_REMOTE_CHAT_AGENT_MAX_LABEL_CHARACTERS = 120;
+
+export const AIDEN_REMOTE_CHAT_AGENT_MAX_TASK_PREVIEW_CHARACTERS = 240;
+
+export const AIDEN_REMOTE_CHAT_AGENT_MAX_ACTIVITY_CHARACTERS = 160;
+
+export const AIDEN_REMOTE_CHAT_AGENT_MAX_MODEL_ID_CHARACTERS = 160;
+
+export const AIDEN_REMOTE_CHAT_AGENT_MAX_ERROR_CHARACTERS = 240;
+
+export const AIDEN_REMOTE_CHAT_AGENT_MAX_WARNINGS = 5;
+
+export const AIDEN_REMOTE_CHAT_AGENT_MAX_WARNING_CHARACTERS = 240;
+
+export const AIDEN_REMOTE_CHAT_AGENT_MAX_MILESTONES = 12;
+
+export const AIDEN_REMOTE_CHAT_AGENT_MAX_NOTICES = 3;
+
+export const AIDEN_REMOTE_CHAT_AGENT_MAX_WORKTREE_BRANCH_CHARACTERS = 120;
+
+export const AIDEN_REMOTE_CHAT_AGENT_MAX_WORKTREE_CHANGED_FILES = 50;
+
+export const AIDEN_REMOTE_CHAT_AGENT_MAX_WORKTREE_FILE_PATH_CHARACTERS = 240;
+
+export const AIDEN_REMOTE_CHAT_AGENT_MAX_WORKTREE_STAT_LINE_CHARACTERS = 160;
+
+export const AIDEN_REMOTE_CHAT_MAX_PREVIOUS_TURNS = 16;
+
+export const AIDEN_REMOTE_CHAT_TASK_STATUSES = [
+  "pending",
+  "in_progress",
+  "completed",
+  "deleted",
+] as const;
+
+export const AIDEN_REMOTE_CHAT_TASK_UNAVAILABLE_REASONS = [
+  "storage_not_enabled",
+  "invalid_snapshot",
+  "unsupported",
+] as const;
+
+export const AIDEN_REMOTE_CHAT_AGENT_STATES = [
+  "queued",
+  "starting",
+  "running",
+  "needs_attention",
+  "completed",
+  "failed",
+  "timed_out",
+  "interrupted",
+  "stopped",
+  "unknown",
+] as const;
+
+export const AIDEN_REMOTE_CHAT_AGENT_TERMINAL_STATES = new Set<AidenRemoteChatAgentState>([
+  "completed",
+  "failed",
+  "timed_out",
+  "interrupted",
+  "stopped",
+  "unknown",
+]);
+
+export const AIDEN_REMOTE_CHAT_AGENT_ROLES = [
+  "scout",
+  "planner",
+  "reviewer",
+  "implementer",
+] as const;
+
+export const AIDEN_REMOTE_CHAT_AGENT_MILESTONES = [
+  "reading",
+  "listing",
+  "matching",
+  "searching",
+  "inspecting",
+  "composing",
+  "verifying",
+  "workflow_started",
+  "stage_completed",
+  "lane_blocked",
+  "stage_skipped",
+  "stage_reused",
+] as const;
+
+export const AIDEN_REMOTE_CHAT_AGENT_ACCEPTANCE_STATUSES = [
+  "pending",
+  "pending_review",
+  "accepted",
+  "rejected",
+] as const;
+
+export const AIDEN_REMOTE_CHAT_AGENT_NOTICES = [
+  "task_truncated",
+  "report_truncated",
+  "display_filtered",
+] as const;
+
+export const AIDEN_REMOTE_CHAT_AGENT_ROSTER_UNAVAILABLE_REASONS = [
+  "unsupported",
+  "invalid_snapshot",
+] as const;
+
+export const AIDEN_REMOTE_CHAT_AGENT_WORKTREE_DISPOSITIONS = [
+  "active",
+  "cleaned",
+  "retained_dirty",
+  "retained_commits",
+  "discarded",
+] as const;
+
+export const AIDEN_REMOTE_CHAT_AGENT_EXECUTIONS = ["foreground", "background"] as const;
+
+export const AIDEN_REMOTE_CHAT_AGENT_QUESTION_KINDS = [
+  "need_decision",
+  "interview_request",
+] as const;
+
+export const AIDEN_REMOTE_BOT_HEALTH_STATES = ["ready", "degraded", "unavailable"] as const;
+
+/**
+ * Durable Bot session state (contract revision 25, `bot-durable-session-v1`).
+ * `interrupted` is a turn that stopped part-way and waits for Resume or Dismiss.
+ * `paused` (contract revision 37) is a Bot the person paused; only devices
+ * holding `bot:handoffs` receive it, others see `unavailable`.
+ */
+export const AIDEN_REMOTE_BOT_SESSION_STATES = [
+  "idle",
+  "running",
+  "interrupted",
+  "needs_model",
+  "unavailable",
+  "paused",
+] as const;
+
+export const AIDEN_REMOTE_BOT_SESSION_BLOCKED_REASONS = ["access_changed", "bot_missing"] as const;
+
+export const AIDEN_REMOTE_BOT_AVATAR_COLOR_VALUES = [
+  "lilac",
+  "sky",
+  "mint",
+  "sun",
+  "periwinkle",
+  "coral",
+  "peach",
+  "aqua",
+  "rose",
+  "lime",
+  "plum",
+  "graphite",
+] as const;
+
+export const AIDEN_REMOTE_BOT_LAST_TURN_ENDS = ["failed", "stopped"] as const;
+
+/**
+ * Retired in contract revision 27: the host never emits `openingGreeting`,
+ * and accepts and ignores it in `POST /bots` and `PATCH /bots/{botId}` bodies
+ * because older phones send it with every Advanced save.
+ */
+export const AIDEN_REMOTE_IGNORED_BOT_IDENTITY_FIELDS = ["openingGreeting"] as const;
+
+// --- Contract revision 25: durable Bot sessions, routines, connections, presets.
+
+export const AIDEN_REMOTE_BOT_SESSION_MAX_ENTRIES = 200;
+
+export const AIDEN_REMOTE_BOT_SESSION_MAX_TEXT_CHARS = 100_000;
+
+export const AIDEN_REMOTE_BOT_MESSAGE_MAX_CHARS = 32_000;
+
+export const AIDEN_REMOTE_BOT_ROUTINES_MAX = 64;
+
+export const AIDEN_REMOTE_BOT_PRESETS_MAX = 8;
+
+export const AIDEN_REMOTE_BOT_SESSION_EVENT_TYPES = [
+  "snapshot",
+  "partial",
+  "entry",
+  "state",
+  "question",
+  "approval",
+  "activity",
+  "queued",
+  "handoff",
+  "access_request",
+  "plan",
+  "issues",
+  "closed",
+] as const;
+
+/** Revision 45: the image types a Bot can share (`share_image` accepts PNG and JPEG). */
+export const AIDEN_REMOTE_BOT_SHARED_IMAGE_MIME_TYPES = ["image/png", "image/jpeg"] as const;
+
+/** Revision 45: the largest image a session image read returns (the desktop's inline image limit). */
+export const AIDEN_REMOTE_BOT_SHARED_IMAGE_MAX_BYTES = 8 * 1024 * 1024;
+
+/** Revision 45: the longest image name on the wire. */
+export const AIDEN_REMOTE_BOT_SHARED_IMAGE_NAME_MAX_CHARS = 255;
+
+export const AIDEN_REMOTE_BOT_ROUTINE_PROPOSAL_STATUSES = [
+  "pending",
+  "accepted",
+  "dismissed",
+] as const;
+
+/** Session entry types that only `bot:cards` devices receive. */
+export const AIDEN_REMOTE_BOT_CARD_ENTRY_TYPES = ["memory_update", "routine_proposal"] as const;
+
+// --- Contract revision 27: Bot memory and proactivity.
+
+// The host store enforces the same bounds on write and read (`BOT_MEMORY_LIMITS`),
+// so every memory view a host can load is representable here and on phones.
+export const AIDEN_REMOTE_BOT_MEMORY_ENTRY_MAX_CHARS = BOT_MEMORY_LIMITS.entryChars;
+
+export const AIDEN_REMOTE_BOT_MEMORY_STORE_MAX_ENTRIES = BOT_MEMORY_LIMITS.maxEntries;
+
+/** Revision 71: the most text one `memory_update` entry carries (one memory entry's bound). */
+export const AIDEN_REMOTE_BOT_MEMORY_TEXT_MAX_CHARS = BOT_MEMORY_LIMITS.entryChars;
+
+export const AIDEN_REMOTE_BOT_ROUTINE_NOTIFICATIONS_MAX = 100;
+
+export const AIDEN_REMOTE_BOT_ROUTINE_NOTIFICATION_PREVIEW_MAX_CHARS = 160;
+
+/** Error codes of `POST /bots/{botId}/memory/edits`. */
+export const AIDEN_REMOTE_BOT_MEMORY_EDIT_ERRORS = [
+  { status: 404, code: "memory_entry_not_found" },
+  { status: 422, code: "memory_over_budget" },
+  { status: 422, code: "memory_blocked" },
+] as const;
+
+export const AIDEN_REMOTE_BOT_ROUTINE_NOTIFICATION_KINDS = [
+  "routine",
+  "issue",
+  "peer",
+  "message",
+] as const;
+
+// --- Contract revision 30: Bot chat activity.
+
+export const AIDEN_REMOTE_BOT_ACTIVITY_APP_MAX_CHARS = 40;
+
+export const AIDEN_REMOTE_BOT_QUEUED_MAX = 20;
+
+export const AIDEN_REMOTE_BOT_WHEN_BUSY_MODES = ["steer", "queue"] as const;
+
+export const AIDEN_REMOTE_BOT_ACTIVITY_PHASE = /^[a-z][a-z_]{0,31}$/u;
+
+export const AIDEN_REMOTE_BOT_SUBMISSION_ID = /^[A-Za-z0-9._:-]{1,64}$/u;
+
+export const AIDEN_REMOTE_BOT_ALLOWED_PAGE_SIZE = 50;
+
+export const AIDEN_REMOTE_BOT_HANDOFF_KINDS = ["action", "sign_in"] as const;
+
+export const AIDEN_REMOTE_BOT_HANDOFF_OUTCOMES = ["done", "skipped"] as const;
+
+// --- Contract revision 42: Bot issues on phones (`bot:issues`).
+
+/** Host issue kinds; access_needed requires the revision-55 opt-in. */
+export const AIDEN_REMOTE_BOT_ISSUE_KINDS = [
+  "preflight_failed",
+  "routine_failed",
+  "routine_paused",
+  "run_stalled",
+  "access_needed",
+] as const;
+
+/** How many issues one session projects (the store keeps up to 8 open and 50 settled). */
+export const AIDEN_REMOTE_BOT_ISSUE_MAX =
+  BOT_ISSUE_LIMITS.openPerBot + BOT_ISSUE_LIMITS.retainedResolved;
+
+export const AIDEN_REMOTE_BOT_SESSION_PAGE_DEFAULT_LIMIT = 50;
+
+export const AIDEN_REMOTE_BOT_QUEUED_WITHDRAW_OUTCOMES = ["withdrawn", "started", "gone"] as const;
+
+export const AIDEN_REMOTE_BOT_ROUTINE_RESULTS = [
+  "success",
+  "error",
+  "silent",
+  "blocked",
+  "skipped",
+] as const;
+
+export const AIDEN_REMOTE_PRIVATE_CHILD_PROJECTION_BASES = [
   "children",
   "subagents",
   "subagent",
   "child",
 ] as const;
 
-const AIDEN_REMOTE_PRIVATE_CHILD_PROJECTION_PARTS = [
+export const AIDEN_REMOTE_PRIVATE_CHILD_PROJECTION_PARTS = [
   // Keep these normalized words aligned with every property in
   // SubagentMessageReferenceV1, SubagentMessageReferenceItemV1, and
   // SubagentRunSnapshotV1/V2. Segmentation below also covers compounds such
@@ -1657,515 +1916,61 @@ const AIDEN_REMOTE_PRIVATE_CHILD_PROJECTION_PARTS = [
   "id",
 ] as const;
 
-export function isPrivateChildProjectionKey(key: string): boolean {
-  const normalized = normalizePrivateWireKey(key);
-  // A subagent run is never a public mobile resource. Reject all of its
-  // obvious flattened variants without turning generic "agent" substrings
-  // into a privacy signal.
-  if (normalized.startsWith("subagentrun")) return true;
-  for (const base of AIDEN_REMOTE_PRIVATE_CHILD_PROJECTION_BASES) {
-    if (normalized === base) return true;
-    if (!normalized.startsWith(base)) continue;
-    const remainder = normalized.slice(base.length);
-    const reachable = new Set([0]);
-    for (let offset = 0; offset < remainder.length; offset += 1) {
-      if (!reachable.has(offset)) continue;
-      for (const part of AIDEN_REMOTE_PRIVATE_CHILD_PROJECTION_PARTS) {
-        if (remainder.startsWith(part, offset)) {
-          reachable.add(offset + part.length);
-        }
-      }
-    }
-    if (reachable.has(remainder.length)) return true;
-  }
-  return false;
-}
+export const AIDEN_REMOTE_PRIVATE_BOT_FIXTURE_ROOTS = new Set([
+  "chat",
+  "botSummary",
+  "botList",
+  "botDetail",
+  "botAvatar",
+  "botCreate",
+  "botIdentity",
+  "botConversation",
+  "botConversations",
+  "botConversationQuery",
+  "botChatCreate",
+  "botCapabilityCatalog",
+  "botPolicy",
+  "botPolicyUpdate",
+  "botSession",
+  "botSessionNeedsModel",
+  "botSessionEvents",
+  "botSessionSend",
+  "botPresets",
+  "botPresetCreate",
+  "botMemory",
+  "botMemoryEdit",
+  "botRoutineProposalRespond",
+  "botRoutineNotifications",
+  "botAvatarUpload",
+  "botAvatarMetadata",
+  "taskProgress",
+  "agentRoster",
+  "deviceCapabilitiesUpdate",
+  "chatProgressEvents",
+  "botHandoffs",
+  "botAccessRequests",
+  "botPlans",
+  "botAllowed",
+  "botIssues",
+]);
 
-export function walkJsonEntries(
-  value: unknown,
-  visit: (key: string, path: readonly string[]) => void,
-  path: readonly string[] = [],
-): void {
-  if (Array.isArray(value)) {
-    for (const entry of value) walkJsonEntries(entry, visit, [...path, "[]"]);
-    return;
-  }
-  if (!isRecord(value)) return;
-  for (const [key, child] of Object.entries(value)) {
-    const childPath = [...path, key];
-    visit(key, childPath);
-    walkJsonEntries(child, visit, childPath);
-  }
-}
+export const AIDEN_REMOTE_PRIVATE_CHAT_SUMMARY_KEYS = new Set([
+  "messages",
+  "attachments",
+  "htmlartifacts",
+  "outcome",
+  "timeline",
+  "reasoning",
+  "botid",
+  "providerid",
+  "modelid",
+  "preview",
+]);
 
-export function assertNoPrivateChildProjectionFields(value: unknown, label: string): void {
-  walkJsonEntries(value, (key, childPath) => {
-    if (isPrivateChildProjectionKey(key)) {
-      throw new Error(`${label} contains private child field ${childPath.join(".")}.`);
-    }
-  });
-}
+export const AIDEN_REMOTE_SNAPSHOT_REASONS = ["gap", "reset"] as const;
 
-function assertAidenRemoteJsonValue(value: unknown, location: string): void {
-  let objectKeyCount = 0;
-  const activeObjects = new WeakSet<object>();
-
-  function fail(message: string): never {
-    throw new Error(`Invalid Aiden Remote JSON value at ${location}: ${message}`);
-  }
-
-  function visit(current: unknown, depth: number, currentLocation: string): void {
-    if (depth > AIDEN_REMOTE_MAX_JSON_NESTING_DEPTH) {
-      fail(`maximum nesting depth is ${AIDEN_REMOTE_MAX_JSON_NESTING_DEPTH}.`);
-    }
-    if (current === null) return;
-    if (typeof current === "string") {
-      if (!isValidJsonString(current)) fail("strings must not contain unpaired UTF-16 surrogates.");
-      return;
-    }
-    if (typeof current === "boolean") return;
-    if (typeof current === "number") {
-      if (!Number.isFinite(current)) fail("numbers must be finite.");
-      return;
-    }
-    if (typeof current !== "object") {
-      fail("value must be a JSON-compatible primitive, array, or plain object.");
-    }
-
-    if (activeObjects.has(current)) fail("cycles are not supported.");
-    activeObjects.add(current);
-
-    try {
-      if (Array.isArray(current)) {
-        const ownKeys = Reflect.ownKeys(current);
-        const arrayIndexes = new Set<number>();
-        for (const ownKey of ownKeys) {
-          if (ownKey === "length") {
-            const descriptor = Object.getOwnPropertyDescriptor(current, ownKey);
-            if (
-              !descriptor ||
-              descriptor.enumerable ||
-              !Object.prototype.hasOwnProperty.call(descriptor, "value") ||
-              descriptor.value !== current.length
-            ) {
-              fail("arrays must have the standard length property.");
-            }
-            continue;
-          }
-          if (typeof ownKey !== "string") fail("symbol array properties are not supported.");
-          const descriptor = Object.getOwnPropertyDescriptor(current, ownKey);
-          const index = Number(ownKey);
-          if (
-            !descriptor ||
-            !descriptor.enumerable ||
-            !Object.prototype.hasOwnProperty.call(descriptor, "value") ||
-            !Number.isSafeInteger(index) ||
-            index < 0 ||
-            index >= current.length ||
-            String(index) !== ownKey ||
-            arrayIndexes.has(index)
-          ) {
-            fail("arrays must contain only dense numeric JSON elements.");
-          }
-          arrayIndexes.add(index);
-        }
-        if (arrayIndexes.size !== current.length) {
-          fail("arrays must contain only dense numeric JSON elements.");
-        }
-        for (let index = 0; index < current.length; index += 1) {
-          visit(current[index], depth + 1, `${currentLocation}[${index}]`);
-        }
-        return;
-      }
-
-      const prototype = Object.getPrototypeOf(current);
-      if (prototype !== Object.prototype && prototype !== null) {
-        fail("objects must use the plain JSON object prototype.");
-      }
-      const ownKeys = Reflect.ownKeys(current);
-      const objectEntries: Array<[string, unknown]> = [];
-      for (const ownKey of ownKeys) {
-        if (typeof ownKey !== "string") fail("symbol object properties are not supported.");
-        const descriptor = Object.getOwnPropertyDescriptor(current, ownKey);
-        if (
-          !descriptor ||
-          !descriptor.enumerable ||
-          !Object.prototype.hasOwnProperty.call(descriptor, "value")
-        ) {
-          fail(`object property ${ownKey} must be an enumerable data property.`);
-        }
-        if (!isValidJsonString(ownKey))
-          fail("object keys must not contain unpaired UTF-16 surrogates.");
-        if (AIDEN_REMOTE_FORBIDDEN_WIRE_KEYS.has(ownKey)) {
-          throw new Error(`Forbidden Aiden Remote wire key ${ownKey} at ${currentLocation}.`);
-        }
-        objectKeyCount += 1;
-        if (objectKeyCount > AIDEN_REMOTE_MAX_JSON_OBJECT_KEYS) {
-          fail(`maximum object-key count is ${AIDEN_REMOTE_MAX_JSON_OBJECT_KEYS}.`);
-        }
-        objectEntries.push([ownKey, descriptor.value]);
-      }
-      for (const [key, child] of objectEntries) {
-        visit(child, depth + 1, `${currentLocation}.${key}`);
-      }
-    } finally {
-      activeObjects.delete(current);
-    }
-  }
-
-  visit(value, 0, location);
-}
-
-export function requiredString(
-  record: Record<string, unknown>,
-  key: string,
-  allowEmpty = false,
-): string {
-  const value = record[key];
-  if (typeof value !== "string" || (!allowEmpty && value.length === 0)) {
-    throw new Error(
-      `Aiden Remote fixture field ${key} must be a ${allowEmpty ? "" : "non-empty "}string.`,
-    );
-  }
-  return value;
-}
-
-export function requiredInteger(record: Record<string, unknown>, key: string): number {
-  const value = record[key];
-  if (!Number.isSafeInteger(value)) {
-    throw new Error(`Aiden Remote fixture field ${key} must be a safe integer.`);
-  }
-  return value as number;
-}
-
-export function parseCapabilityList(value: unknown, label: string): AidenRemoteCapability[] {
-  if (!Array.isArray(value) || value.length > AIDEN_REMOTE_CAPABILITIES.length) {
-    throw new Error(`${label} capabilities must be an array.`);
-  }
-  const capabilities = value.map((entry) => {
-    if (
-      typeof entry !== "string" ||
-      !(AIDEN_REMOTE_CAPABILITIES as readonly string[]).includes(entry)
-    ) {
-      throw new Error(`Unknown ${label} capability ${String(entry)}.`);
-    }
-    return entry as AidenRemoteCapability;
-  });
-  if (new Set(capabilities).size !== capabilities.length) {
-    throw new Error(`${label} capabilities must be unique.`);
-  }
-  if (capabilities.includes("bot:write") && !capabilities.includes("bot:read")) {
-    throw new Error(`${label} bot:write capability requires bot:read.`);
-  }
-  return capabilities;
-}
-
-export function characterLength(value: string): number {
-  let length = 0;
-  for (const _character of value) length += 1;
-  return length;
-}
-
-export function assertNoForbiddenWireKeys(value: unknown, location = "fixture"): void {
-  assertAidenRemoteJsonValue(value, location);
-}
-
-export const EVENT_PAYLOAD_KEYS: Record<AidenRemoteEventType, readonly string[]> = {
-  snapshot: ["chatId", "turnId", "nextSequence"],
-  status: ["state"],
-  text_delta: ["text"],
-  reasoning_delta: ["text"],
-  tool_started: ["toolId", "name"],
-  tool_finished: ["toolId", "status"],
-  timeline: ["timeline"],
-  approval_required: ["approvalId", "summary", "expiresAt"],
-  question_required: ["promptId", "questions", "expiresAt"],
-  task_update: [],
-  agents_update: [],
-  app_controls_changed: ["revision"],
-  done: ["messageId"],
-  error: ["code", "message"],
-  cancelled: ["source"],
-  heartbeat: [],
-};
-
-export const TERMINAL_EVENT_TYPES = new Set<AidenRemoteEventType>(["done", "error", "cancelled"]);
-
-export function assertExactKeys(
-  record: Record<string, unknown>,
-  allowed: readonly string[],
-  label: string,
-): void {
-  if (!hasExactKeys(record, [], allowed)) {
-    const key = Object.keys(record).find((candidate) => !allowed.includes(candidate))!;
-    throw new Error(`${label} contains unsupported field ${key}.`);
-  }
-}
-
-export function assertBoundedString(
-  record: Record<string, unknown>,
-  key: string,
-  maxLength: number,
-  allowEmpty = false,
-): string {
-  const value = requiredString(record, key, allowEmpty);
-  if (characterLength(value) > maxLength)
-    throw new Error(`Aiden Remote field ${key} exceeds ${maxLength} characters.`);
-  return value;
-}
-
-function parseStrictRfc3339Parts(
-  value: string,
-  label: string,
-): { epochSecond: number; fractionDigits: string; milliseconds: number } {
-  const match =
-    /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(\.\d+)?(Z|[+-]\d{2}:\d{2})$/u.exec(value);
-  if (!match) throw new Error(`${label} must be a strict RFC 3339 date-time.`);
-
-  const year = Number(match[1]);
-  const month = Number(match[2]);
-  const day = Number(match[3]);
-  const hour = Number(match[4]);
-  const minute = Number(match[5]);
-  const second = Number(match[6]);
-  const fraction = match[7] ?? "";
-  const offset = match[8]!;
-  const leapYear = year % 4 === 0 && (year % 100 !== 0 || year % 400 === 0);
-  const daysInMonth = [31, leapYear ? 29 : 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31][month - 1];
-  if (
-    !Number.isInteger(daysInMonth) ||
-    day < 1 ||
-    day > daysInMonth ||
-    hour > 23 ||
-    minute > 59 ||
-    second > 59
-  ) {
-    throw new Error(`${label} must be a valid strict RFC 3339 date-time.`);
-  }
-
-  const offsetHours = offset === "Z" ? 0 : Number(offset.slice(1, 3));
-  const offsetMinutes = offset === "Z" ? 0 : Number(offset.slice(4, 6));
-  if (offsetHours > 23 || offsetMinutes > 59) {
-    throw new Error(`${label} must have a valid RFC 3339 UTC offset.`);
-  }
-  const fractionDigits = fraction.slice(1);
-  const millisecondsWithinSecond = Number(fractionDigits.padEnd(3, "0").slice(0, 3) || "0");
-  const date = new Date(Date.UTC(2000, month - 1, day, hour, minute, second, 0));
-  date.setUTCFullYear(year);
-  const signedOffsetMinutes =
-    offset === "Z" ? 0 : (offset[0] === "+" ? 1 : -1) * (offsetHours * 60 + offsetMinutes);
-  const wholeSecondMilliseconds = date.getTime() - signedOffsetMinutes * 60_000;
-  return {
-    epochSecond: wholeSecondMilliseconds / 1_000,
-    fractionDigits,
-    milliseconds: wholeSecondMilliseconds + millisecondsWithinSecond,
-  };
-}
-
-export function parseStrictRfc3339(value: string, label: string): number {
-  return parseStrictRfc3339Parts(value, label).milliseconds;
-}
-
-export function compareStrictRfc3339(
-  left: string,
-  leftLabel: string,
-  right: string,
-  rightLabel: string,
-): number {
-  const leftValue = parseStrictRfc3339Parts(left, leftLabel);
-  const rightValue = parseStrictRfc3339Parts(right, rightLabel);
-  if (leftValue.epochSecond !== rightValue.epochSecond) {
-    return leftValue.epochSecond < rightValue.epochSecond ? -1 : 1;
-  }
-  const fractionLength = Math.max(
-    leftValue.fractionDigits.length,
-    rightValue.fractionDigits.length,
-  );
-  const leftFraction = leftValue.fractionDigits.padEnd(fractionLength, "0");
-  const rightFraction = rightValue.fractionDigits.padEnd(fractionLength, "0");
-  return leftFraction < rightFraction ? -1 : leftFraction > rightFraction ? 1 : 0;
-}
-
-export const AIDEN_REMOTE_BOT_ID = /^[A-Za-z0-9._:-]+$/u;
-
-export function hasOwn(record: Record<string, unknown>, key: string): boolean {
-  return Object.prototype.hasOwnProperty.call(record, key);
-}
-
-export function boundedText(
-  value: unknown,
-  label: string,
-  maximum: number,
-  allowEmpty = false,
-): string {
-  if (
-    typeof value !== "string" ||
-    (!allowEmpty && value.length === 0) ||
-    !isValidJsonString(value) ||
-    characterLength(value) > maximum
-  ) {
-    throw new Error(`${label} must be ${allowEmpty ? "at most" : "1–"} ${maximum} characters.`);
-  }
-  return value;
-}
-
-export function optionalBoundedText(
-  record: Record<string, unknown>,
-  key: string,
-  label: string,
-  maximum: number,
-  allowEmpty = false,
-): string | undefined {
-  if (!hasOwn(record, key)) return undefined;
-  return boundedText(record[key], label, maximum, allowEmpty);
-}
-
-export function boundedRevision(value: unknown, label: string): string {
-  return boundedText(value, label, 128);
-}
-
-export function boundedOpaqueSelectionId(value: unknown, label: string): string {
-  const id = boundedText(value, label, 128);
-  if (!AIDEN_REMOTE_BOT_ID.test(id)) {
-    throw new Error(`${label} must be a path-safe opaque identifier.`);
-  }
-  return id;
-}
-
-export function enumMember<const Values extends readonly string[]>(
-  value: unknown,
-  values: Values,
-  label: string,
-): Values[number] {
-  if (typeof value !== "string" || !(values as readonly string[]).includes(value)) {
-    throw new Error(`${label} is invalid.`);
-  }
-  return value as Values[number];
-}
-
-export function requiredBooleanValue(value: unknown, label: string): boolean {
-  if (typeof value !== "boolean") throw new Error(`${label} must be boolean.`);
-  return value;
-}
-
-export function boundedIntegerValue(
-  value: unknown,
-  label: string,
-  minimum: number,
-  maximum: number,
-): number {
-  if (!Number.isSafeInteger(value) || Number(value) < minimum || Number(value) > maximum) {
-    throw new Error(`${label} must be an integer from ${minimum} through ${maximum}.`);
-  }
-  return Number(value);
-}
-
-export function dateTimeValue(value: unknown, label: string): string {
-  const timestamp = boundedText(value, label, 80);
-  parseStrictRfc3339(timestamp, label);
-  return timestamp;
-}
-
-export const REMOTE_SAFE_ID = /^[A-Za-z0-9._:-]{1,128}$/u;
-
-/** The host's bucket and sort time, or nothing when either is missing or unusable. */
-export function inboxPlacementFields(
-  value: Record<string, unknown>,
-  label: string,
-): Required<Pick<AidenRemoteChatSummaryProjection, "inboxBucket" | "inboxSortAt">> | undefined {
-  if (!isInboxBucket(value.inboxBucket) || !hasOwn(value, "inboxSortAt")) return undefined;
-  try {
-    return {
-      inboxBucket: value.inboxBucket,
-      inboxSortAt: dateTimeValue(value.inboxSortAt, `${label} inboxSortAt`),
-    };
-  } catch {
-    return undefined;
-  }
-}
-
-export function assertUniqueOptionIds(options: readonly { id: string }[], label: string): void {
-  if (new Set(options.map((option) => option.id)).size !== options.length) {
-    throw new Error(`${label} ids must be unique.`);
-  }
-}
-
-export function parseBoundedUniqueIds(
-  value: unknown,
-  label: string,
-  maximum: number,
-  itemMaximum = 128,
-): string[] {
-  if (!Array.isArray(value) || value.length > maximum) {
-    throw new Error(`${label} must contain at most ${maximum} entries.`);
-  }
-  const ids = value.map((entry) => {
-    const id = boundedText(entry, `${label} item`, itemMaximum);
-    if (!AIDEN_REMOTE_BOT_ID.test(id)) {
-      throw new Error(`${label} items must be path-safe opaque identifiers.`);
-    }
-    return id;
-  });
-  if (new Set(ids).size !== ids.length) throw new Error(`${label} must be unique.`);
-  return ids;
-}
-
-const AIDEN_REMOTE_PROGRESS_IDENTIFIER = /^[A-Za-z0-9._:-]+$/u;
-
-export function progressIdentifier(
-  record: Record<string, unknown>,
-  key: string,
-  label: string,
-  maximum = AIDEN_REMOTE_MAX_IDENTIFIER_LENGTH,
-): string {
-  const value = assertBoundedString(record, key, maximum);
-  if (!AIDEN_REMOTE_PROGRESS_IDENTIFIER.test(value)) {
-    throw new Error(`${label} ${key} must use the safe identifier grammar.`);
-  }
-  return value;
-}
-
-export function nonNegativeIntegerField(
-  record: Record<string, unknown>,
-  key: string,
-  label: string,
-): number {
-  const value = requiredInteger(record, key);
-  if (value < 0) throw new Error(`${label} ${key} must be a non-negative integer.`);
-  return value;
-}
-
-export function progressTimestamp(
-  record: Record<string, unknown>,
-  key: string,
-  label: string,
-): string {
-  const value = requiredString(record, key);
-  parseStrictRfc3339(value, `${label} ${key}`);
-  return value;
-}
-
-export function uniqueBoundedStrings<Kind extends string>(
-  record: Record<string, unknown>,
-  key: string,
-  values: readonly Kind[],
-  maximum: number,
-  label: string,
-): Kind[] | undefined {
-  if (!hasOwn(record, key)) return undefined;
-  const entries = record[key];
-  if (
-    !Array.isArray(entries) ||
-    entries.length > maximum ||
-    new Set(entries).size !== entries.length ||
-    entries.some(
-      (entry) => typeof entry !== "string" || !(values as readonly string[]).includes(entry),
-    )
-  ) {
-    throw new Error(`${label} ${key} must be a bounded list of unique known values.`);
-  }
-  return entries as Kind[];
-}
+/** The longest `preview` a host feed Bot row carries (revision 66). */
+export const AIDEN_REMOTE_HOST_FEED_BOT_PREVIEW_MAX = 140;
 
 /**
  * Public invocable-skill contract (version 1). Entries are the same bounded,
@@ -2177,8 +1982,6 @@ export function uniqueBoundedStrings<Kind extends string>(
  */
 export const AIDEN_REMOTE_SKILL_SOURCES = ["builtin", "configured", "workspace", "global"] as const;
 
-export type AidenRemoteSkillSource = (typeof AIDEN_REMOTE_SKILL_SOURCES)[number];
-
 export const AIDEN_REMOTE_SKILL_MAX_ENTRIES = 500;
 
 export const AIDEN_REMOTE_SKILL_INVOCATION_ID_MAX_LENGTH = 64;
@@ -2188,86 +1991,6 @@ export const AIDEN_REMOTE_SKILL_NAME_MAX_LENGTH = 80;
 export const AIDEN_REMOTE_SKILL_DESCRIPTION_MAX_LENGTH = 240;
 
 export const AIDEN_REMOTE_SKILL_UNAVAILABLE_REASON_MAX_LENGTH = 160;
-
-export interface AidenRemoteSkillCatalogEntry {
-  invocationId: string;
-  name: string;
-  description: string;
-  source: AidenRemoteSkillSource;
-  available: boolean;
-  unavailableReason?: string;
-}
-
-export interface AidenRemoteSkillCatalog {
-  skills: AidenRemoteSkillCatalogEntry[];
-}
-
-export function parseAidenRemoteSkillCatalogEntry(
-  value: unknown,
-  label = "Skill catalog entry",
-): AidenRemoteSkillCatalogEntry {
-  if (!isRecord(value)) throw new Error(`${label} must be an object.`);
-  assertExactKeys(
-    value,
-    ["invocationId", "name", "description", "source", "available", "unavailableReason"],
-    label,
-  );
-  const invocationId = assertBoundedString(
-    value,
-    "invocationId",
-    AIDEN_REMOTE_SKILL_INVOCATION_ID_MAX_LENGTH,
-  );
-  const name = assertBoundedString(value, "name", AIDEN_REMOTE_SKILL_NAME_MAX_LENGTH);
-  // A skill with no description frontmatter legitimately projects "".
-  const description = assertBoundedString(
-    value,
-    "description",
-    AIDEN_REMOTE_SKILL_DESCRIPTION_MAX_LENGTH,
-    true,
-  );
-  const source = enumMember(value.source, AIDEN_REMOTE_SKILL_SOURCES, `${label} source`);
-  if (typeof value.available !== "boolean") {
-    throw new Error(`${label} available must be a boolean.`);
-  }
-  const unavailableReason = hasOwn(value, "unavailableReason")
-    ? assertBoundedString(
-        value,
-        "unavailableReason",
-        AIDEN_REMOTE_SKILL_UNAVAILABLE_REASON_MAX_LENGTH,
-      )
-    : undefined;
-  if (value.available && unavailableReason !== undefined) {
-    throw new Error(`${label} unavailableReason is only valid when unavailable.`);
-  }
-  if (!value.available && unavailableReason === undefined) {
-    throw new Error(`${label} unavailableReason is required when unavailable.`);
-  }
-  return {
-    invocationId,
-    name,
-    description,
-    source,
-    available: value.available,
-    ...(unavailableReason !== undefined ? { unavailableReason } : {}),
-  };
-}
-
-export function parseAidenRemoteSkillCatalog(
-  value: unknown,
-  label = "Skill catalog",
-): AidenRemoteSkillCatalog {
-  if (!isRecord(value)) throw new Error(`${label} must be an object.`);
-  assertExactKeys(value, ["skills"], label);
-  if (!Array.isArray(value.skills) || value.skills.length > AIDEN_REMOTE_SKILL_MAX_ENTRIES) {
-    throw new Error(`${label} skills must be a bounded array.`);
-  }
-  const skills = value.skills.map((entry) => parseAidenRemoteSkillCatalogEntry(entry, label));
-  const invocationIds = new Set(skills.map((entry) => entry.invocationId));
-  if (invocationIds.size !== skills.length) {
-    throw new Error(`${label} invocationIds must be unique.`);
-  }
-  return { skills };
-}
 
 /**
  * Contract revision 41 (`chat-context-pressure-v1`): the only fields of the
@@ -2288,292 +2011,47 @@ export const AIDEN_REMOTE_CONTEXT_PRESSURE_FIELDS = [
   "computedAt",
 ] as const;
 
-/** The JSON safe-integer bound: an epoch-ms `computedAt` and every count fit, an overflowed figure does not. */
-export const AIDEN_REMOTE_CONTEXT_PRESSURE_MAX_VALUE = Number.MAX_SAFE_INTEGER;
+/**
+ * A provider or model id `GET /chats/{chatId}/context` can name. Request URLs
+ * carry no percent-encoding, so only characters a query takes literally are
+ * allowed (and no `'`, which the WHATWG URL parser escapes in an https
+ * query): ids such as `custom:local`, `org/model:free` and `model@2024` fit.
+ */
+export const AIDEN_REMOTE_CONTEXT_MODEL_ID = /^[A-Za-z0-9._~:@/!$()*,;-]{1,256}$/u;
 
-export interface AidenRemotePendingQuestion {
-  promptId: string;
-  streamId: string;
-  chatId: string;
-  toolCallId: string;
-  questions: AskUserQuestionV1[];
-  expiresAt: string;
-}
+export const AIDEN_REMOTE_BOT_MESSAGE_MAX_ATTACHMENTS = 10;
 
-export type AidenRemoteQuestionAnswer = AskUserQuestionAnswerV1;
+export const AIDEN_REMOTE_BACKGROUND_JOB_STATES = [
+  "running",
+  "exited",
+  "failed",
+  "stopped",
+] as const;
 
-export interface AidenRemoteQuestionRespondRequest {
-  cancelled: boolean;
-  answers: AidenRemoteQuestionAnswer[];
-}
+export const AIDEN_REMOTE_BACKGROUND_JOB_END_REASONS = [
+  "agent",
+  "person",
+  "output-limit",
+  "chat-deleted",
+  "access-changed",
+  "app-quit",
+  "chat-settled",
+] as const;
 
-export interface AidenRemoteQuestionRespondResponse {
-  promptId: string;
-  resolvedAt: string;
-}
+export const AIDEN_REMOTE_MAX_BACKGROUND_JOBS = 40;
 
-export function parseAidenRemotePendingQuestion(value: unknown): AidenRemotePendingQuestion {
-  if (!isRecord(value)) {
-    throw new Error("Pending question must be an object.");
-  }
-  assertExactKeys(
-    value,
-    ["promptId", "streamId", "chatId", "toolCallId", "questions", "expiresAt"],
-    "Pending question",
-  );
-  const promptId = boundedText(value.promptId, "Pending question promptId", 128);
-  const streamId = boundedText(value.streamId, "Pending question streamId", 128);
-  const chatId = boundedText(value.chatId, "Pending question chatId", 128);
-  const toolCallId = boundedText(value.toolCallId, "Pending question toolCallId", 128);
-  const questions = parseAskUserQuestions(value.questions);
-  if (!questions) throw new Error("Pending question questions are invalid.");
-  const expiresAt = requiredString(value, "expiresAt");
-  parseStrictRfc3339(expiresAt, "Pending question expiry");
-  return { promptId, streamId, chatId, toolCallId, questions, expiresAt };
-}
+export const AIDEN_REMOTE_MAX_BACKGROUND_JOB_LABEL = 200;
 
-function parseQuestionAnswer(value: unknown): AidenRemoteQuestionAnswer {
-  if (!isRecord(value)) {
-    throw new Error("Question answer must be an object.");
-  }
-  if (!Number.isSafeInteger(value.questionIndex) || (value.questionIndex as number) < 0) {
-    throw new Error("Question answer questionIndex must be a non-negative integer.");
-  }
-  const questionIndex = value.questionIndex as number;
-  if (value.kind === "option" || value.kind === "custom") {
-    assertExactKeys(value, ["questionIndex", "kind", "answer"], "Question answer");
-    const answer = boundedText(
-      value.answer,
-      "Question answer text",
-      value.kind === "custom" ? ASK_USER_MAX_CUSTOM_ANSWER_LENGTH : ASK_USER_MAX_LABEL_LENGTH,
-    );
-    return { questionIndex, kind: value.kind, answer };
-  }
-  if (value.kind === "multi") {
-    assertExactKeys(value, ["questionIndex", "kind", "selected"], "Question answer");
-    if (
-      !Array.isArray(value.selected) ||
-      value.selected.length < 1 ||
-      value.selected.length > ASK_USER_MAX_OPTIONS ||
-      new Set(value.selected).size !== value.selected.length
-    ) {
-      throw new Error("Question answer selected must list unique options.");
-    }
-    const selected = value.selected.map((entry) =>
-      boundedText(entry, "Question answer selected option", ASK_USER_MAX_LABEL_LENGTH),
-    );
-    return { questionIndex, kind: "multi", selected };
-  }
-  throw new Error("Question answer kind is invalid.");
-}
+export const AIDEN_REMOTE_MAX_BACKGROUND_JOB_PORTS = 5;
+
+/** Longest message text `POST /chats/{chatId}/worktree` takes; only its first words name the branch. */
+export const AIDEN_REMOTE_MAX_NEW_WORKTREE_TEXT = 4_000;
 
 /**
- * Validate the structural request shape only. Answer semantics (question index
- * range, option membership, multi-select rules) are validated against the
- * stored prompt before the questionnaire is settled.
+ * Tags a phone may send through the input socket: touch, button, orientation,
+ * hardware keyboard. The simulator relay enforces this on every phone frame.
  */
-export function parseAidenRemoteQuestionRespondRequest(
-  value: unknown,
-): AidenRemoteQuestionRespondRequest {
-  if (!isRecord(value)) {
-    throw new Error("Question respond request must be an object.");
-  }
-  assertExactKeys(value, ["cancelled", "answers"], "Question respond request");
-  if (typeof value.cancelled !== "boolean") {
-    throw new Error("Question respond request cancelled must be boolean.");
-  }
-  if (!Array.isArray(value.answers) || value.answers.length > ASK_USER_MAX_QUESTIONS) {
-    throw new Error("Question respond request answers are invalid.");
-  }
-  return {
-    cancelled: value.cancelled,
-    answers: value.answers.map(parseQuestionAnswer),
-  };
-}
-
-export function parseAidenRemoteQuestionRespondResponse(
-  value: unknown,
-): AidenRemoteQuestionRespondResponse {
-  if (!isRecord(value)) {
-    throw new Error("Question respond response must be an object.");
-  }
-  assertExactKeys(value, ["promptId", "resolvedAt"], "Question respond response");
-  const promptId = boundedText(value.promptId, "Question respond promptId", 128);
-  const resolvedAt = requiredString(value, "resolvedAt");
-  parseStrictRfc3339(resolvedAt, "Question respond resolvedAt");
-  return { promptId, resolvedAt };
-}
-
-export function assertBase64Url32(value: string, label: string): void {
-  if (!/^[A-Za-z0-9_-]{43}$/.test(value) || Buffer.from(value, "base64url").length !== 32) {
-    throw new Error(`${label} must encode exactly 32 random bytes as unpadded base64url.`);
-  }
-}
-
-function isCanonicalAidenIPv4(value: string): boolean {
-  const octets = value.split(".");
-  return (
-    octets.length === 4 &&
-    octets.every((octet) => {
-      if (!/^(?:0|[1-9][0-9]{0,2})$/u.test(octet)) return false;
-      const number = Number(octet);
-      return number >= 0 && number <= 255;
-    })
-  );
-}
-
-function parseAidenIPv6Side(value: string): number | null {
-  if (!value) return 0;
-  const groups = value.split(":");
-  if (groups.some((group) => group.length === 0)) return null;
-  let count = 0;
-  for (const [index, group] of groups.entries()) {
-    if (group.includes(".")) {
-      if (index !== groups.length - 1 || !isCanonicalAidenIPv4(group)) return null;
-      count += 2;
-    } else {
-      if (!/^[0-9A-Fa-f]{1,4}$/u.test(group)) return null;
-      count += 1;
-    }
-  }
-  return count;
-}
-
-export function isCanonicalAidenIPv6(value: string): boolean {
-  if (!value || !/^[0-9A-Fa-f:.]+$/u.test(value)) return false;
-  const sides = value.split("::");
-  if (sides.length > 2) return false;
-  if (sides.length === 2) {
-    if (sides[0]!.includes(".")) return false;
-    const left = parseAidenIPv6Side(sides[0]!);
-    const right = parseAidenIPv6Side(sides[1]!);
-    return left !== null && right !== null && left + right < 8;
-  }
-  return parseAidenIPv6Side(value) === 8;
-}
-
-export function isCanonicalAidenDnsHost(value: string): boolean {
-  if (!value || value.length > 253) return false;
-  const labels = value.split(".");
-  if (labels.some((label) => label.length === 0 || label.length > 63)) return false;
-  if (labels.every((label) => /^[0-9]+$/u.test(label))) {
-    // Numeric-only authorities are ambiguous under WHATWG URL parsing. Keep
-    // only canonical dotted-decimal IPv4 rather than letting `123` become
-    // `0.0.0.123` on one platform and a DNS name on another.
-    return isCanonicalAidenIPv4(value);
-  }
-  // A DNS authority must not end in a numeric-only label. This keeps
-  // `aiden.123` distinct from canonical IPv4 while retaining numeric labels
-  // in non-terminal positions.
-  if (/^[0-9]+$/u.test(labels[labels.length - 1]!)) return false;
-  return labels.every((label) => /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?$/u.test(label));
-}
-
-export function boundedPluginId(value: unknown, label: string): string {
-  const id = boundedText(value, label, 80);
-  if (!/^[a-z0-9][a-z0-9._-]*$/u.test(id)) throw new Error(`${label} is invalid.`);
-  return id;
-}
-
-export function boundedEpoch(value: unknown, label: string): string {
-  const epoch = boundedText(value, label, 64);
-  if (!/^[A-Za-z0-9_-]+$/u.test(epoch)) throw new Error(`${label} is invalid.`);
-  return epoch;
-}
-
-export function planDisplayText(value: unknown, maximum: number): string {
-  const text = boundedText(value, "Bot plan text", maximum);
-  if (!text.trim() || withoutBotHandoffControls(text) !== text)
-    throw new Error("Bot plan text is invalid.");
-  return text;
-}
-
-export function parseAidenRemoteEmptyRequest(value: unknown, label: string): Record<string, never> {
-  if (!isRecord(value)) throw new Error(`${label} must be an object.`);
-  assertExactKeys(value, [], label);
-  return {};
-}
-
-export function routineTimezone(value: unknown, label: string): string {
-  const zone = boundedText(value, label, 120);
-  if (zone.trim() !== zone) throw new Error(`${label} is invalid.`);
-  return zone;
-}
-
-export function requestResponseRecord(
-  value: unknown,
-  label: string,
-): { request: unknown; response: unknown } {
-  if (!isRecord(value)) throw new Error(`${label} fixture must be an object.`);
-  assertExactKeys(value, ["request", "response"], `${label} fixture`);
-  return { request: value.request, response: value.response };
-}
-
-/** An absolute POSIX or Windows path, or a home-relative one. */
-export const PATH_LIKE = /(?:^|[\s“"'(:])(?:\/[^\s/]+\/|~\/|[A-Za-z]:\\)/u;
-
-export const ERROR_DETAIL_DECISIONS = ["allow", "deny", "expired", "cancelled"] as const;
-
-export const ERROR_DETAIL_OUTCOMES = ["answered", "expired", "cancelled"] as const;
-
-/** Credential-free `host/owner/name`; never a URL, userinfo, port or local path. */
-export const REPOSITORY_CANONICAL_KEY = /^[a-z0-9.-]+(?:\/[A-Za-z0-9._~+-]+)+$/u;
-
-export function parseHostEnvelope(
-  value: unknown,
-  label: string,
-  types: readonly string[],
-): {
-  streamId: string;
-  sequence: number;
-  type: string;
-  terminal: boolean;
-  payload: Record<string, unknown>;
-} {
-  if (!isRecord(value)) throw new Error(`${label} must be an object.`);
-  assertExactKeys(
-    value,
-    ["protocolVersion", "streamId", "sequence", "timestamp", "type", "terminal", "payload"],
-    label,
-  );
-  if (value.protocolVersion !== AIDEN_REMOTE_PROTOCOL_VERSION)
-    throw new Error(`${label} protocolVersion must be 1.`);
-  const streamId = assertBoundedString(value, "streamId", 128);
-  const sequence = requiredInteger(value, "sequence");
-  if (sequence < 0) throw new Error(`${label} sequence must not be negative.`);
-  parseStrictRfc3339(requiredString(value, "timestamp"), `${label} timestamp`);
-  const type = requiredString(value, "type");
-  if (!types.includes(type)) throw new Error(`${label} has unknown type ${type}.`);
-  if (typeof value.terminal !== "boolean") throw new Error(`${label} terminal must be boolean.`);
-  if (!isRecord(value.payload)) throw new Error(`${label} payload must be an object.`);
-  return { streamId, sequence, type, terminal: value.terminal, payload: value.payload };
-}
-
-/**
- * JSON.parse keeps only the last occurrence of a duplicate object key. Scan
- * the raw JSON first so that no duplicate can hide an SSE envelope field.
- * Keys are decoded while scanning, which also catches escaped-equivalent
- * spellings such as "a" and "\\u0061" at every nesting level.
- */
-export function parseAidenRemoteJson(serialized: string, label = "JSON data"): unknown {
-  scanStrictJson(serialized, {
-    maxDepth: AIDEN_REMOTE_MAX_JSON_NESTING_DEPTH,
-    maxObjectKeys: AIDEN_REMOTE_MAX_JSON_OBJECT_KEYS,
-    rejectLoneSurrogates: true,
-    rejectNonFiniteNumbers: true,
-    onInvalid: () => {
-      throw new Error(`Malformed Aiden ${label}.`);
-    },
-  });
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(serialized) as unknown;
-  } catch {
-    throw new Error(`Malformed Aiden Remote ${label}.`);
-  }
-  assertNoForbiddenWireKeys(parsed, label);
-  return parsed;
-}
+export const MOBILE_SIMULATOR_INPUT_TAGS: ReadonlySet<number> = new Set([0x03, 0x04, 0x07, 0x0d]);
 
 // ---------------------------------------------------------------------------
 // Contract revision 71: the phone direction batch.
@@ -2582,81 +2060,31 @@ export function parseAidenRemoteJson(serialized: string, label = "JSON data"): u
 /** Revision 71: the operating system `GET /server`'s `host` names. */
 export const AIDEN_REMOTE_SERVER_HOST_PLATFORMS = ["darwin", "linux", "other"] as const;
 
-export type AidenRemoteServerHostPlatform = (typeof AIDEN_REMOTE_SERVER_HOST_PLATFORMS)[number];
-
 /** Revision 71: `desktop` is the Aiden app; `server` is the headless `aiden serve`. */
 export const AIDEN_REMOTE_SERVER_HOST_KINDS = ["desktop", "server"] as const;
 
-export type AidenRemoteServerHostKind = (typeof AIDEN_REMOTE_SERVER_HOST_KINDS)[number];
+export const AIDEN_REMOTE_BOT_SPENDING_MAX_ROWS = 500;
 
-/** Revision 71: what kind of computer answers, on every `GET /server`. */
-export interface AidenRemoteServerHost {
-  platform: AidenRemoteServerHostPlatform;
-  kind: AidenRemoteServerHostKind;
-}
+/** Revision 71: the kinds of saved workspace artifact a phone can list. Clients tolerate new kinds. */
+export const AIDEN_REMOTE_WORKSPACE_ARTIFACT_KINDS = ["page"] as const;
 
-export function aidenRemoteServerHost(
-  platform: NodeJS.Platform,
-  kind: AidenRemoteServerHostKind,
-): AidenRemoteServerHost {
-  return { platform: platform === "darwin" || platform === "linux" ? platform : "other", kind };
-}
+/** Revision 71: the most artifacts one list carries; a workspace holds far fewer. */
+export const AIDEN_REMOTE_WORKSPACE_ARTIFACT_LIST_MAX = 100;
 
-export function parseAidenRemoteServerHost(value: unknown): AidenRemoteServerHost {
-  if (!isRecord(value)) throw new Error("Server host must be an object.");
-  assertExactKeys(value, ["platform", "kind"], "Server host");
-  return {
-    platform: enumMember(
-      value.platform,
-      AIDEN_REMOTE_SERVER_HOST_PLATFORMS,
-      "Server host platform",
-    ),
-    kind: enumMember(value.kind, AIDEN_REMOTE_SERVER_HOST_KINDS, "Server host kind"),
-  };
-}
+export const AIDEN_REMOTE_WORKSPACE_ARTIFACT_TITLE_MAX_CHARS = 120;
 
-/** Revision 71: `GET /server/keep-awake`, and the answer to its `PATCH`. */
-export interface AidenRemoteKeepAwakeStatus {
-  /** Opaque; send it back as `If-Match` to change the setting. */
-  revision: string;
-  /** Whether this computer can keep itself awake at all. */
-  supported: boolean;
-  /** The person's setting; always `false` where it is unsupported. */
-  enabled: boolean;
-  /** Present on supported hosts that can tell: whether it is holding the computer awake now. */
-  active?: boolean;
-}
+// ---------------------------------------------------------------------------
+// Contract revision 73: seamless desktop ↔ mobile sync.
+// ---------------------------------------------------------------------------
 
-export function parseAidenRemoteKeepAwakeStatus(value: unknown): AidenRemoteKeepAwakeStatus {
-  if (!isRecord(value)) throw new Error("Keep-awake status must be an object.");
-  assertExactKeys(value, ["revision", "supported", "enabled", "active"], "Keep-awake status");
-  const supported = requiredBooleanValue(value.supported, "Keep-awake supported");
-  const enabled = requiredBooleanValue(value.enabled, "Keep-awake enabled");
-  if (!supported && enabled) throw new Error("Keep-awake can't be on where it is unsupported.");
-  if (!supported && hasOwn(value, "active"))
-    throw new Error("Keep-awake active needs a supported host.");
-  return {
-    revision: boundedRevision(value.revision, "Keep-awake revision"),
-    supported,
-    enabled,
-    ...(hasOwn(value, "active")
-      ? { active: requiredBooleanValue(value.active, "Keep-awake active") }
-      : {}),
-  };
-}
-
-/** Revision 71: `PATCH /server/keep-awake` body. */
-export interface AidenRemoteKeepAwakeUpdate {
-  enabled: boolean;
-  /** The person turned the switch on the phone in the foreground. */
-  confirmedForeground: true;
-}
-
-const MAX_SPEND_USD = 1_000_000_000;
-
-export function spendAmount(value: unknown, label: string): number {
-  if (typeof value !== "number" || !Number.isFinite(value) || value < 0 || value > MAX_SPEND_USD) {
-    throw new Error(`${label} must be a non-negative amount.`);
-  }
-  return value;
-}
+/** Revision 73: invalidation hint domains emitted on `GET /inbox/events`. */
+export const AIDEN_REMOTE_INBOX_HINT_DOMAINS = [
+  "chats",
+  "bots",
+  "workspaces",
+  "runs",
+  "models",
+  "schedules",
+  "keep_awake",
+  "routine_feed",
+] as const;

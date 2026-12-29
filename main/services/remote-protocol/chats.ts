@@ -1,452 +1,308 @@
 import {
-  parseSubagentRunUsageSummaryV2,
-  isSubagentWatchdogStatus,
-  MAX_SUBAGENT_WORKFLOW_ID_CHARS,
-  isSafeSubagentIdentifier,
-  MAX_SUBAGENT_WORKFLOW_LANES,
-  MAX_SUBAGENT_WORKFLOW_STAGES_PER_LANE,
-  isSubagentWorkflowLaneStatus,
-  MAX_SUBAGENT_WORKFLOW_LABEL_CHARS,
-  isSubagentWorkflowIsolation,
-} from "../../../renderer/shared/subagent-runs.js";
-import type {
-  SubagentWorkflowLaneStatus,
-  SubagentWorkflowIsolation,
-  SubagentRunUsageSummaryV2,
-  SubagentWatchdogStatus,
-} from "../../../renderer/shared/subagent-runs.js";
-import {
-  isGenerationThinkingLevel,
-  GENERATION_THINKING_LEVELS,
-} from "../../../renderer/shared/generation-thinking.js";
-import type { GenerationThinkingLevel } from "../../../renderer/shared/generation-thinking.js";
-import type {
-  AidenRemoteChatForkResult,
-  AidenRemoteChatSummaryProjection,
-  AidenRemoteChatSummaryPage,
+  type AidenRemoteChatProjection,
+  type AidenRemoteChatForkLineageProjection,
+  type AidenRemoteChatForkSummaryProjection,
+  type AidenRemoteChatForkResult,
+  type AidenRemoteChatSummaryProjection,
+  type AidenRemoteChatSummaryPage,
 } from "../aiden-remote-chats.js";
 import { isRecord } from "../../shared/guards.js";
+import {
+  MAX_FORK_SUMMARY_INSTRUCTIONS_CHARS,
+  MAX_FORK_SUMMARY_TEXT_CHARS,
+} from "../../../renderer/shared/chat-copy-contract.js";
+import { parseAppControlPanels } from "../../../renderer/shared/app-controls.js";
+import { parseAppProposalRefs } from "../../../renderer/shared/app-proposals.js";
+import { parseChatInputSource } from "../../../renderer/shared/chat-input-source.js";
+import { parseGenerationTimeline } from "../../../renderer/shared/generation-timeline.js";
+import { GENERATION_THINKING_LEVELS } from "../../../renderer/shared/generation-thinking.js";
 import { CHAT_ROW_STATES } from "../../../renderer/shared/chat-row-state.js";
-import { sanitizeSubagentSnapshotText } from "../../../renderer/shared/subagent-safe-text.js";
+import { isInboxBucket } from "../../../renderer/shared/inbox-state.js";
 import {
-  AGENT_SLIDER_MIN_STOPS,
-  AGENT_SLIDER_MAX_STOPS,
-  agentSliderLabelProblem,
-  AGENT_SLIDER_LABEL_MAX,
-} from "../../../renderer/shared/agent-slider.js";
-import { normalizeSubagentModelText } from "../subagents/model-text.js";
-import { normalizePrivateWireKey } from "../../shared/private-wire-keys.js";
-import {
-  walkJsonEntries,
-  isPrivateChildProjectionKey,
-  assertExactKeys,
-  hasOwn,
   boundedText,
-  dateTimeValue,
-  assertNoForbiddenWireKeys,
-  compareStrictRfc3339,
-  boundedRevision,
+  characterLength,
   enumMember,
-  REMOTE_SAFE_ID,
-  inboxPlacementFields,
   boundedIntegerValue,
-  requiredInteger,
-  optionalBoundedText,
+  hasOwn,
+  requiredBooleanValue,
+  assertExactKeys,
+  dateTimeValue,
   assertNoPrivateChildProjectionFields,
+  compareStrictRfc3339,
+  boundedBotId,
+  boundedRevision,
+  assertNoForbiddenWireKeys,
+  assertNoPrivateSummaryProjectionFields,
   assertBoundedString,
-  AIDEN_REMOTE_MAX_IDENTIFIER_LENGTH,
-  progressIdentifier,
-  progressTimestamp,
-  nonNegativeIntegerField,
-  uniqueBoundedStrings,
-  AIDEN_REMOTE_CONTEXT_PRESSURE_MAX_VALUE,
-  AIDEN_REMOTE_CONTEXT_PRESSURE_FIELDS,
-  AIDEN_REMOTE_FORBIDDEN_WIRE_KEYS,
-  AIDEN_REMOTE_PROTOCOL_VERSION,
-  AIDEN_REMOTE_RUN_STATES,
-} from "./core.js";
-import type { AidenRemoteRunState } from "./core.js";
+  requiredString,
+} from "./primitives.js";
 import {
-  parseAidenRemoteChatProjection,
-  parseChatMessageAttachments,
-  parseChatForkLineageProjection,
-  AIDEN_REMOTE_CHAT_AGENT_MAX_MODEL_ID_CHARACTERS,
-  parseAidenRemoteChatAgentWorktree,
-  requiredFixtureRecord,
-} from "./workspaces.js";
-import type { AidenRemoteChatAgentWorktree } from "./workspaces.js";
-import { isPrivateBotWireKey } from "./bots.js";
-
-/** Revision 50: the header that carries a raw picture upload's file name. */
-export const AIDEN_REMOTE_ATTACHMENT_NAME_HEADER = "Aiden-Attachment-Name" as const;
-
-/** Revision 50: the longest percent-encoded name the upload routes take. */
-export const AIDEN_REMOTE_MAX_ENCODED_ATTACHMENT_NAME = 2_048 as const;
-
-/** Revision 50: the picture types the upload routes take as raw bytes. */
-export const AIDEN_REMOTE_RAW_UPLOAD_MIME_TYPES: ReadonlySet<string> = new Set([
-  "image/png",
-  "image/jpeg",
-]);
-
-/**
- * Revision 50: a file name as `Aiden-Attachment-Name` carries it, the UTF-8
- * bytes percent-encoded with only RFC 3986 unreserved characters left as they
- * are, so every client spells a name the same way.
- */
-export function encodeAidenRemoteAttachmentName(name: string): string {
-  return encodeURIComponent(name).replace(
-    /[!'()*]/gu,
-    (character) => `%${character.charCodeAt(0).toString(16).toUpperCase()}`,
-  );
-}
-
-export const AIDEN_REMOTE_CHAT_SUMMARY_DEFAULT_LIMIT = 100;
-
-export const AIDEN_REMOTE_CHAT_SUMMARY_MAX_LIMIT = 200;
-
-export const AIDEN_REMOTE_CHAT_SUMMARY_MAX_CURSOR_LENGTH = 512;
-
-/** The longest `attentionSummary` a host feed `run.state` carries. */
-export const AIDEN_REMOTE_ATTENTION_SUMMARY_MAX = 200;
-
-export const AIDEN_REMOTE_AGENT_STEER_MAX_CHARS = 8_000 as const;
-
-export const AIDEN_REMOTE_AGENT_QUESTION_REPLY_MAX_CHARS = 8_000 as const;
-
-export const AIDEN_REMOTE_AGENT_QUESTION_SUMMARY_MAX_CHARS = 500 as const;
-
-export const AIDEN_REMOTE_AGENT_QUESTION_MIN_OPTIONS = 2 as const;
-
-export const AIDEN_REMOTE_AGENT_QUESTION_MAX_OPTIONS = 5 as const;
-
-export const AIDEN_REMOTE_AGENT_QUESTION_OPTION_MAX_CHARS = 120 as const;
-
-export const AIDEN_REMOTE_CHAT_MESSAGES_WINDOW_DEFAULT_LIMIT = 50;
-
-export const AIDEN_REMOTE_CHAT_MESSAGES_WINDOW_MAX_LIMIT = 200;
-
-/**
- * Public chat task-progress contract (version 1). This is a bounded,
- * renderer-safe projection of the Mac-owned durable todo view; it is never a
- * transcript, private journal, or child-history channel.
- */
-export const AIDEN_REMOTE_CHAT_TASK_PROGRESS_VERSION = 1 as const;
-
-export const AIDEN_REMOTE_CHAT_AGENT_ROSTER_VERSION = 1 as const;
-
-export const AIDEN_REMOTE_CHAT_PROGRESS_EPOCH_MAX_LENGTH = 64;
-
-export const AIDEN_REMOTE_CHAT_MAX_TASKS = 256;
-
-export const AIDEN_REMOTE_CHAT_MAX_AGENTS = 64;
-
-export const AIDEN_REMOTE_CHAT_TASK_MAX_SUBJECT_CHARACTERS = 512;
-
-export const AIDEN_REMOTE_CHAT_TASK_MAX_ACTIVE_FORM_CHARACTERS = 512;
-
-export const AIDEN_REMOTE_CHAT_AGENT_MAX_DEPTH = 8;
-
-export const AIDEN_REMOTE_CHAT_AGENT_MAX_LABEL_CHARACTERS = 120;
-
-export const AIDEN_REMOTE_CHAT_AGENT_MAX_TASK_PREVIEW_CHARACTERS = 240;
-
-export const AIDEN_REMOTE_CHAT_AGENT_MAX_ACTIVITY_CHARACTERS = 160;
-
-export const AIDEN_REMOTE_CHAT_AGENT_MAX_ERROR_CHARACTERS = 240;
-
-export const AIDEN_REMOTE_CHAT_AGENT_MAX_WARNINGS = 5;
-
-export const AIDEN_REMOTE_CHAT_AGENT_MAX_WARNING_CHARACTERS = 240;
-
-export const AIDEN_REMOTE_CHAT_AGENT_MAX_MILESTONES = 12;
-
-export const AIDEN_REMOTE_CHAT_AGENT_MAX_NOTICES = 3;
-
-export const AIDEN_REMOTE_CHAT_MAX_PREVIOUS_TURNS = 16;
-
-export const AIDEN_REMOTE_CHAT_TASK_STATUSES = [
-  "pending",
-  "in_progress",
-  "completed",
-  "deleted",
-] as const;
-
-export type AidenRemoteChatTaskStatus = (typeof AIDEN_REMOTE_CHAT_TASK_STATUSES)[number];
-
-export const AIDEN_REMOTE_CHAT_TASK_UNAVAILABLE_REASONS = [
-  "storage_not_enabled",
-  "invalid_snapshot",
-  "unsupported",
-] as const;
-
-export type AidenRemoteChatTaskUnavailableReason =
-  (typeof AIDEN_REMOTE_CHAT_TASK_UNAVAILABLE_REASONS)[number];
-
-export interface AidenRemoteChatTask {
-  id: number;
-  subject: string;
-  status: AidenRemoteChatTaskStatus;
-  activeForm?: string;
-  blockedBy?: number[];
-}
-
-interface AidenRemoteChatTaskProgressBase {
-  version: typeof AIDEN_REMOTE_CHAT_TASK_PROGRESS_VERSION;
-  chatId: string;
-  /**
-   * Opaque projection-authority epoch. It changes when the Mac rebuilds its
-   * progress projection (for example after restart); clients reset revision
-   * comparisons whenever it changes.
-   */
-  epoch: string;
-  revision: number;
-  updatedAt: string;
-}
-
-export type AidenRemoteChatTaskProgress = AidenRemoteChatTaskProgressBase &
-  (
-    | {
-        availability: "ready";
-        tasks: AidenRemoteChatTask[];
-      }
-    | {
-        availability: "unavailable";
-        unavailableReason: AidenRemoteChatTaskUnavailableReason;
-        tasks: [];
-      }
-  );
-
-export const AIDEN_REMOTE_CHAT_AGENT_STATES = [
-  "queued",
-  "starting",
-  "running",
-  "needs_attention",
-  "completed",
-  "failed",
-  "timed_out",
-  "interrupted",
-  "stopped",
-  "unknown",
-] as const;
-
-export type AidenRemoteChatAgentState = (typeof AIDEN_REMOTE_CHAT_AGENT_STATES)[number];
-
-export const AIDEN_REMOTE_CHAT_AGENT_TERMINAL_STATES = new Set<AidenRemoteChatAgentState>([
-  "completed",
-  "failed",
-  "timed_out",
-  "interrupted",
-  "stopped",
-  "unknown",
-]);
-
-export const AIDEN_REMOTE_CHAT_AGENT_ROLES = [
-  "scout",
-  "planner",
-  "reviewer",
-  "implementer",
-] as const;
-
-export type AidenRemoteChatAgentRole = (typeof AIDEN_REMOTE_CHAT_AGENT_ROLES)[number];
-
-export const AIDEN_REMOTE_CHAT_AGENT_MILESTONES = [
-  "reading",
-  "listing",
-  "matching",
-  "searching",
-  "inspecting",
-  "composing",
-  "verifying",
-  "workflow_started",
-  "stage_completed",
-  "lane_blocked",
-  "stage_skipped",
-  "stage_reused",
-] as const;
-
-export type AidenRemoteChatAgentMilestone = (typeof AIDEN_REMOTE_CHAT_AGENT_MILESTONES)[number];
-
-export const AIDEN_REMOTE_CHAT_AGENT_ACCEPTANCE_STATUSES = [
-  "pending",
-  "pending_review",
-  "accepted",
-  "rejected",
-] as const;
-
-export type AidenRemoteChatAgentAcceptanceStatus =
-  (typeof AIDEN_REMOTE_CHAT_AGENT_ACCEPTANCE_STATUSES)[number];
-
-export const AIDEN_REMOTE_CHAT_AGENT_NOTICES = [
-  "task_truncated",
-  "report_truncated",
-  "display_filtered",
-] as const;
-
-export type AidenRemoteChatAgentNotice = (typeof AIDEN_REMOTE_CHAT_AGENT_NOTICES)[number];
-
-export const AIDEN_REMOTE_CHAT_AGENT_ROSTER_UNAVAILABLE_REASONS = [
-  "unsupported",
-  "invalid_snapshot",
-] as const;
-
-export type AidenRemoteChatAgentRosterUnavailableReason =
-  (typeof AIDEN_REMOTE_CHAT_AGENT_ROSTER_UNAVAILABLE_REASONS)[number];
-
-export const AIDEN_REMOTE_CHAT_AGENT_EXECUTIONS = ["foreground", "background"] as const;
-
-export type AidenRemoteChatAgentExecution = (typeof AIDEN_REMOTE_CHAT_AGENT_EXECUTIONS)[number];
-
-export const AIDEN_REMOTE_CHAT_AGENT_QUESTION_KINDS = [
-  "need_decision",
-  "interview_request",
-] as const;
-
-export type AidenRemoteChatAgentQuestionKind =
-  (typeof AIDEN_REMOTE_CHAT_AGENT_QUESTION_KINDS)[number];
-
-/**
- * Contract revision 74 (`agents:questions-v1`): pending blocking question from
- * a delegated agent via `contact_supervisor`. `questionId` is a
- * projection-minted opaque public identifier; private escalation/run/workspace
- * identifiers never cross this boundary.
- */
-export interface AidenRemoteChatAgentQuestion {
-  questionId: string;
-  kind: AidenRemoteChatAgentQuestionKind;
-  summary: string;
-  options?: string[];
-  askedAt: string;
-  expiresAt: string;
-}
-
-/**
- * One delegated-agent record in the public roster. `agentId` is a
- * projection-minted public identifier; private run/session/group/generation/
- * child/workspace identifiers never cross this boundary.
- */
-/**
- * Contract revision 79 (`agents:workflows-v1`): closed display-only workflow lane
- * and stage progress summary. Raw stage handoffs, prompts, `outputSchema`, paths,
- * and `skipReason` free-text never enter this contract.
- */
-export interface AidenRemoteChatAgentWorkflow {
-  workflowId: string;
-  workflowLabel?: string;
-  laneId: string;
-  laneLabel?: string;
-  laneIndex: number;
-  stageKey: string;
-  stageIndex: number;
-  stageCount: number;
-  laneStatus: SubagentWorkflowLaneStatus;
-  blockedByStageKey?: string;
-  isolation?: SubagentWorkflowIsolation;
-}
-
-export interface AidenRemoteChatAgent {
-  agentId: string;
-  parentAgentId?: string;
-  depth: number;
-  revision: number;
-  role: AidenRemoteChatAgentRole;
-  label: string;
-  taskPreview: string;
-  state: AidenRemoteChatAgentState;
-  activity?: string;
-  startedAt: string;
-  updatedAt: string;
-  finishedAt?: string;
-  modelId: string;
-  turns: number;
-  tools: number;
-  tokens: number;
-  milestones?: AidenRemoteChatAgentMilestone[];
-  notices?: AidenRemoteChatAgentNotice[];
-  error?: string;
-  warnings?: string[];
-  /** Contract revision 71, only for devices holding `agents:worktrees` with `agents:read`. */
-  worktree?: AidenRemoteChatAgentWorktree;
-  /** Contract revision 72, only for devices holding `agents:background-v1` with `agents:read`. */
-  execution?: AidenRemoteChatAgentExecution;
-  /** Contract revision 74, only for devices holding `agents:questions-v1` with `agents:read`. */
-  pendingQuestion?: AidenRemoteChatAgentQuestion;
-  /** Contract revision 75, only for devices holding `agents:acceptance-v1` with `agents:read`. */
-  acceptanceStatus?: AidenRemoteChatAgentAcceptanceStatus;
-  /** Contract revision 76, only for devices holding `agents:custom-v1` with `agents:read`. */
-  agentName?: string;
-  /** Contract revision 77, only for devices holding `agents:usage-v1` with `agents:read`. */
-  modelLabel?: string;
-  /** Contract revision 77, only for devices holding `agents:usage-v1` with `agents:read`. */
-  effort?: GenerationThinkingLevel;
-  /** Contract revision 77, only for devices holding `agents:usage-v1` with `agents:read`. */
-  usage?: SubagentRunUsageSummaryV2;
-  /** Contract revision 78, only for devices holding `agents:watchdog-v1` with `agents:read`. */
-  watchdogStatus?: SubagentWatchdogStatus;
-  /** Contract revision 79, only for devices holding `agents:workflows-v1` with `agents:read`. */
-  workflow?: AidenRemoteChatAgentWorkflow;
-  /** Contract revision 80, only for devices holding `agents:workflow-resume-v1` with `agents:workflows-v1` and `agents:read`. */
-  canResumeWorkflow?: boolean;
-}
-
-/**
- * One historical public turn that can be selected when reloading an agent
- * roster. It carries no transcript or private generation identity.
- */
-export interface AidenRemoteChatPreviousTurn {
-  turnId: string;
-  startedAt: string;
-}
-
-interface AidenRemoteChatAgentRosterBase {
-  version: typeof AIDEN_REMOTE_CHAT_AGENT_ROSTER_VERSION;
-  chatId: string;
-  turnId?: string;
-  previousTurns?: AidenRemoteChatPreviousTurn[];
-  epoch: string;
-  revision: number;
-  updatedAt: string;
-}
-
-export type AidenRemoteChatAgentRoster = AidenRemoteChatAgentRosterBase &
-  (
-    | {
-        availability: "ready";
-        agents: AidenRemoteChatAgent[];
-      }
-    | {
-        availability: "unavailable";
-        unavailableReason: AidenRemoteChatAgentRosterUnavailableReason;
-        agents: [];
-      }
-  );
-
-const AIDEN_REMOTE_PRIVATE_CHAT_SUMMARY_KEYS = new Set([
-  "messages",
-  "attachments",
-  "htmlartifacts",
-  "outcome",
-  "timeline",
-  "reasoning",
-  "botid",
-  "providerid",
-  "modelid",
-  "preview",
-]);
-
-function assertNoPrivateSummaryProjectionFields(value: unknown, label: string): void {
-  walkJsonEntries(value, (key, childPath) => {
-    if (
-      AIDEN_REMOTE_PRIVATE_CHAT_SUMMARY_KEYS.has(normalizePrivateWireKey(key)) ||
-      isPrivateBotWireKey(key) ||
-      isPrivateChildProjectionKey(key)
-    ) {
-      throw new Error(`${label} contains private field ${childPath.join(".")}.`);
+  AIDEN_REMOTE_MAX_JSON_RESPONSE_BYTES,
+  AIDEN_REMOTE_MAX_CHAT_MESSAGES,
+  AIDEN_REMOTE_CHAT_SUMMARY_MAX_LIMIT,
+  AIDEN_REMOTE_CHAT_SUMMARY_MAX_CURSOR_LENGTH,
+  AIDEN_REMOTE_SKILL_INVOCATION_ID_MAX_LENGTH,
+  AIDEN_REMOTE_SKILL_NAME_MAX_LENGTH,
+  AIDEN_REMOTE_SKILL_DESCRIPTION_MAX_LENGTH,
+  AIDEN_REMOTE_SKILL_SOURCES,
+  AIDEN_REMOTE_SKILL_UNAVAILABLE_REASON_MAX_LENGTH,
+  AIDEN_REMOTE_SKILL_MAX_ENTRIES,
+  AIDEN_REMOTE_CONTEXT_PRESSURE_FIELDS,
+  AIDEN_REMOTE_MAX_BACKGROUND_JOBS,
+  AIDEN_REMOTE_MAX_BACKGROUND_JOB_LABEL,
+  AIDEN_REMOTE_BACKGROUND_JOB_STATES,
+  AIDEN_REMOTE_MAX_BACKGROUND_JOB_PORTS,
+  AIDEN_REMOTE_BACKGROUND_JOB_END_REASONS,
+  AIDEN_REMOTE_MAX_NEW_WORKTREE_TEXT,
+} from "./revisions.js";
+import {
+  type AidenRemoteSkillCatalogEntry,
+  type AidenRemoteSkillCatalog,
+  type AidenRemoteContextPressure,
+  type AidenRemoteChatContextPressure,
+  type AidenRemoteBackgroundJobs,
+  type AidenRemoteBackgroundJob,
+  type AidenRemoteChatNewWorktreeRequest,
+  type AidenRemoteChatNewWorktreeResponse,
+} from "./types.js";
+
+function parseChatHtmlArtifactsProjection(
+  value: unknown,
+  label: string,
+): NonNullable<AidenRemoteChatProjection["messages"][number]["htmlArtifacts"]> {
+  if (!Array.isArray(value) || value.length > 40) {
+    throw new Error(`${label} htmlArtifacts must contain at most 40 items.`);
+  }
+  const ids = new Set<string>();
+  return value.map((entry, index) => {
+    if (!isRecord(entry)) throw new Error(`${label} html artifact ${index} must be an object.`);
+    const id = boundedText(entry.id, `${label} html artifact ${index} id`, 256);
+    if (!/^[A-Za-z0-9._:-]{1,256}$/u.test(id) || ids.has(id)) {
+      throw new Error(`${label} html artifact ${index} id is invalid.`);
     }
+    ids.add(id);
+    const title = boundedText(entry.title, `${label} html artifact ${index} title`, 120);
+    if (title.trim() !== title) {
+      throw new Error(`${label} html artifact ${index} title is invalid.`);
+    }
+    return { id, title };
   });
 }
 
-export const AIDEN_REMOTE_SNAPSHOT_REASONS = ["gap", "reset"] as const;
+const CHAT_VISUAL_KEYS = new Set([
+  "id",
+  "kind",
+  "title",
+  "toolCallId",
+  "fallbackText",
+  "snapshotAttachmentId",
+  "layout",
+]);
+
+/**
+ * Additive in contract revision 28. Lenient per entry, like every client:
+ * one malformed visual is dropped rather than failing the whole chat.
+ */
+function parseChatVisualsProjection(
+  value: unknown,
+  label: string,
+  attachments: readonly { id: string }[] | undefined,
+): NonNullable<AidenRemoteChatProjection["messages"][number]["visuals"]> {
+  if (!Array.isArray(value) || value.length > 40) {
+    throw new Error(`${label} visuals must contain at most 40 items.`);
+  }
+  const attachmentIds = new Set((attachments ?? []).map((attachment) => attachment.id));
+  const ids = new Set<string>();
+  const visuals: NonNullable<AidenRemoteChatProjection["messages"][number]["visuals"]> = [];
+  for (const entry of value) {
+    if (!isRecord(entry) || Object.keys(entry).some((key) => !CHAT_VISUAL_KEYS.has(key))) continue;
+    const { id, kind, title, toolCallId, fallbackText, snapshotAttachmentId, layout } = entry;
+    if (typeof id !== "string" || !/^[A-Za-z0-9._:-]{1,256}$/u.test(id) || ids.has(id)) continue;
+    if (kind !== "ui" && kind !== "html") continue;
+    if (
+      typeof title !== "string" ||
+      !title ||
+      title.trim() !== title ||
+      characterLength(title) > 120
+    )
+      continue;
+    if (
+      toolCallId !== undefined &&
+      (typeof toolCallId !== "string" || !/^call-[1-9]\d*$/u.test(toolCallId))
+    )
+      continue;
+    if (
+      fallbackText !== undefined &&
+      (typeof fallbackText !== "string" || !fallbackText || characterLength(fallbackText) > 4_000)
+    )
+      continue;
+    if (
+      snapshotAttachmentId !== undefined &&
+      (typeof snapshotAttachmentId !== "string" || !attachmentIds.has(snapshotAttachmentId))
+    )
+      continue;
+    if (layout !== undefined && layout !== "wide") continue;
+    ids.add(id);
+    visuals.push({
+      id,
+      kind,
+      title,
+      ...(toolCallId !== undefined ? { toolCallId } : {}),
+      ...(fallbackText !== undefined ? { fallbackText } : {}),
+      ...(snapshotAttachmentId !== undefined ? { snapshotAttachmentId } : {}),
+      ...(layout !== undefined ? { layout } : {}),
+    });
+  }
+  return visuals;
+}
+
+function parseChatMessageAttachments(
+  value: unknown,
+  label: string,
+): NonNullable<AidenRemoteChatProjection["messages"][number]["attachments"]> {
+  if (!Array.isArray(value) || value.length > 20) {
+    throw new Error(`${label} attachments must contain at most 20 items.`);
+  }
+  return value.map((entry, index) => {
+    if (!isRecord(entry)) throw new Error(`${label} attachment ${index} must be an object.`);
+    const id = boundedText(entry.id, `${label} attachment ${index} id`, 256);
+    if (!/^[A-Za-z0-9._:-]{1,256}$/u.test(id)) {
+      throw new Error(`${label} attachment ${index} id is invalid.`);
+    }
+    const name = boundedText(entry.name, `${label} attachment ${index} name`, 255);
+    const hasUnsafeNameCharacter =
+      /[/\\]/u.test(name) ||
+      Array.from(name).some((character) => {
+        const codePoint = character.codePointAt(0);
+        return codePoint !== undefined && (codePoint <= 0x1f || codePoint === 0x7f);
+      });
+    if (hasUnsafeNameCharacter) {
+      throw new Error(`${label} attachment ${index} name is unsafe.`);
+    }
+    return {
+      id,
+      name,
+      mimeType: boundedText(entry.mimeType, `${label} attachment ${index} mimeType`, 120),
+      kind: enumMember(entry.kind, ["image", "text"] as const, `${label} attachment ${index} kind`),
+      size: boundedIntegerValue(
+        entry.size,
+        `${label} attachment ${index} size`,
+        0,
+        Number.MAX_SAFE_INTEGER,
+      ),
+    };
+  });
+}
+
+function parseChatMessageOutcome(
+  value: unknown,
+  label: string,
+): NonNullable<AidenRemoteChatProjection["messages"][number]["outcome"]> {
+  if (!isRecord(value)) throw new Error(`${label} outcome must be an object.`);
+  return {
+    status: enumMember(value.status, ["failed", "cancelled"] as const, `${label} outcome status`),
+    ...(hasOwn(value, "category")
+      ? {
+          category: enumMember(
+            value.category,
+            [
+              "network",
+              "timeout",
+              "service_unavailable",
+              "rate_limit",
+              "authentication",
+              "quota",
+              "invalid_request",
+              "context_window",
+              "output_limit",
+              "interrupted",
+              "context_management",
+              "unknown",
+            ] as const,
+            `${label} outcome category`,
+          ),
+        }
+      : {}),
+    ...(hasOwn(value, "attempts")
+      ? {
+          attempts: boundedIntegerValue(value.attempts, `${label} outcome attempts`, 0, 16),
+        }
+      : {}),
+    ...(hasOwn(value, "retryExhausted")
+      ? {
+          retryExhausted: requiredBooleanValue(
+            value.retryExhausted,
+            `${label} outcome retryExhausted`,
+          ),
+        }
+      : {}),
+  };
+}
+
+export const REMOTE_SAFE_ID = /^[A-Za-z0-9._:-]{1,128}$/u;
+
+function parseChatForkLineageProjection(
+  value: unknown,
+  label: string,
+  allowSummary: boolean,
+): AidenRemoteChatForkLineageProjection {
+  if (!isRecord(value)) throw new Error(`${label} forkedFrom must be an object.`);
+  assertExactKeys(
+    value,
+    allowSummary
+      ? ["chatId", "messageId", "position", "at", "summary"]
+      : ["chatId", "messageId", "position", "at"],
+    `${label} forkedFrom`,
+  );
+  const chatId = boundedText(value.chatId, `${label} forkedFrom chatId`, 128);
+  const messageId = boundedText(value.messageId, `${label} forkedFrom messageId`, 128);
+  if (!REMOTE_SAFE_ID.test(chatId) || !REMOTE_SAFE_ID.test(messageId)) {
+    throw new Error(`${label} forkedFrom identifiers are invalid.`);
+  }
+  const summary = hasOwn(value, "summary")
+    ? parseChatForkSummaryProjection(value.summary, `${label} forkedFrom summary`)
+    : undefined;
+  return {
+    chatId,
+    messageId,
+    position: enumMember(
+      value.position,
+      ["after", "before"] as const,
+      `${label} forkedFrom position`,
+    ),
+    at: dateTimeValue(value.at, `${label} forkedFrom at`),
+    ...(summary ? { summary } : {}),
+  };
+}
+
+export function parseChatForkSummaryProjection(
+  value: unknown,
+  label: string,
+): AidenRemoteChatForkSummaryProjection {
+  if (!isRecord(value)) throw new Error(`${label} must be an object.`);
+  assertExactKeys(value, ["state", "afterMessageId", "focus", "text", "error"], label);
+  const afterMessageId = boundedText(value.afterMessageId, `${label} afterMessageId`, 160);
+  if (!/^[A-Za-z0-9_-]+$/u.test(afterMessageId))
+    throw new Error(`${label} afterMessageId is invalid.`);
+  const state = enumMember(value.state, ["pending", "ready", "failed"] as const, `${label} state`);
+  if (state === "ready" && !hasOwn(value, "text"))
+    throw new Error(`${label} must carry text when ready.`);
+  if (state !== "failed" && hasOwn(value, "error"))
+    throw new Error(`${label} error belongs to a failed summary.`);
+  return {
+    state,
+    afterMessageId,
+    ...(hasOwn(value, "focus")
+      ? { focus: boundedText(value.focus, `${label} focus`, MAX_FORK_SUMMARY_INSTRUCTIONS_CHARS) }
+      : {}),
+    ...(hasOwn(value, "text")
+      ? { text: boundedText(value.text, `${label} text`, MAX_FORK_SUMMARY_TEXT_CHARS) }
+      : {}),
+    ...(hasOwn(value, "error")
+      ? { error: boundedText(value.error, `${label} error`, MAX_FORK_SUMMARY_INSTRUCTIONS_CHARS) }
+      : {}),
+  };
+}
 
 /** `POST /chats/{chatId}/fork` response (`chat-fork-v1`). */
 export function parseAidenRemoteChatForkResult(
@@ -498,6 +354,156 @@ export function parseAidenRemoteChatForkResult(
           }
         : {}),
     },
+  };
+}
+
+export function parseAidenRemoteChatProjection(
+  value: unknown,
+  label = "Chat response",
+): AidenRemoteChatProjection {
+  if (!isRecord(value)) throw new Error(`${label} must be an object.`);
+  let serialized: string | undefined;
+  try {
+    serialized = JSON.stringify(value);
+  } catch {
+    throw new Error(`${label} must be JSON serializable.`);
+  }
+  if (
+    serialized === undefined ||
+    Buffer.byteLength(serialized, "utf8") > AIDEN_REMOTE_MAX_JSON_RESPONSE_BYTES
+  ) {
+    throw new Error(`${label} exceeds the 1 MiB JSON response ceiling.`);
+  }
+  assertNoPrivateChildProjectionFields(value, label);
+  if (!Array.isArray(value.messages) || value.messages.length > AIDEN_REMOTE_MAX_CHAT_MESSAGES) {
+    throw new Error(
+      `${label} messages must contain at most ${AIDEN_REMOTE_MAX_CHAT_MESSAGES} items.`,
+    );
+  }
+  const messages: AidenRemoteChatProjection["messages"] = value.messages.map((entry, index) => {
+    if (!isRecord(entry)) throw new Error(`${label} message ${index} must be an object.`);
+    const text = boundedText(entry.text, `${label} message ${index} text`, 200_000, true);
+    if (hasOwn(entry, "reasoning") && (entry.role !== "assistant" || hasOwn(value, "botId"))) {
+      throw new Error(`${label} message ${index} reasoning is regular-assistant-only.`);
+    }
+    const reasoning = hasOwn(entry, "reasoning")
+      ? boundedText(entry.reasoning, `${label} message ${index} reasoning`, 100_000)
+      : undefined;
+    if (reasoning !== undefined && reasoning.length > 100_000) {
+      throw new Error(`${label} message ${index} reasoning exceeds the UTF-16 limit.`);
+    }
+    const message: AidenRemoteChatProjection["messages"][number] = {
+      id: boundedText(entry.id, `${label} message ${index} id`, 128),
+      role: enumMember(
+        entry.role,
+        ["user", "assistant"] as const,
+        `${label} message ${index} role`,
+      ),
+      text,
+      ...(reasoning === undefined ? {} : { reasoning }),
+      createdAt: dateTimeValue(entry.createdAt, `${label} message ${index} createdAt`),
+      ...(hasOwn(entry, "attachments")
+        ? {
+            attachments: parseChatMessageAttachments(
+              entry.attachments,
+              `${label} message ${index}`,
+            ),
+          }
+        : {}),
+      ...(hasOwn(entry, "appPanels") ? { appPanels: parseAppControlPanels(entry.appPanels) } : {}),
+      ...(hasOwn(entry, "appProposals")
+        ? { appProposals: parseAppProposalRefs(entry.appProposals) }
+        : {}),
+      ...(hasOwn(entry, "htmlArtifacts")
+        ? {
+            htmlArtifacts: parseChatHtmlArtifactsProjection(
+              entry.htmlArtifacts,
+              `${label} message ${index}`,
+            ),
+          }
+        : {}),
+      ...(hasOwn(entry, "visuals")
+        ? {
+            visuals: parseChatVisualsProjection(
+              entry.visuals,
+              `${label} message ${index}`,
+              Array.isArray(entry.attachments)
+                ? (entry.attachments.filter(isRecord) as { id: string }[])
+                : undefined,
+            ),
+          }
+        : {}),
+      ...(hasOwn(entry, "outcome")
+        ? {
+            outcome: parseChatMessageOutcome(entry.outcome, `${label} message ${index}`),
+          }
+        : {}),
+      // Revision 60: display-only, user messages only; an unknown value is ignored.
+      ...(entry.role === "user" && parseChatInputSource(entry.inputSource)
+        ? { inputSource: "voice" as const }
+        : {}),
+    };
+    if (hasOwn(entry, "timeline")) {
+      // Generation timeline offsets are persisted as JavaScript UTF-16 code
+      // units, while the public text ceiling remains Unicode-scalar based.
+      const timeline = parseGenerationTimeline(
+        entry.timeline,
+        text.length,
+        message.reasoning?.length,
+      );
+      if (!timeline) throw new Error(`${label} message ${index} timeline is invalid.`);
+      message.timeline = timeline;
+    }
+    return message;
+  });
+  const createdAt = dateTimeValue(value.createdAt, `${label} createdAt`);
+  const updatedAt = dateTimeValue(value.updatedAt, `${label} updatedAt`);
+  if (compareStrictRfc3339(updatedAt, `${label} updatedAt`, createdAt, `${label} createdAt`) < 0) {
+    throw new Error(`${label} updatedAt must not precede createdAt.`);
+  }
+  const hasProviderId = hasOwn(value, "providerId");
+  const hasModelId = hasOwn(value, "modelId");
+  if (hasProviderId !== hasModelId) {
+    throw new Error(`${label} providerId and modelId must be supplied together.`);
+  }
+  // Revision 70: the chat's own level rides only with its model, and never on a Bot chat.
+  const hasThinkingLevel = hasOwn(value, "thinkingLevel");
+  if (hasThinkingLevel && (!hasModelId || hasOwn(value, "botId"))) {
+    throw new Error(`${label} thinkingLevel needs a model and is regular-chat-only.`);
+  }
+  return {
+    id: boundedText(value.id, `${label} id`, 128),
+    workspaceId: boundedText(value.workspaceId, `${label} workspaceId`, 128),
+    ...(hasOwn(value, "botId") ? { botId: boundedBotId(value.botId, `${label} botId`) } : {}),
+    title: boundedText(value.title, `${label} title`, 1_024, true),
+    messages,
+    createdAt,
+    updatedAt,
+    revision: boundedRevision(value.revision, `${label} revision`),
+    ...(hasProviderId
+      ? { providerId: boundedText(value.providerId, `${label} providerId`, 256) }
+      : {}),
+    ...(hasModelId ? { modelId: boundedText(value.modelId, `${label} modelId`, 512) } : {}),
+    ...(hasThinkingLevel
+      ? {
+          thinkingLevel: enumMember(
+            value.thinkingLevel,
+            GENERATION_THINKING_LEVELS,
+            `${label} thinkingLevel`,
+          ),
+        }
+      : {}),
+    ...(hasOwn(value, "titlePending")
+      ? value.titlePending === true
+        ? { titlePending: true as const }
+        : (() => {
+            throw new Error(`${label} titlePending may only be true.`);
+          })()
+      : {}),
+    // Additive in contract revision 21.
+    ...(hasOwn(value, "forkedFrom")
+      ? { forkedFrom: parseChatForkLineageProjection(value.forkedFrom, label, true) }
+      : {}),
   };
 }
 
@@ -621,6 +627,22 @@ function parseInboxSignalFields(
   return fields;
 }
 
+/** The host's bucket and sort time, or nothing when either is missing or unusable. */
+function inboxPlacementFields(
+  value: Record<string, unknown>,
+  label: string,
+): Required<Pick<AidenRemoteChatSummaryProjection, "inboxBucket" | "inboxSortAt">> | undefined {
+  if (!isInboxBucket(value.inboxBucket) || !hasOwn(value, "inboxSortAt")) return undefined;
+  try {
+    return {
+      inboxBucket: value.inboxBucket,
+      inboxSortAt: dateTimeValue(value.inboxSortAt, `${label} inboxSortAt`),
+    };
+  } catch {
+    return undefined;
+  }
+}
+
 export function parseAidenRemoteChatSummaryPage(
   value: unknown,
   label = "Aiden Remote Chat summary page",
@@ -655,711 +677,75 @@ export function parseAidenRemoteChatSummaryPage(
   return { summaries, ...(nextCursor ? { nextCursor } : {}) };
 }
 
-function parseAidenRemoteChatTask(value: unknown, label: string): AidenRemoteChatTask {
-  if (!isRecord(value)) throw new Error(`${label} task must be an object.`);
-  assertExactKeys(value, ["id", "subject", "status", "activeForm", "blockedBy"], `${label} task`);
-  const id = requiredInteger(value, "id");
-  if (id < 1) throw new Error(`${label} task id must be a positive integer.`);
-  const subject = boundedText(
-    value.subject,
-    `${label} task subject`,
-    AIDEN_REMOTE_CHAT_TASK_MAX_SUBJECT_CHARACTERS,
-  );
-  const status = enumMember(value.status, AIDEN_REMOTE_CHAT_TASK_STATUSES, `${label} task status`);
-  const activeForm = optionalBoundedText(
-    value,
-    "activeForm",
-    `${label} task activeForm`,
-    AIDEN_REMOTE_CHAT_TASK_MAX_ACTIVE_FORM_CHARACTERS,
-  );
-  let blockedBy: number[] | undefined;
-  if (hasOwn(value, "blockedBy")) {
-    const entries = value.blockedBy;
-    if (
-      !Array.isArray(entries) ||
-      entries.length > AIDEN_REMOTE_CHAT_MAX_TASKS ||
-      new Set(entries).size !== entries.length ||
-      entries.some((entry) => !Number.isSafeInteger(entry) || (entry as number) < 1)
-    ) {
-      throw new Error(`${label} task blockedBy must be unique positive integers.`);
-    }
-    blockedBy = entries as number[];
-  }
-  return {
-    id,
-    subject,
-    status,
-    ...(activeForm === undefined ? {} : { activeForm }),
-    ...(blockedBy === undefined ? {} : { blockedBy }),
-  };
-}
-
-/**
- * Strict parser for the public chat task-progress projection. Unavailable
- * projections carry a closed reason and an empty task list; every field is
- * bounded and private child/transcript fields are rejected before decoding.
- */
-export function parseAidenRemoteChatTaskProgress(
+export function parseAidenRemoteSkillCatalogEntry(
   value: unknown,
-  label = "Chat task progress",
-): AidenRemoteChatTaskProgress {
-  if (!isRecord(value)) throw new Error(`${label} must be an object.`);
-  assertNoPrivateChildProjectionFields(value, label);
-  assertExactKeys(
-    value,
-    [
-      "version",
-      "chatId",
-      "availability",
-      "unavailableReason",
-      "epoch",
-      "revision",
-      "updatedAt",
-      "tasks",
-    ],
-    label,
-  );
-  if (value.version !== AIDEN_REMOTE_CHAT_TASK_PROGRESS_VERSION) {
-    throw new Error(`${label} has an unsupported version.`);
-  }
-  const chatId = assertBoundedString(value, "chatId", AIDEN_REMOTE_MAX_IDENTIFIER_LENGTH);
-  const availability = enumMember(
-    value.availability,
-    ["ready", "unavailable"] as const,
-    `${label} availability`,
-  );
-  const epoch = progressIdentifier(
-    value,
-    "epoch",
-    label,
-    AIDEN_REMOTE_CHAT_PROGRESS_EPOCH_MAX_LENGTH,
-  );
-  const revision = requiredInteger(value, "revision");
-  if (revision < 1) throw new Error(`${label} revision must be a positive integer.`);
-  const updatedAt = progressTimestamp(value, "updatedAt", label);
-  if (!Array.isArray(value.tasks) || value.tasks.length > AIDEN_REMOTE_CHAT_MAX_TASKS) {
-    throw new Error(`${label} tasks must be a bounded array.`);
-  }
-  const tasks = value.tasks.map((task) => parseAidenRemoteChatTask(task, label));
-  const taskIds = new Set(tasks.map((task) => task.id));
-  if (taskIds.size !== tasks.length) {
-    throw new Error(`${label} task ids must be unique.`);
-  }
-  if (tasks.filter((task) => task.status === "in_progress").length > 1) {
-    throw new Error(`${label} may contain at most one in_progress task.`);
-  }
-  for (const task of tasks) {
-    for (const dependency of task.blockedBy ?? []) {
-      if (dependency === task.id || !taskIds.has(dependency)) {
-        throw new Error(`${label} task blockedBy must reference a distinct listed task.`);
-      }
-    }
-  }
-  const visiting = new Set<number>();
-  const visited = new Set<number>();
-  const dependenciesByTask = new Map(tasks.map((task) => [task.id, task.blockedBy ?? []] as const));
-  const visit = (id: number): void => {
-    if (visiting.has(id)) {
-      throw new Error(`${label} task blockedBy relationships must be acyclic.`);
-    }
-    if (visited.has(id)) return;
-    visiting.add(id);
-    for (const dependency of dependenciesByTask.get(id) ?? []) visit(dependency);
-    visiting.delete(id);
-    visited.add(id);
-  };
-  for (const task of tasks) visit(task.id);
-  const base = {
-    version: AIDEN_REMOTE_CHAT_TASK_PROGRESS_VERSION,
-    chatId,
-    epoch,
-    revision,
-    updatedAt,
-  };
-  if (availability === "ready") {
-    if (hasOwn(value, "unavailableReason")) {
-      throw new Error(`${label} unavailableReason is only valid when unavailable.`);
-    }
-    return { ...base, availability, tasks };
-  }
-  const unavailableReason = enumMember(
-    value.unavailableReason,
-    AIDEN_REMOTE_CHAT_TASK_UNAVAILABLE_REASONS,
-    `${label} unavailableReason`,
-  );
-  if (tasks.length !== 0) {
-    throw new Error(`${label} tasks must be empty when unavailable.`);
-  }
-  return { ...base, availability, unavailableReason, tasks: [] };
-}
-
-export function parseAidenRemoteChatAgentQuestion(
-  value: unknown,
-  label = "Agent pending question",
-): AidenRemoteChatAgentQuestion {
+  label = "Skill catalog entry",
+): AidenRemoteSkillCatalogEntry {
   if (!isRecord(value)) throw new Error(`${label} must be an object.`);
   assertExactKeys(
     value,
-    ["questionId", "kind", "summary", "options", "askedAt", "expiresAt"],
+    ["invocationId", "name", "description", "source", "available", "unavailableReason"],
     label,
   );
-  const questionId = progressIdentifier(value, "questionId", label);
-  const kind = enumMember(value.kind, AIDEN_REMOTE_CHAT_AGENT_QUESTION_KINDS, `${label} kind`);
-  const summary = boundedText(
-    value.summary,
-    `${label} summary`,
-    AIDEN_REMOTE_AGENT_QUESTION_SUMMARY_MAX_CHARS,
-  );
-  if (sanitizeSubagentSnapshotText(summary).trim().length === 0) {
-    throw new Error(`${label} summary must contain visible text.`);
-  }
-  let options: string[] | undefined;
-  if (hasOwn(value, "options")) {
-    const rawOptions = value.options;
-    if (
-      !Array.isArray(rawOptions) ||
-      rawOptions.length < AIDEN_REMOTE_AGENT_QUESTION_MIN_OPTIONS ||
-      rawOptions.length > AIDEN_REMOTE_AGENT_QUESTION_MAX_OPTIONS
-    ) {
-      throw new Error(
-        `${label} options must contain ${AIDEN_REMOTE_AGENT_QUESTION_MIN_OPTIONS}..${AIDEN_REMOTE_AGENT_QUESTION_MAX_OPTIONS} items.`,
-      );
-    }
-    const seen = new Set<string>();
-    options = rawOptions.map((entry, index) => {
-      const text = boundedText(
-        entry,
-        `${label} options[${index}]`,
-        AIDEN_REMOTE_AGENT_QUESTION_OPTION_MAX_CHARS,
-      );
-      if (sanitizeSubagentSnapshotText(text).trim().length === 0) {
-        throw new Error(`${label} options[${index}] must contain visible text.`);
-      }
-      if (seen.has(text)) {
-        throw new Error(`${label} options must be unique.`);
-      }
-      seen.add(text);
-      return text;
-    });
-  }
-  const askedAt = progressTimestamp(value, "askedAt", label);
-  const expiresAt = progressTimestamp(value, "expiresAt", label);
-  if (Date.parse(expiresAt) < Date.parse(askedAt)) {
-    throw new Error(`${label} expiresAt must not precede askedAt.`);
-  }
-  return {
-    questionId,
-    kind,
-    summary,
-    ...(options ? { options } : {}),
-    askedAt,
-    expiresAt,
-  };
-}
-
-function parseAidenRemoteChatAgent(value: unknown, label: string): AidenRemoteChatAgent {
-  if (!isRecord(value)) throw new Error(`${label} agent must be an object.`);
-  assertExactKeys(
+  const invocationId = assertBoundedString(
     value,
-    [
-      "agentId",
-      "parentAgentId",
-      "depth",
-      "revision",
-      "role",
-      "label",
-      "taskPreview",
-      "state",
-      "activity",
-      "startedAt",
-      "updatedAt",
-      "finishedAt",
-      "modelId",
-      "turns",
-      "tools",
-      "tokens",
-      "milestones",
-      "notices",
-      "error",
-      "warnings",
-      "worktree",
-      "execution",
-      "pendingQuestion",
-      "acceptanceStatus",
-      "agentName",
-      "modelLabel",
-      "effort",
-      "usage",
-      "watchdogStatus",
-      "workflow",
-      "canResumeWorkflow",
-    ],
-    `${label} agent`,
+    "invocationId",
+    AIDEN_REMOTE_SKILL_INVOCATION_ID_MAX_LENGTH,
   );
-  const agentId = progressIdentifier(value, "agentId", label);
-  const parentAgentId = hasOwn(value, "parentAgentId")
-    ? progressIdentifier(value, "parentAgentId", label)
-    : undefined;
-  const depth = requiredInteger(value, "depth");
-  if (depth < 1 || depth > AIDEN_REMOTE_CHAT_AGENT_MAX_DEPTH) {
-    throw new Error(`${label} agent depth must be 1–${AIDEN_REMOTE_CHAT_AGENT_MAX_DEPTH}.`);
-  }
-  if (depth >= 2 !== (parentAgentId !== undefined)) {
-    throw new Error(`${label} agent parentAgentId is required exactly when depth is at least 2.`);
-  }
-  if (parentAgentId !== undefined && parentAgentId === agentId) {
-    throw new Error(`${label} agent must not be its own parent.`);
-  }
-  const revision = requiredInteger(value, "revision");
-  if (revision < 1) throw new Error(`${label} agent revision must be a positive integer.`);
-  const role = enumMember(value.role, AIDEN_REMOTE_CHAT_AGENT_ROLES, `${label} agent role`);
-  const agentLabel = boundedText(
-    value.label,
-    `${label} agent label`,
-    AIDEN_REMOTE_CHAT_AGENT_MAX_LABEL_CHARACTERS,
-  );
-  const taskPreview = boundedText(
-    value.taskPreview,
-    `${label} agent taskPreview`,
-    AIDEN_REMOTE_CHAT_AGENT_MAX_TASK_PREVIEW_CHARACTERS,
-  );
-  const state = enumMember(value.state, AIDEN_REMOTE_CHAT_AGENT_STATES, `${label} agent state`);
-  const activity = optionalBoundedText(
+  const name = assertBoundedString(value, "name", AIDEN_REMOTE_SKILL_NAME_MAX_LENGTH);
+  // A skill with no description frontmatter legitimately projects "".
+  const description = assertBoundedString(
     value,
-    "activity",
-    `${label} agent activity`,
-    AIDEN_REMOTE_CHAT_AGENT_MAX_ACTIVITY_CHARACTERS,
+    "description",
+    AIDEN_REMOTE_SKILL_DESCRIPTION_MAX_LENGTH,
+    true,
   );
-  const startedAt = progressTimestamp(value, "startedAt", label);
-  const updatedAt = progressTimestamp(value, "updatedAt", label);
-  if (compareStrictRfc3339(updatedAt, `${label} updatedAt`, startedAt, `${label} startedAt`) < 0) {
-    throw new Error(`${label} agent updatedAt must not precede startedAt.`);
+  const source = enumMember(value.source, AIDEN_REMOTE_SKILL_SOURCES, `${label} source`);
+  if (typeof value.available !== "boolean") {
+    throw new Error(`${label} available must be a boolean.`);
   }
-  let finishedAt: string | undefined;
-  if (hasOwn(value, "finishedAt")) {
-    finishedAt = progressTimestamp(value, "finishedAt", label);
-    if (
-      compareStrictRfc3339(finishedAt, `${label} finishedAt`, startedAt, `${label} startedAt`) < 0
-    ) {
-      throw new Error(`${label} agent finishedAt must not precede startedAt.`);
-    }
-  }
-  const modelId = boundedText(
-    value.modelId,
-    `${label} agent modelId`,
-    AIDEN_REMOTE_CHAT_AGENT_MAX_MODEL_ID_CHARACTERS,
-  );
-  const turns = nonNegativeIntegerField(value, "turns", `${label} agent`);
-  const tools = nonNegativeIntegerField(value, "tools", `${label} agent`);
-  const tokens = nonNegativeIntegerField(value, "tokens", `${label} agent`);
-  const milestones = uniqueBoundedStrings(
-    value,
-    "milestones",
-    AIDEN_REMOTE_CHAT_AGENT_MILESTONES,
-    AIDEN_REMOTE_CHAT_AGENT_MAX_MILESTONES,
-    `${label} agent`,
-  );
-  const notices = uniqueBoundedStrings(
-    value,
-    "notices",
-    AIDEN_REMOTE_CHAT_AGENT_NOTICES,
-    AIDEN_REMOTE_CHAT_AGENT_MAX_NOTICES,
-    `${label} agent`,
-  );
-  const error = optionalBoundedText(
-    value,
-    "error",
-    `${label} agent error`,
-    AIDEN_REMOTE_CHAT_AGENT_MAX_ERROR_CHARACTERS,
-  );
-  let warnings: string[] | undefined;
-  if (hasOwn(value, "warnings")) {
-    const entries = value.warnings;
-    if (!Array.isArray(entries) || entries.length > AIDEN_REMOTE_CHAT_AGENT_MAX_WARNINGS) {
-      throw new Error(`${label} agent warnings must be a bounded array.`);
-    }
-    warnings = entries.map((warning) =>
-      boundedText(
-        warning,
-        `${label} agent warning`,
-        AIDEN_REMOTE_CHAT_AGENT_MAX_WARNING_CHARACTERS,
-      ),
-    );
-  }
-  const terminal = AIDEN_REMOTE_CHAT_AGENT_TERMINAL_STATES.has(state);
-  if (terminal !== (finishedAt !== undefined)) {
-    throw new Error(`${label} agent finishedAt is required exactly for terminal states.`);
-  }
-  if (!terminal && (error !== undefined || (warnings !== undefined && warnings.length > 0))) {
-    throw new Error(`${label} agent terminal fields are invalid on an active state.`);
-  }
-  if (!terminal && notices?.includes("report_truncated")) {
-    throw new Error(`${label} agent report notices are terminal facts.`);
-  }
-  const worktree = hasOwn(value, "worktree")
-    ? parseAidenRemoteChatAgentWorktree(value.worktree, `${label} agent worktree`)
-    : undefined;
-  const execution = hasOwn(value, "execution")
-    ? enumMember(value.execution, AIDEN_REMOTE_CHAT_AGENT_EXECUTIONS, `${label} agent execution`)
-    : undefined;
-  const pendingQuestion = hasOwn(value, "pendingQuestion")
-    ? parseAidenRemoteChatAgentQuestion(value.pendingQuestion, `${label} agent pendingQuestion`)
-    : undefined;
-  if (terminal && pendingQuestion !== undefined) {
-    throw new Error(`${label} agent pendingQuestion is invalid on a terminal state.`);
-  }
-  const acceptanceStatus = hasOwn(value, "acceptanceStatus")
-    ? enumMember(
-        value.acceptanceStatus,
-        AIDEN_REMOTE_CHAT_AGENT_ACCEPTANCE_STATUSES,
-        `${label} agent acceptanceStatus`,
+  const unavailableReason = hasOwn(value, "unavailableReason")
+    ? assertBoundedString(
+        value,
+        "unavailableReason",
+        AIDEN_REMOTE_SKILL_UNAVAILABLE_REASON_MAX_LENGTH,
       )
     : undefined;
-  let agentName: string | undefined;
-  if (hasOwn(value, "agentName")) {
-    if (
-      typeof value.agentName !== "string" ||
-      !/^[a-z0-9][a-z0-9_-]{0,63}$/u.test(value.agentName)
-    ) {
-      throw new Error(`${label} agent agentName must be a safe slug (1-64 chars).`);
-    }
-    agentName = value.agentName;
+  if (value.available && unavailableReason !== undefined) {
+    throw new Error(`${label} unavailableReason is only valid when unavailable.`);
   }
-  let modelLabel: string | undefined;
-  if (hasOwn(value, "modelLabel")) {
-    if (
-      typeof value.modelLabel !== "string" ||
-      value.modelLabel.length === 0 ||
-      value.modelLabel.length > 120 ||
-      /[\r\n]/u.test(value.modelLabel) ||
-      sanitizeSubagentSnapshotText(value.modelLabel) !== value.modelLabel
-    ) {
-      throw new Error(`${label} agent modelLabel must be a safe single-line string (1-120 chars).`);
-    }
-    modelLabel = value.modelLabel;
-  }
-  let effort: GenerationThinkingLevel | undefined;
-  if (hasOwn(value, "effort")) {
-    if (!isGenerationThinkingLevel(value.effort)) {
-      throw new Error(`${label} agent effort must be a valid thinking level.`);
-    }
-    effort = value.effort;
-  }
-  let usage: SubagentRunUsageSummaryV2 | undefined;
-  if (hasOwn(value, "usage")) {
-    const parsedUsage = parseSubagentRunUsageSummaryV2(value.usage);
-    if (!parsedUsage) {
-      throw new Error(`${label} agent usage must be a valid numeric usage summary.`);
-    }
-    usage = parsedUsage;
-  }
-  let watchdogStatus: SubagentWatchdogStatus | undefined;
-  if (hasOwn(value, "watchdogStatus")) {
-    if (!isSubagentWatchdogStatus(value.watchdogStatus)) {
-      throw new Error(`${label} agent watchdogStatus must be a valid watchdog status.`);
-    }
-    watchdogStatus = value.watchdogStatus;
-  }
-  let workflow: AidenRemoteChatAgentWorkflow | undefined;
-  if (hasOwn(value, "workflow")) {
-    workflow = parseAidenRemoteChatAgentWorkflow(value.workflow, `${label} agent workflow`);
-  }
-  let canResumeWorkflow: boolean | undefined;
-  if (hasOwn(value, "canResumeWorkflow")) {
-    if (typeof value.canResumeWorkflow !== "boolean") {
-      throw new Error(`${label} agent canResumeWorkflow must be a boolean.`);
-    }
-    canResumeWorkflow = value.canResumeWorkflow;
+  if (!value.available && unavailableReason === undefined) {
+    throw new Error(`${label} unavailableReason is required when unavailable.`);
   }
   return {
-    agentId,
-    ...(parentAgentId === undefined ? {} : { parentAgentId }),
-    depth,
-    revision,
-    role,
-    label: agentLabel,
-    taskPreview,
-    state,
-    ...(activity === undefined ? {} : { activity }),
-    startedAt,
-    updatedAt,
-    ...(finishedAt === undefined ? {} : { finishedAt }),
-    modelId,
-    turns,
-    tools,
-    tokens,
-    ...(milestones === undefined ? {} : { milestones }),
-    ...(notices === undefined ? {} : { notices }),
-    ...(error === undefined ? {} : { error }),
-    ...(warnings === undefined ? {} : { warnings }),
-    ...(worktree === undefined ? {} : { worktree }),
-    ...(execution === undefined ? {} : { execution }),
-    ...(pendingQuestion === undefined ? {} : { pendingQuestion }),
-    ...(acceptanceStatus === undefined ? {} : { acceptanceStatus }),
-    ...(agentName === undefined ? {} : { agentName }),
-    ...(modelLabel === undefined ? {} : { modelLabel }),
-    ...(effort === undefined ? {} : { effort }),
-    ...(usage === undefined ? {} : { usage }),
-    ...(watchdogStatus === undefined ? {} : { watchdogStatus }),
-    ...(workflow === undefined ? {} : { workflow }),
-    ...(canResumeWorkflow === undefined ? {} : { canResumeWorkflow }),
+    invocationId,
+    name,
+    description,
+    source,
+    available: value.available,
+    ...(unavailableReason !== undefined ? { unavailableReason } : {}),
   };
 }
 
-function parseAidenRemoteChatAgentWorkflow(
+export function parseAidenRemoteSkillCatalog(
   value: unknown,
-  label: string,
-): AidenRemoteChatAgentWorkflow {
-  if (!isRecord(value)) {
-    throw new Error(`${label} must be an object.`);
-  }
-  assertExactKeys(
-    value,
-    [
-      "workflowId",
-      "workflowLabel",
-      "laneId",
-      "laneLabel",
-      "laneIndex",
-      "stageKey",
-      "stageIndex",
-      "stageCount",
-      "laneStatus",
-      "blockedByStageKey",
-      "isolation",
-    ],
-    label,
-  );
-  const workflowId = boundedText(
-    value.workflowId,
-    `${label} workflowId`,
-    MAX_SUBAGENT_WORKFLOW_ID_CHARS,
-  );
-  if (!isSafeSubagentIdentifier(workflowId)) {
-    throw new Error(`${label} workflowId must be a safe identifier.`);
-  }
-  const laneId = boundedText(value.laneId, `${label} laneId`, MAX_SUBAGENT_WORKFLOW_ID_CHARS);
-  if (!isSafeSubagentIdentifier(laneId)) {
-    throw new Error(`${label} laneId must be a safe identifier.`);
-  }
-  const stageKey = boundedText(value.stageKey, `${label} stageKey`, MAX_SUBAGENT_WORKFLOW_ID_CHARS);
-  if (!isSafeSubagentIdentifier(stageKey)) {
-    throw new Error(`${label} stageKey must be a safe identifier.`);
-  }
-  const laneIndex = nonNegativeIntegerField(value, "laneIndex", label);
-  if (laneIndex >= MAX_SUBAGENT_WORKFLOW_LANES) {
-    throw new Error(`${label} laneIndex out of range.`);
-  }
-  const stageCount = nonNegativeIntegerField(value, "stageCount", label);
-  if (stageCount < 1 || stageCount > MAX_SUBAGENT_WORKFLOW_STAGES_PER_LANE) {
-    throw new Error(`${label} stageCount out of range.`);
-  }
-  const stageIndex = nonNegativeIntegerField(value, "stageIndex", label);
-  if (stageIndex >= stageCount) {
-    throw new Error(`${label} stageIndex must be less than stageCount.`);
-  }
-  if (!isSubagentWorkflowLaneStatus(value.laneStatus)) {
-    throw new Error(`${label} laneStatus must be a valid workflow lane status.`);
-  }
-  const workflowLabel = optionalBoundedText(
-    value,
-    "workflowLabel",
-    `${label} workflowLabel`,
-    MAX_SUBAGENT_WORKFLOW_LABEL_CHARS,
-  );
-  const laneLabel = optionalBoundedText(
-    value,
-    "laneLabel",
-    `${label} laneLabel`,
-    MAX_SUBAGENT_WORKFLOW_LABEL_CHARS,
-  );
-  const blockedByStageKey = optionalBoundedText(
-    value,
-    "blockedByStageKey",
-    `${label} blockedByStageKey`,
-    MAX_SUBAGENT_WORKFLOW_ID_CHARS,
-  );
-  if (blockedByStageKey !== undefined && !isSafeSubagentIdentifier(blockedByStageKey)) {
-    throw new Error(`${label} blockedByStageKey must be a safe identifier.`);
-  }
-  let isolation: SubagentWorkflowIsolation | undefined;
-  if (hasOwn(value, "isolation")) {
-    if (!isSubagentWorkflowIsolation(value.isolation)) {
-      throw new Error(`${label} isolation must be "shared" or "lane-worktree".`);
-    }
-    isolation = value.isolation;
-  }
-  return {
-    workflowId,
-    ...(workflowLabel === undefined ? {} : { workflowLabel }),
-    laneId,
-    ...(laneLabel === undefined ? {} : { laneLabel }),
-    laneIndex,
-    stageKey,
-    stageIndex,
-    stageCount,
-    laneStatus: value.laneStatus,
-    ...(blockedByStageKey === undefined ? {} : { blockedByStageKey }),
-    ...(isolation === undefined ? {} : { isolation }),
-  };
-}
-
-function parseAidenRemoteChatPreviousTurns(
-  value: Record<string, unknown>,
-  label: string,
-  currentTurnId: string | undefined,
-): AidenRemoteChatPreviousTurn[] | undefined {
-  if (!hasOwn(value, "previousTurns")) return undefined;
-  if (
-    !Array.isArray(value.previousTurns) ||
-    value.previousTurns.length > AIDEN_REMOTE_CHAT_MAX_PREVIOUS_TURNS
-  ) {
-    throw new Error(
-      `${label} previousTurns must be a bounded array of at most ${AIDEN_REMOTE_CHAT_MAX_PREVIOUS_TURNS} entries.`,
-    );
-  }
-  const previousTurns = value.previousTurns.map((entry, index) => {
-    const entryLabel = `${label} previousTurns[${index}]`;
-    if (!isRecord(entry)) throw new Error(`${entryLabel} must be an object.`);
-    assertExactKeys(entry, ["turnId", "startedAt"], entryLabel);
-    return {
-      turnId: progressIdentifier(entry, "turnId", entryLabel),
-      startedAt: progressTimestamp(entry, "startedAt", entryLabel),
-    };
-  });
-  if (new Set(previousTurns.map((turn) => turn.turnId)).size !== previousTurns.length) {
-    throw new Error(`${label} previousTurns turnIds must be unique.`);
-  }
-  if (currentTurnId !== undefined && previousTurns.some((turn) => turn.turnId === currentTurnId)) {
-    throw new Error(`${label} previousTurns must exclude the current turn.`);
-  }
-  for (let index = 1; index < previousTurns.length; index += 1) {
-    const prior = previousTurns[index - 1]!;
-    const current = previousTurns[index]!;
-    if (
-      compareStrictRfc3339(
-        prior.startedAt,
-        `${label} previousTurns[${index - 1}] startedAt`,
-        current.startedAt,
-        `${label} previousTurns[${index}] startedAt`,
-      ) < 0
-    ) {
-      throw new Error(`${label} previousTurns must be ordered newest-first.`);
-    }
-  }
-  return previousTurns;
-}
-
-/**
- * Strict parser for the public delegated-agent roster. The roster is a
- * bounded projection of renderer-safe child-run state; private run/session/
- * group/generation/child/workspace identifiers and content fields never
- * cross this boundary.
- */
-export function parseAidenRemoteChatAgentRoster(
-  value: unknown,
-  label = "Chat agent roster",
-): AidenRemoteChatAgentRoster {
+  label = "Skill catalog",
+): AidenRemoteSkillCatalog {
   if (!isRecord(value)) throw new Error(`${label} must be an object.`);
-  assertNoPrivateChildProjectionFields(value, label);
-  assertExactKeys(
-    value,
-    [
-      "version",
-      "chatId",
-      "turnId",
-      "previousTurns",
-      "availability",
-      "unavailableReason",
-      "epoch",
-      "revision",
-      "updatedAt",
-      "agents",
-    ],
-    label,
-  );
-  if (value.version !== AIDEN_REMOTE_CHAT_AGENT_ROSTER_VERSION) {
-    throw new Error(`${label} has an unsupported version.`);
+  assertExactKeys(value, ["skills"], label);
+  if (!Array.isArray(value.skills) || value.skills.length > AIDEN_REMOTE_SKILL_MAX_ENTRIES) {
+    throw new Error(`${label} skills must be a bounded array.`);
   }
-  const chatId = assertBoundedString(value, "chatId", AIDEN_REMOTE_MAX_IDENTIFIER_LENGTH);
-  const availability = enumMember(
-    value.availability,
-    ["ready", "unavailable"] as const,
-    `${label} availability`,
-  );
-  const turnId = hasOwn(value, "turnId") ? progressIdentifier(value, "turnId", label) : undefined;
-  const previousTurns = parseAidenRemoteChatPreviousTurns(value, label, turnId);
-  const epoch = progressIdentifier(
-    value,
-    "epoch",
-    label,
-    AIDEN_REMOTE_CHAT_PROGRESS_EPOCH_MAX_LENGTH,
-  );
-  const revision = requiredInteger(value, "revision");
-  if (revision < 1) throw new Error(`${label} revision must be a positive integer.`);
-  const updatedAt = progressTimestamp(value, "updatedAt", label);
-  if (!Array.isArray(value.agents) || value.agents.length > AIDEN_REMOTE_CHAT_MAX_AGENTS) {
-    throw new Error(`${label} agents must be a bounded array.`);
+  const skills = value.skills.map((entry) => parseAidenRemoteSkillCatalogEntry(entry, label));
+  const invocationIds = new Set(skills.map((entry) => entry.invocationId));
+  if (invocationIds.size !== skills.length) {
+    throw new Error(`${label} invocationIds must be unique.`);
   }
-  const agents = value.agents.map((agent) => parseAidenRemoteChatAgent(agent, label));
-  const agentIds = new Set(agents.map((agent) => agent.agentId));
-  if (agentIds.size !== agents.length) {
-    throw new Error(`${label} agent ids must be unique.`);
-  }
-  for (const agent of agents) {
-    if (agent.parentAgentId !== undefined && !agentIds.has(agent.parentAgentId)) {
-      throw new Error(`${label} agent parent must appear in the same roster.`);
-    }
-  }
-  const base = {
-    version: AIDEN_REMOTE_CHAT_AGENT_ROSTER_VERSION,
-    chatId,
-    ...(turnId === undefined ? {} : { turnId }),
-    ...(previousTurns === undefined ? {} : { previousTurns }),
-    epoch,
-    revision,
-    updatedAt,
-  };
-  if (availability === "ready") {
-    if (hasOwn(value, "unavailableReason")) {
-      throw new Error(`${label} unavailableReason is only valid when unavailable.`);
-    }
-    if (agents.length > 0 && turnId === undefined) {
-      throw new Error(`${label} turnId is required while agents are listed.`);
-    }
-    return { ...base, availability, agents };
-  }
-  const unavailableReason = enumMember(
-    value.unavailableReason,
-    AIDEN_REMOTE_CHAT_AGENT_ROSTER_UNAVAILABLE_REASONS,
-    `${label} unavailableReason`,
-  );
-  if (agents.length !== 0) {
-    throw new Error(`${label} agents must be empty when unavailable.`);
-  }
-  return { ...base, availability, unavailableReason, agents: [] };
+  return { skills };
 }
 
-/** Every count and percentage is a non-negative finite number; `computedAt` is epoch milliseconds. */
-export interface AidenRemoteContextPressure {
-  contextTokens: number;
-  contextWindow: number;
-  inputBudgetTokens: number;
-  reservedTokens: number;
-  percentOfWindow: number;
-  percentOfUsableInput: number;
-  shouldCompact: boolean;
-  messageTokens: number;
-  staticTokens: number;
-  source: "provider-anchored" | "estimated";
-  computedAt: number;
-}
-
-/** `GET /chats/{chatId}/context`. `pressure` is null when the host cannot project the chat now. */
-export interface AidenRemoteChatContextPressure {
-  chatId: string;
-  pressure: AidenRemoteContextPressure | null;
-}
+/** The JSON safe-integer bound: an epoch-ms `computedAt` and every count fit, an overflowed figure does not. */
+const AIDEN_REMOTE_CONTEXT_PRESSURE_MAX_VALUE = Number.MAX_SAFE_INTEGER;
 
 function contextPressureNumber(value: unknown, label: string): number {
   if (
@@ -1435,293 +821,120 @@ export function parseAidenRemoteChatContextPressure(
   };
 }
 
-export type AidenRemoteAgentSliderAvailability =
-  | "ready"
-  | "unassigned"
-  | "provider-missing"
-  | "not-signed-in"
-  | "model-missing"
-  | "hidden"
-  | "computer-only";
+const AIDEN_REMOTE_BACKGROUND_JOB_ID = /^job_[0-9a-f]{8}$/u;
 
-const AIDEN_REMOTE_AGENT_SLIDER_AVAILABILITIES = [
-  "ready",
-  "unassigned",
-  "provider-missing",
-  "not-signed-in",
-  "model-missing",
-  "hidden",
-  "computer-only",
-] as const satisfies readonly AidenRemoteAgentSliderAvailability[];
-
-const AIDEN_REMOTE_AGENT_SLIDER_STOP_ID = /^[A-Za-z0-9_-]{1,64}$/u;
-
-export interface AidenRemoteAgentSliderStop {
-  id: string;
-  label: string;
-  providerId?: string;
-  modelId?: string;
-  providerLabel?: string;
-  modelLabel?: string;
-  thinkingLevel?: GenerationThinkingLevel;
-  availability: AidenRemoteAgentSliderAvailability;
+function backgroundJobTime(record: Record<string, unknown>, key: string): string {
+  const text = requiredString(record, key);
+  if (!Number.isFinite(Date.parse(text))) throw new Error(`Background job ${key} must be a time.`);
+  return text;
 }
 
-export interface AidenRemoteAgentSlider {
-  stops: AidenRemoteAgentSliderStop[];
-  homeStopId: string;
-}
-
-/**
- * Revision 70: the `agentSlider` of `GET /models`, as a host sends it. Strict:
- * 3 to 7 stops with unique ids, a home naming one of them, and provider and
- * model ids together and a level only on a `ready` stop. Labels name what a
- * stop is set to in words: never on an `unassigned` or `computer-only` stop,
- * no provider label when the provider is missing, and a model label only on
- * a ready, not-signed-in or hidden stop. Phones decode more tolerantly: an
- * unknown availability or level only makes that stop unavailable.
- */
-export function parseAidenRemoteAgentSlider(
-  value: unknown,
-  label = "Agent Slider",
-): AidenRemoteAgentSlider {
-  const record = requiredFixtureRecord(value, label, ["stops", "homeStopId"]);
-  if (
-    !Array.isArray(record.stops) ||
-    record.stops.length < AGENT_SLIDER_MIN_STOPS ||
-    record.stops.length > AGENT_SLIDER_MAX_STOPS
-  ) {
-    throw new Error(
-      `${label} must hold ${AGENT_SLIDER_MIN_STOPS} to ${AGENT_SLIDER_MAX_STOPS} stops.`,
-    );
+/** Revision 49: `GET /chats/{chatId}/jobs` and the stop response. */
+export function parseAidenRemoteBackgroundJobs(value: unknown): AidenRemoteBackgroundJobs {
+  if (!isRecord(value)) throw new Error("Background jobs must be an object.");
+  assertExactKeys(value, ["jobs"], "Background jobs");
+  if (!Array.isArray(value.jobs) || value.jobs.length > AIDEN_REMOTE_MAX_BACKGROUND_JOBS) {
+    throw new Error("Background jobs must be a short list.");
   }
   const ids = new Set<string>();
-  const stops = record.stops.map((entry, index): AidenRemoteAgentSliderStop => {
-    const stopLabel = `${label} stop ${index}`;
-    const stop = requiredFixtureRecord(
-      entry,
-      stopLabel,
-      ["id", "label", "availability"],
-      ["providerId", "modelId", "providerLabel", "modelLabel", "thinkingLevel"],
+  const jobs = value.jobs.map((item): AidenRemoteBackgroundJob => {
+    if (!isRecord(item)) throw new Error("A background job must be an object.");
+    assertExactKeys(
+      item,
+      [
+        "id",
+        "label",
+        "state",
+        "startedAt",
+        "endedAt",
+        "exitCode",
+        "endReason",
+        "fromCommand",
+        "ports",
+      ],
+      "Background job",
     );
-    if (
-      typeof stop.id !== "string" ||
-      !AIDEN_REMOTE_AGENT_SLIDER_STOP_ID.test(stop.id) ||
-      ids.has(stop.id)
-    ) {
-      throw new Error(`${stopLabel} id is invalid or repeated.`);
-    }
-    ids.add(stop.id);
-    if (
-      typeof stop.label !== "string" ||
-      stop.label.trim() !== stop.label ||
-      agentSliderLabelProblem(stop.label)
-    ) {
-      throw new Error(
-        `${stopLabel} label must be 1 to ${AGENT_SLIDER_LABEL_MAX} characters without controls.`,
-      );
-    }
-    const hasProviderId = hasOwn(stop, "providerId");
-    const hasModelId = hasOwn(stop, "modelId");
-    if (hasProviderId !== hasModelId) {
-      throw new Error(`${stopLabel} providerId and modelId must be supplied together.`);
-    }
-    const availability = enumMember(
-      stop.availability,
-      AIDEN_REMOTE_AGENT_SLIDER_AVAILABILITIES,
-      `${stopLabel} availability`,
+    const id = requiredString(item, "id");
+    if (!AIDEN_REMOTE_BACKGROUND_JOB_ID.test(id) || ids.has(id))
+      throw new Error("A background job id is invalid or repeated.");
+    ids.add(id);
+    const label = requiredString(item, "label");
+    if (characterLength(label) > AIDEN_REMOTE_MAX_BACKGROUND_JOB_LABEL)
+      throw new Error("A background job label is too long.");
+    const state = enumMember(
+      item.state,
+      AIDEN_REMOTE_BACKGROUND_JOB_STATES,
+      "Background job state",
     );
-    if (hasModelId !== (availability === "ready")) {
-      throw new Error(`${stopLabel} names its provider and model exactly when it is ready.`);
-    }
-    if (hasOwn(stop, "thinkingLevel") && availability !== "ready") {
-      throw new Error(`${stopLabel} thinkingLevel goes only with a ready stop.`);
-    }
-    const unnamed = availability === "unassigned" || availability === "computer-only";
-    if (hasOwn(stop, "providerLabel") && (unnamed || availability === "provider-missing")) {
-      throw new Error(`${stopLabel} providerLabel names only a configured provider.`);
-    }
+    const running = state === "running";
+    if (running !== (item.endedAt === undefined))
+      throw new Error("Only an ended background job has endedAt.");
     if (
-      hasOwn(stop, "modelLabel") &&
-      !["ready", "not-signed-in", "hidden"].includes(availability)
+      item.exitCode !== undefined &&
+      (state === "running" || state === "stopped" || !Number.isSafeInteger(item.exitCode))
     ) {
-      throw new Error(`${stopLabel} modelLabel names only a ready, not-signed-in or hidden model.`);
+      throw new Error("Only a job that exited by itself carries its exit code.");
+    }
+    if ((item.endReason !== undefined) !== (state === "stopped"))
+      throw new Error("Only a stopped background job has an end reason.");
+    if (item.fromCommand !== undefined && item.fromCommand !== true)
+      throw new Error("fromCommand is true when present.");
+    if (item.fromCommand === true && state === "failed")
+      throw new Error("A job a command left running has no exit code to fail on.");
+    if (
+      !Array.isArray(item.ports) ||
+      item.ports.length > AIDEN_REMOTE_MAX_BACKGROUND_JOB_PORTS ||
+      item.ports.some(
+        (port) => !Number.isSafeInteger(port) || (port as number) < 1 || (port as number) > 65_535,
+      ) ||
+      (!running && item.ports.length > 0)
+    ) {
+      throw new Error("Background job ports must be a few TCP ports, only while it runs.");
     }
     return {
-      id: stop.id,
-      label: stop.label,
-      ...(hasProviderId
+      id,
+      label,
+      state,
+      startedAt: backgroundJobTime(item, "startedAt"),
+      ...(item.endedAt !== undefined ? { endedAt: backgroundJobTime(item, "endedAt") } : {}),
+      ...(item.exitCode !== undefined ? { exitCode: item.exitCode as number } : {}),
+      ...(item.endReason !== undefined
         ? {
-            providerId: boundedText(stop.providerId, `${stopLabel} providerId`, 256),
-            modelId: boundedText(stop.modelId, `${stopLabel} modelId`, 512),
-          }
-        : {}),
-      ...(hasOwn(stop, "providerLabel")
-        ? { providerLabel: boundedText(stop.providerLabel, `${stopLabel} providerLabel`, 256) }
-        : {}),
-      ...(hasOwn(stop, "modelLabel")
-        ? { modelLabel: boundedText(stop.modelLabel, `${stopLabel} modelLabel`, 256) }
-        : {}),
-      ...(hasOwn(stop, "thinkingLevel")
-        ? {
-            thinkingLevel: enumMember(
-              stop.thinkingLevel,
-              GENERATION_THINKING_LEVELS,
-              `${stopLabel} thinkingLevel`,
+            endReason: enumMember(
+              item.endReason,
+              AIDEN_REMOTE_BACKGROUND_JOB_END_REASONS,
+              "Background job end reason",
             ),
           }
         : {}),
-      availability,
+      ...(item.fromCommand === true ? { fromCommand: true as const } : {}),
+      ports: [...(item.ports as number[])],
     };
   });
-  if (typeof record.homeStopId !== "string" || !ids.has(record.homeStopId)) {
-    throw new Error(`${label} homeStopId must name one of its stops.`);
-  }
-  return { stops, homeStopId: record.homeStopId };
+  return { jobs };
 }
 
-export interface AidenRemoteAgentSteerRequest {
-  instruction: string;
-}
-
-export function parseAidenRemoteAgentSteerRequest(
+export function parseAidenRemoteChatNewWorktreeRequest(
   value: unknown,
-  label = "Agent steer request",
-): AidenRemoteAgentSteerRequest {
-  if (!isRecord(value)) throw new Error(`${label} must be an object.`);
-  for (const key of Object.keys(value)) {
-    if (AIDEN_REMOTE_FORBIDDEN_WIRE_KEYS.has(key)) {
-      throw new Error(`${label} contains a forbidden wire field.`);
-    }
+): AidenRemoteChatNewWorktreeRequest {
+  if (!isRecord(value)) throw new Error("A new worktree request must be an object.");
+  assertExactKeys(value, ["text"], "New worktree request");
+  const text = requiredString(value, "text");
+  if (!text.trim() || characterLength(text) > AIDEN_REMOTE_MAX_NEW_WORKTREE_TEXT) {
+    throw new Error("A new worktree request needs the message text.");
   }
-  assertExactKeys(value, ["instruction"], label);
-  const instruction = value.instruction;
-  if (
-    typeof instruction !== "string" ||
-    instruction.length > AIDEN_REMOTE_AGENT_STEER_MAX_CHARS ||
-    instruction.includes("\0")
-  ) {
-    throw new Error(
-      `${label} instruction must be 1..${AIDEN_REMOTE_AGENT_STEER_MAX_CHARS} non-empty characters.`,
-    );
-  }
-  const normalized = normalizeSubagentModelText(instruction);
-  if (
-    normalized.trim().length === 0 ||
-    sanitizeSubagentSnapshotText(normalized).trim().length === 0 ||
-    normalized.length > AIDEN_REMOTE_AGENT_STEER_MAX_CHARS
-  ) {
-    throw new Error(
-      `${label} instruction must be 1..${AIDEN_REMOTE_AGENT_STEER_MAX_CHARS} non-empty characters.`,
-    );
-  }
-  return { instruction: normalized };
+  return { text };
 }
 
-export interface AidenRemoteAgentQuestionAnswerRequest {
-  reply: string;
-}
-
-export function parseAidenRemoteAgentQuestionAnswerRequest(
+export function parseAidenRemoteChatNewWorktreeResponse(
   value: unknown,
-  label = "Agent question answer request",
-): AidenRemoteAgentQuestionAnswerRequest {
-  if (!isRecord(value)) throw new Error(`${label} must be an object.`);
-  for (const key of Object.keys(value)) {
-    if (AIDEN_REMOTE_FORBIDDEN_WIRE_KEYS.has(key)) {
-      throw new Error(`${label} contains a forbidden wire field.`);
-    }
-  }
-  assertExactKeys(value, ["reply"], label);
-  const reply = value.reply;
-  if (
-    typeof reply !== "string" ||
-    reply.length > AIDEN_REMOTE_AGENT_QUESTION_REPLY_MAX_CHARS ||
-    reply.includes("\0")
-  ) {
-    throw new Error(
-      `${label} reply must be 1..${AIDEN_REMOTE_AGENT_QUESTION_REPLY_MAX_CHARS} non-empty characters.`,
-    );
-  }
-  const normalized = normalizeSubagentModelText(reply);
-  if (
-    normalized.trim().length === 0 ||
-    sanitizeSubagentSnapshotText(normalized).trim().length === 0 ||
-    normalized.length > AIDEN_REMOTE_AGENT_QUESTION_REPLY_MAX_CHARS
-  ) {
-    throw new Error(
-      `${label} reply must be 1..${AIDEN_REMOTE_AGENT_QUESTION_REPLY_MAX_CHARS} non-empty characters.`,
-    );
-  }
-  return { reply: normalized };
-}
-
-export const AIDEN_REMOTE_MESSAGES_WINDOW_METADATA_KEYS = [
-  "workspaceId",
-  "botId",
-  "title",
-  "providerId",
-  "modelId",
-  "thinkingLevel",
-  "createdAt",
-  "updatedAt",
-  "titlePending",
-] as const;
-
-/** Revision 73: `GET /chats/{chatId}/runs/current/prompt` response. */
-export interface AidenRemoteCurrentRunPromptProjection {
-  protocolVersion: typeof AIDEN_REMOTE_PROTOCOL_VERSION;
-  chatId: string;
-  runId: string | null;
-  state: AidenRemoteRunState | null;
-  approvals: Record<string, unknown>[];
-  questions: Record<string, unknown>[];
-}
-
-export function parseAidenRemoteCurrentRunPromptProjection(
-  value: unknown,
-): AidenRemoteCurrentRunPromptProjection {
-  if (!isRecord(value)) throw new Error("Current run prompt snapshot must be an object.");
-  assertExactKeys(
-    value,
-    ["protocolVersion", "chatId", "runId", "state", "approvals", "questions"],
-    "Current run prompt snapshot",
-  );
-  if (value.protocolVersion !== AIDEN_REMOTE_PROTOCOL_VERSION) {
-    throw new Error("Current run prompt snapshot protocolVersion is invalid.");
-  }
-  const chatId = boundedText(
-    value.chatId,
-    "Current run prompt chatId",
-    AIDEN_REMOTE_MAX_IDENTIFIER_LENGTH,
-  );
-  const runId =
-    value.runId === null
-      ? null
-      : boundedText(value.runId, "Current run prompt runId", AIDEN_REMOTE_MAX_IDENTIFIER_LENGTH);
-  const state =
-    value.state === null
-      ? null
-      : enumMember(value.state, AIDEN_REMOTE_RUN_STATES, "Current run prompt state");
-  if ((runId === null) !== (state === null)) {
-    throw new Error("Current run prompt runId and state must both be null or both be present.");
-  }
-  if (!Array.isArray(value.approvals) || !value.approvals.every((item) => isRecord(item))) {
-    throw new Error("Current run prompt approvals must be a list of objects.");
-  }
-  if (!Array.isArray(value.questions) || !value.questions.every((item) => isRecord(item))) {
-    throw new Error("Current run prompt questions must be a list of objects.");
-  }
-  if (runId === null && (value.approvals.length > 0 || value.questions.length > 0)) {
-    throw new Error("Current run prompt without an active run must carry no prompts.");
-  }
-  assertNoForbiddenWireKeys(value, "Current run prompt snapshot");
-  return {
-    protocolVersion: AIDEN_REMOTE_PROTOCOL_VERSION,
-    chatId,
-    runId,
-    state,
-    approvals: value.approvals as Record<string, unknown>[],
-    questions: value.questions as Record<string, unknown>[],
-  };
+): AidenRemoteChatNewWorktreeResponse {
+  if (!isRecord(value)) throw new Error("A new worktree response must be an object.");
+  assertExactKeys(value, ["chat", "branch"], "New worktree response");
+  const chat = parseAidenRemoteChatProjection(value.chat, "New worktree chat");
+  if (chat.messages.length > 0)
+    throw new Error("A chat moved into a new worktree has no messages yet.");
+  const branch = requiredString(value, "branch");
+  if (characterLength(branch) > 200) throw new Error("A worktree branch name is too long.");
+  return { chat, branch };
 }

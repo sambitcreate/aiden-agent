@@ -1,92 +1,53 @@
-import type { ChatRunInputRejectionReason } from "../../../renderer/shared/chat-run-input.js";
 import { isRecord } from "../../shared/guards.js";
-import { parseGenerationTimeline } from "../../../renderer/shared/generation-timeline.js";
-import { parseAskUserQuestions } from "../../../renderer/shared/ask-user-question.js";
 import {
-  AIDEN_REMOTE_PROTOCOL_VERSION,
+  parseAskUserQuestions,
+  ASK_USER_MAX_CUSTOM_ANSWER_LENGTH,
+  ASK_USER_MAX_LABEL_LENGTH,
+  ASK_USER_MAX_OPTIONS,
+  ASK_USER_MAX_QUESTIONS,
+} from "../../../renderer/shared/ask-user-question.js";
+import { parseGenerationTimeline } from "../../../renderer/shared/generation-timeline.js";
+import {
+  type AidenRemoteStreamInputRequest,
+  type AidenRemoteStreamInputResult,
+  type AidenRemotePendingQuestion,
+  type AidenRemoteQuestionAnswer,
+  type AidenRemoteQuestionRespondRequest,
+  type AidenRemoteQuestionRespondResponse,
+  type AidenRemoteEventType,
+  type AidenRemoteStreamEvent,
+  type AidenRemoteInboxHintEvent,
+  type AidenRemoteInboxHintDomain,
+  type AidenRemoteCurrentRunPromptProjection,
+} from "./types.js";
+import {
   assertExactKeys,
   enumMember,
-  AIDEN_REMOTE_RUN_INPUT_MODES,
   boundedText,
-  AIDEN_REMOTE_RUN_INPUT_MAX_TEXT,
   hasOwn,
-  EVENT_PAYLOAD_KEYS,
-  assertBoundedString,
   requiredString,
   parseStrictRfc3339,
-  AIDEN_REMOTE_ERROR_CODES,
+  EVENT_PAYLOAD_KEYS,
+  assertBoundedString,
   requiredInteger,
-  AIDEN_REMOTE_EVENT_TYPES,
   assertNoForbiddenWireKeys,
   TERMINAL_EVENT_TYPES,
-  parseHostEnvelope,
+} from "./primitives.js";
+import {
+  AIDEN_REMOTE_RUN_INPUT_MODES,
+  AIDEN_REMOTE_RUN_INPUT_MAX_TEXT,
+  AIDEN_REMOTE_SNAPSHOT_REASONS,
+  AIDEN_REMOTE_ERROR_CODES,
+  AIDEN_REMOTE_PROTOCOL_VERSION,
+  AIDEN_REMOTE_EVENT_TYPES,
+  AIDEN_REMOTE_INBOX_HINT_DOMAINS,
   AIDEN_REMOTE_MAX_IDENTIFIER_LENGTH,
-} from "./core.js";
-import type { AidenRemoteEventType, AidenRemoteRunInputMode } from "./core.js";
-import { parsePhoneApprovalCommon, parseAidenRemotePhoneRunApproval } from "./approvals.js";
+  AIDEN_REMOTE_RUN_STATES,
+} from "./revisions.js";
 import {
   parseAidenRemoteChatTaskProgress,
   parseAidenRemoteChatAgentRoster,
-  AIDEN_REMOTE_SNAPSHOT_REASONS,
-} from "./chats.js";
-
-/**
- * Event types on the run streams. Content events share the vocabulary of
- * `/streams/{streamId}/events`; `run.started`, `run.ended` and the two
- * resolution events exist only on run streams.
- */
-export const AIDEN_REMOTE_RUN_EVENT_TYPES = [
-  "snapshot",
-  "run.started",
-  "status",
-  "text_delta",
-  "reasoning_delta",
-  "tool_started",
-  "tool_finished",
-  "timeline",
-  "approval_required",
-  "approval_resolved",
-  "question_required",
-  "question_resolved",
-  "done",
-  "error",
-  "cancelled",
-  "run.ended",
-] as const;
-
-export interface AidenRemoteStreamEvent {
-  protocolVersion: typeof AIDEN_REMOTE_PROTOCOL_VERSION;
-  streamId: string;
-  sequence: number;
-  timestamp: string;
-  type: AidenRemoteEventType;
-  terminal: boolean;
-  payload: Record<string, unknown>;
-}
-
-export interface AidenRemoteStreamInputRequest {
-  mode: AidenRemoteRunInputMode;
-  text: string;
-}
-
-export type AidenRemoteStreamInputRejectionReason = ChatRunInputRejectionReason;
-
-/**
- * Admission receipt for `POST /streams/{streamId}/inputs`. `committed` means
- * the user message is durable in the chat transcript; a rejected-but-committed
- * input remains conversation history and must not be resent.
- */
-export interface AidenRemoteStreamInputResult {
-  streamId: string;
-  chatId: string;
-  turnId: string;
-  mode: AidenRemoteRunInputMode;
-  status: "admitted" | "rejected";
-  queue?: "steer" | "follow-up";
-  reason?: AidenRemoteStreamInputRejectionReason;
-  committed: boolean;
-  messageId?: string;
-}
+} from "./chat-agents.js";
 
 export function parseAidenRemoteStreamInputRequest(value: unknown): AidenRemoteStreamInputRequest {
   if (!isRecord(value)) {
@@ -158,6 +119,98 @@ export function parseAidenRemoteStreamInputResult(value: unknown): AidenRemoteSt
     committed: value.committed,
     ...(messageId === undefined ? {} : { messageId }),
   };
+}
+
+export function parseAidenRemotePendingQuestion(value: unknown): AidenRemotePendingQuestion {
+  if (!isRecord(value)) {
+    throw new Error("Pending question must be an object.");
+  }
+  assertExactKeys(
+    value,
+    ["promptId", "streamId", "chatId", "toolCallId", "questions", "expiresAt"],
+    "Pending question",
+  );
+  const promptId = boundedText(value.promptId, "Pending question promptId", 128);
+  const streamId = boundedText(value.streamId, "Pending question streamId", 128);
+  const chatId = boundedText(value.chatId, "Pending question chatId", 128);
+  const toolCallId = boundedText(value.toolCallId, "Pending question toolCallId", 128);
+  const questions = parseAskUserQuestions(value.questions);
+  if (!questions) throw new Error("Pending question questions are invalid.");
+  const expiresAt = requiredString(value, "expiresAt");
+  parseStrictRfc3339(expiresAt, "Pending question expiry");
+  return { promptId, streamId, chatId, toolCallId, questions, expiresAt };
+}
+
+function parseQuestionAnswer(value: unknown): AidenRemoteQuestionAnswer {
+  if (!isRecord(value)) {
+    throw new Error("Question answer must be an object.");
+  }
+  if (!Number.isSafeInteger(value.questionIndex) || (value.questionIndex as number) < 0) {
+    throw new Error("Question answer questionIndex must be a non-negative integer.");
+  }
+  const questionIndex = value.questionIndex as number;
+  if (value.kind === "option" || value.kind === "custom") {
+    assertExactKeys(value, ["questionIndex", "kind", "answer"], "Question answer");
+    const answer = boundedText(
+      value.answer,
+      "Question answer text",
+      value.kind === "custom" ? ASK_USER_MAX_CUSTOM_ANSWER_LENGTH : ASK_USER_MAX_LABEL_LENGTH,
+    );
+    return { questionIndex, kind: value.kind, answer };
+  }
+  if (value.kind === "multi") {
+    assertExactKeys(value, ["questionIndex", "kind", "selected"], "Question answer");
+    if (
+      !Array.isArray(value.selected) ||
+      value.selected.length < 1 ||
+      value.selected.length > ASK_USER_MAX_OPTIONS ||
+      new Set(value.selected).size !== value.selected.length
+    ) {
+      throw new Error("Question answer selected must list unique options.");
+    }
+    const selected = value.selected.map((entry) =>
+      boundedText(entry, "Question answer selected option", ASK_USER_MAX_LABEL_LENGTH),
+    );
+    return { questionIndex, kind: "multi", selected };
+  }
+  throw new Error("Question answer kind is invalid.");
+}
+
+/**
+ * Validate the structural request shape only. Answer semantics (question index
+ * range, option membership, multi-select rules) are validated against the
+ * stored prompt before the questionnaire is settled.
+ */
+export function parseAidenRemoteQuestionRespondRequest(
+  value: unknown,
+): AidenRemoteQuestionRespondRequest {
+  if (!isRecord(value)) {
+    throw new Error("Question respond request must be an object.");
+  }
+  assertExactKeys(value, ["cancelled", "answers"], "Question respond request");
+  if (typeof value.cancelled !== "boolean") {
+    throw new Error("Question respond request cancelled must be boolean.");
+  }
+  if (!Array.isArray(value.answers) || value.answers.length > ASK_USER_MAX_QUESTIONS) {
+    throw new Error("Question respond request answers are invalid.");
+  }
+  return {
+    cancelled: value.cancelled,
+    answers: value.answers.map(parseQuestionAnswer),
+  };
+}
+
+export function parseAidenRemoteQuestionRespondResponse(
+  value: unknown,
+): AidenRemoteQuestionRespondResponse {
+  if (!isRecord(value)) {
+    throw new Error("Question respond response must be an object.");
+  }
+  assertExactKeys(value, ["promptId", "resolvedAt"], "Question respond response");
+  const promptId = boundedText(value.promptId, "Question respond promptId", 128);
+  const resolvedAt = requiredString(value, "resolvedAt");
+  parseStrictRfc3339(resolvedAt, "Question respond resolvedAt");
+  return { promptId, resolvedAt };
 }
 
 function validateEventPayload(
@@ -315,102 +368,88 @@ export function assertOrderedAidenRemoteEvents(events: readonly AidenRemoteStrea
   }
 }
 
-/** A phone's own stream approval (`GET /streams/{id}/approval`). */
-export function parseAidenRemotePhoneStreamApproval(value: unknown): Record<string, unknown> {
-  if (!isRecord(value)) throw new Error("Stream approval must be an object.");
-  assertExactKeys(
-    value,
-    [
-      "approvalId",
-      "streamId",
-      "chatId",
-      "summary",
-      "toolCallId",
-      "toolName",
-      "expiresAt",
-      "canAllow",
-      "scopes",
-      "schedule",
-      "card",
-    ],
-    "Stream approval",
-  );
-  parsePhoneApprovalCommon(value, "Stream approval");
-  return value;
+export function parseAidenRemoteInboxHintEvent(value: unknown): AidenRemoteInboxHintEvent {
+  if (!isRecord(value)) throw new Error("Inbox hint event must be an object.");
+  if (value.protocolVersion !== AIDEN_REMOTE_PROTOCOL_VERSION) {
+    throw new Error("Inbox hint event protocolVersion is invalid.");
+  }
+  if (value.type === "ready") {
+    assertExactKeys(value, ["protocolVersion", "type"], "Inbox hint ready event");
+    return {
+      protocolVersion: AIDEN_REMOTE_PROTOCOL_VERSION,
+      type: "ready",
+    };
+  }
+  if (value.type === "hint") {
+    assertExactKeys(value, ["protocolVersion", "type", "domains"], "Inbox hint event");
+    if (
+      !Array.isArray(value.domains) ||
+      value.domains.length < 1 ||
+      value.domains.length > AIDEN_REMOTE_INBOX_HINT_DOMAINS.length
+    ) {
+      throw new Error("Inbox hint event domains must be a non-empty bounded list.");
+    }
+    const seen = new Set<AidenRemoteInboxHintDomain>();
+    const domains: AidenRemoteInboxHintDomain[] = [];
+    for (const entry of value.domains) {
+      const domain = enumMember(entry, AIDEN_REMOTE_INBOX_HINT_DOMAINS, "Inbox hint domain");
+      if (seen.has(domain)) throw new Error(`Inbox hint domain "${domain}" is duplicated.`);
+      seen.add(domain);
+      domains.push(domain);
+    }
+    return {
+      protocolVersion: AIDEN_REMOTE_PROTOCOL_VERSION,
+      type: "hint",
+      domains,
+    };
+  }
+  throw new Error("Inbox hint event type is invalid.");
 }
 
-export function parseRunEventSequence(
+export function parseAidenRemoteCurrentRunPromptProjection(
   value: unknown,
-  label: string,
-  projection: "host" | "phone",
-): void {
-  if (!Array.isArray(value) || value.length === 0) {
-    throw new Error(`${label} must be a non-empty array.`);
+): AidenRemoteCurrentRunPromptProjection {
+  if (!isRecord(value)) throw new Error("Current run prompt snapshot must be an object.");
+  assertExactKeys(
+    value,
+    ["protocolVersion", "chatId", "runId", "state", "approvals", "questions"],
+    "Current run prompt snapshot",
+  );
+  if (value.protocolVersion !== AIDEN_REMOTE_PROTOCOL_VERSION) {
+    throw new Error("Current run prompt snapshot protocolVersion is invalid.");
   }
-  let runStream: string | undefined;
-  let runSequence = 0;
-  let runEnded = false;
-  value.forEach((entry, index) => {
-    const event = parseHostEnvelope(entry, `Run event ${index}`, AIDEN_REMOTE_RUN_EVENT_TYPES);
-    if (runEnded) throw new Error("A run stream carries nothing after run.ended.");
-    runStream ??= event.streamId;
-    if (event.streamId !== runStream) throw new Error("A run stream fixture names one run.");
-    // run.ended repeats the last event's sequence so a resumed cursor stays valid.
-    const expected = event.type === "run.ended" ? runSequence : runSequence + 1;
-    if (event.sequence !== expected)
-      throw new Error(`Run event ${index} must use sequence ${expected}.`);
-    runSequence = event.sequence;
-    if (event.type === "run.started") {
-      assertExactKeys(event.payload, ["runId", "chatId", "origin"], "Run started");
-      if (event.payload.runId !== runStream) throw new Error("run.started names another run.");
-    } else if (event.type === "run.ended") {
-      assertExactKeys(event.payload, ["runId", "chatId", "state"], "Run ended");
-      if (!event.terminal || event.payload.runId !== runStream)
-        throw new Error("run.ended must be terminal for its run.");
-      if (!["done", "failed", "cancelled"].includes(event.payload.state as string)) {
-        throw new Error("run.ended must carry a terminal run state.");
-      }
-      runEnded = true;
-    } else if (event.type === "approval_resolved") {
-      assertExactKeys(event.payload, ["approvalId", "decision"], "Approval resolved");
-      boundedText(
-        event.payload.approvalId,
-        "Approval resolved approvalId",
-        AIDEN_REMOTE_MAX_IDENTIFIER_LENGTH,
-      );
-    } else if (event.type === "question_resolved") {
-      assertExactKeys(event.payload, ["promptId", "outcome"], "Question resolved");
-      boundedText(
-        event.payload.promptId,
-        "Question resolved promptId",
-        AIDEN_REMOTE_MAX_IDENTIFIER_LENGTH,
-      );
-    } else if (projection === "phone" && event.type === "approval_required") {
-      parseAidenRemotePhoneRunApproval(event.payload);
-    } else if (
-      projection === "phone" &&
-      event.type === "snapshot" &&
-      Array.isArray(event.payload.approvals)
-    ) {
-      // A gap snapshot repeats each waiting approval as the phone would have read it.
-      event.payload.approvals.forEach((approval) => parseAidenRemotePhoneRunApproval(approval));
-    } else if (projection === "phone" && event.type === "question_required") {
-      const payload = event.payload;
-      assertExactKeys(
-        payload,
-        ["promptId", "questions", "toolCallId", "expiresAt"],
-        "Phone run question",
-      );
-      assertBoundedString(payload, "promptId", AIDEN_REMOTE_MAX_IDENTIFIER_LENGTH);
-      assertBoundedString(payload, "toolCallId", 128);
-      if (!parseAskUserQuestions(payload.questions))
-        throw new Error("Phone run question questions are invalid.");
-      if (payload.expiresAt !== undefined)
-        parseStrictRfc3339(requiredString(payload, "expiresAt"), "Question expiry");
-    } else if (event.type !== "snapshot") {
-      // Content events reuse the `/streams` envelope and validation unchanged.
-      parseAidenRemoteStreamEvent(entry);
-    }
-  });
-  if (!runEnded) throw new Error("A run stream fixture ends with run.ended.");
+  const chatId = boundedText(
+    value.chatId,
+    "Current run prompt chatId",
+    AIDEN_REMOTE_MAX_IDENTIFIER_LENGTH,
+  );
+  const runId =
+    value.runId === null
+      ? null
+      : boundedText(value.runId, "Current run prompt runId", AIDEN_REMOTE_MAX_IDENTIFIER_LENGTH);
+  const state =
+    value.state === null
+      ? null
+      : enumMember(value.state, AIDEN_REMOTE_RUN_STATES, "Current run prompt state");
+  if ((runId === null) !== (state === null)) {
+    throw new Error("Current run prompt runId and state must both be null or both be present.");
+  }
+  if (!Array.isArray(value.approvals) || !value.approvals.every((item) => isRecord(item))) {
+    throw new Error("Current run prompt approvals must be a list of objects.");
+  }
+  if (!Array.isArray(value.questions) || !value.questions.every((item) => isRecord(item))) {
+    throw new Error("Current run prompt questions must be a list of objects.");
+  }
+  if (runId === null && (value.approvals.length > 0 || value.questions.length > 0)) {
+    throw new Error("Current run prompt without an active run must carry no prompts.");
+  }
+  assertNoForbiddenWireKeys(value, "Current run prompt snapshot");
+  return {
+    protocolVersion: AIDEN_REMOTE_PROTOCOL_VERSION,
+    chatId,
+    runId,
+    state,
+    approvals: value.approvals as Record<string, unknown>[],
+    questions: value.questions as Record<string, unknown>[],
+  };
 }

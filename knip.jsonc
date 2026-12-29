@@ -43,9 +43,9 @@
     "main/services/pi-vcc/vendor/**",
   ],
   // Unused files and unused dependencies are enforced repo-wide.
-  // Dead exports are enforced strictly on newly split/scoped modules (such as
-  // main/services/remote-protocol/**) while legacy directories are exempted
-  // incrementally.
+  // Dead exports are enforced strictly on newly split/scoped runtime modules
+  // (such as main/services/remote-protocol/*.ts) while legacy directories and
+  // the TypeBox/OpenAPI schema catalog are exempted incrementally.
   "ignoreIssues": {
     "main/*.ts": ["exports"],
     "main/handlers/**": ["exports"],
@@ -53,6 +53,10 @@
     "main/windows/**": ["exports"],
     "main/services/*.ts": ["exports"],
     "main/services/!(remote-protocol)/**": ["exports"],
+    "main/services/remote-protocol/ajv.ts": ["exports"],
+    "main/services/remote-protocol/schema-primitives.ts": ["exports"],
+    "main/services/remote-protocol/schemas/**": ["exports"],
+    "main/services/remote-protocol/endpoints/**": ["exports"],
     "renderer/**": ["exports"],
     "packages/cli/src/**": ["exports"],
   },
