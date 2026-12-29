@@ -357,7 +357,11 @@ test("recordedWeightsForRunner keeps pull-request macOS shards on planned weight
     },
   };
   assert.deepEqual(
-    recordedWeightsForRunner(specs, linuxSelection, "linux", fallbackRecorded),
+    specsForRunner(["a.spec.ts", ...specs, "extra.live.spec.ts"], linuxSelection, "linux"),
+    specs,
+  );
+  assert.deepEqual(
+    recordedWeightsForRunner(specs, linuxSelection, "linux", fallbackRecorded, { strict: true }),
     linuxSelection.linuxE2E.weights,
   );
   assert.deepEqual(
@@ -368,5 +372,19 @@ test("recordedWeightsForRunner keeps pull-request macOS shards on planned weight
       fallbackRecorded,
     ),
     fallbackRecorded,
+  );
+  assert.throws(
+    () =>
+      recordedWeightsForRunner(
+        ["assistant-scheduled-profile.spec.ts"],
+        {
+          ...linuxSelection,
+          linuxE2E: { ...linuxSelection.linuxE2E, run: true },
+        },
+        "linux",
+        fallbackRecorded,
+        { strict: true },
+      ),
+    /Linux E2E shard plan\/weights mismatch/u,
   );
 });

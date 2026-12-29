@@ -1827,7 +1827,7 @@ export function planLinuxE2E({
   if (!Number.isInteger(maxShards) || maxShards < 1) {
     throw new Error("Invalid Linux E2E shard count");
   }
-  const specs = Array.isArray(e2e?.specs) ? [...e2e.specs] : [];
+  const specs = deterministicSpecs(Array.isArray(e2e?.specs) ? e2e.specs : []);
   const scope = e2e?.mode === "related" ? "related" : "all";
   if (specs.length === 0) {
     return { run: true, scope, shards: [1], specs: [], weights: {} };

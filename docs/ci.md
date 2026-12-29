@@ -333,7 +333,11 @@ Accessibility` in `assistant-scheduled-profile.spec.ts`) that the PR
   in `linux-e2e` (`1..8` runners from `needs.changes.outputs.linux-e2e-shards`,
   targeting `550s` net per shard using recorded Linux timings so scoped PRs run
   on 1–3 runners while full PRs and `main` fan out up to 8 shards), beside the
-  packaging job rather than after it. `jobs.changes` uses a blobless full-history
+  packaging job rather than after it. Both full and scoped `linux-e2e` runs
+  execute the exact hosted runnable spec list and snapshotted Linux weights
+  recorded in `ci-test-selection.json` (`selection.linuxE2E`), failing closed if
+  a runner's resolved spec list or weights ever diverge from the `changes` plan.
+  `jobs.changes` uses a blobless full-history
   checkout (`fetch-depth: 0` with `filter: blob:none`) to speed up diff routing
   and shard planning, and each `linux-e2e` shard installs only its runtime X11 /
   keyring dependencies (`xvfb`, `gnome-keyring`, `dbus-x11`) with slim APT index
