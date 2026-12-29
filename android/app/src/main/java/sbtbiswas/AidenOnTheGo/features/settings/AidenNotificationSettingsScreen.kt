@@ -1,8 +1,14 @@
 package sbtbiswas.AidenOnTheGo.features.settings
 
+import android.Manifest
+import android.app.Activity
 import android.content.Context
+import android.content.ContextWrapper
 import android.content.Intent
+import android.os.Build
 import android.provider.Settings
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Bolt
 import androidx.compose.material.icons.outlined.CheckCircle
@@ -18,15 +24,15 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
+import androidx.core.app.ActivityCompat
 import androidx.core.app.NotificationManagerCompat
+import androidx.core.content.edit
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
 import sbtbiswas.AidenOnTheGo.R
 import sbtbiswas.AidenOnTheGo.ui.theme.LocalAidenHaptics
-import sbtbiswas.AidenOnTheGo.ui.theme.aidenReadableWidth
 
 /** Device-local notification choices shown on the Notifications settings page. */
 data class AidenNotificationSettingsState(
@@ -103,14 +109,29 @@ fun AidenNotificationSettingsScreen(
     val context = LocalContext.current
     val haptics = LocalAidenHaptics.current
     var notificationsEnabled by remember { mutableStateOf(notificationsEnabled(context)) }
+    var notificationPermissionRequested by remember {
+        mutableStateOf(hasRequestedNotificationPermission(context))
+    }
+    var showNotificationRationale by remember { mutableStateOf(notificationPermissionRationale(context)) }
+    val notificationPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        notificationPermissionRequested = true
+        markNotificationPermissionRequested(context)
+        notificationsEnabled = granted || notificationsEnabled(context)
+        showNotificationRationale = notificationPermissionRationale(context)
+    }
     LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
         notificationsEnabled = notificationsEnabled(context)
+        showNotificationRationale = notificationPermissionRationale(context)
     }
 
     val permission = AidenNotificationSettingsSummary.permission(notificationsEnabled)
     val privacy = AidenNotificationSettingsSummary.lockScreenPrivacy(state.hideSensitiveDetailsOnLockScreen)
     val categories = AidenNotificationSettingsSummary.categories(state)
     val push = AidenNotificationSettingsSummary.pushAlerts(state)
+    val canRequestNotificationPermission = Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+        (!notificationPermissionRequested || showNotificationRationale)
 
     AidenSettingsScaffold(
         title = stringResource(R.string.settings_parity_notifications_title),
@@ -123,8 +144,7 @@ fun AidenNotificationSettingsScreen(
                     stringResource(R.string.settings_parity_notifications_permission_footer)
                 } else {
                     null
-                },
-                modifier = Modifier.aidenReadableWidth()
+                }
             ) {
                 row {
                     AidenSettingsValueRow(
@@ -146,12 +166,32 @@ fun AidenNotificationSettingsScreen(
                 if (permission == AidenNotificationPermissionSummary.OFF) {
                     row {
                         AidenSettingsNavigationRow(
-                            headline = stringResource(R.string.settings_parity_notifications_open_settings),
-                            supporting = stringResource(R.string.settings_parity_notifications_open_settings_supporting),
-                            leadingIcon = Icons.Outlined.Settings,
+                            headline = stringResource(
+                                if (canRequestNotificationPermission) {
+                                    R.string.settings_parity_notifications_turn_on
+                                } else {
+                                    R.string.settings_parity_notifications_open_settings
+                                }
+                            ),
+                            supporting = stringResource(
+                                if (canRequestNotificationPermission) {
+                                    R.string.settings_parity_notifications_turn_on_supporting
+                                } else {
+                                    R.string.settings_parity_notifications_open_settings_supporting
+                                }
+                            ),
+                            leadingIcon = if (canRequestNotificationPermission) {
+                                Icons.Outlined.Notifications
+                            } else {
+                                Icons.Outlined.Settings
+                            },
                             onClick = {
                                 haptics.selection()
-                                openAndroidNotificationSettings(context)
+                                if (canRequestNotificationPermission) {
+                                    notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                                } else {
+                                    openAndroidNotificationSettings(context)
+                                }
                             }
                         )
                     }
@@ -162,8 +202,7 @@ fun AidenNotificationSettingsScreen(
         item(key = "privacy") {
             AidenSettingsGroup(
                 title = stringResource(R.string.settings_parity_notifications_privacy_group),
-                footer = stringResource(R.string.settings_parity_notifications_privacy_footer),
-                modifier = Modifier.aidenReadableWidth()
+                footer = stringResource(R.string.settings_parity_notifications_privacy_footer)
             ) {
                 row {
                     AidenSettingsSwitchRow(
@@ -195,8 +234,7 @@ fun AidenNotificationSettingsScreen(
                     } else {
                         R.string.settings_parity_notifications_alerts_footer
                     }
-                ),
-                modifier = Modifier.aidenReadableWidth()
+                )
             ) {
                 row {
                     AidenSettingsSwitchRow(
@@ -252,8 +290,7 @@ fun AidenNotificationSettingsScreen(
         item(key = "push") {
             AidenSettingsGroup(
                 title = stringResource(R.string.settings_parity_notifications_push_group),
-                footer = stringResource(R.string.settings_parity_notifications_push_footer),
-                modifier = Modifier.aidenReadableWidth()
+                footer = stringResource(R.string.settings_parity_notifications_push_footer)
             ) {
                 when (push) {
                     AidenNotificationPushSummary.UNAVAILABLE -> row(dividerInset = AidenSettingsDefaults.DividerInset) {
@@ -288,11 +325,37 @@ fun AidenNotificationSettingsScreen(
     }
 }
 
+private const val NOTIFICATION_PERMISSION_PREFS = "aiden_notification_permission"
+private const val NOTIFICATION_PERMISSION_REQUESTED = "requested"
+
 private fun notificationsEnabled(context: Context): Boolean =
     NotificationManagerCompat.from(context).areNotificationsEnabled()
+
+private fun notificationPermissionRationale(context: Context): Boolean {
+    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return false
+    return context.findNotificationActivity()?.let {
+        ActivityCompat.shouldShowRequestPermissionRationale(it, Manifest.permission.POST_NOTIFICATIONS)
+    } ?: false
+}
+
+private fun hasRequestedNotificationPermission(context: Context): Boolean =
+    context.getSharedPreferences(NOTIFICATION_PERMISSION_PREFS, Context.MODE_PRIVATE)
+        .getBoolean(NOTIFICATION_PERMISSION_REQUESTED, false)
+
+private fun markNotificationPermissionRequested(context: Context) {
+    context.getSharedPreferences(NOTIFICATION_PERMISSION_PREFS, Context.MODE_PRIVATE).edit {
+        putBoolean(NOTIFICATION_PERMISSION_REQUESTED, true)
+    }
+}
+
+private fun Context.findNotificationActivity(): Activity? =
+    generateSequence(this) { (it as? ContextWrapper)?.baseContext }
+        .filterIsInstance<Activity>()
+        .firstOrNull()
 
 private fun openAndroidNotificationSettings(context: Context) {
     val intent = Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
         .putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
+        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
     runCatching { context.startActivity(intent) }
 }

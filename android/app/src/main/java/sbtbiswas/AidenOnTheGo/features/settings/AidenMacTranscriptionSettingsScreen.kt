@@ -1,6 +1,7 @@
 package sbtbiswas.AidenOnTheGo.features.settings
 
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -13,11 +14,13 @@ import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.outlined.Download
 import androidx.compose.material.icons.outlined.GraphicEq
 import androidx.compose.material.icons.outlined.Refresh
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.ripple
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -30,13 +33,15 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import sbtbiswas.AidenOnTheGo.R
-import sbtbiswas.AidenOnTheGo.config.AidenVoiceInputMode
 import sbtbiswas.AidenOnTheGo.config.AidenVoiceInputStore
 import sbtbiswas.AidenOnTheGo.features.remote.AidenConnectionState
 import sbtbiswas.AidenOnTheGo.features.remote.AidenRemoteCoordinator
@@ -51,7 +56,6 @@ import sbtbiswas.AidenOnTheGo.ui.theme.AidenButtonDefaults
 import sbtbiswas.AidenOnTheGo.ui.theme.AidenShape
 import sbtbiswas.AidenOnTheGo.ui.theme.AidenTheme
 import sbtbiswas.AidenOnTheGo.ui.theme.LocalAidenHaptics
-import sbtbiswas.AidenOnTheGo.ui.theme.aidenReadableWidth
 
 /**
  * Optional speech-transcription capability for hosts that advertise it. Existing hosts serve
@@ -116,16 +120,16 @@ private sealed interface AidenMacSpeechLoadResult {
 }
 
 /**
- * Settings → Computer Transcription: the paired computer's speech engine and models, plus the
- * phone's on-device vs computer transcription preference.
+ * Settings → Computer Transcription: the paired computer's speech engine, models, and
+ * privacy note. Input mode lives on the Voice settings page so the choice has one home.
  */
+@Suppress("UNUSED_PARAMETER")
 @Composable
 fun AidenMacTranscriptionSettingsScreen(
     voiceInputStore: AidenVoiceInputStore,
     coordinator: AidenRemoteCoordinator,
     onNavigateBack: () -> Unit
 ) {
-    val mode by voiceInputStore.mode.collectAsStateWithLifecycle()
     val client by coordinator.client.collectAsStateWithLifecycle()
     val serverInfo by coordinator.serverInfo.collectAsStateWithLifecycle()
     val connectionState by coordinator.connectionState.collectAsStateWithLifecycle()
@@ -140,18 +144,18 @@ fun AidenMacTranscriptionSettingsScreen(
     val hasCapability = remember(installation, serverInfo) { supportsMacTranscription(installation, serverInfo) }
     val haptics = LocalAidenHaptics.current
 
-    var speechStatus by remember { mutableStateOf<AidenSpeechStatus?>(null) }
-    var isLoading by remember { mutableStateOf(false) }
-    var hostUnsupported by remember { mutableStateOf(false) }
-    var error by remember { mutableStateOf<AidenMacTranscriptionError?>(null) }
-    var actionInFlight by remember { mutableStateOf(false) }
-    var reloadToken by remember { mutableIntStateOf(0) }
+    var speechStatus by remember(instanceId) { mutableStateOf<AidenSpeechStatus?>(null) }
+    var isLoading by remember(instanceId) { mutableStateOf(false) }
+    var hostUnsupported by remember(instanceId) { mutableStateOf(false) }
+    var error by remember(instanceId) { mutableStateOf<AidenMacTranscriptionError?>(null) }
+    var actionInFlight by remember(instanceId) { mutableStateOf(false) }
+    var reloadToken by remember(instanceId) { mutableIntStateOf(0) }
     val scope = rememberCoroutineScope()
 
-    LaunchedEffect(client, instanceId, connected, reloadToken) {
+    LaunchedEffect(client, instanceId, connected, hasCapability, reloadToken) {
         val activeClient = client
         val activeInstance = instanceId
-        if (activeClient == null || activeInstance == null || !connected) {
+        if (activeClient == null || activeInstance == null || !connected || !hasCapability) {
             speechStatus = null
             isLoading = false
             hostUnsupported = false
@@ -176,16 +180,17 @@ fun AidenMacTranscriptionSettingsScreen(
         if (coordinator.holdsReadAuthority(activeClient, activeInstance)) isLoading = false
     }
 
-    val downloadKey = speechStatus?.models.orEmpty().mapNotNull { model ->
-        val download = model.download
-        if (download?.status == "downloading") "${model.id}:${download.percentage}" else null
-    }.joinToString(",")
-    LaunchedEffect(downloadKey, client, instanceId) {
+    val hasActiveDownload = speechStatus?.models.orEmpty().any { it.download?.status == "downloading" }
+    LaunchedEffect(hasActiveDownload, client, instanceId) {
         val activeClient = client
         val activeInstance = instanceId
-        if (downloadKey.isEmpty() || activeClient == null || activeInstance == null) return@LaunchedEffect
-        delay(1_000)
-        if (coordinator.holdsReadAuthority(activeClient, activeInstance)) reloadToken += 1
+        if (!hasActiveDownload || activeClient == null || activeInstance == null) return@LaunchedEffect
+        while (isActive && hasActiveDownload) {
+            delay(1_000)
+            if (coordinator.holdsReadAuthority(activeClient, activeInstance)) {
+                reloadToken += 1
+            }
+        }
     }
 
     fun runAction(block: suspend (AidenRemoteClient) -> AidenSpeechStatus) {
@@ -236,26 +241,16 @@ fun AidenMacTranscriptionSettingsScreen(
             }
         )
     }
+    val loadingLabel = stringResource(R.string.settings_parity_mac_transcription_loading)
 
     AidenSettingsScaffold(
         title = stringResource(R.string.settings_parity_mac_transcription_title),
         onNavigateBack = onNavigateBack
     ) {
-        item(key = "mode") {
-            AidenVoiceInputModeChoices(
-                selected = mode,
-                onSelect = { next ->
-                    haptics.selection()
-                    voiceInputStore.updateMode(next)
-                    if (next == AidenVoiceInputMode.PAIRED_MAC) reloadToken += 1
-                }
-            )
-        }
         item(key = "mac") {
             AidenSettingsGroup(
                 title = stringResource(R.string.settings_parity_mac_transcription_group),
-                footer = stringResource(R.string.settings_parity_mac_transcription_privacy_footer),
-                modifier = Modifier.aidenReadableWidth()
+                footer = stringResource(R.string.settings_parity_mac_transcription_privacy_footer)
             ) {
                 row {
                     AidenSettingsValueRow(
@@ -326,8 +321,15 @@ fun AidenMacTranscriptionSettingsScreen(
                                 }
                             }
                         } else if (isLoading || error == null) {
-                            row(dividerInset = AidenSettingsDefaults.DividerInset) {
-                                AidenSettingsMessageRow(stringResource(R.string.settings_parity_mac_transcription_loading))
+                            repeat(2) {
+                                row(dividerInset = AidenSettingsDefaults.DividerInset) {
+                                    AidenSettingsSkeletonRow(
+                                        leading = false,
+                                        modifier = Modifier.semantics(mergeDescendants = true) {
+                                            contentDescription = loadingLabel
+                                        }
+                                    )
+                                }
                             }
                         }
                     }
@@ -336,18 +338,24 @@ fun AidenMacTranscriptionSettingsScreen(
         }
         if (errorText != null) {
             item(key = "error") {
-                AidenSettingsGroup(title = null, modifier = Modifier.aidenReadableWidth()) {
+                AidenSettingsGroup(title = null) {
                     row(dividerInset = AidenSettingsDefaults.DividerInset) {
                         AidenMacTranscriptionErrorText(errorText)
                     }
                     row(dividerInset = AidenSettingsDefaults.DividerInset) {
+                        val interactionSource = remember { MutableInteractionSource() }
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .heightIn(min = 56.dp)
-                                .clickable(role = Role.Button) {
+                                .aidenSettingsFocusRing(interactionSource)
+                                .clickable(
+                                    interactionSource = interactionSource,
+                                    indication = ripple(),
+                                    role = Role.Button
+                                ) {
                                     haptics.selection()
                                     error = null
                                     reloadToken += 1
@@ -423,6 +431,7 @@ private fun AidenMacSpeechModelRow(
     onCancel: () -> Unit
 ) {
     val palette = AidenTheme.palette
+    val buttonColors = ButtonDefaults.textButtonColors(contentColor = palette.accentText)
     val download = model.download?.takeIf { it.status == "downloading" }
     AidenSettingsListItem(
         headline = model.name,
@@ -462,7 +471,8 @@ private fun AidenMacSpeechModelRow(
                     onClick = onCancel,
                     enabled = enabled,
                     shape = AidenShape.Button,
-                    contentPadding = AidenButtonDefaults.TextContentPadding
+                    contentPadding = AidenButtonDefaults.TextContentPadding,
+                    colors = buttonColors
                 ) {
                     Text(stringResource(R.string.action_cancel))
                 }
@@ -473,20 +483,21 @@ private fun AidenMacSpeechModelRow(
                     Icon(
                         imageVector = Icons.Default.Check,
                         contentDescription = null,
-                        tint = palette.accent,
+                        tint = palette.accentText,
                         modifier = Modifier.size(18.dp)
                     )
                     Text(
                         text = stringResource(R.string.settings_parity_mac_transcription_selected),
                         style = MaterialTheme.typography.labelLarge,
-                        color = palette.accent
+                        color = palette.accentText
                     )
                 }
                 model.installed -> TextButton(
                     onClick = onSelect,
                     enabled = enabled,
                     shape = AidenShape.Button,
-                    contentPadding = AidenButtonDefaults.TextContentPadding
+                    contentPadding = AidenButtonDefaults.TextContentPadding,
+                    colors = buttonColors
                 ) {
                     Text(stringResource(R.string.settings_parity_mac_transcription_use))
                 }
@@ -494,7 +505,8 @@ private fun AidenMacSpeechModelRow(
                     onClick = onDownload,
                     enabled = enabled,
                     shape = AidenShape.Button,
-                    contentPadding = AidenButtonDefaults.TextContentPadding
+                    contentPadding = AidenButtonDefaults.TextContentPadding,
+                    colors = buttonColors
                 ) {
                     Icon(
                         imageVector = Icons.Outlined.Download,

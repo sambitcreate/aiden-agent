@@ -1,6 +1,9 @@
 package sbtbiswas.AidenOnTheGo.features.settings
 
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -41,8 +44,11 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.material3.ripple
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.ReadOnlyComposable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -64,6 +70,7 @@ import sbtbiswas.AidenOnTheGo.ui.theme.AidenSectionLabel
 import sbtbiswas.AidenOnTheGo.ui.theme.AidenSkeletonBlock
 import sbtbiswas.AidenOnTheGo.ui.theme.AidenSkeletonListRow
 import sbtbiswas.AidenOnTheGo.ui.theme.AidenTheme
+import sbtbiswas.AidenOnTheGo.ui.theme.aidenReadableWidth
 import sbtbiswas.AidenOnTheGo.ui.theme.aidenSwitchColors
 
 /** Test tag of every Settings-style page's scrolling list. */
@@ -180,7 +187,7 @@ fun AidenSettingsGroup(
 ) {
     val palette = AidenTheme.palette
     val scope = AidenSettingsGroupScope().apply(rows)
-    Column(modifier = modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+    Column(modifier = modifier.aidenReadableWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         if (title != null) {
             AidenSectionLabel(
                 text = title,
@@ -264,6 +271,20 @@ internal fun AidenSettingsListItem(
 internal fun leadingIcon(icon: ImageVector?): (@Composable () -> Unit)? =
     icon?.let { { Icon(it, contentDescription = null) } }
 
+/** Draws the shared keyboard focus ring around an interactive settings row. */
+@Composable
+internal fun Modifier.aidenSettingsFocusRing(interactionSource: MutableInteractionSource): Modifier {
+    val palette = AidenTheme.palette
+    val focused by interactionSource.collectIsFocusedAsState()
+    return then(
+        if (focused) {
+            Modifier.border(2.dp, palette.focusRing, MaterialTheme.shapes.medium)
+        } else {
+            Modifier
+        }
+    )
+}
+
 /** A row that opens another page. The whole row is the target; a chevron marks the push. */
 @Composable
 fun AidenSettingsNavigationRow(
@@ -276,10 +297,17 @@ fun AidenSettingsNavigationRow(
     value: String? = null
 ) {
     val loadingLabel = stringResource(R.string.settings_loading)
+    val interactionSource = remember { MutableInteractionSource() }
     AidenSettingsListItem(
         headline = headline,
         modifier = modifier
-            .clickable(role = Role.Button, onClick = onClick)
+            .aidenSettingsFocusRing(interactionSource)
+            .clickable(
+                interactionSource = interactionSource,
+                indication = ripple(),
+                role = Role.Button,
+                onClick = onClick
+            )
             .semantics { if (supportingLoading) stateDescription = loadingLabel },
         supporting = aidenSettingsSupporting(supporting, supportingLoading),
         leading = leadingIcon(leadingIcon),
@@ -308,10 +336,20 @@ fun AidenSettingsSwitchRow(
     enabled: Boolean = true
 ) {
     val loadingLabel = stringResource(R.string.settings_loading)
+    val interactionSource = remember { MutableInteractionSource() }
     val rowModifier = if (checked == null) {
         modifier.semantics(mergeDescendants = true) { stateDescription = loadingLabel }
     } else {
-        modifier.toggleable(value = checked, enabled = enabled, role = Role.Switch, onValueChange = onCheckedChange)
+        modifier
+            .aidenSettingsFocusRing(interactionSource)
+            .toggleable(
+                value = checked,
+                enabled = enabled,
+                role = Role.Switch,
+                interactionSource = interactionSource,
+                indication = ripple(),
+                onValueChange = onCheckedChange
+            )
     }
     AidenSettingsListItem(
         headline = headline,
@@ -342,10 +380,22 @@ fun AidenSettingsValueRow(
     trailing: (@Composable () -> Unit)? = null
 ) {
     val loadingLabel = stringResource(R.string.settings_loading)
+    val interactionSource = remember { MutableInteractionSource() }
+    val rowModifier = if (onClick != null) {
+        modifier
+            .aidenSettingsFocusRing(interactionSource)
+            .clickable(
+                interactionSource = interactionSource,
+                indication = ripple(),
+                role = Role.Button,
+                onClick = onClick
+            )
+    } else {
+        modifier
+    }
     AidenSettingsListItem(
         headline = headline,
-        modifier = modifier
-            .then(if (onClick != null) Modifier.clickable(role = Role.Button, onClick = onClick) else Modifier)
+        modifier = rowModifier
             .semantics(mergeDescendants = onClick == null) { if (supportingLoading) stateDescription = loadingLabel },
         supporting = aidenSettingsSupporting(supporting, supportingLoading),
         leading = leadingIcon(leadingIcon),
@@ -355,7 +405,7 @@ fun AidenSettingsValueRow(
 
 /**
  * One choice of a radio group. The whole row selects; the radio control carries the state
- * and the row has no border or outline, only the list's pressed and focus states.
+ * and a focus ring appears only while keyboard navigation is on the row.
  */
 @Composable
 fun AidenSettingsRadioRow(
@@ -367,10 +417,19 @@ fun AidenSettingsRadioRow(
     enabled: Boolean = true
 ) {
     val palette = AidenTheme.palette
+    val interactionSource = remember { MutableInteractionSource() }
     AidenSettingsListItem(
         headline = headline,
         modifier = modifier
-            .selectable(selected = selected, enabled = enabled, role = Role.RadioButton, onClick = onClick),
+            .aidenSettingsFocusRing(interactionSource)
+            .selectable(
+                selected = selected,
+                enabled = enabled,
+                role = Role.RadioButton,
+                interactionSource = interactionSource,
+                indication = ripple(),
+                onClick = onClick
+            ),
         supporting = supporting?.let { { Text(it) } },
         leading = {
             RadioButton(
@@ -387,8 +446,12 @@ fun AidenSettingsRadioRow(
 
 /** First-load placeholder rows for a group whose content has never been fetched. */
 @Composable
-fun AidenSettingsSkeletonRow(leading: Boolean = true, supporting: Boolean = true) {
-    AidenSkeletonListRow(leading = leading, supporting = supporting)
+fun AidenSettingsSkeletonRow(
+    modifier: Modifier = Modifier,
+    leading: Boolean = true,
+    supporting: Boolean = true
+) {
+    AidenSkeletonListRow(modifier = modifier, leading = leading, supporting = supporting)
 }
 
 /** A quiet explanatory row inside a group, for empty and unavailable states. */

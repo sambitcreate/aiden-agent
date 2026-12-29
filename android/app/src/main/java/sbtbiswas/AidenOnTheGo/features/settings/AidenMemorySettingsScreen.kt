@@ -1,6 +1,7 @@
 package sbtbiswas.AidenOnTheGo.features.settings
 
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -15,6 +16,7 @@ import androidx.compose.material.icons.outlined.SdStorage
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.material3.ripple
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -47,7 +49,6 @@ import sbtbiswas.AidenOnTheGo.protocol.AidenRemoteErrorCode
 import sbtbiswas.AidenOnTheGo.ui.theme.AidenSkeletonBlock
 import sbtbiswas.AidenOnTheGo.ui.theme.AidenTheme
 import sbtbiswas.AidenOnTheGo.ui.theme.LocalAidenHaptics
-import sbtbiswas.AidenOnTheGo.ui.theme.aidenReadableWidth
 import sbtbiswas.AidenOnTheGo.ui.theme.aidenReduceMotion
 
 /** The memory switch's route on the paired computer. */
@@ -93,7 +94,10 @@ data class AidenMemorySettingsUiState(
  * it; only the computer's refusal puts the switch back. A `revision_conflict` asks the computer
  * what it holds rather than overwriting a change made elsewhere.
  */
-class AidenMemorySettingsController(saveScope: CoroutineScope? = null) {
+class AidenMemorySettingsController(
+    saveScope: CoroutineScope? = null,
+    private val onSaved: ((AidenMemorySettings) -> Unit)? = null
+) {
     private val ownsScope = saveScope == null
     private val scope = saveScope ?: CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 
@@ -222,6 +226,7 @@ class AidenMemorySettingsController(saveScope: CoroutineScope? = null) {
                 return
             }
             _state.update { it.copy(settings = saved, pendingEnabled = null, failure = null) }
+            onSaved?.invoke(saved)
         } catch (cancelled: CancellationException) {
             if (computer == computerGeneration && writes == writeGeneration) {
                 _state.update { it.copy(settings = current, pendingEnabled = null) }
@@ -237,6 +242,9 @@ class AidenMemorySettingsController(saveScope: CoroutineScope? = null) {
                 val fresh = try {
                     transport.memorySettings()
                 } catch (cancelled: CancellationException) {
+                    if (computer == computerGeneration && writes == writeGeneration) {
+                        _state.update { it.copy(settings = current, pendingEnabled = null) }
+                    }
                     throw cancelled
                 } catch (_: Exception) {
                     null
@@ -246,10 +254,13 @@ class AidenMemorySettingsController(saveScope: CoroutineScope? = null) {
                     _state.update { it.copy(settings = current, pendingEnabled = null) }
                     return
                 }
-                _state.update { state ->
-                    if (fresh != null) {
+                if (fresh != null) {
+                    _state.update { state ->
                         state.copy(settings = fresh, pendingEnabled = null, failure = null)
-                    } else {
+                    }
+                    onSaved?.invoke(fresh)
+                } else {
+                    _state.update { state ->
                         state.copy(settings = current, pendingEnabled = null, failure = AidenMemorySettingsFailure.CONFLICT)
                     }
                 }
@@ -359,8 +370,7 @@ fun AidenMemorySettingsScreen(
         item(key = "memory") {
             AidenSettingsGroup(
                 title = stringResource(R.string.settings_parity_memory_group),
-                footer = stringResource(R.string.settings_parity_memory_footer),
-                modifier = Modifier.aidenReadableWidth()
+                footer = stringResource(R.string.settings_parity_memory_footer)
             ) {
                 when {
                     state.isOn != null -> row {
@@ -383,7 +393,7 @@ fun AidenMemorySettingsScreen(
         }
         if (failureText != null) {
             item(key = "error") {
-                AidenSettingsGroup(title = null, modifier = Modifier.aidenReadableWidth()) {
+                AidenSettingsGroup(title = null) {
                     row(dividerInset = 16.dp) {
                         Text(
                             text = failureText,
@@ -396,13 +406,19 @@ fun AidenMemorySettingsScreen(
                         )
                     }
                     row(dividerInset = 16.dp) {
+                        val interactionSource = remember { MutableInteractionSource() }
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .heightIn(min = 56.dp)
-                                .clickable(role = Role.Button) {
+                                .aidenSettingsFocusRing(interactionSource)
+                                .clickable(
+                                    interactionSource = interactionSource,
+                                    indication = ripple(),
+                                    role = Role.Button
+                                ) {
                                     haptics.selection()
                                     onRetry()
                                 }

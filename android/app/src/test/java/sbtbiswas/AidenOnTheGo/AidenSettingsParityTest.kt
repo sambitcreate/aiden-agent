@@ -180,6 +180,52 @@ class AidenSettingsParityTest {
     }
 
     @Test
+    fun memoryConflictRereadCancellationClearsSaving() = runTest {
+        val initial = AidenMemorySettings(enabled = true, revision = "r1")
+        val rereadStarted = CompletableDeferred<Unit>()
+        val rereadGate = CompletableDeferred<Unit>()
+        var reads = 0
+        val transport = object : AidenMemorySettingsTransport {
+            override suspend fun memorySettings(): AidenMemorySettings {
+                reads += 1
+                if (reads == 1) return initial
+                rereadStarted.complete(Unit)
+                rereadGate.await()
+                return initial
+            }
+
+            override suspend fun updateMemorySettings(revision: String, enabled: Boolean): AidenMemorySettings =
+                throw serverError(409, AidenRemoteErrorCode.REVISION_CONFLICT)
+        }
+        val controller = AidenMemorySettingsController(backgroundScope)
+        controller.load("mac-a", transport)
+        val save = controller.setEnabled(false, transport)
+        assertNotNull(save)
+        rereadStarted.await()
+        assertTrue(controller.state.value.isSaving)
+
+        save!!.cancel()
+        save.join()
+
+        assertFalse(controller.state.value.isSaving)
+        assertNull(controller.state.value.pendingEnabled)
+        assertEquals(true, controller.state.value.isOn)
+        assertEquals(initial, controller.state.value.settings)
+    }
+
+    @Test
+    fun memorySaveNotifiesOnSavedWithConfirmedSetting() = runTest {
+        val transport = FakeMemoryTransport(AidenMemorySettings(enabled = true, revision = "r1"))
+        val saved = mutableListOf<AidenMemorySettings>()
+        val controller = AidenMemorySettingsController(backgroundScope, onSaved = { saved += it })
+        controller.load("mac-a", transport)
+
+        controller.setEnabled(false, transport)?.join()
+
+        assertEquals(listOf(AidenMemorySettings(enabled = false, revision = "r2")), saved)
+    }
+
+    @Test
     fun memoryConflictRereadFailureRollsBackAndReportsConflict() = runTest {
         val transport = FakeMemoryTransport(AidenMemorySettings(enabled = true, revision = "r1"))
         val controller = AidenMemorySettingsController(backgroundScope)

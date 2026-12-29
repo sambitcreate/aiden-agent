@@ -8,6 +8,8 @@
     <string name="settings_parity_notifications_allow">Allow notifications</string>
     <string name="settings_parity_notifications_status_on">On</string>
     <string name="settings_parity_notifications_status_off">Off</string>
+    <string name="settings_parity_notifications_turn_on">Turn on notifications</string>
+    <string name="settings_parity_notifications_turn_on_supporting">Allow Aiden On The Go to alert you about chats on this phone.</string>
     <string name="settings_parity_notifications_open_settings">Open Android notification settings</string>
     <string name="settings_parity_notifications_open_settings_supporting">Turn on notifications for Aiden On The Go in Android settings.</string>
     <string name="settings_parity_notifications_permission_footer">Aiden can\'t alert you about chats until notifications are on for this app.</string>
