@@ -1015,13 +1015,8 @@ struct FileWatcherAdapter {
 
 impl FileWatcherDeps for FileWatcherAdapter {
     fn set(&self, chat_id: &str, root: &Path, paths: Vec<String>) -> BoxFuture<'static, ()> {
-        let watcher = Arc::clone(&self.watcher);
-        let chat = chat_id.to_owned();
-        let root_buf = root.to_path_buf();
-        Box::pin(async move {
-            let refs: Vec<&str> = paths.iter().map(String::as_str).collect();
-            watcher.set(&chat, &root_buf, &refs).await;
-        })
+        let refs: Vec<&str> = paths.iter().map(String::as_str).collect();
+        Box::pin(self.watcher.set(chat_id, root, &refs))
     }
 
     fn clear(&self, chat_id: &str) {

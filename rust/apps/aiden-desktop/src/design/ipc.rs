@@ -1819,20 +1819,17 @@ impl DesignCanvasIpc for DesktopDesignCanvasIpc {
     }
 
     fn watch_files(&mut self, chat_id: &str, paths: &[String]) {
-        let runtime = Arc::clone(&self.runtime);
-        let chat = chat_id.to_owned();
+        // Both take their turn here: as tasks of their own an older set could run last and stay.
+        if paths.is_empty() {
+            self.runtime.file_watcher.clear(chat_id);
+            return;
+        }
         let ws = self.workspace_for_chat(chat_id);
-        let owned_paths: Vec<String> = paths.to_vec();
-        self.runtime.spawn(async move {
-            if owned_paths.is_empty() {
-                runtime.file_watcher.clear(&chat);
-                return;
-            }
-            if let Some(root) = runtime.workspace_record(&ws).and_then(|w| w.folder_path) {
-                let refs: Vec<&str> = owned_paths.iter().map(String::as_str).collect();
-                runtime.file_watcher.set(&chat, &root, &refs).await;
-            }
-        });
+        if let Some(root) = self.runtime.workspace_record(&ws).and_then(|w| w.folder_path) {
+            let refs: Vec<&str> = paths.iter().map(String::as_str).collect();
+            let opening = self.runtime.file_watcher.set(chat_id, &root, &refs);
+            self.runtime.spawn(opening);
+        }
     }
 
     fn pick_file(&mut self, chat_id: &str, kind: &str) -> PickFileReply {

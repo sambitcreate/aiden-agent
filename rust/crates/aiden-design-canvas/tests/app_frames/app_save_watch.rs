@@ -644,6 +644,25 @@ async fn elapsed_ms_measured_from_first_burst_event() {
     assert_eq!(h.saved.lock().unwrap()[0].elapsed_ms, 500);
 }
 
+/// The page shows a save at once, the system may tell of it later: the dot looks back to the save itself.
+#[tokio::test]
+async fn elapsed_ms_reaches_back_to_a_save_that_was_told_late() {
+    let h = WatchHarness::new("darwin");
+    h.watcher.sync("ws-1", &[app_status("web", DesignAppPhase::Running, 1, "vite")]).await;
+    let wh = h.open_handles()[0].clone();
+    let page = h.ws.path().join("web/src/App.tsx");
+    fs::write(&page, "saved").unwrap();
+    // A copied or restored file keeps an old modification time.
+    let old = std::time::SystemTime::now() - std::time::Duration::from_secs(3_600);
+    fs::File::options().write(true).open(&page).unwrap().set_modified(old).unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(600));
+
+    wh.fire("change", Some("src/App.tsx"));
+    h.sched.advance(300);
+    let elapsed = h.saved.lock().unwrap()[0].elapsed_ms;
+    assert!((900..2_300).contains(&elapsed), "{elapsed} ms");
+}
+
 /// ts: the watch opens on running, re-opens on a new run, and closes on crashed, stopped, forgetWorkspace and closeAll, with no watcher left
 #[tokio::test]
 async fn watch_lifecycle_open_reopen_and_close_paths() {

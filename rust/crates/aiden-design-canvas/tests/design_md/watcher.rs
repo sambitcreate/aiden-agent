@@ -23,6 +23,8 @@ use tokio::sync::{Notify, oneshot};
 
 #[path = "watcher/closing.rs"]
 mod closing;
+#[path = "watcher/opening.rs"]
+mod opening;
 
 #[derive(Clone, Default)]
 struct MockClock {

@@ -1230,3 +1230,98 @@ async fn watching_other_pages_does_not_wait_for_an_event_of_the_old_watch() {
     assert!(updates.lock().unwrap().is_empty(), "the old watch's late event must not be reported");
     watcher.clear_all();
 }
+
+/// The listeners a backend was given, with whether their watch is still open.
+type Listeners = Arc<Mutex<Vec<(WatchListener, Arc<AtomicBool>)>>>;
+
+struct OpenUntilClosed(Arc<AtomicBool>);
+
+impl WatchHandle for OpenUntilClosed {
+    fn close(&self) {
+        self.0.store(false, Ordering::Release);
+    }
+}
+
+/// A watcher whose events the test tells, as an open watch only.
+fn told_watcher() -> (DesignFileWatcher, Listeners, Arc<Mutex<Vec<DesignFilesChanged>>>) {
+    let listeners: Listeners = Arc::default();
+    let updates: Arc<Mutex<Vec<DesignFilesChanged>>> = Arc::default();
+    let (listeners_cb, updates_cb) = (Arc::clone(&listeners), Arc::clone(&updates));
+    let watcher = DesignFileWatcher::new(DesignFileWatcherDeps {
+        on_change: Arc::new(move |update| updates_cb.lock().unwrap().push(update)),
+        allowed: None,
+        watch: Some(Arc::new(move |_folder, _options, listener| {
+            let open = Arc::new(AtomicBool::new(true));
+            listeners_cb.lock().unwrap().push((listener, Arc::clone(&open)));
+            Ok(Arc::new(OpenUntilClosed(open)) as Arc<dyn WatchHandle>)
+        })),
+        debounce_ms: Some(5),
+        own_write_window_ms: None,
+        now: None,
+        wall_now: None,
+        neighbour_lookback_ms: None,
+        noting: None,
+    });
+    (watcher, listeners, updates)
+}
+
+fn tell(listeners: &Listeners, at: usize, name: &str) {
+    let (listener, open) = listeners.lock().unwrap()[at].clone();
+    if open.load(Ordering::Acquire) {
+        listener("change", Some(name));
+    }
+}
+
+/// The system tells of a save some milliseconds later; the canvas may have got a frame in between.
+#[tokio::test]
+async fn a_save_on_its_way_while_the_watched_set_grows_is_reported() {
+    let (_dir, root) = workspace(&[("design/home.html", "1"), ("design/new.html", "1")], true).await;
+    let (watcher, listeners, updates) = told_watcher();
+    watcher.set("chat", &root, &["design/home.html"]).await;
+    watcher.set("chat", &root, &["design/home.html", "design/new.html"]).await;
+    assert_eq!(listeners.lock().unwrap().len(), 1, "the folder keeps its watch");
+    tell(&listeners, 0, "home.html");
+    eventually(|| !updates.lock().unwrap().is_empty()).await;
+    tell(&listeners, 0, "new.html");
+    eventually(|| updates.lock().unwrap().len() == 2).await;
+    let told: Vec<_> = updates.lock().unwrap().iter().flat_map(|update| update.paths.clone()).collect();
+    assert_eq!(told, ["design/home.html", "design/new.html"]);
+
+    watcher.clear("chat");
+    assert!(!listeners.lock().unwrap()[0].1.load(Ordering::Acquire), "a cleared chat closes the watch it kept");
+}
+
+/// A watch may follow the folder it was opened on, so another folder at the same path needs its own.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_folder_put_in_the_place_of_a_watched_one_is_watched() {
+    let (_dir, root) = workspace(&[("design/home.html", "1"), ("other/home.html", "2")], true).await;
+    let (watcher, listeners, _updates) = told_watcher();
+    watcher.set("chat", &root, &["design/home.html"]).await;
+    std::fs::rename(root.join("design"), root.join("before")).unwrap();
+    std::fs::rename(root.join("other"), root.join("design")).unwrap();
+    watcher.set("chat", &root, &["design/home.html"]).await;
+    let open: Vec<_> = listeners.lock().unwrap().iter().map(|(_, open)| open.load(Ordering::Acquire)).collect();
+    assert_eq!(open, [false, true]);
+    watcher.clear_all();
+}
+
+/// The sets run as tasks, whenever a worker gets to them. Which one stays must not depend on that.
+#[tokio::test]
+async fn the_last_set_asked_for_stays_whichever_runs_first() {
+    let (_dir, root) = workspace(&[("a/one.html", "1"), ("b/two.html", "1")], true).await;
+    let (watcher, listeners, updates) = told_watcher();
+    let older = watcher.set("chat", &root, &["a/one.html"]);
+    let newer = watcher.set("chat", &root, &["b/two.html"]);
+    newer.await;
+    older.await;
+    assert_eq!(listeners.lock().unwrap().len(), 1);
+    tell(&listeners, 0, "two.html");
+    eventually(|| !updates.lock().unwrap().is_empty()).await;
+    assert_eq!(updates.lock().unwrap()[0].paths, ["b/two.html"]);
+
+    let late = watcher.set("chat", &root, &["a/one.html"]);
+    watcher.clear("chat");
+    late.await;
+    assert_eq!(listeners.lock().unwrap().len(), 1, "a set asked for before the clear opens nothing");
+}
