@@ -1280,6 +1280,7 @@ async fn a_save_on_its_way_while_the_watched_set_grows_is_reported() {
     watcher.set("chat", &root, &["design/home.html"]).await;
     watcher.set("chat", &root, &["design/home.html", "design/new.html"]).await;
     assert_eq!(listeners.lock().unwrap().len(), 1, "the folder keeps its watch");
+    assert_eq!(watcher.open_pages("chat"), ["design/home.html", "design/new.html"]);
     tell(&listeners, 0, "home.html");
     eventually(|| !updates.lock().unwrap().is_empty()).await;
     tell(&listeners, 0, "new.html");
@@ -1289,6 +1290,7 @@ async fn a_save_on_its_way_while_the_watched_set_grows_is_reported() {
 
     watcher.clear("chat");
     assert!(!listeners.lock().unwrap()[0].1.load(Ordering::Acquire), "a cleared chat closes the watch it kept");
+    assert!(watcher.open_pages("chat").is_empty());
 }
 
 /// A watch may follow the folder it was opened on, so another folder at the same path needs its own.

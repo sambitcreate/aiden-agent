@@ -185,6 +185,14 @@ pub(crate) fn design_md_is_watched(app: &mut AppHarness) {
     });
 }
 
+/// The same for a workspace page on the canvas, for a test that says how soon a save must show.
+pub(crate) fn page_is_watched(app: &mut AppHarness, page: &str) {
+    poll_until(app, 30, "the watch of the page", |a| {
+        let chat = &a.state().design_pane.shell.chat_id;
+        a.state().services.design.file_watcher.open_pages(chat).iter().any(|open| open == page)
+    });
+}
+
 /// One fake-model turn that runs these tool calls.
 pub(crate) fn turn(app: &mut AppHarness, prompt: &str, calls: &[(&str, Value)]) -> ToolScenarioState {
     let calls = calls

@@ -480,6 +480,13 @@ impl DesignFileWatcher {
         self.queue_locked(&mut st, &chat_id, generation, &paths, kind);
     }
 
+    /// The pages of `chat_id` whose folder is open by now: a save from here on is told by the system.
+    pub fn open_pages(&self, chat_id: &str) -> Vec<String> {
+        let st = self.inner.state.lock().unwrap_or_else(|e| e.into_inner());
+        let folders = st.chats.get(chat_id).map(|entry| entry.folders.as_slice()).unwrap_or_default();
+        folders.iter().filter_map(|held| st.routes.get(&held.id)).flat_map(|route| route.paths.clone()).collect()
+    }
+
     /// Stops watching all files for `chat_id` and drops its own-write notes.
     pub fn clear(&self, chat_id: &str) {
         let (handles, timers) = {
