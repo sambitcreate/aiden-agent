@@ -60,9 +60,10 @@ use aiden_bot_runtime::bot_app_adapters::{
 use aiden_bot_runtime::bot_approval_tallies::BotApprovalTallies;
 use aiden_bot_runtime::bot_approvals::{BotApprovals, BotApprovalsOptions, create_bot_approvals};
 use aiden_bot_runtime::bot_browser_service::AidenBrowserBotService;
+use aiden_bot_runtime::bot_compaction::{DurableMemoryConversation, durable_to_memory_entry};
 use aiden_bot_runtime::bot_computer_handoff::BotComputerHandoffOpener;
 use aiden_bot_runtime::bot_execution::{
-    BotExecutionCompactionConfig, BotExecutionPort, BotExecutionService, BotExecutionServiceOptions,
+    BotBeforeCompact, BotExecutionCompactionConfig, BotExecutionPort, BotExecutionService, BotExecutionServiceOptions,
     BotSubagentReplyClocks, bot_execution_runtime, create_bot_execution_service,
 };
 use aiden_bot_runtime::bot_execution_scope::bot_execution_scope;
@@ -79,7 +80,7 @@ use aiden_bot_runtime::bot_session_service::{
 };
 use aiden_bot_runtime::bot_tool_assembly::{BotToolAssembly, BotToolAssemblyPorts, create_bot_tool_assembly};
 use aiden_bot_runtime::durable_harness::{
-    DurableConversation, DurableModelRef, DurableModelRequest, DurablePartialSink, DurableRegistry, DurableSection,
+    DurableModelRef, DurableModelRequest, DurablePartialSink, DurableRegistry, DurableSection,
 };
 use aiden_bot_runtime::error::{BotError, BotSignal};
 use aiden_bot_runtime::harness_host::{BotModelSpec, BotModelStream, BotRuntimeModels, create_bot_runtime_models};
@@ -118,7 +119,7 @@ use aiden_bots::memory::service::BotMemoryAccess;
 use aiden_bots::memory::service::{BotMemoryRuntime, create_bot_memory_service};
 use aiden_bots::memory::store::FileBotMemoryStore;
 use aiden_bots::memory::tool::{BOT_MEMORY_TOOL_NAME, with_bot_memory_ingress_for};
-use aiden_bots::memory::transcript::{MemoryConversation, Message as MemoryMessage};
+use aiden_bots::memory::transcript::{CancelSignal, MemoryConversation};
 use aiden_bots::mutation_gate::BotMutationGate;
 use aiden_bots::open_work::prompt::bot_open_work_prompt_tail;
 use aiden_bots::open_work::service::{BotOpenWorkService, BotOpenWorkServiceOptions};
@@ -1285,31 +1286,21 @@ impl DesktopBotRuntime {
                 ),
             }),
             execution: exec_port,
-            compaction: BotExecutionCompactionConfig::default(),
+            compaction: BotExecutionCompactionConfig::pi(),
             retry: None,
             execution_blocked: Some(execution_blocked(&tool_ctx_slot)),
             provider_error: Some(provider_error(&tool_ctx_slot)),
             on_background_compaction_enter: None,
-            before_compact: Some(Arc::new(move |bot_id, reason, memory_offered, conversation| {
-                let handle = locked(&handles_for_compact).get(&bot_id).cloned();
+            before_compact: Some(Arc::new(move |compaction: BotBeforeCompact| {
+                let handle = locked(&handles_for_compact).get(&compaction.bot_id).cloned();
                 let steering = compaction_for_exec.get();
                 Box::pin(async move {
-                    if let Some(handle) = handle {
-                        let summary = handle.before_compact(&reason, conversation.as_ref()).await;
-                        if summary.is_some() {
-                            return Ok(summary);
-                        }
+                    match (handle, steering) {
+                        // The Bot's PreCompact hooks, then the same steering.
+                        (Some(handle), _) => Ok(handle.before_compact(compaction).await),
+                        (None, Some(steering)) => Ok(steer_compaction(steering, compaction).await),
+                        (None, None) => Ok(None),
                     }
-                    if let Some(steering) = steering {
-                        let summary = tokio::task::spawn_blocking(move || {
-                            run_compaction_steering(&steering, &bot_id, &reason, memory_offered, conversation)
-                        })
-                        .await
-                        .ok()
-                        .flatten();
-                        return Ok(summary);
-                    }
-                    Ok(None)
                 })
             })),
             per_turn_tools: Some(Arc::new(move || {
@@ -1834,23 +1825,49 @@ impl DesktopBotRuntime {
     }
 }
 
-fn run_compaction_steering(
-    steering: &BotCompactionSteering,
-    bot_id: &str,
-    reason: &str,
-    memory_offered: bool,
-    conversation: Option<DurableConversation>,
-) -> Option<String> {
-    let mem_conv: Option<Arc<dyn MemoryConversation>> = conversation.map(|c| {
-        Arc::new(aiden_bot_runtime::bot_compaction::DurableMemoryConversation(c)) as Arc<dyn MemoryConversation>
+/// Saves the person's facts from what a compaction summarizes. A Stop of the turn ends it too.
+async fn steer_compaction(steering: BotCompactionSteering, compaction: BotBeforeCompact) -> Option<String> {
+    let stop = CancelSignal::new();
+    let work = stop.clone();
+    let turn = compaction.signal.clone();
+    let steered = tokio::task::spawn_blocking(move || {
+        let entries: Vec<_> = compaction.entries.iter().map(durable_to_memory_entry).collect();
+        let messages = entries.iter().filter_map(|entry| entry.model.as_ref()).flatten().cloned().collect();
+        let conversation = compaction.conversation.map(DurableMemoryConversation);
+        let steered = BotCompaction {
+            reason: compaction.reason,
+            entries,
+            messages,
+            first_kept: compaction.first_kept.map(|id| id.to_string()),
+            instructions: None,
+        };
+        let offer = BotCompactionOffer {
+            memory_offered: compaction.memory_offered,
+            conversation: conversation.map(|conversation| Arc::new(conversation) as Arc<dyn MemoryConversation>),
+        };
+        let context = CompactionContext { abort_signal: Some(work) };
+        steering(&compaction.bot_id, &steered, &offer, &context).ok().flatten().map(|steered| steered.summary)
     });
-    let entries = mem_conv.as_ref().map(|c| c.entries()).unwrap_or_default();
-    let messages: Vec<MemoryMessage> = entries.iter().filter_map(|e| e.model.as_ref()).flatten().cloned().collect();
-    let compaction =
-        BotCompaction { reason: reason.to_owned(), entries, messages, first_kept: None, instructions: None };
-    let offer = BotCompactionOffer { memory_offered, conversation: mem_conv };
-    let context = CompactionContext::default();
-    steering(bot_id, &compaction, &offer, &context).ok().flatten().map(|s| s.summary)
+    let stopped = async {
+        match turn {
+            Some(turn) => turn.cancelled().await,
+            None => std::future::pending().await,
+        }
+    };
+    // A dropped turn (Stop, Pause, quit) must not leave the memory work running either.
+    let _stop = AbortOnDrop(stop);
+    tokio::select! {
+        steered = steered => steered.ok().flatten(),
+        () = stopped => None,
+    }
+}
+
+struct AbortOnDrop(CancelSignal);
+
+impl Drop for AbortOnDrop {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
 }
 
 /// `bot_memory` writes only this Bot's own memory and `bot_recall` reads only its own conversation:
@@ -1951,17 +1968,9 @@ async fn prepare_bot_turn_runtime_inner(
         rules.bind_hooks(&mut config, &ctx.managed_workspace);
     }
     if let Some(steering) = compaction_steering {
-        config.before_compact = Some(Arc::new(move |bot_id, reason, memory_offered, conversation| {
+        config.before_compact = Some(Arc::new(move |compaction| {
             let steering = steering.clone();
-            Box::pin(async move {
-                let summary = tokio::task::spawn_blocking(move || {
-                    run_compaction_steering(&steering, &bot_id, &reason, memory_offered, conversation)
-                })
-                .await
-                .ok()
-                .flatten();
-                Ok(summary)
-            })
+            Box::pin(async move { Ok(steer_compaction(steering, compaction).await) })
         }));
     }
     offer_memory_and_recall(&mut config, ctx, bot_id);
@@ -2285,7 +2294,7 @@ mod tests {
                 .await
                 .expect("prepare_bot_turn_runtime");
             let handle = locked(&runtime.extension_handles).get(&bot.id).cloned().expect("extension handle");
-            let _ = handle.before_compact("threshold", Some(&conv)).await;
+            let _ = handle.before_compact(BotBeforeCompact::of(&conv, &bot.id, "threshold")).await;
 
             // 3. Background memory review opens the real Bot conversation and admits (no stub error).
             let review_outcome = runtime.services.memory_review.run_now(&bot.id);

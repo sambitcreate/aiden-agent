@@ -2392,6 +2392,7 @@ impl DesktopBotServices {
             })),
             flush_timeout_ms: None,
             now_ms: Some(Arc::new(move || clock_for_compact.now_ms())),
+            flush_only: true,
         });
 
         let memory_for_review: Arc<dyn BotMemoryAccess> = Arc::new(RuntimeMemoryAccess(Arc::clone(&ctx.memory)));
@@ -4259,8 +4260,6 @@ impl BotToolAssemblySources for DesktopBotToolSources {
                 })
             });
             if let Some(candidate) = agent_tools::vision_candidate(
-                bot_id,
-                &self.ctx.sessions,
                 &authority,
                 revalidate,
                 // The call itself records what it used.

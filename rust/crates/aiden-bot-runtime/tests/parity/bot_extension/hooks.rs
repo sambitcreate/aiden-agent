@@ -154,7 +154,7 @@ async fn every_compaction_runs_its_hooks() {
     let hooks =
         FakeHooks::new(|_, _| None, |event, _| matches!(event, HookEvent::PreCompact | HookEvent::SessionStart));
     let mut config = with_runtime_hooks(config, Arc::clone(&hooks), "/bots/bot-1");
-    config.before_compact = Some(Arc::new(|_, _, _, _| Box::pin(async { Ok(Some("Kept.".to_owned())) })));
+    config.before_compact = Some(Arc::new(|_| Box::pin(async { Ok(Some("Kept.".to_owned())) })));
     let (registry, handle) = install_runtime(config).await;
     let long = |text: &str| format!("{text} {}", "Some background. ".repeat(60));
     let models = FauxModels::new((0..6).map(|index| faux_text(&long(&index.to_string()))).collect());
