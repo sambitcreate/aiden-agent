@@ -1961,9 +1961,9 @@ impl DesktopDesignRuntime {
             let notify = Arc::clone(&notify_fn);
             app_servers.on_status(move |snap| {
                 lock_unpoisoned(&errors).sync_status(&snap.workspace_id, &snap.apps);
+                let opening = saves.sync(&snap.workspace_id, &snap.apps);
                 if let Some(runtime) = &runtime {
-                    let (saves, ws, apps) = (saves.clone(), snap.workspace_id.clone(), snap.apps.clone());
-                    runtime.spawn(async move { saves.sync(&ws, &apps).await });
+                    runtime.spawn(opening);
                 }
                 notify(DesignRuntimeNotification::AppsSnapshot(snap));
             })
@@ -1975,9 +1975,9 @@ impl DesktopDesignRuntime {
             let notify = Arc::clone(&notify_fn);
             board_servers.on_status(Arc::new(move |snap: DesignBoardSnapshot| {
                 lock_unpoisoned(&errors).sync_board_status(&snap.workspace_id, &snap.boards);
+                let opening = saves.sync_boards(&snap.workspace_id, &snap.boards);
                 if let Some(runtime) = &runtime {
-                    let (saves, ws, boards) = (saves.clone(), snap.workspace_id.clone(), snap.boards.clone());
-                    runtime.spawn(async move { saves.sync_boards(&ws, &boards).await });
+                    runtime.spawn(opening);
                 }
                 snapshots.sync_board_status(&snap);
                 notify(DesignRuntimeNotification::BoardSnapshot(snap));
@@ -2964,26 +2964,33 @@ impl DesktopDesignRuntime {
         report
     }
 
-    /// Clean shutdown on app quit: drains `DesignCanvasLoader` & views, stops board servers and
-    /// background design jobs, clears native file/DESIGN.md watchers, revokes grants, and closes
-    /// the Studio asset store.
+    /// Clean shutdown on app quit: [`Self::close_canvas`], then [`Self::stop_apps`].
     pub fn shutdown(&self) {
-        self.close_pages();
+        self.close_canvas();
+        self.stop_apps();
+    }
 
-        let loader = Arc::clone(&self.loader);
-        let views = self.views.clone();
-        let boards = self.board_servers.clone();
-        let jobs = Arc::clone(&self.background_jobs);
+    /// Drains `DesignCanvasLoader` and the views, and closes the pages and the Studio asset store.
+    pub fn close_canvas(&self) {
+        self.close_pages();
+        let (loader, views) = (Arc::clone(&self.loader), self.views.clone());
         drop(self.block_on_runtime(async move {
             let drain_opts = FlushViewsOptions { drain_budget_ms: Some(DESIGN_VIEWS_SHUTDOWN_DRAIN_BUDGET_MS) };
             drop(loader.flush_for_shutdown(drain_opts).await);
             drop(views.flush(drain_opts).await);
+        }));
+        self.studio_assets.close();
+    }
+
+    /// Stops the board servers, the workspaces' dev servers and their other jobs. A dev server
+    /// takes its own time to go, so nothing that has to be saved waits behind this.
+    pub fn stop_apps(&self) {
+        let (boards, jobs) = (self.board_servers.clone(), Arc::clone(&self.background_jobs));
+        drop(self.block_on_runtime(async move {
             boards.stop_all().await;
             boards.dispose();
             jobs.shutdown().await;
         }));
-
-        self.studio_assets.close();
     }
 
     /// Builds the `aiden_chats::application::design` trait hooks (`cleanup`, `carry`, `entry`,

@@ -41,3 +41,14 @@ mod running_app_origin;
 mod scan_core_source;
 #[path = "app_frames/tokens_core_source.rs"]
 mod tokens_core_source;
+
+/// Waits for work on another thread (a file write, a folder read), which takes real time.
+async fn until(what: &str, done: impl Fn() -> bool) {
+    for _ in 0..5_000 {
+        if done() {
+            return;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(2)).await;
+    }
+    panic!("{what} did not happen in 10 s");
+}

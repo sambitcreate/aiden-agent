@@ -7,7 +7,9 @@ use std::collections::BTreeMap;
 use std::path::Path;
 use std::rc::Rc;
 use std::sync::{Arc, mpsc};
+use std::time::Duration;
 
+use aiden_core::{Clock as _, SystemClock};
 use aiden_design_canvas::canvas_tools::handlers::DesignWorkspacePermission;
 use aiden_design_core::canvas_summary::DesignViewState;
 use aiden_design_core::comments::{design_comments_block, queued_comments};
@@ -213,9 +215,12 @@ impl DesktopDesignPane {
         }
         self.sync_window_focus();
         let (toasts, answers) = (self.shell.toasts.stack().ids(), self.shell.answers_shown());
-        self.shell.poll(now_ms, tx);
+        changed |= self.shell.poll_frames(now_ms, tx);
         changed |= self.shell.toasts.stack().ids() != toasts || self.shell.answers_shown() != answers;
-        let due = [self.shell.view.report_due_ms(), self.shell.sync.next_timer_due_ms()].into_iter().flatten().min();
+        let due = [self.shell.view.report_due_ms(), self.shell.sync.next_timer_due_ms(), self.shell.late_save_due_ms()]
+            .into_iter()
+            .flatten()
+            .min();
         if let Some(due) = due {
             tx.wake_after(std::time::Duration::from_millis(due.saturating_sub(self.shell.sync.now_ms).max(1)));
         }
@@ -223,6 +228,28 @@ impl DesktopDesignPane {
             tx.wake_after(std::time::Duration::from_millis(250));
         }
         changed
+    }
+
+    /// Saves what the canvases still hold and waits at most `wait` for it. No frame is drawn any
+    /// more while Aiden quits, so this hears the answers a frame would have. False when edits are
+    /// left unsaved.
+    pub(crate) fn save_before_quit(&mut self, wait: Duration) -> bool {
+        self.shell.sync.flush_all_pending_saves();
+        let clock = SystemClock::new();
+        let deadline = clock.monotonic() + wait;
+        while self.shell.sync.design_saving() {
+            let left = deadline.saturating_sub(clock.monotonic());
+            if left.is_zero() {
+                break;
+            }
+            match self.event_rx.recv_timeout(left) {
+                Ok(DesignUiEvent::SaveReply { req_id, reply }) => self.shell.sync.deliver_save_reply(req_id, reply),
+                Ok(DesignUiEvent::GetReply { req_id, result }) => self.shell.sync.deliver_get_reply(req_id, result),
+                Ok(_) => {}
+                Err(_) => break,
+            }
+        }
+        !self.shell.sync.design_dirty() && !self.shell.sync.design_saving()
     }
 
     /// `document.hasFocus()` for the canvas, also after the pane opens another chat.

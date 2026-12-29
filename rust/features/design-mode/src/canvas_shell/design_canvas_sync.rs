@@ -1301,7 +1301,7 @@ struct SyncSession {
     subscribed: bool,
     state: DesignCanvasSyncState,
     timer_due_ms: Option<(u64, DesignCanvasTimer)>,
-    in_flight_save_id: Option<u64>,
+    in_flight_save: Option<(u64, u64)>,
     pending_flushes: Vec<u64>,
     on_moved: Option<OnMovedCallback>,
 }
@@ -1744,7 +1744,7 @@ impl DesignCanvasRuntime {
             subscribed: true,
             state: create_initial_design_canvas_sync_state(),
             timer_due_ms: None,
-            in_flight_save_id: None,
+            in_flight_save: None,
             pending_flushes: Vec::new(),
             on_moved,
         };
@@ -1867,6 +1867,11 @@ impl DesignCanvasRuntime {
     /// Whether any session is currently saving.
     pub fn design_saving(&self) -> bool {
         self.guard_states.values().any(|g| g.saving)
+    }
+
+    /// When the oldest save on its way was sent (`in_flight_save`: the request and its time).
+    pub(super) fn save_began_ms(&self) -> Option<u64> {
+        self.sessions.values().filter_map(|s| s.in_flight_save.map(|(_, at)| at)).min()
     }
 
     /// Whether `workspace_id` has an active or stashed refused canvas (`hasRefusedDesignCanvas`).
@@ -2252,7 +2257,7 @@ impl DesignCanvasRuntime {
         let req_id = self.next_req_id;
         self.next_req_id += 1;
         if let Some(session) = self.sessions.get_mut(&sid) {
-            session.in_flight_save_id = Some(req_id);
+            session.in_flight_save = Some((req_id, self.now_ms));
         }
         let req = PendingSaveRequest { session_id: sid, doc: doc.clone() };
         let dispatch = self.ipc.borrow_mut().save(req_id, &chat_id, &doc, base_revision, &options);
@@ -2266,7 +2271,7 @@ impl DesignCanvasRuntime {
 
     fn complete_save(&mut self, req: PendingSaveRequest, reply: DesignCanvasSaveReply) {
         if let Some(session) = self.sessions.get_mut(&req.session_id) {
-            session.in_flight_save_id = None;
+            session.in_flight_save = None;
         }
         let event = match reply {
             DesignCanvasSaveReply::Ok { revision, chat_pages, named_for } => {
@@ -2295,13 +2300,8 @@ impl DesignCanvasRuntime {
     }
 
     fn settle_session_flushes(&mut self, sid: u64) {
-        let Some(session) = self.sessions.get_mut(&sid) else {
-            return;
-        };
-        if session.in_flight_save_id.is_some() || session.state.save_phase.is_saving() {
-            return;
-        }
-        if session.pending_flushes.is_empty() {
+        let Some(session) = self.sessions.get_mut(&sid) else { return };
+        if session.in_flight_save.is_some() || session.state.save_phase.is_saving() {
             return;
         }
         let complete = is_design_canvas_flush_complete(&session.state);
