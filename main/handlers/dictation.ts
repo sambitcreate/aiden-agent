@@ -1,8 +1,8 @@
 // IPC handlers bridging the dictation pill renderer to the main-process
 // dictation coordinator.
 
-import { ipcMain } from "../platform.js";
-import { isCurrentPillEvent } from "../windows/pill-window.js";
+import { createTrustedIpc } from "../platform.js";
+import { noArgs, rejectExtraArgs, singleArg, tripleArgs } from "../trusted-ipc-core.js";
 import {
   cancelDictation,
   handleDictationError,
@@ -13,50 +13,50 @@ import {
   retryDictation,
   stopDictationRecording,
 } from "../services/dictation.js";
+import { bindTrustedIpcGroup } from "./define-ipc-group.js";
+import { DICTATION_IPC_GROUP } from "./core-lazy-groups.js";
+
+const identity = (value: unknown) => value;
 
 export function registerDictationHandlers(): void {
   // `capture` (duration, model, and audio when History keeps it) is validated
   // and size-bounded by the coordinator before anything is stored.
-  ipcMain.handle(
-    "dictation:result",
-    (event, operationId: unknown, text: unknown, capture: unknown) => {
-      if (!isCurrentPillEvent(event)) throw new Error("Untrusted dictation result sender.");
-      return handleDictationResult(text, operationId, capture);
+  bindTrustedIpcGroup(DICTATION_IPC_GROUP, createTrustedIpc(), {
+    "dictation:result": {
+      decode: tripleArgs(identity, identity, identity),
+      handle: (_event, operationId, text, capture) =>
+        handleDictationResult(text, operationId, capture),
     },
-  );
-  ipcMain.handle(
-    "dictation:error",
-    (event, operationId: unknown, message: unknown, capture: unknown) => {
-      if (!isCurrentPillEvent(event)) throw new Error("Untrusted dictation error sender.");
-      return handleDictationError(message, operationId, capture);
+    "dictation:error": {
+      decode: tripleArgs(identity, identity, identity),
+      handle: (_event, operationId, message, capture) =>
+        handleDictationError(message, operationId, capture),
     },
-  );
-  ipcMain.handle("dictation:retry", (event, operationId: unknown) => {
-    if (!isCurrentPillEvent(event)) throw new Error("Untrusted dictation retry sender.");
-    return retryDictation(operationId);
-  });
-  ipcMain.handle(
-    "dictation:progress",
-    (event, operationId: unknown, progress: unknown, audioSeconds: unknown) => {
-      if (!isCurrentPillEvent(event)) throw new Error("Untrusted dictation progress sender.");
-      return handleDictationProgress(progress, operationId, audioSeconds);
+    "dictation:retry": {
+      decode: singleArg(identity),
+      handle: (_event, operationId) => retryDictation(operationId),
     },
-  );
-  ipcMain.handle("dictation:cancel", (event) => {
-    if (!isCurrentPillEvent(event)) throw new Error("Untrusted dictation cancel sender.");
-    return cancelDictation();
-  });
-  ipcMain.handle("dictation:ready", (event) => {
-    if (!isCurrentPillEvent(event)) throw new Error("Untrusted dictation ready sender.");
-    return handlePillReady();
-  });
-  ipcMain.handle("dictation:stop", (event) => {
-    if (!isCurrentPillEvent(event)) throw new Error("Untrusted dictation stop sender.");
-    return stopDictationRecording();
-  });
-  // Settings reads which Linux paste tool dictation will use. Null off Linux.
-  ipcMain.handle("dictation:linuxPasteStatus", (_event, ...args: unknown[]) => {
-    if (args.length > 0) throw new Error("dictation:linuxPasteStatus takes no arguments.");
-    return linuxPasteStatus();
+    "dictation:progress": {
+      decode: tripleArgs(identity, identity, identity),
+      handle: (_event, operationId, progress, audioSeconds) =>
+        handleDictationProgress(progress, operationId, audioSeconds),
+    },
+    "dictation:cancel": {
+      decode: noArgs,
+      handle: () => cancelDictation(),
+    },
+    "dictation:ready": {
+      decode: noArgs,
+      handle: () => handlePillReady(),
+    },
+    "dictation:stop": {
+      decode: noArgs,
+      handle: () => stopDictationRecording(),
+    },
+    // Settings reads which Linux paste tool dictation will use. Null off Linux.
+    "dictation:linuxPasteStatus": {
+      decode: rejectExtraArgs("dictation:linuxPasteStatus takes no arguments."),
+      handle: () => linuxPasteStatus(),
+    },
   });
 }

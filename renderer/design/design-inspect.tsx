@@ -15,6 +15,7 @@ import { createPortal } from "react-dom";
 import { Button, Popover, PopoverAnchor, PopoverContent, toast } from "../components/ui";
 import { Tooltip } from "../components/ui-primitives";
 import { designCanvasApi } from "../lib/ipc-design";
+import { observeResize } from "../lib/observe-resize";
 import { cn } from "../lib/ui-utils";
 import { APP_DEFAULT_VIEWPORT } from "../shared/design-canvas/app-frame";
 import { elementChipLabel, type DesignElementChip } from "../shared/design-canvas/element-chips";
@@ -1209,11 +1210,10 @@ function InspectLayer({
     const bump = () => setMoved((value) => value + 1);
     window.addEventListener("resize", bump);
     const node = wrapper.current;
-    const observer = node && typeof ResizeObserver === "function" ? new ResizeObserver(bump) : null;
-    if (node) observer?.observe(node);
+    const stopObserving = node ? observeResize(node, bump) : null;
     return () => {
       window.removeEventListener("resize", bump);
-      observer?.disconnect();
+      stopObserving?.();
     };
   }, [watching, wrapper]);
 
@@ -1229,11 +1229,14 @@ function InspectLayer({
     ).find((entry) => entry.dataset.id === inspector.frameId);
     return node?.getBoundingClientRect() ?? null;
   }, [inspector, element, wrapper]);
-  const virtualRef = React.useMemo(
-    () => ({ current: { getBoundingClientRect: () => anchorRect() ?? rectOf(0, 0, 0, 0) } }),
+  const virtualRef = React.useMemo(() => {
+    void tick;
+    void transform;
+    void doc;
+    void moved;
+    return { current: { getBoundingClientRect: () => anchorRect() ?? rectOf(0, 0, 0, 0) } };
     // A new reference re-places the popover: tick, transform, doc and a resize move the anchor.
-    [anchorRect, tick, transform, doc, moved],
-  );
+  }, [anchorRect, tick, transform, doc, moved]);
 
   // Measured after React (and React Flow's transform) is committed, never during
   // render, which would read the DOM a frame behind.

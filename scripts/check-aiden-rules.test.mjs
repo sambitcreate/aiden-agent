@@ -601,6 +601,65 @@ test("design mode sources skip only the unification rules; older rules and other
   ]);
 });
 
+test("remote-protocol-barrel-only allows re-exports and blocks new declarations in aiden-remote-protocol.ts", () => {
+  const validProblems = check({
+    "main/services/aiden-remote-protocol.ts": [
+      'export * from "./remote-protocol/core.js";',
+      'export { foo } from "./remote-protocol/chats.js";',
+      'export type { Bar } from "./remote-protocol/streams.js";',
+    ].join("\n"),
+  });
+  assert.deepEqual(validProblems, []);
+
+  const invalidProblems = check({
+    "main/services/aiden-remote-protocol.ts": [
+      'export * from "./remote-protocol/core.js";',
+      "export const EXTRA = 1;",
+      "export type ExtraType = string;",
+      "function helper() { return 1; }",
+    ].join("\n"),
+    "main/services/remote-protocol/core.ts": "export const ALLOWED = 1;\n",
+  });
+  assert.deepEqual(summary(invalidProblems), [
+    "main/services/aiden-remote-protocol.ts:2 remote-protocol-barrel-only",
+    "main/services/aiden-remote-protocol.ts:3 remote-protocol-barrel-only",
+    "main/services/aiden-remote-protocol.ts:4 remote-protocol-barrel-only",
+  ]);
+});
+
+test("stale-settings-path reports hardcoded Settings → strings in main and renderer, ignoring System Settings →, comments, tests, fixtures, and settings-section.ts", () => {
+  const problems = check({
+    "renderer/lib/provider-copy.ts": [
+      'export const A = "Open Settings → Providers to connect.";',
+      "export const B = `Enable it in Settings → Connectors.`;",
+      'export const MAC = "Open System Settings → Privacy & Security → Microphone.";',
+      "// Old note: Settings → Providers",
+    ].join("\n"),
+    "renderer/components/notice.tsx": [
+      "export const N = () => (",
+      "  <div>",
+      "    <p>Change this in Settings → Providers.</p>",
+      "    <p>Allow access in System Settings → Privacy &amp; Security.</p>",
+      "  </div>",
+      ");",
+    ].join("\n"),
+    "main/services/prompt.ts": [
+      'export const MSG = "Configure it in Settings → Connectors.";',
+      'export const SYS = "Enable Login Items in System Settings → General.";',
+      "/* Comment: Settings → Hooks */",
+    ].join("\n"),
+    "renderer/shared/settings-section.ts": 'export const LABEL = "Settings → Providers";',
+    "renderer/lib/provider-copy.test.ts": 'const expected = "Settings → Providers";',
+    "main/services/fixtures/sample.ts": 'export const sample = "Settings → Connectors";',
+  });
+  assert.deepEqual(summary(problems), [
+    "main/services/prompt.ts:1 stale-settings-path",
+    "renderer/components/notice.tsx:3 stale-settings-path",
+    "renderer/lib/provider-copy.ts:1 stale-settings-path",
+    "renderer/lib/provider-copy.ts:2 stale-settings-path",
+  ]);
+});
+
 test("no-render-ref-write reports top-level render-phase .current mutations in components and hooks, while allowing effects and handlers", () => {
   const problems = check({
     "renderer/components/pane.tsx": [

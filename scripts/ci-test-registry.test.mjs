@@ -49,9 +49,10 @@ test("CI registry assigns the complete deduplicated serial test union", () => {
   }
 });
 
-test("Bot lease consumers stage the native guard before their CI lanes", () => {
+test("Native lease-flock consumers stage the helper before their CI lanes", () => {
   const lanes = new Map(readRegistry().lanes.map((lane) => [lane.name, lane]));
   for (const [name, consumer] of [
+    ["macos", "main/services/workspace-files.test.ts"],
     ["runtime-subagents", "main/services/bot-runtime/harness-host.test.ts"],
   ]) {
     const lane = lanes.get(name);
@@ -423,7 +424,7 @@ test("workflow-owned scripts count only while a workflow still invokes them", ()
   ]) {
     const baseWorkflows = readWorkflows();
     const skippedJobWorkflows = baseWorkflows.replace(
-      "  verify:\n    name: Desktop build and diagnostics\n    needs: [changes, linux-build]\n    if: ${{ needs.changes.outputs.desktop == 'true' }}",
+      "  verify:\n    name: Desktop build and diagnostics\n    needs: [changes, linux-build]\n    if: ${{ !failure() && !cancelled() && needs.changes.outputs.desktop == 'true' }}",
       `  verify:\n    name: Desktop build and diagnostics\n    needs: [changes, linux-build]\n    ${nonBlockingJobGuard}`,
     );
     assert.notEqual(skippedJobWorkflows, baseWorkflows);

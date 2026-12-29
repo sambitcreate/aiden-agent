@@ -29,6 +29,7 @@ import {
   startedChatWorking,
   type StartedChatView,
 } from "../../shared/child-chats";
+import { settingsPathLabel } from "../../lib/settings-section";
 
 export const botChatPlacesKey = (botId: string) => ["bot-chat-places", botId] as const;
 export const botStartedChatsKey = (botId: string) => ["bot-started-chats", botId] as const;
@@ -48,7 +49,7 @@ export interface BotChatPlacesApi {
 /** How the Permissions row describes the list. */
 export function botChatPlacesSummary(view: BotChatPlacesView | undefined): string {
   if (!view) return "Workspaces where it may start chats";
-  if (!view.enabled) return "Off for every Bot in Settings → Approvals → Advanced";
+  if (!view.enabled) return `Off for every Bot in ${settingsPathLabel("approvals", "Advanced")}`;
   if (view.places.length === 0) return "Nowhere yet";
   if (view.places.length === 1) return view.places[0]!.name;
   return `${view.places.length} workspaces`;
@@ -130,7 +131,8 @@ export function BotChatPlacesDialog({
       </Text>
       {data && !data.enabled ? (
         <Text role="status" variant="small" color="tertiary">
-          Chats can’t start other chats right now: it’s off in Settings → Approvals → Advanced.
+          Chats can’t start other chats right now: it’s off in{" "}
+          {settingsPathLabel("approvals", "Advanced")}.
         </Text>
       ) : null}
       {error ? (

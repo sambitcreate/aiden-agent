@@ -14,7 +14,7 @@ export const DEFAULT_STDERR_MAX_BUFFER_BYTES = 64 * 1024;
 
 // CSI sequences (`\x1b[...m`, etc.), OSC sequences (`\x1b]...BEL/ST`), and 2-byte ESC sequences.
 const ANSI_ESCAPE_SEQUENCE =
-  /\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\)|[@-Z\\-_])/gu; // eslint-disable-line no-control-regex
+  /\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\)|[@-Z\\-_])/gu; // eslint-disable-line no-control-regex -- intentionally matches ESC/BEL control bytes in ANSI escape sequences
 
 /** Strip ANSI terminal escape sequences from `text`. */
 export function stripAnsi(text: string): string {

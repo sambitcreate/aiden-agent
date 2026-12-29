@@ -69,11 +69,12 @@ Native builds discover the newest compatible full Xcode without changing the mac
   See [`android/README.md`](../android/README.md).
 
 - **Headless server (`packages/cli/`)** — `aiden serve` is a daemon for paired phones and Macs, and `aiden run` does one task from standard input and exits. There is no interactive terminal UI. Build it from a clone, or verify the attested `aiden-server-keyed-{linux-x64,linux-arm64,darwin-arm64}-<sha>-<run_id>-<run_attempt>` workflow artifact (`server-bundle.yml@refs/heads/main`), following [`packages/cli/README.md`](../packages/cli/README.md).
+- **Marketing website (`website/`)** — Self-contained Vite + React static site for `chatwithaiden.com` and the `download.chatwithaiden.com` redirect Worker, deployed to Cloudflare Workers via `.github/workflows/website.yml` independently of desktop, mobile, and CLI builds. Local `.githooks/pre-push` still runs root `verify:static`; run `cd website && npm test && npm run build && npm run check:worker` to verify website changes locally. See [`website/README.md`](../website/README.md).
 
 ## Verify changes
 
 ```bash
-npm run verify:static              # runs test:ci-policy, format:check, type-check, type-check:e2e, type-check:cli, check:rust, lint, check:aiden-rules, and check:frozen-migrations
+npm run verify:static              # runs test:ci-policy, format:check, type-check, type-check:e2e, type-check:cli, check:rust, lint, check:aiden-rules, check:frozen-migrations, and check:knip
 npm test                           # full CI suite (includes lanes needing Ruby, Cargo, Playwright Chromium)
 npm run test:ci-policy             # multi-ecosystem CI manifest inventory, routing, and workflow policy checks
 npm run build:native               # macOS + Xcode only (Apple Foundation Models and CUA-S1 Swift helpers)
@@ -89,7 +90,7 @@ npm run lint
 npm run build
 ```
 
-`npm run verify:static` runs every portable CI policy and static gate with bounded parallelism: `npm run test:ci-policy`, `npm run format:check`, `npm run type-check`, `npm run type-check:e2e`, `npm run type-check:cli`, `npm run check:rust`, `npm run lint`, `npm run check:aiden-rules`, and `npm run check:frozen-migrations`. Running `npm install` configures repository-local `core.hooksPath` to `.githooks` (when no effective `core.hooksPath` is already configured), where `.githooks/pre-commit` checks staged index contents (`oxfmt`, `cargo fmt`, `eslint`, `check:aiden-rules`, and `test:ci-policy` when policy surfaces are staged) and `.githooks/pre-push` runs `npm run verify:static` for non-delete pushes with repository-scoped Git variables such as `GIT_DIR` cleared (Git exports `GIT_DIR` to hooks in linked worktrees, and a test's scratch `git init` would otherwise re-initialize the shared repository as bare). Tests that create throwaway repositories should still strip those variables from the environment they pass to `git`.
+`npm run verify:static` runs every portable CI policy and static gate with bounded parallelism: `npm run test:ci-policy`, `npm run format:check`, `npm run type-check`, `npm run type-check:e2e`, `npm run type-check:cli`, `npm run check:rust`, `npm run lint`, `npm run check:aiden-rules`, `npm run check:frozen-migrations`, and `npm run check:knip`. Running `npm install` configures repository-local `core.hooksPath` to `.githooks` (when no effective `core.hooksPath` is already configured), where `.githooks/pre-commit` checks staged index contents (`oxfmt`, `cargo fmt`, `eslint`, `check:aiden-rules`, and `test:ci-policy` when policy surfaces are staged) and `.githooks/pre-push` runs `npm run verify:static` for non-delete pushes with repository-scoped Git variables such as `GIT_DIR` cleared (Git exports `GIT_DIR` to hooks in linked worktrees, and a test's scratch `git init` would otherwise re-initialize the shared repository as bare). Tests that create throwaway repositories should still strip those variables from the environment they pass to `git`.
 
 For Android changes, run from `android/`:
 
@@ -130,4 +131,4 @@ Distribution builds use `npm run dist` on macOS (requires Developer ID signing p
 - `npm run models:check` lists models pi.dev offers that the pinned Pi catalog doesn't bundle. The release workflow runs it as an advisory warning; see [Built-in model lists](releasing.md#built-in-model-lists).
 - Aiden no longer fetches benchmark scores (OpenRouter, Artificial Analysis) or measures model pace; a delete-only cleanup removes what earlier versions stored.
 - Each public release publishes a signed Apple silicon macOS DMG/ZIP pair and verified Linux AppImage/DEB/RPM builds for x64 and arm64 with checksums.
-- The canonical website download is the `Aiden-Agent-Beta-arm64.dmg` alias from the latest public GitHub release; `download.chatwithaiden.com/Aiden-Agent-Beta.dmg` is maintained by [`aiden-website`](https://github.com/sambitcreate/aiden-website) as a non-cacheable redirect to that alias (its R2 object is rollback fallback only). Release preflight verifies both paths before signing begins.
+- The canonical website download is the `Aiden-Agent-Beta-arm64.dmg` alias from the latest public GitHub release; `download.chatwithaiden.com/Aiden-Agent-Beta.dmg` is maintained in [`website/cloudflare/download-redirect/`](../website/cloudflare/download-redirect/) as a non-cacheable redirect to that alias (its R2 object is a manual rollback fallback if the Worker route is disabled). Release preflight verifies both paths before signing begins.

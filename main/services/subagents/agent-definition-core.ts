@@ -19,6 +19,11 @@ import {
   type SubagentRole,
 } from "./capability-profile.js";
 import type { SubagentRequestedCapabilities } from "./contracts.js";
+import {
+  CUSTOM_AGENT_NAME_PATTERN,
+  isValidCustomAgentName,
+  MAX_CUSTOM_AGENT_NAME_CHARS,
+} from "./custom-agent-name.js";
 import type { SubagentContextMode } from "./forked-context.js";
 import { normalizeSubagentModelText } from "./model-text.js";
 import { isSubagentModelKey } from "./subagent-model-selection.js";
@@ -27,11 +32,10 @@ export const MAX_CUSTOM_AGENT_FILE_BYTES = 32 * 1024;
 export const MAX_CUSTOM_AGENT_BODY_BYTES = 16 * 1024;
 export const MAX_CUSTOM_AGENT_FILES_PER_ROOT = 64;
 export const MAX_CUSTOM_AGENT_DISCOVERY_DEPTH = 2;
-export const MAX_CUSTOM_AGENT_NAME_CHARS = 64;
 export const MAX_CUSTOM_AGENT_DESCRIPTION_CHARS = 240;
 export const MAX_CUSTOM_AGENT_TURNS = 128;
 
-export const CUSTOM_AGENT_NAME_PATTERN = /^[a-z0-9][a-z0-9_-]{0,63}$/u;
+export { CUSTOM_AGENT_NAME_PATTERN, isValidCustomAgentName, MAX_CUSTOM_AGENT_NAME_CHARS };
 
 export const CUSTOM_AGENT_ALLOWED_FRONTMATTER_KEYS = [
   "name",
@@ -74,7 +78,7 @@ const IMPLEMENTER_TOOL_SET = new Set<string>(CUSTOM_AGENT_IMPLEMENTER_TOOL_NAMES
 const FORBIDDEN_PROTO_KEYS = new Set<string>(["__proto__", "constructor", "prototype"]);
 
 // Disallow C0/C1 controls (except \t, \r, \n) and Unicode bidi / line-separator controls.
-/* eslint-disable no-control-regex */
+/* eslint-disable no-control-regex -- disallow control and bidi characters in agent definitions */
 const DISALLOWED_TEXT_CHAR =
   /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f\u061c\u200e\u200f\u2028-\u202e\u2066-\u2069]/u;
 /* eslint-enable no-control-regex */
@@ -113,15 +117,6 @@ export interface ParsedCustomSubagentDefinition {
 export type ParseCustomSubagentResult =
   | { readonly ok: true; readonly definition: ParsedCustomSubagentDefinition }
   | { readonly ok: false; readonly error: string };
-
-export function isValidCustomAgentName(value: unknown): value is string {
-  return (
-    typeof value === "string" &&
-    value.length >= 1 &&
-    value.length <= MAX_CUSTOM_AGENT_NAME_CHARS &&
-    CUSTOM_AGENT_NAME_PATTERN.test(value)
-  );
-}
 
 function stripInlineYamlComment(raw: string): string {
   let inSingle = false;

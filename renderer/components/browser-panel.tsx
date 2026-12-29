@@ -319,11 +319,12 @@ export function BrowserPanel({
 
   React.useEffect(() => {
     mountedRef.current = true;
+    const previewQueue = annotationPreviewQueueRef.current;
     return () => {
       mountedRef.current = false;
       const target = annotationTargetRef.current;
       annotationTargetRef.current = null;
-      void annotationPreviewQueueRef.current
+      void previewQueue
         .reset(() =>
           target
             ? browserApi.command(target.workspaceId, {
@@ -478,6 +479,7 @@ export function BrowserPanel({
       if (!frame) frame = window.requestAnimationFrame(present);
     };
     presentationRef.current = schedule;
+    // eslint-disable-next-line no-restricted-syntax -- Imperative native BrowserView bounds scheduling; avoids unnecessary flushSync.
     const resize = new ResizeObserver(schedule);
     resize.observe(host);
     const overlays = new MutationObserver((records) => {
@@ -638,7 +640,7 @@ export function BrowserPanel({
       toast.error("Screenshot unavailable. Your selected text and elements were kept.");
     annotationTargetRef.current = { workspaceId, tabId };
     setAnnotation({ tabId, initial: result.annotation, snapshot: capturedSnapshot });
-  }, [run, tab, ready, annotation, pickerActive, workspaceId, cancelAnnotation]);
+  }, [run, tab, ready, annotation, pickerActive, grabActive, workspaceId, cancelAnnotation]);
 
   const submitAnnotation = React.useCallback(
     async (value: BrowserAnnotation) => {

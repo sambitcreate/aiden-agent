@@ -31,6 +31,57 @@ export type { BotSessionState };
 /** The exact reply a routine gives when it has nothing new; kept, never shown. */
 export const BOT_SILENT_REPLY = "[SILENT]";
 
+const SILENT_REPLY_MAX_CHARS = 32;
+const SILENT_REPLY_PHRASES = [
+  "silent",
+  "no update",
+  "no updates",
+  "routine no update",
+  "no reply",
+] as const;
+const SILENT_REPLY_PHRASE_SET: ReadonlySet<string> = new Set(SILENT_REPLY_PHRASES);
+const SILENT_REPLY_OPENER_RE = /^[([<{`]/u;
+const SILENT_REPLY_BRACKETS_ONLY_RE = /^[()[\]{}<>\s]+$/u;
+const SILENT_REPLY_JOINED_TOKEN_RE = /^[a-z]+(?:[_-][a-z]+)+$/iu;
+
+function normalizeSilentPhrase(text: string): string {
+  return text
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/gu, " ")
+    .trim();
+}
+
+/**
+ * Matches exact `[SILENT]` plus short marker-shaped lookalikes (<= 32 chars),
+ * such as `[silent]`, `[[SILENT]]`, `[NO_UPDATE]`, `(no update)`, `[[]]`, or
+ * `<!-- routine_no_update -->`, while keeping genuine short prose visible.
+ */
+export function isSilentReply(text: string): boolean {
+  const trimmed = text.trim();
+  if (!trimmed) return false;
+  if (trimmed === BOT_SILENT_REPLY) return true;
+  if (trimmed.length > SILENT_REPLY_MAX_CHARS) return false;
+  if (SILENT_REPLY_BRACKETS_ONLY_RE.test(trimmed)) return true;
+  if (!SILENT_REPLY_OPENER_RE.test(trimmed) && !SILENT_REPLY_JOINED_TOKEN_RE.test(trimmed)) {
+    return false;
+  }
+  return SILENT_REPLY_PHRASE_SET.has(normalizeSilentPhrase(trimmed));
+}
+
+/**
+ * True while an in-flight streaming partial starts with a marker opener and
+ * could still complete into a silent reply within 32 characters.
+ */
+export function mayBecomeSilentReply(text: string): boolean {
+  const trimmed = text.trim();
+  if (!trimmed || trimmed.length > SILENT_REPLY_MAX_CHARS) return false;
+  if (!SILENT_REPLY_OPENER_RE.test(trimmed)) return false;
+  if (isSilentReply(trimmed)) return true;
+  const normalized = normalizeSilentPhrase(trimmed);
+  if (!normalized) return true;
+  return SILENT_REPLY_PHRASES.some((phrase) => phrase.startsWith(normalized));
+}
+
 /** A question the Bot is waiting on: the A–E quick-reply card. One per Bot at a time. */
 export interface BotPendingQuestion {
   botId: string;

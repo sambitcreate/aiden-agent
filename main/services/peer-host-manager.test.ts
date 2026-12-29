@@ -2818,3 +2818,54 @@ test("real registry preferred-route checks back off once per failure from 60 s t
     registry.close();
   }
 });
+
+test("reconnecting after a failure propagates lastEventLoopStall onto PeerHostStatus", async () => {
+  const stall = {
+    detectedAt: "2026-12-19T21:10:00.000Z",
+    durationMs: 6_200,
+    loadAverage: 11.2,
+    cpuCount: 8,
+  };
+  const host = new FakeHost("host_freeze", "Freeze Lab");
+  host.server = () => {
+    throw new PeerTransportError("unavailable", undefined, undefined, "timeout");
+  };
+  host.json = async (input) => {
+    if (input.path === "/health?detail=host") {
+      return {
+        ok: true,
+        protocolVersion: 1,
+        instanceId: "host_freeze",
+        displayName: "Freeze Lab",
+        contractRevision: 1,
+        pairingRequests: false,
+        lastEventLoopStall: stall,
+      };
+    }
+    return {};
+  };
+  const harness = setup([host]);
+  try {
+    await harness.manager.whenReady();
+    await settle();
+    assert.equal(harness.status("host_freeze").state.kind, "backoff");
+    assert.equal(harness.status("host_freeze").failure, "timeout");
+
+    // Host recovers after the freeze; reconnect fetches GET /health?detail=host and propagates stall.
+    host.server = () => ({
+      protocolVersion: 1,
+      instanceId: "host_freeze",
+      capabilities: CAPABILITIES,
+      features: FEATURES,
+    });
+    const retryAt = (harness.status("host_freeze").state as { retryAt: number }).retryAt;
+    await harness.advance(retryAt - harness.timers.now);
+    await settle();
+
+    const status = harness.status("host_freeze");
+    assert.equal(status.state.kind, "connected");
+    assert.deepEqual(status.lastEventLoopStall, stall);
+  } finally {
+    harness.close();
+  }
+});

@@ -9,7 +9,7 @@ import { createPackage } from "@electron/asar";
 import MAIN_WINDOW_FRAME_SRC from "../renderer/shared/design-canvas/main-window-frame-src.json";
 import { productionRendererCsp } from "./renderer-csp.js";
 // The release verifiers are JavaScript scripts also used outside TypeScript.
-// @ts-expect-error The release script has no declaration file.
+// @ts-expect-error -- The release script has no declaration file.
 import * as rendererCspVerifier from "./verify-renderer-csp.mjs";
 
 const { assertProductionRendererCsp, verifyPackagedRendererCsp, verifyRendererBuildCsp } =

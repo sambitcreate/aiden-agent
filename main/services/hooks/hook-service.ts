@@ -22,6 +22,7 @@
 import { randomBytes } from "node:crypto";
 import * as os from "node:os";
 import * as path from "node:path";
+import { mapWithConcurrency } from "../../shared/concurrency.js";
 import {
   createHookDispatcher,
   normalizeHookPayload,
@@ -76,6 +77,7 @@ import type {
   HookRunRecord,
   HookScope,
 } from "./hook-types.js";
+import { settingsPathLabel } from "../../../renderer/shared/settings-section.js";
 
 export const MAX_PENDING_HOOK_PROPOSALS = 50;
 export const HOOK_PROPOSAL_TTL_MS = 60 * 60 * 1000;
@@ -396,23 +398,6 @@ function fixtureMatches(definition: HookDefinition, payload: HookPayload): boole
 /** How many repo hooks' scripts are read at once. */
 const REPO_SCAN_CONCURRENCY = 4;
 
-async function mapWithConcurrency<T, R>(
-  items: readonly T[],
-  limit: number,
-  fn: (item: T) => Promise<R>,
-): Promise<R[]> {
-  const results = new Array<R>(items.length);
-  let next = 0;
-  const worker = async () => {
-    while (next < items.length) {
-      const index = next++;
-      results[index] = await fn(items[index]);
-    }
-  };
-  await Promise.all(Array.from({ length: Math.min(limit, items.length) }, worker));
-  return results;
-}
-
 function uncheckableScriptsReason(overLimit: string): string {
   return `Aiden can't check everything this command runs (${overLimit}), so it won't run it; move the commands into one script.`;
 }
@@ -717,7 +702,7 @@ export function createHookService(deps: HookServiceDeps): HookService {
               active.push({
                 ...missingGuardListing(scope, record),
                 event,
-                refusal: `${name} changed or is missing, so its tools are blocked until you approve it again or remove it in Settings → Hooks`,
+                refusal: `${name} changed or is missing, so its tools are blocked until you approve it again or remove it in ${settingsPathLabel("hooks")}`,
               });
             }
           }

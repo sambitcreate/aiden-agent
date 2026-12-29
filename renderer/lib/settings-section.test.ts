@@ -13,6 +13,7 @@ import {
   parseSettingsSection,
   resolveSettingsSection,
   settingsLocation,
+  settingsPathLabel,
   SETTINGS_DESTINATIONS,
   SETTINGS_GROUPS,
   SETTINGS_PAGES,
@@ -379,19 +380,30 @@ test("every section lives on exactly one page, and every destination has a secti
   }
 });
 
-test("SETTINGS_PAGES consolidates all 32 sections into 12 pages across 4 groups", () => {
+test("SETTINGS_PAGES consolidates all 33 sections into 13 pages across 4 groups", () => {
   assert.deepEqual(SETTINGS_GROUPS, [
     "Models & AI",
     "Tools & Extensions",
     "Automation & Devices",
     "App",
   ]);
-  assert.equal(SETTINGS_PAGES.length, 12);
-  assert.equal(SETTINGS_SECTIONS.length, 32);
+  assert.equal(SETTINGS_PAGES.length, 13);
+  assert.equal(SETTINGS_SECTIONS.length, 33);
   for (const group of SETTINGS_GROUPS) {
     assert.ok(
       SETTINGS_PAGES.some((page) => page.group === group),
       group,
+    );
+  }
+  const notificationsPage = pageFor("notifications");
+  assert.equal(notificationsPage.id, "notifications");
+  assert.equal(notificationsPage.group, "App");
+  assert.deepEqual(notificationsPage.tabs, ["notifications"]);
+  for (const query of ["notifications", "previews", "privacy"]) {
+    assert.equal(
+      firstMatchingSettingsSection(notificationsPage, query),
+      "notifications",
+      `expected query "${query}" to match notifications`,
     );
   }
 });
@@ -634,6 +646,72 @@ test("Bots lives under Automation & Devices, collapses to Bots on Linux, and hid
     assert.equal(resolveSettingsSection(id, { ...APPLE_SILICON, bots: false }), "computerUse", id);
   }
   assert.equal(assistantSettingsPages(noBots).join().includes("Bot"), false);
+});
+
+test("settingsPathLabel formats single-tab pages, multi-tab pages, anchors, and subpages", () => {
+  // Single-tab page omits redundant tab segment.
+  assert.equal(settingsPathLabel("memory"), "Settings → Memory");
+
+  // Multi-tab pages include both the consolidated page title and the tab label.
+  assert.equal(settingsPathLabel("providers"), "Settings → Models & Providers → Providers");
+  assert.equal(settingsPathLabel("agentSlider"), "Settings → Models & Providers → Agent Slider");
+  assert.equal(settingsPathLabel("limits"), "Settings → Models & Providers → Context & Limits");
+  assert.equal(settingsPathLabel("subagentModels"), "Settings → Subagents → Models & Scope");
+  assert.equal(settingsPathLabel("subagents"), "Settings → Subagents → Agents");
+  assert.equal(settingsPathLabel("skills"), "Settings → Skills & Connectors → Skills");
+  assert.equal(settingsPathLabel("mcp"), "Settings → Skills & Connectors → Connectors");
+  assert.equal(settingsPathLabel("hooks"), "Settings → Skills & Connectors → Hooks");
+  assert.equal(settingsPathLabel("websearch"), "Settings → Web & Media → Web Search");
+  assert.equal(settingsPathLabel("imageGeneration"), "Settings → Web & Media → Image Generation");
+  assert.equal(settingsPathLabel("voice"), "Settings → Voice & Speech → Voice");
+  assert.equal(settingsPathLabel("tts"), "Settings → Voice & Speech → Text to Speech");
+  assert.equal(settingsPathLabel("geminiLive"), "Settings → Voice & Speech → Aiden Live");
+  assert.equal(settingsPathLabel("approvals"), "Settings → Approvals & Automation → Approvals");
+  assert.equal(
+    settingsPathLabel("appControls"),
+    "Settings → Approvals & Automation → Controls in chat",
+  );
+  assert.equal(
+    settingsPathLabel("scheduledTasks"),
+    "Settings → Approvals & Automation → Scheduled tasks",
+  );
+  assert.equal(settingsPathLabel("computerUse"), "Settings → Devices & Bots → Computer Use");
+  assert.equal(settingsPathLabel("bots"), "Settings → Devices & Bots → Bots");
+  assert.equal(settingsPathLabel("botComputers"), "Settings → Devices & Bots → Bot computers");
+  assert.equal(settingsPathLabel("simulator"), "Settings → Devices & Bots → Simulator");
+  assert.equal(settingsPathLabel("remoteAccess"), "Settings → Connections → Control this device");
+  assert.equal(settingsPathLabel("peerHosts"), "Settings → Connections → Control other devices");
+  assert.equal(settingsPathLabel("otherApps"), "Settings → Connections → Apps using Aiden");
+  assert.equal(settingsPathLabel("appearance"), "Settings → Preferences → Appearance");
+  assert.equal(settingsPathLabel("shortcut"), "Settings → Preferences → Keyboard shortcuts");
+  assert.equal(settingsPathLabel("storage"), "Settings → Storage & About → Storage");
+  assert.equal(settingsPathLabel("about"), "Settings → Storage & About → About");
+
+  // Anchors include their page title and anchor label.
+  assert.equal(settingsPathLabel("links"), "Settings → Preferences → Links");
+  assert.equal(settingsPathLabel("botBubbles"), "Settings → Devices & Bots → Bot bubbles");
+
+  // Optional trailing subpage segments append cleanly and ignore blank segments.
+  assert.equal(
+    settingsPathLabel("about", "Diagnostics"),
+    "Settings → Storage & About → About → Diagnostics",
+  );
+  assert.equal(
+    settingsPathLabel("approvals", "Advanced"),
+    "Settings → Approvals & Automation → Approvals → Advanced",
+  );
+  assert.equal(
+    settingsPathLabel("websearch", "Web pages"),
+    "Settings → Web & Media → Web Search → Web pages",
+  );
+  assert.equal(
+    settingsPathLabel("memory", "What Aiden remembers"),
+    "Settings → Memory → What Aiden remembers",
+  );
+  assert.equal(
+    settingsPathLabel("providers", "  Manage ", "", "Advanced"),
+    "Settings → Models & Providers → Providers → Manage → Advanced",
+  );
 });
 
 test("matchingSettingsSections returns all matching tabs and anchors in priority order", () => {

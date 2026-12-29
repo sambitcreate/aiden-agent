@@ -4,7 +4,10 @@
 // they never import a main module. No Electron or Node imports here.
 
 import { pageText } from "./design-canvas/page-text.js";
-import { redactMultilineCredentialBlocks, sanitizeCredentialText } from "./subagent-safe-text.js";
+import {
+  redactMultilineCredentialBlocks,
+  sanitizeCredentialText,
+} from "./subagent-safe-text-core.js";
 
 export type FrameworkId =
   | "next"

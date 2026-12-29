@@ -467,6 +467,7 @@ import {
   mergeRefreshedLocalWindow,
   mergeSettledLocalChatSnapshot,
 } from "../lib/chat-window";
+import { settingsPathLabel } from "../lib/settings-section";
 
 let chatWindowPagingPromise: Promise<typeof import("../lib/chat-window-paging")> | null = null;
 function loadChatWindowPaging() {
@@ -475,8 +476,7 @@ function loadChatWindowPaging() {
 }
 
 const ANTHROPIC_PROVIDER_ID = "anthropic";
-const VISUAL_ARTIFACT_STAGING_UNAVAILABLE_MESSAGE =
-  "Visual artifact staging is unavailable. Open Settings → About → Diagnostics and choose Reveal to locate the staging file that needs repair.";
+const VISUAL_ARTIFACT_STAGING_UNAVAILABLE_MESSAGE = `Visual artifact staging is unavailable. Open ${settingsPathLabel("about", "Diagnostics")} and choose Reveal to locate the staging file that needs repair.`;
 
 const NO_APPROVALS: ApprovalPrompt[] = [];
 // AGENTS.md size notices are shown once per chat until the file changes.
@@ -706,17 +706,37 @@ export function ChatPane({ chatId }: { chatId: string }) {
   const terminal = useWorkspaceTerminal();
   const git = useGitInfo(effectiveWorkspace?.id);
   const environmentPanel = useEnvironmentActions();
+  const {
+    closeAll: closeAllEnvironmentPanels,
+    openReview: openEnvironmentReview,
+    openSubagent: openEnvironmentSubagent,
+    releaseSubagents: releaseEnvironmentSubagents,
+    setActiveChat: setEnvironmentActiveChat,
+    setAgentBusy: setEnvironmentAgentBusy,
+    setCancelAgentHandler: setEnvironmentCancelAgentHandler,
+    setContextDetails: setEnvironmentContextDetails,
+    setCreateWorktreeHandler: setEnvironmentCreateWorktreeHandler,
+    subagentsEnabled: environmentSubagentsEnabled,
+    syncSubagents: syncEnvironmentSubagents,
+  } = environmentPanel;
   const environmentGuards = useEnvironmentGuards();
+  const {
+    agentBusy: envAgentBusy,
+    cancelAgent: envCancelAgent,
+    editorState: envEditorState,
+    gitOperationBusy: envGitOperationBusy,
+  } = environmentGuards;
+  const { dirty: envEditorDirty, saving: envEditorSaving } = envEditorState;
   const environmentSurface = useEnvironmentSurface();
   const environmentSubagents = useEnvironmentSubagents();
   const designChatBodyHidden = useDesignChatBodyHidden();
   const transcriptUnderFloatingPanel =
     environmentSurface.surfaceMode === "tools-floating" && environmentSurface.toolsPresented;
-  const settingsBlockedReason = environmentGuards.gitOperationBusy
+  const settingsBlockedReason = envGitOperationBusy
     ? "Wait for the current Git operation to finish"
-    : environmentGuards.editorState.saving
+    : envEditorSaving
       ? "Wait for the open file to finish saving"
-      : environmentGuards.editorState.dirty
+      : envEditorDirty
         ? "Save or discard the open file's edits first"
         : undefined;
   const appModel = useModelSelection(
@@ -850,19 +870,19 @@ export function ChatPane({ chatId }: { chatId: string }) {
     if (providers.isLoading) return "Loading chat models…";
     if (!selectedProvider) {
       return providerId === OPENAI_CODEX_PROVIDER_ID
-        ? "Sign in with ChatGPT in Settings → Providers to use Codex."
-        : "Choose a chat model, or add one in Settings → Providers.";
+        ? `Sign in with ChatGPT in ${settingsPathLabel("providers")} to use Codex.`
+        : `Choose a chat model, or add one in ${settingsPathLabel("providers")}.`;
     }
     const agentReason = acpHarnessReadinessMessage(selectedProvider, agentBlockedSurface);
     if (agentReason) return agentReason;
     if (selectedProvider.needsKey && !selectedProvider.hasKey) {
       if (selectedProvider.id === OPENAI_CODEX_PROVIDER_ID) {
-        return "Sign in with ChatGPT in Settings → Providers to use Codex.";
+        return `Sign in with ChatGPT in ${settingsPathLabel("providers")} to use Codex.`;
       }
-      return `${selectedProvider.label} needs an API key. Add one in Settings → Providers.`;
+      return `${selectedProvider.label} needs an API key. Add one in ${settingsPathLabel("providers")}.`;
     }
     if (selectedProvider.models.length === 0) {
-      return `${selectedProvider.label} has no chat models. In Settings → Providers, discover models, then save.`;
+      return `${selectedProvider.label} has no chat models. In ${settingsPathLabel("providers")}, discover models, then save.`;
     }
     if (!model || !selectedProvider.models.includes(model))
       return `Choose a model from ${selectedProvider.label}.`;
@@ -871,7 +891,7 @@ export function ChatPane({ chatId }: { chatId: string }) {
       settings.data !== undefined &&
       isModelHidden(settings.data.hiddenModelsByProvider, providerId, model)
     ) {
-      return "This model is hidden from new chats. Show a model in Settings → Providers before sending.";
+      return `This model is hidden from new chats. Show a model in ${settingsPathLabel("providers")} before sending.`;
     }
     return undefined;
   }, [
@@ -1134,11 +1154,11 @@ export function ChatPane({ chatId }: { chatId: string }) {
     // first send (or a Quick Chat handoff) can start streaming before the
     // newly created workspace lands in the list and catches activeId up.
     if (
-      environmentGuards.agentBusy &&
+      envAgentBusy &&
       generationChatIdRef.current !== null &&
       generationChatIdRef.current !== chatId
     ) {
-      environmentGuards.cancelAgent?.();
+      envCancelAgent?.();
     }
     React.startTransition(() => {
       selectWorkspace(effectiveWorkspaceId);
@@ -1149,8 +1169,8 @@ export function ChatPane({ chatId }: { chatId: string }) {
     chatId,
     effectiveWorkspace,
     effectiveWorkspaceId,
-    environmentGuards.agentBusy,
-    environmentGuards.cancelAgent,
+    envAgentBusy,
+    envCancelAgent,
     selectWorkspace,
   ]);
 
@@ -1170,11 +1190,12 @@ export function ChatPane({ chatId }: { chatId: string }) {
     toast.error("This chat's workspace is no longer available.");
   }, [chatId, missingChatWorkspace]);
 
+  const { open: terminalOpen, toggle: toggleTerminal } = terminal;
   React.useEffect(() => {
     if (!chat.data || effectiveWorkspace) return;
-    if (terminal.open) terminal.toggle();
-    environmentPanel.closeAll();
-  }, [chat.data, effectiveWorkspace, environmentPanel.closeAll, terminal.open, terminal.toggle]);
+    if (terminalOpen) toggleTerminal();
+    closeAllEnvironmentPanels();
+  }, [chat.data, closeAllEnvironmentPanels, effectiveWorkspace, terminalOpen, toggleTerminal]);
 
   const [liveTurnStore] = React.useState(() => new LiveTurnStore());
   const {
@@ -1412,8 +1433,9 @@ export function ChatPane({ chatId }: { chatId: string }) {
     [],
   );
 
+  const isDraft = Boolean(draft);
   React.useEffect(() => {
-    if (draft) return;
+    if (isDraft) return;
     let active = true;
     const refresh = async (pushed: boolean) => {
       const requestId = ++remoteApprovalRefreshRef.current;
@@ -1450,7 +1472,7 @@ export function ChatPane({ chatId }: { chatId: string }) {
       remoteApprovalRefreshRef.current += 1;
       unsubscribe();
     };
-  }, [chatId, Boolean(draft)]);
+  }, [chatId, isDraft]);
 
   // Detach only the generation owned by the departing chat. The main process
   // keeps that operation alive and reconciles its durable terminal state.
@@ -1500,10 +1522,10 @@ export function ChatPane({ chatId }: { chatId: string }) {
     setTurnJump(null);
     decidingApprovalRef.current = null;
     setDecidingApprovalId(null);
-  }, [chatId, liveTurnStore]);
+  }, [chatId, liveTurnStore, todoSnapshotReadFence]);
 
   React.useEffect(() => {
-    if (draft) return;
+    if (isDraft) return;
     let current = true;
     const ticket = todoSnapshotReadFence.beginInitialRead(chatId);
     void chatsApi.todoSnapshot(chatId).then(
@@ -1524,7 +1546,7 @@ export function ChatPane({ chatId }: { chatId: string }) {
     return () => {
       current = false;
     };
-  }, [chatId, Boolean(draft)]);
+  }, [chatId, isDraft, todoSnapshotReadFence]);
 
   const messages = React.useMemo(() => chat.data?.messages ?? [], [chat.data?.messages]);
   const visibleDetachedStreamId = visibleDetachedProjection?.streamId;
@@ -2011,7 +2033,15 @@ export function ChatPane({ chatId }: { chatId: string }) {
         toast.info("Aiden could not open the new chat.");
       }
     },
-    [chat.data?.workspaceId, copyChat, forkDisabledReason, messages, navigate, selectWorkspace],
+    [
+      chat.data?.workspaceId,
+      chatId,
+      copyChat,
+      forkDisabledReason,
+      messages,
+      navigate,
+      selectWorkspace,
+    ],
   );
 
   const forkFromTranscript = React.useCallback(
@@ -2115,15 +2145,15 @@ export function ChatPane({ chatId }: { chatId: string }) {
 
   React.useLayoutEffect(() => {
     if (!effectiveWorkspaceId) return;
-    return () => environmentPanel.releaseSubagents(chatId, effectiveWorkspaceId);
-  }, [chatId, effectiveWorkspaceId, environmentPanel.releaseSubagents]);
+    return () => releaseEnvironmentSubagents(chatId, effectiveWorkspaceId);
+  }, [chatId, effectiveWorkspaceId, releaseEnvironmentSubagents]);
 
   // A boolean, so a timeline update re-publishes the panel's details only when it flips.
   const timelineCompacting =
     liveTimelineCompacting ||
     isGenerationTimelineCompacting(visibleDetachedProjection?.timeline ?? null);
   React.useEffect(() => {
-    environmentPanel.setContextDetails(
+    setEnvironmentContextDetails(
       !draft && chat.data
         ? {
             chat: chat.data,
@@ -2139,7 +2169,7 @@ export function ChatPane({ chatId }: { chatId: string }) {
           }
         : null,
     );
-    return () => environmentPanel.setContextDetails(null);
+    return () => setEnvironmentContextDetails(null);
   }, [
     chat.data,
     draft,
@@ -2151,48 +2181,41 @@ export function ChatPane({ chatId }: { chatId: string }) {
     contextPressure,
     contextCompactPending,
     timelineCompacting,
-    environmentPanel.setContextDetails,
+    setEnvironmentContextDetails,
   ]);
 
   // The PR rail/push dialog read the presented chat even without subagents.
   React.useLayoutEffect(() => {
-    environmentPanel.setActiveChat(chatId, effectiveWorkspaceId ?? null);
-    return () => environmentPanel.setActiveChat(null, null);
-  }, [chatId, effectiveWorkspaceId, environmentPanel.setActiveChat]);
+    setEnvironmentActiveChat(chatId, effectiveWorkspaceId ?? null);
+    return () => setEnvironmentActiveChat(null, null);
+  }, [chatId, effectiveWorkspaceId, setEnvironmentActiveChat]);
 
   React.useLayoutEffect(() => {
-    if (!environmentPanel.subagentsEnabled || !effectiveWorkspaceId) return;
+    if (!environmentSubagentsEnabled || !effectiveWorkspaceId) return;
     const sync = () => {
       const merged = mergeSubagentSnapshots(
         liveTurnStore.getSubagentsSnapshot().liveSubagents,
         visibleDetachedProjection?.subagents ?? [],
         { chatId, workspaceId: effectiveWorkspaceId },
       );
-      environmentPanel.syncSubagents(chatId, effectiveWorkspaceId, subagentReferences, merged);
+      syncEnvironmentSubagents(chatId, effectiveWorkspaceId, subagentReferences, merged);
     };
     sync();
     return liveTurnStore.subscribeSubagents(sync);
   }, [
     chatId,
     effectiveWorkspaceId,
-    environmentPanel.subagentsEnabled,
-    environmentPanel.syncSubagents,
+    environmentSubagentsEnabled,
+    syncEnvironmentSubagents,
     liveTurnStore,
     subagentReferences,
     visibleDetachedProjection?.subagents,
   ]);
 
   React.useLayoutEffect(() => {
-    environmentPanel.setAgentBusy(
-      isGenerating || isStartingGeneration || detachedGenerationDraining,
-    );
-    return () => environmentPanel.setAgentBusy(false);
-  }, [
-    detachedGenerationDraining,
-    environmentPanel.setAgentBusy,
-    isGenerating,
-    isStartingGeneration,
-  ]);
+    setEnvironmentAgentBusy(isGenerating || isStartingGeneration || detachedGenerationDraining);
+    return () => setEnvironmentAgentBusy(false);
+  }, [detachedGenerationDraining, setEnvironmentAgentBusy, isGenerating, isStartingGeneration]);
 
   const waitForStreamHandoff = React.useCallback(async (hasContent: boolean) => {
     const reduceMotion = document.documentElement.dataset.reduceMotion === "true";
@@ -2880,7 +2903,15 @@ export function ChatPane({ chatId }: { chatId: string }) {
         },
       };
     },
-    [chatId, environmentPanel.subagentsEnabled, liveTurnStore, qc, waitForStreamHandoff],
+    [
+      chat.data,
+      chatId,
+      environmentPanel.subagentsEnabled,
+      liveTurnStore,
+      qc,
+      todoSnapshotReadFence,
+      waitForStreamHandoff,
+    ],
   );
 
   const runGeneration = React.useCallback(
@@ -3816,9 +3847,9 @@ export function ChatPane({ chatId }: { chatId: string }) {
   }, [clearStreamBuffers, liveTurnStore, resetLiveTurnCore]);
 
   React.useEffect(() => {
-    environmentPanel.setCancelAgentHandler(cancelAgentForContextChange);
-    return () => environmentPanel.setCancelAgentHandler(null);
-  }, [cancelAgentForContextChange, environmentPanel.setCancelAgentHandler]);
+    setEnvironmentCancelAgentHandler(cancelAgentForContextChange);
+    return () => setEnvironmentCancelAgentHandler(null);
+  }, [cancelAgentForContextChange, setEnvironmentCancelAgentHandler]);
 
   const decideApproval = React.useCallback(
     async (
@@ -4038,13 +4069,13 @@ export function ChatPane({ chatId }: { chatId: string }) {
       if (!effectiveWorkspace) return;
       if (getChatDraft(chatId)?.sending)
         throw new Error("Wait for the first message to finish saving.");
-      if (environmentGuards.gitOperationBusy)
+      if (envGitOperationBusy)
         throw new Error("Wait for the current Git operation to finish before changing approvals.");
-      if (environmentGuards.editorState.saving)
+      if (envEditorSaving)
         throw new Error("Wait for the open file to finish saving before changing approvals.");
-      if (environmentGuards.editorState.dirty)
+      if (envEditorDirty)
         throw new Error("Save or discard the open file's edits before changing approvals.");
-      if (environmentGuards.agentBusy) environmentGuards.cancelAgent?.();
+      if (envAgentBusy) envCancelAgent?.();
       let targetId = effectiveWorkspace.id;
       // A No workspace draft shares its folder with an existing chat until it
       // is sent. Give it its own folder now so that chat keeps its access.
@@ -4070,11 +4101,11 @@ export function ChatPane({ chatId }: { chatId: string }) {
     [
       chatId,
       effectiveWorkspace,
-      environmentGuards.agentBusy,
-      environmentGuards.cancelAgent,
-      environmentGuards.editorState.dirty,
-      environmentGuards.editorState.saving,
-      environmentGuards.gitOperationBusy,
+      envAgentBusy,
+      envCancelAgent,
+      envEditorDirty,
+      envEditorSaving,
+      envGitOperationBusy,
       qc,
       selectWorkspace,
     ],
@@ -4369,10 +4400,10 @@ export function ChatPane({ chatId }: { chatId: string }) {
       return "Reload Aiden before moving this chat.";
     }
     if (workspaceChangeBusy) return workspaceChangeBusy;
-    if (environmentGuards.editorState.saving) {
+    if (envEditorSaving) {
       return "Wait for the open file to finish saving before moving this chat.";
     }
-    if (environmentGuards.editorState.dirty) {
+    if (envEditorDirty) {
       return "Save or discard the open file's edits before moving this chat.";
     }
     if (hasRefusedDesignCanvasForWorkspace) {
@@ -4381,8 +4412,8 @@ export function ChatPane({ chatId }: { chatId: string }) {
     return null;
   }, [
     documentAppendReconciliationRequired,
-    environmentGuards.editorState.dirty,
-    environmentGuards.editorState.saving,
+    envEditorDirty,
+    envEditorSaving,
     hasRefusedDesignCanvasForWorkspace,
     workspaceChangeBusy,
   ]);
@@ -4438,15 +4469,15 @@ export function ChatPane({ chatId }: { chatId: string }) {
       }
       if (!isNewChat) throw new Error("Only a new chat can change workspaces.");
       if (workspaceChangeBusy) throw new Error(workspaceChangeBusy);
-      if (environmentGuards.gitOperationBusy) {
+      if (envGitOperationBusy) {
         throw new Error(
           "Wait for the current Git operation to finish before switching workspaces.",
         );
       }
-      if (environmentGuards.editorState.saving) {
+      if (envEditorSaving) {
         throw new Error("Wait for the open file to finish saving before switching workspaces.");
       }
-      if (environmentGuards.editorState.dirty) {
+      if (envEditorDirty) {
         throw new Error("Save or discard the open file's edits before switching workspaces.");
       }
       if (workspaceId === effectiveWorkspaceId) return;
@@ -4464,9 +4495,9 @@ export function ChatPane({ chatId }: { chatId: string }) {
       effectiveWorkspaceId,
       chatId,
       documentAppendReconciliationRequired,
-      environmentGuards.editorState.dirty,
-      environmentGuards.editorState.saving,
-      environmentGuards.gitOperationBusy,
+      envEditorDirty,
+      envEditorSaving,
+      envGitOperationBusy,
       isNewChat,
       qc,
       selectWorkspace,
@@ -4480,13 +4511,13 @@ export function ChatPane({ chatId }: { chatId: string }) {
     }
     if (!isNewChat) throw new Error("Start a new chat before choosing a scratch folder.");
     if (workspaceChangeBusy) throw new Error(workspaceChangeBusy);
-    if (environmentGuards.editorState.dirty)
+    if (envEditorDirty)
       throw new Error("Save or discard the open file's edits before creating a scratch workspace.");
-    if (environmentGuards.editorState.saving)
+    if (envEditorSaving)
       throw new Error(
         "Wait for the open file to finish saving before creating a scratch workspace.",
       );
-    if (environmentGuards.gitOperationBusy)
+    if (envGitOperationBusy)
       throw new Error(
         "Wait for the current Git operation to finish before creating a scratch workspace.",
       );
@@ -4495,9 +4526,9 @@ export function ChatPane({ chatId }: { chatId: string }) {
     await moveNewChatToWorkspace(workspace.id);
   }, [
     documentAppendReconciliationRequired,
-    environmentGuards.editorState.dirty,
-    environmentGuards.editorState.saving,
-    environmentGuards.gitOperationBusy,
+    envEditorDirty,
+    envEditorSaving,
+    envGitOperationBusy,
     isNewChat,
     moveNewChatToWorkspace,
     qc,
@@ -4572,13 +4603,13 @@ export function ChatPane({ chatId }: { chatId: string }) {
       if (!effectiveWorkspace) throw new Error("Choose a Git workspace first.");
       if (isGenerating || isStartingGeneration)
         throw new Error("Stop the current response before changing Git workspaces.");
-      if (environmentGuards.gitOperationBusy)
+      if (envGitOperationBusy)
         throw new Error(
           "Wait for the current Git operation to finish before changing Git workspaces.",
         );
-      if (environmentGuards.editorState.saving)
+      if (envEditorSaving)
         throw new Error("Wait for the open file to finish saving before changing Git workspaces.");
-      if (environmentGuards.editorState.dirty)
+      if (envEditorDirty)
         throw new Error("Save or discard the open file's edits before changing Git workspaces.");
       performance.mark?.("aiden:worktree-create:start");
       const workspace = await gitApi.createWorktree(effectiveWorkspace.id, branchName);
@@ -4629,9 +4660,9 @@ export function ChatPane({ chatId }: { chatId: string }) {
       effectiveWorkspace,
       chatId,
       documentAppendReconciliationRequired,
-      environmentGuards.editorState.dirty,
-      environmentGuards.editorState.saving,
-      environmentGuards.gitOperationBusy,
+      envEditorDirty,
+      envEditorSaving,
+      envGitOperationBusy,
       isGenerating,
       isNewChat,
       isStartingGeneration,
@@ -4645,9 +4676,9 @@ export function ChatPane({ chatId }: { chatId: string }) {
   // A draft chooses New worktree in the branch menu; the worktree is created
   // on first send, never from the Environment overview.
   React.useEffect(() => {
-    environmentPanel.setCreateWorktreeHandler(isNewChat ? null : createGitWorktree);
-    return () => environmentPanel.setCreateWorktreeHandler(null);
-  }, [createGitWorktree, environmentPanel.setCreateWorktreeHandler, isNewChat]);
+    setEnvironmentCreateWorktreeHandler(isNewChat ? null : createGitWorktree);
+    return () => setEnvironmentCreateWorktreeHandler(null);
+  }, [createGitWorktree, isNewChat, setEnvironmentCreateWorktreeHandler]);
 
   // Work in, for a draft in a Git repo: this checkout, a new worktree created
   // on first send, or one of the repository's managed worktrees.
@@ -4859,11 +4890,11 @@ export function ChatPane({ chatId }: { chatId: string }) {
     [pendingApprovalId],
   );
   React.useEffect(() => {
-    if (!pending) {
+    if (!pendingApprovalId) {
       pendingApprovalFocusIdRef.current = null;
       return;
     }
-    const approvalId = pending.approvalId;
+    const approvalId = pendingApprovalId;
     const previousFocus =
       document.activeElement instanceof HTMLElement ? document.activeElement : null;
     const takeFocus = approvalShouldTakeFocus({
@@ -4893,7 +4924,7 @@ export function ChatPane({ chatId }: { chatId: string }) {
         requestAnimationFrame(() => returnFocus([previousFocus]));
       }
     };
-  }, [pending?.approvalId]);
+  }, [pendingApprovalId]);
 
   React.useLayoutEffect(() => {
     if (pending) return;
@@ -5264,8 +5295,8 @@ export function ChatPane({ chatId }: { chatId: string }) {
     [navigate],
   );
   const handleOpenReview = React.useCallback(
-    () => environmentPanel.openReview("changes"),
-    [environmentPanel.openReview],
+    () => openEnvironmentReview("changes"),
+    [openEnvironmentReview],
   );
   const handleCloneChat = React.useCallback(() => copyChat(), [copyChat]);
   const handleCancelCompact = React.useCallback(() => chatsApi.cancelCompact(chatId), [chatId]);
@@ -6064,7 +6095,7 @@ export function ChatPane({ chatId }: { chatId: string }) {
                   documentAppendReconciliationRequired
                     ? "Reload Aiden before copying this chat."
                     : imageArtifactRecoveryUnavailable
-                      ? "Open Settings → About → Diagnostics and choose Reveal to locate the image staging file that needs repair."
+                      ? `Open ${settingsPathLabel("about", "Diagnostics")} and choose Reveal to locate the image staging file that needs repair.`
                       : imageArtifactRecoveryPending
                         ? "Delete this chat to discard the unrecovered visual artifact before copying."
                         : undefined
@@ -6254,7 +6285,7 @@ export function ChatPane({ chatId }: { chatId: string }) {
                         : undefined
                     }
                     subagentsEnabled={environmentPanel.subagentsEnabled}
-                    onOpenSubagent={environmentPanel.openSubagent}
+                    onOpenSubagent={openEnvironmentSubagent}
                     onVisualPrompt={handleVisualPrompt}
                     visualFollowUpBusy={visualPromptBusy}
                     jumpToTurn={turnJump?.chatId === chatId ? turnJump : null}
@@ -6302,7 +6333,7 @@ export function ChatPane({ chatId }: { chatId: string }) {
                       : undefined
                   }
                   subagentsEnabled={environmentPanel.subagentsEnabled}
-                  onOpenSubagent={environmentPanel.openSubagent}
+                  onOpenSubagent={openEnvironmentSubagent}
                   onRetryUsageLimit={handleRetryUsageLimit}
                   readAloudMessageId={readAloudCandidateId}
                   failureActions={failureActions}

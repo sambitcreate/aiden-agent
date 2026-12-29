@@ -96,6 +96,9 @@ function isUncoveredTypeScriptPath(file) {
   if (file.startsWith("packages/cli/src/") && file.endsWith(".ts")) {
     return false;
   }
+  if (file === "website/vite.config.ts" || file.startsWith("website/src/")) {
+    return false;
+  }
   return true;
 }
 
@@ -104,11 +107,13 @@ export function shouldRunCiPolicy({ present, deleted }) {
     if (
       file === "package.json" ||
       file === "package-lock.json" ||
+      file === "website/package.json" ||
       file === "tsconfig.json" ||
       file === "tsconfig.main.json" ||
       file === "tsconfig.renderer.json" ||
       file.endsWith("/tsconfig.json") ||
       file === "main/services/aiden-remote-protocol.ts" ||
+      file.startsWith("main/services/remote-protocol/") ||
       file === ".git-blame-ignore-revs" ||
       ESLINT_CONFIG_FILE_PATTERN.test(file) ||
       file.startsWith(".oxfmtrc") ||

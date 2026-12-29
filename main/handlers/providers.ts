@@ -4,7 +4,10 @@ import { customModelThinkingLevels } from "../../renderer/shared/custom-model-op
 import { parseCompactionModelOverrides } from "../../renderer/shared/compaction.js";
 // Provider configuration + API key IPC handlers. Thin — logic lives in services.
 
-import { handleIpc, ipcMain, logger } from "../platform.js";
+import { createTrustedIpc, ipcMain, logger } from "../platform.js";
+import { noArgs, singleArg, tripleArgs, tupleArgs } from "../trusted-ipc-core.js";
+import { bindTrustedIpcGroup } from "./define-ipc-group.js";
+import { PROVIDER_IPC_GROUP } from "./core-lazy-groups.js";
 import { hostPlatformCapabilities } from "../services/host-platform-capabilities.js";
 import {
   activeLinuxDictationHoldShortcut,
@@ -54,12 +57,12 @@ import {
   mcpProviderKeySharingIds,
   setMcpProviderKeySharing,
 } from "../services/mcp-provider-auth.js";
-import { registerProviderKeySharingHandler } from "./mcp-provider-auth.js";
+import { createProviderKeySharingHandlers } from "./mcp-provider-auth.js";
 import { invalidateBotRuntimeInventoryAuthority } from "../services/bot-runtime-inventory-lease.js";
 import { modelsDevCacheRuntime, modelsDevCacheStatus } from "../services/models-dev-cache.js";
 import { providerModelInfo } from "../services/provider-model-info.js";
 import { listProvidersWithLegacyPiCredentialMigration } from "../services/legacy-pi-credential-migration.js";
-import { registerProviderCatalogHandlers } from "./provider-catalog-handlers.js";
+import { createProviderCatalogHandlers } from "./provider-catalog-handlers.js";
 import { asString } from "../shared/guards.js";
 import { asProviderId, createProviderPayloadParser } from "./provider-payload.js";
 import { parseSettingsPatch } from "./settings-patch.js";
@@ -160,308 +163,366 @@ export function registerProviderHandlers(): void {
     () => invalidateBotRuntimeInventoryAuthority("provider_credential"),
   );
 
-  ipcMain.handle("providers:list", async () => {
-    const providers = await listProviders();
-    // An earlier Hide all stops hiding models providers add later (once a
-    // launch). Awaited so the window that asked reads the migrated settings.
-    await revealFutureProviderModelsOnce(providers);
-    return providers;
-  });
+  const identity = (value: unknown) => value;
 
-  ipcMain.handle("providers:normalizeArtwork", (_event, input: unknown) =>
-    normalizeProviderArtworkInput(input),
-  );
-
-  ipcMain.handle("providers:auth:status", async (_event, providerId: unknown) =>
-    providerAuthFlow.status(parseProviderAuthProviderId(providerId)),
-  );
-
-  ipcMain.handle("providers:auth:start", (event, request: unknown) =>
-    providerAuthFlow.start(providerAuthOwner(event), parseProviderAuthStartRequest(request)),
-  );
-
-  ipcMain.handle("providers:auth:respond", (event, request: unknown) =>
-    providerAuthFlow.respond(providerAuthOwner(event), parseProviderAuthResponseRequest(request)),
-  );
-
-  ipcMain.handle("providers:auth:cancel", (event, request: unknown) =>
-    providerAuthFlow.cancel(providerAuthOwner(event), parseProviderAuthStartRequest(request)),
-  );
-
-  ipcMain.handle("providers:logout", async (event, providerId: unknown) => {
-    // Logout is a credential mutation, so reject requests queued by a document
-    // that navigation or renderer replacement has already made stale.
-    const owner = providerAuthOwner(event);
-    const id = parseProviderAuthProviderId(providerId);
-    const result = await providerAuthFlow.logout(id);
-    // The opt-in belongs to the removed key; a later key must be opted in again.
-    await setMcpProviderKeySharing(id, false, () => !owner.isDestroyed()).catch(() => undefined);
-    return result;
-  });
-
-  ipcMain.handle(
-    "providers:validateOnboardingApiKey",
-    async (event, providerIdValue: unknown, keyValue: unknown) => {
-      const owner = providerAuthOwner(event);
-      if (providerIdValue !== "openai" && providerIdValue !== "anthropic") {
-        throw new Error("This provider does not support onboarding API-key validation.");
-      }
-      const key = normalizeProviderCredentialInput(keyValue);
-      if (!key) throw new Error("Enter an API key before validating the connection.");
-      return providerRegistry.validateAndStoreOnboardingApiKey(
-        providerIdValue,
-        key,
-        () => !owner.isDestroyed(),
-      );
+  bindTrustedIpcGroup(PROVIDER_IPC_GROUP, createTrustedIpc(), {
+    "providers:list": {
+      decode: noArgs,
+      handle: async () => {
+        const providers = await listProviders();
+        // An earlier Hide all stops hiding models providers add later (once a
+        // launch). Awaited so the window that asked reads the migrated settings.
+        await revealFutureProviderModelsOnce(providers);
+        return providers;
+      },
     },
-  );
-
-  ipcMain.handle("providers:save", async (event, providerValue: unknown, keyOverride?: unknown) => {
-    const owner = providerAuthOwner(event);
-    return saveProvider(parseProvider(providerValue), keyOverride, () => !owner.isDestroyed());
-  });
-
-  ipcMain.handle("providers:remove", async (event, id: unknown) => {
-    const owner = providerAuthOwner(event);
-    const providerId = asProviderId(id);
-    if (providerRegistry.isBuiltinProvider(providerId)) {
-      throw new Error("Providers built into Aiden cannot be removed.");
-    }
-    if (!isCustomProviderId(providerId)) {
-      throw new Error("Only Aiden custom connections can be removed.");
-    }
-    assertMutableProviderId(providerId);
-    await removeProviderWithCredentialCleanup(providerId, () => !owner.isDestroyed());
-  });
-
-  // Optional keyOverride lets the user test a freshly typed key before saving it.
-  ipcMain.handle(
-    "providers:test",
-    async (_event, providerValue: unknown, keyOverride?: unknown) => {
-      const provider = parseProvider(providerValue);
-      if (providerRegistry.isBuiltinProvider(provider.id)) {
-        throw new Error("Providers built into Aiden use managed connection handling.");
-      }
-      if (!isCustomProviderId(provider.id)) {
-        throw new Error("Only Aiden custom connections support endpoint tests.");
-      }
-      assertMutableProviderId(provider.id);
-      const key = await connectionKey(provider, keyOverride);
-      return testConnection(provider, key);
+    "providers:normalizeArtwork": {
+      decode: singleArg(identity),
+      handle: (_event, input) => normalizeProviderArtworkInput(input),
     },
-  );
-
-  ipcMain.handle(
-    "providers:listModels",
-    async (_event, providerValue: unknown, keyOverride?: unknown) => {
-      const provider = parseProvider(providerValue);
-      if (providerRegistry.isBuiltinProvider(provider.id)) {
-        throw new Error("Providers built into Aiden use managed model discovery.");
-      }
-      if (!isCustomProviderId(provider.id)) {
-        throw new Error("Only Aiden custom connections support endpoint model discovery.");
-      }
-      assertMutableProviderId(provider.id);
-      const key = await connectionKey(provider, keyOverride);
-      return listModels(provider, key);
+    "providers:auth:status": {
+      decode: singleArg(parseProviderAuthProviderId),
+      handle: async (_event, providerId) => providerAuthFlow.status(providerId),
     },
-  );
-
-  registerProviderKeySharingHandler<Electron.IpcMainInvokeEvent>({
-    handle: handleIpc,
-    owner: providerAuthOwner,
-    set: setMcpProviderKeySharing,
-  });
-
-  registerProviderCatalogHandlers(ipcMain, {
-    providerAuthOwner,
-    isBuiltinProvider: (providerId) => providerRegistry.isBuiltinProvider(providerId),
-    refreshProviderCatalogs,
-    modelsDev: modelsDevCacheRuntime,
-    modelsDevStatus: modelsDevCacheStatus,
-    modelInfo: providerModelInfo,
-  });
-
-  ipcMain.handle("settings:previewAppearance", async (_event, value: unknown) => {
-    return appearanceEvents.preview(parseAppearanceConfig(value));
-  });
-  ipcMain.handle(
-    "settings:setGoogleThinking",
-    async (_event, modelIdValue: unknown, levelValue: unknown) => {
-      await providerRegistry.ensureBuiltinCatalogs();
-      const selection = parseGoogleThinkingSelection(modelIdValue, levelValue, (modelId) =>
-        providerRegistry.getBuiltinModel(GOOGLE_PROVIDER_ID, modelId),
-      );
-      return configStore.setGoogleThinkingLevel(selection.modelId, selection.level);
+    "providers:auth:start": {
+      decode: singleArg(parseProviderAuthStartRequest),
+      handle: (event, request) => providerAuthFlow.start(providerAuthOwner(event), request),
     },
-  );
-  ipcMain.handle(
-    "settings:setCodexThinking",
-    async (_event, modelIdValue: unknown, levelValue: unknown) => {
-      const selection = providerRegistry.codex.parseThinkingSelection(modelIdValue, levelValue);
-      return configStore.setCodexThinkingLevel(selection.modelId, selection.level);
+    "providers:auth:respond": {
+      decode: singleArg(parseProviderAuthResponseRequest),
+      handle: (event, request) => providerAuthFlow.respond(providerAuthOwner(event), request),
     },
-  );
-  ipcMain.handle(
-    "settings:setCompactionModelBudget",
-    async (_event, modelKeyValue: unknown, budgetValue: unknown) => {
-      if (typeof modelKeyValue !== "string")
-        throw new Error("Choose an exact provider/model for the compaction budget.");
-      if (budgetValue === null || budgetValue === undefined)
-        return configStore.setCompactionModelBudget(modelKeyValue, undefined);
-      const parsed = parseCompactionModelOverrides({ [modelKeyValue]: budgetValue });
-      return configStore.setCompactionModelBudget(modelKeyValue, parsed[modelKeyValue]);
+    "providers:auth:cancel": {
+      decode: singleArg(parseProviderAuthStartRequest),
+      handle: (event, request) => providerAuthFlow.cancel(providerAuthOwner(event), request),
     },
-  );
-  ipcMain.handle(
-    "settings:setAnthropicThinking",
-    async (_event, modelIdValue: unknown, levelValue: unknown) => {
-      await providerRegistry.ensureBuiltinCatalogs();
-      const selection = parseAnthropicThinkingSelection(modelIdValue, levelValue, (modelId) =>
-        providerRegistry.getBuiltinModel(ANTHROPIC_PROVIDER_ID, modelId),
-      );
-      return configStore.setAnthropicThinkingLevel(selection.modelId, selection.level);
-    },
-  );
-  ipcMain.handle(
-    "settings:setProviderThinking",
-    async (_event, providerIdValue: unknown, modelIdValue: unknown, levelValue: unknown) => {
-      const providerId = asProviderId(providerIdValue);
-      const modelId = asString(modelIdValue, "modelId");
-      if (modelId.length > MAX_CONFIG_ID_LENGTH || !isGenerationThinkingLevel(levelValue)) {
-        throw new Error("Invalid provider thinking selection.");
-      }
-      await providerRegistry.ensureBuiltinCatalogs();
-      const builtin = providerRegistry.builtinProvider(providerId);
-      const custom = builtin ? undefined : await configStore.getProvider(providerId);
-      const levels =
-        builtin?.modelMetadata?.[modelId]?.thinkingLevels ??
-        (custom?.kind === "openai" && custom.models.includes(modelId)
-          ? customModelThinkingLevels(custom.modelMetadata?.[modelId]?.overrides)
-          : undefined);
-      if (!levels?.includes(levelValue)) {
-        throw new Error("This thinking level is not supported by the selected model.");
-      }
-      return configStore.setProviderThinkingLevel(providerId, modelId, levelValue);
-    },
-  );
-  ipcMain.handle(
-    "settings:setModelVisibility",
-    async (_event, providerIdValue: unknown, modelIdValue: unknown, hiddenValue: unknown) => {
-      const providerId = asProviderId(providerIdValue);
-      const modelId = asString(modelIdValue, "modelId");
-      if (modelId.length > MAX_CONFIG_ID_LENGTH || typeof hiddenValue !== "boolean") {
-        throw new Error("Invalid model visibility request.");
-      }
-      return configStore.setModelVisibility(providerId, modelId, hiddenValue);
-    },
-  );
-  ipcMain.handle("settings:showAllProviderModels", async (_event, providerIdValue: unknown) => {
-    return configStore.showAllProviderModels(asProviderId(providerIdValue));
-  });
-  ipcMain.handle("settings:hideAllProviderModels", async (_event, providerIdValue: unknown) => {
-    const providerId = asProviderId(providerIdValue);
-    // Hide what the provider lists now, read here rather than from the renderer;
-    // models it adds later start shown.
-    const provider = (await listProviders()).find((candidate) => candidate.id === providerId);
-    if (!provider) throw new Error("This provider is no longer set up.");
-    return configStore.hideAllProviderModels(providerId, provider.models);
-  });
-  ipcMain.handle(
-    "settings:setGeminiVoiceSetup",
-    async (_event, scopeValue: unknown, modelValue: unknown) => {
-      if (!isGeminiUsageScope(scopeValue) || typeof modelValue !== "string") {
-        throw new Error("Invalid Gemini voice setup.");
-      }
-      if (!isGeminiTranscriptionModel(modelValue)) {
-        throw new Error("Choose a supported Gemini transcription model.");
-      }
-      await listProvidersWithLegacyPiCredentialMigration({ includeProviders: false });
-      if (!(await providerRegistry.getBuiltinRequestAuth(GOOGLE_PROVIDER_ID))) {
-        throw new Error("Add a Google API key in Providers before enabling Gemini voice.");
-      }
-      return configStore.setGeminiVoiceSetup(scopeValue, modelValue);
-    },
-  );
-  ipcMain.handle("settings:setGeminiUsageScope", async (_event, scopeValue: unknown) => {
-    if (!isGeminiUsageScope(scopeValue)) {
-      throw new Error("Invalid Gemini usage scope.");
-    }
-    await listProvidersWithLegacyPiCredentialMigration({ includeProviders: false });
-    if (!(await providerRegistry.getBuiltinRequestAuth(GOOGLE_PROVIDER_ID))) {
-      throw new Error("Add a Google API key in Providers before updating Gemini access.");
-    }
-    return configStore.setGeminiUsageScope(scopeValue);
-  });
-  // The Agent Slider lives in the portable config.json, so it has its own
-  // call rather than straddling both stores inside settings:set.
-  ipcMain.handle("settings:setAgentSlider", async (_event, slider: unknown) =>
-    configStore.setAgentSlider(slider),
-  );
-  ipcMain.handle("settings:setSubagentModels", async (_event, value: unknown) =>
-    configStore.setSubagentModels(value),
-  );
-  ipcMain.handle("settings:setSubagentWatchdog", async (_event, value: unknown) =>
-    configStore.setSubagentWatchdog(value),
-  );
-  // The first-run seed: writes only when config.json holds no slider at all.
-  ipcMain.handle("settings:seedAgentSlider", async (_event, slider: unknown) =>
-    configStore.seedAgentSlider(slider),
-  );
-  ipcMain.handle("settings:set", async (_event, patch: unknown) => {
-    const { settings: next, approvalModeChanged } = parseSettingsPatch(patch, process.platform);
-    const approvalModeBefore = approvalModeChanged
-      ? (await configStore.getSettings()).approvalMode
-      : undefined;
-    const pendingWorkspaceToken =
-      next.lastWorkspaceId !== undefined
-        ? pendingLastWorkspace.beginWrite(next.lastWorkspaceId)
-        : undefined;
-    if (pendingWorkspaceToken !== undefined) {
-      ipcMain.broadcast("settings:controls-changed", {});
-    }
-    let saved: import("../services/types.js").AppSettings;
-    try {
-      saved =
-        process.platform === "linux" && next.dictationHoldToTalk !== undefined
-          ? await linuxHoldSettings.apply(next.dictationHoldToTalk, (isCurrent) =>
-              configStore.setSettings(next, isCurrent),
-            )
-          : await configStore.setSettings(next);
-    } finally {
-      if (pendingWorkspaceToken !== undefined) {
-        pendingLastWorkspace.settleWrite(pendingWorkspaceToken);
-      }
-    }
-    try {
-      await applySettingsEffects(saved, next);
-    } catch (error) {
-      // The write is already durable. Mark the rejection so the renderer keeps
-      // the persisted value and reports a partially-applied save instead of
-      // rolling the control back as if nothing was stored.
-      throw settingsEffectsFailureError(error);
-    }
-    if (next.quickChatKeepOpenOnBlur !== undefined) {
-      peekLoadedSubsystem("quickChatWindow")?.syncQuickChatSettings(saved);
-    }
-    if (
-      (next.botBubblesEnabled !== undefined || next.botBubblesFloatOverApps !== undefined) &&
-      hostPlatformCapabilities().bots
-    ) {
-      // Loaded on demand: the bubble service pulls in the Bot application service.
-      void import("../services/bot-bubbles/bot-bubbles-main.js")
-        .then(({ botBubbleService }) => botBubbleService().syncSettings(saved))
-        .catch((error: unknown) =>
-          logger.warn("bot-bubbles", "Could not apply the Bot bubble settings.", error),
+    "providers:logout": {
+      decode: singleArg(parseProviderAuthProviderId),
+      handle: async (event, id) => {
+        // Logout is a credential mutation, so reject requests queued by a document
+        // that navigation or renderer replacement has already made stale.
+        const owner = providerAuthOwner(event);
+        const result = await providerAuthFlow.logout(id);
+        // The opt-in belongs to the removed key; a later key must be opted in again.
+        await setMcpProviderKeySharing(id, false, () => !owner.isDestroyed()).catch(
+          () => undefined,
         );
-    }
-    if (next.quickChatDefaultPersistence !== undefined) {
-      ipcMain.broadcast("settings:controls-changed", {});
-    }
-    if (approvalModeChanged)
-      reportApprovalModeChanged("global", approvalModeBefore, saved.approvalMode);
-    if (next.spendingLimits !== undefined) spending.settingsChanged();
-    if (next.usageLimitWaitHours !== undefined) void usageLimits.waitSettingChanged();
-    return saved;
+        return result;
+      },
+    },
+    "providers:validateOnboardingApiKey": {
+      decode: tupleArgs(
+        (providerIdValue) => {
+          if (providerIdValue !== "openai" && providerIdValue !== "anthropic") {
+            throw new Error("This provider does not support onboarding API-key validation.");
+          }
+          return providerIdValue as "openai" | "anthropic";
+        },
+        (keyValue) => {
+          const key = normalizeProviderCredentialInput(keyValue);
+          if (!key) throw new Error("Enter an API key before validating the connection.");
+          return key;
+        },
+      ),
+      handle: async (event, providerId, key) => {
+        const owner = providerAuthOwner(event);
+        return providerRegistry.validateAndStoreOnboardingApiKey(
+          providerId,
+          key,
+          () => !owner.isDestroyed(),
+        );
+      },
+    },
+    "providers:save": {
+      decode: tupleArgs(parseProvider, identity),
+      handle: async (event, provider, keyOverride) => {
+        const owner = providerAuthOwner(event);
+        return saveProvider(provider, keyOverride, () => !owner.isDestroyed());
+      },
+    },
+    "providers:remove": {
+      decode: singleArg(asProviderId),
+      handle: async (event, providerId) => {
+        const owner = providerAuthOwner(event);
+        if (providerRegistry.isBuiltinProvider(providerId)) {
+          throw new Error("Providers built into Aiden cannot be removed.");
+        }
+        if (!isCustomProviderId(providerId)) {
+          throw new Error("Only Aiden custom connections can be removed.");
+        }
+        assertMutableProviderId(providerId);
+        await removeProviderWithCredentialCleanup(providerId, () => !owner.isDestroyed());
+      },
+    },
+    // Optional keyOverride lets the user test a freshly typed key before saving it.
+    "providers:test": {
+      decode: tupleArgs(parseProvider, identity),
+      handle: async (_event, provider, keyOverride) => {
+        if (providerRegistry.isBuiltinProvider(provider.id)) {
+          throw new Error("Providers built into Aiden use managed connection handling.");
+        }
+        if (!isCustomProviderId(provider.id)) {
+          throw new Error("Only Aiden custom connections support endpoint tests.");
+        }
+        assertMutableProviderId(provider.id);
+        const key = await connectionKey(provider, keyOverride);
+        return testConnection(provider, key);
+      },
+    },
+    "providers:listModels": {
+      decode: tupleArgs(parseProvider, identity),
+      handle: async (_event, provider, keyOverride) => {
+        if (providerRegistry.isBuiltinProvider(provider.id)) {
+          throw new Error("Providers built into Aiden use managed model discovery.");
+        }
+        if (!isCustomProviderId(provider.id)) {
+          throw new Error("Only Aiden custom connections support endpoint model discovery.");
+        }
+        assertMutableProviderId(provider.id);
+        const key = await connectionKey(provider, keyOverride);
+        return listModels(provider, key);
+      },
+    },
+    ...createProviderKeySharingHandlers({
+      owner: providerAuthOwner,
+      set: setMcpProviderKeySharing,
+    }),
+    ...createProviderCatalogHandlers({
+      providerAuthOwner,
+      isBuiltinProvider: (providerId) => providerRegistry.isBuiltinProvider(providerId),
+      refreshProviderCatalogs,
+      modelsDev: modelsDevCacheRuntime,
+      modelsDevStatus: modelsDevCacheStatus,
+      modelInfo: providerModelInfo,
+    }),
+    "settings:previewAppearance": {
+      decode: singleArg(parseAppearanceConfig),
+      handle: async (_event, appearance) => appearanceEvents.preview(appearance),
+    },
+    "settings:setGoogleThinking": {
+      decode: tupleArgs(identity, identity),
+      handle: async (_event, modelIdValue, levelValue) => {
+        await providerRegistry.ensureBuiltinCatalogs();
+        const selection = parseGoogleThinkingSelection(modelIdValue, levelValue, (modelId) =>
+          providerRegistry.getBuiltinModel(GOOGLE_PROVIDER_ID, modelId),
+        );
+        return configStore.setGoogleThinkingLevel(selection.modelId, selection.level);
+      },
+    },
+    "settings:setCodexThinking": {
+      decode: tupleArgs(identity, identity),
+      handle: async (_event, modelIdValue, levelValue) => {
+        const selection = providerRegistry.codex.parseThinkingSelection(modelIdValue, levelValue);
+        return configStore.setCodexThinkingLevel(selection.modelId, selection.level);
+      },
+    },
+    "settings:setCompactionModelBudget": {
+      decode: tupleArgs((modelKeyValue) => {
+        if (typeof modelKeyValue !== "string")
+          throw new Error("Choose an exact provider/model for the compaction budget.");
+        return modelKeyValue;
+      }, identity),
+      handle: async (_event, modelKeyValue, budgetValue) => {
+        if (budgetValue === null || budgetValue === undefined)
+          return configStore.setCompactionModelBudget(modelKeyValue, undefined);
+        const parsed = parseCompactionModelOverrides({ [modelKeyValue]: budgetValue });
+        return configStore.setCompactionModelBudget(modelKeyValue, parsed[modelKeyValue]);
+      },
+    },
+    "settings:setAnthropicThinking": {
+      decode: tupleArgs(identity, identity),
+      handle: async (_event, modelIdValue, levelValue) => {
+        await providerRegistry.ensureBuiltinCatalogs();
+        const selection = parseAnthropicThinkingSelection(modelIdValue, levelValue, (modelId) =>
+          providerRegistry.getBuiltinModel(ANTHROPIC_PROVIDER_ID, modelId),
+        );
+        return configStore.setAnthropicThinkingLevel(selection.modelId, selection.level);
+      },
+    },
+    "settings:setProviderThinking": {
+      decode: tripleArgs(
+        asProviderId,
+        (modelIdValue) => {
+          const modelId = asString(modelIdValue, "modelId");
+          if (modelId.length > MAX_CONFIG_ID_LENGTH) {
+            throw new Error("Invalid provider thinking selection.");
+          }
+          return modelId;
+        },
+        (levelValue) => {
+          if (!isGenerationThinkingLevel(levelValue)) {
+            throw new Error("Invalid provider thinking selection.");
+          }
+          return levelValue;
+        },
+      ),
+      handle: async (_event, providerId, modelId, levelValue) => {
+        await providerRegistry.ensureBuiltinCatalogs();
+        const builtin = providerRegistry.builtinProvider(providerId);
+        const custom = builtin ? undefined : await configStore.getProvider(providerId);
+        const levels =
+          builtin?.modelMetadata?.[modelId]?.thinkingLevels ??
+          (custom?.kind === "openai" && custom.models.includes(modelId)
+            ? customModelThinkingLevels(custom.modelMetadata?.[modelId]?.overrides)
+            : undefined);
+        if (!levels?.includes(levelValue)) {
+          throw new Error("This thinking level is not supported by the selected model.");
+        }
+        return configStore.setProviderThinkingLevel(providerId, modelId, levelValue);
+      },
+    },
+    "settings:setModelVisibility": {
+      decode: tripleArgs(
+        asProviderId,
+        (modelIdValue) => {
+          const modelId = asString(modelIdValue, "modelId");
+          if (modelId.length > MAX_CONFIG_ID_LENGTH) {
+            throw new Error("Invalid model visibility request.");
+          }
+          return modelId;
+        },
+        (hiddenValue) => {
+          if (typeof hiddenValue !== "boolean") {
+            throw new Error("Invalid model visibility request.");
+          }
+          return hiddenValue;
+        },
+      ),
+      handle: async (_event, providerId, modelId, hiddenValue) =>
+        configStore.setModelVisibility(providerId, modelId, hiddenValue),
+    },
+    "settings:showAllProviderModels": {
+      decode: singleArg(asProviderId),
+      handle: async (_event, providerId) => configStore.showAllProviderModels(providerId),
+    },
+    "settings:hideAllProviderModels": {
+      decode: singleArg(asProviderId),
+      handle: async (_event, providerId) => {
+        // Hide what the provider lists now, read here rather than from the renderer;
+        // models it adds later start shown.
+        const provider = (await listProviders()).find((candidate) => candidate.id === providerId);
+        if (!provider) throw new Error("This provider is no longer set up.");
+        return configStore.hideAllProviderModels(providerId, provider.models);
+      },
+    },
+    "settings:setGeminiVoiceSetup": {
+      decode: tupleArgs(
+        (scopeValue) => {
+          if (!isGeminiUsageScope(scopeValue)) {
+            throw new Error("Invalid Gemini voice setup.");
+          }
+          return scopeValue;
+        },
+        (modelValue) => {
+          if (typeof modelValue !== "string") {
+            throw new Error("Invalid Gemini voice setup.");
+          }
+          if (!isGeminiTranscriptionModel(modelValue)) {
+            throw new Error("Choose a supported Gemini transcription model.");
+          }
+          return modelValue;
+        },
+      ),
+      handle: async (_event, scopeValue, modelValue) => {
+        await listProvidersWithLegacyPiCredentialMigration({ includeProviders: false });
+        if (!(await providerRegistry.getBuiltinRequestAuth(GOOGLE_PROVIDER_ID))) {
+          throw new Error("Add a Google API key in Providers before enabling Gemini voice.");
+        }
+        return configStore.setGeminiVoiceSetup(scopeValue, modelValue);
+      },
+    },
+    "settings:setGeminiUsageScope": {
+      decode: singleArg((scopeValue) => {
+        if (!isGeminiUsageScope(scopeValue)) {
+          throw new Error("Invalid Gemini usage scope.");
+        }
+        return scopeValue;
+      }),
+      handle: async (_event, scopeValue) => {
+        await listProvidersWithLegacyPiCredentialMigration({ includeProviders: false });
+        if (!(await providerRegistry.getBuiltinRequestAuth(GOOGLE_PROVIDER_ID))) {
+          throw new Error("Add a Google API key in Providers before updating Gemini access.");
+        }
+        return configStore.setGeminiUsageScope(scopeValue);
+      },
+    },
+    // The Agent Slider lives in the portable config.json, so it has its own
+    // call rather than straddling both stores inside settings:set.
+    "settings:setAgentSlider": {
+      decode: singleArg(identity),
+      handle: async (_event, slider) => configStore.setAgentSlider(slider),
+    },
+    "settings:setSubagentModels": {
+      decode: singleArg(identity),
+      handle: async (_event, value) => configStore.setSubagentModels(value),
+    },
+    "settings:setSubagentWatchdog": {
+      decode: singleArg(identity),
+      handle: async (_event, value) => configStore.setSubagentWatchdog(value),
+    },
+    // The first-run seed: writes only when config.json holds no slider at all.
+    "settings:seedAgentSlider": {
+      decode: singleArg(identity),
+      handle: async (_event, slider) => configStore.seedAgentSlider(slider),
+    },
+    "settings:set": {
+      decode: singleArg(identity),
+      handle: async (_event, patch) => {
+        const { settings: next, approvalModeChanged } = parseSettingsPatch(patch, process.platform);
+        const approvalModeBefore = approvalModeChanged
+          ? (await configStore.getSettings()).approvalMode
+          : undefined;
+        const pendingWorkspaceToken =
+          next.lastWorkspaceId !== undefined
+            ? pendingLastWorkspace.beginWrite(next.lastWorkspaceId)
+            : undefined;
+        if (pendingWorkspaceToken !== undefined) {
+          ipcMain.broadcast("settings:controls-changed", {});
+        }
+        let saved: import("../services/types.js").AppSettings;
+        try {
+          saved =
+            process.platform === "linux" && next.dictationHoldToTalk !== undefined
+              ? await linuxHoldSettings.apply(next.dictationHoldToTalk, (isCurrent) =>
+                  configStore.setSettings(next, isCurrent),
+                )
+              : await configStore.setSettings(next);
+        } finally {
+          if (pendingWorkspaceToken !== undefined) {
+            pendingLastWorkspace.settleWrite(pendingWorkspaceToken);
+          }
+        }
+        try {
+          await applySettingsEffects(saved, next);
+        } catch (error) {
+          // The write is already durable. Mark the rejection so the renderer keeps
+          // the persisted value and reports a partially-applied save instead of
+          // rolling the control back as if nothing was stored.
+          throw settingsEffectsFailureError(error);
+        }
+        if (next.quickChatKeepOpenOnBlur !== undefined) {
+          peekLoadedSubsystem("quickChatWindow")?.syncQuickChatSettings(saved);
+        }
+        if (
+          (next.botBubblesEnabled !== undefined || next.botBubblesFloatOverApps !== undefined) &&
+          hostPlatformCapabilities().bots
+        ) {
+          // Loaded on demand: the bubble service pulls in the Bot application service.
+          void import("../services/bot-bubbles/bot-bubbles-main.js")
+            .then(({ botBubbleService }) => botBubbleService().syncSettings(saved))
+            .catch((error: unknown) =>
+              logger.warn("bot-bubbles", "Could not apply the Bot bubble settings.", error),
+            );
+        }
+        if (next.quickChatDefaultPersistence !== undefined) {
+          ipcMain.broadcast("settings:controls-changed", {});
+        }
+        if (approvalModeChanged)
+          reportApprovalModeChanged("global", approvalModeBefore, saved.approvalMode);
+        if (next.spendingLimits !== undefined) spending.settingsChanged();
+        if (next.usageLimitWaitHours !== undefined) void usageLimits.waitSettingChanged();
+        return saved;
+      },
+    },
   });
 }

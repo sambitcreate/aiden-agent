@@ -20,6 +20,7 @@ import {
   planCloudChunks,
   transcribeCloudChunks,
 } from "./cloud-transcription-chunks";
+import { settingsPathLabel } from "./settings-section";
 
 export interface TranscribeOptions {
   provider: VoiceProvider;
@@ -138,7 +139,7 @@ export function transcribePcm16(
     { ...options, provider: "local" },
     async (scoped, beforeDispatch) => {
       if (!scoped.localModel) {
-        throw new Error("Download and select an on-device model in Settings → Voice & Speech.");
+        throw new Error(`Download and select an on-device model in ${settingsPathLabel("voice")}.`);
       }
       beforeDispatch();
       return (
@@ -193,7 +194,7 @@ async function convertAndTranscribeBlob(
   const operationId = options.operationId;
   if (options.provider === "local") {
     if (!options.localModel) {
-      throw new Error("Download and select an on-device model in Settings → Voice & Speech.");
+      throw new Error(`Download and select an on-device model in ${settingsPathLabel("voice")}.`);
     }
     const pcm = float32ToPcm16(await blobToMono16k(blob));
     beforeDispatch();

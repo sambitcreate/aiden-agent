@@ -28,6 +28,17 @@ export const DEFAULT_MAX_LEDGER_ROWS = 5_000;
 export const DEFAULT_MAX_LEDGER_BYTES = 16 * 1024 * 1024;
 const LEGACY_JSON_MAX_BYTES = 64 * 1024 * 1024;
 
+export interface ListRunsFinishedSinceOptions {
+  /** Inclusive lower bound on `finished_at` (epoch ms). Omit to scan from the oldest run. */
+  since?: number;
+  /** Run `result` values to exclude in SQL (e.g. `["silent", "skipped"]`). */
+  excludeResults?: readonly string[];
+  /** Optional allowlist of `task_id` values; checked before JSON parsing. */
+  taskIds?: ReadonlySet<string>;
+  /** Maximum number of valid normalized runs to return. */
+  limit: number;
+}
+
 export interface ScheduleRunLedger {
   recordRun(
     run: ScheduledRun,
@@ -35,6 +46,9 @@ export interface ScheduleRunLedger {
     globalProtectedIds?: ReadonlySet<string>,
   ): Promise<void> | void;
   listRuns(taskId: string, limit: number): Promise<ScheduledRun[]> | ScheduledRun[];
+  listRunsFinishedSince?(
+    options: ListRunsFinishedSinceOptions,
+  ): Promise<ScheduledRun[]> | ScheduledRun[];
   getRun?(
     taskId: string,
     runId: string,
@@ -489,6 +503,87 @@ export class SqliteScheduleRunLedger implements ScheduleRunLedger {
       }
     }
     return result;
+  }
+
+  async listRunsFinishedSince(options: ListRunsFinishedSinceOptions): Promise<ScheduledRun[]> {
+    const limit = Math.floor(options.limit);
+    if (!Number.isFinite(limit) || limit <= 0) return [];
+    if (options.taskIds !== undefined && options.taskIds.size === 0) return [];
+
+    const db = await this.ensureOpen();
+    const excluded = options.excludeResults ? [...new Set(options.excludeResults)] : [];
+    const excludeClause =
+      excluded.length > 0 ? `result NOT IN (${excluded.map(() => "?").join(", ")})` : "";
+
+    const collected: ScheduledRun[] = [];
+    let cursor: { finishedAt: number; result: string; taskId: string; runId: string } | undefined;
+
+    while (collected.length < limit) {
+      const remaining = limit - collected.length;
+      const batchSize = cursor === undefined ? remaining : Math.min(500, Math.max(remaining, 64));
+
+      const conditions: string[] = [];
+      const params: Array<number | string> = [];
+      if (cursor !== undefined) {
+        conditions.push("(finished_at, result, task_id, run_id) > (?, ?, ?, ?)");
+        params.push(cursor.finishedAt, cursor.result, cursor.taskId, cursor.runId);
+      } else if (options.since !== undefined) {
+        conditions.push("finished_at >= ?");
+        params.push(options.since);
+      }
+      if (excludeClause) {
+        conditions.push(excludeClause);
+        params.push(...excluded);
+      }
+
+      const whereSql = conditions.length > 0 ? `WHERE ${conditions.join(" AND ")}` : "";
+      const rows = db
+        .prepare(
+          `SELECT task_id, run_id, finished_at, result, payload
+           FROM schedule_runs
+           ${whereSql}
+           ORDER BY finished_at ASC, result ASC, task_id ASC, run_id ASC
+           LIMIT ?`,
+        )
+        .all(...params, batchSize) as Array<{
+        task_id: string;
+        run_id: string;
+        finished_at: number;
+        result: string;
+        payload: string;
+      }>;
+
+      if (rows.length === 0) break;
+
+      for (const row of rows) {
+        if (options.taskIds !== undefined && !options.taskIds.has(row.task_id)) {
+          continue;
+        }
+        try {
+          const normalized = this.options.normalizeRun(JSON.parse(row.payload) as unknown);
+          if (
+            normalized &&
+            (options.taskIds === undefined || options.taskIds.has(normalized.taskId))
+          ) {
+            collected.push(normalized);
+            if (collected.length >= limit) break;
+          }
+        } catch {
+          // Skip malformed stored row payload defensively.
+        }
+      }
+
+      if (rows.length < batchSize) break;
+      const last = rows[rows.length - 1]!;
+      cursor = {
+        finishedAt: last.finished_at,
+        result: last.result,
+        taskId: last.task_id,
+        runId: last.run_id,
+      };
+    }
+
+    return collected;
   }
 
   async getRun(taskId: string, runId: string): Promise<ScheduledRun | undefined> {

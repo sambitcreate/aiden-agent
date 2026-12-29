@@ -234,6 +234,110 @@ test("renderer ESLint bans PostHog SDK, feature-flag, and replay imports", async
   }
 });
 
+test("aiden/require-suppression-reason rejects unexplained eslint-disable and @ts-* directives", async () => {
+  const failingCases = [
+    {
+      label: "bare eslint-disable-next-line",
+      code: "// eslint-disable-next-line no-control-regex\nexport const re = /\\u0000/u;\n",
+      directive: "eslint-disable-next-line",
+    },
+    {
+      label: "bare block eslint-disable",
+      code: "/* eslint-disable no-control-regex */\nexport const re = /\\u0000/u;\n/* eslint-enable no-control-regex */\n",
+      directive: "eslint-disable",
+    },
+    {
+      label: "trailing eslint-disable-line without reason",
+      code: "export const re = /\\u0000/u; // eslint-disable-line no-control-regex\n",
+      directive: "eslint-disable-line",
+    },
+    {
+      label: "eslint-disable-next-line with empty trailing --",
+      code: "// eslint-disable-next-line no-control-regex --   \nexport const re = /\\u0000/u;\n",
+      directive: "eslint-disable-next-line",
+    },
+    {
+      label: "bare @ts-ignore",
+      code: "// @ts-ignore\nexport const value = 1;\n",
+      directive: "@ts-ignore",
+    },
+    {
+      label: "bare @ts-expect-error",
+      code: "// @ts-expect-error\nexport const value = 1;\n",
+      directive: "@ts-expect-error",
+    },
+    {
+      label: "bare @ts-nocheck",
+      code: "// @ts-nocheck\nexport const value = 1;\n",
+      directive: "@ts-nocheck",
+    },
+    {
+      label: "@ts-expect-error without -- separator or preceding comment",
+      code: "// @ts-expect-error missing separator\nexport const value = 1;\n",
+      directive: "@ts-expect-error",
+    },
+    {
+      label: "two stacked directives without explanatory comment",
+      code: "// eslint-disable-next-line no-control-regex -- first has reason\n// @ts-ignore\nexport const re = /\\u0000/u;\n",
+      directive: "@ts-ignore",
+    },
+  ];
+
+  for (const { label, code, directive } of failingCases) {
+    const messages = await lintRenderer(code, "main/services/fixture.ts");
+    const ruleHits = messages.filter(
+      (message) => message.ruleId === "aiden/require-suppression-reason",
+    );
+    assert.equal(
+      ruleHits.length,
+      1,
+      `${label}: expected 1 require-suppression-reason error, got ${JSON.stringify(messages)}`,
+    );
+    assert.match(ruleHits[0].message, new RegExp(directive, "u"), label);
+  }
+});
+
+test("aiden/require-suppression-reason allows inline -- reasons and preceding-line explanations", async () => {
+  const passingCases = [
+    {
+      label: "inline -- reason on eslint-disable-next-line",
+      code: "// eslint-disable-next-line no-control-regex -- matching control characters intentionally\nexport const re = /\\u0000/u;\n",
+    },
+    {
+      label: "inline -- reason on block eslint-disable",
+      code: "/* eslint-disable no-control-regex -- matching control characters intentionally */\nexport const re = /\\u0000/u;\n/* eslint-enable no-control-regex */\n",
+    },
+    {
+      label: "inline -- reason on eslint-disable-line",
+      code: "export const re = /\\u0000/u; // eslint-disable-line no-control-regex -- matching control characters\n",
+    },
+    {
+      label: "inline -- reason on @ts-expect-error",
+      code: "// @ts-expect-error -- verifying compile-time rejection of main-only fields\nexport const value = 1;\n",
+    },
+    {
+      label: "inline -- reason on @ts-nocheck",
+      code: "// @ts-nocheck -- verbatim fixture file read as raw bytes\nexport const value = 1;\n",
+    },
+    {
+      label: "explanatory comment on preceding line",
+      code: "// Control characters are rejected intentionally by this sanitizer.\n// eslint-disable-next-line no-control-regex\nexport const re = /\\u0000/u;\n",
+    },
+  ];
+
+  for (const { label, code } of passingCases) {
+    const messages = await lintRenderer(code, "main/services/fixture.ts");
+    const ruleHits = messages.filter(
+      (message) => message.ruleId === "aiden/require-suppression-reason",
+    );
+    assert.deepEqual(
+      ruleHits,
+      [],
+      `${label}: expected no require-suppression-reason errors, got ${JSON.stringify(ruleHits)}`,
+    );
+  }
+});
+
 test("renderer ESLint enforces react-hooks/rules-of-hooks and react-hooks/exhaustive-deps", async () => {
   const conditionalHook = await lintRenderer(
     [
@@ -267,9 +371,9 @@ test("renderer ESLint enforces react-hooks/rules-of-hooks and react-hooks/exhaus
   );
   assert.ok(
     missingDep.some(
-      (message) => message.ruleId === "react-hooks/exhaustive-deps" && message.severity === 1,
+      (message) => message.ruleId === "react-hooks/exhaustive-deps" && message.severity === 2,
     ),
-    `expected react-hooks/exhaustive-deps warning (severity 1), got ${JSON.stringify(missingDep)}`,
+    `expected react-hooks/exhaustive-deps error (severity 2), got ${JSON.stringify(missingDep)}`,
   );
 
   const mainNonReactHook = await lintRenderer(
@@ -481,4 +585,242 @@ test("packages/cli lint runs from the repository root so CLI import bans and dis
   } finally {
     await rm(tempRoot, { recursive: true, force: true });
   }
+});
+
+test("renderer ESLint enforces react-hooks/rules-of-hooks", async () => {
+  const cases = [
+    {
+      label: "hook after conditional return",
+      code: [
+        'import * as React from "react";',
+        "export function Demo({ ready }: { ready: boolean }) {",
+        "  if (!ready) return null;",
+        "  const [count] = React.useState(0);",
+        "  return <div>{count}</div>;",
+        "}",
+      ].join("\n"),
+    },
+    {
+      label: "hook inside if branch",
+      code: [
+        'import { useState } from "react";',
+        "export function Demo({ ready }: { ready: boolean }) {",
+        "  if (ready) {",
+        "    const [count] = useState(0);",
+        "    return <div>{count}</div>;",
+        "  }",
+        "  return null;",
+        "}",
+      ].join("\n"),
+    },
+    {
+      label: "hook inside loop",
+      code: [
+        'import { useMemo } from "react";',
+        "export function Demo({ items }: { items: string[] }) {",
+        "  const out: string[] = [];",
+        "  for (const item of items) {",
+        "    out.push(useMemo(() => item.trim(), [item]));",
+        "  }",
+        "  return <div>{out.join(',')}</div>;",
+        "}",
+      ].join("\n"),
+    },
+  ];
+
+  for (const { label, code } of cases) {
+    const messages = await lintRenderer(code);
+    assert.ok(
+      messages.some((message) => message.ruleId === "react-hooks/rules-of-hooks"),
+      `${label}: expected react-hooks/rules-of-hooks error, got ${JSON.stringify(messages)}`,
+    );
+  }
+});
+
+test("renderer ESLint rejects hooks after conditional throws while ignoring camelCase member calls and nested functions", async () => {
+  const rejectedCases = [
+    {
+      label: "use* hook after conditional throw in custom hook",
+      code: [
+        'import { useState } from "react";',
+        "export function usePanel(ctx: { id: string } | null) {",
+        '  if (!ctx) throw new Error("missing");',
+        "  const [open] = useState(false);",
+        "  return { ctx, open };",
+        "}",
+      ].join("\n"),
+    },
+    {
+      label: "React.use* hook after conditional throw in component",
+      code: [
+        'import * as React from "react";',
+        "export function Panel({ ctx }: { ctx: { id: string } | null }) {",
+        '  if (!ctx) throw new Error("missing");',
+        "  const ref = React.useRef<HTMLDivElement | null>(null);",
+        "  return <div ref={ref}>{ctx.id}</div>;",
+        "}",
+      ].join("\n"),
+    },
+    {
+      label: "hook after switch branch throw",
+      code: [
+        'import { useMemo } from "react";',
+        'export function Panel({ mode }: { mode: "a" | "b" }) {',
+        "  switch (mode) {",
+        '    case "a":',
+        '      throw new Error("unsupported");',
+        '    case "b":',
+        "      break;",
+        "  }",
+        "  const label = useMemo(() => mode.toUpperCase(), [mode]);",
+        "  return <div>{label}</div>;",
+        "}",
+      ].join("\n"),
+    },
+  ];
+
+  for (const { label, code } of rejectedCases) {
+    const messages = await lintRenderer(code);
+    assert.ok(
+      messages.some(
+        (message) => message.ruleId === "aiden-react-hooks/no-hooks-after-conditional-throw",
+      ),
+      `${label}: expected aiden-react-hooks/no-hooks-after-conditional-throw error, got ${JSON.stringify(messages)}`,
+    );
+  }
+
+  const allowedCases = [
+    {
+      label: "camelCase member call like scheduleApi.useOwnChat after conditional throw",
+      code: [
+        "const scheduleApi = { useOwnChat: (id: string) => id };",
+        "export function SchedulePanel({ id }: { id: string | null }) {",
+        '  if (!id) throw new Error("missing");',
+        "  const value = scheduleApi.useOwnChat(id);",
+        "  return <div>{value}</div>;",
+        "}",
+      ].join("\n"),
+    },
+    {
+      label: "nested function call after conditional throw does not cross function boundary",
+      code: [
+        'import * as React from "react";',
+        "export function Outer({ ready }: { ready: boolean }) {",
+        '  if (!ready) throw new Error("not ready");',
+        "  function Inner() {",
+        "    const [count] = React.useState(0);",
+        "    return <span>{count}</span>;",
+        "  }",
+        "  return <Inner />;",
+        "}",
+      ].join("\n"),
+    },
+  ];
+
+  for (const { label, code } of allowedCases) {
+    const messages = await lintRenderer(code);
+    assert.deepEqual(
+      messages,
+      [],
+      `${label}: expected no ESLint errors, got ${JSON.stringify(messages)}`,
+    );
+  }
+});
+
+test("renderer ESLint enforces react-hooks/exhaustive-deps and allows valid top-level hooks", async () => {
+  const missingDepMessages = await lintRenderer(
+    [
+      'import * as React from "react";',
+      "export function Demo({ value }: { value: string }) {",
+      "  const [label, setLabel] = React.useState('');",
+      "  React.useEffect(() => {",
+      "    setLabel(value);",
+      "  }, []);",
+      "  return <div>{label}</div>;",
+      "}",
+    ].join("\n"),
+  );
+  assert.ok(
+    missingDepMessages.some((message) => message.ruleId === "react-hooks/exhaustive-deps"),
+    `expected react-hooks/exhaustive-deps error, got ${JSON.stringify(missingDepMessages)}`,
+  );
+
+  const validMessages = await lintRenderer(
+    [
+      'import * as React from "react";',
+      "const scheduleApi = { useOwnChat: (id: string) => id };",
+      "export function usePanel(ctx: { id: string } | null) {",
+      "  const [open, setOpen] = React.useState(false);",
+      '  if (!ctx) throw new Error("missing");',
+      "  return { id: ctx.id, open, setOpen };",
+      "}",
+      "export function Demo({ value }: { value: string }) {",
+      "  const [label, setLabel] = React.useState('');",
+      "  React.useEffect(() => {",
+      "    setLabel(scheduleApi.useOwnChat(value));",
+      "  }, [value]);",
+      "  return <div>{label}</div>;",
+      "}",
+    ].join("\n"),
+  );
+  assert.deepEqual(
+    validMessages,
+    [],
+    `expected no ESLint errors for valid hooks and scheduleApi.useOwnChat, got ${JSON.stringify(validMessages)}`,
+  );
+});
+
+test("renderer ESLint rejects raw ResizeObserver construction while exempting renderer/lib/observe-resize.ts", async () => {
+  const disallowedCases = [
+    {
+      label: "bare new ResizeObserver",
+      code: "export const observer = new ResizeObserver(() => {});\n",
+    },
+    {
+      label: "new window.ResizeObserver",
+      code: "export const observer = new window.ResizeObserver(() => {});\n",
+    },
+    {
+      label: "new globalThis.ResizeObserver",
+      code: "export const observer = new globalThis.ResizeObserver(() => {});\n",
+    },
+    {
+      label: "new self.ResizeObserver",
+      code: "export const observer = new self.ResizeObserver(() => {});\n",
+    },
+    {
+      label: "computed globalThis['ResizeObserver']",
+      code: 'export const observer = new globalThis["ResizeObserver"](() => {});\n',
+    },
+  ];
+
+  for (const { label, code } of disallowedCases) {
+    const messages = await lintRenderer(code);
+    const restricted = messages.filter((message) => message.ruleId === "no-restricted-syntax");
+    assert.equal(
+      restricted.length,
+      1,
+      `${label}: expected 1 restricted-syntax error, got ${JSON.stringify(messages)}`,
+    );
+    assert.match(restricted[0].message, /observeResize/u, label);
+  }
+
+  const exemptMessages = await lintRenderer(
+    "export const observer = new ResizeObserver(() => {});\n",
+    "renderer/lib/observe-resize.ts",
+  );
+  assert.deepEqual(exemptMessages, [], "renderer/lib/observe-resize.ts is exempt");
+
+  const allowedMessages = await lintRenderer(
+    [
+      "const Custom = { ResizeObserver: class {} };",
+      "export const custom = new Custom.ResizeObserver();",
+      "export type Entry = ResizeObserverEntry;",
+    ].join("\n"),
+  );
+  assert.deepEqual(
+    allowedMessages,
+    [],
+    "non-global ResizeObserver members and type references stay allowed",
+  );
 });

@@ -1,4 +1,5 @@
 import * as React from "react";
+import { observeResize } from "../../lib/observe-resize";
 import type { GalleryItem } from "../../shared/images/ipc-types";
 import { canZoom, clampPan, fitScale, zoomAnchorPan, type Point, type Size } from "./viewer-core";
 
@@ -43,24 +44,25 @@ export function ViewerStage({
     setActual(false);
     setPan({ x: 0, y: 0 });
   }
-  const natural: Size = { width: item.width, height: item.height };
+  const natural: Size = React.useMemo(
+    () => ({ width: item.width, height: item.height }),
+    [item.width, item.height],
+  );
   const zoomable = canZoom(natural, box);
   const scale = actual ? 1 : fitScale(natural, box);
 
   React.useEffect(() => {
     const element = stage.current;
-    if (!element || typeof ResizeObserver === "undefined") return;
-    const observer = new ResizeObserver(([entry]) => {
-      if (entry) setBox({ width: entry.contentRect.width, height: entry.contentRect.height });
+    if (!element) return;
+    return observeResize(element, (entry) => {
+      setBox({ width: entry.contentRect.width, height: entry.contentRect.height });
     });
-    observer.observe(element);
-    return () => observer.disconnect();
   }, []);
 
   // A resize can shrink the overhang; keep the pan inside it.
   React.useEffect(() => {
     if (actual) setPan((current) => clampPan(current, natural, box));
-  }, [actual, box.width, box.height, item.width, item.height]);
+  }, [actual, box, natural]);
 
   const toggleAt = React.useCallback(
     (point: Point) => {
@@ -72,7 +74,7 @@ export function ViewerStage({
         setPan(zoomAnchorPan(point, natural, box));
       }
     },
-    [actual, zoomable, box.width, box.height, item.width, item.height],
+    [actual, zoomable, box, natural],
   );
 
   React.useEffect(() => {

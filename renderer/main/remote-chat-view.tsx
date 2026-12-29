@@ -115,6 +115,7 @@ import type { SkillInvocationV1 } from "../shared/slash-commands";
 import { isToolStep } from "../shared/generation-timeline";
 import { useChatFind } from "../components/use-chat-find";
 import { useRemoteChatImages } from "../lib/hosts/remote-images";
+import { settingsPathLabel } from "../lib/settings-section";
 
 /**
  * `/host/$hostId/chat/$chatId`: a chat that lives on a paired host, read,
@@ -1495,7 +1496,10 @@ export function useRemoteForkLineage(
   rowRevision: string | undefined,
 ): { forkedFrom?: ChatForkLineageV1; beginUpdate(): (lineage: HostChatLineage) => void } {
   const qc = useQueryClient();
-  const key = hostQueryKeys.forkLineage(adapter.hostId, chatId);
+  const key = React.useMemo(
+    () => hostQueryKeys.forkLineage(adapter.hostId, chatId),
+    [adapter.hostId, chatId],
+  );
   const enabled = Boolean(listed) && adapter.capabilities().has("messagesWindow");
   // Read when a request starts, so a row that moves during the read triggers another.
   const currentRevision = React.useRef(rowRevision);
@@ -1517,9 +1521,10 @@ export function useRemoteForkLineage(
     rowRevision !== undefined &&
     rowRevision !== query.data?.feedRevision;
   React.useEffect(() => {
-    if (movedElsewhere) void qc.invalidateQueries({ queryKey: key, exact: true });
-    // `key` is rebuilt every render, so its parts are the dependencies.
-  }, [qc, movedElsewhere, adapter.hostId, chatId, rowRevision]);
+    if (movedElsewhere && rowRevision !== undefined) {
+      void qc.invalidateQueries({ queryKey: key, exact: true });
+    }
+  }, [qc, movedElsewhere, key, rowRevision]);
   // An action's answer describes the host as of the row the action started from.
   const beginUpdate = React.useCallback(() => {
     const startRevision = currentRevision.current;
@@ -1697,7 +1702,7 @@ export function RemoteChatRoute({
       <div className="flex h-full min-h-0 items-center justify-center">
         <EmptyState
           title="That computer isn't connected"
-          description="Pair it again or turn it back on in Settings → Connections → Control other devices to open its chats."
+          description={`Pair it again or turn it back on in ${settingsPathLabel("peerHosts")} to open its chats.`}
         />
       </div>
     );

@@ -2098,9 +2098,12 @@ test("lazy IPC forwarder registers channels synchronously and loads the module o
 
   let loaderCalls = 0;
   const group = createLazyIpcGroup(
-    { handle: registerHandle, capture: (run) => scope.capture(run) },
-    "demo",
-    ["demo:alpha", "demo:beta"],
+    { handle: registerHandle, capture: (run) => scope.capture(run), beforeLoad: () => undefined },
+    {
+      name: "demo",
+      channels: ["demo:alpha", "demo:beta"],
+      policies: { "demo:alpha": "main-window", "demo:beta": "main-window" },
+    },
     async () => {
       loaderCalls += 1;
       await Promise.resolve();
@@ -2137,9 +2140,12 @@ test("lazy IPC forwarder rejects channel drift and retries after transient loade
   };
 
   const mismatched = createLazyIpcGroup(
-    { handle: registerHandle, capture: (run) => scope.capture(run) },
-    "mismatched",
-    ["mismatch:expected"],
+    { handle: registerHandle, capture: (run) => scope.capture(run), beforeLoad: () => undefined },
+    {
+      name: "mismatched",
+      channels: ["mismatch:expected"],
+      policies: { "mismatch:expected": "main-window" },
+    },
     async () => () => {
       registerHandle("mismatch:unexpected", () => "wrong");
     },
@@ -2152,9 +2158,12 @@ test("lazy IPC forwarder rejects channel drift and retries after transient loade
 
   let attempts = 0;
   const recoverable = createLazyIpcGroup(
-    { handle: registerHandle, capture: (run) => scope.capture(run) },
-    "recoverable",
-    ["recoverable:ping"],
+    { handle: registerHandle, capture: (run) => scope.capture(run), beforeLoad: () => undefined },
+    {
+      name: "recoverable",
+      channels: ["recoverable:ping"],
+      policies: { "recoverable:ping": "main-window" },
+    },
     async () => {
       attempts += 1;
       if (attempts === 1) throw new Error("transient load failure");
@@ -2236,9 +2245,12 @@ test("closing lazy IPC groups fences in-flight loads before subsystem teardown a
   let untouchedImports = 0;
 
   const inFlightGroup = createLazyIpcGroup(
-    { handle: registerHandle, capture: (run) => scope.capture(run) },
-    "goals",
-    ["chats:goal:set"],
+    { handle: registerHandle, capture: (run) => scope.capture(run), beforeLoad: () => undefined },
+    {
+      name: "goals",
+      channels: ["chats:goal:set"],
+      policies: { "chats:goal:set": "main-window" },
+    },
     async () => {
       await importGate;
       registry.register("goalLoop", {
@@ -2257,9 +2269,12 @@ test("closing lazy IPC groups fences in-flight loads before subsystem teardown a
   );
 
   const untouchedGroup = createLazyIpcGroup(
-    { handle: registerHandle, capture: (run) => scope.capture(run) },
-    "untouched",
-    ["untouched:ping"],
+    { handle: registerHandle, capture: (run) => scope.capture(run), beforeLoad: () => undefined },
+    {
+      name: "untouched",
+      channels: ["untouched:ping"],
+      policies: { "untouched:ping": "main-window" },
+    },
     async () => {
       untouchedImports += 1;
       return () => {
@@ -2316,9 +2331,12 @@ test("closing lazy IPC groups fences already-loaded groups against new invokes w
   });
 
   const botsGroup = createLazyIpcGroup(
-    { handle: registerHandle, capture: (run) => scope.capture(run) },
-    "bots",
-    ["bots:send", "bots:resume"],
+    { handle: registerHandle, capture: (run) => scope.capture(run), beforeLoad: () => undefined },
+    {
+      name: "bots",
+      channels: ["bots:send", "bots:resume"],
+      policies: { "bots:send": "main-window", "bots:resume": "main-window" },
+    },
     async () => () => {
       registerHandle("bots:send", async (_event, mode) => {
         sendCalls += 1;
@@ -2383,9 +2401,12 @@ test("closing a lazy IPC group right as its loader resolves still prevents handl
 
   let dispatched = 0;
   const group = createLazyIpcGroup(
-    { handle: registerHandle, capture: (run) => scope.capture(run) },
-    "race",
-    ["race:run"],
+    { handle: registerHandle, capture: (run) => scope.capture(run), beforeLoad: () => undefined },
+    {
+      name: "race",
+      channels: ["race:run"],
+      policies: { "race:run": "main-window" },
+    },
     async () => {
       await importGate;
       return () => {
@@ -2885,7 +2906,7 @@ function verifySharedIpcTypeContracts(): true {
     parentPath: "",
     depth: 0,
     kind: "file",
-    // @ts-expect-error filesystemDevice is main-only on WorkspaceFileEntry
+    // @ts-expect-error -- filesystemDevice is main-only on WorkspaceFileEntry
     filesystemDevice: "dev-1",
   };
   const _badFileInode: RendererWorkspaceFileEntry = {
@@ -2894,7 +2915,7 @@ function verifySharedIpcTypeContracts(): true {
     parentPath: "",
     depth: 0,
     kind: "file",
-    // @ts-expect-error filesystemInode is main-only on WorkspaceFileEntry
+    // @ts-expect-error -- filesystemInode is main-only on WorkspaceFileEntry
     filesystemInode: "ino-1",
   };
   const _goodMainFile: MainWorkspaceFileEntry = {
@@ -2913,7 +2934,7 @@ function verifySharedIpcTypeContracts(): true {
     role: "assistant",
     content: "hi",
     createdAt: 1,
-    // @ts-expect-error pi protocol payload is main-only on ChatMessage
+    // @ts-expect-error -- pi protocol payload is main-only on ChatMessage
     pi: {},
   };
   const _goodMainMessage: Pick<MainChatMessage, "id" | "pi"> = { id: "msg-1", pi: undefined };
@@ -2924,7 +2945,7 @@ function verifySharedIpcTypeContracts(): true {
     title: "Chat",
     createdAt: 1,
     updatedAt: 2,
-    // @ts-expect-error preview is main-only on ChatMeta
+    // @ts-expect-error -- preview is main-only on ChatMeta
     preview: "secret preview",
   };
   const _badChatMetaRevision: RendererChatMeta = {
@@ -2932,7 +2953,7 @@ function verifySharedIpcTypeContracts(): true {
     title: "Chat",
     createdAt: 1,
     updatedAt: 2,
-    // @ts-expect-error summaryRevision is main-only on ChatMeta
+    // @ts-expect-error -- summaryRevision is main-only on ChatMeta
     summaryRevision: "rev-1",
   };
   const _goodMainMeta: MainChatMeta = {
@@ -2951,7 +2972,7 @@ function verifySharedIpcTypeContracts(): true {
     createdAt: 1,
     updatedAt: 2,
     messages: [],
-    // @ts-expect-error firstMessageCommit is main-only on Chat
+    // @ts-expect-error -- firstMessageCommit is main-only on Chat
     firstMessageCommit: { turnId: "t1", fingerprint: "fp" },
   };
   const _badMainChatRecovery: MainChat = {
@@ -2960,7 +2981,7 @@ function verifySharedIpcTypeContracts(): true {
     createdAt: 1,
     updatedAt: 2,
     messages: [],
-    // @ts-expect-error imageArtifactRecoveryPending is renderer-only on Chat
+    // @ts-expect-error -- imageArtifactRecoveryPending is renderer-only on Chat
     imageArtifactRecoveryPending: true,
   };
 
@@ -2979,17 +3000,17 @@ function verifySharedIpcTypeContracts(): true {
   };
   const _badTaskBot: RendererScheduledTask = {
     ..._baseTask,
-    // @ts-expect-error botId is main-only on ScheduledTask
+    // @ts-expect-error -- botId is main-only on ScheduledTask
     botId: "bot-1",
   };
   const _badTaskFingerprint: RendererScheduledTask = {
     ..._baseTask,
-    // @ts-expect-error providerFingerprint is main-only on ScheduledTask
+    // @ts-expect-error -- providerFingerprint is main-only on ScheduledTask
     providerFingerprint: "fp-1",
   };
   const _badTaskFires: RendererScheduledTask = {
     ..._baseTask,
-    // @ts-expect-error pendingRoutineFires is main-only on ScheduledTask
+    // @ts-expect-error -- pendingRoutineFires is main-only on ScheduledTask
     pendingRoutineFires: [],
   };
   const _goodMainTask: MainScheduledTask = {
@@ -3010,12 +3031,12 @@ function verifySharedIpcTypeContracts(): true {
   };
   const _badRunReason: RendererScheduledRun = {
     ..._baseRun,
-    // @ts-expect-error reason is main-only on ScheduledRun
+    // @ts-expect-error -- reason is main-only on ScheduledRun
     reason: "duplicate",
   };
   const _badRunFingerprint: RendererScheduledRun = {
     ..._baseRun,
-    // @ts-expect-error fingerprint is main-only on ScheduledRun
+    // @ts-expect-error -- fingerprint is main-only on ScheduledRun
     fingerprint: "fp-run",
   };
   const _goodMainRun: MainScheduledRun = {
@@ -3033,17 +3054,17 @@ function verifySharedIpcTypeContracts(): true {
   };
   const _badInputFingerprint: RendererScheduledTaskInput = {
     ..._baseTaskInput,
-    // @ts-expect-error providerFingerprint is main-only on ScheduledTaskInput
+    // @ts-expect-error -- providerFingerprint is main-only on ScheduledTaskInput
     providerFingerprint: "fp-1",
   };
   const _badInputOriginChat: RendererScheduledTaskInput = {
     ..._baseTaskInput,
-    // @ts-expect-error originChatId is main-only on ScheduledTaskInput
+    // @ts-expect-error -- originChatId is main-only on ScheduledTaskInput
     originChatId: "chat-1",
   };
   const _badInputBot: RendererScheduledTaskInput = {
     ..._baseTaskInput,
-    // @ts-expect-error botId is main-only on ScheduledTaskInput
+    // @ts-expect-error -- botId is main-only on ScheduledTaskInput
     botId: "bot-1",
   };
   const _goodMainInput: MainScheduledTaskInput = {
@@ -3062,17 +3083,17 @@ function verifySharedIpcTypeContracts(): true {
   };
   const _badStartMessages: RendererChatStartParams = {
     ..._baseStartParams,
-    // @ts-expect-error messages is main-only on ChatStartParams
+    // @ts-expect-error -- messages is main-only on ChatStartParams
     messages: [],
   };
   const _badStartUnattended: RendererChatStartParams = {
     ..._baseStartParams,
-    // @ts-expect-error unattended Assistant mode is main-only on ChatStartParams
+    // @ts-expect-error -- unattended Assistant mode is main-only on ChatStartParams
     mode: "assistant-unattended",
   };
   const _badStartAutomation: RendererChatStartParams = {
     ..._baseStartParams,
-    // @ts-expect-error automation Assistant mode is main-only on ChatStartParams
+    // @ts-expect-error -- automation Assistant mode is main-only on ChatStartParams
     mode: "assistant-automation",
   };
   const _goodMainStart: MainChatStartParams = {

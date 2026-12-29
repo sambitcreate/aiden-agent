@@ -78,6 +78,7 @@ export const DIAGNOSTIC_BASE_EVENT_NAMES = [
   "peer-host-repinned",
   "peer-host-connection-failed",
   "process-monitor-installed",
+  "main-process-event-loop-stall",
   "uncaught-exception",
   "unhandled-rejection",
   "node-warning",
@@ -239,7 +240,7 @@ const UNC_PATH = /(?<![A-Za-z0-9])\\\\[^\r\n"'`<>;,]+/gu;
 const POSIX_PATH =
   /(^|[\s("'`=:])\/(?:Applications|Library|System|Users|Volumes|bin|dev|etc|home|mnt|opt|private|root|sbin|srv|tmp|usr|var)(?:\/[^\r\n)"'`<>;,]*)?/gmu;
 const GENERIC_POSIX_PATH = /(^|[\s("'`=:])\/(?!\/)(?:[^/\s"'`<>;,]+\/)+[^\s)"'`<>;,]*/gmu;
-const CONTROL_CHARACTERS = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f]/gu; // eslint-disable-line no-control-regex
+const CONTROL_CHARACTERS = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f]/gu; // eslint-disable-line no-control-regex -- strip control characters from diagnostic text
 const LONG_IDENTIFIER = /\b[0-9a-f]{32,}\b/giu;
 const UUID_VALUE = /\b[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\b/giu;
 const SAFE_NAME = /^[a-z][a-z0-9-]{0,63}$/u;
@@ -249,17 +250,26 @@ const SAFE_FINGERPRINT = /^[0-9a-f]{16}$/u;
 
 const NUMBER_FIELDS = new Set([
   "accepted",
+  "activeMs",
   "rejected",
   "evicted",
   "attempt",
   "attempts",
   "backoffMs",
   "contextWindowTokens",
+  "cpuCount",
   "crashCount",
+  "delayMaxMs",
   "exitCode",
+  "heapTotalBytes",
   "heapUsedBytes",
+  "idleMs",
   "inputTokens",
+  "involuntaryContextSwitches",
+  "loadAverage1m",
   "loadErrorCode",
+  "majorPageFaults",
+  "minorPageFaults",
   "outputTokens",
   "overBudgetTokens",
   "pid",
@@ -268,7 +278,11 @@ const NUMBER_FIELDS = new Set([
   "safetyTokens",
   "sequence",
   "suppressed",
+  "systemCpuMs",
   "uptimeSeconds",
+  "userCpuMs",
+  "utilization",
+  "voluntaryContextSwitches",
 ]);
 const BOOLEAN_FIELDS = new Set([
   "isMainFrame",

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
-import {
+import fs, {
   chmodSync,
   existsSync,
   mkdirSync,
@@ -9,6 +9,7 @@ import {
   rmSync,
   writeFileSync,
 } from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import process from "node:process";
@@ -517,4 +518,37 @@ process.exit = (code) => {
     text: "transport remains usable",
   });
   assert.deepEqual(requests, ["/excessive", "/healthy"]);
+});
+
+test("cold credential store coalesces concurrent provider reads into one initialization", async (t) => {
+  const agentDir = mkdtempSync(path.join(tmpdir(), "aiden-cli-cold-creds-"));
+  t.after(() => rmSync(agentDir, { recursive: true, force: true }));
+  const api = await import(pathToFileURL(path.join(pkgDir, "dist", "parity-test-api.js")).href);
+  const authFile = path.join(agentDir, "auth.json");
+  const ownerFile = `${authFile}.writer.lock/owner.json`;
+  let writerLeaseCount = 0;
+  const originalRenameSync = fs.renameSync;
+  t.mock.method(fs, "renameSync", (source, target) => {
+    if (String(target) === ownerFile) writerLeaseCount += 1;
+    return originalRenameSync(source, target);
+  });
+  syncBuiltinESMExports();
+  t.after(() => {
+    t.mock.restoreAll();
+    syncBuiltinESMExports();
+  });
+
+  const store = api.createCliProviderCredentials(authFile);
+  const results = await Promise.all(
+    Array.from({ length: 43 }, (_, index) => store.read(`provider-${index}`)),
+  );
+  assert.equal(results.length, 43);
+  assert.ok(results.every((entry) => entry === undefined));
+  assert.deepEqual(JSON.parse(readFileSync(authFile, "utf8")), { version: 1, entries: {} });
+  // Coalescing 43 concurrent reads acquires the writer lease exactly once (avoiding the 43x flock + fsyncSync herd).
+  assert.equal(writerLeaseCount, 1);
+
+  // Subsequent reads on the migrated v1 store acquire zero writer leases.
+  await Promise.all(Array.from({ length: 10 }, (_, index) => store.read(`provider-${index}`)));
+  assert.equal(writerLeaseCount, 1);
 });

@@ -15,27 +15,36 @@ Rename detection is disabled so both the removed and added paths select work.
 `npm ci`. Only explicit prose documentation paths
 (including root community docs such as `README.md`, `CONTRIBUTING.md`, `SECURITY.md`,
 and `CODE_OF_CONDUCT.md`, plus `.github/ISSUE_TEMPLATE/`—validated by the always-run
-policy job—and pull request templates) select nothing; unit-tested documents
+policy job—and pull request templates), `marketing/`, `website/`, and
+`.github/workflows/website*.yml` select no app areas; unit-tested documents
 listed in `desktopConsumedDocuments` (such as `AGENTS.md`, `docs/design-guide.md`,
-and `docs/analytics.md`) are not treated as prose and select `desktop`.
-Android-only and iOS-only PRs select their own platform checks, `assets/mobile-nav-icons/`
-selects only `ios` and `android`, renderer-only PRs select desktop checks (with
+and `docs/analytics.md`) are not treated as prose and select `desktop`. The
+marketing site under `website/` runs its own tests, static build, Cloudflare
+Worker previews (PRs), and Cloudflare production deploys (`main`) in
+`.github/workflows/website.yml` (with closed-PR preview cleanup in
+`.github/workflows/website-preview-cleanup.yml`), and `ci.yml` ignores
+`website/**` and `.github/workflows/website*.yml` on `push` to `main` so website
+merges do not trigger or cancel desktop `main` runs. Android-only and iOS-only
+PRs select their own platform checks, `assets/mobile-nav-icons/` selects only
+`ios` and `android`, renderer-only PRs select desktop checks (with
 `renderer/assets/provider-logos/*.svg` also selecting `ios` and `android`, and
 CLI-compiled `renderer/` helpers in `cliRendererModules` also selecting `cli`),
-and CLI-only PRs select the CLI jobs plus static checks (with `packages/cli/src/remote*.ts`
-also selecting `ios` and `android`). Desktop changes always imply `catalog`.
-`renderer/shared/` selects `desktop`, `cli` and `linux`; the Remote and native-cited
-shared contracts in `mobileSharedContracts` select every area. Remote `main/`
-modules (`main/{services,handlers}/**/aiden-remote*` plus `remoteServerModules`)
-select `ios` and `android` alongside host areas, while `remoteStopNodes`
-explicitly stops traversal at desktop wiring hubs (`main/loaded-subsystems.ts`,
-`main/services/chat-store.ts`, and other desktop-only services) so desktop-only
-edits keep skipping scarce mobile runners. Delimited `linux` path tokens promote
-the `linux` area only inside host trees (never under `ios/`, `android/`,
-`protocol/`, `packages/cli/`, Apple `native/` packages, `assets/mobile-nav-icons/`,
-or `renderer/assets/provider-logos/`), and `packaging/aur/` selects `desktop` and
-`linux`. Infrastructure, unknown paths, empty diffs and detection failures select
-every area, with narrower cases on PRs: `native/apple-foundation-models/` and
+and CLI-only PRs select the CLI jobs plus static checks (with
+`packages/cli/src/remote*.ts` also selecting `ios` and `android`). Desktop
+changes always imply `catalog`. `renderer/shared/` selects `desktop`, `cli` and
+`linux`; the Remote and native-cited shared contracts in `mobileSharedContracts`
+select every area. Remote `main/` modules (`main/{services,handlers}/**/aiden-remote*`
+plus `remoteServerModules`) select `ios` and `android` alongside host areas,
+while `remoteStopNodes` explicitly stops traversal at desktop wiring hubs
+(`main/loaded-subsystems.ts`, `main/services/chat-store.ts`, and other
+desktop-only services) so desktop-only edits keep skipping scarce mobile
+runners. Delimited `linux` path tokens promote the `linux` area only inside host
+trees (never under `ios/`, `android/`, `protocol/`, `packages/cli/`, Apple
+`native/` packages, `assets/mobile-nav-icons/`, or
+`renderer/assets/provider-logos/`), and `packaging/aur/` selects `desktop` and
+`linux`. Infrastructure, unknown paths, empty diffs and detection failures
+select every area, with narrower cases on PRs: `native/apple-foundation-models/`
+and
 `native/cua-s1-forms/` select `desktop` and `apple`, `scripts/ci-test-registry.json`
 selects `desktop`, and a
 root `package.json` change confined to `scripts` selects `desktop`, `cli` and
@@ -47,7 +56,7 @@ and fail closed in `npm run test:ci-policy` whenever a Remote import, native
 `renderer/shared/` citation, CLI `renderer/` import, or unit-tested `docs/*.md`
 file lacks coverage in `scripts/ci-routing-manifest.json`.
 
-Every main push and merge-group run is full (reason `forced-full`), including a
+Every main push that triggers CI and every merge-group run is full (reason `forced-full`), including a
 push that changes only the generated model catalog
 (`resources/model-capabilities.json`), so every main commit and merge-queue
 batch runs the full baseline. On pull requests, a change confined to
@@ -142,8 +151,8 @@ release. Runner capacity can still cause queueing.
   suite runs in its own Ubuntu `catalog` job, in `npm test`, and in `release.yml`.
 - Workflows cache toolchain downloads with 40-character SHA-pinned actions:
   `@electron/get` (`~/.cache/electron` and `~/Library/Caches/electron`) before
-  every root `npm ci` that runs `electron/install.js` (isolating `fedora:44`
-  and `archlinux:latest` container keys from host Ubuntu runners because
+  every root `npm ci` that runs `electron/install.js` (isolating digest-pinned
+  `fedora:44` and `archlinux:base-*` container keys from host Ubuntu runners because
   container `HOME` differs, and
   never setting `ELECTRON_SKIP_BINARY_DOWNLOAD` on workflow jobs) plus
   `electron-builder` caches on all packaging jobs,
@@ -330,7 +339,7 @@ Accessibility` in `assistant-scheduled-profile.spec.ts`) that the PR
   closed if `changes`, `linux-build`, `linux`, or `linux-e2e` fails, cancels, or
   unexpectedly skips. The `x64` leg hands its verified RPM to the Fedora `linux-rpm`
   job as `linux-rpm-x64-<run_id>` and its verified DEB to the Arch Linux
-  `linux-arch` (`archlinux:latest`) job as `linux-deb-x64-<run_id>`, each with
+  `linux-arch` (dated, digest-pinned `archlinux:base-*`) job as `linux-deb-x64-<run_id>`, each with
   `overwrite: true`, the run-scoped handoffs that let re-running only
   `linux-rpm` or `linux-arch` still find the producer's artifact while a `linux`
   re-run replaces it. `linux-arch` verifies the AUR `aiden-agent-bin` `PKGBUILD`,
@@ -339,7 +348,9 @@ Accessibility` in `assistant-scheduled-profile.spec.ts`) that the PR
   without `vulkan-icd-loader`, and `.tar.bz2` extraction (`tar` + `bzip2`).
   Unlike `Linux x64 · Fedora RPM`, the `Linux x64 · Arch Linux` check is
   advisory: it is not in the `main` ruleset or any required aggregate, because
-  its rolling `pacman -Syu` image can break on upstream churn. Treat a red Arch
+  its rolling `pacman -Syu` upgrade (retained to avoid Arch partial-upgrade ABI
+  breaks) can fail on upstream churn, and its pinned `archlinux:base-*` digest
+  needs periodic refreshes when Arch keyrings expire. Treat a red Arch
   check as a real regression unless the log shows a mirror or keyring failure.
   `scripts/linux-hyprland-smoke.sh` (headless Hyprland, PipeWire, portal, and
   keyring) is a manual Arch/Omarchy VM check; no workflow runs it.

@@ -206,7 +206,7 @@ test("General tab groups fields under Workspace, Permissions, and Memory with in
     name: "Approvals in this workspace",
   });
   within(approvalsRadioGroup).getByText(
-    "Follows Settings → Approvals. Asks before sending, spending or changing anything.",
+    "Follows Settings → Approvals & Automation → Approvals. Asks before sending, spending or changing anything.",
   );
   within(approvalsRadioGroup).getByText("Asks before sending, spending or changing anything.");
   within(approvalsRadioGroup).getByText(/Runs commands on your/u);

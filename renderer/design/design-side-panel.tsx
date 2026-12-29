@@ -3,6 +3,7 @@
 // Copy), and its Tweaks (the Dark switch and the page's own controls). It
 // opens with the panel button at the top right or the I key.
 
+import { observeResize } from "../lib/observe-resize";
 import {
   AppWindow,
   ArrowRight,
@@ -41,12 +42,7 @@ import {
   SelectValue,
 } from "../components/ui";
 import { Segmented } from "../components/ui-primitives";
-import {
-  highlightCode,
-  highlightLanguagesVersion,
-  loadHighlightLanguage,
-  subscribeHighlightLanguages,
-} from "../lib/syntax-highlight";
+import { useHighlightCode } from "../lib/syntax-highlight-hooks";
 import { cn } from "../lib/ui-utils";
 import { useTrailingWindowControlsClearance } from "../lib/window-chrome";
 import { useAppCapabilities } from "../lib/app-capabilities";
@@ -324,12 +320,15 @@ function PanelSwitcher({
   }, [tab, options.length, measure]);
   React.useEffect(() => {
     const list = strip.current;
-    if (!list || typeof ResizeObserver === "undefined") return;
-    const observer = new ResizeObserver(measure);
-    observer.observe(list);
+    if (!list) return;
+    const unsubscribes = [observeResize(list, measure)];
     // The tabs grow inside a strip of fixed width when the UI font size changes.
-    if (list.firstElementChild) observer.observe(list.firstElementChild);
-    return () => observer.disconnect();
+    if (list.firstElementChild) {
+      unsubscribes.push(observeResize(list.firstElementChild, measure));
+    }
+    return () => {
+      for (const unsubscribe of unsubscribes) unsubscribe();
+    };
   }, [measure]);
   const mask =
     fade.start || fade.end
@@ -1238,15 +1237,7 @@ function CodeTab({
 }
 
 function HighlightedCode({ code, language }: { code: string; language: string }) {
-  const grammars = React.useSyncExternalStore(
-    subscribeHighlightLanguages,
-    highlightLanguagesVersion,
-    highlightLanguagesVersion,
-  );
-  React.useEffect(() => {
-    void loadHighlightLanguage(language);
-  }, [language]);
-  const html = React.useMemo(() => highlightCode(code, language), [code, language, grammars]);
+  const html = useHighlightCode(code, language);
   return (
     <pre
       aria-label="Code"

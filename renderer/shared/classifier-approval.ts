@@ -33,7 +33,7 @@ export function isClassifierApprovalDetails(value: unknown): value is Classifier
   )
     return false;
   // Reject control and direction characters in recipient labels; payload JSON escapes these.
-  /* eslint-disable no-control-regex */
+  /* eslint-disable no-control-regex -- reject control and direction characters in approval labels */
   const label = (entry: unknown, maximum: number) =>
     typeof entry === "string" &&
     entry.trim().length > 0 &&

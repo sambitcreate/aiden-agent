@@ -1,5 +1,6 @@
-import { Type } from "typebox";
-import type { InlineExtension } from "@earendil-works/pi-coding-agent";
+import { Type, type Static } from "typebox";
+import type { ExtensionContext, InlineExtension } from "@earendil-works/pi-coding-agent";
+import { declareOnDemandSummary } from "../../../../main/services/on-demand-tools.js";
 import { readFileSync, mkdirSync, writeFileSync, rmSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { createHash, randomUUID } from "node:crypto";
@@ -89,17 +90,24 @@ export function createArtifactsExtension(
       pi.on("before_agent_start", async () => {
         count = 0;
       });
-      pi.registerTool({
+      const renderArtifactParameters = Type.Object({
+        title: Type.String({ minLength: 1, maxLength: 120 }),
+        html: Type.String({ minLength: 1, maxLength: 524288 }),
+        layout: Type.Optional(Type.Union([Type.Literal("column"), Type.Literal("wide")])),
+      });
+      const renderArtifactTool = {
         name: "render_artifact",
         label: "HTML artifact",
         description:
           "Draw an HTML visualization (offline Chart.js, Plotly and KaTeX) in the person's app. This server draws it once as a still picture when it has a browser; the result says whether the person sees it.",
-        parameters: Type.Object({
-          title: Type.String({ minLength: 1, maxLength: 120 }),
-          html: Type.String({ minLength: 1, maxLength: 524288 }),
-          layout: Type.Optional(Type.Union([Type.Literal("column"), Type.Literal("wide")])),
-        }),
-        async execute(toolCallId, input, signal, _onUpdate, ctx) {
+        parameters: renderArtifactParameters,
+        async execute(
+          toolCallId: string,
+          input: Static<typeof renderArtifactParameters>,
+          signal: AbortSignal | undefined,
+          _onUpdate: unknown,
+          ctx: ExtensionContext,
+        ) {
           if (count >= MAX_HTML_ARTIFACTS_PER_RESPONSE)
             throw new Error(
               `At most ${MAX_HTML_ARTIFACTS_PER_RESPONSE} artifacts may be created per response.`,
@@ -140,7 +148,7 @@ export function createArtifactsExtension(
           count++;
           const outcome = await drawHtml();
           return {
-            content: [{ type: "text", text: htmlVisualResultText(title, outcome, path) }],
+            content: [{ type: "text" as const, text: htmlVisualResultText(title, outcome, path) }],
             details: { path, title, shown: outcome === "image" },
           };
 
@@ -177,20 +185,29 @@ export function createArtifactsExtension(
             return added ? "image" : "full";
           }
         },
-      });
+      };
+      declareOnDemandSummary(renderArtifactTool as never, "Render HTML/Chart/KaTeX visual.");
+      pi.registerTool(renderArtifactTool);
       // The server cannot draw Aiden's native components, so a render_ui visual
       // reaches the person's app as its text rendering, with charts as tables.
-      pi.registerTool({
+      const renderUiParameters = Type.Object({
+        title: Type.String({ minLength: 1, maxLength: 120 }),
+        layout: Type.Optional(Type.Union([Type.Literal("column"), Type.Literal("wide")])),
+        markup: Type.String({ minLength: 1, maxLength: 400_000 }),
+      });
+      const renderUiTool = {
         name: "render_ui",
         label: "Visual",
         description:
           "Draw a visual with Aiden's native component catalog (Aiden UI Markup). On this server the person's app shows it as its text rendering, with charts as tables.",
-        parameters: Type.Object({
-          title: Type.String({ minLength: 1, maxLength: 120 }),
-          layout: Type.Optional(Type.Union([Type.Literal("column"), Type.Literal("wide")])),
-          markup: Type.String({ minLength: 1, maxLength: 400_000 }),
-        }),
-        async execute(toolCallId, input, _signal, _onUpdate, ctx) {
+        parameters: renderUiParameters,
+        async execute(
+          toolCallId: string,
+          input: Static<typeof renderUiParameters>,
+          _signal: AbortSignal | undefined,
+          _onUpdate: unknown,
+          ctx: ExtensionContext,
+        ) {
           const title = requireGenerativeUiTitle(input.title, "render_ui");
           const compiled = compileAum(input.markup, {
             fallback: { chartTables: true, plainTables: true },
@@ -223,14 +240,16 @@ export function createArtifactsExtension(
           return {
             content: [
               {
-                type: "text",
+                type: "text" as const,
                 text: uiVisualResultText(title, compiled.fallbackText, outcome, repairs),
               },
             ],
             details: { title, shown: outcome === "text" },
           };
         },
-      });
+      };
+      declareOnDemandSummary(renderUiTool as never, "Render Aiden UI visual.");
+      pi.registerTool(renderUiTool);
     },
   };
 }

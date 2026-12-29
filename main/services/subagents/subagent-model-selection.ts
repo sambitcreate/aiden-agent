@@ -15,13 +15,14 @@ import type {
 } from "../../../renderer/shared/ipc-settings-usage-contracts.js";
 import type { SubagentModelSelectionSource } from "../../../renderer/shared/subagent-runs.js";
 import { hasExactKeys, isPlainObject } from "../../shared/guards.js";
-import { isValidCustomAgentName } from "./agent-definition-core.js";
+import { isValidCustomAgentName } from "./custom-agent-name.js";
 import { isSubagentRole, type SubagentRole } from "./capability-profile.js";
 import { canDispatchSubagentModel } from "./eligibility.js";
 import {
   parseSubagentModelResponseAliasesLenient,
   parseSubagentModelResponseAliasesStrict,
-} from "./subagent-model-verification.js";
+} from "./subagent-model-response-aliases.js";
+import { settingsPathLabel } from "../../../renderer/shared/settings-section.js";
 
 /** The tool schema lists at most this many models, parent first. */
 export const MAX_SUBAGENT_MODEL_CHOICES = 6;
@@ -767,7 +768,7 @@ export function planSubagentModel(
     if (!matchesModelScope(scope, chosenKey, parentKey, sliderKeys)) {
       return {
         ok: false,
-        error: `Model ${chosenKey} is outside the strict subagent model scope. Update Settings → Subagents → Models & Scope or allow "inherit".`,
+        error: `Model ${chosenKey} is outside the strict subagent model scope. Update ${settingsPathLabel("subagentModels")} or allow "inherit".`,
       };
     }
   }
