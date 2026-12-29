@@ -39,6 +39,10 @@ mod order {
 /// The subsystems that end side by side.
 const SUBSYSTEMS: &str = "subsystems";
 
+/// What is saved once the replies ended. Each takes what it saves from the app before either
+/// starts to write, and they write different files.
+const LAST_WORDS: &str = "last words";
+
 /// `SHUTDOWN_CEILING_SLACK_MS`: what the hard ceiling allows beyond the whole budget of every step
 /// and of [`crate::quit`]'s release after them.
 const CEILING_SLACK: Duration = Duration::from_secs(5);
@@ -90,9 +94,10 @@ fn steps() -> Vec<TeardownStep<App>> {
         Step::on_host("Aiden Live", order::STORAGE_AND_VOICE, ms(3_000), |s| s.live.shutdown()),
         Step::on_worker("replies", order::GENERATIONS, ms(SHUTDOWN_GENERATION_GRACE_MS + 1_000), settle_replies),
         Step::on_host("replies cut short", order::GENERATIONS, ms(6_000), save_replies_cut_short),
-        Step::on_worker("finished replies", order::GENERATIONS, ms(2_000), save_finished_replies),
+        Step::on_worker("finished replies", order::GENERATIONS, ms(2_000), save_finished_replies).in_group(LAST_WORDS),
         // After the replies: guidance a stopped one never read is back in its chat's box by now.
-        Step::on_worker("unsent text", order::GENERATIONS, ms(2_000), crate::composer::drafts::save_on_quit),
+        Step::on_worker("unsent text", order::GENERATIONS, ms(2_000), crate::composer::drafts::save_on_quit)
+            .in_group(LAST_WORDS),
         // The checks and jobs bound their own stops.
         Step::on_host("background jobs", order::BACKGROUND_WORK, ms(6_000), |s| s.goals.shutdown_checks()),
         Step::on_host("follow-through", order::BACKGROUND_WORK, ms(1_000), |s| s.services.github.shutdown()),
@@ -524,6 +529,9 @@ mod tests {
             ("replies", "replies cut short"),
             ("replies cut short", "finished replies"),
             ("finished replies", "background jobs"),
+            // Guidance a stopped reply never read is back in its chat's box by then.
+            ("replies cut short", "unsent text"),
+            ("unsent text", "background jobs"),
             ("work that starts work", "background subagents"),
             // A reply waits for its helpers.
             ("background subagents", "replies"),
