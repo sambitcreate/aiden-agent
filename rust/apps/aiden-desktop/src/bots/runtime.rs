@@ -1510,6 +1510,10 @@ impl DesktopBotRuntime {
                 tool_ctx.app_service.on_access_change(Arc::new(refresh_live(live, |live, bot| async move {
                     live.refresh_connect_cards(Some(&bot)).await;
                 })));
+            let (access_saved, settings_saved) = (panel_changes.clone(), panel_changes.clone());
+            let panel_access =
+                tool_ctx.app_service.on_access_change(Arc::new(move |bot: &str| access_saved.add_settings(bot)));
+            let panel_settings = services.subscribe_settings_changes(move |bot: &str| settings_saved.add_settings(bot));
             vec![
                 Box::new(move || question.call()),
                 Box::new(move || handoff.call()),
@@ -1518,6 +1522,8 @@ impl DesktopBotRuntime {
                 Box::new(move || approval.call()),
                 Box::new(issue),
                 bot_access,
+                panel_access,
+                panel_settings,
             ]
         };
         let proj_for_intents = live_projection.clone();

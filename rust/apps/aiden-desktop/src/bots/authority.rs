@@ -780,13 +780,26 @@ impl AppCatalogPort for DesktopBotCatalog {
         catalog_revision: &str,
         snapshot: &AppCatalogSnapshot,
     ) -> Result<AppBotBinding, BotApplicationError> {
+        self.bind_custom_over(None, audience_id, bot_id, selection, catalog_revision, snapshot)
+    }
+
+    fn bind_custom_over(
+        &self,
+        saved: Option<&AppBotBinding>,
+        audience_id: &str,
+        bot_id: Option<&str>,
+        selection: &BotCustomSelection,
+        catalog_revision: &str,
+        snapshot: &AppCatalogSnapshot,
+    ) -> Result<AppBotBinding, BotApplicationError> {
+        let saved = bound_bindings(saved.map(std::slice::from_ref).unwrap_or_default())?;
         let bound = self
             .service
             .bind_custom(&BindCustomInput {
                 audience_id,
                 selection,
                 catalog_revision,
-                retained_bindings: None,
+                retained_bindings: Some(&saved),
                 signal: None,
                 bot_id,
                 snapshot: snapshot.full_snapshot.as_ref(),
