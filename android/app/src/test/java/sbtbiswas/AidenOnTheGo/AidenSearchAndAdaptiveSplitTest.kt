@@ -1,7 +1,11 @@
 package sbtbiswas.AidenOnTheGo
 
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.advanceUntilIdle
+import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -322,6 +326,7 @@ class AidenSearchAndAdaptiveSplitTest {
     fun recentSearchesDeduplicateCapAndPersistAcrossInstances() = runBlocking {
         val storageDir = tempFolder.root
         val store = AidenRecentSearchesStore(storageDir)
+        store.awaitLoaded()
         assertTrue(store.recentSearches.value.isEmpty())
 
         store.add("  Deploy   API  ")
@@ -351,6 +356,7 @@ class AidenSearchAndAdaptiveSplitTest {
         )
 
         val reloaded = AidenRecentSearchesStore(storageDir)
+        reloaded.awaitLoaded()
         assertEquals(store.recentSearches.value, reloaded.recentSearches.value)
         assertEquals(store.recentSearches.value, reloaded.currentSearches())
 
@@ -360,7 +366,52 @@ class AidenSearchAndAdaptiveSplitTest {
         assertTrue(reloaded.recentSearches.value.isEmpty())
 
         val cleared = AidenRecentSearchesStore(storageDir)
+        cleared.awaitLoaded()
         assertTrue(cleared.recentSearches.value.isEmpty())
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun recentSearchesLoadOffCallerThreadAndMergeQueriesAddedBeforeLoadCompletes() = runTest {
+        val storageDir = tempFolder.newFolder("recent-async")
+        File(storageDir, "recent_searches.json").writeText(
+            """{"queries":["Older","Oldest"]}""",
+            Charsets.UTF_8
+        )
+        val store = AidenRecentSearchesStore(
+            storageDir = storageDir,
+            ioDispatcher = StandardTestDispatcher(testScheduler)
+        )
+        assertTrue("disk load is asynchronous, not synchronous in init", store.recentSearches.value.isEmpty())
+
+        store.add("Newest")
+        assertEquals(listOf("Newest"), store.recentSearches.value)
+
+        advanceUntilIdle()
+        store.awaitLoaded()
+        assertEquals(listOf("Newest", "Older", "Oldest"), store.recentSearches.value)
+
+        val reloaded = AidenRecentSearchesStore(storageDir)
+        reloaded.awaitLoaded()
+        assertEquals(listOf("Newest", "Older", "Oldest"), reloaded.recentSearches.value)
+    }
+
+    @Test
+    fun recentSearchesIgnoreFilesOverTheByteCap() = runBlocking {
+        val storageDir = tempFolder.newFolder("recent-oversize")
+        val hugeQuery = "a".repeat(70_000)
+        File(storageDir, "recent_searches.json").writeText(
+            """{"queries":["$hugeQuery"]}""",
+            Charsets.UTF_8
+        )
+        val store = AidenRecentSearchesStore(storageDir)
+        store.awaitLoaded()
+        assertTrue(
+            "a file past ${AidenRecentSearchesStore.MAXIMUM_BYTES} bytes is ignored",
+            store.recentSearches.value.isEmpty()
+        )
+        store.add("Fresh")
+        assertEquals(listOf("Fresh"), store.recentSearches.value)
     }
 
     @Test

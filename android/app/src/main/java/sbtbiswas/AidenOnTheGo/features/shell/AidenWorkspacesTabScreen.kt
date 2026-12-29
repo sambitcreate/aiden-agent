@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -49,6 +50,7 @@ import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
@@ -233,7 +235,8 @@ fun AidenWorkspacesTabScreen(
     canNewWorktree: Boolean = true,
     filter: AidenUnifiedMachineFilter = AidenUnifiedMachineFilter.All,
     onFilterChange: ((AidenUnifiedMachineFilter) -> Unit)? = null,
-    initialScope: AidenWorkspacesScope = AidenWorkspacesScope.ACTIVE
+    initialScope: AidenWorkspacesScope = AidenWorkspacesScope.ACTIVE,
+    contentWindowInsets: WindowInsets = WindowInsets(0, 0, 0, 0)
 ) {
     val palette = AidenTheme.palette
     var scope by remember { mutableStateOf(initialScope) }
@@ -260,7 +263,11 @@ fun AidenWorkspacesTabScreen(
     }
     val savedListName = stringResource(R.string.shell_area_workspaces)
 
-    Scaffold(modifier = modifier, containerColor = palette.canvas) { padding ->
+    Scaffold(
+        modifier = modifier,
+        containerColor = palette.canvas,
+        contentWindowInsets = contentWindowInsets
+    ) { padding ->
         Column(
             modifier = Modifier
                 .fillMaxSize()
@@ -490,7 +497,9 @@ private fun AidenWorkspaceCard(
                     modifier = Modifier.size(24.dp)
                 )
                 Column(
-                    modifier = Modifier.weight(1f),
+                    modifier = Modifier
+                        .weight(1f)
+                        .clearAndSetSemantics { },
                     verticalArrangement = Arrangement.spacedBy(2.dp)
                 ) {
                     Text(

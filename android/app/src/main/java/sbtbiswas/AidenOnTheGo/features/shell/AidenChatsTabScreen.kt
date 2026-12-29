@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -303,10 +304,18 @@ fun AidenChatsTabScreen(
     filter: AidenUnifiedMachineFilter = AidenUnifiedMachineFilter.All,
     onFilterChange: ((AidenUnifiedMachineFilter) -> Unit)? = null,
     onRenameChat: (suspend (AidenHostObjectId, AidenChatSummary, String) -> Unit)? = null,
-    onArchiveChat: ((AidenHostObjectId, AidenChatSummary) -> Unit)? = null
+    onArchiveChat: ((AidenHostObjectId, AidenChatSummary) -> Unit)? = null,
+    showSegmentRow: Boolean = true,
+    onSegmentChange: ((AidenChatsSegment) -> Unit)? = null,
+    contentWindowInsets: WindowInsets = WindowInsets(0, 0, 0, 0)
 ) {
     val palette = AidenTheme.palette
-    var segment by remember { mutableStateOf(initialSegment) }
+    var localSegment by remember { mutableStateOf(initialSegment) }
+    LaunchedEffect(initialSegment) { localSegment = initialSegment }
+    val segment = if (onSegmentChange != null) initialSegment else localSegment
+    val selectSegment: (AidenChatsSegment) -> Unit = { next ->
+        if (onSegmentChange != null) onSegmentChange(next) else localSegment = next
+    }
     var localFilter by remember { mutableStateOf(filter) }
     LaunchedEffect(filter) { localFilter = filter }
     val activeFilter = if (onFilterChange != null) filter else localFilter
@@ -340,7 +349,11 @@ fun AidenChatsTabScreen(
     }
     var renaming by remember { mutableStateOf<AidenUnifiedChatEntry?>(null) }
 
-    Scaffold(modifier = modifier, containerColor = palette.canvas) { padding ->
+    Scaffold(
+        modifier = modifier,
+        containerColor = palette.canvas,
+        contentWindowInsets = contentWindowInsets
+    ) { padding ->
         Column(
             modifier = Modifier
                 .fillMaxSize()
@@ -374,12 +387,14 @@ fun AidenChatsTabScreen(
                         enabled = canNewChat && hosts.any { !it.isBlocked }
                     )
                 }
-                AidenChatsSegmentRow(
-                    selected = segment,
-                    needsYouCount = projection.needsYouCount,
-                    onSelect = { segment = it },
-                    modifier = Modifier.padding(horizontal = 16.dp)
-                )
+                if (showSegmentRow) {
+                    AidenChatsSegmentRow(
+                        selected = segment,
+                        needsYouCount = projection.needsYouCount,
+                        onSelect = selectSegment,
+                        modifier = Modifier.padding(horizontal = 16.dp)
+                    )
+                }
                 if (projection.showsMachineStrip) {
                     AidenUnifiedMachineStrip(
                         labels = projection.machines,
@@ -530,8 +545,11 @@ private fun AidenChatsSegmentRow(
                     )
                     if (option == AidenChatsSegment.INBOX && needsYouCount > 0) {
                         Spacer(Modifier.width(6.dp))
-                        var countLabel = needsYouCount.toString()
-                        if (needsYouCount > 99) countLabel = "99+"
+                        val countLabel = if (needsYouCount > 99) {
+                            stringResource(R.string.dock_badge_overflow)
+                        } else {
+                            needsYouCount.toString()
+                        }
                         Surface(
                             shape = CircleShape,
                             color = palette.dangerFill.fill,

@@ -8,6 +8,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -47,14 +48,17 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.delay
 import sbtbiswas.AidenOnTheGo.R
 import sbtbiswas.AidenOnTheGo.config.AppConfig
+import sbtbiswas.AidenOnTheGo.features.bots.AidenBotCanonicalAvatarView
 import sbtbiswas.AidenOnTheGo.features.bots.AidenBotHomeRow
 import sbtbiswas.AidenOnTheGo.features.bots.AidenBotSemanticAvatarView
 import sbtbiswas.AidenOnTheGo.features.bots.AidenBotStatusChip
@@ -66,7 +70,9 @@ import sbtbiswas.AidenOnTheGo.features.bots.tileStatus
 import sbtbiswas.AidenOnTheGo.models.AidenBotConversationItem
 import sbtbiswas.AidenOnTheGo.models.AidenBotSummary
 import sbtbiswas.AidenOnTheGo.models.AidenInstallation
+import sbtbiswas.AidenOnTheGo.features.remote.AidenRemoteCoordinator
 import sbtbiswas.AidenOnTheGo.models.aidenCanonicalBotConversations
+import sbtbiswas.AidenOnTheGo.networking.AidenRemoteClient
 import sbtbiswas.AidenOnTheGo.protocol.AidenRemoteCapability
 import sbtbiswas.AidenOnTheGo.ui.theme.AidenEmptyState
 import sbtbiswas.AidenOnTheGo.ui.theme.AidenPrimaryButton
@@ -128,13 +134,14 @@ sealed interface AidenBotsAvailability {
     }
 }
 
+/** String resource for the plain explanation of why a computer can't offer Bots. */
+@StringRes
+fun AidenBotsAvailability.tabExplanationRes(): Int? = reason?.titleRes
+
 /** Plain explanation for a computer that can't offer Bots, matching the iOS copy. */
-fun AidenBotsAvailability.tabExplanation(): String? = when (reason) {
-    null -> null
-    AidenBotsAvailabilityReason.MOBILE_DISABLED -> "Bots aren’t available in this version of Aiden On The Go."
-    AidenBotsAvailabilityReason.UNSUPPORTED -> "Bots need a newer version of Aiden Agent on your paired computer."
-    AidenBotsAvailabilityReason.NOT_GRANTED -> "Approve Bot access on your paired computer, or pair this phone again."
-}
+@Composable
+fun AidenBotsAvailability.tabExplanation(): String? =
+    reason?.let { stringResource(it.titleRes) }
 
 /** One paired computer's Bots and the availability it negotiated. */
 data class AidenUnifiedBotMachine(
@@ -266,6 +273,10 @@ data class AidenUnifiedBotsProjection(
 private fun AidenUnifiedBotCard(
     row: AidenUnifiedBotRow,
     now: Instant,
+    isOnline: Boolean,
+    coordinator: AidenRemoteCoordinator?,
+    activeInstanceId: String?,
+    avatarClient: ((String) -> AidenRemoteClient?)?,
     onOpen: () -> Unit,
     onOpenProfile: () -> Unit,
     onOpenMemory: (() -> Unit)?,
@@ -273,6 +284,12 @@ private fun AidenUnifiedBotCard(
     onDelete: (() -> Unit)?,
     modifier: Modifier = Modifier
 ) {
+    val avatarClientForRow = if (isOnline) avatarClient?.invoke(row.id.instanceId) else null
+    val avatarCoordinator = if (isOnline && coordinator != null && activeInstanceId == row.id.instanceId) {
+        coordinator
+    } else {
+        null
+    }
     val palette = AidenTheme.palette
     var menuOpen by remember { mutableStateOf(false) }
     val status = row.status(now)
@@ -320,7 +337,9 @@ private fun AidenUnifiedBotCard(
                 .semantics { contentDescription = cardDescription }
         ) {
             Column(
-                modifier = Modifier.padding(14.dp),
+                modifier = Modifier
+                    .clearAndSetSemantics { }
+                    .padding(14.dp),
                 verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 Row(
@@ -328,12 +347,25 @@ private fun AidenUnifiedBotCard(
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                     modifier = Modifier.fillMaxWidth()
                 ) {
-                    AidenBotSemanticAvatarView(
-                        avatar = row.bot.avatar.semantic,
-                        name = row.bot.name,
-                        size = 48.dp,
-                        working = homeRow.isWorking
-                    )
+                    if (coordinator != null || avatarClient != null) {
+                        AidenBotCanonicalAvatarView(
+                            avatar = row.bot.avatar,
+                            botId = row.bot.id,
+                            coordinator = avatarCoordinator,
+                            client = avatarClientForRow,
+                            botCache = coordinator?.botCache,
+                            name = row.bot.name,
+                            size = 48.dp,
+                            working = homeRow.isWorking
+                        )
+                    } else {
+                        AidenBotSemanticAvatarView(
+                            avatar = row.bot.avatar.semantic,
+                            name = row.bot.name,
+                            size = 48.dp,
+                            working = homeRow.isWorking
+                        )
+                    }
                     Spacer(Modifier.weight(1f))
                     AidenBotStatusChip(status = status)
                 }
@@ -443,7 +475,9 @@ private fun AidenNewBotTile(
             .semantics { contentDescription = tileDescription }
     ) {
         Column(
-            modifier = Modifier.padding(14.dp),
+            modifier = Modifier
+                .clearAndSetSemantics { }
+                .padding(14.dp),
             verticalArrangement = Arrangement.spacedBy(6.dp)
         ) {
             Surface(
@@ -524,9 +558,17 @@ fun AidenBotsTabScreen(
     isRefreshing: Boolean = false,
     isLoading: Boolean = false,
     filter: AidenUnifiedMachineFilter = AidenUnifiedMachineFilter.All,
-    onFilterChange: ((AidenUnifiedMachineFilter) -> Unit)? = null
+    onFilterChange: ((AidenUnifiedMachineFilter) -> Unit)? = null,
+    coordinator: AidenRemoteCoordinator? = null,
+    avatarClient: ((String) -> AidenRemoteClient?)? = null,
+    contentWindowInsets: WindowInsets = WindowInsets(0, 0, 0, 0)
 ) {
     val palette = AidenTheme.palette
+    val activeInstanceId = if (coordinator != null) {
+        coordinator.installationStore.activeInstallationId.collectAsStateWithLifecycle().value
+    } else {
+        null
+    }
     var localFilter by remember { mutableStateOf(filter) }
     LaunchedEffect(filter) { localFilter = filter }
     val activeFilter = if (onFilterChange != null) filter else localFilter
@@ -555,7 +597,11 @@ fun AidenBotsTabScreen(
     val lastSectionWithRows = projection.sections.indexOfLast { it.rows.isNotEmpty() }
     val savedListName = stringResource(R.string.shell_area_bots)
 
-    Scaffold(modifier = modifier, containerColor = palette.canvas) { padding ->
+    Scaffold(
+        modifier = modifier,
+        containerColor = palette.canvas,
+        contentWindowInsets = contentWindowInsets
+    ) { padding ->
         Column(
             modifier = Modifier
                 .fillMaxSize()
@@ -698,6 +744,10 @@ fun AidenBotsTabScreen(
                                                     AidenUnifiedBotCard(
                                                         row = row,
                                                         now = now,
+                                                        isOnline = section.status == AidenMachineStatus.ONLINE,
+                                                        coordinator = coordinator,
+                                                        activeInstanceId = activeInstanceId,
+                                                        avatarClient = avatarClient,
                                                         onOpen = { onOpenBot(row.id, row.bot) },
                                                         onOpenProfile = { onOpenBotProfile(row.id, row.bot) },
                                                         onOpenMemory = onOpenBotMemory?.let { callback -> { callback(row.id, row.bot) } },

@@ -67,6 +67,7 @@ import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
@@ -233,13 +234,14 @@ fun AidenSearchContent(
                     color = palette.foreground.copy(alpha = 0.06f),
                     modifier = Modifier
                         .weight(1f)
-                        .height(48.dp)
+                        .heightIn(min = 48.dp)
                 ) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
                         modifier = Modifier
-                            .fillMaxSize()
-                            .padding(start = 16.dp)
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
+                            .padding(start = 16.dp, top = 4.dp, bottom = 4.dp)
                     ) {
                         Icon(
                             imageVector = Icons.Outlined.Search,
@@ -639,7 +641,11 @@ private fun AidenSearchResultRow(
                 )
             }
         }
-        Column(modifier = Modifier.weight(1f)) {
+        Column(
+            modifier = Modifier
+                .weight(1f)
+                .clearAndSetSemantics { }
+        ) {
             Text(
                 text = highlightedTitle(result.title, result.highlightRange, palette),
                 style = MaterialTheme.typography.bodyLarge,
@@ -667,7 +673,8 @@ private fun AidenSearchResultRow(
                 text = aidenSearchTimeText(updatedAt, now),
                 style = MaterialTheme.typography.labelMedium,
                 color = palette.secondary,
-                maxLines = 1
+                maxLines = 1,
+                modifier = Modifier.clearAndSetSemantics { }
             )
         }
     }

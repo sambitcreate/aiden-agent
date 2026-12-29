@@ -1,6 +1,7 @@
 package sbtbiswas.AidenOnTheGo.ui.theme
 
 import androidx.annotation.StringRes
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -9,11 +10,15 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.wrapContentWidth
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.ChatBubbleOutline
 import androidx.compose.material.icons.outlined.Devices
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.Settings
+import androidx.compose.material3.Badge
+import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -229,11 +234,18 @@ fun AidenNavigationRail(
     onSettings: () -> Unit,
     onMachines: () -> Unit,
     modifier: Modifier = Modifier,
-    adaptiveLayout: AidenAdaptiveLayout = currentAidenAdaptiveLayout()
+    adaptiveLayout: AidenAdaptiveLayout = currentAidenAdaptiveLayout(),
+    needsYouCount: Int = 0
 ) {
     if (!adaptiveLayout.usesNavigationRail) return
     val palette = AidenTheme.palette
     val colors = aidenRailItemColors()
+    val safeNeedsYouCount = needsYouCount.coerceAtLeast(0)
+    val badgeLabel = if (safeNeedsYouCount > 99) {
+        stringResource(R.string.dock_badge_overflow)
+    } else {
+        safeNeedsYouCount.toString()
+    }
     NavigationRail(
         modifier = modifier.fillMaxHeight().width(
             if (adaptiveLayout.layoutClass == AidenAdaptiveLayoutClass.EXPANDED) 88.dp else 80.dp
@@ -241,43 +253,68 @@ fun AidenNavigationRail(
         containerColor = palette.sidebar,
         contentColor = palette.foreground
     ) {
-        NavigationRailItem(
-            selected = false,
-            onClick = onSearch,
-            icon = { Icon(Icons.Outlined.Search, contentDescription = null) },
-            label = { Text(stringResource(R.string.navigation_rail_search)) },
-            colors = colors
-        )
-        AidenNavigationTab.entries.forEach { tab ->
-            val selected = tab == selectedTab
+        Column(
+            modifier = Modifier
+                .fillMaxHeight()
+                .fillMaxWidth()
+                .verticalScroll(rememberScrollState()),
+            horizontalAlignment = Alignment.CenterHorizontally
+        ) {
             NavigationRailItem(
-                selected = selected,
-                onClick = { onSelectTab(tab) },
-                icon = { AidenNavigationTabIcon(tab, selected, palette) },
-                label = { Text(stringResource(tab.labelRes)) },
+                selected = false,
+                onClick = onSearch,
+                icon = { Icon(Icons.Outlined.Search, contentDescription = null) },
+                label = { Text(stringResource(R.string.navigation_rail_search)) },
                 colors = colors
             )
+            AidenNavigationTab.entries.forEach { tab ->
+                val selected = tab == selectedTab
+                NavigationRailItem(
+                    selected = selected,
+                    onClick = { onSelectTab(tab) },
+                    icon = {
+                        if (tab == AidenNavigationTab.INBOX && safeNeedsYouCount > 0) {
+                            BadgedBox(
+                                badge = {
+                                    Badge(
+                                        containerColor = palette.dangerFill.fill,
+                                        contentColor = palette.dangerFill.content
+                                    ) {
+                                        Text(badgeLabel)
+                                    }
+                                }
+                            ) {
+                                AidenNavigationTabIcon(tab, selected, palette)
+                            }
+                        } else {
+                            AidenNavigationTabIcon(tab, selected, palette)
+                        }
+                    },
+                    label = { Text(stringResource(tab.labelRes)) },
+                    colors = colors
+                )
+            }
+            Spacer(Modifier.height(8.dp))
+            HorizontalDivider(
+                color = MaterialTheme.colorScheme.outlineVariant,
+                modifier = Modifier.padding(vertical = 6.dp).width(40.dp).align(Alignment.CenterHorizontally)
+            )
+            NavigationRailItem(
+                selected = false,
+                onClick = onSettings,
+                icon = { Icon(Icons.Outlined.Settings, contentDescription = null) },
+                label = { Text(stringResource(R.string.navigation_rail_settings)) },
+                colors = colors
+            )
+            NavigationRailItem(
+                selected = false,
+                onClick = onMachines,
+                icon = { Icon(Icons.Outlined.Devices, contentDescription = null) },
+                label = { Text(stringResource(R.string.navigation_rail_machines)) },
+                colors = colors
+            )
+            Spacer(Modifier.height(8.dp))
         }
-        Spacer(Modifier.weight(1f))
-        HorizontalDivider(
-            color = MaterialTheme.colorScheme.outlineVariant,
-            modifier = Modifier.padding(vertical = 6.dp).width(40.dp).align(Alignment.CenterHorizontally)
-        )
-        NavigationRailItem(
-            selected = false,
-            onClick = onSettings,
-            icon = { Icon(Icons.Outlined.Settings, contentDescription = null) },
-            label = { Text(stringResource(R.string.navigation_rail_settings)) },
-            colors = colors
-        )
-        NavigationRailItem(
-            selected = false,
-            onClick = onMachines,
-            icon = { Icon(Icons.Outlined.Devices, contentDescription = null) },
-            label = { Text(stringResource(R.string.navigation_rail_machines)) },
-            colors = colors
-        )
-        Spacer(Modifier.height(8.dp))
     }
 }
 

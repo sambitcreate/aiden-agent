@@ -38,7 +38,7 @@ import sbtbiswas.AidenOnTheGo.features.shared.AidenMachineKind
 import sbtbiswas.AidenOnTheGo.features.shell.aidenEndpointType
 import sbtbiswas.AidenOnTheGo.features.shell.aidenLastConnectionAgo
 import sbtbiswas.AidenOnTheGo.features.shell.aidenMachineRows
-import sbtbiswas.AidenOnTheGo.features.shell.tabExplanation
+import sbtbiswas.AidenOnTheGo.features.shell.tabExplanationRes
 import sbtbiswas.AidenOnTheGo.models.AidenBotAvatarColor
 import sbtbiswas.AidenOnTheGo.models.AidenBotAvatarRecipe
 import sbtbiswas.AidenOnTheGo.models.AidenBotAvatarShape
@@ -548,7 +548,7 @@ class AidenUnifiedTabsAndMachinesTest {
         assertTrue(available.canOpen)
         assertTrue(available.canWrite)
         assertNull(available.reason)
-        assertNull(available.tabExplanation())
+        assertNull(available.tabExplanationRes())
 
         val availableReadOnly = AidenBotsAvailability.resolve(readOnly)
         assertEquals(AidenBotsAvailability.Available(canWrite = false), availableReadOnly)
@@ -563,16 +563,16 @@ class AidenUnifiedTabsAndMachinesTest {
 
         assertEquals(AidenBotsAvailabilityReason.MOBILE_DISABLED, AidenBotsAvailability.MobileDisabled.reason)
         assertEquals(
-            "Bots aren’t available in this version of Aiden On The Go.",
-            AidenBotsAvailability.MobileDisabled.tabExplanation()
+            R.string.bots_availability_mobile_disabled,
+            AidenBotsAvailability.MobileDisabled.tabExplanationRes()
         )
         assertEquals(
-            "Bots need a newer version of Aiden Agent on your paired computer.",
-            AidenBotsAvailability.Unsupported.tabExplanation()
+            R.string.bots_availability_unsupported,
+            AidenBotsAvailability.Unsupported.tabExplanationRes()
         )
         assertEquals(
-            "Approve Bot access on your paired computer, or pair this phone again.",
-            AidenBotsAvailability.NotGranted.tabExplanation()
+            R.string.bots_availability_not_granted,
+            AidenBotsAvailability.NotGranted.tabExplanationRes()
         )
     }
 

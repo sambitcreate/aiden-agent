@@ -51,6 +51,7 @@ import androidx.compose.material.icons.outlined.Tune
 import androidx.compose.material.icons.outlined.WifiOff
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.BottomSheetDefaults
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -110,6 +111,7 @@ import sbtbiswas.AidenOnTheGo.features.remote.AidenConnectionState
 import sbtbiswas.AidenOnTheGo.features.remote.AidenHostRegistry
 import sbtbiswas.AidenOnTheGo.features.remote.AidenHostSummaryState
 import sbtbiswas.AidenOnTheGo.features.remote.AidenRemoteCoordinator
+import sbtbiswas.AidenOnTheGo.features.remote.pairing
 import sbtbiswas.AidenOnTheGo.features.settings.AidenSettingsDefaults
 import sbtbiswas.AidenOnTheGo.features.settings.AidenSettingsGroup
 import sbtbiswas.AidenOnTheGo.features.settings.AidenSettingsMessageRow
@@ -134,6 +136,7 @@ import sbtbiswas.AidenOnTheGo.models.AidenMachineAppearancePref
 import sbtbiswas.AidenOnTheGo.models.AidenMachinePreferencesStore
 import sbtbiswas.AidenOnTheGo.models.AidenServer
 import sbtbiswas.AidenOnTheGo.models.AidenServerHost
+import sbtbiswas.AidenOnTheGo.navigation.LocalAidenShowsUpNavigation
 import sbtbiswas.AidenOnTheGo.config.AidenPalette
 import sbtbiswas.AidenOnTheGo.protocol.AidenRemoteCapability
 import sbtbiswas.AidenOnTheGo.ui.theme.AidenDialogConfirmButton
@@ -145,6 +148,7 @@ import sbtbiswas.AidenOnTheGo.ui.theme.AidenShape
 import sbtbiswas.AidenOnTheGo.ui.theme.AidenTheme
 import sbtbiswas.AidenOnTheGo.ui.theme.AidenTonalButton
 import sbtbiswas.AidenOnTheGo.ui.theme.AidenUi
+import sbtbiswas.AidenOnTheGo.ui.theme.aidenReadableWidth
 import sbtbiswas.AidenOnTheGo.ui.theme.aidenReduceMotion
 import sbtbiswas.AidenOnTheGo.ui.theme.aidenTextFieldColors
 import sbtbiswas.AidenOnTheGo.ui.theme.rememberAidenFullSheetState
@@ -220,19 +224,14 @@ data class AidenMachineLook(
     val finish: AidenMachineFinish
 )
 
-private val aidenSharedMachinePreferencesStores = mutableMapOf<String, AidenMachinePreferencesStore>()
-
 @Composable
 fun rememberAidenMachinePreferencesStore(): AidenMachinePreferencesStore {
-    val context = LocalContext.current
-    return remember(context) {
-        val dir = context.filesDir
-        synchronized(aidenSharedMachinePreferencesStores) {
-            aidenSharedMachinePreferencesStores.getOrPut(dir.absolutePath) {
-                AidenMachinePreferencesStore(dir)
-            }
-        }
+    val appContext = LocalContext.current.applicationContext
+    val store = remember(appContext) { AidenMachinePreferencesStore(appContext.filesDir) }
+    DisposableEffect(store) {
+        onDispose { store.close() }
     }
+    return store
 }
 
 /** Collapses whitespace runs to one space and trims, matching the iOS edit draft. */
@@ -645,7 +644,9 @@ private fun AidenMachineFilterChip(
         Row(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(6.dp),
-            modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp)
+            modifier = Modifier
+                .clearAndSetSemantics { }
+                .padding(horizontal = 14.dp, vertical = 8.dp)
         ) {
             if (content != null) {
                 content()
@@ -909,7 +910,12 @@ private fun AidenMachinesList(
     }
 
     val cachedKeepAwakeStates = rememberMachineKeepAwakeStates(coordinator, installations)
-    val registryKeepAwakeStates = rememberRegistryKeepAwakeStates(coordinator, hostRegistry, hostStates)
+    val registryKeepAwakeStates = rememberRegistryKeepAwakeStates(
+        coordinator = coordinator,
+        hostRegistry = hostRegistry,
+        hostStates = hostStates,
+        excludeInstanceId = activeId
+    )
     val activeInstallation = installations.firstOrNull { it.id == activeId }
     val activeOnline = connectionState == AidenConnectionState.CONNECTED && activeClient != null
     val activeHost = serverInfo?.host
@@ -999,7 +1005,7 @@ private fun AidenMachinesList(
             TopAppBar(
                 title = { Text(stringResource(R.string.machines_title)) },
                 navigationIcon = {
-                    if (onNavigateBack != null) {
+                    if (onNavigateBack != null && LocalAidenShowsUpNavigation.current) {
                         IconButton(onClick = onNavigateBack) {
                             Icon(
                                 Icons.AutoMirrored.Filled.ArrowBack,
@@ -1020,7 +1026,8 @@ private fun AidenMachinesList(
         LazyColumn(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(padding),
+                .padding(padding)
+                .aidenReadableWidth(),
             contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 32.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
@@ -1177,10 +1184,13 @@ private fun rememberHostStates(hostRegistry: AidenHostRegistry?): List<AidenHost
 private fun rememberRegistryKeepAwakeStates(
     coordinator: AidenRemoteCoordinator,
     hostRegistry: AidenHostRegistry?,
-    hostStates: List<AidenHostSummaryState>
+    hostStates: List<AidenHostSummaryState>,
+    excludeInstanceId: String?
 ): Map<String, AidenKeepAwakeState> {
     if (hostRegistry == null) return emptyMap()
-    val targets = hostStates.filter { it.isOnline }.map { state ->
+    val targets = hostStates
+        .filter { it.isOnline && it.instanceId != excludeInstanceId }
+        .map { state ->
         val installation = state.installation
         val canAsk = AidenKeepAwakeAccess.canAsk(
             host = state.serverInfo?.host,
@@ -1203,7 +1213,14 @@ private fun rememberRegistryKeepAwakeStates(
             targets.map { (instanceId, pair) ->
                 val (deviceId, client) = pair
                 async {
-                    val controller = AidenKeepAwakeController(snapshotCache = coordinator.readSnapshotCache)
+                    val controller = AidenKeepAwakeController(
+                        snapshotCache = coordinator.readSnapshotCache,
+                        canPersist = {
+                            coordinator.installationStore.installations.value.any {
+                                it.instanceId == instanceId && it.deviceId == deviceId
+                            }
+                        }
+                    )
                     try {
                         controller.load(
                             computerId = instanceId,
@@ -1437,6 +1454,7 @@ fun AidenMachineDetailScreen(
     hostRegistry: AidenHostRegistry? = null
 ) {
     val palette = AidenTheme.palette
+    val showsUpNavigation = LocalAidenShowsUpNavigation.current
     val installations by coordinator.installationStore.installations.collectAsStateWithLifecycle()
     val activeId by coordinator.installationStore.activeInstallationId.collectAsStateWithLifecycle()
     val connectionState by coordinator.connectionState.collectAsStateWithLifecycle()
@@ -1511,7 +1529,7 @@ fun AidenMachineDetailScreen(
     if (row == null) {
         AidenSettingsScaffold(
             title = stringResource(R.string.machines_detail_missing_title),
-            onNavigateBack = onNavigateBack,
+            onNavigateBack = if (showsUpNavigation) onNavigateBack else null,
             modifier = modifier
         ) {
             item(key = "missing") {
@@ -1542,16 +1560,19 @@ fun AidenMachineDetailScreen(
     }
     val canReadSchedules = row.installation.hasNegotiatedAccess(AidenRemoteCapability.SCHEDULE_READ)
     val canWriteSchedules = row.installation.hasNegotiatedAccess(AidenRemoteCapability.SCHEDULE_WRITE)
-    val keepAwake = remember(instanceId, isActiveMachine) {
+    val pairing = row.installation.pairing
+    val keepAwake = remember(instanceId, pairing, isActiveMachine) {
         if (isActiveMachine) {
             coordinator.keepAwakeController()
         } else {
-            AidenKeepAwakeController(snapshotCache = coordinator.readSnapshotCache)
-        }
-    }
-    DisposableEffect(keepAwake, isActiveMachine) {
-        onDispose {
-            if (!isActiveMachine) keepAwake.close()
+            // The save task outlives this screen so navigating Back never cancels an in-flight
+            // PATCH; pairing-gated persistence keeps a removed pairing from writing snapshots.
+            AidenKeepAwakeController(
+                snapshotCache = coordinator.readSnapshotCache,
+                canPersist = {
+                    coordinator.installationStore.installations.value.any { it.pairing == pairing }
+                }
+            )
         }
     }
     val keepAwakeState by keepAwake.state.collectAsStateWithLifecycle()
@@ -1623,7 +1644,7 @@ fun AidenMachineDetailScreen(
 
     AidenSettingsScaffold(
         title = row.name,
-        onNavigateBack = onNavigateBack,
+        onNavigateBack = if (showsUpNavigation) onNavigateBack else null,
         modifier = modifier,
         actions = {
             Box {
@@ -1869,7 +1890,7 @@ fun AidenMachineDetailScreen(
         item(key = "capabilities") {
             AidenSettingsGroup(
                 title = stringResource(R.string.machines_capabilities_title),
-                footer = if (capabilities.isEmpty()) stringResource(R.string.machines_capabilities_empty) else null
+                footer = null
             ) {
                 if (capabilities.isNotEmpty()) {
                     row(dividerInset = 0.dp) {
@@ -2089,6 +2110,7 @@ private fun AidenMachineEditSheetBody(
             TextButton(
                 onClick = ::save,
                 enabled = draft.canSave,
+                colors = ButtonDefaults.textButtonColors(contentColor = palette.accentText),
                 modifier = Modifier.heightIn(min = 48.dp)
             ) {
                 Text(stringResource(R.string.action_save))
@@ -2114,13 +2136,13 @@ private fun AidenMachineEditSheetBody(
                     finish = previewLook.finish,
                     size = 64.dp,
                     isOnline = null,
-                    contentDescription = previewLabel
+                    contentDescription = if (draft.look == null) previewLabel else null
                 )
                 if (draft.look != null) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.Center,
-                        modifier = Modifier.semantics(mergeDescendants = true) {
+                        modifier = Modifier.clearAndSetSemantics {
                             contentDescription = previewLabel
                         }
                     ) {
@@ -2289,7 +2311,9 @@ private fun AidenMachineKindTile(
         Column(
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(4.dp),
-            modifier = Modifier.padding(horizontal = 4.dp, vertical = 10.dp)
+            modifier = Modifier
+                .clearAndSetSemantics { }
+                .padding(horizontal = 4.dp, vertical = 10.dp)
         ) {
             AidenMachineArt(
                 kind = kind,
@@ -2368,6 +2392,7 @@ private fun AidenMachineFinishTile(
         Box(
             contentAlignment = Alignment.Center,
             modifier = Modifier
+                .clearAndSetSemantics { }
                 .size(44.dp)
                 .clip(CircleShape)
                 .background(body)
@@ -2396,7 +2421,8 @@ private fun AidenMachineFinishTile(
             color = if (selected) palette.foreground else palette.secondary,
             textAlign = TextAlign.Center,
             maxLines = 2,
-            overflow = TextOverflow.Ellipsis
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.clearAndSetSemantics { }
         )
     }
 }

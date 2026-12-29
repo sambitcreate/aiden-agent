@@ -1,11 +1,15 @@
 package sbtbiswas.AidenOnTheGo.models
 
 import androidx.compose.runtime.Immutable
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -408,20 +412,48 @@ class AidenRecentSearchesStore(
     private val storeFile = File(storageDir, "recent_searches.json")
     private val writeLock = Any()
     private val mutex = Mutex()
+    private val loaded = CompletableDeferred<Unit>()
+    private val scope = CoroutineScope(SupervisorJob() + ioDispatcher)
     private val _recentSearches = MutableStateFlow<List<String>>(emptyList())
     val recentSearches: StateFlow<List<String>> = _recentSearches.asStateFlow()
+    private var isLoaded = false
+    private var hasLocalMutation = false
+    private var clearedBeforeLoad = false
 
     init {
-        load()
+        scope.launch {
+            try {
+                val disk = readFromDisk()
+                mutex.withLock {
+                    isLoaded = true
+                    if (disk != null && !clearedBeforeLoad) {
+                        val current = _recentSearches.value
+                        _recentSearches.value = if (hasLocalMutation) {
+                            normalizeList(current + disk)
+                        } else {
+                            normalizeList(disk)
+                        }
+                    }
+                    if (hasLocalMutation) persist(_recentSearches.value)
+                }
+            } finally {
+                loaded.complete(Unit)
+            }
+        }
     }
 
-    private fun load() {
-        if (!storeFile.exists()) return
-        try {
-            val snapshot = json.decodeFromString<AidenRecentSearchesSnapshot>(storeFile.readText(Charsets.UTF_8))
-            _recentSearches.value = normalizeList(snapshot.queries).take(limit)
+    /** Waits for the initial disk read to finish. */
+    suspend fun awaitLoaded() {
+        loaded.await()
+    }
+
+    private fun readFromDisk(): List<String>? {
+        if (!storeFile.exists() || storeFile.length() > MAXIMUM_BYTES) return null
+        return try {
+            json.decodeFromString<AidenRecentSearchesSnapshot>(storeFile.readText(Charsets.UTF_8)).queries
         } catch (_: Exception) {
             // A corrupt or unreadable file is treated as an empty history.
+            null
         }
     }
 
@@ -455,7 +487,8 @@ class AidenRecentSearchesStore(
                 it.lowercase(Locale.ROOT) == key
             }).take(limit)
             _recentSearches.value = updated
-            persist(updated)
+            hasLocalMutation = true
+            if (isLoaded) persist(updated)
         }
     }
 
@@ -470,7 +503,8 @@ class AidenRecentSearchesStore(
             val updated = _recentSearches.value.filterNot { it.lowercase(Locale.ROOT) == key }
             if (updated == _recentSearches.value) return
             _recentSearches.value = updated
-            persist(updated)
+            hasLocalMutation = true
+            if (isLoaded) persist(updated)
         }
     }
 
@@ -480,7 +514,9 @@ class AidenRecentSearchesStore(
     suspend fun clear() {
         mutex.withLock {
             _recentSearches.value = emptyList()
-            persist(emptyList())
+            hasLocalMutation = true
+            clearedBeforeLoad = true
+            if (isLoaded) persist(emptyList())
         }
     }
 
@@ -492,13 +528,12 @@ class AidenRecentSearchesStore(
         withContext(ioDispatcher) {
             synchronized(writeLock) {
                 try {
+                    val encoded = json.encodeToString(AidenRecentSearchesSnapshot(entries))
+                    if (encoded.toByteArray(Charsets.UTF_8).size > MAXIMUM_BYTES) return@synchronized
                     storageDir.mkdirs()
                     val tempFile = File.createTempFile("recent_searches.", ".tmp", storageDir)
                     try {
-                        tempFile.writeText(
-                            json.encodeToString(AidenRecentSearchesSnapshot(entries)),
-                            Charsets.UTF_8
-                        )
+                        tempFile.writeText(encoded, Charsets.UTF_8)
                         try {
                             Files.move(
                                 tempFile.toPath(),
@@ -525,6 +560,7 @@ class AidenRecentSearchesStore(
 
     companion object {
         const val MAX_RECENT = 8
+        const val MAXIMUM_BYTES = 64L * 1024L
         private val WHITESPACE = Regex("\\s+")
     }
 }
