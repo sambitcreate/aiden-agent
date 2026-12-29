@@ -608,7 +608,7 @@ pub struct StartJobInput<'a> {
     pub command: &'a str,
     /// The agent's label.
     pub description: Option<&'a str>,
-    /// Environment for the child.
+    /// All of the child's environment: this process's own may hold keys.
     pub env: Vec<(String, String)>,
     /// Stop after the chat goes quiet (20 minutes).
     pub stop_when_chat_settles: bool,
@@ -650,9 +650,9 @@ impl BackgroundJobs {
             open_owner_only_log(&log_path).ok_or_else(|| refuse("Aiden could not open the background job's log."))?;
         let mut command_builder = std::process::Command::new("/bin/sh");
         command_builder
-            .arg("-c")
-            .arg(input.command)
+            .args(["-c", input.command])
             .current_dir(input.cwd)
+            .env_clear()
             .envs(input.env.iter().map(|(name, value)| (name, value)))
             .env(BACKGROUND_JOB_MARKER, &id)
             .stdin(std::process::Stdio::null())

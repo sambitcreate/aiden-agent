@@ -85,7 +85,7 @@ enum NextWriteFailure {
     AfterInstall,
 }
 
-struct MemoryState {
+pub(crate) struct MemoryState {
     contents: Option<Vec<u8>>,
     generation: String,
     counter: u64,
@@ -97,7 +97,7 @@ struct MemoryState {
 }
 
 impl MemoryState {
-    fn from_str(contents: &str) -> Arc<Mutex<Self>> {
+    pub(crate) fn from_str(contents: &str) -> Arc<Mutex<Self>> {
         Arc::new(Mutex::new(Self {
             contents: Some(contents.as_bytes().to_vec()),
             generation: "1-1-1-1-1-1-1-1-1".to_owned(),
@@ -198,7 +198,7 @@ impl SubagentRunStoreStorage for ControlledStorage {
     }
 }
 
-fn controlled_store(state: Arc<Mutex<MemoryState>>) -> SubagentRunStoreV1 {
+pub(crate) fn controlled_store(state: Arc<Mutex<MemoryState>>) -> SubagentRunStoreV1 {
     SubagentRunStoreV1::new(
         PathBuf::from("/private/subagent-runs"),
         SubagentRunStoreV1Options {
