@@ -221,7 +221,7 @@ pub struct DurableMemoryConversation(pub DurableConversation);
 impl MemoryConversation for DurableMemoryConversation {
     fn entries(&self) -> Vec<MemoryEntryRecord> {
         self.0
-            .entries(EntryScanOrder::Ascending, 10_000, None)
+            .entries(EntryScanOrder::Ascending, 100_000, None)
             .map(|page| page.items)
             .unwrap_or_default()
             .iter()
