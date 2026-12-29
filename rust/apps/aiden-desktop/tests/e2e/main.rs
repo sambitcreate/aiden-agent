@@ -151,6 +151,8 @@ mod remote_phone_features;
 mod remote_phone_forks;
 #[path = "remote/phone/helpers.rs"]
 mod remote_phone_helpers;
+#[path = "remote/phone/unsupported_provider.rs"]
+mod remote_phone_unsupported_provider;
 mod remote_provider_creation;
 #[path = "remote/restart_and_media.rs"]
 mod remote_restart_and_media;
@@ -159,6 +161,8 @@ mod remote_speech;
 mod remote_window_approval;
 mod remote_window_question;
 mod rounds_off_screen;
+#[path = "scheduled/app_default.rs"]
+mod scheduled_app_default;
 #[path = "scheduled/checks.rs"]
 mod scheduled_checks;
 mod scheduled_storage_mcp;

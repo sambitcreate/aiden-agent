@@ -295,7 +295,7 @@ pub(crate) fn provider_fingerprint(
     let runtime = crate::daemon_turns::CliModelRuntime::open_with_env(agent_dir, env.clone())?;
     let (model, _) = runtime.get_model(provider_id, model_id).ok_or_else(|| {
         let review = "The scheduled model is unavailable. Review the task's provider selection.";
-        crate::daemon_turns::unavailable(provider_id, || review.to_owned())
+        runtime.unavailable(provider_id, model_id, || review.to_owned())
     })?;
     let identity = aiden_json::Object::from_iter([
         ("providerId", aiden_json::Value::from(provider_id)),

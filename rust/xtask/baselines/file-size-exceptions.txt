@@ -35,7 +35,7 @@ rust/apps/aiden-desktop/src/worktree_send.rs 1916
 rust/apps/aiden-desktop/tests/e2e/chat_shell_interactions.rs 2327
 rust/apps/aiden-desktop/tests/e2e/design_canvas.rs 1877
 rust/apps/aiden-desktop/tests/e2e/workspace_panel.rs 1989
-rust/apps/aiden-server/src/daemon_turns.rs 6871
+rust/apps/aiden-server/src/daemon_turns.rs 6868
 rust/apps/aiden-server/src/reachability.rs 1729
 rust/apps/aiden-server/src/serve_analytics.rs 1607
 rust/apps/aiden-server/src/serve_hosts.rs 3946
@@ -92,7 +92,7 @@ rust/crates/aiden-bot-runtime/tests/parity/bot_session_service.rs 3100
 rust/crates/aiden-bot-runtime/tests/parity/bot_tool_assembly.rs 8498
 rust/crates/aiden-bot-runtime/tests/parity/live_projection.rs 6754
 rust/crates/aiden-bots/src/application_service.rs 3777
-rust/crates/aiden-bots/src/capability/bindings.rs 1895
+rust/crates/aiden-bots/src/capability/bindings.rs 1885
 rust/crates/aiden-bots/src/capability/store_core.rs 2574
 rust/crates/aiden-bots/src/messages/courier.rs 2473
 rust/crates/aiden-bots/src/peers/service.rs 3595

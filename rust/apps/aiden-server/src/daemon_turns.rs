@@ -104,6 +104,7 @@ mod bot_turn;
 mod compaction;
 mod config_value;
 mod configured_models;
+pub use configured_models::cli_remote_models;
 mod connectors;
 mod instructions;
 mod model_lists;
@@ -2318,11 +2319,6 @@ impl ResolvedCliRuntime {
     }
 }
 
-/// Why nothing answers for `provider_id`: this app cannot talk to it at all, or what `otherwise` says.
-pub(crate) fn unavailable(provider_id: &str, otherwise: impl FnOnce() -> String) -> String {
-    aiden_pi_ai::catalog::without_transport(provider_id).unwrap_or_else(otherwise)
-}
-
 /// CLI model runtime (`createCliModelRuntime`): built-in pinned Pi catalog + `<agentDir>/models.json`
 /// + `<agentDir>/auth.json` / environment credential resolution.
 #[derive(Clone)]
@@ -2333,6 +2329,7 @@ pub struct CliModelRuntime {
 
 struct CliModelRuntimeInner {
     providers: Vec<CliRegisteredProvider>,
+    unreachable: configured_models::Unreachable,
     authority: Option<CliAuthorityCheck>,
     auth: Arc<dyn ProviderAuthPort>,
 }
@@ -2343,6 +2340,7 @@ impl CliModelRuntime {
         Self {
             inner: Arc::new(Mutex::new(CliModelRuntimeInner {
                 providers: Vec::new(),
+                unreachable: configured_models::Unreachable::default(),
                 authority: None,
                 auth: Arc::new(StaticProviderAuth),
             })),
@@ -2373,9 +2371,10 @@ impl CliModelRuntime {
         if let Some(configured) = configured {
             configured_models::apply(&mut providers, configured);
         }
+        let unreachable = configured_models::take_unreachable(&mut providers);
 
         Ok(Self {
-            inner: Arc::new(Mutex::new(CliModelRuntimeInner { providers, authority: None, auth })),
+            inner: Arc::new(Mutex::new(CliModelRuntimeInner { providers, unreachable, authority: None, auth })),
             client: Client::new(Arc::new(SystemClock::new())),
         })
     }
@@ -2407,13 +2406,6 @@ impl CliModelRuntime {
             (configured, Arc::clone(&guard.auth))
         };
         auth.resolve_api_key(provider_id, configured_key.as_deref())
-    }
-
-    /// The providers that have a key or a sign-in.
-    fn set_up_providers(&self) -> Vec<String> {
-        let guard = lock(&self.inner);
-        let set_up = guard.providers.iter().filter(|one| guard.auth.has_credentials(&one.id, one.api_key.as_deref()));
-        set_up.map(|provider| provider.id.clone()).collect()
     }
 
     /// Returns available providers projected into `aiden-provider-prefs` [`Provider`] records
@@ -2512,16 +2504,17 @@ impl CliModelRuntime {
     ) -> Result<ResolvedCliRuntime, String> {
         let (model, api_key, headers, authority, auth) = {
             let guard = lock(&self.inner);
+            let missing = |text| guard.unreachable.reason(provider_id, model_id).unwrap_or(text);
             let provider = guard
                 .providers
                 .iter()
                 .find(|p| p.id == provider_id)
-                .ok_or_else(|| unavailable(provider_id, || format!("Provider {provider_id} is unavailable.")))?;
+                .ok_or_else(|| missing(format!("Provider {provider_id} is unavailable.")))?;
             let model = provider
                 .models
                 .iter()
                 .find(|m| m.id == model_id)
-                .ok_or_else(|| format!("Model {provider_id}/{model_id} is unavailable."))?
+                .ok_or_else(|| missing(format!("Model {provider_id}/{model_id} is unavailable.")))?
                 .clone();
             let headers = provider.headers.of(provider_id, model_id);
             (model, provider.api_key.clone(), headers, guard.authority.clone(), Arc::clone(&guard.auth))
@@ -2548,13 +2541,16 @@ impl CliModelRuntime {
         if let Ok(resolved) = self.resolve_runtime_from_context(provider_id, model_id) {
             return Ok(resolved);
         }
+        if let Some(message) = lock(&self.inner).unreachable.reason(provider_id, model_id) {
+            return Err(message);
+        }
         let (model, api_key, headers, authority, auth) = {
             let guard = lock(&self.inner);
             let provider = guard
                 .providers
                 .iter()
                 .find(|p| p.id == provider_id)
-                .ok_or_else(|| unavailable(provider_id, || format!("Provider {provider_id} is unavailable.")))?;
+                .ok_or_else(|| format!("Provider {provider_id} is unavailable."))?;
             if provider.base_url.trim().is_empty() {
                 return Err(format!("Model {provider_id}/{model_id} is unavailable."));
             }
@@ -2684,30 +2680,6 @@ impl StreamFn for CliModelStreamFn {
             Ok(Box::pin(stream) as AssistantEventStream)
         })
     }
-}
-
-/// Builds a live [`RemoteModels`] (`impl ModelsPort`) backed by [`CliModelRuntime`] and
-/// `<agentDir>/settings.json`, returning `{ providers, defaults }` matching
-/// `aiden-remote-server`'s `catalog::models(&providers)`.
-///
-/// Re-reads `auth.json`, `models.json`, and `settings.json` on each request so credential and
-/// model changes take effect immediately without restarting `aiden serve`.
-pub fn cli_remote_models(agent_dir: PathBuf, env: EnvSnapshot) -> RemoteModels {
-    let dir_for_providers = agent_dir.clone();
-    let dir_for_settings = agent_dir;
-    RemoteModels::new(
-        Arc::new(move || {
-            CliModelRuntime::open_with_env(&dir_for_providers, env.clone())
-                .map(|rt| rt.list_available_providers())
-                .unwrap_or_default()
-        }),
-        Arc::new(move || {
-            read_json_optional(&dir_for_settings.join("settings.json"))
-                .ok()
-                .flatten()
-                .unwrap_or_else(|| Value::Object(Object::new()))
-        }),
-    )
 }
 
 pub(crate) fn assistant_text(msg: &AssistantMessage) -> String {
@@ -4977,7 +4949,9 @@ impl DaemonChats {
 
         let runtime = CliModelRuntime::open_with_env(&self.agent_dir, self.env.clone())?;
         let (mut model, _) = runtime.get_model(&params.provider_id, &params.model).ok_or_else(|| {
-            unavailable(&params.provider_id, || "The saved provider/model is unavailable.".to_owned())
+            runtime.unavailable(&params.provider_id, &params.model, || {
+                "The saved provider/model is unavailable.".to_owned()
+            })
         })?;
         let signing_turn = runtime.resolve_runtime_from_context(&params.provider_id, &params.model)?;
         let hold = watchdog.hold(); // a refresh has a limit of its own
