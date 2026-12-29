@@ -5,6 +5,7 @@
 pub mod detail;
 pub mod fields;
 pub mod icons;
+mod overview;
 pub mod probe;
 pub mod view;
 
@@ -48,6 +49,7 @@ pub use icons::{
     COMPOSIO_ICON_PATH, IMCP_ICON_PATH, PLUGIN_ICON_CATALOG_IDS, PLUGIN_ICON_SLUGS, PresetIconMark, SIMPLE_ICON_PATHS,
     UMAMI_ICON_PATH, mcp_preset_icon, plugin_icon_initial, preset_icon_mark,
 };
+pub(crate) use overview::open_connector;
 pub use probe::{McpProbe, finish_mac_app_check, finish_probe};
 pub use view::page;
 
@@ -522,7 +524,7 @@ pub struct McpSettingsUi {
     /// The saved connector whose detail page is open, or `None` for the overview.
     pub detail_id: Option<String>,
     /// Whether the `Advanced` disclosure on the open connector detail page is expanded.
-    pub detail_advanced_open: bool,
+    pub advanced_fold: aiden_ui::components::settings::DisclosureOpenState,
     /// Whether the overview directory shows every connector beyond `DIRECTORY_SHOWN_FIRST`.
     pub show_all_directory: bool,
     /// Tool groups expanded beyond `TOOLS_SHOWN_FIRST` (`"{server_id}:{group_key}"`).
@@ -584,7 +586,7 @@ impl McpSettingsUi {
     pub fn open_detail(&mut self, server_id: &str) {
         if self.detail_id.as_deref() != Some(server_id) {
             self.detail_id = Some(server_id.to_owned());
-            self.detail_advanced_open = false;
+            self.advanced_fold.reset();
             self.expanded_tool_groups.clear();
         }
     }
@@ -592,7 +594,7 @@ impl McpSettingsUi {
     /// Returns from a connector's detail page to the overview.
     pub fn close_detail(&mut self) {
         self.detail_id = None;
-        self.detail_advanced_open = false;
+        self.advanced_fold.reset();
         self.expanded_tool_groups.clear();
     }
 

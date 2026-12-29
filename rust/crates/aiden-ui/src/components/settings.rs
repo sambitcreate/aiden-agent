@@ -75,21 +75,18 @@ pub fn field_set_with(
     if let Some(d) = description {
         head = head.child(text(d.to_owned()).font(t.small).color(p.text2).wrap());
     }
-    let mut card = card_chrome(col().key(format!("{key}-card")), chrome, p);
-    let n = rows.len();
-    for (i, r) in rows.into_iter().enumerate() {
-        // React draws `.settings-field::after` as an absolutely positioned hairline: it adds no
-        // layout, so the fields after the first keep their exact height.
-        let r = if i + 1 < n {
-            r.child(
-                el().pin(Some(SETTINGS.row_inset), None, Some(SETTINGS.row_inset), Some(0.0)).h(1.0).fill(p.separator),
-            )
-        } else {
-            r
-        };
-        card = card.child(r);
-    }
+    let card = card_chrome(col().key(format!("{key}-card")), chrome, p).children(field_rows(rows, p));
     col().key(key.to_owned()).mb(28.0).child(head).child(card)
+}
+
+/// The fields of one card, each but the last with its hairline.
+pub fn field_rows(rows: Vec<El>, p: &Pal) -> Vec<El> {
+    let last = rows.len().saturating_sub(1);
+    // React draws `.settings-field::after` as an absolutely positioned hairline: it adds no
+    // layout, so the fields after the first keep their exact height.
+    let hairline =
+        || el().pin(Some(SETTINGS.row_inset), None, Some(SETTINGS.row_inset), Some(0.0)).h(1.0).fill(p.separator);
+    rows.into_iter().enumerate().map(|(i, r)| if i < last { r.child(hairline()) } else { r }).collect()
 }
 
 /// The card behind a `FieldSet` and a `SettingsDisclosure`: `rounded-card bg-well`, or on
@@ -339,6 +336,17 @@ impl DisclosureOpenState {
         self.touched = false;
         self.open = None;
     }
+}
+
+/// For a card that opened because of its `default_open`: records that with `record` (its state's
+/// [`DisclosureOpenState::sync_default`]) once it is on screen, so the card stays open when the
+/// reason clears. Give it to the card as a child while `default_open` holds.
+pub fn opened_by_itself<S: 'static>(key: &str, record: impl Fn(&mut S) + 'static) -> El {
+    el().key(format!("{key}-opened-by-itself"))
+        .absolute(0.0, 0.0)
+        .size(0.0, 0.0)
+        .a11y_hidden()
+        .on_mount(move |s: &mut S, _: &mut Tx| record(s))
 }
 
 /// Optional slots and variant for [`settings_disclosure_with`] (`#1139` / `#1134`).

@@ -3,8 +3,8 @@
 //! Settings unification and responsive layout parity cases driven through `Harness`.
 
 use aiden_feature_settings::appearance::{
-    self, BUSY_SEND_KEY, COLLAPSE_KEY, CONTEXT_USAGE_KEY, MODE_GROUP_KEY, SAVE_DEBOUNCE_MS, THEME_GROUP_KEY,
-    WIDTH_GROUP_KEY, WORK_DETAILS_KEY,
+    self, BUSY_SEND_KEY, CHAT_DETAILS_KEY, COLLAPSE_KEY, CONTEXT_USAGE_KEY, MODE_GROUP_KEY, SAVE_DEBOUNCE_MS,
+    THEME_GROUP_KEY, WIDTH_GROUP_KEY, WORK_DETAILS_KEY,
 };
 use aiden_feature_settings::fake::FakeSettingsHost;
 use aiden_feature_settings::host::SettingsUi;
@@ -405,6 +405,8 @@ fn composer_context_usage_switch_previews_and_persists() {
     host.appearance = Some(AppearanceConfig::default());
     let mut h = mount_appearance(host);
     h.settle();
+    assert!(h.click(CHAT_DETAILS_KEY));
+    h.settle();
     let initial = h.state().appearance_config().unwrap().show_composer_context_usage;
     for enabled in [!initial, initial] {
         assert!(h.click(CONTEXT_USAGE_KEY));
@@ -424,6 +426,8 @@ fn composer_context_usage_chat_detail_collapse_and_busy_send_persist_without_ove
     host.appearance = Some(AppearanceConfig::default());
     host.ui = SettingsUi::with_sidebar(SettingsSection::Appearance, 1280.0, false, 272.0);
     let mut h = Harness::mount(host, shell_view, (1280.0, 2400.0), false);
+    h.settle();
+    assert!(h.click(CHAT_DETAILS_KEY));
     h.settle();
 
     for (key, value, label) in [
@@ -462,6 +466,8 @@ fn composer_context_usage_chat_detail_collapse_and_busy_send_persist_without_ove
     let mut again = FakeSettingsHost::new(SettingsSection::Appearance);
     again.appearance = Some(saved);
     let mut h = mount_appearance(again);
+    h.settle();
+    assert!(h.click(CHAT_DETAILS_KEY));
     h.settle();
     assert!(texts_under(&h, WORK_DETAILS_KEY).iter().any(|t| t == "Verbose"));
     assert!(texts_under(&h, COLLAPSE_KEY).iter().any(|t| t == CollapseTiming::NextInput.label()));

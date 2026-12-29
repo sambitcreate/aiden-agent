@@ -129,7 +129,7 @@ fn damaged_chat_files_are_reported_only_when_some_were_set_aside() {
     let chats = app.paths().user_data.join("chats");
     std::fs::create_dir_all(&chats).unwrap();
     std::fs::write(chats.join(".chat-1.json.0b1d6c1e-4d0e-4b7f-9b5a-3c2d1e0f9a8b.corrupt"), "{").unwrap();
-    crate::open_settings_section(&mut app, aiden_settings_core::SettingsSection::About);
+    open_about(&mut app);
     app.wait_until("the damaged chat notice", |a| a.has_text_containing("1 damaged chat file could not be opened."));
 }
 
@@ -138,8 +138,7 @@ fn damaged_chat_files_are_reported_only_when_some_were_set_aside() {
 fn settings_exposes_local_only_reveal_export_delete_and_explicit_crash_consent() {
     let mut app = AppHarness::launch(Options::default());
     app.finish_lm_studio_onboarding();
-    crate::open_settings_section(&mut app, aiden_settings_core::SettingsSection::About);
-    app.wait_until("the diagnostics controls", |a| a.has_text_containing("Nothing is uploaded automatically."));
+    open_about(&mut app);
     // Local-only evidence: reveal, export and delete, and the explicit crash consent row.
     for label in ["Reveal", "Export…", "Delete…", "Enable…"] {
         assert!(app.button(label).is_some(), "{label} is missing");
@@ -157,7 +156,7 @@ fn settings_exposes_local_only_reveal_export_delete_and_explicit_crash_consent()
 fn crash_capture_keeps_its_sensitivity_warning_on_the_row_and_its_retention_in_a_hint() {
     let mut app = AppHarness::launch(Options::default());
     app.finish_lm_studio_onboarding();
-    crate::open_settings_section(&mut app, aiden_settings_core::SettingsSection::About);
+    open_about(&mut app);
     app.wait_until("the Crash capture row", |a| a.has_text_containing("Off by default."));
     assert!(app.has_text_containing("may contain sensitive app or workspace data"));
     app.click_button("About crash capture");
@@ -166,8 +165,7 @@ fn crash_capture_keeps_its_sensitivity_warning_on_the_row_and_its_retention_in_a
 }
 
 fn open_about(app: &mut AppHarness) {
-    crate::open_settings_section(app, aiden_settings_core::SettingsSection::About);
-    app.wait_until("the diagnostics controls", |a| a.has_text_containing("Nothing is uploaded automatically."));
+    crate::open_diagnostics(app);
 }
 
 const CRASH_QUESTION: &str = "Enable local crash capture?";

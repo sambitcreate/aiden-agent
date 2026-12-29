@@ -9,8 +9,8 @@ use aiden_bot_computers::shared::{
 use aiden_feature_settings::bot_computers::{
     ANNOUNCEMENT_KEY, BotComputersChange, CANCEL_KEY, CREATE_DIALOG_KEY, CREATE_NAME_KEY, DELETE_DIALOG_KEY,
     DISMISS_NOTICE_KEY, NEW_COMPUTER_KEY, PROGRESS_KEY, REMOVE_CONFIRM_KEY, REMOVE_EVERYTHING_KEY, RENAME_DIALOG_KEY,
-    RENAME_NAME_KEY, RESET_DIALOG_KEY, RUNNING_LIMIT_HINT_KEY, SET_UP_KEY, STATUS_RETRY_KEY, UPDATE_BASE_KEY,
-    change_finished, delete_key, rename_key, reset_key,
+    RENAME_NAME_KEY, RESET_DIALOG_KEY, RUNNING_KEY, RUNNING_LIMIT_HINT_KEY, SET_UP_KEY, STATUS_RETRY_KEY,
+    UPDATE_BASE_KEY, change_finished, delete_key, rename_key, reset_key,
 };
 use aiden_feature_settings::fake::FakeSettingsHost;
 use aiden_rune_test::Harness;
@@ -105,6 +105,13 @@ fn vms(h: &mut Harness<FakeSettingsHost>, change: impl FnOnce(&mut Vec<BotComput
     });
 }
 
+/// Opens the Running card, which is closed at first (bot-computers-settings.tsx:747).
+fn open_running(h: &mut Harness<FakeSettingsHost>) {
+    assert!(h.by_role("combobox", "Computers running at once").is_none(), "Running is closed at first");
+    assert!(h.click(RUNNING_KEY));
+    h.settle();
+}
+
 fn options(h: &mut Harness<FakeSettingsHost>, select: &str) -> Vec<String> {
     let trigger = h.by_role("combobox", select).unwrap_or_else(|| panic!("no {select} select"));
     assert!(h.click(trigger.key()));
@@ -177,6 +184,7 @@ fn a_failed_setup_shows_why_and_offers_try_again() {
 #[test]
 fn the_running_limit_shows_the_memory_cost_and_explains_the_limit() {
     let mut h = mount(status(ready(false)));
+    open_running(&mut h);
     assert!(has_text(&h, "Each running computer uses about 4 GB of memory."));
     h.click(RUNNING_LIMIT_HINT_KEY);
     h.settle();
@@ -187,6 +195,11 @@ fn the_running_limit_shows_the_memory_cost_and_explains_the_limit() {
 #[test]
 fn changing_a_setting_saves_only_it_and_a_refused_save_keeps_the_old_choice() {
     let mut h = mount(status(ready(false)));
+    let says = |h: &Harness<FakeSettingsHost>, summary: &str| {
+        assert!(h.by_role("button", &format!("Running {summary}")).is_some(), "Running says {summary}");
+    };
+    says(&h, "Shared computer · 2 computers · Stop after 10 minutes");
+    open_running(&mut h);
     assert_eq!(
         options(&mut h, "Computers running at once"),
         ["1 computer", "2 computers", "3 computers", "4 computers"]
@@ -198,12 +211,27 @@ fn changing_a_setting_saves_only_it_and_a_refused_save_keeps_the_old_choice() {
         h.state().bot_computers_settings_patches,
         [BotComputersSettingsPatch { max_running: Some(4), ..Default::default() }]
     );
-    assert!(has_text(&h, "4 computers"));
+    says(&h, "Shared computer · 4 computers · Stop after 10 minutes");
 
     h.update(|s, _| s.bot_computers_settings_error = Some("The disk is full.".to_owned()));
     choose(&mut h, "Stop when idle", "30 minutes");
-    assert!(has_text(&h, "10 minutes"));
+    says(&h, "Shared computer · 4 computers · Stop after 10 minutes");
     assert!(h.state().errors().contains(&"The disk is full."));
+}
+
+/// Rust-only: a settings search for a row inside Running opens the card (its rows are listed under
+/// it since main's bot-computers-settings.tsx:747).
+#[test]
+fn a_search_result_inside_running_opens_the_card() {
+    let mut h = mount(status(ready(false)));
+    let row = "bot-computers-idle-stop-field";
+    assert!(h.by_key(row).is_none());
+    h.update(|s, tx| {
+        let entry = aiden_feature_settings::search::search_index(s).get(row).expect("the row is listed").clone();
+        aiden_feature_settings::reveal::reveal_row(s, &entry, tx);
+    });
+    h.settle();
+    assert!(h.by_key(row).is_some());
 }
 
 /// main: running-at-once choices are capped by maxRunningLimit from host memory
@@ -212,6 +240,7 @@ fn running_choices_are_capped_by_the_hosts_limit() {
     let mut small = status(ready(false));
     small.requirements.max_running_limit = 1;
     let mut h = mount(small);
+    open_running(&mut h);
     // Two were allowed on a bigger Mac; this one runs one.
     assert_eq!(options(&mut h, "Computers running at once"), ["1 computer"]);
     assert!(!has_text(&h, "2 computers"));
@@ -354,6 +383,7 @@ fn computers_are_created_renamed_reset_and_deleted_after_asking() {
     assert!(has_text(&h, "Ada, Ben · 5 GB · In use by Ada · 1 waiting"));
     assert!(has_text(&h, "Outdated"));
 
+    open_running(&mut h);
     choose(&mut h, "Default for new Bots", "New computer for each Bot");
     assert_eq!(
         h.state().bot_computers_settings_patches,

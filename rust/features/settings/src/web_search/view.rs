@@ -10,6 +10,9 @@ use aiden_ui::components::overlay::{
     DialogActions, DialogFrame, DialogLayer, DialogSize, DialogState, dialog, dialog_footer,
 };
 use aiden_ui::components::settings::{Chrome, FieldLayout, field, field_row_button_tx, field_set, settings_card_fill};
+use aiden_ui::components::settings_subpage::{
+    SettingsSubpage, SubpageBack, enter_settings_subpage, leave_settings_subpage,
+};
 use aiden_ui::components::text::{BadgeColor, Ink, Step, badge, callout, empty_state, styled};
 use aiden_ui::pal::Tone;
 use aiden_web::search::key_pool::web_search_key_pool_supported;
@@ -139,6 +142,14 @@ pub fn ensure_loaded(host: &mut dyn SettingsHost) {
         crate::web_search::web_page::sync_web_page_ui(&mut host.settings_ui_mut().web_search.web_page, &wf);
         host.settings_ui_mut().web_search.web_fetch_snapshot = Some(wf);
     }
+}
+
+/// Whether the providers, or one of them, show in place of the page.
+pub(crate) fn providers_open(host: &dyn SettingsHost) -> bool {
+    let ui = &host.settings_ui().web_search;
+    // The page's own reading of the providers, until it holds a copy; without one it shows an error.
+    let loaded = || if ui.initialized { ui.snapshot.is_some() } else { host.web_search_snapshot().is_ok() };
+    ui.view == WebSearchSettingsView::Providers && loaded()
 }
 
 /// Renders Settings → Web Search (`WebSearchSettings`).
@@ -462,10 +473,8 @@ fn overview_view<H: SettingsHost + 'static>(host: &H, snapshot: &WebSearchSnapsh
         .size(Size::Small)
         .reduced(look.m.reduced)
         .on_press(|s: &mut H, tx: &mut Tx| {
-            let ws = &mut s.settings_ui_mut().web_search;
-            ws.view = WebSearchSettingsView::Providers;
-            ws.browser_provider_id = None;
-            tx.focus_when_shown(BROWSER_HEADING_KEY, true);
+            s.settings_ui_mut().web_search.open_providers(None);
+            enter_settings_subpage(BROWSER_HEADING_KEY, tx);
         })
         .build(p, t);
 
@@ -564,10 +573,8 @@ fn overview_view<H: SettingsHost + 'static>(host: &H, snapshot: &WebSearchSnapsh
             .size(Size::Small)
             .reduced(look.m.reduced)
             .on_press(|s: &mut H, tx: &mut Tx| {
-                let ws = &mut s.settings_ui_mut().web_search;
-                ws.view = WebSearchSettingsView::Providers;
-                ws.browser_provider_id = None;
-                tx.focus_when_shown(BROWSER_HEADING_KEY, true);
+                s.settings_ui_mut().web_search.open_providers(None);
+                enter_settings_subpage(BROWSER_HEADING_KEY, tx);
             })
             .build(p, t);
         page = page.child(
@@ -1238,43 +1245,6 @@ fn provider_browser_view<H: SettingsHost + 'static>(host: &H, snapshot: &WebSear
         .collect();
     let visible_more: &[&WebSearchProviderView] = if filtering || ui.show_more_providers { &more } else { &[] };
 
-    let back_btn = Button::<H>::new("settings-web-search-back-overview", "Back to Web Search")
-        .variant(Variant::Transparent)
-        .size(Size::Small)
-        .icon(&lucide::CHEVRON_LEFT)
-        .reduced(look.m.reduced)
-        .on_press(|s: &mut H, tx: &mut Tx| {
-            let ws = &mut s.settings_ui_mut().web_search;
-            ws.view = WebSearchSettingsView::Overview;
-            ws.browser_provider_id = None;
-            tx.focus_when_shown(BROWSE_PROVIDERS_KEY, true);
-        })
-        .build(p, t);
-
-    let heading = col()
-        .mx(4.0)
-        .gap(4.0)
-        .child(
-            text("Browse providers")
-                .key(BROWSER_HEADING_KEY)
-                .role("heading")
-                .level(2)
-                .label("Browse providers")
-                .focusable(true)
-                .font(t.heading2)
-                .color(p.text),
-        )
-        .child(
-            styled(
-                "Compare reviewed search services, then open one to configure it. Saving credentials never selects a provider or makes a network request.",
-                Step::Regular,
-                Ink::Secondary,
-                p,
-                t,
-            )
-            .wrap(),
-        );
-
     let route_banner = col()
         .role("region")
         .label("Current Web Search route")
@@ -1331,9 +1301,8 @@ fn provider_browser_view<H: SettingsHost + 'static>(host: &H, snapshot: &WebSear
             if !ws.search.text.is_empty() {
                 ws.search.clear();
             } else {
-                ws.view = WebSearchSettingsView::Overview;
-                ws.browser_provider_id = None;
-                tx.focus_when_shown(BROWSE_PROVIDERS_KEY, true);
+                ws.close_providers();
+                leave_settings_subpage(BROWSE_PROVIDERS_KEY, tx);
             }
             true
         });
@@ -1425,31 +1394,35 @@ fn provider_browser_view<H: SettingsHost + 'static>(host: &H, snapshot: &WebSear
         ));
     }
 
-    col()
-        .key(WEB_SEARCH_PAGE_KEY)
+    let catalog = col()
         .w_full()
-        .min_w(0.0)
-        .gap(20.0)
-        .child(row().w_full().justify_start().child(back_btn))
-        .child(heading)
-        .child(route_banner)
-        .child(
-            col()
-                .w_full()
-                .gap(12.0)
-                .child(
-                    text("Provider catalog")
-                        .role("heading")
-                        .level(2)
-                        .label("Provider catalog")
-                        .font(t.strong)
-                        .color(p.text),
-                )
-                .child(search_field)
-                .child(filter_group)
-                .child(count_line)
-                .child(groups),
-        )
+        .gap(12.0)
+        .child(text("Provider catalog").role("heading").level(2).label("Provider catalog").font(t.strong).color(p.text))
+        .child(search_field)
+        .child(filter_group)
+        .child(count_line)
+        .child(groups);
+    SettingsSubpage {
+        key: WEB_SEARCH_PAGE_KEY.to_owned(),
+        back: SubpageBack {
+            key: "settings-web-search-back-overview",
+            label: "Back to Web Search",
+            name: None,
+            on_press: Box::new(|s: &mut H, tx: &mut Tx| {
+                s.settings_ui_mut().web_search.close_providers();
+                leave_settings_subpage(BROWSE_PROVIDERS_KEY, tx);
+            }),
+        },
+        heading_key: BROWSER_HEADING_KEY,
+        title: "Browse providers",
+        description: "Compare reviewed search services and open one to configure it. Saving keys never runs a search.",
+        truncate: false,
+        leading: None,
+        meta: None,
+        action: None,
+        gap: 20.0,
+    }
+    .build(vec![route_banner, catalog], &look.m, p, t)
 }
 
 fn provider_list_group<H: SettingsHost + 'static>(
@@ -1490,8 +1463,8 @@ fn provider_list_group<H: SettingsHost + 'static>(
             Some(&desc),
             Some((trailing_row, status_label)),
             move |s: &mut H, tx: &mut Tx| {
-                s.settings_ui_mut().web_search.browser_provider_id = Some(pr_id.clone());
-                tx.focus_when_shown(DETAIL_HEADING_KEY, true);
+                s.settings_ui_mut().web_search.open_providers(Some(pr_id.clone()));
+                enter_settings_subpage(DETAIL_HEADING_KEY, tx);
             },
             p,
             t,
@@ -1563,41 +1536,6 @@ fn provider_detail_view<H: SettingsHost + 'static>(
     let is_fixed = fixed_provider_id == Some(provider.id.as_str());
     let (status_label, status_color) = provider_status(provider);
     let back_row_key = provider_row_key(&provider.id);
-
-    let back_btn = Button::<H>::new("settings-web-search-back-all", "All providers")
-        .variant(Variant::Transparent)
-        .size(Size::Small)
-        .icon(&lucide::CHEVRON_LEFT)
-        .reduced(look.m.reduced)
-        .on_press(move |s: &mut H, tx: &mut Tx| {
-            s.settings_ui_mut().web_search.browser_provider_id = None;
-            tx.focus_when_shown(back_row_key.clone(), true);
-        })
-        .build(p, t);
-
-    let heading = col()
-        .mx(4.0)
-        .gap(4.0)
-        .child(
-            text(provider.label.clone())
-                .key(DETAIL_HEADING_KEY)
-                .role("heading")
-                .level(2)
-                .label(provider.label.clone())
-                .focusable(true)
-                .font(t.heading2)
-                .color(p.text),
-        )
-        .child(
-            styled(
-                "Review connection, cost, and privacy details. Configuration never sends a search or changes the active route by itself.",
-                Step::Regular,
-                Ink::Secondary,
-                p,
-                t,
-            )
-            .wrap(),
-        );
 
     let configure_key = format!("ws-configure-{}", provider.id);
     let configure_label =
@@ -1700,15 +1638,27 @@ fn provider_detail_view<H: SettingsHost + 'static>(
         t,
     );
 
-    col()
-        .key(WEB_SEARCH_PAGE_KEY)
-        .w_full()
-        .min_w(0.0)
-        .gap(20.0)
-        .child(row().w_full().justify_start().child(back_btn))
-        .child(heading)
-        .child(card)
-        .child(request_free)
+    SettingsSubpage {
+        key: WEB_SEARCH_PAGE_KEY.to_owned(),
+        back: SubpageBack {
+            key: "settings-web-search-back-all",
+            label: "All providers",
+            name: None,
+            on_press: Box::new(move |s: &mut H, tx: &mut Tx| {
+                s.settings_ui_mut().web_search.open_providers(None);
+                leave_settings_subpage(back_row_key.clone(), tx);
+            }),
+        },
+        heading_key: DETAIL_HEADING_KEY,
+        title: &provider.label,
+        description: "Review connection, cost, and privacy details. Configuration never sends a search or changes the active route by itself.",
+        truncate: false,
+        leading: None,
+        meta: None,
+        action: None,
+        gap: 20.0,
+    }
+    .build(vec![card, request_free], &look.m, p, t)
 }
 
 fn provider_setup_dialog<H: SettingsHost + 'static>(
