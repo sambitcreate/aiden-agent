@@ -114,7 +114,7 @@ pub(super) fn chat_skills(
     ChatSkills {
         device_supports: Some(device_grant(registry, Capability::SkillsInvoke)),
         catalog: Some(Arc::new(move |workspace_id: &str| {
-            let listed = catalog.catalog(workspace_id);
+            let listed = catalog.catalog_without(workspace_id, &crate::turns::skills::WINDOW_SKILL_IDS);
             Box::pin(async move { listed })
         })),
         bot_catalog: deps.bot_skills.clone(),

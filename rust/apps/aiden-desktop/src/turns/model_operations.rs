@@ -9,6 +9,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use aiden_agent_core::CancelSignal;
+use aiden_approvals::classifier_approval::classifier_approval_for;
 use aiden_approvals::coordinator::AbortSignal;
 use aiden_chat_orchestration::service::ApprovalNeed;
 use aiden_chats::chat_artifacts::ChatImageAttachment;
@@ -31,6 +32,7 @@ use aiden_json::{Object, Value};
 use aiden_limits::usage_accounting::{OperationUsage, model_operation_usage_record};
 use aiden_limits::usage_store::{UsageRequestStatus, UsageStore};
 use aiden_pi_ai::StopReason;
+use aiden_provider_prefs::types::Provider;
 use aiden_providers::local_classifier::{
     LlamaCppClassifier, LocalClassification, LocalClassifierModel, LocalClassifierModels,
 };
@@ -46,6 +48,9 @@ use crate::design::{DesignRuntimeNotification, DesktopDesignRuntime};
 
 /// How long a turn waits for the saved image settings before it starts without them.
 const SNAPSHOT_WAIT: Duration = Duration::from_secs(10);
+
+/// Ends the summary of a `classify` card: a phone sees the summary, never the inputs.
+const REVIEW_ON_THIS_COMPUTER: &str = ". Review the complete state and questions in Aiden Agent on your computer before allowing. Full classification inputs are available only there.";
 
 /// The image services, once the app has started them.
 #[derive(Clone)]
@@ -353,6 +358,22 @@ pub(super) fn extension(
         name: model.name.clone(),
     });
     ModelOperationsExtension::new(host, default_model.as_ref()).without(|name| excluded.contains(name))
+}
+
+/// Adds the whole payload of a `classify` call to its card, which can't be allowed without it. A call that
+/// can't be shown in full is refused.
+pub(super) fn review_classification(providers: &[Provider], args: &Object, need: ApprovalNeed) -> ApprovalNeed {
+    let ApprovalNeed::Ask(mut ask) = need else { return need };
+    let id = args.get("provider").and_then(Value::as_str);
+    let label = providers.iter().find(|provider| Some(provider.id.as_str()) == id).map(|one| one.label.as_str());
+    match classifier_approval_for(&Value::Object(args.clone()), label) {
+        Ok(details) => {
+            ask.details = Some(details.to_value());
+            ask.summary.push_str(REVIEW_ON_THIS_COMPUTER);
+            ApprovalNeed::Ask(ask)
+        }
+        Err(reason) => ApprovalNeed::Refuse(reason),
+    }
 }
 
 /// An image this reply has shown, as one it may send again.

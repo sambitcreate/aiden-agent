@@ -674,6 +674,7 @@ mod tests {
             clock: clock.clone(),
             skills_enabled: None,
             git_branch: None,
+            models: Arc::new(providers.clone()),
         };
         let limits = crate::runtime::Limits::open(&user_data, stores, clock.clone(), ids.clone());
         let service = GenerationService::new(aiden_chat_orchestration::ServiceDeps {

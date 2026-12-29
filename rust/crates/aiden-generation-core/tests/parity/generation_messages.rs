@@ -448,3 +448,21 @@ fn model_image_references_exclude_grabbed_element_thumbnails() {
     assert!(ImageReferences::new(&images, &edited, &[]).list().is_empty());
     assert!(ImageReferences::new(&images, &[], &[]).list().is_empty());
 }
+
+/// rust-only: main sends a PDF to a model and names one it cannot read (`generation-messages.ts`
+/// at 2edd2fadf5); this app names every PDF and sends the bytes of none.
+#[test]
+fn a_pdf_is_named_for_the_model_and_its_bytes_are_not_sent() {
+    let message = rehydrate(
+        json!({
+            "id": "message-pdf", "role": "user", "content": "Read this", "createdAt": 1,
+            "attachments": [{ "id": "pdf", "name": "report.pdf", "mimeType": "application/pdf", "kind": "document", "size": 9, "data": "JVBERi0xLjQK" }]
+        }),
+        true,
+        None,
+    );
+    assert_eq!(
+        message.get("content"),
+        Some(&json!([{ "type": "text", "text": "Read this\n\n[Document unavailable: report.pdf]" }]))
+    );
+}

@@ -89,7 +89,7 @@ impl ExportBudget {
             self.charge(attachment.get("id").and_then(Value::as_str))?;
             self.charge(attachment.get("name").and_then(Value::as_str))?;
             self.charge(attachment.get("mimeType").and_then(Value::as_str))?;
-            let payload = if attachment.get("kind").and_then(Value::as_str) == Some("image") {
+            let payload = if matches!(attachment.get("kind").and_then(Value::as_str), Some("image" | "document")) {
                 attachment.get("data")
             } else {
                 attachment.get("text")

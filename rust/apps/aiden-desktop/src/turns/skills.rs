@@ -11,8 +11,16 @@ use std::pin::Pin;
 use std::sync::Arc;
 use std::task::{Context, Poll, Waker};
 
+use aiden_artifacts::skill::{
+    AIDEN_ARTIFACTS_SKILL_DESCRIPTION, AIDEN_ARTIFACTS_SKILL_ID, AIDEN_ARTIFACTS_SKILL_INSTRUCTIONS,
+    AIDEN_ARTIFACTS_SKILL_NAME,
+};
 use aiden_chat_orchestration::admission::PreparedSkillInvocation;
 use aiden_config::PortableConfigStores;
+use aiden_design_canvas::canvas_tools::skill::{AIDEN_DESIGN_SKILL_ID, design_canvas_skills};
+use aiden_hooks::skill::{
+    AIDEN_HOOKS_SKILL_DESCRIPTION, AIDEN_HOOKS_SKILL_ID, AIDEN_HOOKS_SKILL_INSTRUCTIONS, AIDEN_HOOKS_SKILL_NAME,
+};
 use aiden_json::Value;
 use aiden_protocol::{Attachment, ChatRole};
 use aiden_settings_service::ConfigStore;
@@ -27,11 +35,36 @@ use aiden_slash::catalog::SkillCatalogEntry as SlashSkillCatalogEntry;
 use aiden_slash::core::SelectedSkillInvocation;
 
 /// The skills that come with the app (`listBuiltin` of `skill-registry-main.ts`).
-fn builtin_skills() -> Vec<SkillRegistryCandidate> {
+fn builtin_skills(design_mode: bool) -> Vec<SkillRegistryCandidate> {
+    let skill = |id: &str, name: &str, description: &str, instructions: &str| {
+        SkillRegistryCandidate::new(id, name, description, instructions, SkillSource::Builtin, true)
+    };
     let app = aiden_app_skill();
-    let source = SkillSource::Builtin;
-    vec![SkillRegistryCandidate::new("builtin:aiden-app", &app.name, &app.description, &app.instructions, source, true)]
+    let mut skills = vec![
+        skill("builtin:aiden-app", &app.name, &app.description, &app.instructions),
+        skill(
+            AIDEN_ARTIFACTS_SKILL_ID,
+            AIDEN_ARTIFACTS_SKILL_NAME,
+            AIDEN_ARTIFACTS_SKILL_DESCRIPTION,
+            &AIDEN_ARTIFACTS_SKILL_INSTRUCTIONS,
+        ),
+        skill(
+            AIDEN_HOOKS_SKILL_ID,
+            AIDEN_HOOKS_SKILL_NAME,
+            AIDEN_HOOKS_SKILL_DESCRIPTION,
+            &AIDEN_HOOKS_SKILL_INSTRUCTIONS,
+        ),
+    ];
+    skills.extend(
+        design_canvas_skills(design_mode)
+            .iter()
+            .map(|design| skill(design.stable_id, design.name, design.description, &design.instructions)),
+    );
+    skills
 }
+
+/// The built-in skills of tools only this computer's window has: a phone never lists them.
+pub const WINDOW_SKILL_IDS: [&str; 3] = [AIDEN_ARTIFACTS_SKILL_ID, AIDEN_HOOKS_SKILL_ID, AIDEN_DESIGN_SKILL_ID];
 
 /// Constructs the desktop's shared [`HostSkills`] from its stores and launch environment.
 pub fn host_skills_from_stores(
@@ -58,6 +91,7 @@ pub fn host_skills_from_stores(
             skills_enabled_from_settings(document.as_ref())
         },
     );
+    let design_mode = aiden_design_core::feature_flags::design_mode_enabled(&env.env_snapshot);
     let sources = sources.with_clock(env.clock.clone());
     let sources = match env.env_snapshot.get("HOME").filter(|home| !home.is_empty()) {
         Some(home) => sources.with_home(std::path::PathBuf::from(home)),
@@ -65,7 +99,7 @@ pub fn host_skills_from_stores(
     };
     // `aidenConfigDir()`: the global `.aiden` skill root follows `AIDEN_CONFIG_DIR` with the rest
     // of the portable profile.
-    let sources = sources.with_aiden_dir(stores.roots().portable.clone()).with_builtin(builtin_skills());
+    let sources = sources.with_aiden_dir(stores.roots().portable.clone()).with_builtin(builtin_skills(design_mode));
     HostSkills::new(sources).ok().map(Arc::new)
 }
 

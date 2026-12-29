@@ -215,11 +215,18 @@ fn user_message(input: &UserMessage<'_>, grab: &dyn GrabbedElementPrompt) -> Val
         .map(|attachment| format!("[Image unavailable: {}]", attachment.name.as_str()))
         .collect::<Vec<_>>()
         .join("\n");
+    // So is a PDF: this app keeps one from the Electron app but does not send it to a model.
+    let unavailable_documents = non_grab
+        .iter()
+        .filter(|attachment| attachment.kind == AttachmentKind::Document)
+        .map(|attachment| format!("[Document unavailable: {}]", attachment.name.as_str()))
+        .collect::<Vec<_>>()
+        .join("\n");
     let content = input.content.as_str();
-    let ordered: [&str; 5] = if input.content_first {
-        [content, &text_prefix, &grabbed_text, &image_references, &unavailable_images]
+    let ordered: [&str; 6] = if input.content_first {
+        [content, &text_prefix, &grabbed_text, &image_references, &unavailable_images, &unavailable_documents]
     } else {
-        [&text_prefix, &grabbed_text, content, &image_references, &unavailable_images]
+        [&text_prefix, &grabbed_text, content, &image_references, &unavailable_images, &unavailable_documents]
     };
     let combined = ordered.into_iter().filter(|part| !part.is_empty()).collect::<Vec<_>>().join("\n\n");
     let mut parts = Vec::new();

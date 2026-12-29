@@ -2823,7 +2823,7 @@ impl RemoteForkCaller<'_> {
         }
         Some(Prefill {
             text: bounded_scalar_prefix(cut.get("content").and_then(Value::as_str).unwrap_or_default(), 200_000),
-            stored: aiden_chats::message_fields::safe_stored_attachments(cut.get("attachments")).unwrap_or_default(),
+            stored: aiden_remote_host::chats::attachments_for_a_phone(&cut),
         })
     }
 }
