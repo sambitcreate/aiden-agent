@@ -1,8 +1,8 @@
-//! `aiden auth login <provider>` with an account (`packages/cli/src/auth.ts`), and the refresh of
-//! what it stored. The sign-ins themselves are the desktop app's: [`aiden_providers::oauth`] and
+//! `aiden auth login <provider>` with an account (`packages/cli/src/auth.ts`), the model list it
+//! fetches then, and the refresh of the sign-in it stored. The sign-ins themselves are the desktop app's: [`aiden_providers::oauth`] and
 //! [`aiden_providers::codex_oauth`].
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, Sender, channel};
 
@@ -20,6 +20,7 @@ use aiden_providers::pi_remote_catalog::Credential;
 use aiden_providers::provider_list::OPENAI_CODEX_PROVIDER_ID;
 use aiden_providers::sign_ins::SignIns;
 
+use crate::daemon_turns::refresh_after_sign_in;
 use crate::serve_lifetime::{atomic_json, read_json};
 use crate::serve_parity::credentials::CliProviderCredentials;
 
@@ -35,6 +36,8 @@ pub struct ServerSignIns {
     pub codex: CodexOAuth,
     /// Every other provider.
     pub others: ProviderOAuth,
+    agent_dir: PathBuf,
+    env: EnvSnapshot,
 }
 
 impl std::fmt::Debug for ServerSignIns {
@@ -48,7 +51,8 @@ impl ServerSignIns {
     pub fn new(agent_dir: &Path, env: &EnvSnapshot) -> Self {
         let settings = agent_dir.join("settings.json");
         let device_id = Arc::new(move || device_id(&settings));
-        Self { codex: CodexOAuth::new(env), others: ProviderOAuth::new(env, device_id) }
+        let (codex, others) = (CodexOAuth::new(env), ProviderOAuth::new(env, device_id));
+        Self { codex, others, agent_dir: agent_dir.to_owned(), env: env.clone() }
     }
 
     fn login(&self, provider_id: &str, interaction: &AuthInteraction) -> Result<Credential, AuthFailure> {
@@ -156,8 +160,9 @@ impl AuthBackend for Backend {
             .map_err(|_| AuthFailure::new("The provider returned an unreadable credential."))?;
         self.runtime
             .block_on(self.store.modify(&self.provider_id, move |_| Ok(Some(credential))))
-            .map(|_| None)
-            .map_err(AuthFailure::new)
+            .map_err(AuthFailure::new)?;
+        let ServerSignIns { agent_dir, env, others, .. } = &self.sign_ins;
+        Ok(refresh_after_sign_in(agent_dir, env, Arc::clone(&others.http), &self.provider_id))
     }
 }
 

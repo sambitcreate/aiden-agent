@@ -156,6 +156,7 @@ mod remote_schedules;
 mod remote_speech;
 mod remote_window_approval;
 mod remote_window_question;
+mod rounds_off_screen;
 #[path = "scheduled/checks.rs"]
 mod scheduled_checks;
 mod scheduled_storage_mcp;

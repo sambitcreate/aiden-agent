@@ -742,8 +742,21 @@ fn finish_response(response: &AssistantMessage, what: &str) -> Result<(String, U
                 response.error_message.clone().filter(|e| !e.is_empty()).unwrap_or_else(|| "Unknown error".to_owned())
             ),
         }),
-        _ => Ok((content_text(&response.content, "\n"), response.usage.clone())),
+        // Pi keeps whatever text such an answer has. A checkpoint takes the place of the conversation
+        // it summarizes, so half of one, or none, would lose it.
+        StopReason::Length => Err(unusable(format!("{what} hit the token limit; the summary is incomplete"))),
+        _ => {
+            let text = content_text(&response.content, "\n");
+            if text.trim().is_empty() {
+                return Err(unusable(format!("{what} produced no text")));
+            }
+            Ok((text, response.usage.clone()))
+        }
     }
+}
+
+fn unusable(message: String) -> CompactionError {
+    CompactionError { code: "summarization_failed", message }
 }
 
 fn add_usage(a: &Usage, b: &Usage) -> Usage {
