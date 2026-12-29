@@ -1,57 +1,85 @@
 package sbtbiswas.AidenOnTheGo.features.remote
 
 import androidx.activity.compose.BackHandler
+import androidx.annotation.StringRes
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
+import androidx.compose.material.icons.automirrored.outlined.OpenInNew
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.DeleteOutline
+import androidx.compose.material.icons.outlined.Dns
+import androidx.compose.material.icons.outlined.Download
 import androidx.compose.material.icons.outlined.ErrorOutline
 import androidx.compose.material.icons.outlined.Laptop
+import androidx.compose.material.icons.outlined.Refresh
+import androidx.compose.material.icons.outlined.Settings
+import androidx.compose.material.icons.outlined.Terminal
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.TextField
 import androidx.compose.material3.ripple
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
-import androidx.compose.runtime.key
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
@@ -59,8 +87,11 @@ import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -68,15 +99,20 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 import sbtbiswas.AidenOnTheGo.R
+import sbtbiswas.AidenOnTheGo.config.AidenPalette
 import sbtbiswas.AidenOnTheGo.features.settings.AidenSettingsDefaults
 import sbtbiswas.AidenOnTheGo.features.settings.AidenSettingsGroup
 import sbtbiswas.AidenOnTheGo.features.settings.AidenSettingsListItem
 import sbtbiswas.AidenOnTheGo.features.settings.AidenSettingsMessageRow
 import sbtbiswas.AidenOnTheGo.features.settings.AidenSettingsNavigationRow
 import sbtbiswas.AidenOnTheGo.features.settings.AidenSettingsScaffold
+import sbtbiswas.AidenOnTheGo.features.shared.AidenMachineArt
+import sbtbiswas.AidenOnTheGo.features.shared.AidenMachineFinish
+import sbtbiswas.AidenOnTheGo.features.shared.AidenMachineKind
 import sbtbiswas.AidenOnTheGo.models.AidenInstallation
 import sbtbiswas.AidenOnTheGo.networking.AidenRemoteClient
 import sbtbiswas.AidenOnTheGo.persistence.AidenInstallationStore
+import sbtbiswas.AidenOnTheGo.ui.theme.AidenButtonDefaults
 import sbtbiswas.AidenOnTheGo.ui.theme.AidenDialogConfirmButton
 import sbtbiswas.AidenOnTheGo.ui.theme.AidenDialogDismissButton
 import sbtbiswas.AidenOnTheGo.ui.theme.AidenMotion
@@ -84,10 +120,14 @@ import sbtbiswas.AidenOnTheGo.ui.theme.AidenShape
 import sbtbiswas.AidenOnTheGo.ui.theme.AidenTheme
 import sbtbiswas.AidenOnTheGo.ui.theme.AidenUi
 import sbtbiswas.AidenOnTheGo.ui.theme.aidenReduceMotion
-import sbtbiswas.AidenOnTheGo.ui.theme.aidenTextFieldColors
 import sbtbiswas.AidenOnTheGo.ui.theme.tactilePress
-import sbtbiswas.AidenOnTheGo.ui.theme.AidenButtonDefaults
-import sbtbiswas.AidenOnTheGo.ui.theme.aidenFilledButtonColors
+
+/** Links for installing Aiden Agent on a computer, matching the iOS pairing flow. */
+object AidenDesktopDownloadLinks {
+    const val MAC = "https://chatwithaiden.com/"
+    const val LINUX = "https://github.com/sambitcreate/aiden-agent"
+    const val SERVER = "https://github.com/sambitcreate/aiden-agent"
+}
 
 /**
  * Paired desktops as one radio group of settings rows: tapping a row makes it active, the
@@ -182,7 +222,11 @@ internal fun AidenInstallationList(
                         )
                     },
                     leading = {
-                        Icon(Icons.Outlined.Laptop, contentDescription = null, tint = if (isActive) palette.accent else palette.secondary)
+                        AidenMachineArt(
+                            kind = AidenMachineKind.inferredFromDisplayName(installation.name),
+                            finish = if (isActive) AidenMachineFinish.BLUE else AidenMachineFinish.SILVER,
+                            modifier = Modifier.size(26.dp)
+                        )
                     },
                     trailing = {
                         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -221,12 +265,15 @@ private fun AidenRemoveInstallationDialog(
 }
 
 /**
- * Pairs a desktop: short numbered steps, the camera first, a setup-code fallback, and an
- * advanced paste option. The first-run variant has no back action because there is nowhere
- * to go back to. Pairing never shows a spinner: the action disables and its label changes.
+ * Pairs a desktop: compact header with the machine illustration and download guidance,
+ * QR scanning or a setup-code fallback, and the desktop steps below. The first-run variant
+ * has no back action because there is nowhere to go back to. Pairing never shows a
+ * spinner: the action disables and its label changes.
  *
  * When an [installationStore] is given and it still lists desktops (for example one whose
  * credential is missing), they stay switchable and removable above the pairing steps.
+ *
+ * [onOpenSettings] opens the device's Settings/Appearance before pairing, matching iOS.
  */
 @Composable
 fun AidenPairDesktopScreen(
@@ -234,11 +281,13 @@ fun AidenPairDesktopScreen(
     firstRun: Boolean,
     onPaired: () -> Unit,
     onNavigateBack: (() -> Unit)?,
-    installationStore: AidenInstallationStore? = null
+    installationStore: AidenInstallationStore? = null,
+    onOpenSettings: (() -> Unit)? = null
 ) {
     val installations = installationStore?.installations?.collectAsStateWithLifecycle()?.value.orEmpty()
     val activeId = installationStore?.activeInstallationId?.collectAsStateWithLifecycle()?.value
     var pendingRemoval by remember { mutableStateOf<AidenInstallation?>(null) }
+    var showDownloadDialog by rememberSaveable { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
     var isPairing by remember { mutableStateOf(false) }
     var errorMessage by remember { mutableStateOf<String?>(null) }
@@ -266,37 +315,65 @@ fun AidenPairDesktopScreen(
     }
     BackHandler(enabled = isPairing && onNavigateBack != null) {}
 
-    AidenSettingsScaffold(
-        title = stringResource(if (firstRun) R.string.pairing_first_run_title else R.string.pairing_title),
-        onNavigateBack = onNavigateBack?.let { back -> { if (!isPairing) back() } }
-    ) {
-        if (installations.isNotEmpty() && installationStore != null) {
-            item(key = "desktops") {
-                AidenInstallationList(
-                    installations = installations,
-                    activeId = activeId,
-                    onActivate = { installation ->
-                        installationStore.setActiveInstallation(installation.id)
-                        coordinator.refreshClient()
-                    },
-                    onRemove = { pendingRemoval = it }
-                )
-            }
-        }
-        item(key = "steps") { AidenPairingSteps() }
-        item(key = "methods") {
-            AidenPairingMethods(
-                isPairing = isPairing,
-                errorMessage = errorMessage,
-                onScanned = { scanned, retry ->
-                    pair(unverifiedQrError, {
-                        val payload = AidenRemoteClient.decodePairingPayload(scanned.trim())
-                        coordinator.pairWithQRCode(payload)
-                    }, onFailure = retry)
-                },
-                onManualCode = { code, endpoint -> pair(unverifiedSetupCodeError, { coordinator.pairWithManualCode(code, endpoint) }) }
+    Scaffold(
+        modifier = Modifier.fillMaxSize(),
+        containerColor = AidenSettingsDefaults.screenColor,
+        topBar = {
+            AidenPairingTopBar(
+                title = stringResource(if (firstRun) R.string.pairing_first_run_title else R.string.pairing_title),
+                onBack = onNavigateBack?.let { back -> { if (!isPairing) back() } },
+                backEnabled = !isPairing,
+                onOpenSettings = onOpenSettings
             )
         }
+    ) { padding ->
+        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
+            Column(
+                modifier = Modifier
+                    .widthIn(max = 680.dp)
+                    .fillMaxWidth()
+                    .fillMaxHeight()
+                    .padding(padding)
+                    .consumeWindowInsets(padding)
+                    .imePadding()
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = 16.dp)
+                    .padding(top = 8.dp, bottom = 32.dp),
+                verticalArrangement = Arrangement.spacedBy(16.dp)
+            ) {
+                AidenPairingHeader(
+                    firstRun = firstRun,
+                    onDownload = { showDownloadDialog = true }
+                )
+                if (installations.isNotEmpty() && installationStore != null) {
+                    AidenInstallationList(
+                        installations = installations,
+                        activeId = activeId,
+                        onActivate = { installation ->
+                            installationStore.setActiveInstallation(installation.id)
+                            coordinator.refreshClient()
+                        },
+                        onRemove = { pendingRemoval = it }
+                    )
+                }
+                AidenPairingMethods(
+                    isPairing = isPairing,
+                    errorMessage = errorMessage,
+                    onScanned = { scanned, retry ->
+                        pair(unverifiedQrError, {
+                            val payload = AidenRemoteClient.decodePairingPayload(scanned.trim())
+                            coordinator.pairWithQRCode(payload)
+                        }, onFailure = retry)
+                    },
+                    onManualCode = { code, endpoint -> pair(unverifiedSetupCodeError, { coordinator.pairWithManualCode(code, endpoint) }) }
+                )
+                AidenPairingSteps()
+            }
+        }
+    }
+
+    if (showDownloadDialog) {
+        AidenGetAidenDialog(onDismiss = { showDownloadDialog = false })
     }
 
     pendingRemoval?.let { installation ->
@@ -311,6 +388,273 @@ fun AidenPairDesktopScreen(
     }
 }
 
+@Composable
+private fun AidenPairingTopBar(
+    title: String,
+    onBack: (() -> Unit)?,
+    backEnabled: Boolean,
+    onOpenSettings: (() -> Unit)?
+) {
+    val palette = AidenTheme.palette
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .statusBarsPadding()
+            .heightIn(min = 56.dp)
+            .padding(horizontal = 4.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        if (onBack != null) {
+            IconButton(onClick = onBack, enabled = backEnabled) {
+                Icon(
+                    imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                    contentDescription = stringResource(R.string.action_back),
+                    tint = palette.foreground
+                )
+            }
+        } else {
+            Spacer(Modifier.width(12.dp))
+        }
+        Text(
+            text = title,
+            style = MaterialTheme.typography.titleLarge,
+            color = palette.foreground,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier
+                .weight(1f)
+                .padding(start = if (onBack == null) 4.dp else 0.dp)
+        )
+        if (onOpenSettings != null) {
+            IconButton(onClick = onOpenSettings) {
+                Icon(
+                    imageVector = Icons.Outlined.Settings,
+                    contentDescription = stringResource(R.string.settings_title),
+                    tint = palette.foreground
+                )
+            }
+        } else {
+            Spacer(Modifier.width(4.dp))
+        }
+    }
+}
+
+@Composable
+private fun AidenPairingHeader(
+    firstRun: Boolean,
+    onDownload: () -> Unit
+) {
+    val palette = AidenTheme.palette
+    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(14.dp)
+        ) {
+            Surface(
+                shape = MaterialTheme.shapes.large,
+                color = palette.raised,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                modifier = Modifier.size(80.dp)
+            ) {
+                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    AidenMachineArt(
+                        kind = AidenMachineKind.MACBOOK,
+                        finish = AidenMachineFinish.BLUE,
+                        modifier = Modifier.size(56.dp)
+                    )
+                }
+            }
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                Text(
+                    text = stringResource(if (firstRun) R.string.pairing_hero_first_run_title else R.string.pairing_hero_add_title),
+                    style = MaterialTheme.typography.headlineSmall,
+                    fontWeight = FontWeight.SemiBold,
+                    color = palette.foreground
+                )
+                Text(
+                    text = stringResource(R.string.pairing_hero_body),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = palette.secondary
+                )
+            }
+        }
+        Surface(
+            onClick = onDownload,
+            shape = MaterialTheme.shapes.large,
+            color = palette.raised,
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(min = 56.dp)
+        ) {
+            Row(
+                modifier = Modifier.padding(horizontal = 14.dp, vertical = 11.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(36.dp)
+                        .clip(MaterialTheme.shapes.medium)
+                        .background(palette.accent.copy(alpha = 0.12f)),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.Download,
+                        contentDescription = null,
+                        tint = palette.accent,
+                        modifier = Modifier.size(19.dp)
+                    )
+                }
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                ) {
+                    Text(
+                        text = stringResource(R.string.pairing_download_title),
+                        style = MaterialTheme.typography.bodyMedium,
+                        fontWeight = FontWeight.Medium,
+                        color = palette.foreground
+                    )
+                    Text(
+                        text = stringResource(R.string.pairing_download_subtitle),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = palette.secondary
+                    )
+                }
+                Icon(
+                    imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                    contentDescription = null,
+                    tint = palette.secondary.copy(alpha = 0.75f),
+                    modifier = Modifier.size(20.dp)
+                )
+            }
+        }
+    }
+}
+
+private data class AidenDownloadLink(
+    @param:StringRes val titleRes: Int,
+    @param:StringRes val subtitleRes: Int,
+    val icon: ImageVector,
+    val url: String
+)
+
+@Composable
+private fun AidenGetAidenDialog(onDismiss: () -> Unit) {
+    val palette = AidenTheme.palette
+    val uriHandler = LocalUriHandler.current
+    val links = listOf(
+        AidenDownloadLink(
+            titleRes = R.string.pairing_download_mac_title,
+            subtitleRes = R.string.pairing_download_mac_subtitle,
+            icon = Icons.Outlined.Laptop,
+            url = AidenDesktopDownloadLinks.MAC
+        ),
+        AidenDownloadLink(
+            titleRes = R.string.pairing_download_linux_title,
+            subtitleRes = R.string.pairing_download_linux_subtitle,
+            icon = Icons.Outlined.Terminal,
+            url = AidenDesktopDownloadLinks.LINUX
+        ),
+        AidenDownloadLink(
+            titleRes = R.string.pairing_download_server_title,
+            subtitleRes = R.string.pairing_download_server_subtitle,
+            icon = Icons.Outlined.Dns,
+            url = AidenDesktopDownloadLinks.SERVER
+        )
+    )
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(stringResource(R.string.pairing_download_dialog_title)) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Text(
+                    text = stringResource(R.string.pairing_download_dialog_body),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = palette.secondary
+                )
+                Surface(
+                    shape = MaterialTheme.shapes.large,
+                    color = MaterialTheme.colorScheme.surfaceContainer,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column {
+                        links.forEachIndexed { index, link ->
+                            if (index > 0) {
+                                HorizontalDivider(
+                                    color = MaterialTheme.colorScheme.outlineVariant,
+                                    modifier = Modifier.padding(start = 44.dp)
+                                )
+                            }
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(min = 56.dp)
+                                    .clickable(role = Role.Button) {
+                                        try {
+                                            uriHandler.openUri(link.url)
+                                        } catch (_: Exception) {
+                                        }
+                                    }
+                                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(12.dp)
+                            ) {
+                                Icon(
+                                    imageVector = link.icon,
+                                    contentDescription = null,
+                                    tint = palette.foreground,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                                Column(
+                                    modifier = Modifier.weight(1f),
+                                    verticalArrangement = Arrangement.spacedBy(1.dp)
+                                ) {
+                                    Text(
+                                        text = stringResource(link.titleRes),
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        fontWeight = FontWeight.Medium,
+                                        color = palette.foreground
+                                    )
+                                    Text(
+                                        text = stringResource(link.subtitleRes),
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = palette.secondary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Outlined.OpenInNew,
+                                    contentDescription = null,
+                                    tint = palette.secondary,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+                Text(
+                    text = stringResource(R.string.pairing_download_after_install),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = palette.secondary
+                )
+            }
+        },
+        confirmButton = {
+            AidenDialogDismissButton(text = stringResource(R.string.action_done), onClick = onDismiss)
+        },
+        shape = AidenShape.Dialog,
+        containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+        titleContentColor = palette.foreground,
+        textContentColor = palette.secondary
+    )
+}
+
 /**
  * The desktop's certificate didn't verify. With a typed setup code, its QR code carries the trust
  * the phone needs; with a QR code, the window is stale or the desktop's certificate changed.
@@ -322,6 +666,7 @@ internal fun aidenPairingFailedTlsVerification(error: Throwable): Boolean =
 
 @Composable
 private fun AidenPairingSteps() {
+    val palette = AidenTheme.palette
     val steps = listOf(
         stringResource(R.string.pairing_step_open),
         stringResource(R.string.pairing_step_settings),
@@ -343,12 +688,12 @@ private fun AidenPairingSteps() {
                             modifier = Modifier
                                 .size(24.dp)
                                 .clip(CircleShape)
-                                .background(MaterialTheme.colorScheme.primaryContainer)
+                                .background(palette.accent.copy(alpha = 0.14f))
                         ) {
                             Text(
                                 "${index + 1}",
                                 style = MaterialTheme.typography.labelLarge,
-                                color = MaterialTheme.colorScheme.onPrimaryContainer
+                                color = palette.foreground
                             )
                         }
                     },
@@ -375,6 +720,12 @@ private fun AidenPairingMethods(
     var scanAttempt by remember { mutableIntStateOf(0) }
     var discoveryRefresh by remember { mutableIntStateOf(0) }
     val (nearbyDesktops, discoveryError) = rememberNearbyDesktops(selectedTab == 1, discoveryRefresh)
+    val codeFocusRequester = remember { FocusRequester() }
+    val focusManager = LocalFocusManager.current
+    val canConnect = manualCode.replace("-", "").length == 20 && endpointUrl.isNotBlank()
+    fun submitManual() {
+        if (!isPairing && canConnect) onManualCode(manualCode, endpointUrl.trim())
+    }
 
     Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
         AidenPairingModeTabs(selectedTab = selectedTab, onSelectTab = { selectedTab = it })
@@ -388,105 +739,185 @@ private fun AidenPairingMethods(
                         onCodeScanned = { scanned -> onScanned(scanned) { scanAttempt += 1 } }
                     )
                 }
-                if (isPairing) {
-                    Text(
-                        stringResource(R.string.pairing_in_progress),
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = palette.foreground,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .semantics { liveRegion = LiveRegionMode.Polite }
-                    )
-                }
+                val layout = AidenAddComputerLayout.resolve(
+                    camera = AidenPairingCamera.SCANNING,
+                    isPairing = isPairing,
+                    openedManualEntry = false,
+                    pickedNearby = false,
+                    hasTypedEntry = false,
+                    hasEntryError = errorMessage != null,
+                    pairingFailed = errorMessage != null
+                )
+                Text(
+                    text = stringResource(if (isPairing) R.string.pairing_in_progress else layout.caption.textRes),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = palette.secondary,
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 8.dp)
+                        .semantics { if (isPairing) liveRegion = LiveRegionMode.Polite }
+                )
             }
             1 -> {
-                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Text(
-                        stringResource(R.string.pairing_nearby_title),
-                        style = MaterialTheme.typography.titleSmall,
-                        color = palette.foreground
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    AidenNearbyDesktopsCard(
+                        desktops = nearbyDesktops,
+                        selectedEndpoint = endpointUrl,
+                        discoveryError = discoveryError,
+                        enabled = !isPairing,
+                        onUse = { endpoint ->
+                            endpointUrl = endpoint
+                            focusManager.clearFocus()
+                            codeFocusRequester.requestFocus()
+                        },
+                        onSearchAgain = { discoveryRefresh++ }
                     )
-                    Text(
-                        discoveryError ?: stringResource(
-                            if (nearbyDesktops.isEmpty()) R.string.pairing_nearby_searching else R.string.pairing_nearby_choose
+                    AidenPairingTextField(
+                        label = stringResource(R.string.pairing_desktop_address),
+                        value = endpointUrl,
+                        onValueChange = { endpointUrl = it },
+                        placeholder = stringResource(R.string.pairing_desktop_address_placeholder),
+                        helperText = stringResource(R.string.pairing_desktop_address_helper),
+                        enabled = !isPairing,
+                        keyboardOptions = KeyboardOptions(
+                            keyboardType = KeyboardType.Uri,
+                            autoCorrectEnabled = false,
+                            imeAction = ImeAction.Next
                         ),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = palette.secondary,
-                        modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite }
+                        keyboardActions = KeyboardActions(onNext = { codeFocusRequester.requestFocus() })
                     )
-                    nearbyDesktops.forEach { desktop ->
-                        TextButton(contentPadding = AidenButtonDefaults.TextContentPadding,
-                            onClick = { endpointUrl = desktop.endpoint },
-                            enabled = !isPairing,
-                            shape = AidenShape.Button,
-                            modifier = Modifier.heightIn(min = AidenUi.MinimumTouchTarget)
-                        ) { Text(desktop.name) }
-                    }
-                    TextButton(contentPadding = AidenButtonDefaults.TextContentPadding,
-                        onClick = { discoveryRefresh++ },
-                        shape = AidenShape.Button,
-                        modifier = Modifier.heightIn(min = AidenUi.MinimumTouchTarget)
-                    ) { Text(stringResource(R.string.pairing_search_again)) }
+                    AidenPairingTextField(
+                        label = stringResource(R.string.pairing_setup_code),
+                        value = manualCode,
+                        onValueChange = { manualCode = formatCrockfordCode(it) },
+                        placeholder = stringResource(R.string.pairing_setup_code_placeholder),
+                        helperText = stringResource(R.string.pairing_setup_code_helper),
+                        enabled = !isPairing,
+                        textStyle = MaterialTheme.typography.bodyLarge.copy(
+                            fontFamily = FontFamily.Monospace,
+                            letterSpacing = 2.sp
+                        ),
+                        keyboardOptions = KeyboardOptions(
+                            capitalization = KeyboardCapitalization.Characters,
+                            autoCorrectEnabled = false,
+                            keyboardType = KeyboardType.Ascii,
+                            imeAction = ImeAction.Done
+                        ),
+                        keyboardActions = KeyboardActions(onDone = { submitManual() }),
+                        modifier = Modifier.focusRequester(codeFocusRequester)
+                    )
+                    AidenPairingActionButton(
+                        text = stringResource(R.string.pairing_connect),
+                        busy = isPairing,
+                        enabled = canConnect,
+                        onClick = { submitManual() }
+                    )
                 }
-                TextField(
-                    colors = aidenTextFieldColors(),
-                    value = manualCode,
-                    onValueChange = { manualCode = formatCrockfordCode(it) },
-                    label = { Text(stringResource(R.string.pairing_setup_code)) },
-                    placeholder = { Text("0123-4567-89AB-CDEF-GHJK") },
-                    singleLine = true,
-                    enabled = !isPairing,
-                    keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Characters, autoCorrectEnabled = false),
-                    textStyle = MaterialTheme.typography.bodyLarge.copy(fontFamily = FontFamily.Monospace, letterSpacing = 2.sp),
-                    shape = MaterialTheme.shapes.medium,
-                    modifier = Modifier.fillMaxWidth()
-                )
-                TextField(
-                    colors = aidenTextFieldColors(),
-                    value = endpointUrl,
-                    onValueChange = { endpointUrl = it },
-                    label = { Text(stringResource(R.string.pairing_desktop_address)) },
-                    placeholder = { Text("https://your-desktop.local:8765/api/aiden/v1") },
-                    singleLine = true,
-                    enabled = !isPairing,
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, autoCorrectEnabled = false),
-                    shape = MaterialTheme.shapes.medium,
-                    modifier = Modifier.fillMaxWidth()
-                )
-                AidenPairingActionButton(
-                    text = stringResource(R.string.pairing_connect),
-                    busy = isPairing,
-                    enabled = manualCode.replace("-", "").length == 20 && endpointUrl.isNotBlank(),
-                    onClick = { onManualCode(manualCode, endpointUrl.trim()) }
-                )
             }
-            2 -> {
-                TextField(
-                    colors = aidenTextFieldColors(),
-                    value = qrJsonInput,
-                    onValueChange = { qrJsonInput = it },
-                    label = { Text(stringResource(R.string.pairing_paste_label)) },
-                    placeholder = { Text(stringResource(R.string.pairing_paste_placeholder)) },
-                    minLines = 4,
-                    enabled = !isPairing,
-                    shape = MaterialTheme.shapes.medium,
-                    modifier = Modifier.fillMaxWidth()
-                )
-                AidenPairingActionButton(
-                    text = stringResource(R.string.pairing_import),
-                    busy = isPairing,
-                    enabled = qrJsonInput.isNotBlank(),
-                    onClick = { onScanned(qrJsonInput) {} }
-                )
+            else -> {
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    AidenPairingTextField(
+                        label = stringResource(R.string.pairing_paste_label),
+                        value = qrJsonInput,
+                        onValueChange = { qrJsonInput = it },
+                        placeholder = stringResource(R.string.pairing_paste_placeholder),
+                        enabled = !isPairing,
+                        singleLine = false,
+                        minLines = 4
+                    )
+                    AidenPairingActionButton(
+                        text = stringResource(R.string.pairing_import),
+                        busy = isPairing,
+                        enabled = qrJsonInput.isNotBlank(),
+                        onClick = { onScanned(qrJsonInput) {} }
+                    )
+                }
             }
         }
 
-        TextButton(contentPadding = AidenButtonDefaults.TextContentPadding,
+        TextButton(
+            contentPadding = AidenButtonDefaults.TextContentPadding,
             onClick = { selectedTab = if (selectedTab == 2) 0 else 2 },
             shape = AidenShape.Button,
             modifier = Modifier.heightIn(min = AidenUi.MinimumTouchTarget)
         ) {
             Text(stringResource(if (selectedTab == 2) R.string.pairing_back_to_scanning else R.string.pairing_paste_details))
+        }
+    }
+}
+
+@Composable
+private fun AidenNearbyDesktopsCard(
+    desktops: List<NearbyDesktop>,
+    selectedEndpoint: String,
+    discoveryError: String?,
+    enabled: Boolean,
+    onUse: (String) -> Unit,
+    onSearchAgain: () -> Unit
+) {
+    val palette = AidenTheme.palette
+    Surface(
+        shape = MaterialTheme.shapes.large,
+        color = palette.raised,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column {
+            Column(
+                modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 14.dp, bottom = 10.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                Text(
+                    text = stringResource(R.string.pairing_nearby_title),
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.SemiBold,
+                    color = palette.foreground
+                )
+                Text(
+                    text = discoveryError ?: stringResource(
+                        if (desktops.isEmpty()) R.string.pairing_nearby_searching else R.string.pairing_nearby_choose
+                    ),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = if (discoveryError != null) palette.danger else palette.secondary,
+                    modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite }
+                )
+            }
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+            desktops.forEach { desktop ->
+                AidenNearbyComputerRow(
+                    name = desktop.name,
+                    endpoint = desktop.endpoint,
+                    selected = selectedEndpoint == desktop.endpoint,
+                    enabled = enabled,
+                    onClick = { onUse(desktop.endpoint) }
+                )
+                HorizontalDivider(
+                    color = MaterialTheme.colorScheme.outlineVariant,
+                    modifier = Modifier.padding(start = 68.dp)
+                )
+            }
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = AidenUi.MinimumTouchTarget)
+                    .clickable(enabled = enabled, role = Role.Button, onClick = onSearchAgain)
+                    .padding(horizontal = 16.dp, vertical = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Outlined.Refresh,
+                    contentDescription = null,
+                    tint = palette.accent,
+                    modifier = Modifier.size(20.dp)
+                )
+                Text(
+                    text = stringResource(R.string.pairing_search_again),
+                    style = MaterialTheme.typography.labelLarge,
+                    color = palette.accent
+                )
+            }
         }
     }
 }
@@ -512,7 +943,6 @@ private fun AidenPairingError(message: String) {
         }
     }
 }
-
 
 /** Normalizes a typed setup code to Crockford base32 in dash-separated groups of four. */
 internal fun formatCrockfordCode(input: String): String =
@@ -619,6 +1049,23 @@ internal fun AidenPairingModeTabs(
     }
 }
 
+/** Resolved colors for the pairing primary action, shared with unit tests. */
+internal data class AidenPairingActionColors(val container: Color, val content: Color)
+
+/**
+ * Enabled actions use the same solid accent fill as other filled buttons. Disabled and busy
+ * actions use a visible muted container instead of Material's low-contrast default.
+ */
+internal fun aidenPairingActionColors(palette: AidenPalette, active: Boolean): AidenPairingActionColors =
+    if (active) {
+        AidenPairingActionColors(container = palette.accentFill.fill, content = palette.accentFill.content)
+    } else {
+        AidenPairingActionColors(
+            container = palette.foreground.copy(alpha = 0.14f),
+            content = palette.secondary
+        )
+    }
+
 /**
  * Full-width squircle pairing action whose press compression shares the button's tap.
  * While [busy] it disables and reads [busyText] instead of spinning.
@@ -632,16 +1079,24 @@ internal fun AidenPairingActionButton(
     modifier: Modifier = Modifier,
     busyText: String = stringResource(R.string.pairing_in_progress_short)
 ) {
+    val palette = AidenTheme.palette
     val interaction = remember { MutableInteractionSource() }
+    val active = enabled && !busy
+    val appearance = aidenPairingActionColors(palette, active)
     Button(
         onClick = onClick,
-        enabled = enabled && !busy,
+        enabled = active,
         interactionSource = interaction,
-        colors = aidenFilledButtonColors(),
+        colors = ButtonDefaults.buttonColors(
+            containerColor = appearance.container,
+            contentColor = appearance.content,
+            disabledContainerColor = appearance.container,
+            disabledContentColor = appearance.content
+        ),
         shape = AidenShape.Button,
         modifier = modifier
             .fillMaxWidth()
-            .heightIn(min = AidenUi.MinimumTouchTarget)
+            .heightIn(min = 52.dp)
             .tactilePress(interaction)
     ) {
         Text(if (busy) busyText else text, fontWeight = FontWeight.SemiBold)

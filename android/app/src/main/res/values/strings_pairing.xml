@@ -1,0 +1,53 @@
+<resources xmlns:tools="http://schemas.android.com/tools">
+    <!-- Pairing header and desktop download guidance -->
+    <string name="pairing_hero_first_run_title">Connect Aiden</string>
+    <string name="pairing_hero_add_title">Add a computer</string>
+    <string name="pairing_hero_body">Aiden On The Go connects directly to Aiden Agent on your Mac, Linux computer, or server.</string>
+    <string name="pairing_download_title">Don\'t have Aiden on your Mac?</string>
+    <string name="pairing_download_subtitle">Download for Mac, Linux, or server</string>
+    <string name="pairing_download_dialog_title">Get Aiden</string>
+    <string name="pairing_download_dialog_body">Install Aiden on the computer you want to connect. Share a link to open it on your Mac or Linux machine.</string>
+    <string name="pairing_download_mac_title">Mac</string>
+    <string name="pairing_download_mac_subtitle">chatwithaiden.com</string>
+    <string name="pairing_download_linux_title">Linux</string>
+    <string name="pairing_download_linux_subtitle">github.com/sambitcreate/aiden-agent</string>
+    <string name="pairing_download_server_title">Server</string>
+    <string name="pairing_download_server_subtitle">aiden serve · GitHub</string>
+    <string name="pairing_download_after_install">Once installed, open Settings → Connections in Aiden Agent or run aiden serve.</string>
+
+    <!-- Pairing inputs and nearby computers -->
+    <string name="pairing_setup_code_placeholder" tools:ignore="TypographyDashes">0123-4567-89AB-CDEF-GHJK</string>
+    <string name="pairing_setup_code_helper">Enter the 20-character setup code shown on your computer. Your provider keys stay on your computer.</string>
+    <string name="pairing_desktop_address_placeholder">https://your-desktop.local:8765/api/aiden/v1</string>
+    <string name="pairing_desktop_address_helper">Use the HTTPS address shown on your computer, including the port and /api/aiden/v1.</string>
+    <string name="pairing_nearby_badge">Wi-Fi</string>
+
+    <!-- Add Computer captions and unpaired empty state -->
+    <string name="pairing_caption_point_at_code">Point at the QR on your computer</string>
+    <string name="pairing_caption_connecting">Connecting…</string>
+    <string name="pairing_caption_camera_off">Camera access is off for Aiden. Turn it on in Settings, or enter the address and code.</string>
+    <string name="pairing_caption_no_camera">This device has no camera. Enter the address and code instead.</string>
+    <string name="pairing_unpaired_title">Add your computer</string>
+    <string name="pairing_unpaired_body">Connect a Mac, Linux computer, or server running Aiden to get started.</string>
+    <string name="pairing_unpaired_action">Add Computer</string>
+
+    <!-- Shared machine pixel art labels -->
+    <string name="machine_kind_imac">iMac</string>
+    <string name="machine_kind_macbook">MacBook</string>
+    <string name="machine_kind_mac_mini">Mac mini</string>
+    <string name="machine_kind_mac_studio">Mac Studio</string>
+    <string name="machine_kind_linux_mini">Linux Mini PC</string>
+    <string name="machine_kind_linux_workstation">Linux Workstation</string>
+    <string name="machine_kind_linux_desktop">Linux Desktop</string>
+    <string name="machine_finish_green">Green</string>
+    <string name="machine_finish_yellow">Yellow</string>
+    <string name="machine_finish_orange">Orange</string>
+    <string name="machine_finish_pink">Pink</string>
+    <string name="machine_finish_purple">Purple</string>
+    <string name="machine_finish_blue">Blue</string>
+    <string name="machine_finish_silver">Silver</string>
+    <string name="machine_finish_blush">Blush</string>
+    <string name="machine_finish_citrus">Citrus</string>
+    <string name="machine_finish_indigo">Indigo</string>
+    <string name="machine_finish_space_black">Space Black</string>
+</resources>
