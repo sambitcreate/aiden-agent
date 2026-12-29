@@ -2416,8 +2416,7 @@ impl GitService {
             self.run(cwd, &head_refs, &RunOptions { allow_exit_codes: &[1], cancel, ..RunOptions::default() })?;
         let head = (head.exit_code == 0).then(|| head.stdout.trim());
         let index = index_path.to_string_lossy().into_owned();
-        let mut read_tree = prefix.clone();
-        read_tree.extend(["read-tree".to_owned(), head.unwrap_or("--empty").to_owned()]);
+        let read_tree = [&prefix[..], &["read-tree".to_owned(), head.unwrap_or("--empty").to_owned()]].concat();
         let read_tree_refs: Vec<&str> = read_tree.iter().map(String::as_str).collect();
         self.run(
             cwd,
@@ -2427,8 +2426,7 @@ impl GitService {
         self.worktree_tree_over(cwd, prefix, index_path, cancel)
     }
 
-    /// The tree of `cwd`'s non-ignored files, the files in the index at `index_path` counting as
-    /// tracked.
+    /// The tree of `cwd`'s non-ignored files; those in the index at `index_path` are tracked.
     pub(crate) fn worktree_tree_over(
         &self,
         cwd: &Path,
