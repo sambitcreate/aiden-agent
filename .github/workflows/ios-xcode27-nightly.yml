@@ -1,0 +1,181 @@
+name: iOS Xcode 27 Preview
+
+on:
+  schedule:
+    - cron: "0 8 * * *"
+  workflow_dispatch:
+  push:
+    branches:
+      - main
+    paths:
+      - "ios/**"
+      - "protocol/**"
+      - ".github/workflows/ios-xcode27-nightly.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ios-xcode27-nightly-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  # Same simulator steps as ci.yml:ios on the Xcode 27 preview image, kept out
+  # of pull-request CI so it does not consume scarce hosted macOS slots on every
+  # PR. Release builds stay on Xcode 26.6 in ci.yml:ios.
+  ios-27:
+    name: iOS build and simulator tests (Xcode 27)
+    runs-on: xcode-27
+    timeout-minutes: 50
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_27.1.app/Contents/Developer
+    steps:
+      - name: Check out source
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      # Only the resolved Swift package checkouts are cached. Build products
+      # stay uncached because a fresh checkout invalidates them anyway.
+      - name: Restore Swift package checkouts
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: ${{ runner.temp }}/AidenOnTheGoSourcePackages
+          key: ios-spm-xcode-27.1-${{ hashFiles('ios/AidenOnTheGo.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved') }}
+      - name: Compile Aiden On The Go tests for generic iOS hardware
+        shell: bash
+        run: |
+          set -euo pipefail
+          phase="ios / build (device)"
+          started=$SECONDS
+          status="failed"
+          echo "[phase] $phase: started"
+          trap 'echo "[phase] $phase: $((SECONDS - started))s ($status)"' EXIT
+          xcodebuild build-for-testing \
+            -project ios/AidenOnTheGo.xcodeproj \
+            -scheme AidenOnTheGo \
+            -configuration Debug \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath '${{ runner.temp }}/AidenOnTheGoDerivedData' \
+            -clonedSourcePackagesDirPath '${{ runner.temp }}/AidenOnTheGoSourcePackages' \
+            CODE_SIGNING_ALLOWED=NO
+          status="ok"
+      - name: Select the newest available iPhone simulator
+        id: simulator
+        shell: bash
+        run: |
+          set -euo pipefail
+          udid="$(xcrun simctl list devices available --json | python3 -c '
+          import json, re, sys
+          runtimes = json.load(sys.stdin)["devices"]
+          def version(key):
+              return [int(part) for part in re.findall(r"\d+", key.rsplit(".", 1)[-1])]
+          for key in sorted((k for k in runtimes if ".SimRuntime.iOS-" in k), key=version, reverse=True):
+              phones = [d for d in runtimes[key] if d["name"].startswith("iPhone")]
+              if phones:
+                  print(phones[0]["udid"])
+                  break
+          ')"
+          if [[ -z "$udid" ]]; then
+            echo "No available iPhone simulator on this runner." >&2
+            xcrun simctl list devices available >&2
+            exit 1
+          fi
+          echo "udid=$udid" >> "$GITHUB_OUTPUT"
+      - name: Build Aiden On The Go tests for the simulator
+        shell: bash
+        run: |
+          set -euo pipefail
+          phase="ios / build (simulator)"
+          started=$SECONDS
+          status="failed"
+          echo "[phase] $phase: started"
+          trap 'echo "[phase] $phase: $((SECONDS - started))s ($status)"' EXIT
+          xcodebuild build-for-testing \
+            -project ios/AidenOnTheGo.xcodeproj \
+            -scheme AidenOnTheGo \
+            -configuration Debug \
+            -destination 'platform=iOS Simulator,id=${{ steps.simulator.outputs.udid }}' \
+            -derivedDataPath '${{ runner.temp }}/AidenOnTheGoDerivedData' \
+            -clonedSourcePackagesDirPath '${{ runner.temp }}/AidenOnTheGoSourcePackages' \
+            CODE_SIGNING_ALLOWED=NO
+          status="ok"
+      # One simulator, no clones. On the 3-core, 7 GB hosted runner two clones
+      # took 6-9 minutes to boot, stalled whole test processes for minutes, and
+      # sometimes never launched, which hung the step until the job timed out.
+      # The suite's summed test time is below what the clones took end to end.
+      - name: Run Aiden On The Go XCTest on the simulator
+        shell: bash
+        run: |
+          set -euo pipefail
+          phase="ios / test (unit)"
+          started=$SECONDS
+          status="failed"
+          echo "[phase] $phase: started"
+          trap 'echo "[phase] $phase: $((SECONDS - started))s ($status)"' EXIT
+          xcodebuild test-without-building -quiet \
+            -project ios/AidenOnTheGo.xcodeproj \
+            -scheme AidenOnTheGo \
+            -configuration Debug \
+            -destination 'platform=iOS Simulator,id=${{ steps.simulator.outputs.udid }}' \
+            -derivedDataPath '${{ runner.temp }}/AidenOnTheGoDerivedData' \
+            -clonedSourcePackagesDirPath '${{ runner.temp }}/AidenOnTheGoSourcePackages' \
+            -resultBundlePath '${{ runner.temp }}/AidenOnTheGoSimulator.xcresult' \
+            -skip-testing:AidenOnTheGoUITests \
+            -parallel-testing-enabled NO \
+            CODE_SIGNING_ALLOWED=NO
+          status="ok"
+
+      # Cover the demo launch matrix, pairing, Agent Slider, and offline HTML previews.
+      - name: Run Aiden On The Go shell UI smoke tests on the simulator
+        shell: bash
+        run: |
+          set -euo pipefail
+          phase="ios / test (shell UI)"
+          started=$SECONDS
+          status="failed"
+          echo "[phase] $phase: started"
+          trap 'echo "[phase] $phase: $((SECONDS - started))s ($status)"' EXIT
+          xcodebuild test-without-building -quiet \
+            -project ios/AidenOnTheGo.xcodeproj \
+            -scheme AidenOnTheGo \
+            -configuration Debug \
+            -destination 'platform=iOS Simulator,id=${{ steps.simulator.outputs.udid }}' \
+            -derivedDataPath '${{ runner.temp }}/AidenOnTheGoDerivedData' \
+            -clonedSourcePackagesDirPath '${{ runner.temp }}/AidenOnTheGoSourcePackages' \
+            -resultBundlePath '${{ runner.temp }}/AidenOnTheGoShellUI.xcresult' \
+            -only-testing:AidenOnTheGoUITests/AidenShellUITests/testShellLaunchesForEveryScenario \
+            -only-testing:AidenOnTheGoUITests/AidenShellUITests/testUnpairedChatsOffersPairingAndExplainsInvalidManualInput \
+            -only-testing:AidenOnTheGoUITests/AidenSandboxedHTMLUITests \
+            -only-testing:AidenOnTheGoUITests/AidenWorkspaceHTMLUITests \
+            -only-testing:AidenOnTheGoUITests/AidenAgentSliderUITests \
+            CODE_SIGNING_ALLOWED=NO
+          status="ok"
+
+      - name: Print failed iOS simulator test messages
+        if: failure()
+        shell: bash
+        run: |
+          set -euo pipefail
+          # Parallel test runs print only test names; the failure messages
+          # live in the result bundles. A bundle is missing when its step never
+          # ran, so each one is optional.
+          for bundle in AidenOnTheGoSimulator AidenOnTheGoShellUI; do
+            path='${{ runner.temp }}'/"$bundle.xcresult"
+            [[ -d "$path" ]] || continue
+            xcrun xcresulttool get test-results summary --compact --path "$path" | python3 -c '
+          import json, sys
+          for failure in json.load(sys.stdin).get("testFailures", []):
+              print("::error title=" + failure.get("testName", "test") + "::" + failure.get("failureText", "").replace("\n", " "))
+          '
+          done
+
+      - name: Preserve failed iOS simulator test results
+        if: failure()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: ios-27-simulator-results-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/AidenOnTheGoSimulator.xcresult
+            ${{ runner.temp }}/AidenOnTheGoShellUI.xcresult
+          retention-days: 7
+          if-no-files-found: warn

@@ -21,7 +21,8 @@ const allTrue = {
 
 function needsFor(decisions = allTrue, overrides = {}) {
   const needs = {
-    android: { result: "success" },
+    "android-ui": { result: "success" },
+    "android-verify": { result: "success" },
     apple: { result: "success" },
     build: { result: "success" },
     catalog: { result: "success" },
@@ -58,7 +59,8 @@ test("a conditional job may be skipped only for its explicitly false area", () =
     "mac-e2e": false,
   };
   const { needs } = needsFor(decisions, {
-    android: { result: "skipped" },
+    "android-ui": { result: "skipped" },
+    "android-verify": { result: "skipped" },
     build: { result: "skipped" },
     catalog: { result: "skipped" },
     e2e: { result: "skipped" },
@@ -72,6 +74,11 @@ test("a conditional job may be skipped only for its explicitly false area", () =
   const unexpected = evaluateRequiredGate(allAreaNeeds, allTrue);
   assert.equal(unexpected.ok, false);
   assert.deepEqual(unexpected.failures, [{ job: "verify", reason: "unexpected-skip" }]);
+
+  const { needs: androidUiSkipped } = needsFor(allTrue, { "android-ui": { result: "skipped" } });
+  assert.deepEqual(evaluateRequiredGate(androidUiSkipped, allTrue).failures, [
+    { job: "android-ui", reason: "unexpected-skip" },
+  ]);
 });
 
 test("a job selected by several areas may skip only when all of them are false", () => {
@@ -87,7 +94,8 @@ test("a job selected by several areas may skip only when all of them are false",
     "mac-e2e": false,
   };
   const { needs: cliNeeds } = needsFor(cliOnly, {
-    android: { result: "skipped" },
+    "android-ui": { result: "skipped" },
+    "android-verify": { result: "skipped" },
     apple: { result: "skipped" },
     build: { result: "skipped" },
     catalog: { result: "skipped" },
@@ -103,6 +111,34 @@ test("a job selected by several areas may skip only when all of them are false",
   assert.deepEqual(evaluateRequiredGate(cliNeeds, cliOnly).failures, [
     { job: "static", reason: "unexpected-skip" },
   ]);
+
+  // Linux-only changes also rely on static for TypeScript and ESLint.
+  const linuxOnly = Object.fromEntries(
+    Object.keys(allTrue).map((area) => [area, area === "linux"]),
+  );
+  const linuxSkipped = Object.fromEntries(
+    Object.keys(REQUIRED_JOB_RULES)
+      .filter(
+        (job) =>
+          ![
+            "changes",
+            "policy",
+            "dependency-review",
+            "static",
+            "linux-build",
+            "linux-e2e",
+          ].includes(job),
+      )
+      .map((job) => [job, { result: "skipped" }]),
+  );
+  assert.equal(evaluateRequiredGate(needsFor(linuxOnly, linuxSkipped).needs, linuxOnly).ok, true);
+  assert.deepEqual(
+    evaluateRequiredGate(
+      needsFor(linuxOnly, { ...linuxSkipped, static: { result: "skipped" } }).needs,
+      linuxOnly,
+    ).failures,
+    [{ job: "static", reason: "unexpected-skip" }],
+  );
 
   // A catalog-only change runs the catalog contracts and the desktop unit lanes.
   const catalogOnly = Object.fromEntries(
@@ -139,7 +175,8 @@ test("a desktop PR without macOS-only specs skips macOS build and E2E but still 
     "mac-e2e": false,
   };
   const skippedPlatforms = {
-    android: { result: "skipped" },
+    "android-ui": { result: "skipped" },
+    "android-verify": { result: "skipped" },
     apple: { result: "skipped" },
     build: { result: "skipped" },
     catalog: { result: "skipped" },
