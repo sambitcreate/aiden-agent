@@ -141,18 +141,15 @@ export function validateE2ESpecMap(specs, map = readE2ESpecMap(), options = {}) 
 
 function stripComments(source) {
   const text = String(source ?? "");
-  let out = "";
+  let chunks = null;
+  let chunkStart = 0;
   for (let index = 0; index < text.length; ) {
     const character = text[index];
-    const next = text[index + 1];
     if (character === '"' || character === "'" || character === "`") {
       const quote = character;
-      out += character;
       index += 1;
       while (index < text.length) {
-        out += text[index];
         if (text[index] === "\\" && index + 1 < text.length) {
-          out += text[index + 1];
           index += 2;
           continue;
         }
@@ -164,33 +161,46 @@ function stripComments(source) {
       }
       continue;
     }
-    if (character === "/" && next === "/") {
-      index += 2;
-      while (index < text.length && text[index] !== "\n") index += 1;
-      continue;
+    if (character === "/") {
+      const next = text[index + 1];
+      if (next === "/") {
+        if (!chunks) chunks = [];
+        if (index > chunkStart) chunks.push(text.slice(chunkStart, index));
+        index += 2;
+        while (index < text.length && text[index] !== "\n") index += 1;
+        chunkStart = index;
+        continue;
+      }
+      if (next === "*") {
+        if (!chunks) chunks = [];
+        if (index > chunkStart) chunks.push(text.slice(chunkStart, index));
+        index += 2;
+        while (index < text.length && !(text[index] === "*" && text[index + 1] === "/")) index += 1;
+        index += 2;
+        chunks.push(" ");
+        chunkStart = index;
+        continue;
+      }
     }
-    if (character === "/" && next === "*") {
-      index += 2;
-      while (index < text.length && !(text[index] === "*" && text[index + 1] === "/")) index += 1;
-      index += 2;
-      out += " ";
-      continue;
-    }
-    out += character;
     index += 1;
   }
-  return out;
+  if (!chunks) return text;
+  if (chunkStart < text.length) chunks.push(text.slice(chunkStart));
+  return chunks.join("");
 }
 
-export function parseImportSpecifiers(source) {
+function parseImportSpecifiersStripped(text) {
   const specifiers = [];
   IMPORT_SPEC.lastIndex = 0;
-  const text = stripComments(String(source ?? ""));
   for (const match of text.matchAll(IMPORT_SPEC)) {
     const specifier = match[1] ?? match[2] ?? match[3] ?? match[4];
     if (specifier) specifiers.push(specifier);
   }
   return specifiers;
+}
+
+export function parseImportSpecifiers(source) {
+  return parseImportSpecifiersStripped(stripComments(String(source ?? "")));
 }
 
 // Older contract tests read production source as text instead of importing it, for
@@ -205,10 +215,10 @@ function stripQueryAndHash(specifier) {
   return specifier.replace(/[?#].*$/u, "");
 }
 
-export function sourcePathReferences(fromFile, source, present) {
+function sourcePathReferencesStripped(fromFile, text, present) {
   const references = new Set();
   SOURCE_PATH_LITERAL.lastIndex = 0;
-  for (const match of stripComments(String(source ?? "")).matchAll(SOURCE_PATH_LITERAL)) {
+  for (const match of text.matchAll(SOURCE_PATH_LITERAL)) {
     const literal = stripQueryAndHash(match[1]);
     const resolved = literal.startsWith(".")
       ? posix(path.posix.normalize(path.posix.join(path.posix.dirname(fromFile), literal)))
@@ -222,6 +232,10 @@ export function sourcePathReferences(fromFile, source, present) {
     }
   }
   return [...references];
+}
+
+export function sourcePathReferences(fromFile, source, present) {
+  return sourcePathReferencesStripped(fromFile, stripComments(String(source ?? "")), present);
 }
 
 function skipSpace(text, index) {
@@ -352,17 +366,37 @@ function collectCallSites(text) {
   return sites;
 }
 
-function filesUnderPrefix(prefix, present) {
+function buildPrefixIndex(files) {
+  const index = new Map();
+  for (const file of files) {
+    let slash = file.indexOf("/");
+    while (slash !== -1) {
+      const prefix = file.slice(0, slash);
+      if (SOURCE_ROOTS.some((root) => prefix.startsWith(`${root}/`))) {
+        let bucket = index.get(prefix);
+        if (!bucket) {
+          bucket = [];
+          index.set(prefix, bucket);
+        }
+        bucket.push(file);
+      }
+      slash = file.indexOf("/", slash + 1);
+    }
+  }
+  return index;
+}
+
+function filesUnderPrefix(prefix, present, prefixIndex) {
   const needle = posix(prefix);
   if (!needle || needle === ".") return [];
+  if (prefixIndex) return prefixIndex.get(needle) ?? [];
   return [...present].filter((file) => file !== needle && pathMatchesPrefix(file, needle));
 }
 
 // Contract tests walk production trees with readdir and build paths from
 // path.join("renderer", "preload.ts") segments. Quoted-file matching cannot
 // see those edges; extra edges only run more tests.
-export function sourceWalkReferences(fromFile, source, present) {
-  const text = stripComments(String(source ?? ""));
+function sourceWalkReferencesStripped(fromFile, text, present, prefixIndex = null) {
   const bindings = collectBindings(fromFile, text);
   const references = new Set();
   const walksDirectories = /\breaddir(?:Sync)?\s*\(/u.test(text);
@@ -375,7 +409,9 @@ export function sourceWalkReferences(fromFile, source, present) {
     if (!walksDirectories) return;
     const normalizedDir = resolved.replace(/\/+$/u, "");
     if (!SOURCE_ROOTS.some((root) => normalizedDir.startsWith(`${root}/`))) return;
-    for (const file of filesUnderPrefix(normalizedDir, present)) references.add(file);
+    for (const file of filesUnderPrefix(normalizedDir, present, prefixIndex)) {
+      references.add(file);
+    }
   };
   for (const value of Object.values(bindings)) consider(value);
   for (const site of collectCallSites(text)) {
@@ -383,6 +419,10 @@ export function sourceWalkReferences(fromFile, source, present) {
   }
   references.delete(fromFile);
   return [...references];
+}
+
+export function sourceWalkReferences(fromFile, source, present) {
+  return sourceWalkReferencesStripped(fromFile, stripComments(String(source ?? "")), present);
 }
 
 function candidateFiles(resolved) {
@@ -478,6 +518,7 @@ export function listSourceFiles(root = PROJECT_ROOT) {
 export function buildReverseImportGraph(files, readFile) {
   const uniqueFiles = [...new Set(files)];
   const present = new Set(uniqueFiles);
+  const prefixIndex = buildPrefixIndex(uniqueFiles);
   const importers = new Map();
   const dependencyCount = new Map();
   for (const file of uniqueFiles) {
@@ -491,11 +532,12 @@ export function buildReverseImportGraph(files, readFile) {
     } catch {
       continue;
     }
+    const stripped = stripComments(String(source ?? ""));
     const dependencies = new Set([
-      ...sourcePathReferences(file, source, present),
-      ...sourceWalkReferences(file, source, present),
+      ...sourcePathReferencesStripped(file, stripped, present),
+      ...sourceWalkReferencesStripped(file, stripped, present, prefixIndex),
     ]);
-    for (const specifier of parseImportSpecifiers(source)) {
+    for (const specifier of parseImportSpecifiersStripped(stripped)) {
       const imported = resolveImportedPath(file, specifier, present);
       if (imported) dependencies.add(imported);
     }
@@ -1487,9 +1529,7 @@ export function isIpcContractOwnedPath(file) {
   return isIpcContractOwnedNormalized(posix(file));
 }
 
-export function isSupplementalUnitTest(testFile, changedFile) {
-  const testPath = posix(testFile);
-  const changedPath = posix(changedFile);
+function isSupplementalUnitTestNormalized(testPath, changedPath) {
   if (changedPath === testPath) return false;
   if (isDesktopSourcePath(changedPath)) {
     if (testPath.startsWith("scripts/")) return true;
@@ -1498,35 +1538,69 @@ export function isSupplementalUnitTest(testFile, changedFile) {
   return false;
 }
 
-function pushBuiltInUnitOwners(file, present, testSet, queue) {
+export function isSupplementalUnitTest(testFile, changedFile) {
+  return isSupplementalUnitTestNormalized(posix(testFile), posix(changedFile));
+}
+
+function getBuiltInUnitOwners(file, present, testSet, ownersCache) {
+  let cached = ownersCache.get(file);
+  if (cached !== undefined) return cached;
+  let owners = null;
   const exact = UNIT_EXACT_OWNERS.get(file);
   if (exact) {
     for (const owner of exact) {
-      if (present.has(owner) || testSet.has(owner)) queue.push(owner);
+      if (present.has(owner) || testSet.has(owner)) {
+        if (!owners) owners = [];
+        owners.push(owner);
+      }
     }
   }
   for (const rule of UNIT_PREFIX_OWNERS) {
     if (!file.startsWith(rule.prefix)) continue;
     for (const owner of rule.owners) {
-      if (present.has(owner) || testSet.has(owner)) queue.push(owner);
+      if (present.has(owner) || testSet.has(owner)) {
+        if (!owners) owners = [];
+        owners.push(owner);
+      }
     }
   }
   if (isIpcContractOwnedNormalized(file) && testSet.has(IPC_CONTRACT_TEST)) {
-    queue.push(IPC_CONTRACT_TEST);
+    if (!owners) owners = [];
+    owners.push(IPC_CONTRACT_TEST);
   }
+  cached = owners ?? EMPTY_LIST;
+  ownersCache.set(file, cached);
+  return cached;
 }
 
-function getUnitReverseImportGraph(sourceFiles, tests, readFile) {
+const EMPTY_LIST = Object.freeze([]);
+const cachedNormalizedTests = new WeakMap();
+
+function normalizeTestFiles(testFiles) {
+  if (Array.isArray(testFiles) && Object.isFrozen(testFiles)) {
+    const cached = cachedNormalizedTests.get(testFiles);
+    if (cached) return cached;
+    const tests = [...new Set(testFiles.map(posix))];
+    const entry = { tests, testSet: new Set(tests), cacheKey: tests.join("\0") };
+    cachedNormalizedTests.set(testFiles, entry);
+    return entry;
+  }
+  const tests = [...new Set((testFiles ?? []).map(posix))];
+  return { tests, testSet: new Set(tests), cacheKey: null };
+}
+
+function getUnitReverseImportGraph(sourceFiles, tests, readFile, cacheKey = null) {
   const usingDefaults =
     (sourceFiles === undefined || sourceFiles === cachedDefaultSourceFiles) &&
     (readFile === undefined || readFile === DEFAULT_READ_FILE);
   if (usingDefaults) {
-    const cacheKey = tests.join("\0");
-    let graph = cachedDefaultUnitGraphs.get(cacheKey);
+    const resolvedKey = cacheKey ?? tests.join("\0");
+    let graph = cachedDefaultUnitGraphs.get(resolvedKey);
     if (!graph) {
       const graphFiles = [...new Set([...getDefaultSourceFiles(), ...tests])];
       graph = buildReverseImportGraph(graphFiles, DEFAULT_READ_FILE);
-      cachedDefaultUnitGraphs.set(cacheKey, graph);
+      graph.builtInOwnersCache = new Map();
+      cachedDefaultUnitGraphs.set(resolvedKey, graph);
     }
     return graph;
   }
@@ -1534,13 +1608,14 @@ function getUnitReverseImportGraph(sourceFiles, tests, readFile) {
   const graphFiles = [
     ...new Set([...(sourceFiles ?? getDefaultSourceFiles()).map(posix), ...tests]),
   ];
-  return buildReverseImportGraph(graphFiles, reader);
+  const graph = buildReverseImportGraph(graphFiles, reader);
+  graph.builtInOwnersCache = new Map();
+  return graph;
 }
 
 export function selectRelatedUnitFiles({ changedPaths, testFiles, sourceFiles, readFile } = {}) {
   const changed = withoutSafeDocumentation([...new Set((changedPaths ?? []).map(posix))]);
-  const tests = [...new Set((testFiles ?? []).map(posix))];
-  const testSet = new Set(tests);
+  const { tests, testSet, cacheKey } = normalizeTestFiles(testFiles);
   if (changed.length === 0) return { mode: "all", reason: "invalid-path-list", files: tests };
   if (changed.some((file) => requiresFullUnit(file))) {
     return { mode: "all", reason: "infrastructure", files: tests };
@@ -1549,7 +1624,12 @@ export function selectRelatedUnitFiles({ changedPaths, testFiles, sourceFiles, r
     return { mode: "all", reason: "unmapped-path", files: tests };
   }
 
-  const { present, importers } = getUnitReverseImportGraph(sourceFiles, tests, readFile);
+  const { present, importers, builtInOwnersCache } = getUnitReverseImportGraph(
+    sourceFiles,
+    tests,
+    readFile,
+    cacheKey,
+  );
   const selectedBehavioral = new Set();
   const selectedSupplemental = new Set();
   let hasDesktopSourceEdit = false;
@@ -1563,20 +1643,27 @@ export function selectRelatedUnitFiles({ changedPaths, testFiles, sourceFiles, r
     }
 
     const reachable = new Set();
-    const queue = [changedFile, ...companionTestFiles(changedFile, present)];
-    pushBuiltInUnitOwners(changedFile, present, testSet, queue);
+    const queue = [];
+    const enqueue = (node) => {
+      if (!reachable.has(node)) {
+        reachable.add(node);
+        queue.push(node);
+      }
+    };
+    enqueue(changedFile);
+    for (const companion of companionTestFiles(changedFile, present)) enqueue(companion);
     while (queue.length > 0) {
       const current = queue.pop();
-      if (reachable.has(current)) continue;
-      reachable.add(current);
-      pushBuiltInUnitOwners(current, present, testSet, queue);
-      for (const importer of importers.get(current) ?? []) queue.push(importer);
+      for (const owner of getBuiltInUnitOwners(current, present, testSet, builtInOwnersCache)) {
+        enqueue(owner);
+      }
+      for (const importer of importers.get(current) ?? EMPTY_LIST) enqueue(importer);
     }
 
     let behavioralCount = 0;
     for (const candidate of reachable) {
       if (!testSet.has(candidate)) continue;
-      if (isSupplementalUnitTest(candidate, changedFile)) {
+      if (isSupplementalUnitTestNormalized(candidate, changedFile)) {
         selectedSupplemental.add(candidate);
       } else {
         selectedBehavioral.add(candidate);
@@ -1592,9 +1679,9 @@ export function selectRelatedUnitFiles({ changedPaths, testFiles, sourceFiles, r
     selectedSupplemental.add(IPC_CONTRACT_TEST);
   }
 
-  const files = tests
-    .filter((file) => selectedBehavioral.has(file) || selectedSupplemental.has(file))
-    .sort();
+  const selectedUnion = new Set(selectedBehavioral);
+  for (const file of selectedSupplemental) selectedUnion.add(file);
+  const files = [...selectedUnion].sort();
   if (selectedBehavioral.size === 0 || files.length === 0) {
     return { mode: "all", reason: "unmapped-path", files: tests };
   }
