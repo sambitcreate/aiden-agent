@@ -5,7 +5,7 @@
 
 use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicI64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicI64, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 
 use aiden_core::{Clock, EnvSnapshot};
@@ -283,6 +283,8 @@ pub(crate) struct ReadState {
     flights: Mutex<HashMap<String, Arc<Flight>>>,
     mutations: Mutex<HashMap<String, Arc<Mutex<()>>>>,
     epochs: Mutex<HashMap<String, u64>>,
+    /// How many times something other than Aiden's own Git was seen to change a repository.
+    outside_changes: AtomicU64,
     /// `repositoryIdentities`: folder → (repository root, canonical key), oldest first.
     repository_identities: Mutex<VecDeque<(PathBuf, PathBuf, String)>>,
     signature_observer: SignatureObserverSlot,
@@ -311,6 +313,7 @@ impl ReadState {
             flights: Mutex::default(),
             mutations: Mutex::default(),
             epochs: Mutex::default(),
+            outside_changes: AtomicU64::new(0),
             repository_identities: Mutex::default(),
             signature_observer: Arc::new(Mutex::new(None)),
             publication_observer: Arc::new(Mutex::new(None)),
@@ -395,6 +398,18 @@ impl ReadState {
         let kept = |path: &PathBuf| path != folder && Some(path) != real.as_ref();
         lock(&self.info).retain(|path, _| kept(path));
         lock(&self.branches).retain(|path, _| kept(path));
+    }
+
+    /// Something outside Aiden changed a repository (a checkout in a terminal): a read asked for from
+    /// now on neither takes a value read before this moment nor joins a read that began before it.
+    pub(crate) fn note_outside_change(&self) {
+        self.outside_changes.fetch_add(1, Ordering::SeqCst);
+    }
+
+    /// What a value read from now on is kept and shared under. The routing identity does not change
+    /// with a checkout, so the outside changes seen until now are part of it.
+    fn value_identity(&self, identity: &RootReadIdentity) -> String {
+        format!("{}#{}", identity.signature, self.outside_changes.load(Ordering::SeqCst))
     }
 
     pub(crate) fn enqueue_mutation<T>(&self, common_dir: &Path, operation: impl FnOnce() -> T) -> T {
@@ -787,7 +802,7 @@ fn repository_info(
     };
     let cwd = repo.cwd.clone();
     let common_dir = repo.common_dir.clone();
-    let signature = identity.signature.clone();
+    let signature = state.value_identity(identity);
     let runner = Arc::clone(runner);
     let state_for_flight = Arc::clone(state);
     let inner_repo = repo.clone();
@@ -889,7 +904,7 @@ pub(crate) fn info(
 
 fn read_info_cached(state: &ReadState, runner: &ReadRunner, repo: &DisplayRepository) -> Option<GitInfo> {
     let identity = repo.read_identity.as_ref()?;
-    state.get_info(&repo.cwd, &identity.signature, runner.clock.now_ms())
+    state.get_info(&repo.cwd, &state.value_identity(identity), runner.clock.now_ms())
 }
 
 fn read_info_once(
@@ -955,8 +970,10 @@ fn branches_once(
     cancel: Option<&CancelToken>,
 ) -> Result<GitBranches, GitError> {
     state.stable_read(&repo.common_dir, cancel, || {
-        if let Some(identity) = &repo.read_identity
-            && let Some(cached) = state.get_branches(&repo.cwd, &identity.signature, runner.clock.now_ms())
+        // Taken before Git is asked: a change seen while it answers leaves the value unused.
+        let identity = repo.read_identity.as_ref().map(|identity| state.value_identity(identity));
+        if let Some(identity) = &identity
+            && let Some(cached) = state.get_branches(&repo.cwd, identity, runner.clock.now_ms())
         {
             return Ok(cached);
         }
@@ -985,12 +1002,12 @@ fn branches_once(
         }
         let value =
             GitBranches { current: info.branch.clone(), info, branches: local, remote_branches: remote_refs.branches };
-        if let Some(identity) = &repo.read_identity {
+        if let Some(identity) = identity {
             state.set_branches(
                 runner.clock.now_ms(),
                 repo.cwd.clone(),
                 repo.common_dir.clone(),
-                identity.signature.clone(),
+                identity,
                 value.clone(),
             );
         }
