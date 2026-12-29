@@ -17,8 +17,8 @@ use aiden_agent_runtime::{CompletionRequest, ModelRuntimePort, SessionPort};
 use aiden_approvals::approval_mode::{effective_approval_mode, workspace_approval_policy};
 use aiden_approvals::rules::WorkspaceApprovalIdentity;
 use aiden_chat_orchestration::prompt::{
-    AdmittedTool, ChatSystemPromptPermission, WorkspaceChatBasePromptInput, assemble_workspace_prompt_with_memory,
-    build_workspace_chat_base_prompt,
+    AdmittedTool, ChatSystemPromptPermission, PromptModelOptions, WorkspaceChatBasePromptInput,
+    assemble_workspace_prompt_with_memory, build_workspace_chat_base_prompt,
 };
 use aiden_chat_orchestration::{GenerationSink, PromptSource, SessionFactory, ToolCatalog};
 use aiden_chats::store::ChatStore;
@@ -1251,6 +1251,10 @@ pub struct Prompt {
     /// Started-chat links (`startedChatApprovalCeiling`): the prompt states the access the chat's
     /// ceiling leaves it (a chat-only ceiling is No Access).
     pub child_links: Option<Arc<aiden_chat_orchestration::child_chats::links::ChatLinkStore>>,
+    /// The options the person saved for the chat's model.
+    pub models: Arc<dyn aiden_chat_orchestration::ModelCatalog>,
+    /// Which built-in skills each chat's turn goes without.
+    pub turn_audiences: Arc<crate::turn_audience::TurnAudiences>,
 }
 
 /// The prompt's git branch lookup over `git` (`generationGitContext`): any Git failure states
@@ -1347,8 +1351,11 @@ impl Prompt {
 
         let tools: Vec<AdmittedTool> = self.tools.tools(chat_id).into_iter().map(AdmittedTool::new).collect();
         let allow_workspace_skills = permission != ChatSystemPromptPermission::None;
-        let skill_snapshot =
-            self.skills.as_ref().and_then(|skills| skills.prompt_snapshot(&workspace_id, allow_workspace_skills));
+        let withheld = self.turn_audiences.withheld_skills(chat_id);
+        let skill_snapshot = self
+            .skills
+            .as_ref()
+            .and_then(|skills| skills.prompt_snapshot(&workspace_id, allow_workspace_skills, &withheld));
 
         let policy_reader = ConfigMemoryPolicy { settings_doc: settings_doc.as_ref(), local_doc: local_doc.as_ref() };
         let memory_allowed = memory_enabled_for_chat(&policy_reader, bot_id.as_deref(), Some(&workspace_id));
@@ -1411,6 +1418,7 @@ impl Prompt {
     fn assemble_with_optional_memory(
         &self,
         chat_id: &str,
+        model: &Model,
         memory_override: Option<&dyn MemoryFactsPort>,
     ) -> (String, Option<Object>) {
         let inputs = self.turn_inputs(chat_id, memory_override);
@@ -1430,7 +1438,7 @@ impl Prompt {
             inputs.tools,
             inputs.memory.as_ref().map(|(port, scope)| (Arc::clone(port), scope)),
             Vec::new(),
-            None,
+            PromptModelOptions::saved(self.models.as_ref(), model),
             true,
         ) {
             Ok(assembly) => {
@@ -1560,8 +1568,8 @@ impl PromptSource for Prompt {
         Some((assembly.system_prompt, Some(meter)))
     }
 
-    fn system_prompt(&self, chat_id: &str, _model: &Model) -> String {
-        self.assemble_with_optional_memory(chat_id, None).0
+    fn system_prompt(&self, chat_id: &str, model: &Model) -> String {
+        self.assemble_with_optional_memory(chat_id, model, None).0
     }
 
     /// `subagentWorkspaceRevisionV2(workspace)` for the chat's bound workspace (the same record
@@ -1605,17 +1613,17 @@ impl PromptSource for Prompt {
         }))
     }
 
-    fn context_prompt_sections(&self, chat_id: &str, _model: &Model) -> Option<Object> {
-        self.assemble_with_optional_memory(chat_id, None).1
+    fn context_prompt_sections(&self, chat_id: &str, model: &Model) -> Option<Object> {
+        self.assemble_with_optional_memory(chat_id, model, None).1
     }
 
     fn assemble_prompt_with_memory(
         &self,
         chat_id: &str,
-        _model: &Model,
+        model: &Model,
         memory: Option<&dyn MemoryFactsPort>,
     ) -> (String, Option<Object>) {
-        self.assemble_with_optional_memory(chat_id, memory)
+        self.assemble_with_optional_memory(chat_id, model, memory)
     }
 
     /// `planChatTurnState` over the journal's branch, then assembly with the head's memory and
@@ -1624,7 +1632,7 @@ impl PromptSource for Prompt {
     fn plan_chat_turn_head(
         &self,
         chat_id: &str,
-        _model: &Model,
+        model: &Model,
         memory: Option<&dyn MemoryFactsPort>,
         branch: &[aiden_agent_runtime::SessionEntry],
         prompt: bool,
@@ -1640,7 +1648,7 @@ impl PromptSource for Prompt {
                 tools: inputs.tools,
                 memory: inputs.memory,
                 extra_extensions: Vec::new(),
-                model_options: None,
+                model_options: PromptModelOptions::saved(self.models.as_ref(), model),
                 allow_on_demand_tools: true,
                 journal: branch,
                 journaled: inputs.journaled,
@@ -2053,6 +2061,8 @@ mod tests {
             extensions: None,
             git_branch: None,
             child_links: None,
+            models: Arc::new(ProviderBook::default()),
+            turn_audiences: Arc::default(),
         };
         (prompt, stable_heads, temp)
     }
@@ -2473,6 +2483,8 @@ mod tests {
             extensions: None,
             git_branch: None,
             child_links: None,
+            models: Arc::new(ProviderBook::default()),
+            turn_audiences: Arc::default(),
         };
         let model = Model::default();
 

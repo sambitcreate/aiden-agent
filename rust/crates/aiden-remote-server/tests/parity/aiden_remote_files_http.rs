@@ -128,6 +128,76 @@ fn claims(root: &Path, workspace_id: &str, device: &str, path: &str, kind: Optio
     }
 }
 
+struct Host {
+    router: Arc<Router>,
+    files: Arc<AidenRemoteFileService>,
+    handles: Arc<HandleStore>,
+    read_token: String,
+    write_token: String,
+}
+
+impl Host {
+    /// The real router and file service over one workspace.
+    fn over(workspace: &Object) -> Self {
+        let handles = Arc::new(HandleStore::with_options(
+            10_000,
+            5_000,
+            Arc::new(|| 10_000),
+            Arc::new(aiden_remote_crypto::OsRandom),
+        ));
+        let owners = Arc::new(WorkspaceOwnerRegistry::new());
+        let environment = WorkspaceEnvironmentService::new(
+            Arc::new(Store { workspace: workspace.clone() }),
+            Arc::new(aiden_chats::application::WorkspaceOperationRegistry::new()),
+            Arc::new(|_: &str| false),
+            Arc::new(|_: &Object| Ok(())),
+            Arc::new(SystemFilesystem),
+        );
+        let files = Arc::new(AidenRemoteFileService::new(
+            "instance-guard",
+            Arc::new(environment),
+            owners,
+            Arc::clone(&handles),
+            Arc::new(SystemFilesystem),
+            Arc::new(|| 10_000),
+        ));
+        let read_token = "r".repeat(43);
+        let write_token = "w".repeat(43);
+        let devices = Arc::new(FakeAuth {
+            read_token: read_token.clone(),
+            write_token: write_token.clone(),
+            calls: Arc::new(AtomicUsize::new(0)),
+        });
+        let shutdown = CancellationToken::new();
+        let now: Arc<dyn Fn() -> i64 + Send + Sync> = Arc::new(|| 1_000);
+        let router = Arc::new(
+            Router::new(RouterDeps {
+                instance_id: "instance-guard".to_owned(),
+                display_name: Arc::new(|| "Studio Mac".to_owned()),
+                app_version: "0.70.0".to_owned(),
+                platform: Some("mac".to_owned()),
+                host_platform: "darwin",
+                host_kind: "desktop",
+                connection_mode: Arc::new(|| "lan".to_owned()),
+                devices,
+                pairing: None,
+                chats: None,
+                streams: None,
+                workspaces: None,
+                models: None,
+                usage: None,
+                now,
+                random: Arc::new(aiden_remote_crypto::OsRandom),
+                log: Arc::new(|_| {}),
+                sse: SseTiming::default(),
+                shutdown,
+            })
+            .with_extensions(RouterExtensions { files: Some(files.clone()), ..RouterExtensions::default() }),
+        );
+        Self { router, files, handles, read_token, write_token }
+    }
+}
+
 /// ts: remote Workspace Files HTTP routes omit worktree and submodule .git files and reject protected config writes
 #[tokio::test]
 async fn remote_workspace_files_http_routes_omit_worktree_and_submodule_git_files_and_reject_protected_config_writes() {
@@ -164,61 +234,7 @@ async fn remote_workspace_files_http_routes_omit_worktree_and_submodule_git_file
     .as_object()
     .cloned()
     .unwrap();
-    let handles = Arc::new(HandleStore::with_options(
-        10_000,
-        5_000,
-        Arc::new(|| 10_000),
-        Arc::new(aiden_remote_crypto::OsRandom),
-    ));
-    let owners = Arc::new(WorkspaceOwnerRegistry::new());
-    let environment = WorkspaceEnvironmentService::new(
-        Arc::new(Store { workspace: workspace.clone() }),
-        Arc::new(aiden_chats::application::WorkspaceOperationRegistry::new()),
-        Arc::new(|_: &str| false),
-        Arc::new(|_: &Object| Ok(())),
-        Arc::new(SystemFilesystem),
-    );
-    let files = Arc::new(AidenRemoteFileService::new(
-        "instance-guard",
-        Arc::new(environment),
-        owners,
-        Arc::clone(&handles),
-        Arc::new(SystemFilesystem),
-        Arc::new(|| 10_000),
-    ));
-    let read_token = "r".repeat(43);
-    let write_token = "w".repeat(43);
-    let devices = Arc::new(FakeAuth {
-        read_token: read_token.clone(),
-        write_token: write_token.clone(),
-        calls: Arc::new(AtomicUsize::new(0)),
-    });
-    let shutdown = CancellationToken::new();
-    let now: Arc<dyn Fn() -> i64 + Send + Sync> = Arc::new(|| 1_000);
-    let router = Arc::new(
-        Router::new(RouterDeps {
-            instance_id: "instance-guard".to_owned(),
-            display_name: Arc::new(|| "Studio Mac".to_owned()),
-            app_version: "0.70.0".to_owned(),
-            platform: Some("mac".to_owned()),
-            host_platform: "darwin",
-            host_kind: "desktop",
-            connection_mode: Arc::new(|| "lan".to_owned()),
-            devices,
-            pairing: None,
-            chats: None,
-            streams: None,
-            workspaces: None,
-            models: None,
-            usage: None,
-            now,
-            random: Arc::new(aiden_remote_crypto::OsRandom),
-            log: Arc::new(|_| {}),
-            sse: SseTiming::default(),
-            shutdown,
-        })
-        .with_extensions(RouterExtensions { files: Some(files.clone()), ..RouterExtensions::default() }),
-    );
+    let Host { router, files, handles, read_token, write_token } = Host::over(&workspace);
 
     let listed = router.handle(request("GET", "/api/aiden/v1/workspaces/ws-wt/files", &read_token)).await;
     assert_eq!(listed.status, 200);
@@ -341,4 +357,58 @@ async fn remote_workspace_files_http_routes_omit_worktree_and_submodule_git_file
     assert_eq!(error.code(), Some(ErrorCode::CapabilityDenied));
     assert_eq!(error.as_service_error().status, 403);
     assert_eq!(std::fs::read_to_string(root.join(".claude/settings.json")).expect("read"), initial_claude);
+}
+
+/// An updated phone opens a file linked in a chat with `files/by-path` first and goes back to
+/// walking the tree only after a 404 `not_found`: `workspaceLinkedFile` in main's
+/// AidenRemoteClient.swift:4069 and AidenRemoteClient.kt:3303 (at 2edd2fadf5).
+#[tokio::test]
+async fn a_file_linked_in_a_chat_opens_on_updated_phones() {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let root = std::fs::canonicalize(temp.path()).expect("canonical");
+    std::fs::create_dir_all(root.join("src/my views")).expect("mkdir");
+    std::fs::write(root.join("src/my views/App.kt"), "class App\n").expect("file");
+    let workspace = aiden_json::json!({
+        "id": "ws-wt",
+        "name": "Linked",
+        "folderPath": root.to_string_lossy(),
+        "permission": "full",
+        "createdAt": 1,
+        "updatedAt": 2,
+    });
+    let host = Host::over(workspace.as_object().unwrap());
+    let get = async |path: &str| {
+        let reply = host.router.handle(request("GET", &format!("/api/aiden/v1{path}"), &host.read_token)).await;
+        (reply.status, body(&reply))
+    };
+
+    // Android percent-encodes the slashes of the path, iOS (`URLQueryItem`) leaves them.
+    for by_path in ["src%2Fmy%20views%2FApp.kt", "src/my%20views/App.kt"] {
+        let (status, refused) = get(&format!("/workspaces/ws-wt/files/by-path?path={by_path}")).await;
+        let code = refused.get("error").and_then(|error| error.get("code")).and_then(Value::as_str);
+        assert_eq!((status, code), (404, Some("not_found")), "{by_path}");
+    }
+
+    // The way both apps go then: one page for each folder, and the file by its id.
+    let mut directory = String::new();
+    for target in ["src", "src/my views", "src/my views/App.kt"] {
+        let (status, page) = get(&format!("/workspaces/ws-wt/files?tree=1{directory}")).await;
+        assert_eq!(status, 200, "{target}");
+        let entries = page.get("entries").and_then(Value::as_array).expect("entries");
+        let entry = entries
+            .iter()
+            .find(|entry| entry.get("displayPath").and_then(Value::as_str) == Some(target))
+            .expect("the page names the next part of the path");
+        let id = entry.get("id").and_then(Value::as_str).expect("id");
+        if entry.get("kind").and_then(Value::as_str) == Some("directory") {
+            directory = format!("&directory={id}");
+            continue;
+        }
+        let (status, document) = get(&format!("/workspaces/ws-wt/files/{id}")).await;
+        assert_eq!(status, 200);
+        assert_eq!(document.get("displayPath").and_then(Value::as_str), Some(target));
+        assert_eq!(document.get("content").and_then(Value::as_str), Some("class App\n"));
+        return;
+    }
+    panic!("the walk never reached the file");
 }
