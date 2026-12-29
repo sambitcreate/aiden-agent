@@ -57,7 +57,7 @@ impl AttachmentRoom {
         }
     }
 
-    fn is_empty(self) -> bool {
+    pub(crate) fn is_empty(self) -> bool {
         self.slots == 0 || self.bytes == 0
     }
 }
@@ -141,7 +141,26 @@ pub(crate) fn read_quick_chat_pick(
     Ok((attachments.into_iter().map(quick_chat_attachment).collect(), notice))
 }
 
-fn skipped_copy(count: usize, what: &str, noun: &str) -> String {
+/// Whether a pasted picture is one a message with this `room` can take.
+pub(crate) fn clipboard_image_fits(png: &[u8], room: AttachmentRoom) -> bool {
+    let size = png.len() as u64;
+    !room.is_empty() && size > 0 && size <= MAX_IMAGE_BYTES.min(room.bytes)
+}
+
+/// `attachments:readClipboardImages`, for the one image a paste into the main window carries.
+pub(crate) fn read_clipboard_image(
+    bridge: &QuickChatBridge,
+    png: &[u8],
+    room: AttachmentRoom,
+) -> Result<Vec<Attachment>, String> {
+    let images = [ClipboardImage { mime_type: "image/png", bytes: png }];
+    let payload = validate_clipboard_attachments(&images, room.slots, room.bytes)?;
+    let lease = bridge.attachment_admission().acquire(MAIN_DOCUMENT, payload.count(), payload.representation_bytes)?;
+    materialize_clipboard_attachments(&payload, &|| lease.is_active())
+}
+
+/// How many files or images were left out, and why.
+pub(crate) fn skipped_copy(count: usize, what: &str, noun: &str) -> String {
     let files = if count == 1 { format!("{noun} was") } else { format!("{noun}s were") };
     format!("{count} {what} {files} {SKIPPED}")
 }
@@ -212,21 +231,12 @@ impl App {
     /// `readClipboardImages`, for the one image a paste carries.
     pub(crate) fn read_pasted_image(&mut self, png_bytes: &[u8]) {
         let room = self.attachment_room();
-        let size = png_bytes.len() as u64;
-        if room.is_empty() || size == 0 || size > MAX_IMAGE_BYTES.min(room.bytes) {
+        if !clipboard_image_fits(png_bytes, room) {
             self.toast("Clipboard images were empty, unsupported, or beyond the attachment limit.", None);
             return;
         }
         let Some(token) = self.composer.attach_op.begin() else { return };
-        let images = [ClipboardImage { mime_type: "image/png", bytes: png_bytes }];
-        let read = validate_clipboard_attachments(&images, room.slots, room.bytes).and_then(|payload| {
-            let lease = self.quick_chat_bridge.attachment_admission().acquire(
-                MAIN_DOCUMENT,
-                payload.count(),
-                payload.representation_bytes,
-            )?;
-            materialize_clipboard_attachments(&payload, &|| lease.is_active())
-        });
+        let read = read_clipboard_image(&self.quick_chat_bridge, png_bytes, room);
         self.composer.attach_op.finish(token);
         match read {
             Ok(added) => {
