@@ -1,0 +1,279 @@
+{
+  "about": "Written by main at f50cd3847e: discoverSkillCandidates, resolveBotRuntimeSkillBindings and createBotCapabilityCatalogMainService().bindCustom, key 32 x 0x11, incarnations a x 43 and b x 43.",
+  "files": {
+    "home/.aiden/skills/release-notes/SKILL.md": "---\nname: Release notes\ndescription: Write release notes.\n---\nNewest first.\n",
+    "home/.claude/skills/triage/SKILL.md": "---\nname: Triage\ndescription: Sort new issues.\n---\nOldest first.\n",
+    "home/.agents/skills/only-me/SKILL.md": "---\nname: Only me\ndescription: Run by name only.\ndisable-model-invocation: true\n---\nAsk first.\n",
+    "bot/.aiden/skills/weekly-plan/SKILL.md": "---\nname: Weekly plan\ndescription: Plan the week.\n---\nMonday first.\n"
+  },
+  "home": "/Users/person",
+  "botHome": "/Users/person/Library/Application Support/aiden-agent/bots/planner",
+  "configured": [
+    {
+      "id": "brand-voice",
+      "name": "Brand voice",
+      "description": "How we write.",
+      "instructions": "Short words.",
+      "enabled": true
+    },
+    {
+      "id": "old-voice",
+      "name": "Old voice",
+      "description": "How we wrote.",
+      "instructions": "Long words.",
+      "enabled": false
+    }
+  ],
+  "discovered": {
+    "global": [
+      {
+        "id": "global:00:/Users/person/.aiden/skills/release-notes/SKILL.md",
+        "name": "Release notes",
+        "description": "Write release notes.",
+        "instructions": "Newest first.",
+        "modelInvocable": true,
+        "userInvocable": true,
+        "source": "global",
+        "path": "/Users/person/.aiden/skills/release-notes/SKILL.md"
+      },
+      {
+        "id": "global:10:/Users/person/.claude/skills/triage/SKILL.md",
+        "name": "Triage",
+        "description": "Sort new issues.",
+        "instructions": "Oldest first.",
+        "modelInvocable": true,
+        "userInvocable": true,
+        "source": "global",
+        "path": "/Users/person/.claude/skills/triage/SKILL.md"
+      },
+      {
+        "id": "global:20:/Users/person/.agents/skills/only-me/SKILL.md",
+        "name": "Only me",
+        "description": "Run by name only.",
+        "instructions": "Ask first.",
+        "modelInvocable": false,
+        "userInvocable": true,
+        "source": "global",
+        "path": "/Users/person/.agents/skills/only-me/SKILL.md"
+      }
+    ],
+    "withBotHome": [
+      {
+        "id": "workspace:00:/Users/person/Library/Application Support/aiden-agent/bots/planner/.aiden/skills/weekly-plan/SKILL.md",
+        "name": "Weekly plan",
+        "description": "Plan the week.",
+        "instructions": "Monday first.",
+        "modelInvocable": true,
+        "userInvocable": true,
+        "source": "workspace",
+        "path": "/Users/person/Library/Application Support/aiden-agent/bots/planner/.aiden/skills/weekly-plan/SKILL.md"
+      },
+      {
+        "id": "global:00:/Users/person/.aiden/skills/release-notes/SKILL.md",
+        "name": "Release notes",
+        "description": "Write release notes.",
+        "instructions": "Newest first.",
+        "modelInvocable": true,
+        "userInvocable": true,
+        "source": "global",
+        "path": "/Users/person/.aiden/skills/release-notes/SKILL.md"
+      },
+      {
+        "id": "global:10:/Users/person/.claude/skills/triage/SKILL.md",
+        "name": "Triage",
+        "description": "Sort new issues.",
+        "instructions": "Oldest first.",
+        "modelInvocable": true,
+        "userInvocable": true,
+        "source": "global",
+        "path": "/Users/person/.claude/skills/triage/SKILL.md"
+      },
+      {
+        "id": "global:20:/Users/person/.agents/skills/only-me/SKILL.md",
+        "name": "Only me",
+        "description": "Run by name only.",
+        "instructions": "Ask first.",
+        "modelInvocable": false,
+        "userInvocable": true,
+        "source": "global",
+        "path": "/Users/person/.agents/skills/only-me/SKILL.md"
+      }
+    ]
+  },
+  "skills": [
+    {
+      "sourceId": "skill:3YJX4LXmjGZ_AD10EsFn5t5RtuwN2f5B1FTOeFJrZgw",
+      "runtimeStableId": "configured:brand-voice",
+      "label": "Brand voice",
+      "available": true
+    },
+    {
+      "sourceId": "skill:CD01l4_wIKAtbQ5ySGosPNhLTJxRDbCYfGhup1AJbRE",
+      "runtimeStableId": "workspace:00:/Users/person/Library/Application Support/aiden-agent/bots/planner/.aiden/skills/weekly-plan/SKILL.md",
+      "label": "Weekly plan",
+      "available": true
+    },
+    {
+      "sourceId": "skill:xQ7c-8tiWZ0S4Ytcxtnr_J5Iv5lmAtstja4fwK4HKLo",
+      "runtimeStableId": "global:00:/Users/person/.aiden/skills/release-notes/SKILL.md",
+      "label": "Release notes",
+      "available": true
+    },
+    {
+      "sourceId": "skill:KWADQbWaZpntGNmJ__eYwO2oV3_g1iRIlwX0OyQ04Ps",
+      "runtimeStableId": "global:10:/Users/person/.claude/skills/triage/SKILL.md",
+      "label": "Triage",
+      "available": true
+    },
+    {
+      "sourceId": "skill:dUosMx87c3ljNZFG15AKIrELZFXwolO8Lw4-1cACE9o",
+      "runtimeStableId": "configured:old-voice",
+      "label": "Old voice",
+      "available": false
+    },
+    {
+      "sourceId": "skill:ChMGIeGTQ08iQSqvCHQBSGSHhIP-1RrzpKwdTG3oe78",
+      "runtimeStableId": "global:20:/Users/person/.agents/skills/only-me/SKILL.md",
+      "label": "Only me",
+      "available": false
+    }
+  ],
+  "catalogSkills": [
+    {
+      "id": "bc_skill_A0RejUJLt273t1VTmZxnM3LyFqGVtZV3aj73eLJNxkg",
+      "label": "Triage",
+      "available": true,
+      "description": "Sort new issues."
+    },
+    {
+      "id": "bc_skill_FUZv7bJEkEEgD_Lz-cyUKxyoznGHVq1G5RundtOHLKQ",
+      "label": "Old voice",
+      "available": false,
+      "description": "How we wrote."
+    },
+    {
+      "id": "bc_skill_acw9-OS5b1zUoDE4xDFbnb7ciA-byvmysrUDfm6VYIw",
+      "label": "Only me",
+      "available": false,
+      "description": "Run by name only."
+    },
+    {
+      "id": "bc_skill_ciOFtNhfmgEgLE-uBEcibw4Nao16VhP8iUQGQS2EpZM",
+      "label": "Weekly plan",
+      "available": true,
+      "description": "Plan the week."
+    },
+    {
+      "id": "bc_skill_lB8vvS9oUZHEfJnXzP3aD6Sd-bnZQVMqz6CyF4jzbVk",
+      "label": "Release notes",
+      "available": true,
+      "description": "Write release notes."
+    },
+    {
+      "id": "bc_skill_vy7I1pFy1-wYUKiLqZbvYlnHoMU4PbYQW8kxR0lZtEY",
+      "label": "Brand voice",
+      "available": true,
+      "description": "How we write."
+    }
+  ],
+  "on": [
+    "Brand voice",
+    "Release notes",
+    "Weekly plan"
+  ],
+  "off": [
+    "Triage"
+  ],
+  "bound": {
+    "version": 1,
+    "catalogRevision": "bot_catalog_ae804650125c5f67492dcd0adc6c70a4fc9620caed29da6e6fb537228b85fc73",
+    "selection": {
+      "providerId": "bc_provider_kd2HABSEtvx65ni7WfPpKCQ1etwrnRacZ7_XyN1Loo0",
+      "modelId": "bc_model_z1oPR0ZKC_skBP9MssjIkyYyyCvEVAzNASSdGB36jbs",
+      "fileScopeIds": [
+        "bc_file_HKxNzOLrf57J-68LEWZz01edAxgP6k9dkVnkvdlNGZM"
+      ],
+      "shellEnabled": false,
+      "connectionIds": [],
+      "skillIds": [
+        "bc_skill_ciOFtNhfmgEgLE-uBEcibw4Nao16VhP8iUQGQS2EpZM",
+        "bc_skill_lB8vvS9oUZHEfJnXzP3aD6Sd-bnZQVMqz6CyF4jzbVk",
+        "bc_skill_vy7I1pFy1-wYUKiLqZbvYlnHoMU4PbYQW8kxR0lZtEY"
+      ],
+      "otherCapabilityIds": []
+    },
+    "provider": {
+      "providerOption": {
+        "id": "bc_provider_kd2HABSEtvx65ni7WfPpKCQ1etwrnRacZ7_XyN1Loo0",
+        "label": "Provider",
+        "available": true
+      },
+      "modelOption": {
+        "id": "bc_model_z1oPR0ZKC_skBP9MssjIkyYyyCvEVAzNASSdGB36jbs",
+        "label": "chat",
+        "available": true,
+        "supportsImages": false
+      },
+      "sourceProviderId": "provider",
+      "sourceModelId": "chat",
+      "connectionFingerprint": "d8730abeaf30a45f767dea3b0f8a7b744d69ac89eab0ee62925be36a601a0dab",
+      "providerExactFingerprint": "fd9f356fd538d8e1e31a588cc02f73d86ffcbf425b3238e1564f855a6c674f1e",
+      "modelFingerprint": "3f02a83fc565f7557aad17d82e1db00d2a18b1a63166e6c6f381f08b24195e73",
+      "modelExactFingerprint": "ee3494eff6cd3d32dcdb9d7804edfbc42e23509c9ff5d2c905275fba7e81b2c2"
+    },
+    "fileScopes": [
+      {
+        "option": {
+          "id": "bc_file_HKxNzOLrf57J-68LEWZz01edAxgP6k9dkVnkvdlNGZM",
+          "label": "Bot folder",
+          "available": true,
+          "description": "Files in this bot's private Aiden folder.",
+          "kind": "bot_home"
+        },
+        "sourceId": "builtin.bot_home.v1",
+        "scopeFingerprint": "0b93d6cf5996a6a3b189c6b48e1a0a5fb63d16072b26541ca6e8f24c1d6b7e72",
+        "exactFingerprint": "1ab91b8206fef18df1af185cee289916620add1fe81fe1e05c5668444dd87e2e"
+      }
+    ],
+    "connections": [],
+    "skills": [
+      {
+        "option": {
+          "id": "bc_skill_ciOFtNhfmgEgLE-uBEcibw4Nao16VhP8iUQGQS2EpZM",
+          "label": "Weekly plan",
+          "available": true,
+          "description": "Plan the week."
+        },
+        "sourceId": "skill:CD01l4_wIKAtbQ5ySGosPNhLTJxRDbCYfGhup1AJbRE",
+        "identityFingerprint": "f24669b8ba7ce2fa62408a9636c6bc09935d0d29dd0716d8703323df75d77ce5",
+        "contentFingerprint": "24d764e9195f389bcbc95ae65f0219690f790947951bfb10f48d51121a68eada",
+        "exactFingerprint": "df662d53083dcc019f853283d889eb17c5727efdd0525ff2069cb055043cffda"
+      },
+      {
+        "option": {
+          "id": "bc_skill_lB8vvS9oUZHEfJnXzP3aD6Sd-bnZQVMqz6CyF4jzbVk",
+          "label": "Release notes",
+          "available": true,
+          "description": "Write release notes."
+        },
+        "sourceId": "skill:xQ7c-8tiWZ0S4Ytcxtnr_J5Iv5lmAtstja4fwK4HKLo",
+        "identityFingerprint": "1ae804854836d509b1b9a12fef682d4af2a177e059dd2b72b2947651fb4a5080",
+        "contentFingerprint": "b712b115aa8b6a3038de265873c739215ab7198ba91b615d1e3390c09183aa52",
+        "exactFingerprint": "793e0d60194ac00a13061948e91a53e292d06ccb81a9f559c2aa0f3c5efda845"
+      },
+      {
+        "option": {
+          "id": "bc_skill_vy7I1pFy1-wYUKiLqZbvYlnHoMU4PbYQW8kxR0lZtEY",
+          "label": "Brand voice",
+          "available": true,
+          "description": "How we write."
+        },
+        "sourceId": "skill:3YJX4LXmjGZ_AD10EsFn5t5RtuwN2f5B1FTOeFJrZgw",
+        "identityFingerprint": "40e3995b75722babb70fc440c3e313b93f22516159f1281528c42baa916b62af",
+        "contentFingerprint": "8e506310a1e1602e18da1484e54007a2163c912727b64d77189f0e8ab5a23519",
+        "exactFingerprint": "e616963c22d48683a6bed6e39e9e231f1ff8d77cd33110dc1baf3f42b596e72e"
+      }
+    ],
+    "otherCapabilities": []
+  }
+}

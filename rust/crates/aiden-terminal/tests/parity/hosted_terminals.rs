@@ -61,6 +61,14 @@ impl App {
         Self { user_data: user_data.to_owned(), sessions, hosting }
     }
 
+    /// `closeForWorkspaceAndWait(id)`, as a worktree's removal asks for it.
+    fn remove_workspace(&mut self, workspace_id: &str) -> Result<(), String> {
+        close_from_elsewhere(|| {
+            self.hosting.take_arrived(&self.sessions);
+            Ok(self.hosting.close_to_wait(workspace_id, &self.sessions))
+        })
+    }
+
     fn history(&self) -> PathBuf {
         self.user_data.join("history.log")
     }
@@ -257,7 +265,7 @@ fn a_removed_workspace_ends_its_hidden_shells() {
     app.hosting.detach([pane]);
     app.hosting.close("another", &app.sessions);
     assert!(session_has_members(shell));
-    assert_eq!(app.hosting.close_and_wait("ws", &app.sessions), Ok(()));
+    assert_eq!(app.remove_workspace("ws"), Ok(()));
     assert!(!session_has_members(shell));
     app.quit(Vec::new(), false);
 }

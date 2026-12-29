@@ -26,6 +26,7 @@ fn wake_up_routine(id: &str, prompt: &str, enabled: bool, pending_fire_count: us
         last_result: None,
         last_error: None,
         updated_at: 1,
+        order: 0,
     }
 }
 

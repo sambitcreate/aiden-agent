@@ -31,6 +31,7 @@ use std::time::Duration;
 
 use super::hooks::{approval_mode, prompt_rules};
 use super::learning::{bot_can_schedule, memory_tool_options};
+use super::panel::{BotPanelPart, PanelChanges};
 use super::pending_changes::PendingChanges;
 use super::person_answers::{ask_person, open_rule_handoffs, settle_answers};
 use super::remote_lists::RemoteBotFeed;
@@ -675,6 +676,8 @@ pub struct DesktopBotRuntime {
     pub connection_dismissals: Arc<BotConnectionDismissalStore>,
     /// Changes sent from a Bot's panels whose outcome isn't known yet.
     pub pending_changes: Arc<PendingChanges>,
+    /// What the open panel reads again: every store below tells it.
+    pub panel_changes: PanelChanges,
     pub app_service: BotApplicationService,
     pub models: BotRuntimeModels,
     pub model_stream: Arc<DesktopBotModelStream>,
@@ -753,12 +756,9 @@ impl DesktopBotRuntime {
     }
 
     /// The address that starts a link routine, while Aiden On The Go is running
-    /// (`botRoutineWebhookLink`). Tailscale first: it reaches this computer from anywhere the
-    /// person's devices are.
+    /// (`botRoutineWebhookLink`).
     pub fn routine_webhook_link(&self, token: &str) -> Option<String> {
-        let status = self.remote.get()?.snapshot(None).status;
-        let base = status.running.then(|| status.tailscale_endpoint.or(status.lan_endpoint))??;
-        Some(format!("{}/hooks/bot-routines/{token}", base.trim_end_matches('/')))
+        Some(format!("{}/hooks/bot-routines/{token}", self.remote.get()?.listener_base()?))
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -857,6 +857,11 @@ impl DesktopBotRuntime {
 
         let memory_store = Arc::new(FileBotMemoryStore::new(profile_dir.to_path_buf()));
         let memory = create_bot_memory_service(memory_store);
+        let panel_changes = PanelChanges::default();
+        let memory_changes = panel_changes.clone();
+        memory.on_changed(Arc::new(move |event| {
+            memory_changes.add(&event.bot_id, &[BotPanelPart::Memory], Some(&event.revision));
+        }));
 
         let linked_sessions: Arc<LateSlot<BotSessionService>> = Arc::default();
         let profile_for_ow = profile_dir.to_path_buf();
@@ -872,11 +877,12 @@ impl DesktopBotRuntime {
             id: None,
             before_publish: None,
         }));
+        let open_work_changes = panel_changes.clone();
         let open_work = Arc::new(BotOpenWorkService::new(BotOpenWorkServiceOptions {
             store: open_work_store,
             peer: None,
             execution: Box::new(DesktopLinkedWorkExecution { sessions: Arc::clone(&linked_sessions) }),
-            publish: None,
+            publish: Some(Box::new(move |bot_id| open_work_changes.add(bot_id, &[BotPanelPart::OpenWork], None))),
         }));
 
         let profile_for_issues = profile_dir.to_path_buf();
@@ -1541,6 +1547,7 @@ impl DesktopBotRuntime {
             plans,
             memory,
             open_work,
+            panel_changes,
             issues,
             connection_dismissals,
             pending_changes,

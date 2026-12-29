@@ -303,24 +303,27 @@ impl<S: 'static> Form<'_, S> {
         self.labelled("re-days", "On", days)
     }
 
-    /// The form over `draft`.
+    /// The form over `draft`, as a card in the routines view.
     pub(super) fn view(&self, draft: &RoutineEditorDraft, on_action: &ActionCallback<S, BotRoutinesAction>) -> El {
+        let card = col()
+            .role("dialog")
+            .label(title(draft))
+            .w_full()
+            .min_w(0.0)
+            .gap(16.0)
+            .padding(12.0)
+            .radius(RADII.card)
+            .fill(self.p.popover)
+            .border(1.0, self.p.border_field)
+            .child(self.fields(draft))
+            .child(footer(draft, on_action, self.p, self.t));
+        crate::with_shadows(card, self.p.elevation.popover)
+    }
+
+    /// The fields alone, for whatever frames them.
+    pub(super) fn fields(&self, draft: &RoutineEditorDraft) -> El {
         let (p, t, edits) = (self.p, self.t, self.edits);
-        let title = if draft.editing_id.is_some() { "Edit routine" } else { "Add routine" };
-        let mut form = crate::with_shadows(
-            col()
-                .key("bot-routine-editor")
-                .role("dialog")
-                .label(title)
-                .w_full()
-                .min_w(0.0)
-                .gap(16.0)
-                .padding(12.0)
-                .radius(RADII.card)
-                .fill(p.popover)
-                .border(1.0, p.border_field),
-            p.elevation.popover,
-        );
+        let mut form = col().key("bot-routine-editor").w_full().min_w(0.0).gap(16.0);
         let name = Field {
             key: "re-name",
             label: "Name",
@@ -414,8 +417,12 @@ impl<S: 'static> Form<'_, S> {
             .child(self.field(prompt, &edits.prompt))
             .child(self.field(reads, &edits.approved_reads).child(small(help).color(p.text2)))
             .children(error)
-            .child(footer(draft, on_action, p, t))
     }
+}
+
+/// What the editor over `draft` is called.
+pub(super) fn title(draft: &RoutineEditorDraft) -> &'static str {
+    if draft.editing_id.is_some() { "Edit routine" } else { "Add routine" }
 }
 
 /// Cancel, Save, and Delete for a saved routine.

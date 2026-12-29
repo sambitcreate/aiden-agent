@@ -119,15 +119,17 @@ fn waiting_approval(app: &mut AppHarness, chat_id: &str) -> String {
 /// Saves `prompt` in the settled chat as input no run read, and starts the owed turn for it through the
 /// desktop's real `OwedTurnHost`.
 pub(crate) fn start_owed_turn(app: &AppHarness, chat_id: &str, prompt: &str) {
-    let message_id = "owed-input-1";
+    let input = json!({ "id": "owed-input-1", "role": "user", "content": prompt, "createdAt": 2.0 });
+    start_owed_turn_for(app, chat_id, &input);
+}
+
+/// The same for a message that is more than its text, or not a chat's first owed one.
+pub(crate) fn start_owed_turn_for(app: &AppHarness, chat_id: &str, message: &Value) {
+    let message_id = message.get("id").and_then(Value::as_str).expect("the input's id");
     app.state()
         .services
         .chats
-        .append_message(
-            chat_id,
-            &json!({ "id": message_id, "role": "user", "content": prompt, "createdAt": 2.0 }),
-            AppendMeta::default(),
-        )
+        .append_message(chat_id, message, AppendMeta::default())
         .expect("the owed input is saved");
     let (provider_id, model) = {
         let selection = &app.state().providers.selection;

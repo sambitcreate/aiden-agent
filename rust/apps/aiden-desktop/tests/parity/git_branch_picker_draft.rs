@@ -127,18 +127,21 @@ fn draft(app: &AppHarness) -> aiden_shell_core::drafts::ChatDraft {
     app.state().shell_cores.drafts.get(&id).expect("the draft").clone()
 }
 
-/// Adds an Aiden-managed worktree workspace record (`managedWorktree`, no folder on disk).
+/// Adds a worktree of the repository on `branch`, saved as an Aiden-managed one (`managedWorktree`).
 fn seed_managed_worktree(app: &mut AppHarness, id: &str, branch: &str, updated_at: f64) {
+    let folder = app.root().join("worktrees").join(id);
+    let folder = folder.to_str().expect("utf8 path");
+    git(app.workspace_dir(), &["worktree", "add", "-q", "-b", branch, folder]);
     let record = json!({
         "id": id,
         "name": branch,
-        "folderPath": format!("/worktrees/{id}"),
+        "folderPath": folder,
         "permission": "full",
         "createdAt": 1,
         "updatedAt": updated_at,
         "managedWorktree": {
             "repositoryPath": app.workspace_dir().to_string_lossy(),
-            "worktreePath": format!("/worktrees/{id}"),
+            "worktreePath": folder,
             "branch": branch,
             "createdFromHead": "abc",
         },
@@ -232,13 +235,7 @@ fn a_draft_chooses_where_to_run_and_existing_worktrees_are_listed_only_when_the_
 
     click_node(&mut app, "the older worktree", |a| radio_in(a, "Work in", "aiden/old-idea"));
     assert_eq!(draft(&app).chat.workspace_id, "wt-old", "the draft moved to that worktree");
-    app.h.update(|s, _| {
-        s.workspace_folder.cached_branch = Some(("wt-old".to_owned(), Some("aiden/old-idea".to_owned())));
-        s.sync();
-    });
-    let chip = bar_button(&app, "aiden/old-idea, worktree").expect("the worktree chip");
-    app.h.click_node(&chip);
-    app.pump();
+    click_node(&mut app, "the worktree chip", |a| bar_button(a, "aiden/old-idea, worktree"));
     let older = radio_in(&app, "Work in", "aiden/old-idea").expect("the older worktree radio");
     assert!(checked(&app, &older));
     assert!(app.has_text_containing("Runs in the worktree for aiden/old-idea"));
@@ -336,14 +333,10 @@ fn this_checkout_from_an_existing_worktree_moves_the_draft_back_to_the_repositor
     seed_managed_worktree(&mut app, "wt-1", "aiden/fix", 5.0);
     app.h.update(|s, _| {
         aiden_feature_composer::ComposerHost::select_workspace(s, "wt-1");
-        // The fixture's worktree folder is not on disk; its branch is the worktree's own.
-        s.workspace_folder.cached_branch = Some(("wt-1".to_owned(), Some("aiden/fix".to_owned())));
         s.sync();
     });
     app.pump();
-    let chip = bar_button(&app, "aiden/fix, worktree").expect("the worktree chip");
-    app.h.click_node(&chip);
-    app.pump();
+    click_node(&mut app, "the worktree chip", |a| bar_button(a, "aiden/fix, worktree"));
     click_node(&mut app, "the This checkout radio", |a| radio_in(a, "Work in", "This checkout"));
     let repository = app.state().workspaces.iter().find(|w| !w.managed_worktree).map(|w| w.id.clone());
     assert_eq!(Some(draft(&app).chat.workspace_id.clone()), repository);

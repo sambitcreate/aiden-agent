@@ -454,17 +454,7 @@ impl CliWorkspaceRuntime {
     /// `admitWorkspace`: a copied chat is not saved into a workspace that is changing.
     pub(super) fn fork_admission(&self) -> Arc<dyn Fn(&str) -> WorkspaceAdmission + Send + Sync> {
         let mutations = Arc::clone(&self.host.mutations);
-        Arc::new(move |workspace_id| match mutations.admit(workspace_id) {
-            Ok(admission) => {
-                let admission = Arc::new(admission);
-                let held = Arc::clone(&admission);
-                WorkspaceAdmission {
-                    is_aborted: Box::new(move || held.aborted()),
-                    release: Box::new(move || admission.release()),
-                }
-            }
-            Err(_) => WorkspaceAdmission { is_aborted: Box::new(|| true), release: Box::new(|| {}) },
-        })
+        Arc::new(move |workspace_id| WorkspaceAdmission::at(&mutations, workspace_id))
     }
 
     pub(super) fn list_records(&self) -> Result<Vec<CliWorkspaceRecord>, String> {

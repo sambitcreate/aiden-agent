@@ -75,3 +75,20 @@ fn a_first_turn_replaces_the_seed_title_with_the_model_title() {
     assert_eq!(later_title_requests, 1, "only the first turn requests a title");
     assert_eq!(chat_title(&app, &chat_id).as_deref(), Some(MODEL_TITLE));
 }
+
+/// rust-only (`if (started) startTitle(...)`, chat-generation-start.ts:20-28): a first turn that is
+/// stopped while its connector is still being reached never began, so it asks no model for a title.
+#[test]
+fn a_first_turn_stopped_while_it_was_starting_asks_for_no_title() {
+    let mut app = AppHarness::launch(Options::default().with_workspace("Aiden E2E workspace").with_chat_titles());
+    app.finish_lm_studio_onboarding();
+    crate::mcp_turn::add_silent_server(&app);
+
+    app.send(PROMPT);
+    app.wait_until("the turn to be starting", |a| a.button("Stop generating").is_some());
+    let asked = |a: &AppHarness| a.provider.requests().iter().any(|request| request.url == "/v1/chat/completions");
+    assert!(!app.try_wait_until(500, &asked), "the turn waits for its connector");
+    app.click_button("Stop generating");
+    app.wait_until("the turn to end", |a| a.state().turns.live.is_empty() && a.button("Stop generating").is_none());
+    assert!(!app.try_wait_until(1_000, &asked), "nothing is asked for a turn that never began");
+}

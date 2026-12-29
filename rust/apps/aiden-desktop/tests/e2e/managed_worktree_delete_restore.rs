@@ -266,14 +266,12 @@ fn delete_and_restore_are_refused_while_the_worktree_is_being_changed_elsewhere(
 
     // The other change has taken the folder away: Restore must not check it out again under it.
     std::fs::remove_dir_all(&checkout).expect("the folder goes");
-    app.h.update(|s, _| {
-        let refused = aiden_desktop::worktree_delete::restore_deleted(s, &workspace_id).expect_err("refused");
-        assert_eq!(refused.message, CHANGING);
-    });
+    let worktrees = aiden_desktop::worktree_delete::ManagedWorktrees::of(app.state());
+    assert_eq!(worktrees.restore_deleted(&workspace_id).expect_err("refused").message, CHANGING);
     assert!(!checkout.exists());
     assert_eq!(managed_record(&app, &workspace_id), before);
 
     drop(held);
-    app.h.update(|s, _| drop(aiden_desktop::worktree_delete::restore_deleted(s, &workspace_id).expect("restored")));
+    worktrees.restore_deleted(&workspace_id).expect("restored");
     assert!(checkout.is_dir());
 }

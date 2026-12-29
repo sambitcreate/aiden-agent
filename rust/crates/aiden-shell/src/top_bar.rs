@@ -191,7 +191,8 @@ fn header_right_pad<H: ShellHost>(h: &H) -> f32 {
 const TOOL_BUTTON_ORDER: [TopBarToolTab; 4] =
     [TopBarToolTab::Review, TopBarToolTab::Browser, TopBarToolTab::Devices, TopBarToolTab::Files];
 
-fn tool_available(tools: &TopBarTools, tab: TopBarToolTab) -> bool {
+/// Whether the workspace has this tool: its header button shows, and its command runs.
+pub fn tool_available(tools: &TopBarTools, tab: TopBarToolTab) -> bool {
     if !tools.has_workspace {
         return false;
     }

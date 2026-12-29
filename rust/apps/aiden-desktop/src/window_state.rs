@@ -16,6 +16,8 @@
 //! `mainWindowState.save(window)` on quit). A fresh launch whose size never changes writes
 //! nothing until close, as the TS app does.
 
+pub mod zoom;
+
 use std::path::Path;
 
 use aiden_json::js_round;
@@ -66,6 +68,8 @@ pub struct WindowState {
     writes: u64,
     /// The last write error (logged; window geometry never blocks a close).
     pub last_error: Option<String>,
+    /// How large the window draws its contents.
+    pub zoom: crate::window_state::zoom::WindowZoom,
     /// 3-tier memory reclaim state machine (`W4-4`: Active 30 s / Maintenance 5 min / FullRest 10 s).
     pub reclaim: crate::memory_reclaim::MemoryReclaimMachine,
 }
@@ -73,12 +77,12 @@ pub struct WindowState {
 impl WindowState {
     /// Reads the profile's saved state and starts tracking at the launch size.
     #[must_use]
-    pub fn load(user_data: &Path, viewport: (f32, f32)) -> Self {
+    pub fn load(user_data: &Path, window_size: (f32, f32)) -> Self {
         let value = aiden_fs::read_regular_utf8_file(&user_data.join(MAIN_WINDOW_STATE_FILE))
             .ok()
             .and_then(|text| aiden_json::parse(&text).ok());
         let saved = normalize_main_window_state(value.as_ref());
-        let baseline = Observed::of(viewport, false);
+        let baseline = Observed::of(window_size, false);
         let normal = saved.bounds.map_or((baseline.width, baseline.height), |bounds| (bounds.width, bounds.height));
         Self {
             saved,
@@ -87,6 +91,7 @@ impl WindowState {
             pending: None,
             writes: 0,
             last_error: None,
+            zoom: crate::window_state::zoom::WindowZoom::load(user_data),
             reclaim: crate::memory_reclaim::MemoryReclaimMachine::new(),
         }
     }
@@ -129,6 +134,8 @@ impl WindowState {
     /// scheduled).
     fn observe(&mut self, observed: Observed, now: i64) -> bool {
         if observed == self.baseline {
+            // Back where the file has it: there is nothing left to save.
+            self.pending = None;
             return false;
         }
         match self.pending {
@@ -145,7 +152,7 @@ impl WindowState {
 
 /// The close hook: `mainWindowState.save(window)` runs right before the window goes.
 pub fn close(s: &mut App, tx: &mut Tx) {
-    let observed = Observed::of(s.viewport(), tx.window_maximized());
+    let observed = Observed::of(s.window_size(), tx.window_maximized());
     write_now(s, observed);
 }
 
@@ -176,7 +183,7 @@ fn write_now(s: &mut App, observed: Observed) {
 /// the 3-tier memory reclaim machine (`W4-4`) without triggering redraws.
 pub fn tick(s: &mut App, tx: &mut Tx, now: i64) {
     crate::memory_reclaim::poll(s, tx);
-    let observed = Observed::of(s.viewport(), tx.window_maximized());
+    let observed = Observed::of(s.window_size(), tx.window_maximized());
     s.window_state.observe(observed, now);
     let Some(pending) = s.window_state.pending else { return };
     if pending.due > now {
@@ -209,6 +216,7 @@ mod tests {
             pending: None,
             writes: 0,
             last_error: None,
+            zoom: crate::window_state::zoom::WindowZoom::default(),
             reclaim: crate::memory_reclaim::MemoryReclaimMachine::new(),
         };
         let captured = state.capture(Observed { width: 1_100, height: 700, maximized: false });
@@ -232,6 +240,7 @@ mod tests {
             pending: None,
             writes: 0,
             last_error: None,
+            zoom: crate::window_state::zoom::WindowZoom::default(),
             reclaim: crate::memory_reclaim::MemoryReclaimMachine::new(),
         };
         assert!(!state.observe(Observed { width: 1_280, height: 800, maximized: false }, 0));

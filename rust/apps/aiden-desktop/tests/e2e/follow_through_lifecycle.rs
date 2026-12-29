@@ -6,7 +6,7 @@ use std::process::{Command, Stdio};
 use aiden_chat_orchestration::goal::{GoalCause, GoalStatus};
 use aiden_chats::NewChat;
 use aiden_core::Clock;
-use aiden_desktop::worktree_delete;
+use aiden_desktop::worktree_delete::ManagedWorktrees;
 use aiden_e2e::{AppHarness, E2E_MODEL_ID, E2E_WORKSPACE_ID, LM_STUDIO_PROVIDER_ID, Options};
 use aiden_json::Value;
 
@@ -110,6 +110,17 @@ fn a_crashed_check_is_reaped_before_new_work_and_its_goal_comes_back_paused() {
     assert!(!alive(leftover_pid), "leftover child {leftover_pid} must be reaped when check finishes");
 }
 
+/// Git and the end of a worktree's checks take their time, so its service runs apart from the window.
+fn off_the_window<T: Send + 'static>(
+    app: &mut AppHarness,
+    work: impl FnOnce(ManagedWorktrees) -> T + Send + 'static,
+) -> T {
+    let worktrees = ManagedWorktrees::of(app.state());
+    let working = std::thread::spawn(move || work(worktrees));
+    app.wait_until("the worktree service", |_| working.is_finished());
+    working.join().expect("the worktree service answers")
+}
+
 /// ts: checks refuse a replaced worktree and drain before its original checkout is removed
 #[test]
 fn checks_refuse_a_replaced_worktree_and_drain_before_its_original_checkout_is_removed() {
@@ -122,15 +133,12 @@ fn checks_refuse_a_replaced_worktree_and_drain_before_its_original_checkout_is_r
     git(&["init", "-b", "main"]);
     git(&["-c", "user.name=E2E", "-c", "user.email=e2e@example.invalid", "commit", "--allow-empty", "-m", "fixture"]);
 
-    let mut wt_id = String::new();
-    let mut wt_folder = std::path::PathBuf::new();
-    app.h.update(|s, _| {
-        let created =
-            worktree_delete::create_managed_worktree(s, E2E_WORKSPACE_ID, "check-cleanup").expect("create worktree");
-        let text = |key: &str| created.get(key).and_then(Value::as_str).expect("saved worktree").to_owned();
-        wt_id = text("id");
-        wt_folder = text("folderPath").into();
+    let created = off_the_window(&mut app, |worktrees| {
+        worktrees.create(None, E2E_WORKSPACE_ID, "check-cleanup", None).expect("create worktree")
     });
+    let text = |key: &str| created.get(key).and_then(Value::as_str).expect("saved worktree").to_owned();
+    let (wt_id, wt_folder) = (text("id"), std::path::PathBuf::from(text("folderPath")));
+    app.h.update(|s, _| s.reload_workspaces());
     let chat_id = create_chat(&mut app, &wt_id, true);
 
     // Replace worktree folder with a plain directory.
@@ -163,11 +171,9 @@ fn checks_refuse_a_replaced_worktree_and_drain_before_its_original_checkout_is_r
     fs::write(wt_folder.join(".gitignore"), "keep.local\n").expect("write .gitignore");
     fs::write(wt_folder.join("keep.local"), "keep me").expect("write keep.local");
 
-    let mut del_err = None;
-    app.h.update(|s, _| {
-        del_err = worktree_delete::remove(s, &wt_id, false).err().map(|error| error.message);
-    });
-    let err = del_err.expect("delete should refuse due to ignored files");
+    let id = wt_id.clone();
+    let refused = off_the_window(&mut app, move |worktrees| worktrees.remove(None, &id, None));
+    let err = refused.expect_err("delete should refuse due to ignored files").message;
     assert!(err.to_ascii_lowercase().contains("ignored files"), "unexpected error: {err}");
     assert!(!alive(pid), "check process {pid} must be stopped before worktree removal refuses");
     let paused = app.state().goal_for(&chat_id).expect("goal present");
@@ -178,10 +184,10 @@ fn checks_refuse_a_replaced_worktree_and_drain_before_its_original_checkout_is_r
         paused.reason
     );
 
-    app.h.update(|s, _| {
-        worktree_delete::remove(s, &wt_id, true).expect("force delete worktree");
-    });
-    assert!(!alive(pid));
+    fs::remove_file(wt_folder.join("keep.local")).expect("the ignored file goes");
+    let removed = off_the_window(&mut app, move |worktrees| worktrees.remove(None, &wt_id, None));
+    removed.expect("delete worktree");
+    assert!(!wt_folder.exists() && !alive(pid));
 }
 
 /// ts: revoking folder access ends a restored pull request follow across relaunch

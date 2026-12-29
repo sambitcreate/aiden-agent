@@ -581,9 +581,13 @@ pub trait ChatProgressPort: Send + Sync {
     fn task_snapshot<'a>(&'a self, _device_id: &'a str, _chat_id: &'a str) -> BoxFut<'a, HostResult<Option<Value>>> {
         Box::pin(async { Ok(None) })
     }
-    /// `agentRoster(deviceId, chatId, turnId)`; `None` when the host cannot project agents.
-    fn agent_roster(&self, _device_id: &str, _chat_id: &str, _turn_id: Option<&str>) -> HostResult<Option<Value>> {
-        Ok(None)
+    /// `agentRoster(deviceId, chatId, turnId, options)`; `None` when the host cannot project agents.
+    fn agent_roster<'a>(
+        &'a self,
+        _asked: AgentRequest<'a>,
+        _turn_id: Option<&'a str>,
+    ) -> BoxFut<'a, HostResult<Option<Value>>> {
+        Box::pin(async { Ok(None) })
     }
     /// `openEvents(deviceId, chatId, after, granted, response)`: the frames to write.
     fn events(
@@ -606,53 +610,67 @@ pub trait ChatProgressPort: Send + Sync {
     ) -> BoxFut<'a, HostResult<Option<Box<dyn crate::chat_progress::ProgressCursor>>>> {
         Box::pin(async { Ok(None) })
     }
-    /// `interruptAgent(deviceId, chatId, agentId)`; `None` when not wired.
-    fn interrupt_agent(&self, _device_id: &str, _chat_id: &str, _agent_id: &str) -> HostResult<Option<Value>> {
-        Ok(None)
+    /// `supportsAgentInterrupt`: whether a stop reaches a run (`chat-agent-interrupt-v1`).
+    fn supports_agent_interrupt(&self) -> bool {
+        false
     }
-    /// `steerAgent(deviceId, chatId, agentId, instruction)`.
-    fn steer_agent(
-        &self,
-        _device_id: &str,
-        _chat_id: &str,
-        _agent_id: &str,
-        _instruction: &str,
-    ) -> HostResult<Option<Value>> {
-        Ok(None)
+    /// `interruptAgent(deviceId, chatId, agentId, options)`; `None` when not wired.
+    fn interrupt_agent<'a>(&'a self, _target: AgentRequest<'a>) -> BoxFut<'a, HostResult<Option<Value>>> {
+        Box::pin(async { Ok(None) })
     }
-    /// `retryAgent(deviceId, chatId, agentId)`.
-    fn retry_agent(&self, _device_id: &str, _chat_id: &str, _agent_id: &str) -> HostResult<Option<Value>> {
-        Ok(None)
+    /// `steerAgent(deviceId, chatId, agentId, instruction, options)`.
+    fn steer_agent<'a>(
+        &'a self,
+        _target: AgentRequest<'a>,
+        _instruction: &'a str,
+    ) -> BoxFut<'a, HostResult<Option<Value>>> {
+        Box::pin(async { Ok(None) })
     }
-    /// `detachAgent(deviceId, chatId, agentId)`.
-    fn detach_agent(&self, _device_id: &str, _chat_id: &str, _agent_id: &str) -> HostResult<Option<Value>> {
-        Ok(None)
+    /// `retryAgent(deviceId, chatId, agentId, options)`.
+    fn retry_agent<'a>(&'a self, _target: AgentRequest<'a>) -> BoxFut<'a, HostResult<Option<Value>>> {
+        Box::pin(async { Ok(None) })
     }
-    /// `discardAgentWorktree(deviceId, chatId, agentId, confirmed)`.
-    fn discard_agent_worktree(
-        &self,
-        _device_id: &str,
-        _chat_id: &str,
-        _agent_id: &str,
+    /// `detachAgent(deviceId, chatId, agentId, options)`.
+    fn detach_agent<'a>(&'a self, _target: AgentRequest<'a>) -> BoxFut<'a, HostResult<Option<Value>>> {
+        Box::pin(async { Ok(None) })
+    }
+    /// `discardAgentWorktree(deviceId, chatId, agentId, confirmed, options)`.
+    fn discard_agent_worktree<'a>(
+        &'a self,
+        _target: AgentRequest<'a>,
         _confirmed: bool,
-    ) -> HostResult<Option<Value>> {
-        Ok(None)
+    ) -> BoxFut<'a, HostResult<Option<Value>>> {
+        Box::pin(async { Ok(None) })
     }
-    /// `answerAgentQuestion(deviceId, chatId, agentId, questionId, reply)`.
-    fn answer_agent_question(
-        &self,
-        _device_id: &str,
-        _chat_id: &str,
-        _agent_id: &str,
-        _question_id: &str,
-        _reply: &Value,
-    ) -> HostResult<Option<Value>> {
-        Ok(None)
+    /// `answerAgentQuestion(deviceId, chatId, agentId, questionId, reply, options)`.
+    fn answer_agent_question<'a>(
+        &'a self,
+        _target: AgentRequest<'a>,
+        _question_id: &'a str,
+        _reply: &'a str,
+    ) -> BoxFut<'a, HostResult<Option<Value>>> {
+        Box::pin(async { Ok(None) })
     }
-    /// `resumeWorkflow(deviceId, chatId, workflowId)`.
-    fn resume_workflow(&self, _device_id: &str, _chat_id: &str, _workflow_id: &str) -> HostResult<Option<Value>> {
-        Ok(None)
+    /// `resumeWorkflow(deviceId, chatId, workflowId, options)`; the target's agent id is unused.
+    fn resume_workflow<'a>(
+        &'a self,
+        _asked: AgentRequest<'a>,
+        _workflow_id: &'a str,
+    ) -> BoxFut<'a, HostResult<Option<Value>>> {
+        Box::pin(async { Ok(None) })
     }
+}
+
+/// Who asks about a delegated agent, and which one. The grants decide which revision's fields
+/// (worktrees, background runs, questions, usage, workflows...) the reply may carry
+/// (`agentRosterOptions(device, dependencies)`).
+#[derive(Clone, Copy)]
+pub struct AgentRequest<'a> {
+    pub device_id: &'a str,
+    pub chat_id: &'a str,
+    /// Empty where the route names no agent (the roster and a workflow's resume).
+    pub agent_id: &'a str,
+    pub grants: &'a [aiden_remote_proto::Capability],
 }
 
 /// Host run streams and controls (`/runs/*`, `/chats/{id}/runs/current/events`), contract

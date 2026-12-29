@@ -56,7 +56,7 @@ fn get(port: u32, path: &str, credential: &str) -> (u16, Value) {
 }
 
 /// An authenticated JSON POST with an idempotency key.
-fn post(port: u32, path: &str, credential: &str, key: &str, body: &Value) -> (u16, Value) {
+pub(super) fn post(port: u32, path: &str, credential: &str, key: &str, body: &Value) -> (u16, Value) {
     let (status, text) = request(
         &format!("https://127.0.0.1:{port}{API}{path}"),
         "POST",
@@ -294,7 +294,8 @@ fn a_phone_question_answered_on_the_phone_first_keeps_the_phones_answer() {
             answers: vec![AskUserQuestionAnswer::Option { question_index: 0, answer: "JSON".to_owned() }],
         };
         // The host scope is the chat the window shows (`respondQuestionFromHost(chatId, …)`).
-        settled = s.services.extensions.respond_remote_question_from_host(&chat_id, &window_answer);
+        let answer = aiden_desktop::turns::extensions::response_value(&window_answer);
+        settled = s.services.remote.respond_question_from_host(&chat_id, &window_answer.prompt_id, &answer);
     });
     assert!(!settled, "the question was already answered on the phone");
 

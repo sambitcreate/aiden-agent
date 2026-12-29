@@ -6,6 +6,7 @@
 use aiden_core::Clock as _;
 use aiden_e2e::{AppHarness, Options};
 use aiden_feature_scheduled::{ScheduledSettingsHost, ScheduledViewHost};
+use aiden_worktrees::git_remover::remove_directory;
 
 use crate::terminal::hosting::{app_executable, is_running, open_terminal, show_workspace};
 
@@ -49,7 +50,7 @@ fn storage_snap(app: &mut AppHarness, name: &str) {
 }
 
 /// Settings → Storage, once its first measurement has landed (no scan before the page opens).
-fn open_storage(app: &mut AppHarness) {
+pub(crate) fn open_storage(app: &mut AppHarness) {
     assert!(!app.state().storage_measured(), "nothing is measured before Storage opens");
     app.wait_for_toasts_to_clear();
     crate::open_settings_section(app, aiden_settings_core::SettingsSection::Storage);
@@ -72,7 +73,11 @@ fn git(cwd: &std::path::Path, args: &[&str]) -> String {
 /// A worktree Aiden made on branch `aiden/<name>`, saved as a workspace the way New worktree saves
 /// one. Clean-up deletes it through the worktree service (`storage-usage-main.ts:88`), which refuses a
 /// folder without Aiden's own marks (`git.ts`, "no verifiable Aiden ownership marker").
-fn seed_managed_worktree(app: &mut AppHarness, repo: &std::path::Path, name: &str) -> (String, std::path::PathBuf) {
+pub(crate) fn seed_managed_worktree(
+    app: &mut AppHarness,
+    repo: &std::path::Path,
+    name: &str,
+) -> (String, std::path::PathBuf) {
     let root = app.paths().user_data.join("worktrees");
     std::fs::create_dir_all(&root).expect("create worktrees root");
     let branch = format!("aiden/{name}");
@@ -117,7 +122,7 @@ fn chat_ids(app: &AppHarness) -> Vec<String> {
 }
 
 /// A repository pushed to a remote, so a clean worktree has nothing unpushed.
-fn pushed_repository(app: &AppHarness) -> std::path::PathBuf {
+pub(crate) fn pushed_repository(app: &AppHarness) -> std::path::PathBuf {
     let root = app.root().join("storage-git");
     let (remote, repo) = (root.join("remote.git"), root.join("repo"));
     std::fs::create_dir_all(&repo).expect("create repo");
@@ -161,11 +166,65 @@ fn storage_keeps_every_worktree_while_terminals_may_still_arrive() {
     let repo = pushed_repository(&app);
     seed_managed_worktree(&mut app, &repo, "maybe-in-use");
     let sockets = tempfile::Builder::new().prefix("aiden").tempdir_in("/tmp").expect("tempdir");
-    let mut app = app.relaunch_with(|profile| leave_a_silent_helper(&profile.paths.user_data, sockets.path()));
+    let mut helper = None;
+    let mut app = app.relaunch_with(|profile| {
+        helper = Some(leave_a_silent_helper(&profile.paths.user_data, sockets.path()));
+    });
     app.h.update(|s, _| s.reload_workspaces());
     open_storage(&mut app);
     app.wait_until("the reason it is kept", |a| a.has_text_containing("A terminal is open in it"));
     assert!(app.button("Remove maybe-in-use").is_none(), "it cannot be removed");
+    let mut helper = helper.expect("the helper");
+    drop(helper.stdin.take());
+    helper.wait().expect("the helper ends");
+}
+
+/// Aiden's own Git, with `remove` in place of what takes a worktree's folder away.
+fn remove_directories_with(
+    app: &mut AppHarness,
+    remove: impl Fn(&aiden_git::managed::RemovalRequest<'_>) -> Result<(), aiden_git::managed::ManagedRemoverError>
+    + Send
+    + Sync
+    + 'static,
+) {
+    app.h.update(|s, _| {
+        let git = aiden_desktop::workspace_folder::git_service_from_env(&s.env);
+        s.services.git = std::sync::Arc::new(git.with_worktree_directory_remover(std::sync::Arc::new(remove)));
+    });
+}
+
+/// rust-only: a large worktree takes its time to go. In main the window is another process
+/// (`storage-usage-main.ts:88`), so the person goes on meanwhile.
+#[test]
+fn the_window_goes_on_while_storage_removes_a_worktree() {
+    let mut app = AppHarness::launch(Options::default().with_workspace("Website"));
+    app.finish_lm_studio_onboarding();
+    let repo = pushed_repository(&app);
+    let (id, folder) = seed_managed_worktree(&mut app, &repo, "large");
+    app.h.update(|s, _| s.reload_workspaces());
+    app.clock.advance(20 * 24 * 60 * 60 * 1_000);
+    open_storage(&mut app);
+    app.wait_until("the idle worktree", |a| a.button("Remove large").is_some());
+    app.click_button("Remove large");
+    app.wait_until("the review", |a| a.starting_with("button", "Remove 1 \u{b7} ").is_some());
+    // Git sets the folder aside before its files go, then its own record of the worktree.
+    let set_aside = std::sync::Arc::new(std::sync::OnceLock::new());
+    let (go_on, held) = std::sync::mpsc::channel::<()>();
+    let (began, held) = (std::sync::Arc::clone(&set_aside), std::sync::Mutex::new(held));
+    remove_directories_with(&mut app, move |request| {
+        began.get_or_init(|| request.path.to_path_buf());
+        // A window that waits for this fails its test instead of hanging it.
+        held.lock().expect("the gate").recv_timeout(std::time::Duration::from_secs(20)).ok();
+        remove_directory(request)
+    });
+    app.click_starting("button", "Remove 1 \u{b7} ");
+    app.wait_until("the removal", |_| set_aside.get().is_some());
+    app.wait_until("the window says so", |a| a.has_text("Removing\u{2026}"));
+    let known = |app: &AppHarness| app.state().services.stores.get_workspace(&id).expect("workspaces").is_some();
+    let files = set_aside.get().expect("the folder that goes");
+    assert!(known(&app) && files.exists(), "it is still being removed while the window draws");
+    drop(go_on);
+    app.wait_until("the worktree to go", |app| !known(app) && !folder.exists() && !files.exists());
 }
 
 /// rust-only: a clean-up that stops half-way (a quit, a crash, a stuck disk) is finished at the next
@@ -187,16 +246,15 @@ fn a_storage_removal_stopped_half_way_is_finished_at_the_next_launch() {
     app.wait_until("the idle worktree", |a| a.button("Remove stopped").is_some());
     app.click_button("Remove stopped");
     app.wait_until("the review", |a| a.starting_with("button", "Remove 1 \u{b7} ").is_some());
-    with_pauses(
-        |pause, entry| match (pause, entry) {
+    remove_directories_with(&mut app, |request| {
+        let stop_after_the_first = |pause: &str, entry: &str| match (pause, entry) {
             ("AIDEN_REMOVER_TEST_PAUSE_AFTER_UNLINK", "README.md") => PauseAction::Kill,
             _ => PauseAction::Continue,
-        },
-        || {
-            app.click_starting("button", "Remove 1 \u{b7} ");
-            app.wait_until("the outcome", |a| a.has_text_containing("It remains quarantined for retry."));
-        },
-    );
+        };
+        with_pauses(stop_after_the_first, || remove_directory(request))
+    });
+    app.click_starting("button", "Remove 1 \u{b7} ");
+    app.wait_until("the outcome", |a| a.has_text_containing("It remains quarantined for retry."));
     let known = |app: &AppHarness| app.state().services.stores.get_workspace(&id).expect("workspaces").is_some();
     assert!(known(&app), "the worktree is still known, so the deletion can be finished");
     let left = || -> Vec<String> {
@@ -210,8 +268,9 @@ fn a_storage_removal_stopped_half_way_is_finished_at_the_next_launch() {
     assert_eq!(left(), Vec::<String>::new());
 }
 
-/// What an app leaves when it restarts for an update, with a helper that does not answer.
-fn leave_a_silent_helper(user_data: &std::path::Path, sockets: &std::path::Path) {
+/// What an app leaves when it restarts for an update, with a helper that runs but does not answer.
+/// It ends with its stdin.
+fn leave_a_silent_helper(user_data: &std::path::Path, sockets: &std::path::Path) -> std::process::Child {
     use aiden_terminal::helper::protocol::{IMPLEMENTATION, PROTOCOL_VERSION, REVISION};
     use std::os::unix::fs::PermissionsExt as _;
     let private = |path: &std::path::Path, mode| {
@@ -223,8 +282,11 @@ fn leave_a_silent_helper(user_data: &std::path::Path, sockets: &std::path::Path)
     [root.as_path(), &folder, sockets].into_iter().for_each(|path| private(path, 0o700));
     let socket = sockets.join("pty.sock");
     drop(std::os::unix::net::UnixListener::bind(&socket).expect("socket"));
+    let mut helper = std::process::Command::new("/bin/sh");
+    helper.args(["-c", "read _", "aiden-pty", "--runtime-dir"]).arg(&folder).stdin(std::process::Stdio::piped());
+    let helper = aiden_core::spawn_lock::spawn(&mut helper).expect("the helper");
     let registration = serde_json::json!({
-        "instance_id": "i", "pid": 1, "protocol": PROTOCOL_VERSION, "socket": socket, "token": "t",
+        "instance_id": "i", "pid": helper.id(), "protocol": PROTOCOL_VERSION, "socket": socket, "token": "t",
         "features": [], "implementation": IMPLEMENTATION, "revision": REVISION,
     });
     let handoff = serde_json::json!({
@@ -236,6 +298,7 @@ fn leave_a_silent_helper(user_data: &std::path::Path, sockets: &std::path::Path)
         private(&path, 0o600);
     }
     private(&socket, 0o600);
+    helper
 }
 
 #[test]

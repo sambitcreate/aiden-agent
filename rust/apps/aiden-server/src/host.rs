@@ -19,8 +19,8 @@ use aiden_remote_host::chat_progress_authorize::{
     ReleaseAuthorization,
 };
 use aiden_remote_host::host_runs::{
-    AskOutcome, HostRunControls, HostRunOptions, HostRunRegistry as RemoteRunRegistry, HostRunService,
-    HostRunServiceOptions, RunInputMode,
+    HostRunControls, HostRunOptions, HostRunRegistry as RemoteRunRegistry, HostRunService, HostRunServiceOptions,
+    RunInputMode,
 };
 use aiden_remote_host::pairing::{PairingDependencies, PairingService, PairingTransport};
 use aiden_remote_host::ports::HostRunsPort;
@@ -319,7 +319,7 @@ impl Host {
             PairingDependencies { now: now.clone(), random: Arc::clone(&options.random) },
             {
                 let name = document.display_name.clone();
-                aiden_remote_server::devices::pairing_hooks(
+                let mut hooks = aiden_remote_server::devices::pairing_hooks(
                     aiden_remote_server::devices::HostSupport {
                         stream_replay: true,
                         bots: false,
@@ -328,7 +328,12 @@ impl Host {
                         questions: true,
                     },
                     Arc::new(move || name.clone()),
-                )
+                );
+                // As `extensions.progress` below: the task list and the roster are always served.
+                let offered = Arc::clone(&hooks.progress_capability_supported);
+                hooks.progress_capability_supported =
+                    Arc::new(move |grant| offered(grant) || matches!(grant.as_str(), "tasks:read" | "agents:read"));
+                hooks
             },
         ));
 
@@ -374,6 +379,7 @@ impl Host {
         let turns = Arc::new(Turns::new(book.clone(), sessions.clone(), Arc::clone(&folders), workspaces.clone()));
         // `ask_user_question` over the Remote stream and the remote turn's tool refusal.
         let server_extensions = crate::extensions::ServerExtensions::new();
+        server_extensions.set_run_records(run_records.clone());
         turns.set_extensions(server_extensions.clone());
         let limits = Limits::open(&options.user_data, stores.clone(), clock.clone(), ids.clone());
         let runtime = PiRuntime::new(clock.clone(), providers.clone());
@@ -575,15 +581,9 @@ impl Host {
                     )
                 },
                 answer: {
-                    let extensions = Arc::clone(&server_extensions);
-                    let turns = Arc::clone(&turns);
-                    Arc::new(move |run_id: &str, _chat_id: &str, prompt_id: &str, response: &aiden_json::Value| {
-                        let owner = turns.owner_document_for_run(run_id);
-                        if extensions.respond_question_value(prompt_id, response, &owner) {
-                            AskOutcome::Answered
-                        } else {
-                            AskOutcome::Rejected
-                        }
+                    let (extensions, streams) = (Arc::clone(&server_extensions), streams.clone());
+                    Arc::new(move |_run_id: &str, chat_id: &str, prompt_id: &str, response: &aiden_json::Value| {
+                        extensions.answer_as_host(&streams, chat_id, prompt_id, response)
                     })
                 },
                 admit_input: {
@@ -764,6 +764,13 @@ impl Host {
         // Arm the snooze wake timer: a chat snoozed before the app closed clears on start, and
         // later snoozes wake on their own (main/services/chat-triage.ts start()).
         drop(triage.start());
+        // A phone's steer or follow-up is the person writing in the chat, so it ends a snooze.
+        if let Some(service) = turns.service() {
+            let triage = Arc::clone(&triage);
+            drop(service.with_on_person_wrote(Arc::new(move |chat_id| {
+                triage.wake(chat_id).map(drop).map_err(|error| error.to_string())
+            })));
+        }
         // A snoozed chat wakes early when one of its phone runs fails
         // (main/services/chat-triage-main.ts `wakeTriageOnAttention(hostRunRegistry, chatTriage)`).
         let triage_wake = aiden_chats::triage::wake_triage_on_attention(
@@ -883,7 +890,7 @@ impl Host {
         });
         // Host runs (`/runs/*`) and the progress channel are served by every `aiden serve` host.
         extensions.host_runs = Some(Arc::clone(&run_service) as Arc<dyn HostRunsPort>);
-        extensions.progress = vec![aiden_remote_proto::Capability::TasksRead];
+        extensions.progress = aiden_remote_server::progress_events_sse::served_progress(&progress_service);
         extensions.progress_port = Some(Arc::new(aiden_remote_server::progress_events_sse::ServiceProgressPort {
             service: Arc::clone(&progress_service),
         }));

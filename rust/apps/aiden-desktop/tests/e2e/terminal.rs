@@ -18,6 +18,14 @@ use aiden_keymap::overrides::KeybindingMutation;
 
 pub(crate) mod hosting;
 
+/// `closeForWorkspaceAndWait(id)`, as a worktree's removal asks the window for it.
+pub(crate) fn close_workspace_and_wait(app: &mut AppHarness, workspace_id: &str) -> Result<(), String> {
+    aiden_terminal::pty::close_from_elsewhere(|| {
+        app.pump();
+        Ok(app.with_app(|s| s.terminal.close_workspace_to_wait(workspace_id)))
+    })
+}
+
 pub(crate) fn terminal_output_text(app: &AppHarness) -> String {
     app.h
         .elements()
@@ -344,4 +352,23 @@ fn terminal_find_marks_resize_handle_persistence_and_history_replay_work_end_to_
     // The history log and the drawer height stay on the desktop write allowlist (plan 4.7).
     let paths = app.paths().clone();
     crate::desktop_flows::assert_profile_within_allowlist(&paths, &[]);
+}
+
+/// rust-only (main #1159 `foregroundTimer pauses when no owner window is active`): nobody reads a
+/// background window's tabs, so they catch up as it becomes the active one.
+#[test]
+fn a_program_shows_in_its_tab_once_the_window_is_the_active_one() {
+    let mut app = AppHarness::launch(Options::default().with_workspace("Aiden E2E workspace"));
+    app.finish_lm_studio_onboarding();
+    app.click_key(TERMINAL_TOGGLE_KEY);
+    app.wait_until("the shell's prompt", shell_waits_for_input);
+    let program = |app: &AppHarness| app.state().terminal.panes[0].foreground_command();
+    app.h.rt.window_focus(false);
+    app.pump();
+    app.type_text("sleep 60");
+    app.press("Enter");
+    let three_readings = 3 * aiden_terminal::FOREGROUND_POLL_MS + 500;
+    assert!(!app.try_wait_until(three_readings, &|app| program(app).is_some()), "the tab is not read");
+    app.h.rt.window_focus(true);
+    app.wait_until("the tab's program", |app| program(app).as_deref() == Some("sleep"));
 }

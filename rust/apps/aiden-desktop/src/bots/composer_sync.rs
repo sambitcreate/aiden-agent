@@ -33,7 +33,7 @@ pub struct BotComposerHistory {
 }
 
 /// The Bot chat on screen, if its composer is a live one.
-fn open_box(app: &App) -> Option<DesktopBotsRoute> {
+pub(crate) fn open_box(app: &App) -> Option<DesktopBotsRoute> {
     let route = parse_bots_route(&app.route().path())?;
     let shown = match &route {
         DesktopBotsRoute::Bot { bot_id } => app.bots_ui.chat_pane.bot_id == *bot_id,

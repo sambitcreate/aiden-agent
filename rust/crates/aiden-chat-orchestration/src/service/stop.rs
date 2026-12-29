@@ -53,6 +53,9 @@ impl Live {
         let mut cancellation = lock(&self.cancellation);
         let first = cancellation.is_none();
         cancellation.get_or_insert(origin);
+        drop(cancellation);
+        // Hooks, screening and discovery the turn runs outside its harness end with it.
+        self.signal.cancel();
         first
     }
 
@@ -94,9 +97,15 @@ impl GenerationService {
         let owner_filter = origin.is_user_stop().then_some(owner.id.as_str());
         match self.stop_starting(stream_id, owner, origin) {
             StartingStop::Unknown => {}
-            StartingStop::NotOwner | StartingStop::Stopped => return,
+            StartingStop::NotOwner => return,
+            StartingStop::Stopped(chat_id, first) => {
+                if first && origin.is_user_stop() {
+                    self.person_stopped(&chat_id);
+                }
+                return;
+            }
         }
-        let harness = {
+        let (harness, stopped_chat) = {
             let live = lock(&self.0.live);
             let Some(entry) = live.get(stream_id) else {
                 drop(live);
@@ -110,13 +119,18 @@ impl GenerationService {
                 return;
             }
             // Only the Stop that ended the run may take its prompt back.
-            if entry.stop(resolved_origin) {
+            let first = entry.stop(resolved_origin);
+            if first {
                 let asked =
                     origin == CancelOrigin::UserStopTakeBack && entry.owner.kind == GenerationOwnerKind::Renderer;
                 entry.take_back.ask(asked);
             }
-            entry.harness.clone()
+            (entry.harness.clone(), (first && origin.is_user_stop()).then(|| entry.chat_id.clone()))
         };
+        // Before the run ends: what its helpers report on the way out must not wake the chat.
+        if let Some(chat_id) = stopped_chat {
+            self.person_stopped(&chat_id);
+        }
         if let Some(owed) = lock(&self.0.owed_turns).clone() {
             owed.stop(stream_id, resolved_origin, owner_filter);
         }

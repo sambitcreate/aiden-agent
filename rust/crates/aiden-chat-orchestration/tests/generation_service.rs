@@ -50,6 +50,8 @@ use tokio::sync::{Notify, mpsc, oneshot};
 mod quit_waits;
 #[path = "generation_service/saved_compaction.rs"]
 mod saved_compaction;
+#[path = "generation_service/stopped_starts.rs"]
+mod stopped_starts;
 #[path = "generation_service/stopping.rs"]
 mod stopping;
 
