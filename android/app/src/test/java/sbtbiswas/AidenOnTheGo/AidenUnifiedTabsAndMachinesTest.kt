@@ -23,8 +23,6 @@ import sbtbiswas.AidenOnTheGo.features.shell.AidenMachineEditDraft
 import sbtbiswas.AidenOnTheGo.features.shell.AidenMachineFactKind
 import sbtbiswas.AidenOnTheGo.features.shell.AidenMachineLabel
 import sbtbiswas.AidenOnTheGo.features.shell.AidenMachineLook
-import sbtbiswas.AidenOnTheGo.features.shell.AidenMachinePreferences
-import sbtbiswas.AidenOnTheGo.features.shell.AidenMachinePreferencesStore
 import sbtbiswas.AidenOnTheGo.features.shell.AidenMachineRoster
 import sbtbiswas.AidenOnTheGo.features.shell.AidenMachineStatus
 import sbtbiswas.AidenOnTheGo.features.shell.AidenUnifiedBotMachine
@@ -56,10 +54,12 @@ import sbtbiswas.AidenOnTheGo.models.AidenChatRowState
 import sbtbiswas.AidenOnTheGo.models.AidenChatSummary
 import sbtbiswas.AidenOnTheGo.models.AidenChatSummaryActivity
 import sbtbiswas.AidenOnTheGo.models.AidenInstallation
+import sbtbiswas.AidenOnTheGo.models.AidenMachinePreferencesStore
 import sbtbiswas.AidenOnTheGo.models.AidenWorkspace
 import sbtbiswas.AidenOnTheGo.models.AidenWorkspaceGitSummary
 import sbtbiswas.AidenOnTheGo.models.AidenWorkspacePermission
 import sbtbiswas.AidenOnTheGo.protocol.AidenRemoteCapability
+import kotlinx.coroutines.runBlocking
 import java.time.Instant
 
 class AidenUnifiedTabsAndMachinesTest {
@@ -195,48 +195,59 @@ class AidenUnifiedTabsAndMachinesTest {
     )
 
     @Test
-    fun machinePreferencesAssignsLeastWornFinishAndPersists() {
+    fun machinePreferencesAssignsLeastWornFinishAndPersists() = runBlocking {
         val dir = tempFolder.newFolder("machine-preferences")
         val store = AidenMachinePreferencesStore(dir)
-        assertNull(store.saved("mac-a"))
+        try {
+            store.awaitLoaded()
+            assertNull(store.saved("mac-a"))
 
-        val first = store.preferencesFor("mac-a")
-        assertEquals(AidenMachineFinish.BLUE, first.finish)
-        assertEquals(AidenMachineKind.IMAC, first.kind)
-        assertFalse(first.isHidden)
+            val first = store.preferences("mac-a")
+            assertEquals(AidenMachineFinish.BLUE, first.finish)
+            assertEquals(AidenMachineKind.IMAC, first.kind)
+            assertFalse(first.isHidden)
 
-        val second = store.preferencesFor("mac-b")
-        assertEquals(AidenMachineFinish.ORANGE, second.finish)
-        val third = store.preferencesFor("mac-c")
-        assertEquals(AidenMachineFinish.GREEN, third.finish)
+            val second = store.preferences("mac-b")
+            assertEquals(AidenMachineFinish.ORANGE, second.finish)
+            val third = store.preferences("mac-c")
+            assertEquals(AidenMachineFinish.GREEN, third.finish)
 
-        store.update("mac-b") {
-            it.copy(
-                nameOverride = "Studio Mac",
-                kind = AidenMachineKind.MACBOOK,
-                finish = AidenMachineFinish.PINK,
-                isHidden = true
-            )
+            store.update("mac-b") {
+                it.copy(
+                    nameOverride = "Studio Mac",
+                    kind = AidenMachineKind.MACBOOK,
+                    finish = AidenMachineFinish.PINK,
+                    isHidden = true
+                )
+            }
+            store.flush()
+
+            val reloaded = AidenMachinePreferencesStore(dir)
+            try {
+                reloaded.awaitLoaded()
+                assertEquals(store.saved("mac-a"), reloaded.saved("mac-a"))
+                val savedB = reloaded.saved("mac-b")
+                assertNotNull(savedB)
+                assertEquals("Studio Mac", savedB?.nameOverride)
+                assertEquals(AidenMachineKind.MACBOOK, savedB?.kind)
+                assertEquals(AidenMachineFinish.PINK, savedB?.finish)
+                assertTrue(savedB?.isHidden == true)
+
+                // Blue, green and pink are worn once; orange is the least worn.
+                assertEquals(AidenMachineFinish.ORANGE, reloaded.preferences("mac-d").finish)
+                reloaded.remove("mac-b")
+                assertNull(reloaded.saved("mac-b"))
+                assertEquals("Studio Mac", store.saved("mac-b")?.nameOverride)
+            } finally {
+                reloaded.close()
+            }
+        } finally {
+            store.close()
         }
-
-        val reloaded = AidenMachinePreferencesStore(dir)
-        assertEquals(store.saved("mac-a"), reloaded.saved("mac-a"))
-        val savedB = reloaded.saved("mac-b")
-        assertNotNull(savedB)
-        assertEquals("Studio Mac", savedB?.nameOverride)
-        assertEquals(AidenMachineKind.MACBOOK, savedB?.kind)
-        assertEquals(AidenMachineFinish.PINK, savedB?.finish)
-        assertTrue(savedB?.isHidden == true)
-
-        // Blue, green and pink are worn once; orange is the least worn.
-        assertEquals(AidenMachineFinish.ORANGE, reloaded.preferencesFor("mac-d").finish)
-        reloaded.purge("mac-b")
-        assertNull(reloaded.saved("mac-b"))
-        assertEquals("Studio Mac", store.saved("mac-b")?.nameOverride)
     }
 
     @Test
-    fun machineRowsResolveIdentityStatusesTransportAndRoster() {
+    fun machineRowsResolveIdentityStatusesTransportAndRoster() = runBlocking {
         val macA = installation(
             instanceId = "abcd1234-aaaa",
             name = "Studio Mac",
@@ -248,65 +259,70 @@ class AidenUnifiedTabsAndMachinesTest {
             name = "Studio Mac",
             endpoint = "https://studio.local:7443"
         )
-        val store = AidenMachinePreferencesStore(null)
-        store.preferencesFor(macA.instanceId)
-        store.preferencesFor(macB.instanceId)
+        val store = AidenMachinePreferencesStore(tempFolder.newFolder("machine-rows"))
+        try {
+            store.awaitLoaded()
+            store.preferences(macA.instanceId)
+            store.preferences(macB.instanceId)
 
-        val connections = listOf(
-            AidenMachineConnectionInfo(macA, AidenMachineStatus.ONLINE, workspaceCount = 3),
-            AidenMachineConnectionInfo(macB, AidenMachineStatus.OFFLINE, workspaceCount = 1)
-        )
-        val rows = aidenMachineRows(connections, store.preferences.value, activeInstanceId = macA.instanceId)
+            val connections = listOf(
+                AidenMachineConnectionInfo(macA, AidenMachineStatus.ONLINE, workspaceCount = 3),
+                AidenMachineConnectionInfo(macB, AidenMachineStatus.OFFLINE, workspaceCount = 1)
+            )
+            val rows = aidenMachineRows(connections, store.snapshot.value.machines, activeInstanceId = macA.instanceId)
 
-        assertEquals(2, rows.size)
-        assertEquals("Studio Mac", rows[0].name)
-        assertEquals("aaaa", rows[0].identitySuffix)
-        assertEquals("bbbb", rows[1].identitySuffix)
-        assertTrue(rows[0].isSelected)
-        assertFalse(rows[1].isSelected)
-        assertEquals(AidenEndpointType.TAILSCALE, rows[0].transport)
-        assertEquals(AidenEndpointType.LOCAL_NETWORK, rows[1].transport)
-        assertFalse(rows[0].offersReconnectNow)
-        assertTrue(rows[1].offersReconnectNow)
-        assertTrue(rows[1].canReconnect)
-        assertEquals(AidenMachineStatus.OFFLINE, rows[1].status)
-        assertEquals(AidenMachineStatus.ONLINE, rows[0].status)
+            assertEquals(2, rows.size)
+            assertEquals("Studio Mac", rows[0].name)
+            assertEquals("aaaa", rows[0].identitySuffix)
+            assertEquals("bbbb", rows[1].identitySuffix)
+            assertTrue(rows[0].isSelected)
+            assertFalse(rows[1].isSelected)
+            assertEquals(AidenEndpointType.TAILSCALE, rows[0].transport)
+            assertEquals(AidenEndpointType.LOCAL_NETWORK, rows[1].transport)
+            assertFalse(rows[0].offersReconnectNow)
+            assertTrue(rows[1].offersReconnectNow)
+            assertTrue(rows[1].canReconnect)
+            assertEquals(AidenMachineStatus.OFFLINE, rows[1].status)
+            assertEquals(AidenMachineStatus.ONLINE, rows[0].status)
 
-        val roster = AidenMachineRoster.from(rows)
-        assertTrue(roster.showsTabStrip)
-        assertEquals(2, roster.tabMachines.size)
-        assertEquals(2, roster.visible.size)
-        assertEquals("Studio Mac (aaaa)", roster.labels.getValue(macA.instanceId).name)
-        assertEquals(setOf(macB.instanceId), roster.offlineIds)
-        assertEquals(1, roster.online)
-        assertEquals(2, roster.total)
+            val roster = AidenMachineRoster.from(rows)
+            assertTrue(roster.showsTabStrip)
+            assertEquals(2, roster.tabMachines.size)
+            assertEquals(2, roster.visible.size)
+            assertEquals("Studio Mac (aaaa)", roster.labels.getValue(macA.instanceId).name)
+            assertEquals(setOf(macB.instanceId), roster.offlineIds)
+            assertEquals(1, roster.online)
+            assertEquals(2, roster.total)
 
-        store.setHidden(macB.instanceId, true)
-        val hiddenRows = aidenMachineRows(connections, store.preferences.value, macA.instanceId)
-        val hiddenRoster = AidenMachineRoster.from(hiddenRows)
-        assertTrue(hiddenRows[1].isHidden)
-        assertEquals(1, hiddenRoster.visible.size)
-        assertEquals(2, hiddenRoster.tabMachines.size)
+            store.update(macB.instanceId) { it.copy(isHidden = true) }
+            val hiddenRows = aidenMachineRows(connections, store.snapshot.value.machines, macA.instanceId)
+            val hiddenRoster = AidenMachineRoster.from(hiddenRows)
+            assertTrue(hiddenRows[1].isHidden)
+            assertEquals(1, hiddenRoster.visible.size)
+            assertEquals(2, hiddenRoster.tabMachines.size)
 
-        val facts = AidenMachineDetailFacts.facts(
-            row = rows[0].copy(appVersion = "0.74.1"),
-            openChats = 4,
-            transportLabel = "Tailscale",
-            lastSeenLabel = "Now"
-        )
-        assertEquals(
-            listOf(
-                AidenMachineFactKind.CONNECTION,
-                AidenMachineFactKind.WORKSPACES,
-                AidenMachineFactKind.OPEN_CHATS,
-                AidenMachineFactKind.LAST_SEEN,
-                AidenMachineFactKind.VERSION
-            ),
-            facts.map { it.kind }
-        )
-        assertEquals(listOf("Tailscale", "3", "4", "Now", "0.74.1"), facts.map { it.value })
-        assertEquals("2h", aidenLastConnectionAgo(now.minusSeconds(2 * 3600), now))
-        assertNull(aidenLastConnectionAgo(null, now))
+            val facts = AidenMachineDetailFacts.facts(
+                row = rows[0].copy(appVersion = "0.74.1"),
+                openChats = 4,
+                transportLabel = "Tailscale",
+                lastSeenLabel = "Now"
+            )
+            assertEquals(
+                listOf(
+                    AidenMachineFactKind.CONNECTION,
+                    AidenMachineFactKind.WORKSPACES,
+                    AidenMachineFactKind.OPEN_CHATS,
+                    AidenMachineFactKind.LAST_SEEN,
+                    AidenMachineFactKind.VERSION
+                ),
+                facts.map { it.kind }
+            )
+            assertEquals(listOf("Tailscale", "3", "4", "Now", "0.74.1"), facts.map { it.value })
+            assertEquals("2h", aidenLastConnectionAgo(now.minusSeconds(2 * 3600), now))
+            assertNull(aidenLastConnectionAgo(null, now))
+        } finally {
+            store.close()
+        }
     }
 
     @Test

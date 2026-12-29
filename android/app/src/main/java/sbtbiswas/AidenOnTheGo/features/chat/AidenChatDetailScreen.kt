@@ -78,7 +78,6 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import sbtbiswas.AidenOnTheGo.features.remote.AidenAttachmentPreparation
-import sbtbiswas.AidenOnTheGo.features.bots.AidenBotChatTopBar
 import sbtbiswas.AidenOnTheGo.features.bots.AidenBotDeleteDialog
 import sbtbiswas.AidenOnTheGo.features.bots.AidenBotDeleter
 import sbtbiswas.AidenOnTheGo.features.bots.AidenBotFilesSheet
@@ -142,7 +141,10 @@ fun AidenChatDetailScreen(
     botDeleter: AidenBotDeleter? = null,
     /** Opens the workspace's Git review; `opensCommit` opens its commit sheet once the review is fresh. */
     onNavigateToGit: ((workspaceId: String, opensCommit: Boolean) -> Unit)? = null,
-    onNavigateBack: () -> Unit
+    onNavigateBack: () -> Unit,
+    catchUpRemaining: Int? = null,
+    onCatchUpNext: (() -> Unit)? = null,
+    onCatchUpExit: (() -> Unit)? = null
 ) {
     val palette = AidenTheme.palette
     val resources = LocalResources.current
@@ -206,6 +208,7 @@ fun AidenChatDetailScreen(
     val isRespondingToQuestion by viewModel.isRespondingToQuestion.collectAsStateWithLifecycle()
     val pendingAttachments by viewModel.pendingAttachments.collectAsStateWithLifecycle()
     val stagingAttachments by viewModel.stagingAttachments.collectAsStateWithLifecycle()
+    val holdsAttachments = pendingAttachments.isNotEmpty() || stagingAttachments.isNotEmpty()
     val attachmentUploadStates by viewModel.attachmentUploadStates.collectAsStateWithLifecycle()
     val preparingAttachmentBatches by viewModel.preparingAttachmentBatches.collectAsStateWithLifecycle()
     val isUploadingAttachment by viewModel.isUploadingAttachment.collectAsStateWithLifecycle()
@@ -840,7 +843,7 @@ fun AidenChatDetailScreen(
         topBar = {
             val botId = chat?.botId
             if (botId != null && botIdentity != null) {
-                AidenBotChatTopBar(
+                AidenBotChatTopBarWithCatchUp(
                     identity = botIdentity,
                     coordinator = coordinator,
                     isStreaming = isStreaming,
@@ -852,7 +855,11 @@ fun AidenChatDetailScreen(
                     canDelete = canDeleteBot,
                     onDelete = { confirmingBotDelete = true },
                     // A legacy Bot chat knows only its reply stream.
-                    avatarState = rememberAidenBotAvatarState(botId, aidenBotStreamAvatarTarget(streamState, stopRequestedThisTurn))
+                    avatarState = rememberAidenBotAvatarState(botId, aidenBotStreamAvatarTarget(streamState, stopRequestedThisTurn)),
+                    catchUpRemaining = catchUpRemaining,
+                    onCatchUpNext = onCatchUpNext,
+                    onCatchUpExit = onCatchUpExit,
+                    holdsAttachments = holdsAttachments
                 )
             } else {
                 TopAppBar(
@@ -908,6 +915,20 @@ fun AidenChatDetailScreen(
                                 Icon(Icons.Default.Stop, contentDescription = stringResource(R.string.action_stop), tint = palette.danger)
                             }
                         }
+                        if (onCatchUpExit != null && catchUpRemaining != null) {
+                            IconButton(onClick = onCatchUpExit) {
+                                Icon(
+                                    Icons.Default.Close,
+                                    contentDescription = stringResource(R.string.action_close),
+                                    tint = palette.foreground
+                                )
+                            }
+                        }
+                        AidenCatchUpNextToolbarButton(
+                            remainingCount = catchUpRemaining,
+                            holdsAttachments = holdsAttachments,
+                            onNext = onCatchUpNext
+                        )
                         if (canWriteChat && chat != null) {
                             Box {
                                 IconButton(onClick = { showChatMenu = true }) {

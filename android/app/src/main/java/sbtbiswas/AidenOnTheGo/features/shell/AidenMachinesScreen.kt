@@ -101,13 +101,14 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
-import kotlinx.serialization.Serializable
-import kotlinx.serialization.encodeToString
-import kotlinx.serialization.json.Json
 import sbtbiswas.AidenOnTheGo.R
 import sbtbiswas.AidenOnTheGo.features.remote.AidenConnectionState
+import sbtbiswas.AidenOnTheGo.features.remote.AidenHostRegistry
+import sbtbiswas.AidenOnTheGo.features.remote.AidenHostSummaryState
 import sbtbiswas.AidenOnTheGo.features.remote.AidenRemoteCoordinator
 import sbtbiswas.AidenOnTheGo.features.settings.AidenSettingsDefaults
 import sbtbiswas.AidenOnTheGo.features.settings.AidenSettingsGroup
@@ -129,6 +130,8 @@ import sbtbiswas.AidenOnTheGo.features.workspaces.AidenRemoteClientKeepAwakeTran
 import sbtbiswas.AidenOnTheGo.features.workspaces.aidenKeepAwakeDisabledReason
 import sbtbiswas.AidenOnTheGo.models.AidenInstallation
 import sbtbiswas.AidenOnTheGo.models.AidenKeepAwakeStatus
+import sbtbiswas.AidenOnTheGo.models.AidenMachineAppearancePref
+import sbtbiswas.AidenOnTheGo.models.AidenMachinePreferencesStore
 import sbtbiswas.AidenOnTheGo.models.AidenServer
 import sbtbiswas.AidenOnTheGo.models.AidenServerHost
 import sbtbiswas.AidenOnTheGo.config.AidenPalette
@@ -145,7 +148,6 @@ import sbtbiswas.AidenOnTheGo.ui.theme.AidenUi
 import sbtbiswas.AidenOnTheGo.ui.theme.aidenReduceMotion
 import sbtbiswas.AidenOnTheGo.ui.theme.aidenTextFieldColors
 import sbtbiswas.AidenOnTheGo.ui.theme.rememberAidenFullSheetState
-import java.io.File
 import java.time.Duration
 import java.time.Instant
 import java.util.Locale
@@ -218,159 +220,19 @@ data class AidenMachineLook(
     val finish: AidenMachineFinish
 )
 
-/** Phone-local presentation choices for one machine. Never sent to the computer. */
-data class AidenMachinePreferences(
-    val nameOverride: String? = null,
-    val kind: AidenMachineKind = AidenMachineKind.IMAC,
-    val finish: AidenMachineFinish = AidenMachineFinish.SILVER,
-    val isHidden: Boolean = false
-)
-
-@Serializable
-private data class AidenMachinePreferencesRecord(
-    val nameOverride: String? = null,
-    val symbol: String = "imac",
-    val color: String = "silver",
-    val isHidden: Boolean = false
-)
-
-@Serializable
-private data class AidenMachinePreferencesFile(
-    val machines: Map<String, AidenMachinePreferencesRecord> = emptyMap()
-)
-
-/**
- * Phone-local machine name, kind and finish, keyed by instance id. A machine seen
- * for the first time is assigned the least-worn finish in the shared order, so the
- * first eleven paired machines all look different.
- */
-class AidenMachinePreferencesStore(private val storageDir: File? = null) {
-    private val json = Json { ignoreUnknownKeys = true; prettyPrint = true }
-    private val storeFile: File? = storageDir?.let { File(it, "machine_preferences.json") }
-    private var loaded = false
-
-    private val _preferences = kotlinx.coroutines.flow.MutableStateFlow<Map<String, AidenMachinePreferences>>(emptyMap())
-    val preferences: kotlinx.coroutines.flow.StateFlow<Map<String, AidenMachinePreferences>> = _preferences
-
-    init {
-        load()
-    }
-
-    private fun load() {
-        if (loaded) return
-        loaded = true
-        val file = storeFile ?: return
-        if (!file.exists()) return
-        try {
-            val decoded = json.decodeFromString<AidenMachinePreferencesFile>(file.readText(Charsets.UTF_8))
-            _preferences.value = decoded.machines.mapValues { (_, record) ->
-                AidenMachinePreferences(
-                    nameOverride = record.nameOverride,
-                    kind = AidenMachineKind.fromStored(record.symbol),
-                    finish = AidenMachineFinish.fromStored(record.color),
-                    isHidden = record.isHidden
-                )
-            }
-        } catch (_: Exception) {
-            _preferences.value = emptyMap()
-        }
-    }
-
-    @Synchronized
-    fun saved(instanceId: String): AidenMachinePreferences? = _preferences.value[instanceId]
-
-    /** What's saved without assigning anything to a machine seen for the first time. */
-    fun isHidden(instanceId: String): Boolean = saved(instanceId)?.isHidden == true
-
-    /**
-     * The stored preferences. A machine seen for the first time is assigned the
-     * finish the fewest stored machines wear, earliest in [AidenMachineFinish.assignmentOrder]
-     * on a tie, and the assignment is persisted.
-     */
-    @Synchronized
-    fun preferencesFor(instanceId: String): AidenMachinePreferences {
-        _preferences.value[instanceId]?.let { return it }
-        val worn = _preferences.value.values.groupingBy { it.finish }.eachCount()
-        val order = AidenMachineFinish.assignmentOrder
-        val fewest = order.minOf { worn[it] ?: 0 }
-        val finish = order.first { (worn[it] ?: 0) == fewest }
-        val created = AidenMachinePreferences(finish = finish)
-        _preferences.value = _preferences.value + (instanceId to created)
-        persist()
-        return created
-    }
-
-    fun register(instanceIds: Collection<String>) {
-        instanceIds.forEach { preferencesFor(it) }
-    }
-
-    @Synchronized
-    fun update(instanceId: String, transform: (AidenMachinePreferences) -> AidenMachinePreferences): AidenMachinePreferences {
-        val current = _preferences.value[instanceId] ?: preferencesFor(instanceId)
-        val updated = transform(current)
-        if (updated == current) return current
-        _preferences.value = _preferences.value + (instanceId to updated)
-        persist()
-        return updated
-    }
-
-    fun setName(instanceId: String, name: String?) {
-        val normalized = name?.let { aidenNormalizedMachineName(it) }?.takeIf { it.isNotEmpty() }
-        update(instanceId) { it.copy(nameOverride = normalized) }
-    }
-
-    fun setKind(instanceId: String, kind: AidenMachineKind) {
-        update(instanceId) { it.copy(kind = kind) }
-    }
-
-    fun setFinish(instanceId: String, finish: AidenMachineFinish) {
-        update(instanceId) { it.copy(finish = finish) }
-    }
-
-    fun setHidden(instanceId: String, hidden: Boolean) {
-        update(instanceId) { it.copy(isHidden = hidden) }
-    }
-
-    @Synchronized
-    fun purge(instanceId: String) {
-        val current = _preferences.value
-        if (current.containsKey(instanceId)) {
-            _preferences.value = current - instanceId
-            persist()
-        }
-    }
-
-    private fun persist() {
-        val file = storeFile ?: return
-        try {
-            storageDir?.mkdirs()
-            val records = _preferences.value.mapValues { (_, prefs) ->
-                AidenMachinePreferencesRecord(
-                    nameOverride = prefs.nameOverride,
-                    symbol = prefs.kind.rawValue,
-                    color = prefs.finish.rawValue,
-                    isHidden = prefs.isHidden
-                )
-            }
-            file.writeText(json.encodeToString(AidenMachinePreferencesFile(records)), Charsets.UTF_8)
-        } catch (_: Exception) {
-        }
-    }
-
-    companion object {
-        private val shared = mutableMapOf<String, AidenMachinePreferencesStore>()
-
-        /** One in-process store per storage directory, so every screen sees the same edits. */
-        fun forStorage(storageDir: File): AidenMachinePreferencesStore = synchronized(shared) {
-            shared.getOrPut(storageDir.absolutePath) { AidenMachinePreferencesStore(storageDir) }
-        }
-    }
-}
+private val aidenSharedMachinePreferencesStores = mutableMapOf<String, AidenMachinePreferencesStore>()
 
 @Composable
 fun rememberAidenMachinePreferencesStore(): AidenMachinePreferencesStore {
     val context = LocalContext.current
-    return remember(context) { AidenMachinePreferencesStore.forStorage(context.filesDir) }
+    return remember(context) {
+        val dir = context.filesDir
+        synchronized(aidenSharedMachinePreferencesStores) {
+            aidenSharedMachinePreferencesStores.getOrPut(dir.absolutePath) {
+                AidenMachinePreferencesStore(dir)
+            }
+        }
+    }
 }
 
 /** Collapses whitespace runs to one space and trims, matching the iOS edit draft. */
@@ -498,8 +360,31 @@ data class AidenMachineConnectionInfo(
     val status: AidenMachineStatus = AidenMachineStatus.OFFLINE,
     val isReconnecting: Boolean = false,
     val server: AidenServer? = null,
-    val workspaceCount: Int = 0
+    val workspaceCount: Int = 0,
+    val openChats: Int = 0,
+    val activeRunCount: Int = 0
 )
+
+/** Maps one host registry summary to the live connection facts the Machines surfaces draw. */
+fun aidenMachineConnectionInfo(summary: AidenHostSummaryState): AidenMachineConnectionInfo {
+    val status = when {
+        summary.isRevoked -> AidenMachineStatus.REVOKED
+        summary.connectionState == AidenConnectionState.CONNECTED -> AidenMachineStatus.ONLINE
+        summary.connectionState == AidenConnectionState.CONNECTING -> AidenMachineStatus.CONNECTING
+        summary.connectionState == AidenConnectionState.NEEDS_PAIRING -> AidenMachineStatus.NEEDS_PAIRING
+        summary.connectionIssue?.pairAgain == true -> AidenMachineStatus.NEEDS_PAIRING
+        else -> AidenMachineStatus.OFFLINE
+    }
+    return AidenMachineConnectionInfo(
+        installation = summary.installation,
+        status = status,
+        isReconnecting = status == AidenMachineStatus.CONNECTING,
+        server = summary.serverInfo,
+        workspaceCount = summary.workspaces.size,
+        openChats = summary.chats.size,
+        activeRunCount = summary.activeRunCount
+    )
+}
 
 /** One line on the Machines page and the shared machine chrome. */
 data class AidenMachineRow(
@@ -519,7 +404,9 @@ data class AidenMachineRow(
     val lastConnectedAt: Instant?,
     val workspaceCount: Int,
     val host: AidenServerHost?,
-    val appVersion: String? = null
+    val appVersion: String? = null,
+    val openChats: Int = 0,
+    val activeRunCount: Int = 0
 ) {
     val offersReconnect: Boolean
         get() = status != AidenMachineStatus.REVOKED && status != AidenMachineStatus.NEEDS_PAIRING
@@ -536,7 +423,7 @@ data class AidenMachineRow(
  */
 fun aidenMachineRows(
     connections: List<AidenMachineConnectionInfo>,
-    preferences: Map<String, AidenMachinePreferences>,
+    preferences: Map<String, AidenMachineAppearancePref>,
     activeInstanceId: String?
 ): List<AidenMachineRow> {
     val names = connections.map { connection ->
@@ -544,7 +431,7 @@ fun aidenMachineRows(
     }
     return connections.mapIndexed { index, connection ->
         val installation = connection.installation
-        val prefs = preferences[installation.instanceId] ?: AidenMachinePreferences()
+        val prefs = preferences[installation.instanceId] ?: AidenMachineAppearancePref()
         val name = names[index]
         val sharedName = names.withIndex().any { (otherIndex, otherName) ->
             otherIndex != index && otherName.equals(name, ignoreCase = true)
@@ -566,7 +453,9 @@ fun aidenMachineRows(
             lastConnectedAt = installation.lastConnectedAt,
             workspaceCount = connection.workspaceCount,
             host = connection.server?.host,
-            appVersion = connection.server?.appVersion
+            appVersion = connection.server?.appVersion,
+            openChats = connection.openChats,
+            activeRunCount = connection.activeRunCount
         )
     }
 }
@@ -640,7 +529,7 @@ fun aidenMachineCapabilities(installation: AidenInstallation): List<AidenMachine
 }
 
 /** Where the first-seen finish comes from: the least-worn finish in assignment order. */
-fun aidenNextFinish(existing: Collection<AidenMachinePreferences>): AidenMachineFinish {
+fun aidenNextFinish(existing: Collection<AidenMachineAppearancePref>): AidenMachineFinish {
     val worn = existing.groupingBy { it.finish }.eachCount()
     val order = AidenMachineFinish.assignmentOrder
     val fewest = order.minOf { worn[it] ?: 0 }
@@ -950,7 +839,8 @@ fun AidenMachinesScreen(
     onOpenMachine: ((String) -> Unit)? = null,
     onOpenUsage: ((String) -> Unit)? = null,
     onOpenScheduledTasks: ((String) -> Unit)? = null,
-    onPairAgain: ((String) -> Unit)? = null
+    onPairAgain: ((String) -> Unit)? = null,
+    hostRegistry: AidenHostRegistry? = null
 ) {
     var localDetailId by rememberSaveable { mutableStateOf<String?>(null) }
     if (onOpenMachine == null && localDetailId != null) {
@@ -964,7 +854,8 @@ fun AidenMachinesScreen(
             onOpenScheduledTasks = onOpenScheduledTasks?.let { callback -> { callback(detailId) } },
             onPairAgain = onPairAgain?.let { callback -> { callback(detailId) } },
             onRemoved = { localDetailId = null },
-            modifier = modifier
+            modifier = modifier,
+            hostRegistry = hostRegistry
         )
         return
     }
@@ -977,7 +868,8 @@ fun AidenMachinesScreen(
         onOpenUsage = onOpenUsage,
         onOpenScheduledTasks = onOpenScheduledTasks,
         onPairAgain = onPairAgain,
-        modifier = modifier
+        modifier = modifier,
+        hostRegistry = hostRegistry
     )
 }
 
@@ -992,7 +884,8 @@ private fun AidenMachinesList(
     onOpenUsage: ((String) -> Unit)?,
     onOpenScheduledTasks: ((String) -> Unit)?,
     onPairAgain: ((String) -> Unit)?,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    hostRegistry: AidenHostRegistry? = null
 ) {
     val palette = AidenTheme.palette
     val installations by coordinator.installationStore.installations.collectAsStateWithLifecycle()
@@ -1001,16 +894,22 @@ private fun AidenMachinesList(
     val connectionIssue by coordinator.connectionIssue.collectAsStateWithLifecycle()
     val serverInfo by coordinator.serverInfo.collectAsStateWithLifecycle()
     val workspaces by coordinator.workspaces.collectAsStateWithLifecycle()
-    val storedPreferences by preferences.preferences.collectAsStateWithLifecycle()
+    val preferencesSnapshot by preferences.snapshot.collectAsStateWithLifecycle()
+    val storedPreferences = preferencesSnapshot.machines
     val isBusy by coordinator.isMutating.collectAsStateWithLifecycle()
     val activeClient by coordinator.client.collectAsStateWithLifecycle()
     val installationIds = remember(installations) { installations.map { it.instanceId } }
+    val hostStates = rememberHostStates(hostRegistry)
+    val hostSummaries = remember(hostStates) { hostStates.associateBy { it.instanceId } }
+    val defaultRunOnId = preferencesSnapshot.defaultRunOnInstanceId ?: activeId
 
-    LaunchedEffect(installationIds) {
-        preferences.register(installationIds)
+    LaunchedEffect(preferences, installationIds) {
+        preferences.awaitLoaded()
+        installationIds.forEach { preferences.preferences(it) }
     }
 
     val cachedKeepAwakeStates = rememberMachineKeepAwakeStates(coordinator, installations)
+    val registryKeepAwakeStates = rememberRegistryKeepAwakeStates(coordinator, hostRegistry, hostStates)
     val activeInstallation = installations.firstOrNull { it.id == activeId }
     val activeOnline = connectionState == AidenConnectionState.CONNECTED && activeClient != null
     val activeHost = serverInfo?.host
@@ -1032,34 +931,48 @@ private fun AidenMachinesList(
             )
         }
     }
-    val keepAwakeStates = if (activeId != null && activeKeepAwakeState.showsRow) {
-        cachedKeepAwakeStates + (activeId to activeKeepAwakeState)
-    } else {
-        cachedKeepAwakeStates
+    val keepAwakeStates = buildMap {
+        putAll(cachedKeepAwakeStates)
+        putAll(registryKeepAwakeStates)
+        if (activeId != null && activeKeepAwakeState.showsRow) put(activeId, activeKeepAwakeState)
     }
 
-    val rows = remember(installations, activeId, connectionState, connectionIssue, serverInfo, workspaces, storedPreferences) {
+    val rows = remember(
+        installations,
+        activeId,
+        connectionState,
+        connectionIssue,
+        serverInfo,
+        workspaces,
+        storedPreferences,
+        hostSummaries,
+        defaultRunOnId
+    ) {
         val connections = installations.map { installation ->
-            val isActive = installation.instanceId == activeId
-            val status = if (isActive) {
-                when (connectionState) {
-                    AidenConnectionState.CONNECTED -> AidenMachineStatus.ONLINE
-                    AidenConnectionState.CONNECTING -> AidenMachineStatus.CONNECTING
-                    AidenConnectionState.OFFLINE ->
-                        if (connectionIssue?.pairAgain == true) AidenMachineStatus.NEEDS_PAIRING else AidenMachineStatus.OFFLINE
-                    AidenConnectionState.NEEDS_PAIRING -> AidenMachineStatus.NEEDS_PAIRING
+            hostSummaries[installation.instanceId]?.let(::aidenMachineConnectionInfo)
+                ?: run {
+                    val isActive = installation.instanceId == activeId
+                    val status = if (isActive) {
+                        when (connectionState) {
+                            AidenConnectionState.CONNECTED -> AidenMachineStatus.ONLINE
+                            AidenConnectionState.CONNECTING -> AidenMachineStatus.CONNECTING
+                            AidenConnectionState.OFFLINE ->
+                                if (connectionIssue?.pairAgain == true) AidenMachineStatus.NEEDS_PAIRING else AidenMachineStatus.OFFLINE
+                            AidenConnectionState.NEEDS_PAIRING -> AidenMachineStatus.NEEDS_PAIRING
+                        }
+                    } else {
+                        AidenMachineStatus.OFFLINE
+                    }
+                    AidenMachineConnectionInfo(
+                        installation = installation,
+                        status = status,
+                        isReconnecting = status == AidenMachineStatus.CONNECTING,
+                        server = if (isActive) serverInfo else null,
+                        workspaceCount = if (isActive) workspaces.size else 0
+                    )
                 }
-            } else {
-                AidenMachineStatus.OFFLINE
-            }
-            AidenMachineConnectionInfo(
-                installation = installation,
-                status = status,
-                server = if (isActive) serverInfo else null,
-                workspaceCount = if (isActive) workspaces.size else 0
-            )
         }
-        aidenMachineRows(connections, storedPreferences, activeId)
+        aidenMachineRows(connections, storedPreferences, defaultRunOnId)
     }
 
     var pendingRemovalId by remember { mutableStateOf<String?>(null) }
@@ -1067,6 +980,10 @@ private fun AidenMachinesList(
     val pendingRemovalRow = rows.firstOrNull { it.id == pendingRemovalId }
 
     fun reconnect(id: String) {
+        if (hostRegistry != null) {
+            hostRegistry.refresh(id)
+            return
+        }
         if (id == coordinator.activeInstanceId) {
             coordinator.refreshClient()
         } else {
@@ -1193,7 +1110,7 @@ private fun AidenMachinesList(
                                 AidenSettingsValueRow(
                                     headline = stringResource(R.string.machines_open_usage),
                                     leadingIcon = Icons.Outlined.DataUsage,
-                                    onClick = { onOpenUsage(activeId ?: rows.first().id) }
+                                    onClick = { onOpenUsage(defaultRunOnId ?: rows.first().id) }
                                 )
                             }
                         }
@@ -1202,7 +1119,7 @@ private fun AidenMachinesList(
                                 AidenSettingsValueRow(
                                     headline = stringResource(R.string.machines_open_scheduled),
                                     leadingIcon = Icons.Outlined.Schedule,
-                                    onClick = { onOpenScheduledTasks(activeId ?: rows.first().id) }
+                                    onClick = { onOpenScheduledTasks(defaultRunOnId ?: rows.first().id) }
                                 )
                             }
                         }
@@ -1248,6 +1165,61 @@ private fun AidenMachinesList(
             }
         )
     }
+}
+
+@Composable
+private fun rememberHostStates(hostRegistry: AidenHostRegistry?): List<AidenHostSummaryState> {
+    if (hostRegistry == null) return emptyList()
+    return hostRegistry.hostStates.collectAsStateWithLifecycle().value
+}
+
+@Composable
+private fun rememberRegistryKeepAwakeStates(
+    coordinator: AidenRemoteCoordinator,
+    hostRegistry: AidenHostRegistry?,
+    hostStates: List<AidenHostSummaryState>
+): Map<String, AidenKeepAwakeState> {
+    if (hostRegistry == null) return emptyMap()
+    val targets = hostStates.filter { it.isOnline }.map { state ->
+        val installation = state.installation
+        val canAsk = AidenKeepAwakeAccess.canAsk(
+            host = state.serverInfo?.host,
+            isOnline = true,
+            canReadSchedule = installation.hasNegotiatedAccess(AidenRemoteCapability.SCHEDULE_READ)
+        )
+        val client = if (canAsk) hostRegistry.connection(state.instanceId)?.client else null
+        state.instanceId to (installation.deviceId to client)
+    }
+    val key = targets.joinToString("|") { (instanceId, pair) ->
+        "$instanceId:${pair.first}:${System.identityHashCode(pair.second)}"
+    }
+    var states by remember(hostRegistry) { mutableStateOf<Map<String, AidenKeepAwakeState>>(emptyMap()) }
+    LaunchedEffect(key) {
+        if (targets.isEmpty()) {
+            states = emptyMap()
+            return@LaunchedEffect
+        }
+        val loaded = coroutineScope {
+            targets.map { (instanceId, pair) ->
+                val (deviceId, client) = pair
+                async {
+                    val controller = AidenKeepAwakeController(snapshotCache = coordinator.readSnapshotCache)
+                    try {
+                        controller.load(
+                            computerId = instanceId,
+                            deviceId = deviceId,
+                            transport = client?.let(::AidenRemoteClientKeepAwakeTransport)
+                        )
+                        instanceId to controller.current
+                    } finally {
+                        controller.close()
+                    }
+                }
+            }.map { it.await() }.toMap()
+        }
+        states = loaded
+    }
+    return states
 }
 
 @Composable
@@ -1461,7 +1433,8 @@ fun AidenMachineDetailScreen(
     onOpenScheduledTasks: (() -> Unit)? = null,
     onPairAgain: (() -> Unit)? = null,
     onRemoved: () -> Unit = onNavigateBack,
-    openChats: Int? = null
+    openChats: Int? = null,
+    hostRegistry: AidenHostRegistry? = null
 ) {
     val palette = AidenTheme.palette
     val installations by coordinator.installationStore.installations.collectAsStateWithLifecycle()
@@ -1470,36 +1443,57 @@ fun AidenMachineDetailScreen(
     val connectionIssue by coordinator.connectionIssue.collectAsStateWithLifecycle()
     val serverInfo by coordinator.serverInfo.collectAsStateWithLifecycle()
     val workspaces by coordinator.workspaces.collectAsStateWithLifecycle()
-    val storedPreferences by preferences.preferences.collectAsStateWithLifecycle()
+    val preferencesSnapshot by preferences.snapshot.collectAsStateWithLifecycle()
+    val storedPreferences = preferencesSnapshot.machines
     val isBusy by coordinator.isMutating.collectAsStateWithLifecycle()
     val activeClient by coordinator.client.collectAsStateWithLifecycle()
     val installation = installations.firstOrNull { it.id == instanceId }
+    val hostStates = rememberHostStates(hostRegistry)
+    val hostSummaries = remember(hostStates) { hostStates.associateBy { it.instanceId } }
+    val defaultRunOnId = preferencesSnapshot.defaultRunOnInstanceId ?: activeId
 
     val installationIds = remember(installations) { installations.map { it.instanceId } }
-    LaunchedEffect(installationIds) { preferences.register(installationIds) }
+    LaunchedEffect(preferences, installationIds) {
+        preferences.awaitLoaded()
+        installationIds.forEach { preferences.preferences(it) }
+    }
 
-    val rows = remember(installations, activeId, connectionState, connectionIssue, serverInfo, workspaces, storedPreferences) {
+    val rows = remember(
+        installations,
+        activeId,
+        connectionState,
+        connectionIssue,
+        serverInfo,
+        workspaces,
+        storedPreferences,
+        hostSummaries,
+        defaultRunOnId
+    ) {
         val connections = installations.map { item ->
-            val isActive = item.instanceId == activeId
-            val status = if (isActive) {
-                when (connectionState) {
-                    AidenConnectionState.CONNECTED -> AidenMachineStatus.ONLINE
-                    AidenConnectionState.CONNECTING -> AidenMachineStatus.CONNECTING
-                    AidenConnectionState.OFFLINE ->
-                        if (connectionIssue?.pairAgain == true) AidenMachineStatus.NEEDS_PAIRING else AidenMachineStatus.OFFLINE
-                    AidenConnectionState.NEEDS_PAIRING -> AidenMachineStatus.NEEDS_PAIRING
+            hostSummaries[item.instanceId]?.let(::aidenMachineConnectionInfo)
+                ?: run {
+                    val isActive = item.instanceId == activeId
+                    val status = if (isActive) {
+                        when (connectionState) {
+                            AidenConnectionState.CONNECTED -> AidenMachineStatus.ONLINE
+                            AidenConnectionState.CONNECTING -> AidenMachineStatus.CONNECTING
+                            AidenConnectionState.OFFLINE ->
+                                if (connectionIssue?.pairAgain == true) AidenMachineStatus.NEEDS_PAIRING else AidenMachineStatus.OFFLINE
+                            AidenConnectionState.NEEDS_PAIRING -> AidenMachineStatus.NEEDS_PAIRING
+                        }
+                    } else {
+                        AidenMachineStatus.OFFLINE
+                    }
+                    AidenMachineConnectionInfo(
+                        installation = item,
+                        status = status,
+                        isReconnecting = status == AidenMachineStatus.CONNECTING,
+                        server = if (isActive) serverInfo else null,
+                        workspaceCount = if (isActive) workspaces.size else 0
+                    )
                 }
-            } else {
-                AidenMachineStatus.OFFLINE
-            }
-            AidenMachineConnectionInfo(
-                installation = item,
-                status = status,
-                server = if (isActive) serverInfo else null,
-                workspaceCount = if (isActive) workspaces.size else 0
-            )
         }
-        aidenMachineRows(connections, storedPreferences, activeId)
+        aidenMachineRows(connections, storedPreferences, defaultRunOnId)
     }
     val row = rows.firstOrNull { it.id == instanceId }
 
@@ -1532,8 +1526,20 @@ fun AidenMachineDetailScreen(
     }
 
     val isActiveMachine = row.installation.instanceId == coordinator.activeInstanceId
-    val isOnline = row.status == AidenMachineStatus.ONLINE && isActiveMachine
-    val host = if (isActiveMachine) serverInfo?.host else null
+    val registryState = hostSummaries[instanceId]
+    val registryConnection = hostRegistry?.connection(instanceId)
+    val usesRegistry = hostRegistry != null && registryState != null
+    val isOnline = if (usesRegistry) {
+        row.status == AidenMachineStatus.ONLINE
+    } else {
+        row.status == AidenMachineStatus.ONLINE && isActiveMachine
+    }
+    val host = if (usesRegistry) row.host else if (isActiveMachine) serverInfo?.host else null
+    val liveClient = when {
+        usesRegistry -> registryConnection?.client ?: if (isActiveMachine) activeClient else null
+        isActiveMachine -> activeClient
+        else -> null
+    }
     val canReadSchedules = row.installation.hasNegotiatedAccess(AidenRemoteCapability.SCHEDULE_READ)
     val canWriteSchedules = row.installation.hasNegotiatedAccess(AidenRemoteCapability.SCHEDULE_WRITE)
     val keepAwake = remember(instanceId, isActiveMachine) {
@@ -1549,20 +1555,16 @@ fun AidenMachineDetailScreen(
         }
     }
     val keepAwakeState by keepAwake.state.collectAsStateWithLifecycle()
-    val keepAwakeTransport = remember(isActiveMachine, activeClient, isOnline, host, canReadSchedules) {
-        val client = activeClient
-        if (isActiveMachine &&
-            client != null &&
-            AidenKeepAwakeAccess.canAsk(host, isOnline, canReadSchedules)
-        ) {
-            AidenRemoteClientKeepAwakeTransport(client)
+    val keepAwakeTransport = remember(liveClient, isOnline, host, canReadSchedules) {
+        if (liveClient != null && AidenKeepAwakeAccess.canAsk(host, isOnline, canReadSchedules)) {
+            AidenRemoteClientKeepAwakeTransport(liveClient)
         } else {
             null
         }
     }
     val canChangeKeepAwake = AidenKeepAwakeAccess.canChange(host, isOnline, canReadSchedules, canWriteSchedules)
     val keepAwakeDisabledReason = aidenKeepAwakeDisabledReason(isOnline, canChangeKeepAwake)
-    val keepAwakeKey = "${row.id}|$isOnline|${host?.platform}-${host?.kind}|$canReadSchedules"
+    val keepAwakeKey = "${row.id}|$isOnline|${host?.platform}-${host?.kind}|$canReadSchedules|${liveClient != null}"
     LaunchedEffect(keepAwake, keepAwakeKey) {
         if (isOnline || keepAwake.current.status == null) {
             keepAwake.load(
@@ -1575,8 +1577,11 @@ fun AidenMachineDetailScreen(
 
     fun switchDefault() {
         if (isBusy || row.isSelected) return
-        coordinator.installationStore.setActiveInstallation(row.id)
-        coordinator.refreshClient()
+        preferences.setDefaultRunOn(row.id)
+        if (coordinator.activeInstanceId != row.id) {
+            coordinator.installationStore.setActiveInstallation(row.id)
+            coordinator.refreshClient()
+        }
     }
 
     val statusTitle = stringResource(row.status.titleRes)
@@ -1593,7 +1598,8 @@ fun AidenMachineDetailScreen(
         lastConnection
     }
     val transportLabel = stringResource(row.transport.titleRes)
-    val facts = AidenMachineDetailFacts.facts(row, openChats, transportLabel, lastSeenText)
+    val liveOpenChats = openChats ?: if (usesRegistry) row.openChats else null
+    val facts = AidenMachineDetailFacts.facts(row, liveOpenChats, transportLabel, lastSeenText)
     val toneColor = when (row.status.tone) {
         AidenMachineStatusTone.SUCCESS -> palette.success
         AidenMachineStatusTone.WARNING -> palette.warning
@@ -1657,7 +1663,7 @@ fun AidenMachineDetailScreen(
                         DropdownMenuItem(
                             text = { Text(stringResource(R.string.machines_make_default)) },
                             leadingIcon = { Icon(Icons.Outlined.SwapHoriz, contentDescription = null) },
-                            enabled = !isBusy && connectionState != AidenConnectionState.CONNECTING,
+                            enabled = !isBusy && row.status != AidenMachineStatus.CONNECTING,
                             onClick = {
                                 menuOpen = false
                                 switchDefault()
@@ -1737,7 +1743,9 @@ fun AidenMachineDetailScreen(
                             headline = stringResource(R.string.machines_reconnect),
                             onClick = if (row.canReconnect) {
                                 {
-                                    if (row.id == coordinator.activeInstanceId) {
+                                    if (hostRegistry != null) {
+                                        hostRegistry.refresh(row.id)
+                                    } else if (row.id == coordinator.activeInstanceId) {
                                         coordinator.refreshClient()
                                     } else {
                                         coordinator.installationStore.setActiveInstallation(row.id)
@@ -1804,7 +1812,7 @@ fun AidenMachineDetailScreen(
                         onCheckedChange = { checked ->
                             if (checked && !row.isSelected) switchDefault()
                         },
-                        enabled = !row.isSelected && !isBusy && connectionState != AidenConnectionState.CONNECTING
+                        enabled = !row.isSelected && !isBusy && row.status != AidenMachineStatus.CONNECTING
                     )
                 }
             }
@@ -1815,7 +1823,7 @@ fun AidenMachineDetailScreen(
                     AidenSettingsSwitchRow(
                         headline = stringResource(R.string.machines_hide_inbox),
                         checked = row.isHidden,
-                        onCheckedChange = { hidden -> preferences.setHidden(row.id, hidden) }
+                        onCheckedChange = { hidden -> preferences.update(row.id) { it.copy(isHidden = hidden) } }
                     )
                 }
             }

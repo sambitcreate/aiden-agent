@@ -92,6 +92,7 @@ import kotlinx.coroutines.withContext
 import sbtbiswas.AidenOnTheGo.R
 import sbtbiswas.AidenOnTheGo.config.AidenVoiceInputStore
 import sbtbiswas.AidenOnTheGo.features.chat.AidenAttachmentCameraSheet
+import sbtbiswas.AidenOnTheGo.features.chat.AidenBotChatTopBarWithCatchUp
 import sbtbiswas.AidenOnTheGo.features.chat.AidenComposerMorphingAction
 import sbtbiswas.AidenOnTheGo.features.chat.AidenHarmonicWaveform
 import sbtbiswas.AidenOnTheGo.features.chat.AidenMessageImageAttachments
@@ -224,14 +225,17 @@ fun AidenBotSessionScreen(
     /** Optional: shares the app's Voice input mode store; the default reads the same preferences. */
     voiceInputStore: AidenVoiceInputStore? = null,
     /** Catch Up's unsaved-attachment guard observes whether this chat holds photos or files. */
-    onHoldsAttachmentsChange: (Boolean) -> Unit = {}
+    onHoldsAttachmentsChange: (Boolean) -> Unit = {},
+    catchUpRemaining: Int? = null,
+    onCatchUpNext: (() -> Unit)? = null,
+    onCatchUpExit: (() -> Unit)? = null
 ) {
     // One battery-saver receiver for the chat's faces, marks and skeletons.
     AidenPowerSaveScope {
         AidenBotSessionContent(
             botId, coordinator, onNavigateBack, onNavigateToBotProfile, botDeleter, onBotDeleted,
             onNavigateToBotMemory, onOpenPeerExchange, attachmentTransport, voiceInputStore,
-            onHoldsAttachmentsChange
+            onHoldsAttachmentsChange, catchUpRemaining, onCatchUpNext, onCatchUpExit
         )
     }
 }
@@ -248,7 +252,10 @@ private fun AidenBotSessionContent(
     onOpenPeerExchange:(String)->Unit,
     attachmentTransport: AidenBotAttachmentTransport?,
     voiceInputStore: AidenVoiceInputStore?,
-    onHoldsAttachmentsChange: (Boolean) -> Unit
+    onHoldsAttachmentsChange: (Boolean) -> Unit,
+    catchUpRemaining: Int?,
+    onCatchUpNext: (() -> Unit)?,
+    onCatchUpExit: (() -> Unit)?
 ) {
     val palette = AidenTheme.palette
     val resources = LocalResources.current
@@ -285,6 +292,7 @@ private fun AidenBotSessionContent(
         )
     }
     val attachments by attachmentController.attachments.collectAsStateWithLifecycle()
+    val holdsAttachments = attachmentController.holdsAttachments
     val sessionTransport = remember(botId, cl, resumePairing) {
         AidenRemoteBotSessionTransport(cl)
     }
@@ -501,8 +509,8 @@ private fun AidenBotSessionContent(
         )
     }
     val onRequestCamera: () -> Unit = { showAttachmentCamera = true }
-    LaunchedEffect(attachments.isNotEmpty()) {
-        onHoldsAttachmentsChange(attachments.isNotEmpty())
+    LaunchedEffect(holdsAttachments) {
+        onHoldsAttachmentsChange(holdsAttachments)
     }
     DisposableEffect(attachmentController) {
         onDispose {
@@ -718,7 +726,7 @@ private fun AidenBotSessionContent(
         containerColor = palette.canvas,
         contentWindowInsets = WindowInsets.statusBars,
         topBar = {
-            AidenBotChatTopBar(
+            AidenBotChatTopBarWithCatchUp(
                 identity = identity,
                 coordinator = coordinator,
                 isStreaming = ui.canStopTurn,
@@ -733,7 +741,11 @@ private fun AidenBotSessionContent(
                 onDelete = { confirmingDelete = true },
                 avatarState = rememberAidenBotAvatarState(botId, aidenBotAvatarTarget(ui)),
                 status = headerStatus,
-                statusSummary = headerStatusSummary
+                statusSummary = headerStatusSummary,
+                catchUpRemaining = catchUpRemaining,
+                onCatchUpNext = onCatchUpNext,
+                onCatchUpExit = onCatchUpExit,
+                holdsAttachments = holdsAttachments
             )
         }
     ) { padding ->

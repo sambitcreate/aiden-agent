@@ -9,11 +9,14 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.CornerSize
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -38,6 +41,7 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.hideFromAccessibility
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Density
@@ -51,8 +55,12 @@ import kotlinx.coroutines.withContext
 import sbtbiswas.AidenOnTheGo.R
 import sbtbiswas.AidenOnTheGo.config.AidenPalette
 import sbtbiswas.AidenOnTheGo.features.remote.AidenConnectionState
+import sbtbiswas.AidenOnTheGo.features.remote.AidenHostRegistry
+import sbtbiswas.AidenOnTheGo.features.remote.AidenHostSummaryState
 import sbtbiswas.AidenOnTheGo.features.remote.AidenRemoteCoordinator
 import sbtbiswas.AidenOnTheGo.features.shared.AidenProviderIcon
+import sbtbiswas.AidenOnTheGo.features.shell.AidenUnifiedMachineFilter
+import sbtbiswas.AidenOnTheGo.networking.AidenRemoteClient
 import sbtbiswas.AidenOnTheGo.models.*
 import sbtbiswas.AidenOnTheGo.protocol.AidenRemoteCapability
 import sbtbiswas.AidenOnTheGo.protocol.AidenRemoteClientException
@@ -170,6 +178,128 @@ fun aidenUsageDayInspectionLabel(
 fun aidenUsageWindowForSummary(summary: AidenUsageSummary): AidenUsageWindow =
     if (summary.range == AidenUsageWindow.MONTH.range) AidenUsageWindow.MONTH else AidenUsageWindow.LAST_30_DAYS
 
+/** Restricts multi-computer Usage readings and spend to one computer or all of them. */
+fun aidenUsageFilterReadings(
+    readings: List<AidenUsageHostReading>,
+    filter: AidenUnifiedMachineFilter
+): List<AidenUsageHostReading> = readings.filter { filter.matches(it.instanceId) }
+
+fun aidenUsageFilterBotMachineSpends(
+    spends: List<AidenUsageBotMachineSpend>,
+    filter: AidenUnifiedMachineFilter
+): List<AidenUsageBotMachineSpend> = spends.filter { filter.matches(it.instanceId) }
+
+/** Paired computers that are offline and therefore left out of the aggregate. */
+fun aidenUsageOfflineExcluded(readings: List<AidenUsageHostReading>): List<AidenUsageHostReading> =
+    readings.filter { it.phase == AidenUsageHostPhase.OFFLINE && !it.isCounted }
+
+private fun AidenUsageTokens.plusTokens(other: AidenUsageTokens): AidenUsageTokens = AidenUsageTokens(
+    input = input + other.input,
+    output = output + other.output,
+    cacheRead = cacheRead + other.cacheRead,
+    cacheWrite = cacheWrite + other.cacheWrite,
+    cacheWrite1h = if (cacheWrite1h == null && other.cacheWrite1h == null) {
+        null
+    } else {
+        (cacheWrite1h ?: 0) + (other.cacheWrite1h ?: 0)
+    },
+    reasoning = reasoning + other.reasoning,
+    total = total + other.total
+)
+
+private fun AidenUsageDay.plus(other: AidenUsageDay): AidenUsageDay = AidenUsageDay(
+    date = date,
+    requests = requests + other.requests,
+    reportedTokenRequests = reportedTokenRequests + other.reportedTokenRequests,
+    unmeteredRequests = unmeteredRequests + other.unmeteredRequests,
+    tokens = tokens.plusTokens(other.tokens),
+    hostedCostUsd = hostedCostUsd + other.hostedCostUsd
+)
+
+private fun AidenUsageModel.plus(other: AidenUsageModel): AidenUsageModel = AidenUsageModel(
+    providerId = providerId,
+    providerLabel = providerLabel,
+    modelId = modelId,
+    modelLabel = modelLabel,
+    local = local,
+    requests = requests + other.requests,
+    reportedTokenRequests = reportedTokenRequests + other.reportedTokenRequests,
+    unmeteredRequests = unmeteredRequests + other.unmeteredRequests,
+    tokens = tokens.plusTokens(other.tokens),
+    hostedCostUsd = hostedCostUsd + other.hostedCostUsd
+)
+
+private fun aidenUsageStreaks(sortedEpochDays: List<Long>): Pair<Int, Int> {
+    if (sortedEpochDays.isEmpty()) return 0 to 0
+    var longest = 1
+    var run = 1
+    for (index in 1 until sortedEpochDays.size) {
+        run = if (sortedEpochDays[index] == sortedEpochDays[index - 1] + 1L) run + 1 else 1
+        if (run > longest) longest = run
+    }
+    return run to longest
+}
+
+/** One merged summary across every counted computer for the month card and details list. */
+fun aidenUsageMergedSummary(
+    readings: List<AidenUsageHostReading>,
+    window: AidenUsageWindow
+): AidenUsageSummary? {
+    val summaries = AidenUsageHostReading.currentMonthOnly(readings, window)
+        .filter { it.isCounted }
+        .mapNotNull { it.summary }
+    if (summaries.isEmpty()) return null
+    if (summaries.size == 1) return summaries.single()
+    val daysByDate = LinkedHashMap<String, AidenUsageDay>()
+    for (day in summaries.flatMap { it.days }) {
+        val prior = daysByDate[day.date]
+        daysByDate[day.date] = if (prior == null) day else prior.plus(day)
+    }
+    val modelsById = LinkedHashMap<String, AidenUsageModel>()
+    for (model in summaries.flatMap { it.models }) {
+        val prior = modelsById[model.id]
+        modelsById[model.id] = if (prior == null) model else prior.plus(model)
+    }
+    val mergedDays = daysByDate.values.sortedBy { it.date }
+    val activeEpochDays = mergedDays
+        .filter { it.tokens.total > 0 || it.requests > 0 }
+        .mapNotNull { day ->
+            try {
+                LocalDate.parse(day.date).toEpochDay()
+            } catch (_: DateTimeParseException) {
+                null
+            }
+        }
+        .distinct()
+        .sorted()
+    val (currentStreak, longestStreak) = aidenUsageStreaks(activeEpochDays)
+    val activeDays = if (mergedDays.isNotEmpty()) activeEpochDays.size else summaries.sumOf { it.totals.activeDays }
+    val totals = AidenUsageTotals(
+        requests = summaries.sumOf { it.totals.requests },
+        completedRequests = summaries.sumOf { it.totals.completedRequests },
+        failedRequests = summaries.sumOf { it.totals.failedRequests },
+        cancelledRequests = summaries.sumOf { it.totals.cancelledRequests },
+        reportedTokenRequests = summaries.sumOf { it.totals.reportedTokenRequests },
+        unmeteredRequests = summaries.sumOf { it.totals.unmeteredRequests },
+        localRequests = summaries.sumOf { it.totals.localRequests },
+        costedRequests = summaries.sumOf { it.totals.costedRequests },
+        unpricedHostedRequests = summaries.sumOf { it.totals.unpricedHostedRequests },
+        hostedCostUsd = summaries.sumOf { it.totals.hostedCostUsd },
+        activeDays = activeDays,
+        currentStreak = currentStreak,
+        longestStreak = longestStreak,
+        tokens = summaries.map { it.totals.tokens }.reduce { acc, next -> acc.plusTokens(next) }
+    )
+    return AidenUsageSummary(
+        range = window.range,
+        startDate = summaries.map { it.startDate }.minOrNull() ?: "",
+        endDate = summaries.map { it.endDate }.maxOrNull() ?: "",
+        totals = totals,
+        days = mergedDays,
+        models = modelsById.values.toList()
+    )
+}
+
 /**
  * Usage as a bottom sheet: one figure for this month (or the last 30 days on older computers),
  * its days as a heatmap, the calendar month's breakdown, spend by Bot, and the most used models.
@@ -254,9 +384,36 @@ fun AidenUsageSheet(
  * and hosted cost row, most used models, By Bot and computers. The drawer's Usage route can
  * show this directly; [onNavigateBack] is null when it is a root destination.
  */
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun AidenUsageScreen(
+    coordinator: AidenRemoteCoordinator,
+    onNavigateBack: (() -> Unit)?,
+    modifier: Modifier = Modifier,
+    hostRegistry: AidenHostRegistry? = null
+) {
+    if (hostRegistry != null) {
+        val hostStates by hostRegistry.hostStates.collectAsStateWithLifecycle()
+        if (hostStates.size >= 2) {
+            AidenMultiHostUsageScreen(
+                coordinator = coordinator,
+                hostRegistry = hostRegistry,
+                hostStates = hostStates,
+                onNavigateBack = onNavigateBack,
+                modifier = modifier
+            )
+            return
+        }
+    }
+    AidenSingleHostUsageScreen(
+        coordinator = coordinator,
+        onNavigateBack = onNavigateBack,
+        modifier = modifier
+    )
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun AidenSingleHostUsageScreen(
     coordinator: AidenRemoteCoordinator,
     onNavigateBack: (() -> Unit)?,
     modifier: Modifier = Modifier
@@ -471,6 +628,560 @@ fun AidenUsageScreen(
                     integer = integer
                 )
             }
+        }
+    }
+}
+
+private data class AidenMultiHostUsageEntry(
+    val summary: AidenUsageSummary? = null,
+    val phase: AidenUsageHostPhase = AidenUsageHostPhase.LOADING,
+    val botSpend: List<AidenUsageBotSpend>? = null,
+    val botPhase: AidenUsageHostPhase = AidenUsageHostPhase.LOADING
+)
+
+private fun aidenUsageClientCurrent(
+    coordinator: AidenRemoteCoordinator,
+    hostRegistry: AidenHostRegistry,
+    instanceId: String,
+    client: AidenRemoteClient
+): Boolean = hostRegistry.connection(instanceId)?.client === client &&
+    coordinator.installationStore.installations.value.any { it.instanceId == instanceId }
+
+/**
+ * Usage across every paired computer: each reachable computer answers its own usage and
+ * spend by Bot concurrently, and this screen adds them up. Offline computers are excluded
+ * and named in an honest banner; a single computer filter narrows the aggregate.
+ */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun AidenMultiHostUsageScreen(
+    coordinator: AidenRemoteCoordinator,
+    hostRegistry: AidenHostRegistry,
+    hostStates: List<AidenHostSummaryState>,
+    onNavigateBack: (() -> Unit)?,
+    modifier: Modifier = Modifier
+) {
+    val palette = AidenTheme.palette
+    val locale = Locale.getDefault()
+    val integer = remember(locale) { NumberFormat.getIntegerInstance(locale) }
+    val now = remember { Instant.now() }
+    val localFormat = stringResource(R.string.usage_provider_local)
+    var selectedMachineId by rememberSaveable(hostRegistry) { mutableStateOf<String?>(null) }
+    val hostIds = remember(hostStates) { hostStates.map { it.instanceId } }
+    val filter = remember(selectedMachineId, hostIds) {
+        (selectedMachineId?.let { AidenUnifiedMachineFilter.Machine(it) } ?: AidenUnifiedMachineFilter.All)
+            .settled(hostIds)
+    }
+    LaunchedEffect(filter, hostIds) {
+        val settledId = filter.machineId
+        if (settledId != selectedMachineId) selectedMachineId = settledId
+    }
+    var retryKey by remember { mutableIntStateOf(0) }
+    var monthRefused by remember(hostRegistry) { mutableStateOf(false) }
+    val window = if (monthRefused) AidenUsageWindow.LAST_30_DAYS else AidenUsageWindow.MONTH
+    var loadedWindow by remember { mutableStateOf<AidenUsageWindow?>(null) }
+    var entries by remember { mutableStateOf<Map<String, AidenMultiHostUsageEntry>>(emptyMap()) }
+    var providers by remember { mutableStateOf<List<AidenProvider>>(emptyList()) }
+    val hostKey = remember(hostStates) {
+        hostStates.joinToString("|") { state ->
+            val connection = hostRegistry.connection(state.instanceId)
+            "${state.instanceId}:${state.connectionState.ordinal}:${state.isRevoked}:${state.serverInfo != null}:" +
+                "${System.identityHashCode(connection?.client)}:${connection?.pairing?.pairedAt}:" +
+                "${state.installation.deviceCapabilities.size}"
+        }
+    }
+
+    LaunchedEffect(hostRegistry, hostKey, window, retryKey) {
+        if (loadedWindow != window) {
+            loadedWindow = window
+            entries = emptyMap()
+        }
+        fun updateEntry(instanceId: String, transform: (AidenMultiHostUsageEntry) -> AidenMultiHostUsageEntry) {
+            val current = entries[instanceId] ?: AidenMultiHostUsageEntry()
+            entries = entries + (instanceId to transform(current))
+        }
+        val connectedTargets = hostStates.filter { state ->
+            state.installation.hasNegotiatedAccess(AidenRemoteCapability.SERVER_READ) &&
+                !state.isRevoked &&
+                state.connectionState == AidenConnectionState.CONNECTED &&
+                hostRegistry.connection(state.instanceId)?.client != null
+        }
+        val initial = hostStates.associate { state ->
+            val shares = state.installation.hasNegotiatedAccess(AidenRemoteCapability.SERVER_READ)
+            val connection = hostRegistry.connection(state.instanceId)
+            val connected = !state.isRevoked &&
+                state.connectionState == AidenConnectionState.CONNECTED &&
+                connection?.client != null
+            val phase = when {
+                !shares -> AidenUsageHostPhase.NOT_SHARED
+                connected -> AidenUsageHostPhase.LOADING
+                state.connectionState == AidenConnectionState.CONNECTING -> AidenUsageHostPhase.LOADING
+                else -> AidenUsageHostPhase.OFFLINE
+            }
+            val existing = entries[state.instanceId]
+            val keptSummary = existing?.summary?.takeIf {
+                (phase == AidenUsageHostPhase.LOADING || phase == AidenUsageHostPhase.ANSWERED) &&
+                    it.range == window.range &&
+                    (window != AidenUsageWindow.MONTH || aidenUsageSummaryIsCurrentMonth(it))
+            }
+            val keptBotSpend = existing?.botSpend?.takeIf {
+                phase == AidenUsageHostPhase.LOADING || phase == AidenUsageHostPhase.ANSWERED
+            }
+            val botPhase = when {
+                !shares -> AidenUsageHostPhase.NOT_SHARED
+                connected -> existing?.botPhase?.takeIf { it != AidenUsageHostPhase.OFFLINE } ?: AidenUsageHostPhase.LOADING
+                state.connectionState == AidenConnectionState.CONNECTING -> AidenUsageHostPhase.LOADING
+                else -> AidenUsageHostPhase.OFFLINE
+            }
+            val normalizedBotPhase = if (botPhase == AidenUsageHostPhase.ANSWERED && keptBotSpend == null) {
+                AidenUsageHostPhase.LOADING
+            } else {
+                botPhase
+            }
+            state.instanceId to AidenMultiHostUsageEntry(
+                summary = keptSummary,
+                phase = phase,
+                botSpend = keptBotSpend,
+                botPhase = normalizedBotPhase
+            )
+        }
+        entries = initial
+        if (connectedTargets.isNotEmpty()) {
+            val cached = withContext(Dispatchers.IO) {
+                connectedTargets.associate { state ->
+                    val installation = state.installation
+                    val summary = if (window == AidenUsageWindow.MONTH) {
+                        coordinator.usageCache.load(installation.instanceId, AidenUsageWindow.MONTH.range)
+                            ?.takeIf { aidenUsageSummaryIsCurrentMonth(it) }
+                    } else {
+                        coordinator.usageCache.load(installation.instanceId, window.range)
+                    }
+                    val botSpend = AidenUsageBotSpendCache.load(
+                        coordinator.readSnapshotCache,
+                        installation.instanceId,
+                        installation.deviceId
+                    )
+                    state.instanceId to (summary to botSpend)
+                }
+            }
+            for ((instanceId, pair) in cached) {
+                val current = entries[instanceId] ?: continue
+                val (cachedSummary, cachedBotSpend) = pair
+                if (current.summary == null && cachedSummary != null && cachedSummary.range == window.range) {
+                    updateEntry(instanceId) { it.copy(summary = cachedSummary) }
+                }
+                if (current.botSpend == null && cachedBotSpend != null) {
+                    updateEntry(instanceId) { it.copy(botSpend = cachedBotSpend) }
+                }
+            }
+        }
+        var fallbackRequested = false
+        if (connectedTargets.isNotEmpty()) {
+            coroutineScope {
+                val usageJobs = connectedTargets.map { state ->
+                    val instanceId = state.instanceId
+                    val client = hostRegistry.connection(instanceId)?.client ?: return@map null
+                    async {
+                        try {
+                            val fresh = client.usage(window.range)
+                            if (!aidenUsageClientCurrent(coordinator, hostRegistry, instanceId, client)) return@async
+                            if (fresh.range != window.range) throw AidenRemoteClientException.InvalidResponse()
+                            updateEntry(instanceId) {
+                                it.copy(summary = fresh, phase = AidenUsageHostPhase.ANSWERED)
+                            }
+                            withContext(Dispatchers.IO) {
+                                if (aidenUsageClientCurrent(coordinator, hostRegistry, instanceId, client)) {
+                                    coordinator.usageCache.store(instanceId, fresh)
+                                }
+                            }
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (e: Exception) {
+                            if (window == AidenUsageWindow.MONTH && AidenUsageWindow.refusesMonth(e)) {
+                                fallbackRequested = true
+                                return@async
+                            }
+                            if (!aidenUsageClientCurrent(coordinator, hostRegistry, instanceId, client)) return@async
+                            val server = e as? AidenRemoteClientException.Server
+                            if (server?.isCredentialRevoked == true) {
+                                updateEntry(instanceId) {
+                                    it.copy(summary = null, phase = AidenUsageHostPhase.NOT_SHARED)
+                                }
+                                coordinator.removeInstallation(instanceId)
+                            } else {
+                                updateEntry(instanceId) { it.copy(phase = AidenUsageHostPhase.FAILED) }
+                            }
+                        }
+                    }
+                }
+                val botJobs = connectedTargets.map { state ->
+                    val instanceId = state.instanceId
+                    val client = hostRegistry.connection(instanceId)?.client ?: return@map null
+                    val offered = aidenUsageBotSpendingOffered(state.installation, state.serverInfo)
+                    when (offered) {
+                        false -> {
+                            updateEntry(instanceId) {
+                                it.copy(botSpend = null, botPhase = AidenUsageHostPhase.NOT_SHARED)
+                            }
+                            null
+                        }
+                        null -> {
+                            updateEntry(instanceId) { it.copy(botPhase = AidenUsageHostPhase.LOADING) }
+                            null
+                        }
+                        true -> async {
+                            try {
+                                val pair = coroutineScope {
+                                    val spending = async { client.botSpending() }
+                                    val bots = async {
+                                        try {
+                                            client.bots().bots
+                                        } catch (e: CancellationException) {
+                                            throw e
+                                        } catch (_: Exception) {
+                                            null
+                                        }
+                                    }
+                                    spending.await() to bots.await()
+                                }
+                                if (!aidenUsageClientCurrent(coordinator, hostRegistry, instanceId, client)) return@async
+                                val named = AidenUsageBotSpend.named(pair.first, pair.second.orEmpty())
+                                updateEntry(instanceId) {
+                                    it.copy(botSpend = named, botPhase = AidenUsageHostPhase.ANSWERED)
+                                }
+                            } catch (e: CancellationException) {
+                                throw e
+                            } catch (e: Exception) {
+                                if (!aidenUsageClientCurrent(coordinator, hostRegistry, instanceId, client)) return@async
+                                val server = e as? AidenRemoteClientException.Server
+                                when {
+                                    server?.isCredentialRevoked == true -> {
+                                        updateEntry(instanceId) {
+                                            it.copy(botSpend = null, botPhase = AidenUsageHostPhase.NOT_SHARED)
+                                        }
+                                        coordinator.removeInstallation(instanceId)
+                                    }
+                                    server?.statusCode == 404 || server?.body?.code == AidenRemoteErrorCode.NOT_FOUND -> {
+                                        updateEntry(instanceId) {
+                                            it.copy(botSpend = null, botPhase = AidenUsageHostPhase.NOT_SHARED)
+                                        }
+                                    }
+                                    else -> updateEntry(instanceId) {
+                                        it.copy(botPhase = AidenUsageHostPhase.FAILED)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                val providerJob = connectedTargets.firstOrNull()?.let { state ->
+                    val client = hostRegistry.connection(state.instanceId)?.client ?: return@let null
+                    async {
+                        try {
+                            val fresh = client.modelCatalog().providers
+                            if (aidenUsageClientCurrent(coordinator, hostRegistry, state.instanceId, client)) {
+                                providers = fresh
+                            }
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (_: Exception) {
+                            // Keep the last providers; artwork is optional.
+                        }
+                    }
+                }
+                usageJobs.filterNotNull().forEach { it.await() }
+                botJobs.filterNotNull().forEach { it.await() }
+                providerJob?.await()
+            }
+        }
+        if (fallbackRequested && !monthRefused) {
+            monthRefused = true
+            entries = emptyMap()
+            return@LaunchedEffect
+        }
+    }
+
+    val readings = hostStates.map { state ->
+        val entry = entries[state.instanceId]
+        val shares = state.installation.hasNegotiatedAccess(AidenRemoteCapability.SERVER_READ)
+        val connection = hostRegistry.connection(state.instanceId)
+        val connected = !state.isRevoked &&
+            state.connectionState == AidenConnectionState.CONNECTED &&
+            connection?.client != null
+        val phase = entry?.phase ?: when {
+            !shares -> AidenUsageHostPhase.NOT_SHARED
+            connected -> AidenUsageHostPhase.LOADING
+            state.connectionState == AidenConnectionState.CONNECTING -> AidenUsageHostPhase.LOADING
+            else -> AidenUsageHostPhase.OFFLINE
+        }
+        val summary = entry?.summary?.takeIf {
+            phase == AidenUsageHostPhase.LOADING || phase == AidenUsageHostPhase.ANSWERED
+        }?.takeIf {
+            it.range == window.range &&
+                (window != AidenUsageWindow.MONTH || aidenUsageSummaryIsCurrentMonth(it))
+        }
+        AidenUsageHostReading(
+            instanceId = state.instanceId,
+            name = state.installation.name,
+            phase = phase,
+            summary = summary
+        )
+    }
+    val filteredReadings = aidenUsageFilterReadings(readings, filter)
+    val overview = remember(filteredReadings, window, localFormat) {
+        AidenUsageOverview.make(filteredReadings, window, localFormat)
+    }
+    val mergedSummary = remember(filteredReadings, window) {
+        aidenUsageMergedSummary(filteredReadings, window)
+    }
+    val allBotSpends = hostStates.mapNotNull { state ->
+        val entry = entries[state.instanceId] ?: return@mapNotNull null
+        if (entry.botPhase == AidenUsageHostPhase.OFFLINE || entry.botPhase == AidenUsageHostPhase.NOT_SHARED) {
+            return@mapNotNull null
+        }
+        val rows = entry.botSpend ?: return@mapNotNull null
+        AidenUsageBotMachineSpend(
+            instanceId = state.instanceId,
+            name = state.installation.name,
+            rows = rows,
+            isSaved = false
+        )
+    }
+    val filteredBotSpends = aidenUsageFilterBotMachineSpends(allBotSpends, filter)
+    val botLoading = hostStates.any { state ->
+        if (!filter.matches(state.instanceId)) return@any false
+        val entry = entries[state.instanceId] ?: return@any state.installation.hasNegotiatedAccess(AidenRemoteCapability.BOT_READ)
+        entry.botPhase == AidenUsageHostPhase.LOADING
+    }
+    val botSection = remember(filteredBotSpends, botLoading) {
+        AidenUsageBotSection.make(filteredBotSpends, isLoading = botLoading)
+    }
+    val offlineExcluded = aidenUsageOfflineExcluded(filteredReadings)
+    val readingsById = remember(readings) { readings.associateBy { it.instanceId } }
+    val filterHosts = hostStates.map { state ->
+        val reading = readingsById[state.instanceId]
+        state.instanceId to (state.installation.name to (reading?.phase == AidenUsageHostPhase.OFFLINE))
+    }
+    var selectedDate by remember(mergedSummary?.startDate, mergedSummary?.endDate) {
+        mutableStateOf<String?>(null)
+    }
+    val availableMonths = remember(mergedSummary) { mergedSummary?.let(::aidenUsageAvailableMonths).orEmpty() }
+    var selectedMonthText by rememberSaveable(mergedSummary?.startDate, mergedSummary?.endDate) {
+        mutableStateOf((availableMonths.lastOrNull() ?: aidenUsageCurrentMonth(now)).toString())
+    }
+    val selectedMonth = aidenUsageParseMonth(selectedMonthText)
+        ?: availableMonths.lastOrNull()
+        ?: aidenUsageCurrentMonth(now)
+    val selectedDay = overview.days.firstOrNull { it.date == selectedDate }
+    val nothingShared = filteredReadings.isNotEmpty() &&
+        filteredReadings.all { it.phase == AidenUsageHostPhase.NOT_SHARED }
+
+    Scaffold(
+        modifier = modifier,
+        containerColor = palette.canvas,
+        topBar = {
+            TopAppBar(
+                title = { Text(stringResource(R.string.usage_title), fontWeight = FontWeight.SemiBold) },
+                navigationIcon = {
+                    if (onNavigateBack != null) {
+                        IconButton(onClick = onNavigateBack) {
+                            Icon(
+                                Icons.AutoMirrored.Filled.ArrowBack,
+                                contentDescription = stringResource(R.string.action_back),
+                                tint = palette.foreground
+                            )
+                        }
+                    }
+                },
+                colors = TopAppBarDefaults.topAppBarColors(
+                    containerColor = palette.canvas,
+                    titleContentColor = palette.foreground
+                )
+            )
+        }
+    ) { padding ->
+        val pageModifier = Modifier
+            .fillMaxSize()
+            .padding(padding)
+            .aidenReadableWidth()
+        Column(modifier = pageModifier) {
+            AidenUsageComputerFilterStrip(
+                hosts = filterHosts,
+                selected = filter,
+                onSelect = { selectedMachineId = it.machineId },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(vertical = 6.dp)
+            )
+            if (offlineExcluded.isNotEmpty()) {
+                AidenUsageOfflineBanner(
+                    names = offlineExcluded.map { it.name },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 20.dp, vertical = 4.dp)
+                )
+            }
+            when {
+                nothingShared -> AidenEmptyState(
+                    icon = Icons.Default.CloudOff,
+                    title = stringResource(R.string.usage_not_shared_title),
+                    body = stringResource(R.string.usage_not_shared_this),
+                    modifier = Modifier.weight(1f).fillMaxWidth()
+                )
+                overview.isPlaceholder -> AidenUsageSkeleton(Modifier.weight(1f).fillMaxWidth())
+                !overview.hasFigures -> {
+                    val failed = filteredReadings.any { it.phase == AidenUsageHostPhase.FAILED }
+                    AidenEmptyState(
+                        icon = Icons.Default.CloudOff,
+                        title = stringResource(
+                            if (failed) R.string.usage_load_failed_title else R.string.usage_unavailable_title
+                        ),
+                        body = stringResource(
+                            if (failed) R.string.usage_load_failed_body else R.string.usage_unavailable_body
+                        ),
+                        modifier = Modifier.weight(1f).fillMaxWidth(),
+                        action = {
+                            AidenPrimaryButton(
+                                text = stringResource(R.string.action_try_again),
+                                onClick = { retryKey += 1 }
+                            )
+                        }
+                    )
+                }
+                else -> LazyColumn(
+                    modifier = Modifier.weight(1f).fillMaxWidth(),
+                    contentPadding = PaddingValues(horizontal = 20.dp, vertical = 12.dp),
+                    verticalArrangement = Arrangement.spacedBy(24.dp)
+                ) {
+                    aidenUsagePageItems(
+                        overview = overview,
+                        readings = filteredReadings,
+                        providers = providers,
+                        botSection = botSection,
+                        summary = mergedSummary,
+                        window = window,
+                        selectedDate = selectedDate,
+                        onSelectDate = { date -> selectedDate = aidenUsageToggleSelectedDay(selectedDate, date) },
+                        selectedDay = selectedDay,
+                        selectedMonth = selectedMonth,
+                        availableMonths = availableMonths,
+                        onSelectMonth = { month -> selectedMonthText = month.toString() },
+                        now = now,
+                        locale = locale,
+                        integer = integer
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun AidenUsageComputerFilterStrip(
+    hosts: List<Pair<String, Pair<String, Boolean>>>,
+    selected: AidenUnifiedMachineFilter,
+    onSelect: (AidenUnifiedMachineFilter) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    if (hosts.size < 2) return
+    val offlineLabel = stringResource(R.string.machine_status_offline)
+    Row(
+        modifier = modifier
+            .horizontalScroll(rememberScrollState())
+            .padding(horizontal = 20.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        val allLabel = stringResource(R.string.machines_filter_all_cd)
+        AidenUsageFilterChip(
+            label = allLabel,
+            selected = selected == AidenUnifiedMachineFilter.All,
+            spokenName = allLabel,
+            onClick = { onSelect(AidenUnifiedMachineFilter.All) }
+        )
+        hosts.forEach { (instanceId, pair) ->
+            val (name, isOffline) = pair
+            AidenUsageFilterChip(
+                label = name,
+                selected = selected == AidenUnifiedMachineFilter.Machine(instanceId),
+                spokenName = stringResource(R.string.machine_on_cd, name),
+                stateDescription = if (isOffline) offlineLabel else null,
+                onClick = { onSelect(AidenUnifiedMachineFilter.Machine(instanceId)) }
+            )
+        }
+    }
+}
+
+@Composable
+private fun AidenUsageFilterChip(
+    label: String,
+    selected: Boolean,
+    spokenName: String,
+    onClick: () -> Unit,
+    stateDescription: String? = null
+) {
+    val palette = AidenTheme.palette
+    Surface(
+        shape = CircleShape,
+        color = if (selected) palette.accentFill.fill else palette.raised,
+        contentColor = if (selected) palette.accentFill.content else palette.foreground,
+        modifier = Modifier
+            .heightIn(min = 48.dp)
+            .selectable(selected = selected, role = Role.RadioButton, onClick = onClick)
+            .semantics {
+                contentDescription = spokenName
+                if (stateDescription != null) this.stateDescription = stateDescription
+            }
+    ) {
+        Box(
+            modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
+            contentAlignment = Alignment.Center
+        ) {
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelLarge,
+                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                color = if (selected) palette.accentFill.content else palette.foreground,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.widthIn(max = 180.dp)
+            )
+        }
+    }
+}
+
+@Composable
+private fun AidenUsageOfflineBanner(
+    names: List<String>,
+    modifier: Modifier = Modifier
+) {
+    if (names.isEmpty()) return
+    val palette = AidenTheme.palette
+    val offlineLabel = stringResource(R.string.machine_status_offline)
+    Surface(
+        color = palette.raised,
+        shape = MaterialTheme.shapes.large,
+        modifier = modifier
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 10.dp)
+                .semantics(mergeDescendants = true) {}
+        ) {
+            Icon(
+                Icons.Default.WifiOff,
+                contentDescription = offlineLabel,
+                tint = palette.warning,
+                modifier = Modifier.size(18.dp)
+            )
+            Text(
+                text = stringResource(R.string.usage_hero_not_counted, names.joinToString(", ")),
+                style = MaterialTheme.typography.bodySmall,
+                color = palette.warningText
+            )
         }
     }
 }
