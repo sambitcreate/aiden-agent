@@ -120,7 +120,7 @@ test("while chats can't start other chats, the dialog says where to turn it on",
   const dialog = await open();
   assert.match(
     (await within(dialog).findByRole("status")).textContent ?? "",
-    /Settings → Approvals → Advanced/u,
+    /Settings → Approvals & Automation → Approvals → Advanced/u,
   );
 });
 

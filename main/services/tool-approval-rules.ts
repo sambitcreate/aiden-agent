@@ -11,6 +11,7 @@ import {
   type ToolApprovalRuleView,
   type ToolApprovalScope,
 } from "../../renderer/shared/tool-approval-scope.js";
+import { settingsPathLabel } from "../../renderer/shared/settings-section.js";
 
 /**
  * Narrow, exact-match approval rules for the parent agent's workspace tools.
@@ -634,7 +635,7 @@ export class ToolApprovalRuleBook {
       if (draft.rules.some((rule) => targetKey(rule) === key)) return false;
       if (draft.rules.length >= MAX_PERSISTED_TOOL_APPROVAL_RULES) {
         throw new Error(
-          `Aiden keeps at most ${MAX_PERSISTED_TOOL_APPROVAL_RULES} always-allow rules. Remove some in Settings → Approvals.`,
+          `Aiden keeps at most ${MAX_PERSISTED_TOOL_APPROVAL_RULES} always-allow rules. Remove some in ${settingsPathLabel("approvals")}.`,
         );
       }
       draft.rules.push({

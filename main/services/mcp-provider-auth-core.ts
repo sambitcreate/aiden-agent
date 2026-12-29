@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import type { McpServer } from "./types.js";
 import { mcpCredentialConnectionSnapshot } from "./mcp-credential-cleanup-core.js";
 import { validateMcpServerMetadata } from "../../renderer/shared/mcp-oauth-config.js";
+import { settingsPathLabel } from "../../renderer/shared/settings-section.js";
 
 export function mcpProviderGrantKey(serverId: string): string {
   return `mcp-provider-grant-${createHash("sha256").update(serverId).digest("hex")}`;
@@ -116,7 +117,7 @@ export async function resolveMcpProviderSharedKey(
     (await source.sharedFingerprint(providerId)) !== fingerprint
   ) {
     throw new McpProviderKeyRefusedError(
-      "Turn on “Let custom connectors use this key” for this provider in Settings → Providers first.",
+      `Turn on “Let custom connectors use this key” for this provider in ${settingsPathLabel("providers")} first.`,
     );
   }
   return { key, fingerprint };
@@ -184,7 +185,7 @@ export function createMcpProviderAuthenticatedFetch(options: {
     const verifyGrant = !grantVerified;
     if (verifyGrant && (await options.readGrant()) !== binding)
       throw new Error(
-        "Approve this provider credential in Settings → Connectors on this device before connecting.",
+        `Approve this provider credential in ${settingsPathLabel("mcp")} on this device before connecting.`,
       );
     options.assertCurrent();
     let token: string | undefined;
@@ -193,7 +194,7 @@ export function createMcpProviderAuthenticatedFetch(options: {
     } catch (error) {
       if (error instanceof McpProviderKeyRefusedError) throw error;
       throw new Error(
-        "The selected provider credential could not be read. Check it in Settings → Providers.",
+        `The selected provider credential could not be read. Check it in ${settingsPathLabel("providers")}.`,
       );
     }
     signal?.throwIfAborted();

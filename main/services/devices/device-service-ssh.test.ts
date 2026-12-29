@@ -530,7 +530,7 @@ test("a host without agent tools sends the agent to the user instead of installi
       await context.service.refresh();
       await assert.rejects(
         context.service.agentTarget({ chatId: "chat-1", hostId: MINI.id, deviceId: REMOTE_PHONE }),
-        /Agent tools are not installed on Mac mini\. Ask the user to install them in Settings → Simulator/u,
+        /Agent tools are not installed on Mac mini\. Ask the user to install them in Settings → Devices & Bots → Simulator/u,
       );
       await context.service.updateTool({ hostId: MINI.id, tool: "agent" });
       assert.ok(sshLog(context, MINI.id).includes("ensureAgentReady:true"));

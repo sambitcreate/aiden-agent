@@ -30,6 +30,7 @@ import {
   type RequestScope,
   requestedAspectRatio,
 } from "./adapter-core.js";
+import { settingsPathLabel } from "../../../renderer/shared/settings-section.js";
 
 export const FAL_IMAGES_API = "fal-images";
 export const FAL_QUEUE_ORIGIN = "https://queue.fal.run";
@@ -104,7 +105,8 @@ export function falImagesApi(deps: FalImagesDeps): ProviderImages {
       try {
         scope = requestScope(options, deps);
         key = options?.apiKey?.trim();
-        if (!key) throw new ImageAdapterError("Add a fal key in Settings → Image Generation.");
+        if (!key)
+          throw new ImageAdapterError(`Add a fal key in ${settingsPathLabel("imageGeneration")}.`);
         const meta = deps.metadata(model.id);
         if (!meta) throw new ImageAdapterError("This fal model isn't set up in Aiden.");
         const prompt = promptFromContext(context);

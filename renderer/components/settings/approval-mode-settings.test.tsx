@@ -287,7 +287,7 @@ test("a workspace follows the global mode until customized, with all mode descri
     ["Use Settings (Never ask)", "Auto", "Ask", "Never ask"],
   );
   within(group).getByText(
-    /^Follows Settings → Approvals\. Runs commands on your Mac, changes files/u,
+    /^Follows Settings → Approvals & Automation → Approvals\. Runs commands on your Mac, changes files/u,
   );
   within(group).getByText("A model approves routine actions and asks you about the rest.");
   within(group).getByText("Asks before sending, spending or changing anything.");
@@ -317,7 +317,7 @@ test("arrow keys on a workspace approval radio change the mode once", async () =
 test("on Linux a workspace on Never ask names the computer it runs commands on", async () => {
   mountWorkspace(workspace(), { approvalMode: "never" }, "linux");
   await screen.findByText(
-    /^Follows Settings → Approvals\. Runs commands on your computer, changes files/u,
+    /^Follows Settings → Approvals & Automation → Approvals\. Runs commands on your computer, changes files/u,
   );
 });
 

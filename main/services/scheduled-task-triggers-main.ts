@@ -29,6 +29,7 @@ import {
   type TaskLinkLogEntry,
 } from "./scheduled-task-triggers-store.js";
 import { secrets } from "./secrets.js";
+import { settingsPathLabel } from "../../renderer/shared/settings-section.js";
 
 const scheduleExecutionModule = createLazyModule(() => import("./schedule-execution.js"));
 const taskConnectorModule = createLazyModule(() => import("./scheduled-task-connector-main.js"));
@@ -171,7 +172,7 @@ const triggers = createScheduledTaskTriggers({
         ? `Scheduled task "${task.name}" was paused: ${error || "its source couldn't be checked."} Then turn the task back on.`
         : `Scheduled task "${task.name}" was paused: its watch failed 3 times in a row${error ? ` (${error})` : ""}. ${
             task.trigger?.kind === "connector"
-              ? "Check the connected app in Settings → Connectors"
+              ? `Check the connected app in ${settingsPathLabel("mcp")}`
               : "Check the address or script"
           }, then turn the task back on.`,
     });

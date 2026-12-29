@@ -49,6 +49,7 @@ import {
   subagentResponseModelVerifyEnabled,
 } from "./feature-flag.js";
 import { verifySubagentResponseModel } from "./subagent-model-verification.js";
+import { settingsPathLabel } from "../../../renderer/shared/settings-section.js";
 
 export const MAX_REFINEMENT_EVIDENCE_RUNS = 10;
 export const REFINEMENT_PROPOSAL_MAX_TOKENS = 700;
@@ -473,7 +474,7 @@ export function createSubagentMemoryRefinementsService(
       const runtime = await input.resolveProposalRuntime();
       if (!runtime) {
         throw new Error(
-          "No connected non-ACP model is available to suggest a refinement. Connect a provider in Settings → Providers.",
+          `No connected non-ACP model is available to suggest a refinement. Connect a provider in ${settingsPathLabel("providers")}.`,
         );
       }
       const providerId = runtime.provider?.id ?? runtime.model.provider;

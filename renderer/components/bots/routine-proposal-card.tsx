@@ -27,13 +27,13 @@ import {
 
 import { useAppCapabilities } from "../../lib/app-capabilities";
 import { localComputerNoun } from "../../shared/computer-noun";
+import { settingsPathLabel } from "../../lib/settings-section";
 /** What a link routine's link is, naming this computer by its platform. */
 export function routineLinkDescription(platform: string | null | undefined): string {
   const computer = localComputerNoun(platform);
   return `Works on your network or Tailscale while this ${computer} is awake. It is shown only now; New link makes another and stops this one. The ${computer}'s certificate is self-signed, so callers may need to allow that (curl -k).`;
 }
-export const ROUTINE_LINK_OFF_DESCRIPTION =
-  "Turn on remote access in Settings → Connections to use this routine's link.";
+export const ROUTINE_LINK_OFF_DESCRIPTION = `Turn on remote access in ${settingsPathLabel("remoteAccess")} to use this routine's link.`;
 
 function ProposalIcon({ proposal }: { proposal: Pick<BotRoutineProposalEntryData, "trigger"> }) {
   if (proposal.trigger?.kind === "webhook") return <Link2 />;

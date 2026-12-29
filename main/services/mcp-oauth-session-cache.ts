@@ -5,6 +5,7 @@
 
 import type { McpOAuthSession } from "./mcp-oauth-session.js";
 import { secretKeyEntry, type SecretKeyMap } from "./secret-map-core.js";
+import { settingsPathLabel } from "../../renderer/shared/settings-section.js";
 
 /**
  * The saved sign-in exists but cannot be read (the store file is unreadable,
@@ -15,7 +16,7 @@ export class McpOAuthCredentialStorageError extends Error {
   override readonly name = "McpOAuthCredentialStorageError";
   constructor(options?: { cause?: unknown }) {
     super(
-      "Aiden could not read the saved sign-in for this MCP server because secure credential storage is unavailable. Unlock the keychain or sign in again in Settings → Connectors.",
+      `Aiden could not read the saved sign-in for this MCP server because secure credential storage is unavailable. Unlock the keychain or sign in again in ${settingsPathLabel("mcp")}.`,
     );
     if (options)
       Object.defineProperty(this, "cause", {

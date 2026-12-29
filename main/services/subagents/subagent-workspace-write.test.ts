@@ -292,7 +292,8 @@ test("implementer Full cannot write hook or agent settings files but still write
       },
     }),
   );
-  const refusal = /cannot change hook or agent settings files[\s\S]*Settings → Hooks/u;
+  const refusal =
+    /cannot change hook or agent settings files[\s\S]*Settings → Skills & Connectors → Hooks/u;
   const attempts: Array<["write_file" | "edit_file", Record<string, string>]> = [
     ["write_file", { path: ".claude/settings.json", content: "{}\n" }],
     ["write_file", { path: ".claude/settings.local.json", content: "{}\n" }],

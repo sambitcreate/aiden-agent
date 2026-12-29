@@ -10,6 +10,7 @@ import {
   type SkillRegistrySnapshot,
 } from "./skill-registry.js";
 import { SKILL_TOOL_NAME } from "./skill-registry-core.js";
+import { settingsPathLabel } from "../../renderer/shared/settings-section.js";
 
 export { SKILL_TOOL_NAME };
 
@@ -47,7 +48,8 @@ export function makeSkillTool(
         "Load a skill's detailed instructions before doing a task it covers. Pass a name from <available_skills> in the system prompt.",
       parameters: Type.Object({ name: Type.String({ minLength: 1, maxLength: 256 }) }),
       execute: async (_id, args): Promise<AgentToolResult<null>> => {
-        if (!(await isEnabled())) throw new Error("Skills are disabled in Settings → Skills.");
+        if (!(await isEnabled()))
+          throw new Error(`Skills are disabled in ${settingsPathLabel("skills")}.`);
         const requested =
           typeof (args as { name?: unknown })?.name === "string"
             ? (args as { name: string }).name
