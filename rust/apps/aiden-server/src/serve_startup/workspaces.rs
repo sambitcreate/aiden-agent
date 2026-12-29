@@ -405,7 +405,7 @@ impl WorkspaceHost for CliWorkspaceHost {
         Ok(ScratchDirectory { name, folder_path: fs::canonicalize(&folder).unwrap_or(folder) })
     }
     fn create_id(&self) -> String {
-        format!("w-{}", uuid::Uuid::new_v4())
+        aiden_subagents::new_ids::draw_safe_id(|| format!("w-{}", uuid::Uuid::new_v4()))
     }
     fn now(&self) -> i64 {
         SystemClock::new().now_ms()

@@ -1,5 +1,6 @@
 //! A Bot chat end to end through the real runtime: nothing here injects a snapshot.
 
+mod bot_settings;
 mod browser_actions;
 mod composer;
 #[cfg(target_os = "macos")]
@@ -15,7 +16,7 @@ mod limits_of_tools;
 mod long_chats;
 mod message_box;
 pub(crate) mod outside_content;
-mod pause_and_stop;
+pub(crate) mod pause_and_stop;
 mod peer_dismiss;
 mod peer_open_work;
 mod person_answers;

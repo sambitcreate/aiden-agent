@@ -1,0 +1,52 @@
+//! Rust-only: a random UUID reads as hidden text about once in 450 (its bytes decode to a path or a
+//! key by chance), and every record of a helper under such an id is refused. The ids of chats, turns
+//! and workspaces are drawn again until they are safe (`newChatUuid`,
+//! renderer/shared/chat-identity.ts:18).
+
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+use aiden_core::IdSource;
+use aiden_e2e::{AppHarness, Options, ScriptedCall, ToolScenario};
+use aiden_json::json;
+use aiden_subagents::safe_text::is_safe_subagent_identifier;
+
+/// Five ids that read as hidden text for each safe one.
+#[derive(Default)]
+struct MostlyUnsafe(AtomicU64);
+
+impl IdSource for MostlyUnsafe {
+    fn uuid(&self) -> String {
+        let n = self.0.fetch_add(1, Ordering::SeqCst);
+        let head = if n % 6 == 5 { "00000000-0000-4000" } else { "c5d02fbc-9895-4b00" };
+        format!("{head}-8411-{n:012x}")
+    }
+}
+
+#[test]
+fn a_background_helper_runs_and_reports_whatever_ids_the_computer_draws() {
+    assert!(!is_safe_subagent_identifier(&MostlyUnsafe::default().uuid()));
+    let options = Options { ids: Some(|| Arc::new(MostlyUnsafe::default())), ..Options::default() };
+    let mut app = AppHarness::launch(options.with_workspace("Aiden E2E workspace"));
+    app.finish_lm_studio_onboarding();
+    let prompt = "Safe id test: ask one scout.";
+    let task = json!({ "role": "scout", "label": "Check the notes", "task": "Safe id child task" });
+    app.provider
+        .enqueue_tool_scenario(ToolScenario {
+            prompt: prompt.to_owned(),
+            calls: vec![ScriptedCall {
+                name: "subagent".to_owned(),
+                arguments: json!({ "execution": "background", "tasks": [task] }).as_object().unwrap().clone(),
+            }],
+            final_text: "The scout works in the background.".to_owned(),
+        })
+        .expect("enqueue scenario");
+    app.send(prompt);
+    app.wait_for_reply("The scout works in the background.");
+    app.wait_until("the helper completes", |a| {
+        a.state().open_chat_subagent_views().iter().any(|view| view.label == "Check the notes" && view.terminal)
+    });
+    let chat_id = app.state().open_chat_id().expect("open chat").to_owned();
+    assert!(is_safe_subagent_identifier(&chat_id), "{chat_id}");
+    assert!(!app.has_text_containing("Invalid private background lifecycle record."));
+}

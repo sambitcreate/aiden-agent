@@ -1074,7 +1074,7 @@ pub fn validate_subagent_run_snapshot_v2(parsed: &SubagentRunSnapshotV2) -> Opti
         || !crate::safe_text::is_safe_subagent_identifier(&parsed.child_id)
         || !crate::safe_text::is_safe_subagent_identifier(&parsed.chat_id)
         || !crate::safe_text::is_safe_subagent_identifier(&parsed.workspace_id)
-        || !crate::safe_text::is_safe_subagent_identifier(&parsed.model_id)
+        || !is_safe_wire_text(&parsed.model_id, 160, false)
         || parsed.revision == 0
         || parsed.updated_at < parsed.started_at
         || parsed.depth == 0

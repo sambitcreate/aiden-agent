@@ -46,6 +46,7 @@ pub mod bot_profile_photo;
 pub mod bot_sidebar;
 pub mod bot_status_line;
 pub mod bot_status_slot;
+pub mod bot_tool_changes;
 pub mod bots_home;
 pub mod bots_view;
 pub mod connect_card;

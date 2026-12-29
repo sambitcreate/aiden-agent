@@ -24,6 +24,7 @@ pub(crate) mod find;
 pub mod handlers;
 mod health;
 pub(crate) mod hooks;
+mod instructions;
 pub mod inventory_changes;
 pub mod issues;
 mod learning;
@@ -55,6 +56,7 @@ mod spending_gate;
 mod started_chats;
 pub mod starter;
 mod startup;
+pub mod tool_access;
 pub mod tools;
 pub mod ui;
 

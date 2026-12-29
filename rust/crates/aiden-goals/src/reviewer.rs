@@ -72,7 +72,7 @@ pub struct ReviewCallRequest {
     pub options: SideCallOptions,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct ReviewUsageRecord {
     pub source: String,
     pub provider_id: String,
@@ -81,6 +81,8 @@ pub struct ReviewUsageRecord {
     pub model_label: String,
     pub local: bool,
     pub status: String,
+    /// The answer, whose tokens and price are recorded. None when the review got none.
+    pub answer: Option<Box<AssistantMessage>>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -206,7 +208,7 @@ async fn send_review(deps: &dyn GoalReviewerDeps, request: ReviewCallRequest, si
         Err(err) => {
             deps.report_failure(ReviewFailureArea::Dispatch, &err);
             let status = if signal.is_cancelled() { "cancelled" } else { "failed" };
-            record_safe(deps, make_usage(deps, status)).await;
+            record_safe(deps, make_usage(deps, status, None)).await;
             return if signal.is_cancelled() { Sent::Cancelled } else { Sent::Failed };
         }
     };
@@ -216,7 +218,7 @@ async fn send_review(deps: &dyn GoalReviewerDeps, request: ReviewCallRequest, si
         StopReason::Aborted => "cancelled",
         _ => "completed",
     };
-    record_safe(deps, make_usage(deps, status)).await;
+    record_safe(deps, make_usage(deps, status, Some(&response))).await;
     if signal.is_cancelled() {
         return Sent::Cancelled;
     }
@@ -227,7 +229,7 @@ async fn send_review(deps: &dyn GoalReviewerDeps, request: ReviewCallRequest, si
     }
 }
 
-fn make_usage(deps: &dyn GoalReviewerDeps, status: &str) -> ReviewUsageRecord {
+fn make_usage(deps: &dyn GoalReviewerDeps, status: &str, answer: Option<&AssistantMessage>) -> ReviewUsageRecord {
     let p = deps.provider();
     let m = deps.model();
     ReviewUsageRecord {
@@ -238,6 +240,7 @@ fn make_usage(deps: &dyn GoalReviewerDeps, status: &str) -> ReviewUsageRecord {
         model_label: m.name.clone(),
         local: p.local,
         status: status.to_owned(),
+        answer: answer.cloned().map(Box::new),
     }
 }
 
