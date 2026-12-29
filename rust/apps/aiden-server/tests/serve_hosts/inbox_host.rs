@@ -15,8 +15,8 @@ use aiden_subagents::wire::{
 };
 
 use crate::support::{
-    HOST_ANALYTICS_LOCK, ServeFixture, TestServeHost, WORKSPACE_ID, enqueue_list_dir_then_text, enqueue_text,
-    fake_provider, issue_input, parse_sse_frames, start_host, wait_until, write_json,
+    HOST_ANALYTICS_LOCK, ServeFixture, TestServeHost, WORKSPACE_ID, create_durable_bot, enqueue_list_dir_then_text,
+    enqueue_text, fake_provider, issue_input, parse_sse_frames, start_host, wait_until, write_json,
 };
 
 fn cap_strings(value: &Value, field: &str) -> Vec<String> {
@@ -1011,5 +1011,68 @@ async fn serve_host_populates_live_bots_catalog_and_authorizes_retained_bot_chat
     let forged_resp = client.get(&format!("/api/aiden/v1/chats/{forged_id}/tasks"), &bot_reader.credential, &[]).await;
     assert_eq!(forged_resp.status, 404, "forged bot chat must be denied");
 
+    host.stop().await;
+}
+
+/// rust-only: `remote.ts` `listBots` and `botSignals`: a desktop paired to a server lists its Bots
+/// in the sidebar, and a Bot's reply reaches the open feed.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_paired_desktop_sees_the_servers_bots_and_hears_when_one_replies() {
+    let _analytics_guard = HOST_ANALYTICS_LOCK.lock().await;
+    let provider = fake_provider();
+    enqueue_text(&provider, "What is due today?", "Two invoices are due today.");
+    let fixture = ServeFixture::new(Some(&provider.base_url()));
+    let (host, _) = start_host(&fixture, false, EnvSnapshot::default()).await;
+    let bot_id = create_durable_bot(&host, &fixture, "Ledger", "Keep the books.").await;
+    host.stop().await;
+
+    let (host, client) = start_host(&fixture, false, EnvSnapshot::default()).await;
+    let client = client.unwrap();
+    let mut issue = issue_input("Test Mac", DeviceType::Mac, "test");
+    let mut capabilities = legacy_and_host_caps();
+    capabilities.push(Capability::BotRead);
+    issue.capabilities = Some(capabilities);
+    issue.accepts_bot_capabilities = true;
+    issue.accepts_progress_capabilities = true;
+    let mac = host_issue(&host, issue).await;
+    let feed = client.open_sse("/api/aiden/v1/host/events", &mac.credential).await;
+    wait_until(
+        "the Bot in the feed's snapshot",
+        || async {
+            parse_sse_frames(&feed.text()).into_iter().any(|frame| {
+                let bots = frame.get("payload").and_then(|payload| payload.get("bots")).and_then(Value::as_array);
+                frame.get("type").and_then(Value::as_str) == Some("snapshot")
+                    && bots.is_some_and(|bots| {
+                        bots.iter().any(|bot| {
+                            bot.get("id").and_then(Value::as_str) == Some(&bot_id)
+                                && bot.get("name").and_then(Value::as_str) == Some("Ledger")
+                                && bot.get("lastReplyAt").is_none()
+                        })
+                    })
+            })
+        },
+        |found| *found,
+    )
+    .await;
+
+    let message = fixture.agent_dir.join("message.json");
+    write_json(&message, &json!({ "text": "What is due today?", "requestId": "11111111-2222-4333-8444-555555555555" }));
+    let send = ["send".to_owned(), bot_id.clone(), message.to_string_lossy().into_owned()];
+    host.bots.command(&send).await.unwrap();
+    wait_until(
+        "the Bot's reply in the feed",
+        || async {
+            parse_sse_frames(&feed.text()).into_iter().any(|frame| {
+                let bot = aiden_json::to_string(&frame);
+                frame.get("type").and_then(Value::as_str) == Some("bot.upsert")
+                    && bot.contains(&bot_id)
+                    && bot.contains("Two invoices are due today.")
+                    && bot.contains("lastReplyAt")
+            })
+        },
+        |found| *found,
+    )
+    .await;
+    drop(feed);
     host.stop().await;
 }

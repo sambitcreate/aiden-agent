@@ -249,6 +249,11 @@ impl RemoteModels {
         )
     }
 
+    /// `hostHasAgentSlider`: a phone's chosen stop is saved only while the slider here is readable.
+    pub fn has_agent_slider(&self) -> bool {
+        readable_agent_slider(&(self.get_settings)()).is_some()
+    }
+
     /// `resolve(providerId, modelId, { allowExistingPinnedGemini })`: the provider and model a
     /// remote turn may run on, with TS's `invalid_request` refusals.
     pub fn resolve(

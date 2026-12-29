@@ -1282,21 +1282,25 @@ impl BotApplicationService {
     // Folder recovery & validation
     // -----------------------------------------------------------------------
 
+    /// What the Bot may use; none when nothing is saved for it.
+    fn saved_policy(&self, bot_id: &str) -> Result<Option<AppBotAccessView>, BotApplicationError> {
+        match self.deps.capability_store.get_bot_policy(bot_id) {
+            Err(BotApplicationError::CapabilityUnavailable(msg)) => {
+                let audit = self.deps.capability_store.audit_bot_inventory(&[bot_id.to_owned()])?;
+                if audit.missing_bot_ids.iter().any(|id| id == bot_id) {
+                    return Ok(None);
+                }
+                Err(BotApplicationError::CapabilityUnavailable(msg))
+            }
+            read => read.map(Some),
+        }
+    }
+
     fn folder_root_selected(&self, bot_id: &str, root_id: &str) -> Result<bool, BotApplicationError> {
         if self.deps.bot_store.get(bot_id)?.is_none() {
             return Ok(false);
         }
-        let policy = match self.deps.capability_store.get_bot_policy(bot_id) {
-            Ok(p) => p,
-            Err(BotApplicationError::CapabilityUnavailable(msg)) => {
-                let audit = self.deps.capability_store.audit_bot_inventory(&[bot_id.to_owned()])?;
-                if audit.missing_bot_ids.iter().any(|id| id == bot_id) {
-                    return Ok(false);
-                }
-                return Err(BotApplicationError::CapabilityUnavailable(msg));
-            }
-            Err(e) => return Err(e),
-        };
+        let Some(policy) = self.saved_policy(bot_id)? else { return Ok(false) };
         if policy.access_mode != "custom" {
             return Ok(false);
         }
@@ -1765,33 +1769,37 @@ impl BotApplicationService {
 
         let bots = self.deps.bot_store.list()?;
         let bot_ids: Vec<String> = bots.iter().map(|b| b.id.clone()).collect();
-        let bot_chats: Vec<AppChat> = self.deps.chat_store.list()?.into_iter().filter(|c| c.bot_id.is_some()).collect();
+        let mut bot_chats: Vec<AppChat> = self.deps.chat_store.list()?;
+        bot_chats.retain(|chat| chat.bot_id.is_some());
         let runtime_catalog = self.deps.catalog.snapshot_for_runtime(None, &[], &[])?;
         let externally_sealed = self.deps.migration_seal.is_sealed()?;
         let audit = self.deps.capability_store.audit_bot_inventory(&bot_ids)?;
         if !audit.orphaned_bot_ids.is_empty() {
             return Err("Bot access storage contains policy without a Bot identity.".into());
         }
-        if externally_sealed && !audit.missing_bot_ids.is_empty() {
-            return Err("Bot access storage is missing after its migration was sealed.".into());
-        }
+        // A Bot that lost its saved access gets none back here, so nothing it does is admitted. The
+        // others go on: main stops them all for it (`bot-application-service.ts:903-912`).
+        let mut open_bots: Vec<&BotDefinition> = bots.iter().collect();
         if externally_sealed {
-            for chat in &bot_chats {
-                let existing = self.current_chat_policy(&chat.id)?;
-                if existing.as_ref().map(|p| p.bot_id.as_str()) != chat.bot_id.as_deref() {
-                    return Err("Bot chat access storage is missing after migration was sealed.".into());
+            open_bots.retain(|bot| !audit.missing_bot_ids.contains(&bot.id));
+            for chat in std::mem::take(&mut bot_chats) {
+                match self.current_chat_policy(&chat.id)? {
+                    Some(policy) if Some(&policy.bot_id) == chat.bot_id.as_ref() => bot_chats.push(chat),
+                    Some(_) => return Err("Bot chat access storage is missing after migration was sealed.".into()),
+                    None => {}
                 }
             }
         }
+        let open_ids: Vec<String> = open_bots.iter().map(|bot| bot.id.clone()).collect();
         let chat_pairs: Vec<(String, String)> =
             bot_chats.iter().filter_map(|c| c.bot_id.as_ref().map(|b| (c.id.clone(), b.clone()))).collect();
         self.deps.capability_store.migrate_legacy_bots_to_full(
-            &bot_ids,
+            &open_ids,
             &chat_pairs,
             &runtime_catalog.catalog.revision,
         )?;
 
-        for bot in &bots {
+        for bot in &open_bots {
             let chats: Vec<AppChat> =
                 bot_chats.iter().filter(|c| c.bot_id.as_deref() == Some(bot.id.as_str())).cloned().collect();
             let canonical = select_canonical_bot_chat(&chats);
@@ -1901,7 +1909,7 @@ impl BotApplicationService {
                 )?;
             }
         }
-        for bot in &bots {
+        for bot in &open_bots {
             self.deps.capability_store.assert_bot_authority_matches_identity(&bot.id, false)?;
         }
 
@@ -1911,10 +1919,10 @@ impl BotApplicationService {
             return Err("Bot managed-home storage contains a home without a Bot identity.".into());
         }
         let bound: HashSet<&str> = bindings.iter().map(|b| b.bot_id.as_str()).collect();
-        if externally_sealed && bots.iter().any(|b| !bound.contains(b.id.as_str())) {
+        if externally_sealed && open_bots.iter().any(|b| !bound.contains(b.id.as_str())) {
             return Err("Bot managed-home storage is missing after migration was sealed.".into());
         }
-        for bot in &bots {
+        for bot in &open_bots {
             if bound.contains(bot.id.as_str()) {
                 continue;
             }
@@ -3091,13 +3099,9 @@ impl BotApplicationService {
             if bot_id.is_some_and(|b| b != bot.id) || deleting.contains(&bot.id) {
                 continue;
             }
-            let policy = self.deps.capability_store.get_bot_policy(&bot.id)?;
-            if policy.access_mode != "custom" {
-                continue;
-            }
-            let Some(ref custom) = policy.custom else {
-                continue;
-            };
+            // A Bot with nothing saved is allowed nothing, and hides no other Bot's folders.
+            let policy = self.saved_policy(&bot.id)?.filter(|policy| policy.access_mode == "custom");
+            let Some(custom) = policy.and_then(|policy| policy.custom) else { continue };
             let binding = self.deps.capability_store.get_bot_binding(&bot.id)?;
             for scope in binding.iter().flat_map(|b| b.file_scopes.iter()) {
                 if scope.kind != "approved_location" || !custom.file_scope_ids.iter().any(|id| id == &scope.option_id) {

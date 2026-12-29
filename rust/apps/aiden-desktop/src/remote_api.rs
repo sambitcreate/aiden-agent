@@ -52,8 +52,9 @@ use aiden_remote_proto::dto::{ApprovalDecision, ApprovalScope};
 use aiden_remote_server::access::{RemoteApi, WorkspaceApiBuilder, memoize_workspace_api};
 use aiden_remote_server::catalog::{RemoteModels, Workspaces};
 use aiden_remote_server::chats::{
-    AsyncFlagLookup, ChatAnalytics, ChatService, ChatServiceDeps, ChatSkills, ContextPressureProject,
-    ContextPressureSource, SentMessageFacts, SummarySources, TurnRefusal, TurnRunner, TurnStart,
+    AsyncFlagLookup, ChatAccess, ChatAnalytics, ChatService, ChatServiceDeps, ContextPressureProject,
+    ContextPressureSource, RetainedBotChatRequest, SentMessageFacts, SummarySources, TurnRefusal, TurnRunner,
+    TurnStart,
 };
 use aiden_remote_server::router::UsageSource;
 use aiden_remote_server::run_records::RunRecordOrigin;
@@ -62,10 +63,14 @@ use aiden_remote_server::turn_start::{RemoteTurnEngine, RemoteTurnRoutes, start_
 use aiden_shared::tool_approval_scope::ToolApprovalScope;
 use aiden_skills::HostSkills;
 
+mod agents;
+mod approvals;
 pub mod inbox_hints;
 mod media;
+pub(crate) mod phone_chats;
 pub mod push;
 pub mod window_inbox;
+pub(crate) mod worktrees;
 
 use crate::app::{AppEvent, UiEvent, UiSender};
 use crate::turns::generation::{ProviderBook, Sessions};
@@ -81,6 +86,8 @@ fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 pub struct DesktopRemoteDeps {
     /// The window's workspace service: a phone's change stops the same things the window's does.
     pub workspaces: Arc<aiden_remote_host::workspace_service::WorkspaceService>,
+    /// The window's managed worktrees.
+    pub(crate) worktrees: crate::worktree_delete::ManagedWorktrees,
     /// The window's unsaved files: a phone can't remove a workspace that holds one.
     pub unsaved_files: Arc<crate::environment_ui::files::session::UnsavedFiles>,
     /// `workspaceMutationGate`, the one the window's workspace changes hold.
@@ -163,6 +170,10 @@ pub struct DesktopRemoteDeps {
     pub owed_runs: aiden_chat_orchestration::owed_turn_approvals::OwedTurnRuns,
     /// Bot chats' gate, pauses and owners; `None` where Bots aren't available.
     pub chat_bots: Option<aiden_remote_server::chats::ChatBots>,
+    /// `botSkillCatalog`: the skills a Bot chat shows a phone.
+    pub bot_skills: phone_chats::BotSkills,
+    /// The pull requests chats follow, read soon after a phone's push.
+    pub pr_follows: aiden_github::follow_through::pull_request_follows::PullRequestFollows,
     /// This computer's Bots as a paired computer lists them; `None` where Bots aren't available.
     pub bot_feed: Option<Arc<crate::bots::remote_lists::RemoteBotFeed>>,
     /// Sends the alerts of paired phones, and what this computer's Bots alert about.
@@ -172,6 +183,11 @@ pub struct DesktopRemoteDeps {
     pub chat_delete_guard: aiden_remote_server::chat_deletion::ChatDeleteGuard,
     /// Shared attachment store across workspace chats and Bot sessions (revoked on device unlink).
     pub attachments: Arc<aiden_remote_host::attachments::AttachmentStore>,
+    /// The window's helpers: a phone reads and controls them as the Subagents panel does. Weak, as
+    /// the helpers' model runtime reaches back to these services.
+    pub subagents: std::sync::Weak<crate::subagents_ui::DesktopSubagentRuntime>,
+    /// The window's background jobs (`GET /chats/{id}/jobs`).
+    pub background_jobs: std::sync::Weak<aiden_chat_orchestration::background_jobs::BackgroundJobs>,
 }
 
 impl DesktopRemoteDeps {
@@ -443,6 +459,13 @@ impl DesktopRemoteRuntime {
                     Arc::clone(&self.deps.clock),
                     aiden_core::EnvSnapshot::capture_all(),
                 ))),
+                worktrees: Some(worktrees::managed_worktrees(&self.deps)),
+                on_pushed: Some({
+                    let follows = self.deps.pr_follows.clone();
+                    Arc::new(move |pushed: &aiden_git::PushResult| {
+                        follows.nudge_after_push(pushed.pull_request_repository.as_deref());
+                    })
+                }),
             },
         )
     }
@@ -648,6 +671,13 @@ impl DesktopRemoteRuntime {
         )
     }
 
+    /// `approvalSettings` (`approvals:settings`, revision 61) and `backgroundJobs` (`chat:jobs`,
+    /// revision 49).
+    pub fn serve_settings_and_jobs(&self, extensions: &mut aiden_remote_server::router::RouterExtensions) {
+        extensions.approval_settings = Some(approvals::service(&self.deps));
+        extensions.background_jobs = phone_chats::background_jobs(&self.deps);
+    }
+
     /// `revokeAidenRemoteRuntimeDevice` (as `aiden serve`'s `Host::revoke_device`): commits
     /// `revokedAt` first, then cancels and removes the device's streams (which stops their runs
     /// through the cancel hook), denies its pending approvals and questions, and drops its
@@ -728,7 +758,7 @@ impl DesktopRemoteRuntime {
             };
             let answer = {
                 let runtime = Arc::downgrade(self);
-                Arc::new(move |run_id: &str, chat_id: &str, prompt_id: &str, response: &Value| {
+                Arc::new(move |_run_id: &str, chat_id: &str, prompt_id: &str, response: &Value| {
                     let Some(runtime) = runtime.upgrade() else { return AskOutcome::Rejected };
                     if runtime.is_owed_turn_question(prompt_id) {
                         return if runtime.answer_owed_turn_question(chat_id, prompt_id, response) {
@@ -737,9 +767,9 @@ impl DesktopRemoteRuntime {
                             AskOutcome::Rejected
                         };
                     }
-                    let owner = runtime.run_owner_document(run_id);
-                    if runtime.deps.extensions.respond_question_value(prompt_id, response, &owner) {
-                        return AskOutcome::Answered;
+                    let outcome = runtime.answer_phone_question(chat_id, prompt_id, response);
+                    if outcome != AskOutcome::Rejected {
+                        return outcome;
                     }
                     // `answerQuestionnaireAsHost`: a window run's question, no owner check.
                     runtime.window_questions.get().map_or(AskOutcome::Rejected, |answer| answer(prompt_id, response))
@@ -876,8 +906,21 @@ impl DesktopRemoteRuntime {
                     }) as BoxFut<'static, aiden_remote_host::HostResult<Option<Value>>>
                 })
             };
-            let authorize_bot = Arc::new(|_device_id: String, _chat_id: String, _bot_id: String| {
-                Box::pin(async { Ok(false) }) as BoxFut<'static, aiden_remote_host::HostResult<bool>>
+            // The served chat service exists only after this one; without it no Bot chat is readable.
+            let served = Arc::downgrade(self);
+            let authorize_bot = Arc::new(move |device_id: String, chat_id: String, bot_id: String| {
+                let api = served.upgrade().and_then(|runtime| lock(&runtime.served).clone());
+                Box::pin(async move {
+                    let Some(chats) = api.and_then(|api| api.chats) else { return Ok(false) };
+                    let request = RetainedBotChatRequest {
+                        device_id,
+                        chat_id,
+                        bot_id,
+                        access: ChatAccess::Read,
+                        host_owner: false,
+                    };
+                    Ok(chats.authorize_retained_bot_chat(request).await)
+                }) as BoxFut<'static, aiden_remote_host::HostResult<bool>>
             });
             let authorizer = Arc::new(ChatProgressAuthorizer::new(ChatProgressAuthorizePorts {
                 acquire_device_authorization: acquire,
@@ -905,10 +948,8 @@ impl DesktopRemoteRuntime {
                 Arc::new(move || clock.now_ms() as f64)
             };
             let app_controls_enabled = Some(crate::app_proposals::controls_enabled(Arc::clone(&self.deps.stores)));
-            Arc::new(ChatProgressService::new(
-                ChatProgressPorts { instance_id, authorize, app_controls_enabled, read_todo, events, now },
-                self.deps.ids.uuid(),
-            ))
+            let ports = ChatProgressPorts { instance_id, authorize, app_controls_enabled, read_todo, events, now };
+            Arc::new(ChatProgressService::new(ports, self.deps.ids.uuid()).with_agent_ports(agents::agent_ports(self)))
         }))
     }
 
@@ -1062,13 +1103,16 @@ impl DesktopRemoteRuntime {
     /// `remote:respondQuestionFromHost(chatId, promptId, response)`: live phone stream first,
     /// falling back to `llmClient.answerOwedTurnQuestion` (`aiden-remote-service-main.ts:1583`).
     pub fn respond_question_from_host(&self, chat_id: &str, prompt_id: &str, response: &Value) -> bool {
-        let served = lock(&self.served).clone();
-        if let Some(streams) = served.as_ref().and_then(|api| api.streams.clone())
-            && streams.respond_question_from_host(chat_id, prompt_id, response)
-        {
-            return true;
-        }
-        self.answer_owed_turn_question(chat_id, prompt_id, response)
+        self.answer_phone_question(chat_id, prompt_id, response) == AskOutcome::Answered
+            || self.answer_owed_turn_question(chat_id, prompt_id, response)
+    }
+
+    /// Answers a phone turn's question with this computer's authority.
+    fn answer_phone_question(&self, chat_id: &str, prompt_id: &str, response: &Value) -> AskOutcome {
+        let streams = lock(&self.served).as_ref().and_then(|api| api.streams.clone());
+        streams.map_or(AskOutcome::Rejected, |streams| {
+            self.deps.extensions.answer_as_host(&streams, chat_id, prompt_id, response)
+        })
     }
 
     /// Whether `approval_id` belongs to a run tracked in `owed_runs` (no owning window).
@@ -1386,23 +1430,13 @@ impl DesktopRemoteRuntime {
             service = service.with_bots(bots.clone());
         }
         if let Some(skills) = &self.deps.skills {
-            service = service.with_skills(chat_skills(
-                Arc::clone(skills),
-                Arc::clone(registry),
-                Arc::clone(&self.deps.workspace_mutations),
-            ));
+            service = service.with_skills(phone_chats::chat_skills(&self.deps, skills, Arc::clone(registry)));
         }
         // `deviceSupportsQuestionPrompts`: a live device that negotiated `questions:respond`
         // gets the turn's `ask_user_question` prompts; any other has the call refused.
-        service =
-            service.with_question_prompts(device_question_prompts(Arc::clone(registry))).with_forks(desktop_forks(
-                self.deps.chats.clone(),
-                Arc::clone(&turns),
-                workspaces.clone(),
-                Arc::clone(&self.deps.deletion),
-                self.deps.fork_summaries.get(),
-                Arc::clone(&self.deps.sessions),
-            ));
+        service = service
+            .with_question_prompts(device_question_prompts(Arc::clone(registry)))
+            .with_forks(desktop_forks(&self.deps, Arc::clone(&turns), workspaces.clone()));
         // Revision 64: a phone hears why a chat's folder is gone before its turn is stored, and a
         // device that negotiated Continue in a new chat may continue the chat elsewhere.
         service = service
@@ -1410,13 +1444,15 @@ impl DesktopRemoteRuntime {
                 workspaces.clone(),
                 aiden_remote_server::chats::WorkspaceFolderRefusalHost::Mac,
             ))
-            .with_continue_in_new_chat(device_continue_in_new_chat(Arc::clone(registry)))
+            .with_continue_in_new_chat(phone_chats::continue_in_new_chat(Arc::clone(registry)))
             .with_context_pressure(desktop_context_pressure(&self.deps))
             .with_device_is_outside_app(desktop_device_is_outside_app(Arc::clone(registry)))
             .with_analytics(desktop_chat_analytics(Arc::clone(registry), workspaces.clone()))
             // `chat:new-worktree`: a phone's first message in a Git workspace can start in a new
             // managed worktree, through the window's own first-message coordinator.
-            .with_new_worktrees(desktop_new_worktrees(&self.deps));
+            .with_new_worktrees(desktop_new_worktrees(&self.deps))
+            .with_no_workspace(phone_chats::no_workspace(&self.deps))
+            .with_agent_slider(phone_chats::agent_slider(Arc::clone(registry), remote_models(&self.deps)));
         service = media::with_media(service.with_operations(&operations), &self.deps);
         let chats = Arc::new(service);
         let quitting = streams.clone();
@@ -1468,36 +1504,17 @@ fn remote_models(deps: &DesktopRemoteDeps) -> RemoteModels {
     RemoteModels::new(
         Arc::new(move || providers.all()),
         Arc::new(move || {
-            stores.settings.load().ok().and_then(|document| document.get("settings").cloned()).unwrap_or(Value::Null)
+            let document = stores.settings.load().ok();
+            let mut settings = document.and_then(|document| document.get("settings").cloned()).unwrap_or(Value::Null);
+            // `publicSettings`: the slider is kept in the portable `config.json`.
+            if let (Some(settings), Some(slider)) =
+                (settings.as_object_mut(), crate::hosts::models::agent_slider_value(&stores))
+            {
+                settings.insert("agentSlider", slider);
+            }
+            settings
         }),
     )
-}
-
-/// `chat-skills-v1`: the desktop registry's catalog, fresh resolver and the device's negotiated
-/// `skills:invoke` grant.
-fn chat_skills(
-    skills: Arc<HostSkills>,
-    registry: Arc<StateRegistry>,
-    gate: Arc<aiden_skills::workspace_gate::WorkspaceMutationGate>,
-) -> ChatSkills {
-    let catalog = Arc::clone(&skills);
-    let grant = Arc::clone(&registry);
-    ChatSkills {
-        device_supports: Some(Arc::new(move |device_id: &str| {
-            let registry = Arc::clone(&grant);
-            let device_id = device_id.to_owned();
-            Box::pin(async move {
-                registry.device_has_capability(&device_id, aiden_remote_proto::Capability::SkillsInvoke).await
-            }) as BoxFut<'static, bool>
-        })),
-        catalog: Some(Arc::new(move |workspace_id: &str| {
-            let listed = catalog.catalog(workspace_id);
-            Box::pin(async move { listed })
-        })),
-        bot_catalog: None,
-        resolve: Some(skills.resolver()),
-        gate,
-    }
 }
 
 /// `workspaceFolderMissing(workspaceId)`: the workspace record's checked folder is gone, and a
@@ -1522,17 +1539,6 @@ fn desktop_workspace_folder_refusal(
             .workspace(workspace_id)
             .and_then(|record| aiden_remote_server::chats::workspace_folder_remote_refusal(&record, host));
         Box::pin(async move { refusal })
-    })
-}
-
-/// `deviceSupportsContinueInNewChat`: a live device that negotiated `chat:continue-in-new-chat`.
-fn device_continue_in_new_chat(registry: Arc<StateRegistry>) -> aiden_remote_server::chats::SkillGrantLookup {
-    Arc::new(move |device_id: &str| {
-        let registry = Arc::clone(&registry);
-        let device_id = device_id.to_owned();
-        Box::pin(async move {
-            registry.device_has_capability(&device_id, aiden_remote_proto::Capability::ChatContinueInNewChat).await
-        })
     })
 }
 
@@ -1620,9 +1626,17 @@ fn desktop_chat_analytics(registry: Arc<StateRegistry>, workspaces: Arc<Workspac
                 },
             );
         })),
-        // NOTE S-green: compile fix for D-remote-a3's new ChatAnalytics.skill; the desktop has no
-        // skill_used reporter yet (D-remote-a3 to wire it).
-        skill: None,
+        skill: Some(Arc::new(SkillReports)),
+    }
+}
+
+/// A paired device's skill turn is counted like one sent from this window (`reportSkillUsed`).
+struct SkillReports;
+
+impl aiden_skills::invocation::SkillAnalytics for SkillReports {
+    fn report_skill_used(&self, event: &aiden_skills::invocation::SkillUsedEvent) {
+        let props = crate::turns::skills::skill_used_props(event);
+        aiden_analytics::report::report_analytics_event("skill_used", Some(&props));
     }
 }
 
@@ -1720,14 +1734,20 @@ fn device_question_prompts(registry: Arc<StateRegistry>) -> aiden_remote_server:
 /// and the source's workspace must still be in the catalog. The fork keeps the source's Pi
 /// journal through the cut, so its first turn reuses the frozen chat head and the prompt cache.
 fn desktop_forks(
-    store: Arc<ChatStore>,
+    deps: &DesktopRemoteDeps,
     turns: Arc<dyn TurnRunner>,
     workspaces: Arc<Workspaces>,
-    deletion: Arc<aiden_chats::deletion::ChatDeletionGate>,
-    fork_summaries: Option<aiden_chat_orchestration::fork_summary::ForkSummaryService>,
-    sessions: Arc<Sessions>,
 ) -> aiden_remote_server::chats::ForkDeps {
     use aiden_remote_host::ports::WorkspacesPort as _;
+    let (store, deletion) = (Arc::clone(&deps.chats), Arc::clone(&deps.deletion));
+    let fork_summaries = deps.fork_summaries.get();
+    let staged = crate::turns::recovery::StagedArtifacts {
+        images: Arc::clone(&deps.display_image_artifacts),
+        html: Arc::clone(deps.window_extensions.generative_ui_artifacts()),
+        settlement: Arc::clone(&deps.post_turn_settlement),
+        chats: Arc::clone(&deps.chats),
+    };
+    let mutations = Arc::clone(&deps.workspace_mutations);
     let mut forks = aiden_remote_server::chats::StoreForks::new(
         store,
         Arc::new(move |chat_id: &str| !deletion.is_deleting(chat_id) && !turns.is_busy(chat_id)),
@@ -1737,9 +1757,11 @@ fn desktop_forks(
         },
     )
     // Revision 64: a fork may continue a chat whose folder is gone in another workspace.
-    .with_continue(desktop_workspace_folder_missing(Arc::clone(&workspaces)));
+    .with_continue(desktop_workspace_folder_missing(Arc::clone(&workspaces)))
+    .with_no_workspace(phone_chats::no_workspace(deps))
+    .with_blocked_reason(Arc::new(move |chat_id: &str| worktrees::waiting(|| staged.copy_refusal(chat_id))));
     // A host without persistent journals (tests) keeps the visible-history rebuild.
-    if let Some(store) = sessions.pi_store() {
+    if let Some(store) = deps.sessions.pi_store() {
         forks = forks.with_journal(Arc::new(aiden_chat_orchestration::fork_journal::StoreForkJournal::new(store)));
     }
     if let Some(summaries) = fork_summaries.clone() {
@@ -1747,9 +1769,8 @@ fn desktop_forks(
     }
     aiden_remote_server::chats::ForkDeps {
         service: Arc::new(forks),
-        admit_workspace: Arc::new(|_: &str| aiden_remote_server::chats::WorkspaceAdmission {
-            is_aborted: Box::new(|| false),
-            release: Box::new(|| {}),
+        admit_workspace: Arc::new(move |workspace_id: &str| {
+            aiden_remote_server::chats::WorkspaceAdmission::at(&mutations, workspace_id)
         }),
         summaries: fork_summaries
             .map(|summaries| Arc::new(summaries) as Arc<dyn aiden_remote_server::chats::ForkSummaryActions>),

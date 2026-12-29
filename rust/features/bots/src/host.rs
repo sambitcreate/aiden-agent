@@ -8,8 +8,9 @@
 //! - Sidebar: [`crate::bot_sidebar::bot_sidebar_view`] over [`crate::bot_sidebar::BotSidebarState`].
 //! - Create flow / Templates: [`crate::bot_create_flow::bot_create_dialog`],
 //!   [`crate::bot_create_flow::bot_templates_dialog`], [`crate::bot_create_flow::bots_create_page`].
-//! - Header / panel: [`crate::bot_panel::bot_panel_view`] over [`crate::bot_panel::BotPanelScreen`].
-//! - Profile photo / look: [`crate::bot_profile_photo::bot_profile_photo_view`].
+//! - Panel header: [`crate::bot_panel::header::bot_panel_header`], with the look from
+//!   [`crate::bot_profile_photo::bot_profile_photo_panel`].
+//! - Panel Library: [`crate::bot_panel::library::bot_library`] over [`crate::bot_panel::BotFilesState`].
 //! - Cards: [`crate::access_request_card`], [`crate::handoff_card`], [`crate::plan_card`],
 //!   [`crate::connect_card`], [`crate::wake_up_chip`],
 //!   [`crate::skill_proposal_card`], [`crate::routine_proposal_card`],

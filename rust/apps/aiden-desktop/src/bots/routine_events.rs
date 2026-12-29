@@ -137,6 +137,7 @@ use crate::bots::connector_sources::{
 };
 use crate::bots::connector_transport::{DesktopCredentialDeps, build_mcp_transport};
 use crate::bots::execution_port::DESKTOP_AUDIENCE_ID;
+use crate::bots::panel::BotPanelPart;
 use crate::bots::runtime::DesktopBotRuntime;
 use crate::quit::LateSlot;
 
@@ -2955,9 +2956,12 @@ impl DesktopBotEventRoutinesHost {
             Arc::new(move |bot_id, dedupe_key, resolution| service.resolve(bot_id, dedupe_key, resolution))
         };
         let on_changed = {
-            let ui = app.services.ui.clone();
-            // The Scheduled view lists every Bot's routines.
-            Arc::new(move |_bot_id: &str| {
+            let (ui, panel_changes) = (app.services.ui.clone(), runtime.panel_changes.clone());
+            // An open panel shows its Bot's, and the Scheduled view lists every Bot's.
+            Arc::new(move |bot_id: &str| {
+                const PARTS: [BotPanelPart; 3] =
+                    [BotPanelPart::Routines, BotPanelPart::EventRoutines, BotPanelPart::Watches];
+                panel_changes.add(bot_id, &PARTS, None);
                 let refresh = Box::new(crate::scheduled_ext::view::refresh_tasks);
                 crate::schedule_runtime::send(&ui, crate::schedule_runtime::ScheduleUiEvent::View(refresh));
             }) as Arc<dyn Fn(&str) + Send + Sync>

@@ -173,13 +173,20 @@ fn a_computer_electron_set_up_starts_for_nobody_while_set_up_is_off() {
         quiet(prompt);
     }
 
-    app.click_button("Planner settings");
-    app.wait_until("the Computer tab", |a| a.role("tab", "Computer").is_some());
-    app.click_role("tab", "Computer");
+    // Picking the computer starts nothing while Set up is off, and Start and Try again are refused.
+    app.click_button("Show panel");
+    app.wait_until("the computer's card", |a| a.h.by_key("bot-computer-card").is_some());
+    app.click_key("bot-computer-card");
     app.wait_until("Start", |a| a.button("Start").is_some());
+    quiet("the computer's card");
     app.click_button("Start");
     app.wait_until("why it stays off", |a| a.has_text_containing(BOT_COMPUTER_SET_UP_OFF));
-    quiet("Start in the Computer tab");
+    quiet("Start in the Computer view");
+    app.click_button("Try again");
+    app.wait_until("why it still stays off", |a| {
+        a.has_text_containing(BOT_COMPUTER_SET_UP_OFF) && a.button("Try again").is_some()
+    });
+    quiet("Try again in the Computer view");
 
     let runtime = Arc::clone(&app.state().services.bots.runtime);
     let waiting = runtime.handoffs.request(BotHandoffRequest {

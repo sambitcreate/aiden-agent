@@ -8,7 +8,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use aiden_approvals::approval_mode::{MacGrantClass, parse_approval_mode};
 use aiden_approvals::approval_rules::{
-    ApprovalRuleAddInput, ApprovalRuleChangeInput, ApprovalRuleDecision, ApprovalRuleTarget,
+    ApprovalRuleAddInput, ApprovalRuleChangeInput, ApprovalRuleDecision, ApprovalRuleRowRef, ApprovalRuleTarget,
 };
 use aiden_approvals::rules::ToolApprovalRuleBook;
 use aiden_approvals::rules_host::CHANGED_CHANNEL;
@@ -323,61 +323,67 @@ pub fn refresh_cache(app: &mut App) {
     app.approval_rules.error = None;
 }
 
-pub fn decide(app: &mut App, row: &ApprovalRuleRow, decision: ApprovalRuleDecision) {
-    let page = build_page(app);
-    let input = ApprovalRuleChangeInput { row_ref: row.row_ref.clone(), decision: Some(decision), hand_off: None };
-    match page.change(&input) {
-        Ok(_) => {
-            refresh_cache(app);
-            app.broadcast_notification(CHANGED_CHANNEL, &Value::Null);
-            app.sync();
-        }
-        Err(err) => {
-            refresh_cache(app);
-            app.approval_rules.error = Some(err.message());
-        }
+/// Shows what a change left, tells every window, and keeps why one was refused.
+fn land<T>(app: &mut App, result: Result<T, aiden_approvals::rules_page::RuleBookError>) -> Result<T, String> {
+    refresh_cache(app);
+    if result.is_ok() {
+        app.broadcast_notification(CHANGED_CHANNEL, &Value::Null);
+        app.sync();
     }
+    result.map_err(|error| error.message())
+}
+
+/// `approvalRulesPage().change(input)`: false when the rule is no longer there.
+pub fn change(app: &mut App, input: &ApprovalRuleChangeInput) -> Result<bool, String> {
+    let result = build_page(app).change(input);
+    land(app, result).map(|change| change.changed)
+}
+
+/// `approvalRulesPage().remove(ref)`: false when the rule is no longer there.
+pub fn remove_ref(app: &mut App, row: &ApprovalRuleRowRef) -> Result<bool, String> {
+    let result = build_page(app).remove(row);
+    if result.is_ok() {
+        app.reload_workspaces();
+    }
+    land(app, result).map(|removal| removal.removed)
+}
+
+/// `approvalRulesPage().list()` and `.picker()` as a paired phone reads them.
+pub fn view(app: &App) -> Value {
+    build_page(app).list().to_value()
+}
+
+/// Add rule's searchable options.
+pub fn picker_options(app: &App) -> Vec<Value> {
+    build_page(app).picker().iter().map(ApprovalRulePickerOption::to_value).collect()
+}
+
+fn show_refusal(app: &mut App, result: Result<bool, String>) {
+    if let Err(message) = result {
+        app.approval_rules.error = Some(message);
+    }
+}
+
+pub fn decide(app: &mut App, row: &ApprovalRuleRow, decision: ApprovalRuleDecision) {
+    let input = ApprovalRuleChangeInput { row_ref: row.row_ref.clone(), decision: Some(decision), hand_off: None };
+    let result = change(app, &input);
+    show_refusal(app, result);
 }
 
 pub fn hand_off(app: &mut App, row: &ApprovalRuleRow, on: bool) {
-    let page = build_page(app);
     let input = ApprovalRuleChangeInput { row_ref: row.row_ref.clone(), decision: None, hand_off: Some(on) };
-    match page.change(&input) {
-        Ok(_) => {
-            refresh_cache(app);
-            app.broadcast_notification(CHANGED_CHANNEL, &Value::Null);
-            app.sync();
-        }
-        Err(err) => {
-            refresh_cache(app);
-            app.approval_rules.error = Some(err.message());
-        }
-    }
+    let result = change(app, &input);
+    show_refusal(app, result);
 }
 
 pub fn remove(app: &mut App, row: &ApprovalRuleRow) {
-    let page = build_page(app);
-    match page.remove(&row.row_ref) {
-        Ok(_) => {
-            app.reload_workspaces();
-            refresh_cache(app);
-            app.broadcast_notification(CHANGED_CHANNEL, &Value::Null);
-            app.sync();
-        }
-        Err(err) => {
-            refresh_cache(app);
-            app.approval_rules.error = Some(err.message());
-        }
-    }
+    let result = remove_ref(app, &row.row_ref);
+    show_refusal(app, result);
 }
 
 pub fn add(app: &mut App, input: ApprovalRuleAddInput) -> Result<(), String> {
-    let page = build_page(app);
-    page.add(&input).map_err(|err| err.message())?;
-    refresh_cache(app);
-    app.broadcast_notification(CHANGED_CHANNEL, &Value::Null);
-    app.sync();
-    Ok(())
+    let result = build_page(app).add(&input);
+    land(app, result).map(drop)
 }
 
 pub fn refresh_file(app: &mut App) {

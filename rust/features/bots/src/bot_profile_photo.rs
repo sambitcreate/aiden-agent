@@ -13,6 +13,8 @@
 use std::collections::BTreeMap;
 use std::rc::Rc;
 
+use aiden_theme::generated::RADII;
+use aiden_ui::FocusExt;
 use aiden_ui::components::button::{Button, Size, Variant};
 use aiden_ui::components::overlay::popover;
 use rune::{El, Tx, col, el, row};
@@ -584,15 +586,13 @@ pub fn complete_remove_photo<H: BotProfilePhotoHost + 'static>(host: &mut H, res
     }
 }
 
-/// The Bot settings header's look section: avatar trigger, look popover with the colour/shape
+/// The Bot's look in the panel header: avatar trigger, look popover with the colour/shape
 /// picker, Default look, Choose photo, Remove photo, and the hidden PNG/JPEG file input.
 pub fn bot_profile_photo_panel<H: BotProfilePhotoHost + 'static>(host: &H, look: &Look) -> El {
     let (p, t) = (&look.p, &look.t);
     let ui = host.photo_ui();
     let Some(bot) = host.bot() else {
-        return live_guard_you(
-            el().key("bot-settings-header").data(BotSettingsHeaderMarker).w_full().h_full().fill(p.background),
-        );
+        return live_guard_you(el().key("bot-settings-header").data(BotSettingsHeaderMarker));
     };
     let photo = host.canonical_photo(&bot.id);
     let photo_url = photo.map(|photo| photo.data_url);
@@ -606,26 +606,22 @@ pub fn bot_profile_photo_panel<H: BotProfilePhotoHost + 'static>(host: &H, look:
     let avatar =
         el().key("bot-look-avatar").data(BotAvatarPhotoMarker(photo_url.clone())).child(bot_avatar(&avatar_props, p));
     let trigger_label = format!("Change {}’s look", bot.name);
-    let trigger = Button::<H>::new(LOOK_TRIGGER_KEY, trigger_label.clone())
-        .aria_label(trigger_label)
-        .variant(Variant::Transparent)
-        .content(avatar)
-        .on_press(|host: &mut H, _tx: &mut Tx| {
+    let trigger = el()
+        .key(LOOK_TRIGGER_KEY)
+        .role("button")
+        .label(trigger_label)
+        .focusable(true)
+        .expanded(ui.look_open)
+        .radius(RADII.button)
+        .focus_default(p)
+        .child(avatar)
+        .on_press(|host: &mut H| {
             let ui = host.photo_ui_mut();
             ui.look_open = !ui.look_open;
         })
-        .build(p, t);
+        .press_on_return();
 
-    let mut root = col()
-        .key("bot-settings-header")
-        .data(BotSettingsHeaderMarker)
-        .w_full()
-        .h_full()
-        .fill(p.background)
-        .padding(24.0)
-        .items_center()
-        .gap(12.0)
-        .child(row().justify_center().w_full().child(trigger));
+    let mut root = col().key("bot-settings-header").data(BotSettingsHeaderMarker).items_center().child(trigger);
 
     if ui.look_open {
         let bot_id = bot.id.clone();
@@ -674,10 +670,4 @@ pub fn bot_profile_photo_panel<H: BotProfilePhotoHost + 'static>(host: &H, look:
 
     root = root.child(el().key(PHOTO_INPUT_KEY).data(BotPhotoPickerMarker).a11y_hidden().size(1.0, 1.0));
     live_guard_you(root)
-}
-
-/// Alias used by the Bots host mounting contract ([`crate::host`]): the Bot settings header's
-/// look/photo section.
-pub fn bot_profile_photo_view<H: BotProfilePhotoHost + 'static>(host: &H, look: &Look) -> El {
-    bot_profile_photo_panel(host, look)
 }

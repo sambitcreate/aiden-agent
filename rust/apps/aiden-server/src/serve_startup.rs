@@ -143,6 +143,7 @@ use aiden_remote_server::chats::{
 };
 use aiden_remote_server::devices::HostBots;
 use aiden_remote_server::features::ServerFeatureSupport;
+use aiden_remote_server::progress_events_sse::{ServiceProgressPort, served_progress};
 use aiden_remote_server::push::host::HostPush;
 use aiden_remote_server::push::{PushRoutes, PushSender, PushService, PushServiceDeps, RelaySender};
 use aiden_remote_server::router::{RouterExtensions, UsageSource};
@@ -214,8 +215,8 @@ use crate::serve_analytics::{
 };
 use crate::serve_hosts::{
     CLI_APPS_TOKEN_STDERR_WARNING, CliAppsCommandOutput, CliBackgroundSubagents, CliBackgroundSubagentsOptions,
-    CliBotRoutineExecutorFn, CliChatNoticePoster, CliChatProgressPort, CliRemoteQuestionChat, CliSubagentBudgets,
-    CliSubagentRunInput, answer_cli_remote_agent_question, run_cli_subagent,
+    CliBotRoutineExecutorFn, CliChatNoticePoster, CliRemoteQuestionChat, CliSubagentBudgets, CliSubagentRunInput,
+    answer_cli_remote_agent_question, run_cli_subagent,
 };
 use crate::serve_lifetime::{
     ALLOWED_DAEMON_COMMANDS, CONTROL_COMMAND_TIMEOUT, CONTROL_IDLE_TIMEOUT, CONTROL_MAX_CLIENTS,
@@ -4785,14 +4786,8 @@ impl CliRemote {
                 ..ServerFeatureSupport::default()
             }),
             all_legacy_capabilities: true,
-            progress: vec![
-                Capability::TasksRead,
-                Capability::AgentsRead,
-                Capability::AgentsBackgroundV1,
-                Capability::AgentsControlV1,
-                Capability::AgentsQuestionsV1,
-                Capability::AgentsWorkflowsV1,
-            ],
+            // Workflow resume stays unserved: `aiden serve` turns declare no subagent tool.
+            progress: served_progress(&progress),
             opt_ins: vec![Capability::ChatContinueInNewChat],
             workspace_read: Some(Arc::new(aiden_remote_host::workspace_application::WorkspaceServiceReads(
                 Arc::clone(&workspace_service),
@@ -4806,7 +4801,7 @@ impl CliRemote {
             inbox_hints: Some(Arc::clone(inbox_hints.service())),
             push: Some(PushRoutes::new(push.service().clone())),
             host_runs: Some(Arc::clone(&host_runs) as Arc<dyn HostRunsPort>),
-            progress_port: Some(Arc::new(CliChatProgressPort { service: Arc::clone(&progress) })),
+            progress_port: Some(Arc::new(ServiceProgressPort { service: Arc::clone(&progress) })),
             memory_settings: Some(memory_settings),
             speech: Some(speech.service()),
             bots: RemoteBotsExtensions {

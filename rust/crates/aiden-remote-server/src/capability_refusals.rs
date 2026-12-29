@@ -143,6 +143,10 @@ pub(crate) fn negotiation_refusal(device: &Device, capability: Capability, suppo
         // The advertised check is the only gate: no Bot opt-in is advertised in v0.1.
         return not_found("This Bot capability is unavailable on this Aiden installation.");
     }
+    // `progressCapabilitySupported`: a phone paired before it knew chat skills or questions.
+    if support.progress().contains(&capability) {
+        return None;
+    }
     not_found("This progress capability is unavailable on this Aiden installation.")
 }
 
