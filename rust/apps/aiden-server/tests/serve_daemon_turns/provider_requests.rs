@@ -110,10 +110,15 @@ async fn headers_and_compat_of_models_json_reach_the_request_and_nothing_else() 
     };
     save_providers(&f.dir, settings(json!({ "maxTokensField": "max_tokens" })));
 
+    // The very first request already: the gateway repeats what it was sent.
+    f.server.push_step(refuse_and_repeat_the_headers());
+    let first = turn(&f, &f.daemon, "first", "gateway", "test").await;
+    assert!(first.contains("refused [redacted] [redacted] [redacted]"), "{first}");
+
     f.server.push_step(reply("With headers."));
     let told = turn(&f, &f.daemon, "headers", "gateway", "test").await;
     assert!(told.contains("With headers."), "{told}");
-    let sent = &f.server.requests()[0];
+    let sent = &f.server.requests()[1];
     for (name, value) in [
         ("x-gateway-key", HEADER_PASS),
         ("x-named", NAMED_PASS),
@@ -141,11 +146,11 @@ async fn headers_and_compat_of_models_json_reach_the_request_and_nothing_else() 
     let sent = f.server.requests().last().cloned().unwrap();
     assert!(sent.body.get("max_completion_tokens").is_some() && sent.body.get("max_tokens").is_none());
 
-    // The gateway repeats what it was sent.
+    // The same after the settings were read again.
     f.server.push_step(refuse_and_repeat_the_headers());
     let refused = turn(&f, &f.daemon, "refused", "gateway", "test").await;
     assert!(refused.contains("refused [redacted] [redacted] [redacted]"), "{refused}");
-    let shown = [refused, models_on_the_phone(&f.dir, &env), log.lock().unwrap().join("\n")].join("\n");
+    let shown = [first, refused, models_on_the_phone(&f.dir, &env), log.lock().unwrap().join("\n")].join("\n");
     for secret in [HEADER_PASS, NAMED_PASS, TENANT] {
         assert!(!shown.contains(secret), "{shown}");
         assert!(!redact_command_output_line(&format!("curl says {secret}\n")).contains(secret));

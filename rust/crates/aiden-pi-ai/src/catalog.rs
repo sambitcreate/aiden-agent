@@ -62,8 +62,8 @@ pub fn provider(id: &str) -> Option<&'static BuiltinProvider> {
     builtin_provider(id)
 }
 
-/// Providers of Pi's catalog that this app cannot talk to: no protocol of [`crate::transport`] is
-/// theirs. Nothing offers them; what is saved for them stays as it is.
+/// Providers of Pi's catalog that are left out because this app cannot talk to them yet. Nothing
+/// offers them; what is saved for them stays as it is.
 pub const PROVIDERS_WITHOUT_TRANSPORT: &[&str] = &["google-vertex"];
 
 /// `getProviders()` without the [`PROVIDERS_WITHOUT_TRANSPORT`].
