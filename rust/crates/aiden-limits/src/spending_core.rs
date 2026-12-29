@@ -263,6 +263,23 @@ impl SpendingDocument {
         Value::Object(o)
     }
 
+    /// This document as version 1, the only version `createCliBotSpending` reads
+    /// (packages/cli/src/bot-spending.ts:34). It has one month for each Bot: `period`, or else its latest.
+    pub fn into_version_1(mut self, period: &str) -> Self {
+        for row in self.bot_periods.take().iter().flat_map(JsRecord::values) {
+            let Some((bot_id, _)) = &row.bot_id else { continue };
+            let replaces = self.bots.get(bot_id).is_none_or(|kept| {
+                row.period == kept.period || row.period == period || (kept.period != period && row.period > kept.period)
+            });
+            if replaces {
+                self.bots.insert(bot_id.clone(), BotSpend { bot_id: None, ..row.clone() });
+            }
+        }
+        self.dispatches = None;
+        self.version = 1;
+        self
+    }
+
     /// Compact JSON text, as `DataStore` writes it with `compact: true`.
     pub fn to_json(&self) -> String {
         aiden_json::to_string(&self.to_value())

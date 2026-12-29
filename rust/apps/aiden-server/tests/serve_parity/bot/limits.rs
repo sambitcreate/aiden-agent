@@ -6,9 +6,9 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use aiden_core::EnvSnapshot;
-use aiden_server::serve_parity::credentials::InsightCredentials;
+use aiden_server::serve_parity::credentials::{CliProviderCredentials, InsightCredentials};
 use aiden_server::serve_parity::mcp_and_oauth::{mcp_credential_id, mcp_oauth_binding_for_server};
-use aiden_server::serve_parity::state::atomic_json;
+use aiden_server::serve_parity::state::{atomic_json, read_json_value};
 use aiden_server::serve_startup::CliBots;
 use serde_json::{Value, json};
 use tokio::sync::Notify;
@@ -191,4 +191,41 @@ async fn a_changed_connection_ends_the_turn_that_stands_on_it() {
     answer.notify_one();
     calendar.close();
     host.close().await;
+}
+
+/// `spendCounts` (packages/cli/src/bot-durable.ts, over spending-service.ts:65): a Bot that thinks through
+/// an account's sign-in never pauses at its limit, one that uses an API key does, and so does one whose
+/// sign-in type can't be told.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_bots_replies_pause_it_with_a_key_and_never_with_an_account() {
+    for (credential, pauses) in [
+        (Some(json!({ "type": "oauth", "access": "a", "refresh": "r", "expires": 9e15 })), false),
+        (Some(json!({ "type": "api_key", "key": "k" })), true),
+        (None, true),
+    ] {
+        let tmp = temp_dir();
+        let mut host = Host::open(tmp.path()).await;
+        // Ten tokens in at 25 cents.
+        let models = host.dir.join("models.json");
+        let mut saved = read_json_value(&models, Value::Null).unwrap();
+        saved["providers"]["cli-test"]["models"][0]["cost"]["input"] = json!(25_000);
+        atomic_json(&models, &saved).unwrap();
+        atomic_json(&host.dir.join("aiden.json"), &json!({ "spendingLimits": { "botMonthUsd": 0.1 } })).unwrap();
+        if let Some(credential) = credential {
+            let store = CliProviderCredentials::new(host.dir.join("auth.json"));
+            store.modify("cli-test", move |_| Ok(Some(credential))).await.unwrap();
+        }
+        host.bot_id = host.add_bot("Grace").await;
+        host.script([Reply::Say("One."), Reply::Say("Two.")]);
+        assert_eq!(send(&host, "Hello").await.unwrap()["reply"], "One.");
+        let second = send(&host, "And now?").await;
+        if pauses {
+            let refusal = second.unwrap_err();
+            assert!(refusal.contains("$0.10 spending limit"), "{refusal}");
+            assert_eq!(host.asked(), 1);
+        } else {
+            assert_eq!(second.unwrap()["reply"], "Two.");
+        }
+        host.close().await;
+    }
 }

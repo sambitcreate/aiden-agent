@@ -189,3 +189,48 @@ fn the_port_refuses_a_chat_past_its_limit() {
     assert!(port.refusal(&UsageOwner::Chat("over".to_owned())).unwrap().is_some());
     assert_eq!(port.refusal(&UsageOwner::Chat("under".to_owned())).unwrap(), None);
 }
+
+/// `spendCounts` (spending-service.ts:65) on every path that records a cost: an answer from an account
+/// sign-in is saved as nothing spent, one from an API key counts, and until the app says which is
+/// which, or for a sign-in it can't read, an answer counts.
+#[test]
+fn an_answer_counts_by_its_providers_sign_in() {
+    use aiden_generation_core::contracts::{ResponseSpend, SpendingPort, UsageOwner};
+    let answers = |spending: &aiden_limits::spending_service::SpendingService, provider: &str| {
+        // The chat is at its limit now, and this answer was already on its way.
+        spending.record_answer(&SpendingOwner::chat(provider), provider, 0.25).unwrap();
+        let port: &dyn SpendingPort = spending;
+        port.record_response(&ResponseSpend {
+            owner: UsageOwner::Chat(provider.to_owned()),
+            provider_id: provider.to_owned(),
+            model: "model".to_owned(),
+            cost_usd: 0.25,
+            dispatch_id: format!("dispatch-{provider}"),
+            at: 0.0,
+        })
+        .unwrap();
+        assert_eq!(
+            spending.dispatch_receipt(&format!("dispatch-{provider}")).unwrap(),
+            None,
+            "the journal is the Bots'"
+        );
+        let status = spending.status(ScopeKind::Chat, provider).unwrap();
+        (
+            status.map_or(0.0, |status| status.spent_usd),
+            spending.block(&SpendingOwner::chat(provider)).unwrap().is_some(),
+        )
+    };
+    let spending = service(r#"{"chatUsd":0.1}"#);
+    assert_eq!(answers(&spending, "before"), (0.5, true));
+    spending.set_provider_counts(Arc::new(|provider| {
+        spend_counts(provider == "local", || match provider {
+            "account" => Ok(Some("oauth".to_owned())),
+            "damaged" => Err("Credential store read failed".to_owned()),
+            _ => Ok(Some("api_key".to_owned())),
+        })
+    }));
+    assert_eq!(answers(&spending, "account"), (0.0, false));
+    assert_eq!(answers(&spending, "local"), (0.0, false));
+    assert_eq!(answers(&spending, "key"), (0.5, true));
+    assert_eq!(answers(&spending, "damaged"), (0.5, true));
+}

@@ -36,16 +36,12 @@ impl PiRuntime {
                 tools,
             );
         };
-        let resolved = self.resolve(None, provider_id, model_id, None)?;
-        let model = resolved.model.clone();
-        let local = aiden_provider_prefs::helpers::is_local_provider_deployment(
-            resolved.provider.deployment.as_deref(),
-            Some(resolved.provider.base_url.as_str()),
-        );
+        let model = self.resolve(None, provider_id, model_id, None)?.model;
+        let (spending, provider) = (Arc::clone(&bridge.limits.spending), provider_id.to_owned());
         let meter = aiden_limits::meter::SpendingMeter::new(aiden_limits::meter::SpendingMeterOptions {
             spending: bridge.limits.spending.clone(),
             owner: aiden_limits::spending_core::SpendingOwner::chat(chat_id),
-            counts: Box::new(move || Ok(!local)),
+            counts: Box::new(move || Ok(spending.provider_counts(&provider))),
             refuse: false,
         });
         let request = ChildRequest::new(provider_id, model_id, thinking_level, system_prompt, messages, tools);
