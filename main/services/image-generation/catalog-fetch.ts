@@ -68,7 +68,7 @@ function stringArray(value: unknown): string[] {
 
 function cleanName(value: unknown, fallback: string): string {
   if (typeof value !== "string") return fallback;
-  /* eslint-disable no-control-regex */
+  /* eslint-disable no-control-regex -- sanitize control characters from fetched model catalog names */
   const name = value
     .replace(/[\u0000-\u001f\u007f]+/gu, " ")
     .replace(/\s+/gu, " ")

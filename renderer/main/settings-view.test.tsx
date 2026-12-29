@@ -119,14 +119,14 @@ function searchOptions(): HTMLElement[] {
   return screen.getAllByRole("option");
 }
 
-test("browse mode shows all 12 settings pages without listbox semantics or nested rows", async () => {
+test("browse mode shows all 13 settings pages without listbox semantics or nested rows", async () => {
   const { searchInput } = await mountSettingsSidebar("providers");
 
   assert.equal(searchInput.getAttribute("role"), null);
   assert.equal(screen.queryByRole("listbox"), null);
   const nav = screen.getByRole("navigation", { name: "Settings" });
   const buttons = nav.querySelectorAll("button");
-  assert.equal(buttons.length, 12);
+  assert.equal(buttons.length, 13);
 });
 
 test("searching 'open links' surfaces Links under Preferences and Enter opens it with replace navigation", async () => {

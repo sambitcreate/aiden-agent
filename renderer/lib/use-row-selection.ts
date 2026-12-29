@@ -114,11 +114,17 @@ export function useRowSelection(
 
   // Rows that leave the list (deleted, a search narrowed it, a folder closed)
   // leave the selection, so a bulk action never reaches a chat out of sight.
-  React.useLayoutEffect(() => {
+  const pruneSelection = React.useCallback(() => {
     const container = ref.current;
-    if (!container || selection.ids.length === 0) return;
-    const next = retainSelection(selection, new Set(selectableOrder(container)));
-    if (next !== selection) setSelection(next);
+    if (!container) return;
+    setSelection((current) => {
+      if (current.ids.length === 0) return current;
+      return retainSelection(current, new Set(selectableOrder(container)));
+    });
+  }, [ref]);
+
+  React.useLayoutEffect(() => {
+    pruneSelection();
   });
 
   const clear = React.useCallback(() => setSelection(EMPTY_SELECTION), []);

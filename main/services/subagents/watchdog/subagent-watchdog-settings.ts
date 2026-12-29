@@ -11,7 +11,7 @@ export const MIN_WATCHDOG_MID_RUN_EVERY_TOOL_CALLS = 1;
 export const MAX_WATCHDOG_MID_RUN_EVERY_TOOL_CALLS = 64;
 
 const MAX_MODEL_REF_CHARS = 256;
-/* eslint-disable no-control-regex */
+/* eslint-disable no-control-regex -- reject control and bidi characters in watchdog settings */
 export const CONTROL_OR_BIDI =
   /[\u0000-\u001f\u007f-\u009f\u061c\u200e\u200f\u2028-\u202e\u2066-\u2069]/gu;
 /* eslint-enable no-control-regex */

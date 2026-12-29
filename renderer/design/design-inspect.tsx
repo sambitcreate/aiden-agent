@@ -1229,11 +1229,14 @@ function InspectLayer({
     ).find((entry) => entry.dataset.id === inspector.frameId);
     return node?.getBoundingClientRect() ?? null;
   }, [inspector, element, wrapper]);
-  const virtualRef = React.useMemo(
-    () => ({ current: { getBoundingClientRect: () => anchorRect() ?? rectOf(0, 0, 0, 0) } }),
+  const virtualRef = React.useMemo(() => {
+    void tick;
+    void transform;
+    void doc;
+    void moved;
+    return { current: { getBoundingClientRect: () => anchorRect() ?? rectOf(0, 0, 0, 0) } };
     // A new reference re-places the popover: tick, transform, doc and a resize move the anchor.
-    [anchorRect, tick, transform, doc, moved],
-  );
+  }, [anchorRect, tick, transform, doc, moved]);
 
   // Measured after React (and React Flow's transform) is committed, never during
   // render, which would read the DOM a frame behind.
