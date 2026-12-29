@@ -87,6 +87,13 @@ class AidenHoldToTalkTracker {
         return Event.HOLD_BEGAN
     }
 
+    /** The finger left the button or moved past touch slop before a hold began. */
+    fun cancelBeforeHold(): Boolean {
+        if (!isPressed || isHolding || didCancel) return false
+        didCancel = true
+        return true
+    }
+
     /** The finger moved past the slide-to-cancel threshold while pressed. */
     fun slideCancelled(): Event? {
         if (!isPressed || didCancel) return null
@@ -122,6 +129,20 @@ class AidenHoldToTalkTracker {
     companion object {
         const val HOLD_DELAY_MS = 300L
     }
+}
+
+/** The state-dependent action when a hold-to-talk press ends. */
+internal enum class ComposerVoiceHoldEndAction { NONE, STOP, PENDING_END }
+
+internal fun composerVoiceHoldEndAction(
+    state: ComposerVoiceInputState,
+    hasRecognizer: Boolean
+): ComposerVoiceHoldEndAction = when (state) {
+    ComposerVoiceInputState.LISTENING -> ComposerVoiceHoldEndAction.STOP
+    ComposerVoiceInputState.PREPARING ->
+        if (hasRecognizer) ComposerVoiceHoldEndAction.STOP else ComposerVoiceHoldEndAction.PENDING_END
+    ComposerVoiceInputState.TRANSCRIBING,
+    ComposerVoiceInputState.IDLE -> ComposerVoiceHoldEndAction.NONE
 }
 
 @Stable
@@ -210,16 +231,10 @@ class ComposerVoiceInputController(private val context: Context) {
     fun endHoldToTalk() {
         if (!holdIsDown) return
         holdIsDown = false
-        when (state) {
-            ComposerVoiceInputState.LISTENING -> stopKeepingTranscript()
-            ComposerVoiceInputState.PREPARING -> {
-                if (recognizer != null) stopKeepingTranscript() else pendingHoldEnd = true
-            }
-            ComposerVoiceInputState.TRANSCRIBING -> Unit
-            ComposerVoiceInputState.IDLE -> {
-                // The permission dialog may still be open; end the recording once it starts.
-                pendingHoldEnd = true
-            }
+        when (composerVoiceHoldEndAction(state, recognizer != null)) {
+            ComposerVoiceHoldEndAction.STOP -> stopKeepingTranscript()
+            ComposerVoiceHoldEndAction.PENDING_END -> pendingHoldEnd = true
+            ComposerVoiceHoldEndAction.NONE -> Unit
         }
     }
 

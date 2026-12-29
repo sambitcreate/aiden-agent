@@ -1,5 +1,7 @@
 package sbtbiswas.AidenOnTheGo.features.chat
 
+import android.Manifest
+import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.net.Uri
 import androidx.compose.animation.*
@@ -57,11 +59,15 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import sbtbiswas.AidenOnTheGo.config.AidenPalette
+import kotlin.math.abs
 import androidx.compose.ui.res.stringResource
 import sbtbiswas.AidenOnTheGo.R
 import sbtbiswas.AidenOnTheGo.features.shared.AidenModelRoute
@@ -124,7 +130,6 @@ fun AidenComposerView(
     isReadOnly: Boolean = false,
     voiceErrorMessage: String? = null,
     voiceController: ComposerVoiceInputController? = null,
-    audioLevel: Float? = null,
     levelHistory: List<Float>? = null,
     attachmentProgressById: Map<String, AidenAttachmentUploadState> = emptyMap(),
     attachmentThumbnailLoader: (suspend (AidenComposerPendingAttachment) -> ByteArray?)? = null,
@@ -132,18 +137,15 @@ fun AidenComposerView(
     onPreviewAttachment: (AidenComposerPendingAttachment) -> Unit = {},
     onAddPhotoUris: ((List<Uri>) -> Unit)? = null,
     onCameraPhotoCaptured: ((AidenCapturedPhoto) -> Unit)? = null,
-    onCancelVoice: (() -> Unit)? = null
+    onCancelVoice: (() -> Unit)? = null,
+    modelSlot: (@Composable () -> Unit)? = null
 ) {
     val palette = AidenTheme.palette
     val reduceMotion = aidenReduceMotion()
     val context = LocalContext.current
     val haptics = LocalAidenHaptics.current
-    val meterLevelFlow: StateFlow<Float> = voiceController?.audioLevel ?: ComposerVoiceMeterBus.level
+    val composerScope = rememberCoroutineScope()
     val meterHistoryFlow: StateFlow<List<Float>> = voiceController?.levelHistory ?: ComposerVoiceMeterBus.levels
-    val collectedVoiceLevel by meterLevelFlow.collectAsStateWithLifecycle()
-    val collectedVoiceHistory by meterHistoryFlow.collectAsStateWithLifecycle()
-    val liveVoiceLevel = audioLevel ?: collectedVoiceLevel
-    val liveVoiceHistory = levelHistory ?: collectedVoiceHistory
     var isFieldFocused by remember { mutableStateOf(false) }
     var showModelMenu by remember { mutableStateOf(false) }
     var showAttachmentMenu by remember { mutableStateOf(false) }
@@ -221,7 +223,10 @@ fun AidenComposerView(
                                 ?: AidenAttachmentUploadState.Ready,
                             palette = palette,
                             thumbnailLoader = attachmentThumbnailLoader,
-                            onRemove = { onRemoveAttachment(attachment) },
+                            onRemove = {
+                                AidenPendingAttachmentThumbnails.evict(attachment.id)
+                                onRemoveAttachment(attachment)
+                            },
                             onRetry = { onRetryAttachment(attachment) },
                             onPreview = { bitmap ->
                                 if (attachment.isImage && bitmap != null) {
@@ -436,10 +441,19 @@ fun AidenComposerView(
 
                 Spacer(modifier = Modifier.width(8.dp))
 
-                // Model & Thinking Level Selector Pill (for Workspace Chats).
-                // It takes the flexible space and shortens first, so the mic,
+                // Inline Agent Slider slot or Model & Thinking Selector Pill.
+                // Both take the flexible space and shorten first, so the mic,
                 // the busy Queue/Steer pill and Stop always keep their width.
-                if (availableProviders.isNotEmpty() && onSelectModel != null) {
+                if (modelSlot != null) {
+                    Box(
+                        contentAlignment = Alignment.CenterStart,
+                        modifier = Modifier
+                            .weight(1f)
+                            .padding(end = 8.dp)
+                    ) {
+                        modelSlot()
+                    }
+                } else if (availableProviders.isNotEmpty() && onSelectModel != null) {
                     Box(
                         contentAlignment = Alignment.CenterStart,
                         modifier = Modifier
@@ -534,9 +548,9 @@ fun AidenComposerView(
                         Spacer(modifier = Modifier.width(4.dp))
                     }
                     if (isVoiceListening) {
-                        AidenAudioLevelMeter(
-                            levels = liveVoiceHistory,
-                            maxHeight = 20.dp,
+                        AidenComposerListeningMeter(
+                            levelsFlow = meterHistoryFlow,
+                            providedLevels = levelHistory,
                             modifier = Modifier.padding(end = 2.dp)
                         )
                         Spacer(modifier = Modifier.width(2.dp))
@@ -546,13 +560,20 @@ fun AidenComposerView(
                         isListening = isVoiceListening,
                         reduceMotion = reduceMotion,
                         enabled = voiceBaseEnabled || isHoldingToTalk,
-                        amplitude = liveVoiceLevel.coerceIn(0f, 1f),
                         palette = palette,
                         onTap = onToggleVoice,
                         onHoldBegan = {
-                            val controller = voiceController ?: ComposerVoiceMeterBus.activeController()
-                            controller?.beginHoldToTalk()
-                            if (!isVoiceListening && !isVoiceBusy) onToggleVoice()
+                            val hasMicPermission = ContextCompat.checkSelfPermission(
+                                context,
+                                Manifest.permission.RECORD_AUDIO
+                            ) == PackageManager.PERMISSION_GRANTED
+                            if (hasMicPermission) {
+                                val controller = voiceController ?: ComposerVoiceMeterBus.activeController()
+                                controller?.beginHoldToTalk()
+                                if (!isVoiceListening && !isVoiceBusy) onToggleVoice()
+                            } else if (!isVoiceListening && !isVoiceBusy) {
+                                onToggleVoice()
+                            }
                         },
                         onHoldEnded = {
                             val controller = voiceController ?: ComposerVoiceMeterBus.activeController()
@@ -665,7 +686,7 @@ fun AidenComposerView(
                 Text(
                     text = message,
                     style = MaterialTheme.typography.labelSmall,
-                    color = palette.danger,
+                    color = palette.dangerText,
                     modifier = Modifier.padding(start = 4.dp, top = 4.dp)
                 )
             }
@@ -678,16 +699,25 @@ fun AidenComposerView(
             onDismiss = { showCamera = false },
             onCaptured = { photo ->
                 showCamera = false
-                AidenPendingAttachmentThumbnails.rememberForName(photo.fileName, photo.bytes)
-                val cacheUri = AidenAttachmentCamera.saveTemporaryCapture(context, photo)
-                cacheUri?.lastPathSegment?.let { name ->
-                    AidenPendingAttachmentThumbnails.rememberForName(name, photo.bytes)
-                }
-                val sink = onAddPhotoUris
-                if (sink != null && cacheUri != null) {
-                    sink(listOf(cacheUri))
+                val directSink = onCameraPhotoCaptured
+                if (directSink != null) {
+                    composerScope.launch {
+                        AidenPendingAttachmentThumbnails.rememberForName(photo.fileName, photo.bytes)
+                    }
+                    directSink(photo)
                 } else {
-                    onCameraPhotoCaptured?.invoke(photo)
+                    val uriSink = onAddPhotoUris
+                    if (uriSink != null) {
+                        composerScope.launch {
+                            val cacheUri = AidenAttachmentCamera.saveTemporaryCapture(context, photo)
+                            if (cacheUri != null) {
+                                cacheUri.lastPathSegment?.let { name ->
+                                    AidenPendingAttachmentThumbnails.rememberForName(name, photo.bytes)
+                                }
+                                uriSink(listOf(cacheUri))
+                            }
+                        }
+                    }
                 }
             }
         )
@@ -698,11 +728,26 @@ fun AidenComposerView(
         AidenPendingAttachmentPreviewDialog(
             attachment = previewedAttachment,
             bitmap = previewBitmap,
+            loader = attachmentThumbnailLoader,
             onDismiss = {
                 previewAttachment = null
                 previewBitmap = null
             }
         )
+    }
+}
+
+@Composable
+private fun AidenComposerListeningMeter(
+    levelsFlow: StateFlow<List<Float>>,
+    providedLevels: List<Float>?,
+    modifier: Modifier = Modifier
+) {
+    if (providedLevels != null) {
+        AidenAudioLevelMeter(levels = providedLevels, maxHeight = 20.dp, modifier = modifier)
+    } else {
+        val levels by levelsFlow.collectAsStateWithLifecycle()
+        AidenAudioLevelMeter(levels = levels, maxHeight = 20.dp, modifier = modifier)
     }
 }
 
@@ -1291,8 +1336,22 @@ private fun AidenPendingAttachmentCard(
 private fun AidenPendingAttachmentPreviewDialog(
     attachment: AidenComposerPendingAttachment,
     bitmap: Bitmap?,
+    loader: (suspend (AidenComposerPendingAttachment) -> ByteArray?)?,
     onDismiss: () -> Unit
 ) {
+    var displayBitmap by remember(attachment.id) { mutableStateOf(bitmap) }
+    val currentLoader by rememberUpdatedState(loader)
+    LaunchedEffect(attachment.id) {
+        val imageLoader = currentLoader ?: return@LaunchedEffect
+        val bytes = runCatching { imageLoader(attachment) }.getOrNull() ?: return@LaunchedEffect
+        val full = withContext(Dispatchers.IO) {
+            AidenPendingAttachmentThumbnails.decodeBounded(
+                bytes,
+                maxPixelSize = AidenAttachmentCardMetrics.fullPreviewMaxPixelDimension
+            )
+        } ?: return@LaunchedEffect
+        displayBitmap = full
+    }
     Dialog(
         onDismissRequest = onDismiss,
         properties = DialogProperties(
@@ -1306,7 +1365,7 @@ private fun AidenPendingAttachmentPreviewDialog(
                 .background(Color.Black)
                 .systemBarsPadding()
         ) {
-            val image = bitmap
+            val image = displayBitmap
             if (image != null) {
                 Image(
                     bitmap = image.asImageBitmap(),
@@ -1339,7 +1398,6 @@ private fun AidenHoldToTalkMicButton(
     isListening: Boolean,
     reduceMotion: Boolean,
     enabled: Boolean,
-    amplitude: Float,
     palette: AidenPalette,
     onTap: () -> Unit,
     onHoldBegan: () -> Unit,
@@ -1403,6 +1461,8 @@ private fun AidenHoldToTalkMicButton(
                     tracker.press()
                     isPressed = true
                     val startX = down.position.x
+                    val startY = down.position.y
+                    val touchSlop = viewConfiguration.touchSlop
                     var cancelled = false
                     val holdJob = scope.launch {
                         delay(AidenHoldToTalkTracker.HOLD_DELAY_MS)
@@ -1439,7 +1499,15 @@ private fun AidenHoldToTalkMicButton(
                                 break
                             }
                             val dx = change.position.x - startX
-                            if (!cancelled && dx <= -cancelThresholdPx) {
+                            val dy = change.position.y - startY
+                            val outsideBounds = change.position.x < 0f || change.position.y < 0f ||
+                                change.position.x > size.width || change.position.y > size.height
+                            if (!cancelled && !isHolding && (outsideBounds || abs(dy) > touchSlop)) {
+                                holdJob.cancel()
+                                tracker.cancelBeforeHold()
+                                cancelled = true
+                                change.consume()
+                            } else if (!cancelled && dx <= -cancelThresholdPx) {
                                 holdJob.cancel()
                                 val cancelledEvent = tracker.slideCancelled()
                                 cancelled = true
@@ -1488,21 +1556,14 @@ private fun AidenHoldToTalkMicButton(
             }
     ) {
         if (isListening) {
-            // The live waveform loops forever, so reduced motion shows a still glyph.
-            if (reduceMotion) {
-                Icon(
-                    imageVector = Icons.Default.GraphicEq,
-                    contentDescription = null,
-                    tint = palette.accent,
-                    modifier = Modifier.size(20.dp)
-                )
-            } else {
-                AidenHarmonicWaveform(
-                    amplitude = amplitude,
-                    palette = palette,
-                    modifier = Modifier.size(24.dp, 16.dp)
-                )
-            }
+            // The separate level meter already shows the live voice; the mic button
+            // keeps a single crisp stop glyph instead of a competing waveform.
+            Icon(
+                imageVector = Icons.Default.Stop,
+                contentDescription = null,
+                tint = palette.accent,
+                modifier = Modifier.size(18.dp)
+            )
         } else {
             Icon(
                 imageVector = Icons.Default.Mic,

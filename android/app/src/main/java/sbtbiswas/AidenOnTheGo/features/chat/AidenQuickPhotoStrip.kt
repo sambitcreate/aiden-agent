@@ -10,6 +10,8 @@ import android.net.Uri
 import android.os.Build
 import android.provider.MediaStore
 import android.util.Size
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
@@ -47,6 +49,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.ripple
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -97,6 +100,7 @@ object AidenAttachmentCardMetrics {
     val fileHeight = 72.dp
     val cornerRadius = 15.dp
     const val previewMaxPixelDimension = 280
+    const val fullPreviewMaxPixelDimension = 1_440
 }
 
 /** Per-attachment upload phase shown over a composer card. */
@@ -145,34 +149,48 @@ object AidenAttachmentProgressRingModel {
 
 /** The required photo-library permission for a given Android SDK level. */
 fun aidenMediaPermissionForSdk(sdkInt: Int): String =
-    if (sdkInt >= Build.VERSION_CODES.TIRAMISU) {
-        READ_MEDIA_IMAGES_PERMISSION
-    } else {
-        READ_EXTERNAL_STORAGE_PERMISSION
-    }
+    aidenMediaPermissionsForSdk(sdkInt).first()
+
+/** The runtime photo permissions to request for a given Android SDK level. */
+fun aidenMediaPermissionsForSdk(sdkInt: Int): List<String> = when {
+    sdkInt >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE -> listOf(
+        READ_MEDIA_IMAGES_PERMISSION,
+        READ_MEDIA_VISUAL_USER_SELECTED_PERMISSION
+    )
+    sdkInt >= Build.VERSION_CODES.TIRAMISU -> listOf(READ_MEDIA_IMAGES_PERMISSION)
+    else -> listOf(READ_EXTERNAL_STORAGE_PERMISSION)
+}
 
 private const val READ_MEDIA_IMAGES_PERMISSION = "android.permission.READ_MEDIA_IMAGES"
+private const val READ_MEDIA_VISUAL_USER_SELECTED_PERMISSION =
+    "android.permission.READ_MEDIA_VISUAL_USER_SELECTED"
 private const val READ_EXTERNAL_STORAGE_PERMISSION = "android.permission.READ_EXTERNAL_STORAGE"
 
 /** Whether the right media permission for the SDK level is granted. */
 fun aidenHasMediaReadAccess(
     sdkInt: Int,
     imagePermissionGranted: Boolean,
-    externalPermissionGranted: Boolean
-): Boolean = if (sdkInt >= Build.VERSION_CODES.TIRAMISU) {
-    imagePermissionGranted
-} else {
-    externalPermissionGranted
+    externalPermissionGranted: Boolean,
+    selectedPhotosGranted: Boolean = false
+): Boolean = when {
+    sdkInt >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE ->
+        imagePermissionGranted || selectedPhotosGranted
+    sdkInt >= Build.VERSION_CODES.TIRAMISU -> imagePermissionGranted
+    else -> externalPermissionGranted
 }
 
 fun aidenHasMediaReadPermission(context: Context): Boolean {
-    val permissions = context.packageManager
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
         val image = ContextCompat.checkSelfPermission(
             context,
             READ_MEDIA_IMAGES_PERMISSION
         ) == PackageManager.PERMISSION_GRANTED
-        return aidenHasMediaReadAccess(Build.VERSION.SDK_INT, image, false)
+        val selected = Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE &&
+            ContextCompat.checkSelfPermission(
+                context,
+                READ_MEDIA_VISUAL_USER_SELECTED_PERMISSION
+            ) == PackageManager.PERMISSION_GRANTED
+        return aidenHasMediaReadAccess(Build.VERSION.SDK_INT, image, false, selected)
     }
     val external = ContextCompat.checkSelfPermission(
         context,
@@ -318,41 +336,93 @@ object AidenPhotoLibrary {
     }
 }
 
-/**
- * Bounded LRU cache and downsampler for pending composer attachment previews.
- * The optional loader runs on Dispatchers.IO; camera/quick-photo selections can also
- * seed a preview by file name so it appears immediately when the pending reference lands.
- */
-internal object AidenPendingAttachmentThumbnails {
-    private const val MAXIMUM_ENTRIES = 24
-    private const val MAXIMUM_BYTES = 16 * 1_048_576
-    private const val MAXIMUM_SEEDED = 8
+/** Bounded, access-ordered cache used for decoded thumbnails. */
+internal class AidenBoundedLruCache<K, V>(
+    private val maximumEntries: Int,
+    private val maximumBytes: Long,
+    private val sizeOf: (V) -> Long
+) {
+    private val entries = LinkedHashMap<K, V>(maximumEntries.coerceAtLeast(0), 0.75f, true)
+    private var totalBytes = 0L
 
-    private val lock = Any()
-    private val cache = object : LinkedHashMap<String, Bitmap>(MAXIMUM_ENTRIES, 0.75f, true) {}
-    private var cacheBytes = 0L
-    private val seeded = object : LinkedHashMap<String, ByteArray>(MAXIMUM_SEEDED, 0.75f, true) {}
+    val size: Int
+        get() = synchronized(this) { entries.size }
 
-    fun rememberForName(name: String, bytes: ByteArray) {
-        if (name.isBlank() || bytes.isEmpty()) return
-        synchronized(lock) {
-            seeded.remove(name)
-            while (seeded.size >= MAXIMUM_SEEDED) {
-                val oldest = seeded.keys.firstOrNull() ?: break
-                seeded.remove(oldest)
+    val bytes: Long
+        get() = synchronized(this) { totalBytes }
+
+    fun peek(key: K): V? = synchronized(this) { entries[key] }
+
+    fun put(key: K, value: V): Boolean {
+        val cost = sizeOf(value).coerceAtLeast(0L)
+        if (maximumEntries <= 0 || cost > maximumBytes) return false
+        return synchronized(this) {
+            entries.remove(key)?.let { totalBytes -= sizeOf(it) }
+            while (entries.isNotEmpty() && entries.size >= maximumEntries) {
+                val oldest = entries.entries.firstOrNull() ?: break
+                totalBytes -= sizeOf(oldest.value)
+                entries.remove(oldest.key)
             }
-            seeded[name] = bytes
+            while (entries.isNotEmpty() && totalBytes + cost > maximumBytes) {
+                val oldest = entries.entries.firstOrNull() ?: break
+                totalBytes -= sizeOf(oldest.value)
+                entries.remove(oldest.key)
+            }
+            entries[key] = value
+            totalBytes += cost
+            true
         }
     }
 
-    fun peek(id: String): Bitmap? = synchronized(lock) { cache[id] }
+    fun evict(key: K): V? = synchronized(this) {
+        entries.remove(key)?.also { totalBytes -= sizeOf(it) }
+    }
 
     fun clear() {
-        synchronized(lock) {
-            cache.clear()
-            cacheBytes = 0L
-            seeded.clear()
+        synchronized(this) {
+            entries.clear()
+            totalBytes = 0L
         }
+    }
+}
+
+/**
+ * Bounded LRU cache and downsampler for pending composer attachment previews.
+ * The optional loader runs on Dispatchers.IO; camera/quick-photo selections can also
+ * seed a bounded thumbnail by file name so it appears immediately when the pending reference lands.
+ */
+internal object AidenPendingAttachmentThumbnails {
+    private const val MAXIMUM_ENTRIES = 24
+    private const val MAXIMUM_BYTES = 16 * 1_048_576L
+    private const val MAXIMUM_SEEDED_ENTRIES = 8
+    private const val MAXIMUM_SEEDED_BYTES = 4 * 1_048_576L
+
+    private val cache = AidenBoundedLruCache<String, Bitmap>(
+        maximumEntries = MAXIMUM_ENTRIES,
+        maximumBytes = MAXIMUM_BYTES,
+        sizeOf = { it.allocationByteCount.toLong() }
+    )
+    private val seeded = AidenBoundedLruCache<String, Bitmap>(
+        maximumEntries = MAXIMUM_SEEDED_ENTRIES,
+        maximumBytes = MAXIMUM_SEEDED_BYTES,
+        sizeOf = { it.allocationByteCount.toLong() }
+    )
+
+    suspend fun rememberForName(name: String, bytes: ByteArray) {
+        if (name.isBlank() || bytes.isEmpty()) return
+        val bitmap = withContext(Dispatchers.IO) { decodeBounded(bytes) } ?: return
+        seeded.put(name, bitmap)
+    }
+
+    fun peek(id: String): Bitmap? = cache.peek(id)
+
+    fun evict(id: String) {
+        cache.evict(id)
+    }
+
+    fun clear() {
+        cache.clear()
+        seeded.clear()
     }
 
     suspend fun load(
@@ -360,12 +430,11 @@ internal object AidenPendingAttachmentThumbnails {
         name: String,
         loader: (suspend () -> ByteArray?)?
     ): Bitmap? {
-        peek(id)?.let { return it }
+        cache.peek(id)?.let { return it }
         return withContext(Dispatchers.IO) {
             val bytes = runCatching { loader?.invoke() }.getOrNull()
-                ?: synchronized(lock) { seeded[name]?.copyOf() }
-            val bitmap = bytes?.let { decodeBounded(it) }
-            if (bitmap != null) put(id, bitmap)
+            val bitmap = if (bytes != null) decodeBounded(bytes) else seeded.evict(name)
+            if (bitmap != null) cache.put(id, bitmap)
             bitmap
         }
     }
@@ -384,32 +453,23 @@ internal object AidenPendingAttachmentThumbnails {
         while (max(width, height) / (sample * 2) >= maxPixelSize) sample *= 2
         val options = BitmapFactory.Options().apply { inSampleSize = sample }
         val decoded = BitmapFactory.decodeByteArray(data, 0, data.size, options) ?: return@runCatching null
-        val edge = max(decoded.width, decoded.height)
-        if (edge <= maxPixelSize) return@runCatching decoded
-        val ratio = maxPixelSize.toFloat() / edge.toFloat()
-        val targetWidth = max(1, (decoded.width * ratio).toInt())
-        val targetHeight = max(1, (decoded.height * ratio).toInt())
-        val scaled = decoded.scale(targetWidth, targetHeight)
-        if (scaled !== decoded) decoded.recycle()
-        scaled
-    }.getOrNull()
-
-    private fun put(id: String, bitmap: Bitmap) {
-        val cost = bitmap.allocationByteCount.toLong()
-        if (cost > MAXIMUM_BYTES) return
-        synchronized(lock) {
-            cache.remove(id)?.let { cacheBytes -= it.allocationByteCount.toLong() }
-            while (cache.isNotEmpty() &&
-                (cacheBytes + cost > MAXIMUM_BYTES || cache.size >= MAXIMUM_ENTRIES)
-            ) {
-                val oldest = cache.entries.firstOrNull() ?: break
-                cacheBytes -= oldest.value.allocationByteCount.toLong()
-                cache.remove(oldest.key)
-            }
-            cache[id] = bitmap
-            cacheBytes += cost
+        val orientation = AidenImageOrientation.exifOrientation(data)
+        val oriented = AidenImageOrientation.apply(decoded, orientation)
+        if (oriented !== decoded) decoded.recycle()
+        try {
+            val edge = max(oriented.width, oriented.height)
+            if (edge <= maxPixelSize) return@runCatching oriented
+            val ratio = maxPixelSize.toFloat() / edge.toFloat()
+            val targetWidth = max(1, (oriented.width * ratio).toInt())
+            val targetHeight = max(1, (oriented.height * ratio).toInt())
+            val scaled = oriented.scale(targetWidth, targetHeight)
+            if (scaled !== oriented) oriented.recycle()
+            scaled
+        } catch (error: Exception) {
+            oriented.recycle()
+            throw error
         }
-    }
+    }.getOrNull()
 }
 
 /** Inline circular progress ring centered over an uploading attachment card. */
@@ -421,14 +481,15 @@ internal fun AidenAttachmentProgressRing(
 ) {
     if (!AidenAttachmentProgressRingModel.isRingVisible(state)) return
     val reduceMotion = aidenReduceMotion()
-    val trim by animateFloatAsState(
+    val trimState = animateFloatAsState(
         targetValue = AidenAttachmentProgressRingModel.trimEnd(state),
         animationSpec = if (reduceMotion) snap() else tween(durationMillis = 140, easing = LinearEasing),
         label = "attachment_progress_trim"
     )
-    val spin = if (AidenAttachmentProgressRingModel.isSpinning(state) && !reduceMotion) {
+    val stillSpin = remember { mutableStateOf(0f) }
+    val spinState: State<Float> = if (AidenAttachmentProgressRingModel.isSpinning(state) && !reduceMotion) {
         val transition = rememberInfiniteTransition(label = "attachment_progress_spin")
-        val angle by transition.animateFloat(
+        transition.animateFloat(
             initialValue = 0f,
             targetValue = 360f,
             animationSpec = infiniteRepeatable(
@@ -437,12 +498,13 @@ internal fun AidenAttachmentProgressRing(
             ),
             label = "attachment_progress_angle"
         )
-        angle
     } else {
-        0f
+        stillSpin
     }
     val opacity = AidenAttachmentProgressRingModel.strokeOpacity(state)
     Canvas(modifier = modifier.size(26.dp)) {
+        val trim = trimState.value
+        val spin = spinState.value
         val strokeWidth = 2.5.dp.toPx()
         val inset = strokeWidth / 2f
         val arcSize = ComposeSize(size.width - strokeWidth, size.height - strokeWidth)
@@ -490,6 +552,11 @@ fun AidenQuickPhotoStrip(
     val context = LocalContext.current
     var hasPermission by remember(context) { mutableStateOf(aidenHasMediaReadPermission(context)) }
     var photos by remember(context) { mutableStateOf<List<AidenRecentPhoto>>(emptyList()) }
+    val permissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestMultiplePermissions()
+    ) { _ ->
+        hasPermission = aidenHasMediaReadPermission(context)
+    }
     LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
         hasPermission = aidenHasMediaReadPermission(context)
     }
@@ -528,6 +595,19 @@ fun AidenQuickPhotoStrip(
                     label = stringResource(R.string.composer_parity_camera),
                     onClick = onOpenCamera
                 )
+            }
+            if (!hasPermission) {
+                item(key = "allow_photos") {
+                    AidenQuickPhotoActionTile(
+                        icon = Icons.Default.PhotoLibrary,
+                        label = stringResource(R.string.composer_parity_allow_photos),
+                        onClick = {
+                            permissionLauncher.launch(
+                                aidenMediaPermissionsForSdk(Build.VERSION.SDK_INT).toTypedArray()
+                            )
+                        }
+                    )
+                }
             }
             items(photos, key = { it.uri.toString() }) { photo ->
                 AidenRecentPhotoTile(photo = photo, onPick = { onPickPhoto(photo.uri) })

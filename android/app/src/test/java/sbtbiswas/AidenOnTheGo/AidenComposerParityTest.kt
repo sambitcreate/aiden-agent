@@ -1,6 +1,8 @@
 package sbtbiswas.AidenOnTheGo
 
+import androidx.camera.core.CameraSelector
 import androidx.compose.ui.unit.dp
+import androidx.exifinterface.media.ExifInterface
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -14,15 +16,24 @@ import sbtbiswas.AidenOnTheGo.features.chat.AidenAttachmentCardMetrics
 import sbtbiswas.AidenOnTheGo.features.chat.AidenAttachmentProgressRingModel
 import sbtbiswas.AidenOnTheGo.features.chat.AidenAttachmentUploadState
 import sbtbiswas.AidenOnTheGo.features.chat.AidenAudioLevelMeterModel
+import sbtbiswas.AidenOnTheGo.features.chat.AidenBoundedLruCache
 import sbtbiswas.AidenOnTheGo.features.chat.AidenCapturedPhoto
 import sbtbiswas.AidenOnTheGo.features.chat.AidenHoldToTalkTracker
+import sbtbiswas.AidenOnTheGo.features.chat.AidenImageOrientation
+import sbtbiswas.AidenOnTheGo.features.chat.AidenPendingAttachmentThumbnails
 import sbtbiswas.AidenOnTheGo.features.chat.AidenPhotoLibrary
+import sbtbiswas.AidenOnTheGo.features.chat.ComposerVoiceHoldEndAction
+import sbtbiswas.AidenOnTheGo.features.chat.ComposerVoiceInputState
 import sbtbiswas.AidenOnTheGo.features.chat.ComposerVoiceLevel
 import sbtbiswas.AidenOnTheGo.features.chat.ComposerVoiceLevelHistory
 import sbtbiswas.AidenOnTheGo.features.chat.ComposerVoiceMeter
 import sbtbiswas.AidenOnTheGo.features.chat.aidenAttachmentCameraAccess
+import sbtbiswas.AidenOnTheGo.features.chat.aidenCanSwitchCamera
+import sbtbiswas.AidenOnTheGo.features.chat.aidenFallbackLensFacing
 import sbtbiswas.AidenOnTheGo.features.chat.aidenHasMediaReadAccess
 import sbtbiswas.AidenOnTheGo.features.chat.aidenMediaPermissionForSdk
+import sbtbiswas.AidenOnTheGo.features.chat.aidenMediaPermissionsForSdk
+import sbtbiswas.AidenOnTheGo.features.chat.composerVoiceHoldEndAction
 
 class AidenComposerParityTest {
     // MARK: Voice metering
@@ -224,6 +235,42 @@ class AidenComposerParityTest {
         assertEquals(AidenHoldToTalkTracker.Event.HOLD_ENDED, again.release())
         again.press()
         assertEquals(AidenHoldToTalkTracker.Event.TAP, again.release())
+
+        // Leaving the button or moving past touch slop before the hold timer cancels the tap.
+        val draggedOff = AidenHoldToTalkTracker()
+        draggedOff.press()
+        assertTrue(draggedOff.cancelBeforeHold())
+        assertFalse(draggedOff.cancelBeforeHold())
+        assertNull(draggedOff.holdTimerFired())
+        assertNull(draggedOff.release())
+    }
+
+    @Test
+    fun endHoldToTalkFromIdleNeverArmsPendingStop() {
+        assertEquals(
+            ComposerVoiceHoldEndAction.NONE,
+            composerVoiceHoldEndAction(ComposerVoiceInputState.IDLE, hasRecognizer = false)
+        )
+        assertEquals(
+            ComposerVoiceHoldEndAction.NONE,
+            composerVoiceHoldEndAction(ComposerVoiceInputState.IDLE, hasRecognizer = true)
+        )
+        assertEquals(
+            ComposerVoiceHoldEndAction.PENDING_END,
+            composerVoiceHoldEndAction(ComposerVoiceInputState.PREPARING, hasRecognizer = false)
+        )
+        assertEquals(
+            ComposerVoiceHoldEndAction.STOP,
+            composerVoiceHoldEndAction(ComposerVoiceInputState.PREPARING, hasRecognizer = true)
+        )
+        assertEquals(
+            ComposerVoiceHoldEndAction.STOP,
+            composerVoiceHoldEndAction(ComposerVoiceInputState.LISTENING, hasRecognizer = false)
+        )
+        assertEquals(
+            ComposerVoiceHoldEndAction.NONE,
+            composerVoiceHoldEndAction(ComposerVoiceInputState.TRANSCRIBING, hasRecognizer = true)
+        )
     }
 
     // MARK: Attachment cards and progress rings
@@ -235,6 +282,7 @@ class AidenComposerParityTest {
         assertEquals(72.dp, AidenAttachmentCardMetrics.fileHeight)
         assertEquals(15.dp, AidenAttachmentCardMetrics.cornerRadius)
         assertEquals(280, AidenAttachmentCardMetrics.previewMaxPixelDimension)
+        assertEquals(1_440, AidenAttachmentCardMetrics.fullPreviewMaxPixelDimension)
     }
 
     @Test
@@ -349,6 +397,43 @@ class AidenComposerParityTest {
         assertEquals("image/jpeg", one.mimeType)
     }
 
+    @Test
+    fun exifRotationHelperMapsOrientationAndPrefersCameraXLiveRotation() {
+        assertEquals(0, AidenImageOrientation.rotationDegrees(ExifInterface.ORIENTATION_NORMAL))
+        assertEquals(90, AidenImageOrientation.rotationDegrees(ExifInterface.ORIENTATION_ROTATE_90))
+        assertEquals(180, AidenImageOrientation.rotationDegrees(ExifInterface.ORIENTATION_ROTATE_180))
+        assertEquals(270, AidenImageOrientation.rotationDegrees(ExifInterface.ORIENTATION_ROTATE_270))
+        assertEquals(0, AidenImageOrientation.rotationDegrees(ExifInterface.ORIENTATION_FLIP_HORIZONTAL))
+
+        assertEquals(90, AidenImageOrientation.captureRotationDegrees(ExifInterface.ORIENTATION_ROTATE_90, 0))
+        assertEquals(90, AidenImageOrientation.captureRotationDegrees(ExifInterface.ORIENTATION_ROTATE_90, 90))
+        assertEquals(270, AidenImageOrientation.captureRotationDegrees(ExifInterface.ORIENTATION_NORMAL, 270))
+        assertEquals(0, AidenImageOrientation.captureRotationDegrees(ExifInterface.ORIENTATION_NORMAL, 360))
+    }
+
+    @Test
+    fun singleLensCameraFallsBackAndHidesTheFlipControl() {
+        assertEquals(
+            CameraSelector.LENS_FACING_FRONT,
+            aidenFallbackLensFacing(CameraSelector.LENS_FACING_BACK, hasBackCamera = false, hasFrontCamera = true)
+        )
+        assertEquals(
+            CameraSelector.LENS_FACING_BACK,
+            aidenFallbackLensFacing(CameraSelector.LENS_FACING_FRONT, hasBackCamera = true, hasFrontCamera = false)
+        )
+        assertEquals(
+            CameraSelector.LENS_FACING_FRONT,
+            aidenFallbackLensFacing(CameraSelector.LENS_FACING_FRONT, hasBackCamera = true, hasFrontCamera = true)
+        )
+        assertEquals(
+            CameraSelector.LENS_FACING_BACK,
+            aidenFallbackLensFacing(CameraSelector.LENS_FACING_BACK, hasBackCamera = false, hasFrontCamera = false)
+        )
+        assertFalse(aidenCanSwitchCamera(hasBackCamera = false, hasFrontCamera = true))
+        assertFalse(aidenCanSwitchCamera(hasBackCamera = true, hasFrontCamera = false))
+        assertTrue(aidenCanSwitchCamera(hasBackCamera = true, hasFrontCamera = true))
+    }
+
     // MARK: Quick photo strip
 
     @Test
@@ -356,13 +441,90 @@ class AidenComposerParityTest {
         assertEquals("android.permission.READ_EXTERNAL_STORAGE", aidenMediaPermissionForSdk(32))
         assertEquals("android.permission.READ_MEDIA_IMAGES", aidenMediaPermissionForSdk(33))
         assertEquals("android.permission.READ_MEDIA_IMAGES", aidenMediaPermissionForSdk(36))
+        assertEquals(
+            listOf("android.permission.READ_EXTERNAL_STORAGE"),
+            aidenMediaPermissionsForSdk(32)
+        )
+        assertEquals(
+            listOf("android.permission.READ_MEDIA_IMAGES"),
+            aidenMediaPermissionsForSdk(33)
+        )
+        assertEquals(
+            listOf(
+                "android.permission.READ_MEDIA_IMAGES",
+                "android.permission.READ_MEDIA_VISUAL_USER_SELECTED"
+            ),
+            aidenMediaPermissionsForSdk(34)
+        )
 
         assertTrue(aidenHasMediaReadAccess(32, imagePermissionGranted = false, externalPermissionGranted = true))
         assertFalse(aidenHasMediaReadAccess(32, imagePermissionGranted = true, externalPermissionGranted = false))
         assertTrue(aidenHasMediaReadAccess(33, imagePermissionGranted = true, externalPermissionGranted = false))
         assertFalse(aidenHasMediaReadAccess(33, imagePermissionGranted = false, externalPermissionGranted = true))
+        assertTrue(
+            aidenHasMediaReadAccess(
+                sdkInt = 34,
+                imagePermissionGranted = false,
+                externalPermissionGranted = false,
+                selectedPhotosGranted = true
+            )
+        )
+        assertTrue(
+            aidenHasMediaReadAccess(
+                sdkInt = 36,
+                imagePermissionGranted = true,
+                externalPermissionGranted = false,
+                selectedPhotosGranted = false
+            )
+        )
+        assertFalse(
+            aidenHasMediaReadAccess(
+                sdkInt = 33,
+                imagePermissionGranted = false,
+                externalPermissionGranted = false,
+                selectedPhotosGranted = true
+            )
+        )
         assertEquals(12, AidenPhotoLibrary.MAXIMUM_RECENT_PHOTOS)
         assertEquals(256, AidenPhotoLibrary.THUMBNAIL_PIXEL_SIZE)
+    }
+
+    @Test
+    fun thumbnailCacheEvictsLeastRecentlyUsedAndRespectsByteCap() {
+        val cache = AidenBoundedLruCache<String, String>(
+            maximumEntries = 2,
+            maximumBytes = 10,
+            sizeOf = { it.length.toLong() }
+        )
+        assertTrue(cache.put("a", "111"))
+        assertTrue(cache.put("b", "2222"))
+        assertEquals("111", cache.peek("a"))
+        assertTrue(cache.put("c", "33333"))
+        assertNull(cache.peek("b"))
+        assertEquals("111", cache.peek("a"))
+        assertEquals("33333", cache.peek("c"))
+        assertEquals(2, cache.size)
+        assertEquals("33333", cache.evict("c"))
+        assertNull(cache.peek("c"))
+        assertEquals(1, cache.size)
+        assertFalse(cache.put("huge", "12345678901"))
+
+        val byteBounded = AidenBoundedLruCache<String, String>(
+            maximumEntries = 5,
+            maximumBytes = 6,
+            sizeOf = { it.length.toLong() }
+        )
+        assertTrue(byteBounded.put("a", "111"))
+        assertTrue(byteBounded.put("b", "2222"))
+        assertNull(byteBounded.peek("a"))
+        assertEquals("2222", byteBounded.peek("b"))
+        assertEquals(4L, byteBounded.bytes)
+        byteBounded.clear()
+        assertEquals(0, byteBounded.size)
+        assertEquals(0L, byteBounded.bytes)
+
+        AidenPendingAttachmentThumbnails.evict("missing")
+        AidenPendingAttachmentThumbnails.clear()
     }
     private fun assertClose(
         expected: Float,

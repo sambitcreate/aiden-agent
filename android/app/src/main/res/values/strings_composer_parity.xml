@@ -4,6 +4,7 @@
     <string name="composer_parity_camera">Camera</string>
     <string name="composer_parity_quick_photos">Quick photos</string>
     <string name="composer_parity_all_photos">All photos</string>
+    <string name="composer_parity_allow_photos">Allow photos</string>
     <string name="composer_parity_photo_description">Photo</string>
     <string name="composer_parity_camera_starting">Starting camera</string>
     <string name="composer_parity_camera_permission_title">Camera access is off</string>

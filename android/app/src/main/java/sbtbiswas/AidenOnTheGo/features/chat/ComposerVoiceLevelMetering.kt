@@ -1,18 +1,15 @@
 package sbtbiswas.AidenOnTheGo.features.chat
 
-import androidx.compose.animation.core.animateDpAsState
-import androidx.compose.foundation.background
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Row
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
-import androidx.compose.ui.Alignment
+import androidx.compose.runtime.State
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.unit.Dp
@@ -306,7 +303,9 @@ object AidenAudioLevelMeterModel {
 
 /**
  * A few rounded bars that rise with the microphone's live level while the person speaks.
- * Under Reduce Motion the bars hold one still arch instead of moving.
+ * One Canvas draws every bar and only reads its animated targets inside DrawScope, so a
+ * 20 Hz meter update never triggers per-bar layout passes. Under Reduce Motion the bars
+ * hold one still arch instead of moving.
  */
 @Composable
 fun AidenAudioLevelMeter(
@@ -324,25 +323,37 @@ fun AidenAudioLevelMeter(
     } else {
         AidenAudioLevelMeterModel.barHeights(levels, barCount)
     }
-    Row(
+    val barStates: List<State<Float>> = List(heights.size) { index ->
+        animateFloatAsState(
+            targetValue = heights[index],
+            animationSpec = AidenMotion.snappy(reduceMotion),
+            label = "audio_level_bar_$index"
+        )
+    }
+    val barColor = tint ?: palette.foreground
+    val totalWidth = if (heights.isEmpty()) {
+        0.dp
+    } else {
+        barWidth * (heights.size + (heights.size - 1) * 0.75f)
+    }
+    Canvas(
         modifier = modifier
+            .width(totalWidth)
             .height(maxHeight)
-            .clearAndSetSemantics {},
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(barWidth * 0.75f)
+            .clearAndSetSemantics {}
     ) {
-        heights.forEachIndexed { index, height ->
-            val barHeight by animateDpAsState(
-                targetValue = maxOf(barWidth, maxHeight * height),
-                animationSpec = AidenMotion.snappy(reduceMotion),
-                label = "audio_level_bar_$index"
-            )
-            Box(
-                modifier = Modifier
-                    .width(barWidth)
-                    .height(barHeight)
-                    .clip(RoundedCornerShape(barWidth / 2))
-                    .background(tint ?: palette.foreground)
+        val barWidthPx = barWidth.toPx()
+        val gapPx = barWidthPx * 0.75f
+        val corner = CornerRadius(barWidthPx / 2f, barWidthPx / 2f)
+        val fullHeight = size.height
+        barStates.forEachIndexed { index, state ->
+            val fraction = state.value.coerceIn(0f, 1f)
+            val barHeight = max(barWidthPx, fullHeight * fraction)
+            drawRoundRect(
+                color = barColor,
+                topLeft = Offset(index * (barWidthPx + gapPx), (fullHeight - barHeight) / 2f),
+                size = Size(barWidthPx, barHeight),
+                cornerRadius = corner
             )
         }
     }
