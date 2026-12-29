@@ -70,6 +70,7 @@ use crate::turn_prompt_cache::{
 };
 use crate::usage::{NoopUsageRecorder, ResponseUsage, UsageRecorder};
 
+mod checkpoints;
 mod codemode_host;
 mod command_run;
 mod continuation;
@@ -81,6 +82,7 @@ mod starting;
 mod stop;
 mod tool_review;
 
+pub use checkpoints::{OpenTurnCheckpoint, TurnCheckpoints};
 pub use continuation::{TurnContinuationHook, UndeliveredSteer};
 pub use person_turns::PersonTurnHook;
 
@@ -1122,6 +1124,7 @@ struct Inner {
     admission: Mutex<Option<Arc<ChatRunInputAdmission>>>,
     chat_hooks: Mutex<Option<ChatHooksFactory>>,
     turn_continuation: Mutex<Option<Arc<dyn TurnContinuationHook>>>,
+    turn_checkpoints: Mutex<Option<Arc<dyn TurnCheckpoints>>>,
     prompt_cache: Mutex<Arc<dyn ChatPromptCacheHost>>,
     /// Settled turns whose warmer waits for the host to save the reply.
     settling_caches: Mutex<HashMap<String, Arc<TurnPromptCache>>>,
@@ -1200,6 +1203,7 @@ impl GenerationService {
             admission: Mutex::new(None),
             chat_hooks: Mutex::new(None),
             turn_continuation: Mutex::new(None),
+            turn_checkpoints: Mutex::new(None),
             prompt_cache: Mutex::new(Arc::new(NoPromptCacheHost)),
             settling_caches: Mutex::new(HashMap::new()),
             starting: Mutex::default(),
@@ -2206,6 +2210,7 @@ impl GenerationService {
         let service = self.clone();
         let receipt_stream = stream_id.clone();
         let chat_for_lease = params.chat_id.clone();
+        let checkpoint_turn = params.turn_id.clone().unwrap_or_else(|| stream_id.clone());
         let stop_hooks = chat_hooks.clone();
         let signal = starting.signal.clone();
         let mcp_metadata = mcp_turn.metadata.clone();
@@ -2217,6 +2222,8 @@ impl GenerationService {
                 let store = lock(&service.0.chat_store).clone();
                 crate::generation::pi_turn::rollback_quietly(stale, store).await;
             }
+            // Before anything of the turn can write a file: its hooks, its tools, an agent harness.
+            let checkpoint = service.checkpoint_before(&chat_for_lease, &checkpoint_turn, &signal).await;
             // SessionStart, then UserPromptSubmit, before the model sees the turn. Their context is
             // journaled right after the prompt as a hidden host message, so later requests repeat
             // it, and is never saved as the person's words. A SessionStart `continue: false` or a
@@ -2247,7 +2254,8 @@ impl GenerationService {
                         attempts: 0,
                         provider_failure: None,
                     };
-                    service.settle(&stream_id, &owner, &projector, &stopped, &context_transform);
+                    let checkpoint = service.checkpoint_after(&stream_id, &chat_for_lease, checkpoint).await;
+                    service.settle(&stream_id, &owner, &projector, &stopped, &context_transform, checkpoint);
                     return;
                 }
                 Err(refusal) => {
@@ -2409,7 +2417,8 @@ impl GenerationService {
                         provider_failure: None,
                     })
             };
-            service.settle(&stream_id, &owner, &projector, &outcome, &context_transform);
+            let checkpoint = service.checkpoint_after(&stream_id, &chat_for_lease, checkpoint).await;
+            service.settle(&stream_id, &owner, &projector, &outcome, &context_transform, checkpoint);
         });
         Ok(StartReceipt { stream_id: receipt_stream, stopped: starting.is_stopped() })
     }
@@ -2455,6 +2464,7 @@ impl GenerationService {
         projector: &Projector,
         outcome: &TerminalOutcome,
         context_transform: &GenerationContextTransform,
+        turn_checkpoint: Option<Value>,
     ) {
         let (_settling, live) = self.begin_settling(stream_id);
         // The host's sink saves the visible assistant while it handles the terminal event below;
@@ -2514,6 +2524,7 @@ impl GenerationService {
             provider_failure: outcome.provider_failure.as_ref().map(|f| f.to_value()),
             timeline_snapshot: Some(snapshot),
             public_tool_call_ids: Some(public_tool_call_ids),
+            turn_checkpoint,
             ..GenerationEnd::default()
         };
         // `decideGenerationTerminal`: the closed copy, never the provider's raw error body (that

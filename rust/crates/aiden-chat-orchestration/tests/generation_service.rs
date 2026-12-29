@@ -54,6 +54,8 @@ mod saved_compaction;
 mod stopped_starts;
 #[path = "generation_service/stopping.rs"]
 mod stopping;
+#[path = "generation_service/turn_checkpoints.rs"]
+mod turn_checkpoints;
 
 struct Models(Model);
 impl ModelCatalog for Models {

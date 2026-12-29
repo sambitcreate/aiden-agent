@@ -2160,6 +2160,7 @@ impl App {
             Arc::new(move || crate::turns::context_lifecycle::turn_compaction_preferences(&stores))
         })
         .with_prompt_cache(s.prompt_caches.clone())
+        .with_turn_checkpoints(crate::turns::checkpoints::recorder(s, &self.env.clock))
         .with_memory_facts(s.memory_facts.clone())
         .with_effect_store(s.effects.clone())
         .with_turn_continuation(

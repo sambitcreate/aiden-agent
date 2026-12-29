@@ -367,6 +367,7 @@ struct Fixture {
     follow_through: Option<FollowThrough>,
     release_chat_context: Option<Hook<&'static str, ()>>,
     release_chat_cache_warmer: Option<Hook<&'static str, ()>>,
+    delete_turn_checkpoints: Option<Hook<(&'static str, &'static str), ()>>,
     attachments: Option<AttachmentFence>,
     after_chat_removed: Option<Hook<&'static str, AppResult<()>>>,
     analytics: Arc<Mutex<Vec<(String, Object)>>>,
@@ -410,6 +411,7 @@ impl Fixture {
             follow_through: None,
             release_chat_context: None,
             release_chat_cache_warmer: None,
+            delete_turn_checkpoints: None,
             attachments: None,
             after_chat_removed: None,
             analytics: Arc::default(),
@@ -506,6 +508,9 @@ impl ChatApplicationDeps for Fixture {
             hook(leak(chat_id));
         }
     }
+    fn delete_chat_turn_checkpoints(&self, chat_id: &str, workspace_id: &str) {
+        self.delete_turn_checkpoints.iter().for_each(|hook| hook((leak(chat_id), leak(workspace_id))));
+    }
     fn forget_deleted_chat(&self, chat_id: &str) -> AppResult<()> {
         if let Some(hook) = &self.forget_deleted_chat {
             hook(leak(chat_id));
@@ -576,13 +581,18 @@ fn deleting_a_chat_stops_its_idle_cache_warmer_and_a_failed_delete_leaves_it_run
     };
     let mut failing = Fixture::new();
     failing.release_chat_cache_warmer = stops();
+    failing.delete_turn_checkpoints = Some(Box::new(|_| panic!("the chat still exists, so its turns keep theirs")));
     failing.store = Box::new(failing_remove("disk failed"));
     assert_err_contains(failing.service().remove("chat-1", &no_options()), "disk failed");
     assert!(running.lock().unwrap().contains("chat-1"), "the chat still exists, so its warmer keeps running");
 
     let mut deleting = Fixture::new();
     deleting.release_chat_cache_warmer = stops();
+    let checkpoints = Arc::new(Mutex::new(Vec::new()));
+    let deleted = Arc::clone(&checkpoints);
+    deleting.delete_turn_checkpoints = Some(Box::new(move |chat| deleted.lock().unwrap().push(chat)));
     deleting.service().remove("chat-1", &no_options()).unwrap();
+    assert_eq!(*checkpoints.lock().unwrap(), [("chat-1", "workspace-1")]);
     assert_eq!(*running.lock().unwrap(), HashSet::from(["chat-2"]), "another chat's warmer is untouched");
 }
 
