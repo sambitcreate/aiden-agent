@@ -45,12 +45,9 @@
     <string name="home_starter_plan">Plan something…</string>
     <string name="home_starter_task">Start a task…</string>
 
-    <!-- Needs you callout and From your Bots digest -->
-    <string name="home_needs_you_title">Needs you</string>
-    <string name="home_catch_up">Catch Up</string>
-    <string name="home_needs_you_fallback" tools:ignore="PluralsCandidate">%1$d waiting on you</string>
+    <!-- From your Bots digest -->
     <string name="home_from_your_bots">From your Bots</string>
-    <string name="home_see_all_bots">See all Bots</string>
+    <string name="home_see_all_bots">See all</string>
     <string name="home_digest_quiet">Nothing new from your Bots today.</string>
     <string name="home_recent_chats_heading">Recent</string>
     <string name="home_digest_no_bots_title">No Bots yet</string>
@@ -60,7 +57,6 @@
     <string name="home_offline_bots">Your computer is offline. These are your Bots as it last listed them.</string>
 
     <!-- Inline Quick Composer -->
-    <string name="home_composer_placeholder" tools:ignore="TypographyEllipsis">Ask Aiden or start work...</string>
     <string name="home_composer_run_on">Run on</string>
     <string name="home_composer_target_cd">Run on %1$s. Choose a computer.</string>
     <string name="home_composer_voice_cd">Start voice input</string>

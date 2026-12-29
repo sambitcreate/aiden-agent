@@ -7,6 +7,9 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import sbtbiswas.AidenOnTheGo.features.shared.AidenMachineFinish
 import sbtbiswas.AidenOnTheGo.features.shared.AidenMachineKind
+import sbtbiswas.AidenOnTheGo.features.shell.AidenHomeDigestDisplayLines
+import sbtbiswas.AidenOnTheGo.features.shell.AidenHomePlaceholderCycle
+import sbtbiswas.AidenOnTheGo.features.shell.AidenHomePrimaryActionMode
 import sbtbiswas.AidenOnTheGo.features.shell.AidenHomeRecentChat
 import sbtbiswas.AidenOnTheGo.features.shell.AidenHomeScreenState
 import sbtbiswas.AidenOnTheGo.features.shell.AidenRunOnActivity
@@ -16,7 +19,10 @@ import sbtbiswas.AidenOnTheGo.features.shell.AidenRunOnResolver
 import sbtbiswas.AidenOnTheGo.features.shell.AidenRunOnTone
 import sbtbiswas.AidenOnTheGo.features.shell.AidenRunningCopy
 import sbtbiswas.AidenOnTheGo.features.shell.aidenConnectedActiveRuns
+import sbtbiswas.AidenOnTheGo.features.shell.aidenHomeDigestDisplayLines
+import sbtbiswas.AidenOnTheGo.features.shell.aidenHomePrimaryActionMode
 import sbtbiswas.AidenOnTheGo.features.shell.aidenHomeRecentChatDisplayRows
+import sbtbiswas.AidenOnTheGo.features.shell.aidenHomeSeeAllRoutesToCatchUp
 import sbtbiswas.AidenOnTheGo.features.shell.aidenRunningSummary
 import sbtbiswas.AidenOnTheGo.models.AidenBotAvatarColor
 import sbtbiswas.AidenOnTheGo.models.AidenBotAvatarRecipe
@@ -748,5 +754,138 @@ class AidenHomeDigestAndRunOnTest {
         val visible = aidenConnectedActiveRuns(runs, machines)
         assertEquals(listOf("chat_1", "bot_1"), visible.map { it.chatId })
         assertTrue(aidenConnectedActiveRuns(runs, emptyList()).isEmpty())
+    }
+
+    // MARK: Calm Home layout, digest splitting, and cycling composer
+
+    @Test
+    fun homeDigestDisplayLinesSplitsRoutineTitleAndPreview() {
+        assertEquals(
+            AidenHomeDigestDisplayLines(headline = "Nightly sync", preview = "The run failed."),
+            aidenHomeDigestDisplayLines("Nightly sync · The run failed.")
+        )
+        assertEquals(
+            AidenHomeDigestDisplayLines(headline = "Approve the deploy", preview = ""),
+            aidenHomeDigestDisplayLines("Approve the deploy")
+        )
+        assertEquals(
+            AidenHomeDigestDisplayLines(headline = "Morning brief", preview = "All quiet · 2 checks passed"),
+            aidenHomeDigestDisplayLines("Morning brief · All quiet · 2 checks passed")
+        )
+        assertEquals(
+            AidenHomeDigestDisplayLines(headline = "", preview = ""),
+            aidenHomeDigestDisplayLines("   ")
+        )
+    }
+
+    @Test
+    fun homePlaceholderCycleAdvancesWrapsAndPausesForFocusTextOrReduceMotion() {
+        val prompts = listOf("Ask anything…", "Let’s build…", "Plan something…", "Start a task…")
+        assertTrue(
+            AidenHomePlaceholderCycle.shouldCycle(
+                promptCount = prompts.size,
+                isFocused = false,
+                text = "",
+                reduceMotion = false
+            )
+        )
+        assertFalse(
+            AidenHomePlaceholderCycle.shouldCycle(
+                promptCount = prompts.size,
+                isFocused = true,
+                text = "",
+                reduceMotion = false
+            )
+        )
+        assertFalse(
+            AidenHomePlaceholderCycle.shouldCycle(
+                promptCount = prompts.size,
+                isFocused = false,
+                text = "hello",
+                reduceMotion = false
+            )
+        )
+        assertFalse(
+            AidenHomePlaceholderCycle.shouldCycle(
+                promptCount = prompts.size,
+                isFocused = false,
+                text = "",
+                reduceMotion = true
+            )
+        )
+        assertFalse(
+            AidenHomePlaceholderCycle.shouldCycle(
+                promptCount = 1,
+                isFocused = false,
+                text = "",
+                reduceMotion = false
+            )
+        )
+
+        assertEquals(1, AidenHomePlaceholderCycle.nextIndex(0, prompts.size))
+        assertEquals(2, AidenHomePlaceholderCycle.nextIndex(1, prompts.size))
+        assertEquals(3, AidenHomePlaceholderCycle.nextIndex(2, prompts.size))
+        assertEquals(0, AidenHomePlaceholderCycle.nextIndex(3, prompts.size))
+        assertEquals(0, AidenHomePlaceholderCycle.nextIndex(0, 0))
+        assertEquals("Ask anything…", AidenHomePlaceholderCycle.promptAt(prompts, 0))
+        assertEquals("Plan something…", AidenHomePlaceholderCycle.promptAt(prompts, 2))
+        assertEquals("Start a task…", AidenHomePlaceholderCycle.promptAt(prompts, -1))
+        assertEquals("Fallback", AidenHomePlaceholderCycle.promptAt(emptyList(), 0, fallback = "Fallback"))
+    }
+
+    @Test
+    fun homePrimaryActionModeSwitchesBetweenLiveVoiceSendAndDisabled() {
+        assertEquals(
+            AidenHomePrimaryActionMode.LIVE_VOICE,
+            aidenHomePrimaryActionMode(
+                text = "",
+                canSend = false,
+                liveVoiceAvailable = true,
+                hasLiveVoiceHandler = true
+            )
+        )
+        assertEquals(
+            AidenHomePrimaryActionMode.DISABLED_SEND,
+            aidenHomePrimaryActionMode(
+                text = "   ",
+                canSend = false,
+                liveVoiceAvailable = true,
+                hasLiveVoiceHandler = false
+            )
+        )
+        assertEquals(
+            AidenHomePrimaryActionMode.DISABLED_SEND,
+            aidenHomePrimaryActionMode(
+                text = "",
+                canSend = false,
+                liveVoiceAvailable = false,
+                hasLiveVoiceHandler = true
+            )
+        )
+        assertEquals(
+            AidenHomePrimaryActionMode.SEND,
+            aidenHomePrimaryActionMode(
+                text = "Deploy staging",
+                canSend = true,
+                liveVoiceAvailable = true,
+                hasLiveVoiceHandler = true
+            )
+        )
+        assertEquals(
+            AidenHomePrimaryActionMode.DISABLED_SEND,
+            aidenHomePrimaryActionMode(
+                text = "Deploy staging",
+                canSend = false,
+                liveVoiceAvailable = true,
+                hasLiveVoiceHandler = true
+            )
+        )
+    }
+
+    @Test
+    fun homeSeeAllRoutesToCatchUpOnlyWhenItemsWait() {
+        assertFalse(aidenHomeSeeAllRoutesToCatchUp(0))
+        assertTrue(aidenHomeSeeAllRoutesToCatchUp(1))
+        assertTrue(aidenHomeSeeAllRoutesToCatchUp(6))
     }
 }

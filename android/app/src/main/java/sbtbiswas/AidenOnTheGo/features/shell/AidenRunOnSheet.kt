@@ -1,5 +1,12 @@
 package sbtbiswas.AidenOnTheGo.features.shell
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.snap
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -9,6 +16,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
@@ -32,6 +40,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.material3.ripple
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -50,12 +59,13 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import sbtbiswas.AidenOnTheGo.R
+import sbtbiswas.AidenOnTheGo.config.AidenPalette
 import sbtbiswas.AidenOnTheGo.features.shared.AidenMachineFinish
 import sbtbiswas.AidenOnTheGo.features.shared.AidenMachineIcon
 import sbtbiswas.AidenOnTheGo.features.shared.AidenMachineKind
 import sbtbiswas.AidenOnTheGo.features.shared.AidenStillBottomSheet
-import sbtbiswas.AidenOnTheGo.config.AidenPalette
 import sbtbiswas.AidenOnTheGo.models.AidenHomeMachineSummary
+import sbtbiswas.AidenOnTheGo.ui.theme.AidenMotion
 import sbtbiswas.AidenOnTheGo.ui.theme.AidenShape
 import sbtbiswas.AidenOnTheGo.ui.theme.AidenSkeletonList
 import sbtbiswas.AidenOnTheGo.ui.theme.AidenTheme
@@ -314,7 +324,12 @@ fun AidenRunOnSheet(
             onDismissRequest = onDismiss,
             sheetState = sheetState,
             containerColor = palette.canvas,
-            dragHandle = { BottomSheetDefaults.DragHandle() }
+            scrimColor = palette.scrim,
+            dragHandle = {
+                BottomSheetDefaults.DragHandle(
+                    color = palette.foreground.copy(alpha = 0.22f)
+                )
+            }
         ) { body() }
     }
 }
@@ -336,6 +351,7 @@ private fun AidenRunOnSheetContent(
         modifier = modifier
             .fillMaxWidth()
             .verticalScroll(rememberScrollState())
+            .navigationBarsPadding()
             .padding(start = 20.dp, end = 20.dp, top = 12.dp, bottom = 24.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
@@ -390,7 +406,10 @@ private fun AidenRunOnSheetContent(
                 modifier = Modifier.padding(horizontal = 4.dp)
             )
         }
-        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+        HorizontalDivider(
+            thickness = 0.5.dp,
+            color = palette.foreground.copy(alpha = 0.08f)
+        )
         AidenRunOnActionRow(
             icon = Icons.Outlined.Add,
             title = stringResource(R.string.run_on_add),
@@ -432,9 +451,14 @@ private fun AidenRunOnRow(
 ) {
     val palette = AidenTheme.palette
     val haptics = LocalAidenHaptics.current
+    val reduceMotion = aidenReduceMotion()
     val interaction = remember { MutableInteractionSource() }
     val shape = AidenShape.Button
-    val background = if (computer.isSelected) palette.foreground.copy(alpha = 0.06f) else Color.Transparent
+    val background by animateColorAsState(
+        targetValue = if (computer.isSelected) palette.foreground.copy(alpha = 0.07f) else Color.Transparent,
+        animationSpec = AidenMotion.nonSpatial(reduceMotion),
+        label = "run_on_row_background"
+    )
     val pairAgainHint = stringResource(R.string.run_on_pair_again_hint)
     Row(
         modifier = Modifier
@@ -508,11 +532,23 @@ private fun AidenRunOnRow(
                 }
             }
         }
-        if (computer.isSelected) {
+        AnimatedVisibility(
+            visible = computer.isSelected,
+            enter = if (reduceMotion) {
+                fadeIn(snap())
+            } else {
+                fadeIn(AidenMotion.short(false)) + scaleIn(AidenMotion.snappy(false), initialScale = 0.75f)
+            },
+            exit = if (reduceMotion) {
+                fadeOut(snap())
+            } else {
+                fadeOut(AidenMotion.short(false)) + scaleOut(AidenMotion.snappy(false), targetScale = 0.75f)
+            }
+        ) {
             Icon(
                 imageVector = Icons.Default.Check,
                 contentDescription = null,
-                tint = palette.foreground,
+                tint = palette.accentText,
                 modifier = Modifier.size(20.dp)
             )
         }
