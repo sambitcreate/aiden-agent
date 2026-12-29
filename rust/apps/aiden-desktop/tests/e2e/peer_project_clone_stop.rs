@@ -23,6 +23,8 @@ use aiden_feature_settings::remote_access::{
     RemotePairingTransport,
 };
 
+use crate::peers_remote_chat::slow_host::Stalled;
+
 fn launch(workspace: &str) -> AppHarness {
     let mut app = AppHarness::launch(
         Options::default()
@@ -198,12 +200,22 @@ fn stop_ends_a_running_project_transfer_on_the_other_computer() {
     let trigger = trigger.name().unwrap_or_default().to_owned();
     mac_a.click_role("button", &trigger);
     mac_a.wait_until("the machine menu", |a| a.role("menuitem", "Add this project to another computer…").is_some());
+    // Mac B takes its time to list its folders: the dialog is there meanwhile.
+    let stalled = Stalled::new(&mac_b);
     mac_a.click_role("menuitem", "Add this project to another computer…");
+    mac_a.wait_until("the dialog", |a| a.role("dialog", "Add project to another computer").is_some());
+    assert!(mac_a.role("button", "Projects").is_none(), "Mac B has not answered");
+    drop(stalled);
     wait_both(&mut mac_a, &mut mac_b, "Mac B's approved folder", |a, _| {
         a.role("dialog", "Add project to another computer").is_some() && a.role("button", "Projects").is_some()
     });
     assert!(mac_a.has_text_containing(&format!("https://127.0.0.1:{}/widget.git", remote.port)));
+    let stalled = Stalled::new(&mac_b);
     mac_a.click_role("button", "Projects");
+    let place =
+        mac_a.state().peers.clone_dialog.as_ref().map(|dialog| (dialog.place.is_some(), dialog.folders_loading));
+    assert_eq!(place, Some((true, true)), "the folder is open and its contents are on their way");
+    drop(stalled);
     wait_both(&mut mac_a, &mut mac_b, "the folder is chosen", |a, _| !a.is_disabled("button", "Clone project"));
     mac_a.click_role("button", "Clone project");
 

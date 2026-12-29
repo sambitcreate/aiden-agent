@@ -34,7 +34,7 @@ fn expand_env_card(app: &mut AppHarness) {
     app.pump();
 }
 
-fn open_environment_branch_picker(app: &mut AppHarness) {
+pub(crate) fn open_environment_branch_picker(app: &mut AppHarness) {
     app.resize((1600.0, 800.0));
     app.h.update(|s, _| {
         s.refresh_workspace_git_probe();

@@ -49,6 +49,8 @@ pub const DEFAULT_LM_STUDIO_ORIGIN: &str = "http://127.0.0.1:1234";
 pub const START_MS: i64 = 1_767_225_600_000;
 /// How long [`AppHarness::wait_until`] waits by default (Playwright's `expect` timeout).
 pub const DEFAULT_WAIT_MS: u64 = 10_000;
+/// How often a frame looks, 5 ms apart, whether a Git read answered ([`AppHarness::pump`]).
+const GIT_ANSWER_LOOKS: u32 = 400;
 
 /// How much of an [`AppHarness::advance_clock`] jump is drawn frame by frame at 60 Hz (all of a
 /// shorter one); the rest is fast-forwarded in one-second steps.
@@ -102,6 +104,8 @@ pub struct Options {
     pub fake_openrouter: bool,
     /// The program the app runs as, whose helpers it uses. Without one it has none.
     pub executable: Option<PathBuf>,
+    /// A folder whose programs the app starts instead of this computer's, such as its own `git`.
+    pub programs: Option<PathBuf>,
     /// The origin of a fake that answers for every hosted provider: a request to
     /// `https://host/path` reaches it as `/host/path`.
     pub hosted_providers: Option<String>,
@@ -125,6 +129,7 @@ impl Default for Options {
             chat_titles: true,
             fake_openrouter: false,
             executable: None,
+            programs: None,
             hosted_providers: None,
             id_prefix: 0,
         }
@@ -192,6 +197,12 @@ impl Options {
     /// running beside it never answers for its chat.
     pub fn with_own_ids(mut self, prefix: u32) -> Self {
         self.id_prefix = prefix;
+        self
+    }
+
+    /// Puts the programs in `folder` before this computer's.
+    pub fn with_programs(mut self, folder: PathBuf) -> Self {
+        self.programs = Some(folder);
         self
     }
 
@@ -327,6 +338,8 @@ pub fn pause(duration: Duration) {
 #[must_use = "the range is only held while the guard lives"]
 pub fn hold_remote_port_range() -> std::sync::MutexGuard<'static, ()> {
     static RANGE: Mutex<()> = Mutex::new(());
+    // The holder of the range may be about to launch, which waits for the seams.
+    assert!(!HOLDS_PROCESS_SEAMS.get(), "take the port range before the process seams");
     RANGE.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
@@ -450,6 +463,8 @@ pub struct AppHarness {
     profile: Arc<Profile>,
     options: Options,
     signal: Arc<Signal>,
+    /// The Git read that took too long to wait for again.
+    held_git_read: u64,
     lease: Option<ProfileLease>,
     run: AppRun,
 }
@@ -551,17 +566,17 @@ impl AppHarness {
                 env_pairs.push((k.clone(), v.clone()));
             }
         }
+        let path = options
+            .programs
+            .as_ref()
+            .map_or_else(|| "/usr/bin:/bin".to_owned(), |folder| format!("{}:/usr/bin:/bin", folder.display()));
         env_names::assert_known(env_pairs.iter().map(|(name, _)| name.as_str()));
         let env = LaunchEnv {
             platform: options.platform.unwrap_or_else(Platform::current),
             env_snapshot: aiden_core::EnvSnapshot::from_pairs(env_pairs),
             clock: clock.clone(),
             ids: Arc::new(SequentialIds::new(options.id_prefix, 7)),
-            child_env: vec![
-                ("HOME".into(), home),
-                ("PATH".into(), "/usr/bin:/bin".into()),
-                ("LANG".into(), "C".into()),
-            ],
+            child_env: vec![("HOME".into(), home), ("PATH".into(), path), ("LANG".into(), "C".into())],
             dark: options.dark,
             viewport: options.viewport,
             version: "0.1.0".into(),
@@ -621,6 +636,7 @@ impl AppHarness {
             profile,
             options,
             signal,
+            held_git_read: 0,
             lease: Some(lease),
             run,
         };
@@ -780,6 +796,7 @@ impl AppHarness {
     pub fn pump(&mut self) {
         self.clock.advance(16);
         self.h.advance(16.0);
+        self.await_git();
         // The app asked for another window size (design mode widening): the harness is the window.
         if let Some(size) = self.state().design_layout.requested_window_size {
             self.h.update(|app, _| {
@@ -812,6 +829,27 @@ impl AppHarness {
             "stale rune::region_with detected during AppHarness::pump:\n{}",
             region_warnings.join("\n")
         );
+    }
+
+    /// Git's answer about the open workspace comes from a thread of its own, usually within a few
+    /// hundredths of a second, so the frame a test looks at has it. A read that Git holds up is
+    /// waited for once: the window does not wait for it, so neither do the frames after it.
+    fn await_git(&mut self) {
+        let mut looks = 0;
+        while let Some(read) = self.state().git_queries.reading().filter(|read| *read != self.held_git_read) {
+            self.signal.wait(5);
+            self.h.rt.frame(0.0);
+            looks += 1;
+            match self.state().git_queries.reading() {
+                Some(same) if same == read && looks >= GIT_ANSWER_LOOKS => self.held_git_read = read,
+                Some(same) if same == read => {}
+                _ => {
+                    looks = 0;
+                    // What follows from the answer (cards that come or go) is drawn too.
+                    self.h.rt.frame(0.0);
+                }
+            }
+        }
     }
 
     /// Pumps frames until `pred` holds, waiting on the app's wake between frames. Panics with

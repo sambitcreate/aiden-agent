@@ -18,6 +18,14 @@ use aiden_keymap::overrides::KeybindingMutation;
 
 pub(crate) mod hosting;
 
+/// `closeForWorkspaceAndWait(id)`, as a worktree's removal asks the window for it.
+pub(crate) fn close_workspace_and_wait(app: &mut AppHarness, workspace_id: &str) -> Result<(), String> {
+    aiden_terminal::pty::close_from_elsewhere(|| {
+        app.pump();
+        Ok(app.with_app(|s| s.terminal.close_workspace_to_wait(workspace_id)))
+    })
+}
+
 pub(crate) fn terminal_output_text(app: &AppHarness) -> String {
     app.h
         .elements()

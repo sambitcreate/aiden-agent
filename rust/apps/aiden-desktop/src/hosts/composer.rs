@@ -10,7 +10,7 @@ use aiden_feature_composer::{
     ComposerApprovalsPatch, ComposerHost, ComposerSlot, ComposerSnapshot, ComposerState, SendMode, SubmittedDraft,
     WorkspaceApprovals,
 };
-use aiden_json::Value;
+use aiden_json::{Object, Value};
 use aiden_shell_core::route::Route;
 use aiden_ui::{Motion, Pal, Type};
 use rune::{El, Tx};
@@ -76,10 +76,10 @@ impl ComposerHost for App {
         // NOTE R-peers: on `/host/<id>/…` the composer's Send goes to that computer.
         // NOTE O-peers3: a remote chat sends, queues and steers on its host (`remoteComposerActions`).
         if let Some(result) = crate::remote_chat::send(self, &draft, mode) {
-            return result;
+            return result.unwrap_or(Ok(()));
         }
         if let Some(result) = crate::peers::send_from_composer(self, &draft.text, &draft.attachments) {
-            return result;
+            return result.unwrap_or(Ok(()));
         }
         match mode {
             SendMode::Send => {
@@ -150,8 +150,12 @@ impl ComposerHost for App {
         }
     }
     fn send_deferred(&mut self, draft: SubmittedDraft, mode: SendMode) -> Option<Result<(), String>> {
-        if crate::peers::active_peer_route(self).is_some() {
-            return Some(self.send(draft, mode));
+        // `None` while the other computer has not answered: `remote_chat::background` settles it.
+        if let Some(result) = crate::remote_chat::send(self, &draft, mode) {
+            return result;
+        }
+        if let Some(result) = crate::peers::send_from_composer(self, &draft.text, &draft.attachments) {
+            return result;
         }
         match mode {
             SendMode::Steer => {
@@ -332,7 +336,8 @@ impl ComposerHost for App {
                 .find(|(_, prompt)| prompt.prompt_id == response.prompt_id)
                 .map(|(chat_id, _)| chat_id.clone());
             if let Some(chat_id) = chat_id {
-                self.services.extensions.respond_remote_question_from_host(&chat_id, &response);
+                let answer = crate::turns::extensions::response_value(&response);
+                self.services.remote.respond_question_from_host(&chat_id, &response.prompt_id, &answer);
             }
         }
         self.turns.pending_questions.retain(|_, p| p.prompt_id != response.prompt_id);
@@ -436,6 +441,9 @@ impl ComposerHost for App {
     }
     fn open_spending_settings(&mut self) {
         ComposerHost::open_settings_section(self, "limits");
+    }
+    fn first_send_pending(&self) -> bool {
+        crate::peers::first_send_pending(self)
     }
     fn live_chat_access(&self) -> bool {
         self.live.settings.chat_access
@@ -704,58 +712,19 @@ impl ComposerHost for App {
         let Some(id) = crate::workspaces::effective_composer_workspace_id(self) else {
             return Err("This chat has no workspace.".to_owned());
         };
-        let id_for_write = if self.open_chat_id().is_none() {
+        let id = if self.open_chat_id().is_none() {
             crate::workspaces::prepare_no_workspace_for_draft_mutation(self, &id)?
         } else {
             id
         };
-        let updated_at = self.now() as f64;
-        self.services
-            .stores
-            .local
-            .mutate(|config| {
-                let Some(list) = config.get("workspaces").and_then(Value::as_array).cloned() else {
-                    return Err(aiden_fs::StoreError::other("This workspace's approvals could not be saved."));
-                };
-                let mut next = Vec::with_capacity(list.len());
-                let mut found = false;
-                for workspace in list {
-                    let Some(mut record) = workspace.as_object().cloned() else {
-                        next.push(workspace);
-                        continue;
-                    };
-                    if record.get("id").and_then(Value::as_str) != Some(id_for_write.as_str()) {
-                        next.push(Value::Object(record));
-                        continue;
-                    }
-                    found = true;
-                    record.insert("updatedAt", Value::Number(updated_at));
-                    if let Some(permission) = &patch.permission {
-                        record.insert("permission", Value::from(permission.as_str()));
-                    }
-                    match &patch.approval_mode {
-                        Some(Some(mode)) => {
-                            record.insert("approvalMode", Value::from(mode.as_str()));
-                        }
-                        Some(None) => {
-                            record.remove("approvalMode");
-                        }
-                        None => {}
-                    }
-                    next.push(Value::Object(record));
-                }
-                if !found {
-                    return Err(aiden_fs::StoreError::other("This workspace's approvals could not be saved."));
-                }
-                if let Some(object) = config.as_object_mut() {
-                    object.insert("workspaces", Value::Array(next));
-                }
-                Ok(())
-            })
-            .map_err(|_| "This workspace's approvals could not be saved.".to_owned())?;
-        self.reload_workspaces();
-        self.sync();
-        Ok(())
+        let mut fields = Object::new();
+        if let Some(permission) = &patch.permission {
+            fields.insert("permission", Value::from(permission.as_str()));
+        }
+        if let Some(mode) = &patch.approval_mode {
+            fields.insert("approvalMode", mode.as_ref().map_or(Value::Null, |mode| Value::from(mode.as_str())));
+        }
+        self.update_workspace(&id, &Value::Object(fields)).map(drop)
     }
 
     fn open_workspace_settings(&mut self, workspace_id: &str) {

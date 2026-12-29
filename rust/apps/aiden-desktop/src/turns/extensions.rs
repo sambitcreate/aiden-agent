@@ -119,7 +119,7 @@ pub fn to_composer_todo_snapshot(view: &TodoSnapshotViewV1) -> TodoSnapshotView 
 }
 
 /// `AskUserQuestionResponseV1` on the wire (for [`AskUserQuestionCoordinator::respond`]).
-fn response_value(response: &AskUserQuestionResponse) -> Value {
+pub fn response_value(response: &AskUserQuestionResponse) -> Value {
     let mut o = Object::new();
     o.insert("version", 1.0.into());
     o.insert("promptId", response.prompt_id.as_str().into());
@@ -848,14 +848,6 @@ impl DesktopExtensions {
     /// the window shows as well (`chat-pane.tsx` `source: "remote"`).
     pub fn remote_pending_question(&self, chat_id: &str) -> Option<AskUserQuestionPrompt> {
         self.phone_turns().and_then(|remote| remote.pending_question_for_chat(chat_id))
-    }
-
-    /// `remote:respondQuestionFromHost`: the window answers a phone turn's question with host
-    /// authority; `false` when the phone (or an expiry) settled it first.
-    pub fn respond_remote_question_from_host(&self, chat_id: &str, response: &AskUserQuestionResponse) -> bool {
-        self.phone_turns().is_some_and(|remote| {
-            remote.respond_question_from_host(chat_id, &response.prompt_id, &response_value(response))
-        })
     }
 
     /// Cancels a pending questionnaire (e.g. when navigating away to Settings so a keep-going

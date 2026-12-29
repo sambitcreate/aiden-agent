@@ -48,7 +48,8 @@ deviations are in section 8.9 (earlier: 8.4–8.8).
     cases).
 - v0.5 (wave H, 2026-12-15 to 2026-12-16):
   - **Webhooks:** scheduled-task inbound webhooks and trigger-book persistence/routing
-    (`aiden-schedule`, `apps/aiden-desktop/src/scheduled_handlers.rs`, `scheduled_webhooks` e2e).
+    (`aiden-schedule`, `apps/aiden-desktop/src/scheduled_handlers.rs`, `scheduled_webhooks` e2e). The
+    links are answered by Aiden On The Go's listener; the desktop has no listener of its own for them.
   - **Speech and Read Aloud:** `aiden-tts` (TTS service, audio store, voice provider resolution,
     Read Aloud chat footer and Settings voice preview), `aiden-voice::local_speech::live`
     (`LivePreviewSession`/`LivePreviewManager`, speech detection, streaming driver callbacks),

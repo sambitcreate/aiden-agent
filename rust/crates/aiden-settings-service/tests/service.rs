@@ -17,14 +17,17 @@ use aiden_theme::{AppearanceConfig, BusySend, WorkDetails};
 use support::Profile;
 
 #[derive(Default)]
-struct Recorder(Mutex<Vec<&'static str>>);
+struct Recorder(Mutex<Vec<String>>);
 
 impl SettingsEffects for Recorder {
     fn publish_controls(&self) {
-        self.0.lock().unwrap().push("publishControls");
+        self.0.lock().unwrap().push("publishControls".to_owned());
     }
     fn publish_appearance(&self, _: &aiden_settings_core::AppSettings) {
-        self.0.lock().unwrap().push("publishAppearance");
+        self.0.lock().unwrap().push("publishAppearance".to_owned());
+    }
+    fn approval_mode_changed(&self, mode: &str) {
+        self.0.lock().unwrap().push(format!("approvalMode:{mode}"));
     }
 }
 
@@ -120,9 +123,14 @@ fn voice_provider_null_removes_the_stored_choice() {
 #[test]
 fn approval_mode_change_is_reported_only_when_the_value_changes() {
     let profile = Profile::new();
-    let service = profile.settings_service(Arc::new(aiden_settings_service::NoEffects));
+    let reported = Arc::new(Recorder::default());
+    let service = profile.settings_service(reported.clone());
     assert!(service.set_approval_mode("ask").unwrap().approval_mode_changed);
     assert!(!service.set_approval_mode("ask").unwrap().approval_mode_changed);
+    service.set(&json!({"lastModel": "b"})).unwrap();
+    let reported = reported.0.lock().unwrap();
+    let modes: Vec<&String> = reported.iter().filter(|effect| effect.starts_with("approvalMode:")).collect();
+    assert_eq!(modes, ["approvalMode:ask"], "one choice is counted once");
     assert_eq!(service.get().unwrap().approval_mode.as_deref(), Some("ask"));
 }
 

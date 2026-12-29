@@ -23,7 +23,10 @@ use aiden_extensions::chat_turn_tool_policy::{
     ChatToolSurface, ChatTurnAudienceOptions, ChatTurnAudienceParams, chat_turn_audience_for, chat_turn_tool_refusal,
 };
 use aiden_json::{Object, Value};
-use aiden_remote_host::streams::StreamOwner;
+use aiden_remote_host::host_runs::AskOutcome;
+use aiden_remote_host::streams::{StreamOwner, StreamService};
+
+use crate::run_records::RunRecorders;
 
 /// Who one chat's current turn serves.
 #[derive(Clone)]
@@ -48,6 +51,9 @@ pub struct RemoteTurnExtensions {
     /// Prompt id → (chat id, prompt) for every published, unsettled phone question
     /// (`pendingQuestionForChat`).
     pending: Mutex<HashMap<String, (String, AskUserQuestionPrompt)>>,
+    /// `recordRunNotification` / `recordRunAttentionResolved`: the host's run journals, where a
+    /// paired controller finds the question a run waits on.
+    run_records: OnceLock<RunRecorders>,
     /// `remote:approval-changed`: told `(chat id, prompt id)` when a phone question is published
     /// or settles, so the host's window can show it and drop it.
     question_listener: OnceLock<QuestionListener>,
@@ -95,7 +101,11 @@ impl RemoteTurnExtensions {
                     let this = publisher.upgrade().ok_or_else(|| "The host stopped.".to_owned())?;
                     let owner = lock(&this.owners).get(&prompt.stream_id).cloned();
                     let owner = owner.ok_or_else(|| "The questionnaire's stream is gone.".to_owned())?;
-                    owner.send("chat:questionnaire", &prompt_value(prompt)).map_err(|error| error.to_string())?;
+                    let payload = prompt_value(prompt);
+                    owner.send("chat:questionnaire", &payload).map_err(|error| error.to_string())?;
+                    if let Some(records) = this.run_records.get() {
+                        records.publish(&prompt.stream_id, "chat:questionnaire", &payload);
+                    }
                     let chat_id = lock(&this.audiences)
                         .iter()
                         .find(|(_, audience)| audience.stream_id == prompt.stream_id)
@@ -106,8 +116,16 @@ impl RemoteTurnExtensions {
                     }
                     Ok(())
                 }),
-                Some(Arc::new(move |prompt_id: &str, _response: &AskUserQuestionResponse, _by| {
+                Some(Arc::new(move |prompt_id: &str, response: &AskUserQuestionResponse, _by| {
                     let Some(this) = settler.upgrade() else { return };
+                    if let Some(records) = this.run_records.get() {
+                        let outcome = match (response.timed_out, response.cancelled) {
+                            (true, _) => "expired",
+                            (false, true) => "cancelled",
+                            (false, false) => "answered",
+                        };
+                        records.question_resolved(prompt_id, outcome);
+                    }
                     let settled = lock(&this.pending).remove(prompt_id);
                     if let Some((chat_id, _)) = settled {
                         this.notify(&chat_id, prompt_id);
@@ -120,6 +138,7 @@ impl RemoteTurnExtensions {
                 owners: Mutex::default(),
                 audiences: Mutex::default(),
                 pending: Mutex::default(),
+                run_records: OnceLock::new(),
                 question_listener: OnceLock::new(),
             }
         })
@@ -136,16 +155,40 @@ impl RemoteTurnExtensions {
         self.question_listener.set(listener).ok();
     }
 
+    /// Journals each question with the host's runs (set once).
+    pub fn set_run_records(&self, records: RunRecorders) {
+        self.run_records.set(records).ok();
+    }
+
     /// `pendingQuestionForChat`: the chat's published, unsettled phone question, if any.
     pub fn pending_question_for_chat(&self, chat_id: &str) -> Option<AskUserQuestionPrompt> {
         lock(&self.pending).values().find(|(chat, _)| chat == chat_id).map(|(_, prompt)| prompt.clone())
     }
 
-    /// `respondQuestionFromHost`: the host's own window answers a phone turn's question with host
-    /// authority. Refused when the prompt is not pending or belongs to another chat.
-    pub fn respond_question_from_host(&self, chat_id: &str, prompt_id: &str, response: &Value) -> bool {
-        let owned = lock(&self.pending).get(prompt_id).is_some_and(|(chat, _)| chat == chat_id);
-        owned && self.coordinator.respond_as_host(prompt_id, response) == AskUserQuestionRespondOutcome::Answered
+    /// `respondQuestionFromHost` and a controller's `/runs/{id}/questions/{promptId}/respond`: the
+    /// host answers a phone turn's question of `chat_id`. The phone's stream moves on with it, so
+    /// the turn may ask again. Rejected when the phone, an expiry or another answer came first.
+    pub fn answer_as_host(
+        &self,
+        streams: &StreamService,
+        chat_id: &str,
+        prompt_id: &str,
+        response: &Value,
+    ) -> AskOutcome {
+        if streams.respond_question_from_host(chat_id, prompt_id, response) {
+            return AskOutcome::Answered;
+        }
+        // The stream may have let go of a question the turn still waits on.
+        if lock(&self.pending).get(prompt_id).is_none_or(|(chat, _)| chat != chat_id) {
+            return AskOutcome::Rejected;
+        }
+        let outcome = match self.coordinator.respond_as_host(prompt_id, response) {
+            AskUserQuestionRespondOutcome::Answered => AskOutcome::Answered,
+            AskUserQuestionRespondOutcome::Expired => AskOutcome::Expired,
+            AskUserQuestionRespondOutcome::Rejected => return AskOutcome::Rejected,
+        };
+        streams.retire_question_settled_by_host(prompt_id);
+        outcome
     }
 
     /// Records the turn a phone (or a lead chat) just started on `chat_id`.
@@ -194,12 +237,6 @@ impl RemoteTurnExtensions {
         owner_document_id: &str,
     ) -> bool {
         self.coordinator.respond(prompt_id, &response_value(response), owner_document_id)
-    }
-
-    /// The same settlement over an already-wire-shaped response: a host-run control
-    /// (`/runs/{id}/questions/{promptId}/respond`) hands the coordinator the client's answers.
-    pub fn respond_question_value(&self, prompt_id: &str, response: &Value, owner_document_id: &str) -> bool {
-        self.coordinator.respond(prompt_id, response, owner_document_id)
     }
 
     /// The chat's per-turn runtime extensions.
