@@ -346,11 +346,11 @@ pub struct WorktreeSetupHookResult {
     pub ran_hooks: Vec<String>,
 }
 
-pub async fn run_worktree_setup_hooks_with_result(
+fn worktree_setup_surface(
     input: &WorktreeSetupHookInput,
     dispatcher: Arc<dyn Fn() -> Arc<dyn HookDispatcher> + Send + Sync>,
-) -> WorktreeSetupHookResult {
-    let hooks = SurfaceHooks::new(
+) -> SurfaceHooks {
+    SurfaceHooks::new(
         SurfaceHookTarget {
             scopes: hook_scopes_for(Some(&input.source_folder_path), None, None),
             cwd: input.workspace_path.clone(),
@@ -358,14 +358,33 @@ pub async fn run_worktree_setup_hooks_with_result(
         },
         dispatcher,
         None,
-    );
+    )
+}
+
+/// Whether anything might run for `input`: a caller that would have to wait can go straight on.
+pub fn has_worktree_setup_hooks(
+    input: &WorktreeSetupHookInput,
+    dispatcher: Arc<dyn Fn() -> Arc<dyn HookDispatcher> + Send + Sync>,
+) -> bool {
+    worktree_setup_surface(input, dispatcher).has(HookEvent::WorktreeSetup, None)
+}
+
+/// Runs the new worktree's setup hooks. `signal` stops them, for a worktree that is deleted while
+/// they still work in it.
+pub async fn run_worktree_setup_hooks_with_result(
+    input: &WorktreeSetupHookInput,
+    dispatcher: Arc<dyn Fn() -> Arc<dyn HookDispatcher> + Send + Sync>,
+    signal: Option<CancellationToken>,
+) -> WorktreeSetupHookResult {
+    let hooks = worktree_setup_surface(input, dispatcher);
     let mut payload = HookPayload::new(HookEvent::WorktreeSetup, &input.workspace_id, &input.workspace_path);
     payload.extra.insert("worktree_path".to_owned(), Value::String(input.worktree_path.clone()));
     payload.extra.insert("branch".to_owned(), Value::String(input.branch.clone()));
     payload.extra.insert("source_root".to_owned(), Value::String(input.source_root.clone()));
-    let outcome = hooks
-        .dispatch(HookEvent::WorktreeSetup, payload, Some(format!("WorktreeSetup:{}", input.workspace_id)), None, None)
-        .await;
+    // The worktree is part of the key: a helper's worktree carries its parent workspace's id, and
+    // each of them has to be set up.
+    let once = format!("WorktreeSetup:{}:{}", input.workspace_id, input.worktree_path);
+    let outcome = hooks.dispatch(HookEvent::WorktreeSetup, payload, Some(once), signal, None).await;
     WorktreeSetupHookResult {
         notices: hook_notice_lines(outcome.as_ref()),
         ran_hooks: outcome.map_or_else(Vec::new, |o| o.ran_hooks),
@@ -376,5 +395,5 @@ pub async fn run_worktree_setup_hooks(
     input: &WorktreeSetupHookInput,
     dispatcher: Arc<dyn Fn() -> Arc<dyn HookDispatcher> + Send + Sync>,
 ) -> Vec<String> {
-    run_worktree_setup_hooks_with_result(input, dispatcher).await.notices
+    run_worktree_setup_hooks_with_result(input, dispatcher, None).await.notices
 }

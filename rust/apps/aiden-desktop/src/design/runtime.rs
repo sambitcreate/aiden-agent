@@ -46,7 +46,7 @@ use aiden_design_canvas::app_server_b::canvas_config::{
 };
 use aiden_design_canvas::app_server_b::launch_support::{
     ActionActor, CancelToken as AppCancelToken, DesignAppsSnapshot, DesignWorkspace, JobSockets, RealDesignAppAttach,
-    TokioTimerDriver, WorkspaceMutationGate, WorkspacePermission,
+    TokioTimerDriver, WorkspacePermission,
 };
 use aiden_design_canvas::app_server_b::mock_app::{
     FirstMockConfigInput, MockDesignMd, MockWriteFailureStep, MockWriteResult, ReadTemplateResult, TEMPLATE_LIMITS,
@@ -120,16 +120,14 @@ use aiden_design_canvas::components::board_runtime_install::{
     BundledRuntimeReadyResult, install_bundled_board_runtime, is_bundled_runtime_ready,
 };
 use aiden_design_canvas::components::board_server_main::{
-    BoardGateAdmission, BoardLaunchEnv, BoardMutationGate, BoardSetupInfo, BoardViewsPresence, DesignBoardJobs,
-    DesignBoardServers, DesignBoardServersDeps, DesignBoardWorkspace, DesignJobState as BoardJobState,
-    DesignJobView as BoardJobView, DesignLogRead as BoardLogRead, DesignSocketsReply,
-    PresenceListener as BoardPresenceListener, StartDesignJobError as BoardStartJobError,
-    StartDesignJobInput as BoardStartJobInput, UnsubscribeFn as BoardUnsubscribeFn,
-    WorkspacePermission as BoardWorkspacePermission, create_design_board_servers,
+    BoardLaunchEnv, BoardSetupInfo, BoardViewsPresence, DesignBoardJobs, DesignBoardServers, DesignBoardServersDeps,
+    DesignBoardWorkspace, DesignJobState as BoardJobState, DesignJobView as BoardJobView,
+    DesignLogRead as BoardLogRead, DesignSocketsReply, PresenceListener as BoardPresenceListener,
+    StartDesignJobError as BoardStartJobError, StartDesignJobInput as BoardStartJobInput,
+    UnsubscribeFn as BoardUnsubscribeFn, WorkspacePermission as BoardWorkspacePermission, create_design_board_servers,
 };
 use aiden_design_canvas::components::common::{
-    BoardAppConsent, BoardConsentOwner, CancellationToken as BoardCancelToken, ConsentOwnerKind, DesignBoardSnapshot,
-    DetectedBoardApp, ListeningSocket,
+    BoardAppConsent, BoardConsentOwner, ConsentOwnerKind, DesignBoardSnapshot, DetectedBoardApp, ListeningSocket,
 };
 use aiden_design_canvas::components::component_discovery::{
     ComponentDiscoveryOutput, ComponentDiscoveryService, DesignComponentDiscovery, discover_workspace_components_with,
@@ -155,6 +153,7 @@ use aiden_genui_core::html::{
     wrap_generative_ui_html,
 };
 use aiden_json::{Object, Value};
+use aiden_skills::workspace_gate::WorkspaceMutationGate;
 use aiden_studio::{
     NativeStudioThumbnailer, StudioAssetGrants, StudioAssetProtocolRegistry, StudioAssetStore, StudioAssetStoreOptions,
     install_studio_asset_protocol, start_studio_assets,
@@ -913,20 +912,6 @@ impl BoardViewsPresence for ViewsPresenceAdapter {
     }
 }
 
-struct MutationGateAdapter {
-    gate: WorkspaceMutationGate,
-}
-
-impl BoardMutationGate for MutationGateAdapter {
-    fn admit(&self, workspace_id: &str) -> Option<BoardGateAdmission> {
-        let admission = self.gate.admit(workspace_id).ok()?;
-        let board_signal = BoardCancelToken::new();
-        let board_signal_abort = board_signal.clone();
-        admission.signal.on_abort(Box::new(move || board_signal_abort.cancel()));
-        Some(BoardGateAdmission { signal: board_signal, release: Box::new(move || admission.release()) })
-    }
-}
-
 fn convert_app_job_to_board_job(view: AppDesignJobView) -> BoardJobView {
     BoardJobView {
         id: view.id,
@@ -1252,7 +1237,6 @@ pub struct DesktopDesignRuntime {
     pub(crate) design_md_turns: super::design_md_turn::ChatDesignMdTurns,
     /// What the open canvas shows, with the chat it belongs to.
     open_view_state: Mutex<Option<(String, DesignViewState)>>,
-    pub mutation_gate: WorkspaceMutationGate,
     pub app_servers: DesignAppServers,
     pub board_servers: DesignBoardServers,
     pub component_discovery: Arc<ComponentDiscoveryService>,
@@ -1310,36 +1294,49 @@ impl DesktopDesignRuntime {
     /// Creates the single process-wide Design Mode & Studio runtime rooted at `data_dir`
     /// with the long-lived desktop Tokio `rt_handle`.
     pub fn new(data_dir: &Path, rt_handle: tokio::runtime::Handle) -> Arc<Self> {
-        Self::new_with_optional_runtime(data_dir, Some(rt_handle), base_process_env(), home_dir_fallback(data_dir))
+        Self::new_with_optional_runtime(
+            data_dir,
+            Some(rt_handle),
+            base_process_env(),
+            home_dir_fallback(data_dir),
+            Arc::default(),
+        )
     }
 
     /// Creates the single process-wide Design Mode & Studio runtime for the desktop app.
     /// Reuses an ambient Tokio runtime when present (e.g. inside `#[tokio::test]`), otherwise
     /// builds a dedicated 2-worker Tokio runtime owned by `Services`.
     pub fn new_for_desktop(data_dir: &Path) -> (Arc<Self>, Option<Arc<tokio::runtime::Runtime>>) {
-        Self::new_for_desktop_with_env(data_dir, &home_dir_fallback(data_dir), &aiden_core::EnvSnapshot::empty())
+        Self::new_for_desktop_with_env(
+            data_dir,
+            &home_dir_fallback(data_dir),
+            &aiden_core::EnvSnapshot::empty(),
+            Arc::default(),
+        )
     }
 
     /// [`Self::new_for_desktop`] with the app's home folder and launch environment. The launch
     /// snapshot (which may hold only the names the app reads) is laid over the process
     /// environment, so its `HOME`, `PATH` and `AIDEN_*` values reach the dev servers and knobs.
+    /// `mutations` is the app's one gate: no app starts in a workspace that is being changed.
     pub fn new_for_desktop_with_env(
         data_dir: &Path,
         home: &Path,
         launch_env: &aiden_core::EnvSnapshot,
+        mutations: Arc<WorkspaceMutationGate>,
     ) -> (Arc<Self>, Option<Arc<tokio::runtime::Runtime>>) {
         let mut env = base_process_env();
         env.extend(launch_env.iter().map(|(k, v)| (k.to_owned(), v.to_owned())));
         let home = home.to_path_buf();
         if let Ok(handle) = tokio::runtime::Handle::try_current() {
-            return (Self::new_with_optional_runtime(data_dir, Some(handle), env, home), None);
+            return (Self::new_with_optional_runtime(data_dir, Some(handle), env, home, mutations), None);
         }
         match tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build() {
             Ok(rt) => {
                 let handle = rt.handle().clone();
-                (Self::new_with_optional_runtime(data_dir, Some(handle), env, home), Some(Arc::new(rt)))
+                (Self::new_with_optional_runtime(data_dir, Some(handle), env, home, mutations), Some(Arc::new(rt)))
             }
-            Err(_) => (Self::new_with_optional_runtime(data_dir, None, env, home), None),
+            Err(_) => (Self::new_with_optional_runtime(data_dir, None, env, home, mutations), None),
         }
     }
 
@@ -1348,6 +1345,7 @@ impl DesktopDesignRuntime {
         rt_handle: Option<tokio::runtime::Handle>,
         process_env: BTreeMap<String, String>,
         home_dir: PathBuf,
+        mutations: Arc<WorkspaceMutationGate>,
     ) -> Arc<Self> {
         let data_dir_buf = data_dir.to_path_buf();
         let app_path = locate_app_path();
@@ -1523,7 +1521,7 @@ impl DesktopDesignRuntime {
         let app_consent = Arc::new(DesignAppConsent::new(DESIGN_APP_CONSENT_TIMEOUT_MS));
         let board_consent = Arc::new(BoardAppConsent::new(DESIGN_APP_CONSENT_TIMEOUT_MS));
         let mode_consent = DesignModeConsent::default();
-        let mutation_gate = WorkspaceMutationGate::new();
+        let mutation_gate = super::mutation_gate::DesignMutationGate(mutations);
 
         let owned_jobs = Arc::clone(&background_jobs);
         let attach = Arc::new(RealDesignAppAttach::default_for_process(
@@ -1634,7 +1632,7 @@ impl DesktopDesignRuntime {
                     })
                 })
             },
-            gate: mutation_gate.clone(),
+            gate: Arc::new(mutation_gate.clone()),
             recovery_ready: {
                 let done = Arc::clone(&recovery_done);
                 Arc::new(move || {
@@ -1850,7 +1848,7 @@ impl DesktopDesignRuntime {
                     })
                 })
             },
-            gate: Arc::new(MutationGateAdapter { gate: mutation_gate.clone() }),
+            gate: Arc::new(mutation_gate),
             recovery_ready: {
                 let done = Arc::clone(&recovery_done);
                 Arc::new(move || {
@@ -2570,7 +2568,6 @@ impl DesktopDesignRuntime {
             mode_consent,
             snapshots: DesignCanvasSnapshots::default(),
             live_chats: is_live,
-            mutation_gate,
             app_servers,
             board_servers,
             component_discovery,

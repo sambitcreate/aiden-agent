@@ -9,7 +9,7 @@ use aiden_design_canvas::app_server_b::launch_support::{
     ActionActor, AttachCheck, AttachProblem, AttachRecheck, BoxFuture, CancelToken, ConsentService,
     DesignAppConsentAnswer, DesignAppConsentOwner, DesignAppRecords, DesignAppRunningServer, DesignAppScaffoldResult,
     InstallRecordState, JobSockets, LaunchSurfaceProblem, RebindResult, RunningServerWhy, ScaffoldPlacement,
-    ScanRunningServersResult, SocketAddress, TimerDriver, WorkspaceMutationGate, WorkspacePermission,
+    ScanRunningServersResult, SocketAddress, TimerDriver, WorkspacePermission,
 };
 use aiden_design_canvas::app_server_b::mock_app::{MockDesignMd, MockWriteFailureStep, MockWriteResult};
 use aiden_design_canvas::app_server_b::mock_app_core::{DesignMockKind, DesignMockOffer, MockFolderState};
@@ -1155,7 +1155,7 @@ async fn t041_construction_and_views_restore_do_no_work() {
         consent: Arc::new(ExplodingConsent),
         views: Arc::new(CaptureViews { listeners: Arc::clone(&presence_listeners) }),
         workspace: Arc::new(|_| panic!("workspace used")),
-        gate: WorkspaceMutationGate::new(),
+        gate: Arc::new(super::mutation_gate::WorkspaceMutationGate::new()),
         recovery_ready: Arc::new(|| Box::pin(async { true })),
         launch_env: Arc::new(|| panic!("launch_env used")),
         report: Arc::new(|_| panic!("report used")),

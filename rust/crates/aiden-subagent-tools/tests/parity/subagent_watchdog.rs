@@ -19,9 +19,10 @@ use aiden_subagent_tools::watchdog::core::{
     resolve_effective_subagent_watchdog_config,
 };
 use aiden_subagent_tools::watchdog::runner::{
-    CreateSubagentWatchdogControllerInput, RunSubagentWatchdogCallInput, SubagentWatchdogCallOutcome,
-    SubagentWatchdogController, WatchdogBoundaryDecision, WatchdogMidRunAction, WatchdogModelResponse,
-    evaluate_subagent_acceptance_gate, run_subagent_watchdog_call, supervisor_watchdog_controller,
+    CreateSubagentWatchdogControllerInput, LogWatchdogFailureFn, RunSubagentWatchdogCallInput,
+    SubagentWatchdogCallOutcome, SubagentWatchdogController, WatchdogBoundaryDecision, WatchdogFailureCode,
+    WatchdogMidRunAction, WatchdogModelCaller, WatchdogModelResponse, evaluate_subagent_acceptance_gate,
+    run_subagent_watchdog_call, supervisor_watchdog_controller,
 };
 use aiden_subagent_tools::watchdog::trust::{
     MAX_WATCHDOG_GUIDANCE_BYTES, ReadContainedWatchdogFileResult, SubagentWatchdogService,
@@ -40,6 +41,44 @@ use aiden_tools::coding::{
 };
 use tempfile::TempDir;
 use tokio_util::sync::CancellationToken;
+
+/// A reviewer's reply from `observed_model`.
+fn answer(observed_model: Option<&str>, text: &str) -> WatchdogModelResponse {
+    WatchdogModelResponse {
+        observed_model: observed_model.map(str::to_owned),
+        stop_reason: "stop".to_owned(),
+        text: text.to_owned(),
+        had_tool_calls: false,
+        message: None,
+    }
+}
+
+/// A boundary review of one edit, asked through `caller`.
+fn review(caller: WatchdogModelCaller) -> RunSubagentWatchdogCallInput {
+    RunSubagentWatchdogCallInput {
+        provider_id: "anthropic".to_owned(),
+        model_id: "claude-sonnet-4".to_owned(),
+        thinking_level: None,
+        trigger: SubagentWatchdogCadence::Boundary,
+        child_role: "implementer".to_owned(),
+        child_label: "Edit".to_owned(),
+        child_task: "Fix".to_owned(),
+        changed_files: vec!["src/a.ts".to_owned()],
+        lsp_diagnostics: Vec::new(),
+        recent_work: vec!["Done".to_owned()],
+        recent_tool_events: Vec::new(),
+        trusted_watchdog_guidance: None,
+        verify_response_model: false,
+        model_aliases: HashMap::new(),
+        check_spending_refusal: None,
+        record_usage: None,
+        record_spending: None,
+        log_failure: None,
+        caller,
+        signal: None,
+        timeout_ms: None,
+    }
+}
 
 fn env_map(pairs: &[(&str, &str)]) -> HashMap<String, String> {
     pairs.iter().map(|(k, v)| ((*k).to_owned(), (*v).to_owned())).collect()
@@ -404,27 +443,21 @@ async fn run_subagent_watchdog_call_enforces_isolation_non_acp_spending_model_an
     let usage_count = Arc::new(AtomicUsize::new(0));
     let spending_count = Arc::new(AtomicUsize::new(0));
 
+    // `logWatchdogFailure`: one line for every review without a verdict.
+    let logged: Arc<std::sync::Mutex<Vec<(WatchdogFailureCode, String)>>> = Arc::default();
+    let log = || -> Option<LogWatchdogFailureFn> {
+        let logged = Arc::clone(&logged);
+        Some(Arc::new(move |code, detail: &str| logged.lock().expect("log").push((code, detail.to_owned()))))
+    };
+
     let ct = Arc::clone(&captured_tools);
     let cm = Arc::clone(&captured_max_tokens);
     let uc = Arc::clone(&usage_count);
     let sc = Arc::clone(&spending_count);
 
     let ok = run_subagent_watchdog_call(RunSubagentWatchdogCallInput {
-        provider_id: "anthropic".to_owned(),
-        model_id: "claude-sonnet-4".to_owned(),
-        thinking_level: None,
-        trigger: SubagentWatchdogCadence::Boundary,
-        child_role: "implementer".to_owned(),
-        child_label: "Edit auth".to_owned(),
-        child_task: "Add guard".to_owned(),
         changed_files: vec!["src/auth.ts".to_owned()],
-        lsp_diagnostics: Vec::new(),
-        recent_work: vec!["Done".to_owned()],
-        recent_tool_events: Vec::new(),
-        trusted_watchdog_guidance: None,
         verify_response_model: true,
-        model_aliases: HashMap::new(),
-        check_spending_refusal: None,
         record_usage: Some(Arc::new(move |_| {
             let uc = Arc::clone(&uc);
             Box::pin(async move {
@@ -437,22 +470,16 @@ async fn run_subagent_watchdog_call_enforces_isolation_non_acp_spending_model_an
                 sc.fetch_add(1, Ordering::SeqCst);
             })
         })),
-        caller: Arc::new(move |req, _| {
+        log_failure: log(),
+        ..review(Arc::new(move |req, _| {
             let ct = Arc::clone(&ct);
             let cm = Arc::clone(&cm);
             Box::pin(async move {
                 ct.store(req.tools_count, Ordering::SeqCst);
                 cm.store(req.max_tokens as usize, Ordering::SeqCst);
-                Ok(WatchdogModelResponse {
-                    observed_model: Some("claude-sonnet-4".to_owned()),
-                    stop_reason: "stop".to_owned(),
-                    text: r#"{"severity":"pass","scopeDrift":false,"findings":[]}"#.to_owned(),
-                    had_tool_calls: false,
-                })
+                Ok(answer(Some("claude-sonnet-4"), r#"{"severity":"pass","scopeDrift":false,"findings":[]}"#))
             })
-        }),
-        signal: None,
-        timeout_ms: None,
+        }))
     })
     .await;
     assert!(matches!(ok, SubagentWatchdogCallOutcome::Ok { .. }));
@@ -467,35 +494,16 @@ async fn run_subagent_watchdog_call_enforces_isolation_non_acp_spending_model_an
     let acp_out = run_subagent_watchdog_call(RunSubagentWatchdogCallInput {
         provider_id: "antigravity".to_owned(),
         model_id: "gemini-2.5-pro".to_owned(),
-        thinking_level: None,
-        trigger: SubagentWatchdogCadence::Boundary,
         child_role: "scout".to_owned(),
-        child_label: "Scout".to_owned(),
-        child_task: "Read".to_owned(),
         changed_files: Vec::new(),
-        lsp_diagnostics: Vec::new(),
-        recent_work: vec!["Done".to_owned()],
-        recent_tool_events: Vec::new(),
-        trusted_watchdog_guidance: None,
-        verify_response_model: false,
-        model_aliases: HashMap::new(),
-        check_spending_refusal: None,
-        record_usage: None,
-        record_spending: None,
-        caller: Arc::new(move |_, _| {
+        log_failure: log(),
+        ..review(Arc::new(move |_, _| {
             let ad = Arc::clone(&ad);
             Box::pin(async move {
                 ad.store(true, Ordering::SeqCst);
-                Ok(WatchdogModelResponse {
-                    observed_model: None,
-                    stop_reason: "stop".to_owned(),
-                    text: "{}".to_owned(),
-                    had_tool_calls: false,
-                })
+                Ok(answer(None, "{}"))
             })
-        }),
-        signal: None,
-        timeout_ms: None,
+        }))
     })
     .await;
     assert!(matches!(acp_out, SubagentWatchdogCallOutcome::Unavailable { .. }));
@@ -505,39 +513,17 @@ async fn run_subagent_watchdog_call_enforces_isolation_non_acp_spending_model_an
     let spend_dispatched = Arc::new(AtomicBool::new(false));
     let sd = Arc::clone(&spend_dispatched);
     let spend_out = run_subagent_watchdog_call(RunSubagentWatchdogCallInput {
-        provider_id: "anthropic".to_owned(),
-        model_id: "claude-sonnet-4".to_owned(),
-        thinking_level: None,
-        trigger: SubagentWatchdogCadence::Boundary,
-        child_role: "implementer".to_owned(),
-        child_label: "Edit".to_owned(),
-        child_task: "Fix".to_owned(),
-        changed_files: vec!["src/a.ts".to_owned()],
-        lsp_diagnostics: Vec::new(),
-        recent_work: vec!["Done".to_owned()],
-        recent_tool_events: Vec::new(),
-        trusted_watchdog_guidance: None,
-        verify_response_model: false,
-        model_aliases: HashMap::new(),
         check_spending_refusal: Some(Arc::new(|| {
             Box::pin(async { Ok(Some("Chat spending limit reached.".to_owned())) })
         })),
-        record_usage: None,
-        record_spending: None,
-        caller: Arc::new(move |_, _| {
+        log_failure: log(),
+        ..review(Arc::new(move |_, _| {
             let sd = Arc::clone(&sd);
             Box::pin(async move {
                 sd.store(true, Ordering::SeqCst);
-                Ok(WatchdogModelResponse {
-                    observed_model: Some("claude-sonnet-4".to_owned()),
-                    stop_reason: "stop".to_owned(),
-                    text: "{}".to_owned(),
-                    had_tool_calls: false,
-                })
+                Ok(answer(Some("claude-sonnet-4"), "{}"))
             })
-        }),
-        signal: None,
-        timeout_ms: None,
+        }))
     })
     .await;
     assert!(matches!(spend_out, SubagentWatchdogCallOutcome::Unavailable { .. }));
@@ -547,40 +533,19 @@ async fn run_subagent_watchdog_call_enforces_isolation_non_acp_spending_model_an
     let mismatch_usage = Arc::new(AtomicUsize::new(0));
     let mu = Arc::clone(&mismatch_usage);
     let mismatch = run_subagent_watchdog_call(RunSubagentWatchdogCallInput {
-        provider_id: "anthropic".to_owned(),
-        model_id: "claude-sonnet-4".to_owned(),
-        thinking_level: None,
-        trigger: SubagentWatchdogCadence::Boundary,
-        child_role: "implementer".to_owned(),
-        child_label: "Edit".to_owned(),
-        child_task: "Fix".to_owned(),
-        changed_files: vec!["src/a.ts".to_owned()],
-        lsp_diagnostics: Vec::new(),
-        recent_work: vec!["Done".to_owned()],
-        recent_tool_events: Vec::new(),
-        trusted_watchdog_guidance: None,
         verify_response_model: true,
-        model_aliases: HashMap::new(),
-        check_spending_refusal: None,
         record_usage: Some(Arc::new(move |_| {
             let mu = Arc::clone(&mu);
             Box::pin(async move {
                 mu.fetch_add(1, Ordering::SeqCst);
             })
         })),
-        record_spending: None,
-        caller: Arc::new(|_, _| {
+        log_failure: log(),
+        ..review(Arc::new(|_, _| {
             Box::pin(async {
-                Ok(WatchdogModelResponse {
-                    observed_model: Some("wrong-cheaper-model".to_owned()),
-                    stop_reason: "stop".to_owned(),
-                    text: r#"{"severity":"pass","scopeDrift":false,"findings":[]}"#.to_owned(),
-                    had_tool_calls: false,
-                })
+                Ok(answer(Some("wrong-cheaper-model"), r#"{"severity":"pass","scopeDrift":false,"findings":[]}"#))
             })
-        }),
-        signal: None,
-        timeout_ms: None,
+        }))
     })
     .await;
     assert!(matches!(mismatch, SubagentWatchdogCallOutcome::Unavailable { .. }));
@@ -588,29 +553,19 @@ async fn run_subagent_watchdog_call_enforces_isolation_non_acp_spending_model_an
 
     // 5. Timeout never hangs and settles as Unavailable.
     let timed_out = run_subagent_watchdog_call(RunSubagentWatchdogCallInput {
-        provider_id: "anthropic".to_owned(),
-        model_id: "claude-sonnet-4".to_owned(),
-        thinking_level: None,
-        trigger: SubagentWatchdogCadence::Boundary,
-        child_role: "implementer".to_owned(),
-        child_label: "Edit".to_owned(),
-        child_task: "Fix".to_owned(),
-        changed_files: vec!["src/a.ts".to_owned()],
-        lsp_diagnostics: Vec::new(),
-        recent_work: vec!["Done".to_owned()],
-        recent_tool_events: Vec::new(),
-        trusted_watchdog_guidance: None,
-        verify_response_model: false,
-        model_aliases: HashMap::new(),
-        check_spending_refusal: None,
-        record_usage: None,
-        record_spending: None,
-        caller: Arc::new(|_, _| Box::pin(std::future::pending())),
-        signal: None,
+        log_failure: log(),
         timeout_ms: Some(40),
+        ..review(Arc::new(|_, _| Box::pin(std::future::pending())))
     })
     .await;
     assert!(matches!(timed_out, SubagentWatchdogCallOutcome::Unavailable { .. }));
+
+    use WatchdogFailureCode::{InvalidMessage, ProviderFailure, Runtime};
+    let logged = logged.lock().expect("log");
+    let codes: Vec<_> = logged.iter().map(|(code, _)| *code).collect();
+    assert_eq!(codes, [Runtime, Runtime, InvalidMessage, ProviderFailure], "{logged:?}");
+    assert_eq!(logged[1].1, "spending limit reached before watchdog dispatch");
+    assert_eq!(logged[3].1, "Watchdog review timed out.");
 }
 
 /// ts: evaluateSubagentAcceptanceGate integrates boundary watchdog fallback vs failClosedOnError, blocker rejection, and Bots/depth-2 exclusion
@@ -1240,31 +1195,13 @@ async fn parallel_mid_run_tool_completions_serialize_and_never_exceed_max_review
 #[tokio::test]
 async fn run_subagent_watchdog_call_handles_late_rejection_and_post_completion_abort_cleanly() {
     let timed_out = run_subagent_watchdog_call(RunSubagentWatchdogCallInput {
-        provider_id: "anthropic".to_owned(),
-        model_id: "claude-sonnet-4".to_owned(),
-        thinking_level: None,
-        trigger: SubagentWatchdogCadence::Boundary,
-        child_role: "implementer".to_owned(),
-        child_label: "Edit".to_owned(),
-        child_task: "Fix bug".to_owned(),
-        changed_files: vec!["src/a.ts".to_owned()],
-        lsp_diagnostics: Vec::new(),
-        recent_work: Vec::new(),
-        recent_tool_events: Vec::new(),
-        trusted_watchdog_guidance: None,
-        verify_response_model: false,
-        model_aliases: HashMap::new(),
-        check_spending_refusal: None,
-        record_usage: None,
-        record_spending: None,
-        caller: Arc::new(|_, _| {
+        timeout_ms: Some(15),
+        ..review(Arc::new(|_, _| {
             Box::pin(async {
                 tokio::time::sleep(Duration::from_millis(50)).await;
                 Err("late provider rejection".to_owned())
             })
-        }),
-        signal: None,
-        timeout_ms: Some(15),
+        }))
     })
     .await;
     assert!(matches!(timed_out, SubagentWatchdogCallOutcome::Unavailable { .. }));
@@ -1272,35 +1209,13 @@ async fn run_subagent_watchdog_call_handles_late_rejection_and_post_completion_a
 
     let parent_token = CancellationToken::new();
     let passed = run_subagent_watchdog_call(RunSubagentWatchdogCallInput {
-        provider_id: "anthropic".to_owned(),
-        model_id: "claude-sonnet-4".to_owned(),
-        thinking_level: None,
-        trigger: SubagentWatchdogCadence::Boundary,
-        child_role: "implementer".to_owned(),
-        child_label: "Edit".to_owned(),
-        child_task: "Fix bug".to_owned(),
-        changed_files: vec!["src/a.ts".to_owned()],
-        lsp_diagnostics: Vec::new(),
-        recent_work: Vec::new(),
-        recent_tool_events: Vec::new(),
-        trusted_watchdog_guidance: None,
-        verify_response_model: false,
-        model_aliases: HashMap::new(),
-        check_spending_refusal: None,
-        record_usage: None,
-        record_spending: None,
-        caller: Arc::new(|_, _| {
-            Box::pin(async {
-                Ok(WatchdogModelResponse {
-                    observed_model: Some("claude-sonnet-4".to_owned()),
-                    stop_reason: "stop".to_owned(),
-                    text: r#"{"severity":"pass","scopeDrift":false,"findings":[]}"#.to_owned(),
-                    had_tool_calls: false,
-                })
-            })
-        }),
         signal: Some(parent_token.clone()),
         timeout_ms: Some(5_000),
+        ..review(Arc::new(|_, _| {
+            Box::pin(async {
+                Ok(answer(Some("claude-sonnet-4"), r#"{"severity":"pass","scopeDrift":false,"findings":[]}"#))
+            })
+        }))
     })
     .await;
     assert!(matches!(passed, SubagentWatchdogCallOutcome::Ok { .. }));

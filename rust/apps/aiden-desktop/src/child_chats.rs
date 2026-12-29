@@ -2,7 +2,7 @@
 
 use std::collections::HashMap;
 use std::future::Future;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
@@ -38,6 +38,7 @@ use tokio::sync::oneshot;
 
 use crate::app::{App, AppEvent, UiEvent, UiSender};
 use crate::worktree_delete::discard_unused_worktree;
+use crate::worktree_send::WorktreeMaker;
 
 /// Events posted from async `ChildChats` / `ChildChatCompletions` work onto the desktop UI loop.
 #[derive(Debug)]
@@ -236,64 +237,9 @@ impl RunApprovalPorts for DesktopApprovalPorts {
     }
 }
 
-/// `createAidenRemoteNewWorktrees` dependencies for started chats (TS `aiden-remote-service-main.ts`):
-/// the same managed-worktree path a phone's New worktree uses — `config.json` workspaces, Git
-/// branches, and the first-message coordinator's ensure/record.
-struct ChildWorktreeDeps {
-    stores: Arc<PortableConfigStores>,
-    git: Arc<aiden_git::GitService>,
-    user_data: PathBuf,
-    ids: Arc<dyn aiden_core::IdSource>,
-    clock: Arc<dyn aiden_core::Clock>,
-}
-
-impl aiden_worktrees::RemoteNewWorktreeDependencies for ChildWorktreeDeps {
-    type Owner = ();
-
-    fn get_workspace(&self, workspace_id: &str) -> Option<aiden_worktrees::RemoteWorktreeWorkspace> {
-        let workspace = self.stores.get_workspace(workspace_id).ok().flatten()?;
-        aiden_worktrees::RemoteWorktreeWorkspace::from_value(&workspace)
-    }
-
-    fn branches(&self, folder_path: &str) -> Result<aiden_git::GitBranches, String> {
-        self.git.branches(Path::new(folder_path), None).map_err(|error| error.message)
-    }
-
-    fn ensure(
-        &self,
-        request: &aiden_worktrees::FirstMessageWorktreeRequest,
-        seed: &str,
-        _owner: &(),
-    ) -> Result<aiden_worktrees::FirstMessageWorktreeInfo, aiden_worktrees::RemoteNewWorktreeEnsureError> {
-        crate::worktree_send::ensure_remote_first_message_worktree(
-            Arc::clone(&self.stores),
-            Arc::clone(&self.git),
-            self.user_data.clone(),
-            Arc::clone(&self.ids),
-            Arc::clone(&self.clock),
-            request,
-            seed,
-        )
-        .map_err(|failure| (*failure).into())
-    }
-
-    fn owner(&self, _device_id: &str) {}
-
-    fn record(&self, key: &str) -> Option<aiden_worktrees::FirstMessageWorktreeRecord> {
-        crate::worktree_send::first_message_worktree_record(&self.user_data, Arc::clone(&self.clock), key)
-    }
-
-    fn list_workspaces(&self) -> Option<Vec<aiden_worktrees::RemoteWorktreeWorkspace>> {
-        let workspaces = self.stores.list_workspaces().ok()?;
-        Some(workspaces.iter().filter_map(aiden_worktrees::RemoteWorktreeWorkspace::from_value).collect())
-    }
-}
-
 struct DesktopChildChatServices {
     chats: Arc<ChatStore>,
-    stores: Arc<PortableConfigStores>,
-    git: Arc<aiden_git::GitService>,
-    worktrees: Arc<aiden_worktrees::RemoteNewWorktrees<ChildWorktreeDeps>>,
+    worktrees: Arc<aiden_worktrees::RemoteNewWorktrees<WorktreeMaker>>,
     runs: Arc<DesktopChildRuns>,
     clock: Arc<dyn aiden_core::Clock>,
     ui: UiSender,
@@ -459,8 +405,8 @@ impl ChildChatServices for DesktopChildChatServices {
             }),
             Err(error) => {
                 // The chat stayed out of the worktree made for it: take it away again.
-                let (stores, git, id) = (Arc::clone(&self.stores), Arc::clone(&self.git), made.workspace_id);
-                drop(tokio::task::spawn_blocking(move || discard_unused_worktree(&stores, &git, &id)).await);
+                let (ui, id) = (self.ui.clone(), made.workspace_id);
+                drop(tokio::task::spawn_blocking(move || discard_unused_worktree(&ui, &id)).await);
                 Err(RunCoreError::remote(error.to_string()))
             }
         }
@@ -712,22 +658,22 @@ impl DesktopChildChats {
         clock: Arc<dyn aiden_core::Clock>,
         ids: Arc<dyn aiden_core::IdSource>,
         git: Arc<aiden_git::GitService>,
+        setup: crate::worktree_delete::setup::WorktreeSetup,
         ui: UiSender,
     ) -> Arc<Self> {
         let links = Arc::new(ChatLinkStore::new(Arc::new(FileChatLinkStorage::new(user_data))));
         let runs = Arc::new(DesktopChildRuns::default());
         let rt_handle: Arc<Mutex<Option<tokio::runtime::Handle>>> = Arc::new(Mutex::new(None));
-        let worktrees = Arc::new(aiden_worktrees::create_remote_new_worktrees(ChildWorktreeDeps {
+        let worktrees = Arc::new(aiden_worktrees::create_remote_new_worktrees(WorktreeMaker {
             stores: Arc::clone(&stores),
-            git: Arc::clone(&git),
+            git,
+            setup,
             user_data: user_data.to_path_buf(),
             ids,
             clock: Arc::clone(&clock),
         }));
         let services: Arc<dyn ChildChatServices> = Arc::new(DesktopChildChatServices {
             chats: Arc::clone(&chats),
-            stores: Arc::clone(&stores),
-            git: Arc::clone(&git),
             worktrees,
             runs: Arc::clone(&runs),
             clock: Arc::clone(&clock),
@@ -796,7 +742,7 @@ impl DesktopChildChats {
             let chats_c = Arc::clone(&chats);
             let chats_end = Arc::clone(&chats);
             let stores_c = Arc::clone(&stores);
-            let stores_d = Arc::clone(&stores);
+            let ui_d = ui.clone();
             let bots_lead = Arc::clone(&bots);
             let places = Arc::new(BotPlaces { bots: Arc::clone(&bots), stores: Arc::clone(&stores) });
             let completions_c = Arc::clone(&completions);
@@ -878,12 +824,9 @@ impl DesktopChildChats {
                     }
                 })),
                 discard_worktree: Some(Arc::new(move |workspace_id| {
-                    let (stores, git) = (Arc::clone(&stores_d), Arc::clone(&git));
+                    let ui = ui_d.clone();
                     Box::pin(async move {
-                        drop(
-                            tokio::task::spawn_blocking(move || discard_unused_worktree(&stores, &git, &workspace_id))
-                                .await,
-                        );
+                        drop(tokio::task::spawn_blocking(move || discard_unused_worktree(&ui, &workspace_id)).await);
                     })
                 })),
                 on_changed: Some(Arc::new(move |lead_chat_id| {
