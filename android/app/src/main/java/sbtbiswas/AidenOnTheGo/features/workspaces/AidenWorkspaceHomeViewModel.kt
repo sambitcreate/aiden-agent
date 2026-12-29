@@ -16,9 +16,14 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.update
+import sbtbiswas.AidenOnTheGo.features.remote.AidenInboxEventsSource
+import sbtbiswas.AidenOnTheGo.features.remote.AidenInboxHintController
 import sbtbiswas.AidenOnTheGo.features.remote.AidenRemoteCoordinator
 import sbtbiswas.AidenOnTheGo.features.remote.AidenConnectionState
+import sbtbiswas.AidenOnTheGo.features.remote.pairing
 import sbtbiswas.AidenOnTheGo.features.scheduled.AidenScheduledRunIdempotencyKeys
 import sbtbiswas.AidenOnTheGo.features.shared.AidenRevalidation
 import sbtbiswas.AidenOnTheGo.models.AidenApprovalDecision
@@ -41,6 +46,7 @@ import sbtbiswas.AidenOnTheGo.networking.AidenRemoteClient
 import sbtbiswas.AidenOnTheGo.persistence.AidenChatCache
 import sbtbiswas.AidenOnTheGo.persistence.AidenUsageCache
 import sbtbiswas.AidenOnTheGo.protocol.AidenRemoteProtocol
+import sbtbiswas.AidenOnTheGo.protocol.AidenInboxHintDomain
 import sbtbiswas.AidenOnTheGo.protocol.AidenRemoteCapability
 import sbtbiswas.AidenOnTheGo.protocol.AidenRemoteContractException
 import java.time.Duration
@@ -104,6 +110,23 @@ class AidenWorkspaceHomeViewModel(
 
     private val _modelCatalog = MutableStateFlow<AidenModelCatalog?>(null)
     val modelCatalog: StateFlow<AidenModelCatalog?> = _modelCatalog.asStateFlow()
+
+    private data class AidenInboxHintBinding(
+        val client: AidenRemoteClient,
+        val instanceId: String
+    )
+
+    private var inboxHintBinding: AidenInboxHintBinding? = null
+    private var hintSourceClient: AidenRemoteClient? = null
+
+    private val inboxHintController = AidenInboxHintController(
+        scope = viewModelScope,
+        source = AidenInboxEventsSource { hintSourceClient?.inboxEvents() ?: emptyFlow() },
+        onInvalidated = ::handleInboxHintDomains
+    )
+
+    /** Whether the revision 74 `inbox:events` hint stream is currently ready. */
+    val isHintStreamConnected: StateFlow<Boolean> = inboxHintController.isHintStreamConnected
 
     private val _isLoading = MutableStateFlow(false)
     val isLoading: StateFlow<Boolean> = _isLoading.asStateFlow()
@@ -200,6 +223,63 @@ class AidenWorkspaceHomeViewModel(
                     syncInlinePrompts()
                 }
         }
+        viewModelScope.launch {
+            combine(
+                coordinator.client,
+                coordinator.connectionState,
+                coordinator.installationStore.installations,
+                coordinator.installationStore.activeInstallationId
+            ) { client, connectionState, installations, activeInstallationId ->
+                val installation = installations.firstOrNull { it.id == activeInstallationId }
+                if (client != null &&
+                    connectionState == AidenConnectionState.CONNECTED &&
+                    installation != null &&
+                    installation.hasNegotiatedAccess(AidenRemoteCapability.INBOX_EVENTS) &&
+                    coordinator.pairedClient(installation.pairing) === client
+                ) {
+                    AidenInboxHintBinding(client, installation.instanceId)
+                } else {
+                    null
+                }
+            }
+                .distinctUntilChanged()
+                .collect(::bindInboxHintStream)
+        }
+    }
+
+    private fun bindInboxHintStream(binding: AidenInboxHintBinding?) {
+        if (binding == null) {
+            if (inboxHintBinding != null || inboxHintController.activeInstanceId.value != null) {
+                inboxHintBinding = null
+                hintSourceClient = null
+                inboxHintController.stop()
+            }
+            return
+        }
+        if (inboxHintBinding == binding &&
+            inboxHintController.activeInstanceId.value == binding.instanceId &&
+            inboxHintController.isForeground.value
+        ) return
+        inboxHintBinding = binding
+        hintSourceClient = binding.client
+        inboxHintController.stop()
+        inboxHintController.start(binding.instanceId)
+    }
+
+    private fun handleInboxHintDomains(domains: Set<AidenInboxHintDomain>) {
+        if (AidenInboxHintDomain.WORKSPACES in domains) {
+            coordinator.refreshWorkspaces()
+        }
+        val refreshesHome = AidenInboxHintDomain.CHATS in domains ||
+            AidenInboxHintDomain.RUNS in domains ||
+            AidenInboxHintDomain.SCHEDULES in domains ||
+            AidenInboxHintDomain.MODELS in domains
+        if (refreshesHome) load(force = true)
+    }
+
+    override fun onCleared() {
+        inboxHintController.stop()
+        super.onCleared()
     }
 
     suspend fun hydrate(workspaces: List<AidenWorkspace>) {

@@ -47,6 +47,8 @@ import androidx.compose.material.icons.outlined.CalendarMonth
 import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.DataUsage
+import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.outlined.FolderOpen
 import androidx.compose.material.icons.outlined.FolderSpecial
 import androidx.compose.material.icons.outlined.Forum
@@ -113,6 +115,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.launch
+import sbtbiswas.AidenOnTheGo.features.chat.AidenChatRenameDialog
+import sbtbiswas.AidenOnTheGo.features.chat.AidenChatRenameTransport
 import sbtbiswas.AidenOnTheGo.features.remote.AidenConnectionState
 import sbtbiswas.AidenOnTheGo.features.remote.AidenProductTopBar
 import sbtbiswas.AidenOnTheGo.features.shared.AidenNavIcon
@@ -248,7 +252,9 @@ private fun AidenWorkspaceHome(
     val chatPaginationErrorMessage by viewModel.chatPaginationErrorMessage.collectAsStateWithLifecycle()
     val serverInfo by coordinator.serverInfo.collectAsStateWithLifecycle()
     val activeInstallation = installations.firstOrNull { it.id == activeInstallationId }
+    val activeInstanceId = coordinator.activeInstanceId
     val canReadSchedules = activeInstallation?.hasNegotiatedAccess(AidenRemoteCapability.SCHEDULE_READ) == true
+    val canRenameChats = activeInstallation?.hasNegotiatedAccess(AidenRemoteCapability.CHAT_WRITE) == true && client != null
     val openChatId = LocalAidenOpenChatId.current
 
     var isSearching by rememberSaveable { mutableStateOf(false) }
@@ -259,9 +265,9 @@ private fun AidenWorkspaceHome(
     var showExistingWorkspacePicker by rememberSaveable { mutableStateOf(false) }
     var showNewWorkspaceDialog by rememberSaveable { mutableStateOf(false) }
     var showScratchConfirmation by rememberSaveable { mutableStateOf(false) }
+    var chatToRename by remember(activeInstanceId) { mutableStateOf<AidenChatSummary?>(null) }
     var workspaceName by rememberSaveable { mutableStateOf("") }
     var creationStatus by remember { mutableStateOf<String?>(null) }
-    val activeInstanceId = coordinator.activeInstanceId
     var sidebarOrganizationRaw by rememberSaveable(activeInstanceId) {
         mutableStateOf(
             activeInstanceId?.let(navigationStore::workspaceSidebarOrganization)?.name
@@ -702,7 +708,9 @@ private fun AidenWorkspaceHome(
                                 onRevealAllChats = {
                                     fullyRevealedWorkspaceIds =
                                         fullyRevealedWorkspaceIds + section.workspace.id
-                                }
+                                },
+                                canRenameChats = canRenameChats,
+                                onRenameChat = { chatToRename = it }
                             )
                         }
                     } else if (showsInbox) {
@@ -770,7 +778,9 @@ private fun AidenWorkspaceHome(
                                 workspaceName = activeById[chat.workspaceId]?.let(AidenNoWorkspace::label).orEmpty(),
                                 showsWorkspaceName = true,
                                 indented = false,
-                                onClick = { onNavigateToChat(chat.id) }
+                                onClick = { onNavigateToChat(chat.id) },
+                                canRename = canRenameChats,
+                                onRename = { chatToRename = chat }
                             )
                         }
                     }
@@ -1021,6 +1031,31 @@ private fun AidenWorkspaceHome(
             dismissButton = { AidenDialogDismissButton(onClick = { showScratchConfirmation = false }) },
             shape = AidenShape.Dialog,
             containerColor = palette.raised
+        )
+    }
+
+    val renameTarget = chatToRename
+    LaunchedEffect(renameTarget?.id, canRenameChats, client) {
+        if (renameTarget != null && (!canRenameChats || client == null)) chatToRename = null
+    }
+    val renameClient = client
+    if (renameTarget != null && canRenameChats && renameClient != null) {
+        val renameTransport = remember(renameClient) {
+            AidenChatRenameTransport { chatId, revision, title ->
+                renameClient.renameChat(chatId, revision, title)
+            }
+        }
+        AidenChatRenameDialog(
+            chatId = renameTarget.id,
+            revision = renameTarget.revision,
+            currentTitle = renameTarget.title,
+            transport = renameTransport,
+            onRenamed = { renamed ->
+                viewModel.accept(renamed)
+                viewModel.load(force = true)
+                chatToRename = null
+            },
+            onDismissRequest = { chatToRename = null }
         )
     }
 }
@@ -1413,7 +1448,9 @@ internal fun AidenWorkspaceSidebarSectionRow(
     onCreateChat: () -> Unit,
     onNavigateToChat: (String) -> Unit,
     revealsAllChats: Boolean = false,
-    onRevealAllChats: () -> Unit = {}
+    onRevealAllChats: () -> Unit = {},
+    canRenameChats: Boolean = false,
+    onRenameChat: (AidenChatSummary) -> Unit = {}
 ) {
     val palette = AidenTheme.palette
     val reduceMotion = aidenReduceMotion()
@@ -1512,7 +1549,9 @@ internal fun AidenWorkspaceSidebarSectionRow(
                             workspaceName = section.workspace.name,
                             showsWorkspaceName = false,
                             indented = true,
-                            onClick = { onNavigateToChat(chat.id) }
+                            onClick = { onNavigateToChat(chat.id) },
+                            canRename = canRenameChats,
+                            onRename = { onRenameChat(chat) }
                         )
                     }
                 }
@@ -1573,9 +1612,12 @@ private fun AidenWorkspaceChatRow(
     workspaceName: String,
     showsWorkspaceName: Boolean,
     indented: Boolean,
-    onClick: () -> Unit
+    onClick: () -> Unit,
+    canRename: Boolean = false,
+    onRename: () -> Unit = {}
 ) {
     val palette = AidenTheme.palette
+    var showRowMenu by remember(chat.id) { mutableStateOf(false) }
     Surface(
         onClick = onClick,
         color = Color.Transparent,
@@ -1630,6 +1672,32 @@ private fun AidenWorkspaceChatRow(
             )
             Spacer(Modifier.width(8.dp))
             Text(aidenRelativeTimestamp(chat.updatedAt), style = MaterialTheme.typography.labelMedium, color = palette.secondary)
+            if (canRename) {
+                Box {
+                    IconButton(onClick = { showRowMenu = true }) {
+                        Icon(
+                            Icons.Default.MoreVert,
+                            contentDescription = stringResource(R.string.action_more_actions),
+                            tint = palette.secondary
+                        )
+                    }
+                    DropdownMenu(
+                        expanded = showRowMenu,
+                        onDismissRequest = { showRowMenu = false },
+                        shape = AidenShape.Snackbar,
+                        containerColor = MaterialTheme.colorScheme.surfaceContainerHighest
+                    ) {
+                        DropdownMenuItem(
+                            text = { Text(stringResource(R.string.action_rename)) },
+                            leadingIcon = { Icon(Icons.Default.Edit, contentDescription = null) },
+                            onClick = {
+                                showRowMenu = false
+                                onRename()
+                            }
+                        )
+                    }
+                }
+            }
         }
     }
 }

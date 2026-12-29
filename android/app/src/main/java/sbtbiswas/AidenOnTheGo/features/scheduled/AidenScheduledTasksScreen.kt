@@ -43,6 +43,7 @@ import sbtbiswas.AidenOnTheGo.features.remote.AidenRemoteCoordinator
 import sbtbiswas.AidenOnTheGo.models.*
 import sbtbiswas.AidenOnTheGo.networking.AidenRemoteClient
 import sbtbiswas.AidenOnTheGo.protocol.AidenRemoteCapability
+import sbtbiswas.AidenOnTheGo.protocol.AidenRemoteClientException
 import androidx.compose.foundation.lazy.itemsIndexed
 import sbtbiswas.AidenOnTheGo.ui.theme.AidenActivityDot
 import sbtbiswas.AidenOnTheGo.ui.theme.AidenDialogConfirmButton
@@ -57,6 +58,7 @@ import sbtbiswas.AidenOnTheGo.ui.theme.AidenTonalButton
 import sbtbiswas.AidenOnTheGo.ui.theme.AidenTheme
 import sbtbiswas.AidenOnTheGo.ui.theme.AidenUi
 import sbtbiswas.AidenOnTheGo.ui.theme.aidenReadableWidth
+import java.time.Instant
 import java.util.UUID
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.ui.res.stringResource
@@ -64,6 +66,60 @@ import androidx.compose.ui.platform.LocalResources
 import sbtbiswas.AidenOnTheGo.R
 import sbtbiswas.AidenOnTheGo.ui.theme.AidenButtonDefaults
 import sbtbiswas.AidenOnTheGo.ui.theme.aidenSwitchColors
+
+/**
+ * Live scheduled-task write transport for [AidenScheduledTasksScreen]. Every
+ * call verifies [AidenRemoteCoordinator.holdsReadAuthority] before sending and
+ * before accepting the reply, so a response from a host that was unpaired or
+ * switched while the write was out never lands on the current host.
+ */
+internal class AidenRemoteScheduledTaskMutationTransport(
+    private val coordinator: AidenRemoteCoordinator,
+    private val client: AidenRemoteClient,
+    private val instanceId: String
+) : AidenScheduledTaskMutationTransport {
+    private fun requireAuthority() {
+        if (!coordinator.holdsReadAuthority(client, instanceId)) {
+            throw AidenRemoteClientException.InstallationChanged
+        }
+    }
+
+    override suspend fun createTask(
+        mutation: AidenScheduledTaskMutation,
+        idempotencyKey: String
+    ): AidenScheduledTask {
+        requireAuthority()
+        val saved = client.createScheduledTask(mutation, idempotencyUuid(idempotencyKey))
+        requireAuthority()
+        return saved
+    }
+
+    @Suppress("UNUSED_PARAMETER")
+    override suspend fun updateTask(
+        id: String,
+        revision: String,
+        mutation: AidenScheduledTaskMutation,
+        idempotencyKey: String
+    ): AidenScheduledTask {
+        requireAuthority()
+        val saved = client.updateScheduledTask(id, revision, mutation)
+        requireAuthority()
+        return saved
+    }
+
+    override suspend fun previewSchedule(cron: String, timezone: String, count: Int): List<Instant>? {
+        requireAuthority()
+        val dates = client.previewSchedule(cron, timezone, count)
+        requireAuthority()
+        return dates
+    }
+
+    private fun idempotencyUuid(raw: String): UUID = try {
+        UUID.fromString(raw)
+    } catch (_: IllegalArgumentException) {
+        UUID.nameUUIDFromBytes(raw.toByteArray(Charsets.UTF_8))
+    }
+}
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -120,8 +176,18 @@ fun AidenScheduledTasksScreen(
     var editorMcpServers by remember { mutableStateOf<List<AidenScheduledMcpServer>>(emptyList()) }
     var editorHasMcpInventory by remember { mutableStateOf(false) }
     val coordinatorWorkspaces by coordinator.workspaces.collectAsStateWithLifecycle()
-    val effectiveTransport = remember(mutationTransport, client) {
-        mutationTransport ?: (client as Any?) as? AidenScheduledTaskMutationTransport
+    val effectiveTransport = remember(mutationTransport, coordinator, client, instanceId) {
+        if (mutationTransport != null) {
+            mutationTransport
+        } else {
+            val activeClient = client
+            val targetInstance = instanceId
+            if (activeClient != null && targetInstance != null) {
+                AidenRemoteScheduledTaskMutationTransport(coordinator, activeClient, targetInstance)
+            } else {
+                null
+            }
+        }
     }
     val editorOpen = creatingTask || editingTaskId != null
     fun closeEditor() {

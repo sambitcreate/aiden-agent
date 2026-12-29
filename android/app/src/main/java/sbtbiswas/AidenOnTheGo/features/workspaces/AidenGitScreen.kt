@@ -28,6 +28,8 @@ import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.launch
 import sbtbiswas.AidenOnTheGo.features.remote.AidenRemoteCoordinator
 import sbtbiswas.AidenOnTheGo.models.*
+import sbtbiswas.AidenOnTheGo.networking.AidenRemoteClient
+import sbtbiswas.AidenOnTheGo.protocol.AidenRemoteClientException
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
@@ -48,6 +50,47 @@ import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.platform.LocalResources
 import sbtbiswas.AidenOnTheGo.R
 import sbtbiswas.AidenOnTheGo.ui.theme.AidenButtonDefaults
+
+/**
+ * Live branch-comparison transport for [AidenGitScreen]: [AidenRemoteClient.compareGit]
+ * names the comparison, and [AidenRemoteClient.gitComparisonDiff] loads each
+ * file's diff only when its row is expanded. Replies are checked against the
+ * pairing that asked for them so a switched host never receives stale data.
+ */
+internal class AidenRemoteGitComparisonDiffTransport(
+    private val coordinator: AidenRemoteCoordinator,
+    private val client: AidenRemoteClient,
+    private val instanceId: String?
+) : AidenGitComparisonTransport {
+    private fun requireAuthority() {
+        if (!coordinator.holdsReadAuthority(client, instanceId)) {
+            throw AidenRemoteClientException.InstallationChanged
+        }
+    }
+
+    override suspend fun loadComparisonDiff(
+        workspaceId: String,
+        baseRef: String,
+        headRef: String
+    ): AidenGitComparisonData {
+        requireAuthority()
+        val result = client.compareGit(workspaceId, baseRef)
+        requireAuthority()
+        val comparison = result.comparison ?: error("The computer returned no comparison.")
+        return AidenGitComparisonData.from(comparison)
+    }
+
+    override suspend fun loadComparisonFileDiff(
+        workspaceId: String,
+        comparisonId: String,
+        fileId: String
+    ): AidenGitDiff? {
+        requireAuthority()
+        val result = client.gitComparisonDiff(workspaceId, comparisonId, fileId)
+        requireAuthority()
+        return result.diff ?: error("The computer returned no diff.")
+    }
+}
 
 /**
  * The text shown for one unified-diff line. "Symbols and color" keeps the line as sent,
@@ -182,8 +225,10 @@ fun AidenGitScreen(
     val selection = AidenGitCommitSelection(commitScope, selectedFileIds).resolved(reviewFiles)
     val includedIds = selection.includedIds(reviewFiles)
     val scopeNotice = aidenGitCommitScopeNoticeText(selection.scope, reviewFiles, selection.selectedIds)
-    val effectiveComparisonTransport = comparisonTransport ?: remember(client) {
-        client?.let { AidenRemoteGitComparisonTransport(it) }
+    val effectiveComparisonTransport = comparisonTransport ?: remember(coordinator, client, instanceId) {
+        client?.let { activeClient ->
+            AidenRemoteGitComparisonDiffTransport(coordinator, activeClient, instanceId)
+        }
     }
     LaunchedEffect(reviewFiles) {
         val resolved = AidenGitCommitSelection(commitScope, selectedFileIds).resolved(reviewFiles)
