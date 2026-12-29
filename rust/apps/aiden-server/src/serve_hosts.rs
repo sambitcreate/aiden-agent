@@ -3506,6 +3506,7 @@ fn default_cli_background_child_runner(
                         "grep".to_owned(),
                     ]),
                 },
+                Some(&format!("subagent:{}", input.run_id)),
             )?;
             let mut tools = tool_specs_to_assembled_child_tools(built.tools);
 
@@ -3678,6 +3679,7 @@ fn default_cli_acceptance_reviewer(
                         "grep".to_owned(),
                     ]),
                 },
+                None,
             );
             let tools = match built {
                 Ok(b) => tool_specs_to_assembled_child_tools(b.tools),

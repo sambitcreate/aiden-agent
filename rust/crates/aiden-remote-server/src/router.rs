@@ -42,6 +42,10 @@ mod workspace_services;
 pub trait BodySource: Send + Sync {
     /// Reads the whole body; `payload_too_large` past `limit` bytes.
     fn read(&mut self, limit: usize) -> BoxFut<'_, HostResult<Vec<u8>>>;
+
+    /// `allowLongUpload(request)`: lets the body take as long as it needs while bytes keep coming.
+    /// Only [`Router::admit_upload`] calls this, after the caller signed in.
+    fn allow_long_upload(&mut self) {}
 }
 
 fn too_large() -> HostError {
@@ -506,7 +510,7 @@ fn decode_uri_component(value: &str) -> Option<String> {
 /// its name in `Aiden-Attachment-Name`, turned into the same envelope so the upload service
 /// validates both alike. Returns `(body, raw)`; a raw upload needs `attachments:raw`, which the
 /// caller checks once the device is known.
-pub(crate) async fn read_attachment_upload_body(request: &mut Request) -> HostResult<(Value, bool)> {
+async fn read_attachment_upload_body(request: &mut Request) -> HostResult<(Value, bool)> {
     const MAX_IMAGE_BYTES: usize = aiden_shared::attachment_contract::MAX_INLINE_IMAGE_BYTES as usize;
     const MAX_ENCODED_ATTACHMENT_NAME: usize = 2_048;
     let content_type = header_value(request, "content-type").unwrap_or_default().to_ascii_lowercase();
@@ -1586,6 +1590,46 @@ impl Router {
         Ok(device)
     }
 
+    /// `authenticateCredential` and `allowLongUpload`: signs a caller in before its large body is
+    /// read, takes no lease (a slow upload must not hold up a revocation), and only then lets the
+    /// upload take longer than an ordinary request. The route authenticates again once it has the
+    /// body, so a revocation during the upload still wins.
+    async fn admit_upload(&self, request: &mut Request, primary: Capability, extra: &[Capability]) -> HostResult<()> {
+        let credentials = Credentials {
+            protocol_version: header_value(request, "aiden-protocol-version"),
+            authorization: header_value(request, "authorization"),
+        };
+        let device = devices::authenticate(self.deps.devices.as_ref(), &credentials, &[primary]).await?;
+        if !extra.iter().all(|capability| device.has(*capability)) {
+            return Err(crate::devices::capability_denied());
+        }
+        request.body.allow_long_upload();
+        Ok(())
+    }
+
+    /// [`Self::admit_upload`], then the JSON body of a file or avatar route.
+    pub(crate) async fn read_file_upload(
+        &self,
+        request: &mut Request,
+        primary: Capability,
+        extra: &[Capability],
+    ) -> HostResult<Value> {
+        self.admit_upload(request, primary, extra).await?;
+        // A 5 MiB draft still fits once JSON-escaped.
+        read_json_body(request, MAX_FILE_REQUEST_BODY_BYTES).await
+    }
+
+    /// [`Self::admit_upload`], then the body of an attachment route.
+    pub(crate) async fn read_attachment_upload(
+        &self,
+        request: &mut Request,
+        primary: Capability,
+        extra: &[Capability],
+    ) -> HostResult<(Value, bool)> {
+        self.admit_upload(request, primary, extra).await?;
+        read_attachment_upload_body(request).await
+    }
+
     pub(crate) fn json(&self, request: &Request, status: u16, value: &Value) -> HostResult<Reply> {
         write_json(&negotiation(request), status, value)
     }
@@ -2401,7 +2445,7 @@ impl Router {
                 require_no_query(&query)?;
                 ctx.route = label;
                 // Revision 50: a raw picture body needs `attachments:raw` once the device is known.
-                let (body, raw) = read_attachment_upload_body(request).await?;
+                let (body, raw) = self.read_attachment_upload(request, Capability::ChatWrite, &[]).await?;
                 let device = self.authenticate(request, ctx, &[Capability::ChatWrite], &path).await?;
                 if raw && !device.has(Capability::AttachmentsRaw) {
                     return Err(crate::devices::capability_denied());
@@ -3531,11 +3575,7 @@ impl Router {
                 // Reject unpaired peers before buffering the larger bounded speech body, then
                 // re-authenticate through the mutation fence after parsing so a revocation that
                 // races the upload still prevents admission (TS `authenticateCredential` + `authenticate`).
-                let credentials = Credentials {
-                    protocol_version: header_value(request, "aiden-protocol-version"),
-                    authorization: header_value(request, "authorization"),
-                };
-                devices::authenticate(self.deps.devices.as_ref(), &credentials, &[Capability::ChatWrite]).await?;
+                self.admit_upload(request, Capability::ChatWrite, &[]).await?;
                 let gzip = crate::speech::speech_request_gzip(header_value(request, "content-encoding"))?;
                 let body =
                     read_json_body_encoded(request, crate::speech::AIDEN_REMOTE_MAX_SPEECH_REQUEST_BYTES, gzip).await?;

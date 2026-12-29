@@ -74,6 +74,7 @@ mod checkpoints;
 mod codemode_host;
 mod command_run;
 mod continuation;
+mod dropped_calls;
 mod person_turns;
 mod run_input;
 mod run_input_store;
@@ -84,6 +85,7 @@ mod tool_review;
 
 pub use checkpoints::{OpenTurnCheckpoint, TurnCheckpoints};
 pub use continuation::{TurnContinuationHook, UndeliveredSteer};
+pub use dropped_calls::DroppedCalls;
 pub use person_turns::PersonTurnHook;
 
 /// The visible text when a turn cannot be built.
@@ -593,6 +595,11 @@ pub trait ApprovalPolicy: Send + Sync {
         _run: &dyn crate::run_approval::RunApprovalPort,
     ) -> ApprovalNeed {
         self.review(chat_id, tool_name, args)
+    }
+
+    /// Calls whose caller (an external agent) went away: their approval cards end. Default: none.
+    fn dropped_calls(&self) -> Option<Arc<DroppedCalls>> {
+        None
     }
 
     /// `settings.approvalModel`: the model the person named in Advanced to judge Auto's calls, as
@@ -2774,7 +2781,10 @@ impl AgentHooks for ServiceHooks {
         signal: &CancelSignal,
     ) -> Result<Option<BeforeToolCallResult>, AgentError> {
         let tool_call_id = call.tool_call.id.clone();
-        let verdict = self.gate_tool_call(call, signal).await?;
+        let dropped = self.service.upgrade().and_then(|inner| inner.deps.approvals.dropped_calls());
+        let own = signal.child();
+        let gate = self.gate_tool_call(call, &own);
+        let verdict = dropped_calls::gate_unless_dropped(dropped, &tool_call_id, &own, gate).await?;
         if verdict.as_ref().is_some_and(|verdict| verdict.block) && !signal.is_cancelled() {
             self.step_blocked(&tool_call_id);
         }

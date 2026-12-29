@@ -49,6 +49,9 @@ use crate::protocol::{
 use crate::session_store::{AcpSessionRecordInput, AcpSessionStore};
 use crate::usage::usage_from_prompt;
 
+mod bridged_call;
+use bridged_call::{BridgedCall, cancel_tools_locked};
+
 const TOOL_BATCH_MS: u64 = 100;
 const MAX_WRITTEN_FILES_PER_PATH: usize = 32;
 const MAX_WRITTEN_FILE_PATHS: usize = 512;
@@ -1577,6 +1580,7 @@ impl AcpHarnessRuntime {
             return McpCallToolResult::error("Aiden cannot run this tool right now.");
         }
         let (tx, rx) = oneshot::channel();
+        let id = invocation.id.clone();
         let (inv_id, b_timeout, rt_timeout, timeout_ms) =
             (invocation.id.clone(), Arc::clone(binding), Arc::clone(self), self.options.tool_timeout_ms);
         let timeout_handle = tokio::spawn(async move {
@@ -1601,6 +1605,8 @@ impl AcpHarnessRuntime {
                 PendingTool { invocation, announced: false, resolve: Some(tx), timeout_handle: Some(timeout_handle) },
             );
         }
+        // The bridge drops this call when the agent's connection to it ends (`onAbort`).
+        let _dropped = BridgedCall { runtime: self, binding, id };
         self.announce_pending(binding);
         rx.await.unwrap_or_else(|_| McpCallToolResult::error("The agent session closed."))
     }
@@ -2087,18 +2093,4 @@ fn to_mcp_result(message: &ToolResultMessage) -> McpCallToolResult {
         })
         .collect();
     McpCallToolResult { content, is_error: Some(message.is_error) }
-}
-
-fn cancel_tools_locked(st: &mut BindingMutable, reason: &str) {
-    if let Some(h) = st.tool_batch_handle.take() {
-        h.abort();
-    }
-    for (_, mut pending) in st.pending_tools.drain(..) {
-        if let Some(h) = pending.timeout_handle.take() {
-            h.abort();
-        }
-        if let Some(tx) = pending.resolve.take() {
-            drop(tx.send(McpCallToolResult::error(reason)));
-        }
-    }
 }

@@ -1,6 +1,6 @@
 //! The LAN listener: one multi-thread tokio runtime started on demand, HTTPS through
 //! tokio-rustls (ring provider), dual-stack `::` with an IPv4 wildcard fallback, at most 64
-//! connections, 30 s request and keep-alive timeouts, and a graceful drain.
+//! connections, 30 s for a request, 95 s for an idle connection, and a short graceful drain.
 
 use std::convert::Infallible;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
@@ -8,8 +8,6 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use aiden_remote_host::HostResult;
-use aiden_remote_host::util::BoxFut;
 use http_body_util::BodyExt as _;
 use http_body_util::combinators::BoxBody;
 use hyper::body::{Bytes, Frame, Incoming};
@@ -21,16 +19,23 @@ use tokio_util::sync::CancellationToken;
 use tokio_util::task::TaskTracker;
 
 use crate::http::{HeaderPairs, Reply, ReplyBody};
-use crate::router::{BodySource, Request, Router};
+use crate::router::{Request, Router};
+
+mod connection;
+
+use connection::{AnswerBody, Answering, ConnectionWatch, IncomingBody, WatchedIo};
 
 /// `AIDEN_REMOTE_MAX_CONNECTIONS`.
 pub const MAX_CONNECTIONS: usize = 64;
 /// `server.requestTimeout`.
 pub const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
-/// `server.keepAliveTimeout`.
-pub const KEEP_ALIVE_TIMEOUT: Duration = Duration::from_secs(30);
-/// How long a stop waits for open responses.
-pub const DRAIN_TIMEOUT: Duration = Duration::from_secs(30);
+/// `HTTP_KEEP_ALIVE_TIMEOUT_MS`: longer than the 90 s Tailscale Serve keeps an idle connection, so
+/// that it never sends a request on one Aiden has just closed.
+pub const KEEP_ALIVE_TIMEOUT: Duration = Duration::from_secs(95);
+/// `UPLOAD_STALL_TIMEOUT_MS`: how long a signed-in upload may go without a new byte.
+pub const UPLOAD_STALL_TIMEOUT: Duration = Duration::from_secs(5 * 60);
+/// `DEFAULT_SERVER_DRAIN_GRACE_MS`: how long a stop waits for open responses.
+pub const DRAIN_TIMEOUT: Duration = Duration::from_millis(3_500);
 /// How long a saved port may stay taken before it counts as another program's: a child process that
 /// starts just as this computer's own listener closes keeps the port for a few milliseconds.
 pub const SAVED_PORT_WAIT: Duration = Duration::from_secs(1);
@@ -64,8 +69,10 @@ pub struct ListenerOptions {
     pub tls: TlsConfigCell,
     /// Connection cap.
     pub max_connections: usize,
-    /// Time to read a whole request (headers and body).
+    /// Time for a request head from its first byte, and for a whole body.
     pub request_timeout: Duration,
+    /// Time without a new byte for an upload whose route let it take longer.
+    pub upload_stall_timeout: Duration,
     /// Idle time allowed between requests on one connection.
     pub keep_alive_timeout: Duration,
     /// A test seam consulted before every bind: returning an error makes that bind fail
@@ -99,6 +106,7 @@ impl ListenerOptions {
             tls: TlsConfigCell::new(tls),
             max_connections: MAX_CONNECTIONS,
             request_timeout: REQUEST_TIMEOUT,
+            upload_stall_timeout: UPLOAD_STALL_TIMEOUT,
             keep_alive_timeout: KEEP_ALIVE_TIMEOUT,
             bind_refusal: None,
             plaintext: false,
@@ -189,6 +197,8 @@ pub struct RunningServer {
     /// The bound address.
     pub local_addr: SocketAddr,
     stop: CancellationToken,
+    /// Cancelled when the time for open responses is over.
+    force: CancellationToken,
     tracker: TaskTracker,
     accept: tokio::task::JoinHandle<()>,
     connections: ConnectionGeneration,
@@ -216,7 +226,8 @@ impl ConnectionGeneration {
 }
 
 impl RunningServer {
-    /// Stops accepting, closes event streams and waits (bounded) for open responses.
+    /// Stops accepting, closes event streams and idle connections, waits up to `drain` for open
+    /// responses and then closes what is left.
     pub async fn stop(self, drain: Duration) {
         self.stop.cancel();
         self.accept.abort();
@@ -224,7 +235,9 @@ impl RunningServer {
         // free for an immediate restart on the same endpoint.
         let _aborted = self.accept.await;
         self.tracker.close();
-        let _waited = tokio::time::timeout(drain, self.tracker.wait()).await;
+        if tokio::time::timeout(drain, self.tracker.wait()).await.is_err() {
+            self.force.cancel();
+        }
     }
 
     /// Drops every connection accepted so far (TS `destroyConnections`): the transport itself
@@ -239,40 +252,12 @@ impl RunningServer {
     }
 }
 
-struct IncomingBody {
-    body: Option<Incoming>,
-    timeout: Duration,
-}
-
-impl BodySource for IncomingBody {
-    fn read(&mut self, limit: usize) -> BoxFut<'_, HostResult<Vec<u8>>> {
-        Box::pin(async move {
-            let Some(mut body) = self.body.take() else { return Ok(Vec::new()) };
-            let read = async {
-                let mut out = Vec::new();
-                while let Some(frame) = body.frame().await {
-                    let frame = frame.map_err(|_| crate::http::invalid("The request body could not be read."))?;
-                    if let Ok(data) = frame.into_data() {
-                        if out.len() + data.len() > limit {
-                            return Err(aiden_remote_host::HostError::service(
-                                aiden_remote_proto::ErrorCode::PayloadTooLarge,
-                                "The request body is too large.",
-                                413,
-                            ));
-                        }
-                        out.extend_from_slice(&data);
-                    }
-                }
-                Ok(out)
-            };
-            tokio::time::timeout(self.timeout, read)
-                .await
-                .map_err(|_| crate::http::invalid("The request body timed out."))?
-        })
-    }
-}
-
-fn convert_request(request: hyper::Request<Incoming>, peer: SocketAddr, timeout: Duration) -> Request {
+fn convert_request(
+    request: hyper::Request<Incoming>,
+    peer: SocketAddr,
+    options: &ListenerOptions,
+    answering: Arc<Answering>,
+) -> Request {
     let (parts, body) = request.into_parts();
     let mut headers = HeaderPairs::default();
     for (name, value) in &parts.headers {
@@ -284,7 +269,7 @@ fn convert_request(request: hyper::Request<Incoming>, peer: SocketAddr, timeout:
         method: parts.method.as_str().to_owned(),
         target,
         headers,
-        body: Box::new(IncomingBody { body: Some(body), timeout }),
+        body: Box::new(IncomingBody::new(body, options, answering)),
         peer: Some(peer.ip()),
         tailscale: false,
         aborted: None,
@@ -365,10 +350,13 @@ async fn serve_connection<I>(
     peer: SocketAddr,
     options: &ListenerOptions,
     stop: &CancellationToken,
+    force: &CancellationToken,
 ) where
-    I: hyper::rt::Read + hyper::rt::Write + Unpin + Send + 'static,
+    I: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
 {
-    let timeout = options.request_timeout;
+    let watch = ConnectionWatch::new();
+    let io = TokioIo::new(WatchedIo { io, watch: Arc::clone(&watch) });
+    let (requests, limits) = (Arc::clone(&watch), options.clone());
     let admit = options.admit.clone();
     let strip = options.accept_stripped_base_path;
     let upgrade = Arc::new(Mutex::new(None));
@@ -377,13 +365,13 @@ async fn serve_connection<I>(
         let upgraded = Arc::clone(&upgraded);
         let router = Arc::clone(&router);
         let admit = admit.clone();
+        let answering = requests.answering();
+        let limits = limits.clone();
         async move {
+            let (held, watch) = (Arc::clone(&answering), Arc::clone(answering.watch()));
+            let answer = move |reply| into_response(reply).map(|body| AnswerBody { body, _answering: held });
             if admit.as_ref().is_some_and(|admit| !admit()) {
-                return Ok::<_, Infallible>(into_response(Reply {
-                    status: 404,
-                    headers: Vec::new(),
-                    body: ReplyBody::Empty,
-                }));
+                return Ok::<_, Infallible>(answer(Reply { status: 404, headers: Vec::new(), body: ReplyBody::Empty }));
             }
             let mut hyper_request = request;
             let wants_upgrade = hyper_request
@@ -392,7 +380,7 @@ async fn serve_connection<I>(
                 .and_then(|value| value.to_str().ok())
                 .is_some_and(|value| value.eq_ignore_ascii_case("websocket"));
             let on_upgrade = wants_upgrade.then(|| hyper::upgrade::on(&mut hyper_request));
-            let mut request = convert_request(hyper_request, peer, timeout);
+            let mut request = convert_request(hyper_request, peer, &limits, answering);
             request.tailscale = strip;
             if strip {
                 request.target = with_base_path(&request.target);
@@ -406,29 +394,40 @@ async fn serve_connection<I>(
             let request = request.with_aborted(Arc::new(move || flag.load(Ordering::SeqCst))).with_abort(abort_rx);
             let reply = tokio::spawn(async move { router.handle(request).await }).await;
             closed.disarm();
+            if watch.is_stalled() {
+                // The connection closes without an answer (`request.socket.destroy()`).
+                return std::future::pending().await;
+            }
             let reply = reply.unwrap_or(Reply { status: 500, headers: Vec::new(), body: ReplyBody::Empty });
             if let ReplyBody::SimulatorUpgrade(plan) = reply.body {
-                let response =
-                    into_response(Reply { status: reply.status, headers: reply.headers, body: ReplyBody::Empty });
+                let response = answer(Reply { status: reply.status, headers: reply.headers, body: ReplyBody::Empty });
                 *upgraded.lock().unwrap_or_else(std::sync::PoisonError::into_inner) =
                     on_upgrade.map(|on_upgrade| (on_upgrade, plan));
                 return Ok::<_, Infallible>(response);
             }
-            Ok::<_, Infallible>(into_response(reply))
+            Ok::<_, Infallible>(answer(reply))
         }
     });
     let mut builder = hyper::server::conn::http1::Builder::new();
     builder
         .timer(TokioTimer::new())
         .keep_alive(true)
-        .header_read_timeout(options.keep_alive_timeout.min(options.request_timeout));
+        // hyper starts this limit when it begins to wait for a request, so it is the idle limit;
+        // `ConnectionWatch` limits a head that has begun to arrive.
+        .header_read_timeout(options.keep_alive_timeout);
     let connection = builder.serve_connection(io, service).with_upgrades();
     tokio::pin!(connection);
     tokio::select! {
         _ = connection.as_mut() => {}
+        // The socket is dropped with the connection.
+        () = watch.expired(options.request_timeout) => return,
         () = stop.cancelled() => {
+            // Closes an idle connection at once and any other after its answer.
             connection.as_mut().graceful_shutdown();
-            let _closed = tokio::time::timeout(DRAIN_TIMEOUT, connection.as_mut()).await;
+            tokio::select! {
+                _ = tokio::time::timeout(DRAIN_TIMEOUT, connection.as_mut()) => {}
+                () = force.cancelled() => {}
+            }
             return;
         }
     }
@@ -463,6 +462,8 @@ pub fn with_base_path(target: &str) -> String {
 pub fn serve(router: Arc<Router>, listener: TcpListener, options: &ListenerOptions) -> std::io::Result<RunningServer> {
     let local_addr = listener.local_addr()?;
     let stop = router.deps().shutdown.clone();
+    let force = CancellationToken::new();
+    let accept_force = force.clone();
     let tracker = TaskTracker::new();
     let connections = ConnectionGeneration::new();
     let accept_connections = connections.clone();
@@ -498,14 +499,14 @@ pub fn serve(router: Arc<Router>, listener: TcpListener, options: &ListenerOptio
             };
             let acceptor = TlsAcceptor::from(tls.current());
             let router = Arc::clone(&router);
-            let stop = accept_stop.clone();
+            let (stop, force) = (accept_stop.clone(), accept_force.clone());
             let options = options.clone();
             let generation = accept_connections.current();
             accept_tracker.spawn(async move {
                 let _slot = slot;
                 let connection = async move {
                     if options.plaintext {
-                        serve_connection(TokioIo::new(socket), router, peer, &options, &stop).await;
+                        serve_connection(socket, router, peer, &options, &stop, &force).await;
                         return;
                     }
                     // A stop closes a connection still in its handshake (TS destroys every socket).
@@ -516,7 +517,7 @@ pub fn serve(router: Arc<Router>, listener: TcpListener, options: &ListenerOptio
                     let Ok(Ok(tls)) = handshake else {
                         return;
                     };
-                    serve_connection(TokioIo::new(tls), router, peer, &options, &stop).await;
+                    serve_connection(tls, router, peer, &options, &stop, &force).await;
                 };
                 tokio::select! {
                     () = connection => {}
@@ -526,7 +527,7 @@ pub fn serve(router: Arc<Router>, listener: TcpListener, options: &ListenerOptio
             });
         }
     });
-    Ok(RunningServer { local_addr, stop, tracker, accept, connections })
+    Ok(RunningServer { local_addr, stop, force, tracker, accept, connections })
 }
 
 /// The Remote runtime: one multi-thread tokio runtime whose workers are named

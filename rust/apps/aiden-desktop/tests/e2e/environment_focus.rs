@@ -191,10 +191,10 @@ fn quick_view_rows_and_surface_close_controls_respect_an_in_flight_git_operation
     let ws = app.workspace_dir().to_path_buf();
     init_repository_with_edits(&ws);
     assert!(Command::new("git").arg("-C").arg(&ws).args(["branch", "focus-test"]).status().unwrap().success());
+    let checkouts = crate::environment_tools::branch_switch::HeldCheckout::in_repository(&ws);
     app.finish_lm_studio_onboarding();
     app.resize((1600.0, 800.0));
     app.h.update(|s, _| {
-        s.environment_ui.hold_next_checkout = true;
         s.refresh_workspace_git_probe();
         s.sync();
     });
@@ -230,8 +230,8 @@ fn quick_view_rows_and_surface_close_controls_respect_an_in_flight_git_operation
     );
 
     // Release the held git checkout.
-    app.h.update(|s, _| s.finish_held_git_checkout());
-    app.pump();
+    checkouts.release();
+    app.wait_until("the checkout to end", |a| !a.state().environment_ui.git_busy);
 
     assert!(!key_has_state(&app, QUICK_VIEW_TOGGLE_KEY, "disabled"));
     assert!(!key_has_state(&app, QV_ROW_FILES_KEY, "disabled"));
@@ -292,7 +292,7 @@ fn creates_a_missing_branch_from_the_search_text_with_the_keyboard() {
     assert_eq!(app.state().environment_ui.new_branch_name.text, "release/next");
     assert_eq!(app.h.focused().as_deref(), Some(NEW_BRANCH_NAME_KEY));
     app.press("Enter");
-    app.pump();
+    app.wait_until("the new branch", |a| !a.state().environment_ui.git_busy);
 
     assert_eq!(
         app.h.by_key(QV_ROW_BRANCH_KEY).and_then(|n| n.name().map(str::to_owned)).as_deref(),

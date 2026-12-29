@@ -32,7 +32,7 @@
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, OnceLock};
 
-use aiden_browser::engine::{BrowserEngine, BrowserEngineError};
+use aiden_browser::engine::{BrowserEngine, BrowserEngineError, EngineInput};
 
 use aiden_browser::guest_page::{GuestPage, GuestPageEvent, guest_background_expression, guest_post_expression};
 use aiden_feature_transcript::host::HtmlArtifactPreview;
@@ -618,7 +618,10 @@ pub fn surface_view(app: &App, frame: &HtmlGuestFrame) -> Option<El> {
         .on_focus_change(move |h: &mut App, focused: bool, _| guest_focus_changed(h, &o_focus, focused))
         .on_pointer_move_local(move |h: &mut App, p: PointerEvent, tx| {
             h.html_guests.on_tab(&h.services.browser.engine(), &o_move, move |engine, tab| {
-                drop(engine.send_mouse(tab, "move", p.x, p.y, "left", 0, 0));
+                drop(engine.post_input(
+                    tab,
+                    EngineInput::Mouse { kind: "move", x: p.x, y: p.y, button: "left", modifiers: 0, clicks: 0 },
+                ));
             });
             tx.live_only();
         })
@@ -630,14 +633,14 @@ pub fn surface_view(app: &App, frame: &HtmlGuestFrame) -> Option<El> {
             };
             let (x, y, clicks) = (d.x, d.y, d.clicks.clamp(1, 3) as i32);
             h.html_guests.on_tab(&h.services.browser.engine(), &o_drag, move |engine, tab| {
-                drop(engine.send_mouse(tab, kind, x, y, "left", 0, clicks));
+                drop(engine.post_input(tab, EngineInput::Mouse { kind, x, y, button: "left", modifiers: 0, clicks }));
             });
             tx.live_only();
         })
         .on_wheel(move |h: &mut App, w: WheelEvent, tx| {
             let (x, y, dx, dy) = (w.x, w.y, w.dx.round() as i32, w.dy.round() as i32);
             h.html_guests.on_tab(&h.services.browser.engine(), &o_wheel, move |engine, tab| {
-                drop(engine.send_wheel(tab, x, y, dx, dy, 0));
+                drop(engine.post_input(tab, EngineInput::Wheel { x, y, dx, dy, modifiers: 0 }));
             });
             tx.live_only();
             true
@@ -649,7 +652,10 @@ pub fn surface_view(app: &App, frame: &HtmlGuestFrame) -> Option<El> {
             let (key, text) = key_name_and_text(&ev.key);
             let mods = crate::design::page_host::modifier_bits(ev.mods);
             h.html_guests.on_tab(&h.services.browser.engine(), &o_key, move |engine, tab| {
-                drop(engine.send_key(tab, "down", &key, text.as_deref(), mods));
+                drop(engine.post_input(
+                    tab,
+                    EngineInput::Key { kind: "down", key: &key, text: text.as_deref(), modifiers: mods },
+                ));
             });
             tx.live_only();
             true
@@ -661,7 +667,7 @@ pub fn surface_view(app: &App, frame: &HtmlGuestFrame) -> Option<El> {
             let (key, _) = key_name_and_text(&ev.key);
             let mods = crate::design::page_host::modifier_bits(ev.mods);
             h.html_guests.on_tab(&h.services.browser.engine(), &o_key_up, move |engine, tab| {
-                drop(engine.send_key(tab, "up", &key, None, mods));
+                drop(engine.post_input(tab, EngineInput::Key { kind: "up", key: &key, text: None, modifiers: mods }));
             });
             tx.live_only();
             true

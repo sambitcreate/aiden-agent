@@ -18,6 +18,7 @@ use aiden_core::SystemClock;
 use aiden_fs::private::resolve_lexically;
 use aiden_json::{Object, Value, json};
 use aiden_tools::coding::{AssertReadPath, CodingToolsOptions, PinnedWorkspaceIdentity, build_pinned_coding_tools};
+use aiden_tools::foreground::ReadScope;
 use aiden_tools::seam::{Execute, ToolCall, ToolError, ToolResult, ToolSpec};
 use regex::Regex;
 use serde::{Deserialize, Serialize};
@@ -104,6 +105,8 @@ pub struct BotFileToolRouterOptions {
     pub temporary_private_roots: Option<Arc<dyn Fn() -> Vec<PathBuf> + Send + Sync>>,
     /// Callback invoked after a successful `write_file` or `edit_file`.
     pub on_write: Option<Arc<dyn Fn(&Path) + Send + Sync>>,
+    /// `ownerKey` (`bot:<id>`): one stuck read holds up only this Bot.
+    pub reads: ReadScope,
 }
 
 type ProtectedRootsProvider = Arc<dyn Fn() -> Vec<BotFileToolProtectedRoot> + Send + Sync>;
@@ -360,10 +363,15 @@ struct PreparedLocation {
 
 impl PreparedLocation {
     /// `underlyingTools`: the pinned coding tools for this root, shell excluded.
-    fn prepare(location: BotFileToolLocation, assert_read_path: Option<AssertReadPath>) -> Result<Self, ToolError> {
+    fn prepare(
+        location: BotFileToolLocation,
+        assert_read_path: Option<AssertReadPath>,
+        reads: &ReadScope,
+    ) -> Result<Self, ToolError> {
         // The environment only reaches `run_command`, which is never routed.
         let mut options = CodingToolsOptions::new(Vec::new(), Arc::new(SystemClock::new()));
         options.assert_read_path = assert_read_path;
+        options.reads = reads.clone();
         let expected = location.expected_identity.as_ref().map(|identity| PinnedWorkspaceIdentity {
             device: identity.device.clone(),
             inode: identity.inode.clone(),
@@ -425,6 +433,7 @@ struct Router {
     protected_roots: Option<ProtectedRootsProvider>,
     temporary_private_roots: Option<PrivateRootsProvider>,
     on_write: Option<Arc<dyn Fn(&Path) + Send + Sync>>,
+    reads: ReadScope,
 }
 
 fn fence_error(error: &io::Error) -> ToolError {
@@ -479,7 +488,7 @@ impl Router {
             Ok(true) => Err(READ_REFUSAL.to_owned()),
             Err(error) => Err(error.to_string()),
         });
-        Ok((PreparedLocation::prepare(checked, Some(assert_read_path))?, Some(roots)))
+        Ok((PreparedLocation::prepare(checked, Some(assert_read_path), &self.reads)?, Some(roots)))
     }
 
     /// `redactLocationRoots`: no absolute root reaches the model.
@@ -572,7 +581,7 @@ pub fn build_bot_file_tools(options: BotFileToolRouterOptions) -> Result<Vec<Too
         locations.iter().map(|location| (location.id.clone(), location.label.clone())).collect();
     let mut fixed = HashMap::new();
     for location in locations {
-        let prepared = PreparedLocation::prepare(location, None).map_err(|error| error.message)?;
+        let prepared = PreparedLocation::prepare(location, None, &options.reads).map_err(|error| error.message)?;
         fixed.insert(prepared.location.id.clone(), prepared);
     }
     let mut late = HashMap::new();
@@ -595,6 +604,7 @@ pub fn build_bot_file_tools(options: BotFileToolRouterOptions) -> Result<Vec<Too
         protected_roots: options.protected_roots,
         temporary_private_roots: options.temporary_private_roots,
         on_write: options.on_write,
+        reads: options.reads,
     });
     BOT_FILE_TOOL_NAMES
         .into_iter()

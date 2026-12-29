@@ -233,6 +233,7 @@ pub struct RecordingHost {
     pub questions: Mutex<Vec<AcpQuestion>>,
     pub notices: Mutex<Vec<String>>,
     pub writes: Mutex<Vec<String>>,
+    pub dropped_calls: Mutex<Vec<String>>,
     pub custom_activity_started: Mutex<Option<Arc<dyn Fn(&str, &str, AidenMap) + Send + Sync>>>,
     pub custom_activity_running: Mutex<Option<Arc<dyn Fn(&str) + Send + Sync>>>,
     pub custom_activity_finished:
@@ -254,6 +255,7 @@ impl RecordingHost {
             questions: Mutex::new(Vec::new()),
             notices: Mutex::new(Vec::new()),
             writes: Mutex::new(Vec::new()),
+            dropped_calls: Mutex::new(Vec::new()),
             custom_activity_started: Mutex::new(None),
             custom_activity_running: Mutex::new(None),
             custom_activity_finished: Mutex::new(None),
@@ -335,6 +337,9 @@ impl AcpTurnHost for RecordingHost {
     fn bridgeable_tools(&self, tools: &[Tool]) -> Vec<Tool> {
         tools.to_vec()
     }
+    fn bridged_call_dropped(&self, tool_call_id: &str) {
+        self.dropped_calls.lock().unwrap().push(tool_call_id.to_owned());
+    }
     fn notice(&self, text: &str) {
         self.notices.lock().unwrap().push(text.to_owned());
     }
@@ -411,6 +416,8 @@ pub struct FakeLauncher {
     pub processes: Arc<Mutex<Vec<Arc<AcpProcess>>>>,
     pub launch_gate: Option<Arc<Notify>>,
     pub silent: bool,
+    /// The agents write nothing of their own to their error output.
+    pub quiet_stderr: std::sync::atomic::AtomicBool,
 }
 
 impl FakeLauncher {
@@ -421,6 +428,7 @@ impl FakeLauncher {
             processes: Arc::new(Mutex::new(Vec::new())),
             launch_gate: None,
             silent: false,
+            quiet_stderr: Default::default(),
         }
     }
 }
@@ -445,6 +453,9 @@ impl AcpProcessLauncher for FakeLauncher {
         );
         env.insert("FAKE_AGENT_LOG".to_owned(), self.shared.log_path.to_string_lossy().into_owned());
         env.insert("FAKE_AGENT_STATE".to_owned(), self.shared.state_path.to_string_lossy().into_owned());
+        if self.quiet_stderr.load(std::sync::atomic::Ordering::SeqCst) {
+            env.insert("FAKE_AGENT_QUIET_STDERR".to_owned(), "1".to_owned());
+        }
         if self.silent {
             env.insert("FAKE_AGENT_SILENT".to_owned(), "1".to_owned());
         }

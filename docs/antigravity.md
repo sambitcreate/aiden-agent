@@ -25,7 +25,7 @@ Antigravity follows the chat folder's permission setting.
 How Aiden routes its work:
 
 - **File access:** file reads and writes go through Aiden and are limited to the chat's folder.
-- **Aiden's tools:** Antigravity can also use Aiden's own tools, such as MCP servers, the browser and the task list. Those calls use Aiden's normal approvals.
+- **Aiden's tools:** Antigravity can also use Aiden's own tools, such as MCP servers, the browser and the task list. Those calls use Aiden's normal approvals. If Antigravity gives up on a call or stops while its approval card waits, the card closes and the call does not run.
 - **Activity:** what Antigravity does appears as ordinary activity rows (read, edit, command, search) in the response.
 - **Questions:** its questions appear as Aiden's question prompt.
 
@@ -33,6 +33,7 @@ Antigravity keeps its own conversation memory.
 
 - **Rewinding or editing:** if you rewind, edit a message, or fork the chat, Aiden starts a fresh Antigravity session with a summary of the conversation. A "Started a fresh agent session" row marks when this happens.
 - **Restarts:** after a restart, Aiden resumes the previous session.
+- **Crashes:** if Antigravity stops unexpectedly, Aiden reads the cause from its last error output. During sign-in the message names it, with secrets and web addresses hidden; in a chat it decides which failure is shown, such as a connection or sign-in problem. The next message starts Antigravity again.
 
 Antigravity is available only in chats open on this computer. It is not available for Bots, Assistant chats, scheduled tasks, Aiden Live, Telegram, subagents, or responses started from the iOS or Android app.
 

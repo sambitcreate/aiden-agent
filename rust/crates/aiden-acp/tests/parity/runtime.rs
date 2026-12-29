@@ -34,17 +34,17 @@ use crate::support::{
     make_transcript, user_message,
 };
 
-struct RuntimeHarness {
-    runtime: Arc<AcpHarnessRuntime>,
-    hosts: AcpHostRegistry,
-    launcher: Arc<FakeLauncher>,
-    shared: FakeAgentShared,
-    store: Arc<AcpSessionStore>,
-    dir: PathBuf,
+pub(crate) struct RuntimeHarness {
+    pub(crate) runtime: Arc<AcpHarnessRuntime>,
+    pub(crate) hosts: AcpHostRegistry,
+    pub(crate) launcher: Arc<FakeLauncher>,
+    pub(crate) shared: FakeAgentShared,
+    pub(crate) store: Arc<AcpSessionStore>,
+    pub(crate) dir: PathBuf,
     _tmp: Option<tempfile::TempDir>,
 }
 
-fn make_harness(
+pub(crate) fn make_harness(
     dir: Option<PathBuf>,
     shared: Option<FakeAgentShared>,
     opts: AcpRuntimeOptions,
@@ -73,7 +73,7 @@ fn make_harness(
 }
 
 #[allow(clippy::too_many_arguments)]
-async fn run_turn(
+pub(crate) async fn run_turn(
     h: &RuntimeHarness,
     messages: Vec<Message>,
     chat_id: &str,
@@ -94,7 +94,7 @@ async fn run_turn(
     tokio::task::spawn_blocking(move || stream.result().expect("stream finished")).await.unwrap()
 }
 
-fn lookup_tools() -> Vec<Tool> {
+pub(crate) fn lookup_tools() -> Vec<Tool> {
     vec![Tool {
         name: "lookup".into(),
         description: "Look something up".into(),
@@ -107,7 +107,7 @@ fn lookup_tools() -> Vec<Tool> {
     }]
 }
 
-fn tool_result_for(msg: &AssistantMessage, text_val: &str) -> Message {
+pub(crate) fn tool_result_for(msg: &AssistantMessage, text_val: &str) -> Message {
     let call = msg
         .content
         .iter()

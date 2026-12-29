@@ -20,6 +20,7 @@ use aiden_schedule::trigger::ScheduledTaskCodemodeTestResult;
 use aiden_schedule::types::{ScheduledMcpServerBinding, ScheduledTask};
 use aiden_schedule::{ScheduledTaskExecutionBoundary, assert_assistant_schedule_execution_boundary};
 use aiden_tools::coding::{APPROVAL_TOOL_NAMES, CodingToolsOptions, build_coding_tools};
+use aiden_tools::foreground::ReadScope;
 use async_trait::async_trait;
 
 use crate::schedule_runtime::{assert_mcp_bindings, task_workspace_folder};
@@ -38,7 +39,8 @@ pub(crate) struct DesktopChecks {
 
 /// A folder's coding tools without the ones that ask first: nobody attends a check.
 fn workspace_tools(folder: &Path) -> Tools {
-    let options = CodingToolsOptions::new(Vec::new(), Arc::new(SystemClock::new()));
+    let mut options = CodingToolsOptions::new(Vec::new(), Arc::new(SystemClock::new()));
+    options.reads = ReadScope::owned_by(format!("workspace-root:{}", folder.display()));
     build_coding_tools(folder.to_path_buf(), options)
         .into_iter()
         .filter(|spec| !APPROVAL_TOOL_NAMES.contains(&spec.name.as_str()))
