@@ -24,4 +24,11 @@ pub trait ModelCatalog: Send + Sync {
         let _ = (provider_id, model);
         None
     }
+
+    /// `modelMetadata[model].overrides.toolCall === false`: the person turned Tool calling off, so a turn
+    /// on the model declares no tools and its prompt names none (`applyCustomModelToolPolicy`).
+    fn tool_calling_off(&self, provider_id: &str, model: &str) -> bool {
+        let _ = (provider_id, model);
+        false
+    }
 }
