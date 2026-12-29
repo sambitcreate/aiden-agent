@@ -1889,8 +1889,7 @@ class AidenRemoteClientTest {
         val sent = AidenChatModelSelection(request.providerId, request.modelId, request.thinkingLevel)
         assertEquals(listOf("stop_2c3d4e5f"), slider.stops.filter { it.turnSelection == sent }.map { it.id })
 
-        // The phone sends that turn as the fixture spells it, level included. It doesn't hold
-        // `chat:agent-slider`, so it never asks the host to save the selection.
+        // The phone sends that turn as the fixture spells it, including saveSelection.
         val message = Json.parseToJsonElement(fixture.chat.getValue("messages").jsonArray[0].toString())
         server.enqueue(MockResponse().setResponseCode(202).setBody(
             """{"turnId":"turn_slider_01","streamId":"stream_slider_01","status":"running","message":$message}"""
@@ -1900,9 +1899,7 @@ class AidenRemoteClientTest {
         val turn = server.takeRequest()
         assertEquals("/api/aiden/v1/chats/$chatId/turns", turn.path)
         assertEquals(
-            kotlinx.serialization.json.JsonObject(
-                contractFixture().getValue("agentSlider").jsonObject.getValue("turnRequest").jsonObject - "saveSelection"
-            ),
+            contractFixture().getValue("agentSlider").jsonObject.getValue("turnRequest").jsonObject,
             Json.parseToJsonElement(turn.body.readUtf8())
         )
 
@@ -2006,7 +2003,7 @@ class AidenRemoteClientTest {
     }
 
     @Test
-    fun agentSliderCapabilityIsNotAskedForEvenFromAMacThatOffersIt() {
+    fun agentSliderCapabilityIsAskedForWhenOfferedAndMatchesTheSharedVocabulary() {
         val base = listOf(AidenRemoteCapability.SERVER_READ, AidenRemoteCapability.CHAT_READ, AidenRemoteCapability.CHAT_WRITE)
         val offering = AidenServer(
             instanceId = "inst_66", name = "Mac", capabilities = base,
@@ -2017,13 +2014,15 @@ class AidenRemoteClientTest {
             endpoint = "https://aiden.test/api/aiden/v1", serverSpkiSha256 = "sha256/test",
             deviceCapabilities = base, serverCapabilities = base, createdAt = Instant.parse("2026-11-24T12:00:00Z")
         )
-        // Android turns don't carry the chat's own level yet, so saving them would move the chat
-        // off the stop chosen on the computer. The grant stays in the shared canonical vocabulary
-        // (store validation and parity with iOS) but the request builder never asks for it.
+        // Android's turns now carry saveSelection, so the advertised grant is requested.
         assertFalse(aidenProgressCapabilitiesToRequest(offering, installation).contains(AidenRemoteCapability.CHAT_AGENT_SLIDER))
         assertTrue(AidenRemoteCapability.NEGOTIABLE.contains(AidenRemoteCapability.CHAT_AGENT_SLIDER))
-        assertFalse(aidenTestWouldRequest(offering, installation, AidenRemoteCapability.CHAT_AGENT_SLIDER))
-        assertFalse(AidenRemoteCapability.REQUESTABLE.contains(AidenRemoteCapability.CHAT_AGENT_SLIDER))
+        assertTrue(aidenTestWouldRequest(offering, installation, AidenRemoteCapability.CHAT_AGENT_SLIDER))
+        assertTrue(AidenRemoteCapability.REQUESTABLE.contains(AidenRemoteCapability.CHAT_AGENT_SLIDER))
+        assertEquals(
+            setOf(AidenRemoteCapability.LIVE_VOICE, AidenRemoteCapability.PUSH_ALERTS),
+            AidenRemoteCapability.ANDROID_REQUEST_EXCLUSIONS
+        )
     }
 
     @Test
@@ -2056,6 +2055,7 @@ class AidenRemoteClientTest {
             assertFalse(AidenRemoteCapability.V1_KNOWN.contains(capability))
             assertTrue(AidenRemoteCapability.NEGOTIABLE.contains(capability))
             assertTrue(AidenRemoteCapability.PHONE_KNOWN.contains(capability))
+            assertTrue(AidenRemoteCapability.REQUESTABLE.contains(capability))
         }
 
         val inboxEvents = section.getValue("inboxEvents").jsonArray.map {

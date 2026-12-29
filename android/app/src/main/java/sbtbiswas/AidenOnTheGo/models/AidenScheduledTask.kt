@@ -57,6 +57,35 @@ data class AidenScheduledTask(
 )
 
 @Serializable
+data class AidenScheduledTaskMutation(
+    val name: String,
+    val schedule: String,
+    val timezone: String,
+    val mode: AidenScheduledTaskMode,
+    val permission: AidenScheduledTaskPermission,
+    val workspaceId: String? = null,
+    val providerId: String? = null,
+    val modelId: String? = null,
+    val mcpServerIds: List<String>? = null,
+    val scriptId: String? = null,
+    val prompt: String? = null,
+    val notify: Boolean = true,
+    val confirmedForeground: Boolean = true
+)
+
+@Serializable
+data class AidenScheduledPreviewRequest(
+    val cron: String,
+    val timezone: String,
+    val count: Int
+)
+
+@Serializable
+data class AidenScheduledPreview(
+    val dates: List<@Serializable(with = InstantIso8601Serializer::class) Instant>
+)
+
+@Serializable
 data class AidenScheduledRunAccepted(
     val taskId: String,
     val runId: String,

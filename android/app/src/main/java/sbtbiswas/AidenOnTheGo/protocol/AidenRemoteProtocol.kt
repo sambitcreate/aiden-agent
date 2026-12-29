@@ -737,10 +737,8 @@ data class AidenRemoteCapability(val rawValue: String) {
         /**
          * Revision 70: a turn that asks to save its selection keeps its level as the chat's own,
          * with its provider and model, in the same write as the message. The Mac offers it only in
-         * `serverCapabilities`. This phone accepts it in its canonical negotiable vocabulary but doesn't
-         * request it yet: its turns don't carry the chat's own level, so saving them would move
-         * the chat off the stop chosen on the computer. The slider in `GET /models` and a chat's
-         * level are still read.
+         * `serverCapabilities`. The slider in `GET /models`, a chat's own level, and a turn's
+         * `saveSelection` flag are negotiated with the phone's other advertised opt-ins.
          */
         val CHAT_AGENT_SLIDER = AidenRemoteCapability("chat:agent-slider")
 
@@ -933,13 +931,12 @@ data class AidenRemoteCapability(val rawValue: String) {
 
         /**
          * Canonical phone capabilities Android deliberately does not request:
-         * `chat:agent-slider` and `live:voice` have no Android consumer yet,
-         * `inbox:events` / `runs:prompt-snapshot` have decoders but no production
-         * consumer, and `push:alerts` awaits Firebase/FCM registration wiring.
-         * They stay in [NEGOTIABLE] so store validation and the shared
-         * vocabulary match iOS, but the batched request builder skips them.
+         * `live:voice` has no Android call screen yet, and `push:alerts` awaits
+         * Firebase/FCM registration wiring. They stay in [NEGOTIABLE] so store
+         * validation and the shared vocabulary match iOS, but the batched request
+         * builder skips them.
          */
-        val ANDROID_REQUEST_EXCLUSIONS = setOf(CHAT_AGENT_SLIDER, LIVE_VOICE, INBOX_EVENTS, RUNS_PROMPT_SNAPSHOT, PUSH_ALERTS)
+        val ANDROID_REQUEST_EXCLUSIONS = setOf(LIVE_VOICE, PUSH_ALERTS)
 
         /** Grants Android may ask for in `POST /device/capabilities`: [NEGOTIABLE] minus [ANDROID_REQUEST_EXCLUSIONS]. */
         val REQUESTABLE = NEGOTIABLE.filterNot { it in ANDROID_REQUEST_EXCLUSIONS }
