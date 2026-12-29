@@ -114,9 +114,19 @@ interface AidenBotSessionTransport {
  * the controller decides `whenBusy` once (only for a Mac offering `bot-activity-v1`), so a retry
  * under the same Idempotency-Key is byte-identical even if the Mac's announcement changed since.
  */
-class AidenRemoteBotSessionTransport(private val client: AidenRemoteClient) : AidenBotSessionTransport {
+/**
+ * Revision 74 (`Last-Event-ID`): a transport that can resume a Bot feed from an in-memory live
+ * cursor (`<epoch>:<seq>`). Transports without this interface open a fresh feed instead.
+ */
+interface AidenBotSessionResumeTransport {
+    fun events(botId: String, lastEventId: String?): Flow<AidenBotSessionEvent>
+}
+
+class AidenRemoteBotSessionTransport(private val client: AidenRemoteClient) :
+    AidenBotSessionTransport, AidenBotSessionResumeTransport {
     override suspend fun session(botId: String) = client.botSession(botId)
     override fun events(botId: String) = client.botSessionEvents(botId)
+    override fun events(botId: String, lastEventId: String?) = client.botSessionEvents(botId, lastEventId)
     override suspend fun send(botId: String, text: String, key: UUID, whenBusy: AidenStreamInputMode?) =
         client.sendBotMessage(botId, text, key, whenBusy, supportsBotActivity = whenBusy != null)
     override suspend fun resumeStatus(botId: String) = client.botRoutineResumeStatus(botId)
@@ -390,6 +400,14 @@ fun aidenBotMessageFailureIsAmbiguous(error: Throwable): Boolean =
 fun aidenBotLostAccess(error: Exception): Boolean = when (error) {
     is AidenRemoteClientException.Server -> error.isCredentialRevoked
     is AidenRemoteClientException.MissingCredential, is AidenRemoteClientException.InstallationChanged -> true
+    else -> false
+}
+
+/** Revision 74 (`Last-Event-ID`): the host discarded the stream cursor (`410` or `stream_gone`). */
+fun aidenBotStreamGone(error: Throwable): Boolean = when (error) {
+    is AidenRemoteClientException.Server ->
+        error.statusCode == 410 || (error.isDecodedEnvelope && error.body.code == AidenRemoteErrorCode.STREAM_GONE)
+    is AidenRemoteClientException.UnexpectedStatus -> error.statusCode == 410
     else -> false
 }
 
@@ -735,6 +753,14 @@ class AidenBotSessionController(
     private val claimedEntries = mutableSetOf<String>()
     private var claimsEpoch: String? = null
     /**
+     * Revision 74: the latest live SSE `<epoch>:<seq>` cursor. Only frames received live in this
+     * instance set it, never a disk-hydrated transcript cache.
+     */
+    private var lastSseEventId: String? = null
+    /** Bumped on each feed open; a grant change suppresses `Last-Event-ID` until a fresh frame lands. */
+    private var feedConnectionGeneration = 0L
+    private var resumeCursorRequiresGeneration: Long? = null
+    /**
      * Stop was taken for the running turn, here or on another device: its end is quiet (the
      * avatar rests at idle, not done). A new run lets go of it.
      */
@@ -814,6 +840,8 @@ class AidenBotSessionController(
         unheldTimers.values.forEach { it.cancel() }
         unheldTimers.clear()
         sharedImages.clear()
+        lastSseEventId = null
+        resumeCursorRequiresGeneration = null
     }
 
     /** Adopt every audience transition, including a loss back to the first-open set. */
@@ -834,6 +862,10 @@ class AidenBotSessionController(
         approvalGeneration++
         _state.update { it.copy(isRespondingToApproval = false, approvalSuccessNotice = null) }
         invalidatePlanResponses()
+        // The Mac shapes a feed by this phone's grants, so the next connection must not resume
+        // with a cursor minted for the previous audience until a fresh frame arrives.
+        lastSseEventId = null
+        resumeCursorRequiresGeneration = feedConnectionGeneration + 1
         if (released || feedJob?.isActive != true) return
         feedJob?.cancel()
         feedJob = scope.launch { follow() }
@@ -958,14 +990,28 @@ class AidenBotSessionController(
         return when (val outcome = aidenApplyBotSessionEvent(_state.value.session, event)) {
             is AidenBotSessionEventOutcome.Applied -> {
                 apply(outcome.session, event.payload)
+                rememberSseCursor(event)
                 true
             }
             AidenBotSessionEventOutcome.Ignored -> true
             // Keep showing what we have; a failed refetch reopens the feed, whose first
             // frame is a fresh snapshot.
-            AidenBotSessionEventOutcome.Refetch -> load(authoritative = true)
-            AidenBotSessionEventOutcome.Reconnect -> false
+            AidenBotSessionEventOutcome.Refetch -> {
+                // A replay gap (foreign epoch or skipped sequence): the old cursor can't be trusted.
+                lastSseEventId = null
+                load(authoritative = true)
+            }
+            AidenBotSessionEventOutcome.Reconnect -> {
+                lastSseEventId = null
+                false
+            }
         }
+    }
+
+    /** Remembers the live frame's cursor for a revision 74 reconnect; stale frames never move it back. */
+    private fun rememberSseCursor(event: AidenBotSessionEvent) {
+        if (event.botId != botId) return
+        lastSseEventId = if (event.epoch.isNotEmpty() && event.seq > 0) "${event.epoch}:${event.seq}" else null
     }
 
     private fun apply(session: AidenBotSession, payload: AidenBotSessionEventPayload) {
@@ -1114,8 +1160,18 @@ class AidenBotSessionController(
         load(authoritative = false)
         while (scope.isActive && !_state.value.botMissing) {
             var clean = true
+            val connectionGeneration = ++feedConnectionGeneration
+            val lastEventId = if (resumeCursorRequiresGeneration == null) lastSseEventId else null
+            val events = if (transport is AidenBotSessionResumeTransport) {
+                transport.events(botId, lastEventId)
+            } else {
+                transport.events(botId)
+            }
             try {
-                transport.events(botId).collect { event ->
+                events.collect { event ->
+                    if (resumeCursorRequiresGeneration?.let { connectionGeneration >= it } == true) {
+                        resumeCursorRequiresGeneration = null
+                    }
                     streamUp()
                     if (!handle(event)) throw ReopenFeed(clean = event.payload is AidenBotSessionEventPayload.Closed)
                 }
@@ -1139,6 +1195,13 @@ class AidenBotSessionController(
                     if (lost) purgeForAccessLoss()
                     _state.update { it.copy(isLoading = false, loadFailed = it.session == null, accessLost = true) }
                     return
+                }
+                // Revision 74: the host's ring-journal cursor expired or the stream was evicted
+                // (`410`/`stream_gone`). Drop the cursor and read a clean live snapshot before reconnecting.
+                if (aidenBotStreamGone(error)) {
+                    lastSseEventId = null
+                    resumeCursorRequiresGeneration = null
+                    load(authoritative = true)
                 }
                 clean = false
             }
@@ -1593,6 +1656,8 @@ class AidenBotSessionController(
 
     /** Access ended: nothing unsent is kept for this chat, in memory or on disk, and the person is told. */
     private fun purgeForAccessLoss() {
+        lastSseEventId = null
+        resumeCursorRequiresGeneration = null
         val hadUnsent = _state.value.outbox.any { it.status != AidenBotOutgoingStatus.SENT }
         // A disk restore still under way is stale from here on, and the chat has nothing on disk left to wait for.
         purgeGeneration += 1
