@@ -14,7 +14,7 @@ use aiden_ui::pal::{CLEAR, Tone, to_color};
 use aiden_ui::{Pal, Type};
 use rune::{Color, El, col, el, icon, row, text};
 
-use crate::format::{CONTEXT_WINDOW_TOO_SMALL_NOTE, context_percent_label};
+use crate::format::{COMPACTED_NEW_CHAT_HINT, CONTEXT_WINDOW_TOO_SMALL_NOTE, NEW_CHAT_HINT, context_percent_label};
 
 /// `CONTEXT_TILE_COUNT`: 100 tiles, each 1% of the model's context window.
 pub const CONTEXT_TILE_COUNT: usize = 100;
@@ -250,14 +250,24 @@ pub fn compaction_note(pressure: &ChatContextPressure, approaching: bool, compac
         return "Aiden will compact context before the next request.".to_owned();
     }
     let count = pressure.compressible_history_messages.max(0.0).round() as u64;
+    let compacted = pressure.compacted == Some(true);
+    if approaching {
+        let mut note = "Approaching the limit.".to_owned();
+        if count > 0 {
+            note.push_str(&format!(" {} can be compacted.", plural_messages(count)));
+        }
+        if compacted {
+            note.push_str(&format!(" {NEW_CHAT_HINT}"));
+        }
+        return note;
+    }
+    if compacted {
+        return COMPACTED_NEW_CHAT_HINT.to_owned();
+    }
     if count == 0 {
         return "Healthy. No earlier messages to compact yet.".to_owned();
     }
-    if approaching {
-        format!("Approaching the limit. {} can be compacted.", plural_messages(count))
-    } else {
-        format!("Healthy. {} could be compacted later.", plural_messages(count))
-    }
+    format!("Healthy. {} could be compacted later.", plural_messages(count))
 }
 
 fn cache_time_left(ms: f64) -> String {

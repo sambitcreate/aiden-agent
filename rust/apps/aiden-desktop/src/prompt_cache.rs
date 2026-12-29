@@ -28,6 +28,16 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
+/// What the next request of a shortened chat starts from. The visible messages still hold everything
+/// the summary took the place of.
+#[derive(Clone)]
+pub(crate) struct CompactedContext {
+    /// The journal's messages: the summary and what came after it.
+    pub(crate) messages: Arc<Vec<AgentMessage>>,
+    /// The last visible message they cover.
+    pub(crate) through: Option<String>,
+}
+
 /// The newest journal replies of one chat, back to the last one that used the cache: all the
 /// countdown reads.
 #[derive(Default)]
@@ -37,6 +47,15 @@ struct JournalTail {
     /// A read is running.
     reading: bool,
     replies: Arc<Vec<AgentMessage>>,
+    /// Only for a chat that goes on from a summary.
+    compacted: Option<CompactedContext>,
+}
+
+/// What one read of a journal found.
+#[derive(Default)]
+struct JournalRead {
+    replies: Vec<AgentMessage>,
+    compacted: Option<CompactedContext>,
 }
 
 /// What the running turns and the window share about prompt caches.
@@ -77,8 +96,20 @@ impl DesktopPromptCaches {
             left
         };
         for id in left {
+            // A whole context is kept only while its chat is shown; the chat reads it again.
+            if let Some(tail) = lock(&self.tails).get_mut(&id)
+                && tail.compacted.take().is_some()
+            {
+                tail.revision = None;
+            }
             release_chat_cache_warmer(&id, None);
         }
+    }
+
+    /// The id of the chat's last saved message.
+    fn last_message(&self, chat_id: &str) -> Option<String> {
+        let chat = self.chats.get(chat_id).ok().flatten()?;
+        chat.get("messages")?.as_array()?.last()?.get("id")?.as_str().map(str::to_owned)
     }
 
     /// The deleted chat's replies are forgotten.
@@ -118,12 +149,12 @@ impl ChatPromptCacheHost for DesktopPromptCaches {
 }
 
 /// The replies [`prompt_cache_window`] reads: it walks back to the newest one that used the cache.
-fn cache_replies(messages: Vec<AgentMessage>) -> Vec<AgentMessage> {
+fn cache_replies(messages: &[AgentMessage]) -> Vec<AgentMessage> {
     let mut replies = Vec::new();
-    for message in messages.into_iter().rev() {
-        let AgentMessage::Assistant(reply) = &message else { continue };
+    for message in messages.iter().rev() {
+        let AgentMessage::Assistant(reply) = message else { continue };
         let cached = reply.usage.cache_read + reply.usage.cache_write > 0.0;
-        replies.push(message);
+        replies.push(message.clone());
         if cached {
             break;
         }
@@ -198,36 +229,49 @@ impl App {
     /// The open chat's countdown, from the newest journal replies. They are read in the background
     /// after each chat write, so the first reading of a chat has none and arrives a moment later.
     pub(crate) fn chat_prompt_cache_window(&self, chat_id: &str, model: &Model) -> Option<PromptCacheWindow> {
+        self.refresh_journal_tail(chat_id);
+        let replies = lock(&self.services.prompt_caches.tails).get(chat_id).map(|tail| Arc::clone(&tail.replies))?;
+        let (refresh, retention) = prompt_cache_countdown_records(chat_id);
+        let window = prompt_cache_window(&model.into(), &replies, refresh.as_ref(), retention.as_ref())?;
+        Some(PromptCacheWindow { ttl_ms: window.ttl_ms, last_request_at: window.last_request_at })
+    }
+
+    /// The context of a chat that goes on from a summary, read like the countdown.
+    pub(crate) fn chat_compacted_context(&self, chat_id: &str) -> Option<CompactedContext> {
+        self.refresh_journal_tail(chat_id);
+        lock(&self.services.prompt_caches.tails).get(chat_id)?.compacted.clone()
+    }
+
+    fn refresh_journal_tail(&self, chat_id: &str) {
         let caches = &self.services.prompt_caches;
         let revision = caches.revision(chat_id);
-        let (replies, stale) = {
+        let stale = {
             let mut tails = lock(&caches.tails);
             let tail = tails.entry(chat_id.to_owned()).or_default();
             let stale = !tail.reading && (tail.revision != revision || tail.revision.is_none());
             // A live turn writes the journal all along; it is read once the reply is saved.
             let stale = stale && !self.turns.live.contains_key(chat_id) && revision.is_some();
             tail.reading |= stale;
-            (Arc::clone(&tail.replies), stale)
+            stale
         };
         if stale {
             self.read_journal_tail(chat_id, revision);
         }
-        let (refresh, retention) = prompt_cache_countdown_records(chat_id);
-        let window = prompt_cache_window(&model.into(), &replies, refresh.as_ref(), retention.as_ref())?;
-        Some(PromptCacheWindow { ttl_ms: window.ttl_ms, last_request_at: window.last_request_at })
     }
 
     fn read_journal_tail(&self, chat_id: &str, revision: Option<String>) {
         let caches = Arc::clone(&self.services.prompt_caches);
         let finish = {
             let (caches, chat_id) = (Arc::clone(&caches), chat_id.to_owned());
-            move |replies: Option<Vec<AgentMessage>>| {
+            move |read: Option<JournalRead>| {
                 let mut tails = lock(&caches.tails);
                 // The chat was deleted while its journal was read.
                 let Some(tail) = tails.get_mut(&chat_id) else { return };
                 tail.reading = false;
                 tail.revision = revision;
-                tail.replies = Arc::new(replies.unwrap_or_default());
+                let read = read.unwrap_or_default();
+                tail.replies = Arc::new(read.replies);
+                tail.compacted = read.compacted;
                 drop(tails);
                 caches.changed();
             }
@@ -242,16 +286,22 @@ impl App {
         let chat_id = chat_id.to_owned();
         background.runtime.spawn(async move {
             // Looking at a chat never creates its journal.
-            let replies = async {
+            let read = async {
                 if !store.has_chat_history(&chat_id).await.ok()? {
                     return None;
                 }
+                // Taken first: a message saved while the journal is read has a read of its own.
+                let through = caches.last_message(&chat_id);
                 let session = store.open_chat(&chat_id).await.ok()?;
                 let context = aiden_agent_runtime::SessionPort::build_context(session.as_ref()).await.ok()?;
-                Some(cache_replies(context.messages))
+                let compacted = context.messages.iter().any(|m| matches!(m, AgentMessage::CompactionSummary(_)));
+                Some(JournalRead {
+                    replies: cache_replies(&context.messages),
+                    compacted: compacted.then(|| CompactedContext { messages: Arc::new(context.messages), through }),
+                })
             }
             .await;
-            finish(replies);
+            finish(read);
         });
     }
 

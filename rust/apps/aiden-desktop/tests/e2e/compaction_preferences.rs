@@ -136,6 +136,75 @@ fn an_engine_saved_mid_chat_writes_the_next_automatic_checkpoint() {
     assert!(bodies(&app).iter().all(|body| !body.contains("context summarization assistant")));
 }
 
+/// What the open chat's meter says below its numbers, with a picture of it in light and dark when
+/// `AIDEN_SNAP_DIR` is set.
+fn meter_note(app: &mut AppHarness, shot: &str) -> String {
+    let details = |a: &AppHarness| a.h.by_key("context-meter-details").is_some();
+    app.click_key("context-meter");
+    app.wait_until("the meter's details", details);
+    if let Some(dir) = crate::snap_env("AIDEN_SNAP_DIR") {
+        std::fs::create_dir_all(&dir).expect("snap dir");
+        let modes = [(aiden_theme::AppearanceMode::Dark, "dark"), (aiden_theme::AppearanceMode::Light, "light")];
+        for (mode, suffix) in modes {
+            app.h.update(move |s, _| {
+                let mut appearance = s.appearance.clone();
+                appearance.mode = mode;
+                drop(aiden_feature_settings::SettingsHost::save_appearance(s, &appearance));
+            });
+            app.advance_clock(600);
+            app.pump();
+            drop(app.h.snap_to(std::path::Path::new(&dir).join(format!("{shot}-{suffix}.png"))));
+        }
+    }
+    let note = app.h.by_key("context-meter-state").and_then(|node| node.info.text).expect("the note");
+    app.press("Escape");
+    app.wait_until("the details to close", |a| !details(a));
+    note
+}
+
+/// v0.75.0 (generation-context.ts, `projectChatContextPressure`): the meter counts what the next request starts from, which after a
+/// compaction is the summary, and says so for as long as the chat goes on from it.
+#[test]
+fn the_meter_of_a_compacted_chat_says_so_also_after_the_app_starts_again() {
+    const NOTE: &str =
+        "Context compacted. For a new task, start a new chat so Aiden starts clean instead of from a summary.";
+    let mut app = launched();
+    save_engine(&mut app, "vcc");
+    for topic in ["First", "Second"] {
+        app.send(&notes(topic, 20_000));
+        app.wait_until("the reply", |a| {
+            a.has_text_containing(E2E_ASSISTANT_RESPONSE) && a.state().turns.live.is_empty()
+        });
+    }
+    let context = |a: &AppHarness| a.state().composer_snap.context.clone();
+    app.wait_until("the meter", |a| context(a).is_some());
+    let before = context(&app).unwrap();
+    assert_eq!(before.compacted, None);
+    assert!(!meter_note(&mut app, "context-meter-before").contains("Context compacted."));
+
+    app.send(&notes("Third", 36_000));
+    app.wait_until("an automatic checkpoint", |a| !engines(a).is_empty() && a.state().turns.live.is_empty());
+    let compacted = |a: &AppHarness| context(a).is_some_and(|context| context.compacted == Some(true));
+    app.wait_until("the meter to follow", compacted);
+    let after = context(&app).unwrap();
+    let sent = (3 * 20_000 + 16_000) / 4;
+    assert!(after.message_tokens < f64::from(sent), "the summarized message no longer counts: {after:?}");
+    assert!(meter_note(&mut app, "context-meter-compacted").contains(NOTE));
+
+    let mut app = app.relaunch();
+    app.wait_until("the meter after the relaunch", compacted);
+    assert_eq!(context(&app).unwrap().message_tokens, after.message_tokens, "nothing was sent since");
+    assert!(meter_note(&mut app, "context-meter-reopened").contains(NOTE));
+
+    // A new chat has no summary behind it.
+    app.press("mod+n");
+    app.send("Something else.");
+    app.wait_until("the new chat's reply", |a| {
+        a.has_text_containing(E2E_ASSISTANT_RESPONSE) && a.state().turns.live.is_empty()
+    });
+    app.wait_until("the new chat's meter", |a| context(a).is_some_and(|context| context.compacted.is_none()));
+}
+
 /// A helper reading large files crosses its own window's threshold between tool calls.
 #[test]
 fn a_helper_compacts_with_the_saved_engine() {
