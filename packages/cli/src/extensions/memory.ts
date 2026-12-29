@@ -16,13 +16,13 @@
  * desktop rule that unattended generations get recall but no durable writes.
  */
 
-import { mkdirSync } from "node:fs";
+import { existsSync, mkdirSync } from "node:fs";
 import { join } from "node:path";
 import type { ExtensionFactory } from "@earendil-works/pi-coding-agent";
-import {
+import type {
+  MemoryProvenance,
+  MemoryScope,
   MemoryStore,
-  type MemoryProvenance,
-  type MemoryScope,
 } from "../../../../main/services/memory-store.js";
 import {
   FORGET_MEMORY_TOOL_NAME,
@@ -87,16 +87,64 @@ export async function createMemoryInlineExtension(options: {
     return { name: "aiden-memory", factory: () => undefined, writeToolNames: new Set() };
   }
   const root = sharedMemoryRoot(options.agentDir);
-  mkdirSync(root, { recursive: true });
-  const store = new MemoryStore({
-    root: () => root,
-    imports: async () => [
-      {
-        file: join(options.agentDir, "memory", "memory-v1.sqlite"),
-        scopeIds: legacyWorkspaceScopeIdMap(options.agentDir, options.workspaceRoot),
-      },
-    ],
-  });
+  const sharedDbFile = join(root, "memory-v1.sqlite");
+  const legacyDbFile = join(options.agentDir, "memory", "memory-v1.sqlite");
+  const hasPersistedDb = () => existsSync(sharedDbFile) || existsSync(legacyDbFile);
+  let realStore: MemoryStore | undefined;
+  let realStorePromise: Promise<MemoryStore> | undefined;
+  const openStore = async (): Promise<MemoryStore> => {
+    if (realStore) return realStore;
+    if (!realStorePromise) {
+      realStorePromise = (async () => {
+        mkdirSync(root, { recursive: true, mode: 0o700 });
+        const { MemoryStore: StoreClass } =
+          await import("../../../../main/services/memory-store.js");
+        const instance = new StoreClass({
+          root: () => root,
+          imports: async () => [
+            {
+              file: legacyDbFile,
+              scopeIds: legacyWorkspaceScopeIdMap(options.agentDir, options.workspaceRoot),
+            },
+          ],
+        });
+        realStore = instance;
+        return instance;
+      })().catch((error) => {
+        realStorePromise = undefined;
+        throw error;
+      });
+    }
+    return realStorePromise;
+  };
+  // Defer opening SQLite (and creating memory-v1.sqlite) until a persisted DB
+  // exists on disk or a mutating memory tool (`remember_fact`) is invoked.
+  const store = {
+    alwaysOn: async (targetScope: Parameters<MemoryStore["alwaysOn"]>[0]) =>
+      !realStore && !hasPersistedDb() ? [] : (await openStore()).alwaysOn(targetScope),
+    list: async (targetScope: Parameters<MemoryStore["list"]>[0]) =>
+      !realStore && !hasPersistedDb() ? [] : (await openStore()).list(targetScope),
+    recall: async (
+      targetScope: Parameters<MemoryStore["recall"]>[0],
+      query: Parameters<MemoryStore["recall"]>[1],
+      limit?: Parameters<MemoryStore["recall"]>[2],
+    ) =>
+      !realStore && !hasPersistedDb() ? [] : (await openStore()).recall(targetScope, query, limit),
+    put: async (input: Parameters<MemoryStore["put"]>[0]) => (await openStore()).put(input),
+    remove: async (
+      targetScope: Parameters<MemoryStore["remove"]>[0],
+      factId: Parameters<MemoryStore["remove"]>[1],
+    ) =>
+      !realStore && !hasPersistedDb() ? false : (await openStore()).remove(targetScope, factId),
+    close: async () => {
+      if (realStore) {
+        await realStore.close();
+      } else if (realStorePromise) {
+        const instance = await realStorePromise.catch(() => undefined);
+        if (instance) await instance.close();
+      }
+    },
+  } as unknown as MemoryStore;
   const scope: MemoryScope = { kind: "workspace", id: workspaceScopeId(options.workspaceRoot) };
   // A settings read failure must fail closed — never let it bubble a
   // handler rejection into the turn.
@@ -184,9 +232,11 @@ export async function createMemoryInlineExtension(options: {
       .map((tool) => tool.name),
   );
   // The desktop's createMemoryExtension freezes the always-on prompt at
-  // construction; strip it here and inject it per turn instead.
+  // construction; strip it here and inject it per turn instead. The stable
+  // save-and-recall guidance stays, ahead of the always-on facts.
   const { factory } = aidenExtensionToInlineFactory("aiden-memory", {
     id: extension.id,
+    ...(extension.systemPrompt ? { systemPrompt: extension.systemPrompt } : {}),
     tools,
   } as AidenExtensionShape);
   let stableHead: string | undefined;

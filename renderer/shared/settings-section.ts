@@ -22,5 +22,6 @@ export {
   matchesSettingsSearch,
   matchingSettingsSections,
   SETTINGS_DESTINATIONS,
+  settingsPathLabel,
   settingsTabLabel,
 } from "./settings-destinations.js";

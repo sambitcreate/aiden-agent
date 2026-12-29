@@ -1,0 +1,7 @@
+{
+  "id": "explore-config-answer",
+  "title": "Answer a question by exploring code",
+  "category": "exploration",
+  "prompt": "Answer this question about this project and write ONLY the answer to answer.txt (a single line):\n \"What is the effective request timeout in milliseconds when the app runs with NODE_ENV=production and no\n environment overrides?\"",
+  "timeoutSec": 600
+}

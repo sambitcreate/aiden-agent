@@ -97,7 +97,7 @@ test("an explicit choice always wins", () => {
 test("setup messages point to Settings → Voice & Speech", () => {
   assert.equal(
     voiceSetupMessage("no-local-model"),
-    "Download a voice model in Settings → Voice & Speech.",
+    "Download a voice model in Settings → Voice & Speech → Voice.",
   );
   assert.match(voiceSetupMessage("local-engine-unavailable"), /Restart Aiden/);
 });
@@ -129,6 +129,6 @@ test("the Automatic caption names what dictation will use", () => {
   );
   assert.equal(
     voiceSetupMessage("no-provider"),
-    "Set up a voice provider in Settings → Voice & Speech.",
+    "Set up a voice provider in Settings → Voice & Speech → Voice.",
   );
 });

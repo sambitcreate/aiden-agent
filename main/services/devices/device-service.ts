@@ -79,6 +79,7 @@ import {
   writeAgentDeviceConfig,
 } from "./agent-device-shim.js";
 import { writeJsonAtomic } from "../durable-fs.js";
+import { settingsPathLabel } from "../../../renderer/shared/settings-section.js";
 
 export const DEVICE_BOOT_TIMEOUT_MS = 3 * 60_000;
 const HUB_REQUEST_TIMEOUT_MS = 30_000;
@@ -1436,7 +1437,7 @@ export function createDeviceService(deps: DeviceServiceDeps): DeviceService {
       if (error instanceof DeviceToolsMissingError) {
         setSsh(entry, {
           status: "needs-consent",
-          detail: `Install the simulator helpers on ${entry.config.label} in Settings → Simulator to use its simulators.`,
+          detail: `Install the simulator helpers on ${entry.config.label} in ${settingsPathLabel("simulator")} to use its simulators.`,
         });
       } else {
         setSsh(entry, { status: "error", detail: errorMessage(error) });
@@ -1555,7 +1556,7 @@ export function createDeviceService(deps: DeviceServiceDeps): DeviceService {
     } catch (error) {
       if (error instanceof DeviceToolsMissingError) {
         throw new Error(
-          `Agent tools are not installed on ${entry.config.label}. Ask the user to install them in Settings → Simulator.`,
+          `Agent tools are not installed on ${entry.config.label}. Ask the user to install them in ${settingsPathLabel("simulator")}.`,
         );
       }
       throw error;

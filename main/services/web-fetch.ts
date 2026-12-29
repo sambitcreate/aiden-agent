@@ -43,6 +43,7 @@ import { htmlToPageText, plainPageText, type WebPageText } from "./web-page-text
 import { WebSearchKeyPoolTracker, type WebSearchKeyPool } from "./web-search-key-pool-core.js";
 import type { WebSearchFetch } from "./web-search-provider-registry.js";
 import { declarePiRuntimeReplay } from "./pi-runtime-tool.js";
+import { settingsPathLabel } from "../../renderer/shared/settings-section.js";
 
 export { WEB_FETCH_TOOL_NAME };
 
@@ -261,7 +262,9 @@ export class WebFetchService {
     const wantsExtract =
       input.mode === "extract" || (input.mode === undefined && input.fields !== undefined);
     if (wantsExtract && !extract) {
-      throw new Error("Extract mode is off. Turn it on in Settings → Web Search → Web pages.");
+      throw new Error(
+        `Extract mode is off. Turn it on in ${settingsPathLabel("websearch", "Web pages")}.`,
+      );
     }
     if (input.mode === "read" && input.fields !== undefined) {
       throw new Error('fields work only with mode "extract".');

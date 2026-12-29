@@ -1,4 +1,5 @@
 import { mcpServerOffersTools } from "../../../renderer/shared/mcp-exposure.js";
+import { settingsPathLabel } from "../../../renderer/shared/settings-section.js";
 import { mapWithConcurrency } from "../../shared/concurrency.js";
 import { isComposioServiceServer } from "../composio-service-tool.js";
 import type { McpServer } from "../types.js";
@@ -129,7 +130,7 @@ export async function discoverTaskConnectorSources(
             unavailableReason:
               error instanceof BotConnectorWatchError
                 ? error.message
-                : "Mail sources are unavailable. Finish existing access in Settings → Connectors.",
+                : `Mail sources are unavailable. Finish existing access in ${settingsPathLabel("mcp")}.`,
           };
         }
       }
@@ -143,7 +144,7 @@ export async function discoverTaskConnectorSources(
           unavailableReason:
             error instanceof BotConnectorWatchError
               ? error.message
-              : "Calendar sources are unavailable. Review Composio in Settings → Connectors.",
+              : `Calendar sources are unavailable. Review Composio in ${settingsPathLabel("mcp")}.`,
         };
       }
     },
@@ -158,8 +159,8 @@ export async function discoverTaskConnectorSources(
   if (!mailServers.length && !composioServers.length) {
     unavailableReasons.push(
       platform === "darwin"
-        ? "Connect iMCP or Composio in Settings → Connectors first."
-        : "Connect Composio in Settings → Connectors first.",
+        ? `Connect iMCP or Composio in ${settingsPathLabel("mcp")} first.`
+        : `Connect Composio in ${settingsPathLabel("mcp")} first.`,
     );
   }
   return { bindings, unavailableReasons };
@@ -208,7 +209,7 @@ export async function discoverBotConnectorSources(
             unavailableReason:
               error instanceof BotConnectorWatchError
                 ? error.message
-                : "Mail sources are unavailable. Finish existing access in Settings → Connectors.",
+                : `Mail sources are unavailable. Finish existing access in ${settingsPathLabel("mcp")}.`,
           };
         }
         await assertActive();
@@ -229,7 +230,7 @@ export async function discoverBotConnectorSources(
           unavailableReason:
             error instanceof BotConnectorWatchError
               ? error.message
-              : "Composio sources are unavailable. Review its existing setup in Settings → Connectors.",
+              : `Composio sources are unavailable. Review its existing setup in ${settingsPathLabel("mcp")}.`,
         };
       }
     },
@@ -239,7 +240,7 @@ export async function discoverBotConnectorSources(
   await assertActive();
   const { bindings, unavailableReasons } = collectOutcomes(outcomes);
   if (!mailServers.length && !composioServers.length) {
-    unavailableReasons.push("Connect and allow an app in Settings → Connectors first.");
+    unavailableReasons.push(`Connect and allow an app in ${settingsPathLabel("mcp")} first.`);
   }
   if (!calendarReady) {
     unavailableReasons.push(

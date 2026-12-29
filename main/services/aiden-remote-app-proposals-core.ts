@@ -13,6 +13,7 @@ import {
   type AppProposalView,
 } from "../../renderer/shared/app-proposals.js";
 import { persistedChatWorkspaceId } from "../../renderer/shared/chat-workspace.js";
+import { settingsPathLabel } from "../../renderer/shared/settings-section.js";
 import { AidenRemoteServiceError } from "./aiden-remote-errors.js";
 import type { AidenRemoteCapability } from "./aiden-remote-protocol.js";
 
@@ -224,7 +225,7 @@ export function createRemoteAppProposals(deps: RemoteAppProposalsDeps) {
     if (!authority.current() || !(await deps.isRemoteControlsEnabled())) {
       throw new AidenRemoteServiceError(
         "capability_denied",
-        "Allow paired-device chat controls in Aiden Agent on your computer first, in Settings → Approvals → Controls in chat.",
+        `Allow paired-device chat controls in Aiden Agent on your computer first, in ${settingsPathLabel("appControls")}.`,
         403,
       );
     }

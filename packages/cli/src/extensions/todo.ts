@@ -14,7 +14,7 @@ import {
   type AidenExtensionShape,
 } from "../pi-bridge/adapt-aiden-extension.ts";
 
-export function createTodoInlineExtension(): {
+export function createTodoInlineExtension(options?: { deferPrompt?: boolean }): {
   name: string;
   factory: ExtensionFactory;
   snapshot(): TodoState;
@@ -35,6 +35,7 @@ export function createTodoInlineExtension(): {
   };
   const { factory } = aidenExtensionToInlineFactory("aiden-todo", {
     ...template.extension,
+    ...(options?.deferPrompt ? { systemPrompt: undefined } : {}),
     tools: [tool],
   } as AidenExtensionShape);
   const wrapped: ExtensionFactory = (pi) => {

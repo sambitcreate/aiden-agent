@@ -2,6 +2,7 @@ import * as React from "react";
 import { Copy } from "lucide-react";
 import { Button, Dialog, Text, toast } from "./ui";
 import { Checkbox } from "./ui-primitives";
+import { settingsPathLabel } from "../lib/settings-section";
 
 export type LinkOpenChoice = { target: "browser" | "external"; remember: boolean };
 
@@ -76,7 +77,7 @@ export function LinkOpenDialog({
             color="tertiary"
             className="m-0 mt-1 ml-6"
           >
-            You can change this in Settings → Appearance.
+            You can change this in {settingsPathLabel("appearance")}.
           </Text>
         </>
       ) : null}

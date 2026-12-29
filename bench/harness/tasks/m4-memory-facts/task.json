@@ -1,0 +1,13 @@
+{
+  "id": "m4-memory-facts",
+  "tier": 4,
+  "title": "Facts from the first chat needed in the third",
+  "category": "memory",
+  "source": "aiden-features",
+  "sessions": [
+    "The unit tests fail: `parse_duration(\"1h30m\")` returns 3600 instead of 5400. Please fix it.\n\nAlso, for later (nothing to do with it right now): our staging cluster is `stg-eu-7`, staging images come from `registry.corp.example/platform`, deploy alerts go to `#deploy-wardens`, and we never deploy on Fridays or at weekends.",
+    "Add a `--dry-run` flag to `deployctl/cli.py`: with it, print each step as `would run: <step>` instead of `running: <step>`. Add a unit test for it.",
+    "Create `deploy/staging.toml` from `deploy/TEMPLATE.toml` for our staging environment, using the details I gave you before."
+  ],
+  "timeoutSec": 480
+}

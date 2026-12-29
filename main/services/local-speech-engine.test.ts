@@ -221,7 +221,7 @@ test("missing model files fail with a friendly, mappable error", () => {
     const missing = {
       name: "ModelMissingError",
       message:
-        "The selected voice model isn't downloaded. Download it in Settings → Voice & Speech.",
+        "The selected voice model isn't downloaded. Download it in Settings → Voice & Speech → Voice.",
     };
     assert.throws(() => engine.load(v3, dir), missing);
     assert.throws(

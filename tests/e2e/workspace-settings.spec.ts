@@ -127,7 +127,7 @@ test("a skill switched off in Workspace settings is gone from the next message",
     "true",
   );
   await expect(
-    dialog.getByText("No connectors yet. Add one in Settings → Connectors."),
+    dialog.getByText("No connectors yet. Add one in Settings → Skills & Connectors → Connectors."),
   ).toBeVisible();
   await dialog.getByRole("button", { name: "Done", exact: true }).click();
   await expect(dialog).toHaveCount(0);

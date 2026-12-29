@@ -17,6 +17,7 @@ import {
   composioServiceRequiresReview,
   isComposioServiceConnection,
 } from "../../renderer/shared/composio-service.js";
+import { settingsPathLabel } from "../../renderer/shared/settings-section.js";
 
 export { COMPOSIO_CONNECT_URL, COMPOSIO_SERVICE_TOOL_NAME };
 const MAX_CALL_BYTES = 1024 * 1024;
@@ -159,7 +160,7 @@ export function createComposioServiceAgentTool(ports: {
               !tools.length
             )
               throw new Error(
-                "Allow Composio as one service in Settings → Connectors before using it.",
+                `Allow Composio as one service in ${settingsPathLabel("mcp")} before using it.`,
               );
             if (request.action === "describe") {
               return {

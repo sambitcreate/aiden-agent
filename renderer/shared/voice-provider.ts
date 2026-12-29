@@ -1,6 +1,7 @@
 // Local-first voice provider resolution. Pure: main gathers the inputs (key
 // presence, installed models, engine health) so no secret reaches a renderer.
 
+import { settingsPathLabel } from "./settings-section.js";
 export type VoiceProviderResolution =
   | { kind: "ready"; provider: "local"; modelId: string; automatic: boolean }
   | { kind: "ready"; provider: "openai" | "gemini"; automatic: boolean }
@@ -55,11 +56,11 @@ export function resolveVoiceProvider(input: VoiceProviderInputs): VoiceProviderR
 export function voiceSetupMessage(reason: VoiceSetupReason): string {
   switch (reason) {
     case "no-local-model":
-      return "Download a voice model in Settings → Voice & Speech.";
+      return `Download a voice model in ${settingsPathLabel("voice")}.`;
     case "no-provider":
-      return "Set up a voice provider in Settings → Voice & Speech.";
+      return `Set up a voice provider in ${settingsPathLabel("voice")}.`;
     case "local-engine-unavailable":
-      return "On-device voice couldn't start. Restart Aiden, or choose a cloud provider in Settings → Voice & Speech.";
+      return `On-device voice couldn't start. Restart Aiden, or choose a cloud provider in ${settingsPathLabel("voice")}.`;
   }
 }
 

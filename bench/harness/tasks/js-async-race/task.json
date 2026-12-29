@@ -1,0 +1,7 @@
+{
+  "id": "js-async-race",
+  "title": "Fix an async ordering bug",
+  "category": "bugfix",
+  "prompt": "`node --test` is flaky/failing in this project: `fetchAll` sometimes returns results in the wrong order and\n sometimes misses errors. Fix `src/fetchAll.js` so results keep input order, concurrency never exceeds the limit,\n and the first rejection rejects the returned promise.",
+  "timeoutSec": 600
+}

@@ -798,7 +798,7 @@ test(
     const wrapper = `
 const { spawn } = require("node:child_process");
 const { writeFileSync } = require("node:fs");
-const grandchild = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { stdio: "ignore" });
+const grandchild = spawn(process.execPath, ["-e", "process.on('SIGTERM', () => {}); setInterval(() => {}, 1000)"], { stdio: "ignore" });
 writeFileSync(${JSON.stringify(reportFile)}, JSON.stringify({ wrapper: process.pid, grandchild: grandchild.pid }));
 process.stdout.write("ready\\n");
 setTimeout(() => process.exit(0), 80);
@@ -858,14 +858,17 @@ setTimeout(() => process.exit(0), 80);
     t.after(() => clearTimeout(releaseTimer));
 
     let latest: readonly McpProcessGroupRecord[] = [];
+    let observedSurvivor: McpProcessGroupRecord | undefined;
     const stopWatching = watchMcpProcessGroupRecords((records) => {
       latest = records;
+      const withSurvivor = records.find((entry) => entry.survivors.length > 0);
+      if (withSurvivor) observedSurvivor = withSurvivor;
     });
     t.after(stopWatching);
     const transport = createMcpStdioTransport({
       command: process.execPath,
       args: ["-e", wrapper],
-      closeGraceMs: 200,
+      closeGraceMs: 500,
       stderr: "pipe",
     });
     t.after(() => transport.close().catch(() => undefined));
@@ -885,7 +888,9 @@ setTimeout(() => process.exit(0), 80);
     await inFlightBatch;
     let captured: McpProcessGroupRecord | undefined;
     for (let attempt = 0; attempt < 300; attempt += 1) {
-      captured = latest.find((entry) => entry.pgid === report.wrapper);
+      captured =
+        latest.find((entry) => entry.pgid === report.wrapper) ??
+        (observedSurvivor?.pgid === report.wrapper ? observedSurvivor : undefined);
       if (captured?.survivors.some((survivor) => survivor.pid === report.grandchild)) break;
       await delay(10);
     }

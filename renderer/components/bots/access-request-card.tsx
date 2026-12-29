@@ -13,6 +13,7 @@ import {
   type BotAccessChoice,
   type BotPendingAccessRequest,
 } from "../../shared/bot-access-requests";
+import { settingsPathLabel } from "../../lib/settings-section";
 
 export function AccessRequestCard({
   request,
@@ -34,7 +35,7 @@ export function AccessRequestCard({
         {
           key: "always",
           label: "Always for this folder",
-          hint: `${botName} can use this folder from now on. Remove it in Settings → Approvals.`,
+          hint: `${botName} can use this folder from now on. Remove it in ${settingsPathLabel("approvals")}.`,
           onSelect: () => onAnswer("always"),
         },
       ]
