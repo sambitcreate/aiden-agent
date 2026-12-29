@@ -9,7 +9,9 @@ use aiden_ui::{Pal, Type};
 use rune::{El, TextEdit, col, el, icon, row, text, text_input};
 use serde::{Deserialize, Serialize};
 
+use crate::advanced_tools::{BotToolsState, bot_tools_rows};
 use crate::interruptions_page::BotInterruptions;
+use crate::panel_overview::first_instruction_line;
 use crate::routine_models::BotRoutineThinkingLevel;
 
 /// Ordered section headings on the Bot Settings / Advanced panel (`bot-advanced.test.tsx:101-124`).
@@ -88,7 +90,8 @@ pub struct UnsavedBotSettingsDraft {
     pub model_id: Option<String>,
     pub model_supports_images: Option<bool>,
     pub thinking_level: Option<BotRoutineThinkingLevel>,
-    pub disabled_tools: Vec<String>,
+    /// Tools were switched on or off; [`BotAdvancedState::tools`] shows them so.
+    pub tools_changed: bool,
     pub restored: bool,
 }
 
@@ -98,7 +101,7 @@ impl UnsavedBotSettingsDraft {
             || self.description.is_some()
             || self.model_id.is_some()
             || self.thinking_level.is_some()
-            || !self.disabled_tools.is_empty()
+            || self.tools_changed
     }
 }
 
@@ -113,8 +116,14 @@ pub enum BotAdvancedAction {
     ResetDefaultLook,
     OpenApprovalsSettings,
     OpenChatPlaces,
+    /// "Disable a tool": opens or closes its picker.
+    PickTool(bool),
+    /// By the row's id.
     DisableTool(String),
     EnableTool(String),
+    /// "Use everything": Full access again, with apps connected later.
+    UseEveryTool,
+    OpenInstructions,
     /// "Turn on Scheduled tasks": the switch every schedule on this computer needs.
     EnableGlobalSchedules,
     EditSubtitle(String),
@@ -144,7 +153,10 @@ pub struct BotAdvancedEdits {
 impl BotAdvancedEdits {
     /// Loads what the panel shows into the field.
     pub fn sync(&mut self, state: &BotAdvancedState) {
-        self.subtitle = TextEdit::new(state.display_description());
+        // The caret stays where the person is typing.
+        if self.subtitle.text != state.display_description() {
+            self.subtitle = TextEdit::new(state.display_description());
+        }
     }
 }
 
@@ -154,6 +166,8 @@ pub struct BotAdvancedState {
     pub platform: String,
     pub saved_name: String,
     pub saved_description: Option<String>,
+    pub saved_instructions: String,
+    pub tools: BotToolsState,
     pub saved_model_id: String,
     pub saved_model_label: String,
     pub saved_model_supports_images: bool,
@@ -355,7 +369,6 @@ fn bot_advanced_view_impl<S: 'static>(
 
     // 6. Permissions
     root = root.child(section_heading(BOT_ADVANCED_HEADINGS[5]));
-    root = root.child(text(bot_full_access_description(&state.platform)).font(t.small).color(p.text2).wrap());
     root = root.child(view_row(
         "ba-peers",
         "Approved Bot pairs",
@@ -414,6 +427,27 @@ fn bot_advanced_view_impl<S: 'static>(
 
     // 8. Instructions
     root = root.child(section_heading(BOT_ADVANCED_HEADINGS[7]));
+    let preview = first_instruction_line(&state.saved_instructions);
+    let open_instructions = on_action.clone();
+    root = root.child(field_row_button(
+        "ba-instructions",
+        None,
+        "Instructions",
+        Some(if preview.is_empty() { "No instructions yet" } else { preview }),
+        Some((icon(&lucide::CHEVRON_RIGHT, 16.0).color(p.text3).a11y_hidden(), "")),
+        move |s: &mut S| open_instructions(s, BotAdvancedAction::OpenInstructions),
+        p,
+        t,
+    ));
+
+    // 9. How other Bots see it
+    root = root.child(section_heading(BOT_ADVANCED_HEADINGS[8]));
+    root = root.child(
+        text("A few words under its name. Other Bots read it to know what it helps with.")
+            .font(t.small)
+            .color(p.text2)
+            .wrap(),
+    );
     root = root.child(match edits {
         Some((edits, access)) => {
             let cb_subtitle = on_action.clone();
@@ -448,9 +482,6 @@ fn bot_advanced_view_impl<S: 'static>(
             .label("Subtitle")
             .child(text(state.display_description().to_owned()).font(t.regular).color(p.text)),
     });
-
-    // 9. How other Bots see it
-    root = root.child(section_heading(BOT_ADVANCED_HEADINGS[8]));
     let cb_look = on_action.clone();
     root = root.child(
         Button::new("ba-default-look", "Default look")
@@ -462,16 +493,7 @@ fn bot_advanced_view_impl<S: 'static>(
 
     // 10. Tools
     root = root.child(section_heading(BOT_ADVANCED_HEADINGS[9]));
-    for tool in &state.draft.disabled_tools {
-        let t_name = tool.clone();
-        let cb_en = on_action.clone();
-        root = root.child(
-            Button::new(format!("ba-enable-{tool}"), format!("Turn on {tool}"))
-                .size(Size::Small)
-                .on_press(move |s: &mut S, _tx| cb_en(s, BotAdvancedAction::EnableTool(t_name.clone())))
-                .build(p, t),
-        );
-    }
+    root = root.children(bot_tools_rows(&state.tools, &state.platform, state.saving, &on_action, p, t));
 
     if !state.global_schedules_enabled {
         let cb_schedules = on_action.clone();

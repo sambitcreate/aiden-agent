@@ -99,7 +99,7 @@ pub trait BackgroundBridgeRuntime: Send + Sync {
         None
     }
     /// TS `getAcceptanceSpecForRun(runId, scope)`: `(policyDigest, spec)`.
-    fn acceptance_spec_for_run(&self, _run_id: &str, _scope: &BackgroundRunScope) -> Option<(String, Value)> {
+    fn acceptance_spec_for_run(&self, _run_id: &str, _scope: &BackgroundRunScope) -> Option<(String, Option<Value>)> {
         None
     }
 }
@@ -628,7 +628,7 @@ impl SubagentBackgroundBridge {
                 return Err(format!("Cannot {verb} an acceptance-gated helper while acceptance gates are disabled."));
             }
             match management.runtime.acceptance_spec_for_run(run_id, scope) {
-                Some((policy_digest, spec)) if &policy_digest == digest => acceptance = Some(spec),
+                Some((policy_digest, spec)) if &policy_digest == digest => acceptance = spec,
                 _ => {
                     return Err(format!(
                         "Cannot {verb} this helper because its original acceptance gate specification is no longer available in memory (for example, after restart). Launch a new subagent with the gate instead."
@@ -860,13 +860,7 @@ impl DefaultBackgroundTaskLauncher {
             } else {
                 None
             };
-            let effective_workspace = match &allocated {
-                Some(a) => LiveSubagentWorkspace {
-                    folder_path: Some(a.worktree_root.to_string_lossy().into_owned()),
-                    ..live.clone()
-                },
-                None => live.clone(),
-            };
+            let effective_workspace = live.effective(allocated.as_ref());
             let effective_root = effective_workspace.folder_path.clone().unwrap_or_default();
             let exact_requested = aiden_subagents::request_capabilities_v2::resolve_requested_subagent_capabilities_v2(
                 &effective_requested,

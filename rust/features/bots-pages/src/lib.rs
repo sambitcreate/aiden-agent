@@ -32,6 +32,7 @@ pub mod activity_log;
 pub mod activity_recap;
 pub mod activity_steps;
 pub mod advanced;
+pub mod advanced_tools;
 pub mod approvals;
 pub mod browser_tab;
 pub mod chat_header;

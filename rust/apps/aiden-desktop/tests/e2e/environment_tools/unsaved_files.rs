@@ -14,6 +14,7 @@ use aiden_ui::Pal;
 use aiden_ui::pal::Tone;
 
 use super::files::{WORKSPACE, editor_text, folder, launch, open, open_files, select};
+use crate::managed_worktree::setup_hooks::{git, launch_with_repository, save_setup_hook, worktree_on};
 use crate::remote_schedules::{get, launch_and_pair, mutate, text};
 
 const HELD: &str = "Save or discard the open file's edits first";
@@ -330,4 +331,34 @@ fn a_click_on_the_floating_panel_does_not_reach_the_chat_under_it() {
 
 fn in_composer(app: &AppHarness) -> bool {
     app.h.focused().is_some_and(|key| key.ends_with(aiden_feature_composer::COMPOSER_INPUT_KEY))
+}
+
+/// A new worktree opens once the person's setup hooks are done. The open file takes no edit until
+/// then, so there is none that opening the worktree could take along.
+#[test]
+fn a_file_takes_no_edit_while_a_new_worktree_is_set_up() {
+    let mut app = launch_with_repository("ask");
+    app.resize((1600.0, 900.0));
+    std::fs::write(app.workspace_dir().join("notes.md"), "first\n").expect("notes");
+    git(app.workspace_dir(), &["add", "."]);
+    git(app.workspace_dir(), &["commit", "-q", "-m", "Notes"]);
+    open_files(&mut app);
+    open(&mut app, "notes.md");
+    let go = app.root().join("go");
+    save_setup_hook(&app, &format!("while [ ! -e '{}' ]; do sleep 0.05; done", go.display()), false);
+
+    app.h.update(|s, _| {
+        s.create_worktree_from_branch("feature/later", |_| ());
+        s.sync();
+    });
+    app.pump();
+    app.fill(FILE_EDITOR_KEY, "edited\n");
+    assert!(app.state().environment_ui.git_busy, "the hook still ran while the person typed");
+    assert_eq!(editor_text(&app), "first\n");
+    assert!(!app.state().environment_ui.file_dirty);
+    std::fs::write(&go, "").expect("let the hook end");
+    app.wait_until("the worktree opens", |a| {
+        let id = worktree_on(a, "feature/later").map(|(id, _)| id);
+        id.is_some() && a.state().composer_snap.active_workspace_id == id
+    });
 }

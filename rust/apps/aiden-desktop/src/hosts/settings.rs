@@ -1474,8 +1474,10 @@ impl SettingsHost for App {
     }
 
     fn set_subagent_watchdog(&mut self, payload: Option<Value>) -> Result<(), String> {
-        aiden_subagent_tools::watchdog::core::parse_subagent_watchdog_settings_strict(payload.as_ref())?;
-        self.save_helper_settings(HelperSettings::Watchdog, payload)
+        // What the parser keeps is saved: a choice that says only what holds anyway leaves nothing behind.
+        let chosen = aiden_subagent_tools::watchdog::core::parse_subagent_watchdog_settings_strict(payload.as_ref())?;
+        let chosen = chosen.as_ref().map(aiden_json::to_value).transpose().map_err(|error| error.to_string())?;
+        self.save_helper_settings(HelperSettings::Watchdog, chosen)
     }
 
     fn subagent_watchdog_guidance_list(&self) -> aiden_feature_settings::subagents::WatchdogGuidanceListView {

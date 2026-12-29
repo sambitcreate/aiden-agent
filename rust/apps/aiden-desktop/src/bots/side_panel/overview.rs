@@ -180,7 +180,10 @@ fn act(app: &mut App, action: BotOverviewAction) {
         BotOverviewAction::OpenBrowser => super::open(app, "browser"),
         BotOverviewAction::OpenMemory => super::open(app, "memory"),
         BotOverviewAction::OpenOpenWork => super::open(app, "open_work"),
-        BotOverviewAction::OpenInstructions => ui::open_bot_settings_panel(app),
+        BotOverviewAction::OpenInstructions => {
+            ui::open_bot_settings_panel(app);
+            super::super::instructions::open(app);
+        }
         BotOverviewAction::RetryActivity => ui::handle_bot_pane_action(app, BotChatPaneAction::Reload),
         BotOverviewAction::ShowAllActivity(all) => app.bots_ui.side_panel.overview.show_all = all,
     }

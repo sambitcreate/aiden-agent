@@ -10,6 +10,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use aiden_subagents::eligibility::{can_dispatch_subagent_model, is_acp_harness_provider};
+use aiden_subagents::model_selection::{SubagentResponseModelVerification, verify_subagent_response_model};
 use aiden_subagents::wire::SubagentWorktreeSummary;
 use tokio::sync::Mutex as AsyncMutex;
 use tokio_util::sync::CancellationToken;
@@ -42,6 +43,8 @@ pub struct WatchdogModelResponse {
     pub stop_reason: String,
     pub text: String,
     pub had_tool_calls: bool,
+    /// The whole answer, for the chat's spending and Usage.
+    pub message: Option<Arc<aiden_pi_ai::AssistantMessage>>,
 }
 
 pub type WatchdogModelCaller = Arc<
@@ -56,6 +59,20 @@ pub type WatchdogModelCaller = Arc<
 pub type CheckSpendingRefusalFn =
     Arc<dyn Fn() -> Pin<Box<dyn Future<Output = Result<Option<String>, String>> + Send>> + Send + Sync>;
 pub type RecordUsageFn = Arc<dyn Fn(WatchdogModelResponse) -> Pin<Box<dyn Future<Output = ()> + Send>> + Send + Sync>;
+
+/// Why a review gave no verdict (the `code` of `logWatchdogFailure`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WatchdogFailureCode {
+    ProviderFailure,
+    Runtime,
+    InvalidMessage,
+}
+
+/// `logWatchdogFailure`, with its `detail`.
+pub type LogWatchdogFailureFn = Arc<dyn Fn(WatchdogFailureCode, &str) + Send + Sync>;
+
+/// What a [`WatchdogModelCaller`] says when the provider ended without an answer.
+pub const NO_WATCHDOG_MESSAGE: &str = "Watchdog did not return an assistant message.";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SubagentWatchdogCallOutcome {
@@ -81,34 +98,24 @@ pub struct RunSubagentWatchdogCallInput {
     pub check_spending_refusal: Option<CheckSpendingRefusalFn>,
     pub record_usage: Option<RecordUsageFn>,
     pub record_spending: Option<RecordUsageFn>,
+    pub log_failure: Option<LogWatchdogFailureFn>,
     pub caller: WatchdogModelCaller,
     pub signal: Option<CancellationToken>,
     pub timeout_ms: Option<u64>,
 }
 
-fn verify_model_matches(
-    expected_model_id: &str,
-    observed_model: Option<&str>,
-    aliases: &HashMap<String, Vec<String>>,
-) -> Result<(), String> {
-    let Some(obs) = observed_model.filter(|s| !s.is_empty()) else {
-        return Err("Watchdog response omitted observed model id.".to_owned());
-    };
-    if obs == expected_model_id {
-        return Ok(());
-    }
-    if aliases.get(expected_model_id).is_some_and(|list| list.iter().any(|a| a == obs)) {
-        return Ok(());
-    }
-    Err(format!("Watchdog observed model {obs:?} did not match expected {expected_model_id:?}."))
-}
-
 /// `runSubagentWatchdogCall`.
 pub async fn run_subagent_watchdog_call(input: RunSubagentWatchdogCallInput) -> SubagentWatchdogCallOutcome {
+    let log = input.log_failure.clone();
+    let unavailable = |code: WatchdogFailureCode, detail: Option<&str>, reason: String| {
+        if let Some(log) = &log {
+            log(code, detail.unwrap_or(&reason));
+        }
+        SubagentWatchdogCallOutcome::Unavailable { reason }
+    };
     if !can_dispatch_subagent_model(&input.provider_id) || is_acp_harness_provider(&input.provider_id) {
-        return SubagentWatchdogCallOutcome::Unavailable {
-            reason: "Watchdog requires a non-ACP model provider.".to_owned(),
-        };
+        let reason = "Watchdog requires a non-ACP model provider.".to_owned();
+        return unavailable(WatchdogFailureCode::Runtime, None, reason);
     }
     if input.signal.as_ref().is_some_and(CancellationToken::is_cancelled) {
         return SubagentWatchdogCallOutcome::Unavailable { reason: "Watchdog review cancelled.".to_owned() };
@@ -116,14 +123,18 @@ pub async fn run_subagent_watchdog_call(input: RunSubagentWatchdogCallInput) -> 
     if let Some(ref check_spend) = input.check_spending_refusal {
         match check_spend().await {
             Ok(Some(_)) => {
-                return SubagentWatchdogCallOutcome::Unavailable {
-                    reason: "Watchdog skipped because the chat spending limit was reached.".to_owned(),
-                };
+                return unavailable(
+                    WatchdogFailureCode::Runtime,
+                    Some("spending limit reached before watchdog dispatch"),
+                    "Watchdog skipped because the chat spending limit was reached.".to_owned(),
+                );
             }
             Err(_) => {
-                return SubagentWatchdogCallOutcome::Unavailable {
-                    reason: "Watchdog skipped because the spending check failed.".to_owned(),
-                };
+                return unavailable(
+                    WatchdogFailureCode::Runtime,
+                    Some("spending check failed before watchdog dispatch"),
+                    "Watchdog skipped because the spending check failed.".to_owned(),
+                );
             }
             Ok(None) => {}
         }
@@ -165,31 +176,38 @@ pub async fn run_subagent_watchdog_call(input: RunSubagentWatchdogCallInput) -> 
     let resp = tokio::select! {
         res = &mut fut => match res {
             Ok(r) => r,
-            Err(e) => return SubagentWatchdogCallOutcome::Unavailable { reason: e },
+            Err(e) => {
+                let code = if e == NO_WATCHDOG_MESSAGE {
+                    WatchdogFailureCode::InvalidMessage
+                } else {
+                    WatchdogFailureCode::ProviderFailure
+                };
+                return unavailable(code, None, e);
+            }
         },
         () = &mut sleep => {
             call_token.cancel();
-            return SubagentWatchdogCallOutcome::Unavailable {
-                reason: "Watchdog review timed out.".to_owned(),
-            };
+            return unavailable(WatchdogFailureCode::ProviderFailure, None, "Watchdog review timed out.".to_owned());
         }
         () = call_token.cancelled() => {
-            return SubagentWatchdogCallOutcome::Unavailable {
-                reason: "Watchdog review cancelled.".to_owned(),
-            };
+            return unavailable(WatchdogFailureCode::ProviderFailure, None, "Subagent watchdog cancelled.".to_owned());
         }
     };
 
     if resp.stop_reason == "aborted" || resp.stop_reason == "error" {
-        return SubagentWatchdogCallOutcome::Unavailable {
-            reason: "Watchdog provider call ended with an error.".to_owned(),
-        };
+        let reason = "Watchdog provider call ended with an error.".to_owned();
+        return unavailable(WatchdogFailureCode::ProviderFailure, None, reason);
     }
 
     if input.verify_response_model
-        && let Err(reason) = verify_model_matches(&input.model_id, resp.observed_model.as_deref(), &input.model_aliases)
+        && let SubagentResponseModelVerification::Failed { message, .. } = verify_subagent_response_model(
+            &input.provider_id,
+            &input.model_id,
+            resp.observed_model.as_deref(),
+            Some(&input.model_aliases),
+        )
     {
-        return SubagentWatchdogCallOutcome::Unavailable { reason };
+        return unavailable(WatchdogFailureCode::InvalidMessage, None, message);
     }
 
     if let Some(ref rec) = input.record_spending {
@@ -201,7 +219,7 @@ pub async fn run_subagent_watchdog_call(input: RunSubagentWatchdogCallInput) -> 
 
     match parse_subagent_watchdog_verdict(&resp.text, resp.had_tool_calls) {
         Ok(verdict) => SubagentWatchdogCallOutcome::Ok { verdict },
-        Err(reason) => SubagentWatchdogCallOutcome::Unavailable { reason },
+        Err(reason) => unavailable(WatchdogFailureCode::InvalidMessage, None, reason),
     }
 }
 

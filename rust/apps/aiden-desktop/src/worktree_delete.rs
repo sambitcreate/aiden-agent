@@ -13,7 +13,6 @@
 //! machine performs every deletion. It runs off the window ([`service`]).
 
 use std::collections::BTreeSet;
-use std::path::Path;
 use std::sync::Arc;
 
 use aiden_approvals::approval_rules::ApprovalRuleOwner;
@@ -35,11 +34,13 @@ use aiden_worktrees::{GitDeleteWorktreeResult, ManagedWorktreeRecord, ServiceRes
 use rune::{El, Tx};
 
 mod service;
+pub mod setup;
 
 pub use service::ManagedWorktrees;
 pub(crate) use service::WINDOW_UNAVAILABLE;
 
-use crate::app::App;
+use crate::app::{App, UiSender};
+use crate::app_proposals::Window;
 use crate::workspace_host::DesktopWorkspaceHost;
 
 /// The confirmation's key (`AlertDialog`).
@@ -257,31 +258,29 @@ pub(crate) fn record_root_source(stores: &PortableConfigStores, source_workspace
 }
 
 /// `workspaceWorktreeApplicationService.remove(..., { force: false })` for a worktree its chat never
-/// moved into: it and its workspace go, and a worktree that gained changes stays where it is.
-pub(crate) fn discard_unused_worktree(
-    stores: &PortableConfigStores,
-    git: &GitService,
-    workspace_id: &str,
-) -> Result<(), String> {
-    let workspace = stores.get_workspace(workspace_id).map_err(|error| error.to_string())?;
-    let Some(managed) = workspace.as_ref().and_then(|workspace| workspace.get("managedWorktree")) else {
-        return Ok(());
-    };
-    let field = |key: &str| managed.get(key).and_then(Value::as_str).unwrap_or_default().to_owned();
-    let (repository, worktree) = (field("repositoryPath"), field("worktreePath"));
-    let removed = git
-        .run(Path::new(&repository), &["worktree", "remove", "--", &worktree], &Default::default())
-        .map_err(|error| error.message)?;
-    if removed.exit_code != 0 {
-        return Err("The unused worktree has changes, so Aiden left it in place.".to_owned());
+/// moved into (`child-chats-main.ts:97-101`, `aiden-remote-service-main.ts:758-763`): the same
+/// deletion as the person's, so whatever still works there is stopped first. Never call it from the
+/// window's own thread.
+pub(crate) fn discard_unused_worktree(ui: &UiSender, workspace_id: &str) -> Result<(), String> {
+    let worktrees = Window::new(ui.clone()).call(|s| Ok(ManagedWorktrees::of(s)))?;
+    worktrees.remove(None, workspace_id, None).map(drop).map_err(|error| error.message)
+}
+
+/// What goes with a deleted worktree's record: its artifacts, its rules, its design canvas and its
+/// pages. The worktree is gone by now, so none of it is reported as a failed deletion.
+fn forget_removed_worktree(host: &DesktopWorkspaceHost, workspace_id: &str, folder: Option<&str>) {
+    crate::artifacts_ui::remove_workspace_artifacts(host.user_data(), workspace_id);
+    forget_worktree_rules(host, workspace_id);
+    if let Err(error) = host.remove_design_canvas(workspace_id, folder) {
+        eprintln!("aiden: design: Could not remove the deleted worktree's design canvas: {error}");
     }
-    stores.remove_workspace(workspace_id).map_err(|error| error.to_string())?;
-    // `removeWorkspace`: the workspace's saved artifacts and rules go with its record.
-    if let Some(user_data) = stores.local.path().ok().and_then(|path| path.parent().map(Path::to_path_buf)) {
-        crate::artifacts_ui::remove_workspace_artifacts(&user_data, workspace_id);
-    }
-    forget_saved_worktree_rules(stores, workspace_id);
-    Ok(())
+    host.close_browser(workspace_id);
+}
+
+/// The folder a saved workspace names.
+fn folder_of(host: &DesktopWorkspaceHost, workspace_id: &str) -> Option<String> {
+    let workspace = host.get_workspace(workspace_id).ok().flatten()?;
+    workspace.get("folderPath").and_then(Value::as_str).map(str::to_owned)
 }
 
 fn record_of(s: &App, workspace_id: &str) -> Option<Value> {
@@ -324,6 +323,28 @@ fn delete_with_git(
     )
     .map(|result| GitDeleteWorktreeResult { branch_deleted: result.branch_deleted })
     .map_err(delete_error)
+}
+
+impl App {
+    /// Closes what the window itself shows of a workspace whose access or record is changing: its
+    /// terminals, its Git watch, and its pages once the browser closed them.
+    pub(crate) fn close_workspace_panes(&mut self, workspace_id: &str) {
+        self.terminal.close_workspace(workspace_id);
+        self.close_git_watch(workspace_id);
+        if self.active_browser_workspace_id() == workspace_id {
+            let state = self.services.browser.get_state(workspace_id);
+            self.browser_hide_native_pages();
+            self.accept_browser_snapshot(state);
+        }
+        self.sync();
+    }
+
+    /// `workspaceGitWatcher.close(workspaceId)`.
+    pub(crate) fn close_git_watch(&mut self, workspace_id: &str) {
+        if self.git_watch.watching() == Some(workspace_id) {
+            self.git_watch.clear();
+        }
+    }
 }
 
 /// The launch reconciliation's host steps (`main/index.ts`).
@@ -370,10 +391,10 @@ impl ManagedWorktreeDeletionRecovery for Recovery<'_> {
         delete_with_git(&self.git, &managed, None).map(|_| ()).map_err(|error| error.message)
     }
     fn remove_workspace_record(&mut self, workspace_id: &str) -> Result<(), String> {
-        self.app.services.stores.remove_workspace(workspace_id).map_err(|error| error.to_string())?;
-        // `removeWorkspaceRecord`: artifacts first after the record, so nothing is left behind.
-        crate::artifacts_ui::remove_workspace_artifacts(&self.app.paths.user_data, workspace_id);
-        forget_worktree_rules(&self.app.workspace_changes.host, workspace_id);
+        let host = &self.app.workspace_changes.host;
+        let folder = folder_of(host, workspace_id);
+        host.remove_workspace(workspace_id)?;
+        forget_removed_worktree(host, workspace_id, folder.as_deref());
         Ok(())
     }
     fn finalize_deletion(&mut self, workspace: &RecoveryWorkspace) -> Result<(), String> {
