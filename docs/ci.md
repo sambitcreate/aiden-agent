@@ -166,8 +166,9 @@ release. Runner capacity can still cause queueing.
   alongside the root lockfile in `actions/setup-node`, rotated `docker buildx`
   BuildKit caches for `apt-get` and `/root/.npm` mounts in `cli-linux`, SwiftPM
   `AidenOnTheGoSourcePackages` checkouts in `ios`, `ios-27` (`.github/workflows/ios-xcode27-nightly.yml`),
-  and both TestFlight workflows (`DerivedData` stays uncached), and Android 36 SDK platform,
-  build-tools, emulator, and x86_64 system-image directories in `android`. Sharded
+  and both TestFlight workflows (`DerivedData` stays uncached), Android 36 SDK platform and
+  build-tools in `android-verify`, and Android 36 SDK platform, build-tools,
+  emulator, and x86_64 system-image directories in `android-ui`. Sharded
   E2E jobs in `ci.yml` (`e2e` and `linux-e2e`) use restore-only
   `actions/cache/restore` steps for the Electron binary because upstream `build`
   and `linux-build` already populate that exact key in the same workflow run,
@@ -342,10 +343,23 @@ Accessibility` in `assistant-scheduled-profile.spec.ts`) that the PR
   `darwin`, add it to `macos` (or `hostOnly` if it requires host permissions) in
   `scripts/ci-e2e-spec-map.json`; `npm run test:ci-policy` fails if any
   `darwin`-divergent spec in `tests/e2e/` is missing from both lists.
-- Linux runs the same Electron shards on four Ubuntu runners in `linux-e2e`,
-  beside the packaging job rather than after it. Any `desktop` or `linux` change
+- Linux runs the selected Electron specs across dynamically sized Ubuntu shards
+  in `linux-e2e` (`1..8` runners from `needs.changes.outputs.linux-e2e-shards`,
+  targeting `550s` net per shard using recorded Linux timings so scoped PRs run
+  on 1–3 runners while full PRs and `main` fan out up to 8 shards), beside the
+  packaging job rather than after it. Both full and scoped `linux-e2e` runs
+  execute the exact hosted runnable spec list and snapshotted Linux weights
+  recorded in `ci-test-selection.json` (`selection.linuxE2E`), failing closed if
+  a runner's resolved spec list or weights ever diverge from the `changes` plan.
+  `jobs.changes` uses a blobless full-history
+  checkout (`fetch-depth: 0` with `filter: blob:none`) to speed up diff routing
+  and shard planning, and each `linux-e2e` shard installs only its runtime X11 /
+  keyring dependencies (`xvfb`, `gnome-keyring`, `dbus-x11`) with slim APT index
+  flags and downloads `linux-desktop-build.tar` in `background: true` steps
+  overlapped with `actions/cache` and `npm ci` before an unconditional `wait:`
+  barrier. Any `desktop` or `linux` change
   selects `linux-build` and `linux-e2e`, so a renderer-only PR builds once on
-  `ubuntu-24.04` and runs its E2E specs across the four shards without waiting
+  `ubuntu-24.04` and runs its E2E specs across its planned shards without waiting
   on the macOS queue. `jobs.linux` uses `if: ${{ !failure() && !cancelled() }}`
   so its matrix still expands when `linux-build` skips on non-desktop PRs, and
   the required `Linux x64` and `Linux arm64` checks (`linux-required`) fail
@@ -367,24 +381,34 @@ Accessibility` in `assistant-scheduled-profile.spec.ts`) that the PR
   check as a real regression unless the log shows a mirror or keyring failure.
   `scripts/linux-hyprland-smoke.sh` (headless Hyprland, PipeWire, portal, and
   keyring) is a manual Arch/Omarchy VM check; no workflow runs it.
-- Android retains unit tests, lint, test compilation and emulator coverage, with
-  Gradle's build cache and an Android 36 SDK/system-image `actions/cache` step
-  enabled and APK publication only on main. **Verify Android** runs
-  `:app:testDebugUnitTest`, `:app:lintDebug`, and
-  `:app:compileDebugAndroidTestKotlin`; **Verify Android release** runs
-  `:app:lintRelease` and `:app:assembleRelease` so both variants are proven
-  before the debug APK steps. `android/app/build.gradle.kts` enforces Kotlin
-  `allWarningsAsErrors` through the `aidenAllWarningsAsErrors` Gradle property,
-  which defaults to `true` in CI and release (`-PaidenAllWarningsAsErrors=false`
-  is an explicit temporary bypass), and sets lint `abortOnError = true`,
-  `warningsAsErrors = true`, and `checkDependencies = true`. Only
-  environment-dependent SDK and remote dependency version checks
-  (`AndroidGradlePluginVersion`, `GradleDependency`, `NewerVersionAvailable`,
-  and `OldTargetApi`) remain informational for offline and runner-image
-  determinism; `npm run test:ci-policy` pins that exact informational set, the
-  property default, both CI lint variants, and rejects lint baselines,
-  `disable`, and `lintConfig` overrides. Hosted iOS compilation is not
-  physical-device XCTest acceptance.
+- Android splits validation into two parallel required jobs gated by
+  `needs.changes.outputs.android == 'true'` so Gradle builds/lint and KVM
+  emulator tests overlap instead of running serially:
+  - **`android-verify`** (`ubuntu-24.04`) caches only Android 36 SDK platform
+    and build-tools plus Gradle's build cache, runs **Verify Android**
+    (`:app:testDebugUnitTest`, `:app:lintDebug`, and
+    `:app:compileDebugAndroidTestKotlin`) and **Verify Android release**
+    (`:app:lintRelease` and `:app:assembleRelease`) on every Android change, and
+    assembles, checksums, attests, and uploads the installable debug APK only on
+    `main`.
+  - **`android-ui`** (`ubuntu-24.04`, 3 parallel KVM emulator shards
+    `shard: [0, 1, 2]`) caches the Android 36 SDK, emulator, and x86_64 system
+    image, overlaps `/dev/kvm` setup with cache restoration, and runs
+    `:app:connectedDebugAndroidTest` with
+    `-Pandroid.testInstrumentationRunnerArguments.numShards=3` and
+    `-Pandroid.testInstrumentationRunnerArguments.shardIndex=${{ matrix.shard }}`
+    under `contents: read` permissions.
+    `android/app/build.gradle.kts` enforces Kotlin `allWarningsAsErrors` through
+    the `aidenAllWarningsAsErrors` Gradle property, which defaults to `true` in CI
+    and release (`-PaidenAllWarningsAsErrors=false` is an explicit temporary
+    bypass), and sets lint `abortOnError = true`, `warningsAsErrors = true`, and
+    `checkDependencies = true`. Only environment-dependent SDK and remote
+    dependency version checks (`AndroidGradlePluginVersion`, `GradleDependency`,
+    `NewerVersionAvailable`, and `OldTargetApi`) remain informational for offline
+    and runner-image determinism; `npm run test:ci-policy` pins that exact
+    informational set, the property default, both CI lint variants, sharded UI
+    runner arguments, and rejects lint baselines, `disable`, and `lintConfig`
+    overrides. Hosted iOS compilation is not physical-device XCTest acceptance.
 
 On pull requests only, unit lanes run the registry files whose import graph
 reaches a changed path. A quoted path to a source file (`new URL("./x.tsx",

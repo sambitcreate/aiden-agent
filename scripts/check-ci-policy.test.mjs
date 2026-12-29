@@ -212,9 +212,16 @@ test("CI assigns platform work conservatively and exposes one complete required 
     );
   }
   assert.equal(jobs.changes.steps[0].with["fetch-depth"], 0);
+  assert.equal(jobs.changes.steps[0].with.filter, "blob:none");
   assert.deepEqual(
     Object.keys(jobs.changes.outputs).toSorted(),
-    [...AREA_NAMES, ...PLAN_DECISIONS, "mac-e2e-shards", "selection-artifact"].toSorted(),
+    [
+      ...AREA_NAMES,
+      ...PLAN_DECISIONS,
+      "linux-e2e-shards",
+      "mac-e2e-shards",
+      "selection-artifact",
+    ].toSorted(),
   );
   assert.equal(
     jobs.changes.outputs["selection-artifact"],
@@ -224,6 +231,10 @@ test("CI assigns platform work conservatively and exposes one complete required 
   assert.equal(
     jobs.changes.outputs["mac-e2e-shards"],
     "${{ steps.selection.outputs.mac_e2e_shards }}",
+  );
+  assert.equal(
+    jobs.changes.outputs["linux-e2e-shards"],
+    "${{ steps.selection.outputs.linux_e2e_shards }}",
   );
   // Linux packaging still follows its own area, but the branch ruleset
   // requires its per-arch checks. A skipped matrix job reports under the
@@ -300,24 +311,24 @@ function assertTopLevelReadOnlyPermissions(workflow, label) {
 
 function assertAndroidProvenance(workflow) {
   assertTopLevelReadOnlyPermissions(workflow, "ci.yml");
-  const androidJob = workflowJob(workflow, "android");
+  const androidVerifyJob = workflowJob(workflow, "android-verify");
   assertJobPermissions(
-    androidJob,
+    androidVerifyJob,
     ["attestations: write", "contents: read", "id-token: write"],
-    "Android job",
+    "Android verify job",
   );
 
-  const sdkSetup = workflowStep(androidJob, "Set up Android SDK tools");
+  const sdkSetup = workflowStep(androidVerifyJob, "Set up Android SDK tools");
   assert.match(sdkSetup, /^ {10}packages: platform-tools$/mu);
 
   const mainPushOnly =
     /^ {8}if: \$\{\{ github\.event_name == 'push' && github\.ref == 'refs\/heads\/main' \}\}$/mu;
-  assert.doesNotMatch(workflowStep(androidJob, "Verify Android"), /:app:assembleDebug/u);
+  assert.doesNotMatch(workflowStep(androidVerifyJob, "Verify Android"), /:app:assembleDebug/u);
 
-  const assembly = workflowStep(androidJob, "Assemble installable debug APK");
+  const assembly = workflowStep(androidVerifyJob, "Assemble installable debug APK");
   assert.match(assembly, mainPushOnly);
   assert.match(assembly, /:app:assembleDebug/u);
-  const checksum = workflowStep(androidJob, "Record APK checksum");
+  const checksum = workflowStep(androidVerifyJob, "Record APK checksum");
   assert.match(checksum, mainPushOnly);
   assert.match(
     checksum,
@@ -329,13 +340,13 @@ function assertAndroidProvenance(workflow) {
     "android/app/build/outputs/apk/debug/app-debug.apk.sha256",
   ];
   const attestName = "Attest installable debug APK and checksum";
-  const attestation = workflowStep(androidJob, attestName);
+  const attestation = workflowStep(androidVerifyJob, attestName);
   assertPinnedAttestationStep(attestation, {
     expectedCondition: mainPushOnly,
     expectedSubjects,
   });
 
-  const upload = workflowStep(androidJob, "Upload installable debug APK");
+  const upload = workflowStep(androidVerifyJob, "Upload installable debug APK");
   assert.match(upload, mainPushOnly);
   assert.match(
     upload,
@@ -355,20 +366,41 @@ function assertAndroidProvenance(workflow) {
   const orderedSteps = [
     "Verify Android",
     "Verify Android release",
-    "Run Android Compose UI tests",
     "Assemble installable debug APK",
     "Record APK checksum",
     attestName,
     "Upload installable debug APK",
   ];
   for (let index = 1; index < orderedSteps.length; index += 1) {
-    const previous = androidJob.indexOf(`- name: ${orderedSteps[index - 1]}`);
-    const current = androidJob.indexOf(`- name: ${orderedSteps[index]}`);
+    const previous = androidVerifyJob.indexOf(`- name: ${orderedSteps[index - 1]}`);
+    const current = androidVerifyJob.indexOf(`- name: ${orderedSteps[index]}`);
     assert.ok(
       previous >= 0 && current > previous,
       `${orderedSteps[index - 1]} must precede ${orderedSteps[index]}`,
     );
   }
+
+  const androidUiJob = workflowJob(workflow, "android-ui");
+  assertJobPermissions(androidUiJob, ["contents: read"], "Android UI job");
+  const parsedUiJob = parse(workflow).jobs["android-ui"];
+  assert.deepEqual(
+    parsedUiJob?.strategy?.matrix?.shard,
+    [0, 1, 2],
+    "android-ui must run 3 parallel Compose UI shards [0, 1, 2]",
+  );
+  const uiSdkSetup = workflowStep(androidUiJob, "Set up Android SDK tools");
+  assert.match(uiSdkSetup, /^ {10}packages: platform-tools$/mu);
+  const uiStep = workflowStep(androidUiJob, "Run Android Compose UI tests");
+  assert.match(
+    uiStep,
+    /:app:connectedDebugAndroidTest\b[\s\S]*-Pandroid\.testInstrumentationRunnerArguments\.numShards=3\b/u,
+    "android-ui must pass numShards=3 to AndroidJUnitRunner",
+  );
+  assert.match(
+    uiStep,
+    /-Pandroid\.testInstrumentationRunnerArguments\.shardIndex=\$\{\{\s*matrix\.shard\s*\}\}/u,
+    "android-ui must pass matrix.shard as shardIndex to AndroidJUnitRunner",
+  );
 }
 
 test("Android keeps validation and publishes attested installable artifacts only on main", async () => {
@@ -531,7 +563,7 @@ function assertAndroidFatalWarningGates(gradleSource) {
 
 test("Android build enforces fatal Lint and Kotlin compiler warnings without a lint baseline", async () => {
   const workflow = await readFile(workflowUrl, "utf8");
-  const androidJob = workflowJob(workflow, "android");
+  const androidJob = workflowJob(workflow, "android-verify");
   const verifyStep = workflowStep(androidJob, "Verify Android");
   assert.match(verifyStep, /:app:lintDebug\b/u, "Verify Android step must run :app:lintDebug");
   const releaseStep = workflowStep(androidJob, "Verify Android release");
@@ -732,7 +764,7 @@ test("Android Kotlin allWarningsAsErrors property defaults to true and accepts e
 
 test("Android APK checksum manifest matches the extracted upload-artifact layout", async () => {
   const workflow = parse(await readFile(workflowUrl, "utf8"));
-  const androidJob = workflow.jobs.android;
+  const androidJob = workflow.jobs["android-verify"];
   const checksumStep = androidJob.steps.find((step) => step.name === "Record APK checksum");
   const uploadStep = androidJob.steps.find((step) => step.name === "Upload installable debug APK");
   assert.ok(checksumStep?.run, "Record APK checksum step must define a shell command");
@@ -1274,7 +1306,7 @@ test("Linux pull-request builds and E2E never grant privileges to checkout conte
   // Dumpable namespace-sandboxed renderers must not stall on apport core dumps.
   const commands = e2e.replace(/^\s*#.*$/gmu, "");
   const e2eRun = commands.indexOf(
-    "xvfb-run --auto-servernum node scripts/ci-e2e-shards.mjs ${{ matrix.shard }}/4",
+    "xvfb-run --auto-servernum node scripts/ci-e2e-shards.mjs ${{ matrix.shard }}/${{ strategy.job-total }}",
   );
   assert.ok(e2eRun >= 0);
   assert.ok(commands.indexOf("sudo sysctl -w kernel.core_pattern=core") >= 0);
@@ -2164,7 +2196,7 @@ test("every workflow upload is immutable and attempt-scoped across reruns and co
     readFile(serverBundleWorkflowUrl, "utf8"),
   ]);
   const ciJobs = parse(ciRaw).jobs;
-  const androidUpload = ciJobs.android.steps.find(
+  const androidUpload = ciJobs["android-verify"].steps.find(
     (step) => step.name === "Upload installable debug APK",
   );
   assert.equal(
@@ -3207,16 +3239,30 @@ test("provenance policy rejects bypasses, incomplete subjects, ordering regressi
         source.replace("permissions:\n  contents: read", "permissions:\n  contents: write"),
     ],
     [
-      "android job contents: write",
+      "android-verify job contents: write",
       (source) =>
-        mutateJob(source, "android", (job) =>
+        mutateJob(source, "android-verify", (job) =>
           job.replace("      contents: read", "      contents: write"),
+        ),
+    ],
+    [
+      "android-ui job contents: write",
+      (source) =>
+        mutateJob(source, "android-ui", (job) =>
+          job.replace("      contents: read", "      contents: write"),
+        ),
+    ],
+    [
+      "android-ui missing numShards argument",
+      (source) =>
+        mutateJob(source, "android-ui", (job) =>
+          job.replace(" -Pandroid.testInstrumentationRunnerArguments.numShards=3", ""),
         ),
     ],
     [
       "android PR attestation leak",
       (source) =>
-        mutateJob(source, "android", (job) => {
+        mutateJob(source, "android-verify", (job) => {
           const step = workflowStep(job, "Attest installable debug APK and checksum");
           return job.replace(
             step,
@@ -3230,7 +3276,7 @@ test("provenance policy rejects bypasses, incomplete subjects, ordering regressi
     [
       "android missing main-ref guard",
       (source) =>
-        mutateJob(source, "android", (job) => {
+        mutateJob(source, "android-verify", (job) => {
           const step = workflowStep(job, "Attest installable debug APK and checksum");
           return job.replace(
             step,
@@ -3244,7 +3290,7 @@ test("provenance policy rejects bypasses, incomplete subjects, ordering regressi
     [
       "android checksum records nested build path instead of basename",
       (source) =>
-        mutateJob(source, "android", (job) =>
+        mutateJob(source, "android-verify", (job) =>
           job.replace(
             "(cd app/build/outputs/apk/debug && sha256sum -- app-debug.apk > app-debug.apk.sha256)",
             "sha256sum app/build/outputs/apk/debug/app-debug.apk > app/build/outputs/apk/debug/app-debug.apk.sha256",
@@ -3254,21 +3300,21 @@ test("provenance policy rejects bypasses, incomplete subjects, ordering regressi
     [
       "android missing APK subject",
       (source) =>
-        mutateJob(source, "android", (job) =>
+        mutateJob(source, "android-verify", (job) =>
           job.replace("            android/app/build/outputs/apk/debug/app-debug.apk\n", ""),
         ),
     ],
     [
       "android missing checksum subject",
       (source) =>
-        mutateJob(source, "android", (job) =>
+        mutateJob(source, "android-verify", (job) =>
           job.replace("            android/app/build/outputs/apk/debug/app-debug.apk.sha256\n", ""),
         ),
     ],
     [
       "android attestation before checksum generation",
       (source) =>
-        mutateJob(source, "android", (job) => {
+        mutateJob(source, "android-verify", (job) => {
           const step = workflowStep(job, "Attest installable debug APK and checksum");
           return job
             .replace(step, "")
@@ -3770,8 +3816,45 @@ test("Linux required contexts exist for scoped PRs and fail closed", async () =>
   assert.equal(gate.if, "${{ always() && !cancelled() }}");
   assert.deepEqual(gate.strategy.matrix.arch, ["x64", "arm64"]);
   assert.deepEqual(gate.needs, ["changes", "linux-build", "linux", "linux-e2e"]);
-  assert.deepEqual(jobs["linux-e2e"].strategy.matrix.shard, [1, 2, 3, 4]);
+  assert.equal(jobs["linux-e2e"].name, "Linux E2E (${{ matrix.shard }}/${{ strategy.job-total }})");
+  assert.equal(
+    jobs["linux-e2e"].strategy.matrix.shard,
+    "${{ fromJSON(needs.changes.outputs.linux-e2e-shards) }}",
+  );
   assert.equal(jobs["linux-e2e"].strategy["fail-fast"], false);
+  for (const shardStep of jobs["linux-e2e"].steps.filter((entry) =>
+    String(entry.run ?? "").includes("scripts/ci-e2e-shards.mjs"),
+  )) {
+    assert.equal(shardStep.env?.AIDEN_E2E_RUNNER, "linux", shardStep.name);
+  }
+  const linuxDepsStep = jobs["linux-e2e"].steps.find(
+    (entry) => entry.name === "Install Linux test dependencies",
+  );
+  assert.ok(linuxDepsStep, "linux-e2e must install runtime test dependencies");
+  assert.equal(linuxDepsStep.background, true);
+  assert.match(linuxDepsStep.run, /Acquire::Languages=none/u);
+  assert.match(linuxDepsStep.run, /\bxvfb\b/u);
+  assert.match(linuxDepsStep.run, /\bgnome-keyring\b/u);
+  assert.match(linuxDepsStep.run, /\bdbus-x11\b/u);
+  assert.doesNotMatch(
+    linuxDepsStep.run,
+    /\b(?:rpm|pkg-config|libsecret-1-dev|libselinux1-dev)\b/u,
+    "linux-e2e runs prebuilt Electron and must not install build-only apt packages",
+  );
+  const linuxDownloadStep = jobs["linux-e2e"].steps.find(
+    (entry) => entry.name === "Download Linux production build",
+  );
+  assert.equal(linuxDownloadStep?.background, true);
+  const linuxWaitStep = jobs["linux-e2e"].steps.find((entry) =>
+    Object.prototype.hasOwnProperty.call(entry, "wait"),
+  );
+  assert.ok(linuxWaitStep, "linux-e2e must wait for background setup steps");
+  assert.equal(
+    linuxWaitStep.if,
+    undefined,
+    "GitHub Actions wait steps always run and must not declare an if conditional",
+  );
+  assert.deepEqual(linuxWaitStep.wait, [linuxDepsStep.id, linuxDownloadStep.id]);
   assert.notEqual(jobs.linux.name, gate.name);
   const step = gate.steps[0];
   assert.deepEqual(step.env, {
@@ -4351,11 +4434,21 @@ test("workflows pin actions to 40-char SHAs, resolve dependencies, and configure
     assert.match(String(spmCache.with.path), /AidenOnTheGoSourcePackages/u);
     assert.doesNotMatch(String(spmCache.with.path), /DerivedData/u);
   }
-  const androidCache = ciJobs.android.steps.find((step) => step.id === "android-sdk-cache");
-  assert.equal(androidCache?.uses, CACHE_ACTION);
-  assert.match(String(androidCache?.with?.path ?? ""), /platforms\/android-36/u);
+  const androidVerifyCache = ciJobs["android-verify"].steps.find(
+    (step) => step.id === "android-sdk-cache",
+  );
+  assert.equal(androidVerifyCache?.uses, CACHE_ACTION);
+  assert.match(String(androidVerifyCache?.with?.path ?? ""), /platforms\/android-36/u);
+  assert.doesNotMatch(
+    String(androidVerifyCache?.with?.path ?? ""),
+    /system-images\/android-36/u,
+    "android-verify does not run an emulator and should not cache system images",
+  );
+  const androidUiCache = ciJobs["android-ui"].steps.find((step) => step.id === "android-sdk-cache");
+  assert.equal(androidUiCache?.uses, CACHE_ACTION);
+  assert.match(String(androidUiCache?.with?.path ?? ""), /platforms\/android-36/u);
   assert.match(
-    String(androidCache?.with?.path ?? ""),
+    String(androidUiCache?.with?.path ?? ""),
     /system-images\/android-36\/google_apis\/x86_64/u,
   );
 });
@@ -4767,9 +4860,11 @@ test("CI scripts executed before npm ci run cleanly in an isolated checkout with
     assert.ok(isPlainObject(selection.unit));
     assert.ok(isPlainObject(selection.e2e));
     assert.ok(isPlainObject(selection.macE2E));
+    assert.ok(isPlainObject(selection.linuxE2E));
     const githubOutput = await readFile(githubOutputPath, "utf8");
     assert.match(githubOutput, /^desktop=(?:true|false)$/mu);
     assert.match(githubOutput, /^mac_e2e=(?:true|false)$/mu);
+    assert.match(githubOutput, /^linux_e2e_shards=\[[0-9,]+\]$/mu);
   } finally {
     spawnSync("git", ["worktree", "remove", "--force", worktreeDir], {
       cwd: PROJECT_ROOT,
