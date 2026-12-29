@@ -9,7 +9,7 @@ use aiden_rune_test::Node;
 
 #[cfg(target_os = "macos")]
 use crate::design_live_styles::helpers::{
-    on_big_stack, page_eval, page_text, poll_until, use_real_engine, wait_page_text,
+    on_big_stack, page_eval, page_is_watched, page_text, poll_until, use_real_engine, wait_page_text,
 };
 use crate::design_mode::{
     WORKSPACE_NAME, args, choose_workspace, design_canvas, frame, launched, results_text, scripted, send_first_message,
@@ -1100,6 +1100,8 @@ fn keeps_notes_and_pages() {
     let note = saved_kind(&app, "note").and_then(|f| field(&f, "id").map(str::to_owned)).expect("the note");
     assert_eq!(field_words(&app, &note).map(|words| words.0).as_deref(), Some(NOTE_TEXT));
     wait_page_text(&mut app, &hero_id, "h1", "Ship faster", 30);
+
+    page_is_watched(&mut app, "design/hero.html");
 
     // An edit on disk reaches the live page within two seconds.
     std::fs::write(&hero, styled_page("Hero", "Ship calmer", "#3b6cf6")).expect("save hero.html");
