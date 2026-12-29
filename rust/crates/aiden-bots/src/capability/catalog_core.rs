@@ -1,5 +1,6 @@
 //! Deterministic Bot capability catalog projection: `main/services/bot-capability-catalog-core.ts`.
 
+use std::cmp::Ordering;
 use std::collections::BTreeSet;
 use std::sync::LazyLock;
 
@@ -536,7 +537,7 @@ fn assert_unique(values: &[String], label: &str) -> CapResult<()> {
     Ok(())
 }
 
-fn compare_text(left: &str, right: &str) -> std::cmp::Ordering {
+fn compare_text(left: &str, right: &str) -> Ordering {
     left.cmp(right)
 }
 
@@ -732,15 +733,19 @@ fn parse_file_scopes(
             "Bot file scopes require exactly one Full Mac and one Bot folder choice.".to_owned(),
         ));
     }
+    resources.sort_by(file_scope_order);
+    Ok(resources)
+}
+
+/// The order of the Files choices, in every catalog: its revision covers the order, so a catalog that
+/// keeps a Bot's saved choices has the same revision as one that does not when nothing changed.
+pub(super) fn file_scope_order(a: &BotCatalogFileScopeResource, b: &BotCatalogFileScopeResource) -> Ordering {
     let rank = |kind: BotFileScopeKind| match kind {
         BotFileScopeKind::FullMac => 0,
         BotFileScopeKind::BotHome => 1,
         BotFileScopeKind::ApprovedLocation => 2,
     };
-    resources.sort_by(|a, b| {
-        rank(a.option.kind).cmp(&rank(b.option.kind)).then_with(|| compare_text(&a.option.id, &b.option.id))
-    });
-    Ok(resources)
+    rank(a.option.kind).cmp(&rank(b.option.kind)).then_with(|| compare_text(&a.option.id, &b.option.id))
 }
 
 fn parse_shell(value: &Value) -> CapResult<BotCatalogShellResource> {

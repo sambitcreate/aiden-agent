@@ -189,13 +189,14 @@ impl HttpClient for UreqHttp {
             }
             fetch.headers.set(name.as_str(), value.as_str());
         }
-        let response =
-            crate::rt::block_on(self.policy.call(fetch)).map_err(|error| McpOAuthFailure::network(error.message()))?;
-        let status = response.status;
-        let headers =
-            response.headers.entries().iter().map(|(name, value)| (name.to_ascii_lowercase(), value.clone())).collect();
-        let mut body =
-            crate::rt::block_on(response.read_all()).map_err(|error| McpOAuthFailure::network(error.message()))?;
+        let answered = crate::rt::block_on_alone(async {
+            let response = self.policy.call(fetch).await?;
+            let status = response.status;
+            let headers = response.headers.entries().iter();
+            let headers = headers.map(|(name, value)| (name.to_ascii_lowercase(), value.clone())).collect();
+            Ok::<_, aiden_mcp::rpc::McpError>((status, headers, response.read_all().await?))
+        });
+        let (status, headers, mut body) = answered.map_err(|error| McpOAuthFailure::network(error.message()))?;
         // The document's own cap is smaller than the policy's (64 KiB metadata documents): a
         // longer body is cut and flagged, as the transport's own reader did.
         let truncated = body.len() > request.max_bytes;

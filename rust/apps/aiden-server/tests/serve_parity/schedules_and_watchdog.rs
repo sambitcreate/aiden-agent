@@ -7,7 +7,8 @@ use std::sync::{Arc, Mutex};
 use aiden_core::EnvSnapshot;
 use aiden_server::daemon_turns::{
     GENERATION_WATCHDOG_INACTIVITY_MS, GENERATION_WATCHDOG_MAX_DURATION_MS, GenerationWatchdog, ReplyMeter,
-    ScheduledInferenceTask, WatchdogExpiry, run_scheduled_inference_with_authority,
+    ScheduledInferenceOptions, ScheduledInferenceTask, WatchdogExpiry, run_scheduled_inference_with_authority,
+    run_scheduled_inference_with_options,
 };
 use aiden_server::serve_startup::{CliScheduler, cli_hooks_root, schedule_admin_command, workspace_admin_command};
 use aiden_tools::coding::PROTECTED_AGENT_CONFIG_WRITE_MESSAGE;
@@ -263,6 +264,91 @@ async fn scheduled_inference_enforces_read_only_tools_and_rejects_revoked_author
     .unwrap_err();
     assert!(err.contains("authority revoked"), "{err}");
     assert_eq!(requests.lock().unwrap().len(), 1);
+}
+
+/// main packages/cli/src/scheduled-inference.ts:158: a chosen connector that is away ends the scheduled run
+/// with its name; the model is not asked to answer without it
+#[tokio::test]
+async fn a_scheduled_run_names_the_connector_that_is_away() {
+    let dir = temp_dir();
+    let (agent, env) = test_env(dir.path());
+    let requests = shared_log();
+    let asked = Arc::clone(&requests);
+    let server = LoopbackServer::start_sync(move |_m, _u, _h, body| {
+        asked.lock().unwrap().push(serde_json::from_str(&body).unwrap_or(Value::Null));
+        (200, "text/event-stream".into(), openai_sse_text("Scheduled result", "stop"))
+    })
+    .await;
+    write_models_json(&agent, "cli-test", "openai-completions", &format!("{}/v1", server.base_url()));
+    let away = json!([{ "id": "srv-a", "name": "Far away", "transport": "stdio", "command": "/usr/bin/false",
+        "args": [], "enabled": true }]);
+    std::fs::write(agent.join("aiden-mcp.json"), away.to_string()).unwrap();
+    let task = ScheduledInferenceTask {
+        id: "sched-away".to_owned(),
+        provider_id: "cli-test".to_owned(),
+        model: "test".to_owned(),
+        permission: Some("read-only".to_owned()),
+        prompt: "Summarize".to_owned(),
+        mcp_server_ids: vec!["srv-a".to_owned()],
+        web_search_enabled: false,
+    };
+    let refused =
+        run_scheduled_inference_with_authority(&agent, dir.path(), &task, &env, CancellationToken::new(), || Ok(()))
+            .await
+            .unwrap_err();
+    assert!(refused.contains("MCP server \"Far away\" is unavailable: "), "{refused}");
+    assert!(requests.lock().unwrap().is_empty(), "the model was not asked");
+}
+
+/// rust-only: cancelling a scheduled run ends its wait for a connector that never answers at once, and the
+/// start of the connector with it. Main passes no signal there (scheduled-inference.ts:158)
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_cancelled_scheduled_run_leaves_no_start_of_a_silent_connector_behind() {
+    let dir = temp_dir();
+    let (agent, env) = test_env(dir.path());
+    write_models_json(&agent, "cli-test", "openai-completions", "http://127.0.0.1:9/v1");
+    let started = dir.path().join("started");
+    let silent = json!([{ "id": "silent", "name": "Silent", "transport": "stdio", "command": "/bin/sh",
+        "args": ["-c", "echo $$ > \"$0.new\"; mv \"$0.new\" \"$0\"; exec sleep 60", started.to_str().unwrap()],
+        "enabled": true }]);
+    fs::write(agent.join("aiden-mcp.json"), silent.to_string()).unwrap();
+    let task = ScheduledInferenceTask {
+        id: "sched-silent".to_owned(),
+        provider_id: "cli-test".to_owned(),
+        model: "test".to_owned(),
+        permission: Some("read-only".to_owned()),
+        prompt: "Summarize".to_owned(),
+        mcp_server_ids: vec!["silent".to_owned()],
+        web_search_enabled: false,
+    };
+    // As the server does: its connections outlive the run.
+    let mcp = aiden_server::daemon_turns::shared_cli_mcp_manager(&agent, &env);
+    let options = ScheduledInferenceOptions { shared_mcp: Some(mcp), ..ScheduledInferenceOptions::default() };
+    let cancel = CancellationToken::new();
+    let run =
+        run_scheduled_inference_with_options(&agent, Some(dir.path()), &task, &env, cancel.clone(), options, || Ok(()));
+    let mut run = std::pin::pin!(run);
+    let poll = std::time::Duration::from_millis(10);
+    let start = async {
+        while !started.exists() {
+            tokio::time::sleep(poll).await;
+        }
+    };
+    tokio::select! {
+        ended = &mut run => panic!("ended before the connector started: {ended:?}"),
+        () = start => cancel.cancel(),
+    }
+    // A connector has 10 s to connect.
+    let soon = std::time::Duration::from_secs(5);
+    let ended = tokio::time::timeout(soon, run).await.expect("the run still waits");
+    assert_eq!(ended.unwrap_err(), "Scheduled inference cancelled.");
+    let pid = fs::read_to_string(&started).unwrap().trim().parse().unwrap();
+    let gone = async {
+        while aiden_server::serve_lifetime::pid_alive(pid) {
+            tokio::time::sleep(poll).await;
+        }
+    };
+    tokio::time::timeout(soon, gone).await.expect("the connector still starts");
 }
 
 /// Main #1095: with no daemon, `aiden schedule run` and a direct scheduled run both keep agent file

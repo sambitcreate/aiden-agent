@@ -104,6 +104,7 @@ impl CliBots {
         bot_id: &str,
     ) -> Result<Vec<BotToolCandidate>, String> {
         let access = self.bot_access(bot_id, None).await?;
+        self.note_left_out(access.admitted.authority()).await;
         let mut tools = Vec::new();
         for spec in &access.specs {
             let declared = tool(&spec.name, &spec.description, spec.parameters.clone());

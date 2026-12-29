@@ -236,6 +236,86 @@ fn an_assistant_project_automation_runs_with_its_folder_tools_on_its_approved_pr
     );
 }
 
+/// rust-only: a run of a routine with chosen connectors fails with the name of the one that is away,
+/// before the model is asked, and the next run has its tools as soon as it is back (`strict` in
+/// tools.ts:34 and mcp-tool-discovery-core.ts:155)
+#[test]
+fn a_run_with_chosen_connectors_fails_with_the_name_of_the_one_that_is_away() {
+    let mut app = AppHarness::launch(Options::default());
+    app.finish_lm_studio_onboarding();
+    let connector = crate::mcp_turn::ShellConnector::add_that_needs_to_be_ready(&app);
+    let prompt = "Scheduled e2e: echo the news.";
+    let (task_id, _) = save_scheduled_task(&mut app, "Echo the news", prompt);
+    let mut app = relaunch_with_connector(app, &task_id);
+    let run = |app: &mut AppHarness, count: usize| {
+        let id = task_id.clone();
+        app.h.update(|s, _| s.scheduled_run_now(id.clone()));
+        app.wait_until("the run to be recorded", |a| recorded_runs(a, &task_id).len() == count);
+        let runs = recorded_runs(app, &task_id);
+        let newest = runs.first().expect("the newest run");
+        (run_field(newest, "result").map(str::to_owned), run_field(newest, "error").unwrap_or_default().to_owned())
+    };
+
+    let (result, error) = run(&mut app, 1);
+    assert_eq!(result.as_deref(), Some("error"), "{error}");
+    assert!(error.starts_with("MCP server \"Fixture\" is unavailable: "), "{error}");
+    assert!(declared_tools(&app, prompt).is_empty(), "the model was not asked");
+    app.wait_until("the person to hear why", |a| a.has_text_containing("MCP server \"Fixture\" is unavailable"));
+
+    connector.set_ready(true);
+    let (result, error) = run(&mut app, 2);
+    assert_eq!(result.as_deref(), Some("success"), "tried again at once: {error}");
+    assert!(declared_tools(&app, prompt).iter().any(|tool| tool == "fixture__echo"));
+}
+
+/// rust-only: Stop in the chat of a routine that waits for a connector that never answers ends the run at once,
+/// and the start of the connector with it. Main passes no signal there (llm-client.ts:3567)
+#[test]
+fn stop_ends_a_run_that_waits_for_a_silent_connector() {
+    let mut app = AppHarness::launch(Options::default());
+    app.finish_lm_studio_onboarding();
+    let connector = crate::mcp_turn::ShellConnector::add_silent(&app);
+    connector.set_ready(true);
+    let prompt = "Scheduled e2e: echo the silence.";
+    let (task_id, _) = save_scheduled_task(&mut app, "Echo the silence", prompt);
+    let mut app = relaunch_with_connector(app, &task_id);
+    // It goes quiet once Aiden's own start has connected and read it: only the run waits for it then.
+    crate::mcp_turn::connect_as_a_save_does(&mut app, &connector.server.id);
+    drop(app.state().services.bots.runtime.capability_catalog_snapshot().expect("the Bots' first look"));
+    connector.set_ready(false);
+    app.state().services.mcp.disconnect(&connector.server.id);
+    let starts = connector.starts();
+    app.h.update(|s, _| s.scheduled_run_now(task_id.clone()));
+    app.wait_until("the run to wait for the connector", |a| {
+        !a.state().turns.live.is_empty() && connector.starts() > starts
+    });
+    let chat_id = app.state().turns.live.keys().next().expect("the run's chat").clone();
+    app.h.update(|s, _| s.navigate(aiden_shell_core::route::Route::Chat { chat_id: chat_id.clone() }));
+    app.wait_until("Stop", |a| a.button("Stop generating").is_some());
+    app.click_button("Stop generating");
+    app.wait_until("the end of the run", |a| recorded_runs(a, &task_id).len() == 1);
+    connector.wait_for_the_start_to_end(&mut app);
+    let runs = recorded_runs(&app, &task_id);
+    assert_eq!(run_field(&runs[0], "result"), Some("blocked"), "{runs:?}");
+    assert!(declared_tools(&app, prompt).is_empty(), "the model was not asked");
+}
+
+/// Restarts the app with the task on full access, without a workspace and with the connector chosen.
+fn relaunch_with_connector(app: AppHarness, task_id: &str) -> AppHarness {
+    let id = task_id.to_owned();
+    app.relaunch_with(move |profile| {
+        let path = profile.paths.user_data.join("schedules.json");
+        let mut file: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&path).expect("schedules.json")).expect("JSON");
+        let tasks = file["tasks"].as_array_mut().expect("tasks");
+        let task = tasks.iter_mut().find(|t| t["id"] == id.as_str()).and_then(|t| t.as_object_mut()).expect("task");
+        task.insert("permission".into(), "full".into());
+        task.remove("workspaceId");
+        task.insert("mcpServerIds".into(), serde_json::json!(["mcp-fixture"]));
+        std::fs::write(&path, serde_json::to_string(&file).expect("json")).expect("write schedules.json");
+    })
+}
+
 /// The tool names each request that carries `needle` declared, in the order the app sent them.
 fn declared_per_request(app: &AppHarness, needle: &str) -> Vec<Vec<String>> {
     app.provider

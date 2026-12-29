@@ -962,8 +962,8 @@ async fn an_mcp_servers_section_appears_once_when_runtime_extensions_compose_the
         fn tools(&self, _chat_id: &str) -> Vec<Arc<dyn AgentTool>> {
             Vec::new()
         }
-        fn mcp_turn(&self, _chat_id: &str, _turn: &TurnToolContext<'_>) -> McpTurnTools {
-            McpTurnTools {
+        fn mcp_turn(&self, _chat_id: &str, _turn: &TurnToolContext<'_>) -> Result<McpTurnTools, String> {
+            Ok(McpTurnTools {
                 tools: vec![self.0.clone()],
                 metadata: vec![McpAgentTool {
                     name: "fixture__echo".to_owned(),
@@ -983,7 +983,7 @@ async fn an_mcp_servers_section_appears_once_when_runtime_extensions_compose_the
                     ..McpAgentTool::default()
                 }],
                 ..McpTurnTools::default()
-            }
+            })
         }
     }
     let model = FauxModel::new(vec![text("Ok.")]);
@@ -1119,8 +1119,8 @@ async fn agents_and_mcp_sections_appear_once_on_a_fresh_and_a_resumed_turn() {
         fn tools(&self, _chat_id: &str) -> Vec<Arc<dyn AgentTool>> {
             Vec::new()
         }
-        fn mcp_turn(&self, _chat_id: &str, _turn: &TurnToolContext<'_>) -> McpTurnTools {
-            McpTurnTools {
+        fn mcp_turn(&self, _chat_id: &str, _turn: &TurnToolContext<'_>) -> Result<McpTurnTools, String> {
+            Ok(McpTurnTools {
                 tools: vec![self.0.clone()],
                 metadata: vec![McpAgentTool {
                     name: "fixture__echo".to_owned(),
@@ -1140,7 +1140,7 @@ async fn agents_and_mcp_sections_appear_once_on_a_fresh_and_a_resumed_turn() {
                     ..McpAgentTool::default()
                 }],
                 ..McpTurnTools::default()
-            }
+            })
         }
     }
     async fn start_turn(commands: &CommandSender, stream_id: &str, text: &str) {

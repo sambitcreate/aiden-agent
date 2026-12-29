@@ -11,7 +11,7 @@ use aiden_bots::routine_models::BotRoutineModelError;
 use aiden_bots::routine_trigger::{BotRoutineTrigger, format_bot_routine_trigger_label, parse_bot_routine_trigger};
 use aiden_bots::scheduled_routines::{
     BOT_ROUTINE_SILENT_INSTRUCTION, BotRoutineExecutionClaimInput, BotRoutineExecutor, BotRoutineExecutorDeps,
-    BotRoutineExecutorPorts, BotRoutineRunOptions, BotRoutineSendError, BotRoutineSendRequest, BotRoutineSendResult,
+    BotRoutineExecutorPorts, BotRoutineRunOptions, BotRoutineSendRequest, BotRoutineSendResult, BotRoutineSent,
     BotRoutineSubmissionOutcome, BotSessionState, ScheduleStore, ScheduledRun, ScheduledRunTrigger, ScheduledTask,
     bot_routine_event_block, bot_routine_message, bot_routine_request_id,
 };
@@ -275,7 +275,7 @@ impl BotRoutineExecutorPorts for Session {
     fn submission_for_request(&self, _: &str, _: &str) -> Result<Option<String>, String> {
         Ok(None)
     }
-    fn send(&self, _: &str, request: BotRoutineSendRequest) -> Result<BotRoutineSendResult, BotRoutineSendError> {
+    fn send(&self, _: &str, request: BotRoutineSendRequest, _: &BotAbortSignal) -> BotRoutineSent {
         let mut sent = self.sent.lock().unwrap();
         sent.push(request.request_id);
         Ok(BotRoutineSendResult { submission_id: format!("sub-{}", sent.len()), deduped: false })

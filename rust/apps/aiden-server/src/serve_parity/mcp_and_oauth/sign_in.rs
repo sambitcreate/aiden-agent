@@ -14,6 +14,7 @@ use aiden_mcp_oauth::hook::challenge_resource_metadata_url;
 use aiden_mcp_oauth::http::UreqHttp;
 use aiden_mcp_oauth::identity::mcp_oauth_binding_for_server as binding_for_server;
 use aiden_mcp_oauth::metadata::AuthorizationServerMetadata;
+use aiden_mcp_oauth::renewals::{self, RENEWALS_AT_QUIT, Renewals};
 use aiden_mcp_oauth::session::{
     ClientInformation, McpOAuthSession, OAuthTokens, mcp_oauth_sign_in_state, session_after_token_invalidation,
     session_matches_mcp_binding, session_with_refreshed_mcp_tokens, session_with_saved_mcp_tokens,
@@ -36,6 +37,17 @@ const REFRESH_LEASE_WAIT_MS: u64 = 30_000;
 const OAUTH_REQUEST_TIMEOUT: Duration = Duration::from_secs(15);
 /// How long a server may take to refuse a request without a sign-in.
 const PROBE_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// The refreshes of this process that are on their way.
+static RENEWALS: Renewals = Renewals::new();
+
+/// For the end of the process: waits a little for the tokens of every refresh on its way, because an
+/// authorization server that took the old refresh token leaves no other sign-in. Blocks.
+pub fn finish_renewals() {
+    if !RENEWALS.finish(RENEWALS_AT_QUIT) {
+        eprintln!("aiden: a connector's new sign-in did not come before Aiden ended.");
+    }
+}
 
 fn text<'v>(server: &'v Value, key: &str) -> Option<&'v str> {
     server.get(key).and_then(Value::as_str)
@@ -155,6 +167,9 @@ fn tokens(answer: &[u8]) -> Result<OAuthTokens, String> {
 /// that waited finds the tokens the other saved. A sign-in or sign-out meanwhile is left alone.
 /// `challenge` is the `www-authenticate` header of the refusal.
 ///
+/// It runs to its end when nobody waits for it any more, by a stop or a limit: the authorization server
+/// may have taken the old refresh token already, so the new one has to be saved.
+///
 /// # Errors
 /// Returns [`SIGN_IN_FIRST`] when only a person can help. After any other error the sign-in is as
 /// it was, and its token may still be good.
@@ -164,6 +179,25 @@ pub(super) async fn refresh_sign_in(
     refused: &str,
     challenge: Option<&str>,
 ) -> Result<(), String> {
+    let (agent_dir, server) = (agent_dir.to_path_buf(), server.clone());
+    let (refused, challenge) = (refused.to_owned(), challenge.map(str::to_owned));
+    let (done, answer) = tokio::sync::oneshot::channel();
+    // On a thread of its own: a turn's connections have a runtime that ends with them, and every task on
+    // it.
+    let thread = std::thread::Builder::new().name("aiden-mcp-sign-in".to_owned());
+    let renewing = move || {
+        let renewed = match tokio::runtime::Builder::new_current_thread().enable_all().build() {
+            Ok(runtime) => runtime.block_on(renew_sign_in(&agent_dir, &server, &refused, challenge.as_deref())),
+            Err(error) => Err(error.to_string()),
+        };
+        // Nobody may wait for it any more.
+        drop(done.send(renewed));
+    };
+    let _detached = thread.spawn(renewing).map_err(|error| error.to_string())?;
+    answer.await.map_err(|_| "The sign-in could not be renewed.".to_owned())?
+}
+
+async fn renew_sign_in(agent_dir: &Path, server: &Value, refused: &str, challenge: Option<&str>) -> Result<(), String> {
     let credential_id = mcp_credential_id(server);
     let lease = agent_dir.join("credentials").join(format!("{credential_id}-refresh"));
     with_credential_writer_lease(&lease, REFRESH_LEASE_WAIT_MS, || async {
@@ -192,7 +226,9 @@ pub(super) async fn refresh_sign_in(
             client,
             refresh_token: refresh_token.clone(),
         };
-        let answer = tokio::task::spawn_blocking(move || renewal.send()).await.map_err(|error| error.to_string())?;
+        // `_on_its_way` is held until the tokens are saved.
+        let (_on_its_way, answer) =
+            tokio::task::spawn_blocking(move || renewal.send()).await.map_err(|error| error.to_string())?;
         let mut renewed = match answer {
             Ok(renewed) => renewed,
             Err(failure) if failure.ends_sign_in() => {
@@ -265,12 +301,23 @@ struct Renewal {
 }
 
 impl Renewal {
-    /// Finds the authorization server and asks it for new tokens. Blocks.
-    fn send(&self) -> Result<OAuthTokens, McpOAuthFailure> {
-        let Discovered { http, authority, guessed, resource } =
-            discover(&self.server, self.resource_metadata_url.clone())?;
+    /// Finds the authorization server and asks it for new tokens. The first part of the answer is held until
+    /// they are saved. Blocks.
+    fn send(&self) -> (Option<renewals::Renewal<'static>>, Result<OAuthTokens, McpOAuthFailure>) {
+        let found = match discover(&self.server, self.resource_metadata_url.clone()) {
+            Ok(found) => found,
+            Err(failure) => return (None, Err(failure)),
+        };
+        let Some(on_its_way) = RENEWALS.begin() else {
+            return (None, Err(McpOAuthFailure::plain("Aiden is stopping.")));
+        };
+        (Some(on_its_way), self.ask(&found))
+    }
+
+    fn ask(&self, found: &Discovered) -> Result<OAuthTokens, McpOAuthFailure> {
+        let Discovered { http, authority, guessed, resource } = found;
         refresh_tokens(
-            &http,
+            http,
             &authority.token_endpoint,
             &self.client,
             &authority.token_endpoint_auth_methods(),
@@ -278,7 +325,7 @@ impl Renewal {
             resource.as_deref(),
             OAUTH_REQUEST_TIMEOUT,
         )
-        .map_err(|failure| failure.from_guessed_address(guessed))
+        .map_err(|failure| failure.from_guessed_address(*guessed))
     }
 }
 

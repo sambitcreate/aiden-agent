@@ -30,3 +30,17 @@ where
         Err(_) => new_runtime().block_on(future),
     }
 }
+
+/// As [`block_on`], for work that must end although the runtime it was asked from ends: a connection's
+/// runtime goes with its owner, and a timer or socket of it would fail then.
+pub(crate) fn block_on_alone<F: Future + Send>(future: F) -> F::Output
+where
+    F::Output: Send,
+{
+    match tokio::runtime::Handle::try_current() {
+        Ok(handle) if handle.runtime_flavor() == tokio::runtime::RuntimeFlavor::MultiThread => {
+            tokio::task::block_in_place(|| new_runtime().block_on(future))
+        }
+        _ => block_on(future),
+    }
+}
