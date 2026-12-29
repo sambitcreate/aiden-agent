@@ -1299,7 +1299,7 @@ pub fn grabbed_element_thumbnail_attachments(
     let inline: Vec<InlineAttachment<'_>> = existing
         .iter()
         .map(|a| match a.kind {
-            AttachmentKind::Image => InlineAttachment::Image { size: a.size },
+            AttachmentKind::Image | AttachmentKind::Document => InlineAttachment::Image { size: a.size },
             AttachmentKind::Text => InlineAttachment::Text { text: a.text.as_deref() },
         })
         .collect();

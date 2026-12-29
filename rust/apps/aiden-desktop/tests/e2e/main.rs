@@ -113,6 +113,7 @@ mod memory_list;
 mod menu_and_window;
 mod model_call_retry;
 mod navigation_queue;
+mod newer_electron_chat;
 mod no_workspace_chat;
 mod notice_delivery_wake;
 mod onboarding_lmstudio;

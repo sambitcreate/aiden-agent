@@ -46,7 +46,7 @@ impl AttachmentRoom {
         let inline: Vec<InlineAttachment<'_>> = attachments
             .iter()
             .map(|a| match a.kind {
-                AttachmentKind::Image => InlineAttachment::Image { size: a.size },
+                AttachmentKind::Image | AttachmentKind::Document => InlineAttachment::Image { size: a.size },
                 AttachmentKind::Text => InlineAttachment::Text { text: a.text.as_ref().map(|t| t.as_str()) },
             })
             .collect();

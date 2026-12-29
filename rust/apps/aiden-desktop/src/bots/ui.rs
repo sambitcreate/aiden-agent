@@ -3448,7 +3448,9 @@ pub(super) fn attach_remote_bot_files(app: &mut App, host_id: &str, bot_id: &str
             Ok(file) => {
                 let kind = if file.kind == aiden_protocol::AttachmentKind::Image { "image" } else { "text" };
                 let data = match file.kind {
-                    aiden_protocol::AttachmentKind::Image => file.data.unwrap_or_default(),
+                    aiden_protocol::AttachmentKind::Image | aiden_protocol::AttachmentKind::Document => {
+                        file.data.unwrap_or_default()
+                    }
                     aiden_protocol::AttachmentKind::Text => file.text.map(|t| t.to_string()).unwrap_or_default(),
                 };
                 incoming.push(RemoteBotAttachment {

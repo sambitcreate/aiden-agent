@@ -37,5 +37,6 @@ pub mod stderr_diagnostics;
 pub mod text_match;
 pub mod tool_approval_preview;
 pub mod tool_approval_scope;
+pub mod turn_checkpoints;
 pub mod window_chrome;
 pub mod workspace_name;
