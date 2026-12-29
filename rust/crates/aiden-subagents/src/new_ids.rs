@@ -18,3 +18,12 @@ pub fn draw_safe_id(mut draw: impl FnMut() -> String) -> String {
 pub fn new_safe_uuid(ids: &dyn aiden_core::IdSource) -> String {
     draw_safe_id(|| ids.uuid())
 }
+
+/// An id source that gives only such ids, for a service that makes a workspace from another crate.
+pub struct SafeIds(pub std::sync::Arc<dyn aiden_core::IdSource>);
+
+impl aiden_core::IdSource for SafeIds {
+    fn uuid(&self) -> String {
+        new_safe_uuid(self.0.as_ref())
+    }
+}

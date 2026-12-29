@@ -456,7 +456,7 @@ impl DesktopRemoteRuntime {
                 // environment files and registration, killed when the request closes.
                 clone: Some(Arc::new(aiden_remote_host::workspace_application::GitProjectClone::new(
                     self.deps.stores.clone(),
-                    Arc::clone(&self.deps.ids),
+                    Arc::new(aiden_subagents::new_ids::SafeIds(Arc::clone(&self.deps.ids))),
                     Arc::clone(&self.deps.clock),
                     aiden_core::EnvSnapshot::capture_all(),
                 ))),

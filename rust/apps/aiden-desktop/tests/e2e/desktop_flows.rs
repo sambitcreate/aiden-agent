@@ -223,16 +223,17 @@ fn e2e_draft_with_a_ready_provider_shows_the_headline_on_the_chat_column() {
     assert!((footer_mid - headline_mid).abs() < 1.0, "the headline is centred on the column");
 }
 
-/// rust-only: every response is recorded in `spending.json` for its chat, and a chat over its
-/// spending limit refuses the next turn before any request leaves.
+/// rust-only: a model on this computer costs its chat nothing (`spendCounts`, spending-service.ts:65), and
+/// a chat over its spending limit refuses the next turn before any request leaves. What a paid answer
+/// counts is in `account/spending.rs`.
 #[test]
-fn e2e_spending_recorded_and_limit_enforced() {
+fn a_local_answer_costs_nothing_and_a_chat_over_its_limit_is_refused() {
     let mut app = launched();
     app.send("Count this response");
     app.wait_for_reply(E2E_ASSISTANT_RESPONSE);
     let chat_id = app.state().open_chat_id().map(str::to_owned).expect("the chat opened");
-    let ledger = aiden_e2e::read_json(&app.paths().user_data.join("spending.json"));
-    assert!(aiden_json::to_string(&ledger).contains(&chat_id), "the response was not recorded: {ledger:?}");
+    let ledger = std::fs::read_to_string(app.paths().user_data.join("spending.json")).unwrap_or_default();
+    assert!(!ledger.contains(&chat_id), "a local answer was counted: {ledger}");
 
     app.state()
         .services

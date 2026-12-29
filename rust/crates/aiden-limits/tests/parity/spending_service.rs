@@ -197,6 +197,8 @@ fn the_port_refuses_a_chat_past_its_limit() {
 fn an_answer_counts_by_its_providers_sign_in() {
     use aiden_generation_core::contracts::{ResponseSpend, SpendingPort, UsageOwner};
     let answers = |spending: &aiden_limits::spending_service::SpendingService, provider: &str| {
+        // The chat is at its limit now, and this answer was already on its way.
+        spending.record_answer(&SpendingOwner::chat(provider), provider, 0.25).unwrap();
         let port: &dyn SpendingPort = spending;
         port.record_response(&ResponseSpend {
             owner: UsageOwner::Chat(provider.to_owned()),
@@ -207,7 +209,11 @@ fn an_answer_counts_by_its_providers_sign_in() {
             at: 0.0,
         })
         .unwrap();
-        spending.record_answer(&SpendingOwner::chat(provider), provider, 0.25).unwrap();
+        assert_eq!(
+            spending.dispatch_receipt(&format!("dispatch-{provider}")).unwrap(),
+            None,
+            "the journal is the Bots'"
+        );
         let status = spending.status(ScopeKind::Chat, provider).unwrap();
         (
             status.map_or(0.0, |status| status.spent_usd),

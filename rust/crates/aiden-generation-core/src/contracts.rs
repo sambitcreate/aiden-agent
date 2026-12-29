@@ -659,7 +659,7 @@ pub struct ResponseSpend {
     pub model: String,
     /// Cost in US dollars.
     pub cost_usd: f64,
-    /// Unique per response, so a retried write never double counts.
+    /// Unique per response.
     pub dispatch_id: String,
     /// Epoch milliseconds.
     pub at: f64,

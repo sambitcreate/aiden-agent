@@ -12,10 +12,10 @@ use aiden_generation_core::contracts::{
 };
 use aiden_json::{Object, Value};
 
-use crate::dispatch_ledger::{SpendingDispatchError, SpendingDispatchInput};
+use crate::dispatch_ledger::SpendingDispatchError;
 use crate::persistence::{StoreSeams, USAGE_FILE};
 use crate::spending_core::SpendingOwner;
-use crate::spending_service::{DispatchAdmission, SpendingService, is_reached, scope_of};
+use crate::spending_service::{SpendingService, is_reached, scope_of};
 use crate::usage_limit_core::usage_limit_keys;
 use crate::usage_limit_gate::UsageLimitGate;
 use crate::usage_store::{
@@ -120,18 +120,10 @@ impl UsagePort for UsageStore {
 }
 
 impl SpendingPort for SpendingService {
+    /// Counted plainly, as main counts a chat's answers (llm-client.ts:2888): the request is already paid
+    /// for, so neither a limit reached meanwhile nor the Bots' journal of dispatches may refuse it.
     fn record_response(&self, spend: &ResponseSpend) -> Result<(), PortError> {
-        let input = SpendingDispatchInput {
-            dispatch_id: spend.dispatch_id.clone(),
-            owner: spending_owner(&spend.owner),
-            provider_id: spend.provider_id.clone(),
-            model_id: spend.model.clone(),
-            counts: self.provider_counts(&spend.provider_id),
-        };
-        match self.before_dispatch(&input).map_err(port_error)? {
-            DispatchAdmission::Recorded { .. } => Ok(()),
-            DispatchAdmission::Admitted => self.after_dispatch(&input, Some(spend.cost_usd)).map_err(port_error),
-        }
+        self.record_answer(&spending_owner(&spend.owner), &spend.provider_id, spend.cost_usd).map_err(port_error)
     }
 
     fn allow_more(&self, owner: &UsageOwner, _extra_usd: f64) -> Result<SpendingStatusView, PortError> {
