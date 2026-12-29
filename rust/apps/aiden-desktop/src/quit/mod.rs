@@ -12,13 +12,17 @@
 use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
 
+use aiden_mcp_oauth::renewals::RENEWALS_AT_QUIT;
+
 use crate::app::{App, Services};
 
 /// How long the background runtime's last work may hold up the quit (`SHUTDOWN_CEILING_SLACK_MS`).
 const RUNTIME_END: Duration = Duration::from_secs(5);
 
-/// The longest the release may wait: for the background runtime, then for the subagent runs to close.
-pub(crate) const RELEASE_BUDGET: Duration = RUNTIME_END.saturating_add(crate::subagents_core::RUN_STORE_BUDGET);
+/// The longest the release may wait: for connectors' new tokens, for the background runtime, then for the
+/// subagent runs to close.
+pub(crate) const RELEASE_BUDGET: Duration =
+    RENEWALS_AT_QUIT.saturating_add(RUNTIME_END).saturating_add(crate::subagents_core::RUN_STORE_BUDGET);
 
 /// A part filled in after its owner is built, because the two refer to each other. Quitting empties
 /// it, which a `OnceLock` cannot do.
@@ -92,6 +96,14 @@ fn release(services: &mut Services, graceful: bool) {
     services.subagents_core.close(graceful);
     services.effects.close();
     services.memory.close();
+}
+
+/// Waits for the tokens of connectors that are renewed right now: an authorization server that took the
+/// old refresh token leaves no other sign-in. Before the runtime ends, which carries the request.
+pub(crate) fn finish_renewals(connectors: &aiden_chat_orchestration::mcp::McpManager) {
+    if connectors.oauth().is_some_and(|oauth| !oauth.finish_renewals(RENEWALS_AT_QUIT)) {
+        eprintln!("aiden: a connector's new sign-in did not come before quitting");
+    }
 }
 
 /// Ends the background runtime. Dropping a runtime waits for the work its threads are in, however

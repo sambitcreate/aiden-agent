@@ -326,6 +326,7 @@ impl Drop for Background {
             self.remote.stop_and_settle(self.runtime.handle());
             self.foundation_models.settle_stops();
         }
+        crate::quit::finish_renewals(&self.mcp);
         crate::quit::end_runtime(&mut self.runtime);
         crate::providers::sign_in::finish_credential_writes(&self.pi_credentials);
     }
@@ -2176,6 +2177,7 @@ impl App {
         }))
         // NOTE R-hooksgoals: the person's Aiden hooks run on every ordinary chat turn.
         .with_chat_hooks(crate::chat_hooks::factory(self));
+        let service = crate::turns::person_turns::connect(service, self, runtime.handle());
         // NOTE R-hooksgoals: `initializeHookService`: load `<userData>/hooks/` before any turn.
         crate::chat_hooks::load(self, &runtime);
         let commands = {

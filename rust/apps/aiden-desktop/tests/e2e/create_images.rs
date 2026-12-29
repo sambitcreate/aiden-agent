@@ -701,6 +701,55 @@ fn closing_with_an_edit_that_cannot_be_saved_asks_first() {
     app.done();
 }
 
+fn asked_to_quit(app: &mut AppHarness) {
+    app.state().services.ui.send(aiden_desktop::app::UiEvent::App(aiden_desktop::app::AppEvent::QuitRequested));
+    app.pump();
+}
+
+/// rust-only (main's window takes its unsaved edits with it, `createMainWindow`): what the person
+/// discarded with the window is not asked about again, where nobody could answer.
+#[test]
+fn an_edit_discarded_with_the_window_does_not_hold_up_a_later_quit() {
+    let mut app = Studio::launch_with(Options::default().with_platform(aiden_core::Platform::MacOs));
+    new_starter(&mut app, "A stone bridge");
+    wait_saved(&mut app);
+    save_elsewhere(&app, with_prompt("Saved elsewhere"));
+    let prompt = prompt_field(&app);
+    app.fill(&prompt, "My local edit");
+    app.wait_until("the conflict", |a| a.has_text("Changed elsewhere"));
+    assert!(!ask_to_close(&mut app));
+    app.wait_until("the question", |a| a.h.by_key(CLOSE_DIALOG).is_some());
+    app.click_key(&format!("{CLOSE_DIALOG}-confirm"));
+    app.wait_until("the window to close", |a| a.state().shell_cores.window.destroyed);
+    assert!(!app.state().services.quit.is_committed(), "Aiden goes on without its window");
+
+    asked_to_quit(&mut app);
+    app.wait_until("the quit", |a| a.state().services.quit.is_committed());
+    assert!(app.state().shell_cores.window.destroyed, "nothing was asked");
+}
+
+/// rust-only (`main/index.ts` `confirmImageRequestsBeforeQuit`): with the window closed, the quit's
+/// question opens it again.
+#[test]
+fn a_quit_with_no_window_opens_it_to_ask_about_a_request_on_the_wire() {
+    let mut app = Studio::launch_with(Options::default().with_platform(aiden_core::Platform::MacOs));
+    app.open_router().hold();
+    new_starter(&mut app, "A tin robot");
+    wait_saved(&mut app);
+    review_run(&mut app);
+    generate(&mut app);
+    app.wait_until("the request", |a| a.open_router().image_requests().len() == 1);
+    assert!(ask_to_close(&mut app), "the request goes on without the window");
+    assert!(app.state().shell_cores.window.destroyed);
+
+    asked_to_quit(&mut app);
+    app.wait_until("the question", |a| a.role("alertdialog", "Image requests in progress").is_some());
+    assert!(!app.state().shell_cores.window.destroyed);
+    assert!(!app.state().services.quit.is_committed());
+    app.click_key(&format!("{CLOSE_DIALOG}-confirm"));
+    app.wait_until("the quit", |a| a.state().services.quit.is_committed());
+}
+
 /// Asks for one run of the Starter from a chat and waits for the card. `prompt` names it.
 fn ask_to_run(app: &mut AppHarness, workflow: &str, prompt: &str) -> aiden_fake_provider::ToolScenarioHandle {
     let arguments = json!({ "action": "run_workflow", "workflowId": workflow });

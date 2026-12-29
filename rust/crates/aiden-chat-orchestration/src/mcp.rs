@@ -796,6 +796,22 @@ impl McpManager {
         }
     }
 
+    /// [`Self::run_on_runtime`] for a turn: a Stop (`signal`) ends the wait at once, and the turn
+    /// gets no tools. A server already connecting keeps its attempt, for the chat's next turn.
+    fn run_for_turn<Fut>(&self, stop: Option<&CancelSignal>, make_fut: impl FnOnce() -> Fut + Send) -> McpTurnTools
+    where
+        Fut: std::future::Future<Output = McpTurnTools>,
+    {
+        self.run_on_runtime(|| async move {
+            let Some(stop) = stop else { return make_fut().await };
+            tokio::select! {
+                biased;
+                () = stop.cancelled() => McpTurnTools::default(),
+                tools = make_fut() => tools,
+            }
+        })
+    }
+
     /// Reads configured servers from config without connecting or spawning anything.
     pub fn configured_servers(&self) -> Vec<McpServer> {
         (self.servers_loader)()
@@ -847,7 +863,7 @@ impl McpManager {
         workspace: Option<&McpWorkspace>,
         codemode: bool,
     ) -> McpTurnTools {
-        self.turn_tools_admitting(scope, workspace, codemode, false)
+        self.turn_tools_admitting(scope, workspace, codemode, false, None)
     }
 
     /// [`McpManager::tools_for_turn`] with each tool's MCP metadata (`collectMcpAgentTools`).
@@ -860,17 +876,19 @@ impl McpManager {
     /// built-in provider's API key (`authProvider`) is only discovered when
     /// `allow_provider_auth` — a desktop window attends a workspace chat with access
     /// (`canUseProviderAuthenticatedMcp`). Every other turn never sees it and never contacts it.
+    /// `stop` is the turn's signal: cancelling it ends the wait for the servers at once.
     pub fn turn_tools_admitting(
         &self,
         scope: Option<&[String]>,
         workspace: Option<&McpWorkspace>,
         codemode: bool,
         allow_provider_auth: bool,
+        stop: Option<&CancelSignal>,
     ) -> McpTurnTools {
         let Some((active, naming)) = self.turn_servers(scope, workspace, allow_provider_auth) else {
             return McpTurnTools::default();
         };
-        self.run_on_runtime(|| self.discover_turn_tools(&active, &naming, codemode))
+        self.run_for_turn(stop, || self.discover_turn_tools(&active, &naming, codemode))
     }
 
     /// `collectMcpAgentTools(servers, { deferral })` for a turn in the workspace codemode lane,
@@ -883,11 +901,13 @@ impl McpManager {
         scope: Option<&[String]>,
         workspace: Option<&McpWorkspace>,
         allow_provider_auth: bool,
+        stop: Option<&CancelSignal>,
     ) -> McpTurnTools {
         self.turn_tools_deferring_within(
             scope,
             workspace,
             allow_provider_auth,
+            stop,
             aiden_mcp::discovery::MCP_DEFERRED_ADMISSION_WINDOW_MS,
         )
     }
@@ -898,13 +918,14 @@ impl McpManager {
         scope: Option<&[String]>,
         workspace: Option<&McpWorkspace>,
         allow_provider_auth: bool,
+        stop: Option<&CancelSignal>,
         window_ms: u64,
     ) -> McpTurnTools {
         let Some((active, naming)) = self.turn_servers(scope, workspace, allow_provider_auth) else {
             return McpTurnTools::default();
         };
         let manager = Arc::clone(self);
-        self.run_on_runtime(move || manager.admit_turn_tools(active, naming, window_ms))
+        self.run_for_turn(stop, move || manager.admit_turn_tools(active, naming, window_ms))
     }
 
     /// The servers a turn discovers and the naming set their tool prefixes are drawn against, or
@@ -1383,21 +1404,23 @@ impl McpManager {
 
     /// One server's tools (`agentContextFor`): its guarded inventory, the exposure plan, names
     /// against the whole configuration, server instructions and (when the server declares the
-    /// capability) its resources tool.
+    /// capability) its resources tool. With `live_only` a listing kept from before never stands in
+    /// (`allowCachedCatalog`).
     async fn discover_server(
         &self,
         server: &McpServer,
         naming: &[McpToolNamingServer],
+        live_only: bool,
     ) -> Result<ServerTools, McpError> {
         // A server that failed moments ago is not tried again yet, unless its last listing can still be
         // offered.
         if let Some((recent, _retry_in)) = self.recent_failures.recent(&server.id, self.clients.generation(&server.id))
-            && self.kept_entry(server).is_none()
+            && (live_only || self.kept_entry(server).is_none())
         {
             return Err(recent);
         }
         let lease = self.leases.acquire(&server.id).map_err(McpError::io)?;
-        let ports = ServerDiscovery { manager: self, server, naming, lease };
+        let ports = ServerDiscovery { manager: self, server, naming, lease, live_only };
         aiden_mcp::client_boundary::admit_connector_discovery(&ports).await
     }
 
@@ -1405,17 +1428,19 @@ impl McpManager {
         &self,
         server: &McpServer,
         naming: &[McpToolNamingServer],
+        live_only: bool,
     ) -> Result<ServerTools, McpError> {
         self.assert_open()?;
         let reconnector = self.live_reconnector();
         let lease = self.leases.acquire(&server.id).map_err(McpError::io)?;
         let started = self.clients.generation(&server.id);
         let connected = self.clients.peek_connected(&server.id).is_some_and(|client| !client.is_closed());
-        let kept = if connected { None } else { self.kept_catalog(server, started, &lease)? };
+        let kept = if connected || live_only { None } else { self.kept_catalog(server, started, &lease)? };
         let catalog = match kept {
             Some(kept) => kept,
             None => match self.live_catalog(server, &reconnector, &lease).await {
                 Ok(live) => live,
+                Err(error) if live_only => return Err(error),
                 // A listing kept from before the failure still names what the server offers; a
                 // superseded attempt has none.
                 Err(error) => self.kept_catalog(server, started, &lease).ok().flatten().ok_or(error)?,
@@ -1455,7 +1480,7 @@ impl McpManager {
                     lock(recent).insert(server.id.clone());
                 }
                 let label = format!("MCP server \"{}\"", server.name);
-                match race_deadline(self.discover_server(server, naming), budget_ms, &label, None).await {
+                match race_deadline(self.discover_server(server, naming, false), budget_ms, &label, None).await {
                     Ok(Ok(tools)) => {
                         if !tools.from_cache {
                             self.recent_failures.clear(&server.id);
@@ -1566,7 +1591,7 @@ impl McpManager {
                     if manager.recent_failures.recent(&server.id, generation).is_some() {
                         lock(&recent).insert(server.id.clone());
                     }
-                    let tools = manager.discover_server(&server, &naming).await?;
+                    let tools = manager.discover_server(&server, &naming, false).await?;
                     if !tools.from_cache {
                         manager.recent_failures.clear(&server.id);
                         manager.diagnostics().recovered(&McpDiagnosticServer::from(&server));
@@ -1941,6 +1966,7 @@ struct ServerDiscovery<'a> {
     server: &'a McpServer,
     naming: &'a [McpToolNamingServer],
     lease: McpConfigurationLease,
+    live_only: bool,
 }
 
 impl aiden_mcp::client_boundary::ConnectorDiscoveryPorts<ServerTools> for ServerDiscovery<'_> {
@@ -1962,11 +1988,11 @@ impl aiden_mcp::client_boundary::ConnectorDiscoveryPorts<ServerTools> for Server
     }
 
     async fn run_existing(&self) -> Result<ServerTools, McpError> {
-        self.manager.assemble_server(self.server, self.naming).await
+        self.manager.assemble_server(self.server, self.naming, self.live_only).await
     }
 
     async fn normal_admission(&self) -> Result<ServerTools, McpError> {
-        self.manager.assemble_server(self.server, self.naming).await
+        self.manager.assemble_server(self.server, self.naming, self.live_only).await
     }
 }
 

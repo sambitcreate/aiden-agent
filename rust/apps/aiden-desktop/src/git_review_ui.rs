@@ -214,15 +214,9 @@ fn review_folder(s: &App) -> Option<(String, String, PathBuf)> {
 }
 
 impl App {
-    /// `gitApi.pushCapability`: the reviewed push state.
-    pub fn git_refresh_capability(&mut self) {
-        let Some((_, _, folder)) = review_folder(self) else {
-            self.git.capability = None;
-            return;
-        };
-        self.git.last_capability_ms = self.now();
-        let service = git_service(self);
-        match service.push_capability(&folder, None) {
+    /// The push state was read.
+    fn git_land_capability(&mut self, result: Result<PushCapability, GitError>) {
+        match result {
             Ok(capability) => {
                 self.git.push_error = None;
                 if !self.git.push_destination_initialized
@@ -245,11 +239,8 @@ impl App {
         }
     }
 
-    /// Opens the commit dialog on the current review.
-    pub fn git_open_commit(&mut self, tx: &mut Tx) {
-        if self.git.review.is_none() {
-            self.git_review_refresh();
-        }
+    /// Opens the commit dialog on the review as it was read.
+    fn git_commit_reviewed(&mut self, tx: &mut Tx) {
         let Some(review) = self.git.review.clone() else {
             let error = self.git.review_error.clone();
             self.toast_error_now("Aiden could not read the changes.", error.as_deref());
@@ -343,9 +334,8 @@ impl App {
         }
     }
 
-    /// Opens the push dialog on the reviewed push state.
-    pub fn git_open_push(&mut self, tx: &mut Tx) {
-        self.git_refresh_capability();
+    /// Opens the push dialog on the push state as it was read.
+    fn git_push_reviewed(&mut self, tx: &mut Tx) {
         let Some(capability) = self.git.capability.clone() else {
             let error = self.git.push_error.clone();
             self.toast_error_now("Push state unavailable.", error.as_deref());
@@ -516,40 +506,10 @@ impl App {
     pub fn open_pr_create(&mut self, tx: &mut Tx) {
         let Some(pushed) = self.git.pushed.as_ref() else { return };
         let title = pushed.result.destination_branch.clone();
-        let (options, default_base) = match review_folder(self) {
-            Some((_, _, folder)) => match git_service(self).branches(&folder, None) {
-                Ok(branches) => {
-                    let mut names: std::collections::BTreeSet<String> = branches.branches.iter().cloned().collect();
-                    for remote in &branches.remote_branches {
-                        if let Some((_, short)) = remote.split_once('/')
-                            && !short.is_empty()
-                        {
-                            names.insert(short.to_owned());
-                        }
-                    }
-                    let fallback = branches.info.default_branch.clone().or_else(|| {
-                        branches
-                            .remote_branches
-                            .iter()
-                            .find(|name| name.ends_with("/main") || name.ends_with("/master"))
-                            .and_then(|name| name.split_once('/').map(|(_, short)| short.to_owned()))
-                    });
-                    (names.into_iter().collect(), fallback)
-                }
-                Err(_) => (Vec::new(), None),
-            },
-            None => (Vec::new(), None),
-        };
         let ui = &mut self.git.pr_create;
         ui.title = TextEdit::new(title);
-        ui.base = default_base.clone().unwrap_or_default();
-        ui.base_options = options;
-        if let Some(base) = default_base
-            && !ui.base_options.contains(&base)
-        {
-            ui.base_options.push(base);
-            ui.base_options.sort();
-        }
+        ui.base = String::new();
+        ui.base_options = Vec::new();
         ui.body = TextEdit::default();
         ui.draft = false;
         ui.busy = false;
@@ -557,6 +517,23 @@ impl App {
         ui.base_menu_open = false;
         ui.dialog.open(&mut self.shell.layers, Some(PUSH_CREATE_PR_KEY));
         tx.focus(PR_CREATE_TITLE_KEY, false);
+        panel::read_base_branches(self);
+    }
+
+    /// `useGitBranches` answered for the open "Create pull request": what it can merge into, and the
+    /// default branch unless one is chosen.
+    fn land_base_branches(&mut self, branches: &aiden_git::GitBranches) {
+        let ui = &mut self.git.pr_create;
+        let short = |remote: &String| remote.split_once('/').map(|(_, short)| short.to_owned());
+        if ui.base.is_empty() {
+            let usual = |name: &&String| name.ends_with("/main") || name.ends_with("/master");
+            let fallback = || branches.remote_branches.iter().find(usual).and_then(short);
+            ui.base = branches.info.default_branch.clone().or_else(fallback).unwrap_or_default();
+        }
+        let mut names: std::collections::BTreeSet<String> = branches.branches.iter().cloned().collect();
+        names.extend(branches.remote_branches.iter().filter_map(short));
+        names.insert(ui.base.clone());
+        ui.base_options = names.into_iter().filter(|name| !name.is_empty()).collect();
     }
 
     /// `pullRequestsApi.create` (off the UI thread).
@@ -716,13 +693,20 @@ pub fn poll(s: &mut App, tx: &mut Tx) -> bool {
     if (!review_visible && !dialog_visible) || s.git.job.is_some() {
         return changed;
     }
+    if !panel::has_access(s) {
+        return changed;
+    }
     let now = s.now();
     let reviewing = dialog_visible || panel::reading_changes(s);
-    if reviewing && now.saturating_sub(s.git.last_review_ms) >= REVIEW_POLL_MS && review_folder(s).is_some() {
+    if reviewing && now.saturating_sub(s.git.last_review_ms) >= REVIEW_POLL_MS && !s.git_reviewing() {
         s.git_review_refresh();
         changed = true;
     }
-    if dialog_visible && s.git.pushed.is_none() && now.saturating_sub(s.git.last_capability_ms) >= REVIEW_POLL_MS {
+    if dialog_visible
+        && s.git.pushed.is_none()
+        && !s.git_reading_push_state()
+        && now.saturating_sub(s.git.last_capability_ms) >= REVIEW_POLL_MS
+    {
         s.git_refresh_capability();
         changed = true;
     }

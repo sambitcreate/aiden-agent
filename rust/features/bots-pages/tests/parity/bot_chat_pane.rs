@@ -25,6 +25,7 @@ use rune::{Cx, El, Key, KeyEvent, Mods, TextEdit};
 use super::{all_text, click_role, field, has_role_name, kit, mount_with, set_text, states, subtree_text};
 
 mod issue_card;
+mod stopped_send;
 
 struct PaneHarness {
     pane: BotChatPaneState,
@@ -3966,12 +3967,10 @@ fn shared_image_renders_real_pixels_or_fallback_and_triggers_preview_on_click() 
     let decoded = cache.rgba(16, 12, vec![255; 16 * 12 * 4]);
     let decoded_for_hook = decoded.clone();
     let hooks = BotChatPaneViewHooks {
-        moves: false,
-        render_approval_card: None,
         resolve_shared_image: Some(Rc::new(move |img: &BotSharedImageRef<'_>| {
             (img.id == "img-1" && !img.data.is_empty()).then(|| decoded_for_hook.clone())
         })),
-        over_transcript: None,
+        ..Default::default()
     };
 
     let mut snap = snapshot();

@@ -59,7 +59,7 @@ use aiden_bots::file_tool_router::{
 use aiden_bots::lifecycle_journal::{FileBotLifecycleJournalOptions, create_bot_lifecycle_journal};
 use aiden_bots::managed_workspace::{FileBotManagedWorkspaceStorageOptions, create_bot_managed_workspace_service};
 use aiden_bots::mcp_inventory::{
-    BotMcpIncarnationRow, BotMcpInventoryDeps, BotMcpScopeCache, BotMcpScopeCacheOptions, resolve_bot_mcp_inventory,
+    BotMcpIncarnationRow, BotMcpInventoryDeps, BotMcpScopeCacheOptions, resolve_bot_mcp_inventory,
 };
 use aiden_bots::mutation_gate::BotMutationGate;
 use aiden_bots::pause_store::{BotPauseOrigin, BotPauseStore};

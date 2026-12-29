@@ -821,6 +821,29 @@ fn a_closed_pty_reads_as_idle() {
     assert_eq!(pty.check_foreground_command_now(), None);
 }
 
+/// rust-only: a case main added after this port (cc6c7e7e6a): foregroundTimer pauses when no owner window is active and resumes/polls promptly on restore or write
+///
+/// `pty/watch.rs` has the readings one by one.
+#[test]
+fn an_inactive_window_does_not_have_the_foreground_program_read() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let mut pty = ready_sh(dir.path(), "workspace-1", None);
+    pty.set_window_active(false);
+    pty.write_input(INTERRUPTIBLE_SLEEP);
+    eventually("the program", || pty.check_foreground_command_now().as_deref() == Some("sleep"));
+    pause(aiden_terminal::FOREGROUND_POLL_MS * 3 + 200);
+    assert_eq!(pty.foreground_command(), None, "a program shows after two readings, and typing brought one");
+
+    pty.set_window_active(true);
+    eventually("the tab's program", || pty.foreground_command().as_deref() == Some("sleep"));
+
+    pty.set_window_active(false);
+    pty.write_input(b"\x03");
+    pty.write_input(b"exit\r");
+    eventually("the exit", || pty.phase() == TerminalPhase::Exited);
+    assert_eq!(pty.foreground_command(), None);
+}
+
 /// ts: an exited shell stops being polled
 #[test]
 fn an_exited_shell_stops_being_polled() {

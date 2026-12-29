@@ -1,5 +1,6 @@
 //! What a [`crate::ToolCatalog`] knows about the turn it builds tools for.
 
+use aiden_agent_core::CancelSignal;
 use aiden_generation_core::contracts::{GenerationOwner, GenerationOwnerKind};
 
 /// One turn, as its tools see it.
@@ -13,6 +14,8 @@ pub struct TurnToolContext<'a> {
     pub supports_images: Option<bool>,
     /// The ids of the provider and model the turn runs on (`params.providerId`, `params.model`).
     pub model: Option<(&'a str, &'a str)>,
+    /// The turn's own signal: connecting servers for a stopped turn ends at once.
+    pub stop: Option<&'a CancelSignal>,
 }
 
 impl TurnToolContext<'_> {

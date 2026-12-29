@@ -1493,6 +1493,11 @@ impl BotChatPaneState {
         self.session_state().is_running()
     }
 
+    /// The Bot replies, or has yet to take a message: it may still wait for a connector.
+    pub fn can_stop(&self) -> bool {
+        self.is_running() || self.pending_sends.iter().any(|send| !send.accepted && !send.queued)
+    }
+
     pub fn entries(&self) -> &[BotTranscriptEntry] {
         self.snapshot.as_ref().map(|s| s.entries.as_slice()).unwrap_or(&[])
     }
@@ -2242,6 +2247,19 @@ impl BotChatPaneState {
     }
 
     pub fn on_send_failed(&mut self, request_id: &str, message: &str) {
+        self.give_back_send(request_id);
+        self.error = Some(message.to_owned());
+        self.toast_error(message);
+    }
+
+    /// The person stopped the Bot before it took the send: the words come back, and nothing failed.
+    pub fn on_send_stopped(&mut self, request_id: &str) {
+        self.give_back_send(request_id);
+        self.retrying = false;
+        self.stopping_requested = false;
+    }
+
+    fn give_back_send(&mut self, request_id: &str) {
         if let Some(send) = self.pending_sends.iter().find(|s| s.request_id == request_id).cloned() {
             self.pending_sends.retain(|s| s.request_id != request_id);
             self.morphing.remove(request_id);
@@ -2258,8 +2276,6 @@ impl BotChatPaneState {
             self.attachments = restored_attachments;
             self.unsettled_send = Some((send.text, identity, request_id.to_owned()));
         }
-        self.error = Some(message.to_owned());
-        self.toast_error(message);
     }
 
     /// Moves the pane's clock on: an accepted send whose entry never showed leaves after
