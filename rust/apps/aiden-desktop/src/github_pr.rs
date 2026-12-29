@@ -103,7 +103,15 @@ static STATE_FILE_LOCK: Mutex<()> = Mutex::new(());
 #[derive(Debug)]
 pub enum GitHubEvent {
     /// A follow or check-back has news for `chat_id`; the window answers on `reply`.
-    Notice { chat_id: String, notice: AgentNoticeV1, text: String, wake: bool, reply: mpsc::Sender<AgentNoticeOutcome> },
+    Notice {
+        chat_id: String,
+        notice: AgentNoticeV1,
+        text: String,
+        wake: bool,
+        reply: mpsc::Sender<AgentNoticeOutcome>,
+        /// Set when the chat's work counts as unfinished from before the window has the notice.
+        on_the_way: Option<aiden_chat_orchestration::notice_delivery::NoticeOnTheWay>,
+    },
     /// `chats:pull-requests-changed` / `chats:follow-through-changed`.
     Changed { chat_id: String },
     /// `chats:pullRequests:current` answered question `asked`.
@@ -281,6 +289,7 @@ impl Shared {
             text,
             wake,
             reply,
+            on_the_way: None,
         })));
         if !sent {
             return AgentNoticeOutcome::Dropped { reason: "Aiden is quitting.".into(), gone: false };
@@ -1157,9 +1166,11 @@ fn chip_labels(ui: &GitHubPrUiState) -> ChatPullRequestChipLabels {
 /// Applies a background GitHub / follow-through event; returns `false` on a visual no-op.
 pub fn apply_event(app: &mut App, event: GitHubEvent) -> bool {
     match event {
-        GitHubEvent::Notice { chat_id, notice, text, wake, reply } => {
+        GitHubEvent::Notice { chat_id, notice, text, wake, reply, on_the_way } => {
             let notice = aiden_json::parse(&serde_json::to_string(&notice).unwrap_or_default()).unwrap_or(Value::Null);
             let post = aiden_chat_orchestration::notice_delivery::AgentNoticePost { chat_id, notice, text, wake };
+            // Told as on its way before the caller's word for it ends.
+            let _on_the_way = on_the_way;
             crate::notice_delivery::post(app, post, move |outcome| {
                 use aiden_chat_orchestration::notice_delivery::AgentNoticeOutcome as D;
                 drop(reply.send(match outcome {

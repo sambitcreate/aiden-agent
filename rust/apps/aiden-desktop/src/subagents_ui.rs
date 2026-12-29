@@ -58,6 +58,7 @@ mod chat_removal;
 mod child_usage;
 #[path = "subagent_supervisor_bridge.rs"]
 mod supervisor_bridge;
+pub(crate) use supervisor_bridge::background_host::{DesktopBackgroundHost, existing_host};
 // NOTE O-subcore5: run_pipeline / run_workflow / resume_workflow run through WorkflowSupervisor.
 pub(crate) mod turn_permission;
 #[path = "subagent_workflow_bridge.rs"]
@@ -377,6 +378,9 @@ const BACKGROUND_RUN_GRACE_MS: u64 = 2_000;
 /// `SHUTDOWN_BUDGET_MS.backgroundSubagents`.
 pub(crate) const BACKGROUND_RUN_BUDGET: std::time::Duration = std::time::Duration::from_secs(3);
 
+/// Hears a chat's id.
+type ChatListener = Arc<dyn Fn(&str) + Send + Sync>;
+
 /// Shared service owned by `Services` driving live `subagent` tool execution, cancellation,
 /// `previousRunId` conversation memory, `SubagentChatBatch` parent-steer handoff, and persisted
 /// `extra["subagents"]` references.
@@ -417,6 +421,8 @@ pub struct DesktopSubagentRuntime {
     runtime_registry: OnceLock<Arc<aiden_subagents::child_runtime::SubagentRuntimeRegistry>>,
     /// The durable run store's writer, which saves a new run's row before its child launches.
     run_writer: OnceLock<Arc<crate::subagents_core::DesktopSubagentCore>>,
+    /// Hears the id of a chat when a helper of it ended, or news of one was given.
+    helper_work: OnceLock<ChatListener>,
     /// TS `subagentEscalationRegistryMain`: the app-wide pending helper questions (shared with
     /// `DesktopSubagentCore::escalations`).
     escalations: OnceLock<Arc<aiden_subagents::escalation_v2::SubagentEscalationRegistryV2>>,
@@ -457,6 +463,7 @@ impl DesktopSubagentRuntime {
             workflow_resume_handoffs: OnceLock::new(),
             live_children: Mutex::new(Vec::new()),
             runtime_registry: OnceLock::new(),
+            helper_work: OnceLock::new(),
             run_writer: OnceLock::new(),
             escalations: OnceLock::new(),
             model_policies: Arc::default(),
@@ -485,6 +492,17 @@ impl DesktopSubagentRuntime {
         self.escalation_registry().on_change(Arc::new(move |chat_id: &str| questions.changed(chat_id)));
         self.phones = phones;
         self
+    }
+
+    /// Connects who waits for the chats' helpers. Once.
+    pub(crate) fn on_helper_work(&self, listener: ChatListener) {
+        drop(self.helper_work.set(listener));
+    }
+
+    pub(crate) fn helper_work_changed(&self, chat_id: &str) {
+        if let Some(listener) = self.helper_work.get() {
+            listener(chat_id);
+        }
     }
 
     /// The app's durable run writer, once installed.
@@ -577,7 +595,7 @@ impl DesktopSubagentRuntime {
         // TS `cancelChat` -> `subagentRuntimeRegistry.abortChat(chatId)`: every live child of the
         // chat, foreground or background.
         self.runtime_registry().abort_chat_now(chat_id);
-        let host = supervisor_bridge::background_host::existing_host(self);
+        let host = existing_host(self);
         let manager = self.subagent_tools.worktree_manager();
         let chat_id = chat_id.to_owned();
         handle.spawn(async move {
@@ -598,7 +616,7 @@ impl DesktopSubagentRuntime {
     /// # Errors
     /// When a run could not be ended; the workspace must stay as it is then.
     pub fn workspace_revoked(&self, workspace_id: &str, handle: Option<tokio::runtime::Handle>) -> Result<(), String> {
-        let Some(host) = supervisor_bridge::background_host::existing_host(self) else { return Ok(()) };
+        let Some(host) = existing_host(self) else { return Ok(()) };
         crate::workspace_host::run_to_end(handle, async move { host.workspace_revoked(workspace_id).await })?
     }
 
@@ -606,7 +624,7 @@ impl DesktopSubagentRuntime {
     /// shutdown(2_000)` saves every live background run as interrupted. A run whose child is
     /// aborted first would be saved as failed.
     pub fn interrupt_background_runs(&self, handle: &tokio::runtime::Handle) {
-        let Some(host) = supervisor_bridge::background_host::existing_host(self) else { return };
+        let Some(host) = existing_host(self) else { return };
         let runs = host.coordinator();
         let (done, settled) = std::sync::mpsc::channel();
         handle.spawn(async move {
@@ -624,7 +642,7 @@ impl DesktopSubagentRuntime {
     pub fn abort_background_children_for_shutdown(&self) {
         // TS quit: `subagentRuntimeRegistry.abortAll()` / `shutdown()`.
         self.runtime_registry().shutdown_now();
-        if let Some(host) = supervisor_bridge::background_host::existing_host(self) {
+        if let Some(host) = existing_host(self) {
             host.abort_children_for_shutdown();
         }
         let live: Vec<_> = std::mem::take(&mut *self.live_children.lock().unwrap_or_else(PoisonError::into_inner));
@@ -734,7 +752,7 @@ impl DesktopSubagentRuntime {
             // Background runtime runs stop through the coordinator (lifecycle CAS + child abort);
             // supervised runs (the `subagent` task path) stop through their SubagentSupervisor.
             let run_id = run_id.to_owned();
-            let background = supervisor_bridge::background_host::existing_host(self);
+            let background = existing_host(self);
             handle.spawn(async move {
                 if let Some(host) = background
                     && host.has_run(&run_id).await
@@ -1096,6 +1114,9 @@ impl DesktopSubagentRuntime {
             }
         }
         self.phones.changed(chat_id);
+        if aiden_transcript_core::subagent_view_state::is_subagent_run_snapshot_terminal(&snap) {
+            self.helper_work_changed(chat_id);
+        }
         control_plane::forward_snapshot(self, &snap);
         let manifest = self.manifest_for_run(snapshot_fields(&snap).run_id);
         self.publish_saved(SubagentsEvent::Snapshot { chat_id: chat_id.to_owned(), snapshot: snap }, manifest);

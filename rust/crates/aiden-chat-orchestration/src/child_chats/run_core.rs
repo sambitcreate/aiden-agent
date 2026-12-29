@@ -533,7 +533,10 @@ fn request_prefix(owner: &str) -> String {
     format!("{owner}\0")
 }
 
-async fn last_assistant_message(services: &dyn ChatRunCoreServices, chat_id: &str) -> Option<ChatRunMessage> {
+pub(super) async fn last_assistant_message(
+    services: &dyn ChatRunCoreServices,
+    chat_id: &str,
+) -> Option<ChatRunMessage> {
     let messages = services.messages_window(chat_id, 5).await.ok()?;
     messages.iter().rev().find(|m| m.role == "assistant").map(project_run_message)
 }

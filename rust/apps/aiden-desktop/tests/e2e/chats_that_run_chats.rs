@@ -175,10 +175,124 @@ fn a_chat_starts_two_chats_one_finishes_and_wakes_it_one_waits_for_you_and_stop_
     assert!(!docs_handle.state().completed, "stopped docs chat must not have completed");
 
     // Past the 10-second window in which endings share a notice: still no new one.
+    pump_past_the_shared_notice(&mut app);
+    assert_eq!(started_chat_notice_count(&app), notices_before);
+}
+
+const LEFT_TASK: &str = "E2E started chat: leave something running.";
+
+/// A lead whose started chat made one call and ended its turn.
+fn started_chat_that_left(app: &mut AppHarness, call: ScriptedCall) {
+    app.provider
+        .enqueue_tool_scenario(ToolScenario {
+            prompt: LEFT_TASK.to_owned(),
+            calls: vec![call],
+            final_text: "It is running now.".to_owned(),
+        })
+        .expect("enqueue the started chat");
+    let prompt = "Chats e2e: leave something running in another chat.";
+    app.provider
+        .enqueue_tool_scenario(ToolScenario {
+            prompt: prompt.to_owned(),
+            calls: vec![ScriptedCall {
+                name: "child_chats".to_owned(),
+                arguments: object(aiden_json::json!({
+                    "action": "start",
+                    "chats": [{ "title": "Long work", "task": LEFT_TASK }]
+                })),
+            }],
+            final_text: "Started the chat.".to_owned(),
+        })
+        .expect("enqueue the lead");
+    app.send(prompt);
+    app.wait_until("the lead's reply", |a| elements_with_text(a, "Started the chat."));
+    app.wait_until("the started chat's turn ended", |a| {
+        let chats = &a.state().services.chats;
+        chats.list(None).expect("chats").iter().any(|chat| {
+            let chat = chats.get(chat.get("id").and_then(Value::as_str).unwrap_or_default()).ok().flatten();
+            chat.is_some_and(|chat| aiden_json::to_string(&Value::Object(chat)).contains("It is running now."))
+        })
+    });
+}
+
+fn launch_with_full_access() -> AppHarness {
+    let mut app =
+        AppHarness::launch(Options::default().with_workspace("Aiden E2E workspace").with_workspace_permission("full"));
+    app.finish_lm_studio_onboarding();
+    app
+}
+
+/// The job runs until the returned file exists.
+fn started_chat_with_a_running_job() -> (AppHarness, std::path::PathBuf) {
+    let mut app = launch_with_full_access();
+    let release = app.workspace_dir().join("suite-may-end");
+    let suite = format!("while [ ! -e '{}' ]; do sleep 0.1; done; echo suite-passed", release.display());
+    let arguments = object(aiden_json::json!({ "action": "start", "command": suite }));
+    started_chat_that_left(&mut app, ScriptedCall { name: "background_job".to_owned(), arguments });
+    let jobs = app.state().services.background_jobs.list_all();
+    assert_eq!(jobs.iter().map(|job| job.state.as_str()).collect::<Vec<_>>(), ["running"]);
+    (app, release)
+}
+
+/// The lead hears nothing while the started chat's work goes on, and once with the reply of the
+/// turn which the end of that work (`end`, told to the chat as `news`) woke there.
+fn the_lead_hears_after(app: &mut AppHarness, news: &str, end: impl FnOnce()) {
+    let woken = app
+        .provider
+        .enqueue_tool_scenario(ToolScenario {
+            prompt: news.to_owned(),
+            calls: vec![],
+            final_text: "All of it is fine.".to_owned(),
+        })
+        .expect("enqueue the woken turn");
+    pump_past_the_shared_notice(app);
+    assert_eq!(started_chat_notice_count(app), 0, "its work still runs");
+    assert!(app.button("1 chat working").is_some());
+
+    end();
+    assert!(app.try_wait_until(25_000, &|_| woken.state().completed), "the turn the end of its work woke");
+    assert!(app.try_wait_until(25_000, &|a| started_chat_notice_count(a) == 1), "the lead hears of the end");
+    assert!(app.button("1 started chat").is_some());
+    app.wait_until("the lead gets the reply of the turn that came last", |a| {
+        a.provider.requests().iter().any(|request| aiden_json::to_string(&request.body).contains("All of it is fine."))
+    });
+}
+
+fn stop_all_and_hear_nothing(app: &mut AppHarness) {
+    app.wait_until("the chip", |a| a.button("1 chat working").is_some());
+    app.click_button("1 chat working");
+    app.wait_until("Stop all", |a| a.button("Stop all").is_some());
+    app.click_button("Stop all");
+    app.wait_until("nothing works any more", |a| a.button("1 started chat").is_some());
+    let requests = app.provider.requests().len();
+    pump_past_the_shared_notice(app);
+    assert_eq!(started_chat_notice_count(app), 0);
+    assert_eq!(app.provider.requests().len(), requests, "no chat was woken");
+}
+
+fn pump_past_the_shared_notice(app: &mut AppHarness) {
     let watch = aiden_e2e::Stopwatch::start();
     while !watch.passed(Duration::from_millis(CHILD_COMPLETION_GROUP_MS + 1_000)) {
         app.pump();
         aiden_e2e::pause(Duration::from_millis(100));
     }
-    assert_eq!(started_chat_notice_count(&app), notices_before);
+}
+
+/// rust-only: main covers this over fakes (`child-chats.test.ts`, "finite background_job holds
+/// completion until wake-up settles").
+#[test]
+fn the_lead_hears_of_a_started_chat_only_after_the_command_it_left_running_ended() {
+    let (mut app, release) = started_chat_with_a_running_job();
+    the_lead_hears_after(&mut app, "[Aiden follow-up: background job]", || {
+        std::fs::write(&release, "").expect("let the suite end");
+    });
+}
+
+/// rust-only: main covers this over fakes (`child-chats.test.ts`, "stop and stopAll tear down …").
+#[test]
+fn stop_ends_the_command_a_started_chat_left_running_and_tells_nobody() {
+    let (mut app, _release) = started_chat_with_a_running_job();
+    stop_all_and_hear_nothing(&mut app);
+    let jobs = app.state().services.background_jobs.list_all();
+    assert_eq!(jobs.iter().map(|job| job.state.as_str()).collect::<Vec<_>>(), ["stopped"]);
 }

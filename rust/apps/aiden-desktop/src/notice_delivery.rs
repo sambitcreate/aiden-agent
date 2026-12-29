@@ -175,7 +175,12 @@ pub fn post(app: &mut App, post: AgentNoticePost, done: impl FnOnce(AgentNoticeO
         done(AgentNoticeOutcome::Dropped { reason: "Aiden is still starting.".to_owned(), gone: false });
         return;
     };
-    background.runtime.spawn(async move { done(delivery.post(post).await) });
+    let on_the_way = app.services.child_chats.work.notices.begin(&post.chat_id);
+    background.runtime.spawn(async move {
+        let outcome = delivery.post(post).await;
+        drop(on_the_way);
+        done(outcome);
+    });
 }
 
 /// Answers one delivery step on the UI thread.
