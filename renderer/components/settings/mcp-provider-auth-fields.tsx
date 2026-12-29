@@ -11,6 +11,7 @@ import {
 import { InfoHint } from "../ui-info-hint";
 import { ProviderIcon } from "../provider-icon";
 import type { Provider } from "../../lib/types";
+import { settingsPathLabel } from "../../lib/settings-section";
 
 /**
  * Providers whose key a custom connector may use: built-in providers with a
@@ -54,8 +55,8 @@ export function McpProviderAuthFields(props: {
                 and subscription credentials are never shared.
               </p>
               <p>
-                Turn on “Let custom connectors use this key” for the provider in Settings →
-                Providers first.
+                Turn on “Let custom connectors use this key” for the provider in{" "}
+                {settingsPathLabel("providers")} first.
               </p>
             </InfoHint>
           </span>

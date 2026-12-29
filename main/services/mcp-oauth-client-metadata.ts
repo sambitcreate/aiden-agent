@@ -13,6 +13,7 @@ import {
   MCP_OAUTH_REDIRECT_URI,
   mcpOAuthLoopbackRedirectUri,
 } from "../../renderer/shared/mcp-oauth-config.js";
+import { settingsPathLabel } from "../../renderer/shared/settings-section.js";
 
 export {
   MCP_OAUTH_LOCALHOST_REDIRECT_URI,
@@ -130,7 +131,7 @@ export function explainMcpOAuthFailure(error: unknown): Error & { cause?: unknow
   }
   if (error instanceof OAuthIssuerMismatchError) {
     return explained(
-      "This MCP server's authorization server reported a different issuer than expected, so sign-in was stopped. For a custom server, set its Authorization metadata URL in Settings → Connectors to the provider's own metadata document, then try Authorize again.",
+      `This MCP server's authorization server reported a different issuer than expected, so sign-in was stopped. For a custom server, set its Authorization metadata URL in ${settingsPathLabel("mcp")} to the provider's own metadata document, then try Authorize again.`,
       error,
     );
   }

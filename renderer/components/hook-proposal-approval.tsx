@@ -7,11 +7,11 @@ import { hookEventUsesMatcher } from "../shared/hooks-settings";
 import { ApprovalCodeWell } from "./approval-code-well";
 import { HookScriptCoverage } from "./hook-script-coverage";
 import { Text } from "./ui-core";
+import { settingsPathLabel } from "../lib/settings-section";
 
 export { hookProposalHeadline } from "../shared/approval-card-model";
 
-export const HOOK_PROPOSAL_APPROVAL_FOOTER =
-  "Review this exact hook. Once saved, it runs on every matching event until you turn it off in Settings → Hooks.";
+export const HOOK_PROPOSAL_APPROVAL_FOOTER = `Review this exact hook. Once saved, it runs on every matching event until you turn it off in ${settingsPathLabel("hooks")}.`;
 
 function matcherLabel(matcher: string): string {
   return matcher === "" ? "Everything" : matcher;

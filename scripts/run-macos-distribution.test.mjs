@@ -224,7 +224,7 @@ test("release assets stay draft-only until the complete update set is uploaded",
     new URL("../.github/workflows/ci.yml", import.meta.url),
     "utf8",
   );
-  assert.match(ciWorkflow, /container: fedora:44/u);
+  assert.match(ciWorkflow, /container: fedora:44@sha256:[0-9a-f]{64}/u);
   assert.match(ciWorkflow, /dpkg --verify aiden-agent/u);
   assert.match(ciWorkflow, /rpm --verify aiden-agent/u);
   assert.match(

@@ -115,6 +115,7 @@ import type { SkillInvocationV1 } from "../shared/slash-commands";
 import { isToolStep } from "../shared/generation-timeline";
 import { useChatFind } from "../components/use-chat-find";
 import { useRemoteChatImages } from "../lib/hosts/remote-images";
+import { settingsPathLabel } from "../lib/settings-section";
 
 /**
  * `/host/$hostId/chat/$chatId`: a chat that lives on a paired host, read,
@@ -1697,7 +1698,7 @@ export function RemoteChatRoute({
       <div className="flex h-full min-h-0 items-center justify-center">
         <EmptyState
           title="That computer isn't connected"
-          description="Pair it again or turn it back on in Settings → Connections → Control other devices to open its chats."
+          description={`Pair it again or turn it back on in ${settingsPathLabel("peerHosts")} to open its chats.`}
         />
       </div>
     );
