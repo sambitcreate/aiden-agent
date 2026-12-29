@@ -9,16 +9,13 @@
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::let_underscore_must_use)]
 
-#[cfg(unix)]
-use std::os::unix::fs::MetadataExt as _;
 use std::path::Path;
+use std::sync::Arc;
 
 use aiden_bots::plans::{
-    AccessIdentity, BotAccessAuthorization, BotAccessChoice, BotAccessTarget, BotAdmitOutcome, BotClassifiableAction,
-    BotPlanAuthorization, BotPlanCoverCheck, BotPlanItem, BotPlanProposal, BotPlanRequest, BotPlanRequestResult,
-    BotPlanStatus, BotPlanStepMark, BotPlanStepOutcome, BotPlanTool, PlanFileAccess, bot_plan_proposal_fingerprint,
+    BotAdmitOutcome, BotPlanCoverCheck, BotPlanProposal, BotPlanRequest, BotPlanRequestResult, BotPlanStatus,
+    BotPlanStepMark, BotPlanStepOutcome, BotPlanValidation, BotToolCall, PlanSignal,
 };
-use aiden_bots::types::BotCreateInput;
 use aiden_core::{Clock as _, SystemClock};
 use aiden_e2e::{AppHarness, Options};
 use aiden_feature_bots_pages::chat_pane::{BotChatEffect, BotChatPaneAction};
@@ -26,24 +23,13 @@ use aiden_feature_settings::SettingsHost as _;
 use aiden_rune_test::Harness;
 use aiden_theme::{AppearanceMode, ReduceMotionPref, Scheme};
 use rune::{Key, KeyEvent, Mods};
-use serde_json::Value;
+use serde_json::{Value, json};
 
 const WEEKLY_TITLE: &str = "Prepare the weekly report";
 const WEEKLY_WHY: &str = "Gather the receipts and share a short summary with the team.";
+const MESSAGES_RULE: &str = "default.communicate";
+const MESSAGES: &str = "Send a message or email to someone";
 const DRAFT: &str = "Keep this draft while the plan waits";
-
-fn seed_bot(app: &AppHarness, id: &str, name: &str) {
-    // Startup refuses a Bot without saved access, so this one is added once it is over.
-    app.state().services.bots.runtime.app_service.initialize().expect("Bots start");
-    let input = BotCreateInput::new(name, "Plan the week.");
-    app.state()
-        .services
-        .bots
-        .runtime
-        .bot_store
-        .create_with_id(id, &input)
-        .unwrap_or_else(|e| panic!("seed Bot {id}: {e}"));
-}
 
 fn set_appearance_mode(app: &mut AppHarness, mode: AppearanceMode) {
     app.h.update(|s, _| {
@@ -112,50 +98,30 @@ fn assert_card_fits_viewport(app: &AppHarness, key: &str, width: f32) {
     );
 }
 
-fn account_identity(path: &Path) -> AccessIdentity {
-    #[cfg(unix)]
-    {
-        let metadata = std::fs::metadata(path).expect("read outside folder metadata");
-        AccessIdentity { device: metadata.dev().to_string(), inode: metadata.ino().to_string() }
-    }
-    #[cfg(not(unix))]
-    {
-        let _ = path;
-        AccessIdentity { device: "1".to_owned(), inode: "1".to_owned() }
-    }
-}
-
+/// The plan the Bot would propose with `covers`, checked against its real access as `propose_plan` does.
 fn proposal(
-    title: &str,
+    app: &AppHarness,
+    bot_id: &str,
+    request: &str,
     why: &str,
-    steps: Vec<String>,
-    items: Vec<BotPlanItem>,
-    folder: Option<BotAccessAuthorization>,
+    steps: &[String],
+    covers: Value,
 ) -> BotPlanProposal {
-    let mut proposal = BotPlanProposal {
-        title: title.to_owned(),
-        why: why.to_owned(),
-        steps,
-        items,
-        authorization: BotPlanAuthorization {
-            policy_revision: "policy-1".to_owned(),
-            binding_revision: "binding-1".to_owned(),
-            proposal_fingerprint: String::new(),
-            rules: Vec::new(),
-            folder,
-        },
-    };
-    proposal.authorization.proposal_fingerprint = bot_plan_proposal_fingerprint(&proposal);
-    proposal
+    let steps: Vec<Value> = steps.iter().map(|text| json!({ "text": text })).collect();
+    let input = json!({ "title": WEEKLY_TITLE, "why": why, "steps": steps, "covers": covers });
+    let mut call = BotToolCall::new("call-1", PlanSignal::new());
+    let ids = vec![request.to_owned()];
+    call.run_input_ids = Some(Arc::new(move || Ok(ids.clone())));
+    let authority = app.state().services.bots.runtime.plan_authority().expect("the Bot's plans");
+    match authority.validate(bot_id, &input, Some(&call)).expect("check the plan") {
+        BotPlanValidation::Ok(proposal) => proposal,
+        BotPlanValidation::Err(problems) => panic!("the plan is not valid: {problems:?}"),
+    }
 }
 
-fn calendar_tool() -> BotPlanTool {
-    BotPlanTool {
-        model_name: "cal__create_event".to_owned(),
-        server_id: "cal".to_owned(),
-        remote_name: "create_event".to_owned(),
-        title: "Create an event".to_owned(),
-    }
+/// The Bot's built-in rule about messages, as a plan names it.
+fn messages() -> Value {
+    json!({ "rule": MESSAGES_RULE, "max": 5 })
 }
 
 /// ts: plan approval waits for the host, then becomes a stoppable checklist
@@ -164,46 +130,16 @@ fn plan_approval_waits_for_the_host_then_becomes_a_stoppable_checklist() {
     let mut app = AppHarness::launch(Options::default());
     app.finish_lm_studio_onboarding();
 
-    let bot_id = "bot-plans";
-    seed_bot(&app, bot_id, "Planner");
+    let bot_id = &crate::bot_access_requests::create_custom_bot(&mut app, "Planner");
 
     // A real folder outside the Bot's access backs the file-scope item.
     let receipts_dir = app.paths().home.join("Documents").join("Receipts");
     std::fs::create_dir_all(&receipts_dir).expect("create Receipts folder");
     let receipts_root = receipts_dir.canonicalize().expect("canonical Receipts folder");
     let receipts_path = receipts_root.to_string_lossy().into_owned();
-    let folder = BotAccessAuthorization {
-        policy_revision: "policy-1".to_owned(),
-        request_ids: vec!["req-1".to_owned()],
-        target: BotAccessTarget::Folder,
-        root: receipts_path.clone(),
-        identity: Some(account_identity(&receipts_root)),
-        root_id: None,
-        choices: vec![BotAccessChoice::NotNow, BotAccessChoice::Once],
-        inventory_revision: None,
-    };
-
-    let weekly_proposal = proposal(
-        WEEKLY_TITLE,
-        WEEKLY_WHY,
-        vec!["Find the receipts".to_owned(), "Write the report".to_owned(), "Share the summary".to_owned()],
-        vec![
-            BotPlanItem::Connector {
-                id: "i1".to_owned(),
-                app: "Calendar".to_owned(),
-                action: "create events".to_owned(),
-                tools: vec![calendar_tool()],
-                max: 5,
-            },
-            BotPlanItem::Files {
-                id: "i2".to_owned(),
-                path: receipts_path.clone(),
-                access: PlanFileAccess::Read,
-                grant: true,
-            },
-        ],
-        Some(folder),
-    );
+    let weekly_steps = ["Find the receipts", "Write the report", "Share the summary"].map(str::to_owned);
+    let weekly_covers = json!([messages(), { "files": receipts_path, "action": "read" }]);
+    let weekly_proposal = proposal(&app, bot_id, "req-weekly", WEEKLY_WHY, &weekly_steps, weekly_covers.clone());
 
     // Request the waiting plan through the real BotPlans service. The task stays open until the
     // person approves or declines it.
@@ -228,9 +164,10 @@ fn plan_approval_waits_for_the_host_then_becomes_a_stoppable_checklist() {
     assert_eq!(pending.from.as_deref(), Some("Jester"));
     assert_eq!(
         pending.items.iter().map(|item| item.line.clone()).collect::<Vec<_>>(),
-        vec!["Calendar · create events (up to 5)".to_owned(), format!("Files · read {receipts_path} for this plan"),]
+        vec![format!("Rule · {MESSAGES} (up to 5)"), format!("Files · read {receipts_path} for this plan"),]
     );
-    assert_eq!(pending.items[0].details, vec!["Create an event".to_owned()]);
+    let rule_detail = format!("Steps your rule “{MESSAGES}” would ask about");
+    assert_eq!(pending.items[0].details, vec![rule_detail.clone()]);
     assert_eq!(
         pending.items[1].details,
         vec![receipts_path.clone(), "Read only · allowed once, for this plan only".to_owned()]
@@ -273,15 +210,18 @@ fn plan_approval_waits_for_the_host_then_becomes_a_stoppable_checklist() {
     app.h.rt.key(KeyEvent { key: Key::Enter, mods: Mods::default() });
     app.pump();
     assert_eq!(app.state().bots_ui.chat_pane.draft, DRAFT, "Enter keeps the draft while a plan waits");
-    assert!(!app.has_text("Create an event"), "plan item details start collapsed");
+    assert!(!app.has_text(&rule_detail), "plan item details start collapsed");
 
+    app.wait_until("Show details to take clicks", |a| {
+        a.h.by_role("button", "Show details").is_some_and(|details| a.hittable(&details))
+    });
     let details = app.h.by_role("button", "Show details").expect("Show details button");
     assert!(!has_state(&app.h, details.key(), "expanded"), "Show details starts collapsed");
     app.h.click_node(&details);
     app.pump();
     let details = app.h.by_role("button", "Hide details").expect("Hide details button");
     assert!(has_state(&app.h, details.key(), "expanded"), "details disclosure is expanded");
-    assert!(app.has_text("Create an event"), "details visible after expanding");
+    assert!(app.has_text(&rule_detail), "details visible after expanding");
     assert!(app.has_text("Read only · allowed once, for this plan only"), "file-scope detail visible after expanding");
 
     for (mode, width) in [(AppearanceMode::Light, 1280.0_f32), (AppearanceMode::Dark, 600.0_f32)] {
@@ -387,11 +327,11 @@ fn plan_approval_waits_for_the_host_then_becomes_a_stoppable_checklist() {
         let check = BotPlanCoverCheck {
             execution_id: serde_json::json!(execution),
             operation_fingerprint: serde_json::json!(format!("op-{execution}")),
-            tool_name: "cal__create_event".to_owned(),
+            tool_name: "run_command".to_owned(),
             request_ids: vec![Some("req-weekly".to_owned())],
-            action: Some(BotClassifiableAction::mcp("cal__create_event", "cal", "create_event", "create event")),
-            baseline: true,
-            rules: Vec::new(),
+            action: None,
+            baseline: false,
+            rules: weekly_proposal.authorization.rules.clone(),
         };
         let permit = plans.cover(bot_id, check).wait().expect("cover check").expect("covered permit");
         match plans.admit(&permit, || "ran".to_owned()).wait().expect("admit plan effect") {
@@ -432,7 +372,7 @@ fn plan_approval_waits_for_the_host_then_becomes_a_stoppable_checklist() {
     assert!(app.button("Stop plan").is_none(), "Stop plan hidden once ended");
 
     // A second plan from a Bot without an asker shows "Planner has a plan"; Deny declines it.
-    let declined_proposal = weekly_proposal.clone();
+    let declined_proposal = proposal(&app, bot_id, "req-declined", WEEKLY_WHY, &weekly_steps, weekly_covers);
     let declined_task = plans.request(BotPlanRequest::new(
         bot_id,
         "declined-report",
@@ -468,21 +408,8 @@ fn plan_approval_waits_for_the_host_then_becomes_a_stoppable_checklist() {
             text
         })
         .collect();
-    let long_items: Vec<BotPlanItem> = (0..8)
-        .map(|index| BotPlanItem::Connector {
-            id: format!("i{}", index + 1),
-            app: format!("Calendar {}", index + 1),
-            action: "create events for this reporting period".to_owned(),
-            tools: vec![BotPlanTool {
-                model_name: "cal__create_event".to_owned(),
-                server_id: "cal".to_owned(),
-                remote_name: "create_event".to_owned(),
-                title: "Create an event".to_owned(),
-            }],
-            max: 5,
-        })
-        .collect();
-    let long_proposal = proposal(WEEKLY_TITLE, &why, long_steps.clone(), long_items, None);
+    let long_covers = Value::Array(vec![messages(); 8]);
+    let long_proposal = proposal(&app, bot_id, "req-long", &why, &long_steps, long_covers);
     let long_task = plans.request(BotPlanRequest::new(
         bot_id,
         "long-review",
@@ -492,7 +419,7 @@ fn plan_approval_waits_for_the_host_then_becomes_a_stoppable_checklist() {
     ));
     let long_pending = plans.current(bot_id, Some("long-review")).wait().expect("read long plan");
     let long_pending = long_pending.expect("long pending plan");
-    assert_eq!(long_pending.items[7].line, "Calendar 8 · create events for this reporting period (up to 5)");
+    assert_eq!(long_pending.items[7].line, format!("Rule · {MESSAGES} (up to 5)"));
     app.wait_until("the long plan first step", |a| a.has_text(&long_steps[0]));
     assert!(app.has_text(&long_pending.items[7].line), "long plan last item is present");
     assert!(app.button("Allow once").is_some(), "Allow once reachable on the long plan");

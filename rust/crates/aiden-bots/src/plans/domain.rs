@@ -308,6 +308,8 @@ pub struct McpToolDescriptor {
 pub type McpToolsFn = Arc<dyn Fn() -> Result<BTreeMap<String, McpToolGrant>, PlanError> + Send + Sync>;
 /// `mcpToolDescriptor(name)`.
 pub type McpDescriptorFn = Arc<dyn Fn(&str) -> Result<Option<McpToolDescriptor>, PlanError> + Send + Sync>;
+/// The connection a granted MCP tool runs on.
+pub type McpServerFn = Arc<dyn Fn(&str) -> Result<Option<String>, PlanError> + Send + Sync>;
 /// `skillToolNames()`.
 pub type SkillToolNamesFn = Arc<dyn Fn() -> Result<BTreeSet<String>, PlanError> + Send + Sync>;
 
@@ -326,6 +328,8 @@ pub struct BotToolFacts {
     pub mcp_tools: McpToolsFn,
     /// Live tools/list descriptor of a granted MCP tool.
     pub mcp_tool_descriptor: Option<McpDescriptorFn>,
+    /// The connection a granted MCP tool runs on: two accounts of one app have the same tools.
+    pub mcp_tool_server: Option<McpServerFn>,
     /// Model-facing skill tool names.
     pub skill_tool_names: SkillToolNamesFn,
 }
@@ -345,6 +349,7 @@ impl BotToolFacts {
             has_computer,
             mcp_tools: Arc::new(|| Ok(BTreeMap::new())),
             mcp_tool_descriptor: None,
+            mcp_tool_server: None,
             skill_tool_names: Arc::new(|| Ok(BTreeSet::new())),
         }
     }
@@ -364,6 +369,12 @@ impl BotToolFacts {
     /// Set the live descriptor closure.
     pub fn with_mcp_tool_descriptor(mut self, descriptor: Option<McpDescriptorFn>) -> Self {
         self.mcp_tool_descriptor = descriptor;
+        self
+    }
+
+    /// Set the closure that names a tool's connection.
+    pub fn with_mcp_tool_server(mut self, server: Option<McpServerFn>) -> Self {
+        self.mcp_tool_server = server;
         self
     }
 
@@ -1096,9 +1107,14 @@ pub fn describe_mcp_action(name: &str, facts: &BotToolFacts) -> Result<Option<Bo
         Some(read) => read(name)?,
         None => None,
     };
-    let connection = facts.authority.connections.iter().find(|connection| {
-        connection.tools.iter().any(|tool| tool.tool_id == grant.tool_id || tool.name == grant.name)
-    });
+    let connections = &facts.authority.connections;
+    let connection = match &facts.mcp_tool_server {
+        Some(server_of) => {
+            let server = server_of(name)?;
+            connections.iter().find(|connection| Some(&connection.source_id) == server.as_ref())
+        }
+        None => connections.iter().find(|it| it.tools.iter().any(|tool| tool.tool_id == grant.tool_id)),
+    };
     let annotations = descriptor.as_ref().and_then(|descriptor| {
         let source = descriptor.annotations.as_ref()?;
         let mut annotations =
