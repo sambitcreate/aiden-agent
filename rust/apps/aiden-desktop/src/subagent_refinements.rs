@@ -296,21 +296,14 @@ pub fn suggest(app: &mut App, agent_name: &str, scope: &str) -> Result<ui::Subag
     })
 }
 
-/// `recordSpending` for the proposal reply (a local model's reply costs nothing).
+/// `recordSpending` for the proposal reply.
 fn record_spending(
     app: &App,
     runtime: &aiden_chat_orchestration::title::TitleModelRuntime,
     message: &AssistantMessage,
 ) {
-    let cost = aiden_limits::spending_service::response_cost_usd(Some(message.usage.cost.total));
-    if cost > 0.0 && aiden_limits::spending_service::spend_counts(runtime.local, || Ok(None)) {
-        drop(
-            app.services
-                .limits
-                .spending
-                .record(&aiden_limits::spending_core::SpendingOwner::chat(REFINEMENT_SPENDING_OWNER), cost),
-        );
-    }
+    let owner = aiden_limits::spending_core::SpendingOwner::chat(REFINEMENT_SPENDING_OWNER);
+    drop(app.services.limits.spending.record_answer(&owner, &runtime.provider_id, message.usage.cost.total));
 }
 
 /// `recordUsage` (`source: "subagent"`) for the proposal reply.

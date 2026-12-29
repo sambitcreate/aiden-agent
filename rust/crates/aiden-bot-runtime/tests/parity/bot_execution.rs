@@ -10,6 +10,7 @@ mod full_turn_parity {
     mod release;
     mod sources;
     mod stopped_sends;
+    mod stopped_waits;
     use std::collections::{HashMap, HashSet, VecDeque};
     use std::future::Future;
     use std::path::{Path, PathBuf};

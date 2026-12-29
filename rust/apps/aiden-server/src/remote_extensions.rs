@@ -34,6 +34,11 @@ use aiden_remote_server::push::{PushRoutes, PushSender, PushService, PushService
 use aiden_remote_server::router::RouterExtensions;
 use aiden_worktrees::remote_git_cache::RemoteWorkspaceGitCache;
 
+/// New workspaces get ids that their helpers' records may carry.
+fn safe_ids(ids: &Arc<dyn IdSource>) -> Arc<dyn IdSource> {
+    Arc::new(aiden_subagents::new_ids::SafeIds(Arc::clone(ids)))
+}
+
 /// Everything the server's Remote extensions need from the open profile.
 pub struct ServerRemoteDeps {
     /// The portable `config.json` stores.
@@ -102,7 +107,7 @@ pub fn build(deps: ServerRemoteDeps) -> Result<ServerRemote, String> {
     let cache = Arc::new(RemoteWorkspaceGitCache::with_git_service(Arc::clone(&git)));
     let application = Arc::new(PortableWorkspaceApplication::new(
         deps.stores.clone(),
-        deps.ids.clone(),
+        safe_ids(&deps.ids),
         deps.clock.clone(),
         deps.home.clone(),
     ));
@@ -187,7 +192,7 @@ pub fn build(deps: ServerRemoteDeps) -> Result<ServerRemote, String> {
             Arc::new(move || now())
         },
     ));
-    let clone = Arc::new(GitProjectClone::new(deps.stores.clone(), deps.ids.clone(), deps.clock.clone(), deps.env));
+    let clone = Arc::new(GitProjectClone::new(deps.stores.clone(), safe_ids(&deps.ids), deps.clock.clone(), deps.env));
     let service_options = WorkspaceServiceOptions {
         application: application.clone(),
         selection: Some(browser.clone()),
@@ -214,7 +219,7 @@ pub fn build(deps: ServerRemoteDeps) -> Result<ServerRemote, String> {
     let git_application = Arc::new(RemoteGitApplication::new(
         {
             let stores = Arc::clone(&deps.stores);
-            let ids = Arc::clone(&deps.ids);
+            let ids = safe_ids(&deps.ids);
             let clock = Arc::clone(&deps.clock);
             let home = deps.home.clone();
             let application = PortableWorkspaceApplication::new(stores, ids, clock, home);

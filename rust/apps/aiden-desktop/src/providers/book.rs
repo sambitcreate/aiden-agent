@@ -3,10 +3,12 @@
 use std::sync::Arc;
 use std::time::Duration;
 
+use aiden_acp::antigravity::ANTIGRAVITY_PROVIDER_ID;
 use aiden_chat_orchestration::ModelCatalog;
 use aiden_chat_orchestration::projection::Deployment;
 use aiden_pi_ai::{AbortHandle, Model};
 use aiden_provider_prefs::custom_model_options::{stored_max_images, stored_tool_calling_off};
+use aiden_provider_prefs::helpers::is_local_provider_deployment;
 use aiden_provider_prefs::types::Provider;
 use aiden_providers::provider_list::OPENAI_CODEX_PROVIDER_ID;
 use aiden_providers::runtime::AuthResult;
@@ -51,6 +53,19 @@ impl ProviderBook {
     /// Whether the provider is used through an account sign-in, not an API key.
     pub(crate) fn signed_in(&self, provider_id: &str) -> Result<bool, String> {
         self.4.get().map_or(Ok(false), |accounts| accounts.signed_in(provider_id))
+    }
+
+    /// `spendCounts(runtime)`: whether this provider's answers cost money. A model on this computer and
+    /// an account sign-in don't. What can't be read counts, so no error gets around a limit.
+    pub(crate) fn spend_counts(&self, provider_id: &str) -> bool {
+        let local = self
+            .get(provider_id)
+            .is_some_and(|p| is_local_provider_deployment(p.deployment.as_deref(), Some(p.base_url.as_str())));
+        aiden_limits::spending_service::spend_counts(local, || {
+            // Google Antigravity keeps its sign-in itself and has no other way in (`acp/provider.ts`).
+            let account = provider_id == ANTIGRAVITY_PROVIDER_ID || self.signed_in(provider_id)?;
+            Ok(account.then(|| "oauth".to_owned()))
+        })
     }
 
     /// `models.getAuth(providerId)` for a provider used through an account sign-in.

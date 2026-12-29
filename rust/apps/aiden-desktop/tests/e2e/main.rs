@@ -9,6 +9,8 @@
 mod accessibility;
 #[path = "account/sign_in.rs"]
 mod account_sign_in;
+#[path = "account/spending.rs"]
+mod account_spending;
 mod acp_chat;
 mod agent_flows;
 mod agent_slider_settings;

@@ -2065,7 +2065,7 @@ impl DesktopBackgroundHost {
         if !source.state.is_terminal() {
             return Err("Only a terminal subagent run can be retried.".to_owned());
         }
-        let id = runtime.ids.uuid();
+        let id = aiden_subagents::new_ids::new_safe_uuid(runtime.ids.as_ref());
         let prepared = handler(RetryPreparationRequest {
             run_id: format!("run-{id}"),
             child_id: format!("child-{id}"),

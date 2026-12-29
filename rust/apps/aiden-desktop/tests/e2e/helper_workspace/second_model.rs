@@ -8,7 +8,7 @@ use aiden_subagents::wire::{SubagentAcceptanceStatus, SubagentWatchdogStatus};
 
 use super::{ended_run, lead_turn, script, write_file};
 
-const REVIEW: &str = "Review trigger: boundary";
+pub(crate) const REVIEW: &str = "Review trigger: boundary";
 const BLOCKER: &str = r#"{"severity":"blocker","scopeDrift":false,"findings":[{"title":"Off by one","detail":"The loop skips the last row."}],"guidance":"Include the last row."}"#;
 
 fn launch() -> AppHarness {

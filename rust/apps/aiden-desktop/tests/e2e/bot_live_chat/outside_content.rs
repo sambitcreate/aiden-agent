@@ -52,7 +52,7 @@ fn start_search() -> String {
     url
 }
 
-pub(super) fn call(name: &str, arguments: Value) -> ScriptedCall {
+pub(crate) fn call(name: &str, arguments: Value) -> ScriptedCall {
     let Value::Object(arguments) = arguments else { unreachable!("an object literal") };
     ScriptedCall { name: name.to_owned(), arguments }
 }
@@ -169,7 +169,7 @@ pub(crate) fn launch(options: Options) -> AppHarness {
     app
 }
 
-pub(super) fn open(app: &mut AppHarness, bot: &str) {
+pub(crate) fn open(app: &mut AppHarness, bot: &str) {
     app.h.update(|s, _| s.open_bot_route(bot));
     app.wait_until("the Bot's chat opens", |a| {
         let pane = &a.state().bots_ui.chat_pane;

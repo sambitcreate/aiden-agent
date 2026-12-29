@@ -46,6 +46,7 @@ pub mod model_runtime;
 pub mod model_selection;
 pub mod nesting_core;
 pub mod network_budget_v2;
+pub mod new_ids;
 pub mod notifications;
 pub mod outbound_approval_v2;
 pub mod refinements;
