@@ -5,6 +5,7 @@
 pub(super) mod access;
 pub(super) mod authority;
 pub(super) mod command;
+mod connections;
 pub(super) mod erase;
 pub(super) mod helper;
 mod hooks;

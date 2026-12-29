@@ -6,6 +6,7 @@ pub mod blocked_prompt;
 pub mod config;
 pub mod dispatcher;
 pub mod handlers;
+pub mod hook_signal;
 pub mod json_file;
 pub mod matcher;
 pub mod merge;
@@ -43,6 +44,7 @@ pub use dispatcher::{
     is_inside_hook_run, normalize_hook_payload, with_hook_run_scope,
 };
 pub use handlers::{HookHandlerDeps, HookHandlers};
+pub use hook_signal::HookSignal;
 pub use matcher::{
     CompiledHookMatcher, HookMatcherCompileResult, compile_hook_matcher, hook_matcher_matches, matcher_matches_tool,
     matcher_matches_value,

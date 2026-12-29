@@ -77,9 +77,9 @@ use aiden_bot_routine_events::watch_sources::{
 use aiden_bot_routine_events::webhook::{
     BotWebhookHandler, BotWebhookRequest, BotWebhookResponse, create_bot_webhook_handler,
 };
+use aiden_bot_runtime::bot_routine_sessions::{routine_state_of, stopped_with_run};
 use aiden_bot_runtime::bot_session_service::{
-    BotReplyOutcome, BotSendInput, BotSendResult, BotSessionFailure, BotSessionService,
-    BotSessionState as RuntimeSessionState,
+    BotReplyOutcome, BotSendInput, BotSessionFailure, BotSessionState as RuntimeSessionState,
 };
 use aiden_bot_runtime::error::BotSignal;
 use aiden_bots::bot_store::BotStore;
@@ -101,10 +101,10 @@ use aiden_bots::runtime_authority::BotRuntimeAuthorityAdmission;
 use aiden_bots::scheduled_routines::{
     BotRoutineCatchUp, BotRoutineCatchUpTrigger, BotRoutineDeliveryInput, BotRoutineExecutionClaimInput,
     BotRoutineExecutor, BotRoutineExecutorDeps, BotRoutineExecutorPorts, BotRoutineHookEvent, BotRoutineRunOptions,
-    BotRoutineSendError, BotRoutineSendRequest, BotRoutineSendResult as RoutineSendResult, BotRoutineService,
-    BotRoutineServiceDeps, BotRoutineSubmissionOutcome, BotSessionState as RoutineSessionState, PendingFireReplays,
-    PendingRoutineFire, ScheduleServiceCore, ScheduleServiceCoreDeps, ScheduleStore as BotScheduleStore, ScheduledRun,
-    ScheduledRunTrigger, ScheduledTask,
+    BotRoutineSendError, BotRoutineSendRequest, BotRoutineSendResult as RoutineSendResult, BotRoutineSent,
+    BotRoutineService, BotRoutineServiceDeps, BotRoutineSubmissionOutcome, BotSessionState as RoutineSessionState,
+    PendingFireReplays, PendingRoutineFire, ScheduleServiceCore, ScheduleServiceCoreDeps,
+    ScheduleStore as BotScheduleStore, ScheduledRun, ScheduledRunTrigger, ScheduledTask,
 };
 use aiden_bots::wake_ups::{BotWakeUpDependencies, BotWakeUps, WakeUpToolOutput, execute_wake_up_tool};
 use aiden_chat_orchestration::mcp::controls::McpSecretStore;
@@ -140,6 +140,9 @@ use crate::bots::execution_port::DESKTOP_AUDIENCE_ID;
 use crate::bots::panel::BotPanelPart;
 use crate::bots::runtime::DesktopBotRuntime;
 use crate::quit::LateSlot;
+
+mod session_port;
+pub use session_port::{DesktopBotSessionPort, DesktopRoutineSessionPort};
 
 fn locked<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
@@ -555,67 +558,6 @@ pub fn composio_watch_check(
 // Bot session port used by routine execution
 // ---------------------------------------------------------------------------
 
-/// Async session boundary the Bot routine executor talks to. Production wraps the real
-/// [`BotSessionService`]; tests can substitute a scripted session without a model runtime.
-#[async_trait]
-pub trait DesktopRoutineSessionPort: Send + Sync {
-    async fn routine_state(&self, bot_id: &str) -> Result<RuntimeSessionState, String>;
-    async fn try_send(&self, bot_id: &str, input: BotSendInput) -> Result<BotSendResult, BotSessionFailure>;
-    async fn reply_outcome(
-        &self,
-        bot_id: &str,
-        submission_id: &str,
-        signal: BotSignal,
-    ) -> Result<BotReplyOutcome, String>;
-    async fn mark_silent(&self, bot_id: &str, submission_id: &str) -> Result<(), String>;
-    async fn submission_for_request(&self, bot_id: &str, request_id: &str) -> Result<Option<String>, String>;
-    async fn can_retry_routine_request(&self, bot_id: &str, request_id: &str) -> bool;
-    async fn consume_routine_no_update(&self, _bot_id: &str, _request_id: &str) -> Result<bool, String> {
-        Ok(false)
-    }
-}
-
-/// Real desktop session adapter over [`BotSessionService`].
-pub struct DesktopBotSessionPort {
-    pub sessions: BotSessionService,
-}
-
-#[async_trait]
-impl DesktopRoutineSessionPort for DesktopBotSessionPort {
-    async fn routine_state(&self, bot_id: &str) -> Result<RuntimeSessionState, String> {
-        self.sessions.routine_state(bot_id).await
-    }
-
-    async fn try_send(&self, bot_id: &str, input: BotSendInput) -> Result<BotSendResult, BotSessionFailure> {
-        self.sessions.try_send(bot_id, input).await
-    }
-
-    async fn reply_outcome(
-        &self,
-        bot_id: &str,
-        submission_id: &str,
-        signal: BotSignal,
-    ) -> Result<BotReplyOutcome, String> {
-        self.sessions.reply_outcome(bot_id, submission_id, signal).await
-    }
-
-    async fn mark_silent(&self, bot_id: &str, submission_id: &str) -> Result<(), String> {
-        self.sessions.mark_silent(bot_id, submission_id).await
-    }
-
-    async fn submission_for_request(&self, bot_id: &str, request_id: &str) -> Result<Option<String>, String> {
-        self.sessions.submission_for_request(bot_id, request_id).await
-    }
-
-    async fn can_retry_routine_request(&self, bot_id: &str, request_id: &str) -> bool {
-        self.sessions.can_retry_routine_request(bot_id, request_id).await
-    }
-
-    async fn consume_routine_no_update(&self, bot_id: &str, request_id: &str) -> Result<bool, String> {
-        self.sessions.consume_routine_no_update(bot_id, request_id).await
-    }
-}
-
 fn routine_session_state_kind(state: &RuntimeSessionState) -> &'static str {
     match state {
         RuntimeSessionState::Idle => "idle",
@@ -624,19 +566,6 @@ fn routine_session_state_kind(state: &RuntimeSessionState) -> &'static str {
         RuntimeSessionState::Paused { .. } => "paused",
         RuntimeSessionState::NeedsModel => "needs_model",
         RuntimeSessionState::ModelError { .. } => "model_error",
-    }
-}
-
-fn routine_state_of(state: RuntimeSessionState) -> RoutineSessionState {
-    match state {
-        RuntimeSessionState::Idle => RoutineSessionState::Idle,
-        RuntimeSessionState::Running { .. } => RoutineSessionState::Running,
-        RuntimeSessionState::Interrupted { submission_id } => RoutineSessionState::Interrupted { submission_id },
-        RuntimeSessionState::Paused { since, by, interrupted } => {
-            RoutineSessionState::Paused { since, by, interrupted }
-        }
-        RuntimeSessionState::NeedsModel => RoutineSessionState::NeedsModel,
-        RuntimeSessionState::ModelError { .. } => RoutineSessionState::Idle,
     }
 }
 
@@ -682,6 +611,14 @@ fn active_connector_restriction() -> Option<BotConnectorExecutionRestriction> {
     BLOCKING_CONNECTOR_RESTRICTION.with(|slot| slot.borrow().clone()).or_else(bot_connector_execution_restriction)
 }
 
+fn routine_send_error(error: BotSessionFailure) -> BotRoutineSendError {
+    BotRoutineSendError {
+        message: error.message,
+        reason: error.reason.map(|reason| reason.as_str().to_owned()),
+        authority: error.authority,
+    }
+}
+
 /// The real sync [`BotRoutineExecutorPorts`] for desktop Bot routines.
 pub struct DesktopRoutineExecutorPorts {
     handle: tokio::runtime::Handle,
@@ -720,9 +657,9 @@ impl BotRoutineExecutorPorts for DesktopRoutineExecutorPorts {
         run_on_handle(&self.handle, async move { sessions.submission_for_request(&bot_id, &request_id).await })
     }
 
-    fn send(&self, bot_id: &str, request: BotRoutineSendRequest) -> Result<RoutineSendResult, BotRoutineSendError> {
+    fn send(&self, bot_id: &str, request: BotRoutineSendRequest, signal: &BotAbortSignal) -> BotRoutineSent {
         let sessions = Arc::clone(&self.sessions);
-        let bot_id_owned = bot_id.to_owned();
+        let (bot_id_owned, run) = (bot_id.to_owned(), signal.clone());
         let mut input = BotSendInput::new(request.text);
         input.request_id = Some(request.request_id);
         input.if_not_interrupted = request.if_not_interrupted;
@@ -737,15 +674,13 @@ impl BotRoutineExecutorPorts for DesktopRoutineExecutorPorts {
                 model_authored_prompt: origin.model_authored_prompt,
             })
         });
-        let result = run_on_handle(&self.handle, async move { sessions.try_send(&bot_id_owned, input).await });
-        match result {
-            Ok(sent) => Ok(RoutineSendResult { submission_id: sent.submission_id, deduped: sent.deduped }),
-            Err(error) => Err(BotRoutineSendError {
-                message: error.message,
-                reason: error.reason.map(|reason| reason.as_str().to_owned()),
-                authority: error.authority,
-            }),
-        }
+        let result = run_on_handle(&self.handle, async move {
+            let send = |stop| sessions.try_send(&bot_id_owned, BotSendInput { stop: Some(stop), ..input });
+            stopped_with_run(&run, send).await
+        });
+        result
+            .map(|sent| RoutineSendResult { submission_id: sent.submission_id, deduped: sent.deduped })
+            .map_err(routine_send_error)
     }
 
     fn await_reply(
@@ -788,6 +723,20 @@ impl BotRoutineExecutorPorts for DesktopRoutineExecutorPorts {
         let sessions = Arc::clone(&self.sessions);
         let (bot_id, submission_id) = (bot_id.to_owned(), submission_id.to_owned());
         run_on_handle(&self.handle, async move { sessions.mark_silent(&bot_id, &submission_id).await })
+    }
+
+    fn prepare_execution(&self, bot_id: &str, signal: &BotAbortSignal) -> Result<(), BotRoutineSendError> {
+        // Nothing is started for a Bot that takes no routines now.
+        let state = self.state(bot_id);
+        if matches!(state, Ok(RoutineSessionState::Paused { .. } | RoutineSessionState::Interrupted { .. })) {
+            return Ok(());
+        }
+        let connector = active_connector_restriction().map(|restriction| restriction.binding.server_id);
+        let (sessions, bot_id, run) = (Arc::clone(&self.sessions), bot_id.to_owned(), signal.clone());
+        let prepared = run_on_handle(&self.handle, async move {
+            stopped_with_run(&run, |stop| sessions.prepare_claim(&bot_id, connector, stop)).await
+        });
+        prepared.map_err(routine_send_error)
     }
 
     fn claim_execution(&self, bot_id: &str, input: &BotRoutineExecutionClaimInput) -> Option<Result<String, String>> {
@@ -3478,6 +3427,8 @@ impl RoutineNotificationsPort for DesktopRoutineNotificationsPort {
 
 #[cfg(test)]
 mod tests {
+    use aiden_bot_runtime::bot_session_service::BotSendResult;
+
     use super::*;
     use std::io::{Read, Write};
     use std::net::TcpListener;

@@ -1018,6 +1018,7 @@ fn git_menu(s: &App, m: &aiden_ui::Motion, p: &aiden_ui::Pal, t: &aiden_ui::Type
             format!("{count} reviewed {}", if count == 1 { "file" } else { "files" })
         }
         Some(review) => review.commit.reason.clone().unwrap_or_else(|| "Loading Review\u{2026}".to_owned()),
+        None if s.git_reviewing() => "Loading Review\u{2026}".to_owned(),
         None => "Review unavailable \u{b7} open Changes to retry".to_owned(),
     };
     let push = match s.git.capability.as_ref() {
@@ -1027,6 +1028,7 @@ fn git_menu(s: &App, m: &aiden_ui::Motion, p: &aiden_ui::Pal, t: &aiden_ui::Type
             push.destination_branch.as_deref().or(push.branch.as_deref()).unwrap_or_default()
         ),
         Some(push) => push.reason.clone().unwrap_or_else(|| "Push unavailable".to_owned()),
+        None if s.git_reading_push_state() => "Loading push state\u{2026}".to_owned(),
         None => "Push state unavailable \u{b7} select to retry".to_owned(),
     };
     let entries = [

@@ -351,11 +351,9 @@ impl DesktopBotCatalog {
             list_providers: Some(Arc::new(move || {
                 // A catalog without them would count every provider as removed, and a Bot whose
                 // provider "came back" has to choose its model again.
-                if !providers_for_list.is_read() {
-                    return Err(message("Aiden is still reading your AI providers. Try again in a moment."));
-                }
                 providers_for_list
-                    .all()
+                    .listed()
+                    .ok_or_else(|| message("Aiden is still reading your AI providers. Try again in a moment."))?
                     .into_iter()
                     .map(|provider| {
                         let mut value = serde_json::to_value(&provider).map_err(message)?;
@@ -418,8 +416,13 @@ impl DesktopBotCatalog {
                         let Some(manager) = mcp_inspect.lock().unwrap_or_else(PoisonError::into_inner).clone() else {
                             return Err("MCP manager is not ready.".to_owned());
                         };
-                        let turn =
-                            manager.turn_tools_admitting(Some(std::slice::from_ref(&server.id)), None, false, false);
+                        let turn = manager.turn_tools_admitting(
+                            Some(std::slice::from_ref(&server.id)),
+                            None,
+                            false,
+                            false,
+                            None,
+                        );
                         if sig.aborted() {
                             return Err(sig.reason());
                         }
@@ -613,9 +616,27 @@ impl DesktopBotCatalog {
     /// Attach the desktop's shared OAuth/secret-aware [`McpManager`] so Bot capability snapshots
     /// read live MCP server configurations and inspect verified MCP tool scopes.
     pub fn set_mcp_manager(&self, manager: Arc<McpManager>) {
+        // A connector that comes up is there for the next message, however it failed before.
+        let scopes = self.mcp_scope_cache.clone();
+        drop(manager.on_connected(Arc::new(move |server_id: &str| scopes.forget_failure(server_id))));
         *self.mcp_manager.lock().unwrap_or_else(PoisonError::into_inner) = Some(manager);
         self.mcp_scope_cache.clear();
         self.inventory_leases.invalidate(BotRuntimeInventoryMutation::McpConfiguration);
+    }
+
+    /// Forgets that this connector failed: the next message asks it again.
+    pub(super) fn ask_connector_again(&self, server_id: &str) {
+        self.mcp_scope_cache.forget_failure(server_id);
+    }
+
+    /// Whether this connector answered, with a list of tools that Aiden can't use.
+    pub(super) fn lists_unusable_tools(&self, server_id: &str) -> bool {
+        self.mcp_scope_cache.lists_unusable_tools(server_id)
+    }
+
+    /// Whether reading what the Bots may use would wait for this connector's answer.
+    pub(super) fn waits_for_connector(&self, server_id: &str) -> bool {
+        self.mcp_scope_cache.is_unknown(server_id)
     }
 
     /// Invalidate cached Bot inventory leases after the desktop attaches or updates providers/runtime.
