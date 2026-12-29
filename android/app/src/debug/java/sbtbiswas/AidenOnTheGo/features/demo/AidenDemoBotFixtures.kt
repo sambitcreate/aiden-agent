@@ -743,3 +743,417 @@ internal fun AidenDemoFixtures.routineNotificationsPayload(sinceMillis: Long?): 
 }
 
 internal fun AidenDemoFixtures.botRoutineSuggestionsPayload(): Map<String, Any?> = AidenDemoJson.map("suggestions" to emptyList<Any?>())
+
+internal const val BOT_BRIEFING_ID = "bot_briefing"
+internal const val BOT_DOCS_ID = "bot_docs"
+internal const val BOT_BRIEFING_APPROVAL_WAIT_ID = "b1e2f3a4-5c6d-4e7f-8a9b-c2d3e4f5a6b7"
+internal const val DEMO_MEMORY_FACT = "Prefers concise PR summaries"
+
+/**
+ * Rebuilds each machine's Bot roster with the richer demo cast: Scout, Triage
+ * and Briefing on Studio Mac; Release and Docs on MacBook Pro. Every Bot has
+ * distinct sprite colours, durable session entries, memory, routines and open
+ * work so the Bots, Bot chat, Profile, Memory and Routines screens have real
+ * data on both machines.
+ */
+internal fun AidenDemoFixtures.configureDemoBots() {
+    bots.clear()
+    if (isStudio) {
+        val scout = demoScoutBot()
+        bots[scout.id] = scout
+        val triage = demoTriageBot()
+        bots[triage.id] = triage
+        val briefing = demoBriefingBot()
+        bots[briefing.id] = briefing
+    } else if (isLaptop) {
+        val release = demoReleaseBot()
+        bots[release.id] = release
+        val docs = demoDocsBot()
+        bots[docs.id] = docs
+    }
+    configureDemoBotPeers()
+}
+
+private fun demoBotMessageEntry(
+    id: String,
+    role: String,
+    text: String,
+    timestamp: Instant
+): MutableMap<String, Any?> = AidenDemoJson.map(
+    "type" to "message",
+    "id" to id,
+    "role" to role,
+    "text" to text,
+    "createdAt" to AidenDemoJson.ts(timestamp)
+)
+
+private fun demoBotMemoryUpdateEntry(
+    id: String,
+    text: String,
+    timestamp: Instant
+): MutableMap<String, Any?> = AidenDemoJson.map(
+    "type" to "memory_update",
+    "id" to id,
+    "text" to text,
+    "createdAt" to AidenDemoJson.ts(timestamp)
+)
+
+private fun AidenDemoFixtures.demoScoutBot(): AidenDemoBotState {
+    val bot = AidenDemoBotState(
+        id = AidenDemoIds.BOT_SCOUT,
+        name = "Scout",
+        purpose = "Finds the signal in a busy week",
+        instructions = "Find the important signal, explain it plainly, and keep the owner in control.",
+        shape = "orb",
+        color = "rose",
+        health = "ready",
+        sessionState = "idle",
+        createdAt = at(3 * 86_400),
+        updatedAt = at(4 * 60),
+        isRunningBot = false,
+        routineName = "Morning brief",
+        routinePreview = "Flagged the flaky upload test again this week",
+        lastActiveAt = at(4 * 60),
+        lastTurnEnd = null,
+        isScout = true
+    )
+    bot.entries += demoBotMessageEntry(
+        "entry_scout_1", "user", "Plan my week, please.", at(2 * 3600)
+    )
+    bot.entries += demoBotMessageEntry(
+        "entry_scout_2", "assistant",
+        "Here is a first pass at your week.\n\n- Monday: roadmap review\n- Wednesday: design critique\n- Friday: release notes",
+        at(2 * 3600 - 20)
+    )
+    bot.entries += demoBotMemoryUpdateEntry(
+        "entry_scout_memory_1", DEMO_MEMORY_FACT, at(2 * 3600 - 40)
+    )
+    if (scenario == AidenDemoScenario.BOT_UX) {
+        bot.entries += uxEntries()
+        bot.approval = botApprovalPayload()
+    }
+    bot.routines += routine(
+        botId = bot.id,
+        id = AidenDemoIds.ROUTINE_SCOUT_MORNING_BRIEF,
+        name = "Morning brief",
+        message = "Brief me on yesterday's work.",
+        schedule = AidenDemoJson.map("kind" to "daily", "time" to "08:00"),
+        label = "Every day at 8:00 AM",
+        enabled = true,
+        nextRunAt = at(-16 * 3600),
+        lastRunAt = at(3 * 3600),
+        lastResult = "error",
+        lastError = "The calendar connection needs signing in again.",
+        updatedAt = at(4 * 86_400),
+        revision = "routine_revision_2"
+    )
+    bot.routines += routine(
+        botId = bot.id,
+        id = AidenDemoIds.ROUTINE_SCOUT_WEEKLY_REVIEW,
+        name = "Weekly review",
+        message = "Sum up the week and what is still open.",
+        schedule = AidenDemoJson.map("kind" to "weekly", "days" to listOf(1), "time" to "09:00"),
+        label = "Mondays at 9:00 AM",
+        enabled = false,
+        nextRunAt = at(-2 * 86_400),
+        lastRunAt = null,
+        lastResult = null,
+        lastError = null,
+        updatedAt = at(6 * 86_400),
+        revision = "routine_revision_2"
+    )
+    seedMemory(
+        bot,
+        memoryTexts = listOf(
+            "Weekly meal plan is vegetarian except Fridays.",
+            DEMO_MEMORY_FACT
+        ),
+        userTexts = listOf("Prefers short answers with the decision first.", "Has two kids, Mia (8) and Leo (5).")
+    )
+    seedOpenWork(bot, running = false)
+    seedWatches(bot)
+    seedAllowed(bot)
+    return bot
+}
+
+private fun AidenDemoFixtures.demoTriageBot(): AidenDemoBotState {
+    val bot = AidenDemoBotState(
+        id = AidenDemoIds.BOT_RELAY,
+        name = "Triage",
+        purpose = "Keeps the issue queue moving",
+        instructions = "Triage incoming issues, label them clearly, and flag anything urgent.",
+        shape = "hex",
+        color = "sky",
+        health = "ready",
+        sessionState = "running",
+        createdAt = at(6 * 86_400),
+        updatedAt = at(30),
+        isRunningBot = true,
+        routineName = "Issue triage",
+        routinePreview = "Labelled three new issues; one looks urgent.",
+        lastActiveAt = at(30),
+        lastTurnEnd = null,
+        isScout = false
+    )
+    bot.entries += demoBotMessageEntry(
+        "entry_triage_1", "user", "Triage today's new issues and flag anything urgent.", at(120)
+    )
+    bot.entries += demoBotMessageEntry(
+        "entry_triage_2", "assistant", "On it — checking the open queue now.", at(105)
+    )
+    bot.entries += demoBotMemoryUpdateEntry(
+        "entry_triage_memory_1", "No deploys after 5 PM", at(90)
+    )
+    bot.activity = AidenDemoJson.map("phase" to "reading", "startedAt" to at(30).toEpochMilli())
+    val plan = activePlanPayload()
+    plan["title"] = "Triage the issue queue"
+    plan["from"] = "Triage"
+    bot.plan = plan
+    bot.routines += routine(
+        botId = bot.id,
+        id = AidenDemoIds.ROUTINE_RELAY_RELEASE_CHECK,
+        name = "Issue triage",
+        message = "Label new issues and flag anything urgent.",
+        schedule = AidenDemoJson.map("kind" to "daily", "time" to "09:00"),
+        label = "Every day at 9:00 AM",
+        enabled = true,
+        nextRunAt = at(-(24 * 3600 - 1800)),
+        lastRunAt = at(1800),
+        lastResult = "success",
+        lastError = null,
+        updatedAt = at(4 * 86_400),
+        revision = "routine_revision_2"
+    )
+    seedMemory(
+        bot,
+        memoryTexts = listOf("No deploys after 5 PM", "Issue labels follow the docs style."),
+        userTexts = listOf("Prefers concise status updates.")
+    )
+    seedOpenWork(bot, running = true)
+    seedWatches(bot)
+    seedAllowed(bot)
+    return bot
+}
+
+private fun AidenDemoFixtures.demoBriefingBot(): AidenDemoBotState {
+    val bot = AidenDemoBotState(
+        id = BOT_BRIEFING_ID,
+        name = "Briefing",
+        purpose = "Drafts the Monday team briefing",
+        instructions = "Draft a short weekly briefing and ask before sending it.",
+        shape = "squircle",
+        color = "lilac",
+        health = "ready",
+        sessionState = "idle",
+        createdAt = at(8 * 86_400),
+        updatedAt = at(18 * 60),
+        isRunningBot = false,
+        routineName = "Weekly briefing",
+        routinePreview = "Draft ready for your review.",
+        lastActiveAt = at(18 * 60),
+        lastTurnEnd = null,
+        isScout = false
+    )
+    bot.entries += demoBotMessageEntry(
+        "entry_briefing_1", "user", "Draft this week's briefing for the team.", at(22 * 60)
+    )
+    bot.entries += demoBotMessageEntry(
+        "entry_briefing_2", "assistant",
+        "Draft is ready — it needs your OK before I send it.",
+        at(20 * 60)
+    )
+    bot.entries += demoBotMemoryUpdateEntry(
+        "entry_briefing_memory_1", "Keeps the weekly briefing under 150 words", at(19 * 60)
+    )
+    val approval = botApprovalPayload()
+    approval["waitId"] = BOT_BRIEFING_APPROVAL_WAIT_ID
+    approval["toolCallId"] = "call_briefing_1"
+    approval["summary"] = "Send the weekly briefing to the team"
+    val existingCard = approval["card"] as? Map<*, *>
+    if (existingCard != null) {
+        val card = existingCard.entries.associateTo(mutableMapOf<String, Any?>()) { entry ->
+            entry.key.toString() to entry.value
+        }
+        card["title"] = "Review before Send briefing → team@aiden.ai"
+        val existingBody = card["body"] as? Map<*, *>
+        if (existingBody != null) {
+            val body = existingBody.entries.associateTo(mutableMapOf<String, Any?>()) { entry ->
+                entry.key.toString() to entry.value
+            }
+            body["text"] = "Send the weekly briefing to 12 teammates"
+            card["body"] = body
+        }
+        card["notes"] = listOf("You’ve approved sends to this team before.")
+        card["arguments"] = listOf(
+            AidenDemoJson.map("key" to "to", "value" to "team@aiden.ai"),
+            AidenDemoJson.map("key" to "tool", "value" to "Send email")
+        )
+        approval["card"] = card
+    }
+    bot.approval = approval
+    bot.routines += routine(
+        botId = bot.id,
+        id = "routine_briefing_weekly",
+        name = "Weekly briefing",
+        message = "Draft the weekly briefing and wait for my OK.",
+        schedule = AidenDemoJson.map("kind" to "weekly", "days" to listOf(1), "time" to "09:00"),
+        label = "Mondays at 9:00 AM",
+        enabled = true,
+        nextRunAt = at(-3 * 86_400),
+        lastRunAt = at(3 * 86_400),
+        lastResult = "success",
+        lastError = null,
+        updatedAt = at(5 * 86_400),
+        revision = "routine_revision_1"
+    )
+    seedMemory(
+        bot,
+        memoryTexts = listOf("Keeps the weekly briefing under 150 words"),
+        userTexts = listOf("Prefers the weekly digest on Monday mornings.")
+    )
+    seedOpenWork(bot, running = false)
+    seedWatches(bot)
+    seedAllowed(bot)
+    return bot
+}
+
+private fun AidenDemoFixtures.demoReleaseBot(): AidenDemoBotState {
+    val bot = AidenDemoBotState(
+        id = AidenDemoIds.BOT_COURIER,
+        name = "Release",
+        purpose = "Keeps the release on track",
+        instructions = "Keeps the release on track. Chase what is late, and say when something needs a person.",
+        shape = "drop",
+        color = "mint",
+        health = "ready",
+        sessionState = "idle",
+        createdAt = at(6 * 86_400),
+        updatedAt = at(18 * 60),
+        isRunningBot = false,
+        routineName = "Release check",
+        routinePreview = "Two checklist items are still open.",
+        lastActiveAt = at(18 * 60),
+        lastTurnEnd = null,
+        isScout = false
+    )
+    bot.entries += demoBotMessageEntry(
+        "entry_release_1", "user", "What is left before Friday? And no deploys after 5 PM.", at(25 * 60)
+    )
+    bot.entries += demoBotMessageEntry(
+        "entry_release_2", "assistant",
+        "Two checklist items are still open: the release notes and the smoke test.",
+        at(24 * 60)
+    )
+    bot.entries += demoBotMemoryUpdateEntry(
+        "entry_release_memory_1", "Release notes ship on Friday afternoons", at(23 * 60)
+    )
+    bot.routines += routine(
+        botId = bot.id,
+        id = AidenDemoIds.ROUTINE_COURIER_INBOX_SWEEP,
+        name = "Release check",
+        message = "Go through today's release checklist and report what is open.",
+        schedule = AidenDemoJson.map("kind" to "daily", "time" to "09:00"),
+        label = "Every day at 9:00 AM",
+        enabled = true,
+        nextRunAt = at(-(24 * 3600 - 1800)),
+        lastRunAt = at(1800),
+        lastResult = "success",
+        lastError = null,
+        updatedAt = at(4 * 86_400),
+        revision = "routine_revision_2"
+    )
+    seedMemory(
+        bot,
+        memoryTexts = listOf("Release notes ship on Friday afternoons", "Release check runs at 9 AM every weekday."),
+        userTexts = listOf("Prefers concise PR summaries.")
+    )
+    seedOpenWork(bot, running = false)
+    seedWatches(bot)
+    seedAllowed(bot)
+    return bot
+}
+
+private fun AidenDemoFixtures.demoDocsBot(): AidenDemoBotState {
+    val bot = AidenDemoBotState(
+        id = BOT_DOCS_ID,
+        name = "Docs",
+        purpose = "Keeps the docs in step with the app",
+        instructions = "Update docs after changes and flag pages that look stale.",
+        shape = "cloud",
+        color = "peach",
+        health = "ready",
+        sessionState = "idle",
+        createdAt = at(5 * 86_400),
+        updatedAt = at(2 * 86_400),
+        isRunningBot = false,
+        routineName = "Docs sweep",
+        routinePreview = "Updated the API reference.",
+        lastActiveAt = at(2 * 86_400),
+        lastTurnEnd = null,
+        isScout = false
+    )
+    bot.entries += demoBotMessageEntry(
+        "entry_docs_1", "user", "Did the API docs change this week?", at(2 * 86_400 + 60)
+    )
+    bot.entries += demoBotMessageEntry(
+        "entry_docs_2", "assistant",
+        "Yes — three pages were updated and one needs a review.",
+        at(2 * 86_400)
+    )
+    bot.entries += demoBotMemoryUpdateEntry(
+        "entry_docs_memory_1", "Keeps docs in the release checklist", at(2 * 86_400 - 60)
+    )
+    bot.routines += routine(
+        botId = bot.id,
+        id = "routine_docs_sweep",
+        name = "Docs sweep",
+        message = "Check changed files for stale docs and open a review.",
+        schedule = AidenDemoJson.map("kind" to "daily", "time" to "17:00"),
+        label = "Every day at 5:00 PM",
+        enabled = false,
+        nextRunAt = at(-2 * 86_400),
+        lastRunAt = at(2 * 86_400),
+        lastResult = "success",
+        lastError = null,
+        updatedAt = at(3 * 86_400),
+        revision = "routine_revision_1"
+    )
+    seedMemory(
+        bot,
+        memoryTexts = listOf("Keeps docs in the release checklist"),
+        userTexts = listOf("Prefers docs changes in small pull requests.")
+    )
+    seedOpenWork(bot, running = false)
+    seedWatches(bot)
+    seedAllowed(bot)
+    return bot
+}
+
+private fun AidenDemoFixtures.configureDemoBotPeers() {
+    for (bot in bots.values) {
+        val peer = bots.values.firstOrNull { it.id != bot.id } ?: continue
+        bot.peerRoutingDescription = "Ask me to coordinate with ${peer.name} and prepare the final update."
+        bot.peerPairs += AidenDemoJson.map(
+            "id" to "pair_${bot.id}_${peer.id}",
+            "revision" to "pair_v1",
+            "peer" to AidenDemoJson.map("botId" to peer.id, "name" to peer.name),
+            "approvedAt" to at(86_400).toEpochMilli()
+        )
+        bot.peerExchanges += AidenDemoJson.map(
+            "id" to "exchange_${bot.id}_1",
+            "revision" to "exchange_v3",
+            "pairId" to "pair_${bot.id}_${peer.id}",
+            "sender" to AidenDemoJson.map("botId" to bot.id, "name" to bot.name),
+            "recipient" to AidenDemoJson.map("botId" to peer.id, "name" to peer.name),
+            "direction" to "sent",
+            "kind" to "request",
+            "title" to "Coordinate the weekly review",
+            "state" to "completed",
+            "createdAt" to at(7200).toEpochMilli(),
+            "updatedAt" to at(5400).toEpochMilli(),
+            "expiresAt" to at(-86_400).toEpochMilli(),
+            "canStop" to false,
+            "returnState" to "delivered"
+        )
+    }
+}

@@ -105,6 +105,19 @@ internal fun AidenDemoFixtures.createProviderReceipt(body: JsonObject?): AidenDe
 internal fun AidenDemoFixtures.usagePayload(range: String): Map<String, Any?> {
     val scale = if (isStudio) 1.0 else 0.4
     val today = LocalDate.from(now.atZone(ZoneOffset.UTC))
+    val fmt = DateTimeFormatter.ISO_LOCAL_DATE
+    fun key(daysAgo: Int): String = fmt.format(today.minusDays(daysAgo.toLong()))
+    data class Day(val daysAgo: Int, val hosted: Int, val local: Int, val failed: Int)
+    // Dense daily history so the heatmap has a value for every day of the
+    // current calendar month (and the recent ranges), with realistic variance.
+    val history = (0 until 120).map { daysAgo ->
+        val base = 3 + (daysAgo * 13) % 17
+        val pulse = (daysAgo * 7) % 5
+        val total = maxOf(4, Math.round((base + pulse) * scale).toInt())
+        val local = maxOf(1, total / 3)
+        val hosted = total - local
+        Day(daysAgo, hosted, local, if (daysAgo % 11 == 0) 1 else 0)
+    }
     val spanDays = when (range) {
         "7d" -> 7
         "30d" -> 30
@@ -112,16 +125,6 @@ internal fun AidenDemoFixtures.usagePayload(range: String): Map<String, Any?> {
         "1y" -> 365
         "month" -> today.dayOfMonth
         else -> 120
-    }
-    val fmt = DateTimeFormatter.ISO_LOCAL_DATE
-    fun key(daysAgo: Int): String = fmt.format(today.minusDays(daysAgo.toLong()))
-    data class Day(val daysAgo: Int, val hosted: Int, val local: Int, val failed: Int)
-    val history = (0 until 120).mapNotNull { daysAgo ->
-        if (daysAgo >= 9 && (daysAgo * 7) % 5 == 0 || daysAgo == 9) return@mapNotNull null
-        val base = 3 + (daysAgo * 13) % 17
-        val total = maxOf(1, Math.round(base * scale).toInt())
-        val local = total / 3
-        Day(daysAgo, total - local, local, if (daysAgo % 11 == 0) 1 else 0)
     }
     val span = if (range == "all") 120 else spanDays
     val inRange = history.filter { it.daysAgo < span }.sortedByDescending { it.daysAgo }
@@ -154,7 +157,7 @@ internal fun AidenDemoFixtures.usagePayload(range: String): Map<String, Any?> {
     val hosted = inRange.sumOf { it.hosted }
     val local = inRange.sumOf { it.local }
     val failed = inRange.sumOf { it.failed }
-    val cost = inRange.sumOf { it.hosted } * costPerRequest
+    val cost = hosted * costPerRequest
     val active = inRange.map { it.daysAgo }.toSet()
     var longest = 0
     var run = 0
@@ -174,8 +177,6 @@ internal fun AidenDemoFixtures.usagePayload(range: String): Map<String, Any?> {
         current++
         cursor += 1
     }
-    val fast = hosted / 4
-    val large = hosted - fast
     fun hostedModel(id: String, label: String, requests: Int): Map<String, Any?> = AidenDemoJson.map(
         "providerId" to "provider_demo",
         "providerLabel" to "Demo Cloud",
@@ -188,9 +189,13 @@ internal fun AidenDemoFixtures.usagePayload(range: String): Map<String, Any?> {
         "tokens" to tokens(requests),
         "hostedCostUsd" to requests * costPerRequest
     )
+    val fast = maxOf(1, hosted / 4)
+    val mini = maxOf(1, hosted / 5)
+    val large = maxOf(1, hosted - fast - mini)
     val models = buildList {
-        if (large > 0) add(hostedModel("model_demo", "Demo Large", large))
-        if (fast > 0) add(hostedModel("model_demo_fast", "Demo Fast", fast))
+        add(hostedModel("model_demo", "Demo Large", large))
+        add(hostedModel("model_demo_fast", "Demo Fast", fast))
+        add(hostedModel("model_demo_mini", "Demo Mini", mini))
         if (local > 0) add(
             AidenDemoJson.map(
                 "providerId" to "provider_local",
@@ -205,7 +210,8 @@ internal fun AidenDemoFixtures.usagePayload(range: String): Map<String, Any?> {
                 "hostedCostUsd" to 0.0
             )
         )
-    }.sortedByDescending { it["requests"] as? Int ?: 0 }
+    }.filter { (it["requests"] as? Int ?: 0) > 0 }
+        .sortedByDescending { it["requests"] as? Int ?: 0 }
     return AidenDemoJson.map(
         "range" to range,
         "startDate" to key(span - 1),
@@ -238,30 +244,32 @@ internal fun AidenDemoFixtures.botSpendingPayload(): Map<String, Any?> {
     val monthUsage = usagePayload("month")
     val totals = monthUsage["totals"] as? Map<*, *>
     val monthCost = (totals?.get("hostedCostUsd") as? Number)?.toDouble() ?: 20.0
-    val runningBot = bots.values.firstOrNull { it.isRunningBot } ?: bots.values.first()
-    val otherBot = bots.values.firstOrNull { it.id != runningBot.id }
+    val orderedBots = bots.values.sortedByDescending { it.isRunningBot }
+    if (orderedBots.isEmpty()) {
+        return AidenDemoJson.map("periodStart" to AidenDemoJson.ts(monthStart), "bots" to emptyList<Any?>())
+    }
+    val fractions = when (orderedBots.size) {
+        1 -> listOf(0.75)
+        2 -> listOf(0.6, 0.25)
+        else -> {
+            val remaining = 0.35 / (orderedBots.size - 1)
+            listOf(0.55) + List(orderedBots.size - 1) { remaining }
+        }
+    }
     fun share(fraction: Double): Double {
         val raw = monthCost * fraction
         val wholeCents = Math.floor(raw * 100.0) / 100.0
         return if (wholeCents > 0) wholeCents else maxOf(0.01, raw)
     }
-    val runningSpent = share(0.6)
-    val runningLimit = maxOf(1.0, Math.ceil(runningSpent / 0.8))
-    val rows = mutableListOf<Map<String, Any?>>()
-    rows += AidenDemoJson.map(
-        "botId" to runningBot.id,
-        "spentUsd" to runningSpent,
-        "periodStart" to AidenDemoJson.ts(monthStart),
-        "periodEnd" to AidenDemoJson.ts(monthEnd),
-        "limitUsd" to runningLimit
-    )
-    if (otherBot != null) {
-        rows += AidenDemoJson.map(
-            "botId" to otherBot.id,
-            "spentUsd" to share(0.25),
+    val rows = orderedBots.mapIndexed { index, bot ->
+        val spent = share(fractions.getOrElse(index) { 0.05 })
+        val limit = if (index == 0) maxOf(1.0, Math.ceil(spent / 0.8)) else null
+        AidenDemoJson.map(
+            "botId" to bot.id,
+            "spentUsd" to spent,
             "periodStart" to AidenDemoJson.ts(monthStart),
             "periodEnd" to AidenDemoJson.ts(monthEnd),
-            "limitUsd" to JsonNull
+            "limitUsd" to (limit ?: JsonNull)
         )
     }
     return AidenDemoJson.map(

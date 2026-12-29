@@ -3,11 +3,41 @@ package sbtbiswas.AidenOnTheGo.features.demo
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import java.time.Instant
+import java.util.Collections
+import java.util.WeakHashMap
+
+private val demoTitlesByFixture: MutableMap<AidenDemoFixtures, MutableMap<String, String>> =
+    Collections.synchronizedMap(WeakHashMap())
+
+private fun AidenDemoFixtures.titleOverrides(): MutableMap<String, String> =
+    synchronized(demoTitlesByFixture) {
+        demoTitlesByFixture.getOrPut(this) { mutableMapOf() }
+    }
+
+internal fun AidenDemoFixtures.demoChatTitle(id: String, fallback: String): String =
+    titleOverrides()[id] ?: fallback
+
+private fun AidenDemoFixtures.titleFor(row: AidenDemoChatRow): String =
+    demoChatTitle(row.id, row.title)
+
+/** Both Macs list prompts: the laptop's rows take the approval/working/question pattern too. */
+internal fun AidenDemoFixtures.effectiveRows(): List<AidenDemoChatRow> =
+    rows.map { row ->
+        if (spec.instanceId != AidenDemoIds.LAPTOP) return@map row
+        val pattern = when (row.id) {
+            "chat_laptop_1" -> 0
+            "chat_laptop_2" -> 1
+            "chat_laptop_3" -> 2
+            else -> row.pattern
+        }
+        if (pattern == row.pattern) row else row.copy(pattern = pattern)
+    }
 
 internal fun AidenDemoFixtures.rowsSorted(): List<AidenDemoChatRow> =
-    rows.sortedWith(compareByDescending<AidenDemoChatRow> { it.updatedAt }.thenBy { it.id })
+    effectiveRows().sortedWith(compareByDescending<AidenDemoChatRow> { it.updatedAt }.thenBy { it.id })
 
-internal fun AidenDemoFixtures.rowById(id: String): AidenDemoChatRow? = rows.firstOrNull { it.id == id }
+internal fun AidenDemoFixtures.rowById(id: String): AidenDemoChatRow? =
+    effectiveRows().firstOrNull { it.id == id }
 
 internal fun AidenDemoFixtures.chatStateFor(row: AidenDemoChatRow): String {
     val base = when (row.pattern) {
@@ -44,7 +74,7 @@ internal fun AidenDemoFixtures.summaryPayload(row: AidenDemoChatRow): Map<String
     val payload = AidenDemoJson.map(
         "id" to row.id,
         "workspaceId" to row.workspaceId,
-        "title" to row.title,
+        "title" to titleFor(row),
         "titlePending" to false,
         "createdAt" to AidenDemoJson.ts(row.createdAt),
         "updatedAt" to updatedAt,
@@ -108,7 +138,7 @@ internal fun AidenDemoFixtures.legacyChatsPayload(workspaceId: String?): Map<Str
             AidenDemoJson.map(
                 "id" to row.id,
                 "workspaceId" to row.workspaceId,
-                "title" to row.title,
+                "title" to titleFor(row),
                 "messages" to emptyList<Any?>(),
                 "createdAt" to AidenDemoJson.ts(row.createdAt),
                 "updatedAt" to AidenDemoJson.ts(row.updatedAt),
@@ -163,13 +193,18 @@ internal fun AidenDemoFixtures.triageReply(chatId: String, body: JsonObject?): A
 }
 
 internal fun AidenDemoFixtures.chatPayload(id: String): Map<String, Any?>? {
-    forkChats[id]?.let { return it }
+    forkChats[id]?.let { fork ->
+        val updated = fork.toMutableMap()
+        updated["title"] = demoChatTitle(id, fork["title"] as? String ?: "Chat")
+        chatRevisions[id]?.let { updated["revision"] = "chat_revision_${id}_$it" }
+        return updated
+    }
     val row = rowById(id)
     if (row != null) {
         return buildChat(
             id = row.id,
             workspaceId = row.workspaceId,
-            title = row.title,
+            title = titleFor(row),
             row = row,
             messages = messagesFor(row)
         )
@@ -183,7 +218,7 @@ internal fun AidenDemoFixtures.chatPayload(id: String): Map<String, Any?>? {
         val payload = AidenDemoJson.map(
             "id" to id,
             "workspaceId" to AidenDemoIds.WORKSPACE_APP,
-            "title" to "New chat",
+            "title" to demoChatTitle(id, "New chat"),
             "providerId" to selectionProvider,
             "modelId" to selectionModel,
             "thinkingLevel" to selectionLevel,
@@ -198,6 +233,16 @@ internal fun AidenDemoFixtures.chatPayload(id: String): Map<String, Any?>? {
         return payload
     }
     return null
+}
+
+internal fun AidenDemoFixtures.demoRenameChat(chatId: String, ifMatch: String?, body: JsonObject?): AidenDemoReply {
+    if (chatPayload(chatId) == null) return notFound()
+    if (ifMatch != null && (ifMatch.isEmpty() || ifMatch.length > 200)) return invalidRequest("Invalid If-Match revision")
+    val title = body?.stringValue("title")?.trim() ?: return invalidRequest("Missing title")
+    if (title.isEmpty() || title.codePointCount(0, title.length) > 1_024) return invalidRequest("Invalid title")
+    titleOverrides()[chatId] = title
+    chatRevisions[chatId] = (chatRevisions[chatId] ?: 1) + 1
+    return AidenDemoReply.json(chatPayload(chatId) ?: return notFound())
 }
 
 internal fun AidenDemoFixtures.baseNewChatMessages(id: String): List<Map<String, Any?>> = emptyList()
@@ -321,6 +366,16 @@ internal fun AidenDemoFixtures.messagesFor(row: AidenDemoChatRow): List<Map<Stri
                 "createdAt" to AidenDemoJson.ts(row.createdAt)
             ),
             AidenDemoJson.map(
+                "id" to "message_${row.id}_assistant_1", "role" to "assistant",
+                "text" to "I reproduced the flake: the upload test waits on a timer that the fixture never advances.\n\nI can show the fix, the test matrix, and the retry trend.",
+                "createdAt" to AidenDemoJson.ts(row.updatedAt.minusSeconds(90))
+            ),
+            AidenDemoJson.map(
+                "id" to "message_${row.id}_user_2", "role" to "user",
+                "text" to "Yes please — show the fix, the matrix, and the retry trend.",
+                "createdAt" to AidenDemoJson.ts(row.updatedAt.minusSeconds(45))
+            ),
+            AidenDemoJson.map(
                 "id" to "message_${row.id}_assistant", "role" to "assistant",
                 "text" to richMarkdownAnswer(),
                 "createdAt" to AidenDemoJson.ts(row.updatedAt),
@@ -337,12 +392,12 @@ internal fun AidenDemoFixtures.messagesFor(row: AidenDemoChatRow): List<Map<Stri
         else -> listOf(
             AidenDemoJson.map(
                 "id" to "message_${row.id}_user", "role" to "user",
-                "text" to "${row.title}. Where do we stand?",
+                "text" to "${titleFor(row)}. Where do we stand?",
                 "createdAt" to AidenDemoJson.ts(row.createdAt)
             ),
             AidenDemoJson.map(
                 "id" to "message_${row.id}_assistant", "role" to "assistant",
-                "text" to standardAnswer(row.title, row.pattern),
+                "text" to standardAnswer(titleFor(row), row.pattern),
                 "createdAt" to AidenDemoJson.ts(row.updatedAt)
             )
         )
@@ -356,7 +411,7 @@ internal fun AidenDemoFixtures.messagesFor(row: AidenDemoChatRow): List<Map<Stri
 internal fun AidenDemoFixtures.richMarkdownAnswer(): String = """
 ## Fix the flaky upload test
 
-I found the cause: the upload test waits on a timer that the fixture never advances.
+I found the cause: the upload test waits on a timer that the fixture never advances. The retry policy itself was sound; the test never let it run.
 
 ### What changed
 
@@ -364,26 +419,34 @@ I found the cause: the upload test waits on a timer that the fixture never advan
 - Drop the fixed sleep
 - Retry a timed-out chunk up to three times
 
+- [x] Run UploaderTests
+- [x] Run QueueTests
+- [ ] Add a regression test for the dark-mode path
+
 | Suite | Before | After |
 | --- | ---: | ---: |
 | UploaderTests | 4 failures in 20 runs | 20/20 passed |
 | QueueTests | 2 failures in 20 runs | 20/20 passed |
+| SettingsTests | 1 failure in 20 runs | 20/20 passed |
 
 > The failure was timing, not the retry policy.
 
-See the [upload guide](https://example.com/upload) for the retry settings.
+See the [Aiden docs](https://aiden.ai) for the retry settings and environment variables.
 
-```swift
-await clock.advance(by: .seconds(5))
-let policy = RetryPolicy(attempts: 3, base: .seconds(1))
+```kotlin
+data class RetryPolicy(val attempts: Int = 3, val baseMs: Long = 1_000) {
+    fun delayFor(attempt: Int): Long = baseMs * attempt
+}
 ```
 
-<svg viewBox="0 0 240 80" width="240" height="80" role="img" aria-label="Flaky test trend">
+```svg
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 240 80" width="240" height="80" role="img" aria-label="Flaky test trend">
   <rect x="0" y="0" width="240" height="80" rx="12" fill="#eef2ff"/>
   <text x="16" y="34" font-size="14" fill="#1f2937">Upload test failures</text>
   <text x="16" y="60" font-size="22" fill="#3d6df2">4 → 0</text>
 </svg>
-    """.trimIndent()
+```
+""".trimIndent()
 
 internal fun AidenDemoFixtures.standardAnswer(title: String, pattern: Int): String = when (pattern) {
     1 -> "Here is a first pass on \"$title\".\n\n1. Ship the Inbox rework\n2. Cut the old shell\n3. Fold Bots into the same list\n\nThe risky item is step two.\n\n```text\npriority: shell → Inbox → Bots\n```"
@@ -555,4 +618,217 @@ internal fun AidenDemoFixtures.createChat(body: JsonObject?): AidenDemoReply {
         created["modelId"] = modelId
     }
     return AidenDemoReply.json(created, status = 201)
+}
+
+
+internal data class DemoInboxPrompt(
+    val chatId: String,
+    val runId: String,
+    val kind: String,
+    val approvalId: String?,
+    val promptId: String?
+)
+
+private fun AidenDemoFixtures.promptRowForRun(runId: String): AidenDemoChatRow? =
+    effectiveRows().firstOrNull { row ->
+        (row.pattern == 0 || row.pattern == 2) && "run_inbox_${row.id}" == runId
+    }
+
+internal fun AidenDemoFixtures.demoPromptChatForRun(runId: String): String? = promptRowForRun(runId)?.id
+
+internal fun AidenDemoFixtures.demoPromptFor(chatId: String): DemoInboxPrompt? {
+    val row = rowById(chatId) ?: return null
+    if (chatId in answeredPromptChatIds) return null
+    return when (row.pattern) {
+        0 -> DemoInboxPrompt(
+            chatId = chatId,
+            runId = "run_inbox_$chatId",
+            kind = "approval",
+            approvalId = "approval_inbox_$chatId",
+            promptId = null
+        )
+        2 -> DemoInboxPrompt(
+            chatId = chatId,
+            runId = "run_inbox_$chatId",
+            kind = "question",
+            approvalId = null,
+            promptId = "prompt_inbox_$chatId"
+        )
+        else -> null
+    }
+}
+
+internal fun AidenDemoFixtures.demoCurrentRunEvents(chatId: String): List<Map<String, Any?>>? {
+    val prompt = demoPromptFor(chatId) ?: return null
+    val stamp = AidenDemoJson.ts(now)
+    val started = AidenDemoJson.map(
+        "protocolVersion" to 1,
+        "streamId" to prompt.runId,
+        "sequence" to 1,
+        "timestamp" to stamp,
+        "type" to "run.started",
+        "terminal" to false,
+        "payload" to AidenDemoJson.map(
+            "runId" to prompt.runId,
+            "chatId" to chatId,
+            "origin" to "remote"
+        )
+    )
+    val status = AidenDemoJson.map(
+        "protocolVersion" to 1,
+        "streamId" to prompt.runId,
+        "sequence" to 2,
+        "timestamp" to stamp,
+        "type" to "status",
+        "terminal" to false,
+        "payload" to AidenDemoJson.map("state" to "running")
+    )
+    val promptEvent = if (prompt.kind == "approval") {
+        AidenDemoJson.map(
+            "protocolVersion" to 1,
+            "streamId" to prompt.runId,
+            "sequence" to 3,
+            "timestamp" to stamp,
+            "type" to "approval_required",
+            "terminal" to false,
+            "payload" to demoInboxApprovalPayload(chatId)
+        )
+    } else {
+        AidenDemoJson.map(
+            "protocolVersion" to 1,
+            "streamId" to prompt.runId,
+            "sequence" to 3,
+            "timestamp" to stamp,
+            "type" to "question_required",
+            "terminal" to false,
+            "payload" to demoInboxQuestionPayload(chatId)
+        )
+    }
+    return listOf(started, status, promptEvent)
+}
+
+internal fun AidenDemoFixtures.demoCurrentRunPrompt(chatId: String): Map<String, Any?> {
+    val prompt = demoPromptFor(chatId)
+    if (prompt == null) {
+        return AidenDemoJson.map(
+            "protocolVersion" to 1,
+            "chatId" to chatId,
+            "runId" to JsonNull,
+            "state" to JsonNull,
+            "approvals" to emptyList<Any?>(),
+            "questions" to emptyList<Any?>()
+        )
+    }
+    val approvals = if (prompt.kind == "approval") listOf(demoInboxApprovalPayload(chatId)) else emptyList()
+    val questions = if (prompt.kind == "question") listOf(demoInboxQuestionPayload(chatId)) else emptyList()
+    return AidenDemoJson.map(
+        "protocolVersion" to 1,
+        "chatId" to chatId,
+        "runId" to prompt.runId,
+        "state" to if (prompt.kind == "approval") "needs_approval" else "needs_input",
+        "approvals" to approvals,
+        "questions" to questions
+    )
+}
+
+internal fun AidenDemoFixtures.demoInboxApprovalPayload(chatId: String): MutableMap<String, Any?> {
+    val approvalId = "approval_inbox_$chatId"
+    val command = if (isStudio || chatId.startsWith("chat_studio")) "npm run test:remote" else "npm run test:upload"
+    val explanation = if (isStudio || chatId.startsWith("chat_studio")) {
+        "Runs the remote test suite in this project"
+    } else {
+        "Runs the upload tests in this project"
+    }
+    return AidenDemoJson.map(
+        "approvalId" to approvalId,
+        "summary" to command,
+        "toolCallId" to "call_inbox_$chatId",
+        "toolName" to "run_command",
+        "canAllow" to true,
+        "scopes" to listOf("once", "always"),
+        "card" to AidenDemoJson.map(
+            "kind" to "mac",
+            "mac" to "shell",
+            "title" to "Run on your Mac?",
+            "arguments" to listOf(AidenDemoJson.map("key" to "tool", "value" to "Run command")),
+            "body" to AidenDemoJson.map("format" to "command", "text" to command),
+            "explanation" to explanation,
+            "tags" to listOf(
+                AidenDemoJson.map("label" to "Tests", "tone" to "calm"),
+                AidenDemoJson.map("label" to "Runs a command", "tone" to "calm")
+            ),
+            "buttons" to listOf(
+                AidenDemoJson.map("label" to "Deny", "decision" to "deny", "answered" to "Denied"),
+                AidenDemoJson.map("label" to "Allow once", "decision" to "allow", "answered" to "Allowed once"),
+                AidenDemoJson.map(
+                    "label" to "Allow in this workspace",
+                    "decision" to "allow",
+                    "scope" to "always",
+                    "answered" to "Always allowed in this workspace"
+                )
+            )
+        )
+    )
+}
+
+internal fun AidenDemoFixtures.demoInboxQuestionPayload(chatId: String): MutableMap<String, Any?> = AidenDemoJson.map(
+    "promptId" to "prompt_inbox_$chatId",
+    "toolCallId" to "call_inbox_$chatId",
+    "questions" to listOf(
+        AidenDemoJson.map(
+            "question" to "Window or aisle for Sunday’s return flight?",
+            "header" to "Seat",
+            "multiSelect" to false,
+            "options" to listOf(
+                AidenDemoJson.map("label" to "Window", "description" to "A window seat"),
+                AidenDemoJson.map("label" to "Aisle", "description" to "An aisle seat"),
+                AidenDemoJson.map("label" to "Either", "description" to "Whichever is free")
+            )
+        )
+    )
+)
+
+internal fun AidenDemoFixtures.demoRespondRunApproval(runId: String, approvalId: String, body: JsonObject?): AidenDemoReply {
+    val row = promptRowForRun(runId) ?: return notFound()
+    val expectedApprovalId = "approval_inbox_${row.id}"
+    if (row.pattern != 0 || approvalId != expectedApprovalId || row.id in answeredPromptChatIds) {
+        return AidenDemoReply.json(
+            errorEnvelope("approval_already_resolved", "That approval is no longer waiting.", "request_approval", false),
+            status = 409
+        )
+    }
+    val decision = if (body?.stringValue("decision") == "allow") "allow" else "deny"
+    answeredRunApprovals += approvalId
+    answeredPromptChatIds += row.id
+    val payload = AidenDemoJson.map(
+        "runId" to runId,
+        "approvalId" to approvalId,
+        "decision" to decision,
+        "resolvedAt" to AidenDemoJson.ts(now)
+    )
+    body?.stringValue("scope")?.takeIf { decision == "allow" }?.let { payload["scope"] = it }
+    return AidenDemoReply.json(payload)
+}
+
+internal fun AidenDemoFixtures.demoRespondRunQuestion(runId: String, promptId: String, body: JsonObject?): AidenDemoReply {
+    val row = promptRowForRun(runId) ?: return notFound()
+    val expectedPromptId = "prompt_inbox_${row.id}"
+    if (row.pattern != 2 || promptId != expectedPromptId || row.id in answeredPromptChatIds) {
+        return AidenDemoReply.json(
+            errorEnvelope("question_already_resolved", "That question is no longer waiting.", "request_question", false),
+            status = 409
+        )
+    }
+    answeredRunQuestions += promptId
+    answeredPromptChatIds += row.id
+    val cancelled = body?.booleanValue("cancelled") == true
+    val outcome = if (cancelled) "dismissed" else "answered"
+    return AidenDemoReply.json(
+        AidenDemoJson.map(
+            "runId" to runId,
+            "promptId" to promptId,
+            "outcome" to outcome,
+            "resolvedAt" to AidenDemoJson.ts(now)
+        )
+    )
 }

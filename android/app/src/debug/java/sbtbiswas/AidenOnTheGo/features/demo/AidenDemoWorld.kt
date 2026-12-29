@@ -7,7 +7,12 @@ internal class AidenDemoWorld(
     val now: Instant
 ) {
     val fixtures: Map<String, AidenDemoFixtures> =
-        scenario.machines.associate { spec -> spec.instanceId to AidenDemoFixtures(spec, scenario, now) }
+        scenario.machines.associate { spec ->
+            val fixture = AidenDemoFixtures(spec, scenario, now)
+            fixture.configureDemoBots()
+            fixture.configureDemoWorkspaceFiles()
+            spec.instanceId to fixture
+        }
 
     val defaultFixture: AidenDemoFixtures? get() = scenario.machines.firstOrNull()?.let { fixtures[it.instanceId] }
 

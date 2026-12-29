@@ -23,8 +23,18 @@ import sbtbiswas.AidenOnTheGo.features.demo.AidenDemoLaunch
 import sbtbiswas.AidenOnTheGo.features.demo.AidenDemoRoute
 import sbtbiswas.AidenOnTheGo.features.demo.AidenDemoScenario
 import sbtbiswas.AidenOnTheGo.features.demo.AidenDemoTheme
+import sbtbiswas.AidenOnTheGo.features.demo.BOT_BRIEFING_ID
+import sbtbiswas.AidenOnTheGo.features.demo.BOT_DOCS_ID
+import sbtbiswas.AidenOnTheGo.features.demo.DEMO_MEMORY_FACT
+import sbtbiswas.AidenOnTheGo.features.demo.WORKSPACE_DESIGN_SYSTEM
+import sbtbiswas.AidenOnTheGo.features.demo.WORKSPACE_MOBILE_BENCHMARKS
 import sbtbiswas.AidenOnTheGo.features.settings.AidenRemoteClientSettings
 import sbtbiswas.AidenOnTheGo.models.AidenApprovalDecision
+import sbtbiswas.AidenOnTheGo.models.AidenAttachmentKind
+import sbtbiswas.AidenOnTheGo.models.AidenAttachmentUpload
+import sbtbiswas.AidenOnTheGo.models.AidenScheduledTaskMode
+import sbtbiswas.AidenOnTheGo.models.AidenScheduledTaskMutation
+import sbtbiswas.AidenOnTheGo.models.AidenScheduledTaskPermission
 import sbtbiswas.AidenOnTheGo.models.AidenApprovalScope
 import sbtbiswas.AidenOnTheGo.models.AidenBotMemoryEdit
 import sbtbiswas.AidenOnTheGo.models.AidenBotPlanDecision
@@ -46,6 +56,7 @@ import sbtbiswas.AidenOnTheGo.models.AidenWorkspacePatch
 import sbtbiswas.AidenOnTheGo.models.AidenWorkspacePermission
 import sbtbiswas.AidenOnTheGo.models.AidenBotMemoryTarget
 import sbtbiswas.AidenOnTheGo.networking.AidenRemoteClient
+import sbtbiswas.AidenOnTheGo.protocol.AidenInboxHintEvent
 import sbtbiswas.AidenOnTheGo.protocol.AidenLiveVoiceWire
 import sbtbiswas.AidenOnTheGo.networking.AidenRemoteRunEvent
 import sbtbiswas.AidenOnTheGo.protocol.AidenRemoteCapability
@@ -53,6 +64,9 @@ import java.io.File
 import java.io.IOException
 import java.nio.file.Files
 import java.time.Instant
+import java.time.LocalDate
+import java.time.ZoneOffset
+import java.util.Base64
 import java.util.UUID
 
 class AidenDemoHarnessTest {
@@ -157,9 +171,17 @@ class AidenDemoHarnessTest {
         health(bootstrap, client)
 
         val workspaces = client.workspaces()
-        assertEquals("Aiden Agent", workspaces.first { it.id == AidenDemoIds.WORKSPACE_APP }.name)
-        assertEquals("feature/mobile", workspaces.first { it.id == AidenDemoIds.WORKSPACE_APP }.git?.branch)
-        assertEquals(2, workspaces.first { it.id == AidenDemoIds.WORKSPACE_APP }.git?.uncommitted)
+        val appWorkspace = workspaces.first { it.id == AidenDemoIds.WORKSPACE_APP }
+        assertEquals("aiden-agent", appWorkspace.name)
+        assertEquals("main", appWorkspace.git?.branch)
+        assertEquals(2, appWorkspace.git?.uncommitted)
+        val designWorkspace = workspaces.first { it.id == WORKSPACE_DESIGN_SYSTEM }
+        assertEquals("design-system", designWorkspace.name)
+        assertEquals("feat/glass-dock", designWorkspace.git?.branch)
+        assertEquals(0, designWorkspace.git?.uncommitted)
+        val benchmarkWorkspace = workspaces.first { it.id == WORKSPACE_MOBILE_BENCHMARKS }
+        assertEquals("mobile-benchmarks", benchmarkWorkspace.name)
+        assertEquals("perf/startup", benchmarkWorkspace.git?.branch)
         assertTrue(workspaces.any { it.noWorkspace })
 
         val chats = client.chats()
@@ -172,10 +194,16 @@ class AidenDemoHarnessTest {
 
         val detail = client.chat(AidenDemoIds.CHAT_STUDIO_1)
         assertEquals(AidenDemoIds.CHAT_STUDIO_1, detail.id)
+        assertTrue(detail.messages.size >= 4)
         val reply = detail.messages.last()
+        assertTrue(reply.text.contains("## Fix the flaky upload test"))
+        assertTrue(reply.text.contains("- [x]"))
         assertTrue(reply.text.contains("| Suite | Before | After |"))
-        assertTrue(reply.text.contains("```swift"))
-        assertTrue(reply.text.contains("<svg"))
+        assertTrue(reply.text.contains("```kotlin"))
+        assertTrue(reply.text.contains("> The failure was timing, not the retry policy."))
+        assertTrue(reply.text.contains("[Aiden docs](https://aiden.ai)"))
+        assertTrue(reply.text.contains("```svg"))
+        assertTrue(reply.text.contains("<svg xmlns=\"http://www.w3.org/2000/svg\""))
         assertNotNull(reply.visuals?.firstOrNull { it.id == AidenDemoIds.VISUAL_WEEKLY })
         val window = client.messagesWindow(AidenDemoIds.CHAT_STUDIO_1)
         assertEquals(AidenDemoIds.CHAT_STUDIO_1, window.chatId)
@@ -184,13 +212,21 @@ class AidenDemoHarnessTest {
         assertNotNull(client.chat(AidenDemoIds.CHAT_STUDIO_5).messages.last().timeline?.steps?.firstOrNull())
 
         val bots = client.bots()
+        assertEquals(listOf("Scout", "Triage", "Briefing"), bots.bots.map { it.name })
+        assertEquals(3, bots.bots.map { it.avatar.semantic.toString() }.toSet().size)
         assertTrue(bots.bots.any { it.id == AidenDemoIds.BOT_SCOUT && it.sessionState?.name == "IDLE" })
         assertTrue(bots.bots.any { it.id == AidenDemoIds.BOT_RELAY && it.sessionState?.name == "RUNNING" })
-        assertNotNull(bots.bots.first { it.id == AidenDemoIds.BOT_SCOUT }.lastActiveAt)
+        assertTrue(bots.bots.any { it.id == BOT_BRIEFING_ID && it.needsYou })
+        assertEquals(FIXED_NOW.minusSeconds(4 * 60), bots.bots.first { it.id == AidenDemoIds.BOT_SCOUT }.lastActiveAt)
         val scout = client.bot(AidenDemoIds.BOT_SCOUT)
         assertEquals(AidenDemoIds.BOT_SCOUT, scout.id)
         val scoutSession = client.botSession(AidenDemoIds.BOT_SCOUT)
         assertEquals(AidenDemoIds.BOT_SCOUT, scoutSession.botId)
+        assertTrue(scoutSession.entries.any { entry ->
+            entry is sbtbiswas.AidenOnTheGo.models.AidenBotSessionEntry.MemoryUpdate &&
+                entry.text == DEMO_MEMORY_FACT
+        })
+        assertTrue(client.botMemory(AidenDemoIds.BOT_SCOUT).memory.entries.any { it.text == DEMO_MEMORY_FACT })
         val relaySession = client.botSession(AidenDemoIds.BOT_RELAY)
         assertEquals(AidenDemoIds.BOT_RELAY, relaySession.botId)
 
@@ -200,10 +236,18 @@ class AidenDemoHarnessTest {
         assertTrue(usage.models.isNotEmpty())
         val monthUsage = client.usage("month")
         assertEquals("month", monthUsage.range)
+        val today = LocalDate.from(FIXED_NOW.atZone(ZoneOffset.UTC))
+        assertEquals(today.dayOfMonth, monthUsage.days.size)
+        assertEquals(today.withDayOfMonth(1).toString(), monthUsage.startDate)
+        assertEquals(today.toString(), monthUsage.endDate)
+        assertTrue(monthUsage.days.all { it.requests > 0 })
+        assertTrue(monthUsage.models.size >= 4)
 
         val spending = client.botSpending()
-        assertTrue(spending.bots.isNotEmpty())
+        assertEquals(3, spending.bots.size)
         assertTrue(spending.bots.all { it.spentUsd > 0 })
+        assertTrue(spending.bots.sumOf { it.spentUsd } <= monthUsage.totals.hostedCostUsd + 0.01)
+        assertTrue(spending.bots.any { it.limitUsd != null })
         assertNotNull(spending.periodStart)
 
         val artifacts = client.workspaceArtifacts(AidenDemoIds.WORKSPACE_APP)
@@ -212,6 +256,28 @@ class AidenDemoHarnessTest {
             "Release checklist",
             artifacts.artifacts.first { it.id == AidenDemoIds.ARTIFACT_RELEASE_CHECKLIST }.title
         )
+        val weeklyReport = artifacts.artifacts.first { it.id == "artifact_weekly_release_report" }
+        assertEquals("Weekly Release Report", weeklyReport.title)
+        val reportHtml = client.workspaceArtifactDocument(
+            AidenDemoIds.WORKSPACE_APP,
+            weeklyReport.id,
+            AidenVisualDocumentScheme.DARK,
+            "aiden"
+        )
+        assertTrue(reportHtml.contains("Weekly Release Report"))
+        assertTrue(reportHtml.contains("Release train"))
+        assertTrue(reportHtml.contains("#1c1c1e"))
+        val latency = client.workspaceArtifacts(WORKSPACE_MOBILE_BENCHMARKS).artifacts
+            .first { it.id == "artifact_startup_latency_chart" }
+        assertEquals("Startup Latency Chart", latency.title)
+        val latencyHtml = client.workspaceArtifactDocument(
+            WORKSPACE_MOBILE_BENCHMARKS,
+            latency.id,
+            AidenVisualDocumentScheme.LIGHT,
+            "aiden"
+        )
+        assertTrue(latencyHtml.contains("Startup Latency Chart"))
+        assertTrue(latencyHtml.contains("<svg"))
         val artifactHtml = client.workspaceArtifactDocument(
             AidenDemoIds.WORKSPACE_APP,
             AidenDemoIds.ARTIFACT_RELEASE_CHECKLIST,
@@ -238,9 +304,17 @@ class AidenDemoHarnessTest {
         assertFalse(updatedKeepAwake.active == true)
 
         val tasks = client.scheduledTasks()
-        assertEquals(4, tasks.size)
+        assertEquals(6, tasks.size)
         assertTrue(tasks.any { it.id == "task_inbox_triage" && it.running })
         assertTrue(tasks.any { it.id == "task_test_sweep" && it.lastResult?.name == "ERROR" })
+        assertTrue(tasks.any { it.id == "task_nightly_checks" && it.scriptId != null })
+        assertTrue(tasks.any { it.id == "task_postgres_health" && it.mcpServerIds?.contains("mcp_postgres_read_only") == true })
+        val scripts = client.scheduledScripts()
+        assertTrue(scripts.any { it.name == "nightly-checks.sh" })
+        assertTrue(scripts.any { it.name == "release-notes.py" })
+        assertTrue(scripts.all { it.id.startsWith("script_") && it.id.length == 50 })
+        val mcpServers = client.scheduledMcpServers()
+        assertTrue(mcpServers.map { it.name }.containsAll(listOf("GitHub", "Linear", "Postgres Read-Only")))
         val runs = client.scheduledRuns("task_morning_brief")
         assertTrue(runs.isNotEmpty())
         val notifications = client.scheduledRunNotifications()
@@ -289,13 +363,19 @@ class AidenDemoHarnessTest {
         assertTrue(client.chatSkills(AidenDemoIds.CHAT_STUDIO_1).skills.isNotEmpty())
 
         val review = client.gitReview(AidenDemoIds.WORKSPACE_APP)
-        assertEquals("feature/mobile", review.review?.branch)
+        assertEquals("main", review.review?.branch)
+        assertEquals(2, review.review?.uncommitted)
         assertTrue(client.gitBranches(AidenDemoIds.WORKSPACE_APP).branches?.branches?.contains("main") == true)
         val firstFile = review.review!!.files.first()
         assertTrue(client.gitDiff(AidenDemoIds.WORKSPACE_APP, review.snapshotId!!, firstFile.id).diff?.diff?.contains("@@") == true)
         assertTrue(client.gitPushCapability(AidenDemoIds.WORKSPACE_APP).pushCapability?.allowed == true)
         assertTrue(client.gitWorktrees(AidenDemoIds.WORKSPACE_APP).worktrees?.worktrees?.isNotEmpty() == true)
-        assertTrue(client.compareGit(AidenDemoIds.WORKSPACE_APP, "main").comparison?.files?.isNotEmpty() == true)
+        val comparison = client.compareGit(AidenDemoIds.WORKSPACE_APP, "main").comparison!!
+        assertTrue(comparison.files.size >= 3)
+        val comparisonFile = comparison.files.first()
+        val comparisonDiff = client.gitComparisonDiff(AidenDemoIds.WORKSPACE_APP, comparison.comparisonId, comparisonFile.id)
+        assertEquals(comparisonFile.displayPath, comparisonDiff.diff?.displayPath)
+        assertTrue(comparisonDiff.diff?.diff?.contains("@@") == true)
 
         val fileIndex = client.workspaceFiles(AidenDemoIds.WORKSPACE_APP)
         assertTrue(fileIndex.entries.any { it.displayPath == "README.md" })
@@ -539,6 +619,197 @@ class AidenDemoHarnessTest {
     }
 
     @Test
+    fun phase2EndpointsDecodeStrictlyOnBothMachinesAndDemoDataMatchesIosRichness() = runBlocking {
+        val launch = AidenDemoLaunch(AidenDemoScenario.FULL)
+        val session = AidenDemoBootstrap.start(launch, FIXED_NOW)
+        for (instanceId in listOf(AidenDemoIds.STUDIO, AidenDemoIds.LAPTOP)) {
+            val client = session.client(instanceId) ?: error("Missing demo client for $instanceId")
+            val isStudio = instanceId == AidenDemoIds.STUDIO
+
+            // GET /inbox/events: strict SSE ready frame.
+            val hint = withTimeout(4_000) { client.inboxEvents().first() }
+            assertEquals(AidenInboxHintEvent.Ready, hint)
+
+            // Scheduled scripts, MCP inventory, create/update mutations and preview.
+            val scripts = client.scheduledScripts()
+            assertTrue(scripts.any { it.name == "nightly-checks.sh" })
+            assertTrue(scripts.any { it.name == "release-notes.py" })
+            assertTrue(scripts.all { it.id.startsWith("script_") && it.id.length == 50 })
+            val servers = client.scheduledMcpServers()
+            assertTrue(servers.map { it.name }.containsAll(listOf("GitHub", "Linear", "Postgres Read-Only")))
+            val mutation = AidenScheduledTaskMutation(
+                name = "Demo nightly checks",
+                schedule = "0 2 * * *",
+                timezone = "America/Los_Angeles",
+                mode = AidenScheduledTaskMode.LLM,
+                permission = AidenScheduledTaskPermission.READ_ONLY,
+                workspaceId = AidenDemoIds.WORKSPACE_APP,
+                providerId = "demo",
+                modelId = "demo-medium",
+                prompt = "Run the nightly checks and report.",
+                notify = true
+            )
+            val created = client.createScheduledTask(mutation, UUID.randomUUID())
+            assertTrue(created.revision.startsWith("rev_"))
+            assertEquals("Demo nightly checks", created.name)
+            val updated = client.updateScheduledTask(
+                created.id,
+                created.revision,
+                mutation.copy(name = "Demo nightly checks v2", schedule = "30 3 * * 1-5")
+            )
+            assertEquals("Demo nightly checks v2", updated.name)
+            assertTrue(updated.revision != created.revision)
+            assertTrue(client.scheduledTasks().any { it.id == created.id && it.name == "Demo nightly checks v2" })
+            val scriptMutation = AidenScheduledTaskMutation(
+                name = "Release notes script",
+                schedule = "0 17 * * 5",
+                timezone = "America/Los_Angeles",
+                mode = AidenScheduledTaskMode.SCRIPT,
+                permission = AidenScheduledTaskPermission.FULL,
+                workspaceId = AidenDemoIds.WORKSPACE_APP,
+                scriptId = scripts.first { it.name == "release-notes.py" }.id,
+                notify = true
+            )
+            val scriptTask = client.createScheduledTask(scriptMutation, UUID.randomUUID())
+            assertEquals(AidenScheduledTaskMode.SCRIPT, scriptTask.mode)
+            assertEquals(scriptMutation.scriptId, scriptTask.scriptId)
+            val preview = client.previewSchedule("0 9 * * *", "America/New_York", 3)
+            assertEquals(3, preview.size)
+            assertTrue(preview.zipWithNext().all { (first, second) -> second.isAfter(first) })
+
+            // PATCH /chats/{chatId} with If-Match renames the chat in memory.
+            val chatId = if (isStudio) AidenDemoIds.CHAT_STUDIO_1 else "chat_laptop_1"
+            val chat = client.chat(chatId)
+            val renamed = client.renameChat(chatId, chat.revision, "Renamed on $instanceId")
+            assertEquals("Renamed on $instanceId", renamed.title)
+            assertEquals("Renamed on $instanceId", client.chat(chatId).title)
+            assertTrue(client.chatSummaryPage().summaries.first { it.id == chatId }.title == "Renamed on $instanceId")
+
+            // Workspace Git status, comparison files and strict comparison diffs.
+            val workspaces = client.workspaces()
+            val appWorkspace = workspaces.first { it.id == AidenDemoIds.WORKSPACE_APP }
+            assertEquals("aiden-agent", appWorkspace.name)
+            assertEquals("main", appWorkspace.git?.branch)
+            assertEquals(2, appWorkspace.git?.uncommitted)
+            assertEquals("design-system", workspaces.first { it.id == WORKSPACE_DESIGN_SYSTEM }.name)
+            assertEquals("feat/glass-dock", workspaces.first { it.id == WORKSPACE_DESIGN_SYSTEM }.git?.branch)
+            assertEquals("mobile-benchmarks", workspaces.first { it.id == WORKSPACE_MOBILE_BENCHMARKS }.name)
+            assertEquals("perf/startup", workspaces.first { it.id == WORKSPACE_MOBILE_BENCHMARKS }.git?.branch)
+            val review = client.gitReview(AidenDemoIds.WORKSPACE_APP)
+            assertEquals("main", review.review?.branch)
+            assertEquals(2, review.review?.uncommitted)
+            val comparison = client.compareGit(AidenDemoIds.WORKSPACE_APP, "main").comparison!!
+            assertTrue(comparison.files.size >= 3)
+            for (file in comparison.files) {
+                val diff = client.gitComparisonDiff(AidenDemoIds.WORKSPACE_APP, comparison.comparisonId, file.id)
+                assertEquals(file.displayPath, diff.diff?.displayPath)
+                assertTrue(diff.diff?.diff.orEmpty().contains("@@"))
+            }
+
+            // POST /bots/{id}/attachments and DELETE /bots/{id}/attachments/{id}.
+            val botList = client.bots()
+            if (isStudio) {
+                assertEquals(listOf("Scout", "Triage", "Briefing"), botList.bots.map { it.name })
+                assertTrue(botList.bots.any { it.id == BOT_BRIEFING_ID && it.needsYou })
+                assertEquals(FIXED_NOW.minusSeconds(4 * 60), botList.bots.first { it.id == AidenDemoIds.BOT_SCOUT }.lastActiveAt)
+                assertEquals("IDLE", botList.bots.first { it.id == AidenDemoIds.BOT_SCOUT }.sessionState?.name)
+                assertEquals("RUNNING", botList.bots.first { it.id == AidenDemoIds.BOT_RELAY }.sessionState?.name)
+            } else {
+                assertEquals(listOf("Release", "Docs"), botList.bots.map { it.name })
+                assertEquals("IDLE", botList.bots.first { it.id == AidenDemoIds.BOT_COURIER }.sessionState?.name)
+                assertEquals(FIXED_NOW.minusSeconds(18 * 60), botList.bots.first { it.id == AidenDemoIds.BOT_COURIER }.lastActiveAt)
+                assertEquals(FIXED_NOW.minusSeconds(2 * 86_400), botList.bots.first { it.id == BOT_DOCS_ID }.lastActiveAt)
+            }
+            assertEquals(botList.bots.size, botList.bots.map { it.avatar.semantic.toString() }.toSet().size)
+            for (bot in botList.bots) {
+                assertTrue(client.botSession(bot.id).entries.isNotEmpty())
+            }
+            if (isStudio) {
+                val scoutSession = client.botSession(AidenDemoIds.BOT_SCOUT)
+                assertTrue(scoutSession.entries.any { entry ->
+                    entry is sbtbiswas.AidenOnTheGo.models.AidenBotSessionEntry.MemoryUpdate &&
+                        entry.text == DEMO_MEMORY_FACT
+                })
+                assertTrue(client.botMemory(AidenDemoIds.BOT_SCOUT).memory.entries.any { it.text == DEMO_MEMORY_FACT })
+            }
+            val botId = botList.bots.first().id
+            val textRef = client.uploadBotAttachment(
+                botId,
+                AidenAttachmentUpload.Text(name = "note.txt", mimeType = "text/plain", text = "Hello demo")
+            )
+            assertEquals("note.txt", textRef.name)
+            assertEquals(AidenAttachmentKind.TEXT, textRef.kind)
+            assertTrue(textRef.isValid(FIXED_NOW))
+            client.removeBotAttachment(botId, textRef.id)
+            val pngBytes = byteArrayOf(0x89.toByte(), 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A)
+            val image = AidenAttachmentUpload.Image(
+                name = "Screen Shot.png",
+                mimeType = "image/png",
+                data = Base64.getEncoder().encodeToString(pngBytes)
+            )
+            val imageRef = client.uploadBotAttachment(botId, image, rawImages = true)
+            assertEquals("Screen Shot.png", imageRef.name)
+            assertEquals(AidenAttachmentKind.IMAGE, imageRef.kind)
+            assertEquals(pngBytes.size, imageRef.size)
+            assertTrue(imageRef.isValid(FIXED_NOW))
+            client.removeBotAttachment(botId, imageRef.id)
+
+            // Rich HTML artifacts and Git comparison files on both Macs.
+            val appArtifacts = client.workspaceArtifacts(AidenDemoIds.WORKSPACE_APP).artifacts
+            assertTrue(appArtifacts.any { it.title == "Weekly Release Report" })
+            val reportHtml = client.workspaceArtifactDocument(
+                AidenDemoIds.WORKSPACE_APP,
+                appArtifacts.first { it.title == "Weekly Release Report" }.id,
+                AidenVisualDocumentScheme.LIGHT,
+                "aiden"
+            )
+            assertTrue(reportHtml.contains("Weekly Release Report"))
+            assertTrue(reportHtml.contains("Release train"))
+            val latencyArtifacts = client.workspaceArtifacts(WORKSPACE_MOBILE_BENCHMARKS).artifacts
+            assertTrue(latencyArtifacts.any { it.title == "Startup Latency Chart" })
+            val latencyHtml = client.workspaceArtifactDocument(
+                WORKSPACE_MOBILE_BENCHMARKS,
+                latencyArtifacts.first { it.title == "Startup Latency Chart" }.id,
+                AidenVisualDocumentScheme.DARK,
+                "aiden"
+            )
+            assertTrue(latencyHtml.contains("Startup Latency Chart"))
+            assertTrue(latencyHtml.contains("<svg"))
+            assertTrue(latencyHtml.contains("#1c1c1e"))
+
+            // Monthly heatmap, four models and By-Bot spend breakdown.
+            val month = client.usage("month")
+            val today = LocalDate.from(FIXED_NOW.atZone(ZoneOffset.UTC))
+            assertEquals(today.dayOfMonth, month.days.size)
+            assertEquals(today.withDayOfMonth(1).toString(), month.startDate)
+            assertEquals(today.toString(), month.endDate)
+            assertEquals(month.days.size, month.days.map { it.date }.toSet().size)
+            assertTrue(month.days.all { it.requests > 0 })
+            assertTrue(month.models.size >= 4)
+            assertTrue(month.models.all { it.requests > 0 })
+            val spending = client.botSpending()
+            assertEquals(botList.bots.size, spending.bots.size)
+            assertTrue(spending.bots.all { it.spentUsd > 0 })
+            assertTrue(spending.bots.sumOf { it.spentUsd } <= month.totals.hostedCostUsd + 0.01)
+
+            // Inbox approval and question prompts on both machines.
+            val approvalChatId = if (isStudio) AidenDemoIds.CHAT_STUDIO_1 else "chat_laptop_1"
+            val questionChatId = if (isStudio) AidenDemoIds.CHAT_STUDIO_3 else "chat_laptop_3"
+            val approval = client.currentRunPendingPrompt(approvalChatId)
+            assertEquals("needs_approval", approval.state)
+            assertEquals(1, approval.approvals.size)
+            assertTrue(approval.approvals.first().summary.isNotBlank())
+            assertNotNull(approval.approvals.first().card?.explanation)
+            assertTrue(approval.approvals.first().card!!.buttons.size >= 2)
+            val question = client.currentRunPendingPrompt(questionChatId)
+            assertEquals("needs_input", question.state)
+            assertEquals(1, question.questions.size)
+            assertTrue(question.questions.first().questions.first().options.size >= 2)
+        }
+        Unit
+    }
+
+    @Test
     fun mutationsRenameTriageScheduleAndEphemeralStoreStayIsolated() = runBlocking {
         val (bootstrap, client) = session(AidenDemoScenario.FULL)
         health(bootstrap, client)
@@ -590,7 +861,7 @@ class AidenDemoHarnessTest {
             listOf(AidenRemoteCapability.BOT_CARDS, AidenRemoteCapability.APPROVAL_PLAIN_WORDS)
         )
         assertTrue(updated.contains(AidenRemoteCapability.BOT_CARDS))
-        assertEquals("Aiden Agent", client.workspaces().first { it.id == AidenDemoIds.WORKSPACE_APP }.name)
+        assertEquals("aiden-agent", client.workspaces().first { it.id == AidenDemoIds.WORKSPACE_APP }.name)
         val temp = Files.createTempDirectory("aiden-demo-store").toFile()
         val store = session.ephemeralInstallationStore(temp)
         assertEquals(2, store.installations.value.size)

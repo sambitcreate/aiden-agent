@@ -36,6 +36,7 @@ import java.util.Locale
  */
 class AidenDemoInterceptor internal constructor(internal val world: AidenDemoWorld) : Interceptor {
     private val json = Json { ignoreUnknownKeys = true; explicitNulls = false }
+    private val attachmentCounter = java.util.concurrent.atomic.AtomicInteger(0)
 
     override fun intercept(chain: Interceptor.Chain): Response {
         val request = chain.request()
@@ -149,7 +150,7 @@ class AidenDemoInterceptor internal constructor(internal val world: AidenDemoWor
             "streams" -> return handleStreams(fixture, method, segments, request, body, call)
             "approvals" -> return handleGenericApproval(fixture, method, segments, body)
             "questions" -> return handleGenericQuestion(fixture, method, segments, body)
-            "bots" -> return handleBots(fixture, method, segments, request, body, call)
+            "bots" -> return handleBots(fixture, method, segments, request, body, rawBody, call)
             "bot-conversations" -> return handleBotConversations(fixture, method, segments, request, body)
             "bot-capabilities" -> if (method == "GET") return AidenDemoReply.json(fixture.botCapabilityCatalogPayload())
             "bot-presets" -> if (method == "GET") return AidenDemoReply.json(fixture.botPresetsPayload())
@@ -259,26 +260,28 @@ class AidenDemoInterceptor internal constructor(internal val world: AidenDemoWor
         if (fixture.workspacePayload(workspaceId) == null) return fixture.notFound()
         val action = rest.firstOrNull() ?: return fixture.notFound()
         return when {
-            method == "GET" && action == "review" -> AidenDemoReply.json(fixture.gitReviewPayload())
-            method == "GET" && action == "branches" -> AidenDemoReply.json(fixture.gitBranchesPayload())
-            method == "GET" && action == "push-capability" -> AidenDemoReply.json(fixture.gitPushCapabilityPayload())
+            method == "GET" && action == "review" -> AidenDemoReply.json(fixture.gitReviewPayload(workspaceId))
+            method == "GET" && action == "branches" -> AidenDemoReply.json(fixture.gitBranchesPayload(workspaceId))
+            method == "GET" && action == "push-capability" -> AidenDemoReply.json(fixture.gitPushCapabilityPayload(workspaceId))
             method == "GET" && action == "worktrees" -> AidenDemoReply.json(fixture.gitWorktreesPayload())
-            method == "POST" && action == "diff" -> AidenDemoReply.json(fixture.gitDiffPayload(body?.stringValue("fileId")))
-            method == "POST" && action == "compare" -> AidenDemoReply.json(fixture.gitComparePayload(body?.stringValue("baseRef")))
-            method == "POST" && action == "comparison-diff" -> AidenDemoReply.json(fixture.gitComparisonDiffPayload(body?.stringValue("fileId")))
+            method == "POST" && action == "diff" -> AidenDemoReply.json(fixture.gitDiffPayload(workspaceId, body?.stringValue("fileId")))
+            method == "POST" && action == "compare" -> AidenDemoReply.json(fixture.gitComparePayload(body?.stringValue("baseRef"), workspaceId))
+            method == "POST" && action == "comparison-diff" -> AidenDemoReply.json(
+                fixture.gitComparisonDiffPayload(body?.stringValue("comparisonId"), body?.stringValue("fileId"))
+            )
             method == "POST" && action == "commit" -> AidenDemoReply.json(
-                fixture.gitMutationPayload("commit_01", "Committed 2 files on feature/mobile.", extra = mapOf("commitId" to "4f9c2e1")),
+                fixture.gitMutationPayload("commit_01", "Committed 2 files on main.", extra = mapOf("commitId" to "4f9c2e1")),
                 status = 202
             )
             method == "POST" && action == "push" -> AidenDemoReply.json(
-                fixture.gitMutationPayload("push_02", "Pushed feature/mobile to origin."),
+                fixture.gitMutationPayload("push_02", "Pushed main to origin."),
                 status = 202
             )
             method == "POST" && action == "checkout" -> AidenDemoReply.json(
                 fixture.gitMutationPayload(
                     "checkout_01",
-                    "Checked out ${body?.stringValue("branch") ?: "feature/mobile"}.",
-                    branch = body?.stringValue("branch") ?: "feature/mobile"
+                    "Checked out ${body?.stringValue("branch") ?: "main"}.",
+                    branch = body?.stringValue("branch") ?: "main"
                 ),
                 status = 202
             )
@@ -407,6 +410,7 @@ class AidenDemoInterceptor internal constructor(internal val world: AidenDemoWor
         if (segments.size == 2) {
             return when (method) {
                 "GET" -> fixture.chatPayload(chatId)?.let { AidenDemoReply.json(it) } ?: fixture.notFound()
+                "PATCH" -> fixture.demoRenameChat(chatId, request.header("If-Match"), body)
                 "DELETE" -> fixture.deleteChat(chatId)
                 else -> methodNotAllowed(fixture)
             }
@@ -436,11 +440,11 @@ class AidenDemoInterceptor internal constructor(internal val world: AidenDemoWor
             rest == listOf("fork") && method == "POST" -> fixture.forkChat(chatId, body)
             rest.size == 2 && rest[0] == "fork-summary" && method == "POST" -> fixture.forkSummaryAction(chatId, rest[1])
             rest == listOf("runs", "current", "events") && method == "GET" -> {
-                val frames = fixture.currentRunEvents(chatId) ?: return fixture.notFound()
+                val frames = fixture.demoCurrentRunEvents(chatId) ?: return fixture.notFound()
                 return heldSse(sseFrames(frames))
             }
             rest == listOf("runs", "current", "prompt") && method == "GET" -> {
-                return AidenDemoReply.json(fixture.currentRunPrompt(chatId))
+                return AidenDemoReply.json(fixture.demoCurrentRunPrompt(chatId))
             }
             rest == listOf("progress", "events") && method == "GET" -> {
                 if (fixture.chatPayload(chatId) == null) return fixture.notFound()
@@ -480,33 +484,33 @@ class AidenDemoInterceptor internal constructor(internal val world: AidenDemoWor
         if (segments.size < 2) return fixture.notFound()
         val runId = segments[1]
         val rest = segments.drop(2)
+        val chatIdForRun = fixture.demoPromptChatForRun(runId)
         if (rest == listOf("events") && method == "GET") {
-            val isApprovalRun = runId == AidenDemoIds.INBOX_APPROVAL_RUN
-            val isQuestionRun = runId == AidenDemoIds.INBOX_QUESTION_RUN
-            val frames = when {
-                isApprovalRun -> fixture.currentRunEvents(AidenDemoIds.CHAT_STUDIO_1)
-                isQuestionRun -> fixture.currentRunEvents(AidenDemoIds.CHAT_STUDIO_3)
-                else -> null
-            } ?: return fixture.notFound()
+            val chatId = chatIdForRun ?: return fixture.notFound()
+            val frames = fixture.demoCurrentRunEvents(chatId) ?: return fixture.notFound()
             return heldSse(sseFrames(frames))
         }
         if (segments.size == 5 && rest[0] == "approvals" && rest[2] == "respond" && method == "POST") {
-            return fixture.respondRunApproval(runId, rest[1], body)
+            return fixture.demoRespondRunApproval(runId, rest[1], body)
         }
         if (segments.size == 5 && rest[0] == "questions" && rest[2] == "respond" && method == "POST") {
-            return fixture.respondRunQuestion(runId, rest[1], body)
+            return fixture.demoRespondRunQuestion(runId, rest[1], body)
         }
         if (rest == listOf("cancel") && method == "POST") {
-            val chatId = when (runId) {
-                AidenDemoIds.INBOX_APPROVAL_RUN -> AidenDemoIds.CHAT_STUDIO_1
-                AidenDemoIds.INBOX_QUESTION_RUN -> AidenDemoIds.CHAT_STUDIO_3
-                else -> AidenDemoIds.CHAT_STUDIO_1
-            }
-            return AidenDemoReply.json(fixture.cancelRun(runId, chatId), status = 202)
+            val chatId = chatIdForRun ?: AidenDemoIds.CHAT_STUDIO_1
+            return AidenDemoReply.json(
+                AidenDemoJson.map(
+                    "runId" to runId,
+                    "chatId" to chatId,
+                    "state" to "cancelled",
+                    "cancelRequested" to true
+                ),
+                status = 202
+            )
         }
         if (rest == listOf("approval") && method == "GET") {
-            val chatId = if (runId == AidenDemoIds.INBOX_QUESTION_RUN) AidenDemoIds.CHAT_STUDIO_3 else AidenDemoIds.CHAT_STUDIO_1
-            val approval = fixture.currentRunEvents(chatId)?.lastOrNull()?.let { frame ->
+            val chatId = chatIdForRun
+            val approval = chatId?.let { fixture.demoCurrentRunEvents(it) }?.lastOrNull()?.let { frame ->
                 val payload = frame["payload"] as? Map<*, *>
                 if (frame["type"] == "approval_required") payload else null
             }
@@ -586,10 +590,13 @@ class AidenDemoInterceptor internal constructor(internal val world: AidenDemoWor
             return AidenDemoReply.json(fixture.approvalRulesPayload())
         }
         if (segments.size == 3 && segments[0] == "approvals" && segments[2] == "respond" && method == "POST") {
-            return if (segments[1] == AidenDemoIds.BOT_APPROVAL_WAIT_ID) {
-                fixture.respondBotApproval(segments[1], body)
+            val waitId = segments[1]
+            val isBotApproval = waitId == AidenDemoIds.BOT_APPROVAL_WAIT_ID ||
+                fixture.bots.values.any { it.approval?.get("waitId") == waitId }
+            return if (isBotApproval) {
+                fixture.respondBotApproval(waitId, body)
             } else {
-                AidenDemoReply.json(fixture.respondApproval(segments[1], body))
+                AidenDemoReply.json(fixture.respondApproval(waitId, body))
             }
         }
         return fixture.notFound()
@@ -616,6 +623,7 @@ class AidenDemoInterceptor internal constructor(internal val world: AidenDemoWor
         segments: List<String>,
         request: Request,
         body: JsonObject?,
+        rawBody: ByteArray,
         call: Call
     ): Any {
         if (segments == listOf("bots")) {
@@ -784,6 +792,14 @@ class AidenDemoInterceptor internal constructor(internal val world: AidenDemoWor
             )
             rest == listOf("avatar") && method == "DELETE" ->
                 fixture.botPayload(botId)?.let { AidenDemoReply.json(it) } ?: fixture.notFound()
+            rest == listOf("attachments") && method == "POST" -> {
+                val bot = fixture.bots[botId] ?: return fixture.notFound()
+                uploadBotAttachment(fixture, bot, body, rawBody, request, attachmentCounter)
+            }
+            rest.size == 2 && rest[0] == "attachments" && method == "DELETE" -> {
+                if (fixture.bots[botId] == null) return fixture.notFound()
+                AidenDemoReply.empty(204)
+            }
             rest == listOf("connection-requests") && method == "POST" -> {
                 val pluginId = body?.stringValue("pluginId") ?: "gmail"
                 AidenDemoReply.json(
@@ -796,6 +812,99 @@ class AidenDemoInterceptor internal constructor(internal val world: AidenDemoWor
             }
             else -> fixture.notFound()
         }
+    }
+
+    private fun uploadBotAttachment(
+        fixture: AidenDemoFixtures,
+        bot: AidenDemoBotState,
+        body: JsonObject?,
+        rawBody: ByteArray,
+        request: Request,
+        counter: java.util.concurrent.atomic.AtomicInteger
+    ): AidenDemoReply {
+        val kind: String
+        val name: String
+        val mimeType: String
+        val size: Int
+        if (body != null) {
+            val declaredKind = body.stringValue("kind") ?: return fixture.invalidRequest("Missing attachment kind")
+            name = body.stringValue("name")?.takeIf { it.isNotEmpty() }
+                ?: return fixture.invalidRequest("Missing attachment name")
+            mimeType = body.stringValue("mimeType")?.takeIf { it.isNotEmpty() }
+                ?: return fixture.invalidRequest("Missing attachment mimeType")
+            size = when (declaredKind) {
+                "text" -> {
+                    val text = body.stringValue("text") ?: return fixture.invalidRequest("Missing attachment text")
+                    text.toByteArray(Charsets.UTF_8).size
+                }
+                "image" -> {
+                    val data = body.stringValue("data") ?: return fixture.invalidRequest("Missing attachment data")
+                    val bytes = runCatching { Base64.getDecoder().decode(data) }.getOrNull()
+                        ?: return fixture.invalidRequest("Invalid attachment data")
+                    bytes.size
+                }
+                else -> return fixture.invalidRequest("Unsupported attachment kind")
+            }
+            kind = declaredKind
+        } else {
+            val rawMime = request.body?.contentType()?.toString().orEmpty()
+                .substringBefore(';').trim().lowercase(Locale.US)
+            if (rawMime != "image/png" && rawMime != "image/jpeg") {
+                return fixture.invalidRequest("Unsupported raw attachment type")
+            }
+            if (rawBody.isEmpty() || rawBody.size > 8 * 1024 * 1024) {
+                return fixture.invalidRequest("Invalid raw attachment size")
+            }
+            name = request.header("Aiden-Attachment-Name")
+                ?.let(::decodeAttachmentName)
+                ?.takeIf { it.isNotEmpty() }
+                ?: if (rawMime == "image/png") "Screenshot.png" else "Photo.jpg"
+            mimeType = rawMime
+            kind = "image"
+            size = rawBody.size
+        }
+        if (name.length > 255 || name.any { it.code <= 0x1f || it.code == 0x7f || it == '/' || it == '\\' }) {
+            return fixture.invalidRequest("Invalid attachment name")
+        }
+        if (mimeType.length > 120 || size > 8 * 1024 * 1024) {
+            return fixture.invalidRequest("Invalid attachment metadata")
+        }
+        if (kind == "image" && mimeType != "image/png" && mimeType != "image/jpeg") {
+            return fixture.invalidRequest("Invalid image mimeType")
+        }
+        val seed = "demo-attachment-${bot.id}-${counter.incrementAndGet()}-${fixture.now}-$name-$size"
+        val id = "att_" + AidenDemoContent.base64Url(AidenDemoContent.sha256(seed))
+        val expiryBase = if (Instant.now().isAfter(fixture.now)) Instant.now() else fixture.now
+        return AidenDemoReply.json(
+            AidenDemoJson.map(
+                "id" to id,
+                "name" to name,
+                "mimeType" to mimeType,
+                "kind" to kind,
+                "size" to size,
+                "expiresAt" to AidenDemoJson.ts(expiryBase.plusSeconds(3600))
+            ),
+            status = 201
+        )
+    }
+
+    private fun decodeAttachmentName(encoded: String): String {
+        val bytes = java.io.ByteArrayOutputStream()
+        var index = 0
+        while (index < encoded.length) {
+            val char = encoded[index]
+            if (char == '%' && index + 2 < encoded.length) {
+                val value = encoded.substring(index + 1, index + 3).toIntOrNull(16)
+                if (value != null) {
+                    bytes.write(value)
+                    index += 3
+                    continue
+                }
+            }
+            bytes.write(char.toString().toByteArray(Charsets.UTF_8))
+            index += 1
+        }
+        return String(bytes.toByteArray(), Charsets.UTF_8)
     }
 
     private fun createBotReply(fixture: AidenDemoFixtures, body: JsonObject?): AidenDemoReply {
@@ -871,8 +980,12 @@ class AidenDemoInterceptor internal constructor(internal val world: AidenDemoWor
         request: Request,
         body: JsonObject?
     ): AidenDemoReply {
-        if (segments == listOf("scheduled-tasks") && method == "GET") {
-            return AidenDemoReply.json(fixture.scheduledTasksPayload())
+        if (segments == listOf("scheduled-tasks")) {
+            return when (method) {
+                "GET" -> AidenDemoReply.json(fixture.scheduledTasksPayload())
+                "POST" -> fixture.scheduledCreate(body, request.header("Idempotency-Key"))
+                else -> methodNotAllowed(fixture)
+            }
         }
         if (segments == listOf("scheduled-tasks", "settings")) {
             return when (method) {
@@ -882,23 +995,13 @@ class AidenDemoInterceptor internal constructor(internal val world: AidenDemoWor
             }
         }
         if (segments == listOf("scheduled-tasks", "scripts") && method == "GET") {
-            return AidenDemoReply.json(
-                mapOf(
-                    "scripts" to listOf(
-                        mapOf("id" to AidenDemoContent.backupScriptId(), "name" to "Back up notes")
-                    )
-                )
-            )
+            return AidenDemoReply.json(fixture.scheduledScriptsPayload())
         }
         if (segments == listOf("scheduled-tasks", "mcp-servers") && method == "GET") {
-            return AidenDemoReply.json(
-                mapOf(
-                    "servers" to listOf(
-                        mapOf("id" to "mcp_linear", "name" to "Linear"),
-                        mapOf("id" to "mcp_github", "name" to "GitHub")
-                    )
-                )
-            )
+            return AidenDemoReply.json(fixture.scheduledMcpServersPayload())
+        }
+        if (segments == listOf("scheduled-tasks", "preview") && method == "POST") {
+            return fixture.scheduledPreview(body)
         }
         if (segments == listOf("scheduled-tasks", "notifications") && method == "GET") {
             val since = request.url.queryParameter("since")?.toLongOrNull()
@@ -910,6 +1013,8 @@ class AidenDemoInterceptor internal constructor(internal val world: AidenDemoWor
         return when {
             rest.isEmpty() && method == "GET" ->
                 fixture.scheduledTaskPayload(taskId)?.let { AidenDemoReply.json(it) } ?: fixture.notFound()
+            rest.isEmpty() && method == "PATCH" ->
+                fixture.scheduledUpdate(taskId, body) ?: fixture.notFound()
             rest.isEmpty() && method == "DELETE" -> fixture.scheduledDelete(taskId)
             rest == listOf("runs") && method == "GET" ->
                 fixture.scheduledRunsPayload(taskId)?.let { AidenDemoReply.json(it) } ?: fixture.notFound()
