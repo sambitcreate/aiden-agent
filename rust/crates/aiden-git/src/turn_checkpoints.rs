@@ -308,13 +308,57 @@ impl GitService {
     }
 
     /// The files as they are now, on top of `head`'s.
+    ///
+    /// The work starts from a copy of the person's index, so tracked files they hid from Git
+    /// (`--skip-worktree`, `--assume-unchanged`, a sparse checkout) stay as committed, as they do
+    /// for `git status` on a clean checkout. main starts from an empty index and records them.
     fn present_tree(
         &self,
         repo: &RepositoryPaths,
         head: Option<&str>,
         cancel: Option<&CancelToken>,
     ) -> Result<String, GitError> {
-        self.with_checkpoint_index(|index| self.worktree_tree_over(&repo.top_level, Vec::new(), head, index, cancel))
+        self.with_checkpoint_index(|index| {
+            let read = match head {
+                Some(head) => {
+                    self.copy_persons_index(repo, index, cancel)?;
+                    vec!["read-tree", "--reset", head]
+                }
+                None => vec!["read-tree", "--empty"],
+            };
+            let index_file = index.to_string_lossy().into_owned();
+            self.run(
+                &repo.top_level,
+                &read,
+                &RunOptions { git_index_file: Some(&index_file), mutation: true, cancel, ..RunOptions::default() },
+            )?;
+            self.worktree_tree_over(&repo.top_level, Vec::new(), index, cancel)
+        })
+    }
+
+    /// Copies the person's index to `index`, if there is one.
+    fn copy_persons_index(
+        &self,
+        repo: &RepositoryPaths,
+        index: &Path,
+        cancel: Option<&CancelToken>,
+    ) -> Result<(), GitError> {
+        let own = self.checkpoint_output(repo, &["rev-parse", "--git-path", "index"], cancel)?;
+        let own = repo.top_level.join(own.trim_end_matches(['\r', '\n']));
+        let copy = || {
+            // Git compares files changed since the index was written by content, so the copy must
+            // not look newer. Read before the copy, the time can only be too old, which is safe.
+            let written = std::fs::metadata(&own)?.modified()?;
+            std::fs::copy(&own, index)?;
+            std::fs::File::options().write(true).open(index)?.set_modified(written)
+        };
+        match copy() {
+            Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(GitError::new(
+                GitErrorCode::CommandFailed,
+                format!("The repository's index could not be read: {error}"),
+            )),
+            _ => Ok(()),
+        }
     }
 
     /// `captureTurnCheckpoint`: records the files as they are now, without the ignored ones.
@@ -742,7 +786,7 @@ impl GitService {
                     "A changed file has a name Aiden cannot write safely.",
                 ));
             }
-            if self.hides_other_work(&repo, &changes, cancel)? {
+            if self.hidden_by_the_person(&repo, &changes, cancel)? || self.hides_other_work(&repo, &changes, cancel)? {
                 return Ok(RestoreTurnCheckpoint::Diverged);
             }
             // From here on the files change, so nothing stops it halfway.
@@ -750,6 +794,26 @@ impl GitService {
             self.invalidate_worktree_display_cache(&repo.top_level);
             Ok(RestoreTurnCheckpoint::Restored { tree: target })
         })
+    }
+
+    /// Whether the person hid one of the changed files from Git, so that nothing here can tell
+    /// what is in it.
+    fn hidden_by_the_person(
+        &self,
+        repo: &RepositoryPaths,
+        changes: &[TreeChange],
+        cancel: Option<&CancelToken>,
+    ) -> Result<bool, GitError> {
+        let paths: Vec<&str> = changes.iter().map(|change| change.path.as_str()).collect();
+        for group in argument_groups(&paths) {
+            let list = ["--literal-pathspecs", "ls-files", "-v", "-z", "--"];
+            let listed = self.checkpoint_output(repo, &[list.as_slice(), group.as_slice()].concat(), cancel)?;
+            // `S` is skip-worktree, a small letter assume-unchanged.
+            if listed.split('\0').any(|entry| entry.starts_with(|tag: char| tag == 'S' || tag.is_ascii_lowercase())) {
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
 
     /// Whether a file about to be written holds something the comparison could not see: a file

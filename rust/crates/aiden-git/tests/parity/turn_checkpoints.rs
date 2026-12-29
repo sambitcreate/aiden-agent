@@ -433,6 +433,104 @@ fn a_restore_refuses_to_write_over_an_edit_it_cannot_see() {
     assert_eq!((read(&repo, ".gitignore"), read(&repo, "local.txt")), ("ignored.log\n".into(), "mine\n".into()));
 }
 
+/// `git update-index --skip-worktree` and `--assume-unchanged` hide a person's local copy of a
+/// tracked file from `git status`; main reads it into every state that is not a clean checkout.
+#[test]
+fn a_file_the_person_hid_from_git_is_never_part_of_a_turn() {
+    let (repo, service) = demo();
+    for path in ["skipped.conf", "assumed.conf", "missing.conf"] {
+        repo.write(path, "default\n");
+    }
+    repo.commit_all("Settings");
+    repo.git(&["update-index", "--skip-worktree", "skipped.conf", "missing.conf"]);
+    repo.git(&["update-index", "--assume-unchanged", "assumed.conf"]);
+    repo.write("skipped.conf", "MY LOCAL SETTING\n");
+    repo.write("assumed.conf", "MY LOCAL SETTING\n");
+    std::fs::remove_file(repo.path().join("missing.conf")).unwrap();
+    let hidden_stay = || {
+        assert_eq!(read(&repo, "skipped.conf"), "MY LOCAL SETTING\n");
+        assert_eq!(read(&repo, "assumed.conf"), "MY LOCAL SETTING\n");
+        assert!(!repo.path().join("missing.conf").exists());
+    };
+
+    // From a clean checkout to a changed one.
+    let summary = turn(&service, &repo, "chat", "edits", "# Demo\nedited\n");
+    assert!(summary.used_clean_head_fast_path);
+    assert_eq!((summary.file_count, summary.additions, summary.deletions), (1, 1, 1));
+    let input = TurnDiffInput {
+        pre_ref: summary.pre_ref.clone(),
+        post_ref: summary.post_ref.clone(),
+        ..TurnDiffInput::default()
+    };
+    let diff = service.diff_turn_checkpoints(repo.path(), &input, None).unwrap();
+    assert!(diff.patch.contains("+edited") && !diff.patch.contains("LOCAL"), "{}", diff.patch);
+    assert!(matches!(restore(&service, &repo, &summary), RestoreTurnCheckpoint::Restored { .. }));
+    assert_eq!(read(&repo, "README.md"), README);
+    hidden_stay();
+
+    // From a changed checkout to a clean one, by the turn's own commit.
+    repo.write("README.md", "# Demo\nby hand\n");
+    let pre = service.capture_pre_turn_checkpoint(repo.path(), "chat", "commits", None).unwrap().unwrap();
+    repo.write("README.md", "# Demo\nby the turn\n");
+    repo.git(&["commit", "-qam", "All of it"]);
+    let summary = service.capture_post_turn_checkpoint(repo.path(), "chat", "commits", &pre, None).unwrap();
+    assert_eq!(summary.file_count, 1);
+    assert!(matches!(restore(&service, &repo, &summary), RestoreTurnCheckpoint::Restored { .. }));
+    assert_eq!(read(&repo, "README.md"), "# Demo\nby hand\n");
+    hidden_stay();
+}
+
+/// The bit was set after the turn that changed the file: its local copy is the person's now.
+#[test]
+fn a_restore_refuses_to_write_a_file_the_person_hid_from_git() {
+    for bit in ["--skip-worktree", "--assume-unchanged"] {
+        let (repo, service) = demo();
+        let pre = service.capture_pre_turn_checkpoint(repo.path(), "chat", "turn", None).unwrap().unwrap();
+        repo.write("README.md", "# Demo\nby the turn\n");
+        repo.commit_all("The turn's commit");
+        let summary = service.capture_post_turn_checkpoint(repo.path(), "chat", "turn", &pre, None).unwrap();
+        repo.git(&["update-index", bit, "README.md"]);
+        repo.write("README.md", "MY LOCAL SETTING\n");
+        assert_eq!(restore(&service, &repo, &summary), RestoreTurnCheckpoint::Diverged, "{bit}");
+        assert_eq!(read(&repo, "README.md"), "MY LOCAL SETTING\n", "{bit}");
+    }
+}
+
+/// Files a sparse checkout leaves out of the folder are not files the turn deleted.
+#[test]
+fn a_sparse_checkout_and_an_unmerged_one_are_recorded() {
+    let (repo, service) = demo();
+    repo.write("inside/a.txt", "a\n");
+    repo.write("outside/b.txt", "b\n");
+    repo.commit_all("Two folders");
+    repo.git(&["sparse-checkout", "set", "inside"]);
+    assert!(!repo.path().join("outside").exists());
+    let summary = turn(&service, &repo, "chat", "sparse", "# Demo\nedited\n");
+    assert_eq!(summary.file_count, 1);
+    assert!(matches!(restore(&service, &repo, &summary), RestoreTurnCheckpoint::Restored { .. }));
+    assert!(!repo.path().join("outside").exists());
+
+    let (repo, service) = demo();
+    let branch = repo.git(&["branch", "--show-current"]).trim().to_owned();
+    repo.git(&["checkout", "-qb", "other"]);
+    repo.write("README.md", "theirs\n");
+    repo.commit_all("Theirs");
+    repo.git(&["checkout", "-q", &branch]);
+    repo.write("README.md", "ours\n");
+    repo.commit_all("Ours");
+    let _conflict = std::process::Command::new("git")
+        .args(["merge", "-q", "other"])
+        .current_dir(repo.path())
+        .env_clear()
+        .envs(hardened_env(repo.root().path()))
+        .output()
+        .unwrap();
+    assert!(repo.git(&["status", "--porcelain"]).starts_with("UU"));
+    let summary = turn(&service, &repo, "chat", "merge", "solved\n");
+    assert_eq!(summary.file_count, 1);
+    assert!(repo.git(&["status", "--porcelain"]).starts_with("UU"), "the person's index stays unmerged");
+}
+
 #[test]
 fn a_restore_writes_only_what_differs_and_follows_a_file_that_became_a_folder() {
     let (repo, service) = demo();
