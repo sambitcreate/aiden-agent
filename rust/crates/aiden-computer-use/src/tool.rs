@@ -2,12 +2,9 @@
 //! and Bot rules approval adapter (`main/services/computer-use/tool.ts`,
 //! `schema.ts`, and `main/services/bot-runtime/bot-computer-use-approval.ts`).
 
-use std::future::Future;
-use std::pin::Pin;
 use std::sync::{Arc, LazyLock};
 
 use aiden_json::{Object, Value};
-use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 use tokio_util::sync::CancellationToken;
 
@@ -100,16 +97,18 @@ pub struct BotClassifiableComputerUseAction {
 }
 
 /// Access port re-checked before every Bot Computer Use call and before authorizing an approved card.
-#[async_trait]
 pub trait BotComputerUseAccess: Send + Sync {
     /// Whether the Bot still has Computer Use access.
-    async fn granted(&self) -> bool;
+    ///
+    /// # Errors
+    /// The grant could not be read; the call is refused.
+    fn granted(&self) -> Result<bool, String>;
     /// Called when the grant was revoked.
-    async fn revoke(&self);
+    fn revoke(&self);
 }
 
-/// Async authorization callback returned by [`bot_computer_use_approval`].
-pub type BotApprovalCallback = Box<dyn FnOnce() -> Pin<Box<dyn Future<Output = Result<(), String>> + Send>> + Send>;
+/// Authorization callback returned by [`bot_computer_use_approval`].
+pub type BotApprovalCallback = Arc<dyn Fn() -> Result<(), String> + Send + Sync>;
 
 /// Deferred authorization callback returned by [`bot_computer_use_approval`].
 pub struct BotApprovalPrompt {
@@ -144,6 +143,14 @@ fn classifiable_action(args: &Object, descriptor: &ComputerUseApprovalDescriptor
     }
 }
 
+fn assert_granted(access: &dyn BotComputerUseAccess) -> Result<(), String> {
+    if access.granted()? {
+        return Ok(());
+    }
+    access.revoke();
+    Err(BOT_COMPUTER_USE_REVOKED_REASON.to_owned())
+}
+
 /// Evaluates a durable Bot's Computer Use call (`botComputerUseApproval`).
 pub async fn bot_computer_use_approval(
     controller: Arc<ComputerUseController>,
@@ -152,10 +159,7 @@ pub async fn bot_computer_use_approval(
     cancel: Option<CancellationToken>,
     access: Arc<dyn BotComputerUseAccess>,
 ) -> Result<BotComputerUseApprovalResult, String> {
-    if !access.granted().await {
-        access.revoke().await;
-        return Err(BOT_COMPUTER_USE_REVOKED_REASON.to_owned());
-    }
+    assert_granted(access.as_ref())?;
     let normalized = normalize_computer_use_args(&raw_args).map_err(|e| e.to_string())?;
     let descriptor = controller.approval_for(&raw_args, cancel).await.map_err(|e| e.to_string())?;
     let Some(descriptor) = descriptor else {
@@ -163,14 +167,9 @@ pub async fn bot_computer_use_approval(
     };
     let action = classifiable_action(&normalized, &descriptor);
     let summary = descriptor.summary.clone();
-    let on_allow: BotApprovalCallback = Box::new(move || {
-        Box::pin(async move {
-            if !access.granted().await {
-                access.revoke().await;
-                return Err(BOT_COMPUTER_USE_REVOKED_REASON.to_owned());
-            }
-            controller.authorize(&call_id, &raw_args, &descriptor).map_err(|e| e.to_string())
-        })
+    let on_allow: BotApprovalCallback = Arc::new(move || {
+        assert_granted(access.as_ref())?;
+        controller.authorize(&call_id, &raw_args, &descriptor).map_err(|e| e.to_string())
     });
     Ok(BotComputerUseApprovalResult { approval: Some(BotApprovalPrompt { summary, on_allow }), action: Some(action) })
 }

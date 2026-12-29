@@ -179,7 +179,12 @@ fn parse_params(params: &Value) -> BotResult<SignInParams> {
     Ok(SignInParams { origin, host, why, target })
 }
 
-fn parameters() -> Value {
+fn parameters(targets: BotSignInTargets) -> Value {
+    let where_description = match (targets.computer, targets.browser) {
+        (true, true) => "Where the person signs in: your browser (the default), or your own computer.",
+        (true, false) => "Where the person signs in: your own computer.",
+        (false, _) => "Where the person signs in: your browser (the default), or your own computer once you have one.",
+    };
     json!({
         "type": "object",
         "properties": {
@@ -195,13 +200,14 @@ fn parameters() -> Value {
                 "description": "Why you need the person signed in there.",
             },
             "where": {
-                "type": "string",
-                "enum": ["browser", "computer"],
-                "description": "Where the person signs in: your browser (the default), or your own computer.",
+                "anyOf": [
+                    { "type": "string", "const": "browser" },
+                    { "type": "string", "const": "computer" },
+                ],
+                "description": where_description,
             },
         },
         "required": ["site"],
-        "additionalProperties": false,
     })
 }
 
@@ -350,7 +356,7 @@ impl AgentTool for BoundSignInTool {
 /// `signInCandidate`.
 pub fn sign_in_candidate(bot_id: &str, handoffs: &BotHandoffs, deps: BotSignInDeps) -> BotToolCandidate {
     let description = bot_sign_in_description(deps.targets);
-    let parameters = to_aiden(&parameters());
+    let parameters = to_aiden(&parameters(deps.targets));
     let schema: Arc<dyn AgentTool> =
         Arc::new(SchemaTool { description: description.clone(), parameters: parameters.clone() });
     let handoffs = handoffs.clone();

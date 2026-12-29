@@ -263,6 +263,7 @@ impl App {
             }
         }
         self.sweep_browser_tabs(tx);
+        self.services.browser.fold_background_pages(&self.active_browser_workspace_id());
         if self.browser.strip_state.is_none() {
             return false;
         }

@@ -25,7 +25,7 @@ use tokio_util::sync::CancellationToken;
 
 use super::DesktopSubagentTools;
 use super::child_grant::ChildGrant;
-use super::child_mcp_read::ChildMcpReadTools;
+use super::child_mcp::ChildMcpTools;
 use crate::app::{UiSender, WakeSlot};
 use crate::turns::acp::DesktopAcpApprovals;
 
@@ -174,7 +174,7 @@ async fn read_after_a_401(ends_the_grant: bool) -> (usize, Result<String, String
             shell: false,
             web: false,
             delegation: false,
-            mcp: vec![scope.clone()],
+            mcp: vec![scope],
         },
         budgets: SubagentBudgetV2 {
             max_depth: 2,
@@ -194,8 +194,8 @@ async fn read_after_a_401(ends_the_grant: bool) -> (usize, Result<String, String
     let live = authority.clone();
     let current = Arc::new(move |_: &str| holds.load(Ordering::SeqCst).then(|| live.clone()));
     let grant = ChildGrant::new(authority, current, None);
-    let reads = ChildMcpReadTools::new(Arc::new(tools), grant, vec![scope], CancellationToken::new());
-    let answer = match reads.tool("notes", "read_note").await {
+    let reads = ChildMcpTools::new(Arc::new(tools), grant, CancellationToken::new());
+    let answer = match reads.read_tool("notes", "read_note").await {
         Ok(tool) => tool.execute(&json!({}), None).await.map_err(|error| error.message),
         Err(error) => Err(error),
     };

@@ -331,6 +331,23 @@ async fn a_sign_in_opens_a_shown_tab_in_the_bots_browser_held_for_the_person_unt
     assert_eq!(setup.browser.held_by("tab-1"), None, "the Bot has its tab back");
 }
 
+/// rust-only: the window answers a card outside a runtime, and the Bot gets its tab back then too
+#[tokio::test]
+async fn an_answer_from_a_thread_without_a_runtime_gives_the_tab_back() {
+    let setup = Setup::new(SetupOptions { owner: Some(1), ..SetupOptions::default() });
+    let (_controller, _card) = setup.ask("wait-1", BotHandoffKind::SignIn);
+    assert!(setup.run("wait-1", Some("https://github.com"), "sign_in", None).await);
+    let handoffs = setup.handoffs.clone();
+    std::thread::spawn(move || handoffs.answer(BOT, "wait-1", &json!({ "outcome": "skipped" }))).join().unwrap();
+    for _ in 0..500 {
+        if setup.browser.held_by("tab-1").is_none() {
+            return;
+        }
+        settled().await;
+    }
+    panic!("the tab is still held");
+}
+
 /// ts: a withdrawn card releases its tab, and another card's tab stays held
 #[tokio::test]
 async fn a_withdrawn_card_releases_its_tab_and_another_cards_tab_stays_held() {

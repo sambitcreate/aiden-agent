@@ -125,9 +125,7 @@ use aiden_bots::open_work::prompt::bot_open_work_prompt_tail;
 use aiden_bots::open_work::service::{BotOpenWorkService, BotOpenWorkServiceOptions};
 use aiden_bots::open_work::store::{BotOpenWorkStore, BotOpenWorkStoreOptions};
 use aiden_bots::pause_store::BotPauseStore;
-use aiden_bots::plans::{
-    BotPlans, BotPlansOptions, BotSessionKind as PlanSessionKind, BotSessionState as PlanSessionState,
-};
+use aiden_bots::plans::{BotPlans, BotSessionKind as PlanSessionKind, BotSessionState as PlanSessionState};
 use aiden_bots::routine_models::{
     BotExecutionModelChoice, BotRoutineModelIdentity, BotRoutineModelService, BotRoutineModelServiceOptions,
 };
@@ -168,7 +166,7 @@ use super::lifecycle_effects::{
 use super::linked_work::DesktopLinkedWorkExecution;
 use super::tools::{
     BotHostEnv, BotStateChanges, DesktopBannerRecord, DesktopBannerSink, DesktopBotServices, DesktopBotToolContext,
-    DesktopBotToolSources,
+    DesktopBotToolSources, bot_plans,
 };
 use crate::bot_computers::{BotRuntimeHooks, DesktopBotComputers};
 use crate::quit::LateSlot;
@@ -847,13 +845,9 @@ impl DesktopBotRuntime {
                 bot_store_for_rules.get(bot_id).ok().flatten().is_some()
             })));
 
-        let bot_store_for_plans = Arc::clone(&bot_store);
-        let plans = Arc::new(BotPlans::new(BotPlansOptions::new(
-            profile_dir.to_path_buf(),
-            move |bot_id| Ok(bot_store_for_plans.get(bot_id).ok().flatten().is_some()),
-            |_bot_id, _proposal| Ok(()),
-            |_bot_id, _reason| {},
-        )));
+        let tool_ctx_slot: ServicesSlot = Arc::default();
+        let plans = bot_plans(profile_dir.to_path_buf(), Arc::clone(&bot_store), Arc::clone(&tool_ctx_slot));
+        let plans = Arc::new(plans);
 
         let memory_store = Arc::new(FileBotMemoryStore::new(profile_dir.to_path_buf()));
         let memory = create_bot_memory_service(memory_store);
@@ -1173,7 +1167,6 @@ impl DesktopBotRuntime {
         let exec_port = reply_clocks.releasing_with(base_exec_port);
         let registries: Arc<Mutex<HashMap<String, DurableRegistry>>> = Arc::default();
         let extension_handles: Arc<Mutex<HashMap<String, BotExtensionRuntimeHandle>>> = Arc::default();
-        let tool_ctx_slot: ServicesSlot = Arc::default();
         let compaction_slot: Arc<LateSlot<BotCompactionSteering>> = Arc::default();
 
         let build_registry = bot_registry_builder(
@@ -2164,6 +2157,63 @@ mod tests {
     }
 
     #[test]
+    fn every_tool_of_a_bot_is_declared_as_main_declares_it() {
+        let (_tmp, app, bot) = test_app_with_bot();
+        let runtime = Arc::clone(&app.services.bots.runtime);
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("rt");
+        rt.block_on(async {
+            let registry = DurableRegistry::new();
+            let _assembly =
+                runtime.prepare_bot_turn_runtime(&bot.id, &bot.name, &registry).await.expect("the Bot's turn");
+            let mut wrong = Vec::new();
+            // Declared for the folders this Bot has: aiden-bots compares these with main's.
+            let of_folders = ["read_file", "list_dir", "glob", "grep", "edit_file", "write_file"];
+            for name in registry.tool_names().into_iter().filter(|name| !of_folders.contains(&name.as_str())) {
+                let tool = registry.tool(&name).expect("a named tool");
+                let parameters = aiden_json::parse(&tool.parameters.to_string()).expect("a schema");
+                let mut description = tool.description.clone();
+                if name == "load_tools" {
+                    // It ends with the list of what this turn holds back.
+                    let words = description.split("\n- ").next().expect("the words").to_owned();
+                    description = format!("{words}\n- example: An example.");
+                }
+                wrong.extend(aiden_testkit::published_nowhere(&name, &description, &parameters));
+            }
+            use aiden_bot_computers as bot_computers;
+            // What this Bot is not offered: a routine's own tools and the computer.
+            let declared = [
+                (
+                    bot_computers::computer_shell_tool::BOT_COMPUTER_SHELL_TOOL_DESCRIPTION.to_owned(),
+                    "computer_shell",
+                    bot_computers::computer_shell_tool::bot_computer_shell_parameters_schema(),
+                ),
+                (
+                    bot_computers::computer_tool::bot_computer_tool_description(true),
+                    "computer",
+                    bot_computers::computer_tool::bot_computer_parameters_schema(),
+                ),
+            ];
+            for (description, name, parameters) in declared {
+                let parameters = aiden_json::parse(&parameters.to_string()).expect("a schema");
+                wrong.extend(aiden_testkit::published_nowhere(name, &description, &parameters));
+            }
+            let wake_up = aiden_bots::wake_ups::wake_up_tool_declaration();
+            let follow_up = aiden_bots::commitments::note_follow_up_tool_declaration();
+            let notes = aiden_bots::routine_notes::routine_notes_tool_declaration();
+            let whole = |tool: &serde_json::Value| {
+                (tool["name"].clone(), tool["description"].clone(), tool["parameters"].clone())
+            };
+            let wake_up = (wake_up.name.into(), wake_up.description.into(), wake_up.parameters);
+            for (name, description, parameters) in [wake_up, whole(&follow_up), whole(&notes)] {
+                let parameters = aiden_json::parse(&parameters.to_string()).expect("a schema");
+                let (name, description) = (name.as_str().expect("a name"), description.as_str().expect("words"));
+                wrong.extend(aiden_testkit::published_nowhere(name, description, &parameters));
+            }
+            assert!(wrong.is_empty(), "{} {:?}\n{}", wrong.len(), registry.tool_names(), wrong.join("\n"));
+        });
+    }
+
+    #[test]
     fn bot_application_service_and_async_mutation_gate_mutually_exclude() {
         let (_tmp, app, bot) = test_app_with_bot();
         let runtime = Arc::clone(&app.services.bots.runtime);
@@ -2244,15 +2294,16 @@ mod tests {
             "{outcome:?}"
         );
         assert_eq!(deliveries.list(&bot.id).expect("deliveries").len(), 1);
-        aiden_bots::browser::register_bot_browser_workspace("space-of-deleted-bot", &bot.id).expect("registered");
+        aiden_browser::bot_workspaces::register_bot_browser_workspace("space-of-deleted-bot", &bot.id)
+            .expect("registered");
 
         let (sessions, id) = (runtime.sessions.clone(), bot.id.clone());
         crate::bots::peers::run_sync(async move { sessions.delete_bot(&id).await }).expect("the Bot is deleted");
 
         assert!(deliveries.list(&bot.id).expect("deliveries").is_empty());
-        aiden_bots::browser::register_bot_browser_workspace("space-of-deleted-bot", "another-bot")
+        aiden_browser::bot_workspaces::register_bot_browser_workspace("space-of-deleted-bot", "another-bot")
             .expect("the deleted Bot no longer holds the browser workspace");
-        aiden_bots::browser::forget_bot_browser_workspace("another-bot");
+        aiden_browser::bot_workspaces::forget_bot_browser_workspace("another-bot");
         assert!(runtime.app_service.bot_access(&bot.id).is_err(), "its access went with it");
     }
 

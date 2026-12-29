@@ -15,9 +15,9 @@ use aiden_subagent_tools::mcp::read::{
     CreateReadOnlySubagentMcpToolsInput, FenceFn, McpToolClassification, SubagentMcpClientPort, SubagentMcpReadError,
     SubagentMcpReadErrorCode, SubagentMcpReadHost, SubagentMcpReadPolicy, SubagentMcpRemoteTool,
     UNTRUSTED_RESULT_PREFIX, authorize_exact_inspected_subagent_mcp_read_binding, classify_subagent_mcp_tool_effect,
-    classify_subagent_mcp_tool_v2, create_read_only_subagent_mcp_tools, inspect_subagent_mcp_server,
-    normalize_subagent_mcp_inventory_v2, subagent_mcp_agent_tool_name_for_binding, subagent_mcp_approval_bindings,
-    subagent_mcp_connection_fingerprint,
+    classify_subagent_mcp_tool_v2, create_read_only_subagent_mcp_tools, create_subagent_mcp_child_tools,
+    inspect_subagent_mcp_server, normalize_subagent_mcp_inventory_v2, subagent_mcp_agent_tool_name_for_binding,
+    subagent_mcp_approval_bindings, subagent_mcp_connection_fingerprint,
 };
 use aiden_subagents::authority_v2::{
     SubagentMcpDestructiveProfileV2, SubagentMcpMutationClassificationV2, SubagentMcpScopeV2, SubagentMcpToolScopeV2,
@@ -247,6 +247,62 @@ async fn child_construction_revalidates_every_requested_binding_in_one_connectio
     .unwrap();
     assert_eq!(tools.len(), 2);
     assert_eq!(host.connections.load(Ordering::SeqCst), 1);
+}
+
+/// rust-only: a helper with reads and changes on one server looks at it once, and is told what both take
+/// (`inspectSubagentMcpScopesConcurrently`, `createSubagentMcpMutationToolsV2`)
+#[tokio::test]
+async fn mixed_read_and_mutation_tools_share_one_inspection_session_per_server() {
+    let srv = http_server("docs");
+    let mut change = read_tool("send.report");
+    change.annotations = Some(json!({ "readOnlyHint": false }));
+    change.input_schema =
+        Some(json!({ "type": "object", "properties": { "to": { "type": "string" } }, "required": ["to"] }));
+    let listed = vec![read_tool("get_a"), change.clone()];
+    let client = Arc::new(MockClient::new(&"a".repeat(64), listed, json!({ "content": [] })));
+    let host = Arc::new(MockHost::single(srv.clone(), Arc::clone(&client)));
+    let seen = inspect_subagent_mcp_server(&srv, host.as_ref(), &CancellationToken::new(), None).await.unwrap();
+    host.connections.store(0, Ordering::SeqCst);
+    let scope = SubagentMcpScopeV2 {
+        server_id: seen.server_id,
+        connection_fingerprint: seen.connection_fingerprint,
+        tools: seen.tools,
+    };
+    let look = || {
+        create_subagent_mcp_child_tools(CreateReadOnlySubagentMcpToolsInput {
+            scopes: vec![scope.clone()],
+            host: Arc::clone(&host) as Arc<dyn SubagentMcpReadHost>,
+            consume_network_operation: Arc::new(|| Err("looking at a server is no call".to_owned())),
+            assert_retry_authority: None,
+            signal: None,
+            policy: None,
+            peer_server_ids: None,
+        })
+    };
+    let tools = look().await.unwrap();
+    assert_eq!(host.connections.load(Ordering::SeqCst), 1);
+    assert_eq!((tools.reads.len(), tools.mutations.len()), (1, 1));
+    assert_eq!(tools.reads[0].name, "docs__get_a");
+    let declared = &tools.mutations[0];
+    assert_eq!((declared.server_id.as_str(), declared.tool_name.as_str()), ("docs", "send.report"));
+    assert_eq!(declared.name, subagent_mcp_agent_tool_name_for_binding("docs", "send.report", &[]));
+    assert!(!declared.name.contains('.'));
+    assert_eq!(Some(Value::Object(declared.parameters.clone())), change.input_schema);
+
+    // Every change to the granted tool since then refuses the helper: another schema, another
+    // effect, a tool that is gone, one the person has hidden.
+    let mut schema = change.clone();
+    schema.input_schema = Some(json!({ "type": "object", "properties": { "all": { "type": "boolean" } } }));
+    let mut effect = change.clone();
+    effect.annotations = Some(json!({ "readOnlyHint": false, "destructiveHint": true }));
+    for now in [vec![read_tool("get_a"), schema], vec![read_tool("get_a"), effect], vec![read_tool("get_a")]] {
+        client.list_responses.lock().unwrap().push_back(now);
+        let error = look().await.err().expect("the granted tool changed");
+        assert_eq!(error.code, SubagentMcpReadErrorCode::AuthorityDrift);
+    }
+    look().await.expect("as granted again");
+    host.servers.lock().unwrap().get_mut("docs").unwrap().hidden_tools = vec!["send.report".to_owned()];
+    assert!(look().await.is_err());
 }
 
 /// ts: authenticated credential echoes in schema keys or values fail before child projection

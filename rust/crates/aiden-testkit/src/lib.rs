@@ -10,6 +10,7 @@
 //! - [`git::Repo`]: a real `git` repository with a hardened, isolated environment.
 //! - [`repo_file`] / [`repo_path`]: read TS sources and shared fixtures in place.
 //! - [`platform::require`]: skip a test (one printed line) off its platform.
+//! - [`assert_published`]: a tool's declaration against the one main publishes.
 //! - [`assert_json_eq`], [`assert_json_text_eq`]: structured JSON comparison.
 
 #![forbid(unsafe_code)]
@@ -17,11 +18,13 @@
 pub mod git;
 pub mod net;
 pub mod platform;
+mod published;
 mod recorder;
 mod repo;
 mod temp;
 
 pub use aiden_core::{Clock, FakeClock, SequentialIds, SystemClock};
+pub use published::{assert_published, published_difference, published_nowhere, published_tools};
 pub use recorder::Recorder;
 pub use repo::{repo_file, repo_path, repo_root};
 pub use temp::TempRoot;

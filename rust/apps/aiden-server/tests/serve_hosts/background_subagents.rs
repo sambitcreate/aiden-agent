@@ -3,7 +3,6 @@
 use std::collections::HashMap;
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
-use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -82,12 +81,13 @@ use aiden_subagents::wire::{
     SubagentRunSnapshotV2, SubagentRunStateV2, SubagentWorkflowIsolation, SubagentWorkflowLaneStatus,
     SubagentWorkflowMetaV1, SubagentWorktreeDisposition, adapt_subagent_run_snapshot_v2_to_v1,
 };
+use aiden_testkit::assert_published;
 use aiden_tools::coding::{
     add_protected_agent_config_roots, is_protected_agent_config_path, set_protected_agent_config_roots,
 };
 use tokio::sync::Notify;
 
-use crate::support::{MemorySubagentStorageFactory, wait_until};
+use crate::support::{MemorySubagentStorageFactory, offered_tool, run_git, wait_until, which_node};
 
 /// Deterministic [`StreamFn`] for testing real multi-turn `run_cli_subagent` and default
 /// background/reviewer execution over the exact production streaming loop.
@@ -375,19 +375,6 @@ impl NoticePoster for RecordingNoticePoster {
             NoticePostOutcome::Recorded
         })
     }
-}
-
-fn run_git(cwd: &Path, args: &[&str]) {
-    let status = Command::new("git")
-        .args(args)
-        .current_dir(cwd)
-        .env("GIT_AUTHOR_NAME", "Aiden CLI Test")
-        .env("GIT_AUTHOR_EMAIL", "cli@aiden.local")
-        .env("GIT_COMMITTER_NAME", "Aiden CLI Test")
-        .env("GIT_COMMITTER_EMAIL", "cli@aiden.local")
-        .status()
-        .unwrap();
-    assert!(status.success(), "git {args:?} failed");
 }
 
 /// ts: aiden serve background subagents launch with 8k task, persist 240 preview, deliver notice once, and enforce chat scope
@@ -1374,12 +1361,6 @@ process.stdin.on("data", (chunk) => {{
             .and_then(|v| v.first())
             .is_some_and(|line| line.contains("src/cli-edit.ts:1:1"))
     );
-}
-
-fn which_node() -> String {
-    let out = Command::new("which").arg("node").output().unwrap();
-    assert!(out.status.success(), "node binary required for fake LSP script");
-    String::from_utf8(out.stdout).unwrap().trim().to_owned()
 }
 
 /// ts: Slice C1 CLI bundle: zero-dep custom Markdown agent parser, TOCTOU approval, and additive protected roots
@@ -2536,6 +2517,9 @@ async fn default_background_runner_executes_real_read_only_tools_delivers_live_s
             'a: 'b,
             Self: 'b,
         {
+            // main's packages/cli/src/subagent-process.ts offers the desktop app's own declaration.
+            let ask = offered_tool(&request, "contact_supervisor");
+            assert_published("contact_supervisor", "default", &ask.description, &ask.parameters);
             let idx = self.call_count.fetch_add(1, Ordering::SeqCst);
             let turn1_done = Arc::clone(&self.turn1_done);
             let release_turn2 = Arc::clone(&self.release_turn2);
@@ -2825,6 +2809,16 @@ async fn default_background_runner_executes_real_read_only_tools_delivers_live_s
         for req in seen.iter() {
             assert_eq!(req.model.provider, "anthropic", "reviewer must use parent run's provider");
             assert_eq!(req.model.id, "claude-sonnet-4-5", "reviewer must use parent run's model");
+            // The description ends with the schema of the result; the rest is main's.
+            let submit = offered_tool(req, "submit_result");
+            let (words, schema) = submit.description.split_once("outputSchema:\n").expect("the schema");
+            assert!(schema.contains("verdict"), "{schema}");
+            assert_published(
+                "submit_result",
+                "helper",
+                &format!("{words}outputSchema:\nundefined"),
+                &submit.parameters,
+            );
         }
     }
     rev_bg.shutdown(500).await.unwrap();

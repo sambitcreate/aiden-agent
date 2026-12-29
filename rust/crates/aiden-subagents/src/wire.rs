@@ -685,7 +685,7 @@ fn is_v1_milestone(kind: SubagentMilestoneKind) -> bool {
 }
 
 fn is_valid_thinking_level(level: &str) -> bool {
-    matches!(level, "off" | "minimal" | "low" | "medium" | "high" | "xhigh")
+    aiden_shared::generation_thinking::GENERATION_THINKING_LEVELS.contains(&level)
 }
 
 /// Strict boundary parser matching `parseSubagentRunSnapshotV1` in `renderer/shared/subagent-runs.ts`.

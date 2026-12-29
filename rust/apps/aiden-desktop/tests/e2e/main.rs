@@ -173,6 +173,7 @@ mod session_end_on_delete;
 mod settings_connectors;
 mod settings_simulator_ssh_hosts;
 mod settings_unification;
+mod shared_databases;
 // NOTE H2F-desktop-settings-onboarding-wire: joined desktop ports for simulator-settings.test.tsx.
 mod simulator_settings;
 mod singleton;
