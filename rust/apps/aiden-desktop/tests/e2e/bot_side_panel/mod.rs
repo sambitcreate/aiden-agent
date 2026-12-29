@@ -16,6 +16,7 @@ use aiden_e2e::{AppHarness, Options, read_json};
 use crate::bot_open_work::snap_if_requested;
 
 mod browser;
+mod browser_steps;
 mod chat;
 mod follow;
 mod library;

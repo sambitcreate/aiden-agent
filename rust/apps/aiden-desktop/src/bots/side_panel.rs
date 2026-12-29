@@ -104,6 +104,9 @@ pub(super) fn restore(saved: &aiden_json::Object) -> (bool, String) {
     (get(BOT_PANEL_OPEN_KEY) == Some("true"), view_id(tab).to_owned())
 }
 
+/// How often the Browser view looks for what its page did.
+const PAGE_LOOK: std::time::Duration = std::time::Duration::from_millis(100);
+
 /// The app's name for one of Electron's views.
 const fn view_id(tab: BotPanelTab) -> &'static str {
     match tab {
@@ -416,6 +419,19 @@ fn follow_browser(app: &mut App) -> bool {
         reveal_browser(app);
     }
     changed
+}
+
+/// Keeps the window awake while the Browser view shows a page: the engine's process cannot wake it.
+pub(crate) fn follow_shown_page(app: &App, tx: &mut Tx) {
+    let ui = &app.bots_ui;
+    let tabs = &ui.browser_tab.tabs;
+    if tabs.is_empty() || !ui.panel_open || shown_view(app) != "browser" || !chat_open(app) {
+        return;
+    }
+    let browser = &app.services.browser;
+    if browser.engine().is_running() || tabs.iter().any(|tab| tab.loading || browser.tab_opening(&tab.id)) {
+        tx.wake_after(PAGE_LOOK);
+    }
 }
 
 /// Shows the Browser view once for a tab held for the person, and remembers that the Bot has one.
