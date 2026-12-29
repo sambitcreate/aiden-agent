@@ -829,17 +829,20 @@ function FilesEditorPane({
 
   const lineCount = countTextLines(draft);
   const lineNumbers = React.useMemo(() => formatLineNumbers(lineCount), [lineCount]);
-  const activeComment =
-    commentDraft && selectedPath && commentDraft.path === selectedPath
-      ? {
-          ...commentDraft,
-          startLine: Math.max(1, Math.min(commentDraft.startLine, lineCount)),
-          endLine: Math.max(
-            Math.max(1, Math.min(commentDraft.startLine, lineCount)),
-            Math.min(commentDraft.endLine, lineCount),
-          ),
-        }
-      : null;
+  const activeComment = React.useMemo(
+    () =>
+      commentDraft && selectedPath && commentDraft.path === selectedPath
+        ? {
+            ...commentDraft,
+            startLine: Math.max(1, Math.min(commentDraft.startLine, lineCount)),
+            endLine: Math.max(
+              Math.max(1, Math.min(commentDraft.startLine, lineCount)),
+              Math.min(commentDraft.endLine, lineCount),
+            ),
+          }
+        : null,
+    [commentDraft, lineCount, selectedPath],
+  );
   const activeCommentRangeLabel = activeComment
     ? formatReviewCommentRangeLabel(activeComment.startLine, activeComment.endLine)
     : "";

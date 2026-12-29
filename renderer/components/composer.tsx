@@ -2888,6 +2888,7 @@ export const Composer = React.memo(function Composer({
       setText,
       attachments,
       grabbedElements,
+      reviewComments.length,
       selectedSkill,
       selectedSkillState,
       skillSelection.revision,

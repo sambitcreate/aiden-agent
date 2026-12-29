@@ -449,12 +449,16 @@ function DiffViewer({
   >([]);
   const commentInputRef = React.useRef<HTMLInputElement>(null);
 
-  const selectedRange = selection
-    ? {
-        start: Math.min(selection.anchorIndex, selection.endIndex),
-        end: Math.max(selection.anchorIndex, selection.endIndex),
-      }
-    : null;
+  const selectedRange = React.useMemo(
+    () =>
+      selection
+        ? {
+            start: Math.min(selection.anchorIndex, selection.endIndex),
+            end: Math.max(selection.anchorIndex, selection.endIndex),
+          }
+        : null,
+    [selection],
+  );
   const selectedRangeLabel = selectedRange
     ? diffRangeLabel(lines, selectedRange.start, selectedRange.end)
     : "";
