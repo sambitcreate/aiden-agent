@@ -12,6 +12,11 @@ import sbtbiswas.AidenOnTheGo.config.AidenAppearanceStore
 import sbtbiswas.AidenOnTheGo.config.AidenPalette
 import sbtbiswas.AidenOnTheGo.config.AidenThemeCatalog
 import sbtbiswas.AidenOnTheGo.config.AidenThemePresetID
+import sbtbiswas.AidenOnTheGo.features.remote.AidenCameraAccess
+import sbtbiswas.AidenOnTheGo.features.remote.AidenPairingCamera
+import sbtbiswas.AidenOnTheGo.features.remote.aidenPairingCameraState
+import sbtbiswas.AidenOnTheGo.features.workspaces.AidenDiffLineKind
+import sbtbiswas.AidenOnTheGo.features.workspaces.aidenDiffDisplayLine
 import java.util.Locale
 import kotlin.math.floor
 import kotlin.math.pow
@@ -289,6 +294,52 @@ class AidenAppearanceParityTest {
         assertEquals(aidenLight.accentHex, aidenLight.switchOnTrackHex)
         assertEquals("#006AD6", aidenLight.activityHex)
         assertEquals("#3E97F6", aidenDark.activityHex)
+    }
+
+    @Test
+    fun contrastBaselinesFollowIosPerSchemeWhileTheSliderStaysCenteredAt50() {
+        val light = AidenThemeCatalog.palette(AidenThemePresetID.AIDEN, false)
+        val dark = AidenThemeCatalog.palette(AidenThemePresetID.AIDEN, true)
+        assertEquals(45, light.defaultContrastBaseline)
+        assertEquals(60, dark.defaultContrastBaseline)
+        assertEquals(light, light.applyingContrast(45, baseline = light.defaultContrastBaseline))
+        assertEquals(dark, dark.applyingContrast(60, baseline = dark.defaultContrastBaseline))
+        assertEquals(50, AidenAppearanceConfig().contrast)
+    }
+
+    @Test
+    fun diffMarkerPreferenceKeepsOrDropsLineMarkers() {
+        val added = "+val added = 1"
+        val removed = "-val removed = 1"
+        val context = " unchanged"
+        val hunk = "@@ -1,2 +1,3 @@"
+        assertEquals(added, aidenDiffDisplayLine(added, AidenDiffLineKind.ADDITION, symbols = true))
+        assertEquals("val added = 1", aidenDiffDisplayLine(added, AidenDiffLineKind.ADDITION, symbols = false))
+        assertEquals(removed, aidenDiffDisplayLine(removed, AidenDiffLineKind.DELETION, symbols = true))
+        assertEquals("val removed = 1", aidenDiffDisplayLine(removed, AidenDiffLineKind.DELETION, symbols = false))
+        assertEquals(context, aidenDiffDisplayLine(context, AidenDiffLineKind.CONTEXT, symbols = true))
+        assertEquals("unchanged", aidenDiffDisplayLine(context, AidenDiffLineKind.CONTEXT, symbols = false))
+        assertEquals(hunk, aidenDiffDisplayLine(hunk, AidenDiffLineKind.HUNK, symbols = false))
+    }
+
+    @Test
+    fun pairingCameraStateFollowsHardwareAndPermission() {
+        assertEquals(
+            AidenPairingCamera.UNAVAILABLE,
+            aidenPairingCameraState(hasCamera = false, access = AidenCameraAccess.REQUESTABLE)
+        )
+        assertEquals(
+            AidenPairingCamera.SCANNING,
+            aidenPairingCameraState(hasCamera = true, access = AidenCameraAccess.GRANTED)
+        )
+        assertEquals(
+            AidenPairingCamera.DENIED,
+            aidenPairingCameraState(hasCamera = true, access = AidenCameraAccess.REQUESTABLE)
+        )
+        assertEquals(
+            AidenPairingCamera.DENIED,
+            aidenPairingCameraState(hasCamera = true, access = AidenCameraAccess.BLOCKED)
+        )
     }
 
     @Test

@@ -240,7 +240,7 @@ fun AidenPairingTextField(
     val shape = MaterialTheme.shapes.medium
     val borderColor by animateColorAsState(
         targetValue = when {
-            isError -> palette.danger
+            isError -> palette.dangerText
             focused -> palette.accent
             else -> palette.foreground.copy(alpha = if (palette.isDark) 0.28f else 0.22f)
         },
@@ -257,7 +257,7 @@ fun AidenPairingTextField(
             text = label,
             style = MaterialTheme.typography.labelLarge,
             fontWeight = FontWeight.SemiBold,
-            color = if (isError) palette.danger else palette.foreground
+            color = if (isError) palette.dangerText else palette.foreground
         )
         BasicTextField(
             value = value,
@@ -305,7 +305,7 @@ fun AidenPairingTextField(
             Text(
                 text = helperText,
                 style = MaterialTheme.typography.bodySmall,
-                color = if (isError) palette.danger else palette.secondary
+                color = if (isError) palette.dangerText else palette.secondary
             )
         }
     }

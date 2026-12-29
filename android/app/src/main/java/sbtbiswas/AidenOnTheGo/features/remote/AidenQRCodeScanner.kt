@@ -83,6 +83,17 @@ internal fun aidenCameraAccess(granted: Boolean, askedBefore: Boolean, showRatio
     else -> AidenCameraAccess.REQUESTABLE
 }
 
+/**
+ * The Add Computer camera state from the device's camera hardware and Aiden's camera
+ * permission state. No camera hardware is unavailable; a granted camera is scanning;
+ * any other permission state shows the camera as off with a way back to access.
+ */
+internal fun aidenPairingCameraState(hasCamera: Boolean, access: AidenCameraAccess): AidenPairingCamera = when {
+    !hasCamera -> AidenPairingCamera.UNAVAILABLE
+    access == AidenCameraAccess.GRANTED -> AidenPairingCamera.SCANNING
+    else -> AidenPairingCamera.DENIED
+}
+
 private fun Context.findActivity(): Activity? =
     generateSequence(this) { (it as? ContextWrapper)?.baseContext }.filterIsInstance<Activity>().firstOrNull()
 
@@ -95,10 +106,14 @@ private fun Context.findActivity(): Activity? =
 @Composable
 fun AidenQRCodeScanner(
     onCodeScanned: (String) -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    onCameraStateChanged: (AidenPairingCamera) -> Unit = {}
 ) {
     val context = LocalContext.current
     val palette = AidenTheme.palette
+    val hasCamera = remember(context) {
+        context.packageManager.hasSystemFeature(PackageManager.FEATURE_CAMERA_ANY)
+    }
     fun isGranted() = ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
     fun showsRationale() = context.findActivity()?.let {
         ActivityCompat.shouldShowRequestPermissionRationale(it, Manifest.permission.CAMERA)
@@ -119,7 +134,13 @@ fun AidenQRCodeScanner(
         showRationale = showsRationale()
     }
 
-    when (aidenCameraAccess(granted, askedBefore, showRationale)) {
+    val access = aidenCameraAccess(granted, askedBefore, showRationale)
+    val cameraState = aidenPairingCameraState(hasCamera, access)
+    val currentOnCameraStateChanged by rememberUpdatedState(onCameraStateChanged)
+    LaunchedEffect(cameraState) { currentOnCameraStateChanged(cameraState) }
+
+    if (!hasCamera) return
+    when (access) {
         AidenCameraAccess.GRANTED -> BoxWithConstraints(modifier.fillMaxWidth()) {
             val screenHeight = with(LocalDensity.current) { LocalWindowInfo.current.containerSize.height.toDp() }
             val side = minOf(maxWidth, screenHeight * 0.45f).coerceAtLeast(200.dp)

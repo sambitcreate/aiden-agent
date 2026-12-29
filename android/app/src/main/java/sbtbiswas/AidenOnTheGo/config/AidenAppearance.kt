@@ -136,6 +136,14 @@ data class AidenPalette(
     val accentFill: AidenSolidFill = solidFill(accent, isDark)
     val dangerFill: AidenSolidFill = solidFill(danger, isDark)
 
+    /**
+     * The neutral point of the contrast slider for this scheme, matching iOS
+     * `AidenAppearance.swift`: 45 in light and 60 in dark. The slider value itself
+     * stays centered at 50 in [AidenAppearanceConfig]; callers applying it move
+     * from this per-scheme baseline.
+     */
+    val defaultContrastBaseline: Int get() = if (isDark) 60 else 45
+
     fun applyingContrast(contrast: Int, baseline: Int = 50): AidenPalette {
         if (contrast == baseline) return this
         val delta = (contrast - baseline).toDouble()

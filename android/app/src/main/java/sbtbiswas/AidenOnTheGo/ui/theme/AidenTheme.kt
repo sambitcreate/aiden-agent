@@ -2,7 +2,14 @@ package sbtbiswas.AidenOnTheGo.ui.theme
 
 import android.app.Activity
 import android.os.Build
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
@@ -10,8 +17,14 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.runtime.ReadOnlyComposable
 import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.staticCompositionLocalOf
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.graphics.toArgb
@@ -75,7 +88,10 @@ fun AidenTheme(
 
     val basePalette = aidenPresetPalette(config.preset, isDark)
     val palette = remember(basePalette, config.contrast) {
-        basePalette.applyingContrast(config.contrast.coerceIn(0, 100))
+        basePalette.applyingContrast(
+            config.contrast.coerceIn(0, 100),
+            baseline = basePalette.defaultContrastBaseline
+        )
     }
 
     val view = LocalView.current
@@ -93,9 +109,9 @@ fun AidenTheme(
         }
     }
 
-    val colorScheme = aidenColorScheme(palette, isDark)
+    val colorScheme = remember(palette, isDark) { aidenColorScheme(palette, isDark) }
 
-    val typography = aidenTypography(config.fontSize.scaleFactor)
+    val typography = remember(config.fontSize) { aidenTypography(config.fontSize.scaleFactor) }
 
     CompositionLocalProvider(
         LocalAidenPalette provides palette,
@@ -110,9 +126,72 @@ fun AidenTheme(
             // Typography carries no colour, so Text inherits LocalContentColor: foreground
             // here, onSurface in surfaces, and the solid-fill content color inside filled
             // buttons; containers still supply their own content color.
-            CompositionLocalProvider(LocalContentColor provides palette.foreground, content = content)
+            CompositionLocalProvider(LocalContentColor provides palette.foreground) {
+                Box {
+                    content()
+                    AidenAmbientBackdrop(Modifier.matchParentSize())
+                }
+            }
         }
     }
+}
+
+/** Motion and intensity for the calm ambient wash at the top of the theme surface. */
+internal object AidenAmbientBackdropMotion {
+    const val PERIOD_MILLIS = 6_000
+    const val MIN_GLOW = 0.62f
+    const val TOP_ALPHA = 0.11f
+    const val MID_ALPHA = 0.05f
+    const val HEIGHT_SHARE = 0.30f
+}
+
+/**
+ * A soft, top-edge ambient wash in the palette's live-work hue. It is off when
+ * Appearance → Ambient background is off, and holds still under Reduce Motion.
+ * Drawn as an overlay above the content so the root theme surface picks it up
+ * without every screen needing its own background layer.
+ */
+@Composable
+fun AidenAmbientBackdrop(modifier: Modifier = Modifier) {
+    val config = LocalAidenAppearanceConfig.current
+    if (!config.auroraEnabled) return
+    val palette = LocalAidenPalette.current
+    val reduceMotion = aidenReduceMotion()
+    val glow = if (reduceMotion) {
+        1f
+    } else {
+        rememberInfiniteTransition(label = "aiden_ambient_backdrop").animateFloat(
+            initialValue = AidenAmbientBackdropMotion.MIN_GLOW,
+            targetValue = 1f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(
+                    durationMillis = AidenAmbientBackdropMotion.PERIOD_MILLIS,
+                    easing = FastOutSlowInEasing
+                ),
+                repeatMode = RepeatMode.Reverse
+            ),
+            label = "aiden_ambient_backdrop_glow"
+        ).value
+    }
+    Box(
+        modifier = modifier.drawBehind {
+            val washHeight = size.height * AidenAmbientBackdropMotion.HEIGHT_SHARE
+            if (washHeight <= 0f || size.width <= 0f) return@drawBehind
+            drawRect(
+                brush = Brush.verticalGradient(
+                    colors = listOf(
+                        palette.activity.copy(alpha = AidenAmbientBackdropMotion.TOP_ALPHA * glow),
+                        palette.activity.copy(alpha = AidenAmbientBackdropMotion.MID_ALPHA * glow),
+                        Color.Transparent
+                    ),
+                    startY = 0f,
+                    endY = washHeight
+                ),
+                topLeft = Offset.Zero,
+                size = Size(size.width, washHeight)
+            )
+        }
+    )
 }
 
 /** Whether [mode] shows the dark look right now: System follows the device. */

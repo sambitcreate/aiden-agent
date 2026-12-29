@@ -49,6 +49,28 @@ import sbtbiswas.AidenOnTheGo.R
 import sbtbiswas.AidenOnTheGo.ui.theme.AidenButtonDefaults
 import sbtbiswas.AidenOnTheGo.ui.theme.aidenCheckboxColors
 
+/**
+ * The text shown for one unified-diff line. "Symbols and color" keeps the line as sent,
+ * including its leading `+`, `-` or space marker; color-only drops that marker for edits
+ * and context lines while keeping headers and hunk names intact, matching iOS
+ * `AidenGitDiffLine.body`.
+ */
+internal fun aidenDiffDisplayLine(
+    line: String,
+    kind: AidenDiffLineKind,
+    symbols: Boolean
+): String {
+    if (symbols) return line
+    return when (kind) {
+        AidenDiffLineKind.ADDITION,
+        AidenDiffLineKind.DELETION,
+        AidenDiffLineKind.CONTEXT ->
+            if (line.startsWith("+") || line.startsWith("-") || line.startsWith(" ")) line.drop(1) else line
+        AidenDiffLineKind.HEADER,
+        AidenDiffLineKind.HUNK -> line
+    }
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun AidenGitScreen(
@@ -59,6 +81,7 @@ fun AidenGitScreen(
     opensCommitWhenReady: Boolean = false
 ) {
     val palette = AidenTheme.palette
+    val diffMarkersSymbols = AidenTheme.config.diffMarkersSymbols
     val resources = LocalResources.current
     val scope = rememberCoroutineScope()
     val client = coordinator.client.collectAsStateWithLifecycle().value
@@ -238,8 +261,9 @@ fun AidenGitScreen(
                         items(diffLines.size) { index ->
                             val line = diffLines[index]
                             val kind = aidenDiffLineKind(line)
+                            val displayLine = aidenDiffDisplayLine(line, kind, diffMarkersSymbols)
                             Text(
-                                text = line,
+                                text = displayLine.ifEmpty { " " },
                                 style = MaterialTheme.typography.bodySmall,
                                 fontFamily = FontFamily.Monospace,
                                 color = diffColors.ink(kind),

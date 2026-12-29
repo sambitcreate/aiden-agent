@@ -2,6 +2,7 @@ package sbtbiswas.AidenOnTheGo.features.settings
 
 import android.os.Build
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -334,6 +335,7 @@ private fun AidenThemeTile(
                 .tactilePress(interaction)
                 .clip(MaterialTheme.shapes.medium)
                 .background(preview.canvas)
+                .border(1.dp, MaterialTheme.colorScheme.outlineVariant, MaterialTheme.shapes.medium)
         ) {
             Text(
                 text = "Aa",

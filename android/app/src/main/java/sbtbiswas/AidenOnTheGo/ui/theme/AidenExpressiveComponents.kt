@@ -1,5 +1,6 @@
 package sbtbiswas.AidenOnTheGo.ui.theme
 
+import sbtbiswas.AidenOnTheGo.config.AidenPalette
 import sbtbiswas.AidenOnTheGo.config.AidenSolidFill
 
 import androidx.compose.animation.animateColorAsState
@@ -414,14 +415,14 @@ fun aidenFilledIconButtonColors(): IconButtonColors {
     return IconButtonDefaults.filledIconButtonColors(containerColor = fill.fill, contentColor = fill.content)
 }
 
-/** Switch colors: the checked track is the accent solid fill and the thumb its content color. */
+/** Switch colors: the checked track is the palette's switch on-track, with a readable thumb. */
 @Composable
 fun aidenSwitchColors(): SwitchColors {
-    val fill = aidenSolidFill()
+    val palette = AidenTheme.palette
     return SwitchDefaults.colors(
-        checkedThumbColor = fill.content,
-        checkedTrackColor = fill.fill,
-        checkedIconColor = fill.fill
+        checkedThumbColor = AidenPalette.readableOn(palette.switchOnTrack),
+        checkedTrackColor = palette.switchOnTrack,
+        checkedIconColor = palette.switchOnTrack
     )
 }
 

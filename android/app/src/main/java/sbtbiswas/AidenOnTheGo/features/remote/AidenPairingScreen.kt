@@ -60,6 +60,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.ripple
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
@@ -109,9 +110,15 @@ import sbtbiswas.AidenOnTheGo.features.settings.AidenSettingsScaffold
 import sbtbiswas.AidenOnTheGo.features.shared.AidenMachineArt
 import sbtbiswas.AidenOnTheGo.features.shared.AidenMachineFinish
 import sbtbiswas.AidenOnTheGo.features.shared.AidenMachineKind
+import sbtbiswas.AidenOnTheGo.features.workspaces.AidenKeepAwakeAccess
+import sbtbiswas.AidenOnTheGo.features.workspaces.AidenKeepAwakeController
+import sbtbiswas.AidenOnTheGo.features.workspaces.AidenKeepAwakeRow
+import sbtbiswas.AidenOnTheGo.features.workspaces.AidenRemoteClientKeepAwakeTransport
+import sbtbiswas.AidenOnTheGo.features.workspaces.aidenKeepAwakeDisabledReason
 import sbtbiswas.AidenOnTheGo.models.AidenInstallation
 import sbtbiswas.AidenOnTheGo.networking.AidenRemoteClient
 import sbtbiswas.AidenOnTheGo.persistence.AidenInstallationStore
+import sbtbiswas.AidenOnTheGo.protocol.AidenRemoteCapability
 import sbtbiswas.AidenOnTheGo.ui.theme.AidenButtonDefaults
 import sbtbiswas.AidenOnTheGo.ui.theme.AidenDialogConfirmButton
 import sbtbiswas.AidenOnTheGo.ui.theme.AidenDialogDismissButton
@@ -119,6 +126,7 @@ import sbtbiswas.AidenOnTheGo.ui.theme.AidenMotion
 import sbtbiswas.AidenOnTheGo.ui.theme.AidenShape
 import sbtbiswas.AidenOnTheGo.ui.theme.AidenTheme
 import sbtbiswas.AidenOnTheGo.ui.theme.AidenUi
+import sbtbiswas.AidenOnTheGo.ui.theme.LocalAidenHaptics
 import sbtbiswas.AidenOnTheGo.ui.theme.aidenReduceMotion
 import sbtbiswas.AidenOnTheGo.ui.theme.tactilePress
 
@@ -140,9 +148,51 @@ fun AidenInstallationsScreen(
     onPairDesktop: () -> Unit,
     onNavigateBack: () -> Unit
 ) {
+    val haptics = LocalAidenHaptics.current
     val installations by installationStore.installations.collectAsStateWithLifecycle()
     val activeId by installationStore.activeInstallationId.collectAsStateWithLifecycle()
+    val activeInstallation = installations.firstOrNull { it.id == activeId }
+    val client by coordinator.client.collectAsStateWithLifecycle()
+    val connectionState by coordinator.connectionState.collectAsStateWithLifecycle()
+    val serverInfo by coordinator.serverInfo.collectAsStateWithLifecycle()
+    val isOnline = connectionState == AidenConnectionState.CONNECTED && client != null
+    val host = serverInfo?.host
+    val canReadSchedules = activeInstallation?.hasNegotiatedAccess(AidenRemoteCapability.SCHEDULE_READ) == true
+    val canWriteSchedules = activeInstallation?.hasNegotiatedAccess(AidenRemoteCapability.SCHEDULE_WRITE) == true
+    val activeClient = client
+    val keepAwakeTransport = remember(activeClient, isOnline, host, canReadSchedules) {
+        if (activeClient != null && AidenKeepAwakeAccess.canAsk(host, isOnline, canReadSchedules)) {
+            AidenRemoteClientKeepAwakeTransport(activeClient)
+        } else {
+            null
+        }
+    }
+    val keepAwake = remember(coordinator) {
+        AidenKeepAwakeController(snapshotCache = coordinator.readSnapshotCache)
+    }
+    val keepAwakeState by keepAwake.state.collectAsStateWithLifecycle()
+    val canChangeKeepAwake = AidenKeepAwakeAccess.canChange(host, isOnline, canReadSchedules, canWriteSchedules)
+    val keepAwakeDisabledReason = aidenKeepAwakeDisabledReason(isOnline, canChangeKeepAwake)
     var pendingRemoval by remember { mutableStateOf<AidenInstallation?>(null) }
+
+    LaunchedEffect(
+        keepAwake,
+        activeInstallation?.instanceId,
+        activeInstallation?.deviceId,
+        isOnline,
+        host,
+        canReadSchedules,
+        keepAwakeTransport
+    ) {
+        // Offline keeps what was read; only a reachable computer is asked again.
+        if (isOnline || keepAwake.current.status == null) {
+            keepAwake.load(
+                computerId = activeInstallation?.instanceId,
+                deviceId = activeInstallation?.deviceId,
+                transport = keepAwakeTransport
+            )
+        }
+    }
 
     AidenSettingsScaffold(
         title = stringResource(R.string.installations_title),
@@ -160,6 +210,23 @@ fun AidenInstallationsScreen(
                 },
                 onRemove = { pendingRemoval = it }
             )
+        }
+        if (keepAwakeState.showsRow) {
+            item(key = "keep-awake") {
+                AidenSettingsGroup(title = null) {
+                    row {
+                        AidenKeepAwakeRow(
+                            state = keepAwakeState,
+                            onEnabledChange = { enabled ->
+                                haptics.selection()
+                                keepAwake.setEnabled(enabled, keepAwakeTransport)
+                            },
+                            enabled = canChangeKeepAwake,
+                            disabledReason = keepAwakeDisabledReason
+                        )
+                    }
+                }
+            }
         }
         item(key = "pair") {
             AidenSettingsGroup(title = null) {
@@ -232,7 +299,7 @@ internal fun AidenInstallationList(
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             if (isActive) Icon(Icons.Default.Check, contentDescription = null, tint = palette.accent)
                             IconButton(onClick = { onRemove(installation) }) {
-                                Icon(Icons.Outlined.DeleteOutline, contentDescription = removeLabel, tint = palette.danger)
+                                Icon(Icons.Outlined.DeleteOutline, contentDescription = removeLabel, tint = palette.dangerText)
                             }
                         }
                     }
@@ -291,6 +358,7 @@ fun AidenPairDesktopScreen(
     val scope = rememberCoroutineScope()
     var isPairing by remember { mutableStateOf(false) }
     var errorMessage by remember { mutableStateOf<String?>(null) }
+    val haptics = LocalAidenHaptics.current
     val fallbackError = stringResource(R.string.pairing_failed)
     val unverifiedSetupCodeError = stringResource(R.string.pairing_desktop_unverified)
     val unverifiedQrError = stringResource(R.string.pairing_desktop_unverified_qr)
@@ -302,11 +370,13 @@ fun AidenPairDesktopScreen(
         scope.launch {
             try {
                 block()
+                haptics.success()
                 onPaired()
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (error: Exception) {
                 errorMessage = if (aidenPairingFailedTlsVerification(error)) unverifiedError else error.message ?: fallbackError
+                haptics.error()
                 onFailure()
             } finally {
                 isPairing = false
@@ -713,10 +783,12 @@ private fun AidenPairingMethods(
     onManualCode: (String, String) -> Unit
 ) {
     val palette = AidenTheme.palette
+    val haptics = LocalAidenHaptics.current
     var selectedTab by rememberSaveable { mutableIntStateOf(0) } // 0: Scan QR, 1: Setup code, 2: Paste
     var manualCode by rememberSaveable { mutableStateOf("") }
     var endpointUrl by rememberSaveable { mutableStateOf("") }
     var qrJsonInput by rememberSaveable { mutableStateOf("") }
+    var cameraState by remember { mutableStateOf(AidenPairingCamera.STARTING) }
     var scanAttempt by remember { mutableIntStateOf(0) }
     var discoveryRefresh by remember { mutableIntStateOf(0) }
     val (nearbyDesktops, discoveryError) = rememberNearbyDesktops(selectedTab == 1, discoveryRefresh)
@@ -728,7 +800,15 @@ private fun AidenPairingMethods(
     }
 
     Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
-        AidenPairingModeTabs(selectedTab = selectedTab, onSelectTab = { selectedTab = it })
+        AidenPairingModeTabs(
+            selectedTab = selectedTab,
+            onSelectTab = { tab ->
+                if (tab != selectedTab) {
+                    haptics.selection()
+                    selectedTab = tab
+                }
+            }
+        )
 
         errorMessage?.let { AidenPairingError(it) }
 
@@ -736,11 +816,12 @@ private fun AidenPairingMethods(
             0 -> {
                 key(scanAttempt) {
                     AidenQRCodeScanner(
-                        onCodeScanned = { scanned -> onScanned(scanned) { scanAttempt += 1 } }
+                        onCodeScanned = { scanned -> onScanned(scanned) { scanAttempt += 1 } },
+                        onCameraStateChanged = { state -> cameraState = state }
                     )
                 }
                 val layout = AidenAddComputerLayout.resolve(
-                    camera = AidenPairingCamera.SCANNING,
+                    camera = cameraState,
                     isPairing = isPairing,
                     openedManualEntry = false,
                     pickedNearby = false,
@@ -838,7 +919,10 @@ private fun AidenPairingMethods(
 
         TextButton(
             contentPadding = AidenButtonDefaults.TextContentPadding,
-            onClick = { selectedTab = if (selectedTab == 2) 0 else 2 },
+            onClick = {
+                haptics.selection()
+                selectedTab = if (selectedTab == 2) 0 else 2
+            },
             shape = AidenShape.Button,
             modifier = Modifier.heightIn(min = AidenUi.MinimumTouchTarget)
         ) {
@@ -879,7 +963,7 @@ private fun AidenNearbyDesktopsCard(
                         if (desktops.isEmpty()) R.string.pairing_nearby_searching else R.string.pairing_nearby_choose
                     ),
                     style = MaterialTheme.typography.bodySmall,
-                    color = if (discoveryError != null) palette.danger else palette.secondary,
+                    color = if (discoveryError != null) palette.dangerText else palette.secondary,
                     modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite }
                 )
             }
@@ -938,7 +1022,7 @@ private fun AidenPairingError(message: String) {
             verticalAlignment = Alignment.CenterVertically,
             modifier = Modifier.padding(16.dp)
         ) {
-            Icon(Icons.Outlined.ErrorOutline, contentDescription = null, tint = palette.danger)
+            Icon(Icons.Outlined.ErrorOutline, contentDescription = null, tint = palette.dangerText)
             Text(message, style = MaterialTheme.typography.bodyMedium)
         }
     }
