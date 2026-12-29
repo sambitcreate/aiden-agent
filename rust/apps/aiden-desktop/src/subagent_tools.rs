@@ -53,8 +53,8 @@ use aiden_subagent_tools::mcp::mutation::{
 };
 use aiden_subagent_tools::mcp::mutation_host_core::create_subagent_mcp_mutation_host;
 use aiden_subagent_tools::mcp::read::{
-    CreateReadOnlySubagentMcpToolsInput, ReadOnlySubagentMcpTool, SubagentMcpClientPort, SubagentMcpReadError,
-    SubagentMcpReadErrorCode, SubagentMcpReadHost, create_read_only_subagent_mcp_tools,
+    CreateReadOnlySubagentMcpToolsInput, SubagentMcpChildTools, SubagentMcpClientPort, SubagentMcpReadError,
+    SubagentMcpReadErrorCode, SubagentMcpReadHost, create_subagent_mcp_child_tools,
 };
 use aiden_subagent_tools::shell::broker::{
     ShellRequestApprovalFn, SubagentShellBrokerV2, SubagentShellBrokerV2Input, SubagentShellProfile,
@@ -94,7 +94,7 @@ use aiden_subagent_tools::workflow::script_orchestrator::{
     run_workflow_host_command_through_shell_broker, validate_workflow_script_request,
 };
 use aiden_subagents::approval_v2::SubagentApprovalLedgerV2;
-use aiden_subagents::authority_v2::{SubagentAuthorityV2, SubagentMcpScopeV2, SubagentMcpToolScopeV2};
+use aiden_subagents::authority_v2::{SubagentAuthorityV2, SubagentMcpScopeV2};
 use aiden_subagents::child_runtime::SubagentLspPrepass;
 use aiden_subagents::feature_flag::{subagent_lsp_prepass_enabled, subagent_watchdog_enabled};
 use aiden_subagents::run_store_v2::SubagentRunStoreV2;
@@ -107,7 +107,7 @@ use crate::turns::acp::DesktopAcpApprovals;
 
 pub mod approval_cards;
 pub mod child_grant;
-pub mod child_mcp_read;
+pub mod child_mcp;
 pub mod prior_effects;
 #[cfg(test)]
 mod retry_authority_tests;
@@ -823,27 +823,19 @@ impl DesktopSubagentTools {
         })
     }
 
-    /// Creates read-only child MCP tools bound to `self.mcp_read_host` (`create_read_only_subagent_mcp_tools`).
+    /// The connector tools `grant` holds, as their servers publish them now (`create_subagent_mcp_child_tools`).
     ///
-    /// Opens one inspection session per server, so a child builds its tools once and keeps them.
-    /// Mutating grants run through the mutation broker and are left out here.
-    pub async fn build_child_mcp_read_tools(
+    /// Opens one inspection session per server, so a helper builds its tools once and keeps them.
+    /// Tools that change something are only declared here: the mutation broker runs them.
+    pub async fn build_child_mcp_tools(
         &self,
         grant: &ChildGrant,
-        mut scopes: Vec<SubagentMcpScopeV2>,
         signal: CancellationToken,
-    ) -> Result<Vec<ReadOnlySubagentMcpTool>, String> {
-        for scope in &mut scopes {
-            scope.tools.retain(SubagentMcpToolScopeV2::is_read);
-        }
-        scopes.retain(|scope| !scope.tools.is_empty());
-        if scopes.is_empty() {
-            return Ok(Vec::new());
-        }
+    ) -> Result<SubagentMcpChildTools, String> {
         let (spend, spend_clock) = (grant.clone(), Arc::clone(&self.clock));
         let (live, live_clock) = (grant.clone(), Arc::clone(&self.clock));
-        create_read_only_subagent_mcp_tools(CreateReadOnlySubagentMcpToolsInput {
-            scopes,
+        create_subagent_mcp_child_tools(CreateReadOnlySubagentMcpToolsInput {
+            scopes: grant.authority().capabilities.mcp.clone(),
             host: Arc::clone(&self.mcp_read_host),
             consume_network_operation: Arc::new(move || spend.spend_network(spend_clock.now_ms())),
             // A second try of the same call spends nothing more, but the grant must still hold.

@@ -57,7 +57,8 @@ impl ComputerUseGrantState {
         self.revision.load(Ordering::SeqCst)
     }
 
-    fn resetting(&self) -> bool {
+    /// Whether the saved grants are being cleared now, so none of them counts.
+    pub fn resetting(&self) -> bool {
         self.resets_in_progress.load(Ordering::SeqCst) > 0
     }
 }

@@ -12,10 +12,10 @@ use aiden_subagents::authority_v2::{
     SubagentMcpToolScopeV2, create_subagent_authority_v2, subagent_mcp_effect_profile_fingerprint_v2,
 };
 use aiden_subagents::child_runtime::{
-    BuildProductionChildToolsInput, ProductionChildToolExecutors, ProductionChildToolsAssembly,
-    SubagentChildEventListener, SubagentChildMessage, SubagentChildSession, SubagentChildSessionInput,
-    SubagentChildSessionOptions, SubagentChildSessionPolicy, SubagentChildSpec, build_production_subagent_child_tools,
-    run_subagent_child_session,
+    BuildProductionChildToolsInput, ChildMcpToolDeclaration, ProductionChildToolExecutors,
+    ProductionChildToolsAssembly, SubagentChildEventListener, SubagentChildMessage, SubagentChildSession,
+    SubagentChildSessionInput, SubagentChildSessionOptions, SubagentChildSessionPolicy, SubagentChildSpec,
+    build_production_subagent_child_tools, run_subagent_child_session,
 };
 use aiden_subagents::contracts::SubagentTaskRequest;
 use aiden_subagents::network_budget_v2::SubagentNetworkBudgetV2;
@@ -58,6 +58,19 @@ fn mcp_mut_tool() -> SubagentMcpToolScopeV2 {
             fingerprint,
         },
     }
+}
+
+/// What the "docs" server publishes for [`mcp_read_tool`] and [`mcp_mut_tool`].
+fn docs_tools() -> Vec<ChildMcpToolDeclaration> {
+    ["lookup", "publish"]
+        .map(|tool| ChildMcpToolDeclaration {
+            server_id: "docs".to_owned(),
+            tool_name: tool.to_owned(),
+            name: format!("docs__{tool}"),
+            description: format!("{tool}, as declared"),
+            parameters: json!({ "type": "object", "properties": { "query": { "type": "string" } } }),
+        })
+        .into()
 }
 
 fn make_authority(caps: SubagentCapabilitySetV2, max_net: u32, expires_at: i64) -> SubagentAuthorityV2 {
@@ -124,6 +137,7 @@ async fn production_child_assembly_executes_web_and_enforces_one_mixed_web_mcp_c
     let mc = Arc::clone(&mcp_calls);
     let assembly = build_production_subagent_child_tools(BuildProductionChildToolsInput {
         authority: Some(auth),
+        mcp_tools: docs_tools(),
         network_budget: Some(budget),
         clock: Some(clock),
         executors: ProductionChildToolExecutors {
@@ -230,6 +244,7 @@ async fn mcp_execution_requires_exact_true_budget_consent_and_rechecks_slow_expi
     let rc = Arc::clone(&refused_calls);
     let refusing = build_production_subagent_child_tools(BuildProductionChildToolsInput {
         authority: Some(refusing_auth.clone()),
+        mcp_tools: docs_tools(),
         network_budget: Some(refusing_budget.clone()),
         clock: Some(Arc::new(FakeClock::new(1_000))),
         executors: ProductionChildToolExecutors {
@@ -271,6 +286,7 @@ async fn mcp_execution_requires_exact_true_budget_consent_and_rechecks_slow_expi
     let mc = Arc::clone(&mcp_calls);
     let exp_assembly = build_production_subagent_child_tools(BuildProductionChildToolsInput {
         authority: Some(auth.clone()),
+        mcp_tools: docs_tools(),
         network_budget: Some(budget.clone()),
         clock: Some(clock),
         executors: ProductionChildToolExecutors {
@@ -286,7 +302,7 @@ async fn mcp_execution_requires_exact_true_budget_consent_and_rechecks_slow_expi
         ..Default::default()
     })
     .unwrap();
-    let mcp = exp_assembly.tools.iter().find(|t| t.name.starts_with("mcp__")).unwrap();
+    let mcp = exp_assembly.tools.iter().find(|t| t.name == "docs__lookup").unwrap();
     let err = mcp.invoke("mcp-exp", json!({})).await.unwrap_err();
     assert!(err.contains("expired") || err.contains("revoked"));
     assert_eq!(budget.lock().await.used(&auth), 0);
@@ -296,6 +312,7 @@ async fn mcp_execution_requires_exact_true_budget_consent_and_rechecks_slow_expi
     let live_clock = Arc::new(FakeClock::new(1_000));
     let no_exec = build_production_subagent_child_tools(BuildProductionChildToolsInput {
         authority: Some(auth),
+        mcp_tools: docs_tools(),
         clock: Some(live_clock),
         ..Default::default()
     })
@@ -338,6 +355,7 @@ fn production_assembly_separates_read_only_mutation_only_and_mixed_mcp_tools() {
     );
     let read_only = build_production_subagent_child_tools(BuildProductionChildToolsInput {
         authority: Some(auth_read),
+        mcp_tools: docs_tools(),
         ..Default::default()
     })
     .unwrap();
@@ -359,20 +377,38 @@ fn production_assembly_separates_read_only_mutation_only_and_mixed_mcp_tools() {
     assert!(
         build_production_subagent_child_tools(BuildProductionChildToolsInput {
             authority: Some(auth_mixed.clone()),
+            mcp_tools: docs_tools(),
             mcp_mutations_enabled: false,
             ..Default::default()
         })
         .is_err()
     );
     let mixed = build_production_subagent_child_tools(BuildProductionChildToolsInput {
-        authority: Some(auth_mixed),
+        authority: Some(auth_mixed.clone()),
+        mcp_tools: docs_tools(),
         mcp_mutations_enabled: true,
         ..Default::default()
     })
     .unwrap();
     assert_eq!(mixed.outbound_approval_bindings.len(), 1);
     assert_eq!(mixed.mcp_mutation_approval_bindings.len(), 1);
+    // Each tool carries what its server publishes, and its approval is asked for under the same name.
+    for (tool, declared) in mixed.tools.iter().zip(docs_tools()) {
+        assert_eq!((&tool.name, &tool.description), (&declared.name, &declared.description));
+        assert_eq!(tool.parameters, declared.parameters);
+    }
     assert_eq!(mixed.tools.len(), 2);
+    assert_eq!(mixed.outbound_approval_bindings[0].tool_name, "docs__lookup");
+    assert_eq!(mixed.mcp_mutation_approval_bindings[0].child_agent_tool_name, "docs__publish");
+
+    // A granted tool the server no longer publishes as granted ends the assembly.
+    let gone = build_production_subagent_child_tools(BuildProductionChildToolsInput {
+        authority: Some(auth_mixed),
+        mcp_mutations_enabled: true,
+        mcp_tools: docs_tools().into_iter().take(1).collect(),
+        ..Default::default()
+    });
+    assert!(gone.is_err());
 }
 
 /// ts: production child assembly exposes only attended write/edit tools for exact write authority

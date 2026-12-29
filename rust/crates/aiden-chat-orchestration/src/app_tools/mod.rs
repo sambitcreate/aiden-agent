@@ -217,11 +217,14 @@ pub(crate) mod schema {
         for (name, schema) in required.iter().chain(optional) {
             properties.insert(*name, schema.clone());
         }
-        json!({
-            "type": "object",
-            "required": strings(required.iter().map(|(name, _)| *name)),
-            "properties": Value::Object(properties),
-            "additionalProperties": false,
-        })
+        let mut schema = Object::new();
+        schema.insert("type", Value::from("object"));
+        // TypeBox leaves `required` out when every field is optional.
+        if !required.is_empty() {
+            schema.insert("required", strings(required.iter().map(|(name, _)| *name)));
+        }
+        schema.insert("properties", Value::Object(properties));
+        schema.insert("additionalProperties", Value::Bool(false));
+        Value::Object(schema)
     }
 }

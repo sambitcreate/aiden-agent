@@ -7,6 +7,7 @@
 
 #![forbid(unsafe_code)]
 
+mod canvas_snapshot;
 pub mod design_md_turn;
 pub mod export_render;
 pub mod hidden_pages;
@@ -15,6 +16,7 @@ mod inspect_page;
 pub mod ipc;
 mod launch_env;
 pub mod layout;
+mod mutation_gate;
 pub mod page_broker;
 pub mod page_host;
 pub mod runtime;

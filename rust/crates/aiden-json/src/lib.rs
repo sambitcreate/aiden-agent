@@ -11,6 +11,7 @@
 //! - [`js_to_fixed`], [`js_round`] and [`js_number_to_string`] are `Number.prototype.toFixed`,
 //!   `Math.round` and `String(n)`.
 //! - [`bounded`] ports `main/services/bounded-json.ts`; [`guards`] ports `main/shared/guards.ts`.
+//! - [`schema`] writes the JSON Schema pieces TypeBox gives main's tool declarations.
 //! - [`from_value`] / [`to_value`] convert between [`Value`] and serde types without losing lone
 //!   surrogates in [`JsString`] fields (also through `#[serde(flatten)]`).
 
@@ -21,6 +22,7 @@ pub mod guards;
 mod number;
 mod object;
 mod parse;
+pub mod schema;
 mod serde_impl;
 mod string;
 mod stringify;
