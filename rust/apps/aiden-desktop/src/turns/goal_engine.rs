@@ -193,6 +193,8 @@ struct Shared {
     notices: Mutex<Vec<GoalNotification>>,
     /// Whether they reach the desktop: test runs only record them.
     post_notices: bool,
+    /// Whether this computer is locked. A test run never asks the real one.
+    screen_locked: Mutex<fn() -> bool>,
 }
 
 impl Shared {
@@ -807,9 +809,10 @@ impl GoalWindowRoundsDeps<WindowRoundPayload> for WindowDeps {
         self.0.ids.uuid()
     }
 
-    /// The desktop has no idle-state reader (`powerMonitor.getSystemIdleState`).
+    /// `powerMonitor.getSystemIdleState(1) === "locked"`: nobody sees a locked computer's window.
     fn screen_locked(&self) -> bool {
-        false
+        let read = *lock(&self.0.screen_locked);
+        read()
     }
 
     fn set_timer(&self, run: Box<dyn FnOnce() + Send>, ms: u64) -> TimerCancel {
@@ -1011,6 +1014,7 @@ impl GoalEngine {
             leases: Mutex::default(),
             notices: Mutex::default(),
             post_notices,
+            screen_locked: Mutex::new(if post_notices { crate::online_signal::is_screen_locked } else { || false }),
         });
         let starter = Arc::new(GoalRoundStarter::new(Arc::new(StarterDeps(Arc::clone(&shared)))));
         let goal_loop = GoalLoop::new(Arc::new(LoopDeps(Arc::clone(&shared), Arc::clone(&starter))));
@@ -1054,6 +1058,11 @@ impl GoalEngine {
         *lock(&self.links.handle) = Some(handle);
         *lock(&self.links.engine) = Some((service, admission, commands));
         *lock(&self.links.pi) = Some(pi);
+    }
+
+    /// Answers for the computer's lock in place of the window server.
+    pub fn set_screen_locked_for_tests(&self, locked: fn() -> bool) {
+        *lock(&self.shared.screen_locked) = locked;
     }
 
     /// Lets go of what [`Self::attach`] was given (`crate::quit`).
@@ -1289,6 +1298,10 @@ impl App {
         // round no window offered to run is answered with host authority.
         let in_window = lease.as_ref().is_some_and(|lease| lease.owner_id() != format!("goal:{stream_id}"));
         self.services.owed_runs.insert_attended(stream_id, in_window);
+        if !in_window {
+            // No window owns the round, so its calls that need one are refused.
+            extra.insert("offScreen", Value::Bool(true));
+        }
         let started = self.start_saved_prompt_turn(chat_id, stream_id, lease, prompt_id, params, extra);
         if !matches!(started, Ok(true)) {
             self.services.owed_runs.remove(stream_id);

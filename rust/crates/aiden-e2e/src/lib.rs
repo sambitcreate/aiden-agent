@@ -114,6 +114,8 @@ pub struct Options {
     pub hosted_providers: Option<String>,
     /// The app's ids, instead of the readable sequence.
     pub ids: Option<fn() -> Arc<dyn IdSource>>,
+    /// The first group of the ids this app makes ([`Options::with_own_ids`]).
+    pub id_prefix: u32,
 }
 
 impl Default for Options {
@@ -136,6 +138,7 @@ impl Default for Options {
             programs: None,
             hosted_providers: None,
             ids: None,
+            id_prefix: 0,
         }
     }
 }
@@ -199,6 +202,14 @@ impl Options {
     /// Runs the app as `executable`, so its terminals run in the helper beside it.
     pub fn with_executable(mut self, executable: PathBuf) -> Self {
         self.executable = Some(executable);
+        self
+    }
+
+    /// Every app of a test process makes the same ids in the same order. A test that relies on what
+    /// the process keeps per chat (goals, a scheduled run's limits) takes ids of its own, so a test
+    /// running beside it never answers for its chat.
+    pub fn with_own_ids(mut self, prefix: u32) -> Self {
+        self.id_prefix = prefix;
         self
     }
 
@@ -577,7 +588,9 @@ impl AppHarness {
             platform: options.platform.unwrap_or_else(Platform::current),
             env_snapshot: aiden_core::EnvSnapshot::from_pairs(env_pairs),
             clock: clock.clone(),
-            ids: options.ids.map_or_else(|| Arc::new(SequentialIds::new(0, 7)) as Arc<dyn IdSource>, |ids| ids()),
+            ids: options
+                .ids
+                .map_or_else(|| Arc::new(SequentialIds::new(options.id_prefix, 7)) as Arc<dyn IdSource>, |ids| ids()),
             child_env: vec![("HOME".into(), home), ("PATH".into(), path), ("LANG".into(), "C".into())],
             dark: options.dark,
             viewport: options.viewport,
