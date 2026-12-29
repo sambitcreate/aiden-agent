@@ -22,39 +22,26 @@ import okio.Source
 import okio.Timeout
 import okio.buffer
 import sbtbiswas.AidenOnTheGo.protocol.AidenRemoteProtocol
+import java.io.IOException
 import java.time.Instant
 import java.util.Base64
 import java.util.Locale
 
-internal class AidenDemoWorld(
-    val scenario: AidenDemoScenario,
-    val now: Instant
-) {
-    val fixtures: Map<String, AidenDemoFixtures> =
-        scenario.machines.associate { spec -> spec.instanceId to AidenDemoFixtures(spec, scenario, now) }
-
-    val defaultFixture: AidenDemoFixtures? get() = scenario.machines.firstOrNull()?.let { fixtures[it.instanceId] }
-
-    fun fixtureForHost(host: String): AidenDemoFixtures? {
-        if (!host.startsWith("demo-") || !host.endsWith(".aiden.local")) return null
-        val instanceId = host.removePrefix("demo-").removeSuffix(".aiden.local")
-        return fixtures[instanceId]
-    }
-}
-
 /**
  * In-process HTTP answers for the explicit demo launch. It only answers
- * `https://demo-*.aiden.local`; every other request is left untouched for the real
- * pinned client, which this interceptor is never installed on. Responses are shaped
- * exactly like the Aiden Remote v1 wire so the real [sbtbiswas.AidenOnTheGo.networking.AidenRemoteClient]
- * decoders validate every payload.
+ * `https://demo-*.aiden.local`; every other request fails closed with an
+ * [IOException] instead of falling through to an unpinned client. Responses are
+ * shaped exactly like the Aiden Remote v1 wire so the real
+ * [sbtbiswas.AidenOnTheGo.networking.AidenRemoteClient] decoders validate every payload.
  */
 class AidenDemoInterceptor internal constructor(internal val world: AidenDemoWorld) : Interceptor {
     private val json = Json { ignoreUnknownKeys = true; explicitNulls = false }
 
     override fun intercept(chain: Interceptor.Chain): Response {
         val request = chain.request()
-        if (!isDemoRequest(request)) return chain.proceed(request)
+        if (!isDemoRequest(request)) {
+            throw IOException("Demo client blocks non-demo host: ${request.url.host}")
+        }
         val fixture = world.fixtureForHost(request.url.host)
             ?: return buildResponse(
                 request,

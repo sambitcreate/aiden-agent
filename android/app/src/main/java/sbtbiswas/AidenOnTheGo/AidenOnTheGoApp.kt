@@ -14,18 +14,33 @@ import sbtbiswas.AidenOnTheGo.diagnostics.AidenDiagnosticOutcome
 import sbtbiswas.AidenOnTheGo.diagnostics.AidenDiagnostics
 import sbtbiswas.AidenOnTheGo.features.demo.AidenDemoBootstrap
 import sbtbiswas.AidenOnTheGo.features.demo.AidenDemoLaunch
+import sbtbiswas.AidenOnTheGo.networking.AidenConnectivityNetworkAvailability
 
 class AidenOnTheGoApp : Application() {
+    /** Process-wide reachability so demo and real containers share one registration. */
+    private val networkAvailability: AidenConnectivityNetworkAvailability by lazy {
+        AidenConnectivityNetworkAvailability(this)
+    }
+
     /** Created on first Activity use so Application startup stays free of store I/O. */
-    val container: AidenAppContainer by lazy { AidenAppContainer(this) }
+    val container: AidenAppContainer by lazy {
+        AidenAppContainer(this, sharedNetworkAvailability = networkAvailability)
+    }
 
     private var cachedDemoContainer: Pair<AidenDemoLaunch, AidenAppContainer>? = null
 
     @Synchronized
     fun demoContainer(launch: AidenDemoLaunch): AidenAppContainer {
         val existing = cachedDemoContainer
-        if (existing != null && existing.first == launch) return existing.second
-        val created = AidenAppContainer(this, AidenDemoBootstrap.start(launch))
+        if (existing != null) {
+            if (existing.first == launch) return existing.second
+            existing.second.close()
+        }
+        val created = AidenAppContainer(
+            this,
+            AidenDemoBootstrap.start(launch),
+            sharedNetworkAvailability = networkAvailability
+        )
         cachedDemoContainer = launch to created
         return created
     }

@@ -22,7 +22,14 @@ import java.util.concurrent.ConcurrentHashMap
  * session's own snowglobe HTTP client carries [interceptor].
  */
 object AidenDemoBootstrap {
-    fun fromIntent(intent: Intent?): AidenDemoLaunch? = AidenDemoLaunch.fromIntent(intent)
+    fun fromIntent(intent: Intent?, isDebuggable: Boolean = true): AidenDemoLaunch? {
+        if (!isDebuggable || intent == null) return null
+        return try {
+            AidenDemoLaunch.fromIntent(intent)
+        } catch (_: IllegalArgumentException) {
+            null
+        }
+    }
 
     fun fromExtras(extras: Map<String, Any?>): AidenDemoLaunch? = AidenDemoLaunch.fromExtras(extras)
 

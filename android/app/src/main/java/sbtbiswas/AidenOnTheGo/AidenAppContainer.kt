@@ -4,6 +4,7 @@ import android.content.Context
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 import sbtbiswas.AidenOnTheGo.auth.AndroidAidenSecureStore
 import sbtbiswas.AidenOnTheGo.config.AidenAppearanceMode
@@ -33,7 +34,8 @@ import java.io.File
  */
 class AidenAppContainer(
     context: Context,
-    val demoSession: AidenDemoSession? = null
+    val demoSession: AidenDemoSession? = null,
+    sharedNetworkAvailability: AidenConnectivityNetworkAvailability? = null
 ) {
     private val appContext = context.applicationContext
     private val filesDir = if (demoSession != null) {
@@ -52,10 +54,15 @@ class AidenAppContainer(
             updateMode(if (theme.isDark) AidenAppearanceMode.DARK else AidenAppearanceMode.LIGHT)
         }
     }
-    val voiceInputStore = AidenVoiceInputStore(appContext)
-    val intentCatalogStore = AidenIntentCatalogStore(appContext)
+    val voiceInputStore = AidenVoiceInputStore(
+        context = appContext,
+        prefsName = demoSession?.let { "aiden_demo_voice_input_${it.scenario.wireValue}" }
+            ?: AidenVoiceInputStore.PREFS_NAME
+    )
+    val intentCatalogStore: AidenIntentCatalogStore? =
+        if (demoSession == null) AidenIntentCatalogStore(appContext) else null
     val liveNotificationManager = AidenRemoteLiveNotificationManager(appContext)
-    val networkAvailability = AidenConnectivityNetworkAvailability(appContext)
+    val networkAvailability = sharedNetworkAvailability ?: AidenConnectivityNetworkAvailability(appContext)
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
     val coordinator = AidenRemoteCoordinator(
         installationStore = installationStore,
@@ -86,6 +93,14 @@ class AidenAppContainer(
             installationStore.installations.collect { installations ->
                 settingsCache.retainOnly(installations.mapTo(HashSet()) { it.instanceId })
             }
+        }
+    }
+
+    internal fun close() {
+        scope.cancel()
+        demoSession?.httpClient?.let { client ->
+            client.dispatcher.executorService.shutdown()
+            client.connectionPool.evictAll()
         }
     }
 }

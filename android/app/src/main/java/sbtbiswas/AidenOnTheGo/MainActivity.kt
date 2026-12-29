@@ -1,6 +1,7 @@
 package sbtbiswas.AidenOnTheGo
 
 import android.content.Intent
+import android.content.pm.ApplicationInfo
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -26,6 +27,7 @@ import sbtbiswas.AidenOnTheGo.features.chat.AidenBotChatRoute
 import sbtbiswas.AidenOnTheGo.features.chat.AidenChatDetailScreen
 import sbtbiswas.AidenOnTheGo.features.demo.AidenDemoBootstrap
 import sbtbiswas.AidenOnTheGo.features.demo.AidenDemoRoute
+import sbtbiswas.AidenOnTheGo.features.demo.AidenDemoScenario
 import sbtbiswas.AidenOnTheGo.features.demo.AidenDemoSession
 import sbtbiswas.AidenOnTheGo.features.remote.AidenInstallationsScreen
 import sbtbiswas.AidenOnTheGo.features.remote.AidenPairDesktopScreen
@@ -50,7 +52,10 @@ import sbtbiswas.AidenOnTheGo.navigation.AidenNavigationHost
 import sbtbiswas.AidenOnTheGo.navigation.AidenNavigationStack
 import sbtbiswas.AidenOnTheGo.navigation.rememberAidenNavigator
 import sbtbiswas.AidenOnTheGo.navigation.AidenScreen
+import sbtbiswas.AidenOnTheGo.navigation.AidenSettingsPage
+import sbtbiswas.AidenOnTheGo.intents.AidenIntentCatalogSnapshot
 import sbtbiswas.AidenOnTheGo.persistence.AidenProductArea
+import sbtbiswas.AidenOnTheGo.persistence.AidenWorkspaceSidebarOrganization
 import sbtbiswas.AidenOnTheGo.ui.theme.AidenTheme
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.Lifecycle
@@ -64,10 +69,11 @@ class MainActivity : ComponentActivity() {
     private val newChatConsent = AidenNewChatLinkConsent()
     private val externalNewChats = AidenExternalNewChatQueue()
     private var lastExternalNewChat: AidenNavigationRequest? = null
+    private lateinit var activeContainer: AidenAppContainer
 
     override fun onResume() {
         super.onResume()
-        (application as AidenOnTheGoApp).container.networkAvailability.recheck()
+        activeContainer.networkAvailability.recheck()
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -75,12 +81,14 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge()
 
         val app = application as AidenOnTheGoApp
-        val demoLaunch = AidenDemoBootstrap.fromIntent(intent)
-        val container = if (demoLaunch != null) {
+        val isDebuggable = (applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE) != 0
+        val demoLaunch = AidenDemoBootstrap.fromIntent(intent, isDebuggable)
+        activeContainer = if (demoLaunch != null) {
             app.demoContainer(demoLaunch)
         } else {
             app.container
         }
+        val container = activeContainer
         val demoSession: AidenDemoSession? = container.demoSession
         val installationStore = container.installationStore
         val chatCache = container.chatCache
@@ -110,17 +118,53 @@ class MainActivity : ComponentActivity() {
             val navigator = rememberAidenNavigator()
             fun push(screen: AidenScreen) = navigator.push(screen)
             LaunchedEffect(demoSession?.launch) {
-                val route = demoSession?.route ?: return@LaunchedEffect
+                val session = demoSession ?: return@LaunchedEffect
+                val route = session.route
+                val instanceId = installationStore.activeInstallationId.value
+                fun selectArea(area: AidenProductArea) {
+                    if (instanceId != null) navigationStore.setSelectedArea(instanceId, area)
+                    else navigationStore.switchArea(area)
+                }
                 when (route) {
+                    AidenDemoRoute.Home,
+                    AidenDemoRoute.Inbox,
+                    AidenDemoRoute.Chats,
+                    AidenDemoRoute.Workspaces -> {
+                        selectArea(AidenProductArea.WORKSPACES)
+                        if (route == AidenDemoRoute.Inbox && instanceId != null) {
+                            navigationStore.setWorkspaceSidebarOrganization(
+                                instanceId,
+                                AidenWorkspaceSidebarOrganization.INBOX
+                            )
+                        }
+                        navigator.navigate(AidenNavigationStack.Root)
+                    }
+                    AidenDemoRoute.Bots -> {
+                        selectArea(AidenProductArea.BOTS)
+                        navigator.navigate(AidenNavigationStack.Root)
+                    }
                     is AidenDemoRoute.Chat -> navigator.navigate(AidenNavigationStack.Root.push(AidenScreen.ChatDetail(route.chatId)))
                     is AidenDemoRoute.Bot -> navigator.navigate(AidenNavigationStack.Root.push(AidenScreen.BotChat(route.botId)))
                     is AidenDemoRoute.Artifacts -> navigator.navigate(AidenNavigationStack.Root.push(AidenScreen.WorkspaceArtifacts(route.workspaceId)))
                     AidenDemoRoute.Usage -> navigator.navigate(AidenNavigationStack.Root.push(AidenScreen.Usage))
+                    AidenDemoRoute.Scheduled,
+                    AidenDemoRoute.Search,
+                    AidenDemoRoute.LiveVoice -> {
+                        selectArea(AidenProductArea.WORKSPACES)
+                        navigator.navigate(AidenNavigationStack.Root)
+                    }
                     AidenDemoRoute.Settings -> navigator.navigate(AidenNavigationStack.Root.push(AidenScreen.Settings()))
-                    AidenDemoRoute.Appearance -> navigator.navigate(AidenNavigationStack.Root.push(AidenScreen.Settings(sbtbiswas.AidenOnTheGo.navigation.AidenSettingsPage.APPEARANCE)))
-                    AidenDemoRoute.Pairing -> navigator.navigate(AidenNavigationStack.Root.push(AidenScreen.PairDesktop))
+                    AidenDemoRoute.Appearance -> navigator.navigate(AidenNavigationStack.Root.push(AidenScreen.Settings(AidenSettingsPage.APPEARANCE)))
+                    AidenDemoRoute.Pairing -> {
+                        val hasInstallations = session.scenario != AidenDemoScenario.UNPAIRED &&
+                            installationStore.installations.value.isNotEmpty()
+                        if (hasInstallations) {
+                            navigator.navigate(AidenNavigationStack.Root.push(AidenScreen.PairDesktop))
+                        } else {
+                            navigator.navigate(AidenNavigationStack.Root)
+                        }
+                    }
                     AidenDemoRoute.Machines -> navigator.navigate(AidenNavigationStack.Root.push(AidenScreen.Installations))
-                    else -> navigator.navigate(AidenNavigationStack.Root)
                 }
             }
             val botsViewModel: AidenBotsViewModel = viewModel(
@@ -229,7 +273,7 @@ class MainActivity : ComponentActivity() {
                     }
                     val instanceId = entry.target?.instanceId
                     val installation = installations.firstOrNull { it.pairing == entry.target }
-                    val catalog = container.intentCatalogStore.load()
+                    val catalog = container.intentCatalogStore?.load() ?: AidenIntentCatalogSnapshot()
                     val candidates = if (coordinator.activeInstanceId == instanceId) {
                         sbtbiswas.AidenOnTheGo.models.AidenNoWorkspace.grouped(workspaces)
                             .map { sbtbiswas.AidenOnTheGo.intents.AidenIntentWorkspaceRecord(it.id, instanceId.orEmpty(), it.name) }
@@ -596,14 +640,7 @@ class MainActivity : ComponentActivity() {
             newChatConsent.invalidate()
             lastExternalNewChat = null
         }
-        val app = application as AidenOnTheGoApp
-        val demoLaunch = AidenDemoBootstrap.fromIntent(intent)
-        val container = if (demoLaunch != null) {
-            app.demoContainer(demoLaunch)
-        } else {
-            app.container
-        }
-        val demoSession: AidenDemoSession? = container.demoSession
+        val container = activeContainer
         val targetInstance = request?.instanceId ?: container.coordinator.activeInstanceId
         externalNewChats.receive(request, container.coordinator.activePairing,
             container.installationStore.installations.value.firstOrNull { it.id == targetInstance }?.pairing)

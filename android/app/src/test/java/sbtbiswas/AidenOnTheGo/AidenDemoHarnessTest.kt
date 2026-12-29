@@ -50,6 +50,7 @@ import sbtbiswas.AidenOnTheGo.protocol.AidenLiveVoiceWire
 import sbtbiswas.AidenOnTheGo.networking.AidenRemoteRunEvent
 import sbtbiswas.AidenOnTheGo.protocol.AidenRemoteCapability
 import java.io.File
+import java.io.IOException
 import java.nio.file.Files
 import java.time.Instant
 import java.util.UUID
@@ -130,6 +131,24 @@ class AidenDemoHarnessTest {
         assertTrue(unpaired.installations.isEmpty())
         assertNull(unpaired.client())
         assertEquals(AidenDemoRoute.Pairing, unpaired.route)
+    }
+
+    @Test
+    fun demoInterceptorBlocksNonDemoHostsAndDebugGateRejectsIntent() {
+        val session = AidenDemoBootstrap.start(AidenDemoLaunch(AidenDemoScenario.FULL), FIXED_NOW)
+        val client = OkHttpClient.Builder().addInterceptor(session.interceptor).build()
+        var blocked: IOException? = null
+        try {
+            client.newCall(
+                Request.Builder().url("https://example.com/health").get().build()
+            ).execute().use { }
+        } catch (failure: IOException) {
+            blocked = failure
+        }
+        assertNotNull(blocked)
+        assertTrue(blocked!!.message.orEmpty().contains("example.com"))
+        assertNull(AidenDemoBootstrap.fromIntent(null, isDebuggable = false))
+        assertNull(AidenDemoBootstrap.fromIntent(null, isDebuggable = true))
     }
 
     @Test
