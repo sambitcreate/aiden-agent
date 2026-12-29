@@ -584,6 +584,21 @@ class AidenRemoteCoordinator(
     fun <T : Any> pairingMemo(key: String, create: () -> T): T =
         pairingMemos.getOrPut(activePairing to key) { create() } as T
 
+    /**
+     * Pairing-scoped Keep Awake controller backed by the coordinator's scope so navigating Back
+     * or a transient disconnect never cancels an in-flight save, while unpair/re-pair isolates it.
+     */
+    fun keepAwakeController(): sbtbiswas.AidenOnTheGo.features.workspaces.AidenKeepAwakeController {
+        val pairing = activePairing
+        return pairingMemo("keep-awake") {
+            sbtbiswas.AidenOnTheGo.features.workspaces.AidenKeepAwakeController(
+                snapshotCache = readSnapshotCache,
+                saveScope = scope,
+                canPersist = { holdsPairing(pairing) }
+            )
+        }
+    }
+
     /** Both delete entry points keep cleanup bound to the pairing that accepted the deletion. */
     suspend fun deleteBot(client: AidenRemoteClient, botId: String, deleter: sbtbiswas.AidenOnTheGo.features.bots.AidenBotDeleter) {
         val pairing=activePairing ?: throw AidenRemoteClientException.InstallationChanged
@@ -833,7 +848,13 @@ class AidenRemoteCoordinator(
             )
         }
         cancelDetachedWork { it?.instanceId != installation.instanceId }
-        pairingMemos.keys.removeAll { it.first?.instanceId == installation.instanceId }
+        pairingMemos.entries.removeAll { entry ->
+            val remove = entry.key.first?.instanceId == installation.instanceId
+            if (remove) {
+                (entry.value as? sbtbiswas.AidenOnTheGo.features.workspaces.AidenKeepAwakeController)?.close()
+            }
+            remove
+        }
         archiveStore.purge(installation.instanceId)
         workspaceCache.purge(installation.instanceId, knownWorkspaceIds)
         scheduledCache.purge(installation.instanceId)

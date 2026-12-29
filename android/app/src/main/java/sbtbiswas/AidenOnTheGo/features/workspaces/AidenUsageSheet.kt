@@ -1083,7 +1083,7 @@ private fun AidenUsageHeatmap(
             Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
                 week.forEach { day ->
                     if (day == null) {
-                        Spacer(Modifier.weight(1f).height(AidenUi.MinimumTouchTarget))
+                        Spacer(Modifier.weight(1f).heightIn(min = AidenUi.MinimumTouchTarget))
                     } else {
                         val normalized = (day.tokens.toDouble() / maximumTokens.toDouble()).coerceIn(0.0, 1.0)
                         val color = if (day.tokens <= 0) palette.sidebar else palette.accent.copy(alpha = (.22 + .78 * sqrt(normalized)).toFloat())
@@ -1099,13 +1099,14 @@ private fun AidenUsageHeatmap(
                             contentAlignment = Alignment.Center,
                             modifier = Modifier
                                 .weight(1f)
-                                .height(AidenUi.MinimumTouchTarget)
+                                .heightIn(min = AidenUi.MinimumTouchTarget)
                                 .selectable(selected = selected, role = Role.Button, onClick = { onSelect(day.date) })
                                 .semantics { contentDescription = cellDescription }
                         ) {
                             Box(
                                 Modifier
                                     .fillMaxWidth()
+                                    .widthIn(max = AidenUi.MinimumTouchTarget)
                                     .aspectRatio(1f)
                                     .clip(shape)
                                     .background(color)

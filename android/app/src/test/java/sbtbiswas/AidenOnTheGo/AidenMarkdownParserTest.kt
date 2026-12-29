@@ -524,6 +524,21 @@ class AidenMarkdownParserTest {
         assertFalse(AidenStreamingSeams.joinsCode("```c++\nint x = 1;", "next"))
     }
 
+    @Test(timeout = 5_000)
+    fun linearPerformanceOnPathologicalUrlAngleParenAndTableBacktickInputs() {
+        val bareUrl = "https://" + ")".repeat(79_990)
+        assertTrue(AidenMarkdownParser.parse(bareUrl).isNotEmpty())
+
+        val angleRun = "<".repeat(80_000)
+        assertTrue(AidenMarkdownParser.parse(angleRun).isNotEmpty())
+
+        val parenRun = "[a](".repeat(19_999) + ")"
+        assertTrue(AidenMarkdownParser.parse(parenRun).isNotEmpty())
+
+        val tableBackticks = "| a |\n| - |\n" + "| `".repeat(26_000)
+        assertTrue(AidenMarkdownParser.parse(tableBackticks).isNotEmpty())
+    }
+
     private fun drawnSvg(page: String): String {
         val marker = "data:image/svg+xml;base64,"
         val start = page.indexOf(marker) + marker.length

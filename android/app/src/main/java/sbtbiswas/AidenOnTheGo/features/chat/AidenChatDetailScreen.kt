@@ -1041,15 +1041,19 @@ fun AidenChatDetailScreen(
                 val client = coordinator.client.value
                 val instanceId = coordinator.activeInstanceId
                 val cached = if (workspaceId != null && instanceId != null) {
-                    coordinator.workspaceCache.document(reference, instanceId, workspaceId)
+                    withContext(Dispatchers.IO) {
+                        coordinator.workspaceCache.document(reference, instanceId, workspaceId)
+                    }
                 } else null
                 if (workspaceId == null || client == null || instanceId == null) {
                     cached
                 } else {
                     try {
                         val document = client.workspaceLinkedFile(workspaceId, reference)
-                        if (coordinator.holdsReadAuthority(client, instanceId)) {
-                            coordinator.workspaceCache.store(document, instanceId, workspaceId)
+                        withContext(Dispatchers.IO) {
+                            if (coordinator.holdsReadAuthority(client, instanceId)) {
+                                coordinator.workspaceCache.store(document, instanceId, workspaceId)
+                            }
                         }
                         document
                     } catch (error: kotlinx.coroutines.CancellationException) {

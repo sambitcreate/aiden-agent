@@ -552,22 +552,31 @@ private fun AidenBotCreateScreen(
     // The Mac's models; if they don't load the field is absent and Create sends no access.
     // Until the Mac answers (or while it connects) the field is a placeholder, never a spinner.
     var catalog by remember { mutableStateOf<AidenBotCapabilityCatalog?>(null) }
+    var catalogError by remember { mutableStateOf<String?>(null) }
+    var catalogRetryKey by remember { mutableIntStateOf(0) }
     var catalogSettled by remember { mutableStateOf(false) }
-    LaunchedEffect(client, draft.oneField) {
+    val unreachableMessage = stringResource(R.string.bot_session_unreachable)
+    LaunchedEffect(client, draft.oneField, catalogRetryKey) {
         val cl = client ?: return@LaunchedEffect
-        // One-field New bot has no model field, so it never asks for the catalog.
-        if (draft.oneField) {
-            catalogSettled = true
-            return@LaunchedEffect
-        }
+        val requestInstance = coordinator.activeInstanceId ?: return@LaunchedEffect
+        catalogError = null
         // A failed refetch keeps the catalog already loaded.
         try {
-            catalog = cl.botCapabilityCatalog()
+            val loaded = cl.botCapabilityCatalog()
+            if (coordinator.holdsReadAuthority(cl, requestInstance)) {
+                catalog = loaded
+                catalogError = null
+            }
         } catch (e: CancellationException) {
             throw e
-        } catch (_: Exception) {
+        } catch (error: Exception) {
+            if (coordinator.holdsReadAuthority(cl, requestInstance) && catalog == null) {
+                catalogError = error.message?.takeIf { it.isNotBlank() } ?: unreachableMessage
+            }
         } finally {
-            catalogSettled = true
+            if (coordinator.holdsReadAuthority(cl, requestInstance)) {
+                catalogSettled = true
+            }
         }
     }
 
@@ -575,6 +584,7 @@ private fun AidenBotCreateScreen(
         var hatchAvatar by remember {
             mutableStateOf(draft.customAvatar ?: AidenBotCharacter.autoAssigned(draft.name))
         }
+        val needsModel = catalog?.providers?.none { provider -> provider.models.any { it.available } } == true
         AidenBotHatchScreen(
             name = draft.name,
             avatar = hatchAvatar,
@@ -586,7 +596,11 @@ private fun AidenBotCreateScreen(
                 draft = draft.copy(customAvatar = updated)
             },
             onClose = close,
+            catalog = catalog,
+            catalogError = catalogError,
+            needsModel = needsModel,
             canCreate = pending == null && (flow.replays(draft) || draft.request(catalog) != null),
+            onRetryCatalog = { catalogRetryKey += 1 },
             onCreate = {
                 val finalDraft = draft.copy(customAvatar = hatchAvatar)
                 val attempt = flow.start(finalDraft, catalog) ?: return@AidenBotHatchScreen

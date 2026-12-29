@@ -128,8 +128,8 @@ fun AidenTheme(
             // buttons; containers still supply their own content color.
             CompositionLocalProvider(LocalContentColor provides palette.foreground) {
                 Box {
-                    content()
                     AidenAmbientBackdrop(Modifier.matchParentSize())
+                    content()
                 }
             }
         }
@@ -143,22 +143,47 @@ internal object AidenAmbientBackdropMotion {
     const val TOP_ALPHA = 0.11f
     const val MID_ALPHA = 0.05f
     const val HEIGHT_SHARE = 0.30f
+
+    /**
+     * Caps the ambient wash opacity so primary and secondary text retain WCAG AA
+     * contrast (>= 4.5:1) over both the canvas and raised surfaces on every preset.
+     */
+    fun contrastSafeTopAlpha(palette: AidenPalette): Float {
+        val grounds = listOf(palette.canvas, palette.raised)
+        val inks = listOf(palette.foreground, palette.secondary)
+        val maxSteps = (TOP_ALPHA * 100f).toInt().coerceAtLeast(0)
+        for (step in maxSteps downTo 1) {
+            val alpha = step / 100f
+            val passes = grounds.all { ground ->
+                val washed = AidenPalette.mixColor(ground, palette.activity, alpha)
+                inks.all { ink ->
+                    val baseline = AidenPalette.contrastRatio(ink, ground)
+                    val target = minOf(AidenPalette.SolidFillMinimumContrast, baseline)
+                    AidenPalette.contrastRatio(ink, washed) >= target
+                }
+            }
+            if (passes) return alpha
+        }
+        return 0f
+    }
 }
 
 /**
  * A soft, top-edge ambient wash in the palette's live-work hue. It is off when
  * Appearance → Ambient background is off, and holds still under Reduce Motion.
- * Drawn as an overlay above the content so the root theme surface picks it up
- * without every screen needing its own background layer.
+ * Animation reads occur strictly inside the draw phase so idle frames never recompose.
  */
 @Composable
 fun AidenAmbientBackdrop(modifier: Modifier = Modifier) {
     val config = LocalAidenAppearanceConfig.current
     if (!config.auroraEnabled) return
     val palette = LocalAidenPalette.current
+    val topAlpha = remember(palette) { AidenAmbientBackdropMotion.contrastSafeTopAlpha(palette) }
+    if (topAlpha <= 0f) return
+    val midAlpha = topAlpha * (AidenAmbientBackdropMotion.MID_ALPHA / AidenAmbientBackdropMotion.TOP_ALPHA)
     val reduceMotion = aidenReduceMotion()
-    val glow = if (reduceMotion) {
-        1f
+    val glowState = if (reduceMotion) {
+        null
     } else {
         rememberInfiniteTransition(label = "aiden_ambient_backdrop").animateFloat(
             initialValue = AidenAmbientBackdropMotion.MIN_GLOW,
@@ -171,17 +196,18 @@ fun AidenAmbientBackdrop(modifier: Modifier = Modifier) {
                 repeatMode = RepeatMode.Reverse
             ),
             label = "aiden_ambient_backdrop_glow"
-        ).value
+        )
     }
     Box(
         modifier = modifier.drawBehind {
             val washHeight = size.height * AidenAmbientBackdropMotion.HEIGHT_SHARE
             if (washHeight <= 0f || size.width <= 0f) return@drawBehind
+            val glow = glowState?.value ?: 1f
             drawRect(
                 brush = Brush.verticalGradient(
                     colors = listOf(
-                        palette.activity.copy(alpha = AidenAmbientBackdropMotion.TOP_ALPHA * glow),
-                        palette.activity.copy(alpha = AidenAmbientBackdropMotion.MID_ALPHA * glow),
+                        palette.activity.copy(alpha = topAlpha * glow),
+                        palette.activity.copy(alpha = midAlpha * glow),
                         Color.Transparent
                     ),
                     startY = 0f,

@@ -69,7 +69,7 @@ fun AidenKeepAwakeRow(
         Text(
             text = footer,
             style = MaterialTheme.typography.bodySmall,
-            color = if (state.errorMessage != null) palette.danger else palette.secondary,
+            color = if (state.errorMessage != null) palette.dangerText else palette.secondary,
             modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp)
         )
     }
@@ -95,6 +95,11 @@ fun AidenKeepAwakeStatusChip(
         isOn -> palette.accent
         else -> palette.secondary
     }
+    val textTone = when {
+        state.isHoldingAwake -> palette.successText
+        isOn -> palette.accentText
+        else -> palette.secondary
+    }
     val stateLabel = stringResource(R.string.keep_awake_state_cd)
     Surface(
         shape = CircleShape,
@@ -114,7 +119,7 @@ fun AidenKeepAwakeStatusChip(
             Text(
                 text = label,
                 style = MaterialTheme.typography.labelMedium,
-                color = tone
+                color = textTone
             )
         }
     }

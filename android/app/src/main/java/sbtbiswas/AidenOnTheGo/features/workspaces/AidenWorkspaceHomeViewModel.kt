@@ -246,7 +246,13 @@ class AidenWorkspaceHomeViewModel(
             coordinator.scheduledCache.loadForScheduleReadAccess(instanceId, canRead = false)
             emptyList()
         }
-        _usage.value = usageCache.load(instanceId)
+        val cachedUsage = withContext(cacheWriteDispatcher) {
+            usageCache.load(instanceId, AidenUsageWindow.MONTH.range)
+                ?.takeIf { aidenUsageSummaryIsCurrentMonth(it) }
+                ?: usageCache.load(instanceId)
+        }
+        if (coordinator.activeInstanceId != instanceId) return
+        _usage.value = cachedUsage
         _chatLoadErrorMessage.value = null
         _errorMessage.value = null
         hydratedInstanceId = instanceId
@@ -349,8 +355,12 @@ class AidenWorkspaceHomeViewModel(
                         .onSuccess { accepted ->
                             if (isCurrentLoad(requestGeneration, client, instanceId)) {
                                 _usage.value = accepted
-                                usageCache.store(instanceId, accepted)
                                 _usageErrorMessage.value = null
+                                withContext(cacheWriteDispatcher) {
+                                    if (isCurrentLoad(requestGeneration, client, instanceId)) {
+                                        usageCache.store(instanceId, accepted)
+                                    }
+                                }
                             }
                         }
                         .onFailure { failure ->
@@ -553,6 +563,7 @@ class AidenWorkspaceHomeViewModel(
                 }
                 if (!completeInlinePromptAnswer(chatId, token)) return@launch
                 if (coordinator.client.value !== client || coordinator.activeInstanceId != instanceId) return@launch
+                if (!inlinePromptTargets.containsKey(chatId)) return@launch
                 outcome.onSuccess {
                     _inlinePrompts.update {
                         it + (chatId to AidenInboxPromptCardState.Answered(choice.answered, asksApproval = true))
@@ -618,6 +629,7 @@ class AidenWorkspaceHomeViewModel(
                 }
                 if (!completeInlinePromptAnswer(chatId, token)) return@launch
                 if (coordinator.client.value !== client || coordinator.activeInstanceId != instanceId) return@launch
+                if (!inlinePromptTargets.containsKey(chatId)) return@launch
                 outcome.onSuccess {
                     _inlinePrompts.update {
                         it + (chatId to AidenInboxPromptCardState.Answered(line, asksApproval = false))
@@ -760,6 +772,8 @@ class AidenWorkspaceHomeViewModel(
         inlinePromptQueue.remove(chatId)
         inlinePromptJobs.remove(chatId)?.cancel()
         inlinePromptMeta.remove(chatId)
+        inlinePromptAnswerJobs.remove(chatId)?.cancel()
+        inlinePromptAnswerTokens.remove(chatId)
         if (_inlinePrompts.value.containsKey(chatId)) {
             _inlinePrompts.update { it - chatId }
         }

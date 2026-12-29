@@ -663,7 +663,14 @@ private fun parseTable(
     return AidenMarkdownBlock.Table(header, alignments, rows) to index
 }
 
-private fun findMatchingBacktickRun(line: String, from: Int, runLength: Int): Int {
+private fun findMatchingBacktickRun(
+    line: String,
+    from: Int,
+    runLength: Int,
+    noCloserFrom: MutableMap<Int, Int>
+): Int {
+    val failedAt = noCloserFrom[runLength]
+    if (failedAt != null && from >= failedAt) return -1
     var cursor = from
     while (cursor < line.length) {
         val char = line[cursor]
@@ -680,6 +687,7 @@ private fun findMatchingBacktickRun(line: String, from: Int, runLength: Int): In
         }
         cursor++
     }
+    noCloserFrom[runLength] = failedAt?.let { minOf(it, from) } ?: from
     return -1
 }
 
@@ -693,6 +701,7 @@ private fun splitTableRow(raw: String): List<String> {
     var inCode = false
     var codeTicks = 0
     var endedOnTrailingPipe = false
+    val noCloserFrom = HashMap<Int, Int>()
     while (index < line.length) {
         val char = line[index]
         if (char == '\\' && index + 1 < line.length) {
@@ -709,7 +718,7 @@ private fun splitTableRow(raw: String): List<String> {
             var run = 1
             while (index + run < line.length && line[index + run] == '`') run++
             if (!inCode) {
-                if (findMatchingBacktickRun(line, index + run, run) >= 0) {
+                if (findMatchingBacktickRun(line, index + run, run, noCloserFrom) >= 0) {
                     inCode = true
                     codeTicks = run
                 }
@@ -748,6 +757,8 @@ private class InlineParser(private val text: String, private val depth: Int = 0)
     private var bracketMatchesReady = false
     private val parenMatches = HashMap<Int, Int>()
     private var parenNoCloserFrom = -1
+    private var parenScanBudget = 0
+    private var noAngleCloserFrom = -1
 
     fun parse(): List<AidenMarkdownInline> {
         if (depth >= AidenMarkdownParser.MAX_INLINE_DEPTH) {
@@ -936,13 +947,20 @@ private class InlineParser(private val text: String, private val depth: Int = 0)
     private fun findClosingParen(open: Int): Int {
         parenMatches[open]?.let { return it }
         if (parenNoCloserFrom >= 0 && open >= parenNoCloserFrom) return -1
+        val maxBudget = (text.length * 4).coerceAtLeast(1_024)
+        if (parenScanBudget >= maxBudget) return -1
         var depth = 0
         var quote: Char? = null
         var cursor = open
         var sawClose = false
+        var sawNonBlank = false
+        val openStack = ArrayDeque<Int>()
         while (cursor < text.length) {
+            parenScanBudget++
+            if (parenScanBudget > maxBudget) return -1
             val char = text[cursor]
             if (char == '\\' && cursor + 1 < text.length) {
+                if (cursor > open) sawNonBlank = true
                 cursor += 2
                 continue
             }
@@ -953,25 +971,35 @@ private class InlineParser(private val text: String, private val depth: Int = 0)
             }
             if ((char == '"' || char == '\'') && cursor > open && text[cursor - 1].isWhitespace()) {
                 quote = char
+                sawNonBlank = true
                 cursor++
                 continue
             }
-            if (char == '<' && text.substring(open + 1, cursor).isBlank()) {
+            if (char == '<' && !sawNonBlank) {
                 val angleEnd = findClosingAngle(cursor)
                 if (angleEnd > 0) {
+                    sawNonBlank = true
                     cursor = angleEnd + 1
                     continue
                 }
             }
             if (char == '(') {
+                if (cursor > open) sawNonBlank = true
+                openStack.addLast(cursor)
                 depth++
             } else if (char == ')') {
                 sawClose = true
+                if (openStack.isNotEmpty()) {
+                    val matchedOpen = openStack.removeLast()
+                    parenMatches[matchedOpen] = cursor
+                }
                 depth--
                 if (depth == 0) {
                     parenMatches[open] = cursor
                     return cursor
                 }
+            } else if (cursor > open && !char.isWhitespace()) {
+                sawNonBlank = true
             }
             cursor++
         }
@@ -1026,10 +1054,26 @@ private class InlineParser(private val text: String, private val depth: Int = 0)
     }
 
     private fun parseAngleAutolink(): Boolean {
-        val close = text.indexOf('>', index + 1)
-        if (close < 0) return false
+        if (noAngleCloserFrom >= 0 && index >= noAngleCloserFrom) return false
+        var close = -1
+        var cursor = index + 1
+        while (cursor < text.length) {
+            val ch = text[cursor]
+            if (ch == '>') {
+                close = cursor
+                break
+            }
+            if (ch == '<' || ch.isWhitespace()) {
+                return false
+            }
+            cursor++
+        }
+        if (close < 0) {
+            noAngleCloserFrom = if (noAngleCloserFrom < 0) index else minOf(noAngleCloserFrom, index)
+            return false
+        }
         val inner = text.substring(index + 1, close)
-        if (inner.isEmpty() || inner.any { it.isWhitespace() }) return false
+        if (inner.isEmpty()) return false
         val lower = inner.lowercase()
         if (!lower.startsWith("http://") && !lower.startsWith("https://") && !lower.startsWith("mailto:")) {
             return false
@@ -1063,28 +1107,41 @@ private class InlineParser(private val text: String, private val depth: Int = 0)
     private fun parseBareUrl() {
         val start = index
         var end = start
+        var openParens = 0
+        var closeParens = 0
+        var openBrackets = 0
+        var closeBrackets = 0
         while (end < text.length) {
             val char = text[end]
             if (char.isWhitespace() || char == '<' || char == '>' || char == '"' || char == '\'') break
+            when (char) {
+                '(' -> openParens++
+                ')' -> closeParens++
+                '[' -> openBrackets++
+                ']' -> closeBrackets++
+            }
             end++
         }
-        var url = text.substring(start, end)
-        while (url.isNotEmpty()) {
-            val last = url.last()
+        var trimEnd = end
+        while (trimEnd > start) {
+            val last = text[trimEnd - 1]
             if (last in ".,;:!?") {
-                url = url.dropLast(1)
+                trimEnd--
                 continue
             }
-            if (last == ')' && url.count { it == ')' } > url.count { it == '(' }) {
-                url = url.dropLast(1)
+            if (last == ')' && closeParens > openParens) {
+                closeParens--
+                trimEnd--
                 continue
             }
-            if (last == ']' && url.count { it == ']' } > url.count { it == '[' }) {
-                url = url.dropLast(1)
+            if (last == ']' && closeBrackets > openBrackets) {
+                closeBrackets--
+                trimEnd--
                 continue
             }
             break
         }
+        val url = text.substring(start, trimEnd)
         val schemeEnd = url.indexOf("://")
         if (schemeEnd < 0 || url.length <= schemeEnd + 3) {
             literal.append(text, start, end)
@@ -1092,7 +1149,7 @@ private class InlineParser(private val text: String, private val depth: Int = 0)
             return
         }
         add(AidenMarkdownInline.Link(listOf(AidenMarkdownInline.Text(url)), url))
-        index = start + url.length
+        index = trimEnd
     }
 
     private fun parseEmphasis(): Boolean {
