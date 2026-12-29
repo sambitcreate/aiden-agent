@@ -317,6 +317,9 @@ fn e2e_writes_stay_inside_the_desktop_allowlist() {
         .stores
         .patch_settings(patch(&[("spendingLimits", aiden_json::json!({ "chatUsd": 5 }))]))
         .expect("settings saved");
+    // The local model costs nothing, so the ledger gets its amount from here.
+    let owner = aiden_limits::spending_core::SpendingOwner::chat(app.state().open_chat_id().expect("the chat opened"));
+    app.state().services.limits.spending.record(&owner, 0.5).expect("an amount");
     let mut app = app.relaunch();
     app.send("After the relaunch");
     app.wait_for_reply(E2E_ASSISTANT_RESPONSE);
