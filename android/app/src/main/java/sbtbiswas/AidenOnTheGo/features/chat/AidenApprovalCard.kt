@@ -1,5 +1,6 @@
 package sbtbiswas.AidenOnTheGo.features.chat
 
+import androidx.compose.animation.animateContentSize
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
@@ -52,6 +53,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -69,6 +71,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import sbtbiswas.AidenOnTheGo.R
+import sbtbiswas.AidenOnTheGo.config.AidenPalette
 import sbtbiswas.AidenOnTheGo.models.AidenApprovalDecision
 import sbtbiswas.AidenOnTheGo.models.AidenApprovalPresentation
 import sbtbiswas.AidenOnTheGo.models.AidenApprovalSchedule
@@ -80,8 +83,11 @@ import sbtbiswas.AidenOnTheGo.models.AidenApprovalSchedulePresentation
 import sbtbiswas.AidenOnTheGo.models.AidenApprovalScope
 import sbtbiswas.AidenOnTheGo.models.AidenPendingApproval
 import sbtbiswas.AidenOnTheGo.ui.theme.AidenConnectedColumn
+import sbtbiswas.AidenOnTheGo.ui.theme.AidenMotion
 import sbtbiswas.AidenOnTheGo.ui.theme.AidenTheme
+import sbtbiswas.AidenOnTheGo.ui.theme.AidenUi
 import sbtbiswas.AidenOnTheGo.ui.theme.aidenGroupItemShape
+import sbtbiswas.AidenOnTheGo.ui.theme.aidenReduceMotion
 import java.time.Instant
 
 /** Lines the request shows before Show all. */
@@ -226,44 +232,53 @@ internal fun AidenApprovalHeader(icon: ImageVector, title: String) {
 @Composable
 private fun AidenApprovalFoldingText(text: String, resetKey: Any, monospace: Boolean) {
     val palette = AidenTheme.palette
+    val reduceMotion = aidenReduceMotion()
     val isLong = text.length > 320 || text.lines().size > COLLAPSED_LINES
     var expanded by remember(resetKey) { mutableStateOf(false) }
     // A new approval opens at the start of its text, not where the last one was left.
     val scroll = key(resetKey) { rememberScrollState() }
-    SelectionContainer(
-        if (expanded) {
-            Modifier
-                .heightIn(max = ExpandedRequestMaxHeight)
-                .verticalScroll(scroll)
-        } else {
-            Modifier
-        }
-    ) {
-        Text(
-            text = text,
-            style = if (monospace) {
-                MaterialTheme.typography.bodyMedium.copy(fontFamily = FontFamily.Monospace)
+    Column(Modifier.fillMaxWidth().animateContentSize(AidenMotion.spatial(reduceMotion))) {
+        SelectionContainer(
+            if (expanded) {
+                Modifier
+                    .heightIn(max = ExpandedRequestMaxHeight)
+                    .verticalScroll(scroll)
             } else {
-                MaterialTheme.typography.bodyMedium
-            },
-            color = palette.foreground,
-            maxLines = if (expanded || !isLong) Int.MAX_VALUE else COLLAPSED_LINES,
-            overflow = TextOverflow.Ellipsis
-        )
-    }
-    if (isLong) {
-        Row(Modifier.fillMaxWidth().padding(top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                Modifier
+            }
+        ) {
             Text(
-                text = if (expanded) "Show less" else "Show all",
-                style = MaterialTheme.typography.labelMedium,
-                fontWeight = FontWeight.SemiBold,
-                color = palette.secondary,
-                modifier = Modifier.clickable(role = Role.Button) { expanded = !expanded }
+                text = text,
+                style = if (monospace) {
+                    MaterialTheme.typography.bodyMedium.copy(fontFamily = FontFamily.Monospace)
+                } else {
+                    MaterialTheme.typography.bodyMedium
+                },
+                color = palette.foreground,
+                maxLines = if (expanded || !isLong) Int.MAX_VALUE else COLLAPSED_LINES,
+                overflow = TextOverflow.Ellipsis
             )
-            Spacer(Modifier.weight(1f))
-            // The end of a long request must never sit hidden without a cue.
-            if (expanded && scroll.canScrollForward) {
-                AidenScrollCue("Scroll for more")
+        }
+        if (isLong) {
+            Row(Modifier.fillMaxWidth().padding(top = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                Box(
+                    modifier = Modifier
+                        .heightIn(min = AidenUi.MinimumTouchTarget)
+                        .clickable(role = Role.Button) { expanded = !expanded },
+                    contentAlignment = Alignment.CenterStart
+                ) {
+                    Text(
+                        text = stringResource(if (expanded) R.string.cards_show_less else R.string.cards_show_all),
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        color = palette.secondary
+                    )
+                }
+                Spacer(Modifier.weight(1f))
+                // The end of a long request must never sit hidden without a cue.
+                if (expanded && scroll.canScrollForward) {
+                    AidenScrollCue(stringResource(R.string.cards_scroll_for_more))
+                }
             }
         }
     }
@@ -354,8 +369,8 @@ private fun AidenScheduleApprovalBody(
             AidenApprovalScheduleNote.SCHEDULING_OFF -> AidenScheduleNote(
                 icon = Icons.Outlined.WarningAmber,
                 text = stringResource(R.string.chat_schedule_scheduling_off),
-                fill = palette.warning.copy(alpha = 0.15f),
-                iconTint = palette.warning
+                fill = palette.warning.copy(alpha = 0.12f),
+                iconTint = readableStatusTextColor(palette.warning, palette)
             )
             AidenApprovalScheduleNote.STAYS_PAUSED -> AidenScheduleNote(
                 icon = Icons.Outlined.PauseCircle,
@@ -529,7 +544,7 @@ private fun AidenScheduleDetailRow(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .heightIn(min = 44.dp)
+            .heightIn(min = AidenUi.MinimumTouchTarget)
             .padding(horizontal = 14.dp, vertical = 10.dp)
             .clearAndSetSemantics { contentDescription = description },
         verticalAlignment = Alignment.CenterVertically
@@ -562,9 +577,10 @@ private fun AidenScheduleDetailRow(
 @Composable
 private fun AidenScheduleAccessChip(full: Boolean, label: String) {
     val palette = AidenTheme.palette
-    val tint = if (full) palette.warning else palette.foreground
+    val warningInk = readableStatusTextColor(palette.warning, palette, palette.canvas)
+    val tint = if (full) warningInk else palette.foreground
     Surface(
-        color = if (full) palette.warning.copy(alpha = 0.15f) else palette.secondary.copy(alpha = 0.12f),
+        color = if (full) palette.warning.copy(alpha = 0.12f) else palette.secondary.copy(alpha = 0.12f),
         shape = MaterialTheme.shapes.small
     ) {
         Row(
@@ -574,7 +590,7 @@ private fun AidenScheduleAccessChip(full: Boolean, label: String) {
             Icon(
                 if (full) Icons.Outlined.GppMaybe else Icons.Outlined.VerifiedUser,
                 contentDescription = null,
-                tint = if (full) palette.warning else palette.secondary,
+                tint = if (full) warningInk else palette.secondary,
                 modifier = Modifier.size(14.dp)
             )
             Spacer(Modifier.width(4.dp))
@@ -612,4 +628,29 @@ private fun approvalIcon(toolName: String): ImageVector = when (toolName) {
     "edit_file", "edit" -> Icons.Default.Edit
     "write_file", "write" -> Icons.AutoMirrored.Filled.NoteAdd
     else -> Icons.Default.Shield
+}
+
+/**
+ * Text and icon ink for a semantic status drawn on its own 12% tint over [surface].
+ *
+ * The status hue alone is often too light for WCAG AA on a light tint (for example
+ * Graphite's warning orange), so the ink blends toward [AidenPalette.foreground] until
+ * it reaches 4.5:1 against the tinted chip. Both light and dark palettes keep the hue
+ * while staying legible.
+ */
+fun readableStatusTextColor(
+    statusColor: Color,
+    palette: AidenPalette,
+    surface: Color = palette.raised
+): Color {
+    val solid = statusColor.copy(alpha = 1f)
+    val tinted = solid.copy(alpha = 0.12f).compositeOver(surface)
+    val minimum = AidenPalette.SolidFillMinimumContrast
+    if (AidenPalette.contrastRatio(solid, tinted) >= minimum) return solid
+    val target = palette.foreground
+    for (step in 1..20) {
+        val mixed = AidenPalette.mixColor(solid, target, step / 20f)
+        if (AidenPalette.contrastRatio(mixed, tinted) >= minimum) return mixed
+    }
+    return if (AidenPalette.contrastRatio(target, tinted) >= minimum) target else AidenPalette.readableOn(tinted)
 }

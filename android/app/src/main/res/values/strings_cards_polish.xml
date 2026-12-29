@@ -1,0 +1,57 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Shared copy for polished agentic cards, inline Inbox prompts, and HTML file-written rows. -->
+<resources>
+    <!-- Folding approval and schedule wells -->
+    <string name="cards_show_all">Show all</string>
+    <string name="cards_show_less">Show less</string>
+    <string name="cards_scroll_for_more">Scroll for more</string>
+
+    <!-- Bot approval card and access request -->
+    <plurals name="cards_allowed_count">
+        <item quantity="one">You’ve allowed this %1$d time in the last 2 weeks.</item>
+        <item quantity="other">You’ve allowed this %1$d times in the last 2 weeks.</item>
+    </plurals>
+    <string name="cards_always_allow_bot">Always allow for %1$s</string>
+
+    <!-- Bot plan card -->
+    <plurals name="cards_plan_ended">
+        <item quantity="one">Plan ended · %1$d of %2$d step</item>
+        <item quantity="other">Plan ended · %1$d of %2$d steps</item>
+    </plurals>
+    <string name="cards_plan_from">%1$s asked %2$s to do this</string>
+    <string name="cards_plan_default_title">%1$s has a plan</string>
+    <string name="cards_plan_active_until">Approved · ends in %1$d min</string>
+    <string name="cards_plan_active">Approved</string>
+    <string name="cards_plan_step_done">Done</string>
+    <string name="cards_plan_step_skipped">Skipped</string>
+    <string name="cards_plan_step_pending">Pending</string>
+    <plurals name="cards_plan_used">
+        <item quantity="one">%1$d of %2$d used</item>
+        <item quantity="other">%1$d of %2$d used</item>
+    </plurals>
+    <string name="cards_plan_approve">Approve plan</string>
+    <string name="cards_plan_not_now">Not now</string>
+    <string name="cards_plan_stop">Stop plan</string>
+    <string name="cards_plan_hide_details">Hide details</string>
+    <string name="cards_plan_show_details">Show details</string>
+    <string name="cards_state_expanded">Expanded</string>
+    <string name="cards_state_collapsed">Collapsed</string>
+
+    <!-- Inline Inbox prompt card -->
+    <string name="inbox_prompt_loading_approval">Loading the approval</string>
+    <string name="inbox_prompt_loading_question">Loading the question</string>
+    <string name="inbox_prompt_more_answers">More answers</string>
+    <string name="inbox_prompt_reply_in_chat">Reply in chat</string>
+    <string name="inbox_prompt_answer_on_computer">Answer this on your computer.</string>
+    <string name="inbox_prompt_opens_chat">Opens the chat</string>
+    <string name="inbox_prompt_recommended">Recommended</string>
+    <string name="inbox_prompt_command_cd">Command: %1$s</string>
+
+    <!-- Tappable HTML "File written" rows and sandboxed preview -->
+    <string name="html_file_written_accessible">File %1$s: %2$s</string>
+    <string name="html_file_open_hint">Opens the file</string>
+    <string name="html_file_preview_title">HTML preview</string>
+    <string name="html_file_preview_loading">Loading preview…</string>
+    <string name="html_file_preview_failed">This preview couldn’t be shown on this device. Open the file on your computer instead.</string>
+    <string name="html_file_preview_too_large">This file is too large to preview. Open it on your computer instead.</string>
+</resources>

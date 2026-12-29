@@ -1,5 +1,6 @@
 package sbtbiswas.AidenOnTheGo.features.chat
 
+import androidx.compose.animation.animateContentSize
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.background
@@ -20,6 +21,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.selection.toggleable
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
@@ -59,10 +61,13 @@ import sbtbiswas.AidenOnTheGo.models.AidenQuestionAnswerDraft
 import sbtbiswas.AidenOnTheGo.models.AidenQuestionRespondRequest
 import sbtbiswas.AidenOnTheGo.ui.theme.AidenConnectedColumn
 import sbtbiswas.AidenOnTheGo.ui.theme.AidenGroupCard
+import sbtbiswas.AidenOnTheGo.ui.theme.AidenMotion
 import sbtbiswas.AidenOnTheGo.ui.theme.AidenPrimaryButton
 import sbtbiswas.AidenOnTheGo.ui.theme.AidenTheme
 import sbtbiswas.AidenOnTheGo.ui.theme.AidenTonalButton
+import sbtbiswas.AidenOnTheGo.ui.theme.AidenUi
 import sbtbiswas.AidenOnTheGo.ui.theme.aidenGroupItemShape
+import sbtbiswas.AidenOnTheGo.ui.theme.aidenReduceMotion
 import sbtbiswas.AidenOnTheGo.ui.theme.tactilePress
 import androidx.compose.ui.res.stringResource
 import sbtbiswas.AidenOnTheGo.R
@@ -77,6 +82,7 @@ fun AidenQuestionCard(
     onSubmit: (AidenQuestionRespondRequest) -> Unit
 ) {
     val palette = AidenTheme.palette
+    val reduceMotion = aidenReduceMotion()
     var activeIndex by remember(prompt.id) { mutableIntStateOf(0) }
     val customAnswerDescription = stringResource(R.string.chat_question_custom_answer_cd)
     val typeSomethingDescription = stringResource(R.string.chat_question_type_something_cd)
@@ -104,16 +110,24 @@ fun AidenQuestionCard(
         val maxCardHeight = with(LocalDensity.current) { LocalWindowInfo.current.containerSize.height.toDp() } * 0.55f
         Column(modifier = Modifier
             .heightIn(max = maxCardHeight)
+            .animateContentSize(AidenMotion.spatial(reduceMotion))
             .verticalScroll(rememberScrollState())
             .padding(14.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Icon(
-                    Icons.Default.QuestionMark,
-                    contentDescription = null,
-                    tint = palette.accent,
-                    modifier = Modifier.size(18.dp)
-                )
-                Spacer(modifier = Modifier.width(8.dp))
+                Box(
+                    modifier = Modifier
+                        .size(32.dp)
+                        .background(palette.accent.copy(alpha = 0.12f), CircleShape),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        Icons.Default.QuestionMark,
+                        contentDescription = null,
+                        tint = palette.accent,
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
+                Spacer(modifier = Modifier.width(10.dp))
                 Column {
                     Text(
                         text = stringResource(R.string.chat_question_title),
@@ -144,6 +158,7 @@ fun AidenQuestionCard(
                         style = MaterialTheme.typography.labelLarge,
                         color = if (index == activeIndex) palette.foreground else palette.secondary,
                         modifier = Modifier
+                            .heightIn(min = AidenUi.MinimumTouchTarget)
                             .clip(RoundedCornerShape(12.dp))
                             .background(if (index == activeIndex) palette.canvas else palette.raised)
                             .selectable(selected = index == activeIndex, enabled = enabled, role = Role.Tab,
@@ -241,7 +256,7 @@ fun AidenQuestionCard(
                                             text = stringResource(R.string.chat_question_recommended),
                                             style = MaterialTheme.typography.labelSmall,
                                             fontWeight = FontWeight.SemiBold,
-                                            color = palette.accent,
+                                            color = readableStatusTextColor(palette.accent, palette),
                                             modifier = Modifier
                                                 .background(palette.accent.copy(alpha = 0.12f), RoundedCornerShape(50))
                                                 .padding(horizontal = 6.dp, vertical = 2.dp)
@@ -262,7 +277,7 @@ fun AidenQuestionCard(
                             index = groupCount - 1,
                             count = groupCount,
                             containerColor = palette.canvas,
-                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp)
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp)
                         ) {
                             BasicTextField(
                                 value = draftValue,
@@ -276,7 +291,12 @@ fun AidenQuestionCard(
                                     .weight(1f)
                                     .semantics { contentDescription = customAnswerDescription }
                             ) { innerTextField ->
-                                Box {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .heightIn(min = AidenUi.MinimumTouchTarget),
+                                    contentAlignment = Alignment.CenterStart
+                                ) {
                                     if (draftValue.isEmpty()) {
                                         Text(
                                             text = stringResource(R.string.chat_question_custom_placeholder),
@@ -342,7 +362,8 @@ fun AidenQuestionCard(
                     AidenTonalButton(
                         text = stringResource(R.string.chat_question_skip),
                         onClick = { onSubmit(AidenQuestionRespondRequest(cancelled = true, answers = emptyList())) },
-                        enabled = enabled
+                        enabled = enabled,
+                        modifier = Modifier.heightIn(min = AidenUi.MinimumTouchTarget)
                     )
                     Spacer(modifier = Modifier.width(10.dp))
                     AidenPrimaryButton(
@@ -355,7 +376,8 @@ fun AidenQuestionCard(
                             if (activeIndex < prompt.questions.lastIndex) activeIndex += 1
                             else onSubmit(AidenQuestionRespondRequest(cancelled = false, answers = answers))
                         },
-                        enabled = enabled && (activeIndex < prompt.questions.lastIndex || answers.isNotEmpty())
+                        enabled = enabled && (activeIndex < prompt.questions.lastIndex || answers.isNotEmpty()),
+                        modifier = Modifier.heightIn(min = AidenUi.MinimumTouchTarget)
                     )
                 }
             }

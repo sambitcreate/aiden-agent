@@ -71,6 +71,7 @@ import sbtbiswas.AidenOnTheGo.ui.theme.AidenPrimaryButton
 import sbtbiswas.AidenOnTheGo.ui.theme.AidenSplitButton
 import sbtbiswas.AidenOnTheGo.ui.theme.AidenTheme
 import sbtbiswas.AidenOnTheGo.ui.theme.AidenTonalButton
+import sbtbiswas.AidenOnTheGo.ui.theme.AidenUi
 import sbtbiswas.AidenOnTheGo.ui.theme.aidenGroupItemShape
 import sbtbiswas.AidenOnTheGo.ui.theme.aidenReduceMotion
 
@@ -195,7 +196,8 @@ private fun AidenTypedApprovalActions(
                     onClick = {
                         menuOpen = false
                         onRespond(button)
-                    }
+                    },
+                    modifier = Modifier.heightIn(min = AidenUi.MinimumTouchTarget)
                 )
             }
         }
@@ -285,7 +287,7 @@ private fun TypedPlainWords(explanation: String, command: AidenApprovalCardText,
         }
         IconButton(
             onClick = { showCommand = !showCommand },
-            modifier = Modifier.align(Alignment.TopEnd).padding(2.dp).semantics { contentDescription = flipLabel }
+            modifier = Modifier.align(Alignment.TopEnd).size(AidenUi.MinimumTouchTarget).semantics { contentDescription = flipLabel }
         ) {
             Icon(Icons.Outlined.SwapHoriz, contentDescription = null, tint = palette.secondary, modifier = Modifier.size(20.dp))
         }
@@ -305,7 +307,7 @@ private fun TypedTags(tags: List<AidenApprovalCardTag>) {
     ) {
         tags.forEach { tag ->
             val risk = tag.tone == AidenApprovalCardTagTone.RISK
-            val ink = if (risk) palette.danger else palette.secondary
+            val ink = if (risk) readableStatusTextColor(palette.danger, palette) else palette.secondary
             Row(
                 Modifier
                     .background(if (risk) palette.danger.copy(alpha = 0.12f) else palette.canvas, RoundedCornerShape(8.dp))
