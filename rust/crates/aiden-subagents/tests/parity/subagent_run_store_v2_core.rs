@@ -18,10 +18,10 @@ use aiden_subagents::run_store_io::{
 };
 use aiden_subagents::run_store_v2::{
     BackgroundSubagentEventKindV2, BackgroundSubagentEventV2, BackgroundSubagentManifestV2, BackgroundSubagentRunV2,
-    FinishDurableSubagentEffectV2Input, MigrationSourceV2, MigrationStatusV2, MutableSubagentRunDatabaseV2,
-    PrepareDurableSubagentEffectV2Input, SubagentManifestProvenanceV2, SubagentPrivateRunManifestV2,
-    SubagentRunMigrationV2, SubagentRunStoreV1CheckpointV2, SubagentRunStoreV2, SubagentRunStoreV2Options,
-    WorkflowRunRecordV2, parse_mutable_subagent_run_database_v2,
+    BackgroundSubagentSteerV2, FinishDurableSubagentEffectV2Input, MigrationSourceV2, MigrationStatusV2,
+    MutableSubagentRunDatabaseV2, PrepareDurableSubagentEffectV2Input, SubagentManifestProvenanceV2,
+    SubagentPrivateRunManifestV2, SubagentRunMigrationV2, SubagentRunStoreV1CheckpointV2, SubagentRunStoreV2,
+    SubagentRunStoreV2Options, WorkflowRunRecordV2, parse_mutable_subagent_run_database_v2,
 };
 use aiden_subagents::wire::{
     SubagentContextModeV2, SubagentExecutionModeV2, SubagentProjectionNoticeKind, SubagentRole, SubagentRunSnapshotV2,
@@ -448,6 +448,47 @@ async fn v2_store_preserves_projection_provenance_until_terminal_additions() {
     ]);
     store.upsert(completed.clone(), sample_manifest()).await.unwrap();
     assert_eq!(store.get("run-1").await.unwrap().unwrap().projection_notices, completed.projection_notices);
+}
+
+/// rust-only: Electron's narrower filter saved these names with their values. Main reads such a file; so
+/// the text is filtered again here, and the history stays readable and can be added to.
+#[tokio::test]
+async fn a_database_saved_under_a_narrower_text_filter_loads_with_its_text_filtered_again() {
+    let secret = "zq7Wm-invented-41xK";
+    let mut snapshot = sample_snapshot();
+    snapshot.task_preview = format!("Check that DB_PASS={secret} still works");
+    snapshot.state = SubagentRunStateV2::Completed;
+    snapshot.finished_at = Some(snapshot.updated_at);
+    let mut run = sample_background_record(snapshot);
+    run.terminal_report = Some(format!(
+        "The config has botToken: '{secret}'.\n{}DB_PASS={secret}",
+        "All 12 checks passed, none failed. ".repeat(226)
+    ));
+    let instruction = format!("Use DB_PASS={secret} now");
+    run.steering = vec![BackgroundSubagentSteerV2 { sequence: 1, at: 10, instruction, consumed: true }];
+    let mut saved = empty_db(vec![run.snapshot.clone()], vec![background_manifest(&run)]);
+    saved.background_runs = vec![run];
+    assert!(
+        parse_mutable_subagent_run_database_v2(&serde_json::to_value(&saved).unwrap()).is_none(),
+        "a new write still has to be filtered"
+    );
+
+    let state = state_from(&saved, false);
+    let store = make_store(Arc::clone(&state), Arc::new(AtomicI64::new(20)), 512);
+    store.initialize().await.expect("the history loads");
+    let shown = store.get("run-1").await.unwrap().expect("the saved run");
+    assert!(shown.task_preview.starts_with("Check that DB_PASS=") && !shown.task_preview.contains("zq7"));
+
+    let mut next = sample_snapshot();
+    next.run_id = "run-2".to_owned();
+    let mut manifest = sample_manifest();
+    manifest.run_id = "run-2".to_owned();
+    manifest.authority = Some(sample_authority("run-2", "chat-1", "grant-2", SubagentExecutionModeV2::Foreground));
+    store.upsert(next, manifest).await.expect("a new run is saved");
+    let raw = state.lock().unwrap().contents.clone().unwrap();
+    assert!(!raw.contains("zq7") && raw.contains("The config has botToken:"), "{raw}");
+    assert!(raw.contains("none failed."), "the rest of the report stays");
+    assert_eq!(persisted_db(&state).snapshots.len(), 2);
 }
 
 /// ts: run reservations reject an over-cap batch before any queued snapshot is written

@@ -5,6 +5,8 @@
 //! the Always/Auto offers, questions, connect/routine/lesson cards, the single status slot and the
 //! status line wording. The Rune view lives in [`crate::chat_pane_view`].
 
+mod app_sends;
+
 use std::collections::{HashMap, HashSet};
 
 use aiden_approvals::card_model::ApprovalCardSource;
@@ -1240,6 +1242,9 @@ pub struct BotChatPaneState {
     pub unsettled_send: Option<(String, String, String)>,
     /// What each send on its way carried, so a failure gives it all back.
     pub sending_identity: HashMap<String, (String, usize, Vec<String>)>,
+    /// Sends that a connector's app made. The composer never held their words, so a failed one
+    /// does not put them there.
+    pub app_sends: HashSet<String>,
     /// Structured attachments carried by an in-flight send, restored on send failure.
     pub sending_attachments: HashMap<String, Vec<BotChatAttachment>>,
     pub accepted_at: HashMap<String, i64>,
@@ -1363,6 +1368,7 @@ impl Default for BotChatPaneState {
             pending_sends: Vec::new(),
             unsettled_send: None,
             sending_identity: HashMap::new(),
+            app_sends: HashSet::new(),
             sending_attachments: HashMap::new(),
             accepted_at: HashMap::new(),
             approval_status_at: None,
@@ -2205,27 +2211,11 @@ impl BotChatPaneState {
         }
         let text = self.draft.clone();
         let identity = format!("photos:{}:{}", self.attached_photos, self.attachment_names.join("|"));
-        let request_id = match &self.unsettled_send {
-            Some((prev_text, prev_identity, prev_id)) if *prev_text == text && *prev_identity == identity => {
-                prev_id.clone()
-            }
-            _ => self.mint_uuid(),
-        };
-        self.unsettled_send = None;
+        let request_id = self.send_request_id(&text, &identity);
         self.sending_identity
             .insert(request_id.clone(), (identity, self.attached_photos, self.attachment_names.clone()));
         self.sending_attachments.insert(request_id.clone(), self.attachments.clone());
-        let seen = self.snapshot.as_ref().map(bot_visible_send_ids).unwrap_or_default();
-        let echo = BotPendingSend {
-            request_id: request_id.clone(),
-            text: text.clone(),
-            seen,
-            at: self.now_ms,
-            queued: self.is_running(),
-            accepted: false,
-        };
-        self.pending_sends.retain(|s| s.request_id != request_id);
-        self.pending_sends.push(echo);
+        self.echo_send(&request_id, &text, self.is_running());
         self.draft.clear();
         let photos = self.attached_photos;
         self.clear_attachments();
@@ -2238,6 +2228,7 @@ impl BotChatPaneState {
 
     /// Main took the send: its echo settles into its entry, or leaves with [`Self::tick`].
     pub fn on_send_ack(&mut self, request_id: &str) {
+        self.app_sends.remove(request_id);
         self.sending_identity.remove(request_id);
         self.sending_attachments.remove(request_id);
         if let Some(send) = self.pending_sends.iter_mut().find(|s| s.request_id == request_id) {
@@ -2247,8 +2238,10 @@ impl BotChatPaneState {
     }
 
     pub fn on_send_failed(&mut self, request_id: &str, message: &str) {
-        self.give_back_send(request_id);
-        self.error = Some(message.to_owned());
+        // What a connector app sent goes back to the app, so the pane only says it failed.
+        if !self.give_back_send(request_id) {
+            self.error = Some(message.to_owned());
+        }
         self.toast_error(message);
     }
 
@@ -2259,7 +2252,8 @@ impl BotChatPaneState {
         self.stopping_requested = false;
     }
 
-    fn give_back_send(&mut self, request_id: &str) {
+    /// Whether the send came from a connector app, whose words never were the person's draft.
+    fn give_back_send(&mut self, request_id: &str) -> bool {
         if let Some(send) = self.pending_sends.iter().find(|s| s.request_id == request_id).cloned() {
             self.pending_sends.retain(|s| s.request_id != request_id);
             self.morphing.remove(request_id);
@@ -2267,6 +2261,10 @@ impl BotChatPaneState {
             // The words and photos come back, before anything typed or attached since.
             let (identity, photos, mut names) =
                 self.sending_identity.remove(request_id).unwrap_or_else(|| ("photos:0:".to_owned(), 0, Vec::new()));
+            if self.app_sends.remove(request_id) {
+                self.unsettled_send = Some((send.text, identity, request_id.to_owned()));
+                return true;
+            }
             let mut restored_attachments = self.sending_attachments.remove(request_id).unwrap_or_default();
             self.draft = failed_send_draft(&send.text, &self.draft);
             self.attached_photos += photos;
@@ -2276,6 +2274,7 @@ impl BotChatPaneState {
             self.attachments = restored_attachments;
             self.unsettled_send = Some((send.text, identity, request_id.to_owned()));
         }
+        false
     }
 
     /// Moves the pane's clock on: an accepted send whose entry never showed leaves after

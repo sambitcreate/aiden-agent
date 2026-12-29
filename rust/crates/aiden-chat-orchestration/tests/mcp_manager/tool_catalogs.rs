@@ -176,6 +176,36 @@ fn a_restart_shows_and_offers_the_last_listing_without_a_connection_and_the_firs
     assert_eq!(state(&after), Some(McpLiveState::Connected));
 }
 
+/// A Bot's catalog reads the kept listing too, with a connector app's own tools, and never waits for a
+/// connector that is not up yet.
+/// rust-only: main waits for a connection here (mcp.ts:382), without a window behind it
+#[test]
+fn a_bots_catalog_reads_the_kept_listing_before_the_connector_is_up() {
+    let dir = tempfile::tempdir().unwrap();
+    let app_only = tool("refresh", r#","annotations":{"readOnlyHint":true},"_meta":{"ui":{"visibility":["app"]}}"#);
+    let service = Service::new(&format!("{},{app_only}", tool("lookup", "")));
+    let before = session(&service, vec![server()], dir.path());
+    let live = before.inspect_tools_for_bot_catalog(SERVER_ID).unwrap();
+    assert_eq!(live.iter().map(|tool| tool.name.as_str()).collect::<Vec<_>>(), ["lookup", "refresh"]);
+    wait_for("the catalog", || on_disk(dir.path()).contains("refresh"));
+    drop(before);
+
+    service.refuse(Some("initialize"));
+    let connects = service.count("initialize");
+    let after = session(&service, vec![server()], dir.path());
+    assert_eq!(after.inspect_tools_for_bot_catalog(SERVER_ID).unwrap(), live, "the same entries, not connected");
+    wait_for("the background attempt", || service.count("initialize") > connects);
+    wait_for("the recorded failure", || state(&after) == Some(McpLiveState::Failed));
+
+    // Nothing kept and nothing up: an error, and the server is left alone for a while.
+    let empty = tempfile::tempdir().unwrap();
+    let unlisted = session(&service, vec![server()], empty.path());
+    assert!(unlisted.inspect_tools_for_bot_catalog(SERVER_ID).is_err());
+    let connects = service.count("initialize");
+    assert!(unlisted.inspect_tools_for_bot_catalog(SERVER_ID).is_err());
+    assert_eq!(service.count("initialize"), connects, "a failure moments ago is not repeated");
+}
+
 /// `closed` in `mcp.ts`: a shut-down manager offers and shows nothing it kept, and contacts nothing.
 /// The file is for the next launch.
 #[test]

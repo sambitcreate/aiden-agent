@@ -1937,7 +1937,7 @@ async fn prepare_bot_turn_runtime_inner(
         routines_go_ahead: None,
         approval_mode: None,
         plans: Some(Arc::clone(&ctx.plans) as _),
-        page_rules: None,
+        page_rules: Some(crate::turns::page_rule::bot_approval_rules(Arc::clone(&ctx.stores))),
         judge: Some(services.approval_judge.clone()),
         now: Some(Arc::new(move || clock_for_assembly.now_ms())),
     };
@@ -1977,10 +1977,10 @@ async fn prepare_bot_turn_runtime_inner(
         Arc::new(move |tool_names: &[String]| {
             // Open work and the person's memory edits change between turns, so they follow the input.
             let tail = bot_open_work_prompt_tail(tool_names, || open_work.tool_snapshot(&bot_id));
-            let text = with_bot_memory_edits(&tail, &memory.take_edits(&bot_id));
-            Box::pin(async move { Ok(text) })
+            Box::pin(std::future::ready(Ok(with_bot_memory_edits(&tail, &memory.take_edits(&bot_id)))))
         })
     });
+    crate::mcp_apps::connect_bot(&mut config, services.mcp_apps(), bot_id);
     let handle = install_bot_extension_runtime(registry, config).await?;
     handle.refresh().await?;
     Ok((assembly, handle))

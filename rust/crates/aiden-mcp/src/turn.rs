@@ -5,8 +5,7 @@
 use aiden_json::Value;
 
 use crate::exposure::{McpServerExposurePlan, mark_mcp_tool_exposure};
-use crate::identity::{McpAgentTool, McpAgentToolDescriptor, McpAgentToolIdentity, ToolDiscoveryMetadata};
-use crate::schema::normalize_mcp_tool_input_schema;
+use crate::identity::{McpAgentTool, McpAgentToolIdentity, ToolDiscoveryMetadata};
 use crate::server::McpServer;
 
 /// The namespace record one server's tools share (`mcp.ts`: `mcp:` + the first 24 hex digits of
@@ -23,14 +22,12 @@ pub struct McpRemoteToolEntry<'a> {
     pub title: Option<&'a str>,
     /// Model-facing description.
     pub description: Option<&'a str>,
-    /// Raw input schema (normalized for the provider).
-    pub input_schema: Option<&'a Value>,
     /// Declared output schema.
     pub output_schema: Option<&'a Value>,
 }
 
-/// One built MCP tool (`buildServerTools` in `mcp-exposure.test.ts`): generated name, identity,
-/// the remote descriptor, bounded description and the normalized provider schema.
+/// One built MCP tool (`buildServerTools` in `mcp-exposure.test.ts`): generated name, identity
+/// and bounded description. The caller tags it with the listed entry (`tag_mcp_agent_tool`).
 pub fn build_mcp_tool(
     server: &McpServer,
     tool_name: &str,
@@ -51,14 +48,6 @@ pub fn build_mcp_tool(
         label: Some(presentation.label),
         description: presentation.description,
         identity: Some(McpAgentToolIdentity { server_id: server.id.clone(), tool_name: tool_name.to_owned() }),
-        descriptor: Some(McpAgentToolDescriptor {
-            name: tool_name.to_owned(),
-            description: entry.description.map(str::to_owned),
-            input_schema: entry.input_schema.map(normalize_mcp_tool_input_schema),
-            output_schema: entry.output_schema.cloned(),
-            annotations: None,
-            execution: None,
-        }),
         ..McpAgentTool::default()
     };
     mark_mcp_tool_exposure(tool, discovery.clone(), plan)

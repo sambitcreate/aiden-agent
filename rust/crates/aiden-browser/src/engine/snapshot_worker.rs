@@ -9,7 +9,6 @@ use std::time::Duration;
 
 use aiden_core::Clock as _;
 use aiden_genui_core::snapshot_core::CancelSignal;
-use base64::Engine as _;
 use serde_json::Value;
 
 use super::{BrowserEngineError, HtmlSnapshotOutput, HtmlSnapshotRequest};
@@ -47,7 +46,7 @@ pub(super) fn capture(
     match answer {
         Ok(answer) => {
             std::thread::spawn(move || end_answered_worker(child));
-            picture(&answer)
+            HtmlSnapshotOutput::from_reply(&answer)
         }
         Err(error) => {
             drop(child.kill());
@@ -91,21 +90,6 @@ fn answer(child: &mut Child, payload: &Value, signal: &CancelSignal) -> Result<V
         }
         signal.browser_up();
     }
-}
-
-fn picture(answer: &Value) -> Result<HtmlSnapshotOutput, BrowserEngineError> {
-    if let Some(error) = answer.get("error").and_then(Value::as_str) {
-        return Err(BrowserEngineError::CommandFailed(error.to_owned()));
-    }
-    let data = answer
-        .get("pngBase64")
-        .and_then(Value::as_str)
-        .ok_or_else(|| BrowserEngineError::Protocol("missing pngBase64".to_owned()))?;
-    let png = base64::engine::general_purpose::STANDARD
-        .decode(data)
-        .map_err(|error| BrowserEngineError::Protocol(error.to_string()))?;
-    let side = |name| answer.get(name).and_then(Value::as_u64).and_then(|side| u32::try_from(side).ok()).unwrap_or(0);
-    Ok(HtmlSnapshotOutput { png, width: side("width"), height: side("height") })
 }
 
 /// A worker that has answered shuts Chromium down and removes its throwaway profile, which takes

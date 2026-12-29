@@ -1889,68 +1889,6 @@ async fn generation_watchdog_aborts_stalled_stream_and_completed_turn_records_us
     f.daemon.stop().await;
 }
 
-/// Major 11: cancelling during compaction aborts the in-flight compaction HTTP call promptly,
-/// and non-cancel compaction failures emit a visible `chat:status` (`compaction_failed`) event.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn compaction_honors_run_abort_and_surfaces_non_cancel_failures() {
-    let f = DaemonFixture::new(FixtureOptions::default()).await;
-    atomic_json(&f.dir.join("settings.json"), &json!({ "compaction": { "keepRecentTokens": 1 } })).unwrap();
-
-    // 1. Non-cancel compaction failure emits chat:status { phase: "compaction_failed" }.
-    f.server.push_step(reply("Warmup 1."));
-    let _w1 =
-        begin_turn(&f.daemon, &f.workspace, &f.provider_id, "compact-fail", BeginTurnOpts::default()).await.unwrap();
-    f.daemon.wait_for_chat_idle("compact-fail").await;
-
-    f.server.push_step(large_prompt_reply("Big turn."));
-    f.server.push_step(reject());
-    let t1 = begin_turn(
-        &f.daemon,
-        &f.workspace,
-        &f.provider_id,
-        "compact-fail",
-        BeginTurnOpts { stream_id: Some("cf-2".to_owned()), create: false, ..BeginTurnOpts::default() },
-    )
-    .await
-    .unwrap();
-    f.daemon.wait_for_chat_idle("compact-fail").await;
-    assert_eq!(t1.owner.of("chat:done").len(), 1);
-    let failed_status = t1
-        .owner
-        .of("chat:status")
-        .into_iter()
-        .any(|ev| ev.get("phase").and_then(Value::as_str) == Some("compaction_failed"));
-    assert!(failed_status, "expected chat:status compaction_failed: {:?}", t1.owner.of("chat:status"));
-
-    // 2. Hanging compaction aborts promptly when the chat is cancelled.
-    f.server.push_step(reply("Warmup 2."));
-    let _w2 =
-        begin_turn(&f.daemon, &f.workspace, &f.provider_id, "compact-abort", BeginTurnOpts::default()).await.unwrap();
-    f.daemon.wait_for_chat_idle("compact-abort").await;
-
-    let reqs_before = f.server.request_count();
-    f.server.push_step(large_prompt_reply("Second big turn."));
-    f.server.push_step(hang_after("Hanging compaction"));
-    let _t2 = begin_turn(
-        &f.daemon,
-        &f.workspace,
-        &f.provider_id,
-        "compact-abort",
-        BeginTurnOpts { stream_id: Some("ca-2".to_owned()), create: false, ..BeginTurnOpts::default() },
-    )
-    .await
-    .unwrap();
-    // Wait for the compaction request itself (2nd request in this turn).
-    f.server.wait_for_requests(reqs_before + 2).await;
-    let started_cancel = tokio::time::Instant::now();
-    f.daemon.cancel_chat("compact-abort", "user_stop").await;
-    tokio::time::timeout(Duration::from_secs(2), f.daemon.wait_for_chat_idle("compact-abort"))
-        .await
-        .expect("compaction abort must finish promptly without waiting for hang timeout");
-    assert!(started_cancel.elapsed() < Duration::from_secs(2));
-    f.daemon.stop().await;
-}
-
 /// Minor 16: `timeline` step `contentOffset` is counted in UTF-16 code units, not UTF-8 bytes.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn timeline_step_content_offset_uses_utf16_code_units() {

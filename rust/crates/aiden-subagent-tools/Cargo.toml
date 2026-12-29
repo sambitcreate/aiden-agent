@@ -29,7 +29,6 @@ aiden-worktrees = { path = "../aiden-worktrees" }
 async-trait.workspace = true
 base64.workspace = true
 rquickjs.workspace = true
-fancy-regex.workspace = true
 futures-util.workspace = true
 hmac.workspace = true
 http.workspace = true

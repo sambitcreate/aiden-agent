@@ -154,7 +154,7 @@ fn sanitize_single_line(value: &str, max_chars: usize) -> String {
     if cleaned.trim().is_empty() {
         return String::new();
     }
-    let redacted = crate::watchdog::lsp_prepass_core::sanitize_subagent_text_with_paths(&cleaned);
+    let redacted = aiden_subagents::safe_text::sanitize_subagent_text_and_paths(&cleaned);
     let collapsed: String = redacted
         .chars()
         .filter(|&c| !is_control_or_bidi(c))
@@ -400,7 +400,7 @@ fn scrub_untrusted_text(text: &str, max_chars: usize) -> String {
     if text.trim().is_empty() {
         return String::new();
     }
-    let filtered = crate::watchdog::lsp_prepass_core::sanitize_subagent_text_with_paths(text).trim().to_owned();
+    let filtered = aiden_subagents::safe_text::sanitize_subagent_text_and_paths(text).trim().to_owned();
     let bounded = if filtered.chars().count() <= max_chars {
         filtered
     } else {

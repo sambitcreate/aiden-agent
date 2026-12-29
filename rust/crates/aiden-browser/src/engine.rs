@@ -21,12 +21,14 @@ use serde::{Deserialize, Serialize};
 
 mod clear_data;
 mod favicons;
+mod html_snapshot;
 mod requests;
 mod snapshot_worker;
 mod tab_residency;
 
 pub use clear_data::{BrowsingData, PrivateSessionPart};
 pub use favicons::PageIcon;
+pub use html_snapshot::{HtmlSnapshotOutput, HtmlSnapshotRequest};
 pub use tab_residency::{TabStep, TabSweep};
 
 pub use crate::bot_boundary::{
@@ -133,20 +135,6 @@ pub struct EnginePageInfo {
     pub can_go_forward: bool,
 }
 
-/// Offline HTML visual snapshot capture request (for `visual_snapshots.rs`).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct HtmlSnapshotRequest {
-    /// Self-contained offline guest HTML document (`wrapGenerativeUiHtml` with libraries inlined).
-    pub guest_html: String,
-    /// Column width in CSS pixels (720 standard, 1024 wide).
-    pub column_width: u32,
-    /// Outer canvas padding in CSS pixels (16).
-    pub padding: u32,
-    /// How long the guest may take to settle and be drawn once the browser is up (6,000 ms).
-    pub timeout_ms: u64,
-}
-
 /// An encoded browser recording handed back by the engine.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EngineRecording {
@@ -156,17 +144,6 @@ pub struct EngineRecording {
     pub bytes: Vec<u8>,
     /// How long the recording ran.
     pub duration_ms: u64,
-}
-
-/// Captured PNG bytes for an HTML visual snapshot.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct HtmlSnapshotOutput {
-    /// PNG bytes.
-    pub png: Vec<u8>,
-    /// Image width in pixels.
-    pub width: u32,
-    /// Image height in pixels.
-    pub height: u32,
 }
 
 /// Latest rendered software BGRA frame delivered by the CEF sidecar for a browser tab.
@@ -636,8 +613,8 @@ pub trait BrowserEngine: Send + Sync {
     }
 
     /// Open `tab_id` as an offline page at `url` (`width`x`height` CSS px): every navigation
-    /// other than `data:`/`about:` is cancelled and no network request leaves the tab. Used for
-    /// live inline HTML visual guests ([`crate::guest_page`]); starts the engine.
+    /// other than `data:`/`about:` is cancelled and no network request leaves the tab. Starts the
+    /// engine.
     fn create_offline_page(
         &self,
         _tab_id: &str,
@@ -645,6 +622,13 @@ pub trait BrowserEngine: Send + Sync {
         _width: f32,
         _height: f32,
     ) -> Result<(), BrowserEngineError> {
+        Err(BrowserEngineError::SidecarUnavailable("This browser engine cannot draw guest pages.".to_owned()))
+    }
+
+    /// Open the page of an inline visual or a connector's app; starts the engine. Like
+    /// [`BrowserEngine::create_offline_page`], except that the page may load from its own
+    /// `allowed_origins`. Returns once the guest's document has been handed to its frame.
+    fn create_guest_page(&self, _page: &crate::guest_page::GuestPage) -> Result<(), BrowserEngineError> {
         Err(BrowserEngineError::SidecarUnavailable("This browser engine cannot draw guest pages.".to_owned()))
     }
 
@@ -1746,6 +1730,13 @@ impl BrowserEngine for SidecarBrowserEngine {
                 "height": height,
             }),
         )?;
+        Ok(())
+    }
+
+    fn create_guest_page(&self, page: &crate::guest_page::GuestPage) -> Result<(), BrowserEngineError> {
+        self.guest_events.lock().unwrap_or_else(|e| e.into_inner()).remove(&page.tab_id);
+        self.rpc("create_page", page.create_params())?;
+        self.interact(&page.tab_id, "evaluate", serde_json::json!({ "expression": page.open_expression() }))?;
         Ok(())
     }
 

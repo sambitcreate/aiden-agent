@@ -6,8 +6,8 @@ use aiden_slash::core::{
     SelectedSkillInvocation, SelectedSkillStatus, SkillCatalogState, SlashActionSnapshot, SlashResult, SlashSession,
     SlashSessionKind, SlashSessionTracker, SlashTriggerInput, complete_slash_command_token, consume_slash_token,
     derive_slash_session, dismiss_slash_session, failed_send_attachments, failed_send_draft, move_slash_selection,
-    page_slash_selection, parse_submitted_slash_command_default as parse_submitted, rank_slash_results,
-    selected_skill_composer_reducer, selected_skill_status, slash_action_commit_is_current,
+    page_slash_selection, parse_submitted_slash_command_default as parse_submitted, quote_leading_command,
+    rank_slash_results, selected_skill_composer_reducer, selected_skill_status, slash_action_commit_is_current,
     slash_action_draft_commit_is_current, slash_tab_accepts_selection, successful_send_attachment_remainder,
     update_slash_session_tracker,
 };
@@ -433,4 +433,23 @@ fn completing_a_picked_argument_command_replaces_the_partial_token_with_its_full
     let (visualize, _) = parse_submitted("/visualize").unwrap();
     assert_eq!(complete_slash_command_token("/visua", 0, visualize), ("/visualize ".to_owned(), 11));
     assert_eq!(complete_slash_command_token("  /gen", 2, visualize), ("  /visualize ".to_owned(), 13));
+}
+
+/// rust-only: a draft an app or a visual wrote never submits as a command, whatever it begins with
+#[test]
+fn a_draft_written_by_an_app_is_quoted_when_it_begins_with_a_command() {
+    for command in SLASH_COMMANDS.iter() {
+        for name in std::iter::once(&command.name).chain(command.aliases) {
+            for draft in
+                [format!("/{name}"), format!(" \n\u{feff}/{name} do it"), format!("/{}\u{a0}x", name.to_uppercase())]
+            {
+                let quoted = quote_leading_command(&draft);
+                assert!(quoted.starts_with("> /"), "{draft:?} became {quoted:?}");
+                assert!(parse_submitted(&quoted).is_none(), "{quoted:?}");
+            }
+        }
+    }
+    for words in ["Summarize card 9", "/tmp/report.txt is empty", "either/or", "/", "See /goal", ""] {
+        assert_eq!(quote_leading_command(words), words);
+    }
 }

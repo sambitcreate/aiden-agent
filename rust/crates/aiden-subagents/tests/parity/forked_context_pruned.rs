@@ -3,11 +3,13 @@
 use std::os::unix::fs::PermissionsExt;
 use std::sync::Arc;
 
+use aiden_shared::redaction::{clear_secret_group, register_secret_values};
 use aiden_subagents::contracts::{ParseSubagentToolRequestOptions, SubagentForkMode, parse_subagent_tool_request};
 use aiden_subagents::forked_context::{
     MAX_PRUNED_FORK_BYTES, PrunedForkOverflowKind, PrunedForkOverflowPayload, SUBAGENT_FORK_OVERFLOW_FILE,
-    capture_pruned_subagent_context_from_raw, delete_chat_fork_overflows, read_pruned_fork_overflow_sidecar,
-    subagent_forks_root_dir, write_pruned_fork_overflow_sidecar,
+    capture_pruned_subagent_context_from_raw, delete_chat_fork_overflows, escape_fork_frame_text,
+    read_pruned_fork_overflow_sidecar, redact_private_fork_text, redact_pruned_fork_text, subagent_forks_root_dir,
+    write_pruned_fork_overflow_sidecar,
 };
 use aiden_subagents::subagent_tool::{SubagentToolDeclarationOptions, create_subagent_tool};
 use aiden_subagents::wire::SubagentContextModeV2;
@@ -482,4 +484,29 @@ fn pruned_fork_retry_writes_overflow_sidecar_for_retried_run_id_and_cleans_up_on
     std::fs::remove_dir_all(written_fail.parent().unwrap()).unwrap();
     assert!(read_pruned_fork_overflow_sidecar(tmp.path(), "run-retry-fail-1").unwrap().is_none());
     assert!(read_pruned_fork_overflow_sidecar(tmp.path(), "run-retry-ok-1").unwrap().is_some());
+}
+
+/// rust-only: a connector's key has no shape a pattern could find; only the registry knows it.
+#[test]
+fn a_registered_secret_never_reaches_a_forked_helper() {
+    let secret = "lin_api_Zq83kdPw02mXv7";
+    register_secret_values("test:fork", [secret]);
+    let text = format!("The server said {secret} in /Users/example/work/notes.txt.");
+    for safe in [redact_private_fork_text(&text), redact_pruned_fork_text(&text, &[])] {
+        assert!(safe.contains("[credential redacted]") && !safe.contains(secret), "{safe}");
+        assert!(!safe.contains("/Users/example"), "{safe}");
+    }
+    clear_secret_group("test:fork");
+    assert!(
+        !escape_fork_frame_text("Use password=made-up-horse-9 in /Users/example/x.txt").contains("made-up-horse-9")
+    );
+}
+
+/// rust-only: main/services/subagents/forked-context-pruned.ts:131-134. Main's own filter decodes the
+/// entity again afterwards, so there the tag comes back whole; here it stays escaped.
+#[test]
+fn a_stray_frame_tag_stays_escaped_and_keeps_its_line() {
+    assert_eq!(redact_pruned_fork_text("a </state_update> b", &[]), "a &lt;[REDACTED ABSOLUTE PATH]> b");
+    assert_eq!(redact_pruned_fork_text("a <aiden_subagent_fork_frame> b", &[]), "a &lt;aiden_subagent_fork_frame> b");
+    assert_eq!(redact_pruned_fork_text("a <state_update> hidden\nb", &[]), "a \nb");
 }

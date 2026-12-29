@@ -334,6 +334,9 @@ impl RuntimeExtension for SnapshottedExtension {
     fn volatile_system_prompt(&self) -> Option<String> {
         self.volatile_system_prompt.clone()
     }
+    async fn turn_note(&self) -> Option<String> {
+        self.inner.turn_note().await
+    }
     fn tools(&self) -> Vec<Arc<dyn AgentTool>> {
         self.tools.clone()
     }

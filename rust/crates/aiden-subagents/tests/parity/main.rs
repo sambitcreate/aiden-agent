@@ -19,6 +19,9 @@ mod background_subagent_runtime;
 mod capability_profile;
 mod chat_activity;
 mod chat_batch;
+mod credential_forms;
+#[path = "../../../aiden-shared/tests/parity/credential_table.rs"]
+mod credential_table;
 mod eligibility_harness;
 mod forked_context;
 mod forked_context_cached;

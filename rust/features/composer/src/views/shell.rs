@@ -31,8 +31,8 @@ use rune::{Align, Cx, El, Key, KeyEvent, LiveRegion, Side, TextHighlight, Tx, co
 
 use super::approvals::approvals_chip;
 use super::commands::{
-    CommandRun, SendCommand, active_commands_for, palette_key, pick_command, pick_skill, row_availabilities,
-    run_command, selected_command, slash_session, submitted_command,
+    CommandRun, active_commands_for, palette_key, pick_command, pick_skill, row_availabilities, run_command,
+    selected_command, slash_session, submitted_command,
 };
 use super::headline::new_chat_headline;
 use super::history::{
@@ -611,7 +611,7 @@ fn finish_prepared_send(
         // The save was detached (or the open chat changed) while `mark_design_comments_sent` was
         // in flight: send directly to `prepared.chat_id` without touching or clearing the open
         // composer's draft (even if the user later returned to `prepared.chat_id` and typed more).
-        let outcome = h.send_to_chat(&prepared.chat_id, submitted, prepared.mode, prepared.visualize);
+        let outcome = h.send_to_chat(&prepared.chat_id, submitted, prepared.mode, prepared.command);
         match outcome {
             Ok(()) => {
                 let current_text = if prepared.chat_id == h.snapshot().chat_id {
@@ -674,8 +674,8 @@ fn finish_prepared_send(
         state.send_error = None;
     }
     h.persist_draft("");
-    if prepared.visualize {
-        let res = h.send_with_options(submitted, prepared.mode, true);
+    if let Some(command) = prepared.command {
+        let res = h.send_with_command(submitted, prepared.mode, command);
         settle_send(h, res, tx);
     } else if let Some(result) = h.send_deferred(submitted, prepared.mode) {
         settle_send(h, result, tx);
@@ -767,11 +767,6 @@ pub(super) fn submit_with_alternate(
             }
         }
     }
-    if send_command == Some(SendCommand::Goal) {
-        // The turn reads the goal from its message (`parse_goal_command`).
-        final_text = format!("/goal {final_text}");
-    }
-    let visualize = send_command == Some(SendCommand::Visualize);
     if let Some(selected) = &selected_skill {
         let (active_ws, catalog) = active_skill_catalog(h);
         match selected_skill_status(selected, active_ws.as_deref(), Some(&catalog), SkillCatalogState::Ready) {
@@ -904,7 +899,7 @@ pub(super) fn submit_with_alternate(
         mentions,
         submitted_skill_revision,
         mode,
-        visualize,
+        command: send_command,
         peeked_chip_ids,
     };
     if let Some(tray) = tray_comments {

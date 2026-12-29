@@ -20,6 +20,7 @@ use aiden_hooks::workspace_chat::mark_workspace_chat_compacted;
 use aiden_json::{Value, json};
 use aiden_pi_ai::AbortHandle;
 use aiden_pi_ai::types::{Message, Model, Usage};
+use aiden_shared::provider_failure::provider_error_log_label;
 
 use super::summary::{CompactionInput, compact_without_memory_facts};
 use super::{
@@ -274,11 +275,14 @@ impl DaemonChats {
                 Ok(false)
             }
             Err(error) => {
-                turn.report(ended(None, false, Some(reason.failure(&error))));
-                self.log_diagnostic(&format!("auto-compaction failed for {chat_id}: {error}"));
+                // The provider's own words can repeat the key it refused, and this line goes to `serve.log`.
+                let label = provider_error_log_label(&error);
+                self.log_diagnostic(&format!("auto-compaction failed for {chat_id}: {label}"));
+                turn.report(ended(None, false, Some(reason.failure(&label))));
+                let message = format!("The conversation could not be compacted ({label}).");
                 (turn.send)(
                     "chat:status",
-                    json!({ "streamId": stream_id, "phase": "compaction_failed", "message": error }),
+                    json!({ "streamId": stream_id, "phase": "compaction_failed", "message": message }),
                 );
                 Ok(false)
             }

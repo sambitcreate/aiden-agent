@@ -31,6 +31,7 @@ use aiden_hooks::{
     hook_block_text, hook_context_text, hook_notice_lines, hook_post_tool_additions, hook_stop_continuation,
     hook_tool_payload,
 };
+use aiden_mcp::apps::ledger::mcp_app_capture_token;
 use aiden_mcp::identity::has_mcp_agent_tool_name_shape;
 use aiden_pi_ai::types::{AssistantMessage, StopReason};
 use aiden_shared::tool_approval_scope::bot_approval_rule_key;
@@ -1244,6 +1245,10 @@ impl BotRuleHandoffRecord {
     }
 }
 
+/// Told of a finished call that declared a connector app: the Bot, the call id, the result's details
+/// and the run's request ids. It must not block; an app is extra and never fails the call.
+pub type BotRuntimeToolFinishedFn = Arc<dyn Fn(&str, &str, &Value, &[Option<String>]) + Send + Sync>;
+
 /// Rich dependencies matching `BotExtensionDeps` for production and integration hosts.
 #[derive(Clone)]
 pub struct BotExtensionRuntimeConfig {
@@ -1292,6 +1297,8 @@ pub struct BotExtensionRuntimeConfig {
     pub spending: Option<BotSpendingHooks>,
     /// Hooks.
     pub hooks: Option<BotHookDeps>,
+    /// A finished call that declared a connector app, with the run's request ids (`toolFinished`).
+    pub tool_finished: Option<BotRuntimeToolFinishedFn>,
     /// After a final reply.
     pub after_reply: Option<Arc<dyn Fn(&str) + Send + Sync>>,
     /// Peer reply observation.
@@ -3225,6 +3232,7 @@ impl BotExtensionRuntimeConfig {
             image_input: None,
             spending: None,
             hooks: None,
+            tool_finished: None,
             after_reply: None,
             peer_reply: None,
             before_compact: None,
@@ -3533,6 +3541,14 @@ impl Runtime {
         let result = match outcome {
             Ok(agent_result) => {
                 let is_error = agent_result.is_error.unwrap_or(false);
+                let details = agent_result.details.as_ref().map(to_serde);
+                if !is_error
+                    && let Some(finished) = &self.config.tool_finished
+                    && let Some(details) =
+                        details.as_ref().filter(|details| mcp_app_capture_token(Some(details)).is_some())
+                {
+                    finished(&self.config.bot_id, &api.call_id, details, &api.run_request_ids());
+                }
                 let mut output: Vec<Value> =
                     agent_result.content.iter().map(|part| serde_json::to_value(part).unwrap_or(Value::Null)).collect();
                 let hook_additions = self
@@ -3545,7 +3561,6 @@ impl Runtime {
                 if let Some(hint) = hint {
                     output.push(json!({ "type": "text", "text": format!("\n\n{hint}") }));
                 }
-                let details = agent_result.details.as_ref().map(to_serde);
                 let usage = agent_result.usage.as_ref().and_then(|usage| serde_json::to_value(usage).ok());
                 Ok(ToolExecutionResult {
                     output,

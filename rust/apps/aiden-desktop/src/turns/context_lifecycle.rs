@@ -219,7 +219,7 @@ impl ContextLifecyclePorts for Ports {
         lock(&self.listeners).get(chat_id).cloned()
     }
     fn local_compiler(&self) -> LocalCompiler {
-        local_compiler(aiden_design_core::credential_redaction::sanitize_credential_text)
+        local_compiler(aiden_shared::credential_text::sanitize_credential_text)
     }
     fn clock(&self) -> Arc<dyn Clock> {
         Arc::clone(&self.deps.clock)

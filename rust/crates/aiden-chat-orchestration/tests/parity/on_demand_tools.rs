@@ -803,7 +803,7 @@ async fn a_load_answer_leaves_out_the_guide_parts_the_chat_has_already_read_and_
     assert_eq!(html.matches("do not call visualize_guide").count(), 1);
 }
 
-/// rust-only: loading or calling a drawing tool also declares preview_visual from the next step, and only when the chat has it
+/// rust-only: v0.74's `on-demand-tools.test.ts:516`, loading or calling a drawing tool also declares preview_visual from the next step, and only when the chat has it
 #[tokio::test]
 async fn loading_or_calling_a_drawing_tool_also_declares_preview_visual_from_the_next_step() {
     let mut tools = vec![FixtureTool::plain("read_file", "Read.")];

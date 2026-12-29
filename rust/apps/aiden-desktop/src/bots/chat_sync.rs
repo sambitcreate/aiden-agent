@@ -35,7 +35,7 @@ const DETAILS_EVERY_MS: i64 = 2_000;
 const CLOCK_TICK: Duration = Duration::from_millis(1_000);
 
 /// The Bot whose chat is on screen.
-pub(super) fn open_chat(app: &App) -> Option<String> {
+pub(crate) fn open_chat(app: &App) -> Option<String> {
     match parse_bots_route(&app.route().path()) {
         Some(DesktopBotsRoute::Bot { bot_id }) if app.bots_ui.chat_pane.bot_id == bot_id => Some(bot_id),
         _ => None,
