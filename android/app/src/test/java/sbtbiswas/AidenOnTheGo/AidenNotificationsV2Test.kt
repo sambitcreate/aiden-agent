@@ -1,5 +1,9 @@
 package sbtbiswas.AidenOnTheGo
 
+import android.content.ComponentName
+import android.content.ContextWrapper
+import android.content.Intent
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.runTest
@@ -10,14 +14,17 @@ import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
+import sbtbiswas.AidenOnTheGo.notifications.AidenActiveRunService
 import sbtbiswas.AidenOnTheGo.notifications.AidenLiveUpdate
 import sbtbiswas.AidenOnTheGo.notifications.AidenLiveUpdateCritical
 import sbtbiswas.AidenOnTheGo.notifications.AidenNotificationAction
 import sbtbiswas.AidenOnTheGo.notifications.AidenNotificationActionContract
 import sbtbiswas.AidenOnTheGo.notifications.AidenNotificationActionDispatcher
 import sbtbiswas.AidenOnTheGo.notifications.AidenNotificationActionParser
+import sbtbiswas.AidenOnTheGo.notifications.AidenNotificationActionResult
 import sbtbiswas.AidenOnTheGo.notifications.AidenNotificationPreferences
 import sbtbiswas.AidenOnTheGo.notifications.AidenNotificationPreferencesStore
+import sbtbiswas.AidenOnTheGo.notifications.AidenScheduledRunNotifier
 import sbtbiswas.AidenOnTheGo.notifications.AgentRunActivityStatus
 import sbtbiswas.AidenOnTheGo.notifications.aidenRedactedPublicSummary
 import java.io.File
@@ -25,6 +32,7 @@ import java.util.Collections
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 
 class AidenNotificationsV2Test {
     @get:Rule
@@ -377,6 +385,152 @@ class AidenNotificationsV2Test {
         }
         assertEquals(200, received.size)
         assertEquals(200, received.toSet().size)
+    }
+
+    @Test
+    fun dispatchSuspendAwaitsAsyncCompletionAndPropagatesEveryResult() = runBlocking {
+        val dispatcher = AidenNotificationActionDispatcher()
+        val approve = AidenNotificationAction.Approve("inst", "chat", "run", "approval")
+        assertEquals(AidenNotificationActionResult.REJECTED, dispatcher.dispatchSuspend(approve))
+
+        val completed = AtomicBoolean(false)
+        dispatcher.registerSuspendHandler {
+            delay(25)
+            completed.set(true)
+            AidenNotificationActionResult.DISPATCHED
+        }
+        assertEquals(AidenNotificationActionResult.DISPATCHED, dispatcher.dispatchSuspend(approve))
+        assertTrue(completed.get())
+
+        dispatcher.registerSuspendHandler { AidenNotificationActionResult.REJECTED }
+        assertEquals(AidenNotificationActionResult.REJECTED, dispatcher.dispatchSuspend(approve))
+
+        dispatcher.registerSuspendHandler { throw IllegalStateException("network down") }
+        assertEquals(AidenNotificationActionResult.FAILED, dispatcher.dispatchSuspend(approve))
+
+        dispatcher.registerSuspendHandler {
+            delay(25)
+            AidenNotificationActionResult.FAILED
+        }
+        assertEquals(AidenNotificationActionResult.FAILED, dispatcher.dispatchSuspend(approve))
+    }
+
+    @Test
+    fun dispatcherKeepsLegacySyncHandlersWorkingThroughBothEntryPoints() = runBlocking {
+        val dispatcher = AidenNotificationActionDispatcher()
+        val approve = AidenNotificationAction.Approve("inst", "chat", "run", "approval")
+        dispatcher.registerHandler { }
+        assertEquals(AidenNotificationActionResult.DISPATCHED, dispatcher.dispatchSuspend(approve))
+        assertTrue(dispatcher.dispatch(approve))
+
+        dispatcher.setHandler { throw IllegalStateException("boom") }
+        assertEquals(AidenNotificationActionResult.FAILED, dispatcher.dispatchSuspend(approve))
+        assertFalse(dispatcher.dispatch(approve))
+
+        dispatcher.registerSuspendHandler { AidenNotificationActionResult.DISPATCHED }
+        assertTrue(dispatcher.hasHandler())
+        dispatcher.setHandler(null)
+        assertFalse(dispatcher.hasHandler())
+        assertEquals(AidenNotificationActionResult.REJECTED, dispatcher.dispatchSuspend(approve))
+    }
+
+    // --- Scheduled and Bot routine notification policy ---
+
+    @Test
+    fun scheduledNotifierSuppressesBotRoutinesWhenTheCategoryIsOff() {
+        assertTrue(AidenScheduledRunNotifier.botRoutineNotificationsAllowed(AidenNotificationPreferences()))
+        assertFalse(
+            AidenScheduledRunNotifier.botRoutineNotificationsAllowed(
+                AidenNotificationPreferences(botRoutinesEnabled = false)
+            )
+        )
+    }
+
+    @Test
+    fun scheduledNotifierRedactsLockScreenContentWhenHideSensitiveIsOn() {
+        val sensitiveTitle = "Payroll bot"
+        val sensitiveBody = "Quarterly routine: summarize /Users/alice/secret merger memo"
+        val sensitiveValues = listOf(
+            sensitiveTitle,
+            sensitiveBody,
+            "Payroll",
+            "Quarterly routine",
+            "/Users/alice",
+            "merger"
+        )
+        val hidden = AidenScheduledRunNotifier.lockScreenNotificationSummary(
+            preferences = AidenNotificationPreferences(hideSensitiveOnLockScreen = true),
+            title = sensitiveTitle,
+            body = sensitiveBody,
+            status = AgentRunActivityStatus.COMPLETE,
+            resolve = redactionResolver()
+        )
+        assertEquals("Aiden", hidden.title)
+        assertEquals("Run finished", hidden.text)
+        for (sensitive in sensitiveValues) {
+            assertFalse(hidden.title.contains(sensitive))
+            assertFalse(hidden.text.contains(sensitive))
+        }
+
+        val handoff = AidenScheduledRunNotifier.lockScreenNotificationSummary(
+            preferences = AidenNotificationPreferences(hideSensitiveOnLockScreen = true),
+            title = sensitiveTitle,
+            body = sensitiveBody,
+            status = AgentRunActivityStatus.WAITING_FOR_ANSWER,
+            resolve = redactionResolver()
+        )
+        assertEquals("Aiden", handoff.title)
+        assertEquals("Needs your attention", handoff.text)
+        for (sensitive in sensitiveValues) {
+            assertFalse(handoff.title.contains(sensitive))
+            assertFalse(handoff.text.contains(sensitive))
+        }
+
+        val visible = AidenScheduledRunNotifier.lockScreenNotificationSummary(
+            preferences = AidenNotificationPreferences(hideSensitiveOnLockScreen = false),
+            title = sensitiveTitle,
+            body = sensitiveBody,
+            status = AgentRunActivityStatus.COMPLETE,
+            resolve = redactionResolver()
+        )
+        assertEquals(sensitiveTitle, visible.title)
+        assertEquals(sensitiveBody, visible.text)
+    }
+
+    // --- Foreground run service ---
+
+    private class RecordingServiceContext : ContextWrapper(null) {
+        val started = mutableListOf<Intent>()
+        val stopped = mutableListOf<Intent>()
+
+        override fun startService(service: Intent): ComponentName? {
+            started += service
+            return null
+        }
+
+        override fun stopService(service: Intent): Boolean {
+            stopped += service
+            return true
+        }
+    }
+
+    @Test
+    fun activeRunServiceOverridesTheForegroundServiceTimeoutCallback() {
+        val method = AidenActiveRunService::class.java.getDeclaredMethod(
+            "onTimeout",
+            Int::class.javaPrimitiveType,
+            Int::class.javaPrimitiveType
+        )
+        assertEquals(Void.TYPE, method.returnType)
+        assertEquals(AidenActiveRunService::class.java, method.declaringClass)
+    }
+
+    @Test
+    fun activeRunServiceStopStopsTheServiceWithoutStartingIt() {
+        val context = RecordingServiceContext()
+        AidenActiveRunService.stop(context)
+        assertEquals(1, context.stopped.size)
+        assertTrue(context.started.isEmpty())
     }
 
     // --- LiveUpdate progress and critical text ---

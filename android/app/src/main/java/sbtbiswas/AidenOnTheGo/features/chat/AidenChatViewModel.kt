@@ -908,7 +908,13 @@ class AidenChatViewModel(
                 _pendingApproval,
                 _pendingQuestion
             ) { state, text, timeline, approval, question ->
-                LiveNotificationInput(state, text, timeline, approval != null, question != null)
+                LiveNotificationInput(
+                    state = state,
+                    responseText = text,
+                    timeline = timeline,
+                    pendingApprovalId = approval?.id,
+                    pendingQuestionId = question?.id
+                )
             }.throttleLatest(LIVE_NOTIFICATION_PERIOD_MILLIS) { input ->
                 val state = input.state
                 state == null || state.isTerminal || state == AidenStreamState.WAITING_FOR_APPROVAL
@@ -1382,8 +1388,8 @@ class AidenChatViewModel(
         val state: AidenStreamState?,
         val responseText: String,
         val timeline: AidenGenerationTimeline?,
-        val hasPendingApproval: Boolean,
-        val hasPendingQuestion: Boolean
+        val pendingApprovalId: String?,
+        val pendingQuestionId: String?
     )
 
     private fun publishLiveNotification(input: LiveNotificationInput) {
@@ -1393,8 +1399,8 @@ class AidenChatViewModel(
         val activeStep = input.timeline?.steps?.lastOrNull { it.isActive }
         val status = when {
             state == AidenStreamState.WAITING_FOR_APPROVAL -> AgentRunBlockingStatus.status(
-                hasPendingApproval = input.hasPendingApproval,
-                hasPendingQuestion = input.hasPendingQuestion
+                hasPendingApproval = input.pendingApprovalId != null,
+                hasPendingQuestion = input.pendingQuestionId != null
             )
             state == AidenStreamState.DONE -> AgentRunActivityStatus.COMPLETE
             state == AidenStreamState.ERROR || state == AidenStreamState.INTERRUPTED -> AgentRunActivityStatus.FAILED
@@ -1426,7 +1432,10 @@ class AidenChatViewModel(
             sessionTitle = _chat.value?.title.orEmpty(),
             status = status,
             currentActivity = activity,
-            responseExcerpt = responseText
+            responseExcerpt = responseText,
+            runId = activeStreamId ?: foreignRunId,
+            approvalId = input.pendingApprovalId,
+            questionId = input.pendingQuestionId
         )
     }
 

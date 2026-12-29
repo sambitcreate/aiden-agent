@@ -395,13 +395,17 @@ class AidenRemoteLiveNotificationManager(
                         R.mipmap.ic_launcher,
                         context.getString(R.string.notification_v2_action_approve),
                         approvePendingIntent
-                    ).build()
+                    )
+                        .setAuthenticationRequired(true)
+                        .build()
                 ).addAction(
                     NotificationCompat.Action.Builder(
                         R.mipmap.ic_launcher,
                         context.getString(R.string.notification_v2_action_deny),
                         denyPendingIntent
-                    ).build()
+                    )
+                        .setAuthenticationRequired(true)
+                        .build()
                 )
             }
             AgentRunActivityStatus.WAITING_FOR_ANSWER -> {
@@ -436,6 +440,7 @@ class AidenRemoteLiveNotificationManager(
                     .addRemoteInput(remoteInput)
                     .setAllowGeneratedReplies(false)
                     .setShowsUserInterface(false)
+                    .setAuthenticationRequired(true)
                     .build()
                 builder.addAction(replyAction)
             }

@@ -10,6 +10,7 @@ import android.os.Build
 import android.os.IBinder
 import androidx.annotation.RequiresApi
 import androidx.core.content.ContextCompat
+import sbtbiswas.AidenOnTheGo.AidenOnTheGoApp
 
 /**
  * Foreground service that keeps the calm ongoing run notification alive while
@@ -17,7 +18,10 @@ import androidx.core.content.ContextCompat
  * without foreground privileges is declined silently instead of crashing.
  */
 class AidenActiveRunService : Service() {
-    private val liveNotificationManager by lazy { AidenRemoteLiveNotificationManager(applicationContext) }
+    private val liveNotificationManager by lazy {
+        (applicationContext as? AidenOnTheGoApp)?.container?.liveNotificationManager
+            ?: AidenRemoteLiveNotificationManager(applicationContext)
+    }
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -49,6 +53,10 @@ class AidenActiveRunService : Service() {
             return START_NOT_STICKY
         }
         return START_NOT_STICKY
+    }
+
+    override fun onTimeout(startId: Int, fgsType: Int) {
+        stopForegroundAndSelf()
     }
 
     override fun onDestroy() {
@@ -132,21 +140,10 @@ class AidenActiveRunService : Service() {
         }
 
         fun stop(context: Context) {
-            val intent = Intent(context, AidenActiveRunService::class.java).apply { action = ACTION_STOP }
-            val started = try {
-                context.startService(intent)
-                true
-            } catch (_: IllegalStateException) {
-                false
-            } catch (_: SecurityException) {
-                false
-            }
-            if (!started) {
-                try {
-                    context.stopService(Intent(context, AidenActiveRunService::class.java))
-                } catch (_: RuntimeException) {
-                    // A stop refused by the platform must not crash the caller.
-                }
+            try {
+                context.stopService(Intent(context, AidenActiveRunService::class.java))
+            } catch (_: RuntimeException) {
+                // A stop refused by the platform must not crash the caller.
             }
         }
 
