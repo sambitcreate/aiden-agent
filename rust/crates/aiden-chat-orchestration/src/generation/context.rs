@@ -17,7 +17,7 @@ use aiden_compaction::engine::{
 };
 use aiden_json::{Object, Value};
 use aiden_pi_ai::transcript::{current_system_message, current_tools, system_message_text};
-use aiden_pi_ai::{CacheRetention, Content, Message, MessageContent, Model, SystemMessage, Tool, UserMessage};
+use aiden_pi_ai::{Content, Message, MessageContent, Model, SystemMessage, Tool, UserMessage};
 use aiden_shared::js::locale_compare;
 use indexmap::IndexMap;
 use serde::{Deserialize, Serialize};
@@ -203,6 +203,9 @@ pub struct ChatContextPressure {
     pub percent_of_usable_input: f64,
     /// Whether compaction triggers before the next request.
     pub should_compact: bool,
+    /// Whether the projected history already includes a compaction summary; absent when not.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub compacted: Option<bool>,
     /// Estimated message tokens.
     pub message_tokens: f64,
     /// Estimated static tokens.
@@ -374,6 +377,8 @@ pub struct NextContextUsageProjection {
     pub compressible_history_messages: usize,
     /// Whether compaction should run.
     pub should_compact: bool,
+    /// Whether the projected history includes a compaction summary.
+    pub compacted: bool,
 }
 
 fn tool_chars(tool: &ContextTool) -> usize {
@@ -1094,6 +1099,7 @@ pub fn project_next_context_usage(
         usage_anchor_index: anchor_index,
         compressible_history_messages,
         should_compact: should_compact(context_tokens, limits.context_window, &settings),
+        compacted: projected.iter().any(|message| matches!(message, AgentMessage::CompactionSummary(_))),
     }
 }
 
@@ -1124,6 +1130,7 @@ pub fn chat_context_pressure_from_projection(
         percent_of_window,
         percent_of_usable_input,
         should_compact: projection.should_compact,
+        compacted: projection.compacted.then_some(true),
         message_tokens: projection.message_tokens,
         static_tokens: projection.static_tokens,
         provider_usage_tokens: anchored.then_some(projection.provider_usage_tokens),
@@ -1147,62 +1154,7 @@ pub fn project_chat_context_pressure(
 
 pub use aiden_pi_ai::prompt_cache_lifetimes::{PromptCacheConfig, PromptCacheModel, prompt_cache_ttl_ms};
 
-/// A cache-warming request that read or wrote the cache without a transcript entry.
-#[derive(Debug, Clone, PartialEq)]
-pub struct PromptCacheRefresh {
-    /// Provider id.
-    pub provider: String,
-    /// Model id.
-    pub model: String,
-    /// Request start epoch ms.
-    pub request_started_at: f64,
-}
-
-/// The retention the chat's latest request from this provider and model asked for.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct PromptCacheRetentionRecord {
-    /// Provider id.
-    pub provider: String,
-    /// Model id.
-    pub model: String,
-    /// Requested retention.
-    pub retention: CacheRetention,
-}
-
-/// `promptCacheWindow(model, messages, refresh, retention)`.
-pub fn prompt_cache_window(
-    model: &PromptCacheModel,
-    messages: &[AgentMessage],
-    refresh: Option<&PromptCacheRefresh>,
-    retention: Option<&PromptCacheRetentionRecord>,
-) -> Option<PromptCacheWindow> {
-    let kept = match retention {
-        Some(r) if r.provider == model.provider && r.model == model.id => r.retention,
-        _ => CacheRetention::Short,
-    };
-    let ttl_ms = prompt_cache_ttl_ms(model, kept);
-    if ttl_ms == 0.0 {
-        return None;
-    }
-    for message in messages.iter().rev() {
-        let AgentMessage::Assistant(assistant) = message else { continue };
-        if assistant.provider != model.provider || assistant.model != model.id {
-            return None;
-        }
-        if assistant.usage.cache_read + assistant.usage.cache_write > 0.0 && assistant.timestamp.is_finite() {
-            let refreshed = refresh.is_some_and(|r| {
-                r.provider == model.provider && r.model == model.id && r.request_started_at > assistant.timestamp
-            });
-            let last_request_at = if refreshed {
-                refresh.map_or(assistant.timestamp, |r| r.request_started_at)
-            } else {
-                assistant.timestamp
-            };
-            return Some(PromptCacheWindow { ttl_ms, last_request_at });
-        }
-    }
-    None
-}
+pub use super::prompt_cache_window::{PromptCacheRefresh, PromptCacheRetentionRecord, prompt_cache_window};
 
 fn find_anchor_index(messages: &[AgentMessage], anchor: Option<&AgentMessage>) -> Option<usize> {
     let anchor = anchor?;

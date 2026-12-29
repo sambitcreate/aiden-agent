@@ -31,6 +31,7 @@ fn pressure() -> ChatContextPressure {
         percent_of_window: 29.98,
         percent_of_usable_input: 31.0,
         should_compact: false,
+        compacted: None,
         message_tokens: 273_400.0,
         static_tokens: 26_400.0,
         provider_usage_tokens: None,
@@ -143,6 +144,7 @@ fn anchored_pressure() -> ChatContextPressure {
         percent_of_window: (50_020.0 / 128_000.0) * 100.0,
         percent_of_usable_input: (50_020.0 / 96_000.0) * 100.0,
         should_compact: false,
+        compacted: None,
         message_tokens: 20.0,
         static_tokens: 10.0,
         provider_usage_tokens: Some(50_000.0),
@@ -608,4 +610,37 @@ fn prompt_cache_timer_pauses_its_1s_interval_when_inactive_or_hidden_and_refresh
 
     timer.unmount();
     assert!(!timer.interval_running);
+}
+
+/// rust-only: v0.75.0: ContextBreakdown shows a new-chat hint when compacted while preserving
+/// higher-priority warnings
+#[test]
+fn the_note_hints_at_a_new_chat_when_compacted_after_every_warning() {
+    const HINT: &str = "For a new task, start a new chat so Aiden starts clean instead of from a summary.";
+    let note = |f: fn(&mut ChatContextPressure), compacting: bool| {
+        let mut pressure = with(f);
+        pressure.compacted = Some(true);
+        note_text(&render_breakdown(pressure, compacting, ContextBreakdownLayout::Card, None))
+    };
+    assert!(note(|_| {}, false).starts_with(&format!("Context compacted. {HINT}")));
+    let approaching = note(|p| p.percent_of_usable_input = 85.0, false);
+    assert!(approaching.starts_with(&format!("Approaching the limit. 43 earlier messages can be compacted. {HINT}")));
+    let nothing_left = note(
+        |p| {
+            p.percent_of_usable_input = 85.0;
+            p.compressible_history_messages = 0.0;
+        },
+        false,
+    );
+    assert!(nothing_left.starts_with(&format!("Approaching the limit. {HINT}")), "{nothing_left}");
+    let pending = note(
+        |p| {
+            p.should_compact = true;
+            p.percent_of_usable_input = 101.0;
+        },
+        false,
+    );
+    assert!(pending.starts_with("Aiden will compact context before the next request."));
+    assert!(note(|p| p.static_tokens = 999_000.0, false).contains("context window is too small"));
+    assert!(note(|_| {}, true).starts_with("Compacting context…"));
 }
