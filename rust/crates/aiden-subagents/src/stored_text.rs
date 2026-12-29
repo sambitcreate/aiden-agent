@@ -13,7 +13,7 @@
 
 use serde_json::Value;
 
-use crate::main_filter::{
+use crate::masking::main_filter::{
     CONTROL_SPLIT_REDACTION, ENCODED_TEXT_REDACTION, MARKDOWN_CONTENT_REDACTION, Shown, Surface, shown_by_main,
 };
 use crate::run_store_v2::{

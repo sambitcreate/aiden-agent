@@ -1,6 +1,6 @@
 // What main's filters for the text of helpers (sanitizeSubagentText, sanitizeSubagentSnapshotText) return for
 // generated texts: a name, a layout and a value, and random joins of them with Markdown, code fences, quotes and
-// nested JSON. rust/crates/aiden-subagents/src/main_filter.rs has to return the same, and no filter of the Rust app
+// nested JSON. rust/crates/aiden-subagents/src/masking/main_filter.rs has to return the same, and no filter of the Rust app
 // may show a value that main hides. All credentials are invented.
 //
 // Read-only over the other checkout; writes rust/parity/fixtures/foundation/helper-floor.json.

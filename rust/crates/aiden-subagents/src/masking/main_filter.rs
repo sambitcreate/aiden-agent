@@ -16,8 +16,10 @@ use base64::alphabet;
 use base64::engine::{GeneralPurpose, GeneralPurposeConfig};
 use regex::{Captures, Regex};
 
-use crate::main_floor::path_of_report;
 use crate::markdown_text::{self, Rendered};
+use crate::masking::main_floor::path_of_report;
+use crate::masking::unchanged_texts::{Rules, filter_once};
+use crate::masking::value_ends::{ValueEnds, indented_value_end};
 use crate::safe_text::{
     base64_token_containing, confusable_to_ascii, decode_base32_utf8, decode_hex_utf8, decode_html_entities,
     decode_javascript_escape_layer, decode_percent_layers, is_non_line_control, next_char,
@@ -26,8 +28,6 @@ use crate::safe_text::{
     strip_internal_security_markup, ts_block_name_has_secret_hint, ts_is_recovery_phrase,
     ts_two_word_secret_name_start, wrapped_encoding_compacts,
 };
-use crate::unchanged_texts::{Rules, filter_once};
-use crate::value_ends::{ValueEnds, indented_value_end};
 
 /// `ENCODED_TEXT_REDACTION` and `UNSETTLED_TEXT_REDACTION`, `CONTROL_SPLIT_REDACTION`, `MARKDOWN_CONTENT_REDACTION`.
 pub(crate) const ENCODED_TEXT_REDACTION: &str = "[REDACTED ENCODED TEXT]";

@@ -9,7 +9,7 @@ use std::sync::{LazyLock, Mutex, PoisonError};
 
 use sha2::{Digest as _, Sha256};
 
-use crate::main_filter::Surface;
+use crate::masking::main_filter::Surface;
 
 /// Shorter texts are read as fast as they are looked up.
 const MIN_BYTES: usize = 256;

@@ -3,10 +3,10 @@
 //! Main replaces the whole text when one part of it is unsafe. This app keeps the sentences of such a text that
 //! cannot hold a value, so that one line does not hide a report (`.orch/ELECTRON-DEFECTS.md`).
 
-use crate::main_filter::{ENCODED_TEXT_REDACTION, PATH_MASK, Shown, Surface, normalized, shown_by_main};
+use crate::masking::main_filter::{ENCODED_TEXT_REDACTION, PATH_MASK, Shown, Surface, normalized, shown_by_main};
+use crate::masking::shown_by_both::{shown_by_both, words};
+use crate::masking::unchanged_texts::{Rules, filter_once};
 use crate::safe_text::{ts_is_recovery_phrase, without_ansi};
-use crate::shown_by_both::{shown_by_both, words};
-use crate::unchanged_texts::{Rules, filter_once};
 
 /// How often the rules may change what they made of the text themselves.
 const MAX_ROUNDS: usize = 5;

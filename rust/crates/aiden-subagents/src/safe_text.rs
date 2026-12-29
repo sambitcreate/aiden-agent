@@ -17,10 +17,12 @@ use icu_normalizer::ComposingNormalizerBorrowed;
 use regex::Regex;
 
 use crate::below_escapes::hide_below_escapes;
-use crate::main_filter::{CONTROL_SPLIT_REDACTION, ENCODED_TEXT_REDACTION, MARKDOWN_CONTENT_REDACTION, Surface};
-use crate::main_floor::above_main;
-use crate::unsafe_lines::{clean_without_control_splits, hide_unsafe_lines};
-use crate::value_ends::ValueEnds;
+use crate::masking::main_filter::{
+    CONTROL_SPLIT_REDACTION, ENCODED_TEXT_REDACTION, MARKDOWN_CONTENT_REDACTION, Surface,
+};
+use crate::masking::main_floor::above_main;
+use crate::masking::unsafe_lines::{clean_without_control_splits, hide_unsafe_lines};
+use crate::masking::value_ends::ValueEnds;
 
 static ANSI_ESCAPE_RE: LazyLock<Option<Regex>> =
     LazyLock::new(|| Regex::new(r"\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\)|[()][0-2A-Z])").ok());
@@ -609,7 +611,7 @@ fn without_value_behind_mask(line: String) -> String {
     });
     let Some(re) = BEHIND_MASK_RE.as_ref().filter(|_| line.contains("[REDACTED")) else { return line };
     re.replace_all(&line, |found: &regex::Captures<'_>| {
-        let value = if crate::main_floor::is_opaque(&found[2]) { "[REDACTED]" } else { &found[2] };
+        let value = if crate::masking::main_floor::is_opaque(&found[2]) { "[REDACTED]" } else { &found[2] };
         format!("{}{value}", &found[1])
     })
     .into_owned()
