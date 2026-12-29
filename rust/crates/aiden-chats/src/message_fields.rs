@@ -14,10 +14,13 @@ use aiden_generation_core::recaps::InstalledRecaps;
 use aiden_generation_core::timeline::parse_generation_timeline_value;
 use aiden_json::{JsString, Object, Value};
 use aiden_shared::assistant_turn_stats::parse_assistant_turn_stats_v1;
-use aiden_shared::attachment_contract::{MAX_ATTACHMENTS_PER_MESSAGE, MAX_INLINE_IMAGE_BYTES};
+use aiden_shared::attachment_contract::{
+    MAX_ATTACHMENTS_PER_MESSAGE, MAX_INLINE_IMAGE_BYTES, MAX_INLINE_PDF_BYTES, is_canonical_document_mime_type,
+};
 use aiden_shared::js::{is_safe_integer, slice_to, trim};
 use aiden_shared::provider_failure::parse_provider_failure_v1;
 use aiden_shared::skill_provenance::parse_skill_provenance_v1;
+use aiden_shared::turn_checkpoints::parse_turn_checkpoint_summary_v1;
 
 use crate::images::is_image_sha256;
 
@@ -33,8 +36,10 @@ const MAX_LEGACY_TEXT_CHARS: usize = MAX_TEXT_CHARS + 14;
 /// `Math.ceil(MAX_IMAGE_BYTES / 3) * 4`.
 const MAX_IMAGE_BASE64_CHARS: u64 = MAX_IMAGE_BYTES.div_ceil(3) * 4;
 /// `MAX_ATTACHMENTS_PER_MESSAGE * MAX_IMAGE_BYTES`.
-const MAX_LEGACY_ATTACHMENT_INLINE_BYTES: u64 = MAX_ATTACHMENTS_PER_MESSAGE as u64 * MAX_IMAGE_BYTES;
+pub(crate) const MAX_LEGACY_ATTACHMENT_INLINE_BYTES: u64 = MAX_ATTACHMENTS_PER_MESSAGE as u64 * MAX_IMAGE_BYTES;
 const MAX_IMAGE_SIDE: f64 = 65_535.0;
+/// `Math.ceil(MAX_PDF_BYTES / 3) * 4`.
+const MAX_PDF_BASE64_CHARS: u64 = MAX_INLINE_PDF_BYTES.div_ceil(3) * 4;
 
 fn js_len(s: &str) -> usize {
     s.encode_utf16().count()
@@ -178,21 +183,61 @@ fn parse_stored_attachment(value: &Value) -> Option<Object> {
             }
             Some(out)
         }
+        Some("document") => {
+            out.insert("kind", "document".into());
+            out.insert("size", size.into());
+            let stored = stored_image_reference(attachment, size);
+            if !is_canonical_document_mime_type(&mime_type) || size > MAX_INLINE_PDF_BYTES as f64 {
+                return None;
+            }
+            match attachment.get("data") {
+                None => {
+                    stored.as_ref()?;
+                }
+                Some(data) => {
+                    let data = data.as_str().filter(|data| data.len() as u64 <= MAX_PDF_BASE64_CHARS)?;
+                    if base64_decoded_bytes(data)? as f64 != size {
+                        return None;
+                    }
+                    out.insert("data", data.into());
+                }
+            }
+            if let Some(sha256) = stored.as_ref().and_then(|stored| stored.get("sha256")) {
+                out.insert("sha256", sha256.clone());
+            }
+            Some(out)
+        }
         _ => None,
     }
 }
 
+/// Whether this build cannot read an attachment because a newer Aiden wrote it: a kind it does
+/// not know, or a document that is not a PDF of the size it knows. It is kept in the chat file
+/// ([`crate::unknown_parts`]), shown nowhere, and takes none of its neighbours with it.
+pub(crate) fn is_unknown_attachment(value: &Value) -> bool {
+    match value.get("kind").and_then(Value::as_str) {
+        Some("image" | "text") | None => false,
+        Some("document") => parse_stored_attachment(value).is_none(),
+        Some(_) => true,
+    }
+}
+
 /// `safeStoredAttachments`: the parsed list, or `None` when the value is absent or any part of
-/// it is invalid (TS drops the whole list rather than one entry).
+/// it is invalid (TS drops the whole list rather than one entry). An attachment from a newer
+/// Aiden ([`is_unknown_attachment`]) is passed over.
 pub fn safe_stored_attachments(value: Option<&Value>) -> Option<Vec<Value>> {
-    let list = value?.as_array()?;
+    let all = value?.as_array()?;
+    let list: Vec<&Value> = all.iter().filter(|attachment| !is_unknown_attachment(attachment)).collect();
+    if list.is_empty() && !all.is_empty() {
+        return None;
+    }
     if list.len() > MAX_ATTACHMENTS_PER_MESSAGE {
         return None;
     }
     let limit = MAX_LEGACY_ATTACHMENT_INLINE_BYTES as f64;
     let mut declared = 0.0;
-    for record in list.iter().filter_map(Value::as_object) {
-        if record.get("kind").and_then(Value::as_str) != Some("image") {
+    for record in list.iter().filter_map(|attachment| attachment.as_object()) {
+        if !matches!(record.get("kind").and_then(Value::as_str), Some("image" | "document")) {
             continue;
         }
         let Some(size) = record.get("size").and_then(Value::as_f64).filter(|n| is_safe_integer(*n)) else {
@@ -208,7 +253,7 @@ pub fn safe_stored_attachments(value: Option<&Value>) -> Option<Vec<Value>> {
     for value in list {
         let attachment = parse_stored_attachment(value)?;
         inline += match attachment.get("kind").and_then(Value::as_str) {
-            Some("image") => attachment.get("size").and_then(Value::as_f64).unwrap_or(0.0),
+            Some("image" | "document") => attachment.get("size").and_then(Value::as_f64).unwrap_or(0.0),
             _ => attachment.get("text").and_then(Value::as_str).map_or(0, str::len) as f64,
         };
         if inline > limit {
@@ -410,6 +455,9 @@ pub fn insert_stored_message_fields(full: &mut Object, source: &Object) {
         }
         if let Some(stats) = source.get("turnStats").and_then(parse_assistant_turn_stats_v1) {
             full.insert("turnStats", stats.to_value());
+        }
+        if let Some(checkpoint) = source.get("turnCheckpoint").and_then(parse_turn_checkpoint_summary_v1) {
+            full.insert("turnCheckpoint", checkpoint);
         }
         if let Some(subagents) = parse_subagent_message_reference_v1(source.get("subagents")) {
             full.insert("subagents", subagents);
@@ -614,6 +662,9 @@ pub fn rebuild_stored_message(source: &Object, provider_failure: Option<Value>) 
         }
         if let Some(stats) = source.get("turnStats").and_then(parse_assistant_turn_stats_v1) {
             out.insert("turnStats", stats.to_value());
+        }
+        if let Some(checkpoint) = source.get("turnCheckpoint").and_then(parse_turn_checkpoint_summary_v1) {
+            out.insert("turnCheckpoint", checkpoint);
         }
         if let Some(subagents) = source.get("subagents").filter(|v| !v.is_null()) {
             out.insert("subagents", subagents.clone());

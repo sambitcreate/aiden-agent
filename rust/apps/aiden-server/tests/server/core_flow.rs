@@ -14,16 +14,16 @@ use crate::support::{Served, WORKSPACE_ID, shape, text};
 
 const API: &str = "/api/aiden/v1";
 
-fn ok(response: &Response, status: u16, label: &str) -> Value {
+pub fn ok(response: &Response, status: u16, label: &str) -> Value {
     assert_eq!(response.status, status, "{label}: {}", String::from_utf8_lossy(&response.decoded()));
     response.json()
 }
 
-async fn post(client: &Client, path: &str, credential: &str, key: &str, body: &Value) -> Response {
+pub async fn post(client: &Client, path: &str, credential: &str, key: &str, body: &Value) -> Response {
     client.post(&format!("{API}{path}"), credential, key, body).await
 }
 
-async fn get(client: &Client, path: &str, credential: &str) -> Response {
+pub async fn get(client: &Client, path: &str, credential: &str) -> Response {
     client.get(&format!("{API}{path}"), credential, &[]).await
 }
 
@@ -43,7 +43,7 @@ async fn wait_for_state(client: &Client, credential: &str, stream: &str, states:
 }
 
 /// The SSE events of a stream until its terminal event.
-async fn events_until_end(client: &Client, credential: &str, stream: &str) -> Vec<Value> {
+pub async fn events_until_end(client: &Client, credential: &str, stream: &str) -> Vec<Value> {
     let terminal = |text: &str| {
         ["\"type\":\"done\"", "\"type\":\"error\"", "\"type\":\"cancelled\""].iter().any(|t| text.contains(t))
     };
@@ -56,7 +56,7 @@ async fn events_until_end(client: &Client, credential: &str, stream: &str) -> Ve
         .collect()
 }
 
-fn messages(chat: &Value) -> Vec<Value> {
+pub fn messages(chat: &Value) -> Vec<Value> {
     chat.get("messages").and_then(Value::as_array).cloned().unwrap_or_default()
 }
 
@@ -319,8 +319,21 @@ async fn serving_the_core_loop_writes_only_what_the_server_allowlist_permits() {
 
 /// `POST /chats/{chat}/fork` after the seeded assistant reply.
 async fn fork_request(client: &Client, credential: &str, chat: &str, revision: &str, key: &str) -> Response {
+    let cut = json!({"messageId": "message-seed-assistant", "position": "after"});
+    fork_at(client, credential, chat, revision, key, &cut).await
+}
+
+/// `POST /chats/{chat}/fork` at `cut`.
+pub async fn fork_at(
+    client: &Client,
+    credential: &str,
+    chat: &str,
+    revision: &str,
+    key: &str,
+    cut: &Value,
+) -> Response {
     let auth = format!("Bearer {credential}");
-    let body = aiden_json::to_string(&json!({"messageId": "message-seed-assistant", "position": "after"}));
+    let body = aiden_json::to_string(cut);
     client
         .send(
             "POST",

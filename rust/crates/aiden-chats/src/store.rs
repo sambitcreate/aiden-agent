@@ -45,22 +45,23 @@ use aiden_shared::google_provider::migrate_legacy_pi_provider_id;
 use aiden_shared::js::{is_safe_integer, trim};
 use aiden_shared::provider_failure::{parse_provider_failure_v1, provider_failure_from_legacy_pi_message};
 use aiden_shared::skill_provenance::parse_skill_provenance_v1;
-use base64::Engine;
-use base64::engine::general_purpose::STANDARD;
 
 use crate::contracts::{
     DEFAULT_CHAT_TITLE, FORK_SUMMARY_HOLD_MESSAGE, chat_surface, derive_chat_title_seed, fork_summary_holds_send,
     is_default_chat_title, parse_chat_fork_lineage_v1, parse_chat_owner_v1, parse_chat_started_by_v1,
 };
 use crate::images::{ChatImageStore, ImageStoreError};
-use crate::message_fields::{insert_stored_message_fields, node_base64_decode, safe_stored_attachments};
+use crate::message_fields::{insert_stored_message_fields, safe_stored_attachments};
 use crate::summary_revision::{chat_summary_revision, is_chat_summary_revision, new_chat_summary_revision};
+use crate::unknown_parts::UnknownParts;
 
 mod app_panels;
+mod attachment_files;
 mod file_stamp;
 mod index_coalescer;
 mod shared_reads;
 mod titles;
+use attachment_files::has_stored_file;
 pub use file_stamp::FileStamp;
 pub use titles::{TakeBackOptions, next_fork_title};
 
@@ -460,7 +461,7 @@ impl CopyBudget {
             self.charge(attachment.get("id").and_then(Value::as_str))?;
             self.charge(attachment.get("name").and_then(Value::as_str))?;
             self.charge(attachment.get("mimeType").and_then(Value::as_str))?;
-            let payload = if attachment.get("kind").and_then(Value::as_str) == Some("image") {
+            let payload = if has_stored_file(attachment) {
                 attachment.get("data").or_else(|| attachment.get("sha256"))
             } else {
                 attachment.get("text")
@@ -516,6 +517,9 @@ struct Inner {
     active_shared: usize,
     kept: shared_reads::KeptChats,
     titles: titles::TitleOrigins,
+    /// What a newer Aiden wrote into the chats now being worked on, read with the chat and written
+    /// back with it ([`UnknownParts`]). An entry goes when its chat's operation ends.
+    unknown_parts: HashMap<String, Arc<UnknownParts>>,
     coalesce: index_coalescer::CoalesceState,
 }
 
@@ -1386,6 +1390,10 @@ impl ChatStore {
                 }
             }
         }
+        match UnknownParts::of(messages_of(&chat)) {
+            Some(parts) => inner.unknown_parts.insert(id.to_owned(), Arc::new(parts)),
+            None => inner.unknown_parts.remove(id),
+        };
         let mut privacy = false;
         if let Some(messages) = chat.get_mut("messages").and_then(Value::as_array_mut) {
             for message in messages.iter_mut() {
@@ -1404,102 +1412,6 @@ impl ChatStore {
         Ok(Some(chat))
     }
 
-    /// `withStoredImages`: image bytes go to the image store before the chat that names them.
-    fn with_stored_images(&self, chat: &Object) -> Result<Option<Vec<Value>>> {
-        let messages = messages_of(chat);
-        let has_image = |m: &Value| {
-            m.get("attachments")
-                .and_then(Value::as_array)
-                .is_some_and(|a| a.iter().any(|x| x.get("kind").and_then(Value::as_str) == Some("image")))
-        };
-        if !messages.iter().any(has_image) {
-            return Ok(None);
-        }
-        let mut out = Vec::with_capacity(messages.len());
-        for message in messages {
-            if !has_image(message) {
-                out.push(message.clone());
-                continue;
-            }
-            let mut next = message.clone();
-            if let Some(attachments) =
-                next.as_object_mut().and_then(|m| m.get_mut("attachments")).and_then(Value::as_array_mut)
-            {
-                for attachment in attachments.iter_mut() {
-                    let Some(a) = attachment.as_object_mut() else { continue };
-                    if as_str(a, "kind") != Some("image") {
-                        continue;
-                    }
-                    if let Some(data) = as_str(a, "data") {
-                        // A new message's data is canonical (checked by `safe_stored_attachments`);
-                        // a legacy inline image on disk decodes as Node's `Buffer.from` does.
-                        let bytes = match STANDARD.decode(data) {
-                            Ok(bytes) => bytes,
-                            Err(_) => node_base64_decode(data),
-                        };
-                        let sha256 = self.images.put(&bytes)?;
-                        let size = as_str(a, "mimeType")
-                            .and_then(|mime| crate::image_dimensions::image_pixel_size(mime, data));
-                        a.remove("data");
-                        a.remove("url");
-                        a.insert("sha256", sha256.clone().into());
-                        // `imagePixelSize`: stored once so every reader draws the same box.
-                        if let Some((width, height)) = size {
-                            a.insert("width", f64::from(width).into());
-                            a.insert("height", f64::from(height).into());
-                        }
-                        self.sweeper.note_reference(&sha256);
-                    } else {
-                        a.remove("url");
-                        if let Some(sha256) = as_str(a, "sha256") {
-                            self.sweeper.note_reference(sha256);
-                        }
-                    }
-                }
-            }
-            out.push(next);
-        }
-        Ok(Some(out))
-    }
-
-    /// Fill the bytes of every stored image back in, in place (`withImageData`).
-    fn with_image_data(&self, inner: &mut Inner, messages: &mut [Value]) {
-        for message in messages.iter_mut() {
-            let message_id = message.get("id").and_then(Value::as_str).map(str::to_owned);
-            let Some(attachments) =
-                message.as_object_mut().and_then(|m| m.get_mut("attachments")).and_then(Value::as_array_mut)
-            else {
-                continue;
-            };
-            for attachment in attachments.iter_mut() {
-                let Some(a) = attachment.as_object_mut() else { continue };
-                if as_str(a, "kind") != Some("image") || a.contains_key("data") {
-                    continue;
-                }
-                let Some(sha256) = as_str(a, "sha256").map(str::to_owned) else { continue };
-                let size = a.get("size").and_then(Value::as_f64).filter(|n| *n >= 0.0).map(|n| n as u64);
-                let bytes = size.and_then(|size| self.images.read(&sha256, size).ok().flatten());
-                let Some(bytes) = bytes else {
-                    if inner.reported_missing_images.insert(sha256)
-                        && let Some(signal) = &self.on_image_unavailable
-                    {
-                        signal();
-                    }
-                    continue;
-                };
-                if let (Some(message_id), Some(attachment_id)) =
-                    (message_id.as_deref(), a.get("id").and_then(Value::as_str))
-                {
-                    inner.stored_image_refs.insert((message_id.to_owned(), attachment_id.to_owned()), sha256.clone());
-                }
-                a.insert("data", STANDARD.encode(bytes).into());
-                for key in ["sha256", "width", "height"] {
-                    a.remove(key);
-                }
-            }
-        }
-    }
-
     fn write_chat<S: Scope + ?Sized>(
         &self,
         scope: &mut S,
@@ -1509,18 +1421,21 @@ impl ChatStore {
         let target = self.chat_path(as_str(chat, "id").unwrap_or_default())?;
         let id = as_str(chat, "id").unwrap_or_default().to_owned();
         let staged = self.dir.join(format!(".{id}.json.{}.chat-write.tmp", self.ids.uuid()));
+        let unknown = scope.state().unknown_parts.get(&id).cloned();
         // Image bytes and the staged payload are written outside the store lock: the chat's own
         // lane keeps its calls in order, and other chats keep writing meanwhile.
         let prepared = scope.unlocked(|| -> Result<Option<Vec<Value>>> {
             let stored = self.with_stored_images(chat)?;
-            let text = match &stored {
-                Some(messages) => {
-                    let mut copy = chat.clone();
-                    copy.insert("messages", Value::Array(messages.clone()));
-                    aiden_json::to_string(&Value::Object(copy))
-                }
-                None => aiden_json::to_string(&Value::Object(chat.clone())),
-            };
+            let mut copy = chat.clone();
+            if let Some(messages) = &stored {
+                copy.insert("messages", Value::Array(messages.clone()));
+            }
+            if let Some(unknown) = &unknown
+                && let Some(messages) = copy.get_mut("messages").and_then(Value::as_array_mut)
+            {
+                unknown.put_back(messages, &|sha256| self.sweeper.note_reference(sha256));
+            }
+            let text = aiden_json::to_string(&Value::Object(copy));
             self.write_new_file(&staged, &text)?;
             Ok(stored)
         });
@@ -1763,6 +1678,11 @@ impl ChatStore {
         let writes = {
             let inner = held.state();
             inner.active_shared -= 1;
+            if inner.active_shared == 0 {
+                inner.unknown_parts.clear();
+            } else {
+                chat_ids.iter().for_each(|id| drop(inner.unknown_parts.remove(*id)));
+            }
             std::mem::take(&mut inner.index_writes)
         };
         drop(held);
@@ -1899,17 +1819,6 @@ impl ChatStore {
     /// `quarantinedPayloadCount()`.
     pub fn quarantined_payload_count(&self) -> Result<usize> {
         Ok(self.dir_names()?.iter().filter(|n| is_quarantined_payload(n)).count())
-    }
-
-    /// `get(id)`: the chat with every stored image's bytes read back.
-    pub fn get(&self, id: &str) -> Result<Option<Object>> {
-        self.shared(&[id], false, |inner| {
-            let mut chat = self.read_chat(inner, id, Policy::Owner)?;
-            if let Some(messages) = chat.as_mut().and_then(|c| c.get_mut("messages")).and_then(Value::as_array_mut) {
-                self.with_image_data(inner, messages);
-            }
-            Ok(chat)
-        })
     }
 
     /// `getMeta(id)`: one chat's index row, without reading its transcript.
@@ -2624,7 +2533,11 @@ impl ChatStore {
 
             let mut copied_messages = Vec::with_capacity(messages.len());
             let mut source_message_ids = Vec::with_capacity(messages.len());
+            let unknown = inner.unknown_parts.get(input.source_chat_id).map(|parts| parts.attachments_of(&messages));
+            let mut unknown = unknown.unwrap_or_default().into_iter();
+            let mut copied_unknown = Vec::new();
             for raw in messages.iter().take((through_index + 1).max(0) as usize) {
+                let unknown = unknown.next().unwrap_or_default();
                 let Some(message) = raw.as_object() else {
                     return Err(ChatStoreError::refused("This chat contains an invalid visible message."));
                 };
@@ -2644,10 +2557,15 @@ impl ChatStore {
                 };
                 let content = copy_message_content(message);
                 budget.charge_message(message, &content)?;
+                for (_, attachment) in &unknown {
+                    budget.charge(Some(&aiden_json::to_string(attachment)))?;
+                }
 
                 let role = role.unwrap_or_default();
                 let mut copy = Object::new();
-                copy.insert("id", self.ids.uuid().into());
+                let message_id = self.ids.uuid();
+                copied_unknown.push((message_id.clone(), unknown));
+                copy.insert("id", message_id.into());
                 copy.insert("role", role.into());
                 copy.insert("content", content.into());
                 copy.insert("createdAt", Value::Number(created_at));
@@ -2756,6 +2674,9 @@ impl ChatStore {
                 Some(fence) => fence,
                 None => &no_fence,
             };
+            if let Some(parts) = UnknownParts::from_copied(copied_unknown) {
+                inner.unknown_parts.insert(new_chat_id.clone(), Arc::new(parts));
+            }
             self.install_new_chat(inner, chat, assert_current)
         })
     }

@@ -13,6 +13,7 @@ mod keyring;
 mod limits;
 mod limits_of_tools;
 mod long_chats;
+mod message_box;
 pub(crate) mod outside_content;
 pub(crate) mod pause_and_stop;
 mod peer_dismiss;
@@ -44,7 +45,9 @@ const QUESTION: &str = "What should I cook tonight?";
 const ANSWER: &str = "Lemon chicken with rice.";
 
 pub(crate) fn create_bot(app: &mut AppHarness, name: &str) -> String {
-    app.click_role("button", "Bots");
+    if app.role("navigation", "Bots").is_none() {
+        app.click_role("button", "Bots");
+    }
     app.wait_until("Bots navigation", |a| a.role("navigation", "Bots").is_some());
     app.click_role("button", "Create");
     app.wait_until("New bot menuitem", |a| a.role("menuitem", "New bot").is_some());
