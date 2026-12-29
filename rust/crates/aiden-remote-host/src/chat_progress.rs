@@ -321,6 +321,11 @@ impl ChatProgressService {
         mint_public_id(&self.ports.instance_id, kind, chat_id, private_id)
     }
 
+    /// Whether the host reads its delegated runs (`agentRoster` is wired).
+    pub fn supports_agent_roster(&self) -> bool {
+        self.agent_ports.read_agents.is_some()
+    }
+
     /// `supportsAgentInterrupt`.
     pub fn supports_agent_interrupt(&self) -> bool {
         self.agent_ports.stop_agent.is_some()

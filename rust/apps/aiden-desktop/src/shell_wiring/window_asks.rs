@@ -6,7 +6,7 @@ use aiden_shell::window_controls::WindowAction;
 
 use super::WindowStateSnapshot;
 use crate::app::App;
-use crate::app_proposals::WindowTask;
+use crate::app_proposals::{Window, WindowTask};
 
 fn shown(state: WindowStateSnapshot) -> Value {
     json!({ "maximized": state.maximized, "fullScreen": state.full_screen })
@@ -65,5 +65,29 @@ impl App {
         for action in std::mem::take(&mut self.shell_cores.window_asks) {
             self.run_window_control_action(action, tx);
         }
+        if std::mem::take(&mut self.shell_cores.focus_composer_asked) {
+            tx.focus(aiden_feature_composer::COMPOSER_INPUT_KEY, false);
+        }
+    }
+
+    /// Runs `work` on a thread of its own, then `done` on the window with its answer.
+    ///
+    /// # Errors
+    /// The thread could not be started; `done` does not run.
+    pub(crate) fn run_apart<T: Send + 'static>(
+        &self,
+        work: impl FnOnce() -> Result<T, String> + Send + 'static,
+        done: impl FnOnce(&mut App, Result<T, String>) + Send + 'static,
+    ) -> Result<(), String> {
+        let window = Window::new(self.services.ui.clone());
+        std::thread::Builder::new()
+            .name("aiden-window-work".into())
+            .spawn(move || {
+                let answer = std::panic::catch_unwind(std::panic::AssertUnwindSafe(work))
+                    .unwrap_or_else(|_| Err("Aiden could not finish that. Try again.".to_owned()));
+                window.post(move |app| done(app, answer));
+            })
+            .map(drop)
+            .map_err(|_| "Aiden could not start that. Try again.".to_owned())
     }
 }

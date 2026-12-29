@@ -6,13 +6,12 @@ use aiden_bot_computers::shared::{
     BOT_COMPUTER_SHARED_ID, BotComputerController, BotComputerPointer, BotComputerRunState, BotComputerStatus,
     BotComputerViewerRequest,
 };
-use aiden_feature_bots_pages::browser_tab::{
-    BotBrowserTabInfo, BotBrowserTabState, BotPanelTab, bot_browser_activity_card_for,
-};
+use aiden_feature_bots_pages::browser_tab::{BotBrowserTabInfo, BotBrowserTabState, BotPanelTab};
 use aiden_feature_bots_pages::computer_tab::{
-    BotComputerFloatPlace, BotComputerInput, BotComputerTabAction, BotComputerTabState, bot_computer_activity_card,
-    bot_computer_float_view, bot_computer_tab_view,
+    BotComputerFloatPlace, BotComputerInput, BotComputerTabAction, BotComputerTabState, bot_computer_float_view,
+    bot_computer_tab_view,
 };
+use aiden_feature_bots_pages::panel_overview::{bot_browser_overview_section, bot_computer_overview_section};
 use rune::{Cx, El, col, el};
 
 use super::{all_text, has_role_name, kit, mount_with, subtree_text};
@@ -62,12 +61,19 @@ struct State {
     inputs: Vec<BotComputerInput>,
 }
 
+/// The card Activity shows while the Bot has a computer; pressing it opens the Computer view.
+fn computer_card<S: 'static>(tab: &BotComputerTabState, access: fn(&mut S) -> &mut BotComputerTabState) -> El {
+    let (p, t, _) = kit();
+    let open: aiden_feature_bots_pages::SimpleCallback<S> = Rc::new(move |s| access(s).open_from_activity());
+    tab.computer.as_ref().map_or_else(el, |computer| {
+        bot_computer_overview_section(&tab.bot_name, computer, el(), open, (true, 0.0), &p, &t)
+    })
+}
+
 fn view(s: &State, _: &mut Cx<State>) -> El {
     let (p, t, _) = kit();
     let cb: aiden_feature_bots_pages::ActionCallback<State, BotComputerTabAction> =
         Rc::new(|st: &mut State, action: BotComputerTabAction| match action {
-            BotComputerTabAction::OpenComputerCard => st.tab.open_from_activity(),
-            BotComputerTabAction::BackToActivity => st.tab.back_to_activity(),
             BotComputerTabAction::StartComputer => st.tab.start(),
             BotComputerTabAction::TakeOver => {
                 st.take_over_calls += 1;
@@ -103,7 +109,7 @@ fn view(s: &State, _: &mut Cx<State>) -> El {
     let panel = if s.tab.active_tab == BotPanelTab::Computer {
         bot_computer_tab_view(&s.tab, cb, el(), &p, &t)
     } else {
-        bot_computer_activity_card(&s.tab, cb, &p, &t)
+        computer_card(&s.tab, |st: &mut State| &mut st.tab)
     };
     col().child(panel).children(floating)
 }
@@ -140,7 +146,7 @@ fn computer_card_joins_activity_while_the_bot_has_a_computer_and_a_saved_compute
     h.settle();
     assert_eq!(h.state().tab.active_tab, BotPanelTab::Computer);
 
-    h.click("bot-computer-back");
+    h.update(|s, _| s.tab.back_to_activity());
     h.settle();
     assert!(all_text(&h).contains("Asleep"));
 
@@ -160,7 +166,7 @@ fn a_computer_view_restored_at_launch_never_starts_the_computer_the_person_openi
     assert!(has_role_name(&h, "button", "Start"));
     assert!(h.state().tab.viewer_grants_requested.is_empty(), "nothing started on its own");
 
-    h.click("bot-computer-back");
+    h.update(|s, _| s.tab.back_to_activity());
     h.settle();
     h.click("bot-computer-card");
     h.settle();
@@ -323,8 +329,6 @@ fn overview_view(s: &OverviewState, _: &mut Cx<OverviewState>) -> El {
     let (p, t, _) = kit();
     let comp_cb: aiden_feature_bots_pages::ActionCallback<OverviewState, BotComputerTabAction> =
         Rc::new(|st: &mut OverviewState, action: BotComputerTabAction| match action {
-            BotComputerTabAction::OpenComputerCard => st.computer.open_from_activity(),
-            BotComputerTabAction::BackToActivity => st.computer.back_to_activity(),
             BotComputerTabAction::StartComputer => st.computer.start(),
             BotComputerTabAction::TakeOver | BotComputerTabAction::ScreenInput(_) => st.computer.on_screen_input(),
             BotComputerTabAction::GiveBack => {}
@@ -341,8 +345,12 @@ fn overview_view(s: &OverviewState, _: &mut Cx<OverviewState>) -> El {
             st.browser.on_person_open_sign_in();
         });
         col()
-            .child(bot_browser_activity_card_for("bot-1", &s.browser, browser_cb, &p, &t))
-            .child(bot_computer_activity_card(&s.computer, comp_cb, &p, &t))
+            .children(
+                s.browser
+                    .browser_shown()
+                    .then(|| bot_browser_overview_section("bot-1", &s.browser.bot_name, browser_cb, &p, &t)),
+            )
+            .child(computer_card(&s.computer, |st: &mut OverviewState| &mut st.computer))
     }
 }
 
@@ -371,7 +379,7 @@ fn with_browser_and_computer_both_shown_activity_offers_both_cards_and_clicking_
     computer.on_computer_status(Some(make_computer(BotComputerRunState::Stopped, BotComputerController::Bot, None)));
     let mut h = mount_with(OverviewState { browser, computer, opened_browser: 0 }, overview_view);
     assert!(has_role_name(&h, "button", "Planner’s browser"));
-    assert!(has_role_name(&h, "button", "Planner's computer · Asleep"));
+    assert!(has_role_name(&h, "button", "Planner’s computer"));
     assert!(!all_text(&h).contains("Planner's computer is off"));
 
     h.click("bot-computer-card");
@@ -491,13 +499,14 @@ fn on_the_shared_computer_the_activity_card_names_that_computer_and_says_when_th
     let mut st = make_state(true, true, BotPanelTab::Activity);
     st.tab.on_computer_status(Some(shared_computer(None, None, None)));
     let mut h = mount_with(st, view);
-    assert!(has_role_name(&h, "button", "Shared computer · Running"), "other Bots use it too: {}", all_text(&h));
+    assert!(has_role_name(&h, "button", "Shared computer"), "other Bots use it too: {}", all_text(&h));
+    assert!(all_text(&h).contains("Running"), "{}", all_text(&h));
 
     h.update(|s, _| {
         s.tab.on_computer_status(Some(shared_computer(Some("bot-2"), Some(1), Some("Ben is using Chromium"))))
     });
     h.settle();
-    assert!(has_role_name(&h, "button", "Shared computer · Waiting its turn (#1)"), "{}", all_text(&h));
+    assert!(all_text(&h).contains("Waiting its turn (#1)"), "{}", all_text(&h));
     assert!(!all_text(&h).contains("Ben is using Chromium"), "another Bot's activity is not this Bot's");
 }
 

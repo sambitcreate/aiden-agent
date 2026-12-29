@@ -79,10 +79,10 @@ fn open_worktree(app: &mut App, branch: &str) -> bool {
         ui.branch_picker_from_composer = true;
         ui.new_branch_name = rune::TextEdit::new("");
     } else {
-        opened = app.create_worktree_from_branch(branch);
-        if opened {
+        // Git takes its time off the window: the toast comes with the worktree.
+        opened = app.create_worktree_from_branch(branch, |app| {
             app.toast_now(ToastKind::Success, "Isolated worktree created", None);
-        }
+        });
     }
     app.sync();
     opened

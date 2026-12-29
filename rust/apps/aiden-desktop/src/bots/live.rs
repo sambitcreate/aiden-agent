@@ -6,16 +6,18 @@
 
 use std::collections::HashSet;
 use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Duration;
 
 use aiden_bot_runtime::live_projection::{
     BotLiveSnapshot as RuntimeSnapshot, BotLiveSummary, LiveTranscriptEntry, SessionBotLiveEvent,
-    SessionBotLiveProjection, apply_bot_live_event,
+    SessionBotLiveProjection, SessionBotLiveSink, apply_bot_live_event,
 };
 use aiden_feature_bots_pages::chat_pane::{
-    BotCard, BotChatEffect, BotLiveSnapshot, BotPendingQuestion, BotResumeAcknowledgement, BotResumeAttempt,
-    BotResumeStatus, BotResumeStep,
+    BotCard, BotChatEffect, BotChatPaneState, BotLiveSnapshot, BotPendingQuestion, BotResumeAcknowledgement,
+    BotResumeAttempt, BotResumeStatus, BotResumeStep,
 };
 use aiden_feature_bots_pages::chat_pause::BotSessionState;
+use aiden_feature_bots_pages::memory_page::BotMemoryEdit;
 use aiden_feature_bots_pages::remote_bot_session::{
     BotPlanView, RemoteBotHandoff, RemoteBotPlanItem, RemoteBotPlanStep,
 };
@@ -105,11 +107,34 @@ pub enum BotUiOutcome {
     /// Something the Files tab read.
     Files {
         bot_id: String,
-        read: super::files::BotFilesRead,
+        read: super::side_panel::BotFilesRead,
+    },
+    /// A routine or wake-up the person deleted: gone, or refused.
+    RoutineDeleted {
+        bot_id: String,
+        id: String,
+        /// When it was settled: a list read before that is out of date.
+        at: u64,
+        result: Result<(), String>,
+    },
+    /// A routine the person switched on or off, as it was saved.
+    RoutineToggled {
+        bot_id: String,
+        id: String,
+        at: u64,
+        result: Result<Value, String>,
+    },
+    MemoryRemoved {
+        bot_id: String,
+        edit: BotMemoryEdit,
+        at: u64,
+        result: Result<(), String>,
     },
     Panel {
         bot_id: String,
         part: BotPanelPart,
+        /// When the read began: what was read after it, or changed, is newer.
+        asked: u64,
         result: Result<Value, String>,
     },
 }
@@ -134,6 +159,12 @@ pub struct BotLiveFeed {
     task: Mutex<Option<tokio::task::JoinHandle<()>>>,
     ui: UiSender,
 }
+
+type LiveSink = Arc<dyn SessionBotLiveSink>;
+
+/// How often a feed that fell behind is tried again, waiting this much longer each time.
+const MAX_RESUBSCRIBE_RETRIES: u32 = 3;
+const RESUBSCRIBE_DELAY: Duration = Duration::from_millis(500);
 
 struct Fold {
     current: Option<RuntimeSnapshot>,
@@ -183,7 +214,15 @@ impl BotLiveFeed {
         let mail = Arc::clone(&self.mail);
         let ui = self.ui.clone();
         let bot_id = bot_id.to_owned();
-        *task = Some(handle.spawn(async move { follow(projection, mail, ui, bot_id).await }));
+        *task = Some(handle.spawn(async move {
+            let of = bot_id.clone();
+            let subscribe = |sink| {
+                let (projection, of) = (projection.clone(), of.clone());
+                async move { projection.subscribe(&of, sink).await.map(|open| (open.snapshot.clone(), open)) }
+            };
+            let summary = || async { projection.summary(&of).await.ok() };
+            follow(subscribe, summary, mail, ui, bot_id).await;
+        }));
     }
 
     /// Stop following the open chat.
@@ -209,7 +248,18 @@ impl BotLiveFeed {
     }
 }
 
-async fn follow(projection: SessionBotLiveProjection, mail: Arc<Mutex<Mail>>, ui: UiSender, bot_id: String) {
+/// Follows a Bot's conversation until it can't be read. `subscribe` answers with the conversation as
+/// it is and what keeps its events coming.
+async fn follow<Open, S, Q>(
+    subscribe: impl Fn(LiveSink) -> S,
+    summary: impl Fn() -> Q,
+    mail: Arc<Mutex<Mail>>,
+    ui: UiSender,
+    bot_id: String,
+) where
+    S: Future<Output = Result<(RuntimeSnapshot, Open), String>>,
+    Q: Future<Output = Option<BotLiveSummary>>,
+{
     let fail = |error: String| {
         let mut mail = locked(&mail);
         if mail.watching.as_deref() == Some(bot_id.as_str()) {
@@ -218,11 +268,13 @@ async fn follow(projection: SessionBotLiveProjection, mail: Arc<Mutex<Mail>>, ui
             ui.wake();
         }
     };
+    // A view that was there stays on screen while the feed is tried again (`use-bot-live.ts:333-351`).
+    let (mut shown, mut retries) = (false, 0);
     // A feed that falls behind is read again from a fresh snapshot.
     loop {
         let fold = Arc::new(Mutex::new(Fold { current: None, early: Vec::new(), stale: false }));
         let arrived = Arc::new(Notify::new());
-        let sink = {
+        let sink: LiveSink = {
             let fold = Arc::clone(&fold);
             let arrived = Arc::clone(&arrived);
             Arc::new(move |event: SessionBotLiveEvent| -> Result<(), String> {
@@ -231,13 +283,18 @@ async fn follow(projection: SessionBotLiveProjection, mail: Arc<Mutex<Mail>>, ui
                 Ok(())
             })
         };
-        let subscription = match projection.subscribe(&bot_id, sink).await {
-            Ok(subscription) => subscription,
+        let (initial, _open) = match subscribe(sink).await {
+            Ok(answer) => answer,
+            Err(_) if shown && retries < MAX_RESUBSCRIBE_RETRIES => {
+                retries += 1;
+                tokio::time::sleep(RESUBSCRIBE_DELAY * retries).await;
+                continue;
+            }
             Err(error) => return fail(error),
         };
         {
             let mut fold = locked(&fold);
-            fold.current = Some(subscription.snapshot.clone());
+            fold.current = Some(initial);
             for event in std::mem::take(&mut fold.early) {
                 fold.apply(event);
             }
@@ -264,9 +321,10 @@ async fn follow(projection: SessionBotLiveProjection, mail: Arc<Mutex<Mail>>, ui
                         mail.finals = finals;
                     }
                     ui.wake();
+                    (shown, retries) = (true, 0);
                     if state != last_state {
                         last_state = state;
-                        if let Ok(summary) = projection.summary(&bot_id).await {
+                        if let Some(summary) = summary().await {
                             locked(&mail).summaries.push(summary);
                             ui.wake();
                         }
@@ -290,8 +348,12 @@ fn final_entries(snapshot: &RuntimeSnapshot) -> HashSet<String> {
         .collect()
 }
 
-/// Land the mailbox on the open chat. Returns whether anything changed.
+/// Land the mailbox on the open chat and its panel. Returns whether anything changed.
 pub fn poll(app: &mut App, tx: &mut rune::Tx) -> bool {
+    poll_mail(app, tx) | super::side_panel::poll(app, tx)
+}
+
+fn poll_mail(app: &mut App, tx: &mut rune::Tx) -> bool {
     if let Some(text) = app.bots_ui.copy_next.take() {
         tx.copy(text);
     }
@@ -372,10 +434,15 @@ pub fn poll(app: &mut App, tx: &mut rune::Tx) -> bool {
     true
 }
 
+/// Whether the panel is `bot_id`'s.
+fn shows(app: &App, bot_id: &str) -> bool {
+    app.bots_ui.active_bot_id.as_deref() == Some(bot_id)
+}
+
 fn land(app: &mut App, outcome: BotUiOutcome) {
     let open = app.bots_ui.chat_pane.bot_id.clone();
     match outcome {
-        BotUiOutcome::Files { bot_id, read } => super::files::land(app, &bot_id, read),
+        BotUiOutcome::Files { bot_id, read } => super::side_panel::land_files(app, &bot_id, read),
         BotUiOutcome::Summary { bot_id, result } => super::bubble_feed::land_summary(app, &bot_id, result),
         BotUiOutcome::Send { bot_id, request_id: Some(request_id), result } if bot_id != open => {
             app.bots_ui.message_boxes.settle(&bot_id, &request_id, result.is_err());
@@ -454,8 +521,21 @@ fn land(app: &mut App, outcome: BotUiOutcome) {
             let shown = app.bots_ui.active_bot_id.as_deref() == Some(bot_id.as_str());
             super::ui::land_change(app, shown, channel, result);
         }
-        BotUiOutcome::Panel { bot_id, part, result } => {
-            if app.bots_ui.active_bot_id.as_deref() == Some(bot_id.as_str()) {
+        BotUiOutcome::RoutineDeleted { bot_id, id, at, result } => {
+            super::ui::settle_routine_delete(app, shows(app, &bot_id), &id, at, result);
+        }
+        BotUiOutcome::RoutineToggled { bot_id, id, at, result } => {
+            super::ui::settle_routine_toggle(app, shows(app, &bot_id), &id, at, result);
+        }
+        BotUiOutcome::MemoryRemoved { bot_id, edit, at, result } => {
+            let shown = shows(app, &bot_id);
+            if shown {
+                app.bots_ui.side_panel.advance(BotPanelPart::Memory, at);
+            }
+            super::side_panel::memory::settle_delete(app, &edit, result, shown);
+        }
+        BotUiOutcome::Panel { bot_id, part, asked, result } => {
+            if shows(app, &bot_id) && app.bots_ui.side_panel.advance(part, asked) {
                 super::panel::land(app, part, result);
             }
         }
@@ -687,3 +767,41 @@ fn entry_at(entry: &LiveTranscriptEntry) -> Option<i64> {
 
 /// Epochs the live feed has delivered to the open chat.
 pub type LiveEpochs = HashSet<String>;
+
+/// How many Bots' last conversations are kept (`REMEMBERED_VIEWS`).
+const LAST_VIEWS: usize = 8;
+
+/// The last conversation shown of each Bot, newest last: coming back to one shows it at once
+/// (`rememberedViews`, `use-bot-live.ts:35-56`).
+#[derive(Default)]
+pub struct LastViews(Vec<BotLiveSnapshot>);
+
+impl LastViews {
+    /// Keeps what `pane` shows as its Bot's chat is left.
+    pub(super) fn keep(&mut self, pane: &BotChatPaneState) {
+        let Some(shown) = pane.snapshot().filter(|_| !pane.live_stale) else { return };
+        self.forget(&shown.bot_id);
+        self.0.push(shown.clone());
+        if self.0.len() > LAST_VIEWS {
+            self.0.remove(0);
+        }
+    }
+
+    pub(super) fn forget(&mut self, bot_id: &str) {
+        self.0.retain(|view| view.bot_id != bot_id);
+    }
+
+    /// Shows the kept conversation of the Bot whose chat opened, until the fresh one lands.
+    pub(super) fn show(&self, pane: &mut BotChatPaneState, epochs: &mut LiveEpochs) {
+        if pane.snapshot().is_none()
+            && let Some(view) = self.0.iter().find(|view| view.bot_id == pane.bot_id)
+        {
+            epochs.insert(view.epoch.clone());
+            pane.on_snapshot(view.clone());
+            pane.live_stale = true;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests;

@@ -175,7 +175,8 @@ fn open_words(s: &App) -> &str {
     let sending = composer.pending_send.as_ref().map(|sent| (&sent.chat_id, &sent.raw_text));
     let saving = composer.pending_comment_save.as_ref().map(|sent| (&sent.chat_id, &sent.raw_text));
     match sending.or(saving) {
-        Some((chat_id, text)) if *chat_id == s.composer_owner => text,
+        // A message to another computer is known by this window's draft until its chat is left.
+        Some((chat_id, text)) if *chat_id == s.composer_owner || is_remote_owner(&s.composer_owner) => text,
         _ => detached_words(s, &s.composer_owner),
     }
 }

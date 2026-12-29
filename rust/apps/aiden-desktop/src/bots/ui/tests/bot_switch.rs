@@ -95,3 +95,24 @@ fn a_message_refused_after_the_person_left_waits_in_its_own_bots_box() {
     assert_eq!(h.state().bots_ui.chat_edits.composer.text, "A long message");
     assert!(h.state().bots_ui.chat_pane.pending_sends.is_empty());
 }
+
+/// What the person had not saved of a Bot goes with it (`bot-chat-route.tsx:7`, `key={botId}`).
+#[test]
+fn a_deleted_bots_draft_and_editor_never_reach_the_next_bot() {
+    let (_dir, mut app) = test_app();
+    let other = aiden_bots::types::BotCreateInput::new("Editor", "Edits");
+    app.services.bots.runtime.bot_store.create_with_id("bot-other", &other).expect("second bot");
+    app.open_bot_route("bot-ui-test");
+    app.bots_ui.advanced.draft.name = Some("Ada".to_owned());
+    let blank = RoutineEditorDraft::blank("UTC".to_owned(), local_today(&app));
+    app.bots_ui.routine_editor = Some(blank);
+    app.bots_ui.delete_confirm =
+        Some(BotDeleteConfirm { bot_id: "bot-ui-test".to_owned(), bot_name: "Planner".to_owned(), busy: false });
+    confirm_delete_bot(&mut app);
+    assert!(app.services.bots.get_bot("bot-ui-test").expect("the Bots").is_none(), "deleted");
+
+    app.open_bot_route("bot-other");
+    assert_eq!(app.bots_ui.advanced.draft.name, None);
+    assert!(app.bots_ui.routine_editor.is_none());
+    assert_eq!(app.services.bots.get_bot("bot-other").expect("the Bots").expect("the Bot").name, "Editor");
+}

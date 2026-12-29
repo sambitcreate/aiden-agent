@@ -2282,7 +2282,7 @@ fn send_controls<H: ComposerHost + 'static>(host: &H, m: &Motion, p: &Pal, t: &T
 pub fn composer<H: ComposerHost + 'static>(host: &H, m: &Motion, p: &Pal, t: &Type) -> El {
     let snap = host.snapshot();
     let state = host.composer();
-    let docked: Vec<El> = composer_banner_stack(host, m, p, t).into_iter().collect();
+    let mut docked: Vec<El> = composer_banner_stack(host, m, p, t).into_iter().collect();
     let mut out = col().key("composer-dock").w_full().gap(6.0);
     if !snap.queued.is_empty() {
         // The queue strip sits 4 pt over the shell's top edge, as the stack's bar does
@@ -2655,6 +2655,11 @@ pub fn composer<H: ComposerHost + 'static>(host: &H, m: &Motion, p: &Pal, t: &Ty
         Some(bar) => (out.child(col().key("composer-stack").w_full().child(bar).child(card.mt(-4.0))), 12.0),
         None => (out.child(card), lead),
     };
+    if host.first_send_pending() {
+        docked.push(text("Sending…").role("status").font(t.small).color(p.text2).px(16.0).pb(4.0));
+        // The status sits right over the composer; the dock's own space is above the status.
+        return dock(docked, out.inert().busy(true), lead - 12.0);
+    }
     dock(docked, out, lead)
 }
 

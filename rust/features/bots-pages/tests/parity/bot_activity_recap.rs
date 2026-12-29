@@ -49,6 +49,7 @@ fn view(s: &State, _: &mut Cx<State>) -> El {
         level: s.level,
         mode: s.mode,
         retain_details: s.retain_details,
+        moves: true,
     };
     bot_activity_recap(&props, &s.recap_state, |st: &mut State, next| st.recap_state.choice = Some(next), &p, &t)
 }
@@ -61,6 +62,7 @@ fn step_texts(s: &State) -> Vec<String> {
         level: s.level,
         mode: s.mode,
         retain_details: s.retain_details,
+        moves: true,
     };
     props
         .visible_steps(&s.recap_state)

@@ -55,6 +55,7 @@ pub mod memory_page;
 pub mod message_box;
 pub mod open_work_page;
 mod paired_bot_chat;
+pub mod panel_overview;
 pub mod peers;
 pub mod remote_bot_chat_view;
 pub mod remote_bot_session;

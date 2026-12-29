@@ -7,7 +7,8 @@
 //! needs the window's own state (the chat cache, the workspace list, open terminals), so the
 //! service's `removeChat`/`removeWorktree`/`clearLogs` ports hand it to the UI thread and wait:
 //! the chat goes through the chat application service and `after_chat_removed` (the chat list's
-//! own delete), the worktree through `worktree_delete::remove` (`git:deleteManagedWorktree`).
+//! own delete), the worktree through [`ManagedWorktrees::remove`] on a thread of its own
+//! (`git:deleteManagedWorktree`), as Git can take its time.
 //!
 //! NOTE R-sched: split out of hosts/scheduled.rs so storage, Apps using Aiden and schedules have
 //! separate owners.
@@ -35,6 +36,8 @@ use aiden_ui::toast::ToastKind;
 use async_trait::async_trait;
 
 use crate::app::{App, WakeSlot};
+use crate::app_proposals::Window;
+use crate::worktree_delete::ManagedWorktrees;
 
 /// What the UI thread is asked to do for the service, with where to answer.
 enum UiRequest {
@@ -42,6 +45,9 @@ enum UiRequest {
     RemoveWorktree(String),
     ClearLogs,
 }
+
+/// Where a [`UiRequest`] is answered.
+type UiReply = tokio::sync::oneshot::Sender<Result<(), StorageServiceError>>;
 
 enum StorageEvent {
     Report {
@@ -59,7 +65,7 @@ enum StorageEvent {
     Changed(StorageChangeKind),
     Ui {
         request: UiRequest,
-        reply: tokio::sync::oneshot::Sender<Result<(), StorageServiceError>>,
+        reply: UiReply,
     },
 }
 
@@ -518,70 +524,110 @@ pub(crate) fn poll(app: &mut App) -> bool {
             }
             StorageEvent::Cleanup { result } => storage_page::cleanup_landed(app, result),
             StorageEvent::Changed(kind) => storage_page::storage_changed(app, kind),
-            StorageEvent::Ui { request, reply } => {
-                let answer = run_on_ui(app, request);
-                drop(reply.send(answer));
-            }
+            StorageEvent::Ui { request, reply } => run_on_ui(app, request, reply),
         }
     }
     changed
 }
 
 /// The window's half of a deletion: the last live check, then the app's own deletion path.
-fn run_on_ui(app: &mut App, request: UiRequest) -> Result<(), StorageServiceError> {
-    match request {
-        UiRequest::RemoveChat(chat_id) => {
-            let deleted_workspace = crate::workspaces::chat_workspace_id(app, &chat_id);
-            // `chatApplicationService.remove(chatId, { rejectFeatureOwned, assertCurrent })`:
-            // `assertCurrent` runs once with admission closed, before anything is stopped, and
-            // again in the final store write. Only the first may keep the chat; aborting at the
-            // second would leave it half deleted.
-            let generation = app.services.background.as_ref().map(|b| b.service.clone());
-            let live_here = app.turns.live.contains_key(&chat_id) || app.turns.manual_compacting.contains_key(&chat_id);
-            let checked = std::cell::Cell::new(false);
-            let id = chat_id.clone();
-            let assert_current = move |_: &aiden_json::Object| -> Result<(), String> {
-                if checked.replace(true) {
-                    return Ok(());
-                }
-                let busy = live_here || generation.as_ref().is_some_and(|g| g.is_busy(&id));
-                if busy { Err(IN_USE.to_owned()) } else { Ok(()) }
-            };
-            let service = app.chat_application();
-            let options = aiden_chats::application::ChatMutationOptions {
-                assert_current: Some(&assert_current),
-                reject_feature_owned: true,
-                ..Default::default()
-            };
-            match service.remove(&chat_id, &options) {
-                Ok(_) => {}
-                Err(message) if message == IN_USE => {
-                    return Err(in_use(StorageItemInUseError::new(StorageProtectionReason::Active)));
-                }
-                Err(message) => return Err(StorageServiceError::Other(message)),
-            }
-            // The same follow-up the chat list's own delete does.
-            app.after_chat_removed(&chat_id, deleted_workspace.as_deref());
-            Ok(())
-        }
-        UiRequest::RemoveWorktree(workspace_id) => {
-            refresh_facts(app);
-            let live_chat = app.turns.live.keys().chain(app.turns.manual_compacting.keys()).any(|chat_id| {
-                crate::workspaces::chat_workspace_id(app, chat_id).as_deref() == Some(workspace_id.as_str())
-            });
-            if live_chat {
-                return Err(in_use(StorageItemInUseError::new(StorageProtectionReason::Active)));
-            }
-            if lock(&app.storage.facts).may_have_terminal(&workspace_id) {
-                return Err(in_use(StorageItemInUseError::new(StorageProtectionReason::Terminal)));
-            }
-            lock(&app.storage.facts).changing.insert(workspace_id.clone());
-            let removed = crate::worktree_delete::remove(app, &workspace_id, false);
-            lock(&app.storage.facts).changing.remove(&workspace_id);
-            removed.map(drop).map_err(|error| StorageServiceError::Other(error.message))
-        }
+fn run_on_ui(app: &mut App, request: UiRequest, reply: UiReply) {
+    let answer = match request {
+        UiRequest::RemoveChat(chat_id) => remove_chat(app, &chat_id),
+        UiRequest::RemoveWorktree(workspace_id) => return remove_worktree(app, workspace_id, reply),
         UiRequest::ClearLogs => clear_logs(app).map_err(StorageServiceError::Other),
+    };
+    drop(reply.send(answer));
+}
+
+fn remove_chat(app: &mut App, chat_id: &str) -> Result<(), StorageServiceError> {
+    let deleted_workspace = crate::workspaces::chat_workspace_id(app, chat_id);
+    // `chatApplicationService.remove(chatId, { rejectFeatureOwned, assertCurrent })`:
+    // `assertCurrent` runs once with admission closed, before anything is stopped, and
+    // again in the final store write. Only the first may keep the chat; aborting at the
+    // second would leave it half deleted.
+    let generation = app.services.background.as_ref().map(|b| b.service.clone());
+    let live_here = app.turns.live.contains_key(chat_id) || app.turns.manual_compacting.contains_key(chat_id);
+    let checked = std::cell::Cell::new(false);
+    let id = chat_id.to_owned();
+    let assert_current = move |_: &aiden_json::Object| -> Result<(), String> {
+        if checked.replace(true) {
+            return Ok(());
+        }
+        let busy = live_here || generation.as_ref().is_some_and(|g| g.is_busy(&id));
+        if busy { Err(IN_USE.to_owned()) } else { Ok(()) }
+    };
+    let service = app.chat_application();
+    let options = aiden_chats::application::ChatMutationOptions {
+        assert_current: Some(&assert_current),
+        reject_feature_owned: true,
+        ..Default::default()
+    };
+    match service.remove(chat_id, &options) {
+        Ok(_) => {}
+        Err(message) if message == IN_USE => {
+            return Err(in_use(StorageItemInUseError::new(StorageProtectionReason::Active)));
+        }
+        Err(message) => return Err(StorageServiceError::Other(message)),
     }
+    // The same follow-up the chat list's own delete does.
+    app.after_chat_removed(chat_id, deleted_workspace.as_deref());
+    Ok(())
+}
+
+/// Removes the worktree off this thread and answers once it is gone, or stays with the reason.
+fn remove_worktree(app: &mut App, workspace_id: String, reply: UiReply) {
+    if let Some(reason) = worktree_in_use(app, &workspace_id) {
+        drop(reply.send(Err(in_use(StorageItemInUseError::new(reason)))));
+        return;
+    }
+    let worktrees = ManagedWorktrees::of(app);
+    let window = Window::new(app.services.ui.clone());
+    let id = workspace_id.clone();
+    let removal = move || {
+        let mut kept = None;
+        // The person may have come back to it since: the window looks again right before anything
+        // is stopped (`assertStillSafe`).
+        let mut still_unused = |_: &Value| {
+            let id = id.clone();
+            kept = window.call(move |app| Ok(worktree_in_use(app, &id)))?;
+            if kept.is_some() { Err(IN_USE.into()) } else { Ok(()) }
+        };
+        let removed = worktrees.remove(None, &id, Some(&mut still_unused));
+        // Answered from here: a quit waits for this item, and its window answers no more.
+        drop(reply.send(match (removed, kept) {
+            (Ok(_), _) => Ok(()),
+            (Err(_), Some(reason)) => Err(in_use(StorageItemInUseError::new(reason))),
+            (Err(error), None) => Err(StorageServiceError::Other(error.message)),
+        }));
+        Ok(())
+    };
+    let changing = workspace_id.clone();
+    // A `reply` dropped unanswered fails the item, as when its thread cannot start.
+    let started = app.run_apart(removal, move |app, _| {
+        lock(&app.storage.facts).changing.remove(&workspace_id);
+        app.reload_workspaces();
+        app.reload_chats();
+        app.sync();
+    });
+    if started.is_ok() {
+        lock(&app.storage.facts).changing.insert(changing);
+    }
+}
+
+/// Why this window needs the worktree now.
+fn worktree_in_use(app: &App, workspace_id: &str) -> Option<StorageProtectionReason> {
+    refresh_facts(app);
+    let mut live = app.turns.live.keys().chain(app.turns.manual_compacting.keys());
+    if live.any(|chat_id| crate::workspaces::chat_workspace_id(app, chat_id).as_deref() == Some(workspace_id)) {
+        return Some(StorageProtectionReason::Active);
+    }
+    // The review names no unsaved edit, so none goes with the worktree.
+    let folder = app.workspace_by_id(workspace_id).and_then(|workspace| workspace.folder_path.as_deref());
+    if folder.is_some_and(|folder| app.environment_ui.unsaved_file_in(folder.as_ref()).is_some()) {
+        return Some(StorageProtectionReason::Uncommitted);
+    }
+    lock(&app.storage.facts).may_have_terminal(workspace_id).then_some(StorageProtectionReason::Terminal)
 }
 
 const IN_USE: &str = "This item came into use before it could be removed.";
