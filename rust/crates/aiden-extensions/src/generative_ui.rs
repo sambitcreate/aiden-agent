@@ -25,6 +25,7 @@ use aiden_genui_core::html::{html_artifact_byte_length, require_generative_ui_ti
 use aiden_genui_core::placements::HtmlArtifactLayout;
 use aiden_genui_core::script_check::{check_generative_ui_scripts, describe_generative_ui_script_check};
 use aiden_genui_core::visual_routing::{DesignCanvasState, VisualDestinations, visual_routing_rule};
+use aiden_json::schema::{described, literals};
 use aiden_json::{Value, json};
 use aiden_tools::seam::ReplayPolicy;
 use async_trait::async_trait;
@@ -511,25 +512,43 @@ fn create_render_ui_tool_with_gate(
         drawn,
         parameters: json!({
             "type": "object",
+            "required": ["title"],
             "properties": {
-                "title": { "type": "string", "minLength": 1, "maxLength": 120 },
-                "layout": { "type": "string", "enum": ["column", "wide"] },
-                "markup": { "type": "string", "minLength": 1, "maxLength": MAX_MARKUP_CHARS },
+                "title": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 120,
+                    "description": "Short visible title; also the visual's alt text."
+                },
+                "layout": described(
+                    literals(&["column", "wide"]),
+                    "Set before markup. column (default): the reading column, about 690px. wide: spans the chat pane (up to about 1280px) for dashboards and wide tables.",
+                ),
+                "markup": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": MAX_MARKUP_CHARS,
+                    "description": "Aiden UI Markup, starting with <Visual title=\"…\">. Put data in <Data name=\"data\">{json}</Data> and read it as $data. Required unless edits redraws a visual drawn earlier in this reply."
+                },
                 "edits": {
                     "type": "array",
                     "minItems": 1,
                     "maxItems": MAX_MARKUP_EDITS,
                     "items": {
                         "type": "object",
+                        "required": ["old", "new"],
                         "properties": {
-                            "old": { "type": "string", "minLength": 1 },
-                            "new": { "type": "string" }
-                        },
-                        "required": ["old", "new"]
-                    }
+                            "old": {
+                                "type": "string",
+                                "minLength": 1,
+                                "description": "Exact text from the markup the visual was last drawn from, matching one place only."
+                            },
+                            "new": { "type": "string", "description": "The text to put in its place; \"\" removes it." }
+                        }
+                    },
+                    "description": "Instead of markup, to redraw a visual drawn earlier in this reply with the same title: replacements applied in order to the markup it was last drawn from, keeping its layout unless layout is set. All or nothing: if any old text is missing or matches more than one place, nothing is drawn and the error names that edit."
                 }
-            },
-            "required": ["title"]
+            }
         }),
         state: tokio::sync::Mutex::new(RenderUiState::default()),
     })

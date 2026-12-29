@@ -406,6 +406,22 @@ async fn a_step_in_the_bots_own_browser_is_marked_for_its_screen_a_place_the_bot
     harness.close().await.unwrap();
 }
 
+/// Rust-only: whatever a Bot has of its own, `hand_off` is main's declaration for it.
+#[test]
+fn hand_off_is_declared_as_main_declares_it_for_every_place_a_bot_has() {
+    let handoffs = create_bot_handoffs();
+    for (variant, browser, computer) in [
+        ("no-place", false, false),
+        ("browser", true, false),
+        ("computer", false, true),
+        ("browser-computer", true, true),
+    ] {
+        let deps = BotHandoffDeps { targets: BotHandoffTargets { browser, computer } };
+        let tool = bot_handoff_candidate("bot-a", &handoffs, deps).tool;
+        aiden_testkit::assert_published("hand_off", variant, tool.description(), tool.parameters());
+    }
+}
+
 /// ts: a Bot without its own browser or computer is not offered `where`
 #[tokio::test]
 async fn a_bot_without_its_own_browser_or_computer_is_not_offered_where() {

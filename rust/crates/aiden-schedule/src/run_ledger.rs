@@ -38,7 +38,10 @@ pub const RUNS_PER_TASK: usize = 50;
 const MAX_ROWS: i64 = 5_000;
 const MAX_BYTES: i64 = 16 * 1024 * 1024;
 const LEGACY_JSON_MAX_BYTES: u64 = 64 * 1024 * 1024;
-const SCHEMA_VERSION: i64 = 1;
+/// The newest version this app reads and writes. Version 2 only adds an index
+/// (`sqlite-migrations/schedule-runs/0002_finished_at_index.ts`), which SQLite keeps up to date.
+/// This app creates version 1 and never raises a file, so Electron 0.74 can still open it.
+const NEWEST_SCHEMA_VERSION: i64 = 2;
 
 /// Frozen migration v1 (`sqlite-migrations/schedule-runs/0001_initial.ts`).
 const SCHEMA_V1: &str = "
@@ -71,7 +74,7 @@ const SCHEMA_V1: &str = "
 #[derive(Debug, thiserror::Error)]
 pub enum RunLedgerError {
     /// The database was written by a newer app version.
-    #[error("Unsupported schedule-runs schema version {0} (max supported: {SCHEMA_VERSION}).")]
+    #[error("Unsupported schedule-runs schema version {0} (max supported: {NEWEST_SCHEMA_VERSION}).")]
     Unsupported(i64),
     /// The database has tables but no schema version.
     #[error("Unversioned schedule-runs database.")]
@@ -209,7 +212,7 @@ impl RunLedger {
         connection.busy_timeout(Duration::from_secs(5))?;
         // Read before any PRAGMA that writes, so a newer app's database stays byte for byte as it is.
         let (version, has_tables) = sqlite_schema_state(&connection)?;
-        if version > SCHEMA_VERSION {
+        if version > NEWEST_SCHEMA_VERSION {
             return Err(RunLedgerError::Unsupported(version));
         }
         if version == 0 && has_tables {

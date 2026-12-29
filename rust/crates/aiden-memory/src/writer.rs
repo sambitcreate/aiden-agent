@@ -13,6 +13,7 @@ use std::time::Duration;
 use aiden_core::Clock;
 use rusqlite::{Connection, OpenFlags, OptionalExtension, Row, TransactionBehavior, params};
 
+use crate::document_index;
 use crate::store::{
     DEFAULT_BUSY_TIMEOUT_MS, MAX_ALWAYS_ON, MEMORY_DATABASE_FILENAME, MemoryError, MemoryFact, MemoryProvenance,
     MemoryRecallResult, MemorySearchResult, fts_query, normalize_memory_text, safe_id,
@@ -27,6 +28,7 @@ pub const MAX_CHAT_DOCUMENTS: usize = 1_000;
 /// `MAX_PREPARED_CHAT_CACHES`.
 pub const MAX_PREPARED_CHAT_CACHES: usize = 64;
 
+/// The triggers of `memory_documents` are [`document_index`]'s.
 const SCHEMA: &str = r"
 PRAGMA foreign_keys = ON;
 PRAGMA journal_mode = WAL;
@@ -101,13 +103,6 @@ CREATE VIRTUAL TABLE IF NOT EXISTS memory_documents_fts USING fts5(
   content_rowid='rowid',
   tokenize='unicode61 remove_diacritics 2'
 );
-CREATE TRIGGER IF NOT EXISTS memory_documents_ai AFTER INSERT ON memory_documents BEGIN
-  INSERT INTO memory_documents_fts(rowid, normalized_text) VALUES (new.rowid, new.normalized_text);
-END;
-CREATE TRIGGER IF NOT EXISTS memory_documents_ad AFTER DELETE ON memory_documents BEGIN
-  INSERT INTO memory_documents_fts(memory_documents_fts, rowid, normalized_text)
-    VALUES ('delete', old.rowid, old.normalized_text);
-END;
 ";
 
 /// A memory scope (`MemoryScope`); the store only writes `workspace` scopes.
@@ -256,11 +251,21 @@ impl MemoryStore {
     }
 
     /// `BEGIN IMMEDIATE`, after the write-lock observer.
+    ///
+    /// A transaction that changes documents starts with [`MemoryStore::begin_document_write`].
     fn begin_write<'c>(&self, db: &'c mut Connection) -> Result<rusqlite::Transaction<'c>, MemoryError> {
         if let Some(observer) = &self.before_write_lock {
             observer();
         }
         Ok(db.transaction_with_behavior(TransactionBehavior::Immediate)?)
+    }
+
+    /// [`MemoryStore::begin_write`] for a change to `memory_documents`: another program may have
+    /// opened the file since the last one and moved the index to its queue.
+    fn begin_document_write<'c>(&self, db: &'c mut Connection) -> Result<rusqlite::Transaction<'c>, MemoryError> {
+        let tx = self.begin_write(db)?;
+        document_index::take(&tx)?;
+        Ok(tx)
     }
 
     /// Forget every cached view of stored rows after this connection changed them: SQLite's
@@ -327,6 +332,7 @@ impl MemoryStore {
         aiden_fs::sqlite::initialize_sqlite_reclamation(&connection)?;
         connection.execute_batch(SCHEMA)?;
         add_turn_column(&connection)?;
+        document_index::take_on_open(&connection)?;
         self.apply_migrations(&connection)?;
         connection.execute_batch(
             "DELETE FROM memory_facts WHERE scope_kind = 'bot'; DELETE FROM memory_documents WHERE scope_kind = 'bot';",
@@ -884,7 +890,7 @@ impl MemoryStore {
         // A turn that changed no row skips the chmod round trip.
         let mut mutated = false;
         let result = self.with_connection(|db| {
-            let tx = self.begin_write(db)?;
+            let tx = self.begin_document_write(db)?;
             let now = self.now();
             let data_version: i64 = tx.query_row("PRAGMA data_version", [], |row| row.get(0))?;
             {
@@ -1001,6 +1007,9 @@ impl MemoryStore {
                     ],
                 )?;
                 mutated = true;
+            }
+            if mutated {
+                document_index::note_change(&tx)?;
             }
             tx.commit()?;
             for id in &to_delete {
@@ -1122,7 +1131,11 @@ impl MemoryStore {
     pub fn delete_source_chat_documents(&self, chat_id: &str) -> Result<(), MemoryError> {
         safe_id(chat_id, "source chat")?;
         self.with_connection(|db| {
-            db.execute("DELETE FROM memory_documents WHERE source_chat_id = ?1", params![chat_id])?;
+            let tx = self.begin_document_write(db)?;
+            if tx.execute("DELETE FROM memory_documents WHERE source_chat_id = ?1", params![chat_id])? > 0 {
+                document_index::note_change(&tx)?;
+            }
+            tx.commit()?;
             Ok(())
         })?;
         self.prepared.lock().unwrap_or_else(PoisonError::into_inner).remove(chat_id);
@@ -1138,7 +1151,7 @@ impl MemoryStore {
             safe_id(&scope.id, "scope")?;
         }
         let removed = self.with_connection(|db| {
-            let tx = self.begin_write(db)?;
+            let tx = self.begin_document_write(db)?;
             let (sql_scope, args): (&str, Vec<&dyn rusqlite::ToSql>) = match scope {
                 Some(scope) => (" AND scope_kind = ?2 AND scope_id = ?3", vec![&scope.kind, &scope.id]),
                 None => ("", Vec::new()),
@@ -1159,7 +1172,9 @@ impl MemoryStore {
             let removed = tx.execute(&delete_facts, params_vec.as_slice())?;
             let mut delete_documents = String::from("DELETE FROM memory_documents WHERE source_chat_id = ?1");
             delete_documents.push_str(sql_scope);
-            tx.execute(&delete_documents, params_vec.as_slice())?;
+            if tx.execute(&delete_documents, params_vec.as_slice())? > 0 {
+                document_index::note_change(&tx)?;
+            }
             tx.commit()?;
             Ok(removed)
         })?;
@@ -1213,6 +1228,9 @@ impl MemoryStore {
                 "UPDATE memory_documents SET scope_id = ?1 WHERE scope_kind = ?2 AND scope_id = ?3",
                 params![to.id, from.kind, from.id],
             )?;
+            if documents > 0 {
+                document_index::note_change(&tx)?;
+            }
             tx.commit()?;
             Ok((facts, documents))
         })?;
@@ -1225,7 +1243,7 @@ impl MemoryStore {
     pub fn delete_scope(&self, scope: &MemoryScope) -> Result<usize, MemoryError> {
         safe_id(&scope.id, "scope")?;
         let removed = self.with_connection(|db| {
-            let tx = self.begin_write(db)?;
+            let tx = self.begin_document_write(db)?;
             tx.execute(
                 "UPDATE memory_facts SET supersedes_id = NULL
                  WHERE supersedes_id IN (SELECT id FROM memory_facts WHERE scope_kind = ?1 AND scope_id = ?2)",
@@ -1235,10 +1253,13 @@ impl MemoryStore {
                 "DELETE FROM memory_facts WHERE scope_kind = ?1 AND scope_id = ?2",
                 params![scope.kind, scope.id],
             )?;
-            tx.execute(
+            let documents = tx.execute(
                 "DELETE FROM memory_documents WHERE scope_kind = ?1 AND scope_id = ?2",
                 params![scope.kind, scope.id],
             )?;
+            if documents > 0 {
+                document_index::note_change(&tx)?;
+            }
             tx.commit()?;
             Ok(removed)
         })?;

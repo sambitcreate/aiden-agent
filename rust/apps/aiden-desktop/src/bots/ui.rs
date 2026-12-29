@@ -21,8 +21,6 @@ use aiden_bot_runtime::bot_resume_operations::BotResumeOperationOptions;
 use aiden_bot_runtime::bot_session_service::{BotInputAttachment, BotRoutineRepairInput, BotSendInput};
 use aiden_bots::application_service::{AppBotAccessUpdate, UpdateBotAccessInput};
 use aiden_bots::capability::shared::{BotCapabilityOption, BotCustomSelection, BotFileScopeKind, BotFileScopeOption};
-use aiden_bots::plans::model::BotPlanDecision;
-use aiden_bots::plans::plans::BotPlanRespondOutcome;
 use aiden_bots::types::BotDefinition;
 use aiden_browser::engine::BrowserHistoryStep;
 use aiden_browser::types::{BrowserHoldReason, BrowserState};
@@ -3582,21 +3580,6 @@ fn question_answer(response: &BotQuestionResponse) -> aiden_json::Value {
     aiden_json::parse(&wire.to_string()).unwrap_or(aiden_json::Value::Null)
 }
 
-fn respond_plan(app: &App, bot_id: &str, plan_id: &str, decision: &str) -> Result<String, String> {
-    let decision = match decision {
-        "approve" => BotPlanDecision::Approve,
-        "not_now" => BotPlanDecision::NotNow,
-        "stop" => BotPlanDecision::Stop,
-        _ => return Err("That answer could not be sent. Please try again.".to_owned()),
-    };
-    let outcome = app.services.bots.runtime.plans.respond(bot_id, plan_id, decision).wait();
-    match outcome {
-        Ok(BotPlanRespondOutcome::Done) => Ok("done".to_owned()),
-        Ok(BotPlanRespondOutcome::NotWaiting) => Ok("not_waiting".to_owned()),
-        Err(error) => Err(error.to_string()),
-    }
-}
-
 /// Carries out what the chat asked for. Anything this build has no service for says so.
 pub(crate) fn run_effects(app: &mut App, effects: Vec<BotChatEffect>) {
     // One card can answer several identical waits; the chat hears about them together.
@@ -3706,8 +3689,7 @@ pub(crate) fn run_effects(app: &mut App, effects: Vec<BotChatEffect>) {
                 app.bots_ui.chat_pane.on_question_answer(outcome == BotQuestionAnswerOutcome::Answered, None);
             }
             BotChatEffect::RespondPlan { bot_id, plan_id, decision } => {
-                let result = respond_plan(app, &bot_id, &plan_id, &decision);
-                app.bots_ui.chat_pane.on_plan_answer(&plan_id, &decision, result);
+                app.services.bots.respond_plan_async(&bot_id, plan_id, decision);
             }
             BotChatEffect::AnswerCard { bot_id, card, decision } => {
                 app.services.bots.answer_card_async(&bot_id, card, decision);

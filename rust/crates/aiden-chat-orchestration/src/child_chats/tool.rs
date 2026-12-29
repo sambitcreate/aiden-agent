@@ -6,6 +6,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use aiden_agent_core::{AgentTool, AgentToolResult, CancelSignal, ToolFailure, ToolUpdates};
+use aiden_json::schema::{described, literals};
 use aiden_json::{Object, Value};
 use aiden_pi_ai::Content;
 use aiden_shared::child_chats::{
@@ -247,7 +248,7 @@ fn build_child_chats_parameters() -> Value {
         "additionalProperties": false,
         "required": ["action"],
         "properties": {
-            "action": { "type": "string", "enum": ["start", "send", "wait", "read", "list", "stop"] },
+            "action": literals(&["start", "send", "wait", "read", "list", "stop"]),
             "chats": {
                 "type": "array",
                 "minItems": 1,
@@ -259,11 +260,30 @@ fn build_child_chats_parameters() -> Value {
                     "properties": {
                         "title": { "type": "string", "minLength": 1, "maxLength": limits::TITLE_CHARS },
                         "task": { "type": "string", "minLength": 1, "maxLength": limits::TASK_CHARS },
-                        "workspace": { "type": "string", "enum": ["same", "new_worktree"] },
-                        "base_ref": { "type": "string", "maxLength": 255 },
-                        "branch_name": { "type": "string", "maxLength": 255 },
-                        "result_schema": { "type": "object" },
-                        "model": { "type": "string", "maxLength": 256 }
+                        "workspace": described(
+                            literals(&["same", "new_worktree"]),
+                            "same (default) runs in this chat's workspace; new_worktree runs in a new Git worktree of it, so parallel edits don't collide.",
+                        ),
+                        "base_ref": {
+                            "type": "string",
+                            "maxLength": 255,
+                            "description": "new_worktree only: the branch to start from. Default: the repository's default branch, or this chat's branch when it is itself in a worktree."
+                        },
+                        "branch_name": {
+                            "type": "string",
+                            "maxLength": 255,
+                            "description": "new_worktree only: the new branch's name. Default: named from the task."
+                        },
+                        "result_schema": {
+                            "type": "object",
+                            "patternProperties": { "^.*$": {} },
+                            "description": "A JSON Schema (up to 16 KB, local $ref only) for the chat's result. The chat hands it back with submit_result, and wait returns it as result."
+                        },
+                        "model": {
+                            "type": "string",
+                            "maxLength": 256,
+                            "description": "A model id; the default model when absent."
+                        }
                     }
                 }
             },
@@ -275,9 +295,9 @@ fn build_child_chats_parameters() -> Value {
                 "items": { "type": "string", "maxLength": 128 }
             },
             "text": { "type": "string", "minLength": 1, "maxLength": limits::TASK_CHARS },
-            "mode": { "type": "string", "enum": ["auto", "queue", "steer"] },
+            "mode": literals(&["auto", "queue", "steer"]),
             "timeout_seconds": { "type": "integer", "minimum": 1, "maximum": limits::WAIT_MAX_SECONDS },
-            "until": { "type": "string", "enum": ["any", "all"] },
+            "until": literals(&["any", "all"]),
             "limit": { "type": "integer", "minimum": 1, "maximum": limits::READ_MESSAGES }
         }
     })

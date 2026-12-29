@@ -1076,11 +1076,12 @@ fn routed_calls_keep_the_shared_coding_tool_guards() {
 }
 
 /// Rust-only: What the model is offered is byte-identical to the TypeScript tools
-/// (`fixtures/bot-file-tools.json`, dumped from `buildBotFileTools`).
+/// (`parity/fixtures/tool-schemas/bot-file-tools.json`, which `tool-schemas/declarations.mjs` writes
+/// from `buildBotFileTools`).
 #[test]
 fn published_tools_match_the_typescript_declarations() {
     let f = make_fixture();
-    let golden = aiden_json::parse(include_str!("../fixtures/bot-file-tools.json")).unwrap();
+    let golden = aiden_json::parse(include_str!("../../../../parity/fixtures/tool-schemas/bot-file-tools.json")).unwrap();
     let build = |additional_locations, late_location| {
         build_bot_file_tools(BotFileToolRouterOptions {
             default_location: loc("home", "Bot folder", f.home.clone()),
