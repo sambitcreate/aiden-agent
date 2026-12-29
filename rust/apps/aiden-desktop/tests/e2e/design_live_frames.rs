@@ -31,7 +31,7 @@ use crate::design_live_routes::helpers::{
     text_of,
 };
 use crate::design_live_styles::helpers::{
-    canvas, on_big_stack, open_live_chat, options, page_eval, page_text, place_apps, poll_until, seed_fixture,
+    canvas, on_big_stack, open_live_chat, options, page_eval, page_text, place_apps, poll_until, seed_fixture, turn,
     use_real_engine, wait_page_text,
 };
 
@@ -450,4 +450,48 @@ fn probe() {
     assert_eq!(app.opener.requests(), []);
     // The frame is put back on its page.
     wait_page_text(&mut app, &id, "h1", "Probe", 10);
+}
+
+/// rust-only: canvas_read counts what each live frame tried to reach outside, and a placed app
+/// frame is reported with nothing but who placed it and its device (`blockedFor`,
+/// `design_app_frame_added` in `main/services/llm-client.ts`)
+#[test]
+fn canvas_read_counts_what_a_live_frame_was_refused() {
+    on_big_stack(reads_the_refusals);
+}
+
+fn reads_the_refusals() {
+    // The reporter is one per process.
+    let _seams = aiden_e2e::hold_process_seams();
+    let options =
+        options().with_env("AIDEN_ANALYTICS_DEBUG", "1").with_env("AIDEN_ANALYTICS", "1").with_env("DO_NOT_TRACK", "0");
+    let mut app = AppHarness::launch(options);
+    use_real_engine(&mut app);
+    seed_fixture(app.workspace_dir(), ".");
+    open_live_chat(&mut app, TITLE);
+    place_apps(&mut app, &[("Home", "/")], "Live frames test: put the home route on the canvas.");
+    let log = app.paths().user_data.join("logs").join("aiden-dev.log");
+    let added = move || {
+        let log = std::fs::read_to_string(&log).unwrap_or_default();
+        log.lines().filter(|line| line.contains("design_app_frame_added")).map(str::to_owned).collect::<Vec<_>>()
+    };
+    // Apps of other tests that already run report to the same place, so there can be more lines.
+    let ours = r#"{"source":"aiden","device_bucket":"laptop","platform":"#;
+    app.wait_until("the frame reported", |_| added().iter().any(|line| line.contains(ours)));
+    assert!(added().iter().all(|line| !line.contains("Home")), "{:?}", added());
+
+    let home = id_of(&only_frame_titled(&mut app, "Home"));
+    wait_page_text(&mut app, &home, "#home-title", "Fixture home", 30);
+    let read = |app: &mut AppHarness, prompt: &str| {
+        let state = turn(app, prompt, &[("canvas_read", serde_json::json!({}))]);
+        state.results.iter().map(|(_, value)| aiden_json::to_string(value)).collect::<String>()
+    };
+    let before = read(&mut app, "Live frames test: read the canvas.");
+    assert!(before.contains(r#"\"live\":true"#) && !before.contains(r#"\"blocked\""#), "{before}");
+    enter(&mut app, "Home", &home);
+    activate(&mut app, &home, "#to-out");
+    poll_until(&mut app, 10, "the blocked count", |a| blocked(a, &home) == Some(1));
+    leave(&mut app, &home);
+    let after = read(&mut app, "Live frames test: read it again.");
+    assert!(after.contains(r#"\"blocked\":1"#), "{after}");
 }

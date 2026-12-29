@@ -218,6 +218,35 @@ fn validates_params_and_replies_strictly_while_rejecting_bidi_control_only_and_i
     );
 }
 
+/// rust-only: a question, its choices and an answer may be as long as in main
+/// (renderer/shared/subagent-escalations.ts:15-25)
+#[test]
+fn a_question_and_its_answer_have_main_s_limits() {
+    let ask = |summary: String, options: Vec<String>| {
+        let asked = json!({ "kind": "interview_request", "summary": summary, "options": options });
+        parse_contact_supervisor_params(&asked).is_ok()
+    };
+    let choices = |count: usize| (0..count).map(|n| format!("Choice {n}")).collect::<Vec<_>>();
+    assert!(ask("s".repeat(500), choices(5)));
+    assert!(!ask("s".repeat(501), choices(5)));
+    assert!(!ask("Pick one".to_owned(), choices(6)));
+    assert!(ask("Pick one".to_owned(), vec!["a".repeat(120), "b".to_owned()]));
+    assert!(!ask("Pick one".to_owned(), vec!["a".repeat(121), "b".to_owned()]));
+    // A question may have lines of its own.
+    let lines = parse_contact_supervisor_params(&json!({ "kind": "interview_request", "summary": "One?\r\nOr two?" }));
+    assert_eq!(lines.unwrap().summary, "One?\nOr two?");
+
+    // An answer is counted as JavaScript counts it: an emoji is two.
+    assert!(parse_subagent_escalation_reply(&"a".repeat(8_000)).is_some());
+    assert!(parse_subagent_escalation_reply(&"a".repeat(8_001)).is_none());
+    assert!(parse_subagent_escalation_reply(&"\u{1F600}".repeat(4_000)).is_some());
+    assert!(parse_subagent_escalation_reply(&"\u{1F600}".repeat(4_001)).is_none());
+
+    assert_eq!(MAX_SUBAGENT_PROGRESS_UPDATES_PER_RUN, 32);
+    // Three questions of half an hour each.
+    assert_eq!(MAX_SUBAGENT_ESCALATION_PAUSE_TOTAL_MS, 90 * 60 * 1_000);
+}
+
 /// ts: does not consume a blocking escalation slot when signal is already aborted
 #[tokio::test]
 async fn does_not_consume_blocking_escalation_slot_when_signal_already_aborted() {
