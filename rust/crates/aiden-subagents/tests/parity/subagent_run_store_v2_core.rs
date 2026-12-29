@@ -1008,6 +1008,17 @@ async fn chat_deletion_blocks_active_effects_and_removes_terminal_effect_evidenc
     assert_eq!(persisted.pending_chat_deletions, vec!["chat-1".to_owned()]);
 }
 
+/// rust-only: `MAX_SUBAGENT_CHAT_TOMBSTONES` is 512 (main/services/subagents/subagent-run-store-core.ts:28), read by V2 too
+#[tokio::test]
+async fn a_file_with_as_many_pending_chat_deletions_as_electron_writes_is_read() {
+    let mut db = empty_db(Vec::new(), Vec::new());
+    db.pending_chat_deletions = (0..300).map(|n| format!("chat-{n}")).collect();
+    let state = state_from(&db, false);
+    let store = make_store(Arc::clone(&state), Arc::new(AtomicI64::new(20)), 512);
+    store.initialize().await.unwrap();
+    assert_eq!(store.pending_chat_deletions().await.unwrap().len(), 300);
+}
+
 /// ts: generation-fenced secondary indexes serve cached reads via stat, return defensive clones, and reload on external edits or mode drift
 #[tokio::test]
 async fn generation_fenced_secondary_indexes_serve_cached_reads_via_stat_and_reload_on_drift() {
