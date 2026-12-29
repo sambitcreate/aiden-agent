@@ -99,6 +99,7 @@ struct Patterns {
     helper_standalone_hint: Regex,
     helper_assigned: Regex,
     helper_name: Regex,
+    helper_masked: Regex,
     helper_public: Regex,
     helper_block: Regex,
     helper_address: Regex,
@@ -143,6 +144,12 @@ fn patterns() -> &'static Patterns {
             )),
             helper_assigned: helper(HELPER_NAMES, "[:=]"),
             helper_name: js_regex(&format!("(?i)^{NAMESPACE}(?:{HELPER_NAMES})$").replace("SEP", SEPARATOR)),
+            helper_masked: js_regex(
+                &format!(
+                    r"(?i)(?:{NAMESPACE}(?:{HELPER_NAMES})|[A-Z][A-Z0-9_]{{0,63}})\s*[:=]\s*\[?REDACTED(?: [A-Z-]+)*\]?"
+                )
+                .replace("SEP", SEPARATOR),
+            ),
             helper_public: js_regex(&format!(r#"(?i)^public(?:{SEPARATOR})?token["'`]?\s*[:=]"#)),
             helper_block: helper(HELPER_NAMES, ":"),
             helper_address: helper(HELPER_ADDRESSES, "[:=]"),
@@ -530,6 +537,16 @@ pub(crate) fn sanitize_credential_text(tracked: &mut Tracked<'_>) {
 /// Whether helper text masks the value of a JSON property of this name.
 pub(crate) fn is_helper_name(name: &str) -> bool {
     patterns().helper_name.is_match(name) && !patterns().helper_public.is_match(&format!("{name}:"))
+}
+
+/// `RENDERED_REDACTED_ASSIGNMENT`, taken away: a name whose value is a mask.
+pub(crate) fn without_masked_assignments(text: &str) -> String {
+    let mut tracked = Tracked::new(text);
+    let found = checked(text, &patterns().helper_masked, "", |found, end| {
+        Some((end, Some(Edit::new(found.get(0)?.range(), ""))))
+    });
+    tracked.apply(found);
+    tracked.text().to_owned()
 }
 
 /// `STANDALONE_CREDENTIAL_HINT`.

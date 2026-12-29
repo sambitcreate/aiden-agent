@@ -161,23 +161,45 @@ pub(crate) fn key_blocks(text: &str) -> Vec<Extra> {
         // ssh.com writes four dashes and a blank.
         let pem = format!(r"(?is)----[- ]BEGIN {name}[- ]----.*?(?:----[- ]END {name}[- ]----|\z)");
         let putty = r"(?i)PuTTY-User-Key-File-[123]:";
-        Some([Regex::new(&pem).ok()?, Regex::new(putty).ok()?, Regex::new(r"(?i)Private-MAC:[^\r\n]*").ok()?])
+        Some([Regex::new(&pem).ok()?, Regex::new(putty).ok()?, Regex::new(r"(?i)Private-MAC:").ok()?])
     });
     let Some([pem, putty, putty_end]) = KEY.as_ref().filter(|_| text.contains("----") || text.contains("-Key-File-"))
     else {
         return Vec::new();
     };
     let mut keys: Vec<Range<usize>> = pem.find_iter(text).map(|key| key.range()).collect();
-    let mut read = 0;
-    for header in putty.find_iter(text) {
-        if header.start() >= read && !is_putty_sentence(&text[header.end()..]) {
-            let last = putty_end.find_at(text, header.end()).map_or(text.len()..text.len(), |found| found.range());
-            // The next file may begin on the last line, when this one has no line end.
-            read = last.start;
-            keys.push(header.start()..last.end);
+    let headers = putty.find_iter(text).map(|header| header.range());
+    let headers = headers.filter(|header| !is_putty_sentence(&text[header.end..]));
+    keys.extend(putty_keys(text, headers, |from| putty_end.find_at(text, from).map(|found| found.start())).0);
+    keys.into_iter().map(|key| (key, Hidden::Key)).collect()
+}
+
+/// The keys that start at `headers` and go to the end of the line of the next `end_mark`, and how many bytes were
+/// read for that. A hostile line has many headers and ends, so no part of the text is read once for each of them.
+fn putty_keys(
+    text: &str,
+    headers: impl Iterator<Item = Range<usize>>,
+    end_mark: impl Fn(usize) -> Option<usize>,
+) -> (Vec<Range<usize>>, usize) {
+    let mut keys: Vec<Range<usize>> = Vec::new();
+    let (mut mark, mut line_end, mut bytes) = (0, 0, 0);
+    for header in headers {
+        // The next file may begin on the last line, when this one has no line end.
+        if header.start < mark {
+            continue;
+        }
+        mark = end_mark(header.end).unwrap_or(text.len());
+        bytes += mark - header.end;
+        if mark >= line_end {
+            line_end = text[mark..].find(['\r', '\n']).map_or(text.len(), |end| mark + end);
+            bytes += line_end - mark;
+        }
+        match keys.last_mut().filter(|last| header.start < last.end) {
+            Some(last) => last.end = line_end,
+            None => keys.push(header.start..line_end),
         }
     }
-    keys.into_iter().map(|key| (key, Hidden::Key)).collect()
+    (keys, bytes)
 }
 
 /// Whether what follows `PuTTY-User-Key-File-3:` is a message about the format (`is not supported`): a key
@@ -695,4 +717,23 @@ fn is_variable(value: &str) -> bool {
 /// Whether an object or a list holds a key: a word that looks like one, in quotes or not.
 fn holds_key(text: &str) -> bool {
     text.split(|ch: char| !(ch.is_ascii_alphanumeric() || "_-+/=.".contains(ch))).any(is_key_word)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // rust-only: the end of the line was looked for once for every header on it, 18 s for 1 MB. Counts what is read
+    // instead of the time.
+    #[test]
+    fn many_keys_on_one_line_are_read_once() {
+        for unit in ["PuTTY-User-Key-File-2: ssh-rsa Private-MAC: ab ", "PuTTY-User-Key-File-2: ssh-rsa\n"] {
+            let text = unit.repeat(4_000);
+            let mark = |from: usize| text[from..].find("Private-MAC:").map(|at| from + at);
+            let headers = text.match_indices("PuTTY-User-Key-File-2:").map(|(at, head)| at..at + head.len());
+            let (keys, bytes) = putty_keys(&text, headers, mark);
+            assert_eq!(keys, vec![0..text.len()], "{unit}");
+            assert!(bytes <= 2 * text.len(), "{unit}: {bytes} of {}", text.len());
+        }
+    }
 }

@@ -82,7 +82,7 @@ fn find_safe_split_with_delimiter(text: &str, delimiter: &str) -> Option<Sanitiz
     if max_commit < min_commit + delimiter.len() {
         return None;
     }
-    let commit_boundary = text[..=max_commit - delimiter.len()].rfind(delimiter)?;
+    let commit_boundary = text[..max_commit].rfind(delimiter)?;
     if commit_boundary < min_commit {
         return None;
     }
@@ -230,5 +230,22 @@ impl IncrementalSanitizeCache {
             overlap_sanitized,
         });
         true
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The place where a long text may be split lies anywhere, also right behind a letter of several bytes.
+    #[test]
+    fn a_long_text_of_letters_outside_ascii_is_split_between_them() {
+        for shift in 0..4 {
+            let paragraph = "日本語の報告です é ü.\n次の行。\n\n".repeat(100);
+            let text = format!("{}{paragraph}{}", "a".repeat(shift), "日".repeat(400));
+            let mut cache = IncrementalSanitizeCache::default();
+            assert_eq!(cache.sanitize(&text), sanitize_subagent_text(&text));
+            assert!(cache.prefix.is_some());
+        }
     }
 }

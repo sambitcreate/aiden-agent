@@ -45,11 +45,15 @@ use crate::run_store_io::{
     SubagentRunStoreStatResult, SubagentRunStoreStorage, is_subagent_run_store_generation,
 };
 use crate::safe_text::{is_safe_subagent_identifier, sanitize_subagent_text};
+use crate::stored_text::{
+    filter_saved_background_run, filter_saved_database, filter_saved_manifest, filter_saved_run, saved_as_main_reads_it,
+};
 use crate::wire::{
     SubagentAcceptanceStatus, SubagentContextModeV2, SubagentEffectActivityV1, SubagentExecutionModeV2,
     SubagentRunSnapshot, SubagentRunSnapshotV1, SubagentRunSnapshotV2, SubagentRunState, SubagentRunStateV2,
-    project_subagent_run_snapshot_to_v1, same_subagent_run_snapshot_identity_v2, subagent_acceptance_status_progresses,
-    subagent_run_snapshot_progresses, subagent_run_snapshot_progresses_v2, validate_subagent_run_snapshot_v2,
+    parse_subagent_run_snapshot_v2, project_subagent_run_snapshot_to_v1, same_subagent_run_snapshot_identity_v2,
+    subagent_acceptance_status_progresses, subagent_run_snapshot_progresses, subagent_run_snapshot_progresses_v2,
+    validate_subagent_run_snapshot_v2,
 };
 
 /// TS store fence: `subagentRunSnapshotProgresses` (terminal snapshots change only by a worktree
@@ -904,12 +908,25 @@ fn parse_durable_v2_bytes(bytes: &[u8]) -> Result<MutableSubagentRunDatabaseV2, 
         let raw = std::str::from_utf8(bytes).ok().filter(|raw| raw.len() <= MAX_SUBAGENT_RUN_STORE_BYTES)?;
         assert_unique_json_object_keys(raw).ok()?;
         let mut saved = serde_json::from_str(raw).ok()?;
-        crate::stored_text::filter_saved_database(&mut saved);
+        filter_saved_database(&mut saved);
         parse_mutable_subagent_run_database_v2(&saved)
     };
     parse().ok_or_else(|| {
         SubagentRunStoreError("Subagent V2 storage contains unreadable evidence and was preserved.".to_owned())
     })
+}
+
+/// A run and its manifest with the texts that Electron accepts in the shared file.
+fn saved_run_and_manifest(
+    snapshot: &SubagentRunSnapshotV2,
+    manifest: &SubagentPrivateRunManifestV2,
+) -> Result<(SubagentRunSnapshotV2, SubagentPrivateRunManifestV2), SubagentRunStoreError> {
+    let filter_run = |run: &mut serde_json::Value| {
+        filter_saved_run(run);
+    };
+    saved_as_main_reads_it(snapshot, filter_run, parse_subagent_run_snapshot_v2)
+        .zip(saved_as_main_reads_it(manifest, filter_saved_manifest, parse_mutable_subagent_private_run_manifest_v2))
+        .ok_or_else(|| SubagentRunStoreError("Invalid subagent V2 run and manifest.".to_owned()))
 }
 
 fn sort_v2_snapshots_newest_first(snapshots: &mut [SubagentRunSnapshotV2]) {
@@ -1763,6 +1780,8 @@ impl SubagentRunStoreV2 {
         if validate_subagent_run_snapshot_v2(&snapshot).is_none() || !manifest_matches_snapshot(&manifest, &snapshot) {
             return Err(SubagentRunStoreError("Invalid subagent V2 run and manifest.".to_owned()));
         }
+        // The caller goes on with the readable run.
+        let (snap_clone, man_clone) = saved_run_and_manifest(&snapshot, &manifest)?;
         let mut guard = self.inner.lock().await;
         Self::require_initialized(&guard)?;
         if guard.deleted_chats.contains(&snapshot.chat_id) {
@@ -1771,8 +1790,6 @@ impl SubagentRunStoreV2 {
         let reservations_count = guard.run_reservations.len();
         let has_res = guard.run_reservations.contains(&snapshot.run_id);
         let max_runs = self.max_runs;
-        let snap_clone = snapshot.clone();
-        let man_clone = manifest.clone();
         let mut pending_deleted = false;
         let res = self
             .mutate_inner(&mut guard, |cached| {
@@ -1952,6 +1969,8 @@ impl SubagentRunStoreV2 {
         if validate_background_subagent_run_v2(&run).is_none() || expected_revision == Some(0) {
             return Err(SubagentRunStoreError("Invalid private background lifecycle record.".to_owned()));
         }
+        let run = saved_as_main_reads_it(&run, filter_saved_background_run, parse_background_subagent_run_v2)
+            .ok_or_else(|| SubagentRunStoreError("Invalid private background lifecycle record.".to_owned()))?;
         let mut guard = self.inner.lock().await;
         Self::require_initialized(&guard)?;
         if guard.deleted_chats.contains(&run.snapshot.chat_id) {

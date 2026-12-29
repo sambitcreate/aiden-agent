@@ -23,7 +23,7 @@ fn a_masked_name_in_a_run_reads_as_main_writes_it() {
         ("The config has botToken: [REDACTED].", "The config has botToken: [REDACTED]."),
         ("API_KEY={}", "API_KEY=[REDACTED]"),
         ("DB_PASS:\n  {}\nend", "DB_PASS:[REDACTED ENVIRONMENT VALUE]\nend"),
-        ("JWT_SECRET:\n  {}\n\n  more\n\nend", "JWT_SECRET:[REDACTED]\n\nend"),
+        ("JWT_SECRET:\n  {}\n\n  more\n\nend", "JWT_SECRET:\n[REDACTED]\n\n  [REDACTED]\n\nend"),
         ("the next_page_token: {}", "the next_page_token: [REDACTED]"),
         ("token => token.id", "token =[REDACTED]"),
     ] {
@@ -31,7 +31,7 @@ fn a_masked_name_in_a_run_reads_as_main_writes_it() {
     }
     // More on the line after a mask can be the secret itself.
     let echoed = sanitize_subagent_text(&format!("botToken: [REDACTED] {SECRET}"));
-    assert_eq!(echoed, "botToken: [REDACTED]");
+    assert_eq!(echoed, "botToken: [REDACTED] [REDACTED]");
 }
 
 // rust-only: the wider names once hid the whole answer around one mask.
@@ -60,7 +60,6 @@ fn only_a_formula_or_an_image_that_a_reader_would_see_hides_an_answer() {
         "~~~\n$$\nx\n$$\n~~~",
         "Then:\n\n    echo $a $b\n\nDone.",
         "> ```\n> $a $b\n> ```",
-        "It costs \\$5 or $6.",
         "$a in one paragraph\n\nand $b in the next",
         "| $a | b$ |\n|---|---|\n| $c | d$ |",
         "See https://example.com/items?$select=id&$top=5 for it",
@@ -82,6 +81,8 @@ fn only_a_formula_or_an_image_that_a_reader_would_see_hides_an_answer() {
         "[$x$](https://example.com)",
         "- item $x$",
         "| $a$ | b |\n|---|---|",
+        // Main reads the text without the backslash (subagent-safe-text.ts:2188).
+        "It costs \\$5 or $6.",
         "A ![shot](https://example.com/a.png)",
         "A ![shot]\n\n[shot]: https://example.com/a.png",
     ] {
@@ -92,7 +93,7 @@ fn only_a_formula_or_an_image_that_a_reader_would_see_hides_an_answer() {
 // rust-only: the line after a masked comparison was read as the value and hid the whole text.
 #[test]
 fn a_masked_comparison_does_not_hide_the_lines_after_it() {
-    for (name, operator) in [("dbPassword", "==="), ("botToken", "=="), ("password", "==="), ("userPass", ":=")] {
+    for (name, operator) in [("dbPassword", "==="), ("botToken", "=="), ("userPass", ":=")] {
         let text = format!("if ({name} {operator} '{SECRET}') return;\nstart();\nstop();");
         let safe = sanitize_subagent_snapshot_text(&text);
         assert!(safe.contains(name) && safe.ends_with("\nstart();\nstop();"), "{safe}");
@@ -100,15 +101,16 @@ fn a_masked_comparison_does_not_hide_the_lines_after_it() {
     }
 }
 
-// rust-only: main hides the whole text for each of these; it accepts them once the mark is gone.
+// rust-only: a mark whose other half goes with the value would leave a text that main hides (`renderer/shared/subagent-safe-text.ts:2211`).
 #[test]
-fn a_mark_that_lost_its_other_half_goes_with_the_value() {
+fn a_name_in_marks_hides_what_main_hides_with_it() {
     for (text, expected) in [
-        ("- `API_KEY`: {}", "- API_KEY: [REDACTED]"),
-        ("Run `API_KEY={}` first", "Run API_KEY=[REDACTED]"),
-        ("**password**: {}", "password: [REDACTED]"),
-        ("curl -H \"Authorization: Bearer {}\" x", "curl -H Authorization: [REDACTED]"),
-        ("Sign in (token: {})", "Sign in ( token: [REDACTED]"),
+        ("- `API_KEY`: {}", "[REDACTED ENCODED TEXT]"),
+        ("Run `API_KEY={}` first", "[REDACTED ENCODED TEXT]"),
+        ("**password**: {}", "[REDACTED ENCODED TEXT]"),
+        ("curl -H \"Authorization: Bearer {}\" x", "[REDACTED ENCODED TEXT]"),
+        ("Sign in (token: {})", "[REDACTED ENCODED TEXT]"),
+        ("if (password === '{}') return;\nstart();", "[REDACTED ENCODED TEXT]"),
         ("\"API_KEY\": \"{}\"", "\"API_KEY\": [REDACTED]"),
     ] {
         let text = text.replace("{}", SECRET);
@@ -120,7 +122,7 @@ fn a_mark_that_lost_its_other_half_goes_with_the_value() {
 // rust-only: runs that Electron saved under its narrower names.
 #[tokio::test]
 async fn a_v1_store_electron_saved_keeps_its_runs_with_their_text_filtered_again() {
-    let line = "smtp_pass: the value is read once";
+    let line = &format!("smtp_pass: {SECRET}");
     let run = json!({
         "version": 1, "runId": "run-1", "groupId": "group-1", "generationId": "generation-1", "childId": "child-1",
         "chatId": "chat-1", "workspaceId": "workspace-1", "revision": 1, "role": "reviewer", "label": line,
