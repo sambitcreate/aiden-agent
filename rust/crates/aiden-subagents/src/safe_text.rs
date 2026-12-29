@@ -5,6 +5,7 @@
 use std::collections::HashSet;
 use std::sync::LazyLock;
 
+use aiden_shared::credential_names::is_credential_name;
 use aiden_shared::credential_text::{
     is_json_property_prefix, redact_multiline_credential_blocks, redacted_json_value_end,
     sanitize_helper_credential_text as redact_credential_shapes, strip_redacted_json_assignments,
@@ -14,6 +15,7 @@ use icu_normalizer::ComposingNormalizerBorrowed;
 use regex::Regex;
 
 use crate::below_escapes::hide_below_escapes;
+use crate::stored_text::as_electron_masks;
 use crate::unsafe_lines::{clean_without_control_splits, hide_unsafe_lines};
 
 static ANSI_ESCAPE_RE: LazyLock<Option<Regex>> =
@@ -101,16 +103,12 @@ static BASE32_TOKEN_RE: LazyLock<Option<Regex>> = LazyLock::new(|| Regex::new(r"
 static BASE32HEX_TOKEN_RE: LazyLock<Option<Regex>> = LazyLock::new(|| Regex::new(r"(?i)^[A-V0-9]{16,}={0,6}$").ok());
 static BASE64_TOKEN_RE: LazyLock<Option<Regex>> = LazyLock::new(|| Regex::new(r"^[A-Za-z0-9+/_-]{8,}={0,2}$").ok());
 
-static MARKDOWN_IMAGE_RE: LazyLock<Option<Regex>> =
-    LazyLock::new(|| Regex::new(r"!\[[^\]]*\]\([^)]*\)|!\[[^\]]*\]\[[^\]]*\]").ok());
-static MARKDOWN_MATH_RE: LazyLock<Option<Regex>> =
-    LazyLock::new(|| Regex::new(r"\$\$[\s\S]+?\$\$|\$[^$\r\n]+?\$").ok());
 static GFM_WWW_RE: LazyLock<Option<Regex>> =
     LazyLock::new(|| Regex::new(r#"(?i)\bwww\.[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+(?:[^\s<>"'`]*)"#).ok());
 
 const MAX_IDENTIFIER_ENCODING_SLICES: usize = 512;
-const MARKDOWN_CONTENT_REDACTION: &str = "[REDACTED MARKDOWN CONTENT]";
-const ENCODED_TEXT_REDACTION: &str = "[REDACTED ENCODED TEXT]";
+pub(crate) const MARKDOWN_CONTENT_REDACTION: &str = "[REDACTED MARKDOWN CONTENT]";
+pub(crate) const ENCODED_TEXT_REDACTION: &str = "[REDACTED ENCODED TEXT]";
 const CONTROL_SPLIT_REDACTION: &str = "[REDACTED CONTROL-SPLIT TEXT]";
 
 fn is_unsafe_model_control(ch: char) -> bool {
@@ -1573,7 +1571,7 @@ fn redact_environment_assignments(value: &str) -> String {
             continue;
         }
         let val_slice = &value[value_start..value_end];
-        if val_slice.trim() == "[REDACTED ENVIRONMENT VALUE]" || val_slice.trim() == "[REDACTED]" {
+        if val_slice.trim() == "[REDACTED ENVIRONMENT VALUE]" {
             continue;
         }
         // Keep bare all-caps prose labels like `JSON: ...` or `TASK: ...` only if followed by a
@@ -1581,7 +1579,7 @@ fn redact_environment_assignments(value: &str) -> String {
         if !is_tight_equals
             && name.len() >= 2
             && name.bytes().all(|b| b.is_ascii_uppercase())
-            && !is_secret_block_label(name)
+            && !(is_secret_block_label(name) || is_credential_name(name))
             && !delim.contains('=')
             && !val_slice.trim().is_empty()
             && !looks_like_opaque_token_line(val_slice.trim())
@@ -1613,7 +1611,7 @@ fn sanitize_named_variant(value: &str) -> String {
         let credentials = sanitize_credentials_only(&redact_environment_assignments(text));
         redact_quoted_and_setting_named_values(&redact_secret_named_same_line_values(&credentials))
     });
-    sanitize_paths(&sanitize_paths(&named))
+    sanitize_paths(&sanitize_paths(&as_electron_masks(&named)))
 }
 
 /// Which rules must leave a text alone.
@@ -2163,10 +2161,7 @@ fn renderer_markdown_is_unsafe(value: &str) -> bool {
     if !needs_check {
         return false;
     }
-    if MARKDOWN_IMAGE_RE.as_ref().is_some_and(|r| r.is_match(value)) {
-        return true;
-    }
-    if MARKDOWN_MATH_RE.as_ref().is_some_and(|r| r.is_match(value)) {
+    if crate::rendered_markdown::has_image_or_formula(value) {
         return true;
     }
     // Check Markdown link/reference URLs metadata (percent-decoded).
@@ -2206,8 +2201,13 @@ fn renderer_markdown_is_unsafe(value: &str) -> bool {
 
 /// `RENDERED_REDACTED_ASSIGNMENT` (case-insensitive `[A-Z][A-Z0-9_]{0,63}` already covers every
 /// `SENSITIVE_FIELD` spelling without separators; the lookbehind becomes a captured boundary).
-static RENDERED_REDACTED_ASSIGNMENT_RE: LazyLock<Option<Regex>> =
-    LazyLock::new(|| Regex::new(r"(?i)(^|[^A-Za-z0-9])[A-Z][A-Z0-9_]{0,63}\s*[:=]\s*\[?REDACTED(?: [A-Z-]+)*\]?").ok());
+static RENDERED_REDACTED_ASSIGNMENT_RE: LazyLock<Option<Regex>> = LazyLock::new(|| {
+    // Also `"botToken": [REDACTED]` and `--token [REDACTED]`: the rest of the line is not their value.
+    // `botToken === [REDACTED]` and `botToken := [REDACTED]` own their mask too: a `=` left behind
+    // would take the next line for the value.
+    let owner = r#"(?:[A-Z][A-Z0-9_]{0,63}["'`]?\s*[:=]{1,3}\s*|--[A-Z][A-Z0-9_-]{0,63}[ \t]+)"#;
+    Regex::new(&format!(r"(?i)(^|[^A-Za-z0-9]){owner}\[?REDACTED(?: [A-Z-]+)*\]?")).ok()
+});
 /// `RENDERED_REDACTION_PLACEHOLDER`.
 static RENDERED_REDACTION_PLACEHOLDER_RE: LazyLock<Option<Regex>> =
     LazyLock::new(|| Regex::new(r"\[?REDACTED(?: [A-Z-]+)*\]?").ok());
@@ -2262,6 +2262,14 @@ fn sanitize_with_policy(value: &str, hide_paths: bool) -> String {
 
 /// The text without control characters.
 fn sanitize_plain_text(spaced: &str, hide_paths: bool) -> String {
+    let safe = mask_values(spaced, hide_paths);
+    hide_unsafe_lines(&safe, ENCODED_TEXT_REDACTION, reads_as_prose_line, |text| {
+        non_markdown_policy_is_unsafe(text, Policy::Report)
+    })
+}
+
+/// The values that `sanitize_with_policy` masks in their place, before its checks of the whole text.
+pub(crate) fn mask_values(spaced: &str, hide_paths: bool) -> String {
     let pass = |text: &str| {
         let safe = redact_secret_named_same_line_values(&sanitize_credentials_only(text));
         if hide_paths { sanitize_paths(&safe) } else { safe }
@@ -2276,9 +2284,7 @@ fn sanitize_plain_text(spaced: &str, hide_paths: bool) -> String {
         }
         safe = next;
     }
-    hide_unsafe_lines(&safe, ENCODED_TEXT_REDACTION, reads_as_prose_line, |text| {
-        non_markdown_policy_is_unsafe(text, Policy::Report)
-    })
+    safe
 }
 
 /// Result of `sanitize_subagent_snapshot_text_with_facts`.
@@ -2320,6 +2326,15 @@ pub fn sanitize_subagent_snapshot_text(value: &str) -> String {
 
 /// The text of a snapshot without control characters. Its Markdown is not checked yet.
 fn sanitize_plain_snapshot(spaced: &str) -> String {
+    let safe = mask_snapshot_values(spaced);
+    hide_unsafe_lines(&safe, ENCODED_TEXT_REDACTION, reads_as_prose_line, |text| {
+        non_markdown_policy_is_unsafe(text, Policy::Saved)
+    })
+}
+
+/// The values that [`sanitize_subagent_snapshot_text`] masks in their place, before its checks of the
+/// text, which hide what they find with more around it.
+pub(crate) fn mask_snapshot_values(spaced: &str) -> String {
     let pem_and_blocks = redact_sensitive_next_line_blocks(&redact_multiline_credential_blocks(spaced), true);
     let mut safe = sanitize_named_variant(&pem_and_blocks);
     // Also redact wrapped secret tails on subsequent lines (skipping path-redacted lines).
@@ -2347,6 +2362,10 @@ fn sanitize_plain_snapshot(spaced: &str) -> String {
                 if (start..start + width).any(|idx| reads_as_prose_line(&out_lines[idx])) {
                     continue;
                 }
+                // A mask closes its line: what follows is not the rest of it.
+                if (start..start + width - 1).any(|idx| ends_in_credential_redaction(&out_lines[idx])) {
+                    continue;
+                }
                 let joined: String = out_lines[start..start + width].concat();
                 if sanitize_credentials_only(&joined) != joined {
                     for idx in start..start + width {
@@ -2367,9 +2386,7 @@ fn sanitize_plain_snapshot(spaced: &str) -> String {
         }
         safe = next;
     }
-    hide_unsafe_lines(&safe, ENCODED_TEXT_REDACTION, reads_as_prose_line, |text| {
-        non_markdown_policy_is_unsafe(text, Policy::Saved)
-    })
+    safe
 }
 
 fn identifier_encoding_slices_are_safe(value: &str) -> bool {

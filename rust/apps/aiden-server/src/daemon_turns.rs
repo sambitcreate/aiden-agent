@@ -6370,7 +6370,14 @@ where
                 if let Some(reason) = lock(&expiry_reason).clone() {
                     return Err(reason);
                 }
-                return Err(msg.error_message.unwrap_or_else(|| "Scheduled inference failed.".to_owned()));
+                // The provider's own words can repeat the key it refused, and this text is stored and shown.
+                return Err(match msg.error_message.as_deref() {
+                    Some(error) => format!(
+                        "The model request failed ({}).",
+                        aiden_shared::provider_failure::provider_error_log_label(error)
+                    ),
+                    None => "Scheduled inference failed.".to_owned(),
+                });
             }
             reply_meter.next_message();
             let reply_bytes = reply_meter.finish_assistant(&msg);

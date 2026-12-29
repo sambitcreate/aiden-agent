@@ -351,6 +351,42 @@ async fn a_cancelled_scheduled_run_leaves_no_start_of_a_silent_connector_behind(
     tokio::time::timeout(soon, gone).await.expect("the connector still starts");
 }
 
+/// rust-only: main stores the provider's answer as it came. A gateway that repeats the key it refused
+/// once put it in the run history, the task and `aiden schedule runs`.
+#[tokio::test]
+async fn a_scheduled_run_does_not_store_the_key_its_provider_repeats() {
+    let dir = temp_dir();
+    let (agent, env) = test_env(dir.path());
+    let server = LoopbackServer::start(|_m, _u, _h, _body| async {
+        let refusal = json!({ "error": { "message": "Invalid key: q7Zp0xW3vN8mT2" } });
+        (401, "application/json".into(), refusal.to_string())
+    })
+    .await;
+    write_models_json(&agent, "cli-test", "openai-completions", &format!("{}/v1", server.base_url()));
+    let root = dir.path().to_string_lossy().into_owned();
+    let workspace = workspace_admin_command(&agent, &["add".into(), root], &env).await.unwrap()["id"].clone();
+    let access = ["access".into(), workspace.as_str().unwrap().to_owned(), "full".into()];
+    workspace_admin_command(&agent, &access, &env).await.unwrap();
+    let input = dir.path().join("task.json");
+    let task = json!({
+        "name": "Report", "mode": "llm", "cron": "0 9 * * *", "timezone": "UTC", "prompt": "Write the report",
+        "workspaceId": workspace, "permission": "read-only", "enabled": true, "providerId": "cli-test", "model": "test"
+    });
+    fs::write(&input, task.to_string()).unwrap();
+    let command = async |args: &[&str]| {
+        let args: Vec<String> = args.iter().map(|&arg| arg.to_owned()).collect();
+        schedule_admin_command(&agent, &args, &env).await.unwrap()
+    };
+    let saved = command(&["save", &input.to_string_lossy()]).await;
+    let id = saved["id"].as_str().unwrap();
+    let run = command(&["run", id]).await;
+    assert_eq!(run["error"], "The model request failed (authentication, HTTP 401).", "{run}");
+    let runs = command(&["runs", id]).await;
+    assert_eq!(runs[0]["error"], run["error"], "{runs}");
+    let tasks = command(&["list"]).await;
+    assert_eq!(tasks[0]["lastError"], run["error"], "{tasks}");
+}
+
 /// Main #1095: with no daemon, `aiden schedule run` and a direct scheduled run both keep agent file
 /// tools out of the CLI's hook store, even in a full-access workspace that contains it.
 #[tokio::test]
