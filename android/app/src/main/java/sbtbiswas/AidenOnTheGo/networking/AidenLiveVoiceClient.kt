@@ -410,7 +410,6 @@ private class BoundedUtf8LineReader(
                 readStart = 0
                 readEnd = count
             }
-            sawAny = true
             while (readStart < readEnd) {
                 val byte = readBuffer[readStart++]
                 if (byte == '\n'.code.toByte()) {
@@ -420,6 +419,7 @@ private class BoundedUtf8LineReader(
                     }
                     return decodeLine()
                 }
+                sawAny = true
                 if (byte == '\r'.code.toByte()) {
                     skipLeadingLf = true
                     return decodeLine()

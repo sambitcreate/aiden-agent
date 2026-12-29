@@ -143,7 +143,14 @@ class AidenBotRoutineNotificationDelivery(
  */
 class AidenScheduledRunNotifier(
     context: Context,
-    private val preferencesProvider: () -> AidenNotificationPreferences = { AidenNotificationPreferences() }
+    private val preferencesProvider: () -> AidenNotificationPreferences = {
+        (context.applicationContext as? AidenOnTheGoApp)
+            ?.container
+            ?.notificationPreferencesStore
+            ?.preferences
+            ?.value
+            ?: AidenNotificationPreferences()
+    }
 ) {
     private val appContext = context.applicationContext
     private val preferences = appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
@@ -159,6 +166,7 @@ class AidenScheduledRunNotifier(
     }
 
     suspend fun deliver(instanceId: String, client: AidenRemoteClient) {
+        if (!preferencesProvider().finishedRunsEnabled) return
         if (!notificationsEnabled()) return
         val cursorKey = "cursor_$instanceId"
         val deliveredKey = "delivered_$instanceId"
@@ -275,6 +283,7 @@ class AidenScheduledRunNotifier(
      * opens the Bot's chat.
      */
     fun postBotHandoff(instanceId: String, botId: String, botName: String, handoff: AidenBotHandoff): Boolean {
+        if (!preferencesProvider().approvalsAndQuestionsEnabled) return false
         if (!notificationsEnabled()) return false
         val link = AidenDeepLink.botChatUrl(botId, instanceId) ?: return false
         val body = appContext.getString(

@@ -1426,6 +1426,7 @@ class AidenChatViewModel(
             responseText.isNotBlank() -> "Writing a response"
             else -> status.title
         }
+        val phoneStreamId = activeStreamId
         liveNotificationManager?.showAgentProgressNotification(
             instanceId = instanceId,
             sessionId = chatId,
@@ -1433,9 +1434,9 @@ class AidenChatViewModel(
             status = status,
             currentActivity = activity,
             responseExcerpt = responseText,
-            runId = activeStreamId ?: foreignRunId,
-            approvalId = input.pendingApprovalId,
-            questionId = input.pendingQuestionId
+            runId = phoneStreamId ?: foreignRunId,
+            approvalId = if (phoneStreamId != null) input.pendingApprovalId else null,
+            questionId = if (phoneStreamId != null) input.pendingQuestionId else null
         )
     }
 

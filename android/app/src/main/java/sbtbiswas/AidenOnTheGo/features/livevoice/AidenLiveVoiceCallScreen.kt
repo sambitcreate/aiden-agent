@@ -90,6 +90,7 @@ import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.disabled
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.onClick
@@ -260,7 +261,7 @@ fun AidenLiveVoiceCallScreen(
             modifier = Modifier
                 .fillMaxSize()
                 .aidenReadableWidth()
-                .padding(horizontal = 20.dp)
+                .padding(horizontal = 16.dp)
                 .padding(top = 8.dp, bottom = 16.dp),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
@@ -462,47 +463,30 @@ private fun AidenLiveVoiceTopBar(
     )
     val demoLabel = stringResource(R.string.live_voice_demo_chip)
 
-    Row(
+    Column(
         modifier = Modifier.fillMaxWidth(),
-        verticalAlignment = Alignment.CenterVertically
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(4.dp)
     ) {
-        AidenLiveVoiceRoundButton(
-            icon = Icons.Default.KeyboardArrowDown,
-            contentDescription = closeLabel,
-            onClick = onClose,
-            modifier = Modifier.testTag(AidenLiveVoiceCallTags.CLOSE),
-            coverSize = 52.dp,
-            visualSize = 48.dp,
-            iconSize = 22.dp
-        )
-        Column(
-            modifier = Modifier
-                .weight(1f)
-                .padding(horizontal = 8.dp),
-            horizontalAlignment = Alignment.CenterHorizontally
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically
         ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            AidenLiveVoiceRoundButton(
+                icon = Icons.Default.KeyboardArrowDown,
+                contentDescription = closeLabel,
+                onClick = onClose,
+                modifier = Modifier.testTag(AidenLiveVoiceCallTags.CLOSE),
+                coverSize = 48.dp,
+                visualSize = 44.dp,
+                iconSize = 22.dp
+            )
+            Column(
+                modifier = Modifier
+                    .weight(1f)
+                    .padding(horizontal = 6.dp),
+                horizontalAlignment = Alignment.CenterHorizontally
             ) {
-                if (isDemoMode) {
-                    Surface(
-                        shape = CircleShape,
-                        color = palette.accent.copy(alpha = 0.12f),
-                        modifier = Modifier
-                            .testTag(AidenLiveVoiceCallTags.DEMO)
-                            .clearAndSetSemantics { contentDescription = demoLabel }
-                    ) {
-                        Text(
-                            text = demoLabel,
-                            style = MaterialTheme.typography.labelSmall,
-                            fontWeight = FontWeight.SemiBold,
-                            color = palette.accentText,
-                            maxLines = 1,
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
-                        )
-                    }
-                }
                 Text(
                     text = title,
                     style = MaterialTheme.typography.titleMedium,
@@ -510,61 +494,85 @@ private fun AidenLiveVoiceTopBar(
                     color = palette.foreground,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
+                    textAlign = TextAlign.Center,
                     modifier = Modifier
-                        .weight(1f, fill = false)
+                        .fillMaxWidth()
                         .testTag(AidenLiveVoiceCallTags.TITLE)
                         .semantics { heading() }
                 )
+                if (subtitle.isNotEmpty()) {
+                    Text(
+                        text = subtitle,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = palette.secondary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag(AidenLiveVoiceCallTags.SUBTITLE)
+                    )
+                }
+            }
+            AidenLiveVoiceRoundButton(
+                icon = Icons.Outlined.Info,
+                contentDescription = stringResource(R.string.live_voice_about_title),
+                onClick = onShowAbout,
+                modifier = Modifier.testTag(AidenLiveVoiceCallTags.ABOUT),
+                coverSize = 48.dp,
+                visualSize = 44.dp,
+                iconSize = 20.dp
+            )
+            AidenLiveVoiceRoundButton(
+                icon = if (showCaptions) Icons.Outlined.Subtitles else Icons.Outlined.SubtitlesOff,
+                contentDescription = captionsLabel,
+                onClick = onToggleCaptions,
+                modifier = Modifier.testTag(AidenLiveVoiceCallTags.CAPTIONS_TOGGLE),
+                isOn = showCaptions,
+                coverSize = 48.dp,
+                visualSize = 44.dp,
+                iconSize = 20.dp
+            )
+        }
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            if (isDemoMode) {
                 Surface(
                     shape = CircleShape,
-                    color = palette.foreground.copy(alpha = 0.08f),
+                    color = palette.accent.copy(alpha = 0.12f),
                     modifier = Modifier
-                        .testTag(AidenLiveVoiceCallTags.DURATION)
-                        .clearAndSetSemantics { contentDescription = durationDescription }
+                        .testTag(AidenLiveVoiceCallTags.DEMO)
+                        .clearAndSetSemantics { contentDescription = demoLabel }
                 ) {
                     Text(
-                        text = duration,
+                        text = demoLabel,
                         style = MaterialTheme.typography.labelSmall,
                         fontWeight = FontWeight.SemiBold,
-                        color = palette.foreground,
+                        color = palette.accentText,
                         maxLines = 1,
                         modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
                     )
                 }
             }
-            if (subtitle.isNotEmpty()) {
+            Surface(
+                shape = CircleShape,
+                color = palette.foreground.copy(alpha = 0.08f),
+                modifier = Modifier
+                    .testTag(AidenLiveVoiceCallTags.DURATION)
+                    .clearAndSetSemantics { contentDescription = durationDescription }
+            ) {
                 Text(
-                    text = subtitle,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = palette.secondary,
+                    text = duration,
+                    style = MaterialTheme.typography.labelSmall,
+                    fontWeight = FontWeight.SemiBold,
+                    color = palette.foreground,
                     maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    textAlign = TextAlign.Center,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag(AidenLiveVoiceCallTags.SUBTITLE)
+                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
                 )
             }
         }
-        AidenLiveVoiceRoundButton(
-            icon = Icons.Outlined.Info,
-            contentDescription = stringResource(R.string.live_voice_about_title),
-            onClick = onShowAbout,
-            modifier = Modifier.testTag(AidenLiveVoiceCallTags.ABOUT),
-            coverSize = 52.dp,
-            visualSize = 48.dp,
-            iconSize = 22.dp
-        )
-        AidenLiveVoiceRoundButton(
-            icon = if (showCaptions) Icons.Outlined.Subtitles else Icons.Outlined.SubtitlesOff,
-            contentDescription = captionsLabel,
-            onClick = onToggleCaptions,
-            modifier = Modifier.testTag(AidenLiveVoiceCallTags.CAPTIONS_TOGGLE),
-            isOn = showCaptions,
-            coverSize = 52.dp,
-            visualSize = 48.dp,
-            iconSize = 22.dp
-        )
     }
 }
 
@@ -822,7 +830,11 @@ private fun AidenLiveVoicePushToTalkButton(
                     role = Role.Button
                     this.contentDescription = contentDescription
                     if (stateDescription != null) this.stateDescription = stateDescription
+                    if (!enabled) {
+                        disabled()
+                    }
                     onClick {
+                        if (!enabled) return@onClick false
                         if (isActive) currentOnRelease() else currentOnPress()
                         true
                     }

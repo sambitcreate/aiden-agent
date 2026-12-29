@@ -243,7 +243,7 @@ class AidenAppContainer(
             is AidenNotificationAction.Deny ->
                 installation.hasNegotiatedAccess(AidenRemoteCapability.APPROVAL_RESPOND)
             is AidenNotificationAction.Reply ->
-                installation.hasNegotiatedAccess(AidenRemoteCapability.CHAT_WRITE)
+                installation.hasNegotiatedAccess(AidenRemoteCapability.QUESTIONS_RESPOND)
         }
         if (!mayAct) return AidenNotificationActionResult.REJECTED
 
