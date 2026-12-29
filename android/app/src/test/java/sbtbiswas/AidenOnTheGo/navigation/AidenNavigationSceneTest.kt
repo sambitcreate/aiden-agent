@@ -37,11 +37,31 @@ class AidenNavigationSceneTest {
     }
 
     @Test
-    fun anyOtherScreenCoversTheWholeExpandedWindow() {
+    fun otherDetailDestinationsShareTheExpandedWindowWhileSetupsCoverIt() {
         val bot = AidenScreen.BotProfile("b1")
-        assertEquals(Single(bot), aidenNavigationScene(root.push(chat).push(bot), Expanded))
-        assertEquals(Single(chat), aidenNavigationScene(root.push(bot).push(chat), Expanded))
-        assertEquals(Single(AidenScreen.Settings()), aidenNavigationScene(root.push(AidenScreen.Settings()), Expanded))
+        assertEquals(ListDetail(bot), aidenNavigationScene(root.push(chat).push(bot), Expanded))
+        assertEquals(ListDetail(chat), aidenNavigationScene(root.push(bot).push(chat), Expanded))
+        assertEquals(
+            ListDetail(AidenScreen.Settings()),
+            aidenNavigationScene(root.push(AidenScreen.Settings()), Expanded)
+        )
+        assertEquals(
+            Single(AidenScreen.BotEditor("b1")),
+            aidenNavigationScene(root.push(AidenScreen.BotEditor("b1")), Expanded)
+        )
+        assertEquals(
+            Single(AidenScreen.PairDesktop),
+            aidenNavigationScene(root.push(AidenScreen.PairDesktop), Expanded)
+        )
+    }
+
+    @Test
+    fun aVerticalFoldableHingeSplitsMediumAndCompactWindows() {
+        val bot = AidenScreen.BotProfile("b1")
+        val stack = root.push(bot)
+        assertEquals(ListDetail(bot), aidenNavigationScene(stack, Compact, hasVerticalHinge = true))
+        assertEquals(ListDetail(bot), aidenNavigationScene(stack, Medium, hasVerticalHinge = true))
+        assertEquals(Single(bot), aidenNavigationScene(stack, Medium, hasVerticalHinge = false))
     }
 
     @Test

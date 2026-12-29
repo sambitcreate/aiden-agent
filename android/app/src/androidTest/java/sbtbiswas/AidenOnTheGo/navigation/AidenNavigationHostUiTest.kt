@@ -318,14 +318,14 @@ class AidenNavigationHostUiTest {
     }
 
     @Test
-    fun aScreenOpenedOverTheListDetailLayoutCoversItAndReturnsToIt() {
+    fun aScreenOpenedOverTheListDetailLayoutStaysInTheDetailPaneAndReturnsToIt() {
         compose.setContent { WideHost() }
         compose.onNodeWithText("tap").performClick()
         compose.onNodeWithText("list c1").performClick()
         compose.onNodeWithText("open bot").performClick()
 
         compose.onNodeWithText("bot b1").assertExists()
-        compose.onNodeWithText("shell taps 1").assertDoesNotExist()
+        compose.onNodeWithText("shell taps 1").assertExists()
 
         dragBack(progress = 0.6f)
         compose.onNodeWithText("chat c1").assertExists()
