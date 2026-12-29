@@ -173,8 +173,16 @@ pub fn create_bot_browser_handoff_opener(deps: BotBrowserHandoffDeps) -> BotBrow
                 release(&deps, &held, &bot_id, &wait_id).await;
             }
         };
-        if let Ok(handle) = tokio::runtime::Handle::try_current() {
-            handle.spawn(spawn);
+        // The person's answer in the window settles a card outside a runtime: the Bot gets its tab back
+        // then too.
+        match tokio::runtime::Handle::try_current() {
+            Ok(handle) => drop(handle.spawn(spawn)),
+            Err(_) => drop(std::thread::spawn(move || {
+                match tokio::runtime::Builder::new_current_thread().enable_all().build() {
+                    Ok(runtime) => runtime.block_on(spawn),
+                    Err(error) => eprintln!("aiden: A Bot's browser tab was not given back. {error}"),
+                }
+            })),
         }
     });
     Arc::new(move |bot_id, wait_id, url, hold, owner| {
