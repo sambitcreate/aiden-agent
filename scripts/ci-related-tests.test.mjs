@@ -12,6 +12,9 @@ import {
   isSupplementalUnitTest,
   listSourceFiles,
   parseImportSpecifiers,
+  LINUX_E2E_MAX_SHARDS,
+  LINUX_E2E_SHARD_BUDGET_SECONDS,
+  planLinuxE2E,
   planMacE2E,
   readE2ESpecMap,
   selectReachableTests,
@@ -996,6 +999,195 @@ test("buildTestSelection scales macOS PR shards from cached Darwin timings and c
     writeFileSync(excessPath, `${JSON.stringify(excessShardSelection, null, 2)}\n`);
     const unusedShard = listShard("3/3", { AIDEN_CI_TEST_SELECTION: excessPath });
     assert.deepEqual(unusedShard.files, []);
+  } finally {
+    rmSync(tempDir, { recursive: true, force: true });
+  }
+});
+
+test("planLinuxE2E scales dynamically from 1-3 shards on scoped PRs up to LINUX_E2E_MAX_SHARDS on full runs", async () => {
+  const { buildTestSelection, formatLinuxE2ESummary } = await import("./ci-select-tests.mjs");
+  assert.equal(
+    planLinuxE2E({ desktop: false, linux: false, e2e: { mode: "all", specs: ["a.spec.ts"] } }).run,
+    false,
+  );
+  assert.equal(
+    formatLinuxE2ESummary(
+      planLinuxE2E({ desktop: false, linux: false, e2e: { mode: "all", specs: [] } }),
+    ),
+    "Linux E2E: skipped (desktop and linux areas unselected).",
+  );
+
+  // Scoped single-spec PR runs on 1 runner even if its runtime exceeds one shard budget.
+  const singleSpec = planLinuxE2E({
+    desktop: true,
+    linux: false,
+    e2e: { mode: "related", specs: ["a.spec.ts"] },
+    weights: { "a.spec.ts": LINUX_E2E_SHARD_BUDGET_SECONDS + 200 },
+  });
+  assert.deepEqual(singleSpec.shards, [1]);
+  assert.equal(formatLinuxE2ESummary(singleSpec), "Linux E2E: 1 selected specs on 1 runner.");
+
+  // Medium scoped PR scales to 2 shards when planned runtime crosses one budget.
+  const twoShards = planLinuxE2E({
+    desktop: true,
+    linux: false,
+    e2e: { mode: "related", specs: ["a.spec.ts", "b.spec.ts", "c.spec.ts"] },
+    weights: { "a.spec.ts": 300, "b.spec.ts": 300, "c.spec.ts": 300 },
+  });
+  assert.deepEqual(twoShards.shards, [1, 2]);
+
+  // Full suite scales up to LINUX_E2E_MAX_SHARDS (8) and stays capped there.
+  const full = buildTestSelection({
+    eventName: "push",
+    detection: {
+      desktop: true,
+      linux: true,
+      changedPaths: [],
+      changedCount: 0,
+      reason: "forced-full",
+    },
+    registry: { lanes: [] },
+    specs: discoverSpecs(),
+    linuxRecorded: {},
+  });
+  assert.equal(full.linuxE2E.run, true);
+  assert.equal(full.linuxE2E.scope, "all");
+  assert.equal(full.linuxE2E.shards.length, LINUX_E2E_MAX_SHARDS);
+  assert.match(
+    formatLinuxE2ESummary(full.linuxE2E),
+    /Linux E2E: full suite \(\d+ specs\) on 8 runners\./u,
+  );
+});
+
+test("full Linux E2E run executes the exact planned spec set and snapshotted weights across every shard even when runner timings drift", async () => {
+  const { buildTestSelection } = await import("./ci-select-tests.mjs");
+  const { recordedWeightsForRunner, specsForRunner } = await import("./ci-e2e-shards.mjs");
+  const discovered = discoverSpecs();
+  const repoRoot = fileURLToPath(new URL("../", import.meta.url));
+  const tempDir = mkdtempSync(path.join(tmpdir(), "aiden-linux-e2e-full-parity-"));
+  try {
+    const plannedTimingsPath = path.join(tempDir, "planned-timings.json");
+    const driftedTimingsPath = path.join(tempDir, "drifted-timings.json");
+    const linuxSamples = Object.fromEntries(
+      Object.keys(FILE_SECONDS).map((file, index) => [file, [40 + (index % 7) * 5]]),
+    );
+    const driftedSamples = Object.fromEntries(
+      Object.keys(FILE_SECONDS).map((file, index) => [file, [200 - (index % 11) * 10]]),
+    );
+    writeFileSync(
+      plannedTimingsPath,
+      `${JSON.stringify({ version: 1, platforms: { linux: linuxSamples } }, null, 2)}\n`,
+    );
+    writeFileSync(
+      driftedTimingsPath,
+      `${JSON.stringify({ version: 1, platforms: { linux: driftedSamples } }, null, 2)}\n`,
+    );
+
+    const selection = buildTestSelection({
+      eventName: "push",
+      env: { AIDEN_E2E_TIMINGS: plannedTimingsPath },
+      detection: {
+        desktop: true,
+        linux: true,
+        changedPaths: [],
+        changedCount: 0,
+        reason: "forced-full",
+      },
+      registry: { lanes: [] },
+      specs: discovered,
+    });
+
+    const resolvedSpecs = specsForRunner(discovered, selection, "linux");
+    assert.deepEqual(resolvedSpecs.toSorted(), selection.linuxE2E.specs.toSorted());
+    assert.deepEqual(
+      recordedWeightsForRunner(
+        resolvedSpecs,
+        selection,
+        "linux",
+        { sentinel: 999 },
+        { strict: true },
+      ),
+      selection.linuxE2E.weights,
+    );
+
+    const selectionPath = path.join(tempDir, "ci-test-selection.json");
+    writeFileSync(selectionPath, `${JSON.stringify(selection, null, 2)}\n`);
+
+    const totalShards = selection.linuxE2E.shards.length;
+    assert.ok(totalShards >= 2 && totalShards <= LINUX_E2E_MAX_SHARDS);
+
+    const assignedSpecs = [];
+    for (let index = 1; index <= totalShards; index += 1) {
+      // Alternate missing and conflicting runner-local caches to prove shards stay locked
+      // to the exact snapshotted weights and spec list planned in changes.
+      const timingsFile =
+        index % 2 === 0 ? driftedTimingsPath : path.join(tempDir, "missing-timings.json");
+      const result = spawnSync(
+        process.execPath,
+        ["scripts/ci-e2e-shards.mjs", `${index}/${totalShards}`, "--list"],
+        {
+          cwd: repoRoot,
+          env: {
+            ...process.env,
+            AIDEN_E2E_RUNNER: "linux",
+            AIDEN_E2E_TIMINGS: timingsFile,
+            AIDEN_E2E_TIMINGS_PLATFORM: "linux",
+            AIDEN_CI_TEST_SELECTION: selectionPath,
+          },
+          encoding: "utf8",
+        },
+      );
+      assert.equal(result.status, 0, result.stderr || result.stdout);
+      const shard = JSON.parse(result.stdout);
+      assert.ok(shard.files.length > 0, `shard ${index}/${totalShards} must be non-empty`);
+      assignedSpecs.push(...shard.files);
+    }
+
+    assert.equal(
+      assignedSpecs.length,
+      new Set(assignedSpecs).size,
+      "no spec may run twice across Linux E2E shards",
+    );
+    assert.deepEqual(
+      assignedSpecs.toSorted(),
+      selection.linuxE2E.specs.toSorted(),
+      "Linux E2E shards must execute the exact full-run planned spec set with zero skips",
+    );
+
+    // A corrupted plan on a running Linux matrix must fail closed rather than silently
+    // falling back to runner-local weights.
+    const corruptedSelectionPath = path.join(tempDir, "ci-test-selection-corrupt.json");
+    writeFileSync(
+      corruptedSelectionPath,
+      `${JSON.stringify(
+        {
+          ...selection,
+          linuxE2E: {
+            ...selection.linuxE2E,
+            weights: {},
+          },
+        },
+        null,
+        2,
+      )}\n`,
+    );
+    const corruptedResult = spawnSync(
+      process.execPath,
+      ["scripts/ci-e2e-shards.mjs", `1/${totalShards}`, "--list"],
+      {
+        cwd: repoRoot,
+        env: {
+          ...process.env,
+          AIDEN_E2E_RUNNER: "linux",
+          AIDEN_E2E_TIMINGS: driftedTimingsPath,
+          AIDEN_E2E_TIMINGS_PLATFORM: "linux",
+          AIDEN_CI_TEST_SELECTION: corruptedSelectionPath,
+        },
+        encoding: "utf8",
+      },
+    );
+    assert.notEqual(corruptedResult.status, 0);
+    assert.match(corruptedResult.stderr, /Linux E2E shard plan\/weights mismatch/u);
   } finally {
     rmSync(tempDir, { recursive: true, force: true });
   }

@@ -15,7 +15,11 @@ import {
   shardArguments,
   specsForRunner,
 } from "./ci-e2e-shards.mjs";
-import { readE2ESpecMap } from "./ci-related-tests.mjs";
+import {
+  LINUX_E2E_MAX_SHARDS,
+  LINUX_E2E_SHARD_BUDGET_SECONDS,
+  readE2ESpecMap,
+} from "./ci-related-tests.mjs";
 
 test("every deterministic spec belongs to exactly one shard, including unweighted new files", () => {
   const specs = [...discoverSpecs(), "future/new-flow.spec.ts"];
@@ -52,12 +56,16 @@ test("every runnable spec on disk has a fallback weight in FILE_SECONDS and cold
     `cold ${E2E_SHARD_COUNT}-shard fallback windows ${macLoads}`,
   );
   const linuxJobSeconds = 30 * 60;
-  const linuxShards = planShards(specs, 4);
+  const linuxShards = planShards(specs, LINUX_E2E_MAX_SHARDS);
   const linuxLoads = linuxShards.map((shard) => shard.seconds);
   assert.ok(
     Math.max(...linuxLoads) + setupAndCleanupReserveSeconds <=
       linuxJobSeconds - minimumHeadroomSeconds,
-    `cold 4-shard Linux fallback windows ${linuxLoads}`,
+    `cold ${LINUX_E2E_MAX_SHARDS}-shard Linux fallback windows ${linuxLoads}`,
+  );
+  assert.ok(
+    Math.max(...linuxLoads) <= LINUX_E2E_SHARD_BUDGET_SECONDS + 30,
+    `expected cold ${LINUX_E2E_MAX_SHARDS}-shard Linux windows near ${LINUX_E2E_SHARD_BUDGET_SECONDS}s, got ${linuxLoads}`,
   );
 });
 
@@ -334,5 +342,49 @@ test("recordedWeightsForRunner keeps pull-request macOS shards on planned weight
       fallbackRecorded,
     ),
     fallbackRecorded,
+  );
+
+  const linuxSelection = {
+    e2e: { mode: "related", specs },
+    linuxE2E: {
+      scope: "related",
+      shards: [1, 2],
+      specs,
+      weights: {
+        "assistant-scheduled-profile.spec.ts": 400,
+        "guided-setup.spec.ts": 350,
+      },
+    },
+  };
+  assert.deepEqual(
+    specsForRunner(["a.spec.ts", ...specs, "extra.live.spec.ts"], linuxSelection, "linux"),
+    specs,
+  );
+  assert.deepEqual(
+    recordedWeightsForRunner(specs, linuxSelection, "linux", fallbackRecorded, { strict: true }),
+    linuxSelection.linuxE2E.weights,
+  );
+  assert.deepEqual(
+    recordedWeightsForRunner(
+      specs,
+      { ...linuxSelection, linuxE2E: { ...linuxSelection.linuxE2E, scope: "none" } },
+      "linux",
+      fallbackRecorded,
+    ),
+    fallbackRecorded,
+  );
+  assert.throws(
+    () =>
+      recordedWeightsForRunner(
+        ["assistant-scheduled-profile.spec.ts"],
+        {
+          ...linuxSelection,
+          linuxE2E: { ...linuxSelection.linuxE2E, run: true },
+        },
+        "linux",
+        fallbackRecorded,
+        { strict: true },
+      ),
+    /Linux E2E shard plan\/weights mismatch/u,
   );
 });

@@ -3,13 +3,14 @@ import { existsSync } from "node:fs";
 import { copyFile, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import test from "node:test";
+import { describe, test as rawTest } from "node:test";
 import { URL } from "node:url";
 import ts from "typescript";
 import { parse } from "yaml";
-import { spawnSync } from "node:child_process";
+import { execFile, spawnSync } from "node:child_process";
 import process from "node:process";
 import { fileURLToPath } from "node:url";
+import { promisify } from "node:util";
 import { AREA_NAMES, readRoutingManifest } from "./ci-changes.mjs";
 import { discoverSpecs } from "./ci-e2e-shards.mjs";
 import {
@@ -32,6 +33,12 @@ import {
 import { REQUIRED_HELPERS } from "./verify-linux-package.mjs";
 import { assertOpencodePtyArtifactManifest } from "./opencode-pty-pins.mjs";
 
+const execFileAsync = promisify(execFile);
+const policyTests = [];
+function test(name, ...rest) {
+  policyTests.push([name, ...rest]);
+}
+
 const repoRoot = fileURLToPath(new URL("..", import.meta.url));
 const packageJsonUrl = new URL("../package.json", import.meta.url);
 const workflowsDirUrl = new URL("../.github/workflows/", import.meta.url);
@@ -42,6 +49,10 @@ const linuxInstallersWorkflowUrl = new URL(
   import.meta.url,
 );
 const serverBundleWorkflowUrl = new URL("../.github/workflows/server-bundle.yml", import.meta.url);
+const iosXcode27WorkflowUrl = new URL(
+  "../.github/workflows/ios-xcode27-nightly.yml",
+  import.meta.url,
+);
 const pullfrogWorkflowUrl = new URL("../.github/workflows/pullfrog.yml", import.meta.url);
 
 const CI_CHECKED_TSCONFIGS = [
@@ -208,9 +219,16 @@ test("CI assigns platform work conservatively and exposes one complete required 
     );
   }
   assert.equal(jobs.changes.steps[0].with["fetch-depth"], 0);
+  assert.equal(jobs.changes.steps[0].with.filter, "blob:none");
   assert.deepEqual(
     Object.keys(jobs.changes.outputs).toSorted(),
-    [...AREA_NAMES, ...PLAN_DECISIONS, "mac-e2e-shards", "selection-artifact"].toSorted(),
+    [
+      ...AREA_NAMES,
+      ...PLAN_DECISIONS,
+      "linux-e2e-shards",
+      "mac-e2e-shards",
+      "selection-artifact",
+    ].toSorted(),
   );
   assert.equal(
     jobs.changes.outputs["selection-artifact"],
@@ -220,6 +238,10 @@ test("CI assigns platform work conservatively and exposes one complete required 
   assert.equal(
     jobs.changes.outputs["mac-e2e-shards"],
     "${{ steps.selection.outputs.mac_e2e_shards }}",
+  );
+  assert.equal(
+    jobs.changes.outputs["linux-e2e-shards"],
+    "${{ steps.selection.outputs.linux_e2e_shards }}",
   );
   // Linux packaging still follows its own area, but the branch ruleset
   // requires its per-arch checks. A skipped matrix job reports under the
@@ -1194,9 +1216,21 @@ test("Fedora installs the baseline-verified RPM instead of rebuilding native mod
     /if: \$\{\{ needs\.changes\.outputs\.linux == 'true' && matrix\.arch == 'x64' \}\}/u,
   );
   assert.match(uploadStep, /actions\/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02/u);
+  assert.match(uploadStep, /^ {10}compression-level: 0$/mu);
   // Re-running only linux-rpm keeps the earlier linux attempt's RPM; a linux
   // re-run replaces it under the same run-scoped name.
   assert.match(uploadStep, /^ {10}overwrite: true$/mu);
+  const debUploadStep = linuxJob.match(
+    /- name: Upload baseline-verified DEB for Arch acceptance\n[\s\S]*?(?=\n {6}- name:|$)/u,
+  )?.[0];
+  assert.ok(debUploadStep, "Baseline DEB upload step is missing");
+  assert.match(debUploadStep, /^ {10}compression-level: 0$/mu);
+  assert.match(linuxJob, /^ {10}XZ_DEFAULTS: "-T0"$/mu);
+  assert.doesNotMatch(
+    linuxJob,
+    /\bnpm run (?:type-check|lint)\b/u,
+    "linux job must rely on static (gated on linux) instead of duplicating type-check/lint",
+  );
   assert.match(rpmJob, /^ {4}needs: \[changes, linux\]$/mu);
   assert.match(rpmJob, /actions\/download-artifact@95815c38cf2ff2164869cbab79da8d1f422bc89e/u);
   assert.match(rpmJob, /name: linux-rpm-x64-\$\{\{ github\.run_id \}\}$/mu);
@@ -1205,6 +1239,11 @@ test("Fedora installs the baseline-verified RPM instead of rebuilding native mod
   assert.match(rpmJob, /aiden-agent \$expected_version x86_64/u);
   assert.match(rpmJob, /node scripts\/verify-linux-package\.mjs "\/opt\/Aiden Agent"/u);
   assert.doesNotMatch(rpmJob, /npx electron-builder|npm run dist:linux/u);
+  assert.doesNotMatch(
+    rpmJob,
+    /\bnpm run (?:type-check|lint)\b/u,
+    "linux-rpm must rely on static (gated on linux) instead of duplicating type-check/lint",
+  );
   assert.doesNotMatch(rpmJob, /^\s+npm run build\s*$/mu);
   assert.doesNotMatch(rpmJob, /\blibxcrypt-compat\b/u);
   assert.doesNotMatch(rpmJob, /\brpm-build\b/u);
@@ -1291,7 +1330,7 @@ test("Linux pull-request builds and E2E never grant privileges to checkout conte
   // Dumpable namespace-sandboxed renderers must not stall on apport core dumps.
   const commands = e2e.replace(/^\s*#.*$/gmu, "");
   const e2eRun = commands.indexOf(
-    "xvfb-run --auto-servernum node scripts/ci-e2e-shards.mjs ${{ matrix.shard }}/4",
+    "xvfb-run --auto-servernum node scripts/ci-e2e-shards.mjs ${{ matrix.shard }}/${{ strategy.job-total }}",
   );
   assert.ok(e2eRun >= 0);
   assert.ok(commands.indexOf("sudo sysctl -w kernel.core_pattern=core") >= 0);
@@ -1360,12 +1399,15 @@ test("desktop E2E and unit work are sharded with independent Apple and iOS check
     "${{ matrix.chromium == true && steps.playwright-cache.outputs.cache-hit != 'true' }}",
   );
   const browserDeps = jobs.unit.steps.find(
-    (step) => step.run === "npx playwright install-deps chromium",
+    (step) => step.name === "Install Playwright Chromium system dependencies",
   );
+  assert.ok(browserDeps, "unit must define Playwright system dependencies step");
   assert.equal(
     browserDeps.if,
     "${{ matrix.chromium == true && runner.os == 'Linux' && steps.playwright-cache.outputs.cache-hit == 'true' }}",
   );
+  assert.match(String(browserDeps.run ?? ""), /ldd "\$chrome_bin" \| grep -q '=> not found'/u);
+  assert.match(String(browserDeps.run ?? ""), /\bnpx playwright install-deps chromium\b/u);
   const registry = readRegistry();
   const browserModes = new Set(
     registry.preserved
@@ -1475,18 +1517,23 @@ test("desktop E2E and unit work are sharded with independent Apple and iOS check
   );
   assert.equal(jobs["e2e-spec-timings"]["runs-on"], "ubuntu-24.04");
   assert.ok(!jobs.required.needs.includes("e2e-spec-timings"));
-  for (const lane of jobs.unit.strategy.matrix.lane) {
-    const result = spawnSync(
-      process.execPath,
-      ["scripts/run-ci-tests.mjs", "--lane", lane, "--dry-run"],
-      {
-        cwd: fileURLToPath(new URL("../", import.meta.url)),
-        encoding: "utf8",
-        maxBuffer: 2 * 1024 * 1024,
-      },
-    );
-    assert.equal(result.status, 0, `${lane}: ${result.stderr}`);
-  }
+  await Promise.all(
+    jobs.unit.strategy.matrix.lane.map(async (lane) => {
+      try {
+        await execFileAsync(
+          process.execPath,
+          ["scripts/run-ci-tests.mjs", "--lane", lane, "--dry-run"],
+          {
+            cwd: fileURLToPath(new URL("../", import.meta.url)),
+            encoding: "utf8",
+            maxBuffer: 2 * 1024 * 1024,
+          },
+        );
+      } catch (error) {
+        assert.fail(`${lane}: ${error?.stderr || error?.message || error}`);
+      }
+    }),
+  );
   assert.ok(
     jobs.e2e.steps.some(
       (step) =>
@@ -1561,13 +1608,17 @@ test("desktop E2E and unit work are sharded with independent Apple and iOS check
     "${{ runner.temp }}/AidenOnTheGoSimulator.xcresult",
   );
   assert.equal(simulatorResults.with["retention-days"], 7);
-  for (const job of ["ios", "ios-27"]) {
-    const unitRun = jobs[job].steps.find((step) =>
+  const iosXcode27Workflow = parse(await readFile(iosXcode27WorkflowUrl, "utf8"));
+  for (const [label, targetJob] of [
+    ["ios", jobs.ios],
+    ["ios-27", iosXcode27Workflow.jobs["ios-27"]],
+  ]) {
+    const unitRun = targetJob.steps.find((step) =>
       step.run?.includes("-skip-testing:AidenOnTheGoUITests"),
     );
     assert.ok(
       unitRun?.run.includes("-parallel-testing-enabled NO"),
-      `${job}: simulator clones stall and hang the hosted runner; the unit run uses one simulator`,
+      `${label}: simulator clones stall and hang the hosted runner; the unit run uses one simulator`,
     );
   }
   assert.ok(jobs["ios-ui"], "jobs.ios-ui must exist");
@@ -3382,8 +3433,35 @@ test("CI supersedes older PR and merge-group runs, isolates main pushes and disp
   );
   assert.equal(workflow.jobs.static["runs-on"], "ubuntu-24.04");
   const staticSteps = workflow.jobs.static.steps;
-  assert.ok(
-    staticSteps.some((step) => step.run === "npm run type-check && npm run type-check:e2e"),
+  const expectedParallelStaticCommands = [
+    "npm run type-check",
+    "npm run type-check:e2e",
+    "npm --prefix packages/cli run type-check",
+    "npm run check:rust",
+    "npm run lint -- --cache --cache-location .eslintcache --cache-strategy content",
+    "npm run check:aiden-rules",
+    "npm run check:frozen-migrations",
+    "npm run check:knip",
+  ];
+  const waitAllIndex = staticSteps.findIndex((step) =>
+    Object.prototype.hasOwnProperty.call(step, "wait-all"),
+  );
+  assert.ok(waitAllIndex >= 0, "static must include a wait-all step for background checks");
+  for (const command of expectedParallelStaticCommands) {
+    const stepIndex = staticSteps.findIndex((step) => step.run === command);
+    assert.ok(stepIndex >= 0, `static must include step: ${command}`);
+    assert.equal(
+      staticSteps[stepIndex].background,
+      true,
+      `static step "${command}" must run with background: true`,
+    );
+    assert.ok(stepIndex < waitAllIndex, `static step "${command}" must precede wait-all barrier`);
+  }
+  const lintStep = staticSteps.find((step) => step.name === "Verify lint");
+  assert.match(
+    String(lintStep?.run ?? ""),
+    /--cache-strategy\s+content\b/u,
+    "cached CI lint step must use --cache-strategy content so fresh checkouts hit .eslintcache by file content hash instead of mtime",
   );
   const cliInstallIndex = staticSteps.findIndex(
     (step) => step.run === "npm --prefix packages/cli ci",
@@ -3397,7 +3475,6 @@ test("CI supersedes older PR and merge-group runs, isolates main pushes and disp
   );
   assert.equal(staticSteps[cliInstallIndex].if, "${{ needs.changes.outputs.cli == 'true' }}");
   assert.equal(staticSteps[cliTypeCheckIndex].if, "${{ needs.changes.outputs.cli == 'true' }}");
-  assert.ok(staticSteps.some((step) => step.run === "npm run lint"));
   assert.match(packageJson.scripts["type-check"], /\btsc --noEmit\b/u);
   assert.match(packageJson.scripts["type-check"], /\bnpm run type-check:scripts\b/u);
   assert.match(
@@ -3422,7 +3499,7 @@ test("CI supersedes older PR and merge-group runs, isolates main pushes and disp
   assert.equal(workflow.jobs.timings.if, "${{ always() && !cancelled() }}");
   assert.equal(workflow.jobs.timings["continue-on-error"], true);
   assert.equal(workflow.jobs.timings.permissions.actions, "read");
-  assert.deepEqual(workflow.jobs.timings.needs, ["required", "linux-required", "ios-27"]);
+  assert.deepEqual(workflow.jobs.timings.needs, ["required", "linux-required"]);
 });
 
 test("CLI package version stays synchronized with root package.json", async () => {
@@ -3506,7 +3583,9 @@ test("verify:static, type-check heap limits, and contributor docs stay in parity
         const line = rawLine.trim();
         if (!line || line.startsWith("#")) continue;
         for (const segment of line.split("&&")) {
-          const match = segment.trim().match(/^npm(?:\s+--prefix\s+([^\s]+))?\s+run\s+([\w:-]+)$/u);
+          const match = segment
+            .trim()
+            .match(/^npm(?:\s+--prefix\s+([^\s]+))?\s+run\s+([\w:-]+)(?:\s+--\s+.*)?$/u);
           if (!match) continue;
           const [, prefix, scriptName] = match;
           if (!prefix) {
@@ -3786,16 +3865,39 @@ test("the Xcode 27 iOS check never gates a PR or release builds", async () => {
   assert.equal(jobs.ios["runs-on"], "macos-26");
   assert.equal(jobs.ios.env.DEVELOPER_DIR, "/Applications/Xcode_26.6.app/Contents/Developer");
   assert.equal(jobs.ios["continue-on-error"], undefined, "the Xcode 26.6 job must stay blocking");
-  const preview = jobs["ios-27"];
-  assert.equal(preview["runs-on"], "xcode-27");
-  assert.equal(preview.env.DEVELOPER_DIR, "/Applications/Xcode_27.1.app/Contents/Developer");
-  assert.equal(preview["continue-on-error"], true, "the preview image must not block");
-  assert.equal(preview.if, jobs.ios.if, "both iOS jobs run for the same changes");
+  assert.equal(
+    jobs["ios-27"],
+    undefined,
+    "ios-27 must live in ios-xcode27-nightly.yml rather than consuming PR macOS slots in ci.yml",
+  );
   assert.ok(
     !jobs.required.needs.includes("ios-27"),
     "the required gate must not wait on the preview job",
   );
   assert.ok(!("ios-27" in REQUIRED_JOB_RULES));
+
+  const previewWorkflow = parse(await readFile(iosXcode27WorkflowUrl, "utf8"));
+  assert.deepEqual(previewWorkflow.permissions, { contents: "read" });
+  assert.ok(
+    Array.isArray(previewWorkflow.on?.schedule) && previewWorkflow.on.schedule.length > 0,
+    "ios-xcode27-nightly.yml must run on a schedule",
+  );
+  assert.ok("workflow_dispatch" in (previewWorkflow.on ?? {}));
+  assert.deepEqual(previewWorkflow.on?.push?.branches, ["main"]);
+  assert.deepEqual(previewWorkflow.on?.push?.paths, [
+    "ios/**",
+    "protocol/**",
+    ".github/workflows/ios-xcode27-nightly.yml",
+  ]);
+  const preview = previewWorkflow.jobs["ios-27"];
+  assert.ok(preview, "ios-xcode27-nightly.yml must define ios-27");
+  assert.equal(preview["runs-on"], "xcode-27");
+  assert.equal(preview.env.DEVELOPER_DIR, "/Applications/Xcode_27.1.app/Contents/Developer");
+  assert.equal(
+    preview["continue-on-error"],
+    undefined,
+    "standalone nightly Xcode 27 workflow must fail red rather than masking failures with continue-on-error: true",
+  );
   const commands = (job) =>
     job.steps.filter((step) => step.run?.includes("xcodebuild")).map((step) => step.run);
   assert.deepEqual(
@@ -3848,8 +3950,45 @@ test("Linux required contexts exist for scoped PRs and fail closed", async () =>
   assert.equal(gate.if, "${{ always() && !cancelled() }}");
   assert.deepEqual(gate.strategy.matrix.arch, ["x64", "arm64"]);
   assert.deepEqual(gate.needs, ["changes", "linux-build", "linux", "linux-e2e"]);
-  assert.deepEqual(jobs["linux-e2e"].strategy.matrix.shard, [1, 2, 3, 4]);
+  assert.equal(jobs["linux-e2e"].name, "Linux E2E (${{ matrix.shard }}/${{ strategy.job-total }})");
+  assert.equal(
+    jobs["linux-e2e"].strategy.matrix.shard,
+    "${{ fromJSON(needs.changes.outputs.linux-e2e-shards) }}",
+  );
   assert.equal(jobs["linux-e2e"].strategy["fail-fast"], false);
+  for (const shardStep of jobs["linux-e2e"].steps.filter((entry) =>
+    String(entry.run ?? "").includes("scripts/ci-e2e-shards.mjs"),
+  )) {
+    assert.equal(shardStep.env?.AIDEN_E2E_RUNNER, "linux", shardStep.name);
+  }
+  const linuxDepsStep = jobs["linux-e2e"].steps.find(
+    (entry) => entry.name === "Install Linux test dependencies",
+  );
+  assert.ok(linuxDepsStep, "linux-e2e must install runtime test dependencies");
+  assert.equal(linuxDepsStep.background, true);
+  assert.match(linuxDepsStep.run, /Acquire::Languages=none/u);
+  assert.match(linuxDepsStep.run, /\bxvfb\b/u);
+  assert.match(linuxDepsStep.run, /\bgnome-keyring\b/u);
+  assert.match(linuxDepsStep.run, /\bdbus-x11\b/u);
+  assert.doesNotMatch(
+    linuxDepsStep.run,
+    /\b(?:rpm|pkg-config|libsecret-1-dev|libselinux1-dev)\b/u,
+    "linux-e2e runs prebuilt Electron and must not install build-only apt packages",
+  );
+  const linuxDownloadStep = jobs["linux-e2e"].steps.find(
+    (entry) => entry.name === "Download Linux production build",
+  );
+  assert.equal(linuxDownloadStep?.background, true);
+  const linuxWaitStep = jobs["linux-e2e"].steps.find((entry) =>
+    Object.prototype.hasOwnProperty.call(entry, "wait"),
+  );
+  assert.ok(linuxWaitStep, "linux-e2e must wait for background setup steps");
+  assert.equal(
+    linuxWaitStep.if,
+    undefined,
+    "GitHub Actions wait steps always run and must not declare an if conditional",
+  );
+  assert.deepEqual(linuxWaitStep.wait, [linuxDepsStep.id, linuxDownloadStep.id]);
   assert.notEqual(jobs.linux.name, gate.name);
   const step = gate.steps[0];
   assert.deepEqual(step.env, {
@@ -3910,6 +4049,9 @@ test("Linux required contexts exist for scoped PRs and fail closed", async () =>
 
 const WORKFLOWS_DIR = new URL("../.github/workflows/", import.meta.url);
 const CACHE_ACTION = "actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9";
+const CACHE_RESTORE_ACTION = "actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9";
+const CACHE_SAVE_ACTION = "actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9";
+const CACHE_READ_ACTIONS = new Set([CACHE_ACTION, CACHE_RESTORE_ACTION]);
 
 function isRootElectronInstallStep(job, step) {
   if (typeof step.run !== "string") return false;
@@ -3972,7 +4114,7 @@ function assertElectronCacheCoverage(workflowDocs) {
           ...(oses.has("macos") ? ["~/Library/Caches/electron"] : []),
         ];
         const precedingCache = steps.slice(0, installIndex).find((candidate) => {
-          if (candidate.uses !== CACHE_ACTION) return false;
+          if (!CACHE_READ_ACTIONS.has(candidate.uses)) return false;
           const cachePaths = String(candidate.with?.path ?? "")
             .split(/\r?\n/u)
             .map((line) => line.trim())
@@ -4028,7 +4170,7 @@ function assertElectronCacheCoverage(workflowDocs) {
           ...(oses.has("macos") ? ["~/Library/Caches/electron-builder"] : []),
         ];
         const builderCache = steps.find((candidate) => {
-          if (candidate.uses !== CACHE_ACTION) return false;
+          if (!CACHE_READ_ACTIONS.has(candidate.uses)) return false;
           const cachePaths = String(candidate.with?.path ?? "")
             .split(/\r?\n/u)
             .map((line) => line.trim())
@@ -4224,7 +4366,8 @@ test("workflows pin actions to 40-char SHAs, resolve dependencies, and configure
 
   const hasCachePath = (job, substring) =>
     job.steps.some(
-      (step) => step.uses === CACHE_ACTION && String(step.with?.path ?? "").includes(substring),
+      (step) =>
+        CACHE_READ_ACTIONS.has(step.uses) && String(step.with?.path ?? "").includes(substring),
     );
 
   // Derive every root npm ci/install job across all workflows so any new job
@@ -4266,10 +4409,71 @@ test("workflows pin actions to 40-char SHAs, resolve dependencies, and configure
   const releaseJobs = parsed.get("release.yml").doc.jobs;
   const linuxInstallerJobs = parsed.get("linux-installers.yml").doc.jobs;
 
-  // Playwright Chromium cache in release.yml unit as well as ci.yml unit.
+  // Sharded E2E jobs rely on upstream build/linux-build to populate Electron caches and stay restore-only.
+  for (const jobName of ["e2e", "linux-e2e"]) {
+    const job = ciJobs[jobName];
+    for (const step of job.steps ?? []) {
+      assert.notEqual(
+        step.uses,
+        CACHE_ACTION,
+        `ci.yml:${jobName} must use restore-only cache steps since upstream build populates the Electron cache`,
+      );
+      assert.notEqual(
+        step.uses,
+        CACHE_SAVE_ACTION,
+        `ci.yml:${jobName} must not upload duplicate shard caches`,
+      );
+    }
+  }
+
+  // unit and linux keep read+write actions/cache so PRs always populate warm caches.
+  for (const jobName of ["unit", "linux"]) {
+    const job = ciJobs[jobName];
+    for (const step of job.steps ?? []) {
+      assert.notEqual(
+        step.uses,
+        CACHE_RESTORE_ACTION,
+        `ci.yml:${jobName} must keep read+write actions/cache so PR runs get warm caches`,
+      );
+      assert.notEqual(
+        step.uses,
+        CACHE_SAVE_ACTION,
+        `ci.yml:${jobName} must keep read+write actions/cache instead of non-PR-only saves`,
+      );
+    }
+  }
+
+  // All 4 packaging jobs key electron-builder caches on toolset versions, not package-lock.json.
+  for (const [label, job] of [
+    ["ci.yml:linux", ciJobs.linux],
+    ["linux-installers.yml:build", linuxInstallerJobs.build],
+    ["release.yml:linux-release", releaseJobs["linux-release"]],
+    ["release.yml:release", releaseJobs.release],
+  ]) {
+    const ebCache = (job.steps ?? []).find(
+      (step) =>
+        CACHE_READ_ACTIONS.has(step.uses) &&
+        String(step.with?.path ?? "").includes("electron-builder"),
+    );
+    assert.ok(ebCache, `${label}: missing electron-builder cache step`);
+    assert.match(
+      String(ebCache.with?.key ?? ""),
+      /^electron-builder-toolset-\$\{\{\s*runner\.os\s*\}\}-\$\{\{\s*runner\.arch\s*\}\}-\$\{\{\s*steps\.electron-builder-toolset\.outputs\.key\s*\}\}$/u,
+      `${label}: electron-builder cache must key on electron-builder toolset versions`,
+    );
+  }
+
+  // Playwright Chromium cache and ldd-guarded deps in release.yml unit as well as ci.yml unit.
   const releasePlaywright = releaseJobs.unit.steps.find((step) => step.id === "playwright-cache");
   assert.equal(releasePlaywright?.uses, CACHE_ACTION);
   assert.ok(String(releasePlaywright?.with?.path ?? "").includes("~/Library/Caches/ms-playwright"));
+  const releasePlaywrightDeps = releaseJobs.unit.steps.find(
+    (step) => step.name === "Install Playwright Chromium system dependencies",
+  );
+  assert.match(
+    String(releasePlaywrightDeps?.run ?? ""),
+    /ldd "\$chrome_bin" \| grep -q '=> not found'/u,
+  );
 
   // Cargo caches across all 9 Rust job instances, isolating fedora:44 keys from ubuntu-24.04.
   assert.ok(hasCachePath(ciJobs.unit, "build/computer-use-broker-test"));
@@ -4280,16 +4484,21 @@ test("workflows pin actions to 40-char SHAs, resolve dependencies, and configure
   assert.ok(hasCachePath(releaseJobs["linux-release"], "native/linux-managed-payload/target"));
   const fedoraCargo = ciJobs["linux-rpm"].steps.find(
     (step) =>
-      step.uses === CACHE_ACTION &&
+      CACHE_READ_ACTIONS.has(step.uses) &&
       String(step.with?.path ?? "").includes("native/linux-managed-payload/target"),
   );
   const ubuntuCargo = ciJobs.linux.steps.find(
     (step) =>
-      step.uses === CACHE_ACTION &&
+      CACHE_READ_ACTIONS.has(step.uses) &&
       String(step.with?.path ?? "").includes("native/linux-managed-payload/target"),
   );
   assert.match(fedoraCargo.with.key, /fedora-44/u);
   assert.doesNotMatch(ubuntuCargo.with.key, /fedora-44/u);
+
+  // Incremental static-analysis caches in ci.yml static.
+  assert.ok(hasCachePath(ciJobs.static, "build/tsbuildinfo"));
+  assert.ok(hasCachePath(ciJobs.static, ".eslintcache"));
+  assert.ok(hasCachePath(ciJobs.static, "build/rust-static-check"));
 
   // CLI npm lockfile caching across server-bundle.yml, ci.yml static, ci.yml unit, and release.yml unit.
   for (const [label, job] of [
@@ -4470,7 +4679,7 @@ test("Electron cache coverage policy rejects missing, misordered, wrong-OS, mism
   const missingCache = cloneCi();
   missingCache.get("ci.yml").jobs["linux-build"].steps = missingCache
     .get("ci.yml")
-    .jobs["linux-build"].steps.filter((step) => step.uses !== CACHE_ACTION);
+    .jobs["linux-build"].steps.filter((step) => !CACHE_READ_ACTIONS.has(step.uses));
   assert.throws(
     () => assertElectronCacheCoverage(missingCache),
     /ci\.yml:linux-build.*preceded by an Electron cache restore/u,
@@ -4478,7 +4687,7 @@ test("Electron cache coverage policy rejects missing, misordered, wrong-OS, mism
 
   const cacheAfterInstall = cloneCi();
   const buildSteps = cacheAfterInstall.get("ci.yml").jobs.build.steps;
-  const cacheIdx = buildSteps.findIndex((step) => step.uses === CACHE_ACTION);
+  const cacheIdx = buildSteps.findIndex((step) => CACHE_READ_ACTIONS.has(step.uses));
   const [cacheStep] = buildSteps.splice(cacheIdx, 1);
   buildSteps.push(cacheStep);
   assert.throws(
@@ -4490,7 +4699,8 @@ test("Electron cache coverage policy rejects missing, misordered, wrong-OS, mism
   const unitCache = missingMacPathOnMultiOs
     .get("ci.yml")
     .jobs.unit.steps.find(
-      (step) => step.uses === CACHE_ACTION && String(step.with?.path ?? "").includes("electron"),
+      (step) =>
+        CACHE_READ_ACTIONS.has(step.uses) && String(step.with?.path ?? "").includes("electron"),
     );
   unitCache.with.path = "~/.cache/electron";
   assert.throws(
@@ -4502,7 +4712,8 @@ test("Electron cache coverage policy rejects missing, misordered, wrong-OS, mism
   const iosCache = mismatchedGuard
     .get("ci.yml")
     .jobs.ios.steps.find(
-      (step) => step.uses === CACHE_ACTION && String(step.with?.path ?? "").includes("electron"),
+      (step) =>
+        CACHE_READ_ACTIONS.has(step.uses) && String(step.with?.path ?? "").includes("electron"),
     );
   iosCache.if = undefined;
   assert.throws(
@@ -4514,7 +4725,8 @@ test("Electron cache coverage policy rejects missing, misordered, wrong-OS, mism
   const rpmCache = unisolatedContainerKey
     .get("ci.yml")
     .jobs["linux-rpm"].steps.find(
-      (step) => step.uses === CACHE_ACTION && String(step.with?.path ?? "").includes("electron"),
+      (step) =>
+        CACHE_READ_ACTIONS.has(step.uses) && String(step.with?.path ?? "").includes("electron"),
     );
   rpmCache.with.key =
     "electron-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('package-lock.json') }}";
@@ -4711,16 +4923,20 @@ test("CI scripts executed before npm ci run cleanly in an isolated checkout with
     assert.equal(addWorktree.status, 0, addWorktree.stderr);
 
     // Sync working-tree manifests and scripts into the detached worktree so uncommitted changes are tested.
-    await copyFile(path.join(PROJECT_ROOT, "package.json"), path.join(worktreeDir, "package.json"));
-    for (const entry of await readdir(path.join(PROJECT_ROOT, "scripts"), {
-      withFileTypes: true,
-    })) {
-      if (!entry.isFile() || !/\.(?:mjs|cjs|js|json)$/u.test(entry.name)) continue;
-      await copyFile(
-        path.join(PROJECT_ROOT, "scripts", entry.name),
-        path.join(worktreeDir, "scripts", entry.name),
-      );
-    }
+    const scriptEntries = (
+      await readdir(path.join(PROJECT_ROOT, "scripts"), {
+        withFileTypes: true,
+      })
+    ).filter((entry) => entry.isFile() && /\.(?:mjs|cjs|js|json)$/u.test(entry.name));
+    await Promise.all([
+      copyFile(path.join(PROJECT_ROOT, "package.json"), path.join(worktreeDir, "package.json")),
+      ...scriptEntries.map((entry) =>
+        copyFile(
+          path.join(PROJECT_ROOT, "scripts", entry.name),
+          path.join(worktreeDir, "scripts", entry.name),
+        ),
+      ),
+    ]);
 
     assert.equal(existsSync(path.join(tmpRoot, "node_modules")), false);
     assert.equal(existsSync(path.join(worktreeDir, "node_modules")), false);
@@ -4748,38 +4964,47 @@ test("CI scripts executed before npm ci run cleanly in an isolated checkout with
       GITHUB_STEP_SUMMARY: stepSummaryPath,
     };
 
-    for (const scriptPath of [...dependencyFreeJobScripts].sort()) {
-      const imported = spawnSync(
-        process.execPath,
-        ["--input-type=module", "-e", "await import(process.env.AIDEN_IMPORT_TARGET);"],
-        {
-          cwd: worktreeDir,
-          env: { ...env, AIDEN_IMPORT_TARGET: `./${scriptPath}` },
-          encoding: "utf8",
-        },
-      );
-      assert.equal(
-        imported.status,
-        0,
-        `Expected ${scriptPath} to import without node_modules:\n${imported.stdout}\n${imported.stderr}`,
-      );
-    }
+    await Promise.all(
+      [...dependencyFreeJobScripts].sort().map(async (scriptPath) => {
+        try {
+          await execFileAsync(
+            process.execPath,
+            ["--input-type=module", "-e", "await import(process.env.AIDEN_IMPORT_TARGET);"],
+            {
+              cwd: worktreeDir,
+              env: { ...env, AIDEN_IMPORT_TARGET: `./${scriptPath}` },
+              encoding: "utf8",
+            },
+          );
+        } catch (error) {
+          assert.fail(
+            `Expected ${scriptPath} to import without node_modules:\n${error?.stdout ?? ""}\n${error?.stderr ?? error?.message ?? error}`,
+          );
+        }
+      }),
+    );
 
-    for (const command of [
-      ...changeNodeScripts.map((scriptPath) => [scriptPath]),
-      ["scripts/ci-e2e-shards.mjs", "1/4", "--list"],
-    ]) {
-      const result = spawnSync(process.execPath, command, {
-        cwd: worktreeDir,
-        env,
-        encoding: "utf8",
-      });
-      assert.equal(
-        result.status,
-        0,
-        `Expected node ${command.join(" ")} to succeed without node_modules:\n${result.stdout}\n${result.stderr}`,
-      );
-    }
+    const runIsolatedCommand = async (command) => {
+      try {
+        await execFileAsync(process.execPath, command, {
+          cwd: worktreeDir,
+          env,
+          encoding: "utf8",
+        });
+      } catch (error) {
+        assert.fail(
+          `Expected node ${command.join(" ")} to succeed without node_modules:\n${error?.stdout ?? ""}\n${error?.stderr ?? error?.message ?? error}`,
+        );
+      }
+    };
+    await Promise.all([
+      (async () => {
+        for (const scriptPath of changeNodeScripts) {
+          await runIsolatedCommand([scriptPath]);
+        }
+      })(),
+      runIsolatedCommand(["scripts/ci-e2e-shards.mjs", "1/4", "--list"]),
+    ]);
 
     const selection = JSON.parse(
       await readFile(path.join(worktreeDir, "ci-test-selection.json"), "utf8"),
@@ -4787,9 +5012,11 @@ test("CI scripts executed before npm ci run cleanly in an isolated checkout with
     assert.ok(isPlainObject(selection.unit));
     assert.ok(isPlainObject(selection.e2e));
     assert.ok(isPlainObject(selection.macE2E));
+    assert.ok(isPlainObject(selection.linuxE2E));
     const githubOutput = await readFile(githubOutputPath, "utf8");
     assert.match(githubOutput, /^desktop=(?:true|false)$/mu);
     assert.match(githubOutput, /^mac_e2e=(?:true|false)$/mu);
+    assert.match(githubOutput, /^linux_e2e_shards=\[[0-9,]+\]$/mu);
   } finally {
     spawnSync("git", ["worktree", "remove", "--force", worktreeDir], {
       cwd: PROJECT_ROOT,
@@ -5077,8 +5304,13 @@ test("all five Linux packaging jobs verify aiden-agent and all 8 native ELF help
 
 test("iOS failure summary steps fail closed without || true while skipping absent bundles", async () => {
   const { jobs } = parse(await readFile(workflowUrl, "utf8"));
-  for (const jobName of ["ios", "ios-ui", "ios-27"]) {
-    const step = jobs[jobName].steps.find(
+  const previewJobs = parse(await readFile(iosXcode27WorkflowUrl, "utf8")).jobs;
+  for (const [jobName, targetJob] of [
+    ["ios", jobs.ios],
+    ["ios-ui", jobs["ios-ui"]],
+    ["ios-27", previewJobs["ios-27"]],
+  ]) {
+    const step = targetJob.steps.find(
       (entry) => entry.name === "Print failed iOS simulator test messages",
     );
     assert.ok(step, `${jobName}: missing simulator failure message step`);
@@ -5447,14 +5679,16 @@ async function collectRoutingPolicyGroundTruth(rootDir) {
   ].sort();
 
   const nativeCitedShared = new Set();
-  for (const nativeFile of [...iosFiles, ...androidFiles]) {
-    const text = await readFile(path.join(rootDir, nativeFile), "utf8");
-    for (const match of text.matchAll(/renderer\/shared\/[A-Za-z0-9._/-]+\.tsx?/gu)) {
-      if (existsSync(path.join(rootDir, match[0]))) {
-        nativeCitedShared.add(match[0]);
+  await Promise.all(
+    [...iosFiles, ...androidFiles].map(async (nativeFile) => {
+      const text = await readFile(path.join(rootDir, nativeFile), "utf8");
+      for (const match of text.matchAll(/renderer\/shared\/[A-Za-z0-9._/-]+\.tsx?/gu)) {
+        if (existsSync(path.join(rootDir, match[0]))) {
+          nativeCitedShared.add(match[0]);
+        }
       }
-    }
-  }
+    }),
+  );
 
   const cliProgram = ts.createProgram(cliParsed.fileNames, cliParsed.options);
   const cliNonSharedRendererFiles = new Set();
@@ -5476,21 +5710,24 @@ async function collectRoutingPolicyGroundTruth(rootDir) {
   );
   const existingDocs = new Set(docsFiles);
   const unitTestedDocs = new Set();
-  for (const testFile of testFiles) {
-    if (policyTestFiles.has(testFile)) continue;
-    const text = await readFile(path.join(rootDir, testFile), "utf8");
-    if (!/readFile(?:Sync)?/u.test(text)) continue;
-    for (const match of text.matchAll(/(?:\.\.\/)*docs\/[A-Za-z0-9._/-]+\.(?:md|markdown)/gu)) {
-      const normalized = match[0].replace(/^(?:\.\.\/)+/u, "");
-      if (existingDocs.has(normalized)) unitTestedDocs.add(normalized);
-    }
-    for (const match of text.matchAll(
-      /["']docs["']\s*,\s*["']([A-Za-z0-9._/-]+\.(?:md|markdown))["']/gu,
-    )) {
-      const normalized = `docs/${match[1]}`;
-      if (existingDocs.has(normalized)) unitTestedDocs.add(normalized);
-    }
-  }
+  await Promise.all(
+    testFiles
+      .filter((testFile) => !policyTestFiles.has(testFile))
+      .map(async (testFile) => {
+        const text = await readFile(path.join(rootDir, testFile), "utf8");
+        if (!/readFile(?:Sync)?/u.test(text)) return;
+        for (const match of text.matchAll(/(?:\.\.\/)*docs\/[A-Za-z0-9._/-]+\.(?:md|markdown)/gu)) {
+          const normalized = match[0].replace(/^(?:\.\.\/)+/u, "");
+          if (existingDocs.has(normalized)) unitTestedDocs.add(normalized);
+        }
+        for (const match of text.matchAll(
+          /["']docs["']\s*,\s*["']([A-Za-z0-9._/-]+\.(?:md|markdown))["']/gu,
+        )) {
+          const normalized = `docs/${match[1]}`;
+          if (existingDocs.has(normalized)) unitTestedDocs.add(normalized);
+        }
+      }),
+  );
 
   return {
     cliNonSharedRendererFiles: [...cliNonSharedRendererFiles].sort(),
@@ -6147,7 +6384,7 @@ test("website workflow stays isolated from desktop/release pushes and pins Wrang
 
 test("pull-request unit test selection gives every main/ and renderer/ file behavioral unit coverage or full-suite fallback", () => {
   const registry = readRegistry();
-  const registeredTests = (registry.lanes ?? []).flatMap((lane) => lane.files ?? []);
+  const registeredTests = Object.freeze((registry.lanes ?? []).flatMap((lane) => lane.files ?? []));
   const desktopFiles = listSourceFiles().filter(
     (file) =>
       (file.startsWith("main/") || file.startsWith("renderer/")) &&
@@ -6170,4 +6407,10 @@ test("pull-request unit test selection gives every main/ and renderer/ file beha
     [],
     `Expected every main/ and renderer/ file under mode: "related" to run at least one behavioral unit suite, but found only supplemental suites for: ${maskedFiles.join(", ")}`,
   );
+});
+
+describe("CI policy", { concurrency: Math.max(1, os.availableParallelism()) }, () => {
+  for (const [name, ...rest] of policyTests) {
+    rawTest(name, ...rest);
+  }
 });
