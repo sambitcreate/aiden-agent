@@ -14,6 +14,7 @@ use aiden_bots::plans::model::{
     BOT_RUN_ACCESS_LOCATION_ID, BOT_RUN_ACCESS_LOCATION_LABEL, BOT_RUN_SAVED_LOCATION_ID, BOT_RUN_SAVED_LOCATION_LABEL,
 };
 use aiden_json::Object;
+use aiden_tools::foreground::ReadScope;
 use aiden_tools::seam::ToolSpec;
 
 use crate::bot_tool_policy::bot_turn_of_request;
@@ -39,12 +40,20 @@ pub struct BotFileCandidateInput {
     pub run_access: Option<BotFileLocationResolver>,
     /// Per-call `run.saved` location.
     pub saved_access: Option<BotFileLocationResolver>,
+    /// `ownerKey`: whose file reads these are.
+    pub reads: ReadScope,
 }
 
 impl BotFileCandidateInput {
     /// An input with just the routine flag and own-write journal.
     pub fn new(routine: bool, record_own_write: BotFileRecordOwnWrite) -> Self {
-        Self { routine, record_own_write, run_access: None, saved_access: None }
+        Self { routine, record_own_write, run_access: None, saved_access: None, reads: ReadScope::default() }
+    }
+
+    /// Set `ownerKey`.
+    pub fn with_reads(mut self, reads: ReadScope) -> Self {
+        self.reads = reads;
+        self
     }
 
     /// Set `runAccess`.
@@ -95,6 +104,7 @@ fn build_tools(
         protected_roots: None,
         temporary_private_roots: None,
         on_write: routine.then(|| Arc::clone(&shared.input.record_own_write)),
+        reads: shared.input.reads.clone(),
     };
     build_bot_file_tools(options)
 }

@@ -126,11 +126,13 @@ pub struct BuiltSubagentCapabilityTools {
 }
 
 /// Builds the positive subset of subagent coding tools without constructing the workspace when
-/// the resolved intersection is empty (`buildSubagentCapabilityTools`).
+/// the resolved intersection is empty (`buildSubagentCapabilityTools`). `owner_key` names whose file
+/// reads these are; without one it is the folder.
 pub fn build_subagent_capability_tools(
     workspace_root: &std::path::Path,
     permission: &str,
     capability_profile: &SubagentCapabilityRequest,
+    owner_key: Option<&str>,
 ) -> Result<BuiltSubagentCapabilityTools, String> {
     let profile = resolve_capability_profile(capability_profile, permission)?;
     if profile.tools.is_empty() {
@@ -150,6 +152,9 @@ pub fn build_subagent_capability_tools(
         workspace_root,
         &allowed,
         aiden_tools::subagent_coding::SubagentCodingObserver::default(),
+        aiden_tools::foreground::ReadScope::owned_by(
+            owner_key.map_or_else(|| format!("workspace-root:{}", workspace_root.display()), str::to_owned),
+        ),
     )
     .map_err(|e| e.to_string())?;
     Ok(BuiltSubagentCapabilityTools { profile, tools })
@@ -178,6 +183,8 @@ pub struct AssembleAgentToolsInput<'a> {
     pub has_capability_profile_key: bool,
     pub capability_profile: Option<&'a SubagentCapabilityRequest>,
     pub create_subagent_tool: Option<&'a mut dyn FnMut()>,
+    /// `ownerKey`: whose file reads these are.
+    pub owner_key: Option<&'a str>,
 }
 
 /// Resolves child capability tools before touching ambient services or parent factories
@@ -202,6 +209,6 @@ pub fn assemble_agent_tools_for_mode(
     let Some(profile) = input.capability_profile else {
         return Err("Subagent mode requires a capability profile.".to_owned());
     };
-    let built = build_subagent_capability_tools(input.workspace_root, input.permission, profile)?;
+    let built = build_subagent_capability_tools(input.workspace_root, input.permission, profile, input.owner_key)?;
     Ok(built.tools)
 }

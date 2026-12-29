@@ -31,6 +31,7 @@ use aiden_json::{Object, Value};
 use aiden_mcp::assistant::McpWorkspace;
 use aiden_memory::{MemoryChatMessage, MemoryStore, memory_enabled_for_chat};
 use aiden_tools::coding::{CodingToolsOptions, build_coding_tools, summarize_tool_call};
+use aiden_tools::foreground::ReadScope;
 use aiden_tools::seam::ToolSpec;
 use aiden_tools::side_by_side::SideBySidePolicy;
 use aiden_tools::tool_output_context::{DurableToolOutputsOptions, READ_TOOL_OUTPUT, ToolOutputRetention};
@@ -83,9 +84,12 @@ struct WebToolsOverrides {
     existing_auth: Option<Arc<aiden_web::search::existing_auth::ExistingAuthReuseService>>,
     /// The startup-pinned provider-zoo rollout (`webSearchRollout`).
     rollout: aiden_web::search::rollout::WebSearchRolloutPolicy,
+    /// Tests only: a shorter limit for file reads and a hook that holds one.
+    reads: ReadScope,
 }
 
-/// Process-local runtime configuration and test-only loopback transport overrides for web tools.
+/// Process-local runtime configuration and test-only overrides (loopback transports, a held file
+/// read) for the turn's tools.
 #[derive(Default)]
 pub struct WebToolsRuntime(Mutex<WebToolsOverrides>);
 
@@ -103,6 +107,17 @@ impl WebToolsRuntime {
         let mut guard = self.0.lock().unwrap_or_else(PoisonError::into_inner);
         guard.exa_endpoint = exa_endpoint;
         guard.fetch_page = fetch_page;
+    }
+
+    /// Tests only: file reads run under `reads` (its owner is replaced by the chat's).
+    #[doc(hidden)]
+    pub fn set_reads_for_tests(&self, reads: ReadScope) {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner).reads = reads;
+    }
+
+    /// The file reads of one owner.
+    fn reads_of(&self, owner: String) -> ReadScope {
+        ReadScope { owner: Some(owner), ..self.0.lock().unwrap_or_else(PoisonError::into_inner).reads.clone() }
     }
 
     /// `App::new`: the existing-auth service and the rollout policy resolved once at startup.
@@ -723,6 +738,7 @@ impl WorkspaceTools {
             && permission.as_deref() != Some("none")
         {
             let mut options = CodingToolsOptions::new(self.env.clone(), self.clock.clone());
+            options.reads = self.web_runtime.reads_of(format!("chat:{chat_id}"));
             // PATH gets the pinned `agent-device` only when the device gate held as this turn
             // started in the chat's window (`deviceShimDir`), and loses it on the next command once
             // agent access is revoked. Read without the service lock: an install stalls no command.
