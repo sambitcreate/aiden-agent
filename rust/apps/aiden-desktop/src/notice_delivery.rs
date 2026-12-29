@@ -146,7 +146,7 @@ impl NoticeDeliveryDeps for DesktopNoticeDeps {
         (self.clock)()
     }
     fn on_error(&self, message: &str) {
-        eprintln!("[aiden] notice delivery: {message}");
+        eprintln!("[aiden] notice delivery: {}", aiden_shared::redaction::redact_diagnostic_text(message));
     }
 }
 

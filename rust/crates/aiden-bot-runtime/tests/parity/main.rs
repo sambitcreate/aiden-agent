@@ -74,6 +74,9 @@ mod durable_jobs_worker;
 mod electron_session;
 mod harness_host;
 mod live_projection;
+mod mcp {
+    mod apps_bot;
+}
 mod profile_lock;
 mod prompt_prefix_stability;
 mod sessions {

@@ -210,6 +210,33 @@ async fn a_watch_edited_during_its_check_drops_what_the_old_code_found() {
     }
 }
 
+/// What a failed script printed is masked in the run, the task and what `aiden schedule runs` shows.
+/// rust-only: main stores it as it came (packages/cli/src/schedules.ts).
+#[tokio::test]
+async fn a_failed_scripts_credentials_are_not_in_the_run_history() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let server = server(dir.path());
+    let scripts = dir.path().join("project/.aiden/scripts");
+    std::fs::create_dir_all(&scripts).expect("mkdir");
+    let script = "#!/bin/sh\necho \"curl -H 'Authorization: Bearer zq7Wm-invented-41xK' failed\" >&2\nexit 22\n";
+    std::fs::write(scripts.join("fetch.sh"), script).expect("write script");
+    let file = dir.path().join("task.json");
+    let task = json!({
+        "name": "Fetch", "mode": "script", "script": "fetch.sh", "cron": "0 9 * * *", "timezone": "UTC",
+        "workspaceId": "ws", "permission": "full"
+    });
+    std::fs::write(&file, task.to_string()).expect("write task");
+    let saved = server.command(&["save".to_owned(), file.to_string_lossy().into_owned()]).await.expect("save");
+    let id = saved["id"].as_str().expect("id").to_owned();
+    server.service.start().await.expect("start");
+    let run = server.service.run_now(&id, Default::default()).await.expect("run");
+    let shown = server.command(&["runs".to_owned(), id.clone()]).await.expect("runs").to_string();
+    let last_error = server.store.get(&id).await.expect("task").last_error.expect("last error");
+    for shown in [run.error.expect("why"), shown, last_error] {
+        assert!(!shown.contains("zq7Wm") && shown.contains("Bearer [redacted]"), "{shown}");
+    }
+}
+
 /// A new definition starts a new timer: same interval, other code.
 #[tokio::test]
 async fn an_edited_watch_starts_again() {

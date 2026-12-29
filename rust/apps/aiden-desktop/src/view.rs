@@ -1432,7 +1432,7 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
         root = root.child(controls);
     }
     // NOTE Review-H1-live-2: the user's own press or key takes the window back from Live.
-    crate::live::hear_user_input(s, root)
+    crate::live::user_input::hear_user_input(s, root)
 }
 
 /// NOTE R-git: Radix portals dialogs (z-50) and the toaster (z-70) to `<body>`, above every in-app

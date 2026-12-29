@@ -30,6 +30,9 @@ use aiden_json::{Object, Value, json};
 
 use crate::support::Scratch;
 
+mod fences;
+use fences::{AttachmentFence, FollowThrough};
+
 type Log = Arc<Mutex<Vec<String>>>;
 type Hook<A, R> = Box<dyn Fn(A) -> R + Send + Sync>;
 
@@ -345,35 +348,6 @@ impl WorkspaceMutationAdmit for OpenGate {
     }
 }
 
-struct FollowThrough {
-    log: Log,
-}
-
-impl ChatFollowThrough for FollowThrough {
-    fn delete_chat(&self, chat_id: &str) -> AppResult<()> {
-        push(&self.log, format!("suppress:{chat_id}"));
-        Ok(())
-    }
-    fn restore_chat(&self, chat_id: &str) {
-        push(&self.log, format!("restore:{chat_id}"));
-    }
-}
-
-/// `attachments: { beginChatDeletion, revokeChat }`.
-struct AttachmentFence {
-    opened: Arc<AtomicUsize>,
-}
-
-impl ChatAttachmentFence for AttachmentFence {
-    fn begin_chat_deletion(&self, _chat_id: &str) -> AppResult<Release> {
-        let opened = Arc::clone(&self.opened);
-        Ok(Box::new(move || {
-            opened.fetch_add(1, Ordering::SeqCst);
-        }))
-    }
-    fn revoke_chat(&self, _chat_id: &str) {}
-}
-
 /// `fixture(overrides)`.
 struct Fixture {
     store: Box<dyn ChatApplicationStore>,
@@ -387,6 +361,7 @@ struct Fixture {
     effects: Hook<(), AppResult<()>>,
     compaction: Hook<(), AppResult<()>>,
     tool_outputs: Option<Hook<(), AppResult<()>>>,
+    mcp_apps: Option<Hook<&'static str, AppResult<()>>>,
     forget_deleted_chat: Option<Hook<&'static str, ()>>,
     visual_snapshots: Option<Hook<&'static str, ()>>,
     follow_through: Option<FollowThrough>,
@@ -429,6 +404,7 @@ impl Fixture {
             effects: Box::new(|()| Ok(())),
             compaction: Box::new(|()| Ok(())),
             tool_outputs: None,
+            mcp_apps: None,
             forget_deleted_chat: None,
             visual_snapshots: None,
             follow_through: None,
@@ -505,6 +481,9 @@ impl ChatApplicationDeps for Fixture {
     }
     fn delete_tool_outputs(&self, _chat_id: &str) -> AppResult<()> {
         self.tool_outputs.as_ref().map_or(Ok(()), |hook| hook(()))
+    }
+    fn delete_mcp_apps(&self, chat_id: &str) -> AppResult<()> {
+        self.mcp_apps.as_ref().map_or(Ok(()), |hook| hook(leak(chat_id)))
     }
     fn follow_through(&self) -> Option<&dyn ChatFollowThrough> {
         self.follow_through.as_ref().map(|f| f as &dyn ChatFollowThrough)
@@ -810,6 +789,12 @@ fn shared_chat_deletion_removes_staged_artifacts_after_the_durable_tombstone() {
     fixture.subagents.complete = e("complete");
     fixture.display_images.delete = e("artifacts");
     fixture.html.delete = e("html-artifacts");
+    // MCP Apps the chat showed, and the context they gave the model, go with it.
+    let apps = Arc::clone(&events);
+    fixture.mcp_apps = Some(Box::new(move |chat_id| {
+        push(&apps, format!("mcp-apps:{chat_id}"));
+        Ok(())
+    }));
     fixture.effects = e("effects");
     fixture.compaction = e("compaction");
     let removed = Arc::clone(&events);
@@ -829,6 +814,7 @@ fn shared_chat_deletion_removes_staged_artifacts_after_the_durable_tombstone() {
             "spills",
             "artifacts",
             "html-artifacts",
+            "mcp-apps:chat-1",
             "effects",
             "compaction",
             "chat",

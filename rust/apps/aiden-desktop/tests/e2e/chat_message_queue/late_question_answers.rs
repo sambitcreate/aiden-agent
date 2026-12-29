@@ -61,6 +61,18 @@ fn user_messages(a: &AppHarness) -> Vec<String> {
     messages.filter(|m| m.role == aiden_protocol::ChatRole::User).map(|m| m.content.to_string()).collect()
 }
 
+/// A chat that offers to send an answer whose question expired.
+pub(crate) fn with_a_late_answer() -> AppHarness {
+    let mut app = launched();
+    ask(&mut app, "Pick a format", "I went with JSON.");
+    run_out(&mut app);
+    app.wait_until("the reply ended", |a| a.has_text("I went with JSON.") && a.state().turns.live.is_empty());
+    app.click_key(&option_key(0, 0));
+    app.click_button("Submit");
+    app.wait_until("the offer", offered);
+    app
+}
+
 #[test]
 fn an_answer_after_the_deadline_queues_behind_the_running_reply() {
     let mut app = launched();

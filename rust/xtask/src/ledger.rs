@@ -70,7 +70,7 @@ pub struct Entry {
     pub kind: String,
     /// `v0.1`...`v0.7`, `later`, `n/a`.
     pub milestone: String,
-    /// `pending`, `partial`, `ported`, `not-applicable`, `ts-removed`.
+    /// `pending`, `partial`, `ported`, `not-applicable`, `ts-ahead`, `ts-removed`.
     pub status: String,
     /// Rust files carrying the port.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -120,7 +120,7 @@ pub const KINDS: [&str; 8] = ["unit", "integration", "contract", "view", "golden
 /// Allowed `milestone` values.
 pub const MILESTONES: [&str; 9] = ["v0.1", "v0.2", "v0.3", "v0.4", "v0.5", "v0.6", "v0.7", "later", "n/a"];
 /// Allowed `status` values.
-pub const STATUSES: [&str; 5] = ["pending", "partial", "ported", "not-applicable", "ts-removed"];
+pub const STATUSES: [&str; 6] = ["pending", "partial", "ported", "not-applicable", "ts-ahead", "ts-removed"];
 /// Allowed `naCategory` values.
 pub const NA_CATEGORIES: [&str; 5] = ["electron-only", "build-tooling", "replaced", "out-of-scope", "removed-feature"];
 /// Allowed `naCategory` of an excluded case.

@@ -23,7 +23,10 @@ if [[ "$PROFILE" == "release" ]]; then
 fi
 
 echo "Building aiden-browser-engine ($PROFILE)..."
-(cd "$RUST_DIR" && "$REPO_DIR/.orch/slot" cargo build "${BUILD_FLAGS[@]}")
+CARGO=(cargo)
+# Where several checkouts build at once, `.orch/slot` (not part of the repository) takes turns.
+[[ -x "$REPO_DIR/.orch/slot" ]] && CARGO=("$REPO_DIR/.orch/slot" cargo)
+(cd "$RUST_DIR" && "${CARGO[@]}" build "${BUILD_FLAGS[@]}")
 
 BIN_DIR="$RUST_DIR/target/$PROFILE"
 MAIN_BIN="$BIN_DIR/aiden-browser-engine"

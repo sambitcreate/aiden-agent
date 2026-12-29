@@ -375,10 +375,11 @@ pub async fn admit_mcp_server_discovery(
             };
             let admitted = gate.lock().unwrap_or_else(PoisonError::into_inner);
             results.lock().unwrap_or_else(PoisonError::into_inner)[index] = Some(settled.clone());
-            finished_sender.send_modify(|finished| *finished += 1);
             if *admitted {
                 accept_late(&server, settled, &state, on_unavailable.as_deref());
             }
+            // Counted last: whoever waits in `settled` then sees this server's tools or its report.
+            finished_sender.send_modify(|finished| *finished += 1);
             drop(admitted);
             if awaited {
                 awaited_sender.send_modify(|remaining| *remaining = remaining.saturating_sub(1));

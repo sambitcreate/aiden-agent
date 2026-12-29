@@ -3,11 +3,15 @@
 //! What a serve compaction keeps: an unread tool result, a tail that fits, or nothing but the
 //! summary (main's #1242).
 
-use aiden_json::json;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use aiden_json::{Value, json};
 use aiden_server::daemon_turns::atomic_json;
 
 use super::support::{
-    BeginTurnOpts, DaemonFixture, FixtureOptions, begin_turn, call_tools_at_context, reply, reply_at_context,
+    BeginTurnOpts, DaemonFixture, FixtureOptions, begin_turn, call_tools_at_context, hang_after, large_prompt_reply,
+    refuse_key, reply, reply_at_context,
 };
 
 /// Runs one turn of `chat_id` to its end.
@@ -108,5 +112,79 @@ async fn a_large_first_turn_compacts_when_the_provider_reports_no_usage() {
     f.server.push_step(reply("## Goal\nWrite the long reply."));
     turn(&f, "unreported", 1, "Write a lot.").await;
     assert_eq!(f.daemon.compaction_summaries("unreported").len(), 1, "the turn compacted");
+    f.daemon.stop().await;
+}
+
+/// Major 11: cancelling during compaction aborts the in-flight compaction HTTP call promptly,
+/// and non-cancel compaction failures emit a visible `chat:status` (`compaction_failed`) event.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn compaction_honors_run_abort_and_surfaces_non_cancel_failures() {
+    let logged: Arc<Mutex<Vec<String>>> = Arc::default();
+    let log = Arc::clone(&logged);
+    let f = DaemonFixture::new(FixtureOptions {
+        on_diagnostic: Some(Arc::new(move |line: &str| log.lock().unwrap().push(line.to_owned()))),
+        ..Default::default()
+    })
+    .await;
+    keep_only_the_newest_message(&f);
+
+    // 1. Non-cancel compaction failure emits chat:status { phase: "compaction_failed" }.
+    f.server.push_step(reply("Warmup 1."));
+    let _w1 =
+        begin_turn(&f.daemon, &f.workspace, &f.provider_id, "compact-fail", BeginTurnOpts::default()).await.unwrap();
+    f.daemon.wait_for_chat_idle("compact-fail").await;
+
+    f.server.push_step(large_prompt_reply("Big turn."));
+    f.server.push_step(refuse_key("q7Zp0xW3vN8mT2"));
+    let t1 = begin_turn(
+        &f.daemon,
+        &f.workspace,
+        &f.provider_id,
+        "compact-fail",
+        BeginTurnOpts { stream_id: Some("cf-2".to_owned()), create: false, ..BeginTurnOpts::default() },
+    )
+    .await
+    .unwrap();
+    f.daemon.wait_for_chat_idle("compact-fail").await;
+    assert_eq!(t1.owner.of("chat:done").len(), 1);
+    let statuses = t1.owner.of("chat:status");
+    let failed = statuses.iter().find(|ev| ev.get("phase").and_then(Value::as_str) == Some("compaction_failed"));
+    let message = failed.and_then(|ev| ev.get("message")).and_then(Value::as_str);
+    // rust-only: neither the chat nor the log repeats what the gateway said, which can be the key.
+    assert_eq!(
+        message,
+        Some("The conversation could not be compacted (authentication, HTTP 401)."),
+        "expected chat:status compaction_failed: {statuses:?}"
+    );
+    let logged = logged.lock().unwrap().join("\n");
+    assert!(logged.contains("auto-compaction failed for compact-fail: authentication, HTTP 401"), "{logged}");
+    assert!(!logged.contains("q7Zp0xW3"), "{logged}");
+
+    // 2. Hanging compaction aborts promptly when the chat is cancelled.
+    f.server.push_step(reply("Warmup 2."));
+    let _w2 =
+        begin_turn(&f.daemon, &f.workspace, &f.provider_id, "compact-abort", BeginTurnOpts::default()).await.unwrap();
+    f.daemon.wait_for_chat_idle("compact-abort").await;
+
+    let reqs_before = f.server.request_count();
+    f.server.push_step(large_prompt_reply("Second big turn."));
+    f.server.push_step(hang_after("Hanging compaction"));
+    let _t2 = begin_turn(
+        &f.daemon,
+        &f.workspace,
+        &f.provider_id,
+        "compact-abort",
+        BeginTurnOpts { stream_id: Some("ca-2".to_owned()), create: false, ..BeginTurnOpts::default() },
+    )
+    .await
+    .unwrap();
+    // Wait for the compaction request itself (2nd request in this turn).
+    f.server.wait_for_requests(reqs_before + 2).await;
+    let started_cancel = tokio::time::Instant::now();
+    f.daemon.cancel_chat("compact-abort", "user_stop").await;
+    tokio::time::timeout(Duration::from_secs(2), f.daemon.wait_for_chat_idle("compact-abort"))
+        .await
+        .expect("compaction abort must finish promptly without waiting for hang timeout");
+    assert!(started_cancel.elapsed() < Duration::from_secs(2));
     f.daemon.stop().await;
 }

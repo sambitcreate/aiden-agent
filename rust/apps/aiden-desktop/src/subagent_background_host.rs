@@ -582,7 +582,10 @@ impl BackgroundChildDriver for DesktopBackgroundDriver {
                 ))
                 .await;
                 if let Err(error) = notices.flush_group(&run.snapshot.chat_id, &group_id).await {
-                    eprintln!("subagents: Could not deliver a background helper completion notice: {error}");
+                    eprintln!(
+                        "subagents: Could not deliver a background helper completion notice: {}",
+                        aiden_shared::redaction::redact_diagnostic_text(&error.to_string())
+                    );
                 }
             }));
         }
@@ -1226,7 +1229,10 @@ impl DesktopBackgroundHost {
                         // TS startup recovery: undelivered terminal runs are recorded without a
                         // wake.
                         if let Err(error) = self.notices.recover_undelivered().await {
-                            eprintln!("subagents: Could not deliver a background helper completion notice: {error}");
+                            eprintln!(
+                                "subagents: Could not deliver a background helper completion notice: {}",
+                                aiden_shared::redaction::redact_diagnostic_text(&error.to_string())
+                            );
                         }
                         return;
                     }

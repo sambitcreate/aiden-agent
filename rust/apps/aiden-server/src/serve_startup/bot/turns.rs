@@ -300,6 +300,7 @@ impl CliBots {
             && conversation.placed_inputs().is_ok_and(|placed| placed.is_empty())
             && conversation.submissions_with_status("queued").is_ok_and(|queued| !queued.is_empty());
         if waits && let Err(error) = self.bot_service.resume(bot_id).await {
+            let error = aiden_shared::redaction::redact_diagnostic_text(&error.to_string());
             eprintln!("aiden: Bot {bot_id} could not go on with its messages: {error}");
         }
     }
@@ -367,6 +368,7 @@ impl CliBots {
             let stuck = conversation.running_inputs().is_empty() && (!placed.is_empty() || self.is_paused(bot_id)?);
             if stuck && held {
                 if let Some(cause) = conversation.last_failure().filter(|_| ran && record.status == "placed") {
+                    let cause = aiden_shared::redaction::redact_diagnostic_text(&cause.to_string());
                     eprintln!("aiden: the answer of Bot {bot_id} could not be saved: {cause}");
                     // An answer that is on disk was only not marked as the end of its turn.
                     return match self.outcome(bot_id, submission_id).await? {
@@ -490,7 +492,10 @@ impl CliBots {
         if self.is_durable_active()
             && let Err(failure) = self.bot_service.stop_with_outcome(bot_id, BotStopTarget::Current).await
         {
-            eprintln!("aiden: Bot {bot_id} could not be stopped: {}", failure.message);
+            eprintln!(
+                "aiden: Bot {bot_id} could not be stopped: {}",
+                aiden_shared::redaction::redact_diagnostic_text(&failure.message)
+            );
         }
         self.stop_old_chats(bot_id).await;
         self.bot_changed(bot_id);

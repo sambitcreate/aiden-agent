@@ -129,6 +129,34 @@ fn streaming_draft_renders_in_tool_row_and_yields_to_presented_visual() {
     assert!(h.by_key("html-artifact-media-live").is_some());
 }
 
+/// rust-only: a visual still being written shows below the ones its row already presented
+/// (`message-list.tsx:931-932`). A `render_artifact` call ends its row, so the visual that shares one
+/// with a later draft was placed by another tool's call.
+#[test]
+fn a_streaming_draft_shows_below_the_visual_its_row_already_presented() {
+    let steps =
+        [tool_step("tool-1", "call-one", "run_script", 0), tool_step("tool-2", "call-two", "render_artifact", 0)];
+    let mut host = FakeHost::new("chat-live", vec![]);
+    host.snapshot.streaming_text = Some("Two charts.".to_owned());
+    host.snapshot.timeline = Some(timeline(json!({
+        "version": 3,
+        "generationId": "generation-1",
+        "status": "running",
+        "startedAt": 1,
+        "steps": steps,
+    })));
+    host.snapshot.streaming_html_artifacts = vec![html_visual()];
+    host.snapshot.streaming_html_placements.insert("media-live".to_owned(), "call-one".to_owned());
+    let src = format!("aiden-genui://preview/{}", "d".repeat(64));
+    let draft = HtmlVisualDraft { src, title: Some("Second".to_owned()), wide: false };
+    host.snapshot.streaming_html_drafts.insert("call-two".to_owned(), draft);
+
+    let h = mount(host);
+    let presented = key_top(&h, "html-artifact-media-live").expect("the presented visual");
+    let draft = key_top(&h, "inline-visual-draft-call-two").expect("the draft");
+    assert!(presented < draft, "presented at {presented}, draft at {draft}");
+}
+
 /// ts: visuals the model asked to make wide render wide, live and once saved
 #[test]
 fn wide_visuals_render_wide_live_and_saved() {

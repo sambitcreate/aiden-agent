@@ -124,7 +124,10 @@ impl CliBotDeliveries {
                     Duration::from_millis(left.unsigned_abs())
                 }),
                 Ok(Err(error)) => {
-                    eprintln!("aiden: held Bot messages could not be shown: {error}");
+                    eprintln!(
+                        "aiden: held Bot messages could not be shown: {}",
+                        aiden_shared::redaction::redact_diagnostic_text(&error.to_string())
+                    );
                     Some(FLUSH_AFTER_ERROR)
                 }
                 Err(_) => Some(FLUSH_AFTER_ERROR),

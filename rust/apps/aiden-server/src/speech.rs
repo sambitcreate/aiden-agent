@@ -79,9 +79,11 @@ impl CliSpeech {
         let host = NativeSpeechHost::new(parts.worker);
         let log = Arc::clone(&stderr);
         host.on_crash(move |attempt, tail| {
-            log(&format!("[local-speech] worker crashed (attempt {attempt})\n{}\n", tail.join("\n")));
+            let tail = aiden_shared::redaction::redact_diagnostic_text(&tail.join("\n"));
+            log(&format!("[local-speech] worker crashed (attempt {attempt})\n{tail}\n"));
         });
         host.on_engine_unavailable(move |reason| {
+            let reason = aiden_shared::redaction::redact_diagnostic_text(reason);
             stderr(&format!("[local-speech] engine unavailable: {reason}\n"));
         });
         let runtime = Arc::new(Runtime {

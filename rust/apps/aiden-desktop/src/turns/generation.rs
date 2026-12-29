@@ -1667,6 +1667,10 @@ impl PromptSource for Prompt {
         self.extensions.as_ref().and_then(|ext| ext.agents_instruction_refresher(chat_id))
     }
 
+    fn turn_start_refusal(&self, chat_id: &str, visualize: bool) -> Option<String> {
+        self.extensions.as_ref()?.visuals_start_refusal(chat_id, visualize)
+    }
+
     fn turn_extensions_for(
         &self,
         chat_id: &str,

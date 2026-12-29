@@ -36,9 +36,9 @@
 //!   changes with no state change);
 //! - a Markdown image (`![…](…)`) or an open code preview (an SVG drawing), loaded the same way;
 //! - native (local or remote-chat) or HTML visuals, which hide while the live reply draws the
-//!   same one, the host's message cards (`message_cards`), subagent cards (which register
-//!   themselves as they draw), browser
-//!   recordings (host-drawn cards), a provider failure callout, Read Aloud controls (animated
+//!   same one, connector calls in a chat with apps, the host's message cards (`message_cards`),
+//!   subagent cards (which register themselves as they draw), browser recordings (host-drawn
+//!   cards), a provider failure callout, Read Aloud controls (animated
 //!   from the clock), and a fork-summary card from a host without a fingerprint.
 
 use std::cell::{Cell, RefCell};
@@ -154,6 +154,10 @@ fn has_recording(timeline: Option<&GenerationTimeline>) -> bool {
             .iter()
             .any(|s| matches!(s, AgentStep::Tool(t) if aiden_transcript_core::timeline::recording(t).is_some()))
     })
+}
+
+fn has_connector_call(timeline: Option<&GenerationTimeline>) -> bool {
+    timeline.is_some_and(|tl| tl.steps.iter().any(|s| matches!(s, AgentStep::Tool(t) if t.tool_name.contains("__"))))
 }
 
 /// Everything a saved message contributes to its row. `false` when the row must build.
@@ -306,6 +310,7 @@ pub(crate) fn settled_row_stamp(
         && !snap.read_aloud.as_ref().is_some_and(|ra| ra.message_id == message.id)
         && !message.content.contains("![")
         && !has_recording(message.timeline.as_ref())
+        && !(ui.mcp_apps.has_apps(&snap.chat_id) && has_connector_call(message.timeline.as_ref()))
         && !ui.code_previews.iter().any(|(doc, _)| doc.starts_with(&prefix))
         && (ctx.fork_summary_fingerprinted || host.fork_summary_slot(&message.id).is_none());
     if !static_row {

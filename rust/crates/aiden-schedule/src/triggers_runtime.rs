@@ -23,6 +23,7 @@ use crate::codemode_triggers::{
     CodemodeCheckRequest, CodemodeWatches, TaskCompletion, base36, combine_held, day_key, watch_hash,
 };
 use crate::connector_trigger::{ConnectorCheckOutcome, ConnectorWatchBaseline, TaskConnectorSource};
+use crate::failure_text::mask_failure_text;
 use crate::link_trigger::{LinkAdmission, LinkEmitOutcome, LinkLogOptions, TaskLinkWebhook, TaskLinkWebhookDeps};
 use crate::mcp_events::{McpEventSubscribe, McpEventSubscription, McpEvents};
 use crate::script::{BoundScriptRunOptions, run_bound_scheduled_script, run_scheduled_script};
@@ -1204,11 +1205,11 @@ impl Inner {
             ScheduledTaskWatchSource::Script { script } => {
                 let resolved = match self.deps.resolve_script(&routine.task, script).await {
                     Ok(resolved) => resolved,
+                    Err(error) if error == crate::store::SCRIPT_REVIEW_REQUIRED => {
+                        return self.pause_now(&routine, &error, false, checked_at, every).await;
+                    }
                     Err(error) => {
-                        let bounded: String = error.chars().take(200).collect();
-                        if error == crate::store::SCRIPT_REVIEW_REQUIRED {
-                            return self.pause_now(&routine, &bounded, false, checked_at, every).await;
-                        }
+                        let bounded: String = mask_failure_text(&error).chars().take(200).collect();
                         return self.record_error(&routine, revision, &bounded, false, checked_at, every).await;
                     }
                 };
@@ -1230,29 +1231,22 @@ impl Inner {
                 {
                     drop(std::fs::write(&state_file, &bytes[..WATCH_STATE_MAX_BYTES]));
                 }
-                enum ScriptOutcome {
-                    Failed(String),
-                    Exited(String),
-                    Output(String),
-                }
                 let outcome = match executed {
-                    Err(error) => ScriptOutcome::Failed(error.chars().take(200).collect()),
-                    Ok(out) if out.exit_code != Some(0) => ScriptOutcome::Exited(if out.stderr.trim().is_empty() {
+                    Err(error) => Err(mask_failure_text(&error).chars().take(200).collect()),
+                    Ok(out) if out.exit_code != Some(0) => Err(if out.stderr.trim().is_empty() {
                         match out.exit_code {
                             Some(code) => format!("{script} exited with code {code}."),
                             None => format!("{script} was stopped by a signal."),
                         }
                     } else {
-                        out.stderr.trim().chars().take(200).collect()
+                        mask_failure_text(out.stderr.trim()).chars().take(200).collect()
                     }),
-                    Ok(out) => ScriptOutcome::Output(out.stdout),
+                    Ok(out) => Ok(out.stdout),
                 };
                 self.store.count_check_run(&routine.id).await;
                 match outcome {
-                    ScriptOutcome::Failed(error) | ScriptOutcome::Exited(error) => {
-                        self.record_error(&routine, revision, &error, false, checked_at, every).await
-                    }
-                    ScriptOutcome::Output(stdout) => {
+                    Err(error) => self.record_error(&routine, revision, &error, false, checked_at, every).await,
+                    Ok(stdout) => {
                         let said = stdout.trim();
                         let decision = self
                             .store
@@ -1313,6 +1307,7 @@ impl Inner {
         checked_at: u64,
         every: u64,
     ) -> WatchCheckOutcome {
+        let error = &*mask_failure_text(error);
         let decision = self
             .store
             .mutate(&routine.id, |fresh| {
@@ -1354,6 +1349,7 @@ impl Inner {
         checked_at: u64,
         every: u64,
     ) -> WatchCheckOutcome {
+        let error = &*mask_failure_text(error);
         let decision = self
             .store
             .mutate(&routine.id, |fresh| {
