@@ -42,7 +42,7 @@ fn blank(edit: &TextEdit) -> bool {
 /// when other code wrote to it since, or when `left` is a clone that went its own way.
 fn held(edit: &TextEdit, left: &TextEdit, cause: Option<InputCause>) -> bool {
     match edit.last_edit().filter(|last| last.new_hash == edit.text_fingerprint().1) {
-        Some(last) => last.prev_hash == left.text_fingerprint().1,
+        Some(last) => last.prev_rev == left.content_revision() && last.prev_hash == left.text_fingerprint().1,
         // Several places changed at once, as when a selection is dragged elsewhere.
         None => {
             let mut before = edit.clone();
@@ -56,12 +56,16 @@ fn held(edit: &TextEdit, left: &TextEdit, cause: Option<InputCause>) -> bool {
     }
 }
 
+/// Whether nobody wrote to `edit` since `left`, not even the same words again.
+fn untouched(edit: &TextEdit, left: &TextEdit) -> bool {
+    left.same_model(edit) && left.content_revision() == edit.content_revision() && left.text == edit.text
+}
+
 impl TypedText {
     /// Whether the person wrote what `edit` holds. A blank box holds nobody's words.
     #[must_use]
     pub fn is_typed(&self, edit: &TextEdit) -> bool {
-        blank(edit)
-            || self.boxes.iter().any(|known| known.typed && known.left.same_model(edit) && known.left.text == edit.text)
+        blank(edit) || self.boxes.iter().any(|known| known.typed && untouched(edit, &known.left))
     }
 
     /// `edit` changed through its field, as `cause` says. `by_person` is false for a key that
@@ -183,6 +187,21 @@ mod tests {
             record.changed(&edit, cause, true);
             assert!(!record.is_typed(&edit), "{cause:?} into an emptied box");
         }
+    }
+
+    #[test]
+    fn the_same_words_from_somebody_else_are_not_the_persons() {
+        let (mut record, mut edit) = (TypedText::default(), TextEdit::new(""));
+        enter(&mut record, &mut edit, "/compact", InputCause::Typed, true);
+        assert!(record.is_typed(&edit));
+        // The command ran and the box was emptied; then the same words were dictated.
+        edit.replace_text("");
+        edit.replace_text("/compact");
+        assert!(!record.is_typed(&edit));
+        edit.set_selection(7, 8);
+        edit.insert("");
+        record.changed(&edit, Some(InputCause::Delete), true);
+        assert!(!record.is_typed(&edit), "nor after a deletion");
     }
 
     #[test]
