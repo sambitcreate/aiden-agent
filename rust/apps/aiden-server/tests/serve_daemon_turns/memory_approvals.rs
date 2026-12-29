@@ -375,3 +375,34 @@ async fn a_skill_turn_keeps_one_stored_message_and_anchors_memory_to_it() {
     ));
     f.daemon.stop().await;
 }
+
+/// rust-only: serve saves a fact into a full scope by archiving the one used least recently
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_full_scope_archives_a_fact_when_a_chat_saves_another() {
+    let f = DaemonFixture::new(FixtureOptions::default()).await;
+    save_fact(&f, "Typed by the person.", None);
+    let mut db = rusqlite::Connection::open(shared_store(&f).file()).unwrap();
+    let tx = db.transaction().unwrap();
+    for index in 1..aiden_memory::MAX_SCOPE_FACTS as i64 {
+        tx.execute(
+            "INSERT INTO memory_facts (id, scope_kind, scope_id, normalized_text, provenance_kind, source_chat_id,
+               source_message_id, created_at, updated_at, confidence, review_state, state, always_on)
+             VALUES (?1, 'workspace', ?2, ?1, 'chat_message', 'c', ?1, ?3, ?3, 1, 'approved', 'active', 0)",
+            rusqlite::params![format!("fact-{index}"), scope(&f).id, index],
+        )
+        .unwrap();
+    }
+    tx.commit().unwrap();
+
+    f.server.push_step(call_tool("remember_fact", json!({ "fact": "Fact number 2,001" })));
+    f.server.push_step(reply("Saved."));
+    let owner = turn(&f, "full", "Remember one more.", BeginTurnOpts::default()).await;
+    let (approval, ..) = card(&owner).await;
+    assert!(f.daemon.approve(&approval, DaemonApprovalDecision::Allow, "remote-owner"));
+    f.daemon.wait_for_chat_idle(CHAT).await;
+    assert!(last_result(&f).contains("Saved approved fact"));
+    let archived: Vec<String> =
+        facts(&f).into_iter().filter(|fact| fact.archived_at.is_some()).map(|fact| fact.id).collect();
+    assert_eq!(archived, ["fact-1"]);
+    f.daemon.stop().await;
+}
