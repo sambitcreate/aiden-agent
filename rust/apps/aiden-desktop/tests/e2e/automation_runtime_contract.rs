@@ -173,7 +173,8 @@ fn a_read_only_run_in_a_full_access_workspace_cannot_change_git_pull_requests_or
 fn a_scheduled_run_in_a_design_chat_has_no_canvas_and_cannot_start_the_projects_app() {
     use aiden_feature_design_mode::app_chrome::design_mode::DesignModeSource;
 
-    const DESIGN_TOOLS: [&str; 5] = ["canvas_read", "canvas_place_frame", "design_system", "design_app", "design_mode"];
+    const DESIGN_TOOLS: [&str; 6] =
+        ["canvas_read", "canvas_place_frame", "design_system", "design_app", "design_inspect", "design_mode"];
     let offered = |app: &AppHarness, prompt: &str| -> Vec<&'static str> {
         let reachable = reachable_tools(app, prompt);
         DESIGN_TOOLS.into_iter().filter(|name| reachable.iter().any(|tool| tool == name)).collect()

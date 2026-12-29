@@ -896,7 +896,7 @@ pub(crate) fn prepare_entered_canvas_tools(
 
 /// Every tool [`build_design_turn_tools`] can declare or hold: a turn without the chat's window
 /// refuses them all (`windowOnlyToolNames.add` for `canvasTools` and `designModeTool`).
-pub const DESIGN_TURN_TOOL_NAMES: [&str; 14] = [
+pub const DESIGN_TURN_TOOL_NAMES: [&str; 15] = [
     "canvas_read",
     "canvas_place_frame",
     "canvas_update_frame",
@@ -910,6 +910,7 @@ pub const DESIGN_TURN_TOOL_NAMES: [&str; 14] = [
     "canvas_build",
     "design_system",
     "design_app",
+    "design_inspect",
     DESIGN_MODE_TOOL_NAME,
 ];
 
