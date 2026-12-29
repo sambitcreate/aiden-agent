@@ -371,7 +371,7 @@ fn a_plan_that_goes_away_leaves_nothing_running() {
         state.is_empty() || state.starts_with('Z')
     };
     let ended = (0..100).any(|_| {
-        std::thread::sleep(std::time::Duration::from_millis(20));
+        std::thread::park_timeout(std::time::Duration::from_millis(20));
         gone()
     });
     assert!(ended, "the command still runs");
