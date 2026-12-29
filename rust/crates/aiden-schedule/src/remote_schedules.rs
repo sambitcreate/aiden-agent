@@ -1183,7 +1183,7 @@ fn project_trigger(trigger: &ScheduledTaskTrigger) -> ScheduledTaskTrigger {
             ScheduledTaskTrigger::McpEvent {
                 server_id: server_id.clone(),
                 event: event.clone(),
-                resource_uri: resource_uri.as_deref().map(|u| redact_remote_summary(u, 2_000)),
+                resource_uri: resource_uri.as_deref().map(|u| redact_remote_summary(u, 500)),
                 args: args.as_ref().and_then(|m| redact_json_value(&Value::Object(m.clone())).as_object().cloned()),
                 code: code.as_deref().map(|c| redact_remote_summary(c, 32_000)),
             }
@@ -1199,13 +1199,39 @@ fn project_precheck(precheck: &ScheduledTaskCodemodePrecheck) -> ScheduledTaskCo
     }
 }
 
+/// `redactJsonValue`: bounded in text, items and depth. Unlike main it also hides what a
+/// credential name owns, which no pattern can see once the name is cut off.
 fn redact_json_value(value: &Value) -> Value {
-    match value {
-        Value::String(s) => Value::String(redact_remote_summary(s, 8_000)),
-        Value::Array(arr) => Value::Array(arr.iter().map(redact_json_value).collect()),
-        Value::Object(map) => Value::Object(map.iter().map(|(k, v)| (k.clone(), redact_json_value(v))).collect()),
-        other => other.clone(),
+    fn walk(value: &Value, depth: usize) -> Value {
+        if depth > 8 {
+            return Value::String("[truncated]".to_owned());
+        }
+        match value {
+            Value::String(s) => Value::String(redact_remote_summary(s, 4_000)),
+            Value::Array(items) => Value::Array(items.iter().take(200).map(|item| walk(item, depth + 1)).collect()),
+            Value::Object(map) => Value::Object(
+                map.iter()
+                    .take(200)
+                    .map(|(name, item)| {
+                        let shown = if !item.is_null() && names_secret(name) {
+                            Value::String("[redacted]".to_owned())
+                        } else {
+                            walk(item, depth + 1)
+                        };
+                        (name.clone(), shown)
+                    })
+                    .collect(),
+            ),
+            other => other.clone(),
+        }
     }
+    walk(value, 0)
+}
+
+/// Whether a JSON name owns a credential: a name a webhook withholds, or one the text rules mask
+/// (`db_password`, `botToken`).
+fn names_secret(name: &str) -> bool {
+    crate::link_trigger::secret_key_regex().is_match(name) || aiden_shared::credential_names::is_credential_name(name)
 }
 
 fn keep_awake_view(value: &ScheduledTaskSettings, ka: &RemoteKeepAwakeHost) -> AidenRemoteKeepAwakeStatus {
@@ -1270,7 +1296,7 @@ pub fn redact_remote_summary(value: &str, limit: usize) -> String {
     });
     let w = WIN_PATH.get_or_init(|| {
         #[allow(clippy::expect_used, reason = "compile-time constant regex")]
-        Regex::new(r#"\b[A-Za-z]:\\Users\\[^\s"'`]+"#).expect("valid regex")
+        Regex::new(r#"(?-u:\b)[A-Za-z]:\\Users\\[^\s"'`]+"#).expect("valid regex")
     });
     let f = FILE_URL.get_or_init(|| {
         #[allow(clippy::expect_used, reason = "compile-time constant regex")]
@@ -1278,14 +1304,18 @@ pub fn redact_remote_summary(value: &str, limit: usize) -> String {
     });
     let c = CRED.get_or_init(|| {
         #[allow(clippy::expect_used, reason = "compile-time constant regex")]
-        Regex::new(r"(?i)\b(?:sk|key|token|secret|bearer|api[_-]?key|password)[-_:=\s]*[A-Za-z0-9._~+/-]{12,}\b")
-            .expect("valid regex")
+        Regex::new(
+            // JavaScript's `\b`: a letter outside ASCII is a boundary (`密钥sk_…`).
+            r"(?i)(?-u:\b)(?:sk|key|token|secret|bearer|api[_-]?key|password)[-_:=\s]*[A-Za-z0-9._~+/-]{12,}(?-u:\b)",
+        )
+        .expect("valid regex")
     });
 
     let s = u.replace_all(value, "[local path]");
     let s = w.replace_all(&s, "[local path]");
     let s = f.replace_all(&s, "[local path]");
-    let s = aiden_shared::redaction::redact_credential_tokens(&s, "[redacted]");
+    // Main leaves URLs alone here, and their passwords with them (.orch/ELECTRON-DEFECTS.md).
+    let s = aiden_shared::redaction::redact_credential_text(&s, "[redacted]");
     // Remote summaries also mask long values that follow a credential-like word.
     let s = c.replace_all(&s, "[redacted]");
     s.chars().take(limit).collect()
@@ -1370,4 +1400,43 @@ fn map_app_error(message: String) -> RemoteScheduleError {
         return RemoteScheduleError::new("invalid_request", redact_remote_summary(&message, 500), 400);
     }
     RemoteScheduleError::new("internal_error", "Aiden could not complete this scheduled-task request.", 500)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // rust-only: main leaves URLs alone, and its `\\b` is an ASCII boundary.
+    #[test]
+    fn run_text_for_a_phone_hides_url_passwords_and_secrets_after_other_scripts() {
+        let failed = redact_remote_summary("fetch https://bob:hunter2pw@db.example/ failed", 500);
+        assert!(!failed.contains("hunter2pw") && failed.contains("db.example"), "{failed}");
+        for (text, secret) in [
+            ("\u{5bc6}\u{94a5}token=q7Zp0xW3vN8mT2", "q7Zp0xW3vN8mT2"),
+            ("\u{0442}\u{043e}\u{043a}\u{0435}\u{043d}ghp_madeupmadeupmadeup12", "ghp_madeup"),
+        ] {
+            let safe = redact_remote_summary(text, 500);
+            assert!(!safe.contains(secret), "{safe}");
+        }
+    }
+
+    // Bounds: main/services/aiden-remote-schedules.ts:264-277. Masking by name is rust-only.
+    #[test]
+    fn tool_arguments_for_a_phone_are_bounded_and_hide_what_a_secret_name_owns() {
+        let safe = redact_json_value(&serde_json::json!({
+            "password": "hunter2secret", "db_password": ["a"], "botToken": "q7Zp", "SECRET_KEY_BASE": "q7Zp",
+            "nextPageToken": "CAUQAA", "max_tokens": 5, "query": "inbox",
+            "long": "x".repeat(5_000), "many": vec![1; 300],
+        }));
+        assert_eq!(safe["password"], "[redacted]");
+        for name in ["db_password", "botToken", "SECRET_KEY_BASE"] {
+            assert_eq!(safe[name], "[redacted]", "{name}");
+        }
+        assert_eq!(safe["nextPageToken"], "CAUQAA");
+        assert_eq!((&safe["max_tokens"], &safe["query"]), (&serde_json::json!(5), &serde_json::json!("inbox")));
+        assert_eq!(safe["long"].as_str().map(str::len), Some(4_000));
+        assert_eq!(safe["many"].as_array().map(Vec::len), Some(200));
+        let deep = (0..12).fold(serde_json::json!("end"), |inner, _| serde_json::json!([inner]));
+        assert_eq!(redact_json_value(&deep).to_string(), format!("{}\"[truncated]\"{}", "[".repeat(9), "]".repeat(9)));
+    }
 }

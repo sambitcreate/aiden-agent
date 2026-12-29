@@ -36,6 +36,8 @@ pub const MAX_DISPLAY_IMAGE_BYTES_PER_RESPONSE: u64 = 8 * 1024 * 1024;
 pub const MAX_DISPLAY_IMAGE_BYTES_PER_CHAT: u64 = 32 * 1024 * 1024;
 /// `MAX_DISPLAY_IMAGES_PER_CHAT`.
 pub const MAX_DISPLAY_IMAGES_PER_CHAT: u64 = 100;
+/// `Number.MAX_SAFE_INTEGER`.
+const MAX_SAFE_INTEGER: u64 = 9_007_199_254_740_991;
 
 /// `DISPLAY_IMAGE_MIME_TYPES`.
 pub const DISPLAY_IMAGE_MIME_TYPES: [&str; 5] = ["image/png", "image/jpeg", "image/gif", "image/webp", "image/bmp"];
@@ -523,6 +525,28 @@ pub fn parse_chat_image_artifact_v1(value: &Value) -> Option<ChatImageArtifact> 
     Some(ChatImageArtifact { attachment })
 }
 
+/// `displayedAssistantHtmlUsage`: bytes and number of the HTML visuals in the chat's replies.
+pub fn displayed_assistant_html_usage(messages: &[Value]) -> (u64, usize) {
+    let sizes = messages
+        .iter()
+        .filter(|message| string_field(message, "role") == Some("assistant"))
+        .filter_map(|message| message.get("htmlArtifacts").and_then(Value::as_array))
+        .flatten()
+        .filter_map(|artifact| number_field(artifact, "size"))
+        .filter(|size| size.fract() == 0.0 && (1.0..=MAX_SAFE_INTEGER as f64).contains(size));
+    sizes.fold((0, 0), |(bytes, count), size| ((bytes + size as u64).min(MAX_SAFE_INTEGER), count + 1))
+}
+
+/// `displayedAssistantUiCount`: the native visuals in the chat's replies.
+pub fn displayed_assistant_ui_count(messages: &[Value]) -> usize {
+    messages
+        .iter()
+        .filter(|message| string_field(message, "role") == Some("assistant"))
+        .filter_map(|message| message.get("uiVisuals").and_then(Value::as_array))
+        .map(Vec::len)
+        .sum()
+}
+
 /// `displayedAssistantImageUsage`.
 pub fn displayed_assistant_image_usage(messages: &[Value]) -> (u64, u64, u64) {
     let mut bytes = 0u64;
@@ -546,7 +570,7 @@ pub fn displayed_assistant_image_usage(messages: &[Value]) -> (u64, u64, u64) {
             {
                 continue;
             }
-            bytes = bytes.saturating_add(size as u64).min(9_007_199_254_740_991);
+            bytes = bytes.saturating_add(size as u64).min(MAX_SAFE_INTEGER);
             count += 1;
             let mut decoded_pixels = MAX_DISPLAY_IMAGE_PIXELS;
             if let (Some(data), Some(mime_type)) =

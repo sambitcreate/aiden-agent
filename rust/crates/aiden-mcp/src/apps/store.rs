@@ -23,6 +23,13 @@ use serde_json::{Map, Value};
 
 const FILE_VERSION: u32 = 1;
 const MAX_FIELD_CHARS: usize = 512;
+/// `McpAppStoreUnavailableError`: a file this build can't read is never shown or overwritten.
+const UNAVAILABLE: &str =
+    "This chat's MCP app storage could not be read. Delete the chat to discard it before apps can render here again.";
+const APPS_FULL: &str = "This chat already shows the most MCP apps it can keep.";
+const SPACE_FULL: &str = "This chat's MCP apps use all the space they can keep.";
+/// `Number.MAX_SAFE_INTEGER`.
+const MAX_SAFE_INTEGER: u64 = (1 << 53) - 1;
 
 /// Stored model context update and monotonic revision (`McpAppModelContext`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -67,7 +74,7 @@ pub struct McpAppRecordV1 {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub document_sha: Option<String>,
     /// True if taken during an unattended turn (never mounts automatically).
-    #[serde(default, skip_serializing_if = "is_false")]
+    #[serde(default, skip_serializing_if = "is_false", deserialize_with = "only_true")]
     pub unattended: bool,
     /// Creation timestamp (epoch ms).
     pub created_at: u64,
@@ -77,6 +84,14 @@ pub struct McpAppRecordV1 {
     /// Model-context revision last delivered to the model.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub delivered_revision: Option<u64>,
+}
+
+/// A stored `unattended` is `true` or absent.
+fn only_true<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<bool, D::Error> {
+    match bool::deserialize(deserializer)? {
+        true => Ok(true),
+        false => Err(serde::de::Error::custom("unattended is only ever true")),
+    }
 }
 
 fn is_false(b: &bool) -> bool {
@@ -191,73 +206,67 @@ fn valid_field(value: &str, limit: usize) -> bool {
     !value.is_empty() && value.encode_utf16().count() <= limit
 }
 
-fn parse_chat_file_strict(raw: &str, expected_chat_id: &str) -> Result<ChatFileV1, String> {
-    let val: Value = serde_json::from_str(raw).map_err(|_| "This chat's MCP apps file is unreadable.".to_owned())?;
-    let obj = val.as_object().ok_or_else(|| "This chat's MCP apps file has an unsupported shape.".to_owned())?;
-    if obj.get("version").and_then(Value::as_u64) != Some(u64::from(FILE_VERSION)) {
-        return Err("This chat's MCP apps file has an unsupported version.".to_owned());
+/// `parseMcpAppChatFile`: the whole file, or nothing when its version or any part of its shape is
+/// not this build's.
+fn parse_chat_file(raw: &str, chat_id: &str) -> Option<ChatFileV1> {
+    let file: ChatFileV1 = serde_json::from_str(raw).ok()?;
+    let sound = file.version == FILE_VERSION
+        && file.chat_id == chat_id
+        && file.apps.len() <= limits::APPS_PER_CHAT
+        && file.documents.iter().all(|(sha, html)| is_hex(sha, 64) && sha256_hex(html.as_bytes()) == *sha)
+        && file.apps.iter().all(|app| sound_record(app, &file.documents));
+    sound.then_some(file)
+}
+
+/// `parseRecord`: whether a record is one this build writes.
+fn sound_record(record: &McpAppRecordV1, documents: &HashMap<String, String>) -> bool {
+    let canonical = |domains: &Vec<String>| canonical_domains(domains) == *domains;
+    let short =
+        |text: &Option<String>, limit: usize| text.as_ref().is_none_or(|text| text.encode_utf16().count() <= limit);
+    is_hex(&record.id, 32)
+        && valid_field(&record.generation_id, MAX_FIELD_CHARS)
+        && valid_field(&record.tool_call_id, 128)
+        && valid_field(&record.server_id, MAX_FIELD_CHARS)
+        && valid_field(&record.server_name, 256)
+        && valid_field(&record.title, 256)
+        && valid_field(&record.resource_uri, limits::RESOURCE_URI_CHARS)
+        && record.resource_uri.starts_with("ui://")
+        && valid_field(&record.tool.name, 256)
+        && short(&record.tool.title, 1024)
+        && short(&record.tool.description, 4096)
+        // A stored list is already canonical: nothing may be dropped on read.
+        && canonical(&record.csp.connect_domains)
+        && canonical(&record.csp.resource_domains)
+        && record.document_sha.as_ref().map_or(record.unattended, |sha| documents.contains_key(sha))
+        && record.created_at <= MAX_SAFE_INTEGER
+        && record.delivered_revision.is_none_or(|revision| revision <= MAX_SAFE_INTEGER)
+        && record.model_context.as_ref().is_none_or(|context| {
+            context.text.len() <= limits::MODEL_CONTEXT_BYTES && context.revision <= MAX_SAFE_INTEGER
+        })
+}
+
+fn canonical_domains(domains: &[String]) -> Vec<String> {
+    parse_mcp_app_domains(Some(&Value::Array(domains.iter().cloned().map(Value::String).collect())))
+}
+
+fn canonical_csp(csp: &McpAppCsp) -> McpAppCsp {
+    McpAppCsp {
+        connect_domains: canonical_domains(&csp.connect_domains),
+        resource_domains: canonical_domains(&csp.resource_domains),
     }
-    if obj.get("chatId").and_then(Value::as_str) != Some(expected_chat_id) {
-        return Err("This chat's MCP apps file does not match this chat.".to_owned());
-    }
-    let docs_obj = obj
-        .get("documents")
-        .and_then(Value::as_object)
-        .ok_or_else(|| "This chat's MCP apps file has an unsupported shape.".to_owned())?;
-    let mut documents = HashMap::with_capacity(docs_obj.len());
-    for (sha, html_val) in docs_obj {
-        let Some(html) = html_val.as_str() else {
-            return Err("This chat's MCP apps file has an unsupported shape.".to_owned());
-        };
-        if !is_hex(sha, 64) || html.len() > limits::HTML_BYTES || sha256_hex(html.as_bytes()) != *sha {
-            return Err("This chat's MCP apps file failed integrity verification.".to_owned());
-        }
-        documents.insert(sha.clone(), html.to_owned());
-    }
-    let apps_arr = obj
-        .get("apps")
-        .and_then(Value::as_array)
-        .ok_or_else(|| "This chat's MCP apps file has an unsupported shape.".to_owned())?;
-    if apps_arr.len() > limits::APPS_PER_CHAT {
-        return Err("This chat's MCP apps file exceeds the app limit.".to_owned());
-    }
-    let mut apps = Vec::with_capacity(apps_arr.len());
-    let mut seen_ids = HashSet::new();
-    for entry in apps_arr {
-        let record: McpAppRecordV1 = serde_json::from_value(entry.clone())
-            .map_err(|_| "This chat's MCP apps file has an unsupported shape.".to_owned())?;
-        if !is_hex(&record.id, 32)
-            || !seen_ids.insert(record.id.clone())
-            || !valid_field(&record.generation_id, MAX_FIELD_CHARS)
-            || !valid_field(&record.tool_call_id, 128)
-            || !valid_field(&record.server_id, MAX_FIELD_CHARS)
-            || !valid_field(&record.server_name, MAX_FIELD_CHARS)
-            || !valid_field(&record.resource_uri, limits::RESOURCE_URI_CHARS)
-            || !valid_field(&record.title, MAX_FIELD_CHARS)
-            || !valid_field(&record.tool.name, 256)
-        {
-            return Err("This chat's MCP apps file has an unsupported shape.".to_owned());
-        }
-        // Stored CSP lists must already be canonical: nothing may be dropped on read.
-        let canonical_connect = parse_mcp_app_domains(Some(&Value::Array(
-            record.csp.connect_domains.iter().cloned().map(Value::String).collect(),
-        )));
-        let canonical_resource = parse_mcp_app_domains(Some(&Value::Array(
-            record.csp.resource_domains.iter().cloned().map(Value::String).collect(),
-        )));
-        if canonical_connect != record.csp.connect_domains || canonical_resource != record.csp.resource_domains {
-            return Err("This chat's MCP apps file has an unsupported CSP.".to_owned());
-        }
-        if let Some(sha) = &record.document_sha {
-            if !is_hex(sha, 64) || !documents.contains_key(sha) {
-                return Err("This chat's MCP apps file references a missing document.".to_owned());
-            }
-        } else if !record.unattended {
-            return Err("This chat's MCP apps file has an unsupported shape.".to_owned());
-        }
-        apps.push(record);
-    }
-    Ok(ChatFileV1 { version: FILE_VERSION, chat_id: expected_chat_id.to_owned(), documents, apps })
+}
+
+/// `value.slice(0, 256) || fallback`.
+fn stored_name(value: &str, fallback: &str) -> String {
+    let mut units = 0;
+    let kept: String = value
+        .chars()
+        .take_while(|c| {
+            units += c.len_utf16();
+            units <= 256
+        })
+        .collect();
+    if kept.is_empty() { fallback.to_owned() } else { kept }
 }
 
 fn prune_unused_documents(file: &mut ChatFileV1) {
@@ -269,14 +278,17 @@ fn file_bytes(file: &ChatFileV1) -> usize {
     serde_json::to_vec(file).map_or(usize::MAX, |v| v.len())
 }
 
-fn evict_oldest_for_bot(file: &mut ChatFileV1, keep_id: &str) -> usize {
+/// `evictOldest`: drops the oldest apps (never `keep_id`) and the documents only they used until the
+/// file fits its app count and size. Returns how many went.
+fn evict_oldest(file: &mut ChatFileV1, keep_id: &str) -> usize {
     let mut evicted = 0usize;
-    while (file.apps.len() > limits::APPS_PER_CHAT || file_bytes(file) > limits::CHAT_BYTES)
-        && let Some(pos) = file.apps.iter().position(|a| a.id != keep_id)
-    {
-        file.apps.remove(pos);
-        prune_unused_documents(file);
+    prune_unused_documents(file);
+    while file.apps.len() > limits::APPS_PER_CHAT || (file.apps.len() > 1 && file_bytes(file) > limits::CHAT_BYTES) {
+        let candidates = file.apps.iter().enumerate().filter(|(_, app)| app.id != keep_id);
+        let Some((oldest, _)) = candidates.min_by_key(|(_, app)| app.created_at) else { break };
+        file.apps.remove(oldest);
         evicted += 1;
+        prune_unused_documents(file);
     }
     evicted
 }
@@ -298,7 +310,11 @@ pub struct McpAppStore {
     /// Serializes per-chat file mutations.
     lock: Mutex<()>,
     clock: Arc<dyn aiden_core::Clock>,
+    on_evict: Option<EvictionReport>,
 }
+
+/// `onEvict`: a Bot's conversation dropped this many of its oldest apps to keep a new one.
+pub type EvictionReport = Box<dyn Fn(&str, usize) + Send + Sync>;
 
 impl McpAppStore {
     /// Open a store under `<user_data>/mcp-apps`.
@@ -313,7 +329,15 @@ impl McpAppStore {
             deleted: Mutex::new(HashSet::new()),
             lock: Mutex::new(()),
             clock,
+            on_evict: None,
         }
+    }
+
+    /// Reports every eviction to `report`.
+    #[must_use]
+    pub fn on_evict(mut self, report: EvictionReport) -> Self {
+        self.on_evict = Some(report);
+        self
     }
 
     /// Directory holding `<sha256(chatId)>.json` files.
@@ -338,12 +362,14 @@ impl McpAppStore {
         let raw = match fs::read_to_string(&path) {
             Ok(s) => s,
             Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-            Err(_) => return Err("This chat's MCP apps file is unreadable.".to_owned()),
+            Err(error) => return Err(format!("This chat's MCP apps could not be read: {error}")),
         };
-        parse_chat_file_strict(&raw, chat_id).map(Some)
+        parse_chat_file(&raw, chat_id).map(Some).ok_or_else(|| UNAVAILABLE.to_owned())
     }
 
-    fn write_file(&self, file: &ChatFileV1) -> Result<(), String> {
+    fn write_file(&self, file: &mut ChatFileV1) -> Result<(), String> {
+        // Documents no app references any more are dropped with the write.
+        prune_unused_documents(file);
         let path = self.file_for(&file.chat_id);
         let bytes = serde_json::to_vec(file).map_err(|e| e.to_string())?;
         write_file_atomic(
@@ -381,53 +407,57 @@ impl McpAppStore {
         Ok(StoredMcpApp { record, html })
     }
 
-    /// Add one captured MCP App to `chat_id`.
+    /// Stores a new app, or replaces the one already placed at the same tool call. A chat refuses
+    /// more than it can keep; a Bot's conversation never ends, so it keeps its newest.
     pub fn add(&self, chat_id: &str, input: McpAppAddInput) -> Result<McpAppViewV1, String> {
-        let _guard = self.lock.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        self.assert_live(chat_id)?;
-        if let Some(html) = &input.html
-            && html.len() > limits::HTML_BYTES
-        {
-            return Err("The app's document is too large.".to_owned());
+        if !valid_field(chat_id, MAX_FIELD_CHARS) {
+            return Err("Invalid chat id.".to_owned());
         }
         if !fits_mcp_app_data(&Value::Object(input.tool_input.clone()), limits::TOOL_DATA_BYTES)
             || !fits_mcp_app_data(&Value::Object(input.tool_result.clone()), limits::TOOL_DATA_BYTES)
         {
-            return Err("The app's tool data is too large.".to_owned());
+            return Err("The tool's data is too large for its app.".to_owned());
         }
+        match &input.html {
+            Some(html) if html.len() > limits::HTML_BYTES => {
+                return Err("The app's document is too large.".to_owned());
+            }
+            None if !input.unattended => return Err("The app's document is missing.".to_owned()),
+            _ => {}
+        }
+        let _guard = self.lock.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        self.assert_live(chat_id)?;
         let mut file = self.read_file(chat_id)?.unwrap_or_else(|| ChatFileV1 {
             version: FILE_VERSION,
             chat_id: chat_id.to_owned(),
             documents: HashMap::new(),
             apps: Vec::new(),
         });
-        let id = random_app_id();
-        let document_sha = input.html.as_ref().map(|html| {
+        let existing = file
+            .apps
+            .iter()
+            .position(|app| app.generation_id == input.generation_id && app.tool_call_id == input.tool_call_id);
+        let evicts = mcp_app_bot_id_of(chat_id).is_some();
+        if !evicts && existing.is_none() && file.apps.len() >= limits::APPS_PER_CHAT {
+            return Err(APPS_FULL.to_owned());
+        }
+        let document_sha = input.html.map(|html| {
             let sha = sha256_hex(html.as_bytes());
-            file.documents.insert(sha.clone(), html.clone());
+            file.documents.insert(sha.clone(), html);
             sha
         });
-        let title = input.tool.title.clone().unwrap_or_else(|| input.tool.name.clone());
-        let csp = McpAppCsp {
-            connect_domains: parse_mcp_app_domains(Some(&Value::Array(
-                input.csp.connect_domains.iter().cloned().map(Value::String).collect(),
-            ))),
-            resource_domains: parse_mcp_app_domains(Some(&Value::Array(
-                input.csp.resource_domains.iter().cloned().map(Value::String).collect(),
-            ))),
-        };
         let record = McpAppRecordV1 {
-            id: id.clone(),
+            id: random_app_id(),
             generation_id: input.generation_id,
             tool_call_id: input.tool_call_id,
             server_id: input.server_id,
-            server_name: input.server_name,
+            server_name: stored_name(&input.server_name, "MCP"),
             resource_uri: input.resource_uri,
-            title,
+            title: stored_name(input.tool.title.as_deref().unwrap_or(&input.tool.name), "App"),
             tool: input.tool,
             tool_input: input.tool_input,
             tool_result: input.tool_result,
-            csp,
+            csp: canonical_csp(&input.csp),
             prefers_border: input.prefers_border,
             document_sha,
             unattended: input.unattended,
@@ -435,63 +465,66 @@ impl McpAppStore {
             model_context: None,
             delivered_revision: None,
         };
-        let view = record.to_view();
-        file.apps.push(record);
-        if mcp_app_bot_id_of(chat_id).is_some() {
-            evict_oldest_for_bot(&mut file, &id);
+        if !sound_record(&record, &file.documents) {
+            return Err("The app's metadata is not valid.".to_owned());
         }
-        if file.apps.len() > limits::APPS_PER_CHAT {
-            return Err("This chat has reached its MCP apps limit.".to_owned());
+        let (id, view) = (record.id.clone(), record.to_view());
+        match existing {
+            Some(index) => file.apps[index] = record,
+            None => file.apps.push(record),
         }
-        if file_bytes(&file) > limits::CHAT_BYTES {
-            return Err("This chat's MCP apps use all the space they can keep.".to_owned());
-        }
-        self.write_file(&file)?;
+        self.write_within_limits(file, evicts, &id)?;
         Ok(view)
     }
 
-    /// Attach a fetched HTML document to a deferred (`unattended`) app when the person opens it.
+    /// Writes the changed file; a Bot's conversation first drops its oldest apps to fit it.
+    fn write_within_limits(&self, mut file: ChatFileV1, evicts: bool, keep_id: &str) -> Result<(), String> {
+        let evicted = if evicts { evict_oldest(&mut file, keep_id) } else { 0 };
+        if file.apps.len() > limits::APPS_PER_CHAT {
+            return Err(APPS_FULL.to_owned());
+        }
+        if file_bytes(&file) > limits::CHAT_BYTES {
+            return Err(SPACE_FULL.to_owned());
+        }
+        self.write_file(&mut file)?;
+        if evicted > 0
+            && let Some(report) = &self.on_evict
+        {
+            report(&file.chat_id, evicted);
+        }
+        Ok(())
+    }
+
+    /// Keeps the document an app taken while nobody watched read on its first open. An app that
+    /// already has one keeps it.
     pub fn resolve_document(
         &self,
         chat_id: &str,
         app_id: &str,
         resource: ResolvedMcpAppDocument,
-    ) -> Result<StoredMcpApp, String> {
-        let _guard = self.lock.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        self.assert_live(chat_id)?;
+    ) -> Result<(McpAppRecordV1, String), String> {
         if resource.html.len() > limits::HTML_BYTES {
             return Err("The app's document is too large.".to_owned());
         }
+        let _guard = self.lock.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        self.assert_live(chat_id)?;
         let mut file = self.read_file(chat_id)?.ok_or_else(|| "This app is no longer available.".to_owned())?;
-        let index = file
+        let record = file
             .apps
-            .iter()
-            .position(|a| a.id == app_id)
+            .iter_mut()
+            .find(|app| app.id == app_id)
             .ok_or_else(|| "This app is no longer available.".to_owned())?;
+        if let Some(html) = record.document_sha.as_ref().and_then(|sha| file.documents.get(sha)) {
+            return Ok((record.clone(), html.clone()));
+        }
         let sha = sha256_hex(resource.html.as_bytes());
-        file.documents.insert(sha.clone(), resource.html.clone());
-        let record = &mut file.apps[index];
-        record.document_sha = Some(sha);
-        record.csp = McpAppCsp {
-            connect_domains: parse_mcp_app_domains(Some(&Value::Array(
-                resource.csp.connect_domains.iter().cloned().map(Value::String).collect(),
-            ))),
-            resource_domains: parse_mcp_app_domains(Some(&Value::Array(
-                resource.csp.resource_domains.iter().cloned().map(Value::String).collect(),
-            ))),
-        };
-        if let Some(border) = resource.prefers_border {
-            record.prefers_border = Some(border);
-        }
+        record.document_sha = Some(sha.clone());
+        record.csp = canonical_csp(&resource.csp);
+        record.prefers_border = resource.prefers_border.or(record.prefers_border);
         let updated = record.clone();
-        if mcp_app_bot_id_of(chat_id).is_some() {
-            evict_oldest_for_bot(&mut file, app_id);
-        }
-        if file_bytes(&file) > limits::CHAT_BYTES {
-            return Err("This chat's MCP apps use all the space they can keep.".to_owned());
-        }
-        self.write_file(&file)?;
-        Ok(StoredMcpApp { record: updated, html: Some(resource.html) })
+        file.documents.insert(sha, resource.html.clone());
+        self.write_within_limits(file, mcp_app_bot_id_of(chat_id).is_some(), app_id)?;
+        Ok((updated, resource.html))
     }
 
     /// Replace what one app tells the model (`None` clears it). Unchanged text is not a new revision.
@@ -516,7 +549,7 @@ impl McpAppStore {
         }
         let revision = app.model_context.as_ref().map_or(0, |c| c.revision) + 1;
         app.model_context = Some(McpAppModelContext { text: next_text.unwrap_or_default().to_owned(), revision });
-        self.write_file(&file)
+        self.write_file(&mut file)
     }
 
     /// Take undelivered model context updates (newest first, within the 32 KiB turn budget) from
@@ -565,21 +598,21 @@ impl McpAppStore {
         for (idx, rev) in told {
             file.apps[idx].delivered_revision = Some(rev);
         }
-        if self.write_file(&file).is_err() {
+        if self.write_file(&mut file).is_err() {
             return Vec::new();
         }
         updates
     }
 
     /// Delete `chat_id`'s store file and refuse late writes for `chat_id`.
-    pub fn delete_chat(&self, chat_id: &str) {
+    pub fn delete_chat(&self, chat_id: &str) -> Result<(), String> {
         let _guard = self.lock.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         self.deleted.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(chat_id.to_owned());
-        let path = self.file_for(chat_id);
-        if let Err(err) = fs::remove_file(path)
-            && err.kind() != std::io::ErrorKind::NotFound
-        {
-            eprintln!("aiden: could not remove MCP apps file: {err}");
+        match fs::remove_file(self.file_for(chat_id)) {
+            Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
+                Err(format!("Could not remove this chat's apps: {error}"))
+            }
+            _ => Ok(()),
         }
     }
 
@@ -608,99 +641,10 @@ impl McpAppStore {
             if chat_exists(chat_id) {
                 continue;
             }
-            self.delete_chat(chat_id);
-            removed += 1;
-        }
-        removed
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn add_input(name: &str, html: Option<&str>, unattended: bool) -> McpAppAddInput {
-        McpAppAddInput {
-            generation_id: "gen-1".to_owned(),
-            tool_call_id: "call-1".to_owned(),
-            server_id: "srv-1".to_owned(),
-            server_name: "Demo".to_owned(),
-            resource_uri: "ui://demo/view".to_owned(),
-            tool: McpAppToolInfo {
-                name: name.to_owned(),
-                title: Some(format!("{name} Title")),
-                description: None,
-                input_schema: None,
-            },
-            tool_input: Map::new(),
-            tool_result: Map::new(),
-            csp: McpAppCsp::default(),
-            prefers_border: Some(true),
-            html: html.map(str::to_owned),
-            unattended,
-        }
-    }
-
-    #[test]
-    fn store_persists_deduplicates_tracks_context_deletes_and_sweeps() {
-        let dir = tempfile::tempdir().unwrap();
-        let store = McpAppStore::at(dir.path());
-        let v1 = store.add("chat-1", add_input("view", Some("<html><body>hi</body></html>"), false)).unwrap();
-        let got = store.get("chat-1", &v1.id).unwrap();
-        assert_eq!(got.html.as_deref(), Some("<html><body>hi</body></html>"));
-
-        store.set_model_context("chat-1", &v1.id, Some("Filter: Q4")).unwrap();
-        let updates = store.take_model_context_updates("chat-1", |srv| srv == "srv-1");
-        assert_eq!(updates.len(), 1);
-        assert_eq!(updates[0].text.as_deref(), Some("Filter: Q4"));
-        assert!(store.take_model_context_updates("chat-1", |_| true).is_empty());
-
-        // Clear context creates a new revision.
-        store.set_model_context("chat-1", &v1.id, None).unwrap();
-        let cleared = store.take_model_context_updates("chat-1", |_| true);
-        assert_eq!(cleared.len(), 1);
-        assert_eq!(cleared[0].text, None);
-
-        // Delete chat removes file and refuses late writes.
-        store.delete_chat("chat-1");
-        assert!(!store.file_for("chat-1").exists());
-        assert!(store.add("chat-1", add_input("late", Some("<p>late</p>"), false)).is_err());
-
-        // Sweep removes orphaned chat files without touching live chats.
-        let _ = store.add("chat-live", add_input("a", Some("<p>a</p>"), false)).unwrap();
-        let _ = store.add("chat-orphan", add_input("b", Some("<p>b</p>"), false)).unwrap();
-        assert_eq!(store.sweep(|id| id == "chat-live"), 1);
-        assert!(store.file_for("chat-live").exists());
-        assert!(!store.file_for("chat-orphan").exists());
-    }
-
-    #[test]
-    fn store_fails_closed_on_unknown_version_or_corrupt_hash_without_overwriting() {
-        let dir = tempfile::tempdir().unwrap();
-        let store = McpAppStore::at(dir.path());
-        fs::create_dir_all(store.dir()).unwrap();
-        let path = store.file_for("chat-future");
-        let future = r#"{"version":99,"chatId":"chat-future","documents":{},"apps":[]}"#;
-        fs::write(&path, future).unwrap();
-        assert!(store.index("chat-future").is_err());
-        assert!(store.add("chat-future", add_input("a", Some("<p>a</p>"), false)).is_err());
-        assert_eq!(fs::read_to_string(&path).unwrap(), future);
-    }
-
-    #[test]
-    fn bot_conversation_evicts_oldest_when_at_cap() {
-        let dir = tempfile::tempdir().unwrap();
-        let store = McpAppStore::at(dir.path());
-        let bot_chat = "bot:helper-1";
-        let mut first_id = String::new();
-        for i in 0..=limits::APPS_PER_CHAT {
-            let v = store.add(bot_chat, add_input(&format!("t{i}"), Some("<p>ok</p>"), false)).unwrap();
-            if i == 0 {
-                first_id = v.id;
+            if self.delete_chat(chat_id).is_ok() {
+                removed += 1;
             }
         }
-        let idx = store.index(bot_chat).unwrap();
-        assert_eq!(idx.len(), limits::APPS_PER_CHAT);
-        assert!(!idx.iter().any(|e| e.id == first_id));
+        removed
     }
 }

@@ -1096,6 +1096,39 @@ fn a_recording_gemini_live_could_not_transcribe_is_only_sent_when_the_user_says_
     app.wait_until("every request is counted", |a| voice_usage(a) == counted);
 }
 
+/// Going to another chat ends dictation (`resetKey`, use-voice-recorder.ts). The old chat's draft is as it was,
+/// and still the person's only if they typed it.
+#[test]
+fn a_draft_left_during_dictation_keeps_its_author() {
+    for typed in [false, true] {
+        let (mut app, _live, uploads) = gemini_voice_app("never asked");
+        app.send("Hello");
+        app.wait_until("idle", |a| a.state().turns.live.is_empty() && a.button("Stop generating").is_none());
+        let old_chat = app.state().open_chat_id().expect("the chat").to_owned();
+        let text = "/goal Ship it";
+        app.h.focus(aiden_feature_composer::COMPOSER_INPUT_KEY);
+        if typed {
+            app.type_text(text);
+        } else {
+            app.with_app(|s| s.composer.put_back(text, false));
+        }
+        app.click_button("Start voice input");
+        app.wait_until("the mic records", |a| a.button("Stop recording").is_some());
+        app.with_app(|s| s.new_chat(None));
+        app.pump();
+        assert!(app.button("Start voice input").is_some(), "the recording ended with the chat");
+        assert_eq!(app.state().composer.edit.text, "");
+
+        app.h.focus(aiden_feature_composer::COMPOSER_INPUT_KEY);
+        app.type_text(text);
+        assert!(app.state().composer.is_typed(), "the person wrote it here");
+        app.h.update(move |s, tx| aiden_shell::host::SidebarHost::open_chat(s, &old_chat, tx));
+        app.pump();
+        assert_eq!((app.state().composer.edit.text.as_str(), app.state().composer.is_typed()), (text, typed));
+        assert_eq!(*uploads.lock().unwrap(), 0);
+    }
+}
+
 #[test]
 fn the_pill_streams_to_gemini_live_and_asks_before_it_sends_a_recording() {
     let (mut app, live, uploads) = gemini_voice_app("from the recording");

@@ -107,6 +107,7 @@ pub(super) fn bot_delete_effects(deps: BotDeleteDeps) -> Vec<BotDeleteEffect> {
                 if let Some(chats) = services.child_chats() {
                     chats.stop_deleted_bot_chats(&bot_id).await?;
                 }
+                services.delete_mcp_apps(&bot_id)?;
             }
             // Photo, managed home, access, chat rows, then the Bot record last.
             deps.app_service.delete_bot(&bot_id).map_err(|e| e.to_string())?;

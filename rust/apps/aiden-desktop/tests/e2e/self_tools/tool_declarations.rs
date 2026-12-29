@@ -15,6 +15,26 @@ use crate::design_mode::{scripted, type_slash_command};
 /// provider-manage-tool.ts), so its limit never applies; here it does (ELECTRON-DEFECTS.md).
 const LIMITS_FIXED: [&str; 2] = ["aiden_manage_mcp", "aiden_manage_providers"];
 
+/// What main says of `render_artifact` with a design canvas, and without one as in the fixture
+/// (generative-ui-extension.ts:426-430 and 442-446; llm-client.ts:4070 tells it of the canvas).
+const DESIGN_CANVAS_WORDS: [(&str, &str); 2] = [
+    (
+        "Use this only for small charts, diagrams, or widgets that support the reply; pages, screens, and UI mockups go on the design canvas as live app routes or component cards instead. ",
+        "Use this for charts, diagrams, dashboards, interactive explainers, or UI mockups instead of huge Markdown tables. ",
+    ),
+    ("for multi-panel charts and wide tables.", "for dashboards, UI mockups, multi-panel layouts, and wide tables."),
+];
+
+/// `render_artifact` as a chat without a design canvas has it, once it is seen to be the design chat's.
+fn without_design_canvas(tool: &(String, Value)) -> (String, Value) {
+    let (mut description, mut parameters) = (tool.0.clone(), aiden_json::to_string(&tool.1));
+    let [(about, plain_about), (layout, plain_layout)] = DESIGN_CANVAS_WORDS;
+    assert!(description.contains(about) && parameters.contains(layout), "not a design chat's: {tool:?}");
+    description = description.replace(about, plain_about);
+    parameters = parameters.replace(layout, plain_layout);
+    (description, aiden_json::parse(&parameters).expect("the parameters"))
+}
+
 /// The tools of the newest chat request: name, then description and parameters.
 fn declared(app: &AppHarness) -> BTreeMap<String, (String, Value)> {
     let requests = app.provider.requests();
@@ -114,6 +134,8 @@ fn a_workspace_chat_s_tools_are_declared_as_main_declares_them() {
         assert!(names.contains(name), "{name} is not offered: {names:?}");
     }
     tools.remove("load_tools");
+    let render_artifact = without_design_canvas(&tools["render_artifact"]);
+    tools.insert("render_artifact".to_owned(), render_artifact);
     let mut wrong = Vec::new();
     for (name, (description, parameters)) in &tools {
         let Some(difference) = published_nowhere(name, description, parameters) else { continue };

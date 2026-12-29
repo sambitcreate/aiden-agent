@@ -1,5 +1,8 @@
 //! Aiden's slash commands in the composer: which of them the draft may run, the palette's session
 //! and picks, and what Send does with a typed command (`selectSlashResult` in `composer.tsx`).
+//!
+//! Only text the person typed runs a command ([`crate::ComposerState::is_typed`]). What Aiden Live,
+//! an app, a visual or a saved message put in the message box is sent as words.
 
 use aiden_slash::actions::{SlashCommandAvailabilityResult, validate_slash_command_argument};
 use aiden_slash::catalog::{SLASH_COMMANDS, SkillCatalogEntry, SkillInvocationV1, SlashCommandDefinition};
@@ -15,10 +18,13 @@ use super::shell::{
     COMPOSER_INPUT_KEY, SLASH_KEY, active_design_controls, active_skill_catalog, skill_option_key, skill_rows,
     slash_option_key, slash_rows, submit_with_alternate,
 };
-use crate::{ComposerHost, DesignModeSource};
+use crate::{ComposerHost, DesignModeSource, SendCommand};
 
 /// What the composer says when the app could not run a command it offered.
 const ACTION_UNAVAILABLE: &str = "That app action is unavailable right now.";
+
+/// What the composer says when Aiden Live presses Send on a command the person typed.
+pub(super) const COMMAND_NEEDS_PERSON: &str = "Press Send yourself to run a command.";
 
 /// The commands offered: all of them on a host that runs them, the v0.1 ones on any other, and
 /// `/design` where Design Mode is available for this chat (`designCommandOffered`).
@@ -37,7 +43,7 @@ pub(super) fn active_commands_for(h: &dyn ComposerHost) -> Vec<SlashCommandDefin
 
 /// The command Send runs for the draft, by name or alias in any spelling, with the text after it.
 pub(super) fn submitted_command(h: &dyn ComposerHost) -> Option<(SlashCommandDefinition, SlashSession)> {
-    if !h.surfaces().slash_commands {
+    if !h.surfaces().slash_commands || !h.composer().is_typed() {
         return None;
     }
     let text = &h.composer().edit.text;
@@ -79,11 +85,12 @@ pub fn has_attachments_or_skill(h: &dyn ComposerHost) -> bool {
     !state.attachments.is_empty() || !state.grabbed_elements.is_empty() || state.skill_selection.selected.is_some()
 }
 
-/// The palette's session for the current draft, unless Esc dismissed its token or prompt history
-/// suppressed palettes.
+/// The palette's session for the current draft, unless Esc dismissed its token, prompt history
+/// suppressed palettes or the person did not type the draft.
 pub(crate) fn slash_session(h: &dyn ComposerHost) -> Option<SlashSession> {
     let state = h.composer();
-    if h.slash_palette_blocked()
+    if !state.is_typed()
+        || h.slash_palette_blocked()
         || state.history.open
         || h.composer_history_blocked()
         || state.history_palette_suppress.as_deref() == Some(state.edit.text.as_str())
@@ -136,6 +143,22 @@ type CommandRow = (String, SlashCommandDefinition);
 pub(super) fn row_availabilities(h: &dyn ComposerHost, rows: &[CommandRow]) -> Vec<SlashCommandAvailabilityResult> {
     let commands: Vec<SlashCommandDefinition> = rows.iter().map(|(_, command)| *command).collect();
     h.slash_command_availabilities(&commands)
+}
+
+/// Whether `key` takes a row of the open list, or moves to another one.
+pub(super) fn answers_palette(key: &Key) -> bool {
+    matches!(key, Key::Enter | Key::Tab | Key::Down | Key::Up | Key::Home | Key::End | Key::PageDown | Key::PageUp)
+}
+
+/// Whether a pick from the list still answers the draft: the person wrote it, it holds the word the
+/// list was opened for, and Aiden Live is not the one who picks.
+fn may_pick(h: &mut dyn ComposerHost, session: &SlashSession) -> bool {
+    let state = h.composer_mut();
+    if state.driven {
+        state.client_send_blocked_reason = Some(COMMAND_NEEDS_PERSON.to_owned());
+        return false;
+    }
+    state.is_typed() && state.edit.text.get(session.token_start..session.token_end) == Some(session.token.as_str())
 }
 
 /// A key while the palette is open. False leaves it to the message box and, for Tab, to the next
@@ -235,7 +258,7 @@ fn is_named(command: &SlashCommandDefinition, name: &str) -> bool {
 }
 
 pub(super) fn pick_skill(h: &mut dyn ComposerHost, session: &SlashSession, skill: &SkillCatalogEntry, tx: &mut Tx) {
-    if !skill.available {
+    if !skill.available || !may_pick(h, session) {
         return;
     }
     let draft = h.composer().edit.text.clone();
@@ -253,6 +276,7 @@ pub(super) fn pick_skill(h: &mut dyn ComposerHost, session: &SlashSession, skill
         let state = h.composer_mut();
         state.edit.text = rest.trim_start().to_owned();
         state.edit.set_caret(state.edit.text.len());
+        state.typed.keep(&state.edit);
         state.skill_selection =
             selected_skill_composer_reducer(&state.skill_selection, SelectedSkillComposerAction::Select(selected));
         state.slash = crate::SlashUi::default();
@@ -268,7 +292,7 @@ pub(super) fn pick_command(
     command: &SlashCommandDefinition,
     tx: &mut Tx,
 ) {
-    if !h.slash_command_availability(command).available {
+    if !may_pick(h, session) || !h.slash_command_availability(command).available {
         return;
     }
     if slash_command_waits_for_argument(command) && session.argument.trim().is_empty() {
@@ -277,6 +301,7 @@ pub(super) fn pick_command(
         let state = h.composer_mut();
         state.edit.text = completed;
         state.edit.set_caret(caret);
+        state.typed.keep(&state.edit);
         state.slash.dismissed = Some(format!("/{}", command.name));
         state.slash.selected = None;
         tx.focus(COMPOSER_INPUT_KEY, false);
@@ -286,15 +311,6 @@ pub(super) fn pick_command(
     } else {
         run_action(h, command, session, "", tx);
     }
-}
-
-/// How a command's words go to the model.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum SendCommand {
-    /// `/visualize`: the turn draws a visual.
-    Visualize,
-    /// `/goal`: the message is the chat's new goal.
-    Goal,
 }
 
 /// What became of a command the person sent.
@@ -325,6 +341,8 @@ fn run_action(
     let state = h.composer_mut();
     state.edit = rune::TextEdit::new(&after);
     state.edit.set_caret(after.len());
+    // What is left of the draft is still the person's.
+    state.typed.keep(&state.edit);
     state.slash = crate::SlashUi::default();
     state.send_error = None;
     state.client_send_blocked_reason = None;

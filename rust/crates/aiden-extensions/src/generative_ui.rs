@@ -116,9 +116,7 @@ impl GenerativeUiTurnStore for GenerativeUiArtifactStore {
     }
 
     fn usage_by_chat(&self, chat_id: &str) -> Result<(u64, usize), String> {
-        let pending: Vec<_> =
-            self.pending().map_err(|e| e.to_string())?.into_iter().filter(|r| r.chat_id == chat_id).collect();
-        Ok((pending.iter().map(|r| r.artifact.size).sum(), pending.len()))
+        GenerativeUiArtifactStore::usage_by_chat(self, chat_id).map_err(|e| e.to_string())
     }
 
     fn reconcile_persisted(&self, chat: &RecoveryChat) -> Result<(), String> {
@@ -225,6 +223,7 @@ pub struct GenerativeUiExtensionRuntime {
 struct GenerativeUiExtension {
     tools: Vec<Arc<dyn AgentTool>>,
     system_prompt: String,
+    turn_note: Option<String>,
 }
 
 #[async_trait]
@@ -234,6 +233,9 @@ impl RuntimeExtension for GenerativeUiExtension {
     }
     fn system_prompt(&self) -> Option<String> {
         Some(self.system_prompt.clone())
+    }
+    async fn turn_note(&self) -> Option<String> {
+        self.turn_note.clone()
     }
     fn tools(&self) -> Vec<Arc<dyn AgentTool>> {
         self.tools.clone()
@@ -473,7 +475,8 @@ pub fn create_generative_ui_extension_runtime_with_preview(
 
     let turn_note = generative_ui_turn_note(options.prefer_artifact_this_turn, design_canvas, options.remote_audience);
 
-    let extension: Arc<dyn RuntimeExtension> = Arc::new(GenerativeUiExtension { tools, system_prompt: prompt });
+    let extension: Arc<dyn RuntimeExtension> =
+        Arc::new(GenerativeUiExtension { tools, system_prompt: prompt, turn_note: turn_note.clone() });
     GenerativeUiExtensionRuntime { extension, turn_note }
 }
 

@@ -293,15 +293,17 @@ pub fn mcp_agent_tool_descriptor(tool: &McpAgentTool) -> Option<&McpAgentToolDes
     tool.descriptor.as_ref()
 }
 
-/// `mcpRemoteToolDescriptor`: the authority-relevant projection of one `tools/list` entry.
-pub fn mcp_remote_tool_descriptor(tool: &McpAgentToolDescriptor) -> McpAgentToolDescriptor {
+/// `mcpRemoteToolDescriptor`: the authority-relevant projection of one `tools/list` entry, as the
+/// server sent it.
+pub fn mcp_remote_tool_descriptor(tool: &aiden_json::Value) -> McpAgentToolDescriptor {
+    let text = |name: &str| tool.get(name).and_then(aiden_json::Value::as_str).map(str::to_owned);
     McpAgentToolDescriptor {
-        name: tool.name.clone(),
-        description: tool.description.clone(),
-        input_schema: tool.input_schema.clone(),
-        output_schema: tool.output_schema.clone(),
-        annotations: tool.annotations.clone(),
-        execution: tool.execution.clone(),
+        name: text("name").unwrap_or_default(),
+        description: text("description"),
+        input_schema: tool.get("inputSchema").cloned(),
+        output_schema: tool.get("outputSchema").cloned(),
+        annotations: tool.get("annotations").cloned(),
+        execution: tool.get("execution").cloned(),
     }
 }
 

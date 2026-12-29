@@ -1,6 +1,8 @@
-//! Live inline HTML visual guests (`HtmlArtifactIframe` in
+//! Live guest pages in chats: inline HTML visuals (`HtmlArtifactIframe` in
 //! `renderer/components/html-artifact-frame.tsx`, `wrapStoredHtmlArtifact` +
-//! `registerGenerativeUiPreviewDocument` in main).
+//! `registerGenerativeUiPreviewDocument` in main) and connectors' apps (`McpAppFrame` in
+//! `mcp-app-frame.tsx`, whose one-time document is `mcp-apps-document.ts`'s). An app's guest is
+//! named `mcp-app:<id>`; its page may load only from the origins its connector declared.
 //!
 //! The transcript (`aiden_feature_transcript::html_frame`) asks for a preview `src` per presented
 //! visual, mounts a frame per visual and routes the guest bridge. This module is the desktop half:
@@ -12,12 +14,12 @@
 //!   libraries the visual references are inlined as the HTML snapshot and export paths already
 //!   do (`inlineGenerativeUiHostLibraries`), which swaps in the export CSP (still no network).
 //! - **Guest tabs**: each mounted frame with a preview is one offline engine tab
-//!   ([`aiden_browser::engine::BrowserEngine::create_offline_page`]) whose `data:` host page
+//!   ([`aiden_browser::engine::BrowserEngine::create_guest_page`]) whose `data:` host page
 //!   holds the same `<iframe sandbox="allow-scripts">` and relays its bridge messages
 //!   ([`aiden_browser::guest_page`]). Its frames draw into a Rune `NativeSurface` in the
 //!   transcript slot; pointer, wheel and keys go back to the tab. Deviation: React needs no
 //!   process for a visual; the Rune app starts the browser engine when an HTML visual is on
-//!   screen (the tab never touches the network: only `data:`/`about:` loads are allowed).
+//!   screen (a visual's tab never touches the network: only `data:`/`about:` loads are allowed).
 //! - **Off the UI thread**: React's iframe never blocks the renderer on another process, so every
 //!   engine call a guest makes (creating its tab, which may boot the engine, resizing, re-theming,
 //!   `postMessage`, input, closing) runs in order on one worker thread; a created tab is folded in
@@ -32,16 +34,16 @@ use std::sync::{Arc, Mutex, OnceLock};
 
 use aiden_browser::engine::{BrowserEngine, BrowserEngineError};
 
-use aiden_browser::guest_page::{
-    GuestPageEvent, guest_background_expression, guest_host_page_url, guest_post_expression,
-};
+use aiden_browser::guest_page::{GuestPage, GuestPageEvent, guest_background_expression, guest_post_expression};
 use aiden_feature_transcript::host::HtmlArtifactPreview;
-use aiden_feature_transcript::html_frame::{GuestMessageSource, HtmlGuestFrame};
+use aiden_feature_transcript::html_frame::{self, GuestMessageSource, HtmlGuestFrame};
+use aiden_feature_transcript::mcp_app_frame;
 use aiden_genui_core::generative_ui::GENERATIVE_UI_KIT_LIB;
 use aiden_genui_core::host_libraries::{generative_ui_library_directory, load_generative_ui_host_libraries_in};
 use aiden_genui_core::html::{
     GenerativeUiWrapOptions, inline_generative_ui_host_libraries, parse_generative_ui_theme, wrap_generative_ui_html,
 };
+use aiden_mcp::apps::document::{PendingMcpAppDocument, take_mcp_app_document};
 use rune::native_surface::{ByteFrame, ColorInfo, Format};
 use rune::{El, NativeSurface, Tx};
 
@@ -55,6 +57,21 @@ const PREVIEW_PREFIX: &str = "aiden-genui://preview/";
 struct Preview {
     document: String,
     expires_at: u64,
+}
+
+/// A connector's app document, kept while its frame shows it: it can be taken only once, and an
+/// engine that restarts needs it again.
+struct AppDocument {
+    src: String,
+    /// `None`: the address had already been used or was too old.
+    document: Option<PendingMcpAppDocument>,
+}
+
+/// A frame of the transcript that shows a guest page.
+struct Wanted {
+    owner: String,
+    src: String,
+    title: String,
 }
 
 struct GuestTab {
@@ -112,6 +129,8 @@ impl GuestWorker {
 #[derive(Default)]
 pub struct HtmlGuests {
     previews: HashMap<String, Preview>,
+    /// The apps on screen, by owner.
+    apps: HashMap<String, AppDocument>,
     tabs: HashMap<String, GuestTab>,
     /// The size each frame's slot was laid out at (owner -> CSS px).
     sizes: HashMap<String, (f32, f32)>,
@@ -242,6 +261,76 @@ pub fn post(app: &App, owner: &str, message: &serde_json::Value) {
     });
 }
 
+/// Tells `owner`'s frame that its guest page exists or is gone.
+fn set_guest_attached(app: &mut App, owner: &str, attached: bool) {
+    match mcp_app_frame::app_id_of_owner(owner) {
+        Some(app_id) => mcp_app_frame::set_guest_attached(app, app_id, attached),
+        None => html_frame::set_guest_attached(app, owner, attached),
+    }
+}
+
+/// `noteTab`: a Tab key anywhere in the window, which makes the next guest that takes focus show
+/// its focus ring.
+pub fn note_keydown(app: &mut App, key: &rune::Key) {
+    if *key != rune::Key::Tab {
+        return;
+    }
+    let now = aiden_feature_transcript::TranscriptClock::now_ms(app);
+    app.transcript_ui.html_frames.note_keydown("Tab", now);
+    app.transcript_ui.mcp_apps.note_keydown("Tab", now);
+}
+
+/// `noteBlur`: `owner`'s guest page took or lost the keyboard.
+fn guest_focus_changed(app: &mut App, owner: &str, focused: bool) {
+    let now = aiden_feature_transcript::TranscriptClock::now_ms(app);
+    let app_id = mcp_app_frame::app_id_of_owner(owner);
+    let (visuals, apps) = (&mut app.transcript_ui.html_frames, &mut app.transcript_ui.mcp_apps);
+    match app_id {
+        _ if !focused => {
+            visuals.parent_focus_moved(None);
+            apps.focus_left_guests(None);
+        }
+        Some(app_id) => apps.guest_focus_entered(app_id, now),
+        None => visuals.guest_focus_entered(owner, now),
+    }
+}
+
+/// Every frame on screen that shows a guest page. An app's document is taken as soon as its frame
+/// has the address, because the address works once and only for a minute.
+fn wanted_guests(app: &mut App) -> Vec<Wanted> {
+    let visuals = app.transcript_ui.html_frames.frames.iter().filter_map(|(media, frame)| {
+        Some(Wanted { owner: media.clone(), src: frame.src.clone()?, title: frame.title.clone() })
+    });
+    let apps = app.transcript_ui.mcp_apps.frames.values().filter_map(mcp_app_frame::McpAppFrameState::guest_frame);
+    let apps: Vec<Wanted> =
+        apps.map(|frame| Wanted { owner: frame.owner, src: frame.src, title: frame.title }).collect();
+    let mut wanted: Vec<Wanted> = visuals.collect();
+    let documents = &mut app.html_guests.apps;
+    documents.retain(|owner, held| apps.iter().any(|one| one.owner == *owner && one.src == held.src));
+    for one in &apps {
+        documents
+            .entry(one.owner.clone())
+            .or_insert_with(|| AppDocument { src: one.src.clone(), document: take_mcp_app_document(&one.src) });
+    }
+    wanted.extend(apps);
+    wanted
+}
+
+/// The page to open for `wanted`, or why there is none; `None` for a visual whose address lapsed.
+fn guest_page(
+    guests: &HtmlGuests,
+    wanted: &Wanted,
+    tab_id: &str,
+    background: &str,
+) -> Option<Result<GuestPage, String>> {
+    if let Some(app) = guests.apps.get(&wanted.owner) {
+        let Some(document) = &app.document else { return Some(Err("Reopen the chat to try again.".to_owned())) };
+        return Some(Ok(GuestPage::mcp_app(tab_id, &document.html, &wanted.title, &document.csp, background)));
+    }
+    let preview = guests.previews.get(wanted.src.strip_prefix(PREVIEW_PREFIX)?)?;
+    Some(Ok(GuestPage::visual(tab_id, preview.document.clone(), &wanted.title, background)))
+}
+
 /// Fold in the guest pages the worker finished opening.
 fn fold_created(app: &mut App, engine: &Arc<dyn BrowserEngine>) -> bool {
     let done = std::mem::take(&mut *app.html_guests.created.lock().unwrap_or_else(|e| e.into_inner()));
@@ -276,7 +365,7 @@ fn fold_created(app: &mut App, engine: &Arc<dyn BrowserEngine>) -> bool {
                         generation: created.generation,
                     },
                 );
-                aiden_feature_transcript::html_frame::set_guest_attached(app, &created.owner, true);
+                set_guest_attached(app, &created.owner, true);
             }
             Err(error @ BrowserEngineError::SidecarUnavailable(_)) => app.html_guests.error = Some(error.to_string()),
             Err(error) => {
@@ -295,19 +384,13 @@ fn fold_created(app: &mut App, engine: &Arc<dyn BrowserEngine>) -> bool {
 pub fn tick(app: &mut App, tx: &mut Tx) -> bool {
     let engine = app.services.browser.engine();
     let mut changed = fold_created(app, &engine);
-    let wanted: Vec<(String, String)> = app
-        .transcript_ui
-        .html_frames
-        .frames
-        .iter()
-        .filter_map(|(media, frame)| frame.src.clone().map(|src| (media.clone(), src)))
-        .collect();
+    let wanted = wanted_guests(app);
     let guests = &app.html_guests;
     if wanted.is_empty() && guests.tabs.is_empty() && guests.pending.is_empty() && guests.failed.is_empty() {
         return changed;
     }
     let is_wanted = |owner: &str, src: Option<&str>| {
-        wanted.iter().any(|(m, s)| m == owner && src.is_none_or(|src| src == s.as_str()))
+        wanted.iter().any(|one| one.owner == owner && src.is_none_or(|src| src == one.src))
     };
     // Frames that unmounted (or whose visual left the chat) close their tab; a failed visual is
     // retried when its frame mounts again (or asks for another document).
@@ -336,14 +419,16 @@ pub fn tick(app: &mut App, tx: &mut Tx) -> bool {
         .collect();
     for owner in stale {
         app.html_guests.tabs.remove(&owner);
-        aiden_feature_transcript::html_frame::set_guest_attached(app, &owner, false);
+        set_guest_attached(app, &owner, false);
         changed = true;
     }
     app.html_guests.failed.retain(|_, failed| failed.generation == generation);
     let background = background_hex(app);
     let repaint = background != app.html_guests.background;
     app.html_guests.background.clone_from(&background);
-    for (owner, src) in wanted {
+    for one in wanted {
+        let Wanted { owner, src, .. } = &one;
+        let (owner, src) = (owner.clone(), src.clone());
         let Some(&(width, height)) = app.html_guests.sizes.get(&owner) else { continue };
         if app.html_guests.failed.contains_key(&owner) {
             continue;
@@ -351,9 +436,6 @@ pub fn tick(app: &mut App, tx: &mut Tx) -> bool {
         let current = app.html_guests.tabs.get(&owner).map(|t| t.src.clone());
         let opening = app.html_guests.pending.get(&owner).map(|(_, s)| s.clone());
         if current.as_deref() != Some(src.as_str()) && opening.as_deref() != Some(src.as_str()) {
-            let Some(token) = src.strip_prefix(PREVIEW_PREFIX) else { continue };
-            let Some(document) = app.html_guests.previews.get(token).map(|p| p.document.clone()) else { continue };
-            let title = app.transcript_ui.html_frames.frames.get(&owner).map(|f| f.title.clone()).unwrap_or_default();
             let tab_id = match (app.html_guests.tabs.get(&owner), app.html_guests.pending.get(&owner)) {
                 (Some(tab), _) => tab.tab_id.clone(),
                 (None, Some((tab_id, _))) => tab_id.clone(),
@@ -362,13 +444,21 @@ pub fn tick(app: &mut App, tx: &mut Tx) -> bool {
                     format!("genui-guest-{}", app.html_guests.next_tab)
                 }
             };
-            let url = guest_host_page_url(&document, &title, &background);
+            let page = match guest_page(&app.html_guests, &one, &tab_id, &background) {
+                Some(Ok(page)) => page.sized(width, height),
+                Some(Err(message)) => {
+                    app.html_guests.failed.insert(owner, Failed { src, message, generation });
+                    changed = true;
+                    continue;
+                }
+                None => continue,
+            };
             app.html_guests.pending.insert(owner.clone(), (tab_id.clone(), src.clone()));
             let (job_engine, created, ui) =
                 (Arc::clone(&engine), Arc::clone(&app.html_guests.created), app.services.ui.clone());
             let owner_for_job = owner.clone();
             app.html_guests.enqueue(Box::new(move || {
-                let result = job_engine.create_offline_page(&tab_id, &url, width, height);
+                let result = job_engine.create_guest_page(&page);
                 let generation = job_engine.process_generation();
                 created.lock().unwrap_or_else(|e| e.into_inner()).push(Created {
                     owner: owner_for_job,
@@ -418,9 +508,14 @@ pub fn tick(app: &mut App, tx: &mut Tx) -> bool {
             });
         }
         for event in engine.take_guest_events(&tab_id) {
-            match event {
-                GuestPageEvent::Load => aiden_feature_transcript::html_frame::guest_loaded(app, &owner),
-                GuestPageEvent::Message(data) => aiden_feature_transcript::html_frame::receive_guest_message(
+            match (mcp_app_frame::app_id_of_owner(&owner), event) {
+                (Some(app_id), GuestPageEvent::Message(data)) => {
+                    mcp_app_frame::receive_guest_message(app, app_id, &data, tx);
+                }
+                // An app speaks first (`ui/initialize`), so its load says nothing.
+                (Some(_), GuestPageEvent::Load) => {}
+                (None, GuestPageEvent::Load) => html_frame::guest_loaded(app, &owner),
+                (None, GuestPageEvent::Message(data)) => html_frame::receive_guest_message(
                     app,
                     &GuestMessageSource::Guest { media_id: owner.clone() },
                     &data,
@@ -473,8 +568,10 @@ pub fn surface_view(app: &App, frame: &HtmlGuestFrame) -> Option<El> {
     if app.html_guests.error.is_some() {
         return None;
     }
+    let is_app = mcp_app_frame::app_id_of_owner(&frame.owner).is_some();
     if let Some(message) = app.html_guests.failure(&frame.owner) {
-        // React's preview error, for this visual only.
+        // React's preview error, for this guest only.
+        let what = if is_app { "app" } else { "visualization" };
         let theme = aiden_feature_transcript::TranscriptHost::markdown_theme(app);
         return Some(
             rune::col()
@@ -486,7 +583,7 @@ pub fn surface_view(app: &App, frame: &HtmlGuestFrame) -> Option<El> {
                 .items_center()
                 .justify_center()
                 .child(
-                    rune::text(format!("Could not load this visualization. {message}"))
+                    rune::text(format!("Could not load this {what}. {message}"))
                         .font(theme.ty.small)
                         .color(theme.pal.text2)
                         .wrap(),
@@ -500,15 +597,14 @@ pub fn surface_view(app: &App, frame: &HtmlGuestFrame) -> Option<El> {
     } else {
         // React's loading well while the guest page is still being opened.
         let theme = aiden_feature_transcript::TranscriptHost::markdown_theme(app);
-        view = view
-            .fill(theme.pal.well)
-            .busy(true)
-            .items_center()
-            .justify_center()
-            .child(rune::text("Loading visualization").font(theme.ty.small).color(theme.pal.text3));
+        view = view.fill(theme.pal.well).busy(true).items_center().justify_center().child(
+            rune::text(if is_app { "Loading app" } else { "Loading visualization" })
+                .font(theme.ty.small)
+                .color(theme.pal.text3),
+        );
     }
-    let (o_layout, o_move, o_drag, o_wheel, o_key, o_key_up) =
-        (owner.clone(), owner.clone(), owner.clone(), owner.clone(), owner.clone(), owner);
+    let (o_layout, o_move, o_drag, o_wheel, o_key, o_key_up, o_focus) =
+        (owner.clone(), owner.clone(), owner.clone(), owner.clone(), owner.clone(), owner.clone(), owner);
     Some(
         view.on_layout_tx(move |h: &mut App, [_, _, w, h_px], tx| {
             if w >= 1.0 && h_px >= 1.0 {
@@ -519,6 +615,7 @@ pub fn surface_view(app: &App, frame: &HtmlGuestFrame) -> Option<El> {
             }
             tx.live_only();
         })
+        .on_focus_change(move |h: &mut App, focused: bool, _| guest_focus_changed(h, &o_focus, focused))
         .on_pointer_move_local(move |h: &mut App, p: PointerEvent, tx| {
             h.html_guests.on_tab(&h.services.browser.engine(), &o_move, move |engine, tab| {
                 drop(engine.send_mouse(tab, "move", p.x, p.y, "left", 0, 0));

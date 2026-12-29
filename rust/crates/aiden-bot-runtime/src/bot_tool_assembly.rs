@@ -236,6 +236,8 @@ use std::future::Future;
 use std::pin::Pin;
 use std::sync::{Arc, Mutex, PoisonError};
 
+use crate::mcp::rule_facts::McpRuleFacts;
+pub use crate::mcp::rule_facts::page_text_bot_rule;
 use aiden_agent_core::signal::CancelSignal;
 use aiden_agent_core::tool::{AgentTool, AgentToolResult, ToolFailure, ToolUpdates};
 use aiden_approvals::approval_judge::approval_judge_action;
@@ -256,10 +258,6 @@ use aiden_bots::plans::{BotPlanCoverCheck, BotPlanPermit, BotPlanRuleRef, BotPla
 use aiden_bots::rules::classify::classify_bot_action;
 use aiden_bots::rules::decide::{BotRuleDecision, decide_bot_rule};
 use aiden_bots::rules::mcp_action::describe_mcp_action as describe_mcp_action_rules;
-use aiden_bots::rules::mcp_support::{
-    BotRuntimeConnection as RulesConnection, BotRuntimeMcpToolAuthority as RulesMcpGrant,
-    BotToolFacts as RulesBotToolFacts, McpToolGrantEffect, SubagentMcpRemoteTool as RulesRemoteTool,
-};
 use aiden_bots::rules::types::{BotBaseline, BotRuled, bot_rule_label};
 use aiden_bots::runtime_authority::{BotRuntimeEffectiveAuthority, BotRuntimeMcpToolAuthority};
 use aiden_bots::tool_authority::{
@@ -689,50 +687,6 @@ pub fn filter_skill_snapshot(
     }
 }
 
-/// The rules classifier's facts adapter over the policy facts.
-struct RulesFactsAdapter {
-    connections: Vec<RulesConnection>,
-    grants: BTreeMap<String, RulesMcpGrant>,
-    descriptor: Option<RulesRemoteTool>,
-}
-
-impl RulesBotToolFacts for RulesFactsAdapter {
-    fn connections(&self) -> &[RulesConnection] {
-        &self.connections
-    }
-
-    fn mcp_tools(&self) -> &BTreeMap<String, RulesMcpGrant> {
-        &self.grants
-    }
-
-    fn mcp_tool_descriptor(&self, _name: &str) -> Option<RulesRemoteTool> {
-        self.descriptor.clone()
-    }
-}
-
-fn rules_mcp_grant(grant: &BotRuntimeMcpToolAuthority) -> RulesMcpGrant {
-    RulesMcpGrant {
-        tool_id: grant.tool_id.clone(),
-        name: grant.name.clone(),
-        effect: if grant.effect == "mutating" { McpToolGrantEffect::Mutating } else { McpToolGrantEffect::Read },
-        input_schema_fingerprint: grant.input_schema_fingerprint.clone(),
-        output_schema_fingerprint: grant.output_schema_fingerprint.clone(),
-        effect_fingerprint: grant.effect_fingerprint.clone(),
-        exact_fingerprint: grant.exact_fingerprint.clone(),
-    }
-}
-
-fn rules_remote_tool(tool: &BotMcpRemoteTool) -> RulesRemoteTool {
-    RulesRemoteTool {
-        name: tool.name.clone(),
-        description: tool.description.clone(),
-        input_schema: tool.input_schema.as_ref().map(crate::tools::to_serde),
-        output_schema: tool.output_schema.as_ref().map(crate::tools::to_serde),
-        annotations: tool.annotations.as_ref().map(crate::tools::to_serde),
-        execution: tool.execution.as_ref().map(crate::tools::to_serde),
-    }
-}
-
 async fn describe_policy_action(
     tool_name: &str,
     args: &Value,
@@ -748,16 +702,8 @@ async fn describe_policy_action(
         Some(read) => read(tool_name).map_err(|error| error.message().to_owned())?,
         None => None,
     };
-    let connections = serving_connection(facts, authority, tool_name, grant)
-        .map_err(|error| error.message().to_owned())?
-        .into_iter()
-        .map(|connection| RulesConnection {
-            source_id: connection.source_id.clone(),
-            tools: connection.tools.iter().map(rules_mcp_grant).collect(),
-        })
-        .collect();
-    let grants = tools.iter().map(|(name, grant)| (name.clone(), rules_mcp_grant(grant))).collect();
-    let adapter = RulesFactsAdapter { connections, grants, descriptor: descriptor.as_ref().map(rules_remote_tool) };
+    let serving = serving_connection(facts, authority, tool_name, grant).map_err(|error| error.message().to_owned())?;
+    let adapter = McpRuleFacts::new(serving, &tools, descriptor.as_ref());
     Ok(describe_mcp_action_rules(tool_name, args, &adapter))
 }
 
@@ -1609,24 +1555,6 @@ struct PolicyDescription {
     page: Option<PageInfo>,
     rules_identity: String,
     rules_current: Arc<dyn Fn() -> BoxFuture<bool> + Send + Sync>,
-}
-
-/// A text rule on Settings, Approvals as one of the Bot's own.
-pub fn page_text_bot_rule(rule: &ApprovalRule) -> BotRule {
-    BotRule {
-        id: format!("custom.{}", rule.id),
-        action_class: None,
-        text: Some(match &rule.target {
-            aiden_approvals::approval_rules::ApprovalRuleTarget::Text { text } => text.clone(),
-            _ => String::new(),
-        }),
-        behavior: if rule.decision == ApprovalRuleDecision::Ask && rule.hand_off {
-            aiden_bots::rules::types::BotRuleBehavior::HandOff
-        } else {
-            aiden_bots::rules::types::BotRuleBehavior::Ask
-        },
-        locked: false,
-    }
 }
 
 fn effective_rules(rules: &[BotRule]) -> Vec<BotRule> {

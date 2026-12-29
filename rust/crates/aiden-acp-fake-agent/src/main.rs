@@ -751,6 +751,17 @@ async fn handle_prompt(state: &Arc<AgentState>, params: &Value) -> Result<Value,
             client.close().await;
             say(&format!("bridge:{result_text}"));
         }
+        // Draws an inline visual through Aiden's bridge, as an agent asked for a chart does.
+        "bridge-draw" => {
+            let Some(server) = mcp_servers.first() else { return Err((-32603, "no bridge".to_owned())) };
+            let client = McpClient::connect(server).await.map_err(|e| (-32603, e))?;
+            let html = "<div id='chart'>Revenue up 12%</div>";
+            let call = json!({ "name": "aiden_render_artifact", "arguments": { "title": argument, "html": html } });
+            let result = client.request("tools/call", call, None).await.map_err(|e| (-32603, e))?;
+            client.close().await;
+            state.log(json!({ "method": "bridgeDraw", "result": result }));
+            say("drawn");
+        }
         "bridge-late" | "bridge-abandon" => {
             let Some(server) = mcp_servers.first() else {
                 return Err((-32603, "no bridge".to_owned()));

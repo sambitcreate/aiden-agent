@@ -127,6 +127,36 @@ fn an_entry_must_name_a_tracked_file_unless_ts_removed() {
 }
 
 #[test]
+fn a_port_of_a_test_from_a_newer_main_is_checked_until_the_checkout_has_the_file() {
+    let fixture = Fixture::new("ledger");
+    let shard = "rust/parity/entries/later-unassigned.json";
+    let port = "rust/crates/demo/tests/parity/newer.rs";
+    fixture.write(port, "//! port-of: main/newer.test.ts\n\n/// ts: x\n#[test]\nfn x() {}\n");
+    let entry = |extra: &str| {
+        format!(
+            r#"[{{"ts":"main/newer.test.ts","area":"unassigned","spec":"docs/spec.md","kind":"unit","milestone":"later","status":"ts-ahead","rust":["{port}"]{extra}}}]"#
+        )
+    };
+    let todo = fixture.read(shard);
+    let with = |extra: &str| format!("{},{}", todo.trim_end().trim_end_matches(']'), &entry(extra)[1..]);
+    fixture.write(shard, &with(""));
+    let bare = check(&fixture, &CheckOptions::default());
+    assert!(has(&bare, "main/newer.test.ts", "reason"));
+    assert!(has(&bare, "main/newer.test.ts", "ported-against"));
+
+    let said = r#","reason":"New in v2.","portedAgainst":{"commit":"abc","sha256":"0"}"#;
+    fixture.write(shard, &with(said));
+    assert_eq!(errors(&check(&fixture, &CheckOptions::default())), vec![]);
+    let gate = CheckOptions { strict: true, milestone: Some("later".to_owned()) };
+    assert!(!has(&check(&fixture, &gate), "main/newer.test.ts", "milestone"), "its milestone counts it as ported");
+    assert_eq!(parity::sync(&fixture.repo()).unwrap().1, 0, "sync leaves it alone");
+
+    fixture.write("main/newer.test.ts", "test(\"x\", () => {});\n");
+    fixture.git(&["add", "-A"]);
+    assert!(has(&check(&fixture, &CheckOptions::default()), "main/newer.test.ts", "ahead-tracked"));
+}
+
+#[test]
 fn duplicate_entries_and_unlisted_shards_fail() {
     let fixture = Fixture::new("ledger");
     let todo = fixture.read("rust/parity/entries/later-unassigned.json");

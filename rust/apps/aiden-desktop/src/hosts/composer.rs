@@ -7,8 +7,8 @@ use aiden_composer_core::history::{HistoryEntry, composer_history_from_messages}
 use aiden_composer_core::queue::{QueueError, QueuedChatMessage, RunInputRejectionReason, steer_rejection_message};
 use aiden_composer_core::submission::BusySendMode;
 use aiden_feature_composer::{
-    ComposerApprovalsPatch, ComposerHost, ComposerSlot, ComposerSnapshot, ComposerState, SendMode, SubmittedDraft,
-    WorkspaceApprovals,
+    ComposerApprovalsPatch, ComposerHost, ComposerSlot, ComposerSnapshot, ComposerState, SendCommand, SendMode,
+    SubmittedDraft, WorkspaceApprovals,
 };
 use aiden_json::{Object, Value};
 use aiden_shell_core::route::Route;
@@ -148,6 +148,30 @@ impl ComposerHost for App {
                 }
             }
         }
+    }
+    /// `options.visualize`: the turn, or the queued row, asks for a visual. `options.goal`: the goal
+    /// is set once the message, its objective, is saved.
+    fn send_with_command(
+        &mut self,
+        mut draft: SubmittedDraft,
+        mode: SendMode,
+        command: SendCommand,
+    ) -> Result<(), String> {
+        match command {
+            SendCommand::Visualize => self.turns.next_visualize = true,
+            SendCommand::Goal => match aiden_goals::parse_goal_command(&format!("/goal {}", draft.text)) {
+                Some(aiden_goals::GoalCommand::Set { objective }) => {
+                    draft.text.clone_from(&objective);
+                    self.turns.next_goal = Some(objective);
+                }
+                Some(other) => return self.goal_command(&self.composer_chat_id(), other),
+                None => return Ok(()),
+            },
+        }
+        let sent = self.send(draft, mode);
+        self.turns.next_visualize = false;
+        self.turns.next_goal = None;
+        sent
     }
     fn send_deferred(&mut self, draft: SubmittedDraft, mode: SendMode) -> Option<Result<(), String>> {
         // `None` while the other computer has not answered: `remote_chat::background` settles it.
@@ -990,18 +1014,19 @@ fn attach_design_element_chips(app: &App, chat_id: &str, draft: &mut SubmittedDr
 
 /// Queues a draft (text and/or attachments) behind the running reply, with the TS validation copies.
 fn queue_draft(app: &mut App, draft: SubmittedDraft) -> Result<(), String> {
+    if app.turns.next_goal.take().is_some() {
+        return Err(crate::turns::goals::GOAL_WAITS_FOR_ANSWER.to_owned());
+    }
     let chat_id = app.composer_chat_id();
     // NOTE O-browser5a: a queued message keeps its grabbed browser elements.
     let grabbed_elements = (!draft.grabbed_elements.is_empty())
         .then(|| draft.grabbed_elements.iter().map(|e| e.to_aiden_value()).collect());
     let alone = draft.attachments.is_empty() && draft.grabbed_elements.is_empty() && draft.skill.is_none();
     let restored_source = app.take_restored_input_source(&chat_id, &draft.text, alone);
-    let options = app.turns.next_input_source.take().or(restored_source).map(|input_source| {
-        aiden_composer_core::queue::QueuedMessageOptions {
-            input_source: Some(input_source),
-            ..aiden_composer_core::queue::QueuedMessageOptions::default()
-        }
-    });
+    let input_source = app.turns.next_input_source.take().or(restored_source);
+    let visualize = std::mem::take(&mut app.turns.next_visualize).then_some(true);
+    let options = (input_source.is_some() || visualize.is_some())
+        .then_some(aiden_composer_core::queue::QueuedMessageOptions { visualize, input_source });
     let row = QueuedChatMessage {
         attachments: draft.attachments,
         grabbed_elements,

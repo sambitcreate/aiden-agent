@@ -23,7 +23,6 @@ pub mod component_card_id;
 pub mod component_frame;
 pub mod connectors;
 pub mod consistency;
-pub mod credential_redaction;
 pub mod design_app;
 pub mod design_md_status;
 pub mod design_tokens;

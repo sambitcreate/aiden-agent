@@ -69,7 +69,8 @@ pub(crate) async fn recover(
         let shorter = shorten(bot_id, &runtime, &conversation, OVERFLOW, range, room, signal).await;
         // The refusal itself is what the person is told.
         return Ok(shorter.unwrap_or_else(|error| {
-            eprintln!("aiden-bot-runtime: Bot {bot_id}: {error}");
+            // The provider's own words can be in it.
+            eprintln!("aiden-bot-runtime: Bot {bot_id}: {}", aiden_shared::redaction::redact_diagnostic_text(&error));
             false
         }));
     }

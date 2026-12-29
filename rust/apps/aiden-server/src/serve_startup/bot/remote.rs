@@ -249,7 +249,9 @@ impl CliBots {
             let (bots, streams) = (Arc::clone(&bots), streams.clone());
             Box::pin(async move { bots.conversations(streams, device, asked).await })
         }));
-        options.log = Some(Arc::new(|message, error| eprintln!("aiden: {message} ({error})")));
+        options.log = Some(Arc::new(|message, error| {
+            eprintln!("aiden: {message} ({})", aiden_shared::redaction::redact_diagnostic_text(error));
+        }));
         Arc::new(AidenRemoteBotService::new(options))
     }
 

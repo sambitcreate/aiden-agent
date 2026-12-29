@@ -18,6 +18,7 @@ use crate::run_store_io::{
     SubagentRunStoreReadResult, SubagentRunStoreStatResult, SubagentRunStoreStorage, SubagentRunStoreStorageError,
 };
 use crate::safe_text::is_safe_subagent_identifier;
+use crate::stored_text::{filter_saved_run, saved_as_main_reads_it};
 use crate::wire::{
     SubagentEffectActivityV1, SubagentRunSnapshotV1, SubagentRunState, parse_subagent_run_snapshot_v1,
     same_subagent_run_snapshot_identity_v1, subagent_run_snapshot_progresses_v1,
@@ -284,7 +285,10 @@ pub fn parse_subagent_run_database_v1_for_migration(raw: &str) -> Result<Subagen
     let mut runs = Vec::with_capacity(raw_runs.len());
     let mut seen_run_ids = HashSet::new();
     for raw_run in raw_runs {
-        let parsed = parse_subagent_run_snapshot_v1(raw_run).ok_or_else(|| {
+        // Electron may have saved its text under narrower rules.
+        let mut run = raw_run.clone();
+        filter_saved_run(&mut run);
+        let parsed = parse_subagent_run_snapshot_v1(&run).ok_or_else(|| {
             SubagentRunStoreError("Invalid V1 run snapshot; lossless migration refuses to normalize.".to_owned())
         })?;
         if !seen_run_ids.insert(parsed.run_id.clone()) {
@@ -366,7 +370,9 @@ fn parse_v1_store_bytes(bytes: &[u8]) -> Result<(SubagentRunDatabaseV1, bool), S
     let mut by_run_id: HashMap<String, Option<SubagentRunSnapshotV1>> = HashMap::new();
     let mut conflicting_ids: HashSet<String> = HashSet::new();
     for raw_run in raw_runs {
-        let Some(parsed) = parse_subagent_run_snapshot_v1(raw_run) else {
+        let mut run = raw_run.clone();
+        let readable = filter_saved_run(&mut run);
+        let Some(parsed) = parse_subagent_run_snapshot_v1(&run).filter(|_| readable) else {
             needs_rewrite = true;
             continue;
         };
@@ -663,7 +669,13 @@ impl SubagentRunStoreV1 {
     ) -> Result<SubagentRunSnapshotV1, SubagentRunStoreError> {
         let encoded =
             serde_json::to_value(&snapshot).map_err(|e| SubagentRunStoreError(format!("Invalid V1 snapshot: {e}")))?;
-        let snapshot = parse_subagent_run_snapshot_v1(&encoded)
+        let shown = parse_subagent_run_snapshot_v1(&encoded)
+            .ok_or_else(|| SubagentRunStoreError("Invalid subagent run snapshot.".to_owned()))?;
+        // The file gets the texts that Electron accepts, and the caller goes on with the readable ones.
+        let filter_run = |run: &mut serde_json::Value| {
+            filter_saved_run(run);
+        };
+        let snapshot = saved_as_main_reads_it(&shown, filter_run, parse_subagent_run_snapshot_v1)
             .ok_or_else(|| SubagentRunStoreError("Invalid subagent run snapshot.".to_owned()))?;
         let mut guard = self.inner.lock().await;
         if self.is_chat_tombstoned(&snapshot.chat_id) {
@@ -682,7 +694,7 @@ impl SubagentRunStoreV1 {
                 }
                 if snapshot.revision <= existing.revision {
                     if existing == &snapshot {
-                        return Ok(snapshot);
+                        return Ok(shown);
                     }
                     return Err(SubagentRunStoreError(
                         "Subagent run revisions must increase monotonically.".to_owned(),
@@ -700,7 +712,7 @@ impl SubagentRunStoreV1 {
             }
             sort_v1_runs_newest_first(&mut db.runs);
             match self.write_inner(&mut guard, &generation, &db).await {
-                Ok(_) => return Ok(snapshot),
+                Ok(_) => return Ok(shown),
                 Err(err)
                     if attempt < MAX_NATIVE_GENERATION_CONFLICT_RETRIES
                         && (err.0.contains("changed") || err.0.contains("generation")) =>

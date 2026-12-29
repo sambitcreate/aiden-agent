@@ -451,12 +451,12 @@ Field rules (enforced by `tests.schema.json` and the checker):
 
 | Field | Type | Rule |
 | --- | --- | --- |
-| `ts` | repo-relative path | Unique; must be a tracked TS/JS test file unless `status` is `ts-removed` |
+| `ts` | repo-relative path | Unique; must be a tracked TS/JS test file unless `status` is `ts-ahead` or `ts-removed` |
 | `area` | enum | `shell`, `design`, `settings`, `agent`, `storage`, `transcript`, `providers`, `remote`, `integrations`, `bots`, `design-mode`, `subagents`, `computer-use`, `devices`, `live`, `build-ci-release`, `unassigned` |
 | `spec` | path | The area spec that decides it |
 | `kind` | enum | `unit`, `integration`, `contract`, `view`, `golden`, `e2e`, `source-contract`, `policy`. Area specs' letters map as: U→unit, I/M→integration, C (remote)→contract, C (shell/transcript)/V→view, G→golden, E→e2e, S→source-contract |
 | `milestone` | enum | `v0.1`, `v0.2`, `v0.3`, `v0.4`, `v0.5`, `v0.6`, `v0.7`, `later`, `n/a` |
-| `status` | enum | `pending`, `partial`, `ported`, `not-applicable`, `ts-removed` |
+| `status` | enum | `pending`, `partial`, `ported`, `not-applicable`, `ts-ahead`, `ts-removed` |
 | `rust` | path[] | Required for `partial`/`ported`; each file must exist and carry `//! port-of: <ts>` |
 | `platforms` | enum[] | Where the TS test does its full work (`macos`, `linux`); defaults to both |
 | `excludedCases` | `{title, reason, milestone?, naCategory?, coveredBy?}`[] | TS case titles deliberately not ported (yet); a version `milestone` means pending; `milestone: "n/a"` needs a case `naCategory`: `electron-source-grep` (only greps Electron/TS source), `js-runtime-only` (observes JS runtime machinery), `build-tooling` (asserts the TS npm script / CI registry plan), `removed-feature` (guards that an entry point TS removed stays rejected, where the Rust API never had a selector that could name it). Never for a case with real Rust behaviour |
@@ -481,6 +481,10 @@ hand-editable and merge-friendly; one entry per line block, sorted by `ts`.
   `excludedCases`; `portedAgainst` set.
 - `not-applicable`: no Rust port; `naCategory` + `reason` required; `replaced` needs `coveredBy`
   pointing at existing Rust tests.
+- `ts-ahead`: the port of a test from a newer `main` than this checkout's `main/` (`portedAgainst`
+  names that commit and `reason` the version). Everything but the titles is checked, and a milestone
+  counts it as ported; the checker fails ("flip to ported or partial") once the checkout has the
+  file.
 - `ts-removed`: the TS file was deleted upstream; the Rust tests stay (they still describe
   behaviour) until the area owner retires them. Lets the TS app keep evolving without breaking
   the Rust checker.
@@ -532,7 +536,7 @@ hand-editable and merge-friendly; one entry per line block, sorted by `ts`.
 4. **Rules** (errors):
    - every tracked TS test file has exactly one entry (warning, not error, until `--strict`;
      see open question Q1);
-   - no entry for a path that is neither tracked nor `ts-removed`;
+   - no entry for a path that is neither tracked nor `ts-ahead`/`ts-removed`;
    - schema valid; enum values known; `reason`/`naCategory`/`coveredBy` present where required;
    - `ported`/`partial`: every `rust` path exists and has the matching `port-of` header; ported
      titles ⊆ TS titles (a Rust `/// ts:` title that matches nothing means the TS test was

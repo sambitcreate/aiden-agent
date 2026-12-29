@@ -861,3 +861,25 @@ async fn a_consumed_shell_approval_cannot_be_replayed() {
     assert!(replay.contains("no live one-shot approval"), "{replay}");
     assert_eq!(once.raw_calls(), 1);
 }
+
+// rust-only: main searches the rest of the text for every escape sequence that has no end.
+#[test]
+fn escape_sequences_of_a_command_are_removed_in_linear_time() {
+    use aiden_core::{Clock as _, SystemClock};
+    use aiden_subagent_tools::shell::broker::normalize_subagent_model_text;
+
+    let clock = SystemClock::new();
+    let time = |bytes: usize| {
+        let text = "\u{1b}]\u{1b}[m".repeat(bytes / 5);
+        let best = (0..3).map(|_| {
+            let started = clock.monotonic();
+            normalize_subagent_model_text(&text);
+            clock.monotonic().saturating_sub(started)
+        });
+        best.min().unwrap()
+    };
+    let (small, large) = (time(20_000), time(160_000));
+    // Eight times the text; quadratic work would take 64 times as long.
+    assert!(large < small * 24, "{small:?} then {large:?}");
+    assert_eq!(normalize_subagent_model_text("a\u{1b}]0;title\u{7}b\u{1b}]0;title\u{1b}\\c"), "abc");
+}

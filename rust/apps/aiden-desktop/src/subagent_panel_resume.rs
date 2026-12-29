@@ -70,6 +70,7 @@ pub fn resume_workflow_from_panel(app: &mut App, workflow_id: &str) {
     bg.runtime.spawn(async move {
         let resumed = resume_workflow(&runtime, &ui, (&chat_id, &workspace_id), &workflow_id).await;
         if let Err(error) = resumed {
+            let error = aiden_shared::redaction::redact_diagnostic_text(&error);
             eprintln!("subagents: Workflow \"{workflow_id}\" could not resume: {error}");
         }
     });
