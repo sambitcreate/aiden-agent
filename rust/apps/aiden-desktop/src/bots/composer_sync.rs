@@ -86,10 +86,8 @@ pub(super) fn before_give_back(app: &mut App, request_id: &str) {
 }
 
 /// [`before_give_back`] for a paired computer's Bot.
-pub(super) fn before_remote_give_back(app: &mut App, generation: u64, key: &str) {
-    let ours = matches!(app.bots_ui.composer_history.chat, Some(DesktopBotsRoute::RemoteBot { .. }));
-    let active = app.bots_ui.remote_bot.as_ref().filter(|active| active.generation == generation);
-    if ours && active.is_some_and(|active| active.state.is_sending(key)) {
+pub(super) fn before_remote_give_back(app: &mut App) {
+    if matches!(app.bots_ui.composer_history.chat, Some(DesktopBotsRoute::RemoteBot { .. })) {
         close_for_give_back(app);
     }
 }

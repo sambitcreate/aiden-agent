@@ -44,6 +44,12 @@ pub(super) fn opened(state: &str) -> (tempfile::TempDir, Harness<App>) {
         s.sync();
     });
     h.settle();
+    follow(&mut h, state);
+    (dir, h)
+}
+
+/// The paired computer shares the chat that just opened.
+pub(super) fn follow(h: &mut Harness<App>, state: &str) {
     let wire = session(state, 1, 4);
     h.update(|s, tx| {
         let generation = s.bots_ui.remote_bot.as_ref().expect("active remote bot").generation;
@@ -56,7 +62,6 @@ pub(super) fn opened(state: &str) -> (tempfile::TempDir, Harness<App>) {
         assert!(poll_remote_bot(s, tx));
     });
     h.settle();
-    (dir, h)
 }
 
 fn boxed(h: &Harness<App>) -> String {
@@ -80,11 +85,10 @@ fn on_its_way(h: &Harness<App>) -> (String, serde_json::Value) {
 /// Delivers the paired computer's answer to a message.
 fn answered(h: &mut Harness<App>, key: &str, result: Result<(), RemoteCallError>) {
     h.update(|s, tx| {
-        let generation = s.bots_ui.remote_bot.as_ref().expect("active remote bot").generation;
         let inbox = &s.bots_ui.remote_bot_transport.inbox;
         // The real call has no computer to reach here; only this answer counts.
         remote_bot_lock(inbox).retain(|item| !matches!(item, RemoteBotIncoming::SendResult { .. }));
-        remote_bot_lock(inbox).push(RemoteBotIncoming::SendResult { generation, key: key.to_owned(), result });
+        remote_bot_lock(inbox).push(RemoteBotIncoming::SendResult { key: key.to_owned(), result });
         assert!(poll_remote_bot(s, tx));
         crate::app::poll(s, 0.0, tx);
     });

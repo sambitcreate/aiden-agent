@@ -105,6 +105,7 @@ use aiden_ui::components::overlay::{
 use rune::{Cx, El, Key, KeyEvent, TextEdit, Tx, col, el, row, text};
 
 use super::BotChatMessage;
+use super::left_sends::{self, LeftSends};
 use super::message_boxes::MessageBoxes;
 use super::message_files::{attach_bot_files, attach_remote_bot_files, read_attachments, text_files_body};
 use aiden_feature_bots_pages::chat_places::{
@@ -354,12 +355,10 @@ pub(super) enum RemoteBotIncoming {
         result: Result<RemoteBotSessionEntriesPage, RemoteCallError>,
     },
     PhotoUploaded {
-        generation: u64,
         send_key: String,
         result: Result<Option<String>, RemoteCallError>,
     },
     SendResult {
-        generation: u64,
         key: String,
         result: Result<(), RemoteCallError>,
     },
@@ -648,6 +647,8 @@ pub struct BotsUiState {
     /// Staged attachments per `"remote-bot:{host_id}:{bot_id}"` key, kept in session memory
     /// alongside persistent text drafts (matching `composer-draft-store.ts`).
     pub remote_staged_attachments: HashMap<String, Vec<RemoteBotAttachment>>,
+    /// Messages still on their way to paired Bots whose chat is closed.
+    pub(super) left_sends: LeftSends,
     /// Decoded pixel surfaces for fetched paired Bot photos keyed by `"{host_id}/{bot_id}"`.
     pub remote_photo_pixels: HashMap<String, (String, rune::Pixels)>,
     /// In-flight `botAvatar` peer fetch keys `(host_id, bot_id, revision)` to avoid duplicate reads.
@@ -930,6 +931,7 @@ impl BotsUiState {
             pick_remote_files_for: None,
             remote_drafts: aiden_composer_core::draft_store::DraftStore::new(UiStateDraftStorage::new(profile_dir)),
             remote_staged_attachments: HashMap::new(),
+            left_sends: LeftSends::default(),
             remote_photo_pixels: HashMap::new(),
             remote_photo_inflight: HashSet::new(),
             remote_bot_fallback_edits: BotChatPaneEdits::default(),
@@ -4455,11 +4457,11 @@ fn apply_remote_bot_metadata(app: &App, state: &mut RemoteBotChatViewState) {
     state.local_bots_show_tool_activity = super::settings_links::some_bot_is_detailed(app);
 }
 
-fn remote_bot_draft_key(host_id: &str, bot_id: &str) -> String {
+pub(super) fn remote_bot_draft_key(host_id: &str, bot_id: &str) -> String {
     format!("remote-bot:{host_id}:{bot_id}")
 }
 
-fn save_remote_bot_draft(
+pub(super) fn save_remote_bot_draft(
     drafts: &mut aiden_composer_core::draft_store::DraftStore<UiStateDraftStorage>,
     staged: &mut HashMap<String, Vec<RemoteBotAttachment>>,
     host_id: &str,
@@ -4535,7 +4537,12 @@ pub(super) fn save_remote_seen(app: &mut App) {
 /// Shows what the open chat has to say the way the rest of the app does.
 pub(super) fn show_remote_bot_notices(app: &mut App) {
     let Some(active) = &mut app.bots_ui.remote_bot else { return };
-    for (kind, message) in std::mem::take(&mut active.state.toasts) {
+    let notices = std::mem::take(&mut active.state.toasts);
+    show_notices(app, notices);
+}
+
+pub(super) fn show_notices(app: &mut App, notices: Vec<(String, String)>) {
+    for (kind, message) in notices {
         let kind = match kind.as_str() {
             "error" => aiden_ui::toast::ToastKind::Error,
             "success" => aiden_ui::toast::ToastKind::Success,
@@ -4569,6 +4576,9 @@ pub(super) fn open_remote_bot(app: &mut App, host_id: &str, bot_id: &str) {
     if let Some(saved_attachments) = app.bots_ui.remote_staged_attachments.get(&draft_key) {
         state.attachments = saved_attachments.clone();
     }
+    if let Some(left) = app.bots_ui.left_sends.take(&draft_key) {
+        state.return_sends(left);
+    }
     let mut edits = BotChatPaneEdits::default();
     state.sync_edits(&mut edits);
     let effects = state.begin();
@@ -4601,6 +4611,9 @@ pub(super) fn close_remote_bot(app: &mut App) {
         now_ms,
     );
     app.bots_ui.remote_drafts.unmount(&draft_key);
+    if let Some(left) = active.state.leave_sends() {
+        app.bots_ui.left_sends.keep(draft_key, left);
+    }
     let effects = active.state.end();
     run_remote_bot_effects(app, active.generation, effects);
 }
@@ -4765,19 +4778,13 @@ pub(super) fn poll_remote_bot(app: &mut App, tx: &mut Tx) -> bool {
                     s.on_older(request, result)
                 });
             }
-            RemoteBotIncoming::PhotoUploaded { generation, send_key, result } => {
-                if result.is_err() {
-                    super::composer_sync::before_remote_give_back(app, generation, &send_key);
-                }
-                apply_remote_bot_gen(app, generation, &mut queued_effects, &mut changed, |s| {
+            RemoteBotIncoming::PhotoUploaded { send_key, result } => {
+                changed |= left_sends::answered(app, &send_key, result.is_err(), &mut queued_effects, |s| {
                     s.on_photo_uploaded(&send_key, result)
                 });
             }
-            RemoteBotIncoming::SendResult { generation, key, result } => {
-                if result.is_err() {
-                    super::composer_sync::before_remote_give_back(app, generation, &key);
-                }
-                apply_remote_bot_gen(app, generation, &mut queued_effects, &mut changed, |s| {
+            RemoteBotIncoming::SendResult { key, result } => {
+                changed |= left_sends::answered(app, &key, result.is_err(), &mut queued_effects, |s| {
                     s.on_send_result(&key, result)
                 });
             }
@@ -5093,7 +5100,6 @@ fn run_remote_bot_effects(app: &mut App, generation: u64, effects: Vec<RemoteBot
                     "body": aiden_json::Value::from(body),
                 });
                 spawn_peer_bot_call(app, host_id, op, move |res| RemoteBotIncoming::PhotoUploaded {
-                    generation,
                     send_key,
                     result: res.map(|value| value.get("id").and_then(serde_json::Value::as_str).map(str::to_owned)),
                 });
@@ -5106,7 +5112,6 @@ fn run_remote_bot_effects(app: &mut App, generation: u64, effects: Vec<RemoteBot
                     "body": aiden_json::Value::from(body),
                 });
                 spawn_peer_bot_call(app, host_id, op, move |res| RemoteBotIncoming::SendResult {
-                    generation,
                     key: idempotency_key,
                     result: res.map(|_| ()),
                 });
@@ -5522,6 +5527,7 @@ fn remote_bot_chat_route_view(s: &App, host_id: &str, bot_id: &str) -> El {
 mod tests {
     mod bot_composer;
     mod bot_switch;
+    mod left_sends;
     mod remote_bot_composer;
     mod remote_bot_offline;
     mod window_commands;
