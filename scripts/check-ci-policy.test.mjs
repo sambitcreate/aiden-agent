@@ -175,9 +175,16 @@ test("CI assigns platform work conservatively and exposes one complete required 
     );
   }
   assert.equal(jobs.changes.steps[0].with["fetch-depth"], 0);
+  assert.equal(jobs.changes.steps[0].with.filter, "blob:none");
   assert.deepEqual(
     Object.keys(jobs.changes.outputs).toSorted(),
-    [...AREA_NAMES, ...PLAN_DECISIONS, "mac-e2e-shards", "selection-artifact"].toSorted(),
+    [
+      ...AREA_NAMES,
+      ...PLAN_DECISIONS,
+      "linux-e2e-shards",
+      "mac-e2e-shards",
+      "selection-artifact",
+    ].toSorted(),
   );
   assert.equal(
     jobs.changes.outputs["selection-artifact"],
@@ -187,6 +194,10 @@ test("CI assigns platform work conservatively and exposes one complete required 
   assert.equal(
     jobs.changes.outputs["mac-e2e-shards"],
     "${{ steps.selection.outputs.mac_e2e_shards }}",
+  );
+  assert.equal(
+    jobs.changes.outputs["linux-e2e-shards"],
+    "${{ steps.selection.outputs.linux_e2e_shards }}",
   );
   // Linux packaging still follows its own area, but the branch ruleset
   // requires its per-arch checks. A skipped matrix job reports under the
@@ -1237,7 +1248,7 @@ test("Linux pull-request builds and E2E never grant privileges to checkout conte
   // Dumpable namespace-sandboxed renderers must not stall on apport core dumps.
   const commands = e2e.replace(/^\s*#.*$/gmu, "");
   const e2eRun = commands.indexOf(
-    "xvfb-run --auto-servernum node scripts/ci-e2e-shards.mjs ${{ matrix.shard }}/4",
+    "xvfb-run --auto-servernum node scripts/ci-e2e-shards.mjs ${{ matrix.shard }}/${{ strategy.job-total }}",
   );
   assert.ok(e2eRun >= 0);
   assert.ok(commands.indexOf("sudo sysctl -w kernel.core_pattern=core") >= 0);
@@ -3699,8 +3710,45 @@ test("Linux required contexts exist for scoped PRs and fail closed", async () =>
   assert.equal(gate.if, "${{ always() && !cancelled() }}");
   assert.deepEqual(gate.strategy.matrix.arch, ["x64", "arm64"]);
   assert.deepEqual(gate.needs, ["changes", "linux-build", "linux", "linux-e2e"]);
-  assert.deepEqual(jobs["linux-e2e"].strategy.matrix.shard, [1, 2, 3, 4]);
+  assert.equal(jobs["linux-e2e"].name, "Linux E2E (${{ matrix.shard }}/${{ strategy.job-total }})");
+  assert.equal(
+    jobs["linux-e2e"].strategy.matrix.shard,
+    "${{ fromJSON(needs.changes.outputs.linux-e2e-shards) }}",
+  );
   assert.equal(jobs["linux-e2e"].strategy["fail-fast"], false);
+  for (const shardStep of jobs["linux-e2e"].steps.filter((entry) =>
+    String(entry.run ?? "").includes("scripts/ci-e2e-shards.mjs"),
+  )) {
+    assert.equal(shardStep.env?.AIDEN_E2E_RUNNER, "linux", shardStep.name);
+  }
+  const linuxDepsStep = jobs["linux-e2e"].steps.find(
+    (entry) => entry.name === "Install Linux test dependencies",
+  );
+  assert.ok(linuxDepsStep, "linux-e2e must install runtime test dependencies");
+  assert.equal(linuxDepsStep.background, true);
+  assert.match(linuxDepsStep.run, /Acquire::Languages=none/u);
+  assert.match(linuxDepsStep.run, /\bxvfb\b/u);
+  assert.match(linuxDepsStep.run, /\bgnome-keyring\b/u);
+  assert.match(linuxDepsStep.run, /\bdbus-x11\b/u);
+  assert.doesNotMatch(
+    linuxDepsStep.run,
+    /\b(?:rpm|pkg-config|libsecret-1-dev|libselinux1-dev)\b/u,
+    "linux-e2e runs prebuilt Electron and must not install build-only apt packages",
+  );
+  const linuxDownloadStep = jobs["linux-e2e"].steps.find(
+    (entry) => entry.name === "Download Linux production build",
+  );
+  assert.equal(linuxDownloadStep?.background, true);
+  const linuxWaitStep = jobs["linux-e2e"].steps.find((entry) =>
+    Object.prototype.hasOwnProperty.call(entry, "wait"),
+  );
+  assert.ok(linuxWaitStep, "linux-e2e must wait for background setup steps");
+  assert.equal(
+    linuxWaitStep.if,
+    undefined,
+    "GitHub Actions wait steps always run and must not declare an if conditional",
+  );
+  assert.deepEqual(linuxWaitStep.wait, [linuxDepsStep.id, linuxDownloadStep.id]);
   assert.notEqual(jobs.linux.name, gate.name);
   const step = gate.steps[0];
   assert.deepEqual(step.env, {
@@ -4625,9 +4673,11 @@ test("CI scripts executed before npm ci run cleanly in an isolated checkout with
     assert.ok(isPlainObject(selection.unit));
     assert.ok(isPlainObject(selection.e2e));
     assert.ok(isPlainObject(selection.macE2E));
+    assert.ok(isPlainObject(selection.linuxE2E));
     const githubOutput = await readFile(githubOutputPath, "utf8");
     assert.match(githubOutput, /^desktop=(?:true|false)$/mu);
     assert.match(githubOutput, /^mac_e2e=(?:true|false)$/mu);
+    assert.match(githubOutput, /^linux_e2e_shards=\[[0-9,]+\]$/mu);
   } finally {
     spawnSync("git", ["worktree", "remove", "--force", worktreeDir], {
       cwd: PROJECT_ROOT,

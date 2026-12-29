@@ -38,11 +38,13 @@ jobs:
       selection-artifact: ${{ steps.selection.outputs.artifact }}
       mac-e2e: ${{ steps.selection.outputs.mac_e2e }}
       mac-e2e-shards: ${{ steps.selection.outputs.mac_e2e_shards }}
+      linux-e2e-shards: ${{ steps.selection.outputs.linux_e2e_shards }}
     steps:
       - name: Check out source
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
           fetch-depth: 0
+          filter: blob:none
           persist-credentials: false
       - name: Use Node.js 22
         uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
@@ -1441,7 +1443,7 @@ jobs:
   # changes select them too: on pull requests they carry the E2E specs that
   # macOS no longer runs there.
   linux-e2e:
-    name: Linux E2E (${{ matrix.shard }}/4)
+    name: Linux E2E (${{ matrix.shard }}/${{ strategy.job-total }})
     needs: [changes, linux-build]
     if: ${{ needs.changes.outputs.desktop == 'true' || needs.changes.outputs.linux == 'true' }}
     runs-on: ubuntu-24.04
@@ -1451,7 +1453,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3, 4]
+        shard: ${{ fromJSON(needs.changes.outputs.linux-e2e-shards) }}
     steps:
       - name: Check out source
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
@@ -1482,16 +1484,19 @@ jobs:
       - name: List E2E shard
         id: plan
         env:
+          AIDEN_E2E_RUNNER: linux
           AIDEN_E2E_TIMINGS: test-results/e2e-spec-timings.json
           AIDEN_E2E_TIMINGS_PLATFORM: linux
           AIDEN_CI_TEST_SELECTION: ${{ runner.temp }}/ci-test-selection/ci-test-selection.json
         run: |
-          node scripts/ci-e2e-shards.mjs ${{ matrix.shard }}/4 --list > "$RUNNER_TEMP/e2e-shard.json"
+          node scripts/ci-e2e-shards.mjs ${{ matrix.shard }}/${{ strategy.job-total }} --list > "$RUNNER_TEMP/e2e-shard.json"
           node -e 'const fs=require("fs"); const s=JSON.parse(fs.readFileSync(process.argv[1],"utf8")); fs.appendFileSync(process.env.GITHUB_OUTPUT, `empty=${s.files.length===0}\n`);' "$RUNNER_TEMP/e2e-shard.json"
 
       - name: Install Linux test dependencies
+        id: linux-deps
         if: ${{ steps.plan.outputs.empty != 'true' }}
-        run: sudo apt-get update && sudo apt-get install --yes rpm xvfb pkg-config libsecret-1-dev libselinux1-dev gnome-keyring dbus-x11
+        background: true
+        run: sudo apt-get update -o Acquire::Languages=none -o Acquire::IndexTargets::deb::DEP-11::DefaultEnabled=false -o Acquire::IndexTargets::deb::CNF::DefaultEnabled=false && sudo apt-get install --yes xvfb gnome-keyring dbus-x11
 
       - name: Restore Electron binary cache
         if: ${{ steps.plan.outputs.empty != 'true' }}
@@ -1500,16 +1505,21 @@ jobs:
           path: ~/.cache/electron
           key: electron-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('package-lock.json') }}
 
-      - name: Install locked dependencies
-        if: ${{ steps.plan.outputs.empty != 'true' }}
-        run: npm ci
-
       - name: Download Linux production build
+        id: download-build
         if: ${{ steps.plan.outputs.empty != 'true' }}
+        background: true
         uses: actions/download-artifact@95815c38cf2ff2164869cbab79da8d1f422bc89e
         with:
           name: ${{ needs.linux-build.outputs.artifact-name }}
           path: ${{ runner.temp }}/linux-desktop-build
+
+      - name: Install locked dependencies
+        if: ${{ steps.plan.outputs.empty != 'true' }}
+        run: npm ci
+
+      - name: Wait for Linux test dependencies and production build
+        wait: [linux-deps, download-build]
 
       - name: Restore Linux production build
         if: ${{ steps.plan.outputs.empty != 'true' }}
@@ -1518,6 +1528,7 @@ jobs:
       - name: Run deterministic Electron E2E gate
         if: ${{ steps.plan.outputs.empty != 'true' }}
         env:
+          AIDEN_E2E_RUNNER: linux
           AIDEN_E2E_TIMINGS: test-results/e2e-spec-timings.json
           AIDEN_E2E_TIMINGS_PLATFORM: linux
           AIDEN_CI_TEST_SELECTION: ${{ runner.temp }}/ci-test-selection/ci-test-selection.json
@@ -1537,7 +1548,7 @@ jobs:
           echo "previous core_pattern: $(cat /proc/sys/kernel/core_pattern)"
           sudo sysctl -w kernel.core_pattern=core
           ulimit -c 0
-          xvfb-run --auto-servernum node scripts/ci-e2e-shards.mjs ${{ matrix.shard }}/4
+          xvfb-run --auto-servernum node scripts/ci-e2e-shards.mjs ${{ matrix.shard }}/${{ strategy.job-total }}
 
       - name: Build sanitized E2E failure receipt
         if: ${{ failure() }}

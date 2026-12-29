@@ -6,6 +6,8 @@ import { isSafeDocumentationPath } from "./ci-changes.mjs";
 import { PROJECT_ROOT } from "./ci-project-root.mjs";
 
 export const MACOS_E2E_SHARD_BUDGET_SECONDS = 900;
+export const LINUX_E2E_MAX_SHARDS = 8;
+export const LINUX_E2E_SHARD_BUDGET_SECONDS = 550;
 const E2E_WIRING_HUBS = new Set(["main/handlers/index.ts", "renderer/lib/ipc.ts"]);
 const E2E_AGGREGATOR_IMPORT_LIMIT = 40;
 const E2E_HIGH_FANOUT_IMPORTERS = 8;
@@ -1798,6 +1800,51 @@ export function planMacE2E({
   return {
     run: true,
     scope: "macos",
+    shards: Array.from({ length: count }, (_, index) => index + 1),
+    specs,
+    weights: plannedWeights,
+  };
+}
+
+// Size Linux E2E shards dynamically from the selected specs and recorded Linux
+// timings: narrow PRs run on 1-3 Ubuntu runners instead of booting empty shards,
+// while full PRs and main runs scale up to LINUX_E2E_MAX_SHARDS (8) to keep each
+// shard near the 550s net budget.
+export function planLinuxE2E({
+  desktop,
+  linux,
+  e2e,
+  shardCount = LINUX_E2E_MAX_SHARDS,
+  weights,
+  recorded,
+  fallback = FILE_SECONDS,
+  defaultSeconds = DEFAULT_SPEC_SECONDS,
+} = {}) {
+  if (desktop !== true && linux !== true) {
+    return { run: false, scope: "none", shards: [], specs: [] };
+  }
+  const maxShards = shardCount ?? LINUX_E2E_MAX_SHARDS;
+  if (!Number.isInteger(maxShards) || maxShards < 1) {
+    throw new Error("Invalid Linux E2E shard count");
+  }
+  const specs = Array.isArray(e2e?.specs) ? [...e2e.specs] : [];
+  const scope = e2e?.mode === "related" ? "related" : "all";
+  if (specs.length === 0) {
+    return { run: true, scope, shards: [1], specs: [], weights: {} };
+  }
+  const weightOverrides = recorded ?? weights ?? {};
+  const plannedWeights = Object.fromEntries(
+    specs.map((file) => [file, specWeight(file, weightOverrides, fallback, defaultSeconds)]),
+  );
+  const plannedSeconds = specs.reduce((total, file) => total + plannedWeights[file], 0);
+  const count = Math.min(
+    maxShards,
+    specs.length,
+    Math.max(1, Math.ceil(plannedSeconds / LINUX_E2E_SHARD_BUDGET_SECONDS)),
+  );
+  return {
+    run: true,
+    scope,
     shards: Array.from({ length: count }, (_, index) => index + 1),
     specs,
     weights: plannedWeights,

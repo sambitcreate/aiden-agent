@@ -225,9 +225,15 @@ export function specsForRunner(discovered, selection, runner) {
   return discovered.filter((file) => plan.specs.includes(file));
 }
 
-function isValidPlannedWeights(specs, plan) {
-  if (!plan || plan.scope !== "macos" || !Array.isArray(plan.specs) || plan.specs.length === 0)
+function isValidPlannedWeights(specs, plan, allowedScopes) {
+  if (
+    !plan ||
+    !allowedScopes.has(plan.scope) ||
+    !Array.isArray(plan.specs) ||
+    plan.specs.length === 0
+  ) {
     return false;
+  }
   if (!plan.weights || typeof plan.weights !== "object" || Array.isArray(plan.weights))
     return false;
   if (specs.length !== plan.specs.length) return false;
@@ -237,13 +243,26 @@ function isValidPlannedWeights(specs, plan) {
   );
 }
 
-// Keep pull-request macOS shard assignment on the exact effective Darwin
-// weights that sized the macOS matrix in the changes job, even if the timing
-// cache changes or fails to restore between jobs.
+const MACOS_PLANNED_WEIGHT_SCOPES = new Set(["macos"]);
+const LINUX_PLANNED_WEIGHT_SCOPES = new Set(["all", "related"]);
+
+// Keep dynamic E2E shard assignment on the exact effective platform weights
+// that sized the matrix in the changes job, even if the timing cache changes
+// or fails to restore between jobs.
 export function recordedWeightsForRunner(specs, selection, runner, fallbackRecorded = {}) {
-  if (runner !== "macos" || !isValidPlannedWeights(specs, selection?.macE2E))
-    return fallbackRecorded;
-  return Object.fromEntries(specs.map((file) => [file, selection.macE2E.weights[file]]));
+  if (
+    runner === "macos" &&
+    isValidPlannedWeights(specs, selection?.macE2E, MACOS_PLANNED_WEIGHT_SCOPES)
+  ) {
+    return Object.fromEntries(specs.map((file) => [file, selection.macE2E.weights[file]]));
+  }
+  if (
+    runner === "linux" &&
+    isValidPlannedWeights(specs, selection?.linuxE2E, LINUX_PLANNED_WEIGHT_SCOPES)
+  ) {
+    return Object.fromEntries(specs.map((file) => [file, selection.linuxE2E.weights[file]]));
+  }
+  return fallbackRecorded;
 }
 
 export function readTestSelection(filePath = process.env.AIDEN_CI_TEST_SELECTION) {

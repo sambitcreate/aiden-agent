@@ -12,6 +12,9 @@ import {
   isSupplementalUnitTest,
   listSourceFiles,
   parseImportSpecifiers,
+  LINUX_E2E_MAX_SHARDS,
+  LINUX_E2E_SHARD_BUDGET_SECONDS,
+  planLinuxE2E,
   planMacE2E,
   readE2ESpecMap,
   selectReachableTests,
@@ -999,6 +1002,61 @@ test("buildTestSelection scales macOS PR shards from cached Darwin timings and c
   } finally {
     rmSync(tempDir, { recursive: true, force: true });
   }
+});
+
+test("planLinuxE2E scales dynamically from 1-3 shards on scoped PRs up to LINUX_E2E_MAX_SHARDS on full runs", async () => {
+  const { buildTestSelection, formatLinuxE2ESummary } = await import("./ci-select-tests.mjs");
+  assert.equal(
+    planLinuxE2E({ desktop: false, linux: false, e2e: { mode: "all", specs: ["a.spec.ts"] } }).run,
+    false,
+  );
+  assert.equal(
+    formatLinuxE2ESummary(
+      planLinuxE2E({ desktop: false, linux: false, e2e: { mode: "all", specs: [] } }),
+    ),
+    "Linux E2E: skipped (desktop and linux areas unselected).",
+  );
+
+  // Scoped single-spec PR runs on 1 runner even if its runtime exceeds one shard budget.
+  const singleSpec = planLinuxE2E({
+    desktop: true,
+    linux: false,
+    e2e: { mode: "related", specs: ["a.spec.ts"] },
+    weights: { "a.spec.ts": LINUX_E2E_SHARD_BUDGET_SECONDS + 200 },
+  });
+  assert.deepEqual(singleSpec.shards, [1]);
+  assert.equal(formatLinuxE2ESummary(singleSpec), "Linux E2E: 1 selected specs on 1 runner.");
+
+  // Medium scoped PR scales to 2 shards when planned runtime crosses one budget.
+  const twoShards = planLinuxE2E({
+    desktop: true,
+    linux: false,
+    e2e: { mode: "related", specs: ["a.spec.ts", "b.spec.ts", "c.spec.ts"] },
+    weights: { "a.spec.ts": 300, "b.spec.ts": 300, "c.spec.ts": 300 },
+  });
+  assert.deepEqual(twoShards.shards, [1, 2]);
+
+  // Full suite scales up to LINUX_E2E_MAX_SHARDS (8) and stays capped there.
+  const full = buildTestSelection({
+    eventName: "push",
+    detection: {
+      desktop: true,
+      linux: true,
+      changedPaths: [],
+      changedCount: 0,
+      reason: "forced-full",
+    },
+    registry: { lanes: [] },
+    specs: discoverSpecs(),
+    linuxRecorded: {},
+  });
+  assert.equal(full.linuxE2E.run, true);
+  assert.equal(full.linuxE2E.scope, "all");
+  assert.equal(full.linuxE2E.shards.length, LINUX_E2E_MAX_SHARDS);
+  assert.match(
+    formatLinuxE2ESummary(full.linuxE2E),
+    /Linux E2E: full suite \(\d+ specs\) on 8 runners\./u,
+  );
 });
 
 test("sourcePathReferences strips query suffixes and resolves compiled worker scripts to TypeScript sources", () => {
