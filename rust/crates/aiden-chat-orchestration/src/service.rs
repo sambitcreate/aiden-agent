@@ -123,8 +123,11 @@ pub trait ToolCatalog: Send + Sync {
     /// description, server instructions and identity) for the turn's `mcp_servers` section and
     /// the context meter. A catalog that owns MCP connections overrides this; the default wraps
     /// [`ToolCatalog::mcp_tools`] with no metadata.
-    fn mcp_turn(&self, chat_id: &str, turn: &TurnToolContext<'_>) -> crate::mcp::McpTurnTools {
-        crate::mcp::McpTurnTools { tools: self.mcp_tools(chat_id, turn), ..crate::mcp::McpTurnTools::default() }
+    ///
+    /// # Errors
+    /// Why the turn can't run: one of the connectors it was given by name is not available.
+    fn mcp_turn(&self, chat_id: &str, turn: &TurnToolContext<'_>) -> Result<crate::mcp::McpTurnTools, String> {
+        Ok(crate::mcp::McpTurnTools { tools: self.mcp_tools(chat_id, turn), ..crate::mcp::McpTurnTools::default() })
     }
 
     /// `workspaceCodemodeEnabled(...)`: whether this turn runs in the workspace codemode lane (a
@@ -1594,13 +1597,14 @@ impl GenerationService {
         )));
         // `options.excludeToolNames`: every assembly step skips the excluded names.
         tools.retain(|tool| !unattended_turn.excludes(tool.name()));
-        // MCP tools join the turn after the chat's own tools: a server that fails discovery simply
-        // contributes nothing, and codemode/direct exposure was decided when they were built.
+        // MCP tools join the turn after the chat's own tools: in a chat a server that fails discovery
+        // simply contributes nothing, while a routine that names its connectors doesn't start without
+        // one. Codemode/direct exposure was decided when they were built.
         // `allowMcpTools: false` connects none of the chat's servers.
         let mcp_turn = if unattended_turn.mcp_withheld {
             crate::mcp::McpTurnTools::default()
         } else {
-            deps.tools.mcp_turn(&params.chat_id, &turn_tools)
+            deps.tools.mcp_turn(&params.chat_id, &turn_tools).map_err(AgentCommandError::Failed)?
         };
         // A Stop while the servers were connecting: nothing else is prepared.
         if starting.is_stopped() {

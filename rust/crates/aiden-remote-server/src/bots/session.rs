@@ -43,6 +43,7 @@ use aiden_bot_runtime::bot_session_service::{
     BotSendInput, BotSessionFailure, BotSessionService, BotSessionState as RuntimeBotSessionState, BotWithdrawResult,
 };
 use aiden_bot_runtime::contracts::{BotPendingAccessRequest, BotPendingHandoff};
+use aiden_bot_runtime::live_projection::{connectors_left_out_text, left_out_connectors};
 use aiden_bots::open_work::provenance::{entry_continues_turn, words_to_retry};
 use aiden_bots::plans::model::{BotPlanStatus, BotPlanView, PlanFileAccess};
 use aiden_bots::types::BotDefinition;
@@ -2214,7 +2215,10 @@ pub fn project_bot_transcript(entries: &[SjValue]) -> Vec<SjValue> {
                             }
                         }
                     }
-                    _ => {}
+                    _ => mapped.extend(left_out_connectors(kind, Some(data)).map(|left_out| {
+                        let text = connectors_left_out_text(&left_out);
+                        (serde_json::json!({ "id": id, "type": "connectors_left_out", "text": text }), current_turn)
+                    })),
                 }
             }
             continue;
@@ -2857,10 +2861,10 @@ fn project_single_session_entry(entry: &SjValue, submissions: &HashMap<String, S
                 obj.insert("retryText", retry.into());
             }
         }
-        "question_answer" => {
+        "question_answer" | "connectors_left_out" => {
             obj.insert("type", "message".into());
             obj.insert("id", wire_id.into());
-            obj.insert("role", "user".into());
+            obj.insert("role", if ty == "question_answer" { "user" } else { "assistant" }.into());
             obj.insert("text", bounded_text(sv_str(entry, "text").unwrap_or("")).into());
             with_created(&mut obj, created_at.as_ref());
         }
@@ -2981,10 +2985,14 @@ pub fn project_bot_session_entries_detailed(
     let mut output: Vec<Value> = Vec::new();
     let mut cards: HashMap<String, usize> = HashMap::new();
     let mut shared_images: HashMap<String, SjValue> = HashMap::new();
+    let mut left_out: Vec<usize> = Vec::new();
     for entry in &transcript {
         let ty = sv_str(entry, "type").unwrap_or("");
         let id = sv_str(entry, "id").unwrap_or("");
         let wire_id = wire_entry_id(id);
+        if ty == "connectors_left_out" {
+            left_out.push(output.len());
+        }
         if ty == "shared_image" {
             shared_images.insert(wire_id.clone(), entry.clone());
         }
@@ -2992,7 +3000,8 @@ pub fn project_bot_session_entries_detailed(
             if sv_str(entry, "notice") == Some("session_reset") {
                 output.push(json!({ "type": "notice", "id": wire_id, "notice": "session_reset" }));
             } else {
-                for index in (0..output.len()).rev() {
+                // What the Bot went without is no answer that was cut off.
+                for index in (0..output.len()).rev().filter(|index| !left_out.contains(index)) {
                     let item = &mut output[index];
                     let is_message = item.get("type").and_then(Value::as_str) == Some("message");
                     if is_message {

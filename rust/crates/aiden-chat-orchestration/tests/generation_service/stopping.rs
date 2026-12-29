@@ -29,7 +29,7 @@ impl ToolCatalog for SilentServer {
         Vec::new()
     }
 
-    fn mcp_turn(&self, chat_id: &str, turn: &TurnToolContext<'_>) -> McpTurnTools {
+    fn mcp_turn(&self, chat_id: &str, turn: &TurnToolContext<'_>) -> Result<McpTurnTools, String> {
         if chat_id == self.chat_id {
             self.connecting.send(()).ok();
             let wait = Duration::from_millis(5);
@@ -40,7 +40,7 @@ impl ToolCatalog for SilentServer {
                 std::thread::park_timeout(wait);
             }
         }
-        McpTurnTools::default()
+        Ok(McpTurnTools::default())
     }
 }
 
