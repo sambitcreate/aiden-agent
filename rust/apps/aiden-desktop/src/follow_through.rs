@@ -190,7 +190,9 @@ impl DesktopFollowThrough {
                 })
             },
             schedule,
-            log: Some(Arc::new(|message, error| eprintln!("aiden background jobs: {message} {error}"))),
+            log: Some(Arc::new(|message, error| {
+                eprintln!("aiden background jobs: {message} {}", aiden_shared::redaction::redact_diagnostic_text(error))
+            })),
         });
         let observed = Arc::new(Mutex::new(Observed::default()));
         {

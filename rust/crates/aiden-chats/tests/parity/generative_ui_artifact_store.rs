@@ -347,7 +347,7 @@ fn store_with_visual(
     store
 }
 
-/// ts: a visual's settled height is kept beside it and survives a restart
+/// rust-only: v0.74's `generative-ui-artifact-store.test.ts:265`, a visual's settled height is kept beside it and survives a restart
 #[test]
 fn a_visual_s_settled_height_is_kept_beside_it_and_survives_a_restart() {
     let dir = tempfile::tempdir().unwrap();
@@ -363,7 +363,7 @@ fn a_visual_s_settled_height_is_kept_beside_it_and_survives_a_restart() {
     assert_eq!(reopened.height_for("chat-1", "media-1"), Some(512));
 }
 
-/// ts: only a height the frame could measure, for a visual the chat holds, is kept
+/// rust-only: v0.74's `generative-ui-artifact-store.test.ts:295`, only a height the frame could measure, for a visual the chat holds, is kept
 #[test]
 fn only_a_height_the_frame_could_measure_for_a_visual_the_chat_holds_is_kept() {
     let dir = tempfile::tempdir().unwrap();
@@ -377,7 +377,7 @@ fn only_a_height_the_frame_could_measure_for_a_visual_the_chat_holds_is_kept() {
     assert_eq!(store.height_for("chat-2", "media-1"), None);
 }
 
-/// ts: heights from before this release, an unreadable file or a newer shape never block visuals
+/// rust-only: v0.74's `generative-ui-artifact-store.test.ts:307`, heights from before this release, an unreadable file or a newer shape never block visuals
 #[test]
 fn heights_from_before_this_release_an_unreadable_file_or_a_newer_shape_never_block_visuals() {
     let dir = tempfile::tempdir().unwrap();
@@ -404,7 +404,7 @@ fn heights_from_before_this_release_an_unreadable_file_or_a_newer_shape_never_bl
     assert_eq!(newer.height_for("chat-1", "media-2"), None);
 }
 
-/// ts: a visual whose height keeps changing rewrites the file at most once every 5 s
+/// rust-only: v0.74's `generative-ui-artifact-store.test.ts:341` and `:386`, a visual whose height keeps changing rewrites the file at most once every 5 s, and heights go with their chat and follow a copied visual
 #[test]
 fn a_visual_s_height_throttles_rewrites_to_five_seconds_and_follows_delete_and_copy() {
     let dir = tempfile::tempdir().unwrap();
@@ -429,4 +429,50 @@ fn a_visual_s_height_throttles_rewrites_to_five_seconds_and_follows_delete_and_c
     store.delete_chat("chat-1").unwrap();
     assert_eq!(store.height_for("chat-1", "media-1"), None);
     assert_eq!(store.height_for("chat-2", &copied[0].media_id), Some(320));
+}
+
+/// rust-only: v0.74's `generative-ui-artifact-store.test.ts:359`, a height written as its chat is deleted never outlives the chat
+#[test]
+fn a_height_written_as_its_chat_is_deleted_never_outlives_the_chat() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = store_with_visual(dir.path(), "chat-1", "media-1", None);
+    // The frame's unmount write races the delete; whichever runs first, none is left.
+    std::thread::scope(|scope| {
+        let write = scope.spawn(|| store.remember_height("chat-1", "media-1", 420).unwrap());
+        store.delete_chat("chat-1").unwrap();
+        write.join().unwrap();
+    });
+    assert_eq!(store.height_for("chat-1", "media-1"), None);
+
+    let again = StageHtmlInput {
+        chat_id: "chat-1",
+        generation_id: "gen-2",
+        model: None,
+        artifact: artifact("media-1", "Chart"),
+        html: HTML,
+    };
+    store.stage(again).unwrap();
+    store.delete_chat("chat-1").unwrap();
+    assert!(!store.remember_height("chat-1", "media-1", 420).unwrap(), "the visual is gone by the time the write runs");
+    assert_eq!(store.height_for("chat-1", "media-1"), None);
+    drop(store);
+    let reopened = make_store(dir.path(), None);
+    reopened.initialize().unwrap();
+    assert_eq!(reopened.height_for("chat-1", "media-1"), None);
+}
+
+/// rust-only: a chat's saved visuals count by the sizes in its replies (`displayedAssistantHtmlUsage`,
+/// `displayedAssistantUiCount`)
+#[test]
+fn saved_visuals_are_counted_by_the_sizes_in_the_chats_replies() {
+    use aiden_chats::chat_artifacts::{displayed_assistant_html_usage, displayed_assistant_ui_count};
+    use aiden_json::json;
+
+    let messages = [
+        json!({ "role": "user", "htmlArtifacts": [{ "size": 900 }], "uiVisuals": [{}] }),
+        json!({ "role": "assistant", "htmlArtifacts": [{ "size": 100 }, { "size": 1.5 }, { "size": 0 }, {}] }),
+        json!({ "role": "assistant", "htmlArtifacts": [{ "size": 20 }], "uiVisuals": [{}, {}] }),
+    ];
+    assert_eq!(displayed_assistant_html_usage(&messages), (120, 2));
+    assert_eq!(displayed_assistant_ui_count(&messages), 2);
 }

@@ -88,6 +88,7 @@ fn fact(id: &str, text: &str) -> MemoryFact {
         state: "active".to_owned(),
         supersedes_id: None,
         always_on: true,
+        archived_at: None,
     }
 }
 
@@ -539,4 +540,26 @@ fn extension_identity_matches_the_ts_extension() {
     let extension = create_memory_extension(store, scope("workspace-a"), None, None).unwrap();
     assert_eq!(extension.id, MEMORY_EXTENSION_ID);
     assert!(extension.volatile_system_prompt.as_deref().is_some_and(|prompt| prompt.contains("[memory:fact-a]")));
+}
+
+/// rust-only: v0.75.0 "approvedMemoryFactLines excludes archived facts until recall restores them"
+#[test]
+fn approved_memory_fact_lines_excludes_archived_facts_until_recall_restores_them() {
+    let (root, store) = fixture();
+    let scope = scope("workspace-a");
+    put(&store, "active-fact", &scope, "Active workspace rule.", false);
+    put(&store, "archived-fact", &scope, "Archived workspace rule about prismbeacon.", false);
+    let db = rusqlite::Connection::open(root.path().join(aiden_memory::MEMORY_DATABASE_FILENAME)).unwrap();
+    db.execute("UPDATE memory_facts SET archived_at = 500 WHERE id = 'archived-fact'", []).unwrap();
+    drop(db);
+
+    let extension = create_memory_extension(store, scope, None, None).unwrap();
+    let lines = || (extension.approved_facts_reader)().join("\n");
+    assert!(lines().contains("active-fact"));
+    assert!(!lines().contains("archived-fact"));
+
+    let recall = tool(&extension.tools, RECALL_MEMORY_TOOL_NAME);
+    let recalled = run(recall.as_ref(), json!({ "query": "prismbeacon" }), CancelSignal::new()).unwrap();
+    assert!(result_text(&recalled).contains("[memory:archived-fact]"));
+    assert!(lines().contains("archived-fact"));
 }

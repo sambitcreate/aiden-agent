@@ -3,8 +3,8 @@
 //!
 //! The endpoints are fixed in the app ([`CodexOAuthEndpoints::default`]); tests point the two
 //! that are requested at a loopback server. The pages a person is sent to are always OpenAI's.
-//! Messages here may quote the token server: [`crate::auth_flow`] and [`crate::codex_provider`]
-//! classify them and show sentences of their own.
+//! Messages about a device code may quote the server, those about tokens never do: [`crate::auth_flow`]
+//! and [`crate::codex_provider`] classify them and show sentences of their own.
 
 use std::sync::Arc;
 
@@ -18,8 +18,8 @@ use crate::http::{FetchResponse, HttpFetch, UreqFetch};
 use crate::oauth::callback::{Arrived, CallbackOptions, CallbackWait};
 use crate::oauth::device_code::{DevicePolling, Poll, poll_device_code};
 use crate::oauth::shared::{
-    Pause, REFRESH_LIMIT, base64_url, callback_host, filled, form_request, json_request, ok, parse_authorization_input,
-    pause, random_bytes, read_json, send, within,
+    Pause, REFRESH_LIMIT, base64_url, callback_host, error_code, filled, form_request, json_or_null, json_request, ok,
+    parse_authorization_input, pause, random_bytes, read_json, send, within,
 };
 use crate::pi_remote_catalog::{CancelToken, Credential, OAuthAuth, PiError};
 
@@ -295,13 +295,12 @@ impl CodexOAuth {
         self.read_token(&response, "exchange").and_then(|token| credential_from(&token)).map_err(AuthFailure::new)
     }
 
+    /// Pi copies the whole answer into these errors (`dist/auth/oauth/openai-codex.js`). It can hold the new tokens,
+    /// so here they name the status and a known error code.
     fn read_token(&self, response: &FetchResponse, operation: &str) -> Result<Token, String> {
         if !ok(response) {
-            let text = String::from_utf8_lossy(&response.body);
-            let reason = ureq::http::StatusCode::from_u16(response.status).ok();
-            let reason = reason.and_then(|status| status.canonical_reason()).unwrap_or_default();
-            let text = if text.is_empty() { reason } else { &text };
-            return Err(format!("OpenAI Codex token {operation} failed ({}): {text}", response.status));
+            let code = error_code(&json_or_null(response));
+            return Err(format!("OpenAI Codex token {operation} failed ({}){code}", response.status));
         }
         let json = read_json(response)?;
         let expires_in = json.get("expires_in").and_then(Value::as_f64);
@@ -309,9 +308,7 @@ impl CodexOAuth {
             (Some(access), Some(refresh), Some(expires_in)) => {
                 Ok(Token { access, refresh, expires: (self.now_ms)() as f64 + expires_in * 1_000.0 })
             }
-            _ => {
-                Err(format!("OpenAI Codex token {operation} response missing fields: {}", aiden_json::to_string(&json)))
-            }
+            _ => Err(format!("OpenAI Codex token {operation} response missing fields")),
         }
     }
 }

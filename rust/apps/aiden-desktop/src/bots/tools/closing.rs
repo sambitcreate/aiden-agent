@@ -6,6 +6,8 @@ impl DesktopBotServices {
     /// Stops the background timers and lets go of the runtime they ran on.
     pub fn detach(&self) {
         self.watchdog_slot.clear();
+        // The connectors' apps hold the chats and the Bots.
+        self.mcp_apps.clear();
         self.timers.clear();
         self.learning.detach();
         // A run the quit cut short still watches the live view, which keeps these services.

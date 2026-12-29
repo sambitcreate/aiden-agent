@@ -34,6 +34,7 @@ use cef::{ImplRequestContextHandler, RequestContextHandler, WrapRequestContextHa
 use cef::{ImplResponse, Response, UrlrequestStatus};
 use serde_json::{Value, json};
 
+use crate::page_reach::PageReach;
 use crate::protocol::{DownloadInfo, SidecarEvent};
 
 /// `X-Aiden-Preview-Authorization` (`BROWSER_PREVIEW_AUTH_HEADER` in files.ts).
@@ -900,7 +901,7 @@ wrap_load_handler! {
 
 wrap_resource_request_handler! {
     pub struct TabResourceRequestHandler {
-        offline_only: bool,
+        reach: PageReach,
         workspace_id: String,
         grants: PreviewGrants,
         meta: Arc<Mutex<TabMeta>>,
@@ -981,11 +982,8 @@ wrap_resource_request_handler! {
                     return ReturnValue::CANCEL;
                 }
             }
-            if self.offline_only {
-                let allowed = lower.starts_with("data:")
-                    || lower.starts_with("about:")
-                    || lower.starts_with("blob:");
-                return if allowed { ReturnValue::CONTINUE } else { ReturnValue::CANCEL };
+            if self.reach.offline_only {
+                return if self.reach.may_load(url.trim()) { ReturnValue::CONTINUE } else { ReturnValue::CANCEL };
             }
             // Never allow direct `file://` access from web pages.
             if lower.starts_with("file:") {
@@ -1004,7 +1002,7 @@ wrap_resource_request_handler! {
 wrap_request_handler! {
     pub struct TabRequestHandler {
         tab_id: String,
-        offline_only: bool,
+        reach: PageReach,
         meta: Arc<Mutex<TabMeta>>,
         sink: EventSink,
         workspace_id: String,
@@ -1027,7 +1025,7 @@ wrap_request_handler! {
                 && frame.as_deref().is_some_and(|f| f.is_main() == 1)
                 && request.as_deref().is_some_and(|r| r.resource_type() == cef::ResourceType::MAIN_FRAME);
             Some(TabResourceRequestHandler::new(
-                self.offline_only,
+                self.reach.clone(),
                 self.workspace_id.clone(),
                 Arc::clone(&self.grants),
                 Arc::clone(&self.meta),
@@ -1052,7 +1050,7 @@ wrap_request_handler! {
             // (`will-navigate`/`will-frame-navigate` in visual-snapshot-main.ts): only its own
             // data: host and the srcdoc guest load. Cancelling here keeps the current document,
             // as Electron's preventDefault does.
-            let mut cancel = self.offline_only && !(lower.starts_with("data:") || lower.starts_with("about:"));
+            let mut cancel = self.reach.offline_only && !(lower.starts_with("data:") || lower.starts_with("about:"));
             if !cancel && frame.as_deref().is_some_and(|f| f.is_main() == 1) {
                 let mut m = self.meta.lock().unwrap_or_else(|e| e.into_inner());
                 // NOTE O-browser14: a start this engine did not ask for is the page's own
@@ -1063,7 +1061,7 @@ wrap_request_handler! {
                     !expected
                 };
                 // `will-navigate` / `will-redirect`: `browserUrl(url)` or `preventDefault()`.
-                if !self.offline_only && (renderer || is_redirect != 0) && !will_navigate_allowed(&url) {
+                if !self.reach.offline_only && (renderer || is_redirect != 0) && !will_navigate_allowed(&url) {
                     cancel = true;
                 } else {
                     // `did-start-navigation` on the main frame: a pending browser approval for this

@@ -34,6 +34,7 @@ use aiden_goals::{
 use aiden_json::{JsString, Object, Value};
 use aiden_limits::spending_core::SpendingOwner;
 use aiden_pi_ai::AssistantMessage;
+use aiden_shared::provider_failure::provider_error_log_label;
 use async_trait::async_trait;
 use tokio::sync::oneshot;
 use tokio_util::sync::CancellationToken;
@@ -430,7 +431,8 @@ impl GoalLoopDeps for LoopDeps {
     }
 
     fn log(&self, message: &str, error: Option<&str>) {
-        eprintln!("aiden goal: {message}{}", error.map(|e| format!(" ({e})")).unwrap_or_default());
+        let error = error.map(|error| format!(" ({})", provider_error_log_label(error)));
+        eprintln!("aiden goal: {message}{}", error.unwrap_or_default());
     }
 }
 
@@ -795,7 +797,7 @@ impl GoalRoundStarterDeps for StarterDeps {
     }
 
     fn log(&self, message: &str, error: &str) {
-        eprintln!("aiden goal: {message} ({error})");
+        eprintln!("aiden goal: {message} ({})", provider_error_log_label(error));
     }
 }
 

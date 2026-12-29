@@ -1097,7 +1097,7 @@ impl ComputerUseAccessGateDependencies for DesktopAccessGateDeps {
 
     /// `logger.warn("pi", message, error)`.
     fn warn(&self, message: &str, error: &str) {
-        eprintln!("[pi] {message} {error}");
+        eprintln!("[pi] {message} {}", aiden_shared::redaction::redact_diagnostic_text(error));
     }
 }
 

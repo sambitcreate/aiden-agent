@@ -79,9 +79,7 @@ impl DesktopBotToolSources {
                 Ok(metadata
                     .iter()
                     .filter_map(|tool| {
-                        tool.descriptor
-                            .as_ref()
-                            .map(|descriptor| (tool.name.clone(), mcp_tool_descriptor_remote(descriptor)))
+                        tool.descriptor.as_ref().map(|descriptor| (tool.name.clone(), descriptor.clone().into()))
                     })
                     .collect())
             }),

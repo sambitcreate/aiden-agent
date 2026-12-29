@@ -395,7 +395,7 @@ impl Harness {
     }
 
     fn fail(&self) {
-        *self.output.lock().unwrap() = Err("status.example.com answered 503.".to_owned());
+        *self.output.lock().unwrap() = Err("status.example.com answered 503. token=zq7Wm-invented-41xK".to_owned());
     }
 
     async fn routine(&self) -> BotEventRoutine {
@@ -614,7 +614,7 @@ async fn a_failed_check_is_never_a_change_and_three_in_a_row_turn_the_watch_off(
     let state = h.watch().await;
     assert_eq!(state.failures, 2);
     assert_eq!(state.hash, baseline);
-    assert_eq!(state.last_error.as_deref(), Some("status.example.com answered 503."));
+    assert_eq!(state.last_error.as_deref(), Some("status.example.com answered 503. token=[redacted]"));
     assert!(h.routine().await.enabled);
     // The source is back with the baseline's output: not a change.
     h.set("status: green");
@@ -622,7 +622,7 @@ async fn a_failed_check_is_never_a_change_and_three_in_a_row_turn_the_watch_off(
     assert_eq!(h.watch().await.failures, 0, "a success resets the count");
     assert_eq!(h.last_result().await, "no_change");
     let recovered: Issue = ("recovered", routine.id.clone(), None);
-    let paused: Issue = ("paused", routine.id.clone(), Some("status.example.com answered 503.".to_owned()));
+    let paused: Issue = ("paused", routine.id.clone(), Some(state.last_error.unwrap()));
     let issues = || std::mem::take(&mut *h.issues.lock().unwrap());
     assert_eq!(issues(), std::slice::from_ref(&recovered));
 

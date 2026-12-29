@@ -455,6 +455,51 @@ fn a_relaunched_app_shows_kept_tools_before_the_connector_is_up_and_a_chat_can_c
     assert_eq!(started(&starts), 2, "the launch connection serves the call");
 }
 
+/// A connector whose tools were never listed and that takes long to start holds up neither the window
+/// nor Settings, and its command is started once.
+/// rust-only: main reads what the Bots are allowed without blocking its window
+#[test]
+fn a_connector_that_is_slow_to_start_holds_up_neither_the_launch_nor_settings() {
+    let mut app = AppHarness::launch(Options::default().with_workspace("Aiden E2E workspace"));
+    app.finish_lm_studio_onboarding();
+    let starts = app.paths().user_data.join("fixture-starts.txt");
+    let gate = app.paths().user_data.join("fixture-gate.txt");
+    let started = |path: &Path| std::fs::read_to_string(path).map_or(0, |text| text.lines().count());
+    let server = McpServer {
+        id: "mcp-slow".to_owned(),
+        name: "Fixture".to_owned(),
+        transport: McpTransport::Stdio,
+        command: Some("/bin/sh".to_owned()),
+        args: vec![
+            "-c".to_owned(),
+            r#"echo start >> "$1"; while [ ! -e "$3" ]; do sleep 0.05; done; exec "$2""#.to_owned(),
+            "sh".to_owned(),
+            starts.to_string_lossy().into_owned(),
+            fixture_bin().to_string_lossy().into_owned(),
+            gate.to_string_lossy().into_owned(),
+        ],
+        enabled: true,
+        exposure: aiden_mcp::exposure::McpExposure::Direct,
+        ..McpServer::default()
+    };
+    let approvals_path = app.paths().user_data.join("mcp-stdio-approvals.json");
+    let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("rt");
+    rt.block_on(async {
+        McpStdioApprovalStore::new(move || approvals_path.clone()).approve(&server).await.expect("approve");
+    });
+    save_servers(&app, std::slice::from_ref(&server));
+
+    let before = started(&starts);
+    let mut app = app.relaunch();
+    app.click_button("Settings");
+    let page = aiden_feature_settings::shell::nav_key(aiden_settings_core::SettingsPageId::Approvals);
+    app.wait_until("Settings nav", |a| a.h.by_key(&page).is_some());
+    std::fs::write(&gate, "open").expect("open the gate");
+    app.wait_until("the connection", |a| a.state().services.mcp.has_existing_connector("mcp-slow"));
+    // A window that waits gives the connector up after 10 s, and its command is started again.
+    assert_eq!(started(&starts), before + 1, "one start serves the launch and what the Bots are allowed");
+}
+
 /// `mcpManager.closeAll({ final: true })` in the quit path: whatever still holds the connector
 /// manager after a quit has no connection, no tools and no way to start the command again.
 /// rust-only: main covers this in the manager, not through the app

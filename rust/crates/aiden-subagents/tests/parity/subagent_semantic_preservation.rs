@@ -2,10 +2,12 @@
 
 use std::sync::Arc;
 
+use aiden_shared::redaction::{clear_secret_group, register_secret_values};
 use aiden_subagents::contracts::{ParseSubagentToolRequestOptions, parse_subagent_tool_request};
 use aiden_subagents::event_projector::{
     RegisterSubagentRunInput, SubagentEventProjector, SubagentEventProjectorOptions,
 };
+use aiden_subagents::forked_context::redact_private_fork_text;
 use aiden_subagents::safe_text::{
     sanitize_subagent_snapshot_text, sanitize_subagent_snapshot_text_with_facts, sanitize_subagent_text,
     sanitize_subagent_work_text,
@@ -752,4 +754,43 @@ fn prose_and_config_that_only_mention_a_short_secret_name_survive_the_helper_fil
     ] {
         assert_eq!(sanitize_subagent_work_text(value), value);
     }
+}
+
+// rust-only: a backslash before text that is not an escape, in the middle of a character or not.
+#[test]
+fn text_after_a_backslash_that_is_no_escape_is_kept() {
+    for text in ["regex \\u文件 test", "LaTeX \\x→y", "see D:\\user数据 folder", "\\u12é", "\\x+1 \\u+123"] {
+        for shown in
+            [sanitize_subagent_text(text), redact_private_fork_text(text), sanitize_subagent_snapshot_text(text)]
+        {
+            assert!(!shown.is_empty(), "{text}");
+        }
+        assert_eq!(sanitize_subagent_text(text), text);
+    }
+}
+
+// rust-only: main's `sanitizeSubagentText` normalizes first; a full-width colon or an invisible
+// character hides nothing.
+#[test]
+fn a_secret_behind_compatibility_or_invisible_characters_is_masked() {
+    let secret = "q7Zp0xW3vN8mT2";
+    register_secret_values("subagent-invisible-test", ["k4Rt9yB6cL1sH5"]);
+    for text in [
+        format!("Password：{secret}"),
+        format!("我的 API key：{secret} 请用它"),
+        format!("OPENAI_API_KEY＝{secret}"),
+        format!("pass\u{200b}word: {secret}"),
+        format!("botToken: '{secret}'"),
+        format!("DB_PASS={secret}"),
+        "echo k4Rt9y\u{200b}B6cL1sH5".to_owned(),
+        "echo k4Rt9yB6cL1sH5".to_owned(),
+    ] {
+        let fork = redact_private_fork_text(&text);
+        assert!(!fork.contains(secret) && !fork.contains("k4Rt9y"), "{text}: {fork}");
+        if text.contains(secret) {
+            let shown = sanitize_subagent_text(&text);
+            assert!(!shown.contains(secret), "{text}: {shown}");
+        }
+    }
+    clear_secret_group("subagent-invisible-test");
 }

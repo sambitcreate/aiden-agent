@@ -19,7 +19,7 @@ use aiden_genui_core::html::{GenerativeUiWrapOptions, inline_generative_ui_host_
 use aiden_genui_core::snapshot_core::{
     CancelSignal, CapturedImage, CapturedPreviewImage, SnapshotAttachment, SnapshotVisual, VISUAL_PREVIEW_DEADLINE_MS,
     VISUAL_PREVIEW_TIMEOUT_MS, VISUAL_SNAPSHOT_TIMEOUT_MS, VisualCaptureContext, VisualSnapshotJob,
-    VisualSnapshotQueue, snapshot_attachment,
+    VisualSnapshotQueue, snapshot_attachment, visual_snapshot_images,
 };
 use aiden_json::{Value, json};
 
@@ -129,6 +129,15 @@ fn encode_rgba(width: u32, height: u32, rgba: Vec<u8>) -> Option<CapturedImage> 
     Some(CapturedImage { bytes: jpeg, mime_type: "image/jpeg" })
 }
 
+/// A captured page as it is, or as JPEG when its PNG is too large to store or send.
+fn bounded_png(png: Vec<u8>) -> Option<CapturedImage> {
+    if png.len() <= MAX_PNG_BYTES {
+        return Some(CapturedImage { bytes: png, mime_type: "image/png" });
+    }
+    let (width, height, rgba) = decode_bounded_rgba(&png, aiden_ui::image_budget::ACTIVE_PIXEL_BUDGET_BYTES)?;
+    encode_rgba(width, height, rgba)
+}
+
 fn capture_html(
     visual_id: &str,
     title: &str,
@@ -163,7 +172,7 @@ fn capture_html(
     if signal.is_aborted() {
         return None;
     }
-    Some(CapturedImage { bytes: captured.png, mime_type: "image/png" })
+    bounded_png(captured.png)
 }
 
 /// Draws one queued visual; `None` stores nothing for it.
@@ -218,11 +227,11 @@ fn capture_html_preview(
         return Ok(None);
     }
     let content_height = captured.height.saturating_sub(CANVAS_PADDING.saturating_mul(2));
-    Ok(Some(CapturedPreviewImage {
-        bytes: captured.png,
-        mime_type: "image/png",
+    Ok(bounded_png(captured.png).map(|image| CapturedPreviewImage {
+        bytes: image.bytes,
+        mime_type: image.mime_type,
         height: (content_height > 0).then_some(content_height),
-        errors: Vec::new(),
+        errors: captured.errors,
     }))
 }
 
@@ -314,12 +323,18 @@ pub fn inline_visuals_mode(
         })
 }
 
-/// Build the async `preview_visual` capture callback backed by `queue` for `chat_id`.
+/// Build the async `preview_visual` capture callback backed by `queue` for `chat_id`
+/// (`capturePreview`). `images` are the ones the reply has shown so far, which a native visual may
+/// draw (`visualSnapshotImages(visual.visual, responseImages())`).
 pub fn preview_capture_fn(
     queue: Arc<VisualSnapshotQueue>,
     chat_id: String,
+    images: impl Fn() -> Vec<SnapshotAttachment> + Send + Sync + 'static,
 ) -> aiden_extensions::preview_visual::PreviewCaptureFn {
-    Arc::new(move |visual, cancel| {
+    Arc::new(move |mut visual, cancel| {
+        if let SnapshotVisual::Ui { visual, attachments, .. } = &mut visual {
+            *attachments = visual_snapshot_images(visual, Some(&images()));
+        }
         let queue = Arc::clone(&queue);
         let chat_id = chat_id.clone();
         Box::pin(async move {

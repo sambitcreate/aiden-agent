@@ -23,7 +23,7 @@ use super::inventory::blocking_here;
 use super::old_folder::remove_file;
 
 fn report(error: &str) {
-    eprintln!("aiden: Bot messages: {error}");
+    eprintln!("aiden: Bot messages: {}", aiden_shared::redaction::redact_diagnostic_text(error));
 }
 
 fn unavailable(message: impl Into<String>) -> BotMessagePostResult {

@@ -16,11 +16,11 @@ use aiden_compaction::vcc::{
     LocalCompileInput, LocalCompiler, RecallInput, RecallTool, VccFailureCode, compile, local_compiler, recall,
 };
 use aiden_compaction::{CompactionSettings, Coordinator, CoordinatorOptions, PiCompactionSessionStore, ProviderRetry};
-use aiden_design_core::credential_redaction::sanitize_credential_text as sanitize;
 use aiden_generation_core::compaction::CompactionEngine;
 use aiden_json::{Object, Value, json};
 use aiden_pi_ai::faux::faux_model;
 use aiden_pi_ai::{Content, ImageContent, MessageContent, Model, StopReason, ThinkingContent, UserMessage};
+use aiden_shared::credential_text::sanitize_credential_text as sanitize;
 use pretty_assertions::assert_eq;
 
 const SETTINGS: CompactionSettings =

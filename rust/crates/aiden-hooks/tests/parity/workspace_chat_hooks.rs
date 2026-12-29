@@ -708,7 +708,11 @@ async fn session_start_sources_and_session_end_once() {
         |_, _| {
             Some(HookOutcome {
                 ran_hooks: vec!["cleanup".to_owned()],
-                system_messages: Some(vec!["Removed the scratch branch.".to_owned()]),
+                // rust-only: the second line, which main logs as it is (.orch/ELECTRON-DEFECTS.md).
+                system_messages: Some(vec![
+                    "Removed the scratch branch.".to_owned(),
+                    "POST failed, Authorization: Bearer zq7Wm-invented-41xK".to_owned(),
+                ]),
                 ..HookOutcome::default()
             })
         },
@@ -731,7 +735,9 @@ async fn session_start_sources_and_session_end_once() {
     assert_eq!(c[0].event, HookEvent::SessionEnd);
     assert_eq!(c[0].payload.session_id, "life");
     assert_eq!(c[0].payload.cwd, "/work/app");
-    assert_eq!(*shown.lock().expect("lock"), vec![vec!["Hook cleanup: Removed the scratch branch.".to_owned()]]);
+    let shown = shown.lock().expect("lock").concat().join("\n");
+    assert!(shown.starts_with("Hook cleanup: Removed the scratch branch."), "{shown}");
+    assert!(shown.contains("POST failed, Authorization: Bearer [redacted]"), "{shown}");
     reset_workspace_chat_sessions_for_tests();
 }
 

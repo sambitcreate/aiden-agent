@@ -446,6 +446,7 @@ impl App {
             let from = if remote { self.composer_owner.clone() } else { sent.chat_id.clone() };
             self.detached_sends.insert(from, sent);
         }
+        self.composer.part_dictation_draft();
         // A message that was only being looked at is nobody's draft, in this chat or the next.
         aiden_feature_composer::close_history_for_external_update(self);
         let edit = std::mem::take(&mut self.composer.edit);
@@ -476,13 +477,15 @@ impl App {
     pub(crate) fn settle_detached_send(&mut self, chat_id: &str, refused: bool) {
         let Some(sent) = self.detached_sends.remove(chat_id) else { return };
         if refused {
-            self.return_to_draft(chat_id, &sent.submitted_text);
+            self.return_to_draft(chat_id, &sent.submitted_text, sent.was_command);
         }
     }
 
     /// Puts words that were sent and refused back in `chat_id`'s composer, above anything typed
-    /// there since, or in that chat's draft while another chat is open (`failedSendDraft`).
-    pub(crate) fn return_to_draft(&mut self, chat_id: &str, sent: &str) {
+    /// there since, or in that chat's draft while another chat is open (`failedSendDraft`). They are
+    /// still the person's only when they ran as a command (`was_command`), and nobody else's text
+    /// stands there now.
+    pub(crate) fn return_to_draft(&mut self, chat_id: &str, sent: &str, was_command: bool) {
         let edit = if self.composer_owner == chat_id {
             aiden_feature_composer::close_history_for_external_update(self);
             &mut self.composer.edit
@@ -490,10 +493,14 @@ impl App {
             &mut self.composer_drafts.entry(chat_id.to_owned()).or_default().0
         };
         let focused = edit.focused;
+        let typed = was_command && self.composer.typed.is_typed(edit);
         let text = aiden_slash::core::failed_send_draft(sent, &edit.text);
         *edit = rune::TextEdit::new(&text);
         edit.set_caret(text.len());
         edit.focused = focused;
+        if typed {
+            self.composer.typed.keep(edit);
+        }
     }
 
     /// `restoreUndeliveredGuidance(chatId, guidance)`: guidance the reply ended without reading

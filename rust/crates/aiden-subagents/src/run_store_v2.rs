@@ -45,6 +45,7 @@ use crate::run_store_io::{
     SubagentRunStoreStatResult, SubagentRunStoreStorage, is_subagent_run_store_generation,
 };
 use crate::safe_text::{is_safe_subagent_identifier, sanitize_subagent_text};
+use crate::stored_text::{filter_saved_database, saved_background_run, saved_run_and_manifest};
 use crate::wire::{
     SubagentAcceptanceStatus, SubagentContextModeV2, SubagentEffectActivityV1, SubagentExecutionModeV2,
     SubagentRunSnapshot, SubagentRunSnapshotV1, SubagentRunSnapshotV2, SubagentRunState, SubagentRunStateV2,
@@ -875,6 +876,12 @@ pub fn validate_mutable_subagent_run_database_v2(db: &MutableSubagentRunDatabase
 
 /// Parses and validates a V2 database from a `serde_json::Value`.
 pub fn parse_mutable_subagent_run_database_v2(value: &serde_json::Value) -> Option<MutableSubagentRunDatabaseV2> {
+    let parsed = parse_v2_records(value)?;
+    validate_mutable_subagent_run_database_v2(&parsed)?;
+    Some(parsed)
+}
+
+fn parse_v2_records(value: &serde_json::Value) -> Option<MutableSubagentRunDatabaseV2> {
     // TS `value.approvals.map(parseDurableSubagentApprovalV2)` / `value.effects.map(parseDurableSubagentEffectV2)`:
     // every persisted record must pass the strict record parser (exact keys, safe ids, digests).
     let records_parse = |key: &str, parse: fn(&serde_json::Value) -> bool| {
@@ -885,9 +892,7 @@ pub fn parse_mutable_subagent_run_database_v2(value: &serde_json::Value) -> Opti
     {
         return None;
     }
-    let parsed: MutableSubagentRunDatabaseV2 = serde_json::from_value(value.clone()).ok()?;
-    validate_mutable_subagent_run_database_v2(&parsed)?;
-    Some(parsed)
+    serde_json::from_value(value.clone()).ok()
 }
 
 /// Alias matching `parseSubagentRunDatabaseV2`.
@@ -896,18 +901,14 @@ pub fn parse_subagent_run_database_v2(value: &serde_json::Value) -> Option<Mutab
 }
 
 fn parse_durable_v2_bytes(bytes: &[u8]) -> Result<MutableSubagentRunDatabaseV2, SubagentRunStoreError> {
-    let raw = std::str::from_utf8(bytes).map_err(|_| {
-        SubagentRunStoreError("Subagent V2 storage contains unreadable evidence and was preserved.".to_owned())
-    })?;
-    if raw.len() > MAX_SUBAGENT_RUN_STORE_BYTES || assert_unique_json_object_keys(raw).is_err() {
-        return Err(SubagentRunStoreError(
-            "Subagent V2 storage contains unreadable evidence and was preserved.".to_owned(),
-        ));
-    }
-    let val: serde_json::Value = serde_json::from_str(raw).map_err(|_| {
-        SubagentRunStoreError("Subagent V2 storage contains unreadable evidence and was preserved.".to_owned())
-    })?;
-    parse_mutable_subagent_run_database_v2(&val).ok_or_else(|| {
+    let parse = || {
+        let raw = std::str::from_utf8(bytes).ok().filter(|raw| raw.len() <= MAX_SUBAGENT_RUN_STORE_BYTES)?;
+        assert_unique_json_object_keys(raw).ok()?;
+        let mut saved = serde_json::from_str(raw).ok()?;
+        filter_saved_database(&mut saved);
+        parse_mutable_subagent_run_database_v2(&saved)
+    };
+    parse().ok_or_else(|| {
         SubagentRunStoreError("Subagent V2 storage contains unreadable evidence and was preserved.".to_owned())
     })
 }
@@ -1763,6 +1764,8 @@ impl SubagentRunStoreV2 {
         if validate_subagent_run_snapshot_v2(&snapshot).is_none() || !manifest_matches_snapshot(&manifest, &snapshot) {
             return Err(SubagentRunStoreError("Invalid subagent V2 run and manifest.".to_owned()));
         }
+        let (snap_clone, man_clone) = saved_run_and_manifest(&snapshot, &manifest)
+            .ok_or_else(|| SubagentRunStoreError("Invalid subagent V2 run and manifest.".to_owned()))?;
         let mut guard = self.inner.lock().await;
         Self::require_initialized(&guard)?;
         if guard.deleted_chats.contains(&snapshot.chat_id) {
@@ -1771,8 +1774,6 @@ impl SubagentRunStoreV2 {
         let reservations_count = guard.run_reservations.len();
         let has_res = guard.run_reservations.contains(&snapshot.run_id);
         let max_runs = self.max_runs;
-        let snap_clone = snapshot.clone();
-        let man_clone = manifest.clone();
         let mut pending_deleted = false;
         let res = self
             .mutate_inner(&mut guard, |cached| {
@@ -1952,6 +1953,8 @@ impl SubagentRunStoreV2 {
         if validate_background_subagent_run_v2(&run).is_none() || expected_revision == Some(0) {
             return Err(SubagentRunStoreError("Invalid private background lifecycle record.".to_owned()));
         }
+        let run = saved_background_run(&run)
+            .ok_or_else(|| SubagentRunStoreError("Invalid private background lifecycle record.".to_owned()))?;
         let mut guard = self.inner.lock().await;
         Self::require_initialized(&guard)?;
         if guard.deleted_chats.contains(&run.snapshot.chat_id) {

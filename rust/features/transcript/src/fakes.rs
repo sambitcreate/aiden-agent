@@ -127,6 +127,12 @@ pub struct FakeHost {
     pub guest_frames: std::cell::RefCell<Vec<crate::html_frame::HtmlGuestFrame>>,
     /// Follow-ups confirmed on HTML visuals `(text, media_id)` (`onGuestPrompt`).
     pub html_visual_prompts: Vec<(String, String)>,
+    /// What connector app frames asked their host for `(chat_id, request)`.
+    pub mcp_app_requests: Vec<(String, crate::mcp_app_frame::McpAppRequest)>,
+    /// The chats whose connector apps show, when not the transcript's own.
+    pub mcp_app_chats: Option<Vec<crate::mcp_app_frame::McpAppChat>>,
+    /// What connector apps are told about this computer.
+    pub mcp_app_environment: crate::mcp_app_frame::McpAppEnvironment,
     /// Draws a step's recording card by `(key, recording)`, as a host with the browser feature does.
     pub recording_view: Option<RecordingView>,
     /// What a command's panel opens with, by `(stream, call)` (absent: unavailable).
@@ -264,6 +270,9 @@ impl TranscriptActions for FakeHost {
     fn post_to_html_guest(&mut self, media_id: &str, message: serde_json::Value) {
         self.guest_messages.push((media_id.to_owned(), message));
     }
+    fn mcp_app_request(&mut self, chat_id: &str, request: crate::mcp_app_frame::McpAppRequest) {
+        self.mcp_app_requests.push((chat_id.to_owned(), request));
+    }
     fn send_html_visual_prompt(&mut self, text: &str, media_id: &str, _tx: &mut Tx) {
         self.html_visual_prompts.push((text.to_owned(), media_id.to_owned()));
     }
@@ -346,6 +355,18 @@ impl TranscriptClock for FakeHost {
 }
 
 impl TranscriptHost for FakeHost {
+    fn mcp_app_chats(&self) -> Vec<crate::mcp_app_frame::McpAppChat> {
+        let own = || crate::mcp_app_frame::McpAppChat {
+            chat_id: self.snapshot.chat_id.clone(),
+            accepts_messages: true,
+            follow_up_busy: self.snapshot.visual_follow_up_busy,
+            calls: None,
+        };
+        self.mcp_app_chats.clone().unwrap_or_else(|| vec![own()])
+    }
+    fn mcp_app_environment(&self) -> crate::mcp_app_frame::McpAppEnvironment {
+        self.mcp_app_environment.clone()
+    }
     fn transcript_ui(&self) -> &TranscriptUi {
         &self.ui
     }

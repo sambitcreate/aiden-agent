@@ -14,8 +14,8 @@ use aiden_ui::{Pal, Type};
 use rune::{Cx, El, Tx, row, text};
 
 use crate::{
-    ApprovalMode, ComposerApprovalsPatch, ComposerHost, ComposerSlot, ComposerSnapshot, ComposerState, SendMode,
-    SubmittedDraft, WorkspaceApprovals, WorkspaceCloneOutcome, WorkspaceClonePreview, WorkspaceCloneRequest,
+    ApprovalMode, ComposerApprovalsPatch, ComposerHost, ComposerSlot, ComposerSnapshot, ComposerState, SendCommand,
+    SendMode, SubmittedDraft, WorkspaceApprovals, WorkspaceCloneOutcome, WorkspaceClonePreview, WorkspaceCloneRequest,
     WorkspaceEntry, WorkspacePathInspection,
 };
 
@@ -189,8 +189,8 @@ pub struct FakeComposerHost {
     /// Recorded `(chat_id, command)` `/until` goals.
     pub until_goals: Vec<(String, String)>,
     /// Visualize flag for each send (parallel to `sent`).
-    pub sent_visualize: Vec<bool>,
-    /// Target `chat_id` recorded alongside every send (`send`, `send_deferred`, `send_with_options`, `send_to_chat`).
+    pub sent_commands: Vec<SendCommand>,
+    /// Target `chat_id` recorded alongside every send (`send`, `send_deferred`, `send_with_command`, `send_to_chat`).
     pub sent_chats: Vec<(String, SubmittedDraft, SendMode)>,
     /// The mic (`None` hides it, like a host without voice input; the desktop always shows it).
     pub voice: Option<crate::ComposerVoiceInput>,
@@ -323,7 +323,7 @@ impl Default for FakeComposerHost {
             supports_argument_slash_commands: false,
             has_folder_access: true,
             until_goals: Vec::new(),
-            sent_visualize: Vec::new(),
+            sent_commands: Vec::new(),
             sent_chats: Vec::new(),
             voice: None,
             surfaces: None,
@@ -802,10 +802,13 @@ impl ComposerHost for FakeComposerHost {
         self.until_goals.push((chat_id.to_owned(), command.to_owned()));
         Ok(())
     }
-    fn send_with_options(&mut self, draft: SubmittedDraft, mode: SendMode, visualize: bool) -> Result<(), String> {
+    fn send_with_command(&mut self, draft: SubmittedDraft, mode: SendMode, command: SendCommand) -> Result<(), String> {
+        if let Some(reason) = self.fail_next_send.take() {
+            return Err(reason);
+        }
         self.sent_chats.push((self.snap.chat_id.clone(), draft.clone(), mode));
         self.sent.push((draft, mode));
-        self.sent_visualize.push(visualize);
+        self.sent_commands.push(command);
         Ok(())
     }
     fn send_to_chat(
@@ -813,11 +816,11 @@ impl ComposerHost for FakeComposerHost {
         chat_id: &str,
         draft: SubmittedDraft,
         mode: SendMode,
-        visualize: bool,
+        command: Option<SendCommand>,
     ) -> Result<(), String> {
         if chat_id == self.snap.chat_id {
-            if visualize {
-                return self.send_with_options(draft, mode, true);
+            if let Some(command) = command {
+                return self.send_with_command(draft, mode, command);
             }
             return self.send(draft, mode);
         }
@@ -832,9 +835,7 @@ impl ComposerHost for FakeComposerHost {
         }
         self.sent_chats.push((chat_id.to_owned(), draft.clone(), mode));
         self.sent.push((draft, mode));
-        if visualize {
-            self.sent_visualize.push(true);
-        }
+        self.sent_commands.extend(command);
         Ok(())
     }
     fn live_chat_access(&self) -> bool {

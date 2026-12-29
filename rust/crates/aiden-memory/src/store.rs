@@ -160,6 +160,9 @@ pub struct MemoryFact {
     pub supersedes_id: Option<String>,
     /// Always included in prompt context.
     pub always_on: bool,
+    /// When a full scope archived it, epoch ms. An archived fact is still active: a search finds
+    /// it and brings it back, but it is not listed and does not count.
+    pub archived_at: Option<i64>,
 }
 
 /// `MemorySearchResult`.
@@ -197,7 +200,7 @@ pub struct ChatMessageHit {
     pub text: String,
 }
 
-fn fact_from_row(row: &Row<'_>) -> rusqlite::Result<MemoryFact> {
+pub(crate) fn fact_from_row(row: &Row<'_>) -> rusqlite::Result<MemoryFact> {
     let provenance_kind: String = row.get("provenance_kind")?;
     // Databases from before the first migration have no source_turn_id column.
     let source_turn: Option<String> = row.get("source_turn_id").ok().flatten();
@@ -227,7 +230,14 @@ fn fact_from_row(row: &Row<'_>) -> rusqlite::Result<MemoryFact> {
         state: row.get("state")?,
         supersedes_id: row.get("supersedes_id")?,
         always_on: row.get::<_, i64>("always_on")? == 1,
+        // The reader may meet a file no writer has added this column to yet.
+        archived_at: row.get("archived_at").ok().flatten(),
     })
+}
+
+/// Whether `memory_facts` has `column`.
+pub(crate) fn has_fact_column(db: &Connection, column: &str) -> rusqlite::Result<bool> {
+    db.prepare("SELECT 1 FROM pragma_table_info('memory_facts') WHERE name = ?1")?.exists(params![column])
 }
 
 /// `ftsQuery`: up to 12 distinct letter/number runs of 2+ characters, quoted and OR-ed.
@@ -332,11 +342,12 @@ impl MemoryReader {
         safe_id(scope_id, "scope")?;
         let Some(db) = self.connection()? else { return Ok(Vec::new()) };
         let capped = limit.clamp(0, MAX_ALWAYS_ON);
-        let mut statement = db.prepare(
+        let unarchived = if has_fact_column(&db, "archived_at")? { "AND archived_at IS NULL" } else { "" };
+        let mut statement = db.prepare(&format!(
             "SELECT * FROM memory_facts WHERE scope_kind = 'workspace' AND scope_id = ?1 AND state = 'active' AND always_on = 1
-               AND (expires_at IS NULL OR expires_at > ?2)
+               AND (expires_at IS NULL OR expires_at > ?2) {unarchived}
              ORDER BY updated_at DESC, id ASC LIMIT ?3",
-        )?;
+        ))?;
         let rows = statement.query_map(params![scope_id, self.now(), capped], fact_from_row)?;
         Ok(rows.collect::<Result<_, _>>()?)
     }
