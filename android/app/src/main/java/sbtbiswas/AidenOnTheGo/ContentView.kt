@@ -2,10 +2,13 @@ package sbtbiswas.AidenOnTheGo
 
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.SnackbarHost
@@ -41,8 +44,10 @@ import sbtbiswas.AidenOnTheGo.models.AidenMachinePreferencesStore
 import sbtbiswas.AidenOnTheGo.persistence.AidenChatCache
 import sbtbiswas.AidenOnTheGo.persistence.AidenInstallationStore
 import sbtbiswas.AidenOnTheGo.persistence.AidenProductNavigationStore
+import sbtbiswas.AidenOnTheGo.ui.theme.AidenAdaptiveLayoutClass
 import sbtbiswas.AidenOnTheGo.ui.theme.AidenSnackbar
 import sbtbiswas.AidenOnTheGo.ui.theme.AidenTheme
+import sbtbiswas.AidenOnTheGo.ui.theme.currentAidenAdaptiveLayout
 
 @Suppress("UNUSED_PARAMETER")
 @Composable
@@ -53,6 +58,8 @@ fun ContentView(
     chatCache: AidenChatCache,
     botsViewModel: AidenBotsViewModel,
     onNavigateToChat: (String) -> Unit,
+    onNavigateToChatWithVoice: (String, Boolean) -> Unit = { chatId, _ -> onNavigateToChat(chatId) },
+    onOpenDrawer: () -> Unit = {},
     onNavigateToBotProfile: (String) -> Unit,
     onNavigateToBotChat: (String) -> Unit = {},
     onNavigateToBotEditor: (String?) -> Unit,
@@ -82,6 +89,8 @@ fun ContentView(
     val connectionState by coordinator.connectionState.collectAsStateWithLifecycle()
     val errorMessage by coordinator.errorMessage.collectAsStateWithLifecycle()
     val connectionIssue by coordinator.connectionIssue.collectAsStateWithLifecycle()
+    val compact = currentAidenAdaptiveLayout().layoutClass == AidenAdaptiveLayoutClass.COMPACT
+    val showsConnectionBanner = connectionState == AidenConnectionState.OFFLINE && connectionIssue != null
     val snackbarHostState = remember { SnackbarHostState() }
     val fallbackInboxScope = remember { CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate) }
     val inboxStore = unifiedInboxStore
@@ -171,7 +180,19 @@ fun ContentView(
                     onOpenUsage = onOpenUsage,
                     onOpenAppearance = onOpenAppearance,
                     onPairDesktop = onPairDesktop,
-                    modifier = Modifier.fillMaxWidth().weight(1f)
+                    onNavigateToChatWithVoice = onNavigateToChatWithVoice,
+                    onOpenDrawer = onOpenDrawer,
+                    useExternalNavigationChrome = true,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .weight(1f)
+                        .then(
+                            if (showsConnectionBanner) {
+                                Modifier.consumeWindowInsets(WindowInsets.statusBars)
+                            } else {
+                                Modifier
+                            }
+                        )
                 )
             }
             SnackbarHost(
@@ -179,7 +200,7 @@ fun ContentView(
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
                     .navigationBarsPadding()
-                    .padding(bottom = 12.dp),
+                    .padding(bottom = if (compact) 96.dp else 12.dp),
                 snackbar = { data -> AidenSnackbar(data) }
             )
         }

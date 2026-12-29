@@ -56,7 +56,7 @@ import kotlinx.coroutines.launch
 import sbtbiswas.AidenOnTheGo.R
 import sbtbiswas.AidenOnTheGo.ui.theme.AidenEmptyState
 import sbtbiswas.AidenOnTheGo.ui.theme.AidenTheme
-import sbtbiswas.AidenOnTheGo.ui.theme.currentAidenWindowWidthClass
+import sbtbiswas.AidenOnTheGo.ui.theme.currentAidenAdaptiveLayout
 import kotlin.math.sign
 
 /** Owns the saveable back stack and the per-entry UI state of the screens on it. */
@@ -126,8 +126,8 @@ fun AidenNavigationHost(
     modifier: Modifier = Modifier,
     content: @Composable (AidenScreen) -> Unit
 ) {
-    val widthClass = currentAidenWindowWidthClass()
-    val scene = aidenNavigationScene(navigator.stack, widthClass)
+    val adaptiveLayout = currentAidenAdaptiveLayout()
+    val scene = aidenNavigationScene(navigator.stack, adaptiveLayout)
     val sceneState = remember { SeekableTransitionState(scene) }
     val sceneTransition = rememberTransition(sceneState, label = "ScreenTransition")
     // The detail pane keeps its last chat while another scene covers the window, so
@@ -137,18 +137,18 @@ fun AidenNavigationHost(
     val gesture = remember { PredictiveBackGestureState() }
     val scope = rememberCoroutineScope()
     val currentReduceMotion by rememberUpdatedState(reduceMotion)
-    val currentWidthClass by rememberUpdatedState(widthClass)
+    val currentAdaptiveLayout by rememberUpdatedState(adaptiveLayout)
     val axisOffsetPx = with(LocalDensity.current) { SharedAxisOffset.roundToPx() }
 
-    val settledWidthClass = remember { arrayOf(widthClass) }
+    val settledAdaptiveLayout = remember { arrayOf(adaptiveLayout) }
     LaunchedEffect(scene) {
         // A live back gesture owns the transitions and settles them itself; animating
         // here would retarget a transition away from the screen it is revealing.
         if (gesture.ownsTransition) return@LaunchedEffect
         // A resized window (a fold opening, split screen) relayouts in place rather
         // than sliding as if the user had navigated.
-        val resized = settledWidthClass[0] != currentWidthClass
-        settledWidthClass[0] = currentWidthClass
+        val resized = settledAdaptiveLayout[0] != adaptiveLayout
+        settledAdaptiveLayout[0] = adaptiveLayout
         // Also finishes a released back gesture from wherever the finger left it.
         sceneState.settleTo(scene, currentReduceMotion || resized)
         if (!gesture.inProgress && !gesture.inDetailPane) gesture.reset()
@@ -165,8 +165,8 @@ fun AidenNavigationHost(
 
     PredictiveBackHandler(enabled = navigator.stack.canPop) { events ->
         val origin = navigator.stack
-        val from = aidenNavigationScene(origin, currentWidthClass)
-        val to = origin.pop()?.let { aidenNavigationScene(it, currentWidthClass) }
+        val from = aidenNavigationScene(origin, currentAdaptiveLayout)
+        val to = origin.pop()?.let { aidenNavigationScene(it, currentAdaptiveLayout) }
         // Popping a chat inside the list-detail layout scrubs the detail pane alone.
         val inPane = from is AidenNavigationScene.ListDetail && to is AidenNavigationScene.ListDetail
         val fromDetail = (from as? AidenNavigationScene.ListDetail)?.detail
@@ -197,7 +197,7 @@ fun AidenNavigationHost(
             } else if (seeking) {
                 // Something else navigated mid-gesture; its own transition was held back above.
                 scope.launch {
-                    val now = aidenNavigationScene(navigator.stack, currentWidthClass)
+                    val now = aidenNavigationScene(navigator.stack, currentAdaptiveLayout)
                     sceneState.settleTo(now, currentReduceMotion)
                     if (now is AidenNavigationScene.ListDetail) detailState.snapTo(now.detail)
                     gesture.reset()
@@ -211,10 +211,10 @@ fun AidenNavigationHost(
                 scope.launch {
                     if (inPane) {
                         gesture.settleCancelled(detailState, toDetail) {
-                            (aidenNavigationScene(navigator.stack, currentWidthClass) as? AidenNavigationScene.ListDetail)?.detail
+                            (aidenNavigationScene(navigator.stack, currentAdaptiveLayout) as? AidenNavigationScene.ListDetail)?.detail
                         }
                     } else {
-                        gesture.settleCancelled(sceneState, to) { aidenNavigationScene(navigator.stack, currentWidthClass) }
+                        gesture.settleCancelled(sceneState, to) { aidenNavigationScene(navigator.stack, currentAdaptiveLayout) }
                     }
                 }
             }

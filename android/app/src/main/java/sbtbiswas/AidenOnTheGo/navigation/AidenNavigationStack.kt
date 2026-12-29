@@ -60,6 +60,7 @@ sealed class AidenScreen {
 
     internal companion object {
         private const val SEPARATOR = '|'
+        private val SAFE_ID = Regex("^[A-Za-z0-9._:-]{1,160}$")
 
         fun encode(screen: AidenScreen): String = when (screen) {
             ProductShell -> "shell"
@@ -109,13 +110,13 @@ sealed class AidenScreen {
                 kind == "bot-allowed" -> BotAllowed(id)
                 kind == "bot-memory" -> BotMemory(id)
                 kind == "bot-watches" -> BotWatches(id)
-                kind == "bot-peers" -> id.split(SEPARATOR).takeIf{it.size in 1..2 && it.all{part->Regex("^[A-Za-z0-9._:-]{1,160}$").matches(part)}}?.let{BotPeers(it[0],it.getOrNull(1))}
+                kind == "bot-peers" -> id.split(SEPARATOR).takeIf{it.size in 1..2 && it.all{part->SAFE_ID.matches(part)}}?.let{BotPeers(it[0],it.getOrNull(1))}
                 kind == "bot-routine-models" -> BotRoutineModels(id)
                 kind == "bot-open-work" -> BotOpenWork(id)
                 kind == "files" -> WorkspaceFiles(id)
                 kind == "artifacts" -> WorkspaceArtifacts(id)
                 kind == "git" -> WorkspaceGit(id)
-                kind == "machine" -> MachineDetail(id)
+                kind == "machine" -> id.takeIf { SAFE_ID.matches(it) }?.let(::MachineDetail)
                 kind == "settings" -> AidenSettingsPage.fromToken(id)?.let(::Settings)
                 else -> null
             }

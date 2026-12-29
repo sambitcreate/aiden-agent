@@ -43,6 +43,7 @@ import sbtbiswas.AidenOnTheGo.navigation.aidenNavigationScene
 import sbtbiswas.AidenOnTheGo.navigation.supportsSplitView
 import sbtbiswas.AidenOnTheGo.persistence.AidenInstallationStore
 import sbtbiswas.AidenOnTheGo.protocol.AidenRemoteCapability
+import sbtbiswas.AidenOnTheGo.features.remote.pairing
 import sbtbiswas.AidenOnTheGo.ui.theme.AidenAdaptiveLayout
 import sbtbiswas.AidenOnTheGo.ui.theme.AidenWindowWidthClass
 import java.time.Instant
@@ -53,6 +54,72 @@ class AidenAppShellV3NavigationTest {
     val tempFolder = TemporaryFolder()
 
     private val now: Instant = Instant.parse("2026-12-29T12:00:00Z")
+
+    @Test
+    fun machineDetailDecodeRejectsUnsafeIdsAndAcceptsValidOnes() {
+        val root = AidenNavigationStack.Root
+        for (id in listOf("", "   ", "a|b", "../etc", "a".repeat(161))) {
+            assertEquals(
+                "$id should be rejected",
+                root,
+                AidenNavigationStack.decode(listOf("machine|$id"))
+            )
+        }
+        for (id in listOf("mac-1", "studio.local:0_a-B")) {
+            assertEquals(
+                root.push(AidenScreen.MachineDetail(id)),
+                AidenNavigationStack.decode(listOf("machine|$id"))
+            )
+        }
+    }
+
+    @Test
+    fun pairingMembershipChangesOnlyRefreshForAddedOrRepairedPairings() {
+        val base = listOf(
+            installation("studio", "device-studio", "Studio Mac"),
+            installation("laptop", "device-laptop", "MacBook Pro")
+        )
+        val initial = aidenPairingMembershipChange(null, base.map { it.pairing })
+        assertTrue(initial.isInitial)
+        assertEquals(setOf("studio", "laptop"), initial.validInstanceIds)
+        assertEquals(setOf("studio", "laptop"), initial.addedInstanceIds.toSet())
+        assertTrue(initial.removedInstanceIds.isEmpty())
+
+        val metadataUpdated = base.map {
+            it.copy(name = "Renamed", lastConnectedAt = now.plusSeconds(30))
+        }.map { it.pairing }
+        val metadataChange = aidenPairingMembershipChange(base.map { it.pairing }, metadataUpdated)
+        assertFalse(metadataChange.isInitial)
+        assertTrue(metadataChange.addedInstanceIds.isEmpty())
+        assertTrue(metadataChange.removedInstanceIds.isEmpty())
+
+        val withAdded = base + installation("mini", "device-mini", "Mac mini")
+        val addedChange = aidenPairingMembershipChange(
+            base.map { it.pairing },
+            withAdded.map { it.pairing }
+        )
+        assertEquals(listOf("mini"), addedChange.addedInstanceIds)
+        assertTrue(addedChange.removedInstanceIds.isEmpty())
+
+        val repaired = base.map {
+            if (it.id == "studio") it.copy(createdAt = now.plusSeconds(10)) else it
+        }
+        val repairedChange = aidenPairingMembershipChange(
+            base.map { it.pairing },
+            repaired.map { it.pairing }
+        )
+        assertEquals(listOf("studio"), repairedChange.addedInstanceIds)
+        assertTrue(repairedChange.removedInstanceIds.isEmpty())
+        assertEquals(setOf("studio", "laptop"), repairedChange.validInstanceIds)
+
+        val removed = listOf(base.first())
+        val removedChange = aidenPairingMembershipChange(
+            base.map { it.pairing },
+            removed.map { it.pairing }
+        )
+        assertTrue(removedChange.addedInstanceIds.isEmpty())
+        assertEquals(setOf("laptop"), removedChange.removedInstanceIds)
+    }
 
     @Test
     fun newV3ScreensRoundTripThroughEncodeAndDecode() {
@@ -146,6 +213,30 @@ class AidenAppShellV3NavigationTest {
         assertEquals(AidenShellConversationTarget.Chat("studio", "chat-1"), aidenShellRecentTarget(chatItem))
         assertEquals(AidenShellConversationTarget.Bot("laptop", "bot-1"), aidenShellRecentTarget(botItem))
         assertNull(aidenShellRecentTarget(chatItem.copy(id = "not-a-host-scoped-id")))
+
+        val awkwardChat = aidenShellRecentItemForChat(
+            instanceId = "studio",
+            deviceId = "device|2",
+            machineName = "Studio Mac",
+            chatId = "chat|α🚀",
+            title = "Unicode",
+            workspaceName = "Aiden"
+        )
+        val awkwardBot = aidenShellRecentItemForBot(
+            instanceId = "laptop",
+            deviceId = "device|β",
+            machineName = "MacBook Pro",
+            botId = "bot|γ",
+            title = "Scout"
+        )
+        assertEquals(
+            AidenShellConversationTarget.Chat("studio", "chat|α🚀"),
+            aidenShellRecentTarget(awkwardChat)
+        )
+        assertEquals(
+            AidenShellConversationTarget.Bot("laptop", "bot|γ"),
+            aidenShellRecentTarget(awkwardBot)
+        )
     }
 
     @Test
@@ -211,10 +302,34 @@ class AidenAppShellV3NavigationTest {
         val inboxDestination = aidenShellV3Destination(AidenAppTabV3.INBOX, AidenChatsSegment.ALL)
         assertEquals(AidenAppTabV3.CHATS, inboxDestination.tab)
         assertEquals(AidenChatsSegment.INBOX, inboxDestination.chatsSegment)
-        assertEquals(AidenShellV3Content.UnpairedHome, aidenShellV3Content(emptyList(), inboxDestination))
         assertEquals(
             AidenShellV3Content.UnpairedHome,
-            aidenShellV3Content(emptyList(), aidenShellV3Destination(AidenAppTabV3.BOTS, AidenChatsSegment.HOME))
+            aidenShellV3Content(
+                emptyList(),
+                aidenShellV3Destination(AidenAppTabV3.CHATS, AidenChatsSegment.HOME)
+            )
+        )
+        assertEquals(AidenShellV3Content.Inbox, aidenShellV3Content(emptyList(), inboxDestination))
+        assertEquals(
+            AidenShellV3Content.AllChats,
+            aidenShellV3Content(
+                emptyList(),
+                aidenShellV3Destination(AidenAppTabV3.CHATS, AidenChatsSegment.ALL)
+            )
+        )
+        assertEquals(
+            AidenShellV3Content.Bots,
+            aidenShellV3Content(
+                emptyList(),
+                aidenShellV3Destination(AidenAppTabV3.BOTS, AidenChatsSegment.HOME)
+            )
+        )
+        assertEquals(
+            AidenShellV3Content.Workspaces,
+            aidenShellV3Content(
+                emptyList(),
+                aidenShellV3Destination(AidenAppTabV3.WORKSPACES, AidenChatsSegment.HOME)
+            )
         )
 
         val installations = listOf(installation("studio", "device-studio", "Studio Mac"))

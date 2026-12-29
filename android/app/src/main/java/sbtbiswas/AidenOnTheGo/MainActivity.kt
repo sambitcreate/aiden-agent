@@ -6,11 +6,17 @@ import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.DrawerValue
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.ModalNavigationDrawer
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.Surface
+import androidx.compose.material3.rememberDrawerState
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Modifier
@@ -38,16 +44,17 @@ import sbtbiswas.AidenOnTheGo.features.scheduled.AidenScheduledRunIdempotencyKey
 import sbtbiswas.AidenOnTheGo.features.scheduled.AidenScheduledTasksScreen
 import sbtbiswas.AidenOnTheGo.features.shell.AidenCatchUpFinishedScreen
 import sbtbiswas.AidenOnTheGo.features.shell.AidenChatsSegment
+import sbtbiswas.AidenOnTheGo.features.shell.AidenDrawerSheet
 import sbtbiswas.AidenOnTheGo.features.shell.AidenMachineDetailScreen
 import sbtbiswas.AidenOnTheGo.features.shell.AidenMachinesScreen
 import sbtbiswas.AidenOnTheGo.features.shell.AidenSearchScreen
 import sbtbiswas.AidenOnTheGo.features.shell.aidenShellSearchIndex
-import sbtbiswas.AidenOnTheGo.features.shell.aidenShellSwitchActiveInstallation
 import sbtbiswas.AidenOnTheGo.features.workspaces.AidenUsageScreen
 import sbtbiswas.AidenOnTheGo.features.workspaces.AidenWorkspaceArtifactsScreen
 import sbtbiswas.AidenOnTheGo.features.workspaces.AidenWorkspaceEnvironmentScreen
 import sbtbiswas.AidenOnTheGo.models.AidenAppTabV3
 import sbtbiswas.AidenOnTheGo.models.AidenBotDeepLinkResolution
+import sbtbiswas.AidenOnTheGo.models.AidenDrawerMachines
 import sbtbiswas.AidenOnTheGo.models.AidenCatchUpEnding
 import sbtbiswas.AidenOnTheGo.models.AidenNoWorkspace
 import sbtbiswas.AidenOnTheGo.models.AidenSearchResult
@@ -68,7 +75,10 @@ import sbtbiswas.AidenOnTheGo.navigation.AidenScreen
 import sbtbiswas.AidenOnTheGo.navigation.AidenSettingsPage
 import sbtbiswas.AidenOnTheGo.intents.AidenIntentCatalogSnapshot
 import sbtbiswas.AidenOnTheGo.persistence.AidenProductArea
+import sbtbiswas.AidenOnTheGo.ui.theme.AidenNavigationRail
+import sbtbiswas.AidenOnTheGo.ui.theme.AidenNavigationTab
 import sbtbiswas.AidenOnTheGo.ui.theme.AidenTheme
+import sbtbiswas.AidenOnTheGo.ui.theme.currentAidenAdaptiveLayout
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
@@ -88,6 +98,7 @@ class MainActivity : ComponentActivity() {
         activeContainer.networkAvailability.recheck()
     }
 
+    @OptIn(ExperimentalMaterial3Api::class)
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
@@ -139,6 +150,83 @@ class MainActivity : ComponentActivity() {
             val shellScope = rememberCoroutineScope()
             val navigator = rememberAidenNavigator()
             fun push(screen: AidenScreen) = navigator.push(screen)
+            val adaptiveLayout = currentAidenAdaptiveLayout()
+            val drawerState = rememberDrawerState(DrawerValue.Closed)
+            fun closeDrawer() {
+                shellScope.launch { drawerState.close() }
+            }
+            fun openDrawer() {
+                shellScope.launch { drawerState.open() }
+            }
+            fun activateHost(instanceId: String) {
+                coordinator.switchActiveInstallation(instanceId, hostRegistry.connection(instanceId))
+            }
+            fun selectShellTab(tab: AidenAppTabV3) {
+                shellTab = tab
+                if (tab == AidenAppTabV3.INBOX) {
+                    shellChatsSegment = AidenChatsSegment.INBOX
+                } else if (tab == AidenAppTabV3.CHATS && shellChatsSegment == AidenChatsSegment.INBOX) {
+                    shellChatsSegment = AidenChatsSegment.HOME
+                }
+                shellScope.launch {
+                    navigationV3Store.update { snapshot -> snapshot.copy(tab = tab) }
+                }
+            }
+            fun selectChatsSegment(segment: AidenChatsSegment) {
+                shellChatsSegment = segment
+                val tab = if (segment == AidenChatsSegment.INBOX) {
+                    AidenAppTabV3.INBOX
+                } else {
+                    AidenAppTabV3.CHATS
+                }
+                shellTab = tab
+                shellScope.launch {
+                    navigationV3Store.update { snapshot -> snapshot.copy(tab = tab) }
+                }
+            }
+            fun selectShellArea(tab: AidenAppTabV3) {
+                closeDrawer()
+                when (tab) {
+                    AidenAppTabV3.INBOX -> selectChatsSegment(AidenChatsSegment.INBOX)
+                    AidenAppTabV3.CHATS -> {
+                        if (shellChatsSegment == AidenChatsSegment.INBOX) {
+                            selectChatsSegment(AidenChatsSegment.HOME)
+                        } else {
+                            selectShellTab(AidenAppTabV3.CHATS)
+                        }
+                    }
+                    else -> selectShellTab(tab)
+                }
+            }
+            val selectedDrawerTab = if (
+                shellTab == AidenAppTabV3.INBOX ||
+                (shellTab == AidenAppTabV3.CHATS && shellChatsSegment == AidenChatsSegment.INBOX)
+            ) {
+                AidenAppTabV3.INBOX
+            } else {
+                shellTab
+            }
+            val selectedRailTab = when (selectedDrawerTab) {
+                AidenAppTabV3.INBOX -> AidenNavigationTab.INBOX
+                AidenAppTabV3.CHATS -> AidenNavigationTab.CHATS
+                AidenAppTabV3.BOTS -> AidenNavigationTab.BOTS
+                AidenAppTabV3.WORKSPACES -> AidenNavigationTab.WORKSPACES
+            }
+            val keepAwakeIds = remember(hostStates) {
+                hostStates.filter { it.keepAwakeEnabled }.mapTo(HashSet()) { it.instanceId }
+            }
+            val drawerMachines = remember(installations, hostStates, machinePreferences, keepAwakeIds) {
+                AidenDrawerMachines.build(
+                    installations = installations,
+                    onlineInstanceIds = hostStates.filter { it.isOnline }.mapTo(mutableSetOf()) { it.instanceId },
+                    revokedInstanceIds = hostStates.filter { it.isRevoked }.mapTo(mutableSetOf()) { it.instanceId },
+                    keepAwakeInstanceIds = keepAwakeIds,
+                    activeRunsByInstance = hostStates.associate { it.instanceId to it.activeRunCount },
+                    needsYouByInstance = hostStates.associate { it.instanceId to it.needsYouCount },
+                    machineKinds = machinePreferences.machines.mapValues { it.value.kind },
+                    machineFinishes = machinePreferences.machines.mapValues { it.value.finish }
+                )
+            }
             LaunchedEffect(Unit) {
                 navigationV3Store.load(
                     installations = installationStore.installations.value,
@@ -433,10 +521,78 @@ class MainActivity : ComponentActivity() {
                             dismissButton = { TextButton(onClick = { newChatConsent.invalidate() }) { Text("Cancel") } }
                         )
                     }
-                    AidenNavigationHost(
-                        navigator = navigator,
-                        reduceMotion = sbtbiswas.AidenOnTheGo.ui.theme.aidenReduceMotion()
-                    ) { screen ->
+                    ModalNavigationDrawer(
+                        drawerState = drawerState,
+                        gesturesEnabled = true,
+                        drawerContent = {
+                            AidenDrawerSheet(
+                                selectedTab = selectedDrawerTab,
+                                needsYouCount = inboxState.needsYouCount,
+                                machines = drawerMachines,
+                                onSelectTab = { tab -> selectShellArea(tab) },
+                                onSearch = {
+                                    closeDrawer()
+                                    push(AidenScreen.Search)
+                                },
+                                onOpenScheduled = {
+                                    closeDrawer()
+                                    navigator.openFromShell(AidenScreen.ScheduledTasks)
+                                },
+                                onOpenUsage = {
+                                    closeDrawer()
+                                    navigator.openFromShell(AidenScreen.Usage)
+                                },
+                                onOpenMachine = { machine ->
+                                    closeDrawer()
+                                    activateHost(machine.instanceId)
+                                    navigator.openFromShell(AidenScreen.MachineDetail(machine.instanceId))
+                                },
+                                onAddComputer = {
+                                    closeDrawer()
+                                    push(AidenScreen.PairDesktop)
+                                },
+                                onManageComputers = {
+                                    closeDrawer()
+                                    navigator.openFromShell(AidenScreen.Machines)
+                                },
+                                onOpenSettings = {
+                                    closeDrawer()
+                                    navigator.openFromShell(AidenScreen.Settings())
+                                },
+                                onOpenAppearance = {
+                                    closeDrawer()
+                                    navigator.openFromShell(AidenScreen.Settings(AidenSettingsPage.APPEARANCE))
+                                },
+                                usageEnabled = true
+                            )
+                        }
+                    ) {
+                        Row(Modifier.fillMaxSize()) {
+                            if (adaptiveLayout.usesNavigationRail) {
+                                AidenNavigationRail(
+                                    selectedTab = selectedRailTab,
+                                    onSelectTab = { tab ->
+                                        selectShellArea(
+                                            when (tab) {
+                                                AidenNavigationTab.CHATS -> AidenAppTabV3.CHATS
+                                                AidenNavigationTab.INBOX -> AidenAppTabV3.INBOX
+                                                AidenNavigationTab.BOTS -> AidenAppTabV3.BOTS
+                                                AidenNavigationTab.WORKSPACES -> AidenAppTabV3.WORKSPACES
+                                            }
+                                        )
+                                    },
+                                    onSearch = { push(AidenScreen.Search) },
+                                    onSettings = { navigator.openFromShell(AidenScreen.Settings()) },
+                                    onMachines = { navigator.openFromShell(AidenScreen.Machines) },
+                                    adaptiveLayout = adaptiveLayout,
+                                    needsYouCount = inboxState.needsYouCount
+                                )
+                            }
+                            AidenNavigationHost(
+                                navigator = navigator,
+                                reduceMotion = sbtbiswas.AidenOnTheGo.ui.theme.aidenReduceMotion(),
+                                modifier = Modifier.weight(1f).fillMaxHeight()
+                            ) { screen ->
                         when (screen) {
                             is AidenScreen.ProductShell -> {
                                 ContentView(
@@ -446,54 +602,38 @@ class MainActivity : ComponentActivity() {
                                     chatCache = chatCache,
                                     botsViewModel = botsViewModel,
                                     onNavigateToChat = { chatId -> navigator.openFromShell(AidenScreen.ChatDetail(chatId)) },
-                                    onNavigateToBotProfile = { botId -> push(AidenScreen.BotProfile(botId)) },
-                                    onNavigateToBotChat = { botId -> push(AidenScreen.BotChat(botId)) },
+                                    onNavigateToChatWithVoice = { chatId, startsVoice ->
+                                        navigator.openFromShell(AidenScreen.ChatDetail(chatId, startsVoice))
+                                    },
+                                    onOpenDrawer = { openDrawer() },
+                                    onNavigateToBotProfile = { botId -> navigator.openFromShell(AidenScreen.BotProfile(botId)) },
+                                    onNavigateToBotChat = { botId -> navigator.openFromShell(AidenScreen.BotChat(botId)) },
                                     onNavigateToBotEditor = { botId -> push(AidenScreen.BotEditor(botId)) },
-                                    onNavigateToWorkspaceFiles = { wsId -> push(AidenScreen.WorkspaceFiles(wsId)) },
-                                    onNavigateToWorkspaceArtifacts = { wsId -> push(AidenScreen.WorkspaceArtifacts(wsId)) },
-                                    onNavigateToWorkspaceGit = { wsId -> push(AidenScreen.WorkspaceGit(wsId)) },
-                                    onOpenUsage = { push(AidenScreen.Usage) },
-                                    onOpenSettings = { push(AidenScreen.Settings()) },
-                                    onOpenInstallations = { push(AidenScreen.Installations) },
-                                    onNavigateToBotMemory = { botId -> push(AidenScreen.BotMemory(botId)) },
+                                    onNavigateToWorkspaceFiles = { wsId -> navigator.openFromShell(AidenScreen.WorkspaceFiles(wsId)) },
+                                    onNavigateToWorkspaceArtifacts = { wsId -> navigator.openFromShell(AidenScreen.WorkspaceArtifacts(wsId)) },
+                                    onNavigateToWorkspaceGit = { wsId -> navigator.openFromShell(AidenScreen.WorkspaceGit(wsId)) },
+                                    onOpenUsage = { navigator.openFromShell(AidenScreen.Usage) },
+                                    onOpenSettings = { navigator.openFromShell(AidenScreen.Settings()) },
+                                    onOpenInstallations = { navigator.openFromShell(AidenScreen.Installations) },
+                                    onNavigateToBotMemory = { botId -> navigator.openFromShell(AidenScreen.BotMemory(botId)) },
                                     onPairDesktop = { push(AidenScreen.PairDesktop) },
                                     hostRegistry = hostRegistry,
                                     machinePreferencesStore = machinePreferencesStore,
                                     unifiedInboxStore = unifiedInboxStore,
                                     navigationV3Store = navigationV3Store,
                                     onOpenSearch = { push(AidenScreen.Search) },
-                                    onOpenMachines = { push(AidenScreen.Machines) },
-                                    onOpenMachine = { instanceId -> push(AidenScreen.MachineDetail(instanceId)) },
-                                    onOpenScheduledTasks = { push(AidenScreen.ScheduledTasks) },
-                                    onOpenAppearance = { push(AidenScreen.Settings(AidenSettingsPage.APPEARANCE)) },
-                                    onNavigateToWorkspace = { wsId -> push(AidenScreen.WorkspaceFiles(wsId)) },
-                                    shellTab = shellTab,
-                                    onShellTabChange = { tab ->
-                                        shellTab = tab
-                                        if (tab == AidenAppTabV3.INBOX) {
-                                            shellChatsSegment = AidenChatsSegment.INBOX
-                                        } else if (tab == AidenAppTabV3.CHATS &&
-                                            shellChatsSegment == AidenChatsSegment.INBOX
-                                        ) {
-                                            shellChatsSegment = AidenChatsSegment.HOME
-                                        }
-                                        shellScope.launch {
-                                            navigationV3Store.update { snapshot -> snapshot.copy(tab = tab) }
-                                        }
+                                    onOpenMachines = { navigator.openFromShell(AidenScreen.Machines) },
+                                    onOpenMachine = { instanceId ->
+                                        activateHost(instanceId)
+                                        navigator.openFromShell(AidenScreen.MachineDetail(instanceId))
                                     },
+                                    onOpenScheduledTasks = { navigator.openFromShell(AidenScreen.ScheduledTasks) },
+                                    onOpenAppearance = { navigator.openFromShell(AidenScreen.Settings(AidenSettingsPage.APPEARANCE)) },
+                                    onNavigateToWorkspace = { wsId -> navigator.openFromShell(AidenScreen.WorkspaceFiles(wsId)) },
+                                    shellTab = shellTab,
+                                    onShellTabChange = { tab -> selectShellTab(tab) },
                                     chatsSegment = shellChatsSegment,
-                                    onChatsSegmentChange = { segment ->
-                                        shellChatsSegment = segment
-                                        val tab = if (segment == AidenChatsSegment.INBOX) {
-                                            AidenAppTabV3.INBOX
-                                        } else {
-                                            AidenAppTabV3.CHATS
-                                        }
-                                        shellTab = tab
-                                        shellScope.launch {
-                                            navigationV3Store.update { snapshot -> snapshot.copy(tab = tab) }
-                                        }
-                                    }
+                                    onChatsSegmentChange = { segment -> selectChatsSegment(segment) }
                                 )
                             }
                             is AidenScreen.ChatDetail -> {
@@ -506,7 +646,7 @@ class MainActivity : ComponentActivity() {
                                     if (next == null) {
                                         navigator.navigate(navigator.stack.resetTo(AidenScreen.CatchUpFinished))
                                     } else {
-                                        aidenShellSwitchActiveInstallation(installationStore, next.instanceId)
+                                        activateHost(next.instanceId)
                                         val dest: AidenScreen = if (next.isBot) {
                                             AidenScreen.BotChat(next.botSummary?.id ?: next.id)
                                         } else {
@@ -530,7 +670,13 @@ class MainActivity : ComponentActivity() {
                                     onNavigateToGit = { workspaceId, opensCommit ->
                                         push(AidenScreen.WorkspaceGit(workspaceId, opensCommit))
                                     },
-                                    onNavigateBack = navigator::back,
+                                    onNavigateBack = {
+                                        if (inCatchUp) {
+                                            unifiedInboxStore.finishCatchUp()
+                                            unifiedInboxStore.dismissCatchUpEnding()
+                                        }
+                                        navigator.back()
+                                    },
                                     catchUpRemaining = if (inCatchUp) inboxState.catchUpRemainingCount else null,
                                     onCatchUpNext = if (inCatchUp) {
                                         { openCatchUpEntry(unifiedInboxStore.advanceCatchUp()) }
@@ -554,7 +700,7 @@ class MainActivity : ComponentActivity() {
                                     if (next == null) {
                                         navigator.navigate(navigator.stack.resetTo(AidenScreen.CatchUpFinished))
                                     } else {
-                                        aidenShellSwitchActiveInstallation(installationStore, next.instanceId)
+                                        activateHost(next.instanceId)
                                         val dest: AidenScreen = if (next.isBot) {
                                             AidenScreen.BotChat(next.botSummary?.id ?: next.id)
                                         } else {
@@ -574,6 +720,10 @@ class MainActivity : ComponentActivity() {
                                     onNavigateToChat = { chatId -> push(AidenScreen.ChatDetail(chatId)) },
                                     onNavigateToBotProfile = { botId -> push(AidenScreen.BotProfile(botId)) },
                                     onNavigateBack = {
+                                        if (inCatchUp) {
+                                            unifiedInboxStore.finishCatchUp()
+                                            unifiedInboxStore.dismissCatchUpEnding()
+                                        }
                                         botsViewModel.loadBots(force = true)
                                         navigator.back()
                                     },
@@ -715,7 +865,7 @@ class MainActivity : ComponentActivity() {
                                     index = aidenShellSearchIndex(hostStates, machinePreferences),
                                     recentSearchesStore = container.recentSearchesStore,
                                     onOpenResult = { result ->
-                                        aidenShellSwitchActiveInstallation(installationStore, result.instanceId)
+                                        activateHost(result.instanceId)
                                         val destination = when (result) {
                                             is AidenSearchResult.ChatResult -> AidenScreen.ChatDetail(result.chatId)
                                             is AidenSearchResult.BotResult -> AidenScreen.BotChat(result.botId)
@@ -736,11 +886,17 @@ class MainActivity : ComponentActivity() {
                                     hostRegistry = hostRegistry,
                                     onNavigateBack = navigator::back,
                                     onAddComputer = { push(AidenScreen.PairDesktop) },
-                                    onOpenMachine = { instanceId -> push(AidenScreen.MachineDetail(instanceId)) },
-                                    onOpenUsage = { _ -> push(AidenScreen.Usage) },
+                                    onOpenMachine = { instanceId ->
+                                        activateHost(instanceId)
+                                        push(AidenScreen.MachineDetail(instanceId))
+                                    },
+                                    onOpenUsage = { instanceId ->
+                                        activateHost(instanceId)
+                                        navigator.openFromShell(AidenScreen.Usage)
+                                    },
                                     onOpenScheduledTasks = { instanceId ->
-                                        aidenShellSwitchActiveInstallation(installationStore, instanceId)
-                                        push(AidenScreen.ScheduledTasks)
+                                        activateHost(instanceId)
+                                        navigator.openFromShell(AidenScreen.ScheduledTasks)
                                     },
                                     onPairAgain = { _ -> push(AidenScreen.PairDesktop) }
                                 )
@@ -752,10 +908,13 @@ class MainActivity : ComponentActivity() {
                                     preferences = machinePreferencesStore,
                                     hostRegistry = hostRegistry,
                                     onNavigateBack = navigator::back,
-                                    onOpenUsage = { push(AidenScreen.Usage) },
+                                    onOpenUsage = {
+                                        activateHost(screen.instanceId)
+                                        navigator.openFromShell(AidenScreen.Usage)
+                                    },
                                     onOpenScheduledTasks = {
-                                        aidenShellSwitchActiveInstallation(installationStore, screen.instanceId)
-                                        push(AidenScreen.ScheduledTasks)
+                                        activateHost(screen.instanceId)
+                                        navigator.openFromShell(AidenScreen.ScheduledTasks)
                                     },
                                     onPairAgain = { push(AidenScreen.PairDesktop) },
                                     onRemoved = navigator::back
@@ -789,6 +948,8 @@ class MainActivity : ComponentActivity() {
                                     onPaired = navigator::back,
                                     onNavigateBack = navigator::back
                                 )
+                            }
+                        }
                             }
                         }
                     }

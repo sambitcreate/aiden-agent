@@ -6,6 +6,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import sbtbiswas.AidenOnTheGo.auth.AndroidAidenSecureStore
 import sbtbiswas.AidenOnTheGo.config.AidenAppearanceMode
@@ -13,7 +15,9 @@ import sbtbiswas.AidenOnTheGo.config.AidenAppearanceStore
 import sbtbiswas.AidenOnTheGo.config.AidenVoiceInputStore
 import sbtbiswas.AidenOnTheGo.features.demo.AidenDemoSession
 import sbtbiswas.AidenOnTheGo.features.remote.AidenHostRegistry
+import sbtbiswas.AidenOnTheGo.features.remote.AidenPairingIdentity
 import sbtbiswas.AidenOnTheGo.features.remote.AidenRemoteCoordinator
+import sbtbiswas.AidenOnTheGo.features.remote.pairing
 import sbtbiswas.AidenOnTheGo.features.shell.AidenUnifiedInboxStore
 import sbtbiswas.AidenOnTheGo.features.settings.AidenApprovalSettingsController
 import sbtbiswas.AidenOnTheGo.features.settings.AidenRemoteClientApprovalSettings
@@ -48,7 +52,7 @@ class AidenAppContainer(
 ) {
     private val appContext = context.applicationContext
     private val filesDir = if (demoSession != null) {
-        File(appContext.filesDir, "aiden-demo-root-${demoSession.scenario.wireValue}").apply { mkdirs() }
+        File(appContext.filesDir, "aiden-demo-root-${demoSession.scenario.wireValue}")
     } else {
         appContext.filesDir
     }
@@ -95,11 +99,13 @@ class AidenAppContainer(
     val hostRegistry = AidenHostRegistry(
         installationStore = installationStore,
         scope = scope,
-        httpClientProvider = demoSession?.let { session -> { session.httpClient } }
+        httpClientProvider = demoSession?.let { session -> { session.httpClient } },
+        readSnapshotCache = coordinator.readSnapshotCache
     )
     val unifiedInboxStore = AidenUnifiedInboxStore(
         scope = scope,
-        inboxPromptCopy = AidenInboxPromptCopy.fromResources(appContext.resources)
+        inboxPromptCopy = AidenInboxPromptCopy.fromResources(appContext.resources),
+        onPromptAnswered = { key -> hostRegistry.refresh(key.instanceId) }
     )
 
     init {
@@ -144,11 +150,35 @@ class AidenAppContainer(
                 }
             }.collect { hosts -> unifiedInboxStore.setHosts(hosts) }
         }
-        // Every paired computer connects concurrently; a pairing change refreshes the set.
+        // Every paired computer connects concurrently. Only pairing membership changes start
+        // refreshes: metadata/timestamp updates on the installation list must not loop refreshes.
         scope.launch {
-            installationStore.installations.collect { installations ->
-                if (installations.isNotEmpty()) hostRegistry.refreshAll()
-            }
+            var previousPairings: List<AidenPairingIdentity>? = null
+            installationStore.installations
+                .map { installations -> installations.map { it.pairing } }
+                .distinctUntilChanged()
+                .collect { pairings ->
+                    val change = aidenPairingMembershipChange(previousPairings, pairings)
+                    previousPairings = pairings
+                    machinePreferencesStore.retainOnly(change.validInstanceIds)
+                    if (change.isInitial) {
+                        if (pairings.isNotEmpty()) hostRegistry.refreshAll()
+                    } else {
+                        change.addedInstanceIds.forEach { instanceId ->
+                            hostRegistry.refresh(instanceId)
+                        }
+                        if (change.removedInstanceIds.isNotEmpty()) {
+                            val removed = change.removedInstanceIds
+                            scope.launch {
+                                navigationV3Store.update { snapshot ->
+                                    removed.fold(snapshot) { current, instanceId ->
+                                        current.removingInstance(instanceId)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
         }
     }
 
@@ -162,4 +192,43 @@ class AidenAppContainer(
             client.connectionPool.evictAll()
         }
     }
+}
+
+/** Pairing-membership delta between two snapshots of the paired installations. */
+internal data class AidenPairingMembershipChange(
+    val isInitial: Boolean,
+    val addedInstanceIds: List<String>,
+    val removedInstanceIds: Set<String>,
+    val validInstanceIds: Set<String>
+)
+
+/**
+ * Compares pairing identities only. Name, timestamp and capability updates keep the same
+ * pairing identity, so they never add or remove a pairing; adding, re-pairing or unpairing
+ * does.
+ */
+internal fun aidenPairingMembershipChange(
+    previous: List<AidenPairingIdentity>?,
+    current: List<AidenPairingIdentity>
+): AidenPairingMembershipChange {
+    val valid = current.mapTo(LinkedHashSet()) { it.instanceId }
+    if (previous == null) {
+        return AidenPairingMembershipChange(
+            isInitial = true,
+            addedInstanceIds = current.map { it.instanceId },
+            removedInstanceIds = emptySet(),
+            validInstanceIds = valid
+        )
+    }
+    val previousSet = previous.toSet()
+    val currentSet = current.toSet()
+    val added = current.filter { it !in previousSet }.map { it.instanceId }
+    val previousIds = previous.mapTo(LinkedHashSet()) { it.instanceId }
+    val removed = previousIds.filterTo(LinkedHashSet()) { it !in valid }
+    return AidenPairingMembershipChange(
+        isInitial = false,
+        addedInstanceIds = added,
+        removedInstanceIds = removed,
+        validInstanceIds = valid
+    )
 }
