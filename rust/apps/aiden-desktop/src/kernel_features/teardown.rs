@@ -122,6 +122,8 @@ fn steps() -> Vec<TeardownStep<App>> {
             work(move || remote.stop_and_settle(&handle))
         }),
         Step::on_host("the window's own services", order::SYNC_CLEANUP, ms(1_000), |s| {
+            // Before the Bots end: what the person deleted from a Bot's memory stays deleted.
+            crate::bots::side_panel::memory::delete_before_quit(s);
             // `browserService.shutdown()` on quit: its file previews stop too.
             s.services.browser_files.shutdown();
             s.services.updater.dispose();
@@ -338,6 +340,8 @@ pub fn commit_quit(s: &mut App) -> bool {
     if let Err(error) = outcome {
         eprintln!("aiden: Computer Use was not saved; Aiden stays open: {error}");
         s.services.computer_use.resume_after_cancelled_quit();
+        #[cfg(unix)]
+        super::quit_signals::quit_called_off();
         crate::updates_ui::restart_called_off(s);
         s.toast_error_now("Aiden is still open because Computer Use settings could not be saved.", None);
         return false;

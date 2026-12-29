@@ -5,9 +5,9 @@ use aiden_json::{Object, Value};
 use aiden_remote_host::workspace_service::{FolderCreationOptions, FolderIdentity};
 use aiden_worktrees::WorktreeFromBaseRequest;
 
-use super::{Approved, Committed, done, strings, workspace_record};
+use super::{Approved, Committed, Host, done, strings, workspace_record};
 use crate::app::App;
-use crate::app_proposals::host::Host;
+use crate::app_proposals::Window;
 
 /// Saves one list of a workspace's record and shows the change.
 pub fn update(s: &mut App, id: &str, field: &str, list: Vec<String>) -> Result<(), String> {
@@ -73,11 +73,11 @@ fn base36(mut number: u64) -> String {
     }
 }
 
-/// `workspace.worktree.create`. Checking a project out can take minutes, so not on the window's thread.
+/// `workspace.worktree.create`, on the card's own thread: Git takes its time.
 pub fn create_worktree(host: &Host, change: &Approved) -> Committed {
+    let worktrees = &host.worktrees;
     let source = change.need("sourceWorkspaceId")?;
     let (branch, name) = (change.text("branch"), change.text("name"));
-    let (worktrees, window) = (host.worktrees.clone(), host.window.clone());
     let created = if let Some(base) = change.text("baseRef") {
         let request = WorktreeFromBaseRequest {
             branch_name: branch.map(str::to_owned),
@@ -85,30 +85,31 @@ pub fn create_worktree(host: &Host, change: &Approved) -> Committed {
             requested_name: name.map(str::to_owned),
             ..WorktreeFromBaseRequest::new(base, false)
         };
-        worktrees.create_from_base(window, source, request)
+        worktrees.create_from_base(source, request)
     } else {
         let now = u64::try_from(host.clock.now_ms()).unwrap_or_default();
         let branch = branch.map_or_else(|| format!("worktree-{}", base36(now)), str::to_owned);
-        worktrees.create(window, source, &branch, name)
+        worktrees.create(None, source, &branch, name)
     };
     let created = created.map_err(|error| error.to_string())?;
-    reload(host);
+    show(&host.window);
     let name = created.get("name").and_then(Value::as_str).unwrap_or_default();
     done(format!("Created managed git worktree \"{name}\"."))
 }
 
-/// `workspace.worktree.remove`, off the window's thread like [`create_worktree`].
+/// `workspace.worktree.remove`, on the card's own thread.
 pub fn remove_worktree(host: &Host, change: &Approved) -> Committed {
     let id = change.need("workspaceId")?;
     let removed = id.to_owned();
     host.window.call(move |s| refuse_unsaved_edit(s, &removed))?;
-    host.worktrees.clone().remove(host.window.clone(), id, false).map_err(|error| error.to_string())?;
-    reload(host);
+    host.worktrees.remove(None, id, None).map_err(|error| error.to_string())?;
+    show(&host.window);
     done("Removed managed git worktree.")
 }
 
-fn reload(host: &Host) {
-    host.window.post(|s| {
+/// Shows the change in the sidebar.
+fn show(window: &Window) {
+    window.post(|s| {
         s.reload_workspaces();
         s.reload_chats();
         s.sync();

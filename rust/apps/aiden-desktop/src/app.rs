@@ -1227,7 +1227,7 @@ impl Services {
             interrupted_waits,
             host_runs,
             run_records,
-            progress_events,
+            progress_events: Arc::clone(&progress_events),
             todo_snapshots,
             owed_runs,
             detached_prompts: Arc::default(),
@@ -1299,7 +1299,8 @@ impl Services {
                     env.ids.clone(),
                     Arc::clone(&subagent_tools),
                 )
-                .with_core(&subagents_core),
+                .with_core(&subagents_core)
+                .with_phone_progress(Arc::clone(&progress_events)),
             ),
             subagents_core,
             subagent_tools,
@@ -1784,6 +1785,7 @@ impl App {
             ));
         }
         app.reload_providers();
+        // What the Bots are allowed is the first question to the Bots, whose models need the providers.
         crate::hosts::approval_rules::refresh_cache(&mut app);
         crate::hosts::approval_rules::follow(&app);
         app.reconcile_mcp_credential_cleanup();
@@ -1958,27 +1960,18 @@ impl App {
         self.keep_awake = keep_awake;
         // Desktop-hosted Remote: the phone's chats, streams, workspaces, models and usage, and
         // the bridge that mirrors its turns into the same generation service the window uses.
-        // A phone's turn asks its questions on the phone (`aiden serve`'s extensions).
-        let remote_extensions = aiden_remote_server::turn_extensions::RemoteTurnExtensions::new();
+        let remote_extensions = crate::remote_api::phone_chats::turn_extensions(s);
         s.extensions.set_remote(Arc::clone(&remote_extensions));
-        // NOTE R-remote: `remote:approval-changed` — the window shows a phone turn's question too.
-        {
-            let ui = s.ui.clone();
-            remote_extensions.set_question_listener(Arc::new(move |chat_id: &str, prompt_id: &str| {
-                ui.send(crate::app::UiEvent::Turns(crate::turns::Event::RemoteQuestionChanged {
-                    chat_id: chat_id.to_owned(),
-                    prompt_id: prompt_id.to_owned(),
-                }));
-            }));
-        }
         let remote_runtime =
             Arc::new(crate::remote_api::DesktopRemoteRuntime::new(crate::remote_api::DesktopRemoteDeps {
                 workspaces: Arc::clone(&self.workspace_changes.service),
+                worktrees: crate::worktree_delete::ManagedWorktrees::of(self),
                 unsaved_files: Arc::clone(&self.workspace_changes.unsaved),
                 shown_cards: self.shown_cards(),
                 workspace_mutations: Arc::clone(&self.workspace_changes.mutations),
                 chat_delete_guard: Arc::new(|_chat_id: &str| Ok(())),
                 chat_bots: s.bots.capabilities.bots.then(|| crate::bots::remote::build_chat_bots(&s.bots.runtime)),
+                bot_skills: s.bots.capabilities.bots.then(|| crate::bots::phone_skills::catalog(&s.bots.runtime)),
                 bot_feed: s
                     .remote
                     .bots_host()
@@ -2030,6 +2023,9 @@ impl App {
                 attachments: s.remote.attachment_store(),
                 operations: s.remote.operations(),
                 spending: Arc::clone(&s.limits.spending),
+                subagents: Arc::downgrade(&s.subagents),
+                background_jobs: Arc::downgrade(&s.background_jobs),
+                pr_follows: s.github.pr_follows.clone(),
             }));
         remote_runtime.set_provider_services(s.provider_services.clone());
         s.acp_approvals.attach_phones(&remote_runtime.mirror());
@@ -2180,6 +2176,7 @@ impl App {
         }))
         // NOTE R-hooksgoals: the person's Aiden hooks run on every ordinary chat turn.
         .with_chat_hooks(crate::chat_hooks::factory(self));
+        let service = crate::turns::person_turns::connect(service, self, runtime.handle());
         // NOTE R-hooksgoals: `initializeHookService`: load `<userData>/hooks/` before any turn.
         crate::chat_hooks::load(self, &runtime);
         let commands = {
@@ -4282,6 +4279,7 @@ pub fn poll(s: &mut App, _now: f64, tx: &mut rune::Tx) -> bool {
     // NOTE O-peers2: pairing match codes/results and project transfers that settled off the UI thread.
     changed |= crate::peers::poll_background(s);
     changed |= crate::remote_chat::poll(s, tx);
+    changed |= crate::hosts::shell::show_notice(s);
     // NOTE R-sched-C: Settings → Storage mounts on open and lands its background answers.
     changed |= crate::hosts::storage::poll(s);
     // NOTE V7-2: the Images studio, Settings → Image Generation, and the close they may hold.

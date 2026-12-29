@@ -2971,11 +2971,13 @@ fn bot_access_save_still_re_bases_and_commits_when_catalog_churn_persists() {
 /// ts: sealed policy or managed-home loss blocks instead of reminting Full authority
 #[test]
 fn sealed_policy_or_managed_home_loss_blocks_instead_of_reminting_full_authority() {
-    let app = AppFixture::new(vec![make_bot("bot:legacy")], false, false);
+    let app = AppFixture::new(vec![make_bot("bot:legacy"), make_bot("bot:kept")], false, false);
     app.service.initialize().unwrap();
-    app.st.lock().unwrap().policies.clear();
+    app.st.lock().unwrap().policies.remove("bot:legacy");
     let svc1 = AppFixture::build_service(&app.ports, false, false, None, None, None, None, None, None);
-    assert!(svc1.initialize().unwrap_err().to_string().contains("access storage is missing"));
+    // Main stops every Bot here (`bot-application-service.ts:903-905`); one Bot's loss is its own.
+    assert_eq!(svc1.list().unwrap().len(), 2);
+    assert!(app.st.lock().unwrap().policies.keys().eq(["bot:kept"]), "no access is handed out again");
 
     let p = app.st.lock().unwrap().next_bot_policy("bot:legacy");
     app.st.lock().unwrap().policies.insert("bot:legacy".into(), p);

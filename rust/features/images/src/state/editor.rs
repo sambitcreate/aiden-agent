@@ -414,7 +414,7 @@ impl Editor {
     }
 
     /// Stops saving, drops the unsaved edits and releases the close guard.
-    fn discard(&mut self, out: &mut Outbox) {
+    pub(crate) fn discard(&mut self, out: &mut Outbox) {
         self.autosave = None;
         out.effect(ImagesEffect::Guard { dirty: false, saving: false, title: None });
     }

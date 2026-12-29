@@ -110,7 +110,7 @@ fn terminals_keep_running_behind_another_workspace_and_come_back() {
 
     // Removing a workspace ends the shells it left running out of sight.
     assert!(is_running(docs));
-    assert_eq!(app.with_app(|s| s.terminal.close_workspace_and_wait(&other)), Ok(()));
+    assert_eq!(crate::terminal::close_workspace_and_wait(&mut app, &other), Ok(()));
     assert!(!is_running(docs));
 
     // And a plain quit ends every one, shown or not.

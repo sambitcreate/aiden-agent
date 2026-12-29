@@ -31,6 +31,7 @@ mod bot_open_work;
 mod bot_peers;
 mod bot_plans;
 mod bot_routine_models;
+mod bot_side_panel;
 mod bot_sign_in;
 mod bots_persistence;
 mod bots_platform_contract;
@@ -136,6 +137,14 @@ mod remote_connection_popover;
 mod remote_desktop_host_feed;
 mod remote_desktop_workspace;
 mod remote_keep_awake;
+#[path = "remote/person_turns.rs"]
+mod remote_person_turns;
+#[path = "remote/phone/features.rs"]
+mod remote_phone_features;
+#[path = "remote/phone/forks.rs"]
+mod remote_phone_forks;
+#[path = "remote/phone/helpers.rs"]
+mod remote_phone_helpers;
 mod remote_provider_creation;
 #[path = "remote/restart_and_media.rs"]
 mod remote_restart_and_media;
@@ -148,7 +157,7 @@ mod scheduled_checks;
 mod scheduled_storage_mcp;
 #[path = "scheduled/trigger_book.rs"]
 mod scheduled_trigger_book;
-// NOTE H1-webhooks: a task's private loopback link runs it on POST /hooks/tasks/<token>.
+// NOTE H1-webhooks: a task's private link runs it on POST /hooks/tasks/<token>.
 #[path = "scheduled/webhooks.rs"]
 mod scheduled_webhooks;
 mod search_and_read_ranges;
@@ -186,6 +195,8 @@ mod workspace_panel;
 mod workspace_settings;
 mod worktree_dialog;
 mod worktree_folder_deleted;
+#[path = "worktree/slow_git.rs"]
+mod worktree_slow_git;
 
 /// A snapshot/debug switch (`AIDEN_SNAP_DIR`, `AIDEN_SNAP_DARK`) read through
 /// [`aiden_core::EnvSnapshot`] rather than the ambient environment (`clippy.toml` disallows

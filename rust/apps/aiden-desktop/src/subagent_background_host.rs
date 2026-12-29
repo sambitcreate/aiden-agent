@@ -78,6 +78,10 @@ use super::lane_approval::LaunchApprovals;
 use super::{DesktopSupervisorHooks, DesktopTranscriptSink, RunAuthorities};
 use crate::subagent_tools::approval_cards::CardAsker;
 
+#[path = "subagent_background_host/notices.rs"]
+mod notices;
+use notices::DesktopSubagentNoticePoster;
+
 /// TS `DEFAULT_BACKGROUND_DEADLINE_MS`.
 const DEFAULT_BACKGROUND_DEADLINE_MS: u64 = 10 * 60_000;
 
@@ -230,63 +234,6 @@ fn background_contact_supervisor(
             timeout_ms: None,
         })))
     })
-}
-
-/// TS `backgroundSubagentNoticesMain`'s `post: noticeDelivery.post(post)`: a coalesced
-/// completion notice goes through the desktop's one notice delivery (`github_pr`, TS
-/// `NoticeDelivery`): held while the chat's answer runs, an idle chat woken (at most six times an
-/// hour) when the notice may wake it, otherwise recorded in the transcript.
-struct DesktopSubagentNoticePoster {
-    ui: crate::app::UiSender,
-}
-
-/// How long a notice waits for the window to take it (TS `noticeDelivery.post` resolves when
-/// the window has delivered, queued, recorded or dropped it).
-const SUBAGENT_NOTICE_REPLY_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(120);
-
-impl aiden_subagents::background_runtime::NoticePoster for DesktopSubagentNoticePoster {
-    fn post<'a>(
-        &'a self,
-        payload: aiden_subagents::background_runtime::SubagentNoticePayload,
-    ) -> BoxFuture<'a, aiden_subagents::background_runtime::NoticePostOutcome> {
-        use aiden_github::follow_through::{AgentNoticeOutcome, AgentNoticeSource, AgentNoticeTone, agent_notice};
-        use aiden_subagents::background_runtime::NoticePostOutcome;
-        let ui = self.ui.clone();
-        Box::pin(async move {
-            let tone = match payload.tone.as_str() {
-                "success" => AgentNoticeTone::Success,
-                "failure" => AgentNoticeTone::Failure,
-                _ => AgentNoticeTone::Info,
-            };
-            let Ok(notice) =
-                agent_notice(AgentNoticeSource::Subagent, tone, &payload.title, &payload.summary, payload.outside)
-            else {
-                return NoticePostOutcome::Dropped;
-            };
-            let (reply, answer) = std::sync::mpsc::channel();
-            let sent = ui.try_send(crate::app::UiEvent::App(crate::app::AppEvent::GitHub(
-                crate::github_pr::GitHubEvent::Notice {
-                    chat_id: payload.chat_id.clone(),
-                    notice,
-                    text: payload.text,
-                    wake: payload.wake,
-                    reply,
-                },
-            )));
-            if !sent {
-                return NoticePostOutcome::Dropped;
-            }
-            let outcome = tokio::task::spawn_blocking(move || answer.recv_timeout(SUBAGENT_NOTICE_REPLY_TIMEOUT))
-                .await
-                .ok()
-                .and_then(Result::ok);
-            match outcome {
-                Some(AgentNoticeOutcome::Delivered) => NoticePostOutcome::Woke,
-                Some(AgentNoticeOutcome::Queued | AgentNoticeOutcome::Recorded) => NoticePostOutcome::Recorded,
-                Some(AgentNoticeOutcome::Dropped { .. }) | None => NoticePostOutcome::Dropped,
-            }
-        })
-    }
 }
 
 impl DesktopBackgroundDriver {
@@ -2018,11 +1965,12 @@ impl DesktopBackgroundHost {
         self: &Arc<Self>,
         hooks: &DesktopSupervisorHooks,
         action: SubagentManagementToolAction,
+        signal: Option<CancellationToken>,
     ) -> Result<String, String> {
         let bridge = self
             .managed_bridge(hooks)
             .ok_or_else(|| "The workspace for this chat is no longer available.".to_owned())?;
-        bridge.manage(action).await
+        bridge.manage(action, signal).await
     }
 
     async fn scoped_prior(&self, scope: &BackgroundRunScope, run_id: &str) -> Result<BackgroundSubagentRunV2, String> {

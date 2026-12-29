@@ -452,6 +452,7 @@ fn toasts(s: &App, cx: &Cx<App>) -> Option<El> {
                 && !crate::github_pr::toast_action(s, action)
                 && !crate::live::toast_action(s, action)
                 && !crate::create_images::toast_action(s, action, tx)
+                && !crate::bots::side_panel::memory::toast_action(s, action)
             {
                 crate::image_actions::toast_action(s, action);
             }
@@ -1203,7 +1204,7 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
         })
         // A background or hidden window keeps the terminal cursor steady (no blink wakeups).
         .on_window_focus(|s: &mut App, focused, _tx| {
-            s.terminal.window_active = focused;
+            s.terminal.set_window_active(focused);
             s.design_pane.set_window_focused(focused);
             s.services.subagents.notifications.set_window_focused(focused);
             s.services.bots.runtime.services.set_window_focused(focused);

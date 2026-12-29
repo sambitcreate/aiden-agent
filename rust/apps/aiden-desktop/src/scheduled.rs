@@ -1,13 +1,11 @@
 //! Scheduled-task link triggers in the desktop (`main/services/scheduled-task-triggers-main.ts`):
-//! the link's signing secret in the encrypted key store, making/rotating links, reading a link's
-//! state and recent calls, and starting the loopback `POST /hooks/tasks/<token>` listener
-//! (`aiden_schedule::link_listener`).
+//! the link's signing secret in the encrypted key store, making/rotating links, and reading a link's
+//! state and recent calls. Aiden On The Go answers the links (`POST /hooks/tasks/<token>`).
 
 use std::sync::Arc;
 
 use aiden_core::{IdSource, RandomIds};
 use aiden_feature_scheduled::host::{TaskLinkLogView, TaskLinkRevealView, TaskLinkStateView};
-use aiden_schedule::link_listener::LinkListener;
 use aiden_schedule::store::ScheduleStore;
 use aiden_schedule::trigger::ScheduledTaskTrigger;
 use aiden_schedule::trigger_book::hash_task_link_token;
@@ -15,6 +13,7 @@ use aiden_schedule::triggers_runtime::ScheduledTaskTriggers;
 use aiden_secrets::provider_keys::ProviderKeyStore;
 
 use crate::app::App;
+use crate::remote_access::DesktopRemoteHost;
 
 /// Where a link task's signing secret lives; the agent and phones never see it.
 pub(crate) fn link_secret_key(task_id: &str) -> String {
@@ -26,7 +25,7 @@ pub(crate) struct TaskHookService {
     pub(crate) triggers: Arc<ScheduledTaskTriggers>,
     pub(crate) key_store: Arc<ProviderKeyStore>,
     pub(crate) store: Arc<ScheduleStore>,
-    pub(crate) listener: LinkListener,
+    pub(crate) remote: Arc<DesktopRemoteHost>,
 }
 
 fn random_token() -> String {
@@ -43,6 +42,8 @@ impl TaskHookService {
         if !matches!(task.trigger, Some(ScheduledTaskTrigger::Webhook { .. })) || task.bot_id.is_some() {
             return Err("This task doesn't run from a link.".to_owned());
         }
+        let base =
+            self.remote.listener_base().ok_or("Turn on Aiden On The Go in Settings to give this task a link.")?;
         let token = random_token();
         let mut secret = None;
         if let Some(ScheduledTaskTrigger::Webhook { signature_header: Some(_), .. }) = &task.trigger {
@@ -57,19 +58,20 @@ impl TaskHookService {
         if !self.triggers.store().set_token_hash(task_id, Some(hash_task_link_token(&token))).await {
             return Err("This task doesn't run from a link.".to_owned());
         }
-        Ok(TaskLinkRevealView { url: format!("{}/hooks/tasks/{token}", self.listener.base()), secret })
+        Ok(TaskLinkRevealView { url: format!("{base}/hooks/tasks/{token}"), secret })
     }
 
     /// `taskTriggerLinkState`: whether a link task has a link, whether it needs a new one, and
     /// its recent calls (never the link).
     pub(crate) async fn link_state(&self, task_id: &str) -> TaskLinkStateView {
+        let listener_on = self.remote.listener_base().is_some();
         let Some(state) = self.triggers.store().link_state(task_id).await else {
-            return TaskLinkStateView::default();
+            return TaskLinkStateView { listener_on, ..TaskLinkStateView::default() };
         };
         TaskLinkStateView {
             has_link: state.has_link,
             needs_new_link: state.needs_new_link,
-            listener_on: true,
+            listener_on,
             log: state
                 .log
                 .into_iter()
@@ -84,29 +86,20 @@ impl TaskHookService {
     }
 }
 
-/// Starts the profile's loopback webhook listener (`POST /hooks/tasks/<token>`) on the port its
-/// links already name.
-pub(crate) fn start_hook_service(
-    handle: &tokio::runtime::Handle,
-    state_dir: &std::path::Path,
-    triggers: Arc<ScheduledTaskTriggers>,
-    key_store: Arc<ProviderKeyStore>,
-    store: Arc<ScheduleStore>,
-) -> Option<Arc<TaskHookService>> {
-    let opened = crate::schedule_runtime::block_on(handle, LinkListener::open(state_dir, Arc::clone(&triggers)));
-    match opened {
-        Ok(listener) => Some(Arc::new(TaskHookService { triggers, key_store, store, listener })),
-        Err(error) => {
-            eprintln!("schedule: task links can't be called: {error}");
-            None
-        }
+impl DesktopRemoteHost {
+    /// The running listener's address (`listenerBase`): Tailscale first, which reaches this computer
+    /// from anywhere, then the local network. None while Aiden On The Go is off.
+    pub fn listener_base(&self) -> Option<String> {
+        let status = self.snapshot(None).status;
+        let base = status.running.then(|| status.tailscale_endpoint.or(status.lan_endpoint))??;
+        Some(base.trim_end_matches('/').to_owned())
     }
 }
 
 /// `rotateTaskTriggerLink`: returns the new link (and signing secret) once.
 pub(crate) fn rotate_task_trigger_link(app: &mut App, task_id: &str) -> Result<TaskLinkRevealView, String> {
     let Some(hooks) = app.scheduled.runtime.hooks.clone() else {
-        return Err("Turn on Aiden On The Go in Settings to give this task a link.".to_owned());
+        return Err("Aiden is still starting. Try again in a moment.".to_owned());
     };
     let Some(handle) = app.scheduled.runtime.scheduler.as_ref().map(|scheduler| scheduler.handle.clone()) else {
         return Err("Aiden is still starting. Try again in a moment.".to_owned());

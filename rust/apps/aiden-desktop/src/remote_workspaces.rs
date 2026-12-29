@@ -153,19 +153,25 @@ impl WorkspaceApplicationPort for DesktopWorkspaceApplication {
         workspace_id: &str,
         assert_current: &(dyn Fn(&Object) -> HostResult<()> + Send + Sync),
     ) -> HostResult<()> {
-        // The window asks the person before an unsaved edit goes; a phone has nobody there to ask.
-        let folder = WorkspaceApplicationPort::get(self, workspace_id)?
-            .and_then(|workspace| workspace.get("folderPath").and_then(Value::as_str).map(PathBuf::from));
-        if let Some(file) = folder.and_then(|folder| self.unsaved_files.file_in(&folder)) {
-            return Err(HostError::service(
-                ErrorCode::WorkspaceUnavailable,
-                format!("Save or discard the unsaved edits to {file} on the computer first."),
-                409,
-            ));
+        if let Some(workspace) = WorkspaceApplicationPort::get(self, workspace_id)? {
+            refuse_unsaved_edit(&self.unsaved_files, &workspace)?;
         }
         checked(assert_current, |check| {
             self.service.remove(workspace_id, MutationOptions { assert_current: Some(check), before_save: None })
         })
+    }
+}
+
+/// The window asks the person before an unsaved edit goes; a phone has nobody there to ask.
+pub(crate) fn refuse_unsaved_edit(unsaved_files: &UnsavedFiles, workspace: &Object) -> HostResult<()> {
+    let folder = workspace.get("folderPath").and_then(Value::as_str);
+    match folder.and_then(|folder| unsaved_files.file_in(folder.as_ref())) {
+        Some(file) => Err(HostError::service(
+            ErrorCode::WorkspaceUnavailable,
+            format!("Save or discard the unsaved edits to {file} on the computer first."),
+            409,
+        )),
+        None => Ok(()),
     }
 }
 
@@ -243,6 +249,9 @@ impl WorkspaceGitSummaries for DesktopGitSummaries {
     }
 }
 
+/// Told what a paired device has pushed.
+pub type PushedHook = Arc<dyn Fn(&aiden_git::PushResult) + Send + Sync>;
+
 /// The desktop host's workspace hooks (TS `new AidenRemoteWorkspaceService({ clone:
 /// workspaceIntakeService.clone, notifyChanged: () => broadcast("workspaces:changed") })`).
 #[derive(Default)]
@@ -257,6 +266,10 @@ pub struct DesktopWorkspaceHooks {
     pub clone: Option<Arc<dyn aiden_remote_host::workspaces::WorkspaceClonePort>>,
     /// `chatStore`: a No workspace folder holding only temporary chats stays on this computer.
     pub chats: Option<Arc<aiden_chats::ChatStore>>,
+    /// `workspaceWorktreeApplicationService`: a phone makes and removes managed worktrees.
+    pub worktrees: Option<Arc<dyn aiden_remote_host::git::RemoteWorktreesPort>>,
+    /// A push from a paired device landed (`pullRequestBranchPushed`).
+    pub on_pushed: Option<PushedHook>,
 }
 
 /// `listRemoteVisibleWorkspaces` over `workspaces`. When the chats can't be read, every private
@@ -367,7 +380,7 @@ impl DesktopRemoteWorkspaces {
         let remote_git = Arc::new(RemoteGitService::new(RemoteGitOptions {
             application: git_application,
             owners: Arc::clone(&owners),
-            worktrees: None,
+            worktrees: hooks.worktrees,
             list_workspaces: {
                 let stores = Arc::clone(&stores);
                 Arc::new(move || {
@@ -382,7 +395,7 @@ impl DesktopRemoteWorkspaces {
             idempotency: operations.ledger.clone(),
             persist_idempotency: Some(Arc::clone(&operations.persist)),
             now: Arc::clone(&now_ms),
-            on_pushed: None,
+            on_pushed: hooks.on_pushed,
         }));
         let service = Arc::new(RemoteWorkspaceService::new(WorkspaceServiceOptions {
             application,
@@ -457,7 +470,5 @@ impl WorkspacesPort for DesktopWorkspaceReads {
 /// The approval mode the phone's access tier reads under (`settings.json`'s `approvalMode`).
 pub fn desktop_approval_mode(stores: &PortableConfigStores) -> aiden_approvals::approval_mode::ApprovalMode {
     let settings = stores.settings.load().unwrap_or(Value::Null);
-    let inner = settings.get("settings").unwrap_or(&settings);
-    aiden_approvals::approval_mode::parse_approval_mode(inner.get("approvalMode"))
-        .unwrap_or(aiden_approvals::approval_mode::ApprovalMode::Ask)
+    aiden_approvals::approval_mode::effective_approval_mode(settings.get("settings").or(Some(&settings)), true)
 }

@@ -50,6 +50,8 @@ pub trait SettingsEffects: Send + Sync {
     fn stop_live_sessions(&self) {}
     fn publish_appearance(&self, _saved: &AppSettings) {}
     fn publish_controls(&self) {}
+    /// `reportApprovalModeChanged("global", before, after)`: the person chose another approval mode.
+    fn approval_mode_changed(&self, _mode: &str) {}
     /// Optional fallible hook run after the persisted write so a host can surface post-persist
     /// effect errors as [`SettingsServiceError::PartialApply`] (`AIDEN_SETTINGS_EFFECTS_FAILED:`).
     ///
@@ -235,6 +237,9 @@ impl SettingsService {
         }
         if let Err(detail) = self.effects.run_fallible_effects(&effects, &settings) {
             return Err(SettingsServiceError::PartialApply(detail));
+        }
+        if approval_mode_changed && let Some(mode) = settings.approval_mode.as_deref() {
+            self.effects.approval_mode_changed(mode);
         }
         Ok(SetOutcome { settings, approval_mode_changed })
     }

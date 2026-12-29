@@ -200,8 +200,6 @@ use aiden_limits::spending_core::SpendingOwner;
 use aiden_mcp::identity::McpAgentTool;
 use aiden_schedule::tz::system_timezone;
 use aiden_skills::WorkspacePermission;
-use aiden_skills::core::SkillSource;
-use aiden_skills::discovery::parse_skill_md;
 use aiden_skills::host::{HostSkills, SkillHostSources};
 use aiden_skills::registry::RegistryWorkspace;
 use aiden_tools::coding::{CodingToolsOptions, PinnedWorkspaceIdentity, build_pinned_coding_tools};
@@ -224,6 +222,7 @@ use super::issues::desktop_issue_service;
 use super::learning::BotLearning;
 use super::routine_events::host_for_profile;
 use super::self_readout::self_readout_candidates;
+use super::skill_files;
 use super::skill_reviews::HomeSkillReviews;
 use crate::bot_computers::DesktopBotComputers;
 use crate::quit::LateSlot;
@@ -973,114 +972,6 @@ pub(super) fn configured_mcp_servers(stores: &PortableConfigStores) -> Vec<aiden
         .unwrap_or_default()
 }
 
-fn skill_roots(
-    profile_dir: &Path,
-    config_dir: &Path,
-    home: Option<&Path>,
-    bot_id: &str,
-    bot_home: Option<&Path>,
-) -> Vec<(PathBuf, SkillSource)> {
-    let mut roots: Vec<(PathBuf, SkillSource)> = Vec::new();
-    let mut push = |path: PathBuf, source: SkillSource| {
-        if !roots.iter().any(|(existing, _)| existing == &path) {
-            roots.push((path, source));
-        }
-    };
-    if let Some(home) = home {
-        push(home.join(".agents"), SkillSource::Global);
-        push(home.join(".claude"), SkillSource::Global);
-    }
-    push(config_dir.to_path_buf(), SkillSource::Global);
-    push(config_dir.join(".aiden"), SkillSource::Global);
-    if let Some(bot_home) = bot_home {
-        push(bot_home.join(".agents"), SkillSource::Workspace);
-        push(bot_home.join(".claude"), SkillSource::Workspace);
-        push(bot_home.join(".aiden"), SkillSource::Workspace);
-    }
-    // The legacy Bot profile skills folder stays visible too.
-    if let Ok(bot_dir) = aiden_bots::issues::store::bot_session_directory(profile_dir, bot_id) {
-        push(bot_dir.join("skills"), SkillSource::Workspace);
-    }
-    roots
-}
-
-fn scan_skill_files(root: &Path, depth: usize, out: &mut Vec<PathBuf>) {
-    if depth > 4 {
-        return;
-    }
-    let Ok(entries) = std::fs::read_dir(root) else { return };
-    for entry in entries.flatten() {
-        let path = entry.path();
-        let Ok(file_type) = entry.file_type() else { continue };
-        if file_type.is_file() {
-            if path.file_name().is_some_and(|name| name == "SKILL.md") {
-                out.push(path);
-            }
-        } else if file_type.is_dir() {
-            scan_skill_files(&path, depth + 1, out);
-        }
-    }
-}
-
-fn discover_skill_inputs(
-    roots: &[(PathBuf, SkillSource)],
-    source_filter: Option<&str>,
-) -> Vec<aiden_bots::skill_inventory::DiscoveredSkillInput> {
-    let mut skills = Vec::new();
-    for (root, source) in roots {
-        if source_filter.is_some_and(|wanted| wanted != source.as_str()) {
-            continue;
-        }
-        let mut files = Vec::new();
-        scan_skill_files(root, 0, &mut files);
-        for file in files {
-            let Ok(text) = std::fs::read_to_string(&file) else { continue };
-            let Some(parsed) = parse_skill_md(&text) else { continue };
-            let name = parsed
-                .frontmatter
-                .name
-                .clone()
-                .or_else(|| file.parent().and_then(Path::file_name).map(|name| name.to_string_lossy().into_owned()))
-                .unwrap_or_default();
-            if name.trim().is_empty() {
-                continue;
-            }
-            skills.push(aiden_bots::skill_inventory::DiscoveredSkillInput {
-                id: format!("discovered:{}", file.to_string_lossy()),
-                name,
-                description: parsed.frontmatter.description.clone().unwrap_or_default(),
-                instructions: parsed.body,
-                source: source.as_str().to_owned(),
-                path: file.to_string_lossy().into_owned(),
-                model_invocable: parsed.frontmatter.model_invocable,
-                user_invocable: parsed.frontmatter.user_invocable,
-            });
-        }
-    }
-    skills
-}
-
-fn skill_files_on_disk(
-    profile_dir: &Path,
-    config_dir: &Path,
-    home: Option<&Path>,
-    bots: &[aiden_bots::types::BotDefinition],
-    managed_workspace: &BotManagedWorkspaceCore,
-) -> Vec<PathBuf> {
-    let mut files = Vec::new();
-    let mut roots = skill_roots(profile_dir, config_dir, home, "", None);
-    for bot in bots {
-        let bot_home = managed_workspace.resolve(&bot.id).ok().map(|resolved| PathBuf::from(resolved.home_path));
-        roots.extend(skill_roots(profile_dir, config_dir, home, &bot.id, bot_home.as_deref()));
-    }
-    for (root, _) in roots {
-        scan_skill_files(&root, 0, &mut files);
-    }
-    files.sort();
-    files.dedup();
-    files
-}
-
 fn configured_skills_from_stores(stores: &PortableConfigStores) -> Vec<aiden_skills::core::ConfiguredSkill> {
     let Ok(document) = stores.portable.load() else { return Vec::new() };
     document
@@ -1137,8 +1028,6 @@ fn bot_skill_inventory_deps(
     let stores_discover = Arc::clone(&ctx.stores);
     let home = ctx.host_env.get().map(|env| env.home.clone());
     let bot_home = ctx.managed_workspace.resolve(bot_id).ok().map(|resolved| PathBuf::from(resolved.home_path));
-    let roots = skill_roots(&profile, &config_dir, home.as_deref(), bot_id, bot_home.as_deref());
-    let roots_discover = roots.clone();
     let profile_key = profile.clone();
     let profile_approve = profile.clone();
     let stores_enabled = stores.clone();
@@ -1165,15 +1054,7 @@ fn bot_skill_inventory_deps(
                 .map(|path| path.to_string_lossy().into_owned())
                 .ok_or_else(|| "This Bot has no managed home yet.".to_owned())
         })),
-        discover: Box::new(move |root| {
-            let root_path = root.map(Path::new);
-            let scanned = if let Some(root_path) = root_path {
-                vec![(root_path.to_path_buf(), SkillSource::Workspace)]
-            } else {
-                roots_discover.iter().filter(|(_, source)| *source == SkillSource::Global).cloned().collect()
-            };
-            Ok(discover_skill_inputs(&scanned, root_path.map(|_| "workspace")))
-        }),
+        discover: Box::new(move |root| Ok(skill_files::discover(home.as_deref(), &config_dir, root.map(Path::new)))),
         is_home_skill_approved: Some(Box::new({
             let approvals = BotSkillApprovals::new(Arc::new(move || profile_approve.clone()));
             let owner = bot_id.to_owned();
@@ -1183,7 +1064,34 @@ fn bot_skill_inventory_deps(
     }
 }
 
-fn bot_skills_facts(
+/// `resolveBotRuntimeCatalogSnapshot(authority)`: what the Bot's grants are checked against.
+pub(super) fn bot_tool_catalog(
+    ctx: &DesktopBotToolContext,
+    bot_id: &str,
+    authority: &BotRuntimeEffectiveAuthority,
+) -> Result<BotToolCatalog, String> {
+    let snapshot = ctx.catalog.runtime_snapshot(Some(bot_id), None, &[]).map_err(|error| error.to_string())?;
+    let mut connections = snapshot.resources.connections;
+    for synthesized in synthesized_connection_resources(authority) {
+        if !connections.iter().any(|connection| {
+            connection.source_id == synthesized.source_id
+                && connection.connection_fingerprint == synthesized.connection_fingerprint
+        }) {
+            connections.push(synthesized);
+        }
+    }
+    let mut skills = snapshot.resources.skills;
+    for synthesized in synthesized_skill_resources(authority) {
+        if !skills.iter().any(|skill| {
+            skill.source_id == synthesized.source_id && skill.content_fingerprint == synthesized.content_fingerprint
+        }) {
+            skills.push(synthesized);
+        }
+    }
+    Ok(BotToolCatalog { connections, skills })
+}
+
+pub(super) fn bot_skills_facts(
     ctx: &DesktopBotToolContext,
     reviews: &HomeSkillReviews,
     bot_id: &str,
@@ -2355,27 +2263,18 @@ impl DesktopBotServices {
             }),
             approvals: skill_approvals.clone(),
             existing_sources: Arc::new(move |bot_id| {
-                let mut existing = HashMap::new();
-                for configured in configured_skills_from_stores(&existing_ctx.stores) {
-                    existing.insert(configured.name, "configured".to_owned());
-                }
                 let home = existing_ctx.host_env.get().map(|env| env.home.clone());
                 let bot_home = existing_ctx
                     .managed_workspace
                     .resolve(bot_id)
-                    .ok()
-                    .map(|resolved| PathBuf::from(resolved.home_path));
-                let roots = skill_roots(
-                    &existing_ctx.profile_dir,
-                    &existing_ctx.config_dir,
+                    .map(|resolved| PathBuf::from(resolved.home_path))
+                    .map_err(|error| error.to_string())?;
+                Ok(skill_files::name_sources(
                     home.as_deref(),
-                    bot_id,
-                    bot_home.as_deref(),
-                );
-                for skill in discover_skill_inputs(&roots, None) {
-                    existing.entry(skill.name).or_insert(skill.source);
-                }
-                Ok(existing)
+                    &existing_ctx.config_dir,
+                    &bot_home,
+                    configured_skills_from_stores(&existing_ctx.stores).into_iter().map(|skill| skill.name),
+                ))
             }),
             append_entry: {
                 let sessions = ctx.sessions.clone();
@@ -2566,8 +2465,9 @@ impl DesktopBotServices {
         let watched_skill_files = {
             let bots = ctx.bot_store.list().unwrap_or_default();
             let home = ctx.host_env.get().map(|env| env.home.clone());
-            let files =
-                skill_files_on_disk(&ctx.profile_dir, &ctx.config_dir, home.as_deref(), &bots, &ctx.managed_workspace);
+            let homes = bots.iter().filter_map(|bot| ctx.managed_workspace.resolve(&bot.id).ok());
+            let homes: Vec<PathBuf> = homes.map(|resolved| PathBuf::from(resolved.home_path)).collect();
+            let files = skill_files::on_disk(home.as_deref(), &ctx.config_dir, &homes);
             if !files.is_empty() {
                 ctx.catalog.watch_skill_files(&files);
             }
@@ -3881,31 +3781,7 @@ impl BotToolAssemblySources for DesktopBotToolSources {
             supports_images: self.ctx.supports_images(&admission_authority),
             file_locations,
             has_computer,
-            catalog: Arc::new(move || {
-                let snapshot = catalog_ctx
-                    .catalog
-                    .runtime_snapshot(Some(&catalog_bot), None, &[])
-                    .map_err(|error| error.to_string())?;
-                let mut connections = snapshot.resources.connections;
-                for synthesized in synthesized_connection_resources(&catalog_authority) {
-                    if !connections.iter().any(|connection| {
-                        connection.source_id == synthesized.source_id
-                            && connection.connection_fingerprint == synthesized.connection_fingerprint
-                    }) {
-                        connections.push(synthesized);
-                    }
-                }
-                let mut skills = snapshot.resources.skills;
-                for synthesized in synthesized_skill_resources(&catalog_authority) {
-                    if !skills.iter().any(|skill| {
-                        skill.source_id == synthesized.source_id
-                            && skill.content_fingerprint == synthesized.content_fingerprint
-                    }) {
-                        skills.push(synthesized);
-                    }
-                }
-                Ok(BotToolCatalog { connections, skills })
-            }),
+            catalog: Arc::new(move || bot_tool_catalog(&catalog_ctx, &catalog_bot, &catalog_authority)),
             mcp_tools: Arc::new(move || {
                 Ok(locked(&services_mcp.mcp_metadata).get(&mcp_bot).cloned().unwrap_or_default())
             }),
@@ -3949,7 +3825,7 @@ impl BotToolAssemblySources for DesktopBotToolSources {
             let manager = self.services.mcp_manager();
             let scope: Vec<String> =
                 authority.connections.iter().map(|connection| connection.source_id.clone()).collect();
-            let built = manager.turn_tools_admitting(Some(&scope), None, false, false);
+            let built = manager.turn_tools_admitting(Some(&scope), None, false, false, None);
             locked(&self.services.mcp_metadata).insert(bot_id.to_owned(), built.metadata.clone());
             let live: BTreeMap<String, aiden_bots::mcp_inventory::BotMcpRemoteTool> = built
                 .metadata
@@ -4651,17 +4527,14 @@ pub(super) mod tests {
     #[test]
     fn skill_inventory_discovers_real_skills_on_disk() {
         let temp = TempDir::new().unwrap();
-        let profile = temp.path().join("profile");
         let config = temp.path().join("config");
         let home = temp.path().join("home");
-        std::fs::create_dir_all(&profile).unwrap();
         let global_file = write_skill(&config.join("skills"), "weekly-review", "Plan the week", "Read notes.");
         let bot_home = temp.path().join("bot-home");
         let bot_file =
             write_skill(&bot_home.join(".aiden").join("skills"), "inbox-triage", "Triage mail", "Sort by sender.");
 
-        let roots = skill_roots(&profile, &config, Some(&home), "bot-1", Some(&bot_home));
-        let discovered = discover_skill_inputs(&roots, None);
+        let discovered = skill_files::discover(Some(&home), &config, Some(&bot_home));
         let names: Vec<&str> = discovered.iter().map(|skill| skill.name.as_str()).collect();
         assert!(names.contains(&"weekly-review"), "{names:?}");
         assert!(names.contains(&"inbox-triage"), "{names:?}");
@@ -4671,23 +4544,9 @@ pub(super) mod tests {
         let workspace = discovered.iter().find(|skill| skill.name == "inbox-triage").unwrap();
         assert_eq!(workspace.source, "workspace");
 
-        let files = skill_files_on_disk(&profile, &config, Some(&home), &[], &empty_managed_workspace(temp.path()));
-        assert!(files.contains(&global_file));
-        assert!(files.iter().all(|file| file != &bot_file || file.exists()));
-    }
-
-    fn empty_managed_workspace(root: &Path) -> BotManagedWorkspaceCore {
-        aiden_bots::managed_workspace::create_bot_managed_workspace_service(
-            aiden_bots::managed_workspace::FileBotManagedWorkspaceStorageOptions {
-                root: Box::new({
-                    let root = root.to_path_buf();
-                    move || root.clone()
-                }),
-                sync_directory: None,
-            },
-            None,
-            None,
-        )
+        assert_eq!(skill_files::on_disk(Some(&home), &config, &[]), [global_file.canonicalize().unwrap()]);
+        let files = skill_files::on_disk(Some(&home), &config, &[bot_home]);
+        assert!(files.contains(&bot_file.canonicalize().unwrap()), "{files:?}");
     }
 
     fn test_stores(root: &Path) -> Arc<PortableConfigStores> {
@@ -5527,15 +5386,16 @@ pub(super) mod tests {
         assert!(!file.exists(), "undo removed the added skill file");
     }
 
+    /// A Bot may use every skill the inventory names: a grant and the skill registry agree on each.
     #[test]
-    fn skill_watcher_receives_real_disk_skills_and_the_inventory_resolves_them() {
+    fn skill_watcher_receives_real_disk_skills_and_a_bot_may_use_them_with_the_configured_ones() {
         let mut captured_file: Option<PathBuf> = None;
-        let (_tmp, app, bot) = test_app_with_bot_setup(|paths| {
+        let (_tmp, mut app, bot) = test_app_with_bot_setup(|paths| {
             let file = paths.config_dir.join("skills").join("weekly-review").join("SKILL.md");
             std::fs::create_dir_all(file.parent().unwrap()).unwrap();
             std::fs::write(&file, "---\nname: weekly-review\ndescription: \"Plan the week\"\n---\n\nRead the notes.\n")
                 .unwrap();
-            captured_file = Some(file);
+            captured_file = file.canonicalize().ok();
         });
         let runtime = app.services.bots.runtime.clone();
         let watched = runtime.services.watched_skill_files();
@@ -5543,17 +5403,28 @@ pub(super) mod tests {
             watched.iter().any(|file| Some(file) == captured_file.as_ref()),
             "the skill file is watched: {watched:?}"
         );
+        let configured = aiden_json::json!({
+            "id": "release-notes", "name": "Release notes", "description": "Write them.",
+            "instructions": "Newest first.", "enabled": true,
+        });
+        crate::turns::skills::save_skill(&mut app, &configured).expect("the skill is saved");
         let chat_id = canonical_chat_id(&runtime.app_service, &bot.id).unwrap();
         let admitted = runtime.authority.admit(DESKTOP_AUDIENCE_ID, &bot.id, &chat_id).unwrap();
         let authority = admitted.authority.clone();
         admitted.release();
         let ctx = test_tool_context(&app, &runtime);
         let facts = bot_skills_facts(&ctx, &runtime.services.skill_reviews, &bot.id, &authority).expect("skills facts");
-        assert!(
-            facts.resolved.iter().any(|skill| skill.skill.label == "weekly-review"),
-            "the global skill resolves into the Bot inventory: {:?}",
-            facts.resolved.iter().map(|skill| &skill.skill.label).collect::<Vec<_>>()
+        let mut labels: Vec<&str> = facts.resolved.iter().map(|skill| skill.skill.label.as_str()).collect();
+        labels.sort_unstable();
+        assert_eq!(labels, ["Release notes", "weekly-review"]);
+        let catalog = bot_tool_catalog(&ctx, &bot.id, &authority).expect("the Bot's catalog");
+        let names = aiden_bots::tool_authority::exact_bot_skill_tool_names(
+            &authority,
+            &catalog.skills,
+            &facts.resolved,
+            &facts.snapshot,
         );
+        assert_eq!(names.expect("the grants name the registry's skills").len(), 2);
     }
 
     #[tokio::test]

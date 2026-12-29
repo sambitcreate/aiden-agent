@@ -11,7 +11,8 @@ use rune::{KeyEvent, Tx};
 
 use crate::focus_regions::RegionSpec;
 use crate::host::{
-    ChatTopBarHost, ShellUi, ShellUiAccess, SidebarChat, SidebarData, SidebarHost, SidebarRemoteRows, TopBarData,
+    ChatTopBarHost, ShellUi, ShellUiAccess, SidebarChat, SidebarData, SidebarHost, SidebarRemoteChatRef,
+    SidebarRemoteRows, TopBarData,
 };
 
 /// One recorded call.
@@ -239,8 +240,8 @@ impl SidebarHost for FakeShell {
     fn mark_remote_chat_read(&mut self, host_id: &str, chat_id: &str, _tx: &mut Tx) {
         self.calls.push(Call::MarkRemoteRead(format!("{host_id}/{chat_id}")));
     }
-    fn rename_remote_chat(&mut self, host_id: &str, chat_id: &str, title: &str) -> Result<(), String> {
-        self.calls.push(Call::RenameRemote(format!("{host_id}/{chat_id}"), title.to_owned()));
+    fn rename_remote_chat(&mut self, _row: &str, chat: &SidebarRemoteChatRef, title: &str) -> Result<(), String> {
+        self.calls.push(Call::RenameRemote(format!("{}/{}", chat.host_id, chat.chat_id), title.to_owned()));
         Ok(())
     }
     fn triage_remote_chat(

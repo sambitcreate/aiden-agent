@@ -19,6 +19,7 @@ pub mod generation;
 // NOTE S-final2: the keep-going loop (`goal-main.ts`) on the desktop.
 pub mod goal_engine;
 pub mod goals;
+pub(crate) mod helper_batches;
 mod helper_cards;
 pub mod interrupted;
 pub(crate) mod late_answers;
@@ -26,6 +27,7 @@ pub mod limits;
 pub mod model_load;
 pub mod model_operations;
 mod page_rule;
+pub(crate) mod person_turns;
 pub mod post_turn;
 pub mod queue;
 pub mod recovery;
@@ -73,6 +75,7 @@ use aiden_chat_orchestration::{
 use aiden_chats::{AppendMeta, NewChat};
 use aiden_compaction::CompactionEvent;
 use aiden_composer_core::queue::CompactionHoldOutcome;
+use aiden_extensions::chat_turn_tool_policy::{ScreenedMessage, screened_prompt_answers_person};
 use aiden_feature_approvals::{ApprovalReply, ApprovalsState, Decision};
 use aiden_feature_composer::WorkspaceEntry;
 use aiden_generation_core::compaction::CompactionEngine;
@@ -540,6 +543,19 @@ impl DesktopGenerationStart {
     fn take_refusal(&self) -> Option<String> {
         lock(&self.refusal).take()
     }
+
+    /// `chatTitleService.startForFirstTurn`: `AppendMeta::auto_title` seeded the title from the
+    /// first user text; the model's title replaces that seed on the service's own thread (up to
+    /// `TITLE_TIMEOUT_MS`), so nobody waits for it.
+    fn first_title(&self, params: &StartTurnParams) -> impl FnOnce() + Send + 'static {
+        let (titles, quit) = (self.titles.clone(), self.quit.clone());
+        let (chat_id, provider_id, model) = (self.chat_id.clone(), params.provider_id.clone(), params.model.clone());
+        move || {
+            if let Some(titles) = titles.filter(|_| !quit.is_committed()) {
+                titles.start_for_first_turn(&chat_id, &provider_id, &model);
+            }
+        }
+    }
 }
 
 impl Drop for DesktopGenerationStart {
@@ -568,6 +584,7 @@ impl ChatGenerationStartDependencies for DesktopGenerationStart {
                 params.content = JsString::from(skills::prepared_prompt_for_generation(&self.stores, prepared)?);
             }
             let accepted = Arc::clone(&self.on_turn_accepted);
+            let title = self.first_title(&params);
             self.extensions.begin_turn(&chat_id, stream_id, &params.provider_id, &params.model);
             let sent = self.commands.send(AgentCommand::StartTurn {
                 stream_id: stream_id.to_owned(),
@@ -575,6 +592,10 @@ impl ChatGenerationStartDependencies for DesktopGenerationStart {
                 params: Box::new(params),
                 reply: Box::new(move |result| {
                     release.release();
+                    // `if (started) startTitle(...)`: a turn stopped while it was starting has none.
+                    if result.as_ref().is_ok_and(|receipt| !receipt.stopped) {
+                        title();
+                    }
                     ui.send(crate::app::UiEvent::Turns(Event::Started { chat_id, stream_id: reply_stream_id, result }))
                 }),
             });
@@ -599,14 +620,22 @@ impl ChatGenerationStartDependencies for DesktopGenerationStart {
         Box::pin(std::future::ready(started))
     }
 
-    fn start_title(&self, input: ChatTitleStartInput) {
-        // `chatTitleService.startForFirstTurn`: `AppendMeta::auto_title` seeded the title from
-        // the first user text; the model's title replaces that seed on the service's own thread
-        // (up to `TITLE_TIMEOUT_MS`), so the window never waits for it.
-        if let Some(titles) = self.titles.as_ref().filter(|_| !self.quit.is_committed()) {
-            titles.start_for_first_turn(&input.chat_id, &input.provider_id, &input.model);
-        }
-    }
+    /// The window does not wait for the turn to be prepared, so nothing is known of it here:
+    /// [`DesktopGenerationStart::first_title`] runs when it is.
+    fn start_title(&self, _input: ChatTitleStartInput) {}
+}
+
+/// The saved messages as `screenedPromptAnswersPerson` reads them.
+fn screened_messages(history: &[Value]) -> Vec<ScreenedMessage> {
+    let text = |message: &Value, key| message.get(key).and_then(Value::as_str).unwrap_or_default().to_owned();
+    history
+        .iter()
+        .map(|message| ScreenedMessage {
+            id: text(message, "id"),
+            role: text(message, "role"),
+            has_notice: message.get("notice").is_some_and(|notice| !matches!(notice, Value::Null | Value::Bool(false))),
+        })
+        .collect()
 }
 
 impl App {
@@ -1264,12 +1293,7 @@ impl App {
             // is saved; a user skill reports only its source, a bundled one its lowercased name.
             if let Some(prepared) = prepared_skill.as_ref() {
                 let event = aiden_skills::invocation::skill_used_event(&prepared.provenance);
-                let mut props = Object::new();
-                props.insert("source", event.source.into());
-                if let Some(skill_id) = event.skill_id {
-                    props.insert("skill_id", skill_id.into());
-                }
-                self.services.analytics.track_raw("skill_used", Some(&props));
+                self.services.analytics.track_raw("skill_used", Some(&skills::skill_used_props(&event)));
             }
             // `turn.settleAsyncWork()`: the append is settled, so the lease can hand off.
             guard.settle()?;
@@ -1369,16 +1393,6 @@ impl App {
         if !self.post_append_start_is_current(&item) {
             self.abandon_post_append_start(item);
             return Ok(());
-        }
-        if !from_lead_chat
-            && notice.is_none()
-            && let Some(bg) = self.services.background.as_ref()
-        {
-            self.services.child_chats.on_person_sent(
-                item.chat_id.clone(),
-                self.now().max(0) as u64,
-                bg.runtime.handle(),
-            );
         }
         self.start_post_append(commands, item);
         Ok(())
@@ -1732,6 +1746,17 @@ impl App {
         text: &str,
         mode: RunInputMode,
     ) -> Result<ChatRunInputAdmissionResult, RunInputAdmissionError> {
+        self.run_input_from(chat_id, text, mode, false)
+    }
+
+    /// [`Self::run_input`], from the chat that leads this one when `from_lead_chat`.
+    pub(crate) fn run_input_from(
+        &mut self,
+        chat_id: &str,
+        text: &str,
+        mode: RunInputMode,
+        from_lead_chat: bool,
+    ) -> Result<ChatRunInputAdmissionResult, RunInputAdmissionError> {
         let input_source = std::mem::take(&mut self.turns.next_input_source);
         let Some(background) = &self.services.background else {
             return Ok(ChatRunInputAdmissionResult::refused(RunInputRejectionReason::RunNotActive, false, None));
@@ -1752,15 +1777,13 @@ impl App {
         let request = ChatRunInputAdmissionRequest {
             chat_id: Some(chat_id.to_owned()),
             owner_document_id: Some(owner().id),
+            from_lead_chat,
             input_source: (input_source.as_deref() == Some("voice"))
                 .then_some(aiden_chat_orchestration::admission::ChatInputSource::Voice),
             ..ChatRunInputAdmissionRequest::new(stream_id, admission_mode, text)
         };
         let result = background.runtime.block_on(background.service.admit_run_input(request))?;
         if result.committed {
-            if mode == RunInputMode::Steer {
-                self.services.subagents.notify_parent_steer(chat_id);
-            }
             self.reload_chats();
             if self.transcript.chat_id == chat_id {
                 self.reload_transcript();
@@ -1839,6 +1862,7 @@ impl App {
             return;
         };
         let prompt_text = prompt_msg.get("content").and_then(Value::as_str).unwrap_or_default().to_owned();
+        let answers_person = screened_prompt_answers_person(&screened_messages(&history), Some(prompt_id.as_str()));
         let prior: Vec<Value> = history
             .iter()
             .take_while(|m| m.get("id").and_then(Value::as_str) != Some(prompt_id.as_str()))
@@ -1893,9 +1917,10 @@ impl App {
             // NOTE R-hooksgoals: `options.screenedPrompt`: the saved input was screened by the
             // person's UserPromptSubmit hooks already, so the owed turn keeps that context and
             // never screens it twice.
-            extra: aiden_chat_orchestration::service::screened_prompt_extra(
+            extra: aiden_chat_orchestration::service::owed_turn_extra(
                 prompt_id,
                 request.options.screened_prompt.context.as_deref(),
+                answers_person,
             ),
         };
         let deps = DesktopGenerationStart {
@@ -2456,8 +2481,8 @@ pub fn apply_event(s: &mut App, event: Event) {
                 }
                 // A failed initialization writes its terminal assistant message before the turn
                 // leaves the live map (TS `escape.settle` -> `persistInitializationTerminal`).
-                // The start is answered before a Stop behind it is read, so a Stop pressed meanwhile
-                // is never why it failed: the error is reported and the prompt stays.
+                // A start that a Stop ended is answered as a stopped one, so a Stop pressed meanwhile is
+                // never why this one failed: the error is reported and the prompt stays.
                 let persisted = s.persist_initialization_failure(&chat_id, &error);
                 s.settle_legacy_chat_stream(&stream_id);
                 s.turns.live.remove(&chat_id);

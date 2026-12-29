@@ -811,6 +811,11 @@ pub trait ComposerHost: AppEnv + AppFeedback + AppOverlays {
         let _ = (chat_id, command);
         Ok(())
     }
+    /// `firstSendPending`: a chat's first message is on its way. The composer names it above itself
+    /// and takes no input until the send settles.
+    fn first_send_pending(&self) -> bool {
+        false
+    }
     /// Whether Aiden Live may type in and send from the open chat (`aidenLiveChatAccess` setting).
     /// Defaults to `true` (`settings?.aidenLiveChatAccess !== false`); when `false`, the composer
     /// carries `data-live-guard="you"`.

@@ -407,3 +407,29 @@ async fn live_output_arrives_while_a_saved_page_is_in_flight_and_settlement_wait
     assert!(harness.transcript().1.streaming_text.is_none());
     harness.close();
 }
+
+/// rust-only: a page asked for behind another read ends with the session, so nobody waits for ever
+/// for a chat that was closed or a computer that was removed.
+#[tokio::test]
+async fn an_older_page_waiting_its_turn_ends_when_the_session_is_closed() {
+    let host = FakeHost::new("host_b", numbered(120), None);
+    let harness = setup(host.clone(), "desktop", None).await;
+    harness.open().await;
+
+    let gate = Arc::new(Notify::new());
+    host.state.lock().unwrap().window_gate = Some(gate.clone());
+    let (first, second) = (harness.session.clone(), harness.session.clone());
+    let reading = tokio::spawn(async move { first.load_older().await });
+    settle().await;
+    let waiting = tokio::spawn(async move { second.load_older().await });
+    settle().await;
+    assert!(!waiting.is_finished(), "it waits for the first page");
+
+    harness.close();
+    settle().await;
+    assert!(waiting.is_finished(), "nothing will read that page any more");
+    host.state.lock().unwrap().window_gate = None;
+    gate.notify_waiters();
+    settle().await;
+    reading.abort();
+}

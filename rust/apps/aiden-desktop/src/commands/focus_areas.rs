@@ -9,6 +9,7 @@ use aiden_shell_core::focus::FocusRegion;
 use aiden_shell_core::route::Route;
 
 use crate::app::App;
+use crate::bots::side_panel;
 use crate::bots::ui::{DesktopBotsRoute, parse_bots_route};
 use crate::peers::PeerRoute;
 
@@ -85,11 +86,7 @@ fn bot_chat(s: &App, route: &DesktopBotsRoute) -> Vec<RegionSpec> {
                 RegionSpec::new(FocusRegion::Chat, "bcp-transcript", "bcp-transcript"),
             ];
             if s.bots_ui.panel_open {
-                regions.push(RegionSpec::new(
-                    FocusRegion::Panel,
-                    "bot-side-panel",
-                    format!("bot-panel-tab-{}", s.bots_ui.panel_tab),
-                ));
+                regions.push(RegionSpec::new(FocusRegion::Panel, side_panel::PANEL_KEY, side_panel::entry_key(s)));
             }
             regions
         }

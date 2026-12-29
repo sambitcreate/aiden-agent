@@ -79,7 +79,7 @@ fn answers_file(app: &AppHarness, bot: &str) -> PathBuf {
 fn folder_answers_from_the_window_and_a_phone_are_counted() {
     let _remote_ports = aiden_e2e::hold_remote_port_range();
     let (mut app, bot) = asking_for_receipts();
-    let phone = pair(&mut app);
+    let phone = pair(&mut app, "iphone", true);
     let asks = json!({ "accepts": ["bot:access-requests"] });
     let (status, granted) = phone.post("/device/capabilities", "negotiate-key-folders01", &asks);
     assert_eq!(status, 200, "{granted:?}");
