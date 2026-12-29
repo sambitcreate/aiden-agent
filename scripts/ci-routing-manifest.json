@@ -311,7 +311,6 @@
     "main/services/hooks-skill.ts",
     "main/services/host-platform-capabilities.ts",
     "main/services/host-runs-main.ts",
-    "main/services/http-server-guards.ts",
     "main/services/interrupted-reply.ts",
     "main/services/keep-awake/keep-awake-main.ts",
     "main/services/llm-client.ts",
