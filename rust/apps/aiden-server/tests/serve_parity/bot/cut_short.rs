@@ -16,7 +16,7 @@ use tokio::sync::Notify;
 
 use crate::serve_parity::bot::planning::{daily, say};
 use crate::serve_parity::bot::queue::FIRE;
-use crate::serve_parity::bot::routine_turns::{Host, Reply, TASK};
+use crate::serve_parity::bot::routine_turns::{Host, Reply, TASK, messages};
 use crate::serve_parity::bot::setup::{Ticked, tick};
 use crate::serve_parity::bot::shared_store::{old_exchange, old_queued};
 use crate::serve_parity::support::temp_dir;
@@ -272,6 +272,38 @@ async fn a_deleted_bot_leaves_no_routine_behind() {
     host.close().await;
 }
 
+/// rust-only: whoever waits for a Bot that is deleted hears that its message was dismissed: the sender
+/// whose turn runs and the one who waits behind it, also when the deletion fails half-way
+#[tokio::test(flavor = "multi_thread")]
+async fn a_deletion_answers_everyone_who_waits() {
+    for refuse in [false, true] {
+        let tmp = temp_dir();
+        let host = Host::open(tmp.path()).await;
+        let scheduler = host.scheduler();
+        let gate = Deletion {
+            refuse: AtomicBool::new(refuse),
+            answer: Arc::default(),
+            asked: Arc::clone(&host.asked),
+            seen: AtomicBool::new(true),
+        };
+        scheduler.store.set_gate(Some(Arc::new(gate)));
+        host.script([Reply::Hold]);
+        let running = host.say("One.");
+        host.wait_asked(1).await;
+        let waiting = host.say("Two.");
+        until("the second waits", async || !host.status().await["queued"].is_null()).await;
+
+        let (bots, bot_id) = (Arc::clone(&host.bots), host.bot_id.clone());
+        let deleted = ends(tokio::spawn(async move { bots.delete_bot(&bot_id).await })).await;
+        assert_eq!(deleted.is_err(), refuse, "{deleted:?}");
+        for sent in [running, waiting] {
+            assert_eq!(ends(sent).await.unwrap()["status"], "dismissed", "the deletion failed: {refuse}");
+        }
+        assert_eq!(host.asked(), 1, "the second is never answered");
+        host.close().await;
+    }
+}
+
 /// rust-only: a server that stops answers no question for the person. Each Bot that waited for one asks it
 /// again after Resume (bots.ts:878-887 only shuts the runtime down)
 #[tokio::test(flavor = "multi_thread")]
@@ -366,5 +398,97 @@ async fn a_conversation_that_cannot_be_opened_ends_with_an_error() {
     std::fs::remove_dir(&session).unwrap();
     host.script([Reply::Say("Hi.")]);
     assert_eq!(ends(host.say("Hello")).await.unwrap()["reply"], "Hi.");
+    host.close().await;
+}
+
+impl Host {
+    /// The Bot's conversation can still be read, but nothing more is saved, as on a full disk.
+    fn refuse_writes(&self) {
+        let session = rusqlite::Connection::open(self.bot_dir().join("session.sqlite")).unwrap();
+        for (at, change) in ["INSERT ON entries", "INSERT ON submissions", "UPDATE ON submissions"].iter().enumerate() {
+            let full = format!("CREATE TRIGGER full_{at} BEFORE {change} BEGIN SELECT RAISE(ABORT, 'disk full'); END");
+            session.execute_batch(&full).unwrap();
+        }
+    }
+
+    fn resume(&self, action: &str) -> tokio::task::JoinHandle<Result<Value, String>> {
+        let (bots, bot_id, action) = (Arc::clone(&self.bots), self.bot_id.clone(), action.to_owned());
+        tokio::spawn(async move { bots.resume_durable(&bot_id, Some(&action)).await })
+    }
+
+    fn allow_writes(&self) {
+        let session = rusqlite::Connection::open(self.bot_dir().join("session.sqlite")).unwrap();
+        session.execute_batch("DROP TRIGGER full_0; DROP TRIGGER full_1; DROP TRIGGER full_2;").unwrap();
+    }
+}
+
+/// rust-only: when an answer can't be saved, whoever waits for it is told so instead of waiting for ever:
+/// the person, a routine's run and another Bot, whose conversation gets a note (courier.ts, `failed`). The
+/// turn waits for Resume, which finishes it once the conversation can be written again (`reply_outcome`,
+/// bot-session-service.ts:940-963)
+#[tokio::test(flavor = "multi_thread")]
+async fn a_turn_that_cannot_be_saved_ends_with_an_error() {
+    let tmp = temp_dir();
+    let host = Host::open(tmp.path()).await;
+    let scheduler = host.scheduler();
+    let sender = host.add_bot("Eve").await;
+    let answer = Arc::new(Notify::new());
+    for (who, asked) in [("the person", 1), ("a routine", 3)] {
+        host.script([Reply::After(Arc::clone(&answer), Box::new(Reply::Say("Lost.")))]);
+        let (bots, bot_id) = (Arc::clone(&host.bots), host.bot_id.clone());
+        let scheduler = Arc::clone(&scheduler);
+        let waits = tokio::spawn(async move {
+            match who {
+                "the person" => bots.send_durable(&bot_id, "Hello", Some("hello"), None).await,
+                _ => {
+                    let run = scheduler.run_now(TASK, None).await?;
+                    assert_eq!((run.result, run.output.as_str()), (ScheduledRunResult::Error, ""), "{run:?}");
+                    Err(run.error.unwrap_or_default())
+                }
+            }
+        });
+        host.wait_asked(asked).await;
+        host.refuse_writes();
+        answer.notify_one();
+        let error = ends(waits).await.unwrap_err();
+        assert_eq!(error, "The Bot's answer could not be saved. Resume to try again.", "{who}");
+        let session = host.status().await;
+        assert_eq!(session["status"], "interrupted", "{who}: {session:?}");
+
+        host.allow_writes();
+        host.script([Reply::Say("Hi.")]);
+        let action = format!("resume-after-{asked}");
+        let resumed = ends(host.resume(&action)).await;
+        assert_eq!(resumed.unwrap()["reply"], "Hi.", "{who}");
+        assert_eq!(host.status().await["status"], "idle", "{who}");
+    }
+
+    host.script([Reply::After(Arc::clone(&answer), Box::new(Reply::Say("Lost.")))]);
+    host.posted_by(&sender, "Hello");
+    host.wait_asked(5).await;
+    host.refuse_writes();
+    answer.notify_one();
+    until("the turn ends", async || host.status().await["status"] == "interrupted").await;
+    host.allow_writes();
+    until("Eve's conversation says so", async || {
+        let message = &messages(&host.dir)[0];
+        let mut effects = message["effects"].as_array().unwrap().iter();
+        message["status"] == "failed"
+            && effects.any(|effect| {
+                effect["kind"] == "notice" && effect["botId"] == sender && effect["acknowledgedAt"].is_number()
+            })
+    })
+    .await;
+    host.script([Reply::Say("Hi, Eve.")]);
+    assert_eq!(ends(host.resume("resume-for-eve")).await.unwrap()["reply"], "Hi, Eve.");
+
+    // A message that can't even be taken is refused, and no request reaches the model.
+    host.refuse_writes();
+    let asked = host.asked();
+    let _ = ends(host.say("Lost message")).await.unwrap_err();
+    assert_eq!(host.asked(), asked);
+    host.allow_writes();
+    host.script([Reply::Say("Now I have it.")]);
+    assert_eq!(ends(host.say("Lost message")).await.unwrap()["reply"], "Now I have it.");
     host.close().await;
 }

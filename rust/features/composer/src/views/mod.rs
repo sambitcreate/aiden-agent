@@ -3,6 +3,7 @@
 pub mod approvals;
 pub mod btw_card;
 pub mod callbacks;
+pub mod commands;
 pub mod context_breakdown;
 pub mod context_panel;
 pub mod design;

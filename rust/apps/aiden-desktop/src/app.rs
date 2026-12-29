@@ -121,6 +121,8 @@ pub enum AppEvent {
         chat_id: String,
         result: Result<aiden_chat_orchestration::title::ChatTitleRenameResult, String>,
     },
+    /// `/logout`'s provider was signed out, or was not (`crate::composer::session_dialogs`).
+    ProviderSignedOut { provider_id: String, result: Result<bool, String> },
     /// Background external editor discovery finished (`workspaces:externalEditors`).
     ExternalEditorsLoaded { editors: Vec<ResolvedExternalEditor> },
     /// NOTE V7-6: a folder could not be opened in an editor (`workspaces:openInEditor` rejected).
@@ -590,12 +592,12 @@ pub struct App {
     /// Held-key navigation coalescing, deferred route side effects, and O(1) workspace index (W2-3).
     pub navigation: crate::navigation_queue::NavigationState,
     /// The chat the composer's text and attachments belong to (the composer is keyed by chat).
-    composer_owner: String,
+    pub(crate) composer_owner: String,
     /// Unsent text and attachments of the chats the person left.
-    composer_drafts: HashMap<String, (rune::TextEdit, Vec<aiden_protocol::Attachment>)>,
+    pub(crate) composer_drafts: HashMap<String, (rune::TextEdit, Vec<aiden_protocol::Attachment>)>,
     /// Guidance still waiting for its answer in a chat the person has left.
     pub(crate) detached_sends: HashMap<String, aiden_feature_composer::DetachedSubmission>,
-    /// Drafts the person left with unsent text, by id → workspace (session only, never on disk).
+    /// Drafts the person left with unsent text, by id → workspace.
     pub(crate) draft_workspaces: HashMap<String, String>,
     /// NOTE R-git2: `createFirstMessageCommitter` for this window (`turns::first_message`).
     pub(crate) first_message_committer: Option<Arc<crate::turns::first_message::DesktopFirstMessageCommitter>>,
@@ -1347,7 +1349,7 @@ impl App {
     }
     /// Opens the profile at `paths` with the launch environment `env`. Nothing runs in the
     /// background until [`App::start`].
-    pub fn new(paths: AppPaths, env: LaunchEnv) -> Self {
+    pub fn new(paths: AppPaths, mut env: LaunchEnv) -> Self {
         crate::step_recaps::install();
         let services = Services::new(&paths, &env);
         services.bots.runtime.attach_child_chats(&services.child_chats);
@@ -1472,6 +1474,10 @@ impl App {
         let appearance = AppearanceConfig::default();
         let applied =
             aiden_theme::apply(&appearance, SystemAppearance { dark: env.dark, ..SystemAppearance::default() });
+        let window_state = crate::window_state::WindowState::load(&paths.user_data, env.viewport);
+        // From here on the window is as large as its zoomed contents.
+        let zoom = window_state.zoom.factor();
+        env.viewport = (env.viewport.0 / zoom, env.viewport.1 / zoom);
         let mut shell = ShellUi::new(host, env.viewport, false, 272.0);
         shell.dark = env.dark;
         let saved_ui_state = crate::ui_state::load_from(&paths.user_data);
@@ -1485,7 +1491,6 @@ impl App {
         let quick_view = crate::quick_view::QuickViewState::load_from(&saved_ui_state);
         let draft_id = env.ids.uuid();
         let shell_cores = crate::shell_wiring::ShellCores::new(&env, services.wake.clone());
-        let window_state = crate::window_state::WindowState::load(&paths.user_data, env.viewport);
         // The Settings route reuses the chat sidebar's width and collapsed flag so the chrome
         // does not jump (REVIEW-W1-16).
         let settings_ui = SettingsUi::with_sidebar(
@@ -1795,7 +1800,9 @@ impl App {
         }
         // `void interruptedWaits.prune()`: waits too old to offer leave the disk.
         app.services.interrupted_waits.prune();
+        crate::composer::drafts::restore(&mut app);
         app.open_latest_chat_on_launch();
+        crate::composer::drafts::resume_new_chat(&mut app);
         app.sync_current_draft(None);
         app.open_onboarding_if_needed();
         crate::updates_ui::maybe_open_whats_new(&mut app);
@@ -2508,6 +2515,7 @@ impl App {
             || self.shortcuts_dialog.is_some()
             || self.command_palette.is_some()
             || self.chat_copy_export.modal_open()
+            || crate::composer::session_dialogs::is_open(self)
             || crate::hosts::settings::visit::modal_open(self)
             || providers.key_dialog.is_some()
             || providers.local_dialog.is_some()
@@ -2922,6 +2930,10 @@ impl App {
         self.composer_snap.compacting = compacting;
         self.composer_snap.session_command_status =
             self.chat_copy_export.export_active.then(|| crate::chat_copy_export::EXPORTING_CHAT_STATUS.to_owned());
+        if crate::composer::session_dialogs::signing_out(self) {
+            self.composer_snap.session_command_status =
+                Some(crate::composer::session_dialogs::SIGNING_OUT_STATUS.to_owned());
+        }
         let compaction_run = self.turns.compaction_runs.get(&chat_id);
         if let Some(engine) = compaction_run.and_then(|run| run.engine) {
             let label = aiden_generation_core::compaction::compaction_engine_label(engine);
@@ -3505,6 +3517,7 @@ impl App {
         self.navigation.route_opens += 1;
         let path = self.route().path();
         self.bots_ui.sidebar_bot_list_requested = self.bot_list_requested();
+        crate::bots::find::route_changed(self);
         match crate::bots::ui::parse_bots_route(&path) {
             Some(crate::bots::ui::DesktopBotsRoute::Home) => {
                 self.bots_ui.bots_home_entered_at_ms = Some(self.now());
@@ -3584,84 +3597,6 @@ impl App {
         let mut restored = self.approvals_by_chat.remove(&owner).unwrap_or_default();
         restored.clear_answered();
         self.approvals = restored;
-    }
-
-    /// Keeps `text` as `chat_id`'s unsent draft (`persistComposerDraft`): typing in a history
-    /// recall or a queued-edit close leaves the draft store in step with the composer.
-    pub(crate) fn remember_draft(&mut self, chat_id: &str, text: &str) {
-        let attachments = self.composer.attachments.clone();
-        if chat_id == self.composer_owner {
-            self.composer_drafts.insert(chat_id.to_owned(), (rune::TextEdit::new(text), attachments));
-        }
-    }
-
-    /// `<Composer key={chatId}>`: each chat keeps its own unsent text and attachments, so a
-    /// draft never follows the person into another chat and comes back when they return.
-    fn key_composer_to_chat(&mut self) {
-        let owner = self.composer_chat_id();
-        if owner == self.composer_owner {
-            return;
-        }
-        let focused = self.composer.edit.focused;
-        // Guidance on its way belongs to the chat it was sent from, so the next chat can send.
-        if let Some(sent) = aiden_feature_composer::detach_pending_send(self) {
-            self.detached_sends.insert(sent.chat_id.clone(), sent);
-        }
-        // A message that was only being looked at is nobody's draft, in this chat or the next.
-        aiden_feature_composer::close_history_for_external_update(self);
-        let edit = std::mem::take(&mut self.composer.edit);
-        let attachments = std::mem::take(&mut self.composer.attachments);
-        let previous = std::mem::replace(&mut self.composer_owner, owner.clone());
-        // NOTE O-browser5a: grabbed browser elements stay with their chat's draft, in memory only.
-        crate::browser_grab::key_grabbed_to_chat(self, &previous, &owner);
-        if !previous.is_empty() && (!edit.text.is_empty() || !attachments.is_empty()) {
-            self.composer_drafts.insert(previous, (edit, attachments));
-        }
-        if let Some((edit, attachments)) = self.composer_drafts.remove(&owner) {
-            self.composer.edit = edit;
-            self.composer.attachments = attachments;
-        }
-        self.composer.edit.focused = focused;
-        self.composer.send_error = None;
-        // Files still being picked were for the chat the person left.
-        self.composer.attach_op.cancel();
-    }
-
-    /// The answer to guidance sent from a chat the person has since left. Refused text returns to
-    /// that chat's composer, above anything typed there since.
-    pub(crate) fn settle_detached_send(&mut self, chat_id: &str, refused: bool) {
-        let Some(sent) = self.detached_sends.remove(chat_id) else { return };
-        if !refused {
-            return;
-        }
-        let edit = if self.composer_owner == chat_id {
-            aiden_feature_composer::close_history_for_external_update(self);
-            &mut self.composer.edit
-        } else {
-            &mut self.composer_drafts.entry(chat_id.to_owned()).or_default().0
-        };
-        let focused = edit.focused;
-        let text = aiden_slash::core::failed_send_draft(&sent.submitted_text, &edit.text);
-        *edit = rune::TextEdit::new(&text);
-        edit.set_caret(text.len());
-        edit.focused = focused;
-    }
-
-    /// `restoreUndeliveredGuidance(chatId, guidance)`: guidance the reply ended without reading
-    /// returns to its chat's composer, or to that chat's draft while another chat is open.
-    pub(crate) fn restore_undelivered_guidance(&mut self, chat_id: &str, guidance: &[String]) {
-        if guidance.is_empty() {
-            return;
-        }
-        if self.composer_owner == chat_id {
-            let delivery = aiden_composer_core::draft_store::DraftDelivery::Guidance(guidance.to_vec());
-            crate::turns::queue::deliver_draft(self, delivery);
-            return;
-        }
-        let edit = &mut self.composer_drafts.entry(chat_id.to_owned()).or_default().0;
-        let text = aiden_composer_core::draft_store::merge_restored_guidance(&edit.text, guidance);
-        *edit = rune::TextEdit::new(&text);
-        edit.set_caret(text.len());
     }
 
     /// New chat (`chat.new`): the draft on `/`, in `workspace_id` when given.
@@ -3760,6 +3695,8 @@ impl App {
         let mut rows = Vec::new();
         let on_draft = matches!(self.route(), Route::Home);
         if (on_draft || (composer_has_text && self.open_chat_id().is_none()))
+            // The words typed for a chat on another computer make no new chat here.
+            && !crate::remote_chat::background::is_remote_owner(&self.composer_owner)
             && let Some(workspace) = self.composer_snap.active_workspace_id.clone()
             && !saved.contains(&self.draft_id)
         {
@@ -3847,6 +3784,9 @@ impl App {
                 }
                 AppEvent::ExternalEditorOpenFailed { label, message } => {
                     self.toast_error_now(&format!("Couldn't open this workspace in {label}."), Some(&message));
+                }
+                AppEvent::ProviderSignedOut { provider_id, result } => {
+                    crate::composer::session_dialogs::signed_out(self, &provider_id, result, tx);
                 }
                 AppEvent::OpenFailed { message } => self.toast_error_now(&message, None),
                 AppEvent::ProfileSnapshotDrawn { result } => crate::profile_page::snapshot_drawn(self, result, tx),
@@ -4442,6 +4382,7 @@ pub fn poll(s: &mut App, _now: f64, tx: &mut rune::Tx) -> bool {
         s.sync_window_controls(ev, tx);
     }
     changed |= crate::kernel_features::apply_full_screen(s);
+    crate::menu::follow_commands(s, tx);
     let _ = s.shell_cores.app_navigation.tick(&*s.env.clock);
     let now = s.now();
     // `mainWindowState.save`: a size or maximized change is written after its debounce, and a

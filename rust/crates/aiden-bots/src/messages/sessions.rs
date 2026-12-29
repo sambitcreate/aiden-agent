@@ -180,6 +180,9 @@ pub type BotTaskWait = Box<dyn FnOnce(bool) + Send>;
 
 /// The session service ports the courier uses.
 pub trait BotMessageSessions: Send + Sync {
+    /// Whether the Bots' sessions are open here. While another Aiden has them, every other answer of
+    /// this trait says only that, and nothing about a delivery.
+    fn ready(&self) -> bool;
     /// Accept one turn.
     fn send(&self, bot_id: &str, input: &BotSendInput) -> Result<BotSendResult, BotSessionError>;
     /// The Bot's current state.

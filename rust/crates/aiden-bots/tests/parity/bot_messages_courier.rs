@@ -29,6 +29,8 @@ use aiden_bots::messages::shared::{BotMessageOutcome, BotMessageStatusOutcome};
 use aiden_core::{IdSource, SequentialIds};
 use aiden_json::Value;
 
+mod lanes;
+
 type GetHook = Arc<dyn Fn(&str) -> Result<Option<BotMessageDelivery>, BotMessageLedgerUnavailable> + Send + Sync>;
 type UpdateHook = Arc<
     dyn Fn(
@@ -86,6 +88,8 @@ struct Shared {
     _temp: tempfile::TempDir,
     clock: Arc<AtomicI64>,
     enabled: AtomicBool,
+    /// Another Aiden has the Bots.
+    held_elsewhere: AtomicBool,
     inner_ledger: Arc<dyn BotMessageLedger>,
     ledger_get_hook: Mutex<Option<GetHook>>,
     ledger_update_hook: Mutex<Option<UpdateHook>>,
@@ -249,6 +253,10 @@ struct TestSessions {
 }
 
 impl BotMessageSessions for TestSessions {
+    fn ready(&self) -> bool {
+        !self.shared.held_elsewhere.load(Ordering::SeqCst)
+    }
+
     fn send(&self, bot_id: &str, input: &BotSendInput) -> Result<BotSendResult, BotSessionError> {
         let hook = self.shared.send_hook.lock().unwrap().clone();
         match hook {
@@ -336,17 +344,7 @@ struct Harness {
 }
 
 fn default_roster() -> Vec<BotRosterEntry> {
-    ["A", "B", "C"]
-        .iter()
-        .map(|id| BotRosterEntry {
-            id: (*id).to_owned(),
-            name: (*id).to_owned(),
-            purpose: "help".to_owned(),
-            accepts_messages: true,
-            sends_messages: true,
-            unavailable: None,
-        })
-        .collect()
+    ["A", "B", "C"].iter().map(|id| roster_entry(id, id, true, true, None)).collect()
 }
 
 fn roster_entry(
@@ -385,6 +383,7 @@ impl Harness {
             _temp: temp,
             clock,
             enabled: AtomicBool::new(true),
+            held_elsewhere: AtomicBool::new(false),
             inner_ledger,
             ledger_get_hook: Mutex::new(None),
             ledger_update_hook: Mutex::new(None),

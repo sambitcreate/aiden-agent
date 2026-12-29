@@ -217,6 +217,10 @@ fn a_remote_chat_is_renamed_forked_edited_in_a_fork_and_deleted_on_its_host_from
         b.state().services.chats.get(&edit_id).ok().flatten().is_none()
     });
     assert!(!mac_a.state().route().path().contains(&edit_id), "the pane left the deleted chat");
+    let words = mac_a.paths().user_data.join(aiden_desktop::composer::drafts::DRAFTS_FILE);
+    wait_both(&mut mac_a, &mut mac_b, "the prompt waiting in the fork's box is forgotten", |_, _| {
+        !std::fs::read_to_string(&words).unwrap_or_default().contains(&edit_id)
+    });
 
     if let Some(dir) = crate::snap_env("AIDEN_SNAP_DIR") {
         drop(std::fs::create_dir_all(&dir));

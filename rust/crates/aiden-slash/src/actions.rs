@@ -21,6 +21,9 @@ mod re {
         LazyLock::new(|| Regex::new(r"[\s~^:?*\\\p{Cc}\p{Cf}]").expect("valid"));
 }
 
+/// Why `/visualize` cannot run while inline visuals are turned off.
+pub const INLINE_VISUALS_OFF: &str = "Inline visuals are off. Turn them on in Settings → Appearance.";
+
 /// Composer and shell state used to decide whether a slash command is available right now.
 pub struct SlashCommandActionContext<'a> {
     pub can_execute_command: Box<dyn Fn(&str) -> bool + 'a>,
@@ -296,7 +299,7 @@ pub fn slash_command_availability(
     if command.action == SlashCommandAction::ComposerInstruction(ComposerInstruction::Visualize)
         && context.inline_visuals_off
     {
-        return unavailable("Inline visuals are off. Turn them on in Settings → Appearance.");
+        return unavailable(INLINE_VISUALS_OFF);
     }
     if command.action == SlashCommandAction::ComposerInstruction(ComposerInstruction::Btw) {
         if let Some(reason) = &context.side_question_blocked_reason {
@@ -356,7 +359,7 @@ pub fn validate_slash_command_argument(command: &SlashCommandDefinition, argumen
     match command.argument {
         SlashCommandArgument::None => SlashCommandArgumentResult { valid: true, value: None, reason: None },
         SlashCommandArgument::OptionalPrompt => {
-            if value.chars().count() > 4000 || re::CONTROL_OR_FORMAT.is_match(value) {
+            if value.encode_utf16().count() > 4000 || re::CONTROL_OR_FORMAT.is_match(value) {
                 SlashCommandArgumentResult {
                     valid: false,
                     value: None,
@@ -389,7 +392,7 @@ pub fn validate_slash_command_argument(command: &SlashCommandDefinition, argumen
             }
         }
         SlashCommandArgument::OptionalBranch => {
-            if value.len() > 100
+            if value.encode_utf16().count() > 100
                 || re::INVALID_BRANCH_CHARS.is_match(value)
                 || value.contains('[')
                 || value.contains(']')

@@ -52,13 +52,14 @@ pub use state::{
 };
 pub use views::approvals::{
     APPROVALS_CONTROL_KEY, APPROVALS_OPTIONS_KEY, APPROVALS_TRIGGER_KEY, APPROVALS_WORKSPACE_SETTINGS_KEY,
-    approval_choice_key,
+    approval_choice_key, open_approvals_menu,
 };
 pub use views::btw_card::{
     BTW_CANCEL_KEY, BTW_CARD_KEY, BTW_CLEAR_KEY, BTW_CLOSE_KEY, BTW_INPUT_KEY, BTW_SEND_KEY, BtwCardHost,
     BtwCardStatus, BtwCardView, BtwLiveView, btw_card, btw_slash_blocked_reason, reduce_btw_view,
 };
 pub use views::callbacks::{open_picker, present_question, request_attach, submit};
+pub use views::commands::{has_attachments_or_skill, payload_after_command};
 pub use views::context_breakdown::{
     CONTEXT_TILE_COUNT, ContextBreakdownLayout, ContextBreakdownState, ContextSegment, ContextTile,
     PromptCacheTimerState, compaction_note, context_approaching, context_breakdown_view, context_pips_lit,
@@ -560,6 +561,20 @@ pub trait ComposerHost: AppEnv + AppFeedback + AppOverlays {
     fn open_spending_settings(&mut self) {}
     /// Runs a v0.1 slash command (`new`, `model`, `settings`, ...).
     fn run_slash_command(&mut self, name: &str, argument: &str);
+    /// Runs a command that does something in the app (`attemptSlashCommandAction`): a page, a
+    /// dialog, a panel or the chat's own actions. False when nothing ran, which keeps the draft.
+    fn run_command_action(
+        &mut self,
+        command: &aiden_slash::catalog::SlashCommandDefinition,
+        argument: &str,
+        _tx: &mut Tx,
+    ) -> bool {
+        self.run_slash_command(command.name, argument);
+        true
+    }
+    /// A command the person sent cannot run, and the composer says why with `reason`. The app may
+    /// show what the reason speaks of.
+    fn command_refused(&mut self, _reason: &str) {}
     /// Whether the slash palette overlay is temporarily blocked (closes the palette while keeping the draft).
     fn slash_palette_blocked(&self) -> bool {
         false
@@ -570,6 +585,14 @@ pub trait ComposerHost: AppEnv + AppFeedback + AppOverlays {
         _command: &aiden_slash::catalog::SlashCommandDefinition,
     ) -> aiden_slash::actions::SlashCommandAvailabilityResult {
         aiden_slash::actions::SlashCommandAvailabilityResult::ok()
+    }
+    /// [`Self::slash_command_availability`] of each of `commands`: the palette asks for its whole
+    /// list at once, so a host reads its chat, its workspace and its Git state one time.
+    fn slash_command_availabilities(
+        &self,
+        commands: &[aiden_slash::catalog::SlashCommandDefinition],
+    ) -> Vec<aiden_slash::actions::SlashCommandAvailabilityResult> {
+        commands.iter().map(|command| self.slash_command_availability(command)).collect()
     }
     /// Skill catalog for the composer's active workspace (`skills:catalog`).
     /// Empty when Skills are disabled or no skills are available.

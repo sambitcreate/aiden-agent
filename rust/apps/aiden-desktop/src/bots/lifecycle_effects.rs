@@ -48,7 +48,6 @@ pub(super) type PeersSlot = Arc<Mutex<Weak<super::peers::DesktopBotPeersService>
 
 /// What a deleted Bot leaves behind, in the order `deleteEffects` erases it.
 pub(super) struct BotDeleteDeps {
-    pub deliveries: BotDeliveryLog,
     pub memory: Arc<dyn BotMemoryRuntime>,
     pub event_routines: BotEventRoutineStore,
     pub models: BotRuntimeModels,
@@ -71,10 +70,6 @@ pub(super) fn bot_delete_effects(deps: BotDeleteDeps) -> Vec<BotDeleteEffect> {
     vec![Arc::new(move |bot_id: String| {
         let deps = Arc::clone(&deps);
         Box::pin(async move {
-            let (deliveries, bot) = (deps.deliveries.clone(), bot_id.clone());
-            tokio::task::spawn_blocking(move || deliveries.forget_bot(&bot).map_err(|e| e.to_string()))
-                .await
-                .map_err(|e| e.to_string())??;
             // No memory write may follow; its review was cancelled before its files went.
             if let Some((_, services)) = deps.services.get() {
                 services.memory_review.cancel(&bot_id);
@@ -181,6 +176,7 @@ pub(super) struct SessionHookDeps {
     pub intents: Arc<BotTurnIntents>,
     pub peers: PeersSlot,
     pub open_work: Arc<BotOpenWorkService>,
+    pub deliveries: BotDeliveryLog,
     pub routine_models: Arc<BotRoutineModelService>,
     pub url_watches: Arc<dyn BotUrlWatchAuthority>,
     pub schedule: Arc<BotScheduleStore>,
@@ -323,7 +319,8 @@ async fn unpaused(deps: Arc<SessionHookDeps>, bot_id: String, record: BotPauseRe
     ctx.sessions.append_entry(&bot_id, BOT_NOTICE_ENTRY_KIND, Some(notice), None).await.map(drop)
 }
 
-/// What other Bots and its own tasks hold about it goes before anything it owns.
+/// What other Bots and its own tasks hold about it goes before anything it owns, and nothing writes into
+/// its folder any more when that goes.
 async fn before_delete(deps: Arc<SessionHookDeps>, bot_id: String) -> Result<(), String> {
     if let Some((_, services)) = deps.services.get() {
         services.memory_review.cancel(&bot_id);
@@ -334,7 +331,8 @@ async fn before_delete(deps: Arc<SessionHookDeps>, bot_id: String) -> Result<(),
             peers.service().forget_bot(&bot)?;
         }
         early.routine_models.forget_bot(&bot)?;
-        early.open_work.forget_bot(&bot)
+        early.open_work.forget_bot(&bot)?;
+        early.deliveries.forget_bot(&bot).map_err(|e| e.to_string())
     })
     .await
     .map_err(|e| e.to_string())??;

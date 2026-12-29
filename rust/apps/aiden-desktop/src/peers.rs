@@ -1621,7 +1621,10 @@ fn send_new_remote_chat(
     match result {
         Ok(started) => {
             let hid = host_id.to_owned();
+            let owner = crate::remote_chat::background::draft_owner(app);
             crate::remote_chat::hold::open(app, &hid, &started.chat_id, None);
+            // Leaving the new chat put its message aside as one still on its way. It arrived.
+            app.detached_sends.remove(&owner);
             Ok(())
         }
         Err(err) => Err(err.message),

@@ -673,9 +673,7 @@ impl WorkspaceStorage for FileWorkspaceStorage {
             .and_then(|value| value.as_object().cloned())
             .unwrap_or_default();
         state.insert(key.to_owned(), aiden_json::Value::from(value));
-        let options =
-            aiden_fs::WriteJson { space: Some(2), trailing_newline: true, write: aiden_fs::WriteAtomic::default() };
-        aiden_fs::write_json_atomic(&self.path, &aiden_json::Value::Object(state), options).map_err(|e| e.to_string())
+        crate::ui_state::write_at(&self.path, state)
     }
 }
 
