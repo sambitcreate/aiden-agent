@@ -15,7 +15,7 @@ import type { SubagentAgentsService } from "../services/subagents/subagent-agent
 const DIGEST_PATTERN = /^[0-9a-f]{64}$/u;
 const MAX_REL_PATH_CHARS = 512;
 const MAX_WORKSPACE_ID_CHARS = 128;
-// eslint-disable-next-line no-control-regex
+// eslint-disable-next-line no-control-regex -- reject control characters in subagent agent identifiers
 const CONTROL_CHAR = /[\u0000-\u001f\u007f]/u;
 
 function invalidRequest(): never {

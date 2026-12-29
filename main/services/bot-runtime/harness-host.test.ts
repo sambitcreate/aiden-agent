@@ -1184,11 +1184,13 @@ parentPort?.postMessage({ ok: true });
 
 test("openRoutine isolates each routine's SQLite database, closes idle routines, and cleans up on destroy", async () => {
   const profile = tempProfile();
-  const host = await hostFor(profile, createFauxModels(), { idleCloseMs: 60 });
+  const host = await hostFor(profile, createFauxModels(), { idleCloseMs: 1_000 });
   try {
     const main = await host.open("bot:iso");
-    const r1 = await host.openRoutine("bot:iso", "routine-1");
-    const r2 = await host.openRoutine("bot:iso", "routine-2");
+    const [r1, r2] = await Promise.all([
+      host.openRoutine("bot:iso", "routine-1"),
+      host.openRoutine("bot:iso", "routine-2"),
+    ]);
 
     const mainDb = path.join(profile, "bots", botDirectoryName("bot:iso"), BOT_SESSION_FILE);
     const r1Db = path.join(

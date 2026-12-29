@@ -789,7 +789,7 @@ function TweakPad({
 }) {
   const { x: xAxis, y: yAxis } = control;
   const [draft, setDraft] = React.useState(value);
-  React.useEffect(() => setDraft(value), [value.x, value.y]);
+  React.useEffect(() => setDraft({ x: value.x, y: value.y }), [value.x, value.y]);
   const padRef = React.useRef<HTMLDivElement>(null);
   const dragging = React.useRef(false);
   const latest = React.useRef(draft);

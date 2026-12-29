@@ -52,6 +52,8 @@ export const settingsDescriptions = (
     "One command map powers the app, command palette, menus, and these controls. Global shortcuts work while Aiden is in the background.",
   appearance:
     "Pick a theme, choose when Aiden uses its light or dark look, and set how wide conversations read.",
+  notifications:
+    "Control what desktop notification banners show when Aiden runs in the background.",
   storage: `See how much disk Aiden uses on this ${computer}, and clear out what you no longer need.`,
   experiments: "Opt-in early features you can turn on and test.",
   about: "App information, updates, and diagnostics.",

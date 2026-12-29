@@ -56,13 +56,18 @@ export function useImageRun(
   // Read the grants through a ref so the fetch runs once per snapshot version, not per URL update.
   const grantedUrls = React.useRef(assetUrls);
   grantedUrls.current = assetUrls;
+  const snapshotRef = React.useRef(snapshot);
+  React.useInsertionEffect(() => {
+    snapshotRef.current = snapshot;
+  }, [snapshot]);
   React.useEffect(() => {
-    if (!snapshot) return;
-    const missing = snapshot.attempts.some((attempt) =>
+    const currentSnapshot = snapshotRef.current;
+    if (!currentSnapshot) return;
+    const missing = currentSnapshot.attempts.some((attempt) =>
       attempt.output.some((ref) => ownValue(grantedUrls.current, ref.assetId) === undefined),
     );
     if (!missing) return;
-    createImagesIpc.getRun({ runId: snapshot.run.runId }).then(
+    createImagesIpc.getRun({ runId: currentSnapshot.run.runId }).then(
       (response) => addAssetUrls(response.assetUrls),
       // The images stay as loading placeholders; the next snapshot or reopening the workflow asks again.
       () => undefined,
