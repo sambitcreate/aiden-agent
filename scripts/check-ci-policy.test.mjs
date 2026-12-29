@@ -140,6 +140,19 @@ test("CI assigns platform work conservatively and exposes one complete required 
     jobs["stitchbot-gate"]?.if,
     "${{ github.event_name == 'pull_request' && (github.event.pull_request.user.login == 'google-labs-stitch[bot]' || startsWith(github.head_ref, 'stitch/')) }}",
   );
+  // GitHub Actions treats implicit success() as false whenever any transitive
+  // ancestor job is skipped. Because stitchbot-gate is skipped on non-StitchBot
+  // runs, every job downstream of stitchbot-gate must declare an explicit
+  // status check function (always() or !failure() && !cancelled()).
+  const hasExplicitStatusCheck = (expr) =>
+    /\b(?:always|failure|cancelled)\(\)/u.test(String(expr ?? ""));
+  for (const [name, job] of Object.entries(jobs)) {
+    if (name === "stitchbot-gate") continue;
+    assert.ok(
+      hasExplicitStatusCheck(job.if),
+      `ci.yml job '${name}' must include an explicit status check function in 'if' so skipping stitchbot-gate does not skip downstream jobs`,
+    );
+  }
   for (const [name, rule] of Object.entries(REQUIRED_JOB_RULES)) {
     assert.ok(jobs[name], name);
     if (rule.areas) {
@@ -149,7 +162,12 @@ test("CI assigns platform work conservatively and exposes one complete required 
       const condition = rule.areas
         .map((area) => `needs.changes.outputs.${area} == 'true'`)
         .join(" || ");
-      assert.equal(jobs[name].if, `\${{ ${condition} }}`, name);
+      const wrappedCondition = rule.areas.length > 1 ? `(${condition})` : condition;
+      assert.equal(
+        jobs[name].if,
+        `\${{ !failure() && !cancelled() && ${wrappedCondition} }}`,
+        name,
+      );
     } else if (rule.events) {
       assert.deepEqual([jobs[name].needs].flat(), ["stitchbot-gate"], name);
       const condition = rule.events
@@ -157,14 +175,14 @@ test("CI assigns platform work conservatively and exposes one complete required 
         .join(" || ");
       assert.equal(
         jobs[name].if,
-        `\${{ always() && (needs.stitchbot-gate.result == 'success' || needs.stitchbot-gate.result == 'skipped') && ${condition} }}`,
+        `\${{ always() && !cancelled() && (needs.stitchbot-gate.result == 'success' || needs.stitchbot-gate.result == 'skipped') && ${condition} }}`,
         name,
       );
     } else {
       assert.deepEqual([jobs[name].needs].flat(), ["stitchbot-gate"], name);
       assert.equal(
         jobs[name].if,
-        "${{ always() && (needs.stitchbot-gate.result == 'success' || needs.stitchbot-gate.result == 'skipped') }}",
+        "${{ always() && !cancelled() && (needs.stitchbot-gate.result == 'success' || needs.stitchbot-gate.result == 'skipped') }}",
         name,
       );
     }
@@ -214,9 +232,9 @@ test("CI assigns platform work conservatively and exposes one complete required 
     assert.ok(String(step.if ?? "").includes(linuxGate), step.name);
   }
   assert.deepEqual(jobs["linux-rpm"].needs, ["changes", "linux"]);
-  assert.equal(jobs["linux-rpm"].if, `\${{ ${linuxGate} }}`);
+  assert.equal(jobs["linux-rpm"].if, `\${{ !failure() && !cancelled() && ${linuxGate} }}`);
   assert.deepEqual(jobs["linux-arch"].needs, ["changes", "linux"]);
-  assert.equal(jobs["linux-arch"].if, `\${{ ${linuxGate} }}`);
+  assert.equal(jobs["linux-arch"].if, `\${{ !failure() && !cancelled() && ${linuxGate} }}`);
   assert.ok(jobs.catalog.steps.some((step) => step.run === "npm run test:model-catalog"));
 });
 
@@ -1530,7 +1548,10 @@ test("desktop E2E and unit work are sharded with independent Apple and iOS check
     .filter(([, job]) => job.steps?.some((step) => step.run === "npm run build"))
     .map(([name]) => name);
   assert.deepEqual(builders, ["build", "linux-build"]);
-  assert.equal(jobs.build.if, "${{ needs.changes.outputs.mac-e2e == 'true' }}");
+  assert.equal(
+    jobs.build.if,
+    "${{ !failure() && !cancelled() && needs.changes.outputs.mac-e2e == 'true' }}",
+  );
   const jsBuildStep = jobs.build.steps.findIndex((step) => step.run === "npm run build");
   const nativeBuildStep = jobs.build.steps.findIndex((step) => step.run === "npm run build:native");
   const tarStep = jobs.build.steps.findIndex((step) => step.id === "bundle");
@@ -1557,7 +1578,7 @@ test("desktop E2E and unit work are sharded with independent Apple and iOS check
   assert.equal(jobs["linux-build"]["runs-on"], "ubuntu-24.04");
   assert.equal(
     jobs["linux-build"].if,
-    "${{ needs.changes.outputs.desktop == 'true' || needs.changes.outputs.linux == 'true' }}",
+    "${{ !failure() && !cancelled() && (needs.changes.outputs.desktop == 'true' || needs.changes.outputs.linux == 'true') }}",
   );
   const linuxBundle = jobs["linux-build"].steps.find((step) =>
     step.uses?.startsWith("actions/upload-artifact@"),
@@ -5683,7 +5704,7 @@ test("dependency review, scheduled OSV-Scanner, release preflight audits, and os
   assert.deepEqual([depReview.needs].flat(), ["stitchbot-gate"]);
   assert.equal(
     depReview.if,
-    "${{ always() && (needs.stitchbot-gate.result == 'success' || needs.stitchbot-gate.result == 'skipped') && github.event_name == 'pull_request' }}",
+    "${{ always() && !cancelled() && (needs.stitchbot-gate.result == 'success' || needs.stitchbot-gate.result == 'skipped') && github.event_name == 'pull_request' }}",
   );
   assert.deepEqual(depReview.permissions, { contents: "read" });
   assert.equal(depReview["continue-on-error"], undefined);
