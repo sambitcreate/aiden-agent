@@ -3,6 +3,7 @@
 
 use std::sync::Arc;
 
+use aiden_acp::antigravity::{ANTIGRAVITY_PROVIDER_ID, project_native_models};
 use aiden_e2e::{AppHarness, E2E_ASSISTANT_RESPONSE, Options};
 use aiden_fake_provider::FakeProvider;
 use aiden_json::{Value, json};
@@ -115,4 +116,37 @@ fn a_public_model_of_the_same_name_says_nothing_about_a_private_server() {
     assert!(!image(&app));
     paste(&mut app, "gpt-oss-120b");
     app.wait_until("the image", image);
+}
+
+/// Google Antigravity is in no public list: what its own models say counts, for the models shown
+/// before the first sign-in and for the catalog the agent reports.
+#[test]
+fn an_antigravity_model_takes_images_before_and_after_its_catalog_is_read() {
+    let mut app = launched("anthropic");
+    store(&mut app, ANTIGRAVITY_PROVIDER_ID, json!({ "type": "oauth", "access": "a", "refresh": "r", "expires": 1 }));
+    let takes_images = |app: &mut AppHarness, model: &str, levels: &[&str]| {
+        let state = app.state();
+        let info = &state.providers.models_info.as_ref().expect("the model facts")[ANTIGRAVITY_PROVIDER_ID][model];
+        assert_eq!((info.vision, info.reasoning), (Some(true), Some(true)), "{model}");
+        let listed = state.providers.list.iter().find(|p| p.id == ANTIGRAVITY_PROVIDER_ID).expect("listed");
+        assert_eq!(listed.default_model.as_deref(), Some(model));
+        let offered = listed.metadata(model).and_then(|own| own.thinking_levels.clone());
+        assert_eq!(
+            offered.as_deref(),
+            Some(levels.iter().map(|&level| level.to_owned()).collect::<Vec<_>>().as_slice())
+        );
+        choose(app, ANTIGRAVITY_PROVIDER_ID, model);
+        app.h.update(|s, _| s.sync());
+        paste_clipboard_image(app, &safe_png_bytes(), "");
+        app.wait_until("the image", |a| a.button("Remove Pasted image.png").is_some());
+        app.click_button("Remove Pasted image.png");
+        app.wait_until("no image", |a| a.button("Remove Pasted image.png").is_none());
+    };
+    takes_images(&mut app, "gemini-3.8-flash", &["low", "medium", "high"]);
+
+    let native = ["low", "high"].map(|tier| (format!("gemini-9-flash-{tier}"), format!("Gemini 9 Flash ({tier})")));
+    let live = project_native_models(&native);
+    app.state().services.provider_services.antigravity_provider.restore_stored(&live);
+    app.h.update(|s, _| s.reload_providers());
+    takes_images(&mut app, "gemini-9-flash", &["low", "high"]);
 }

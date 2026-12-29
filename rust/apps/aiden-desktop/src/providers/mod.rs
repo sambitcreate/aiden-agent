@@ -31,7 +31,8 @@ use aiden_providers::google_provider::parse_google_thinking_selection_with;
 use aiden_providers::onboarding::validate_onboarding_provider_credential;
 use aiden_providers::portable_provider::{compose_stored_provider, split_stored_provider};
 use aiden_providers::provider_list::{
-    builtin_provider_records, registered_builtin_provider, registered_builtin_provider_ids, with_registry_models,
+    builtin_provider_records, registered_builtin_provider, registered_builtin_provider_ids, with_listed_models,
+    with_registry_models,
 };
 use aiden_providers::provider_payload::parse_provider_payload;
 use aiden_providers::thinking_selection::thinking_model;
@@ -215,12 +216,10 @@ pub fn load_providers_with(
         aiden_core::EnvSnapshot::capture(["AIDEN_DISABLE_ANTIGRAVITY"]).get("AIDEN_DISABLE_ANTIGRAVITY"),
     ) && !builtins.iter().any(|p| p.id == aiden_acp::antigravity::ANTIGRAVITY_PROVIDER_ID)
     {
-        let mut ag = Provider {
+        let ag = Provider {
             id: aiden_acp::antigravity::ANTIGRAVITY_PROVIDER_ID.to_owned(),
             kind: aiden_acp::antigravity::ANTIGRAVITY_API.to_owned(),
             label: aiden_acp::antigravity::ANTIGRAVITY_LABEL.to_owned(),
-            models: aiden_acp::antigravity::fallback_antigravity_models().into_iter().map(|m| m.id).collect(),
-            default_model: aiden_acp::antigravity::fallback_antigravity_models().into_iter().next().map(|m| m.id),
             needs_key: true,
             is_builtin: Some(true),
             auth_methods: Some(aiden_json::json!([
@@ -228,6 +227,7 @@ pub fn load_providers_with(
             ])),
             ..Provider::default()
         };
+        let mut ag = with_listed_models(ag, &aiden_acp::antigravity::fallback_antigravity_models());
         ag.has_key = key_store(&ag);
         ag.can_logout = Some(can_logout(&ag.id));
         builtins.push(ag);
@@ -985,11 +985,9 @@ impl App {
                     // `builtinProviderRecord(provider, provider.getModels())`: the harness's live
                     // catalog (restored or discovered), not the fallback list.
                     if provider.id == aiden_acp::antigravity::ANTIGRAVITY_PROVIDER_ID {
-                        let live: Vec<String> =
-                            provider_services.antigravity_provider.get_models().into_iter().map(|m| m.id).collect();
+                        let live = provider_services.antigravity_provider.get_models();
                         if !live.is_empty() {
-                            provider.default_model = live.first().cloned();
-                            provider.models = live;
+                            *provider = with_listed_models(std::mem::take(provider), &live);
                         }
                     } else {
                         let live = provider_services.account_auth.models(&provider.id);
