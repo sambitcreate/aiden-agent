@@ -291,7 +291,7 @@ pub fn view(s: &App) -> Option<El> {
         .child(live_region)
         .child(header)
         .child(search)
-        .child(tabs::strip(state.mode, &p, &t))
+        .child(tabs::strip(s, state.mode, &p, &t))
         .child(list);
     for shadow in DialogLayer::Modal.elevation(&p) {
         content = content.box_shadow(aiden_ui::pal::to_shadow(shadow));

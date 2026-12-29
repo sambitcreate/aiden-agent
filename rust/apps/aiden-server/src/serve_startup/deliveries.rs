@@ -66,6 +66,11 @@ impl CliBotDeliveries {
         Self { log, funnel: Arc::new(funnel), push, clock, held: Notify::new() }
     }
 
+    /// What the Bots told the person.
+    pub(super) fn log(&self) -> BotDeliveryLog {
+        self.log.clone()
+    }
+
     /// Records a finished routine and shows it now, or when the Bot may.
     pub(super) fn deliver(&self, input: BotRoutineDeliveryInput, notify: bool) -> Result<(), String> {
         let outcome = self.funnel.deliver(&BotDeliveryInput {

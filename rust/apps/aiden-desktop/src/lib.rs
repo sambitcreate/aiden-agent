@@ -34,6 +34,7 @@ pub mod chat_lead;
 pub mod child_chats;
 pub mod command_palette;
 pub mod commands;
+pub mod composer;
 pub mod computer_use;
 pub mod core;
 pub mod create_images;
@@ -149,7 +150,8 @@ fn setup(s: &mut App, waker: rune::Waker) {
     s.start(waker);
 }
 
-/// `AppSpec::on_key`: modifier holds reveal chat shortcuts, then keymap and type-to-focus.
+/// `AppSpec::on_key`: modifier holds reveal chat shortcuts, then keymap, type-to-focus
+/// and the window's zoom.
 pub fn on_key(s: &mut App, ev: &rune::KeyEvent, tx: &mut rune::Tx) -> bool {
     if tx.focused().is_none() {
         crate::live::user_key(s, ev, false);
@@ -164,7 +166,10 @@ pub fn on_key(s: &mut App, ev: &rune::KeyEvent, tx: &mut rune::Tx) -> bool {
     if ev.key == rune::Key::Escape && (environment_ui::handle_escape(s, tx) || workspace_folder::handle_escape(s, tx)) {
         return true;
     }
-    menu::on_key(s, ev, tx) || commands::dispatch_key(s, ev, tx) || type_to_compose::handle_key(s, ev, tx)
+    menu::on_key(s, ev, tx)
+        || commands::dispatch_key(s, ev, tx)
+        || type_to_compose::handle_key(s, ev, tx)
+        || window_state::zoom::on_key(s, ev, tx)
 }
 
 /// `AppSpec::on_modifiers`: arm or cancel the held-modifier shortcut reveal (`⌘1–9`).

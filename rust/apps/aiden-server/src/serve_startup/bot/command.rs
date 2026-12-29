@@ -92,18 +92,12 @@ impl CliBots {
         if !self.is_durable_active() {
             return Vec::new();
         }
-        let waiting = self.pending_approvals.lock().unwrap_or_else(PoisonError::into_inner);
-        let mut asked: Vec<&PendingBotApproval> =
-            waiting.values().filter(|wait| bot_id.is_none_or(|bot_id| wait.prompt.bot_id == bot_id)).collect();
-        asked.sort_by_key(|wait| (wait.created_at, wait.prompt.wait_id.clone()));
-        asked.into_iter().map(|wait| public_bot_approval_prompt(&wait.prompt).to_value()).collect()
+        self.approvals.pending(bot_id).iter().map(|prompt| public_bot_approval_prompt(prompt).to_value()).collect()
     }
 
     /// Answers what waits as `wait_id`. False if nothing does any more.
     pub(in crate::serve_startup) fn answer_approval(&self, wait_id: &str, allow: bool) -> bool {
-        let wait = self.pending_approvals.lock().unwrap_or_else(PoisonError::into_inner).remove(wait_id);
-        let answer = wait.and_then(|wait| wait.responder.lock().unwrap_or_else(PoisonError::into_inner).take());
-        answer.is_some_and(|answer| answer.send(allow).is_ok())
+        self.approvals.decide(wait_id, if allow { "allow" } else { "deny" }, None, None)
     }
 
     /// Executes a `bots <subcommand>` control operation.

@@ -102,7 +102,8 @@
     "portedAgainst": {
       "commit": "bdb4b26c6",
       "sha256": "c9feb5b7bdee966912023b4369fbb3fb04a1beb054720fd3ddf3af53ad48e507"
-    }
+    },
+    "reason": "DraftTimer and the drafts of aiden-composer-core run in the desktop through apps/aiden-desktop/src/composer/drafts.rs, which saves unsent text in rust-composer-drafts.json (e2e slash_commands::drafts). Main's two later cases, sustained typing with its max-wait cap, are ported from f50cd3847e."
   },
   {
     "ts": "renderer/lib/composer-history.test.ts",

@@ -692,6 +692,23 @@ impl AuthFlowCoordinator {
     /// When a sign-in or sign-out is under way, or the credential was not removed. The message
     /// never carries the provider's own.
     pub fn logout(&self, provider_id: &str) -> Result<Value, AuthRequestError> {
+        let dependencies = &self.0.dependencies;
+        self.logout_through(provider_id, |id| match &dependencies.logout_backend_for {
+            Some(logout_backend_for) => logout_backend_for(id),
+            None => (dependencies.backend_for)(id, AuthType::OAuth).map(|backend| backend as Arc<dyn LogoutBackend>),
+        })
+    }
+
+    /// [`Self::logout`] of a provider whose sign-out the caller brings. It takes the same turn as
+    /// every other sign-in and sign-out, and [`Self::shutdown`] waits for it.
+    ///
+    /// # Errors
+    /// As [`Self::logout`].
+    pub fn logout_through(
+        &self,
+        provider_id: &str,
+        backend_for: impl FnOnce(&str) -> Result<Arc<dyn LogoutBackend>, AuthFailure>,
+    ) -> Result<Value, AuthRequestError> {
         let flow = &self.0;
         let provider_id = parse_provider_id(Some(provider_id))?;
         {
@@ -708,13 +725,7 @@ impl AuthFlowCoordinator {
             state.logging_out = true;
         }
         let _finished = LogoutFinished(flow);
-        let signed_out = match &flow.dependencies.logout_backend_for {
-            Some(logout_backend_for) => {
-                logout_backend_for(&provider_id).and_then(|backend| backend.logout().map(|()| backend))
-            }
-            None => (flow.dependencies.backend_for)(&provider_id, AuthType::OAuth)
-                .and_then(|backend| backend.logout().map(|()| backend as Arc<dyn LogoutBackend>)),
-        };
+        let signed_out = backend_for(&provider_id).and_then(|backend| backend.logout().map(|()| backend));
         let backend = signed_out.map_err(|failure| {
             flow.report("logout", &provider_id, &failure);
             refuse("Provider sign-out did not complete. Try again.")

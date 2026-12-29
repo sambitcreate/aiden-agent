@@ -20,6 +20,7 @@ mod execution_issues;
 pub mod execution_port;
 pub mod file_access;
 pub mod files;
+pub(crate) mod find;
 pub mod handlers;
 mod health;
 pub(crate) mod hooks;
@@ -58,6 +59,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use aiden_bot_handlers::bot_lazy_groups::{BotPlatformCapabilities, BotStartupOutcome};
 use aiden_bot_runtime::bot_resume_operations::BotResumeOperationOptions;
 use aiden_bot_runtime::bot_session_service::{BotInputAttachment, BotSendInput, BotWithdrawResult};
+use aiden_bot_runtime::bot_starter::creation_keys::{BotCreationKeyStore, preset_bots};
 use aiden_bot_runtime::bot_starter::{BotStartOptions, BotStarter};
 use aiden_bot_runtime::live_projection::stop_with_intents;
 use aiden_bots::application_service::AppBotAccessUpdate;
@@ -76,7 +78,6 @@ use self::bubbles::DesktopBotBubbles;
 use self::handlers::{DesktopBotHandlers, desktop_bot_platform_capabilities};
 use self::live::{BotLiveFeed, BotUiOutcome};
 use self::runtime::{DESKTOP_AUDIENCE_ID, DesktopBotRuntime};
-use self::starter::BotCreationKeyStore;
 use crate::app::UiSender;
 use crate::bot_computers::DesktopBotComputers;
 use crate::turns::generation::{PiRuntime, ProviderBook};
@@ -210,14 +211,12 @@ impl DesktopBots {
                 bots.initialize();
             }
             access_answers::repair_approval_history(&runtime.tool_ctx).await;
-            // Finish deletes a quit cut short, and find the turns it interrupted.
-            let recovered = match started {
-                Ok(()) => runtime.sessions.initialize().await.map(|_| ()),
-                Err(error) => Err(error),
-            };
-            if let Err(error) = recovered {
+            if let Err(error) = started {
                 eprintln!("[bots] Bots could not finish starting: {error}");
             }
+            let opened = runtime.open_sessions();
+            drop((handlers, runtime, bots));
+            opened.await;
             ui.wake();
         });
     }
@@ -369,7 +368,7 @@ impl DesktopBots {
         if !self.capabilities.bots {
             return Default::default();
         }
-        starter::preset_bots(&self.creation_keys, &self.runtime.bot_store)
+        preset_bots(&self.creation_keys, &self.runtime.bot_store)
     }
 
     /// What this computer answered to the full access notice.

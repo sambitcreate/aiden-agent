@@ -33,7 +33,7 @@ pub struct BotComposerHistory {
 }
 
 /// The Bot chat on screen, if its composer is a live one.
-fn open_box(app: &App) -> Option<DesktopBotsRoute> {
+pub(crate) fn open_box(app: &App) -> Option<DesktopBotsRoute> {
     let route = parse_bots_route(&app.route().path())?;
     let shown = match &route {
         DesktopBotsRoute::Bot { bot_id } => app.bots_ui.chat_pane.bot_id == *bot_id,
@@ -289,6 +289,8 @@ pub(super) fn extras(
             state: &history.state,
             anchor: card,
             composer_width: history.composer_width,
+            // A Bot has one chat, so its messages do not open in a fork.
+            can_fork: false,
         };
         let pick = Rc::new(move |app: &mut App, id: &str, tx: &mut Tx| {
             if let Some(picked) = select_composer_history_entry(&self::entries(app), id) {

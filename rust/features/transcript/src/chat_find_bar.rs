@@ -324,9 +324,38 @@ pub(crate) fn sync_turn_deck_to_active_match<H: TranscriptHost + 'static>(h: &mu
     }
 }
 
-/// Renders the floating `ChatFindBar` (`role="search"`), matching `renderer/components/chat-find-bar.tsx`.
+/// The conversation a find bar searches: where its state is, and what a new query or a step does
+/// there.
+pub trait FindBarPort<S>: 'static {
+    fn find(state: &mut S) -> &mut ChatFindUi;
+    /// The words changed: the matches are counted again, and the first one is shown.
+    fn query_changed(state: &mut S, tx: &mut Tx);
+    /// The next match (`1`) or the previous one (`-1`), wrapping around.
+    fn step(state: &mut S, direction: isize, tx: &mut Tx);
+}
+
+/// A workspace chat's transcript.
+struct TranscriptFind;
+
+impl<H: TranscriptHost + 'static> FindBarPort<H> for TranscriptFind {
+    fn find(host: &mut H) -> &mut ChatFindUi {
+        &mut host.transcript_ui_mut().find
+    }
+    fn query_changed(host: &mut H, tx: &mut Tx) {
+        crate::list::refresh_find_matches(host, true, Some(tx));
+    }
+    fn step(host: &mut H, direction: isize, tx: &mut Tx) {
+        step_host(host, direction, tx);
+    }
+}
+
+/// The find bar over a workspace chat's transcript, while it is open.
 pub fn view<H: TranscriptHost + 'static>(host: &H, p: &Pal, t: &Type) -> Option<El> {
-    let find = &host.transcript_ui().find;
+    bar::<H, TranscriptFind>(&host.transcript_ui().find, p, t)
+}
+
+/// Renders the floating `ChatFindBar` (`role="search"`), matching `renderer/components/chat-find-bar.tsx`.
+pub fn bar<S: 'static, P: FindBarPort<S>>(find: &ChatFindUi, p: &Pal, t: &Type) -> Option<El> {
     if !find.open {
         return None;
     }
@@ -346,28 +375,28 @@ pub fn view<H: TranscriptHost + 'static>(host: &H, p: &Pal, t: &Type) -> Option<
         .radius(RADII.control)
         .fill(if find.query_focused { p.control } else { p.input })
         .border(1.0, p.border_field)
-        .on_focus_change(|h: &mut H, on, _| {
-            h.transcript_ui_mut().find.query_focused = on;
+        .on_focus_change(|s: &mut S, on, _| {
+            P::find(s).query_focused = on;
         })
-        .on_edit(|h: &mut H| &mut h.transcript_ui_mut().find.query)
-        .on_input_change(|h: &mut H, tx: &mut Tx| {
-            crate::list::refresh_find_matches(h, true, Some(tx));
+        .on_edit(|s: &mut S| &mut P::find(s).query)
+        .on_input_change(|s: &mut S, tx: &mut Tx| {
+            P::query_changed(s, tx);
         })
-        .on_input_key(|h: &mut H, ev, tx| {
+        .on_input_key(|s: &mut S, ev, tx| {
             if ev.key == Key::Escape {
-                h.transcript_ui_mut().find.close(tx);
+                P::find(s).close(tx);
                 return true;
             }
             if ev.key == Key::Enter {
                 let dir = if ev.mods.shift { -1 } else { 1 };
-                step_host(h, dir, tx);
+                P::step(s, dir, tx);
                 return true;
             }
             let is_g = matches!(ev.key, Key::Command('g' | 'G'))
                 || matches!(&ev.key, Key::Text(s) if s.eq_ignore_ascii_case("g"));
             if is_g && (ev.mods.cmd || ev.mods.ctrl) && !ev.mods.alt {
                 let dir = if ev.mods.shift { -1 } else { 1 };
-                step_host(h, dir, tx);
+                P::step(s, dir, tx);
                 return true;
             }
             false
@@ -383,30 +412,30 @@ pub fn view<H: TranscriptHost + 'static>(host: &H, p: &Pal, t: &Type) -> Option<
         .min_w(64.0)
         .px(4.0);
 
-    let prev = Button::<H>::new(CHAT_FIND_PREV_KEY, "Previous match")
+    let prev = Button::<S>::new(CHAT_FIND_PREV_KEY, "Previous match")
         .variant(Variant::Transparent)
         .size(Size::Small)
         .icon(&lucide::CHEVRON_UP)
         .icon_only()
         .disabled(disabled)
-        .on_press(|h: &mut H, tx| step_host(h, -1, tx))
+        .on_press(|s: &mut S, tx| P::step(s, -1, tx))
         .build(p, t);
 
-    let next = Button::<H>::new(CHAT_FIND_NEXT_KEY, "Next match")
+    let next = Button::<S>::new(CHAT_FIND_NEXT_KEY, "Next match")
         .variant(Variant::Transparent)
         .size(Size::Small)
         .icon(&lucide::CHEVRON_DOWN)
         .icon_only()
         .disabled(disabled)
-        .on_press(|h: &mut H, tx| step_host(h, 1, tx))
+        .on_press(|s: &mut S, tx| P::step(s, 1, tx))
         .build(p, t);
 
-    let close = Button::<H>::new(CHAT_FIND_CLOSE_KEY, "Close find")
+    let close = Button::<S>::new(CHAT_FIND_CLOSE_KEY, "Close find")
         .variant(Variant::Transparent)
         .size(Size::Small)
         .icon(&lucide::X)
         .icon_only()
-        .on_press(|h: &mut H, tx| h.transcript_ui_mut().find.close(tx))
+        .on_press(|s: &mut S, tx| P::find(s).close(tx))
         .build(p, t);
 
     let mut bar = row()
@@ -418,9 +447,9 @@ pub fn view<H: TranscriptHost + 'static>(host: &H, p: &Pal, t: &Type) -> Option<
         .radius(RADII.card)
         .fill(p.popover)
         .padding(4.0)
-        .on_key(|h: &mut H, ev, tx| {
+        .on_key(|s: &mut S, ev, tx| {
             if ev.key == Key::Escape {
-                h.transcript_ui_mut().find.close(tx);
+                P::find(s).close(tx);
                 return true;
             }
             false

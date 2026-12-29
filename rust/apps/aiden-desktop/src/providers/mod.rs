@@ -1,7 +1,6 @@
-//! The app side of Settings → Providers: the provider list read from `~/.aiden/config.json`
-//! and `provider-model-cache.json`, the model selection, and the requests the page sends, each
-//! run on a worker thread on an explicit user action only (AGENTS.md: discovery and catalogs are
-//! manual).
+//! The app side of Settings → Providers: the provider list read from `~/.aiden/config.json` and
+//! `provider-model-cache.json`, the model selection, and the requests the page sends, each run on a
+//! worker thread on an explicit user action only (AGENTS.md: discovery and catalogs are manual).
 
 pub mod account_auth;
 pub mod account_sign_in;
@@ -13,6 +12,7 @@ pub mod codex_sign_in;
 pub mod onboarding;
 pub mod services;
 pub mod sign_in;
+pub mod sign_out;
 
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
@@ -1384,11 +1384,9 @@ pub fn apply_event(s: &mut App, event: Event, tx: &mut rune::Tx) {
     if matches!(request, Some(ProvidersRequest::SetVisibility { .. })) {
         s.reload_settings();
     }
-    if let (Some(ProvidersRequest::CodexLogout), ProvidersReply::CodexLogout(Ok(()))) = (&request, reply.as_ref())
-        && let Some(auth) = s.services.mcp.provider_auth()
-    {
-        // The opt-in belongs to the removed sign-in. Failing to clear it undoes nothing.
-        auth.set_sharing(aiden_providers::provider_list::OPENAI_CODEX_PROVIDER_ID, false).ok();
+    if let (Some(ProvidersRequest::CodexLogout), ProvidersReply::CodexLogout(Ok(()))) = (&request, reply.as_ref()) {
+        let sharing = s.services.mcp.provider_auth();
+        sign_out::stop_sharing(sharing.as_ref(), aiden_providers::provider_list::OPENAI_CODEX_PROVIDER_ID);
     }
     let saved = match (&request, reply.as_ref()) {
         (Some(ProvidersRequest::Save { .. }), aiden_feature_providers::ProvidersReply::Provider(Ok(provider)))

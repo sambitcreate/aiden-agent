@@ -112,6 +112,16 @@ fn is_rb_find_bar_key(focused: &str) -> bool {
     matches!(leaf, "rb-find-bar" | "rb-find-input" | "rb-find-prev" | "rb-find-next" | "rb-find-close")
 }
 
+/// Opens Find in chat, or goes back to its box: `dispatch` runs each action on the page's state.
+/// Closing it returns the keyboard to what has it now.
+pub fn open_find(tx: &mut Tx, mut dispatch: impl FnMut(RemoteBotChatAction)) {
+    let return_focus = tx.focused().filter(|k| !is_rb_find_bar_key(k)).map(str::to_owned);
+    dispatch(RemoteBotChatAction::RememberFindFocus(return_focus));
+    dispatch(RemoteBotChatAction::OpenFind);
+    tx.focus_when_shown("rb-find-input", false);
+    tx.select_all_text("rb-find-input");
+}
+
 fn rb_match_highlight_key(index: usize) -> String {
     format!("rb-find-m-{index}")
 }
@@ -915,6 +925,14 @@ impl RemoteBotChatViewState {
     /// Queued messages only show here when the host sends this Mac its activity frames.
     pub fn offers_queue(&self) -> bool {
         self.has_capability("bot:activity") && self.has_feature("bot-activity-v1")
+    }
+
+    /// Whether the page shows the conversation, and not why it cannot.
+    pub fn shows_conversation(&self) -> bool {
+        !self.host_unpaired
+            && self.shares_sessions()
+            && !self.follower.gone
+            && self.snapshot().is_some_and(|snapshot| snapshot.state != BotSessionState::NeedsModel)
     }
 
     pub fn session(&self) -> Option<&RemoteBotSessionView> {
@@ -2373,11 +2391,7 @@ pub fn remote_bot_chat_view_with_composer<S: 'static>(
         .size(Size::Small)
         .variant(Variant::Bar)
         .on_press(move |s: &mut S, tx: &mut Tx| {
-            let return_focus = tx.focused().filter(|k| !is_rb_find_bar_key(k)).map(str::to_owned);
-            cb_find(s, RemoteBotChatAction::RememberFindFocus(return_focus));
-            cb_find(s, RemoteBotChatAction::OpenFind);
-            tx.focus_when_shown("rb-find-input", false);
-            tx.select_all_text("rb-find-input");
+            open_find(tx, |action| cb_find(s, action));
         })
         .build(p, t);
     let mut header = row()
@@ -2611,6 +2625,8 @@ pub fn remote_bot_chat_view_with_composer<S: 'static>(
         .key("remote-bot-transcript")
         .role("region")
         .label("Chat")
+        .focusable(true)
+        .tab_index(-1)
         .w_full()
         .min_w(0.0)
         .grow(1.0)
@@ -3300,11 +3316,7 @@ pub fn remote_bot_chat_view_with_composer<S: 'static>(
         let is_find =
             matches!(ev.key, Key::Command('f' | 'F')) || matches!(&ev.key, Key::Text(c) if c.eq_ignore_ascii_case("f"));
         if is_find && (ev.mods.cmd || ev.mods.ctrl) && !ev.mods.alt && !ev.mods.shift {
-            let return_focus = tx.focused().filter(|k| !is_rb_find_bar_key(k)).map(str::to_owned);
-            cb_keys(s, RemoteBotChatAction::RememberFindFocus(return_focus));
-            cb_keys(s, RemoteBotChatAction::OpenFind);
-            tx.focus_when_shown("rb-find-input", false);
-            tx.select_all_text("rb-find-input");
+            open_find(tx, |action| cb_keys(s, action));
             return true;
         }
         let is_step_g = (matches!(ev.key, Key::Command('g' | 'G'))
