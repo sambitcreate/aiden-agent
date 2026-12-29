@@ -252,6 +252,17 @@ fn agent_failures_become_specific_actionable_messages() {
     assert!(sign_in_failure_message_parts("boom", None, None).contains("did not finish"));
     let err = AcpHarnessError::new(AcpHarnessErrorCode::Protocol, "internal").with_rpc_code(Some(-32603));
     assert!(sign_in_failure_message(&err).contains("could not start a session"));
+
+    // v0.75: a crash names its cause here too, unless it is one the app explains itself.
+    let exit = |cause: &str| {
+        sign_in_failure_message(&AcpHarnessError::new(
+            AcpHarnessErrorCode::ProcessExit,
+            format!("The agent stopped unexpectedly (code 1). {cause}"),
+        ))
+    };
+    let refused = "proxyconnect tcp: dial tcp 127.0.0.1:3128: connect: connection refused";
+    assert_eq!(exit(refused), format!("The agent stopped unexpectedly (code 1). {refused}"));
+    assert!(exit("SUBSCRIPTION_REQUIRED").contains("eligible Antigravity subscription"));
 }
 
 /// ts: sign-in shows Google's URL, finishes when the browser redirects, and stores the token in the private profile

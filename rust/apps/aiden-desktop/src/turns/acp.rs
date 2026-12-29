@@ -239,6 +239,7 @@ pub struct DesktopAcpBridge {
 }
 
 struct DesktopAcpApprovalPort {
+    dropped_calls: Arc<aiden_chat_orchestration::service::DroppedCalls>,
     approvals: Arc<DesktopAcpApprovals>,
     ui: UiSender,
     ids: Arc<dyn IdSource>,
@@ -314,6 +315,10 @@ impl GenerationApprovalPort for DesktopAcpApprovalPort {
         self.approvals.publish(&self.ui, event);
 
         outcome
+    }
+
+    fn tool_call_dropped(&self, tool_call_id: &str) {
+        self.dropped_calls.drop_call(tool_call_id);
     }
 
     fn take_approval_scope(&self, stream_id: &str, public_tool_call_id: &str) -> Option<GenerationApprovalScope> {
@@ -422,6 +427,7 @@ impl DesktopAcpBridge {
         let timeline: Arc<dyn GenerationTimelinePort> = Arc::new(Mutex::new(projector));
 
         let approvals: Arc<dyn GenerationApprovalPort> = Arc::new(DesktopAcpApprovalPort {
+            dropped_calls: Arc::clone(&self.extensions.dropped_calls),
             approvals: Arc::clone(&self.approvals),
             ui: self.ui.clone(),
             ids: Arc::clone(&self.ids),
@@ -553,6 +559,7 @@ mod tests {
         assert!(matches!(classified, AcpPermissionClassification::Approval { warning: None }));
 
         let port = DesktopAcpApprovalPort {
+            dropped_calls: Arc::default(),
             approvals: Arc::clone(&approvals),
             ui: ui.clone(),
             ids: Arc::clone(&ids),

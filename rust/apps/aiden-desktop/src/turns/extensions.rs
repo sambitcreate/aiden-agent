@@ -476,6 +476,8 @@ pub struct DesktopExtensions {
     config_dir: PathBuf,
     clock: Arc<dyn Clock>,
     coordinator: AskUserQuestionCoordinator,
+    /// External agents' calls of Aiden's tools whose agent went away (`crate::turns::acp`).
+    pub dropped_calls: Arc<aiden_chat_orchestration::service::DroppedCalls>,
     /// `quitInProgress`: a question withdrawn from now on stays saved for the next launch.
     quitting: Arc<AtomicBool>,
     advisor: Arc<AdvisorRuntime>,
@@ -696,6 +698,7 @@ impl DesktopExtensions {
                 config_dir: deps.config_dir,
                 clock: deps.clock,
                 coordinator,
+                dropped_calls: Arc::default(),
                 quitting,
                 advisor,
                 pi_runtime,
