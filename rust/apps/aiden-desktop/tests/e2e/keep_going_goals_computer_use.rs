@@ -91,12 +91,29 @@ fn a_round_on_screen_can_use_computer_use_after_the_person_allows_it_in_the_chat
 /// Continue here, whose round in the open chat runs the same call.
 #[test]
 fn a_round_off_screen_is_refused_the_windows_tools_and_continue_here_runs_them_in_the_chat() {
+    refused_until_the_person_is_back(Away::InAnotherChat);
+}
+
+/// rust-only: the goal's chat is open and its window in front, but nobody sees a locked Mac
+/// (`screenLocked`, `goal-main.ts`), so its round counts as off screen too.
+#[test]
+fn a_round_on_a_locked_mac_is_refused_the_windows_tools_until_it_is_unlocked() {
+    refused_until_the_person_is_back(Away::MacLocked);
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Away {
+    InAnotherChat,
+    MacLocked,
+}
+
+fn refused_until_the_person_is_back(away_by: Away) {
     let mut app = AppHarness::launch(
         Options::default()
             .with_platform(Platform::MacOs)
             .with_workspace("Aiden E2E workspace")
             .with_workspace_permission("ask")
-            .with_own_ids(0x28),
+            .with_own_ids(if away_by == Away::MacLocked { 0x2b } else { 0x28 }),
     );
     app.finish_lm_studio_onboarding();
     let driver = FakeCuaDriver::default_macos_desktop();
@@ -143,8 +160,13 @@ fn a_round_off_screen_is_refused_the_windows_tools_and_continue_here_runs_them_i
     app.send("/goal Check that Finder is running");
     app.wait_until("goal bar visible", |a| a.role("group", "Goal: Check that Finder is running").is_some());
     let chat_id = app.state().open_chat_id().expect("the goal's chat").to_owned();
-    app.click_button("New chat in Aiden E2E workspace");
-    app.wait_until("another chat on screen", |a| a.state().open_chat_id() != Some(chat_id.as_str()));
+    match away_by {
+        Away::InAnotherChat => {
+            app.click_button("New chat in Aiden E2E workspace");
+            app.wait_until("another chat on screen", |a| a.state().open_chat_id() != Some(chat_id.as_str()));
+        }
+        Away::MacLocked => app.state().goals.engine.set_screen_locked_for_tests(|| true),
+    }
     app.provider.release_completions();
 
     app.wait_until("the round off screen", |_| away.state().completed);
@@ -160,8 +182,13 @@ fn a_round_off_screen_is_refused_the_windows_tools_and_continue_here_runs_them_i
         a.state().goal_for(&chat_id).is_some_and(|g| g.status == GoalStatus::NeedsYou)
     });
 
-    let open = chat_id.clone();
-    app.h.update(move |s, tx| aiden_shell::host::SidebarHost::open_chat(s, &open, tx));
+    match away_by {
+        Away::InAnotherChat => {
+            let open = chat_id.clone();
+            app.h.update(move |s, tx| aiden_shell::host::SidebarHost::open_chat(s, &open, tx));
+        }
+        Away::MacLocked => app.state().goals.engine.set_screen_locked_for_tests(|| false),
+    }
     app.wait_until("Continue here", |a| a.button("Continue here").is_some_and(|n| a.hittable(&n)));
     app.click_button("Continue here");
     app.wait_until("Allow in this chat button", |a| {

@@ -399,8 +399,11 @@ impl ToolCatalog for WorkspaceTools {
         tools: &[Arc<dyn AgentTool>],
     ) -> std::collections::BTreeSet<String> {
         let declared = tools.iter().map(|tool| tool.name()).filter(|name| window_only_tool_name(name));
-        // The canvas tools a turn holds join it later (`heldCanvasTools`), so all of them count.
-        declared.chain(crate::design::DESIGN_TURN_TOOL_NAMES).map(str::to_owned).collect()
+        // The browser's own tools join once `browser` answered in the chat (`disclosedBrowserTools`),
+        // and the canvas tools a turn holds later (`heldCanvasTools`), so all of them count.
+        let browser = tools.iter().any(|tool| tool.name() == aiden_browser::discovery::BROWSER_DISCOVERY_TOOL_NAME);
+        let disclosed = aiden_browser::policies::BROWSER_TOOL_NAMES.into_iter().filter(|_| browser);
+        declared.chain(disclosed).chain(crate::design::DESIGN_TURN_TOOL_NAMES).map(str::to_owned).collect()
     }
 
     /// `workspaceCodemodeEnabled`: a workspace chat with its folder whose access is not No Access.
@@ -711,9 +714,9 @@ impl WorkspaceTools {
         {
             let mut options = CodingToolsOptions::new(self.env.clone(), self.clock.clone());
             // PATH gets the pinned `agent-device` only when the device gate held as this turn
-            // started, and loses it on the next command once agent access is revoked. The view is
-            // read without the service lock: a simulator install never stalls a command.
-            let shim_view = device_gate.clone();
+            // started in the chat's window (`deviceShimDir`), and loses it on the next command once
+            // agent access is revoked. Read without the service lock: an install stalls no command.
+            let shim_view = device_gate.clone().filter(|_| !self.turn_audiences.of(chat_id).windowless());
             options.path_prefix =
                 Arc::new(move || shim_view.as_ref()?.agent_shim_dir().map(|dir| dir.to_string_lossy().into_owned()));
             // `attachWorkspaceToolOutputs`: ordinary workspace generations with access only.
@@ -1728,12 +1731,10 @@ impl WorkspaceTools {
 const AIDEN_APP_TOOL_NAMES: [&str; 5] =
     ["aiden_help", "aiden_get_state", "aiden_show_controls", "aiden_open", "aiden_set_preference"];
 
-/// A tool that needs the chat's own window: the browser gateway and its disclosed tools, or one
-/// of Aiden's settings tools.
+/// A declared tool that needs the chat's own window (browser gateway, simulator, settings, window).
 fn window_only_tool_name(name: &str) -> bool {
     name == aiden_browser::discovery::BROWSER_DISCOVERY_TOOL_NAME
         || crate::app_proposals::DESKTOP_ONLY_TOOL_NAMES.contains(&name)
-        || name.starts_with("browser_")
         || aiden_devices::device_tools::DEVICE_TOOL_NAMES.contains(&name)
         || AIDEN_APP_TOOL_NAMES.contains(&name)
 }
