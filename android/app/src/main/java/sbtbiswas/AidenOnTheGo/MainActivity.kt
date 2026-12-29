@@ -36,6 +36,7 @@ import sbtbiswas.AidenOnTheGo.features.chat.AidenChatDetailScreen
 import sbtbiswas.AidenOnTheGo.features.demo.AidenDemoBootstrap
 import sbtbiswas.AidenOnTheGo.features.demo.AidenDemoRoute
 import sbtbiswas.AidenOnTheGo.features.demo.AidenDemoSession
+import sbtbiswas.AidenOnTheGo.features.livevoice.AidenLiveVoiceRoute
 import sbtbiswas.AidenOnTheGo.features.remote.AidenInstallationsScreen
 import sbtbiswas.AidenOnTheGo.features.remote.AidenPairDesktopScreen
 import sbtbiswas.AidenOnTheGo.features.settings.AidenSettingsDestination
@@ -286,7 +287,7 @@ class MainActivity : ComponentActivity() {
                     AidenDemoRoute.Settings -> navigator.navigate(AidenNavigationStack.Root.push(AidenScreen.Settings()))
                     AidenDemoRoute.Appearance -> navigator.navigate(AidenNavigationStack.Root.push(AidenScreen.Settings(AidenSettingsPage.APPEARANCE)))
                     AidenDemoRoute.Pairing -> navigator.navigate(AidenNavigationStack.Root.push(AidenScreen.PairDesktop))
-                    AidenDemoRoute.LiveVoice -> resetToTab(AidenAppTabV3.CHATS, AidenChatsSegment.HOME)
+                    AidenDemoRoute.LiveVoice -> navigator.navigate(AidenNavigationStack.Root.push(AidenScreen.LiveVoice()))
                 }
             }
             val botsViewModel: AidenBotsViewModel = viewModel(
@@ -430,6 +431,79 @@ class MainActivity : ComponentActivity() {
                     navigator.navigate(AidenNavigationStack.Root)
                     return@LaunchedEffect
                 }
+                when (val destination = request.destination) {
+                    AidenNavigationDestination.Inbox -> {
+                        selectChatsSegment(AidenChatsSegment.INBOX)
+                        navigator.navigate(AidenNavigationStack.Root)
+                        clearPendingNavigation()
+                        return@LaunchedEffect
+                    }
+                    AidenNavigationDestination.Bots -> {
+                        selectShellTab(AidenAppTabV3.BOTS)
+                        navigator.navigate(AidenNavigationStack.Root)
+                        clearPendingNavigation()
+                        return@LaunchedEffect
+                    }
+                    AidenNavigationDestination.Workspaces -> {
+                        selectShellTab(AidenAppTabV3.WORKSPACES)
+                        navigator.navigate(AidenNavigationStack.Root)
+                        clearPendingNavigation()
+                        return@LaunchedEffect
+                    }
+                    AidenNavigationDestination.CatchUp -> {
+                        val first = unifiedInboxStore.startCatchUp()
+                        if (first == null) {
+                            selectChatsSegment(AidenChatsSegment.INBOX)
+                            navigator.navigate(AidenNavigationStack.Root)
+                        } else {
+                            activateHost(first.instanceId)
+                            selectChatsSegment(AidenChatsSegment.INBOX)
+                            val screenToOpen: AidenScreen = if (first.isBot) {
+                                AidenScreen.BotChat(first.botSummary?.id ?: first.id)
+                            } else {
+                                AidenScreen.ChatDetail(first.chatSummary?.id ?: first.id)
+                            }
+                            navigator.navigate(navigator.stack.resetTo(screenToOpen))
+                        }
+                        clearPendingNavigation()
+                        return@LaunchedEffect
+                    }
+                    is AidenNavigationDestination.LiveVoice -> {
+                        navigator.navigate(
+                            navigator.stack.resetTo(
+                                AidenScreen.LiveVoice(
+                                    instanceId = requestedInstance ?: coordinator.activeInstanceId,
+                                    chatId = destination.chatId,
+                                    botId = destination.botId
+                                )
+                            )
+                        )
+                        clearPendingNavigation()
+                        return@LaunchedEffect
+                    }
+                    AidenNavigationDestination.ScheduledTasks -> {
+                        navigator.navigate(navigator.stack.resetTo(AidenScreen.ScheduledTasks))
+                        clearPendingNavigation()
+                        return@LaunchedEffect
+                    }
+                    AidenNavigationDestination.Search -> {
+                        navigator.navigate(navigator.stack.resetTo(AidenScreen.Search))
+                        clearPendingNavigation()
+                        return@LaunchedEffect
+                    }
+                    AidenNavigationDestination.Machines -> {
+                        navigator.navigate(navigator.stack.resetTo(AidenScreen.Machines))
+                        clearPendingNavigation()
+                        return@LaunchedEffect
+                    }
+                    is AidenNavigationDestination.Chat,
+                    is AidenNavigationDestination.BotChat,
+                    AidenNavigationDestination.NewChat -> Unit
+                    else -> {
+                        clearPendingNavigation()
+                        return@LaunchedEffect
+                    }
+                }
                 // A chat this device has saved opens at once, without waiting for the Mac;
                 // the detail rereads it as the connection comes up.
                 val requestedChat = request.destination as? AidenNavigationDestination.Chat
@@ -473,6 +547,8 @@ class MainActivity : ComponentActivity() {
                                     if (chat.isBotChat) AidenProductArea.BOTS else AidenProductArea.WORKSPACES
                                 )
                                 navigator.navigate(navigator.stack.resetTo(AidenScreen.ChatDetail(chat.id, request.startsVoice)))
+                            } catch (cancelled: CancellationException) {
+                                throw cancelled
                             } catch (error: Exception) {
                                 coordinator.presentError(error.message ?: "That chat is unavailable.")
                             }
@@ -514,6 +590,8 @@ class MainActivity : ComponentActivity() {
                                         navigator.navigate(navigator.stack.resetTo(AidenScreen.BotProfile(bot.id)))
                                     }
                                 }
+                            } catch (cancelled: CancellationException) {
+                                throw cancelled
                             } catch (error: Exception) {
                                 coordinator.presentError(error.message ?: "That Bot is unavailable.")
                             }
@@ -659,6 +737,15 @@ class MainActivity : ComponentActivity() {
                                     },
                                     onOpenScheduledTasks = { navigator.openFromShell(AidenScreen.ScheduledTasks) },
                                     onOpenAppearance = { navigator.openFromShell(AidenScreen.Settings(AidenSettingsPage.APPEARANCE)) },
+                                    onStartLiveVoice = { instanceId, chatId, botId ->
+                                        navigator.openFromShell(
+                                            AidenScreen.LiveVoice(
+                                                instanceId = instanceId ?: activeInstallationId,
+                                                chatId = chatId,
+                                                botId = botId
+                                            )
+                                        )
+                                    },
                                     onNavigateToWorkspace = { wsId -> navigator.openFromShell(AidenScreen.WorkspaceFiles(wsId)) },
                                     shellTab = shellTab,
                                     onShellTabChange = { tab -> selectShellTab(tab) },
@@ -717,7 +804,15 @@ class MainActivity : ComponentActivity() {
                                             unifiedInboxStore.dismissCatchUpEnding()
                                             navigator.navigate(AidenNavigationStack.Root)
                                         }
-                                    } else null
+                                    } else null,
+                                    onStartLiveVoice = {
+                                        push(
+                                            AidenScreen.LiveVoice(
+                                                instanceId = activeInstallationId,
+                                                chatId = screen.chatId
+                                            )
+                                        )
+                                    }
                                 )
                             }
                             is AidenScreen.BotChat -> {
@@ -774,7 +869,15 @@ class MainActivity : ComponentActivity() {
                                             unifiedInboxStore.dismissCatchUpEnding()
                                             navigator.navigate(AidenNavigationStack.Root)
                                         }
-                                    } else null
+                                    } else null,
+                                    onStartLiveVoice = {
+                                        push(
+                                            AidenScreen.LiveVoice(
+                                                instanceId = activeInstallationId,
+                                                botId = screen.botId
+                                            )
+                                        )
+                                    }
                                 )
                             }
                             is AidenScreen.BotPeers -> {
@@ -879,7 +982,8 @@ class MainActivity : ComponentActivity() {
                                     coordinator = coordinator,
                                     onNavigate = { page -> push(AidenScreen.Settings(page)) },
                                     onOpenInstallations = { push(AidenScreen.Installations) },
-                                    onNavigateBack = navigator::back
+                                    onNavigateBack = navigator::back,
+                                    notificationPreferencesStore = container.notificationPreferencesStore
                                 )
                             }
                             AidenScreen.Installations -> {
@@ -909,8 +1013,17 @@ class MainActivity : ComponentActivity() {
                                     onBack = navigator::back
                                 )
                             }
-                            // Phase 4 Glue wires this destination to the full-screen Live Voice call.
-                            is AidenScreen.LiveVoice -> Unit
+                            is AidenScreen.LiveVoice -> {
+                                AidenLiveVoiceRoute(
+                                    instanceId = screen.instanceId,
+                                    chatId = screen.chatId,
+                                    botId = screen.botId,
+                                    coordinator = coordinator,
+                                    hostRegistry = hostRegistry,
+                                    demoSession = demoSession,
+                                    onNavigateBack = navigator::back
+                                )
+                            }
                             AidenScreen.Machines -> {
                                 AidenMachinesScreen(
                                     coordinator = coordinator,

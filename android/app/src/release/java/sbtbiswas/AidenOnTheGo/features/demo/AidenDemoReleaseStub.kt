@@ -2,6 +2,8 @@ package sbtbiswas.AidenOnTheGo.features.demo
 
 import android.content.Intent
 import okhttp3.OkHttpClient
+import sbtbiswas.AidenOnTheGo.features.livevoice.AidenLiveVoiceAudioIO
+import sbtbiswas.AidenOnTheGo.networking.AidenLiveVoiceTransport
 import sbtbiswas.AidenOnTheGo.persistence.AidenInstallationStore
 import java.io.File
 
@@ -48,6 +50,9 @@ class AidenDemoSession(
     val httpClient: OkHttpClient
 ) {
     fun ephemeralInstallationStore(parentDir: File): AidenInstallationStore? = null
+
+    /** Release builds contain no demo Live Voice implementation. */
+    fun createLiveVoicePair(): Pair<AidenLiveVoiceTransport, AidenLiveVoiceAudioIO>? = null
 }
 
 object AidenDemoBootstrap {

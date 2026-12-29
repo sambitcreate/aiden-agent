@@ -3,9 +3,11 @@ package sbtbiswas.AidenOnTheGo.features.demo
 import android.content.Intent
 import okhttp3.OkHttpClient
 import sbtbiswas.AidenOnTheGo.auth.AidenSecureStore
+import sbtbiswas.AidenOnTheGo.features.livevoice.AidenLiveVoiceAudioIO
 import sbtbiswas.AidenOnTheGo.models.AidenInstallation
 import sbtbiswas.AidenOnTheGo.models.AidenPairingExchange
 import sbtbiswas.AidenOnTheGo.models.AidenPairingTrust
+import sbtbiswas.AidenOnTheGo.networking.AidenLiveVoiceTransport
 import sbtbiswas.AidenOnTheGo.networking.AidenRemoteClient
 import sbtbiswas.AidenOnTheGo.persistence.AidenInstallationStore
 import sbtbiswas.AidenOnTheGo.protocol.AidenRemoteCapability
@@ -106,6 +108,10 @@ class AidenDemoSession internal constructor(
         installations.firstOrNull { it.instanceId == instanceId }
 
     fun credentialFor(instanceId: String): String? = credentials[instanceId]
+
+    /** A fresh scripted Live call pair for Demo Mode; no microphone or network is touched. */
+    fun createLiveVoicePair(): Pair<AidenLiveVoiceTransport, AidenLiveVoiceAudioIO>? =
+        AidenDemoLiveVoice.transport() to AidenDemoLiveVoice.audio()
 
     fun client(instanceId: String? = preferredInstanceId): AidenRemoteClient? {
         val installation = installation(instanceId) ?: return null

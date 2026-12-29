@@ -3,17 +3,21 @@ package sbtbiswas.AidenOnTheGo.features.settings
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Contrast
 import androidx.compose.material.icons.outlined.Dns
+import androidx.compose.material.icons.outlined.GraphicEq
 import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.Laptop
 import androidx.compose.material.icons.outlined.Mic
+import androidx.compose.material.icons.outlined.Notifications
 import androidx.compose.material.icons.outlined.RecordVoiceOver
 import androidx.compose.material.icons.outlined.SdStorage
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.lifecycle.Lifecycle
@@ -30,6 +34,8 @@ import sbtbiswas.AidenOnTheGo.features.chat.AidenAgentSliderSettingsUiState
 import sbtbiswas.AidenOnTheGo.features.remote.AidenRemoteCoordinator
 import sbtbiswas.AidenOnTheGo.models.READ_ALOUD_SETUP_GUIDANCE
 import sbtbiswas.AidenOnTheGo.navigation.AidenSettingsPage
+import sbtbiswas.AidenOnTheGo.notifications.AidenNotificationPreferences
+import sbtbiswas.AidenOnTheGo.notifications.AidenNotificationPreferencesStore
 import sbtbiswas.AidenOnTheGo.persistence.AidenInstallationStore
 import sbtbiswas.AidenOnTheGo.protocol.AidenRemoteCapability
 import sbtbiswas.AidenOnTheGo.ui.theme.AidenTheme
@@ -46,7 +52,8 @@ fun AidenSettingsDestination(
     onNavigate: (AidenSettingsPage) -> Unit,
     onOpenInstallations: () -> Unit,
     onNavigateBack: () -> Unit,
-    coordinator: AidenRemoteCoordinator? = null
+    coordinator: AidenRemoteCoordinator? = null,
+    notificationPreferencesStore: AidenNotificationPreferencesStore? = null
 ) {
     val installations by installationStore.installations.collectAsStateWithLifecycle()
     val activeId by installationStore.activeInstallationId.collectAsStateWithLifecycle()
@@ -97,10 +104,47 @@ fun AidenSettingsDestination(
                 AidenAgentSliderSettingsScreen(controller = controller, onNavigateBack = onNavigateBack)
             }
         }
-        // Phase 4 Glue wires these pages to the full Notifications, Mac Transcription, and Memory screens.
-        AidenSettingsPage.NOTIFICATIONS,
-        AidenSettingsPage.MAC_TRANSCRIPTION,
-        AidenSettingsPage.MEMORY -> Unit
+        AidenSettingsPage.NOTIFICATIONS -> AidenNotificationSettingsRoute(
+            store = notificationPreferencesStore,
+            onNavigateBack = onNavigateBack
+        )
+        AidenSettingsPage.MAC_TRANSCRIPTION -> {
+            val activeCoordinator = coordinator
+            if (activeCoordinator == null) {
+                AidenSettingsUnavailablePage(
+                    title = stringResource(R.string.settings_parity_mac_transcription_title),
+                    message = stringResource(R.string.settings_connect_to_manage),
+                    onNavigateBack = onNavigateBack
+                )
+            } else {
+                AidenMacTranscriptionSettingsScreen(
+                    voiceInputStore = voiceInputStore,
+                    coordinator = activeCoordinator,
+                    onNavigateBack = onNavigateBack
+                )
+            }
+        }
+        AidenSettingsPage.MEMORY -> {
+            val activeCoordinator = coordinator
+            if (activeCoordinator == null) {
+                AidenMemorySettingsScreen(
+                    state = AidenMemorySettingsUiState(failure = AidenMemorySettingsFailure.OFFLINE),
+                    onToggle = {},
+                    onRetry = {},
+                    onNavigateBack = onNavigateBack
+                )
+            } else {
+                val controller = remember(activeCoordinator) { AidenMemorySettingsController() }
+                DisposableEffect(controller) {
+                    onDispose { controller.close() }
+                }
+                AidenMemorySettingsScreen(
+                    coordinator = activeCoordinator,
+                    controller = controller,
+                    onNavigateBack = onNavigateBack
+                )
+            }
+        }
     }
 }
 
@@ -183,7 +227,23 @@ fun AidenSettingsScreen(
             item(key = "approvals") { AidenApprovalsRootGroup(approvalSettings, onNavigate) }
         }
         item(key = "memory") {
-            AidenSettingsMemoryGroup(state = state, onToggle = store::setMemoryEnabled)
+            AidenSettingsMemoryGroup(
+                state = state,
+                onToggle = store::setMemoryEnabled,
+                onOpen = { onNavigate(AidenSettingsPage.MEMORY) }
+            )
+        }
+        item(key = "notifications") {
+            AidenSettingsGroup(title = null) {
+                row {
+                    AidenSettingsNavigationRow(
+                        headline = stringResource(R.string.settings_parity_notifications_title),
+                        supporting = stringResource(R.string.settings_parity_notifications_privacy_footer),
+                        leadingIcon = Icons.Outlined.Notifications,
+                        onClick = { onNavigate(AidenSettingsPage.NOTIFICATIONS) }
+                    )
+                }
+            }
         }
         item(key = "voice") {
             AidenSettingsGroup(title = stringResource(R.string.settings_group_voice)) {
@@ -193,6 +253,14 @@ fun AidenSettingsScreen(
                         supporting = voiceMode.title,
                         leadingIcon = Icons.Outlined.Mic,
                         onClick = { onNavigate(AidenSettingsPage.VOICE) }
+                    )
+                }
+                row {
+                    AidenSettingsNavigationRow(
+                        headline = stringResource(R.string.settings_parity_mac_transcription_title),
+                        supporting = stringResource(R.string.settings_parity_mac_transcription_privacy_footer),
+                        leadingIcon = Icons.Outlined.GraphicEq,
+                        onClick = { onNavigate(AidenSettingsPage.MAC_TRANSCRIPTION) }
                     )
                 }
             }
@@ -251,10 +319,14 @@ fun AidenSettingsScreen(
  * the whole row toggles, and a failed save rolls back with an inline error.
  */
 @Composable
-internal fun AidenSettingsMemoryGroup(state: AidenSettingsState, onToggle: (Boolean) -> Unit) {
+internal fun AidenSettingsMemoryGroup(
+    state: AidenSettingsState,
+    onToggle: (Boolean) -> Unit,
+    onOpen: () -> Unit = {}
+) {
     val headline = stringResource(R.string.settings_use_memory)
     AidenSettingsGroup(
-        title = stringResource(R.string.settings_group_memory),
+        title = null,
         footer = stringResource(R.string.settings_memory_footer),
         error = when (state.memoryFailure) {
             AidenSettingsFailure.SAVE_FAILED -> stringResource(R.string.settings_memory_save_failed)
@@ -282,8 +354,96 @@ internal fun AidenSettingsMemoryGroup(state: AidenSettingsState, onToggle: (Bool
                 )
             }
         }
+        row {
+            AidenSettingsNavigationRow(
+                headline = stringResource(R.string.settings_group_memory),
+                supporting = stringResource(R.string.settings_parity_memory_remember_supporting),
+                leadingIcon = Icons.Outlined.SdStorage,
+                onClick = onOpen
+            )
+        }
     }
 }
+
+@Composable
+private fun AidenNotificationSettingsRoute(
+    store: AidenNotificationPreferencesStore?,
+    onNavigateBack: () -> Unit
+) {
+    if (store != null) {
+        val preferences by store.preferences.collectAsStateWithLifecycle()
+        AidenNotificationSettingsScreen(
+            state = preferences.toNotificationSettingsState(),
+            callbacks = AidenNotificationSettingsCallbacks(
+                onHideSensitiveDetailsChange = { enabled ->
+                    store.update { it.copy(hideSensitiveOnLockScreen = enabled) }
+                },
+                onApprovalsAndQuestionsChange = { enabled ->
+                    store.update { it.copy(approvalsAndQuestionsEnabled = enabled) }
+                },
+                onFinishedRunsChange = { enabled ->
+                    store.update { it.copy(finishedRunsEnabled = enabled) }
+                },
+                onBotRoutinesChange = { enabled ->
+                    store.update { it.copy(botRoutinesEnabled = enabled) }
+                },
+                onLiveUpdatesChange = { enabled ->
+                    store.update { it.copy(liveUpdatesEnabled = enabled) }
+                }
+            ),
+            onNavigateBack = onNavigateBack
+        )
+    } else {
+        var preferences by remember { mutableStateOf(AidenNotificationPreferences()) }
+        AidenNotificationSettingsScreen(
+            state = preferences.toNotificationSettingsState(),
+            callbacks = AidenNotificationSettingsCallbacks(
+                onHideSensitiveDetailsChange = { enabled ->
+                    preferences = preferences.copy(hideSensitiveOnLockScreen = enabled)
+                },
+                onApprovalsAndQuestionsChange = { enabled ->
+                    preferences = preferences.copy(approvalsAndQuestionsEnabled = enabled)
+                },
+                onFinishedRunsChange = { enabled ->
+                    preferences = preferences.copy(finishedRunsEnabled = enabled)
+                },
+                onBotRoutinesChange = { enabled ->
+                    preferences = preferences.copy(botRoutinesEnabled = enabled)
+                },
+                onLiveUpdatesChange = { enabled ->
+                    preferences = preferences.copy(liveUpdatesEnabled = enabled)
+                }
+            ),
+            onNavigateBack = onNavigateBack
+        )
+    }
+}
+
+@Composable
+private fun AidenSettingsUnavailablePage(
+    title: String,
+    message: String,
+    onNavigateBack: () -> Unit
+) {
+    AidenSettingsScaffold(title = title, onNavigateBack = onNavigateBack) {
+        item(key = "unavailable") {
+            AidenSettingsGroup(title = null) {
+                row {
+                    AidenSettingsMessageRow(message)
+                }
+            }
+        }
+    }
+}
+
+private fun AidenNotificationPreferences.toNotificationSettingsState(): AidenNotificationSettingsState =
+    AidenNotificationSettingsState(
+        hideSensitiveDetailsOnLockScreen = hideSensitiveOnLockScreen,
+        approvalsAndQuestions = approvalsAndQuestionsEnabled,
+        finishedRuns = finishedRunsEnabled,
+        botRoutines = botRoutinesEnabled,
+        liveUpdates = liveUpdatesEnabled
+    )
 
 private data class AidenAgentSliderRootAvailability(
     val instanceId: String?,

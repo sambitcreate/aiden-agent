@@ -86,6 +86,8 @@ import sbtbiswas.AidenOnTheGo.features.bots.aidenBotDeleteAvailable
 import sbtbiswas.AidenOnTheGo.features.bots.aidenBotStreamAvatarTarget
 import sbtbiswas.AidenOnTheGo.features.bots.rememberAidenBotAvatarState
 import sbtbiswas.AidenOnTheGo.features.bots.rememberAidenBotChatIdentity
+import sbtbiswas.AidenOnTheGo.features.livevoice.AidenLiveVoiceEntryPill
+import sbtbiswas.AidenOnTheGo.features.livevoice.aidenCanOfferLiveVoice
 import sbtbiswas.AidenOnTheGo.navigation.LocalAidenIsCommittedDestination
 import sbtbiswas.AidenOnTheGo.navigation.LocalAidenShowsUpNavigation
 import sbtbiswas.AidenOnTheGo.networking.AidenNetworkAvailability
@@ -144,7 +146,8 @@ fun AidenChatDetailScreen(
     onNavigateBack: () -> Unit,
     catchUpRemaining: Int? = null,
     onCatchUpNext: (() -> Unit)? = null,
-    onCatchUpExit: (() -> Unit)? = null
+    onCatchUpExit: (() -> Unit)? = null,
+    onStartLiveVoice: (() -> Unit)? = null
 ) {
     val palette = AidenTheme.palette
     val resources = LocalResources.current
@@ -269,6 +272,12 @@ fun AidenChatDetailScreen(
     val sliderActiveInstallationId by coordinator.installationStore.activeInstallationId.collectAsStateWithLifecycle()
     val activeInstallation = sliderInstallations.firstOrNull { it.id == sliderActiveInstallationId }
     val activeInstanceId = activeInstallation?.instanceId
+    val canOfferLiveVoice = aidenCanOfferLiveVoice(
+        installation = activeInstallation,
+        server = serverInfo,
+        isOnline = connectionState == AidenConnectionState.CONNECTED
+    )
+    val liveVoiceClick = onStartLiveVoice
     val canWriteChat = activeInstallation?.hasNegotiatedAccess(AidenRemoteCapability.CHAT_WRITE) == true
     val sliderStore = coordinator.modelPreferenceStore
     val sliderTransport = remember(coordinator, chatId, viewModel) {
@@ -843,24 +852,39 @@ fun AidenChatDetailScreen(
         topBar = {
             val botId = chat?.botId
             if (botId != null && botIdentity != null) {
-                AidenBotChatTopBarWithCatchUp(
-                    identity = botIdentity,
-                    coordinator = coordinator,
-                    isStreaming = isStreaming,
-                    canStop = viewModel.canStopCurrentRun && !isStopping,
-                    onStop = { viewModel.cancelTurn() },
-                    onBack = onNavigateBack,
-                    onOpenProfile = { onNavigateToBotProfile(botId) },
-                    onOpenFiles = { showBotFiles = true },
-                    canDelete = canDeleteBot,
-                    onDelete = { confirmingBotDelete = true },
-                    // A legacy Bot chat knows only its reply stream.
-                    avatarState = rememberAidenBotAvatarState(botId, aidenBotStreamAvatarTarget(streamState, stopRequestedThisTurn)),
-                    catchUpRemaining = catchUpRemaining,
-                    onCatchUpNext = onCatchUpNext,
-                    onCatchUpExit = onCatchUpExit,
-                    holdsAttachments = holdsAttachments
-                )
+                val trailingActionCount = 1 +
+                    (if (isStreaming) 1 else 0) +
+                    (if (onCatchUpExit != null) 1 else 0) +
+                    (if (aidenCatchUpShowsNext(catchUpRemaining, onCatchUpNext)) 1 else 0)
+                Box {
+                    AidenBotChatTopBarWithCatchUp(
+                        identity = botIdentity,
+                        coordinator = coordinator,
+                        isStreaming = isStreaming,
+                        canStop = viewModel.canStopCurrentRun && !isStopping,
+                        onStop = { viewModel.cancelTurn() },
+                        onBack = onNavigateBack,
+                        onOpenProfile = { onNavigateToBotProfile(botId) },
+                        onOpenFiles = { showBotFiles = true },
+                        canDelete = canDeleteBot,
+                        onDelete = { confirmingBotDelete = true },
+                        // A legacy Bot chat knows only its reply stream.
+                        avatarState = rememberAidenBotAvatarState(botId, aidenBotStreamAvatarTarget(streamState, stopRequestedThisTurn)),
+                        catchUpRemaining = catchUpRemaining,
+                        onCatchUpNext = onCatchUpNext,
+                        onCatchUpExit = onCatchUpExit,
+                        holdsAttachments = holdsAttachments
+                    )
+                    if (canOfferLiveVoice && liveVoiceClick != null) {
+                        AidenLiveVoiceEntryPill(
+                            onClick = liveVoiceClick,
+                            machineName = activeInstallation?.name,
+                            modifier = Modifier
+                                .align(Alignment.CenterEnd)
+                                .padding(end = (trailingActionCount * 48 + 4).dp)
+                        )
+                    }
+                }
             } else {
                 TopAppBar(
                     title = {
@@ -907,6 +931,12 @@ fun AidenChatDetailScreen(
                         }
                     },
                     actions = {
+                        if (canOfferLiveVoice && liveVoiceClick != null) {
+                            AidenLiveVoiceEntryPill(
+                                onClick = liveVoiceClick,
+                                machineName = activeInstallation?.name
+                            )
+                        }
                         if (isStreaming) {
                             IconButton(
                                 onClick = { viewModel.cancelTurn() },

@@ -1,5 +1,6 @@
 package sbtbiswas.AidenOnTheGo.notifications
 
+import android.annotation.SuppressLint
 import android.app.Notification
 import android.app.NotificationManager
 import android.app.PendingIntent
@@ -94,6 +95,7 @@ object AidenLiveUpdate {
  * notification can be promoted as an Android 16 LiveUpdate; older APIs fall
  * back to the plain progress fields set on the compat builder.
  */
+@SuppressLint("RestrictedApi")
 @RequiresApi(36)
 private class AidenProgressStyle36(
     private val progress: AidenLiveUpdateProgress

@@ -67,6 +67,8 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
 import sbtbiswas.AidenOnTheGo.R
 import sbtbiswas.AidenOnTheGo.features.bots.AidenRemoteBotDeleter
+import sbtbiswas.AidenOnTheGo.features.livevoice.AidenLiveVoiceEntryPill
+import sbtbiswas.AidenOnTheGo.features.livevoice.aidenCanOfferLiveVoice
 import sbtbiswas.AidenOnTheGo.features.remote.AidenConnectionState
 import sbtbiswas.AidenOnTheGo.features.remote.AidenHostRegistry
 import sbtbiswas.AidenOnTheGo.features.remote.AidenHostSummaryState
@@ -418,6 +420,7 @@ fun AidenAppShellV3Screen(
     onOpenAppearance: () -> Unit,
     onPairDesktop: () -> Unit,
     modifier: Modifier = Modifier,
+    onStartLiveVoice: ((instanceId: String?, chatId: String?, botId: String?) -> Unit)? = null,
     onNavigateToChatWithVoice: (String, Boolean) -> Unit = { chatId, _ -> onNavigateToChat(chatId) },
     onOpenDrawer: () -> Unit = {},
     useExternalNavigationChrome: Boolean = false
@@ -457,6 +460,13 @@ fun AidenAppShellV3Screen(
 
     val activeHostState = registryStates.firstOrNull { it.instanceId == activeInstallationId }
     val activeInstallation = installations.firstOrNull { it.id == activeInstallationId }
+    val liveVoiceStarter = onStartLiveVoice
+    val activeLiveVoiceOffered = aidenCanOfferLiveVoice(
+        installation = activeInstallation,
+        server = activeHostState?.serverInfo,
+        isOnline = activeHostState?.isOnline == true
+    )
+    val activeLiveVoiceMachineName = activeHostState?.installation?.name ?: activeInstallation?.name
     val activeConnection = hostRegistry?.connection(activeInstallationId.orEmpty())
     val activeKeepAwakeController = remember(activeInstallationId) { coordinator.keepAwakeController() }
     val activeKeepAwakeState by activeKeepAwakeController.state.collectAsStateWithLifecycle()
@@ -1138,6 +1148,14 @@ fun AidenAppShellV3Screen(
                                     hasOnline = machineSummaries.any { it.isConnected },
                                     onOpen = { showsRunOnSheet = true }
                                 ),
+                                liveVoice = if (activeLiveVoiceOffered && liveVoiceStarter != null) {
+                                    AidenShellHeaderLiveVoice(
+                                        machineName = activeLiveVoiceMachineName,
+                                        onClick = { liveVoiceStarter(activeInstallationId, null, null) }
+                                    )
+                                } else {
+                                    null
+                                },
                                 needsYouCount = inboxState.needsYouCount,
                                 onOpenSearch = onOpenSearch,
                                 onOpenInbox = {
@@ -1508,12 +1526,18 @@ private data class AidenShellHeaderRunOn(
     val onOpen: () -> Unit
 )
 
+private data class AidenShellHeaderLiveVoice(
+    val machineName: String?,
+    val onClick: () -> Unit
+)
+
 @Composable
 private fun AidenShellV3ChatsHeader(
     selectedSegment: AidenChatsSegment,
     onSelectSegment: (AidenChatsSegment) -> Unit,
     onOpenDrawer: () -> Unit,
     runOn: AidenShellHeaderRunOn? = null,
+    liveVoice: AidenShellHeaderLiveVoice? = null,
     needsYouCount: Int = 0,
     onOpenSearch: (() -> Unit)? = null,
     onOpenInbox: (() -> Unit)? = null
@@ -1599,6 +1623,12 @@ private fun AidenShellV3ChatsHeader(
                 }
             } else {
                 androidx.compose.foundation.layout.Spacer(Modifier.weight(1f))
+            }
+            if (liveVoice != null) {
+                AidenLiveVoiceEntryPill(
+                    onClick = liveVoice.onClick,
+                    machineName = liveVoice.machineName
+                )
             }
             if (onOpenSearch != null) {
                 AidenShellRoundIconButton(

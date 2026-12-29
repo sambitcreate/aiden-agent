@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -60,6 +61,9 @@ import sbtbiswas.AidenOnTheGo.features.bots.AidenBotTileStatus
 import sbtbiswas.AidenOnTheGo.features.bots.aidenBotErrorTextColor
 import sbtbiswas.AidenOnTheGo.features.bots.AidenRemoteBotAttachmentTransport
 import sbtbiswas.AidenOnTheGo.features.bots.AidenRemoteBotDeleter
+import sbtbiswas.AidenOnTheGo.features.livevoice.AidenLiveVoiceEntryPill
+import sbtbiswas.AidenOnTheGo.features.livevoice.aidenCanOfferLiveVoice
+import sbtbiswas.AidenOnTheGo.features.remote.AidenConnectionState
 import sbtbiswas.AidenOnTheGo.features.remote.AidenRemoteCoordinator
 import sbtbiswas.AidenOnTheGo.models.aidenCanonicalBotConversations
 import sbtbiswas.AidenOnTheGo.navigation.LocalAidenShowsUpNavigation
@@ -99,10 +103,21 @@ fun AidenBotChatRoute(
     onOpenPeerExchange:(String)->Unit = {},
     catchUpRemaining: Int? = null,
     onCatchUpNext: (() -> Unit)? = null,
-    onCatchUpExit: (() -> Unit)? = null
+    onCatchUpExit: (() -> Unit)? = null,
+    onStartLiveVoice: (() -> Unit)? = null
 ) {
     val serverInfo by coordinator.serverInfo.collectAsStateWithLifecycle()
     val client by coordinator.client.collectAsStateWithLifecycle()
+    val connectionState by coordinator.connectionState.collectAsStateWithLifecycle()
+    val installations by coordinator.installationStore.installations.collectAsStateWithLifecycle()
+    val activeInstallationId by coordinator.installationStore.activeInstallationId.collectAsStateWithLifecycle()
+    val activeInstallation = installations.firstOrNull { it.id == activeInstallationId }
+    val canOfferLiveVoice = aidenCanOfferLiveVoice(
+        installation = activeInstallation,
+        server = serverInfo,
+        isOnline = connectionState == AidenConnectionState.CONNECTED
+    )
+    val liveVoiceClick = onStartLiveVoice
     val attachmentTransport = remember(botId, client) {
         client?.let { AidenRemoteBotAttachmentTransport(it) }
     }
@@ -110,20 +125,32 @@ fun AidenBotChatRoute(
     // Read while connecting too, from the pairing's saved features, so a durable-session Mac never
     // shows the legacy spinner or creates a legacy chat before `/server` answers.
     if (coordinator.supportsBotDurableSession(serverInfo)) {
-        AidenBotSessionScreen(
-            botId = botId,
-            coordinator = coordinator,
-            attachmentTransport = attachmentTransport,
-            voiceInputStore = voiceInputStore,
-            onNavigateBack = onNavigateBack,
-            onNavigateToBotProfile = onNavigateToBotProfile,
-            onBotDeleted = onBotDeleted,
-            onNavigateToBotMemory = onNavigateToBotMemory,
-            onOpenPeerExchange = onOpenPeerExchange,
-            catchUpRemaining = catchUpRemaining,
-            onCatchUpNext = onCatchUpNext,
-            onCatchUpExit = onCatchUpExit
-        )
+        Box(Modifier.fillMaxSize()) {
+            AidenBotSessionScreen(
+                botId = botId,
+                coordinator = coordinator,
+                attachmentTransport = attachmentTransport,
+                voiceInputStore = voiceInputStore,
+                onNavigateBack = onNavigateBack,
+                onNavigateToBotProfile = onNavigateToBotProfile,
+                onBotDeleted = onBotDeleted,
+                onNavigateToBotMemory = onNavigateToBotMemory,
+                onOpenPeerExchange = onOpenPeerExchange,
+                catchUpRemaining = catchUpRemaining,
+                onCatchUpNext = onCatchUpNext,
+                onCatchUpExit = onCatchUpExit
+            )
+            if (canOfferLiveVoice && liveVoiceClick != null) {
+                AidenLiveVoiceEntryPill(
+                    onClick = liveVoiceClick,
+                    machineName = activeInstallation?.name,
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .statusBarsPadding()
+                        .padding(top = 8.dp, end = 56.dp)
+                )
+            }
+        }
         return
     }
     var chatId by remember(botId) { mutableStateOf<String?>(null) }
@@ -159,7 +186,8 @@ fun AidenBotChatRoute(
             onNavigateBack = onNavigateBack,
             catchUpRemaining = catchUpRemaining,
             onCatchUpNext = onCatchUpNext,
-            onCatchUpExit = onCatchUpExit
+            onCatchUpExit = onCatchUpExit,
+            onStartLiveVoice = onStartLiveVoice
         )
     } else {
         Box(Modifier.fillMaxSize().background(palette.canvas), contentAlignment = Alignment.Center) {
