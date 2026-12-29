@@ -20,5 +20,7 @@ mod component_snapshot_queue;
 mod design_board_runner_resources;
 #[path = "components/place_component_cards.rs"]
 mod place_component_cards;
+#[path = "components/statuses.rs"]
+mod statuses;
 #[path = "components/tsconfig_paths_core.rs"]
 mod tsconfig_paths_core;
