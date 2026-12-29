@@ -15,12 +15,14 @@ paths, idempotence, and rejection of unexpected source/version changes.
 ## Model catalog refreshes
 
 `resources/model-capabilities.json` is the packaged, immutable models.dev snapshot used for
-runtime limits and request admission. `npm run dist` refreshes and validates it before every
-package; `release.yml` runs the same refresh for the published build. There is no post-merge
-catalog workflow: the bot that refreshed the tracked snapshot after every push to `main` was removed
-on 2026-10-27, so the checked-in file changes only when someone runs `npm run models:refresh` and
-commits the result through a normal pull request. A failed fetch leaves the known-good snapshot
-untouched.
+runtime limits and request admission. `npm run dist`, `npm run dist:linux`, `release.yml`,
+`linux-installers.yml`, and `server-bundle.yml` validate and package this committed snapshot
+offline without contacting models.dev, so every attested desktop and server deliverable built from
+the same `main` commit embeds the exact same compact catalog digest. There is no post-merge catalog
+workflow: the bot that refreshed the tracked snapshot after every push to `main` was removed on
+2026-10-27, so the checked-in file changes only when someone runs `npm run models:refresh` (which
+retries transient errors and preserves curated overrides) and commits the result through a normal
+pull request. A failed fetch leaves the known-good snapshot untouched.
 
 The live app contacts models.dev only when a user chooses **Update model catalogs** in Settings →
 Providers → Advanced. That foreground request uses the fixed anonymous endpoint and writes a validated,
@@ -60,7 +62,7 @@ goes through its own pull request and replay evaluation. It contacts only pi.dev
 - GitHub-hosted macOS VMs do not enforce Aiden's live kernel launch constraint. CI still verifies
   its exact pinned requirement bytes and the other 39 broker tests; the two live enforcement
   checks remain mandatory on a physical Mac during packaged acceptance.
-- `npm run dist` refreshes only the approved release-time model snapshot, builds the app and
+- `npm run dist` packages the committed model catalog snapshot offline, builds the app and
   native helpers, signs with Developer ID, notarizes, staples, and verifies the app, DMG, and ZIP.
 - Before publication, the signed app must launch from a disposable profile whose committed
   V1-to-V2 subagent migration has identical source bytes but a deliberately stale native file
@@ -81,8 +83,8 @@ goes through its own pull request and replay evaluation. It contacts only pi.dev
   the versioned DMG name against `sambitcreate/homebrew-tap`, verifies the deployed website points
   at the stable alias, confirms that alias resolves to a non-empty public DMG, and requires the
   historical `download.chatwithaiden.com/Aiden-Agent-Beta.dmg` URL to return a non-cacheable HTTP
-  307 redirect to the same alias. The redirect Worker is owned by `sambitcreate/aiden-website`; its
-  underlying R2 object is rollback fallback only. The release job repeats this check before spending
+  307 redirect to the same alias. The redirect Worker lives in `website/cloudflare/download-redirect/`; its
+  underlying R2 object is a manual rollback fallback if the Worker route is disabled. The release job repeats this check before spending
   signing/notarization resources. If the artifact contract must change, update and deploy the
   consumers first, then change Aiden's release configuration.
 - Aiden checks shortly after launch and every six hours. It owns and observes one full-package
@@ -173,8 +175,10 @@ only the unattested `SHA256SUMS`), while macOS verifies `SHA256SUMS` checksums
 plus Apple `codesign`, Gatekeeper (`spctl`), bundle metadata, and architecture
 and fails closed if `--expected-commit` is requested. Non-release workflow
 deliverables use the same pinned action under their own workflow identities:
-`aiden-server-keyed-linux-x64-<sha>-<run_id>-<run_attempt>` (`*.tgz` and
-`SHA256SUMS`) against `server-bundle.yml@refs/heads/main` (see
+`aiden-server-keyed-{linux-x64,linux-arm64,darwin-arm64}-<sha>-<run_id>-<run_attempt>`
+(`aiden-cli-<version>.tgz` with bundled runtime dependencies and `SHA256SUMS`,
+built on manual dispatch and main-branch release version pushes and verified in
+isolation before attestation) against `server-bundle.yml@refs/heads/main` (see
 [`packages/cli/README.md`](../packages/cli/README.md)) and main-branch
 `aiden-on-the-go-debug-apk-<sha>-<run_id>-<run_attempt>` (`app-debug.apk` and
 `app-debug.apk.sha256`) against `ci.yml@refs/heads/main` (see

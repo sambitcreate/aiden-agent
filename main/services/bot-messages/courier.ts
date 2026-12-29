@@ -1,4 +1,5 @@
 import type { JsonValue } from "@earendil-works/chord/json";
+import { isSilentReply } from "../../../renderer/shared/bot-live.js";
 import {
   BOT_MESSAGE_LIMITS as L,
   BOT_MESSAGE_STATUS_ENTRY_KIND,
@@ -107,7 +108,7 @@ export interface BotMessageCourier {
     | undefined
   >;
 }
-const silent = (text: string) => text.trim() === "[SILENT]" || !text.trim();
+const silent = (text: string) => isSilentReply(text) || !text.trim();
 const unfinished = (row: BotMessageDelivery) => row.status === "delivered";
 export function createBotMessageCourier(deps: BotMessageCourierDeps): BotMessageCourier {
   let disposed = false,

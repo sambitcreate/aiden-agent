@@ -1,0 +1,7 @@
+{
+  "id": "data-log-summary",
+  "title": "Summarize an access log into JSON",
+  "category": "data",
+  "prompt": "access.log is an nginx-style access log. Write summary.json in the project root with exactly these keys:\n \"total_requests\" (int), \"unique_ips\" (int), \"status_counts\" (object mapping status code string to count),\n \"top_path\" (the most requested path, ignoring query strings), \"error_rate\" (fraction of 5xx responses, rounded to 3 decimals),\n \"bytes_total\" (sum of response bytes; \"-\" counts as 0). You may write any script you like to produce it.",
+  "timeoutSec": 600
+}

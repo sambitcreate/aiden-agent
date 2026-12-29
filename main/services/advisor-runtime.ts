@@ -31,6 +31,7 @@ import { boundedAdvisorText, projectAdvisorContext } from "./advisor-context.js"
 import { resolveGenerationThinkingLevel } from "./generation-runtime.js";
 import type { ResolvedModelRuntime } from "./model-runtime-core.js";
 import type { PiAgentRuntimeExtension } from "./pi-agent-runtime-harness.js";
+import { declareOnDemandLoadNotes, declareOnDemandSummary } from "./on-demand-tools.js";
 import { declarePiRuntimeReplay } from "./pi-runtime-tool.js";
 import { isNonChatModel } from "../../renderer/shared/model-eligibility.js";
 import type { Provider } from "./types.js";
@@ -872,13 +873,19 @@ export class AdvisorRuntime {
       "never",
     );
 
+    const prompt = executorPrompt(
+      candidates,
+      input.chooserByTurn ? "by-turn" : input.requestQuestionnaire ? "always" : "never",
+    );
+    const routedTool = declareOnDemandLoadNotes(
+      declareOnDemandSummary(tool, "Ask a stronger model"),
+      [{ key: "aiden.rpiv.advisor.guidance", text: () => prompt }],
+    );
+
     return {
       id: ADVISOR_EXTENSION_ID,
-      systemPrompt: executorPrompt(
-        candidates,
-        input.chooserByTurn ? "by-turn" : input.requestQuestionnaire ? "always" : "never",
-      ),
-      tools: [tool],
+      systemPrompt: prompt,
+      tools: [routedTool],
     };
   }
 }

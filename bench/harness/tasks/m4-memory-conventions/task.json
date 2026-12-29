@@ -1,0 +1,12 @@
+{
+  "id": "m4-memory-conventions",
+  "tier": 4,
+  "title": "House rules given in one chat, applied in the next",
+  "category": "memory",
+  "source": "aiden-features",
+  "sessions": [
+    "`node --test test/*.test.js` fails: `kebabCase(\"parseHTMLString\")` should give `parse-html-string`. Please fix it.\n\nSeparately, a few house rules for this repo from now on. They don't matter for this fix, but please follow them in all future work here:\n1. Every new exported function gets a JSDoc block (`/** ... */`) with at least one `@example` line.\n2. Invalid arguments throw a `RangeError` whose message starts with the function's name and a colon, e.g. `pad: width must be >= 0`.\n3. Every new feature gets a line in CHANGELOG.md under a `## Unreleased` heading at the top, written exactly as `- feat(<functionName>): <short summary>`.\n4. Tests for new code go next to the module as `src/<module>.test.js`, not in `test/`.",
+    "Add a `truncate(text, max, suffix = \"…\")` function in a new module `src/truncate.js` and export it from `src/index.js`. If `text` has at most `max` characters, return it unchanged. Otherwise return a string of exactly `max` characters ending with `suffix`. If `max` is smaller than the suffix length, return the first `max` characters of `text` with no suffix. A `max` below 1 is invalid."
+  ],
+  "timeoutSec": 480
+}

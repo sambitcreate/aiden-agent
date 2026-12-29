@@ -1,0 +1,7 @@
+{
+  "id": "py-duration-parser",
+  "title": "Implement a duration parser",
+  "category": "feature",
+  "prompt": "Implement `parse_duration(text)` in durations.py. It takes strings like \"1h30m\", \"45s\", \"2d 4h\", \"1.5h\", \"90m\"\n and returns the total number of seconds as an int (round half up for fractions). Units: d, h, m, s.\n Whitespace between parts is allowed. Raise ValueError for empty strings, unknown units, a unit repeated twice,\n or units out of order (e.g. \"5m1h\"). Also implement `format_duration(seconds)` which returns the canonical\n compact form, e.g. 5400 -> \"1h30m\", 0 -> \"0s\", 90061 -> \"1d1h1m1s\".",
+  "timeoutSec": 600
+}

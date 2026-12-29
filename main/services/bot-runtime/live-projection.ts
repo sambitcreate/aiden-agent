@@ -86,6 +86,9 @@ import {
   botRecentReplyTimes,
   botLastTurnEnd,
   botTranscriptPreview,
+  isSilentReply,
+  mayBecomeSilentReply,
+  type BotActiveRoutine,
   type BotLiveActivity,
   type BotLiveEvent,
   type BotPendingQuestion,
@@ -249,6 +252,7 @@ const OUTLIVES_SILENT_TURN = new Set<BotTranscriptEntry["type"]>([
   "lesson_proposal",
   "lesson_learned",
   "memory_tidy",
+  "routine_report",
   "wake_up",
 ]);
 
@@ -285,12 +289,9 @@ function botMessageStatusOf(value: unknown): BotMessageStatusEntryData | null {
   };
 }
 
-function isSilentAnswer(entry: BotTranscriptEntry): boolean {
-  return (
-    entry.type === "assistant" &&
-    entry.toolCalls.length === 0 &&
-    entry.text.trim() === BOT_SILENT_REPLY
-  );
+function isSilentAnswer(entry: BotTranscriptEntry, quietCapable = false): boolean {
+  if (entry.type !== "assistant" || entry.toolCalls.length !== 0) return false;
+  return quietCapable ? isSilentReply(entry.text) : entry.text.trim() === BOT_SILENT_REPLY;
 }
 
 /** The tool whose successful saves show "Memory updated". */
@@ -458,6 +459,7 @@ export interface BotTranscriptCheckpoint {
 type ProjectedTurn = {
   start: number;
   silent: boolean;
+  quietCapable: boolean;
   retryText: string | null;
   entryId?: string;
   isPerson?: boolean;
@@ -1020,6 +1022,31 @@ function projectRange(
             turn: null,
           });
         }
+      } else if (
+        notice.notice === "routine_report" &&
+        typeof notice.routineId === "string" &&
+        typeof notice.routineName === "string" &&
+        typeof notice.runId === "string" &&
+        typeof notice.text === "string" &&
+        typeof notice.at === "number"
+      ) {
+        const unverifiedTools = Array.isArray(notice.unverifiedTools)
+          ? notice.unverifiedTools.filter((name): name is string => typeof name === "string")
+          : [];
+        mapped.push({
+          entry: {
+            id,
+            type: "routine_report",
+            routineId: notice.routineId,
+            routineName: notice.routineName,
+            runId: notice.runId,
+            text: notice.text,
+            ...(notice.truncated === true ? { truncated: true } : {}),
+            ...(unverifiedTools.length > 0 ? { unverifiedTools } : {}),
+            at: notice.at,
+          },
+          turn: null,
+        });
       }
       continue;
     }
@@ -1181,6 +1208,7 @@ function projectRange(
         turn = {
           start: mapped.length,
           silent: false,
+          quietCapable: true,
           retryText: null,
           entryId: id,
           isPerson: false,
@@ -1223,6 +1251,7 @@ function projectRange(
       turn = {
         start: mapped.length,
         silent: false,
+        quietCapable: !isPersonTurn,
         entryId: id,
         isPerson: isPersonTurn,
         retryText:
@@ -1315,7 +1344,7 @@ function projectRange(
         ...(message.errorMessage === undefined ? {} : { errorMessage: message.errorMessage }),
         at: message.timestamp,
       };
-      if (isSilentAnswer(entry) && turn) turn.silent = true;
+      if (isSilentAnswer(entry, turn?.quietCapable ?? false) && turn) turn.silent = true;
       mapped.push({ entry, turn });
       continue;
     }
@@ -1421,7 +1450,8 @@ function projectRange(
   const tail = mapped
     .filter(
       ({ entry, turn: owner }) =>
-        !(owner?.silent && !OUTLIVES_SILENT_TURN.has(entry.type)) && !isSilentAnswer(entry),
+        !(owner?.silent && !OUTLIVES_SILENT_TURN.has(entry.type)) &&
+        !isSilentAnswer(entry, owner?.quietCapable ?? false),
     )
     .map(({ entry }) => entry);
 
@@ -1572,7 +1602,7 @@ export function livePartialText(docs: Readonly<Record<string, unknown>>): string
   const text = textOf(content as TextContent[]);
   const trimmed = text.trim();
   if (!trimmed) return null;
-  if (BOT_SILENT_REPLY.startsWith(trimmed)) return null;
+  if (mayBecomeSilentReply(trimmed)) return null;
   return text;
 }
 
@@ -1888,6 +1918,8 @@ export interface BotLiveProjectionDeps {
   accessRequest?(botId: string): BotPendingAccessRequest | null;
   /** Public waiting-first plan view; never the stored proposal or authorization. */
   plan?(botId: string): Promise<BotPlanView | null>;
+  /** Currently running isolated routines for this Bot. */
+  activeRoutines?(botId: string): BotActiveRoutine[] | Promise<BotActiveRoutine[]>;
   /**
    * Classify queued submission ids: `true` for a routine's input or the hidden
    * self-intro, `false` for the person's own message. Decided from durable
@@ -1961,6 +1993,8 @@ export interface BotLiveProjection {
   refreshAccessRequest(botId: string): Promise<void>;
   /** Re-read the plan and publish a changed identity, revision or removal. */
   refreshPlan(botId: string): Promise<void>;
+  /** Publish the Bot's currently active isolated routines. */
+  setActiveRoutines(botId: string, activeRoutines: BotActiveRoutine[]): void;
   /** The person pressed Stop: the running turn reads "Stopping" until it ends. Ignored when nothing runs. */
   notifyStopping(botId: string): void;
   /**
@@ -2007,6 +2041,7 @@ interface Feed {
   plan: BotPlanView | null;
   activity: BotLiveActivity | null;
   queued: BotQueuedMessage[];
+  activeRoutines: BotActiveRoutine[];
   /** Which queued inputs are the person's own (fail closed, throttled retries). */
   classifier: QueuedInputClassifier;
   /** When the current running turn started. */
@@ -2180,6 +2215,7 @@ export function createBotLiveProjection(deps: BotLiveProjectionDeps): BotLivePro
       plan: feed.plan,
       activity: feed.activity,
       queued: feed.queued,
+      ...(feed.activeRoutines.length > 0 ? { activeRoutines: feed.activeRoutines } : {}),
     };
   }
 
@@ -2617,6 +2653,7 @@ export function createBotLiveProjection(deps: BotLiveProjectionDeps): BotLivePro
         plan: (await deps.plan?.(botId)) ?? null,
         activity: null,
         queued: [],
+        activeRoutines: [...((await deps.activeRoutines?.(botId)) ?? [])],
         classifier,
         startedAt: now(),
         stopping: false,
@@ -3035,6 +3072,15 @@ export function createBotLiveProjection(deps: BotLiveProjectionDeps): BotLivePro
       const feed = feeds.get(botId);
       if (!feed || feed.ended) return;
       await syncPlan(feed);
+    },
+
+    setActiveRoutines(botId, activeRoutines) {
+      const feed = feeds.get(botId);
+      if (!feed || feed.ended) return;
+      const next = [...activeRoutines];
+      if (JSON.stringify(feed.activeRoutines) === JSON.stringify(next)) return;
+      feed.activeRoutines = next;
+      emit(feed, { type: "active_routines", activeRoutines: next });
     },
 
     async needsYou(botId) {

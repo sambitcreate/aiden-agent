@@ -1,6 +1,9 @@
 import type { IpcMainInvokeEvent } from "electron";
 import { peekLoadedSubsystem } from "../loaded-subsystems.js";
-import { app, handleIpc } from "../platform.js";
+import { app, createTrustedIpc } from "../platform.js";
+import { singleArg } from "../trusted-ipc-core.js";
+import { bindTrustedIpcGroup } from "./define-ipc-group.js";
+import { GOALS_READ_IPC_GROUP } from "./feature-lazy-groups.js";
 import { hasPersistedGoals } from "../services/goal/goal-persisted-check.js";
 import { cacheBufferedGoalWindowView } from "../services/goal/goal-window-view-cache.js";
 import { rendererDocumentOwner } from "../services/renderer-document-owner.js";
@@ -28,35 +31,46 @@ async function ensureLoadedGoalSubsystem() {
  * chat-pane paint never wakes `goal-main.ts` (+2.25 MB) when no goals exist.
  */
 export function registerGoalReadHandlers(): void {
-  handleIpc(GOAL_GET_CHANNEL, async (_event, id) => {
-    const chatId = parseGoalChatId(id);
-    const goalSubsystem = await ensureLoadedGoalSubsystem();
-    return goalSubsystem ? goalSubsystem.goalLoop.get(chatId) : null;
-  });
+  bindTrustedIpcGroup(GOALS_READ_IPC_GROUP, createTrustedIpc(), {
+    [GOAL_GET_CHANNEL]: {
+      decode: singleArg((id) => id),
+      handle: async (_event, id) => {
+        const chatId = parseGoalChatId(id);
+        const goalSubsystem = await ensureLoadedGoalSubsystem();
+        return goalSubsystem ? goalSubsystem.goalLoop.get(chatId) : null;
+      },
+    },
 
-  handleIpc(GOAL_PROPOSAL_CHANNEL, async (_event, id) => {
-    const chatId = parseGoalChatId(id);
-    const goalSubsystem = await ensureLoadedGoalSubsystem();
-    return goalSubsystem ? goalSubsystem.goalProposals.get(chatId) : null;
-  });
+    [GOAL_PROPOSAL_CHANNEL]: {
+      decode: singleArg((id) => id),
+      handle: async (_event, id) => {
+        const chatId = parseGoalChatId(id);
+        const goalSubsystem = await ensureLoadedGoalSubsystem();
+        return goalSubsystem ? goalSubsystem.goalProposals.get(chatId) : null;
+      },
+    },
 
-  handleIpc(GOAL_VIEW_CHANNEL, (event: IpcMainInvokeEvent, input) => {
-    const view = parseGoalWindowViewInput(input);
-    const owner = rendererDocumentOwner(
-      event,
-      () => new Error("Only the active application document can show a chat."),
-    );
-    const doc = {
-      documentId: owner.documentId,
-      send: (request: { chatId: string; token: string }) =>
-        owner.send("chats:goal-window-round", request),
-      onGone: (listener: () => void) => owner.onInvalidated(listener),
-    };
-    const loaded = peekLoadedSubsystem("goalLoop");
-    if (loaded) {
-      loaded.reportGoalWindowView(doc, view);
-      return;
-    }
-    cacheBufferedGoalWindowView(doc, view);
+    [GOAL_VIEW_CHANNEL]: {
+      decode: singleArg((input) => input),
+      handle: (event: IpcMainInvokeEvent, input) => {
+        const view = parseGoalWindowViewInput(input);
+        const owner = rendererDocumentOwner(
+          event,
+          () => new Error("Only the active application document can show a chat."),
+        );
+        const doc = {
+          documentId: owner.documentId,
+          send: (request: { chatId: string; token: string }) =>
+            owner.send("chats:goal-window-round", request),
+          onGone: (listener: () => void) => owner.onInvalidated(listener),
+        };
+        const loaded = peekLoadedSubsystem("goalLoop");
+        if (loaded) {
+          loaded.reportGoalWindowView(doc, view);
+          return;
+        }
+        cacheBufferedGoalWindowView(doc, view);
+      },
+    },
   });
 }

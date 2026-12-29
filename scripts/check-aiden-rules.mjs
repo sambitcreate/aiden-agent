@@ -17,7 +17,7 @@ import ts from "typescript";
 
 const ALLOWLIST_PATH = "scripts/aiden-rules-allowlist.json";
 const SKIPPED_DIRS = /(^|\/)(node_modules|dist|out|build|\.git|\.memory|DerivedData|\.gradle)\//u;
-const SKIPPED_PREFIXES = ["packages/cli/dist/", "docs/", "gui/"];
+const SKIPPED_PREFIXES = ["packages/cli/dist/", "docs/", "gui/", "website/"];
 const CODE_FILE = /\.(?:[cm]?[jt]s|tsx|jsx)$/u;
 const TEST_FILE = /(?:\.test\.[cm]?[jt]sx?$|(^|\/)tests?\/)/u;
 const RENDERER_SOURCE = /^renderer\/.*\.(?:ts|tsx)$/u;
@@ -1114,6 +1114,57 @@ function noRawColorLiteral(file, text) {
   return hits;
 }
 
+// stale-settings-path — User-facing Settings paths come from `settingsPathLabel` in
+// `renderer/shared/settings-section.ts`, never hardcoded `Settings →` strings, so page renames and
+// tab moves never leave stale wayfinding behind. macOS `System Settings →` strings are ignored.
+const SETTINGS_PATH_OWNER = "renderer/shared/settings-section.ts";
+const SETTINGS_PATH_ARROW = /Settings\s*→/gu;
+const SYSTEM_SETTINGS_PREFIX = /\bSystem\s+$/u;
+
+function hasHardcodedSettingsPath(chunk) {
+  SETTINGS_PATH_ARROW.lastIndex = 0;
+  let match;
+  while ((match = SETTINGS_PATH_ARROW.exec(chunk)) !== null) {
+    const before = chunk.slice(0, match.index);
+    if (!SYSTEM_SETTINGS_PREFIX.test(before)) return true;
+  }
+  return false;
+}
+
+function staleSettingsPath(file, text) {
+  if (
+    !/^(?:main|renderer)\/.*\.[cm]?tsx?$/u.test(file) ||
+    file.endsWith(".d.ts") ||
+    isTest(file) ||
+    /fixture/u.test(file) ||
+    file === SETTINGS_PATH_OWNER ||
+    !text.includes("→") ||
+    !text.includes("Settings")
+  ) {
+    return [];
+  }
+  const sourceFile = parse(file, text);
+  const hits = [];
+  walk(sourceFile, (node) => {
+    const isTextNode =
+      ts.isStringLiteral(node) ||
+      ts.isNoSubstitutionTemplateLiteral(node) ||
+      ts.isTemplateHead(node) ||
+      ts.isTemplateMiddle(node) ||
+      ts.isTemplateTail(node) ||
+      ts.isJsxText(node);
+    if (!isTextNode || isModuleSpecifier(node)) return;
+    if (hasHardcodedSettingsPath(node.text)) {
+      hits.push({
+        line: lineOf(sourceFile, node),
+        message:
+          'hardcodes a "Settings →" path; use settingsPathLabel() from renderer/shared/settings-section.ts',
+      });
+    }
+  });
+  return hits;
+}
+
 // no-render-ref-write — mutating a React ref's `.current` during render makes renders impure,
 // retains stale closures, and breaks concurrent rendering. Use `useStableCallback` for handlers
 // or synchronize non-callable refs in a commit-phase effect (`useInsertionEffect`/`useLayoutEffect`).
@@ -1486,6 +1537,53 @@ function noHooklessUseFunction(file, text) {
   return hits;
 }
 
+// settings-description-length — docs/settings-design-system.md: keep inline settings
+// descriptions scannable (<= 120 chars) and move secondary mechanics into InfoHint.
+const SETTINGS_COMPONENT_FILE = /^renderer\/components\/settings\/.*\.tsx$/u;
+const SETTINGS_DESCRIPTION_MAX_CHARS = 120;
+
+function extractStaticStringExpression(expr) {
+  if (!expr) return null;
+  if (ts.isStringLiteral(expr) || ts.isNoSubstitutionTemplateLiteral(expr)) {
+    return expr.text;
+  }
+  if (ts.isParenthesizedExpression(expr)) {
+    return extractStaticStringExpression(expr.expression);
+  }
+  if (ts.isBinaryExpression(expr) && expr.operatorToken.kind === ts.SyntaxKind.PlusToken) {
+    const left = extractStaticStringExpression(expr.left);
+    const right = extractStaticStringExpression(expr.right);
+    if (left !== null && right !== null) return left + right;
+  }
+  return null;
+}
+
+function settingsDescriptionLength(file, text) {
+  if (!SETTINGS_COMPONENT_FILE.test(file) || isTest(file)) return [];
+  if (!text.includes("description")) return [];
+  const sourceFile = parse(file, text);
+  const hits = [];
+  walk(sourceFile, (node) => {
+    if (!ts.isJsxAttribute(node) || !node.initializer) return;
+    if (node.name.getText(sourceFile) !== "description") return;
+    let value = null;
+    if (ts.isStringLiteral(node.initializer)) {
+      value = node.initializer.text;
+    } else if (ts.isJsxExpression(node.initializer) && node.initializer.expression) {
+      value = extractStaticStringExpression(node.initializer.expression);
+    }
+    if (value === null) return;
+    const normalized = value.replace(/\s+/gu, " ").trim();
+    if (normalized.length > SETTINGS_DESCRIPTION_MAX_CHARS) {
+      hits.push({
+        line: lineOf(sourceFile, node),
+        message: `static settings description is ${normalized.length} characters (budget: ${SETTINGS_DESCRIPTION_MAX_CHARS}); shorten inline copy or move secondary details to InfoHint`,
+      });
+    }
+  });
+  return hits;
+}
+
 export const RULES = {
   "no-brain-icon": noBrainIcon,
   "text-input-focus-ring": textInputFocusRing,
@@ -1501,9 +1599,11 @@ export const RULES = {
   "no-decorative-status-border": noDecorativeStatusBorder,
   "no-stacked-focus-ring": noStackedFocusRing,
   "no-raw-color-literal": noRawColorLiteral,
+  "stale-settings-path": staleSettingsPath,
   "no-render-ref-write": noRenderRefWrite,
   "no-unreasoned-state-sync": noUnreasonedStateSync,
   "no-hookless-use-function": noHooklessUseFunction,
+  "settings-description-length": settingsDescriptionLength,
 };
 
 // Ends as a line comment, a CSS comment, or a JSX `{/* ... */}` comment.

@@ -1,5 +1,6 @@
 import { Check, Circle, ListChecks, LockKeyhole } from "lucide-react";
 import { useLayoutEffect, useRef } from "react";
+import { observeResize } from "../lib/observe-resize";
 import {
   distanceFromScrollBottom,
   isAtScrollBottom,
@@ -69,12 +70,10 @@ export function ComposerFloatingRow({
   reportCovered.current = onCoveredBottomChange;
   useLayoutEffect(() => {
     const chips = chipsRef.current;
-    if (!chips || typeof ResizeObserver === "undefined") return;
+    if (!chips) return;
     const update = () => report.current?.(chips.getBoundingClientRect().height);
     update();
-    const observer = new ResizeObserver(update);
-    observer.observe(chips);
-    return () => observer.disconnect();
+    return observeResize(chips, update);
   }, []);
   useLayoutEffect(() => {
     const row = rowRef.current;
@@ -100,6 +99,7 @@ export function ComposerFloatingRow({
         reportCovered.current?.(window.innerHeight - current.getBoundingClientRect().bottom);
     };
     update();
+    // eslint-disable-next-line no-restricted-syntax -- Imperative covered-bottom metric callback; avoids unnecessary flushSync.
     const observer = new ResizeObserver(update);
     for (const target of targets) observer.observe(target);
     window.addEventListener("resize", update);

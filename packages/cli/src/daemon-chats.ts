@@ -26,7 +26,7 @@ import { compactWithoutMemoryFacts } from "./daemon-compaction-memory.ts";
 import type { CliBotGenerationRuntime } from "./bots.ts";
 import type { BotRuntimeAuthorityAdmission } from "../../../main/services/bot-runtime-authority.js";
 import { assertBotRuntimeProviderSelection } from "../../../main/services/bot-runtime-authority.js";
-import { mkdirSync, realpathSync } from "node:fs";
+import { mkdirSync, realpathSync, statSync } from "node:fs";
 import { rm } from "node:fs/promises";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { dirname, basename, join, resolve } from "node:path";
@@ -50,7 +50,20 @@ import {
   promptCacheTtlMs,
 } from "../../../main/services/prompt-cache-lifetimes.js";
 import type { AssistantMessage, TranscriptContext } from "@earendil-works/pi-ai";
-import type { AgentTurnDecision, StreamFn } from "@earendil-works/pi-agent-core";
+import type {
+  AgentMessage,
+  AgentTool,
+  AgentTurnDecision,
+  StreamFn,
+} from "@earendil-works/pi-agent-core";
+import {
+  createOnDemandTools,
+  LOAD_TOOLS_TOOL_NAME,
+  ON_DEMAND_COMPANIONS,
+  ON_DEMAND_DECLARED_ENTRY,
+  onDemandDeclaredOfBranch,
+  onDemandToolsUsed,
+} from "../../../main/services/on-demand-tools.js";
 import { createChatStore } from "../../../main/services/chat-store-core.js";
 import { ChatActivityRegistry } from "../../../main/services/chat-activity-core.js";
 import { commandReadingForCall } from "../../../renderer/shared/command-reading.js";
@@ -120,6 +133,11 @@ import {
   isProtectedAgentConfigPath,
   PROTECTED_AGENT_CONFIG_WRITE_MESSAGE,
 } from "../../../main/services/protected-agent-config-paths.js";
+import { cleanupSpilledShellOutput } from "../../../main/services/bounded-shell-command.js";
+import {
+  buildCoreCodingSystemPrompt,
+  codingToolOptionsForAccess,
+} from "../../../main/services/coding-harness-assembly.js";
 import { cliWorkspaceCodingTools } from "./workspace-coding-tools.ts";
 import { createGenerationWatchdog, type GenerationWatchdogOptions } from "./generation-watchdog.ts";
 import {
@@ -127,6 +145,8 @@ import {
   REMEMBER_MEMORY_TOOL_NAME,
   memoryProvenanceForGeneration,
 } from "../../../main/services/memory-context.js";
+
+const MAX_SPILLED_SHELL_FILES_PER_TURN = 8;
 
 /**
  * The approval summary a paired phone shows. A call with only a command or path reads
@@ -221,6 +241,113 @@ function resultText(content: readonly { type: string; text?: string }[]): string
   return content
     .flatMap((part) => (part.type === "text" && typeof part.text === "string" ? [part.text] : []))
     .join("\n");
+}
+
+/**
+ * Concise base system prompt for daemon chats. Delegates to the shared
+ * `buildCoreCodingSystemPrompt` helper (Global Static Head only; Pi 1.10.0
+ * appends `<model>` once and `<cwd>` at the end before `<volatile_memory>`).
+ */
+export function buildDaemonSystemPrompt(options: {
+  codingTools: ReadonlyArray<{ readonly name: string }>;
+  hasWorkspaceAccess: boolean;
+  isBot: boolean;
+}): string {
+  return buildCoreCodingSystemPrompt({
+    toolNames: options.codingTools.map((tool) => tool.name),
+    isCoding: !options.isBot && options.hasWorkspaceAccess && options.codingTools.length > 0,
+  });
+}
+
+function branchMessagesOf(
+  branch: readonly { readonly type: string; readonly message?: unknown }[],
+): AgentMessage[] {
+  const messages: AgentMessage[] = [];
+  for (const entry of branch) {
+    if (entry.type === "message" && entry.message && typeof entry.message === "object") {
+      messages.push(entry.message as AgentMessage);
+    }
+  }
+  return messages;
+}
+
+/**
+ * Wires shared `main/services/on-demand-tools.ts` into a Pi `AgentSession` via
+ * `prepareLoadout` (`hiddenDeclarations`): deferred tools stay executable if
+ * called directly, but their JSON schemas are withheld from provider requests
+ * until loaded with `load_tools` (or called on an earlier turn).
+ */
+function createCliOnDemandToolsExtension(
+  registeredTools: readonly AgentTool[],
+  additionalNames: string[],
+): InlineExtension {
+  return {
+    name: "aiden-on-demand-tools",
+    factory(pi) {
+      const onDemand = createOnDemandTools(registeredTools);
+      if (!onDemand) return;
+      const available = new Set(onDemand.onDemand.map((tool) => tool.name));
+      const loaded = new Set<string>();
+      const syncFromBranch = (
+        branch: readonly {
+          readonly type: string;
+          readonly customType?: string;
+          readonly data?: unknown;
+          readonly message?: unknown;
+        }[],
+      ) => {
+        const messages = branchMessagesOf(branch);
+        for (const name of onDemandDeclaredOfBranch(branch)) {
+          if (available.has(name)) loaded.add(name);
+        }
+        for (const name of onDemandToolsUsed(messages, available)) {
+          if (available.has(name)) loaded.add(name);
+        }
+        onDemand.initialTools(messages, [], [...loaded]);
+      };
+
+      pi.on("before_agent_start", (_event, ctx) => {
+        syncFromBranch(ctx.sessionManager.getBranch());
+      });
+
+      additionalNames.push(LOAD_TOOLS_TOOL_NAME);
+      pi.registerTool({
+        name: LOAD_TOOLS_TOOL_NAME,
+        label: onDemand.loader.label,
+        description: onDemand.loader.description,
+        parameters: onDemand.loader.parameters,
+        prepareLoadout: () => ({
+          hiddenDeclarations: [...available].filter((name) => !loaded.has(name)),
+        }),
+        async execute(toolCallId, params, signal, _onUpdate, ctx) {
+          syncFromBranch(ctx.sessionManager.getBranch());
+          const result = await onDemand.loader.execute(toolCallId, params, signal);
+          const requested = (params as { names?: unknown } | undefined)?.names;
+          let added = false;
+          if (Array.isArray(requested)) {
+            for (const name of requested) {
+              if (typeof name !== "string" || !available.has(name)) continue;
+              if (!loaded.has(name)) {
+                loaded.add(name);
+                added = true;
+              }
+              for (const companion of ON_DEMAND_COMPANIONS.get(name) ?? []) {
+                if (available.has(companion) && !loaded.has(companion)) {
+                  loaded.add(companion);
+                  added = true;
+                }
+              }
+            }
+          }
+          if (added) {
+            pi.appendEntry(ON_DEMAND_DECLARED_ENTRY, { names: [...loaded] });
+            pi.setActiveTools(pi.getActiveTools());
+          }
+          return result;
+        },
+      });
+    },
+  };
 }
 
 export interface DaemonChatsOptions {
@@ -633,6 +760,56 @@ export function createDaemonChats(agentDir: string, chatsOptions: DaemonChatsOpt
         reportHookLines(hookNoticeLines(outcome));
         return outcome;
       };
+      const workspacesPath = join(stateDir, "workspaces.json");
+      let cachedWorkspacesKey: string | undefined;
+      let cachedWorkspaces: CliWorkspace[] | undefined;
+      const loadWorkspacesCached = (): CliWorkspace[] => {
+        try {
+          const info = statSync(workspacesPath, { bigint: true });
+          const key = `${info.dev}:${info.ino}:${info.size}:${info.mtimeNs}:${info.ctimeNs}`;
+          if (cachedWorkspaces && cachedWorkspacesKey === key) return cachedWorkspaces;
+          const loaded = readJson<CliWorkspace[]>(workspacesPath, []);
+          cachedWorkspaces = Array.isArray(loaded) ? loaded : [];
+          cachedWorkspacesKey = key;
+          return cachedWorkspaces;
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException)?.code === "ENOENT") {
+            cachedWorkspaces = [];
+            cachedWorkspacesKey = "ENOENT";
+            return cachedWorkspaces;
+          }
+          throw error;
+        }
+      };
+      const canonicalAccessFor = (
+        entries: readonly CliWorkspace[],
+        targetWorkspaceId: string,
+        targetCwd: string,
+      ): { workspaceTier: "full" | "ask" | "none"; cwdTier: "full" | "ask" | "none" } => {
+        const byId = entries.find((item) => item.id === targetWorkspaceId);
+        let canonicalCwd: string | undefined;
+        try {
+          canonicalCwd = targetCwd ? realpathSync(targetCwd) : undefined;
+        } catch {
+          canonicalCwd = undefined;
+        }
+        const byPath = canonicalCwd
+          ? entries.find((item) => item.folderPath === canonicalCwd)
+          : undefined;
+        const resolveTier = (entry: CliWorkspace | undefined): "full" | "ask" | "none" => {
+          if (!entry) return "none";
+          if (entry.access !== "ask" && entry.access !== "full" && entry.access !== "none") {
+            throw new Error("Invalid workspace access tier.");
+          }
+          if (entry.access === "none" || !entry.folderPath) return "none";
+          try {
+            return realpathSync(entry.folderPath) === entry.folderPath ? entry.access : "none";
+          } catch {
+            return "none";
+          }
+        };
+        return { workspaceTier: resolveTier(byId), cwdTier: resolveTier(byPath) };
+      };
       const assertWorkspaceAuthority = async (signal?: AbortSignal) => {
         signal?.throwIfAborted();
         if (botAdmission) {
@@ -640,9 +817,8 @@ export function createDaemonChats(agentDir: string, chatsOptions: DaemonChatsOpt
           signal?.throwIfAborted();
           return;
         }
-        const current = (await workspaceStore(stateDir).load()).find(
-          (item) => item.id === workspace.id,
-        );
+        const entries = loadWorkspacesCached();
+        const current = entries.find((item) => item.id === workspace.id);
         signal?.throwIfAborted();
         if (!current || current.folderPath !== workspace.folderPath)
           throw new Error("The unattended workspace authority was revoked.");
@@ -652,12 +828,15 @@ export function createDaemonChats(agentDir: string, chatsOptions: DaemonChatsOpt
           return;
         }
         if (pinnedWorkspaceRoot) await assertCanonicalDirectoryIdentity(pinnedWorkspaceRoot);
-        const currentTier = await accessForWorkspaceAsync(stateDir, workspace.id);
-        const currentPathTier = await accessForAsync(stateDir, cwd);
+        const { workspaceTier: currentTier, cwdTier } = canonicalAccessFor(
+          entries,
+          workspace.id,
+          cwd,
+        );
         latestWorkspaceAccess = currentTier;
-        if (unattended && (currentTier !== "full" || currentPathTier !== "full"))
+        if (unattended && (currentTier !== "full" || cwdTier !== "full"))
           throw new Error("The unattended workspace authority was revoked.");
-        if (currentTier === "none" || currentPathTier === "none")
+        if (currentTier === "none" || cwdTier === "none")
           throw new Error("Workspace instruction access changed. Start a new response.");
         signal?.throwIfAborted();
       };
@@ -806,12 +985,41 @@ export function createDaemonChats(agentDir: string, chatsOptions: DaemonChatsOpt
       // A new turn on the chat ends the warmer its last reply left, even one that does not warm.
       adoptIdleWarmer(chat.id, idleWarmer);
       const botTools = botAdmission ? await bots!.tools(botAdmission) : [];
+      const spilledShellFiles: string[] = [];
+      const pendingSpillEvictions = new Set<Promise<void>>();
+      const spillCommandOutput = !botAdmission && hasWorkspaceAccess && initialAccess === "full";
+      if (spillCommandOutput) {
+        closers.push(async () => {
+          const remaining = spilledShellFiles.splice(0, spilledShellFiles.length);
+          await Promise.allSettled([
+            ...pendingSpillEvictions,
+            ...remaining.map((filePath) => cleanupSpilledShellOutput(filePath)),
+          ]);
+        });
+      }
       const { commandTimeoutMs } = options;
       const codingTools =
         !botAdmission && hasWorkspaceAccess
           ? cliWorkspaceCodingTools(cwd, false, {
+              ...codingToolOptionsForAccess(initialAccess),
               commandTimeoutMs,
               killCommandsOnExit: options.oneShot,
+              spillCommandOutput,
+              ...(spillCommandOutput
+                ? {
+                    onCommandOutputSpilled: (filePath) => {
+                      spilledShellFiles.push(filePath);
+                      while (spilledShellFiles.length > MAX_SPILLED_SHELL_FILES_PER_TURN) {
+                        const oldest = spilledShellFiles.shift();
+                        if (!oldest) continue;
+                        const cleanup = cleanupSpilledShellOutput(oldest).finally(() => {
+                          pendingSpillEvictions.delete(cleanup);
+                        });
+                        pendingSpillEvictions.add(cleanup);
+                      }
+                    },
+                  }
+                : {}),
             }).map((tool) =>
               commandTimeoutMs !== undefined && tool.name === "run_command"
                 ? {
@@ -823,7 +1031,7 @@ export function createDaemonChats(agentDir: string, chatsOptions: DaemonChatsOpt
             )
           : [];
       const additionalNames: string[] = [];
-      const registeredTools: { readonly name: string; readonly label?: string }[] = [];
+      const registeredTools: AgentTool[] = [];
       // Activity shows MCP tools by their server label, not the generated name.
       timeline.setToolLabels((toolName) =>
         mcpToolActivityLabel([...botTools, ...registeredTools], toolName),
@@ -931,8 +1139,7 @@ export function createDaemonChats(agentDir: string, chatsOptions: DaemonChatsOpt
       const extensions: InlineExtension[] = !memory
         ? []
         : [
-            memory,
-            createTodoInlineExtension(),
+            createTodoInlineExtension({ deferPrompt: true }),
             createMcpExtension(agentDir, {
               signal: entry.abort.signal,
               keepRetired: options.oneShot,
@@ -940,6 +1147,7 @@ export function createDaemonChats(agentDir: string, chatsOptions: DaemonChatsOpt
             createAdvisorInlineExtension({
               agentDir: stateDir,
               assertAuthority: assertRequestAuthority,
+              deferPrompt: true,
             }),
             ...(options.oneShot ? [] : [createArtifactsExtension(stateDir, { visuals })]),
           ];
@@ -947,6 +1155,9 @@ export function createDaemonChats(agentDir: string, chatsOptions: DaemonChatsOpt
         const web = await createWebSearchInlineExtension({ agentDir });
         if (web) extensions.push(web);
       }
+      // Memory stays last so `<volatile_memory>` is always appended after every
+      // static extension prompt block (preserving Anthropic cache breakpoints).
+      if (memory) extensions.push(memory);
       const additionalExtensions = extensions.map(
         (extension): InlineExtension => ({
           name: extension.name,
@@ -957,7 +1168,7 @@ export function createDaemonChats(agentDir: string, chatsOptions: DaemonChatsOpt
                   if (key === "registerTool")
                     return (tool: Parameters<typeof pi.registerTool>[0]) => {
                       additionalNames.push(tool.name);
-                      registeredTools.push(tool);
+                      registeredTools.push(tool as unknown as AgentTool);
                       target.registerTool(tool);
                     };
                   if (key === "on")
@@ -981,6 +1192,11 @@ export function createDaemonChats(agentDir: string, chatsOptions: DaemonChatsOpt
         attended,
         longRetention: turnCache.retention === "long",
       });
+      const baseSystemPrompt = buildDaemonSystemPrompt({
+        codingTools,
+        hasWorkspaceAccess,
+        isBot: Boolean(botAdmission),
+      });
       const loader = new DefaultResourceLoader({
         cwd,
         agentDir,
@@ -990,9 +1206,13 @@ export function createDaemonChats(agentDir: string, chatsOptions: DaemonChatsOpt
         noSkills: true,
         noPromptTemplates: true,
         noThemes: true,
+        systemPromptOverride: (base) => (base?.trim() ? base : baseSystemPrompt),
         extensionFactories: [
           ...(agentsInstructions ? [agentsInstructions.extension] : []),
           ...additionalExtensions,
+          ...(!botAdmission && hasWorkspaceAccess
+            ? [createCliOnDemandToolsExtension(registeredTools, additionalNames)]
+            : []),
           createPromptCacheBreakpointsInlineExtension(stableHead),
           {
             name: "aiden-daemon-authority",
@@ -1018,15 +1238,15 @@ export function createDaemonChats(agentDir: string, chatsOptions: DaemonChatsOpt
                       block: true,
                       reason: "This tool is outside the Bot capability grant.",
                     };
+                  const cachedAccess = !botAdmission
+                    ? canonicalAccessFor(loadWorkspacesCached(), workspace.id, cwd)
+                    : undefined;
                   const tier = botAdmission
                     ? "full"
                     : hasWorkspaceAccess
-                      ? await accessForWorkspaceAsync(stateDir, workspace.id)
+                      ? cachedAccess!.workspaceTier
                       : "none";
-                  if (
-                    tier === "none" ||
-                    (!botAdmission && (await accessForAsync(stateDir, cwd)) === "none")
-                  )
+                  if (tier === "none" || (!botAdmission && cachedAccess!.cwdTier === "none"))
                     return { block: true, reason: "Workspace tools are disabled." };
                   if (
                     !botAdmission &&
@@ -1083,7 +1303,8 @@ export function createDaemonChats(agentDir: string, chatsOptions: DaemonChatsOpt
                       );
                     return;
                   }
-                  if (tier === "full" && !hookAsks) return;
+                  if ((tier === "full" || event.toolName === LOAD_TOOLS_TOOL_NAME) && !hookAsks)
+                    return;
                   const original = JSON.stringify(event.input);
                   if (Buffer.byteLength(original) > 1_700)
                     return {

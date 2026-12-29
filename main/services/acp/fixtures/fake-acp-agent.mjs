@@ -61,7 +61,8 @@ const saveState = (state) => {
 
 if (process.env.FAKE_AGENT_NOISE === "1")
   process.stdout.write("Opening in existing browser session.\n");
-process.stderr.write("I1006 fake agent starting\n");
+if (process.env.FAKE_AGENT_QUIET_STDERR !== "1")
+  process.stderr.write("I1006 fake agent starting\n");
 
 const MODELS = ["fake-flash-low", "fake-flash-high", "fake-pro"];
 const MODES = ["default", "auto_edit", "yolo"];
@@ -535,6 +536,38 @@ agent()
         await say(`${result.isError ? "error" : "ok"}:${resultText}`);
         break;
       }
+      case "bridge-disconnect": {
+        const server = session.mcpServers.find((candidate) => candidate.type === "http");
+        const headers = Object.fromEntries(
+          server.headers.map((header) => [header.name, header.value]),
+        );
+        const controller = new AbortController();
+        const request = fetch(server.url, {
+          method: "POST",
+          headers: {
+            ...headers,
+            "content-type": "application/json",
+            accept: "application/json, text/event-stream",
+          },
+          body: JSON.stringify({
+            jsonrpc: "2.0",
+            id: 1,
+            method: "tools/call",
+            params: { name: argument, arguments: { value: "drop" } },
+          }),
+          signal: controller.signal,
+        }).catch(() => {});
+        await new Promise((resolve) => setTimeout(resolve, 200));
+        controller.abort();
+        await request;
+        log({ method: "bridgeDisconnected", tool: argument });
+        await new Promise((resolve) => {
+          session.wake = resolve;
+          if (session.cancelled) resolve();
+        });
+        await say("disconnected");
+        break;
+      }
       case "bridge-late":
       case "bridge-abandon": {
         const server = session.mcpServers.find((candidate) => candidate.type === "http");
@@ -599,6 +632,7 @@ agent()
         return { stopReason: "cancelled" };
       case "crash":
         await say("about to crash");
+        if (argument) process.stderr.write(`${argument}\n`);
         setTimeout(() => process.exit(3), 20);
         await new Promise(() => {});
         break;

@@ -174,6 +174,10 @@ import {
   type BotFileToolLocation,
 } from "./bot-file-tool-router.js";
 import { generationGitContext } from "./generation-git-context.js";
+import {
+  capturePostTurnCheckpointAndPrune,
+  capturePreTurnCheckpoint,
+} from "./git-turn-checkpoints.js";
 import { configStore } from "./config-store.js";
 import { chatStore } from "./chat-store.js";
 import { createChatMcpAppsExtension, mcpAppsTurnNoteForChat } from "./mcp-apps-main.js";
@@ -502,7 +506,10 @@ import {
   createWorkflowWorktreeInspector,
   readGitHeadSha,
 } from "./subagents/workflow-resume-service.js";
-import { assistantSettingsPages } from "../../renderer/lib/settings-section.js";
+import {
+  assistantSettingsPages,
+  settingsPathLabel,
+} from "../../renderer/shared/settings-section.js";
 import {
   SUBAGENT_TRANSCRIPT_TURN_END_WAIT_MS,
   SubagentSupervisor,
@@ -666,7 +673,7 @@ import {
   memoryScopeForChat,
   FORGET_MEMORY_TOOL_NAME,
 } from "./memory-context.js";
-import { memoryStore } from "./memory-store-main.js";
+import { MAIN_MEMORY_RECALL_DRAIN_TIMEOUT_MS, memoryStore } from "./memory-store-main.js";
 import { memoryEnabledForChat } from "./memory-policy.js";
 import { piUpgradeRolloutStore } from "./pi-upgrade-rollout-main.js";
 import {
@@ -3868,7 +3875,7 @@ async function prepareGeneration(
   } = imageModelOps;
   if (!artifactStoreAvailability.available && modelOperationsPlan.staging === "fail") {
     throw new Error(
-      `${artifactStoreAvailability.reason} Open Settings → About → Diagnostics and choose Reveal to locate the staging file that needs repair.`,
+      `${artifactStoreAvailability.reason} Open ${settingsPathLabel("about", "Diagnostics")} and choose Reveal to locate the staging file that needs repair.`,
     );
   }
   if (!artifactStoreAvailability.available && modelOperationsPlan.staging === "skip") {
@@ -5418,7 +5425,7 @@ async function prepareGeneration(
         }
         if (policy !== "safe") {
           throw new Error(
-            'App control policy is set to "Ask". Open Settings → Voice with aiden_open or let the user trigger read-aloud directly.',
+            `App control policy is set to "Ask". Open ${settingsPathLabel("voice")} with aiden_open or let the user trigger read-aloud directly.`,
           );
         }
       };
@@ -5462,10 +5469,12 @@ async function prepareGeneration(
           const status = await ttsService.status(ttsOwner());
           if (toolSignal?.aborted) throw new Error("Voice action was cancelled.");
           if (!status.settings.enabled) {
-            throw new Error("Text-to-Speech is turned off in Settings → Voice.");
+            throw new Error(`Text-to-Speech is turned off in ${settingsPathLabel("tts")}.`);
           }
           if (!status.credentialReady) {
-            throw new Error("Text-to-Speech needs a Google API key in Settings → Voice.");
+            throw new Error(
+              `Text-to-Speech needs a Google API key in ${settingsPathLabel("tts")}.`,
+            );
           }
           // Queue renderer playback for immediately after this turn settles so
           // `isChatBusy` is false and the renderer's ReadAloudController plays audible audio.
@@ -5486,10 +5495,12 @@ async function prepareGeneration(
           const status = await ttsService.status(ttsOwner());
           if (toolSignal?.aborted) throw new Error("Voice action was cancelled.");
           if (!status.settings.enabled) {
-            throw new Error("Text-to-Speech is turned off in Settings → Voice.");
+            throw new Error(`Text-to-Speech is turned off in ${settingsPathLabel("tts")}.`);
           }
           if (!status.credentialReady) {
-            throw new Error("Text-to-Speech needs a Google API key in Settings → Voice.");
+            throw new Error(
+              `Text-to-Speech needs a Google API key in ${settingsPathLabel("tts")}.`,
+            );
           }
           current.send("tts:event", { kind: "trigger", action: "preview" });
           return {
@@ -7104,6 +7115,14 @@ export const llmClient = {
       leadRunTaint,
       startedChatTrust,
     } = setup;
+    const checkpointTurnId = options.turnId ?? streamId;
+    const preTurnCheckpoint = await capturePreTurnCheckpoint(
+      folderPath,
+      params.chatId,
+      checkpointTurnId,
+      initialization.controller.signal,
+      (message, error) => logger.warn("git", message, error),
+    );
     // Claim checks tell connector failures by the tools' real MCP identity.
     const claimCheckOptions = {
       isConnectorTool: (name: string) =>
@@ -7517,6 +7536,15 @@ export const llmClient = {
         // flushing (250ms wait) and artifact side effects run asynchronously
         // in PostTurnSettlementQueue after chat:done / chat:error is sent.
         await subagentSupervisor?.flush({ skipTranscripts: true });
+        const turnCheckpoint = await capturePostTurnCheckpointAndPrune(
+          folderPath,
+          params.chatId,
+          checkpointTurnId,
+          preTurnCheckpoint,
+          {
+            onWarn: (message, error) => logger.warn("git", message, error),
+          },
+        );
         const previousSummaryRevision = (await chatStore.getMeta(params.chatId))?.summaryRevision;
         const chat = await chatStore.appendMessage(
           params.chatId,
@@ -7540,6 +7568,7 @@ export const llmClient = {
               finishedAt: Math.max(finalTimeline.startedAt, finalTimeline.finishedAt ?? Date.now()),
               ...(turnUsage ? { usage: turnUsage } : {}),
             },
+            ...(turnCheckpoint ? { turnCheckpoint } : {}),
             subagents,
             attachments: assistantAttachments.length > 0 ? assistantAttachments : undefined,
             appPanels: appPanels.length ? appPanels : undefined,
@@ -7788,11 +7817,28 @@ export const llmClient = {
                   options.turnId,
                   owner.id !== 0,
                 );
+                const waitBeforeRecall = async (): Promise<void> => {
+                  let timer: ReturnType<typeof setTimeout> | undefined;
+                  const deadline = new Promise<void>((resolve) => {
+                    timer = setTimeout(resolve, MAIN_MEMORY_RECALL_DRAIN_TIMEOUT_MS);
+                    timer.unref?.();
+                  });
+                  try {
+                    await Promise.race([
+                      syncChatMetadata().then(() =>
+                        memoryStore.waitForDocumentIndexDrain(MAIN_MEMORY_RECALL_DRAIN_TIMEOUT_MS),
+                      ),
+                      deadline,
+                    ]);
+                  } finally {
+                    if (timer !== undefined) clearTimeout(timer);
+                  }
+                };
                 const created = await createMemoryExtension({
                   store: memoryStore,
                   enabled: () => memoryEnabledForChat(configStore, generationChat),
                   scope,
-                  beforeRecall: syncChatMetadata,
+                  beforeRecall: waitBeforeRecall,
                   onChanged: () =>
                     ipcMain.broadcast("memory:changed", {
                       workspaceId: resolvedMemoryWorkspace?.id ?? scope.id,
@@ -8379,7 +8425,7 @@ export const llmClient = {
           initialization.skillPrompt
         ) {
           if ((await configStore.getSettings()).skillsEnabled === false) {
-            throw new Error("Skills are disabled in Settings → Skills.");
+            throw new Error(`Skills are disabled in ${settingsPathLabel("skills")}.`);
           }
           if (preparedBotContext) {
             const allowedSkill = skillSnapshot?.available.find(
@@ -9478,8 +9524,7 @@ export const llmClient = {
               timeline.toolFinished(context.toolCall.id, "blocked");
               return {
                 block: true,
-                reason:
-                  "A Block rule in Settings → Approvals stops this. Do not try it another way.",
+                reason: `A Block rule in ${settingsPathLabel("approvals")} stops this. Do not try it another way.`,
               };
             }
             if (workspaceDecision.outcome === "allow") {

@@ -12,6 +12,7 @@ import {
 import { Worker } from "node:worker_threads";
 import { syncBuiltinESMExports } from "node:module";
 import {
+  DEFAULT_FOREGROUND_READ_LIMIT,
   ForegroundReadOperations,
   ForegroundReadCleanupError,
   closeForegroundResource,
@@ -26,6 +27,8 @@ import {
   buildPinnedCodingTools,
   buildSubagentCodingTools,
   DISCLOSURE_APPROVAL_TOOL_NAMES,
+  parseGrepPattern,
+  RUN_COMMAND_DESCRIPTION_GUIDANCE,
   runCommandEnv,
   summarizeToolCall,
   writeConfinedWorkspaceText,
@@ -338,7 +341,8 @@ test("parent file tools refuse to write hook and agent settings files but still 
     const edit = tools.find((tool) => tool.name === "edit_file");
     const read = tools.find((tool) => tool.name === "read_file");
     assert.ok(write && edit && read);
-    const refusal = /cannot change hook or agent settings files[\s\S]*Settings → Hooks/u;
+    const refusal =
+      /cannot change hook or agent settings files[\s\S]*Settings → Skills & Connectors → Hooks/u;
 
     for (const target of [
       ".claude/settings.json",
@@ -2638,7 +2642,11 @@ test("edit_file writes JavaScript replacement markers literally", async () => {
     });
 
     assert.equal(result.isError, undefined);
-    assert.deepEqual(result.content, [{ type: "text", text: "Edited sample.ts." }]);
+    const text = result.content
+      .filter((item): item is { type: "text"; text: string } => item.type === "text")
+      .map((item) => item.text)
+      .join("");
+    assert.ok(text.startsWith("Edited sample.ts."), `unexpected edit output: ${text}`);
     assert.equal(await fs.readFile(file, "utf8"), `const output = ${replacement};\n`);
   } finally {
     await fs.rm(root, { recursive: true, force: true });
@@ -3423,6 +3431,7 @@ test("foreground read bounds actual bytes for sparse files and growth after stat
     });
     assert.equal(bytes, 200_001);
     assert.equal(text, "a".repeat(199_999) + "\n… [truncated]");
+    assert.ok(!text.includes("\uFFFD"), "split multi-byte UTF-8 sequence must not emit U+FFFD");
     await fs.writeFile(full, "é😀\n");
     assert.equal(await foregroundText(root, "read_file", { path: "large.txt" }), "é😀\n");
     await fs.writeFile(full, "");
@@ -3964,22 +3973,41 @@ test(
     await Promise.all(started.map((gate) => gate.promise));
     for (let i = 0; i < 2; i++) controllers[i]!.abort(new Error("cancelled"));
     await Promise.all(rejected);
-    const run = () =>
-      scope.run(
-        undefined,
-        undefined,
-        async () => "recovered",
-        () => "deadline",
-      );
-    for (let i = 0; i < 8; i++) await assert.rejects(run(), /operations are busy/);
+    let queuedStarted = false;
+    const queued = scope.run(
+      undefined,
+      undefined,
+      async () => {
+        queuedStarted = true;
+        return "recovered";
+      },
+      () => "deadline",
+    );
+    const abortedWaiter = new AbortController();
+    let abortedStarted = false;
+    const cancelledQueued = scope.run(
+      abortedWaiter.signal,
+      undefined,
+      async () => {
+        abortedStarted = true;
+        return "unexpected";
+      },
+      () => "deadline",
+    );
+    abortedWaiter.abort(new Error("aborted while queued"));
+    await assert.rejects(cancelledQueued, /aborted while queued/);
+    assert.equal(abortedStarted, false, "abort while queued cancels immediately without starting");
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    assert.equal(queuedStarted, false, "pending cancellation retains admission");
     pending[0]!.reject(new Error("late I/O failure"));
     pending[1]!.resolve();
     await Promise.all(cleaning.map((gate) => gate.promise));
-    await assert.rejects(run(), /operations are busy/, "cleanup retains admission");
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    assert.equal(queuedStarted, false, "cleanup retains admission");
     cleanup.forEach((gate) => gate.resolve());
     await Promise.all(completed.map((gate) => gate.promise));
-    await new Promise<void>((resolve) => setImmediate(resolve));
-    assert.equal(await run(), "recovered");
+    assert.equal(await queued, "recovered");
+    assert.equal(queuedStarted, true);
   },
 );
 
@@ -4104,35 +4132,51 @@ test(
     });
     t.mock.method(fsPromises, "stat", async (...args: Parameters<typeof stat>) => {
       if (args[0] === root) {
-        if (++pendingStats === 4) started.resolve();
+        if (++pendingStats === DEFAULT_FOREGROUND_READ_LIMIT) started.resolve();
         await release.promise;
       }
       const result = await stat(...args);
-      if (args[0] === root && ++completedStats === 4) metadataSettled.resolve();
+      if (args[0] === root && ++completedStats === DEFAULT_FOREGROUND_READ_LIMIT)
+        metadataSettled.resolve();
       return result;
     });
     syncBuiltinESMExports();
-    const controllers = Array.from({ length: 4 }, () => new AbortController());
+    const controllers = Array.from(
+      { length: DEFAULT_FOREGROUND_READ_LIMIT },
+      () => new AbortController(),
+    );
     const calls = controllers.map((controller) =>
       tool.execute("pending", { path: "a.txt" }, controller.signal),
     );
     const rejections = calls.map((call) => assert.rejects(call, /metadata cancelled/));
+    let excessPromise: ReturnType<typeof tool.execute> | undefined;
     try {
       await started.promise;
       controllers.forEach((controller) => controller.abort(new Error("metadata cancelled")));
       await Promise.all(rejections);
-      for (let i = 0; i < 8; i++)
-        await assert.rejects(tool.execute("excess", { path: "a.txt" }), /operations are busy/);
-      assert.equal(pendingStats, 4, "excess calls never start another syscall");
+      excessPromise = tool.execute("excess", { path: "a.txt" });
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      assert.equal(
+        pendingStats,
+        DEFAULT_FOREGROUND_READ_LIMIT,
+        "excess calls wait in queue and never start another syscall while cancelled owners settle",
+      );
     } finally {
       release.resolve();
       t.mock.restoreAll();
       syncBuiltinESMExports();
-      // Let all four original owners observe the completed metadata pair.
+      // Let all original owners observe the completed metadata pair.
       await metadataSettled.promise;
       await new Promise<void>((resolve) => setImmediate(resolve));
     }
     try {
+      assert.ok(excessPromise);
+      const excessResult = await excessPromise;
+      const excessText = excessResult.content
+        .filter((item): item is { type: "text"; text: string } => item.type === "text")
+        .map((item) => item.text)
+        .join("");
+      assert.equal(excessText, "needle");
       assert.equal(await foregroundText(root, "read_file", { path: "a.txt" }), "needle");
     } finally {
       await fs.rm(root, { recursive: true, force: true });
@@ -4768,31 +4812,494 @@ test("stat-sized read allocation reads both small and multi-chunk files accurate
     await fs.writeFile(path.join(dir, "large.txt"), multiChunk);
     await fs.writeFile(path.join(dir, "over-cap.txt"), "y".repeat(205_000));
 
-    for (const tools of [
-      buildCodingTools(dir),
-      buildSubagentCodingTools(dir, ["read_file", "grep"]),
-    ]) {
-      const read = tools.find((tool) => tool.name === "read_file")!;
-      const tiny = await read.execute("t", { path: "tiny.txt" });
-      const tinyText = tiny.content
+    const parentRead = buildCodingTools(dir).find((tool) => tool.name === "read_file")!;
+    const extract = (result: Awaited<ReturnType<typeof parentRead.execute>>) =>
+      result.content
         .filter((item): item is { type: "text"; text: string } => item.type === "text")
         .map((item) => item.text)
         .join("");
-      assert.equal(tinyText, "alpha\nbeta\ngamma\n");
 
-      const large = await read.execute("l", { path: "large.txt" });
-      const largeText = large.content
-        .filter((item): item is { type: "text"; text: string } => item.type === "text")
-        .map((item) => item.text)
-        .join("");
-      assert.equal(largeText, multiChunk);
+    assert.equal(
+      extract(await parentRead.execute("t", { path: "tiny.txt" })),
+      "alpha\nbeta\ngamma\n",
+    );
+    assert.equal(extract(await parentRead.execute("l", { path: "large.txt" })), multiChunk);
+    assert.equal(
+      extract(await parentRead.execute("l2", { path: "large.txt", offset: 2 })),
+      "2\tline-two",
+    );
+    const parentOverCap = extract(await parentRead.execute("o", { path: "over-cap.txt" }));
+    assert.match(parentOverCap, /… \[truncated\]$/u);
+    assert.doesNotMatch(parentOverCap, /offset=2/u);
 
-      const overCap = await read.execute("o", { path: "over-cap.txt" });
-      const overCapText = overCap.content
+    const subRead = buildSubagentCodingTools(dir, ["read_file", "grep"]).find(
+      (tool) => tool.name === "read_file",
+    )!;
+    assert.equal(extract(await subRead.execute("t", { path: "tiny.txt" })), "alpha\nbeta\ngamma\n");
+    assert.equal(extract(await subRead.execute("l", { path: "large.txt" })), multiChunk);
+    assert.match(
+      extract(await subRead.execute("o", { path: "over-cap.txt" })),
+      /… \[truncated\]$/u,
+    );
+  } finally {
+    await fs.rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("ForegroundReadOperations queues 12 concurrent reads cleanly with bounded peak concurrency and immediate abort-while-queued", async () => {
+  const scope = new ForegroundReadOperations(4);
+  let active = 0;
+  let peak = 0;
+  const completed: number[] = [];
+  const results = await Promise.all(
+    Array.from({ length: 12 }, (_, index) =>
+      scope.run(
+        undefined,
+        undefined,
+        async () => {
+          active++;
+          peak = Math.max(peak, active);
+          await new Promise<void>((resolve) => setTimeout(resolve, 10));
+          active--;
+          completed.push(index);
+          return index;
+        },
+        () => -1,
+      ),
+    ),
+  );
+  assert.deepEqual(
+    results,
+    Array.from({ length: 12 }, (_, index) => index),
+  );
+  assert.ok(peak <= 4 && peak >= 2, `expected peak concurrency in [2, 4], got ${peak}`);
+  assert.equal(completed.length, 12);
+
+  // 12 concurrent real read_file calls through buildCodingTools all succeed.
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), "aiden-parallel-reads-"));
+  try {
+    await Promise.all(
+      Array.from({ length: 12 }, (_, index) =>
+        fs.writeFile(path.join(dir, `f${index}.txt`), `content-${index}`),
+      ),
+    );
+    const read = buildCodingTools(dir).find((tool) => tool.name === "read_file")!;
+    const batch = await Promise.all(
+      Array.from({ length: 12 }, (_, index) =>
+        read.execute(`r-${index}`, { path: `f${index}.txt` }),
+      ),
+    );
+    batch.forEach((res, index) => {
+      const text = res.content
         .filter((item): item is { type: "text"; text: string } => item.type === "text")
         .map((item) => item.text)
         .join("");
-      assert.match(overCapText, /… \[truncated\]$/u);
+      assert.equal(text, `content-${index}`);
+    });
+  } finally {
+    await fs.rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("grep supports PCRE inline flags, ignore_case, glob filtering, and context lines", async () => {
+  assert.deepEqual(parseGrepPattern("(?i)timeout"), { source: "timeout", flags: "i" });
+  assert.deepEqual(parseGrepPattern("(?im)^timeout"), { source: "^timeout", flags: "im" });
+  assert.deepEqual(parseGrepPattern("(?i)(?s)foo.bar", true), { source: "foo.bar", flags: "is" });
+
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), "aiden-grep-p05-"));
+  try {
+    await fs.mkdir(path.join(dir, "src"), { recursive: true });
+    await fs.writeFile(
+      path.join(dir, "src", "config.ts"),
+      [
+        "line 1",
+        "const TIMEOUT_MS = 5000;",
+        "line 3",
+        "line 4",
+        "line 5",
+        "const fallbackTimeout = 1000;",
+        "line 7",
+      ].join("\n"),
+    );
+    await fs.writeFile(path.join(dir, "README.md"), "Default TIMEOUT is 5000ms.\n");
+
+    const grep = buildCodingTools(dir).find((tool) => tool.name === "grep")!;
+    const extract = (result: Awaited<ReturnType<typeof grep.execute>>) =>
+      result.content
+        .filter((item): item is { type: "text"; text: string } => item.type === "text")
+        .map((item) => item.text)
+        .join("\n");
+
+    const pcre = extract(await grep.execute("g1", { pattern: "(?i)timeout" }));
+    assert.match(pcre, /README\.md:1: Default TIMEOUT is 5000ms\./u);
+    assert.match(pcre, /src\/config\.ts:2: const TIMEOUT_MS = 5000;/u);
+    assert.match(pcre, /src\/config\.ts:6: const fallbackTimeout = 1000;/u);
+
+    const globbed = extract(
+      await grep.execute("g2", { pattern: "timeout", ignore_case: true, glob: "*.ts" }),
+    );
+    assert.doesNotMatch(globbed, /README\.md/u);
+    assert.match(globbed, /src\/config\.ts:2:/u);
+    assert.match(globbed, /src\/config\.ts:6:/u);
+
+    const braced = extract(
+      await grep.execute("g3", { pattern: "timeout", ignore_case: true, glob: "*.{md,json}" }),
+    );
+    assert.match(braced, /README\.md:1:/u);
+    assert.doesNotMatch(braced, /config\.ts/u);
+
+    const withContext = extract(
+      await grep.execute("g4", {
+        pattern: "(?i)timeout",
+        glob: "src/**/*.ts",
+        context: 1,
+      }),
+    );
+    assert.equal(
+      withContext,
+      [
+        "src/config.ts-1- line 1",
+        "src/config.ts:2: const TIMEOUT_MS = 5000;",
+        "src/config.ts-3- line 3",
+        "--",
+        "src/config.ts-5- line 5",
+        "src/config.ts:6: const fallbackTimeout = 1000;",
+        "src/config.ts-7- line 7",
+      ].join("\n"),
+    );
+
+    // Trailing newline at EOF must not produce a phantom blank context line past the last line.
+    await fs.writeFile(path.join(dir, "src", "eof.ts"), "first line\nfinal TIMEOUT\n");
+    const eofContext = extract(
+      await grep.execute("g5", {
+        pattern: "final TIMEOUT",
+        glob: "{src,lib}/*.{ts,js}",
+        context: 1,
+      }),
+    );
+    assert.equal(
+      eofContext,
+      ["src/eof.ts-1- first line", "src/eof.ts:2: final TIMEOUT"].join("\n"),
+    );
+  } finally {
+    await fs.rm(dir, { recursive: true, force: true });
+    await disposeCodingToolMatcherPool();
+  }
+});
+
+test("run_command guidance stays compact and includeRunCommandDescription false omits description from schema", async () => {
+  assert.ok(
+    RUN_COMMAND_DESCRIPTION_GUIDANCE.length <= 100,
+    `expected compact guidance <= 100 chars, got ${RUN_COMMAND_DESCRIPTION_GUIDANCE.length}`,
+  );
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), "aiden-runcmd-desc-"));
+  try {
+    const askRun = buildCodingTools(dir).find((tool) => tool.name === "run_command")!;
+    const askProps = (askRun.parameters as { properties?: Record<string, unknown> }).properties;
+    assert.ok(askProps && "description" in askProps, "default Ask schema includes description");
+
+    const fullRun = buildCodingTools(dir, undefined, {
+      includeRunCommandDescription: false,
+    }).find((tool) => tool.name === "run_command")!;
+    const fullProps = (fullRun.parameters as { properties?: Record<string, unknown> }).properties;
+    assert.ok(fullProps && !("description" in fullProps), "Full-access schema omits description");
+    const result = await fullRun.execute("rc", { command: "echo ok-no-desc" });
+    const text = result.content
+      .filter((item): item is { type: "text"; text: string } => item.type === "text")
+      .map((item) => item.text)
+      .join("");
+    assert.equal(text.trim(), "ok-no-desc");
+  } finally {
+    await fs.rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("edit_file supports atomic batched edits[], JSON-stringified edits, replace_all, fuzzy match, CRLF/BOM preservation, and bounded diff", async () => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), "aiden-edit-p11-"));
+  try {
+    // 1. Batched edits[] + CRLF + BOM preservation + fuzzy match (smart quote & trailing spaces).
+    const crlfFile = path.join(dir, "crlf.py");
+    const initialCrlf =
+      "\uFEFF# header \r\ndef alpha():\r\n    return \u201Chello\u201D  \r\n\r\ndef beta():\r\n    return 1\r\n\r\ndef gamma():\r\n    return 2\r\n";
+    await fs.writeFile(crlfFile, initialCrlf, "utf8");
+    const edit = buildCodingTools(dir).find((tool) => tool.name === "edit_file")!;
+
+    // Atomicity: if second edit fails, file on disk remains untouched.
+    await assert.rejects(
+      edit.execute("atomic-fail", {
+        path: "crlf.py",
+        edits: [
+          { old_string: "return 1", new_string: "return 10" },
+          { old_string: "NONEXISTENT", new_string: "nope" },
+        ],
+      }),
+      /edits\[1\]\.old_string not found/u,
+    );
+    assert.equal(await fs.readFile(crlfFile, "utf8"), initialCrlf);
+
+    // Batched edit with fuzzy match on hunk 1 (ASCII quotes, no trailing spaces) and multi-line hunk 2.
+    const batched = await edit.execute("batched", {
+      path: "crlf.py",
+      edits: JSON.stringify([
+        { old_string: 'return "hello"', new_string: 'return "world"' },
+        {
+          old_string: "def beta():\n    return 1",
+          new_string: "def beta():\n    x = 10\n    return x",
+        },
+      ]),
+    });
+    const batchedText = batched.content
+      .filter((item): item is { type: "text"; text: string } => item.type === "text")
+      .map((item) => item.text)
+      .join("");
+    assert.match(batchedText, /^Edited crlf\.py\.\n@@ /u);
+    assert.ok(batchedText.split("\n").length <= 22);
+
+    const afterCrlf = await fs.readFile(crlfFile, "utf8");
+    assert.ok(afterCrlf.startsWith("\uFEFF"), "UTF-8 BOM preserved");
+    assert.ok(!afterCrlf.replace(/\r\n/g, "").includes("\n"), "all line endings stay CRLF");
+    assert.ok(afterCrlf.includes('return "world"\r\n'));
+    assert.ok(afterCrlf.includes("def beta():\r\n    x = 10\r\n    return x\r\n"));
+    assert.ok(afterCrlf.includes("def gamma():\r\n    return 2\r\n"));
+
+    // 2. replace_all replaces all occurrences.
+    const multiFile = path.join(dir, "multi.ts");
+    await fs.writeFile(multiFile, "const a = foo;\nconst b = foo;\nconst c = foo;\n", "utf8");
+    await edit.execute("rep-all", {
+      path: "multi.ts",
+      old_string: "foo",
+      new_string: "bar",
+      replace_all: true,
+    });
+    assert.equal(
+      await fs.readFile(multiFile, "utf8"),
+      "const a = bar;\nconst b = bar;\nconst c = bar;\n",
+    );
+
+    // 3. Fuzzy match with whitespace-only trailing line and NFKC length change preserves untouched bytes.
+    const trailingLf = path.join(dir, "trailing-lf.txt");
+    await fs.writeFile(trailingLf, "a   \nfoo\u2019s\n   ", "utf8");
+    await edit.execute("fuzzy-lf", {
+      path: "trailing-lf.txt",
+      old_string: "foo's",
+      new_string: "bar's",
+    });
+    assert.equal(await fs.readFile(trailingLf, "utf8"), "a   \nbar's\n   ");
+
+    const trailingCrlf = path.join(dir, "trailing-crlf.txt");
+    await fs.writeFile(trailingCrlf, "a   \r\nfoo\u2019s\r\n   ", "utf8");
+    await edit.execute("fuzzy-crlf", {
+      path: "trailing-crlf.txt",
+      old_string: "foo's",
+      new_string: "bar's",
+    });
+    assert.equal(await fs.readFile(trailingCrlf, "utf8"), "a   \r\nbar's\r\n   ");
+
+    const nfkcFile = path.join(dir, "nfkc.txt");
+    await fs.writeFile(nfkcFile, "\uFB01le   \nhello \u2014 world\n  ", "utf8");
+    await edit.execute("fuzzy-nfkc", {
+      path: "nfkc.txt",
+      old_string: "hello - world",
+      new_string: "hello + world",
+    });
+    assert.equal(await fs.readFile(nfkcFile, "utf8"), "\uFB01le   \nhello + world\n  ");
+
+    // 4. Top-level oldText/newText aliases work, and no-op edits fail without writing.
+    await edit.execute("alias-top", {
+      path: "multi.ts",
+      oldText: "const a = bar;",
+      newText: "const a = baz;",
+    });
+    assert.equal(
+      await fs.readFile(multiFile, "utf8"),
+      "const a = baz;\nconst b = bar;\nconst c = bar;\n",
+    );
+    let wroteNoop = false;
+    const observedNoopEdit = buildCodingTools(dir, {
+      beforeWriteCommit: () => {
+        wroteNoop = true;
+      },
+    }).find((tool) => tool.name === "edit_file")!;
+    await assert.rejects(
+      observedNoopEdit.execute("noop", {
+        path: "multi.ts",
+        old_string: "const a = baz;",
+        new_string: "const a = baz;",
+      }),
+      /No changes made/u,
+    );
+    assert.equal(wroteNoop, false);
+  } finally {
+    await fs.rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("parallel edit_file calls on the same file serialize cleanly without SHA-256 conflict and respect abort-while-queued", async () => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), "aiden-edit-queue-"));
+  try {
+    const file = path.join(dir, "shared.py");
+    await fs.writeFile(file, "alpha = 1\nbeta = 2\ngamma = 3\n", "utf8");
+    const edit = buildCodingTools(dir).find((tool) => tool.name === "edit_file")!;
+
+    const [r1, r2, r3] = await Promise.all([
+      edit.execute("e1", { path: "shared.py", old_string: "alpha = 1", new_string: "alpha = 10" }),
+      edit.execute("e2", { path: "shared.py", old_string: "beta = 2", new_string: "beta = 20" }),
+      edit.execute("e3", { path: "shared.py", old_string: "gamma = 3", new_string: "gamma = 30" }),
+    ]);
+    assert.equal(r1.isError, undefined);
+    assert.equal(r2.isError, undefined);
+    assert.equal(r3.isError, undefined);
+    assert.equal(await fs.readFile(file, "utf8"), "alpha = 10\nbeta = 20\ngamma = 30\n");
+
+    // Abort while queued does not break subsequent mutations on the same file.
+    const firstGate = deferred();
+    const firstEntered = deferred();
+    const observedEdit = buildCodingTools(dir, {
+      beforeWriteCommit: async () => {
+        firstEntered.resolve();
+        await firstGate.promise;
+      },
+    }).find((tool) => tool.name === "edit_file")!;
+    const p1 = observedEdit.execute("hold", {
+      path: "shared.py",
+      old_string: "alpha = 10",
+      new_string: "alpha = 11",
+    });
+    await firstEntered.promise;
+    const cancelCtrl = new AbortController();
+    const pCancelled = edit.execute(
+      "cancel-queued",
+      { path: "shared.py", old_string: "beta = 20", new_string: "beta = 999" },
+      cancelCtrl.signal,
+    );
+    const pAfter = edit.execute("after-cancel", {
+      path: "shared.py",
+      old_string: "gamma = 30",
+      new_string: "gamma = 31",
+    });
+    cancelCtrl.abort(new Error("queued edit cancelled"));
+    await assert.rejects(pCancelled, /queued edit cancelled/u);
+    firstGate.resolve();
+    await Promise.all([p1, pAfter]);
+    assert.equal(await fs.readFile(file, "utf8"), "alpha = 11\nbeta = 20\ngamma = 31\n");
+  } finally {
+    await fs.rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("read_file supports offset/limit pagination, 2000-line cap, directory listing, and includeSearchTools false", async () => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), "aiden-read-p12-"));
+  try {
+    await fs.mkdir(path.join(dir, "sub"), { recursive: true });
+    await fs.writeFile(path.join(dir, "sub", "inner.txt"), "ok\n");
+    const lines = Array.from({ length: 2_100 }, (_, i) => `line-${i + 1}`).join("\n") + "\n";
+    await fs.writeFile(path.join(dir, "many.txt"), lines);
+    await fs.writeFile(path.join(dir, ".env"), "SECRET=1\n");
+
+    const leanTools = buildCodingTools(dir, undefined, {
+      includeSearchTools: false,
+      includeRunCommandDescription: false,
+    });
+    assert.deepEqual(
+      leanTools.map((tool) => tool.name),
+      ["read_file", "edit_file", "write_file", "run_command"],
+    );
+
+    const read = leanTools.find((tool) => tool.name === "read_file")!;
+    const extract = (result: Awaited<ReturnType<typeof read.execute>>) =>
+      result.content
+        .filter((item): item is { type: "text"; text: string } => item.type === "text")
+        .map((item) => item.text)
+        .join("");
+
+    // Paginated read with offset/limit returns numbered lines and continuation hint.
+    const page = extract(await read.execute("r2", { path: "many.txt", offset: 2001, limit: 5 }));
+    assert.match(
+      page,
+      /^2001\tline-2001\n2002\tline-2002\n2003\tline-2003\n2004\tline-2004\n2005\tline-2005\n/u,
+    );
+    assert.match(page, /lines 2001-2005 of 2100; continue with offset=2006/u);
+
+    // Final page ends cleanly with no continuation footer.
+    const tail = extract(await read.execute("r3", { path: "many.txt", offset: 2099, limit: 10 }));
+    assert.equal(tail, "2099\tline-2099\n2100\tline-2100");
+
+    // Offset past EOF rejects with line count.
+    await assert.rejects(
+      read.execute("r4", { path: "many.txt", offset: 5000 }),
+      /past the end of the file, which has 2100 lines/u,
+    );
+
+    // Directory listing via read_file returns sorted entries with '/' suffix for dirs.
+    const dirListing = extract(await read.execute("r5", { path: "." }));
+    assert.match(dirListing, /many\.txt/u);
+    assert.match(dirListing, /sub\//u);
+
+    // Directory listing still honors assertReadPath blocking.
+    const guardedRead = buildCodingTools(dir, undefined, {
+      includeSearchTools: false,
+      assertReadPath: (canonical) => {
+        if (path.basename(canonical) === ".env") throw new Error("blocked secret");
+      },
+    }).find((tool) => tool.name === "read_file")!;
+    const guardedListing = extract(await guardedRead.execute("r6", { path: "." }));
+    assert.doesNotMatch(guardedListing, /\.env/u);
+    assert.match(guardedListing, /sub\//u);
+
+    // Core 4 tool schemas stay tight (<= 1,700 chars combined, edit_file <= 600 chars).
+    const editSchemaChars = JSON.stringify({
+      name: leanTools[1]!.name,
+      description: leanTools[1]!.description,
+      parameters: leanTools[1]!.parameters,
+    }).length;
+    const totalCoreSchemaChars = leanTools.reduce(
+      (sum, tool) =>
+        sum +
+        JSON.stringify({
+          name: tool.name,
+          description: tool.description,
+          parameters: tool.parameters,
+        }).length,
+      0,
+    );
+    assert.ok(editSchemaChars <= 600, `edit_file schema too large: ${editSchemaChars}c`);
+    assert.ok(totalCoreSchemaChars <= 1_700, `core 4 schemas too large: ${totalCoreSchemaChars}c`);
+
+    // run_command with spillCommandOutput: true spills full output to 0o600 temp file, invokes callback, and preserves head+tail.
+    const spilledPaths: string[] = [];
+    const spillCmd = buildCodingTools(dir, undefined, {
+      includeSearchTools: false,
+      includeRunCommandDescription: false,
+      spillCommandOutput: true,
+      onCommandOutputSpilled: (filePath) => spilledPaths.push(filePath),
+    }).find((tool) => tool.name === "run_command")!;
+    const noisy = await spillCmd.execute("spill", {
+      command:
+        'node -e \'console.log("HEAD_LINE"); for (let i = 0; i < 600; i++) console.log("row-" + i + "-" + "x".repeat(60)); console.log("TAIL_SENTINEL");\'',
+    });
+    const noisyText = noisy.content
+      .filter((item): item is { type: "text"; text: string } => item.type === "text")
+      .map((item) => item.text)
+      .join("");
+    assert.match(noisyText, /^HEAD_LINE\n/u);
+    assert.match(noisyText, /TAIL_SENTINEL$/u);
+    assert.match(
+      noisyText,
+      /outside workspace; inspect with run_command such as sed\/rg, not read_file/u,
+    );
+    const spillMatch = /full output saved to ([^\s\]]+\.log)/u.exec(noisyText);
+    assert.ok(spillMatch?.[1], `expected spilled temp file path in: ${noisyText.slice(0, 400)}`);
+    const spilledPath = spillMatch[1];
+    assert.deepEqual(spilledPaths, [spilledPath]);
+    try {
+      const spilled = await fs.readFile(spilledPath, "utf8");
+      assert.ok(
+        spilled.includes("HEAD_LINE") &&
+          spilled.includes("row-300-") &&
+          spilled.includes("TAIL_SENTINEL"),
+      );
+    } finally {
+      await fs.unlink(spilledPath).catch(() => undefined);
     }
   } finally {
     await fs.rm(dir, { recursive: true, force: true });
@@ -4980,7 +5487,8 @@ test("ForegroundReadOperations fences stalled owners, isolates other owners, and
     ),
     /still stalled/u,
   );
-  // Only 1 of 2 global slots remains usable by other owners.
+  // Only 1 of 2 global slots remains usable by other owners: a second concurrent
+  // caller queues until the first releases the lone remaining slot.
   const holdOther = deferred();
   const otherStarted = deferred();
   const otherInFlight = scope.run(
@@ -4995,18 +5503,27 @@ test("ForegroundReadOperations fences stalled owners, isolates other owners, and
     { ownerKey: "bot:other-1" },
   );
   await otherStarted.promise;
-  await assert.rejects(
-    scope.run(
-      undefined,
-      1_000,
-      async () => "unused",
-      () => "timeout",
-      { ownerKey: "bot:other-2" },
-    ),
-    /operations are busy/u,
+  let other2Started = false;
+  const other2Queued = scope.run(
+    undefined,
+    1_000,
+    async () => {
+      other2Started = true;
+      return "other-2-ok";
+    },
+    () => "timeout",
+    { ownerKey: "bot:other-2" },
+  );
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  assert.equal(
+    other2Started,
+    false,
+    "quarantined slot stays unavailable while remaining slot is held",
   );
   holdOther.resolve();
   assert.equal(await otherInFlight, "held");
+  assert.equal(await other2Queued, "other-2-ok");
+  assert.equal(other2Started, true);
 });
 
 test(
@@ -5519,4 +6036,71 @@ test("grep results match a line-by-line RE2 search when blocks of lines are test
   } finally {
     await fs.rm(root, { recursive: true, force: true });
   }
+});
+
+test("edit_file suppresses diff snippet for .env and read-fenced files", async () => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), "aiden-edit-secret-diff-"));
+  try {
+    await fs.writeFile(
+      path.join(root, ".env"),
+      "API_SECRET=super-secret-value\nPORT=3000\nOTHER_SECRET=another-secret\n",
+    );
+    const edit = buildCodingTools(root).find((tool) => tool.name === "edit_file")!;
+    const result = await edit.execute("env-edit", {
+      path: ".env",
+      old_string: "PORT=3000",
+      new_string: "PORT=4000",
+    });
+    const text = result.content[0]?.type === "text" ? result.content[0].text : "";
+    assert.equal(text, "Edited .env.");
+    assert.ok(!text.includes("super-secret-value"));
+    assert.ok(!text.includes("another-secret"));
+    const updated = await fs.readFile(path.join(root, ".env"), "utf8");
+    assert.ok(updated.includes("PORT=4000"));
+  } finally {
+    await fs.rm(root, { recursive: true, force: true });
+  }
+});
+
+test("ForegroundReadOperations does not fence an owner when a queued read is aborted before starting", async () => {
+  const scope = new ForegroundReadOperations(1);
+  const blocker = deferred();
+  const blockerStarted = deferred();
+  const activeCall = scope.run(
+    undefined,
+    undefined,
+    async () => {
+      blockerStarted.resolve();
+      await blocker.promise;
+      return "first";
+    },
+    () => "timeout",
+    { ownerKey: "chat:other" },
+  );
+  await blockerStarted.promise;
+
+  const queuedController = new AbortController();
+  const queuedCall = scope.run(
+    queuedController.signal,
+    undefined,
+    async () => "never-started",
+    () => "timeout",
+    { ownerKey: "chat:queued" },
+  );
+  queuedController.abort(new Error("cancelled while queued"));
+  await assert.rejects(queuedCall, /cancelled while queued/u);
+
+  blocker.resolve();
+  assert.equal(await activeCall, "first");
+
+  assert.equal(
+    await scope.run(
+      undefined,
+      1_000,
+      async () => "ok-after-queued-abort",
+      () => "timeout",
+      { ownerKey: "chat:queued" },
+    ),
+    "ok-after-queued-abort",
+  );
 });

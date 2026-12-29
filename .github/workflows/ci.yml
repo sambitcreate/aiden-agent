@@ -2,27 +2,45 @@ name: CI
 
 on:
   pull_request:
+  merge_group:
   workflow_dispatch:
   push:
     branches:
       - main
+    paths-ignore:
+      - "website/**"
+      - ".github/workflows/website.yml"
+      - ".github/workflows/website-preview-cleanup.yml"
 
 permissions:
   contents: read
 
-# One group per PR and one for main pushes: a run that joins the group cancels
-# the older queued or running CI for the same ref, so a burst of merges runs the
-# macOS suite about once instead of once per merge. GitHub orders the group by
-# when each run starts waiting and does not guarantee that order, so in a burst
-# seconds apart the surviving run may be for an earlier commit; re-run CI on the
-# tip by hand if that happens. Manual dispatches keep their own group.
+# Cancel superseded runs for pull requests and merge-queue batches on the same
+# ref. Give each main push and manual dispatch its own run-scoped group so
+# rapid merges on main finish independently without out-of-order cancellation.
 concurrency:
-  group: ci-${{ github.event_name == 'workflow_dispatch' && github.run_id || github.ref }}
-  cancel-in-progress: ${{ github.event_name != 'workflow_dispatch' }}
+  group: ci-${{ (github.event_name == 'pull_request' || github.event_name == 'merge_group') && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' || github.event_name == 'merge_group' }}
 
 jobs:
+  # Hold StitchBot PRs at a manual-approval environment gate so autonomous bot
+  # PRs do not consume runner capacity during release windows. GitHub pauses at
+  # the environment boundary before provisioning any runner, and required checks
+  # stay pending rather than falsely passing or failing.
+  stitchbot-gate:
+    name: Approve StitchBot CI
+    if: ${{ github.event_name == 'pull_request' && (github.event.pull_request.user.login == 'google-labs-stitch[bot]' || startsWith(github.head_ref, 'stitch/')) }}
+    environment: stitchbot-ci
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: StitchBot CI approved
+        run: echo "StitchBot CI approved for ${{ github.head_ref }}"
+
   changes:
     name: Detect changed areas
+    needs: stitchbot-gate
+    if: ${{ always() && !cancelled() && (needs.stitchbot-gate.result == 'success' || needs.stitchbot-gate.result == 'skipped') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     outputs:
@@ -41,6 +59,7 @@ jobs:
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
           fetch-depth: 0
+          persist-credentials: false
       - name: Use Node.js 22
         uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
         with:
@@ -48,8 +67,8 @@ jobs:
       - name: Detect shared and platform changes
         id: filter
         env:
-          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
-          HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.event.before }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha || github.event.merge_group.head_sha || github.sha }}
           FORCE_FULL: ${{ (github.event_name == 'push' || github.event_name == 'merge_group') && 'true' || 'false' }}
         run: node scripts/ci-changes.mjs
       - name: Restore recorded E2E spec timings
@@ -65,8 +84,8 @@ jobs:
       - name: Select reachable tests
         id: selection
         env:
-          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
-          HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.event.before }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha || github.event.merge_group.head_sha || github.sha }}
           FORCE_FULL: ${{ (github.event_name == 'push' || github.event_name == 'merge_group') && 'true' || 'false' }}
           AIDEN_E2E_TIMINGS: test-results/e2e-spec-timings.json
           AIDEN_E2E_TIMINGS_PLATFORM: darwin
@@ -83,6 +102,8 @@ jobs:
 
   policy:
     name: CI policy and test inventory
+    needs: stitchbot-gate
+    if: ${{ always() && !cancelled() && (needs.stitchbot-gate.result == 'success' || needs.stitchbot-gate.result == 'skipped') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
@@ -91,6 +112,7 @@ jobs:
         with:
           fetch-depth: 0
           filter: blob:none
+          persist-credentials: false
       - name: Use Node.js 22
         uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
         with:
@@ -110,7 +132,8 @@ jobs:
 
   dependency-review:
     name: Dependency review
-    if: ${{ github.event_name == 'pull_request' }}
+    needs: stitchbot-gate
+    if: ${{ always() && !cancelled() && (needs.stitchbot-gate.result == 'success' || needs.stitchbot-gate.result == 'skipped') && github.event_name == 'pull_request' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
@@ -193,12 +216,14 @@ jobs:
     needs: changes
     outputs:
       artifact-name: ${{ steps.bundle.outputs.name }}
-    if: ${{ needs.changes.outputs.mac-e2e == 'true' }}
+    if: ${{ !failure() && !cancelled() && needs.changes.outputs.mac-e2e == 'true' }}
     runs-on: macos-26
     timeout-minutes: 20
     steps:
       - name: Check out source
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
       - name: Use Node.js 22
         uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
         with:
@@ -239,7 +264,7 @@ jobs:
     needs: changes
     outputs:
       artifact-name: ${{ steps.bundle.outputs.name }}
-    if: ${{ needs.changes.outputs.desktop == 'true' || needs.changes.outputs.linux == 'true' }}
+    if: ${{ !failure() && !cancelled() && (needs.changes.outputs.desktop == 'true' || needs.changes.outputs.linux == 'true') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     permissions:
@@ -287,7 +312,7 @@ jobs:
   e2e:
     name: Electron E2E (${{ matrix.shard }}/${{ strategy.job-total }})
     needs: [changes, build]
-    if: ${{ needs.changes.outputs.mac-e2e == 'true' }}
+    if: ${{ !failure() && !cancelled() && needs.changes.outputs.mac-e2e == 'true' }}
     runs-on: macos-26
     timeout-minutes: 20
     strategy:
@@ -297,6 +322,8 @@ jobs:
     steps:
       - name: Check out source
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
       - name: Use Node.js 22
         uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
         with:
@@ -377,12 +404,14 @@ jobs:
   static:
     name: Desktop TypeScript and lint
     needs: changes
-    if: ${{ needs.changes.outputs.desktop == 'true' || needs.changes.outputs.cli == 'true' }}
+    if: ${{ !failure() && !cancelled() && (needs.changes.outputs.desktop == 'true' || needs.changes.outputs.cli == 'true') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
       - name: Check out source
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
       - name: Use Node.js 22
         uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
         with:
@@ -418,12 +447,14 @@ jobs:
   verify:
     name: Desktop build and diagnostics
     needs: [changes, linux-build]
-    if: ${{ needs.changes.outputs.desktop == 'true' }}
+    if: ${{ !failure() && !cancelled() && needs.changes.outputs.desktop == 'true' }}
     runs-on: macos-26
     timeout-minutes: 20
     steps:
       - name: Check out source
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
       - name: Use Node.js 22
         uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
         with:
@@ -463,12 +494,14 @@ jobs:
   catalog:
     name: Model catalog contracts
     needs: changes
-    if: ${{ needs.changes.outputs.catalog == 'true' }}
+    if: ${{ !failure() && !cancelled() && needs.changes.outputs.catalog == 'true' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
       - name: Check out source
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
       - name: Use Node.js 22
         uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
         with:
@@ -488,7 +521,7 @@ jobs:
     name: Desktop tests (${{ matrix.lane }})
     needs: changes
     # Catalog refreshes run these too: the runtime takes model limits from it.
-    if: ${{ needs.changes.outputs.desktop == 'true' || needs.changes.outputs.catalog == 'true' }}
+    if: ${{ !failure() && !cancelled() && (needs.changes.outputs.desktop == 'true' || needs.changes.outputs.catalog == 'true') }}
     # macOS slots are the scarce runner, so pull requests keep only the macos
     # lane there. Main runs every lane on macOS to catch what Ubuntu cannot see.
     runs-on: ${{ github.event_name == 'pull_request' && matrix.runner || 'macos-26' }}
@@ -514,6 +547,7 @@ jobs:
         with:
           fetch-depth: 0
           filter: blob:none
+          persist-credentials: false
       - name: Use Node.js 22
         uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
         with:
@@ -575,12 +609,14 @@ jobs:
   apple:
     name: Apple Foundation Models tests
     needs: changes
-    if: ${{ needs.changes.outputs.apple == 'true' }}
+    if: ${{ !failure() && !cancelled() && needs.changes.outputs.apple == 'true' }}
     runs-on: macos-26
     timeout-minutes: 15
     steps:
       - name: Check out source
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
       - name: Use Node.js 22
         uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
         with:
@@ -604,7 +640,7 @@ jobs:
     needs: changes
     outputs:
       artifact-name: ${{ steps.bundle.outputs.name }}
-    if: ${{ needs.changes.outputs.ios == 'true' }}
+    if: ${{ !failure() && !cancelled() && needs.changes.outputs.ios == 'true' }}
     runs-on: macos-26
     timeout-minutes: 50
     env:
@@ -612,6 +648,8 @@ jobs:
     steps:
       - name: Check out source
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
       - name: Use Node.js 22 for iOS-only policy checks
         if: ${{ needs.changes.outputs.desktop == 'false' }}
         uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
@@ -782,7 +820,7 @@ jobs:
   ios-ui:
     name: iOS UI tests (${{ matrix.shard }}/${{ strategy.job-total }})
     needs: [changes, ios]
-    if: ${{ needs.changes.outputs.ios == 'true' }}
+    if: ${{ !failure() && !cancelled() && needs.changes.outputs.ios == 'true' }}
     runs-on: macos-26
     timeout-minutes: 30
     strategy:
@@ -794,6 +832,8 @@ jobs:
     steps:
       - name: Check out source
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
       - name: Use Node.js 22
         uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
         with:
@@ -894,7 +934,7 @@ jobs:
   ios-27:
     name: iOS build and simulator tests (Xcode 27, non-blocking)
     needs: changes
-    if: ${{ needs.changes.outputs.ios == 'true' }}
+    if: ${{ !failure() && !cancelled() && needs.changes.outputs.ios == 'true' }}
     runs-on: xcode-27
     timeout-minutes: 50
     # The xcode-27 image is a preview, so a failure here reports without
@@ -905,6 +945,8 @@ jobs:
     steps:
       - name: Check out source
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
       # Only the resolved Swift package checkouts are cached. Build products
       # stay uncached because a fresh checkout invalidates them anyway.
       - name: Restore Swift package checkouts
@@ -1054,7 +1096,7 @@ jobs:
   android:
     name: Android build and APK
     needs: changes
-    if: ${{ needs.changes.outputs.android == 'true' }}
+    if: ${{ !failure() && !cancelled() && needs.changes.outputs.android == 'true' }}
     permissions:
       contents: read
       id-token: write
@@ -1067,6 +1109,8 @@ jobs:
     steps:
       - name: Check out source
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
 
       - name: Use Java 21
         uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3
@@ -1171,12 +1215,14 @@ jobs:
   cli-linux:
     name: Headless CLI on Linux
     needs: changes
-    if: ${{ needs.changes.outputs.cli == 'true' }}
+    if: ${{ !failure() && !cancelled() && needs.changes.outputs.cli == 'true' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
       - name: Check out source
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
       - name: Restore BuildKit cache
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
         with:
@@ -1206,7 +1252,7 @@ jobs:
 
   required:
     name: CI required
-    if: ${{ always() }}
+    if: ${{ always() && !cancelled() }}
     needs:
       [
         changes,
@@ -1231,6 +1277,8 @@ jobs:
     steps:
       - name: Check out source
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
       - name: Use Node.js 22
         uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
         with:
@@ -1245,7 +1293,7 @@ jobs:
   timings:
     name: CI timing report
     needs: [required, linux-required, ios-27]
-    if: ${{ always() }}
+    if: ${{ always() && !cancelled() }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     continue-on-error: true
@@ -1255,6 +1303,8 @@ jobs:
     steps:
       - name: Check out source
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
       - name: Use Node.js 22
         uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
         with:
@@ -1268,7 +1318,7 @@ jobs:
   # Both contexts fail closed if detection or any selected Linux build fails.
   linux-required:
     name: Linux ${{ matrix.arch }}
-    if: ${{ always() }}
+    if: ${{ always() && !cancelled() }}
     needs: [changes, linux-build, linux, linux-e2e]
     strategy:
       fail-fast: false
@@ -1530,7 +1580,7 @@ jobs:
   linux-e2e:
     name: Linux E2E (${{ matrix.shard }}/4)
     needs: [changes, linux-build]
-    if: ${{ needs.changes.outputs.desktop == 'true' || needs.changes.outputs.linux == 'true' }}
+    if: ${{ !failure() && !cancelled() && (needs.changes.outputs.desktop == 'true' || needs.changes.outputs.linux == 'true') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     permissions:
@@ -1656,6 +1706,8 @@ jobs:
     steps:
       - name: Check out source
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
       - name: Use Node.js 22
         uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
         with:
@@ -1690,9 +1742,9 @@ jobs:
   linux-rpm:
     name: Linux x64 · Fedora RPM
     needs: [changes, linux]
-    if: ${{ needs.changes.outputs.linux == 'true' }}
+    if: ${{ !failure() && !cancelled() && needs.changes.outputs.linux == 'true' }}
     runs-on: ubuntu-24.04
-    container: fedora:44
+    container: fedora:44@sha256:15da97ed9aa94dd3d92c3925eb89520f6c80e07ea7ee24cba848d1f8b6912b3e
     timeout-minutes: 60
     steps:
       - name: Install Fedora build prerequisites
@@ -1700,6 +1752,8 @@ jobs:
 
       - name: Check out source
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
 
       - name: Use Node.js 22
         uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
@@ -1789,9 +1843,10 @@ jobs:
   linux-arch:
     name: Linux x64 · Arch Linux
     needs: [changes, linux]
-    if: ${{ needs.changes.outputs.linux == 'true' }}
+    if: ${{ !failure() && !cancelled() && needs.changes.outputs.linux == 'true' }}
     runs-on: ubuntu-24.04
-    container: archlinux:latest
+    # Refresh this dated digest periodically when Arch Linux keyrings expire.
+    container: archlinux:base-20261213.0.638843@sha256:41533ff3bb032b592d715e3b9cb77853bb2135778af096eb618cec6e80eac08c
     timeout-minutes: 60
     steps:
       - name: Install Arch Linux build and runtime prerequisites
@@ -1803,6 +1858,8 @@ jobs:
 
       - name: Check out source
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
 
       - name: Use Node.js 22
         uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38

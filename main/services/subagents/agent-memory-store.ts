@@ -30,6 +30,7 @@ import { promptSectionDeviceKey } from "../prompt-section-secret.js";
 import { addProtectedAgentConfigRoots } from "../protected-agent-config-paths.js";
 import { isValidCustomAgentName } from "./agent-definition-core.js";
 import { subagentAgentMemoryEnabled } from "./feature-flag.js";
+import { settingsPathLabel } from "../../../renderer/shared/settings-section.js";
 
 export const SUBAGENT_MEMORY_DIRNAME = "subagent-memory";
 export const SUBAGENT_MEMORY_FILENAME = "MEMORY.md";
@@ -294,11 +295,6 @@ export async function assertNoSymlinkSegments(baseDir: string, targetPath: strin
 export function countSubagentMemoryLines(serialized: string): number {
   if (serialized.length === 0) return 0;
   return serialized.split("\n").length;
-}
-
-export function serializedSubagentMemoryBytes(texts: readonly string[]): number {
-  const serialized = serializeEntries(texts);
-  return Buffer.byteLength(serialized, "utf8");
 }
 
 function entryProblem(text: string): "empty" | "too_long" | "invalid" | "blocked" | null {
@@ -646,8 +642,7 @@ export function createSubagentMemoryStore(
         return {
           ok: false,
           code: "unreadable",
-          error:
-            "This agent's MEMORY.md is unreadable or exceeds limits. Ask the person to inspect or clear it in Settings → Subagents → Agents.",
+          error: `This agent's MEMORY.md is unreadable or exceeds limits. Ask the person to inspect or clear it in ${settingsPathLabel("subagents")}.`,
           texts: [],
           loaded,
         };

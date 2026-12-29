@@ -7,6 +7,14 @@ import { createServer as createNetServer, type Server as NetServer, type Socket 
 import os from "node:os";
 import { peerLanInterfaceAddresses } from "./peer-routes.js";
 import { registerListeningPort } from "./loopback-ports.js";
+import { SHUTDOWN_BUDGET_MS } from "../shutdown-budgets.js";
+import {
+  drainAndCloseHttpServer,
+  exemptLongUploadsFromRequestTimeout,
+  guardHttpResponseWriteErrors,
+  keepIdleConnections,
+  type DrainAndCloseHttpServerOptions,
+} from "./http-server-guards.js";
 import type { Duplex } from "node:stream";
 import {
   AIDEN_REMOTE_BASE_PATH,
@@ -33,6 +41,7 @@ import {
   progressCapabilitySupported,
   type AidenRemoteRouterDependencies,
 } from "./aiden-remote-router.js";
+import { getLastEventLoopStall } from "./event-loop-monitor.js";
 import {
   isAidenRemoteLivePairedDevice,
   type AidenRemoteConnectionMode,
@@ -61,6 +70,15 @@ import {
 
 const MAX_CONNECTIONS = 64;
 const REQUEST_TIMEOUT_MS = 30_000;
+/**
+ * Bounded drain window for in-flight HTTP responses during listener teardown.
+ * Kept strictly below `SHUTDOWN_BUDGET_MS.remoteAccess` (5 s) so Remote
+ * teardown finishes cleanly before the outer app shutdown budget expires.
+ */
+const DEFAULT_SERVER_DRAIN_GRACE_MS = Math.min(
+  3_500,
+  Math.max(250, SHUTDOWN_BUDGET_MS.remoteAccess - 1_500),
+);
 /** First keepalive probe after this much silence; the kernel then probes and drops a dead peer. */
 const SOCKET_KEEPALIVE_MS = 30_000;
 /** The certificate renews 7 days before expiry, so a daily check has days of slack. */
@@ -156,6 +174,11 @@ export interface AidenRemoteServiceOptions {
    * certificate is served without restarting Remote. Defaults to daily.
    */
   tlsRefreshIntervalMs?: number;
+  /**
+   * Maximum grace window to drain in-flight HTTP responses when stopping
+   * listeners. Clamped strictly below `SHUTDOWN_BUDGET_MS.remoteAccess`.
+   */
+  shutdownDrainGraceMs?: number;
   resolveTlsEndpointPin?: (hostname: string, port?: number) => Promise<string>;
   tailscale: Pick<AidenRemoteTailscaleController, "status" | "connect" | "disconnect"> &
     Partial<
@@ -181,6 +204,8 @@ export interface AidenRemoteServiceOptions {
   simulators?: AidenRemoteRouterDependencies["simulators"];
   /** Host platform for the opt-in `/health?detail=host` descriptor. */
   hostPlatform?: import("./aiden-remote-protocol.js").AidenRemoteHostPlatform;
+  /** Optional provider for the latest noticeable main-process event-loop stall. */
+  lastEventLoopStall?: AidenRemoteRouterDependencies["lastEventLoopStall"];
   /** Revision 71: `GET /server`'s `host.kind`; `server` for the headless `aiden serve`. */
   hostKind?: import("./aiden-remote-protocol.js").AidenRemoteServerHostKind;
   /** Bot event routines' links (`POST /hooks/bot-routines/{token}`). */
@@ -236,7 +261,9 @@ function configureServer(server: HttpServer | HttpsServer): void {
   server.maxConnections = MAX_CONNECTIONS;
   server.headersTimeout = REQUEST_TIMEOUT_MS;
   server.requestTimeout = REQUEST_TIMEOUT_MS;
-  server.keepAliveTimeout = 5_000;
+  guardHttpResponseWriteErrors(server);
+  keepIdleConnections(server);
+  exemptLongUploadsFromRequestTimeout(server);
   // Event streams and sockets stay open for hours. A phone that sleeps or
   // changes networks never sends a FIN; TCP keepalive lets the kernel notice
   // a silent peer and release its connection slot.
@@ -266,19 +293,19 @@ async function listen(server: NetServer, port: number, host: string): Promise<vo
   });
 }
 
-async function closeServer(server: NetServer | null): Promise<void> {
+async function closeServer(
+  server: NetServer | null,
+  options?: DrainAndCloseHttpServerOptions,
+): Promise<void> {
   if (!server) return;
   listeningPortRemovals.get(server)?.();
   listeningPortRemovals.delete(server);
+  if ("closeIdleConnections" in server) {
+    await drainAndCloseHttpServer(server as HttpServer | HttpsServer, options);
+    return;
+  }
   await new Promise<void>((resolve) => {
     server.close(() => resolve());
-    // Stop admitting sockets before forcing existing HTTP(S) connections
-    // closed. Reversing this order leaves a race where a new connection can
-    // arrive after closeAllConnections() and keep server.close() pending.
-    if ("closeIdleConnections" in server) {
-      (server as HttpServer).closeIdleConnections?.();
-      (server as HttpServer).closeAllConnections?.();
-    }
   });
 }
 
@@ -668,6 +695,8 @@ export class AidenRemoteService {
           }
           return routes;
         },
+        lastEventLoopStall:
+          this.options.lastEventLoopStall ?? (() => getLastEventLoopStall({ flush: true })),
         now: this.now,
         log: (entry) => {
           this.options.log?.({
@@ -843,7 +872,10 @@ export class AidenRemoteService {
         } catch (error) {
           this.destroyConnections(this.lanConnections);
           this.destroyConnections(this.tailscaleConnections);
-          await Promise.all([closeServer(lanServer), closeServer(tailscaleServer)]);
+          await Promise.all([
+            closeServer(lanServer, { graceMs: 0 }),
+            closeServer(tailscaleServer, { graceMs: 0 }),
+          ]);
           if (isAddressInUse(error) && maySelectAlternatePort) continue;
           if (isAddressInUse(error)) throw new AidenRemotePortInUseError(state.lanPort);
           throw error;
@@ -858,7 +890,10 @@ export class AidenRemoteService {
         } catch (error) {
           this.destroyConnections(this.lanConnections);
           this.destroyConnections(this.tailscaleConnections);
-          await Promise.all([closeServer(selectedLanServer), closeServer(selectedTailscaleServer)]);
+          await Promise.all([
+            closeServer(selectedLanServer, { graceMs: 0 }),
+            closeServer(selectedTailscaleServer, { graceMs: 0 }),
+          ]);
           throw error;
         }
       }
@@ -1006,15 +1041,23 @@ export class AidenRemoteService {
     const tailscale = this.tailscaleServer;
     this.lanServer = null;
     this.tailscaleServer = null;
-    this.destroyConnections(this.lanConnections);
-    this.destroyConnections(this.tailscaleConnections);
     this.activeState = null;
     const settleRemoteApi = this.settleRemoteApi;
     this.settleRemoteApi = undefined;
+    const drainGraceMs = Math.min(
+      SHUTDOWN_BUDGET_MS.remoteAccess - 1,
+      Math.max(0, this.options.shutdownDrainGraceMs ?? DEFAULT_SERVER_DRAIN_GRACE_MS),
+    );
     await Promise.all([
-      closeServer(lan),
-      closeServer(tailscale),
       settleRemoteApi?.() ?? Promise.resolve(),
+      closeServer(lan, {
+        graceMs: drainGraceMs,
+        onForceClose: () => this.destroyConnections(this.lanConnections),
+      }),
+      closeServer(tailscale, {
+        graceMs: drainGraceMs,
+        onForceClose: () => this.destroyConnections(this.tailscaleConnections),
+      }),
       // Undelivered approvals are revoked: nobody can collect them any more.
       pairingRequests?.close() ?? Promise.resolve(),
     ]);

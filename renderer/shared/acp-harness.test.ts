@@ -231,7 +231,7 @@ test("a signed-out agent model explains the surface first, then asks for a sign-
   );
   assert.equal(
     acpHarnessReadinessMessage(signedOut, undefined),
-    "Sign in to Google Antigravity in Settings → Providers to use it.",
+    "Sign in to Google Antigravity in Settings → Models & Providers → Providers to use it.",
   );
   assert.equal(acpHarnessReadinessMessage({ ...signedOut, hasKey: true }, undefined), undefined);
   // Other providers keep the composer's ordinary API-key copy.

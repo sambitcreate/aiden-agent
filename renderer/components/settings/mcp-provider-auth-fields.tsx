@@ -11,6 +11,7 @@ import {
 import { InfoHint } from "../ui-info-hint";
 import { ProviderIcon } from "../provider-icon";
 import type { Provider } from "../../lib/types";
+import { settingsPathLabel } from "../../lib/settings-section";
 
 /**
  * Providers whose key a custom connector may use: built-in providers with a
@@ -54,8 +55,8 @@ export function McpProviderAuthFields(props: {
                 and subscription credentials are never shared.
               </p>
               <p>
-                Turn on “Let custom connectors use this key” for the provider in Settings →
-                Providers first.
+                Turn on “Let custom connectors use this key” for the provider in{" "}
+                {settingsPathLabel("providers")} first.
               </p>
             </InfoHint>
           </span>
@@ -96,7 +97,7 @@ export function McpProviderAuthFields(props: {
         <Field
           label="Key sharing"
           orientation="vertical"
-          description="Only attended workspace chats in Aiden Agent can use this connection. Imported settings can’t approve it; each device needs your approval."
+          description="Only attended workspace chats can use this connection. Each device needs your approval; imports can’t approve it."
         >
           <p className="break-all text-small text-secondary">
             Allow this server to receive the selected provider’s API key on every request:{" "}

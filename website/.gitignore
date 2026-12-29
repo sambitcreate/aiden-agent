@@ -1,0 +1,11 @@
+.DS_Store
+.papercuts/
+.tmp/
+.wrangler/
+node_modules/
+dist/
+build/
+*.log
+*.tmp
+pnpm-lock.yaml
+pnpm-workspace.yaml

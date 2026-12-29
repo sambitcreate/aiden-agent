@@ -326,6 +326,7 @@ test("worker and preload bundles remain standalone outfiles while main startup g
     { outfile: "build/main/pi-vcc-worker.js", splitting: false },
     { outfile: "build/main/design-md-lint-worker.js", splitting: false },
     { outfile: "build/main/sqlite-preflight-worker.js", splitting: false },
+    { outfile: "build/main/memory-fts-indexer-worker.js", splitting: false },
     { outfile: "build/main/design-board-runner.mjs", splitting: false },
     { outfile: "build/main/subagent-inference-worker.js", splitting: false },
     { outfile: "build/main/subagent-inference-worker-runtime.js", splitting: false },
@@ -395,6 +396,8 @@ test("worker and preload bundles remain standalone outfiles while main startup g
 
   for (const forbiddenStartupExternal of [
     "typebox",
+    "ajv",
+    "ajv-formats",
     "@agentclientprotocol/sdk",
     "@earendil-works/pi-ai/providers/all",
     "@modelcontextprotocol/sdk",
@@ -416,15 +419,75 @@ test("worker and preload bundles remain standalone outfiles while main startup g
     .map(([name]) => name);
   assert.equal(
     openapiChunks.length,
-    1,
-    `expected protocol/aiden-remote/v1/openapi.json in a single on-demand chunk, found: ${openapiChunks.join(", ")}`,
+    0,
+    `expected protocol/aiden-remote/v1/openapi.json not to be bundled in main process, found: ${openapiChunks.join(", ")}`,
   );
-  assert.notEqual(openapiChunks[0], "index.js");
+
+  const peerValidatorChunks = [...codeByFile.entries()]
+    .filter(([, code]) => code.includes("urn:aiden:peer"))
+    .map(([name]) => name);
   assert.equal(
-    startupChunks.has(openapiChunks[0]),
-    false,
-    `expected OpenAPI chunk ${openapiChunks[0]} to stay out of the pre-window startup graph`,
+    peerValidatorChunks.length,
+    1,
+    `expected modular peer validators in a single on-demand chunk, found: ${peerValidatorChunks.join(", ")}`,
   );
+  assert.notEqual(peerValidatorChunks[0], "index.js");
+  assert.equal(
+    startupChunks.has(peerValidatorChunks[0]),
+    false,
+    `expected peer validator chunk ${peerValidatorChunks[0]} to stay out of the pre-window startup graph`,
+  );
+
+  const forbiddenStartupParserMarkers = [
+    "htmlDecodeTree",
+    "require_decode_data_html",
+    "SNAPSHOT_MARKDOWN_PARSER",
+    "remarkParse",
+  ];
+  for (const chunkName of startupChunks) {
+    const code = codeByFile.get(chunkName);
+    for (const marker of forbiddenStartupParserMarkers) {
+      assert.equal(
+        code.includes(marker),
+        false,
+        `expected ${marker} to stay out of pre-window startup chunk ${chunkName}`,
+      );
+    }
+  }
+  const lazyParserChunks = [...codeByFile.entries()]
+    .filter(
+      ([name, code]) =>
+        !startupChunks.has(name) &&
+        (code.includes("htmlDecodeTree") || code.includes("remarkParse")),
+    )
+    .map(([name]) => name);
+  assert.ok(
+    lazyParserChunks.length > 0,
+    "expected entities/remark parser markers to remain present in lazy non-startup chunks",
+  );
+
+  for (const [label, marker] of [
+    ["app bridge source", "__aidenAppBridge"],
+    ["app network policy", "design-live frameless-cancel"],
+    ["retired design-system offer cleanup", "design-system-offers.json"],
+    ["aiden-design protocol wiring", "__aiden/bridge.js"],
+  ]) {
+    const markerChunks = [...codeByFile.entries()]
+      .filter(([, code]) => code.includes(marker))
+      .map(([name]) => name);
+    assert.ok(
+      markerChunks.length >= 1,
+      `expected ${label} marker (${marker}) in at least one emitted chunk`,
+    );
+    for (const chunkName of markerChunks) {
+      assert.notEqual(chunkName, "index.js", `expected ${label} out of index.js`);
+      assert.equal(
+        startupChunks.has(chunkName),
+        false,
+        `expected ${label} chunk ${chunkName} to stay out of the pre-window startup graph`,
+      );
+    }
+  }
 });
 
 test(

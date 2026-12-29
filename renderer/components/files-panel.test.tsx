@@ -5,12 +5,21 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-libra
 import { QueryClientProvider } from "@tanstack/react-query";
 import { createBotTestQueryClient } from "../main/bots/test-providers";
 import { CommandSystemProvider } from "../lib/command-system";
+import { HighlightEngine } from "../lib/syntax-highlight-engine";
+import {
+  HighlightWorkerPool,
+  setHighlightWorkerPoolForTests,
+  type HighlightWorkerLike,
+} from "../lib/syntax-highlight";
 import type { Workspace, WorkspaceFileEntry, WorkspaceFileIndex } from "../lib/types";
 import { countTextLines, FilesPanel, formatLineNumbers } from "./files-panel";
 import { TooltipProvider } from "./ui";
 import { deferred } from "../../main/shared/async-test-support.js";
 
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  setHighlightWorkerPoolForTests(null);
+});
 
 const WORKSPACE: Workspace = {
   id: "ws-1",
@@ -227,4 +236,61 @@ test("typing in the file editor updates draft state without rebuilding or cleari
   assert.ok(dirtyUpdates > updatesBeforeType);
   assert.ok(await screen.findByText("Edited"));
   assert.ok(screen.getByRole("button", { name: "a.ts" }));
+});
+
+test("FilesPanel toggles read-only syntax-highlighted preview without losing editable textarea state", async () => {
+  const engine = new HighlightEngine();
+  setHighlightWorkerPoolForTests(
+    new HighlightWorkerPool({
+      hardwareConcurrency: 4,
+      workerFactory: () => {
+        const worker: HighlightWorkerLike = {
+          onmessage: null,
+          onerror: null,
+          postMessage(request) {
+            void engine.handleRequest(request).then((response) => {
+              worker.onmessage?.({ data: response });
+            });
+          },
+          terminate() {},
+        };
+        return worker;
+      },
+    }),
+  );
+
+  installBotTestIpc({
+    "workspaces:files": () => index(entry("demo.ts", "file")),
+    "workspaces:readFile": (_wsId, path) => ({
+      path,
+      content: "const answer: number = 42;\n",
+      size: 27,
+      modifiedAt: 0,
+      version: "v1",
+    }),
+  });
+
+  const { container } = render(panel({ requestedPath: "demo.ts", requestedPathKey: 1 }));
+  const editor = (await screen.findByRole("textbox", {
+    name: "Edit demo.ts",
+  })) as HTMLTextAreaElement;
+  fireEvent.change(editor, { target: { value: "const updated = 99;\n" } });
+
+  // Switch to read-only highlighted preview.
+  fireEvent.click(screen.getByRole("button", { name: "Preview syntax highlighting" }));
+  const previewRegion = await screen.findByRole("region", { name: "Preview demo.ts" });
+  assert.equal(screen.queryByRole("textbox", { name: "Edit demo.ts" }), null);
+
+  await waitFor(() => {
+    assert.equal(previewRegion.querySelector(".hljs-keyword")?.textContent, "const");
+    assert.equal(previewRegion.querySelector(".hljs-number")?.textContent, "99");
+  });
+
+  // Switch back to edit mode and confirm unsaved textarea draft is intact.
+  fireEvent.click(screen.getByRole("button", { name: "Edit file" }));
+  const restored = (await screen.findByRole("textbox", {
+    name: "Edit demo.ts",
+  })) as HTMLTextAreaElement;
+  assert.equal(restored.value, "const updated = 99;\n");
+  assert.equal(container.querySelector('[aria-label="Preview demo.ts"]'), null);
 });

@@ -95,7 +95,7 @@ test("voice errors hide Electron wrappers and provide actionable setup copy", ()
         "Error invoking remote method 'voice:streamStart': Error: Set up Google Gemini in Settings → Providers to use voice input.",
       ),
     ),
-    "Gemini needs an API key. Add it in Settings → Providers, then try again.",
+    "Gemini needs an API key. Add it in Settings → Models & Providers → Providers, then try again.",
   );
   assert.equal(
     voiceErrorMessage(
@@ -103,7 +103,7 @@ test("voice errors hide Electron wrappers and provide actionable setup copy", ()
         "Error invoking remote method 'voice:transcribe': Error: Set up OpenAI in Settings → Providers to use voice input.",
       ),
     ),
-    "OpenAI needs an API key for voice input. Add it in Settings → Providers, then try again.",
+    "OpenAI needs an API key for voice input. Add it in Settings → Models & Providers → Providers, then try again.",
   );
   assert.equal(
     voiceErrorMessage(new Error("Gemini Live transcription timed out while finalizing.")),
@@ -122,7 +122,7 @@ test("an on-device worker that crashed twice asks for a retry, not a model downl
   assert.match(
     voiceErrorMessage(
       new Error(
-        "The selected voice model isn't downloaded. Download it in Settings → Voice & Speech.",
+        "The selected voice model isn't downloaded. Download it in Settings → Voice & Speech → Voice.",
       ),
     ),
     /Download/u,
@@ -137,7 +137,7 @@ test("committed live text survives an empty or failed final handshake", () => {
 test("an on-device engine that can't start advises a restart, not a model download", () => {
   const message = voiceErrorMessage(
     new Error(
-      "Error invoking remote method 'voice:transcribeLocal': Error: On-device voice couldn't start. Restart Aiden, or choose a cloud provider in Settings → Voice & Speech.",
+      "Error invoking remote method 'voice:transcribeLocal': Error: On-device voice couldn't start. Restart Aiden, or choose a cloud provider in Settings → Voice & Speech → Voice.",
     ),
   );
   assert.match(message, /couldn.t start/u);

@@ -45,7 +45,7 @@ export function isUserVisibleChat(chat): boolean; // chatSurface(chat) === "regu
 Created lazily under `<userData>/studio-assets/` only when `studioAssetsEnabled()`:
 
 ```
-assets-v1.sqlite               node:sqlite, WAL, synchronous=FULL, user_version=1, mode 0600
+assets-v1.sqlite               node:sqlite, WAL, synchronous=NORMAL, user_version=1, mode 0600
 blobs/<id[0..2]>/<id>          immutable sha256 bytes, writeFileAtomic({ exclusive: true, mode: 0o600 })
 thumbs/<id>-<edge>.png         regenerable cache, writeFileAtomic({ fsync: false })
 ```

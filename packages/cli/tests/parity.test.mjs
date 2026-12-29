@@ -28,6 +28,7 @@ import { createServer as createNetServer, createConnection } from "node:net";
 import { once } from "node:events";
 import { createRequire, syncBuiltinESMExports } from "node:module";
 import { request as httpsRequest } from "node:https";
+import { DatabaseSync } from "node:sqlite";
 import * as api from "../dist/parity-test-api.js";
 
 const pkg = resolve(dirname(fileURLToPath(import.meta.url)), "..");
@@ -1741,8 +1742,12 @@ test("daemon chat generation persists context and denies revoked workspace autho
     JSON.stringify(events),
   );
   assert.equal(requests.length, 2);
-  assert.ok(requests[0].tools.some((tool) => tool.function.name === "todo"));
-  assert.ok(requests[0].tools.some((tool) => tool.function.name === "recall_memory"));
+  const loadTools = requests[0].tools.find((tool) => tool.function.name === "load_tools");
+  assert.ok(loadTools, "daemon chats declare load_tools for on-demand extensions");
+  assert.match(loadTools.function.description, /\btodo\b/u);
+  assert.match(loadTools.function.description, /\brecall_memory\b/u);
+  assert.ok(!requests[0].tools.some((tool) => tool.function.name === "todo"));
+  assert.ok(!requests[0].tools.some((tool) => tool.function.name === "recall_memory"));
   assert.ok(JSON.stringify(requests[1].messages).includes("apricot"));
   assert.equal((await daemon.chatStore.get("daemon-test")).messages.length, 4);
   await api.workspaceCommand(dir, ["access", workspace.id, "none"]);
@@ -8984,7 +8989,7 @@ test("daemon chats keep hook-blocked prompts from the model, carry PreToolUse co
         ],
         PostToolUse: [
           {
-            matcher: "LS",
+            matcher: "Bash",
             hooks: [{ type: "command", command: `printf '%s' '${stopAfterList}'` }],
           },
         ],
@@ -8994,7 +8999,7 @@ test("daemon chats keep hook-blocked prompts from the model, carry PreToolUse co
   const replies = [
     { tool: { id: "read-notes", name: "read_file", arguments: { path: "notes.txt" } } },
     { text: "Read them." },
-    { tool: { id: "list-folder", name: "list_dir", arguments: { path: "." } } },
+    { tool: { id: "list-folder", name: "run_command", arguments: { command: "ls" } } },
     { text: "Forked reply." },
   ];
   const server = createServer(async (request, response) => {
@@ -9363,11 +9368,18 @@ test("workspace daemon and scheduled file tools refuse outside paths and credent
           "note-alias.txt",
           ".gitignore",
         ].map((path) => ({ name: "read_file", arguments: { path } })),
-        { name: "list_dir", arguments: { path: ".github" } },
-        { name: "list_dir", arguments: { path: "." } },
-        { name: "grep", arguments: { pattern: "Visible|SECRET-536" } },
-        { name: "glob", arguments: { pattern: "id_rsa" } },
-        { name: "glob", arguments: { pattern: "**/*" } },
+        ...(lane === "daemon"
+          ? [
+              { name: "read_file", arguments: { path: ".github" } },
+              { name: "read_file", arguments: { path: "." } },
+            ]
+          : [
+              { name: "list_dir", arguments: { path: ".github" } },
+              { name: "list_dir", arguments: { path: "." } },
+              { name: "grep", arguments: { pattern: "Visible|SECRET-536" } },
+              { name: "glob", arguments: { pattern: "id_rsa" } },
+              { name: "glob", arguments: { pattern: "**/*" } },
+            ]),
       );
       if (lane !== "scheduled-read-only")
         calls.push(
@@ -9518,10 +9530,12 @@ test("workspace daemon and scheduled file tools refuse outside paths and credent
       assert.match(JSON.stringify(toolReplies[13]), /workflow\.yml/u);
       assert.match(JSON.stringify(toolReplies[14]), /note\.txt/u);
       assert.doesNotMatch(JSON.stringify(toolReplies[14]), /id_rsa(?!\.pub)|\.ssh/u);
-      assert.match(JSON.stringify(toolReplies[15]), /Visible workspace note/u);
-      assert.match(JSON.stringify(toolReplies[16]), /no matches/u);
-      assert.match(JSON.stringify(toolReplies[17]), /note\.txt/u);
-      assert.doesNotMatch(JSON.stringify(toolReplies[17]), /id_rsa(?!\.pub)|\.ssh/u);
+      if (lane !== "daemon") {
+        assert.match(JSON.stringify(toolReplies[15]), /Visible workspace note/u);
+        assert.match(JSON.stringify(toolReplies[16]), /no matches/u);
+        assert.match(JSON.stringify(toolReplies[17]), /note\.txt/u);
+        assert.doesNotMatch(JSON.stringify(toolReplies[17]), /id_rsa(?!\.pub)|\.ssh/u);
+      }
       assert.doesNotMatch(
         JSON.stringify(requests),
         /OUTSIDE-SECRET-536|ENV-SECRET-536|CREDENTIAL-SECRET-536/u,
@@ -10518,4 +10532,132 @@ test("expandTildePath matches Pi's Windows shell path and tilde rules without de
   }
   assert.equal(api.expandTildePath("/c/Users/x", "linux"), "/c/Users/x");
   assert.equal(api.expandTildePath("~\\x", "linux"), "~\\x");
+});
+
+test("CLI schedule notifications uses the indexed v2 run ledger and preserves ordering, filtering, and error codes", async (t) => {
+  const dir = temporary(t);
+  const taskFileA = join(dir, "task-a.json");
+  const taskFileB = join(dir, "task-b.json");
+  writeFileSync(
+    taskFileA,
+    JSON.stringify({
+      name: "Morning report",
+      mode: "llm",
+      cron: "0 9 * * *",
+      timezone: "UTC",
+      prompt: "Report",
+      permission: "read-only",
+      enabled: false,
+      notify: true,
+    }),
+  );
+  writeFileSync(
+    taskFileB,
+    JSON.stringify({
+      name: "Nightly check",
+      mode: "llm",
+      cron: "0 23 * * *",
+      timezone: "UTC",
+      prompt: "Check",
+      permission: "read-only",
+      enabled: false,
+      notify: false,
+    }),
+  );
+
+  const taskA = await api.scheduleCommand(dir, ["save", taskFileA]);
+  const taskB = await api.scheduleCommand(dir, ["save", taskFileB]);
+
+  // First call initializes the v2 SQLite ledger and returns empty notifications.
+  const initial = await api.scheduleCommand(dir, ["notifications"]);
+  assert.deepEqual(initial.notifications, []);
+  assert.equal(typeof initial.now, "number");
+
+  const dbPath = join(dir, "schedule-runs-v1.sqlite");
+  const db = new DatabaseSync(dbPath);
+  try {
+    const version = db.prepare("PRAGMA user_version").get();
+    assert.equal(version.user_version, 2);
+
+    const insert = db.prepare(
+      `INSERT INTO schedule_runs
+        (task_id, run_id, started_at, finished_at, result, chat_id, payload_bytes, payload)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+    );
+    const seedRun = (run) => {
+      const payload = JSON.stringify(run);
+      insert.run(
+        run.taskId,
+        run.id,
+        run.startedAt,
+        run.finishedAt,
+        run.result,
+        null,
+        Buffer.byteLength(payload, "utf8"),
+        payload,
+      );
+    };
+
+    // Seed silent run (excluded), error run, blocked run, and 105 success runs to test oldest-100 cap.
+    seedRun({
+      id: "run-silent",
+      taskId: taskA.id,
+      startedAt: 1_000,
+      finishedAt: 1_050,
+      result: "silent",
+      output: "quiet",
+    });
+    seedRun({
+      id: "run-err",
+      taskId: taskA.id,
+      startedAt: 2_000,
+      finishedAt: 2_050,
+      result: "error",
+      output: "",
+      error: "network failed",
+    });
+    seedRun({
+      id: "run-blocked",
+      taskId: taskB.id,
+      startedAt: 2_100,
+      finishedAt: 2_150,
+      result: "blocked",
+      output: "",
+      error: "policy denied",
+    });
+    for (let i = 1; i <= 105; i += 1) {
+      seedRun({
+        id: `run-ok-${String(i).padStart(3, "0")}`,
+        taskId: i % 2 === 0 ? taskB.id : taskA.id,
+        startedAt: 3_000 + i * 10,
+        finishedAt: 3_000 + i * 10 + 5,
+        result: "success",
+        output: `ok-${i}`,
+      });
+    }
+  } finally {
+    db.close();
+  }
+
+  const feed = await api.scheduleCommand(dir, ["notifications", "2050"]);
+  assert.equal(feed.notifications.length, 100);
+  // Oldest 100 runs at/after 2050: run-err (2050), run-blocked (2150), run-ok-001..run-ok-098,
+  // returned newest-first so run-ok-098 is first and run-err is last.
+  assert.equal(feed.notifications[0].id, "run-ok-098");
+  assert.equal(feed.notifications[0].status, "succeeded");
+  assert.equal(feed.notifications[98].id, "run-blocked");
+  assert.equal(feed.notifications[98].status, "failed");
+  assert.equal(feed.notifications[98].errorCode, "blocked");
+  assert.equal(feed.notifications[98].notify, false);
+  assert.equal(feed.notifications[99].id, "run-err");
+  assert.equal(feed.notifications[99].status, "failed");
+  assert.equal(feed.notifications[99].errorCode, "execution_failed");
+  assert.equal(feed.notifications[99].summary, "network failed");
+  assert.equal(feed.notifications[99].notify, true);
+  assert.ok(feed.notifications.every((item) => item.id !== "run-silent"));
+
+  await assert.rejects(
+    api.scheduleCommand(dir, ["notifications", "not-a-timestamp"]),
+    /epoch-milliseconds cursor/u,
+  );
 });

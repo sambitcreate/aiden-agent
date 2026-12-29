@@ -5,6 +5,7 @@ import {
   isSafeSubagentIdentifier,
   isSubagentAcceptanceStatus,
   markTrustedSubagentRunSnapshotList,
+  MAX_SUBAGENT_TASK_PREVIEW_CHARS,
   parseSubagentRunSnapshotV2,
   sameSubagentRunSnapshotIdentity,
   SUBAGENT_V2_ACTIVE_STATES,
@@ -15,9 +16,8 @@ import {
   type SubagentRunSnapshotV2,
 } from "../../../renderer/shared/subagent-runs.js";
 import {
-  createSubagentAuthorityV2,
+  parseSubagentAuthorityV2,
   subagentAuthorityDigestV2,
-  type CreateSubagentAuthorityV2Input,
   type SubagentAuthorityV2,
 } from "./authority-v2.js";
 import {
@@ -107,7 +107,6 @@ function projectWorkflowResumability(
 const STORE_VERSION = 2 as const;
 const MIGRATION_ADAPTER_VERSION = 1 as const;
 const MAX_NATIVE_GENERATION_CONFLICT_RETRIES = 1;
-const THINKING_LEVELS = new Set(["off", "minimal", "low", "medium", "high", "xhigh", "max"]);
 const STRICT_UTF8 = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
 
 export interface NativeSubagentPrivateRunManifestV2 {
@@ -209,57 +208,6 @@ function parseMigration(value: unknown): SubagentRunMigrationV2 | undefined {
   };
 }
 
-function boundedPrivateString(value: unknown): value is string {
-  return (
-    typeof value === "string" && value.length > 0 && value.length <= 256 && !value.includes("\0")
-  );
-}
-
-function parseAuthority(value: unknown): SubagentAuthorityV2 | undefined {
-  if (
-    !isRecord(value) ||
-    !hasExactKeys(
-      value,
-      [
-        "version",
-        "grantId",
-        "treeRootId",
-        "runId",
-        "depth",
-        "authorityRevision",
-        "generationId",
-        "chatId",
-        "workspaceId",
-        "workspaceRevision",
-        "ownerDocumentId",
-        "providerFingerprint",
-        "modelFingerprint",
-        "contextRevision",
-        "execution",
-        "context",
-        "thinkingLevel",
-        "capabilities",
-        "budgets",
-        "expiresAt",
-      ],
-      ["parentRunId"],
-    ) ||
-    !THINKING_LEVELS.has(value.thinkingLevel as string) ||
-    !boundedPrivateString(value.workspaceRevision) ||
-    !boundedPrivateString(value.ownerDocumentId) ||
-    !boundedPrivateString(value.providerFingerprint) ||
-    !boundedPrivateString(value.modelFingerprint) ||
-    !boundedPrivateString(value.contextRevision)
-  ) {
-    return undefined;
-  }
-  try {
-    return createSubagentAuthorityV2(value as unknown as CreateSubagentAuthorityV2Input);
-  } catch {
-    return undefined;
-  }
-}
-
 function parseImportedManifest(
   value: Record<string, unknown>,
 ): ImportedSubagentPrivateRunManifestV2 | undefined {
@@ -283,7 +231,7 @@ function parseImportedManifest(
     ) ||
     typeof value.task !== "string" ||
     value.task.length === 0 ||
-    value.task.length > 240 ||
+    value.task.length > MAX_SUBAGENT_TASK_PREVIEW_CHARS ||
     value.task.includes("\0")
   ) {
     return undefined;
@@ -336,7 +284,7 @@ function parseNativeManifest(
     ) ||
     typeof value.task !== "string" ||
     value.task.length === 0 ||
-    value.task.length > 240 ||
+    value.task.length > MAX_SUBAGENT_TASK_PREVIEW_CHARS ||
     value.task.includes("\0") ||
     (value.outputSchemaDigest !== undefined &&
       !isSubagentOutputSchemaDigest(value.outputSchemaDigest)) ||
@@ -355,7 +303,7 @@ function parseNativeManifest(
   ) {
     return undefined;
   }
-  const authority = parseAuthority(value.authority);
+  const authority = parseSubagentAuthorityV2(value.authority);
   if (!authority) return undefined;
   return {
     version: STORE_VERSION,

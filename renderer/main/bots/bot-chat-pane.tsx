@@ -9,7 +9,7 @@ import {
 } from "./bot-resume-journal";
 import { AccessRequestCard } from "../../components/bots/access-request-card";
 import { useBotAccessRequestActions } from "./use-bot-access-request-actions";
-// A Bot's one conversation, rendered from the durable projection (`useBotLive`).
+// A Bot's one conversation, rendered from the durable projection (`useBotLiveCommitted`).
 // Sends go through `bots:send` with a fresh request UUID per message, so a retried
 // send never doubles. Stop, Resume and Dismiss map to their runtime actions.
 
@@ -43,7 +43,7 @@ import { useApprovalStatusLine } from "../../lib/use-approval-status-line";
 import { SafeMessageBubble } from "../../components/message-bubble";
 import { MessageAttachmentPreviewProvider } from "../../components/message-attachments";
 import { insertTextIntoTextarea } from "../../lib/composer-type-focus";
-import { composerHistoryFromBotEntries } from "../../lib/composer-history";
+import { composerHistoryFromBotEntries } from "../../lib/bot-composer-history";
 import { returnFocus } from "../../lib/focus-return";
 import {
   AlertDialog,
@@ -96,7 +96,12 @@ import { BotDeleteDialog } from "./bot-delete-dialog";
 import { BotNeedsModel } from "./bot-needs-model";
 import { BotPausedCard, botPausedText } from "./bot-paused-card";
 import { useAppearancePreference } from "../../lib/use-appearance-preference";
-import { BotStatusAnnouncer, BotStatusLine, botStatusSpeech } from "./bot-status-line";
+import {
+  BotActiveRoutinesLine,
+  BotStatusAnnouncer,
+  BotStatusLine,
+  botStatusSpeech,
+} from "./bot-status-line";
 import { BotMessageActions, botReplyQuote } from "./bot-message-actions";
 import {
   BotApprovalCard,
@@ -106,7 +111,7 @@ import {
   useBotApprovals,
 } from "./bot-approvals";
 import { BOT_INTERRUPTED_TEXT, BotQueuedBubble, TranscriptEntries } from "./bot-transcript-entries";
-import { McpAppsTranscriptProvider } from "../../components/mcp-app-frame";
+import { McpAppsTranscriptProvider } from "../../components/mcp-app-slot";
 import { mcpAppBotChatId } from "../../shared/mcp-apps";
 import { BotBubbleCard, useBotChatHome } from "./bot-bubble-card";
 import { useBotMenuActions } from "./bot-menu";
@@ -957,6 +962,29 @@ export function BotChatPane({ botId }: { botId: string }) {
   const handleRunRoutine = React.useCallback(
     (routineId: string) => latestActionsRef.current!.runRoutine(routineId),
     [],
+  );
+  const handleOpenRoutine = React.useCallback(() => panel.show("routines"), [panel]);
+  const activeRoutines = live.snapshot?.activeRoutines ?? [];
+  const [stoppingRoutineIds, setStoppingRoutineIds] = React.useState<ReadonlySet<string>>(
+    () => new Set(),
+  );
+  const handleStopRoutine = React.useCallback(
+    (routineId: string) => {
+      setStoppingRoutineIds((prev) => new Set(prev).add(routineId));
+      void botsApi.routines
+        .stop(botId, routineId)
+        .catch((error: unknown) => {
+          toast.error(userFacingErrorMessage(error, "Aiden couldn’t stop that routine."));
+        })
+        .finally(() => {
+          setStoppingRoutineIds((prev) => {
+            const next = new Set(prev);
+            next.delete(routineId);
+            return next;
+          });
+        });
+    },
+    [botId],
   );
   const handleWakeUpPending = React.useCallback(
     (wakeUpId: string): boolean | undefined => {
@@ -1940,6 +1968,7 @@ export function BotChatPane({ botId }: { botId: string }) {
             onOpenMemory={handleOpenMemory}
             onViewExchange={handleViewExchange}
             onRunRoutine={handleRunRoutine}
+            onOpenRoutine={handleOpenRoutine}
             wakeUpPending={handleWakeUpPending}
             onCancelWakeUp={handleCancelWakeUp}
             onRespondToProposal={handleRespondToProposal}
@@ -1972,6 +2001,13 @@ export function BotChatPane({ botId }: { botId: string }) {
           wording={chatActivity.wording}
           liveProgressBotId={current.id}
           onLayoutChange={setStatusLayout}
+        />
+      ) : null}
+      {activeRoutines.length > 0 ? (
+        <BotActiveRoutinesLine
+          activeRoutines={activeRoutines}
+          stoppingIds={stoppingRoutineIds}
+          onStopRoutine={handleStopRoutine}
         />
       ) : null}
       {/* The one status slot (§4.7): only the most important status card shows. */}

@@ -35,6 +35,7 @@ import {
 import type { BotWatchCheck } from "./bot-routine-events/watch-sources.js";
 import { scheduledMcpServerBinding } from "./schedule-mcp-binding.js";
 import type { McpServer } from "./types.js";
+import { settingsPathLabel } from "../../renderer/shared/settings-section.js";
 
 /** A task's exact source: the binding Find sources made, and the connector's configuration then. */
 export interface TaskConnectorSource {
@@ -91,8 +92,7 @@ export function taskConnectorAuthority(
     return {
       ok: false,
       pause: true,
-      error:
-        "This task's connected app was removed or turned off. Turn it back on in Settings → Connectors, then find its source again.",
+      error: `This task's connected app was removed or turned off. Turn it back on in ${settingsPathLabel("mcp")}, then find its source again.`,
     };
   }
   if (scheduledMcpServerBinding(server).fingerprint !== source.serverFingerprint) {
@@ -232,7 +232,7 @@ export function createTaskConnectorTriggers(ports: TaskConnectorPorts) {
         const message =
           error instanceof BotConnectorWatchError
             ? error.message
-            : "The connected app couldn't be read. Check it in Settings → Connectors.";
+            : `The connected app couldn't be read. Check it in ${settingsPathLabel("mcp")}.`;
         return {
           ok: false,
           error: boundedConnectorText(message, BOT_CONNECTOR_WATCH_LIMITS.errorChars),

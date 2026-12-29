@@ -74,3 +74,48 @@ export function bindTrustedIpcGroup<TEndpoints extends IpcEndpointMap, TEvent = 
     });
   }
 }
+
+/**
+ * Collects handlers registered via a dependency-injected `handle(channel, listener)`
+ * registrar and adapts them into an exhaustive `GroupHandlers` map for
+ * `bindTrustedIpcGroup`. Throws at registration time if any declared channel is
+ * missing, duplicated, or outside `group.channels`.
+ */
+export function collectHandlersForGroup<TEndpoints extends IpcEndpointMap, TEvent = unknown>(
+  group: DefinedIpcGroup<TEndpoints>,
+  register: (
+    handle: (channel: string, handler: (event: TEvent, ...args: unknown[]) => unknown) => void,
+  ) => void,
+): GroupHandlers<TEndpoints, TEvent> {
+  const collected = new Map<string, (event: TEvent, ...args: unknown[]) => unknown>();
+  const declared = new Set<string>(group.channels);
+
+  register((channel, handler) => {
+    if (!declared.has(channel)) {
+      throw new Error(
+        `IPC group "${group.name}" received unexpected channel "${channel}" outside its declared descriptor.`,
+      );
+    }
+    if (collected.has(channel)) {
+      throw new Error(`IPC group "${group.name}" registered channel "${channel}" more than once.`);
+    }
+    collected.set(channel, handler);
+  });
+
+  const missing = group.channels.filter((channel) => !collected.has(channel));
+  if (missing.length > 0) {
+    throw new Error(
+      `IPC group "${group.name}" is missing handlers for declared channels: ${missing.join(", ")}`,
+    );
+  }
+
+  const handlers: Record<string, unknown> = {};
+  for (const channel of group.channels) {
+    const handler = collected.get(channel)!;
+    handlers[channel] = {
+      decode: (...raw: unknown[]) => raw,
+      handle: (event: TEvent, ...args: unknown[]) => handler(event, ...args),
+    };
+  }
+  return handlers as GroupHandlers<TEndpoints, TEvent>;
+}

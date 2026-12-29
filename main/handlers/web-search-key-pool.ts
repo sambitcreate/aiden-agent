@@ -22,6 +22,9 @@ import {
   type WebSearchProviderId,
 } from "../services/web-search-provider-registry-core.js";
 import type { WebKeyPoolId } from "../../renderer/shared/web-search-key-pool.js";
+import type { GroupHandlers } from "./define-ipc-group.js";
+import type { WebSearchKeyPoolEndpoints } from "./core-lazy-groups.js";
+import { singleArg, tripleArgs, tupleArgs } from "../trusted-ipc-core.js";
 
 export const WEB_SEARCH_KEY_POOL_CHANNELS = Object.freeze([
   "webSearch:keyPool:get",
@@ -50,9 +53,9 @@ export interface WebSearchKeyPoolHandlerDependencies<Event> {
 
 const INACTIVE = "The renderer document is no longer active.";
 
-export function registerWebSearchKeyPoolHandlers<Event>(
-  dependencies: WebSearchKeyPoolHandlerDependencies<Event>,
-): void {
+export function createWebSearchKeyPoolHandlers<Event>(
+  dependencies: Omit<WebSearchKeyPoolHandlerDependencies<Event>, "handle">,
+): GroupHandlers<WebSearchKeyPoolEndpoints, Event> {
   const { credentials, tracker } = dependencies;
 
   const resolve = async (event: Event, providerId: unknown) => {
@@ -84,52 +87,107 @@ export function registerWebSearchKeyPoolHandlers<Event>(
     return webSearchKeyPoolRendererState(providerId, document, tracker);
   };
 
-  const mutation = (
-    channel: (typeof WEB_SEARCH_KEY_POOL_CHANNELS)[number],
-    run: (
-      context: Awaited<ReturnType<typeof resolve>>,
-      ...args: unknown[]
-    ) => Promise<WebSearchKeyPoolDocument>,
+  const runMutation = async (
+    event: Event,
+    providerId: unknown,
+    run: (context: Awaited<ReturnType<typeof resolve>>) => Promise<WebSearchKeyPoolDocument>,
   ) => {
-    dependencies.handle(channel, async (event: Event, ...args: unknown[]) => {
-      const [providerId, ...rest] = args;
-      const context = await resolve(event, providerId);
-      dependencies.assertMutationAllowed(context.providerId);
-      const document = await run(context, ...rest);
-      return project(context.providerId, document, context.owner);
-    });
+    const context = await resolve(event, providerId);
+    dependencies.assertMutationAllowed(context.providerId);
+    const document = await run(context);
+    return project(context.providerId, document, context.owner);
   };
 
-  dependencies.handle("webSearch:keyPool:get", async (event: Event, ...args: unknown[]) => {
-    const context = await resolve(event, args[0]);
-    return project(
-      context.providerId,
-      await credentials.listPool(context.reference),
-      context.owner,
-    );
-  });
+  return {
+    "webSearch:keyPool:get": {
+      decode: singleArg((providerId) => providerId),
+      handle: async (event, providerId) => {
+        const context = await resolve(event, providerId);
+        return project(
+          context.providerId,
+          await credentials.listPool(context.reference),
+          context.owner,
+        );
+      },
+    },
+    "webSearch:keyPool:add": {
+      decode: tripleArgs(
+        (providerId) => providerId,
+        (secret) => secret,
+        (label) => label,
+      ),
+      handle: (event, providerId, secret, label) =>
+        runMutation(event, providerId, (context) =>
+          credentials.addPoolKey(context.reference, secret, label, context.isCurrent),
+        ),
+    },
+    "webSearch:keyPool:remove": {
+      decode: tupleArgs(
+        (providerId) => providerId,
+        (entryId) => entryId,
+      ),
+      handle: (event, providerId, entryId) =>
+        runMutation(event, providerId, async (context) => {
+          const document = await credentials.removePoolKey(
+            context.reference,
+            entryId,
+            context.isCurrent,
+          );
+          if (isWebSearchKeyPoolEntryId(entryId)) tracker.clear(context.providerId, entryId);
+          return document;
+        }),
+    },
+    "webSearch:keyPool:reorder": {
+      decode: tupleArgs(
+        (providerId) => providerId,
+        (orderedIds) => orderedIds,
+      ),
+      handle: (event, providerId, orderedIds) =>
+        runMutation(event, providerId, (context) =>
+          credentials.reorderPool(context.reference, orderedIds, context.isCurrent),
+        ),
+    },
+    "webSearch:keyPool:setStrategy": {
+      decode: tupleArgs(
+        (providerId) => providerId,
+        (strategy) => strategy,
+      ),
+      handle: (event, providerId, strategy) =>
+        runMutation(event, providerId, (context) =>
+          credentials.setPoolStrategy(context.reference, strategy, context.isCurrent),
+        ),
+    },
+    "webSearch:keyPool:resetCooldown": {
+      decode: tupleArgs(
+        (providerId) => providerId,
+        (entryId) => entryId,
+      ),
+      handle: (event, providerId, entryId) =>
+        runMutation(event, providerId, async (context) => {
+          if (!isWebSearchKeyPoolEntryId(entryId)) throw new Error("Invalid Web Search key entry.");
+          tracker.clear(context.providerId, entryId);
+          return credentials.listPool(context.reference);
+        }),
+    },
+  };
+}
 
-  mutation("webSearch:keyPool:add", (context, secret, label) =>
-    credentials.addPoolKey(context.reference, secret, label, context.isCurrent),
-  );
-
-  mutation("webSearch:keyPool:remove", async (context, entryId) => {
-    const document = await credentials.removePoolKey(context.reference, entryId, context.isCurrent);
-    if (isWebSearchKeyPoolEntryId(entryId)) tracker.clear(context.providerId, entryId);
-    return document;
-  });
-
-  mutation("webSearch:keyPool:reorder", (context, orderedIds) =>
-    credentials.reorderPool(context.reference, orderedIds, context.isCurrent),
-  );
-
-  mutation("webSearch:keyPool:setStrategy", (context, strategy) =>
-    credentials.setPoolStrategy(context.reference, strategy, context.isCurrent),
-  );
-
-  mutation("webSearch:keyPool:resetCooldown", async (context, entryId) => {
-    if (!isWebSearchKeyPoolEntryId(entryId)) throw new Error("Invalid Web Search key entry.");
-    tracker.clear(context.providerId, entryId);
-    return credentials.listPool(context.reference);
-  });
+export function registerWebSearchKeyPoolHandlers<Event>(
+  dependencies: WebSearchKeyPoolHandlerDependencies<Event>,
+): void {
+  const handlers = createWebSearchKeyPoolHandlers(dependencies);
+  for (const [channel, def] of Object.entries(handlers) as Array<
+    [
+      keyof WebSearchKeyPoolEndpoints,
+      {
+        decode: (...raw: unknown[]) => readonly unknown[];
+        handle: (event: Event, ...args: never[]) => unknown;
+      },
+    ]
+  >) {
+    dependencies.handle(channel, (event, ...raw) => {
+      const decoded = def.decode(...raw);
+      return (def.handle as (event: Event, ...args: unknown[]) => unknown)(event, ...decoded);
+    });
+  }
 }

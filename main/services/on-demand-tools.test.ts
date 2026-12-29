@@ -12,12 +12,15 @@ import {
   LOAD_TOOLS_TOOL_NAME,
   MAX_ON_DEMAND_ROUTING_CHARACTERS,
   ON_DEMAND_DECLARED_ENTRY,
+  ON_DEMAND_TOOL_NAMES,
   createOnDemandTools,
   declareOnDemandSummary,
+  hasOnDemandLoadNotes,
   onDemandDeclaredNames,
   onDemandDeclaredOfBranch,
   onDemandToolSummary,
 } from "./on-demand-tools.js";
+import { createTodoExtensionRuntime } from "./rpiv-todo/extension.js";
 import { createRenderUiTool } from "./aiden-ui-tool.js";
 import { createDesignModeTool } from "./design-canvas/design-mode-tool.js";
 import { createDesignCanvasTools } from "./design-canvas/canvas-tools.js";
@@ -623,5 +626,27 @@ test("a load answer leaves out the guide parts the chat has already read, and it
   assert.match(
     await answer(["render_ui"]),
     /do not call visualize_guide[\s\S]*Aiden UI catalog \(render_ui\)/u,
+  );
+});
+
+test("todo, web_search, and memory tools are on-demand and todo delivers its guidance on load", async () => {
+  for (const name of ["todo", "web_search", "recall_memory", "remember_fact", "forget_fact"]) {
+    assert.ok(ON_DEMAND_TOOL_NAMES.has(name), `${name} is deferred on demand`);
+  }
+  const todoRuntime = createTodoExtensionRuntime({ tasks: [], nextId: 1 });
+  const todoTool = todoRuntime.extension.tools![0]!;
+  assert.equal(hasOnDemandLoadNotes(todoTool), true);
+  const loading = createOnDemandTools([fixtureTool("read_file", "Read."), todoTool])!;
+  assert.deepEqual(
+    loading.initialTools([]).map((tool) => tool.name),
+    ["read_file", LOAD_TOOLS_TOOL_NAME],
+  );
+  const answer = await loading.loader.execute("load-todo", { names: ["todo"] });
+  const text = answer.content.map((part) => (part.type === "text" ? part.text : "")).join("");
+  assert.match(text, /^Loaded todo\. Call it from your next step\./u);
+  assert.match(text, /at least three distinct, verifiable checkpoints/u);
+  assert.ok(
+    loading.loader.description.length <= 160,
+    `expected compact load_tools description, got ${loading.loader.description.length} chars`,
   );
 });

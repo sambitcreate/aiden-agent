@@ -789,13 +789,13 @@ test("a tool request too large for the phone is refused without a prompt", async
 test("a tool in a full-access workspace needs no prompt and one in a disabled workspace never runs", async (t) => {
   const f = await fixture(t, { access: "full" });
   writeFileSync(join(f.dir, "visible.txt"), "x");
-  f.steps.push(callTool("list_dir", { path: "." }), reply("Finished"));
+  f.steps.push(callTool("read_file", { path: "." }), reply("Finished"));
   const open = await beginTurn(f, "full-access");
   await f.daemon.llmClient.waitForChatIdle("full-access");
   assert.equal(open.owner.of("chat:approval").length, 0);
   assert.match(toolResultSeen(f.requests[1]), /visible\.txt/u);
   await api.workspaceCommand(f.dir, ["access", f.workspace.id, "none"]);
-  f.steps.push(callTool("list_dir", { path: "." }), reply("Finished"));
+  f.steps.push(callTool("read_file", { path: "." }), reply("Finished"));
   const closed = await beginTurn(f, "no-access");
   await f.daemon.llmClient.waitForChatIdle("no-access");
   assert.equal(closed.owner.of("chat:approval").length, 0);
@@ -826,6 +826,214 @@ test("a native visual on a served chat is saved on the reply and reaches the pho
     projected.visuals[0].fallbackText,
     /^By month \(bar chart, 1 points\)\nmonth: Jan · revenue: 1,200$/u,
   );
+});
+
+test("daemon chats send a lean Turn-1 prompt, defer optional tools behind load_tools, and allow 12 concurrent reads", async (t) => {
+  const f = await fixture(t, { access: "full" });
+  for (let index = 0; index < 12; index += 1) {
+    writeFileSync(join(f.dir, `item-${index}.txt`), `payload-${index}`);
+  }
+  f.steps.push(
+    callTool("load_tools", { names: ["todo", "advisor"] }),
+    (response) => {
+      const toolCalls = Array.from({ length: 12 }, (_, index) => ({
+        index,
+        id: `read-${index}`,
+        type: "function",
+        function: {
+          name: "read_file",
+          arguments: JSON.stringify({ path: `item-${index}.txt` }),
+        },
+      }));
+      response.write(
+        `data: ${JSON.stringify({ id: "t", object: "chat.completion.chunk", choices: [{ index: 0, delta: { role: "assistant", tool_calls: toolCalls }, finish_reason: null }] })}\n\n`,
+      );
+      response.write(
+        `data: ${JSON.stringify({ id: "t", object: "chat.completion.chunk", choices: [{ index: 0, delta: {}, finish_reason: "tool_calls" }] })}\n\n`,
+      );
+      response.end("data: [DONE]\n\n");
+    },
+    reply("All 12 read."),
+  );
+  await beginTurn(f, "p0-lean");
+  await f.daemon.llmClient.waitForChatIdle("p0-lean");
+
+  assert.equal(f.requests.length, 3);
+  const sysPrompt =
+    f.requests[0].messages.find((message) => message.role === "system")?.content ?? "";
+  assert.doesNotMatch(sysPrompt, /<tools>\s*\(none\)/u, "broken <tools>(none) must be gone");
+  assert.doesNotMatch(sysPrompt, /<docs>/u, "dead Pi <docs> block must be absent");
+  assert.match(sysPrompt, /- read_file:/u);
+  assert.match(sysPrompt, /- run_command:/u);
+  assert.equal((sysPrompt.match(/<model>/gu) ?? []).length, 1, "strictly one <model> tag");
+  assert.match(sysPrompt, /<model>[\s\S]*test[\s\S]*<\/model>/u);
+  assert.ok(
+    sysPrompt.indexOf("</rules>") < sysPrompt.indexOf("<model>") &&
+      sysPrompt.indexOf("</model>") < sysPrompt.indexOf("<cwd>"),
+    "global static head precedes <model> and <cwd>",
+  );
+
+  const turn1Tools = f.requests[0].tools.map((tool) => tool.function.name);
+  assert.deepEqual(
+    turn1Tools,
+    ["read_file", "edit_file", "write_file", "run_command", "load_tools"],
+    "full-access daemon declares the lean 4-tool coding core plus load_tools",
+  );
+  for (const deferred of [
+    "todo",
+    "render_artifact",
+    "render_ui",
+    "web_search",
+    "recall_memory",
+    "remember_fact",
+    "forget_fact",
+    "advisor",
+    "list_dir",
+    "glob",
+    "grep",
+  ]) {
+    assert.ok(!turn1Tools.includes(deferred), `${deferred} must not be declared on Full Turn 1`);
+  }
+  const runCommandTurn1 = f.requests[0].tools.find((tool) => tool.function.name === "run_command");
+  assert.equal(
+    runCommandTurn1?.function?.parameters?.properties?.description,
+    undefined,
+    "full-access run_command omits description",
+  );
+
+  // Calling load_tools(["todo", "advisor"]) delivers guidance (incl. verbatim Advisor transfer notice) and declares both on Turn 2.
+  const turn2Tools = f.requests[1].tools.map((tool) => tool.function.name);
+  assert.ok(turn2Tools.includes("todo"), `expected todo declared on Turn 2: ${turn2Tools}`);
+  assert.ok(turn2Tools.includes("advisor"), `expected advisor declared on Turn 2: ${turn2Tools}`);
+  assert.match(toolResultSeen(f.requests[1]), /Loaded todo, advisor\./u);
+  assert.match(toolResultSeen(f.requests[1]), /todo tool/u);
+  assert.match(
+    toolResultSeen(f.requests[1]),
+    /Advisor sends bounded surviving conversation, completed tool evidence, a sanitized tool inventory, and supported images/u,
+  );
+
+  // All 12 parallel read_file calls succeeded without a busy rejection.
+  const readResults = f.requests[2].messages
+    .filter((message) => message.role === "tool")
+    .map((message) =>
+      typeof message.content === "string" ? message.content : JSON.stringify(message.content),
+    );
+  assert.ok(readResults.some((text) => text.includes("payload-11")));
+  assert.ok(!readResults.some((text) => text.includes("Filesystem operations are busy")));
+  // Lazy SQLite memory never creates memory-v1.sqlite on fresh turns that do not store facts.
+  assert.equal(existsSync(join(f.dir, "memory", "memory-v1.sqlite")), false);
+
+  // Ask mode keeps search tools (list_dir/glob/grep), run_command.description, and never asks approval for load_tools.
+  const ask = await fixture(t, { access: "ask" });
+  ask.steps.push(callTool("load_tools", { names: ["todo"] }), reply("Loaded."));
+  const { owner } = await beginTurn(ask, "p0-ask");
+  await ask.daemon.llmClient.waitForChatIdle("p0-ask");
+  assert.equal(owner.of("chat:approval").length, 0, "load_tools must not prompt for approval");
+  const askTools = ask.requests[0].tools.map((tool) => tool.function.name);
+  for (const searchTool of ["list_dir", "glob", "grep"]) {
+    assert.ok(askTools.includes(searchTool), `ask mode retains ${searchTool}`);
+  }
+  const runCommandAsk = ask.requests[0].tools.find((tool) => tool.function.name === "run_command");
+  assert.ok(
+    runCommandAsk?.function?.parameters?.properties?.description,
+    "ask-mode run_command retains description",
+  );
+});
+
+test("daemon run_command spills oversized output only in full access, caps per-turn spill files at 8, and cleans them up on turn exit", async (t) => {
+  const spillCmd = (tag) =>
+    `${JSON.stringify(process.execPath)} -e "for(let i=0;i<260;i++)console.log('${tag}-'+i+'-'+'x'.repeat(100))"`;
+
+  // 1. Full access: 9 oversized commands spill to temp files, the 9th evicts the 1st mid-turn,
+  //    and all remaining 8 are deleted once the turn finishes.
+  const full = await fixture(t, { access: "full" });
+  const spilledPaths = [];
+  let sawMidTurnActive = false;
+  let sawMidTurnEvicted = false;
+  let midTurnError;
+  const extractLastSpilledPath = (request) => {
+    const lastTool = request.messages.findLast((message) => message.role === "tool");
+    const text =
+      typeof lastTool?.content === "string"
+        ? lastTool.content
+        : JSON.stringify(lastTool?.content ?? "");
+    const match = /full output saved to ([^\s)]+aiden-cmd-output-[^\s)]+\.log)/u.exec(text);
+    return { text, filePath: match?.[1] };
+  };
+
+  full.steps.push(callTool("run_command", { command: spillCmd("s0") }));
+  for (let index = 1; index < 9; index += 1) {
+    full.steps.push((response) => {
+      try {
+        const { text, filePath } = extractLastSpilledPath(full.requests.at(-1));
+        assert.ok(filePath, `expected spilled path in tool result #${index}: ${text}`);
+        assert.match(text, /inspect with run_command.*not read_file/u);
+        if (index === 1) sawMidTurnActive = existsSync(filePath);
+        spilledPaths.push(filePath);
+      } catch (error) {
+        midTurnError ??= error;
+      }
+      callTool("run_command", { command: spillCmd(`s${index}`) })(response);
+    });
+  }
+  full.steps.push((response) => {
+    void (async () => {
+      try {
+        const { text, filePath } = extractLastSpilledPath(full.requests.at(-1));
+        assert.ok(filePath, `expected spilled path in tool result #9: ${text}`);
+        spilledPaths.push(filePath);
+        assert.equal(existsSync(filePath), true, "newest spill file exists while turn is active");
+        await until(
+          () => !existsSync(spilledPaths[0]),
+          "oldest spilled temp file evicted by 8-file per-turn cap",
+        );
+        sawMidTurnEvicted = true;
+      } catch (error) {
+        midTurnError ??= error;
+      } finally {
+        reply("Finished.")(response);
+      }
+    })();
+  });
+
+  await beginTurn(full, "spill-full");
+  await full.daemon.llmClient.waitForChatIdle("spill-full");
+  assert.equal(midTurnError, undefined, `mid-turn spill check failed: ${midTurnError}`);
+  assert.equal(spilledPaths.length, 9, "all 9 oversized commands spilled to temp files");
+  assert.equal(sawMidTurnActive, true, "spilled file existed during the active turn");
+  assert.equal(sawMidTurnEvicted, true, "9th spill evicted the 1st temp file mid-turn");
+  for (const filePath of spilledPaths) {
+    assert.equal(
+      existsSync(filePath),
+      false,
+      `spilled temp file must be cleaned up on turn exit: ${filePath}`,
+    );
+  }
+
+  // 2. Ask mode: approved oversized run_command truncates without spilling a temp file.
+  const ask = await fixture(t, { access: "ask" });
+  ask.steps.push(
+    callTool("run_command", {
+      command: spillCmd("ask"),
+      description: "Print oversized output",
+    }),
+    reply("Finished."),
+  );
+  const { owner } = await beginTurn(ask, "spill-ask");
+  const approval = await owner.next("chat:approval");
+  assert.equal(ask.daemon.llmClient.approve(approval.approvalId, "allow", owner.documentId), true);
+  await ask.daemon.llmClient.waitForChatIdle("spill-ask");
+  const askToolResult = toolResultSeen(ask.requests[1]);
+  assert.match(askToolResult, /Output truncated:/u);
+  assert.match(askToolResult, /no retained output available/u);
+  assert.doesNotMatch(askToolResult, /aiden-cmd-output-/u);
+  assert.doesNotMatch(askToolResult, /full output saved to/u);
+
+  // 3. Read-only CLI coding tools always retain search tools even if includeSearchTools: false is passed.
+  const readOnlyNames = api
+    .cliWorkspaceCodingTools(full.dir, true, { includeSearchTools: false })
+    .map((tool) => tool.name);
+  assert.deepEqual(readOnlyNames, ["read_file", "list_dir", "glob", "grep"]);
 });
 
 // Shutdown waits for whoever really holds the chat, not only for a live lease.
@@ -1508,7 +1716,7 @@ const askBeforeListing = {
         permissionDecisionReason: "Listing needs a look.",
       },
     }),
-    "LS",
+    "Read",
   ),
 };
 /** Holds back the first finish of a turn and lets the continued one end. */
@@ -1524,20 +1732,16 @@ test(
   async (t) => {
     const f = await fixture(t, { hooks: askBeforeListing });
     writeFileSync(join(f.dir, "visible.txt"), "x");
-    const denied = await awaitingApproval(f, "hook-deny");
+    const denied = await awaitingApproval(f, "hook-deny", { tool: "read_file" });
     assert.match(denied.approval.summary, /Listing needs a look\./u);
-    assert.match(
-      denied.approval.summary,
-      /List folder: \./u,
-      "the person still sees what would run",
-    );
+    assert.match(denied.approval.summary, /Read file: \./u, "the person still sees what would run");
     assert.equal(
       f.daemon.llmClient.approve(denied.approval.approvalId, "deny", denied.owner.documentId),
       true,
     );
     await f.daemon.llmClient.waitForChatIdle("hook-deny");
     assert.doesNotMatch(toolResultSeen(f.requests[1]), /visible\.txt/u);
-    const allowed = await awaitingApproval(f, "hook-allow");
+    const allowed = await awaitingApproval(f, "hook-allow", { tool: "read_file" });
     assert.equal(
       f.daemon.llmClient.approve(allowed.approval.approvalId, "allow", allowed.owner.documentId),
       true,
@@ -1563,11 +1767,14 @@ test(
               permissionDecisionReason: reason,
             },
           }),
-          "LS",
+          "Read",
         ),
       },
     });
-    const { approval } = await awaitingApproval(f, "hook-long", { args: { path } });
+    const { approval } = await awaitingApproval(f, "hook-long", {
+      tool: "read_file",
+      args: { path },
+    });
     const shownOnPhone = approval.summary.slice(0, 2_000); // Remote's limit on an approval summary.
     assert.ok(shownOnPhone.includes(path), "the whole request is shown");
     assert.match(shownOnPhone, /rrr/u, "and so is the start of the reason");
@@ -1583,7 +1790,7 @@ test("a hook's ask on a turn nobody attends is refused without a prompt", posix,
     ["hook-scheduled", { usageSource: "scheduled" }],
     ["hook-unattended", { turnOptions: { unattended: true } }],
   ]) {
-    f.steps.push(callTool("list_dir", { path: "." }), reply("Finished"));
+    f.steps.push(callTool("read_file", { path: "." }), reply("Finished"));
     const { owner } = await beginTurn(f, chatId, turn);
     await until(
       () => owner.of("chat:done").length + owner.of("chat:approval").length > 0,
@@ -3778,9 +3985,16 @@ test("a turn with no approval channel is recall-only and never waits on a memory
   );
   assert.deepEqual(owner.of("chat:approval"), [], "no approval card is raised");
   const toolNames = f.requests[0].tools.map((tool) => tool.function.name);
-  assert.ok(toolNames.includes("recall_memory"), toolNames.join());
+  const loadToolsDesc =
+    f.requests[0].tools.find((tool) => tool.function.name === "load_tools")?.function
+      ?.description ?? "";
+  assert.ok(
+    toolNames.includes("recall_memory") || loadToolsDesc.includes("recall_memory"),
+    `expected recall_memory in ${toolNames} or load_tools (${loadToolsDesc})`,
+  );
   assert.equal(toolNames.includes("remember_fact"), false, toolNames.join());
   assert.equal(toolNames.includes("forget_fact"), false, toolNames.join());
+  assert.doesNotMatch(loadToolsDesc, /\bremember_fact\b|\bforget_fact\b/u);
   assert.deepEqual(
     await store.list({ kind: "workspace", id: api.workspaceScopeId(f.dir) }),
     [],
@@ -3813,11 +4027,18 @@ test("a chat without a user anchor message stays recall-only (omits remember_fac
   );
   await f.daemon.llmClient.waitForChatIdle("no-anchor");
   const toolNames = f.requests[0].tools.map((tool) => tool.function.name);
-  assert.ok(toolNames.includes("recall_memory"), `expected recall_memory in ${toolNames}`);
+  const loadToolsDesc =
+    f.requests[0].tools.find((tool) => tool.function.name === "load_tools")?.function
+      ?.description ?? "";
+  assert.ok(
+    toolNames.includes("recall_memory") || loadToolsDesc.includes("recall_memory"),
+    `expected recall_memory in ${toolNames} or load_tools (${loadToolsDesc})`,
+  );
   assert.equal(
     toolNames.includes("remember_fact"),
     false,
     `unexpected remember_fact in ${toolNames}`,
   );
   assert.equal(toolNames.includes("forget_fact"), false, `unexpected forget_fact in ${toolNames}`);
+  assert.doesNotMatch(loadToolsDesc, /\bremember_fact\b|\bforget_fact\b/u);
 });

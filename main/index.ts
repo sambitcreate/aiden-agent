@@ -1,8 +1,8 @@
 import {
   app,
   BrowserWindow,
+  createTrustedIpc,
   dialog,
-  handleIpc,
   ipcMain,
   logger,
   powerMonitor,
@@ -12,6 +12,8 @@ import {
   shell,
   webFrameMain,
 } from "./platform.js";
+import { singleArg, tupleArgs } from "./trusted-ipc-core.js";
+import { bindTrustedIpcGroup } from "./handlers/define-ipc-group.js";
 import {
   Menu,
   Tray,
@@ -79,11 +81,7 @@ import { forwardTrackpadScrollEnd } from "./services/devices/trackpad-scroll-end
 import { getPreloadPath, getWindowUrl, rendererOrigin } from "./windows/window-paths.js";
 import { installMainWindowNavigation } from "./windows/main-window-navigation.js";
 import type { AppFrameRegistry } from "./services/design-canvas/app-frames/app-frame-registry.js";
-import {
-  installAppNetwork,
-  type AppNetwork,
-} from "./services/design-canvas/app-frames/app-network-main.js";
-import { createAppServiceWorkerOrigins } from "./services/design-canvas/app-frames/app-sw-origins.js";
+import type { AppNetwork } from "./services/design-canvas/app-frames/app-network-main.js";
 import { aidenLoopbackPorts } from "./services/loopback-ports.js";
 import { installMainWindowConsole } from "./windows/main-window-console.js";
 import { installAppBridge } from "./services/design-canvas/app-frames/app-bridge-main.js";
@@ -97,8 +95,9 @@ import {
   type MainWindowBackdrop,
 } from "./windows/main-window-options.js";
 import {
-  registerWindowControlHandlers,
+  createWindowControlHandlers,
   trackWindowControlsState,
+  WINDOW_CONTROL_IPC_GROUP,
   WINDOW_STATE_NOTIFICATION_CHANNEL,
 } from "./handlers/window-controls.js";
 import { resolveWindowChrome } from "../renderer/shared/window-chrome.js";
@@ -191,6 +190,7 @@ import {
 } from "./services/subagents/subagent-packaged-soak-core.js";
 import { subagentsEnabled } from "./services/subagents/feature-flag.js";
 import { piRuntimeEffectStore } from "./services/pi-runtime-effect-store.js";
+import { memoryStore } from "./services/memory-store-main.js";
 import { displayImageArtifactStore } from "./services/display-image-artifact-store.js";
 import { toolOutputStore } from "./services/tool-output-store.js";
 import { generativeUiArtifactStore } from "./services/generative-ui-artifact-store.js";
@@ -214,7 +214,6 @@ import {
   closeGuardSavingPrompt,
   type CloseGuardSources,
 } from "./services/close-guard-prompt.js";
-import { startDesignProtocol } from "./services/design-canvas/protocol-main.js";
 import {
   DESIGN_VIEWS_SHUTDOWN_DRAIN_BUDGET_MS,
   designCanvasLoader,
@@ -236,11 +235,6 @@ import { EmptyChatMigrationSnapshotError } from "./services/empty-chat-migration
 import { ensureUserDataDir } from "./services/data-store.js";
 import { recoverStagedArtifactsAtStartup } from "./services/staged-artifact-startup-recovery.js";
 import { cleanUpRetiredData } from "./services/retired-model-scoring-cleanup.js";
-import { cleanUpRetiredDesignSystemOffers } from "./services/design-canvas/retired-design-system-offers.js";
-import {
-  connectDesignAppJobs,
-  designAppRecoveryDone,
-} from "./services/design-canvas/app-jobs-bridge.js";
 import { initializeAidenLiveService } from "./services/aiden-live-thread-recovery.js";
 import { decideRendererRecovery } from "./services/renderer-crash-recovery.js";
 import { mainWindowState } from "./services/main-window-state.js";
@@ -415,6 +409,15 @@ const botStartupBundleModule = createLazyModule(async () => {
   ]);
   return { ...appService, ...connectionSetup };
 });
+const appNetworkModule = createLazyModule(
+  () => import("./services/design-canvas/app-frames/app-network-main.js"),
+);
+const appServiceWorkerOriginsModule = createLazyModule(
+  () => import("./services/design-canvas/app-frames/app-sw-origins.js"),
+);
+const designAppJobsBridgeModule = createLazyModule(
+  () => import("./services/design-canvas/app-jobs-bridge.js"),
+);
 
 function isAidenRemoteKeepingAppAlive(): boolean {
   return peekLoadedSubsystem("aidenRemote")?.aidenRemoteServiceKeepsApplicationAlive() === true;
@@ -1243,6 +1246,15 @@ async function runShutdownAndQuit(settingsPrepared: boolean): Promise<void> {
   processTeardownRegistry.register({
     order: TEARDOWN_ORDER.PARALLEL_SUBSYSTEMS,
     parallelGroup: "subsystems",
+    scope: "memory",
+    label: "Memory store",
+    budgetMs: SHUTDOWN_BUDGET_MS.memoryStore,
+    run: () => memoryStore.close(),
+  });
+
+  processTeardownRegistry.register({
+    order: TEARDOWN_ORDER.PARALLEL_SUBSYSTEMS,
+    parallelGroup: "subsystems",
     scope: "browser",
     label: "The browser",
     budgetMs: SHUTDOWN_BUDGET_MS.browser,
@@ -1963,58 +1975,92 @@ function mainWindowFor(event: Pick<IpcMainInvokeEvent, "sender">): BrowserWindow
     : null;
 }
 
-ipcMain.handle("app:setCloseGuard", (event, value: unknown) => {
-  if (!mainWindowFor(event)) return false;
+const mainTrustedIpc = createTrustedIpc();
+
+function parseCloseGuardInput(value: unknown): {
+  dirty: boolean;
+  gitBusy: boolean;
+  path: string | undefined;
+  saving: boolean;
+} {
   const input = (typeof value === "object" && value !== null ? value : {}) as Record<
     string,
     unknown
   >;
-  closeGuard = {
+  return {
     dirty: input.dirty === true,
     gitBusy: input.gitBusy === true,
     path: typeof input.path === "string" && input.path.length <= 4_096 ? input.path : undefined,
     saving: input.saving === true,
-    // The renderer's own close-guard read (just before any prompt) supplies the sources.
-    sources: closeGuard.sources,
   };
-  return true;
-});
+}
 
-ipcMain.handle("app:resetOnboarding", async (event) => {
-  const window = mainWindowFor(event);
-  if (!window) return false;
-  return requestOnboardingReset(window);
-});
-
-ipcMain.handle("app:getOnboardingState", async (event, legacyComplete: unknown) => {
-  if (!mainWindowFor(event)) {
-    throw new Error("Onboarding state is unavailable outside the active application window.");
+function parseOnboardingOutcome(raw: unknown): "incomplete" | "deferred" | "completed" {
+  if (raw !== "incomplete" && raw !== "deferred" && raw !== "completed") {
+    throw new Error("Invalid onboarding outcome.");
   }
-  const owner = rendererDocumentOwner(
-    event,
-    () => new Error("Onboarding state is unavailable outside the active application document."),
-  );
-  const { getOnboardingSnapshot } = await onboardingStateModule.load();
-  return getOnboardingSnapshot(legacyComplete === true, () => !owner.isDestroyed());
+  return raw;
+}
+
+function parseOnboardingStep(raw: unknown): "profile" | "provider" | "bots" {
+  if (raw !== "profile" && raw !== "provider" && raw !== "bots") {
+    throw new Error("Invalid onboarding step.");
+  }
+  return raw;
+}
+
+function parseOptionalOnboardingProviderId(raw: unknown): string | undefined {
+  if (raw === undefined) return undefined;
+  if (typeof raw !== "string" || raw.length === 0 || raw.length > 128) {
+    throw new Error("Invalid onboarding provider selection.");
+  }
+  return raw;
+}
+
+mainTrustedIpc.handle("app:setCloseGuard", {
+  policy: "main-window",
+  decode: singleArg(parseCloseGuardInput),
+  handle: (event, parsed: ReturnType<typeof parseCloseGuardInput>) => {
+    if (!mainWindowFor(event)) return false;
+    closeGuard = {
+      ...parsed,
+      // The renderer's own close-guard read (just before any prompt) supplies the sources.
+      sources: closeGuard.sources,
+    };
+    return true;
+  },
 });
 
-ipcMain.handle(
-  "app:setOnboardingOutcome",
-  async (event, outcome: unknown, selectedProviderId: unknown) => {
-    if (!mainWindowFor(event)) {
-      throw new Error("Onboarding can only be changed from the active application window.");
-    }
-    if (outcome !== "incomplete" && outcome !== "deferred" && outcome !== "completed") {
-      throw new Error("Invalid onboarding outcome.");
-    }
-    if (
-      selectedProviderId !== undefined &&
-      (typeof selectedProviderId !== "string" ||
-        selectedProviderId.length === 0 ||
-        selectedProviderId.length > 128)
-    ) {
-      throw new Error("Invalid onboarding provider selection.");
-    }
+mainTrustedIpc.handle("app:resetOnboarding", {
+  policy: "main-window",
+  handle: async (event) => {
+    const window = mainWindowFor(event);
+    if (!window) return false;
+    return requestOnboardingReset(window);
+  },
+});
+
+mainTrustedIpc.handle("app:getOnboardingState", {
+  policy: "main-window",
+  decode: singleArg((raw) => raw === true),
+  handle: async (event, legacyComplete: boolean) => {
+    const owner = rendererDocumentOwner(
+      event,
+      () => new Error("Onboarding state is unavailable outside the active application document."),
+    );
+    const { getOnboardingSnapshot } = await onboardingStateModule.load();
+    return getOnboardingSnapshot(legacyComplete, () => !owner.isDestroyed());
+  },
+});
+
+mainTrustedIpc.handle("app:setOnboardingOutcome", {
+  policy: "main-window",
+  decode: tupleArgs(parseOnboardingOutcome, parseOptionalOnboardingProviderId),
+  handle: async (
+    event,
+    outcome: ReturnType<typeof parseOnboardingOutcome>,
+    selectedProviderId: string | undefined,
+  ) => {
     const owner = rendererDocumentOwner(
       event,
       () => new Error("Onboarding can only be changed from the active application document."),
@@ -2028,25 +2074,16 @@ ipcMain.handle(
     void analyticsService().onboardingFinished(outcome, selectedProviderId);
     return result;
   },
-);
+});
 
-ipcMain.handle(
-  "app:setOnboardingProgress",
-  async (event, step: unknown, selectedProviderId: unknown) => {
-    if (!mainWindowFor(event)) {
-      throw new Error("Onboarding can only be changed from the active application window.");
-    }
-    if (step !== "profile" && step !== "provider" && step !== "bots") {
-      throw new Error("Invalid onboarding step.");
-    }
-    if (
-      selectedProviderId !== undefined &&
-      (typeof selectedProviderId !== "string" ||
-        selectedProviderId.length === 0 ||
-        selectedProviderId.length > 128)
-    ) {
-      throw new Error("Invalid onboarding provider selection.");
-    }
+mainTrustedIpc.handle("app:setOnboardingProgress", {
+  policy: "main-window",
+  decode: tupleArgs(parseOnboardingStep, parseOptionalOnboardingProviderId),
+  handle: async (
+    event,
+    step: ReturnType<typeof parseOnboardingStep>,
+    selectedProviderId: string | undefined,
+  ) => {
     const owner = rendererDocumentOwner(
       event,
       () => new Error("Onboarding can only be changed from the active application document."),
@@ -2054,23 +2091,29 @@ ipcMain.handle(
     const { setOnboardingProgress } = await onboardingStateModule.load();
     return setOnboardingProgress(step, selectedProviderId, () => !owner.isDestroyed());
   },
-);
-
-ipcMain.handle("app:getUpdateState", (event) => {
-  if (!mainWindowFor(event)) {
-    return {
-      status: "idle",
-      version: null,
-    };
-  }
-  return appUpdateService.snapshot();
 });
 
-ipcMain.handle("app:checkForUpdates", async (event): Promise<AppUpdateCheckResult> => {
-  if (!mainWindowFor(event)) {
-    return { outcome: "unavailable" };
-  }
-  return appUpdateService.checkNow(false);
+mainTrustedIpc.handle("app:getUpdateState", {
+  policy: "main-window",
+  handle: (event) => {
+    if (!mainWindowFor(event)) {
+      return {
+        status: "idle",
+        version: null,
+      };
+    }
+    return appUpdateService.snapshot();
+  },
+});
+
+mainTrustedIpc.handle("app:checkForUpdates", {
+  policy: "main-window",
+  handle: async (event): Promise<AppUpdateCheckResult> => {
+    if (!mainWindowFor(event)) {
+      return { outcome: "unavailable" };
+    }
+    return appUpdateService.checkNow(false);
+  },
 });
 
 function restartToUpdateBlocker(event: IpcMainInvokeEvent): AppUpdateRestartResult | null {
@@ -2095,27 +2138,30 @@ function restartToUpdateBlocker(event: IpcMainInvokeEvent): AppUpdateRestartResu
   return null;
 }
 
-ipcMain.handle("app:restartToUpdate", async (event): Promise<AppUpdateRestartResult> => {
-  const blocked = restartToUpdateBlocker(event);
-  if (blocked) return blocked;
-  // A Linux DEB/RPM update installs (after the password prompt) before Aiden
-  // quits, so a closed prompt or a failed install leaves Aiden open.
-  const prepared = await appUpdateService.prepareDownloadedUpdateInstall();
-  if (prepared !== "ready") {
-    return {
-      accepted: false,
-      reason: prepared === "cancelled" ? "install-cancelled" : "install-failed",
-    };
-  }
-  const blockedAfterInstall = restartToUpdateBlocker(event);
-  if (blockedAfterInstall) return blockedAfterInstall;
+mainTrustedIpc.handle("app:restartToUpdate", {
+  policy: "main-window",
+  handle: async (event): Promise<AppUpdateRestartResult> => {
+    const blocked = restartToUpdateBlocker(event);
+    if (blocked) return blocked;
+    // A Linux DEB/RPM update installs (after the password prompt) before Aiden
+    // quits, so a closed prompt or a failed install leaves Aiden open.
+    const prepared = await appUpdateService.prepareDownloadedUpdateInstall();
+    if (prepared !== "ready") {
+      return {
+        accepted: false,
+        reason: prepared === "cancelled" ? "install-cancelled" : "install-failed",
+      };
+    }
+    const blockedAfterInstall = restartToUpdateBlocker(event);
+    if (blockedAfterInstall) return blockedAfterInstall;
 
-  const window = mainWindow!;
-  updateInstall.arm();
-  setImmediate(() => continueApplicationQuit(window, () => updateInstall.armed));
-  return {
-    accepted: true,
-  };
+    const window = mainWindow!;
+    updateInstall.arm();
+    setImmediate(() => continueApplicationQuit(window, () => updateInstall.armed));
+    return {
+      accepted: true,
+    };
+  },
 });
 
 void import("./services/app-update-restart-main.js")
@@ -2161,10 +2207,13 @@ void import("./services/app-update-restart-main.js")
     logger.warn("main", "Could not register the update restart handler", error),
   );
 
-ipcMain.handle("app:renderer-ready", (event) => {
-  if (!mainWindowFor(event)) return false;
-  rendererReadiness.markReady();
-  return true;
+mainTrustedIpc.handle("app:renderer-ready", {
+  policy: "main-window",
+  handle: (event) => {
+    if (!mainWindowFor(event)) return false;
+    rendererReadiness.markReady();
+    return true;
+  },
 });
 
 async function applyDockIconPreference(preference: DockIconPreference): Promise<boolean> {
@@ -2848,34 +2897,43 @@ let applicationMenuInputs: {
 } | null = null;
 let applicationMenuAvailable: ReadonlySet<string> | null = null;
 
-registerWindowControlHandlers<BrowserWindow>({
-  handle: handleIpc,
-  mainWindow: () => mainWindow,
-  popupMenu: (window, point) => {
-    const menu = Menu.getApplicationMenu();
-    if (!menu) return false;
-    // The renderer measures in CSS pixels; the menu wants window points.
-    const zoom = window.webContents.getZoomFactor();
-    menu.popup({
-      window,
-      x: Math.round(point.x * zoom),
-      y: Math.round(point.y * zoom),
-    });
+bindTrustedIpcGroup(
+  WINDOW_CONTROL_IPC_GROUP,
+  mainTrustedIpc,
+  createWindowControlHandlers<BrowserWindow>({
+    mainWindow: () => mainWindow,
+    popupMenu: (window, point) => {
+      const menu = Menu.getApplicationMenu();
+      if (!menu) return false;
+      // The renderer measures in CSS pixels; the menu wants window points.
+      const zoom = window.webContents.getZoomFactor();
+      menu.popup({
+        window,
+        x: Math.round(point.x * zoom),
+        y: Math.round(point.y * zoom),
+      });
+      return true;
+    },
+  }),
+);
+
+mainTrustedIpc.handle("app:setMenuCommands", {
+  policy: "main-window",
+  decode: singleArg(parseMenuCommandIds),
+  handle: (event, next: ReturnType<typeof parseMenuCommandIds>) => {
+    if (!mainWindowFor(event)) return false;
+    if (!next) return false;
+    const current = applicationMenuAvailable;
+    if (current && current.size === next.size && [...next].every((id) => current.has(id)))
+      return true;
+    applicationMenuAvailable = next;
+    if (applicationMenuInputs)
+      setupApplicationMenu(
+        applicationMenuInputs.settings,
+        applicationMenuInputs.acceleratorsEnabled,
+      );
     return true;
   },
-});
-
-ipcMain.handle("app:setMenuCommands", (event, commandIds: unknown) => {
-  if (!mainWindowFor(event)) return false;
-  const next = parseMenuCommandIds(commandIds);
-  if (!next) return false;
-  const current = applicationMenuAvailable;
-  if (current && current.size === next.size && [...next].every((id) => current.has(id)))
-    return true;
-  applicationMenuAvailable = next;
-  if (applicationMenuInputs)
-    setupApplicationMenu(applicationMenuInputs.settings, applicationMenuInputs.acceleratorsEnabled);
-  return true;
 });
 
 function setupApplicationMenu(settings: AppSettings, acceleratorsEnabled = true): void {
@@ -3205,41 +3263,64 @@ if (!ownsSingleInstanceLock) {
       }
       // Live app frames' subscribers on both (D3–D8), before any window. With
       // live apps off nothing is subscribed; app service workers from earlier
-      // runs are still cleared (S76).
-      appNetwork = installAppNetwork({
-        enabled: designLiveEnabled(),
-        webRequest: defaultWebRequest,
-        permissions: defaultPermissions,
-        isAppOrigin: (origin) => {
-          const dc = peekLoadedSubsystem("designCanvas");
-          return dc
-            ? dc.designAppServers.isAppOrigin(origin) || dc.designBoardServers.isBoardOrigin(origin)
-            : false;
-        },
-        appForOrigin: (origin) => {
-          const dc = peekLoadedSubsystem("designCanvas");
-          return dc
-            ? (dc.designAppServers.appForOrigin(origin) ??
-                dc.designBoardServers.boardForOrigin(origin))
-            : undefined;
-        },
-        mainContents: () =>
-          mainWindow && !mainWindow.isDestroyed() ? mainWindow.webContents : null,
-        rendererOrigin: rendererOrigin(),
-        loopbackPorts: aidenLoopbackPorts,
-        commandLine: app.commandLine,
-        inspectorUrl: () => inspectorUrl(),
-        serviceWorkers: createAppServiceWorkerOrigins({
-          file: path.join(app.getPath("userData"), "design", "app-sw-origins.json"),
-          session: session.defaultSession,
-          log: (event) => logger.warn("design", event),
-        }),
-        log: (event, fields) => logger.warn("design", event, fields),
-        recordFile: isPackagedRuntime()
-          ? undefined
-          : process.env.AIDEN_E2E_DESIGN_LIVE_RECORD || undefined,
-      });
-      appFrameRegistry = appNetwork?.registry ?? null;
+      // runs are still cleared (S76) if any were recorded on disk.
+      const appSwOriginsFile = path.join(app.getPath("userData"), "design", "app-sw-origins.json");
+      if (designLiveEnabled()) {
+        const [{ installAppNetwork }, { createAppServiceWorkerOrigins }] = await Promise.all([
+          appNetworkModule.load(),
+          appServiceWorkerOriginsModule.load(),
+        ]);
+        appNetwork = installAppNetwork({
+          enabled: true,
+          webRequest: defaultWebRequest,
+          permissions: defaultPermissions,
+          isAppOrigin: (origin) => {
+            const dc = peekLoadedSubsystem("designCanvas");
+            return dc
+              ? dc.designAppServers.isAppOrigin(origin) ||
+                  dc.designBoardServers.isBoardOrigin(origin)
+              : false;
+          },
+          appForOrigin: (origin) => {
+            const dc = peekLoadedSubsystem("designCanvas");
+            return dc
+              ? (dc.designAppServers.appForOrigin(origin) ??
+                  dc.designBoardServers.boardForOrigin(origin))
+              : undefined;
+          },
+          mainContents: () =>
+            mainWindow && !mainWindow.isDestroyed() ? mainWindow.webContents : null,
+          rendererOrigin: rendererOrigin(),
+          loopbackPorts: aidenLoopbackPorts,
+          commandLine: app.commandLine,
+          inspectorUrl: () => inspectorUrl(),
+          serviceWorkers: createAppServiceWorkerOrigins({
+            file: appSwOriginsFile,
+            session: session.defaultSession,
+            log: (event) => logger.warn("design", event),
+          }),
+          log: (event, fields) => logger.warn("design", event, fields),
+          recordFile: isPackagedRuntime()
+            ? undefined
+            : process.env.AIDEN_E2E_DESIGN_LIVE_RECORD || undefined,
+        });
+        appFrameRegistry = appNetwork?.registry ?? null;
+      } else {
+        appNetwork = null;
+        appFrameRegistry = null;
+        if (existsSync(appSwOriginsFile)) {
+          void appServiceWorkerOriginsModule
+            .load()
+            .then(({ createAppServiceWorkerOrigins }) =>
+              createAppServiceWorkerOrigins({
+                file: appSwOriginsFile,
+                session: session.defaultSession,
+                log: (event) => logger.warn("design", event),
+              }).clear(),
+            )
+            .catch(() => undefined);
+        }
+      }
       const runtimeProfile = currentRuntimeProfile();
       writeDiagnosticEvent({
         level: "info",
@@ -3284,10 +3365,22 @@ if (!ownsSingleInstanceLock) {
       // Telegram leftovers. Local, never awaited, never rejects; retried next launch.
       void cleanUpRetiredData();
       // Delete-only: v1's design-system offer log and its key (3d, S114). Local, never rejects.
-      void cleanUpRetiredDesignSystemOffers(undefined, {
-        onFailure: (file) =>
-          logger.debug("design-mode", `Could not remove ${file}; it will be retried next launch.`),
-      });
+      void import("./services/design-canvas/retired-design-system-offers.js")
+        .then(({ cleanUpRetiredDesignSystemOffers }) =>
+          cleanUpRetiredDesignSystemOffers(undefined, {
+            onFailure: (file) =>
+              logger.debug(
+                "design-mode",
+                `Could not remove ${file}; it will be retried next launch.`,
+              ),
+          }),
+        )
+        .catch((error: unknown) =>
+          logger.debug(
+            "design-mode",
+            `Could not load retired design-system offer cleanup: ${String(error)}`,
+          ),
+        );
       // Finish a workspace memory move that a busy database or a crash left
       // pending after Change folder. Local; reads one small file when idle.
       void import("./services/folder-memory-moves-main.js")
@@ -3345,7 +3438,10 @@ if (!ownsSingleInstanceLock) {
       // Design mode frames workspace files only through granted aiden-design:// hosts. It is
       // registered before the window loads: a page only reaches the schemes handled when it
       // loaded, so the canvas's own <img> frames would otherwise fail with an unknown scheme.
-      if (designModeEnabled()) startDesignProtocol();
+      if (designModeEnabled()) {
+        const { startDesignProtocol } = await import("./services/design-canvas/protocol-main.js");
+        startDesignProtocol();
+      }
       // Stored chat images load via aiden-attachment:// <img> tags in the main window, so the
       // handler must exist before the document commits (same Electron URLLoaderFactory rule).
       registerChatAttachmentProtocol();
@@ -3516,7 +3612,12 @@ if (!ownsSingleInstanceLock) {
           startFollowThrough,
         },
         { piCompactionSessionStore },
-      ] = await Promise.all([followThroughModule.load(), piCompactionSessionStoreModule.load()]);
+        { connectDesignAppJobs, designAppRecoveryDone },
+      ] = await Promise.all([
+        followThroughModule.load(),
+        piCompactionSessionStoreModule.load(),
+        designAppJobsBridgeModule.load(),
+      ]);
       // Design mode's live apps run as background jobs; connect once follow-through loads.
       connectDesignAppJobs({
         jobs: backgroundJobs,
