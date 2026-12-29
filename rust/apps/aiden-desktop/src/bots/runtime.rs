@@ -1289,7 +1289,7 @@ impl DesktopBotRuntime {
             }),
             execution: exec_port,
             compaction: BotExecutionCompactionConfig::pi(),
-            retry: None,
+            retry: Some(aiden_agent_runtime::retry::MODEL_CALL_RETRY_POLICY),
             execution_blocked: Some(execution_blocked(&tool_ctx_slot)),
             provider_error: Some(provider_error(&tool_ctx_slot)),
             on_background_compaction_enter: None,

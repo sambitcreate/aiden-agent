@@ -7,17 +7,21 @@
 //! cut in one go. Between cuts earlier messages stay byte-identical.
 //!
 //! The cut is a pure function of the transcript and the active limits, so a retried or resumed
-//! request renders the same bytes. Workspace chats, child agents and Bots all trim through this
+//! request renders the same bytes. The images of the person's newest message are never cut before the
+//! model took them in, and after that only when nothing else makes room.
+//! Workspace chats, child agents and Bots all trim through this
 //! module, counting the person's attachments and every tool result together. Only the outbound
 //! request is trimmed; the stored transcript keeps every image.
 
 pub mod limits;
 pub mod persistence;
 
+use std::ops::Range;
 use std::sync::Arc;
 
 use aiden_agent_core::{AgentMessage, AgentToolResultMessage};
-use aiden_pi_ai::{Content, MessageContent, UserMessage};
+use aiden_pi_ai::{Content, MessageContent, StopReason, UserMessage};
+pub use aiden_shared::provider_failure::PICTURES_REFUSED;
 
 /// What a cut browser screenshot leaves in a request, so the model knows to look again.
 pub const OLDER_BROWSER_SCREENSHOT_NOTE: &str =
@@ -86,32 +90,198 @@ pub struct InlineMediaMeasurement {
     pub total_bytes: usize,
 }
 
-/// How many of the oldest images a request leaves out, given every image's size in transcript
-/// order (`screenshotsLeftOut`). Cuts only drop the oldest kept images, so a longer history never
-/// brings back an image a shorter one dropped.
-pub fn screenshots_left_out(sizes: &[usize], limits: ScreenshotTrimLimits) -> usize {
-    let drop_all_allowed = limits.allow_drop_all || limits.max_images == 0 || limits.keep_images == 0;
-    let mut first = 0usize;
-    let mut bytes = 0usize;
-    for (index, &size) in sizes.iter().enumerate() {
-        bytes += size;
-        if index + 1 - first <= limits.max_images && bytes <= limits.max_bytes {
-            continue;
-        }
-        while first <= index {
-            let remaining = index + 1 - first;
-            if remaining <= limits.keep_images && bytes <= limits.keep_bytes {
-                break;
-            }
-            let newest_stays = (limits.max_images >= 1 && size <= limits.max_bytes) || !drop_all_allowed;
-            if remaining == 1 && newest_stays {
-                break;
-            }
-            bytes -= sizes[first];
-            first += 1;
+/// One message of a transcript, as [`images_left_out`] reads it. `sizes` are its images' base64 bytes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum MediaTurn {
+    /// The person's message.
+    Person { sizes: Vec<usize> },
+    /// A tool's result.
+    Tool { sizes: Vec<usize> },
+    /// What the model said.
+    Model(ModelReply),
+}
+
+/// How a model's reply leaves the pictures it was asked about.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ModelReply {
+    /// It answered.
+    Answered,
+    /// It took them in and goes on with tools.
+    UsesTools,
+    /// Its request failed or was stopped.
+    Failed,
+    /// The provider refused the request for its pictures.
+    Refused,
+}
+
+impl ModelReply {
+    /// Reads a reply. `calls_tools`: tool results follow it.
+    pub fn of(stop_reason: StopReason, error: Option<&str>, calls_tools: bool) -> Self {
+        match stop_reason {
+            StopReason::Error => match error {
+                Some(PICTURES_REFUSED) => Self::Refused,
+                Some(error) if limits::media_rejection(error).is_some() => Self::Refused,
+                _ => Self::Failed,
+            },
+            StopReason::Aborted => Self::Failed,
+            _ if calls_tools => Self::UsesTools,
+            _ => Self::Answered,
         }
     }
-    first
+}
+
+/// Which images a request leaves out, in transcript order.
+///
+/// `screenshotsLeftOut`, except that the images of the person's newest message all reach the model: main
+/// counts them like any other, so of five new pictures after four old ones the model saw three
+/// (ELECTRON-DEFECTS.md). While the model works on that message with tools, the oldest of them go only when
+/// they leave no room for the newest tool image. Pictures the provider refused go once the person writes
+/// again, or no later request could be sent. A longer history never brings back an image a shorter one left
+/// out.
+pub fn images_left_out(turns: impl IntoIterator<Item = MediaTurn>, limits: ScreenshotTrimLimits) -> Vec<bool> {
+    let mut kept = KeptImages { limits, ..KeptImages::default() };
+    let mut last = None;
+    for turn in turns {
+        match &turn {
+            MediaTurn::Person { sizes } => {
+                // Words the person adds before or while the model works belong to the message it works on.
+                // Under tighter limits the request before may have been refused for these images.
+                let adds_words = sizes.is_empty()
+                    && match last {
+                        Some(MediaTurn::Tool { .. }) => true,
+                        Some(MediaTurn::Person { .. }) => limits == SCREENSHOT_TRIM_LIMITS,
+                        Some(MediaTurn::Model(_)) | None => false,
+                    };
+                if !adds_words {
+                    kept.release(last == Some(MediaTurn::Model(ModelReply::Refused)));
+                    let first = kept.sizes.len();
+                    kept.held = first..first + sizes.len();
+                    kept.taken_in = false;
+                }
+                sizes.iter().for_each(|size| kept.add(*size));
+            }
+            MediaTurn::Tool { sizes } => sizes.iter().for_each(|size| kept.add(*size)),
+            MediaTurn::Model(ModelReply::Answered) => kept.release(false),
+            MediaTurn::Model(ModelReply::UsesTools) => kept.take_in(),
+            MediaTurn::Model(ModelReply::Failed | ModelReply::Refused) => {}
+        }
+        last = Some(turn);
+    }
+    kept.out
+}
+
+#[derive(Default)]
+struct KeptImages {
+    limits: ScreenshotTrimLimits,
+    sizes: Vec<usize>,
+    out: Vec<bool>,
+    /// The images of the person's newest message, until it is answered.
+    held: Range<usize>,
+    /// Whether a request with the held images went through.
+    taken_in: bool,
+    count: usize,
+    bytes: usize,
+}
+
+impl KeptImages {
+    fn add(&mut self, size: usize) {
+        self.sizes.push(size);
+        self.out.push(false);
+        self.count += 1;
+        self.bytes += size;
+        self.cut_if_full();
+    }
+
+    fn leave_out(&mut self, index: usize) {
+        self.out[index] = true;
+        self.count -= 1;
+        self.bytes -= self.sizes[index];
+    }
+
+    /// Cuts the oldest images in one go once the kept ones pass the high-water mark.
+    fn cut_if_full(&mut self) {
+        let limits = self.room();
+        if self.count <= limits.max_images && self.bytes <= limits.max_bytes {
+            return;
+        }
+        let drop_all_allowed = limits.allow_drop_all || limits.max_images == 0 || limits.keep_images == 0;
+        let newest = self.sizes.len() - 1;
+        let newest_stays = (limits.max_images >= 1 && self.sizes[newest] <= limits.max_bytes) || !drop_all_allowed;
+        let candidates = 0..if newest_stays { newest } else { newest + 1 };
+        for index in candidates.clone() {
+            if self.count <= limits.keep_images && self.bytes <= limits.keep_bytes {
+                return;
+            }
+            if !self.out[index] && !self.held.contains(&index) {
+                self.leave_out(index);
+            }
+        }
+        if !self.taken_in {
+            return;
+        }
+        for index in candidates {
+            if self.count <= limits.max_images && self.bytes <= limits.max_bytes {
+                return;
+            }
+            if !self.out[index] {
+                self.leave_out(index);
+            }
+        }
+    }
+
+    /// The limits, with room for a message that went through although it is over the shared defaults.
+    fn room(&self) -> ScreenshotTrimLimits {
+        if !self.taken_in || self.limits != SCREENSHOT_TRIM_LIMITS {
+            return self.limits;
+        }
+        ScreenshotTrimLimits {
+            max_images: self.limits.max_images.max(self.held.len()),
+            max_bytes: self.limits.max_bytes.max(self.sizes[self.held.clone()].iter().sum()),
+            ..self.limits
+        }
+    }
+
+    /// The model goes on with tools: it has seen the held images.
+    fn take_in(&mut self) {
+        self.taken_in = true;
+        // Tighter limits come from a refusal, which the held images may have caused.
+        if self.limits != SCREENSHOT_TRIM_LIMITS {
+            self.cut_if_full();
+        }
+    }
+
+    /// The person's message is answered or another follows: its images are like any other from now on.
+    fn release(&mut self, refused: bool) {
+        let held = std::mem::replace(&mut self.held, 0..0);
+        if refused {
+            held.filter(|index| !self.out[*index]).collect::<Vec<_>>().into_iter().for_each(|i| self.leave_out(i));
+        } else if self.limits != SCREENSHOT_TRIM_LIMITS {
+            self.count_again();
+        }
+    }
+
+    /// Counts the kept images one by one, so a cut leaves as many as if none had been held.
+    fn count_again(&mut self) {
+        let counted = std::mem::replace(self, Self { limits: self.limits, taken_in: self.taken_in, ..Self::default() });
+        for (size, out) in counted.sizes.into_iter().zip(counted.out) {
+            if out {
+                self.sizes.push(size);
+                self.out.push(true);
+            } else {
+                self.add(size);
+            }
+        }
+    }
+}
+
+/// Whether the person's newest message has pictures that never went through, which nothing but the person
+/// can make fewer.
+pub fn newest_images_never_went_through(turns: impl Iterator<Item = MediaTurn>) -> bool {
+    turns.fold(false, |waiting, turn| match turn {
+        MediaTurn::Person { sizes } => !sizes.is_empty(),
+        MediaTurn::Model(ModelReply::Answered | ModelReply::UsesTools) => false,
+        MediaTurn::Tool { .. } | MediaTurn::Model(ModelReply::Failed | ModelReply::Refused) => waiting,
+    })
 }
 
 /// The note a cut image leaves: `tool_name` is `None` for the person's attachment.
@@ -148,21 +318,31 @@ pub fn measure_inline_media(messages: &[AgentMessage]) -> InlineMediaMeasurement
     })
 }
 
+/// `messages` as [`images_left_out`] reads them.
+pub fn media_turns(messages: &[AgentMessage]) -> impl Iterator<Item = MediaTurn> + '_ {
+    messages.iter().filter_map(|message| match message {
+        AgentMessage::User(_) => Some(MediaTurn::Person { sizes: image_sizes(message).collect() }),
+        AgentMessage::ToolResult(_) => Some(MediaTurn::Tool { sizes: image_sizes(message).collect() }),
+        AgentMessage::Assistant(reply) => {
+            let calls_tools = reply.content.iter().any(|part| matches!(part, Content::ToolCall(_)));
+            Some(MediaTurn::Model(ModelReply::of(reply.stop_reason, reply.error_message.as_deref(), calls_tools)))
+        }
+        _ => None,
+    })
+}
+
 /// `trimScreenshots` with `limits`: images a batch cut leaves out become fixed notes.
 pub fn trim_request_media(messages: Vec<AgentMessage>, limits: ScreenshotTrimLimits) -> Vec<AgentMessage> {
-    let sizes: Vec<usize> = messages.iter().flat_map(image_sizes).collect();
-    let mut left_out = screenshots_left_out(&sizes, limits);
-    if left_out == 0 {
+    let left_out = images_left_out(media_turns(&messages), limits);
+    if !left_out.contains(&true) {
         return messages;
     }
+    let mut left_out = left_out.into_iter();
     let mut cut = |content: Vec<Content>, tool_name: Option<&str>| -> Vec<Content> {
         content
             .into_iter()
             .map(|part| match part {
-                Content::Image(_) if left_out > 0 => {
-                    left_out -= 1;
-                    Content::text(omitted_image_note(tool_name))
-                }
+                Content::Image(_) if left_out.next() == Some(true) => Content::text(omitted_image_note(tool_name)),
                 other => other,
             })
             .collect()
