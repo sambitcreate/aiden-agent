@@ -159,7 +159,9 @@ pub fn migrate_aiden_mcp_config_once(agent_dir: &Path) -> Result<Vec<String>, St
 pub(crate) fn mcp_files_ready(agent_dir: &Path) -> bool {
     match migrate_aiden_mcp_config_once(agent_dir) {
         Ok(warnings) => {
-            warnings.iter().for_each(|warning| eprintln!("{warning}"));
+            warnings
+                .iter()
+                .for_each(|warning| eprintln!("{}", aiden_shared::redaction::redact_diagnostic_text(warning)));
             true
         }
         Err(error) => {
@@ -176,7 +178,7 @@ pub(crate) fn report_mcp_unavailable(error: &str) {
     let now = now_ms();
     let mut last = LAST.lock().unwrap_or_else(PoisonError::into_inner);
     if last.as_ref().is_none_or(|(said, at)| said != error || now.abs_diff(*at) >= REPEAT_AFTER_MS) {
-        eprintln!("aiden: MCP servers unavailable ({error}).");
+        eprintln!("aiden: MCP servers unavailable ({}).", aiden_shared::redaction::redact_diagnostic_text(error));
         *last = Some((error.to_owned(), now));
     }
 }

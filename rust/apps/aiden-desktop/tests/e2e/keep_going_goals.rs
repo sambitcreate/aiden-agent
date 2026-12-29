@@ -363,3 +363,44 @@ fn a_round_on_screen_stops_pausing_the_goal_as_closed_when_its_window_opens_a_bo
     });
     app.provider.release_completions();
 }
+
+/// rust-only: Start on a goal the model suggested sends its words and sets that goal, also when the
+/// words read like a command (`chat-pane.tsx:3536` sends the objective as text)
+#[test]
+fn a_suggested_goal_that_reads_like_a_command_runs_nothing() {
+    let mut app = launched();
+    let temp = tempfile::tempdir().expect("a folder");
+    let ran = temp.path().join("ran");
+    app.provider
+        .answer_tool_free_completions(REVIEW_PROMPT, r#"{"verdict": "done", "reason": "Nothing to do."}"#, None)
+        .expect("reviewer done");
+    for (n, objective) in [format!("/until touch {}", ran.display()), "/goal clear".to_owned()].iter().enumerate() {
+        let prompt = format!("Suggest something {n}");
+        let arguments = [("objective", Value::from(objective.as_str()))].into_iter().collect();
+        app.provider
+            .enqueue_tool_scenario(ToolScenario {
+                prompt: prompt.clone(),
+                calls: vec![ScriptedCall { name: "propose_goal".to_owned(), arguments }],
+                final_text: "I suggested a goal for this.".to_owned(),
+            })
+            .expect("enqueue the proposal");
+        app.send(&prompt);
+        let card = format!("Suggested goal: {objective}");
+        app.wait_until("the suggestion", |a| a.role("group", &card).is_some());
+        app.wait_until("idle after the suggestion", |a| a.button("Stop generating").is_none());
+        app.click_button("Start");
+        app.wait_until("the goal is judged", |a| {
+            let goal = a.state().goal_for(a.state().open_chat_id().unwrap_or_default());
+            goal.is_some_and(|goal| {
+                goal.status == GoalStatus::Done && goal.objective == *objective && goal.check.is_none()
+            })
+        });
+        let sent = app.provider.requests().iter().any(|request| {
+            let messages = request.body.get("messages").and_then(Value::as_array).cloned().unwrap_or_default();
+            let user = |message: &&Value| message.get("role").and_then(Value::as_str) == Some("user");
+            messages.iter().filter(user).any(|message| aiden_json::to_string(message).contains(objective.as_str()))
+        });
+        assert!(sent, "{objective} reached the model as words");
+    }
+    assert!(!ran.exists(), "nothing ran");
+}

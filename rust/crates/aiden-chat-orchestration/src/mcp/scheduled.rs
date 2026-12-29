@@ -24,6 +24,9 @@ use super::{McpManager, McpTurnTools, lock};
 /// Why a stopped caller of [`McpManager::strict_tools`] has no tools.
 const STOPPED: &str = "This operation was aborted";
 
+/// How often a caller without a signal of its own is asked whether it still waits.
+const ASK_WHETHER_WANTED_EVERY: std::time::Duration = std::time::Duration::from_millis(25);
+
 type ConnectedListener = Arc<dyn Fn(&str) + Send + Sync>;
 
 /// The servers to ask, and the naming set of all.
@@ -179,6 +182,28 @@ impl McpManager {
             tokio::spawn(async move { clients.end_unwanted_attempt(&id).await });
         }
         None
+    }
+
+    /// [`Self::unless_stopped`] for a caller that can only be asked whether it still waits.
+    pub(super) async fn unless_given_up<T>(
+        &self,
+        server: &McpServer,
+        given_up: &(dyn Fn() -> bool + Sync),
+        look: impl Future<Output = T>,
+    ) -> Result<T, McpError> {
+        let stop = CancelSignal::new();
+        let asked_again = async {
+            while !given_up() {
+                tokio::time::sleep(ASK_WHETHER_WANTED_EVERY).await;
+            }
+            stop.cancel();
+            std::future::pending::<Option<T>>().await
+        };
+        let found = tokio::select! {
+            found = self.unless_stopped(std::slice::from_ref(server), &stop, look) => found,
+            never = asked_again => never,
+        };
+        found.ok_or_else(|| McpError::io(STOPPED))
     }
 
     async fn discover_strictly(

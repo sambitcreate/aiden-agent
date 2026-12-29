@@ -16,7 +16,8 @@ impl LocalVoice {
     /// (`warn("worker crashed", …)`). Never a transcript.
     pub(super) fn log_to(&self, journal: &Arc<Journal>) {
         fn warn(journal: &Journal, message: &str, details: &Value) {
-            let details = aiden_json::to_string(details);
+            // The worker's own words, and what the system said of it.
+            let details = aiden_shared::redaction::redact_diagnostic_text(&aiden_json::to_string(details));
             eprintln!("[local-speech] {message} {details}");
             let values = [LegacyValue::Text(message.to_owned()), LegacyValue::Text(details)];
             journal.write_legacy(Level::Warn, "local-speech", &values, false);

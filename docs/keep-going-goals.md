@@ -11,6 +11,8 @@ Give a chat a goal and Aiden keeps working on it in new rounds until it is done,
 
 - `/until` followed by a check, for example `/until npm test`, sets a goal that Aiden judges by running the command instead of reading the conversation: it passes and the goal is done, or it fails and the next round gets its output. These goals stop after 5 checks ("check 2 of 5"), and Keep going grants 5 more. See [keep going until a check passes](coding-follow-through.md#keep-going-until-a-check-passes). It needs a workspace chat with folder access.
 
+**Rust app:** `/goal` and `/until` run only when you typed them. Text that Aiden Live, an app or a visual put in the message box, and prompts taken from the history or an older message, are sent as words. So is text you drop on the message box. Aiden Live can pause or, once you confirm, clear a goal, but **Start**, **Resume**, **Keep going** and **Continue here** are yours to press. See [who may run a slash command](chat-composer-busy-controls.md#who-may-run-a-slash-command-rust-app).
+
 Other commands:
 
 | Command | What it does |

@@ -6,14 +6,16 @@ use std::collections::HashSet;
 use std::sync::LazyLock;
 
 use aiden_json::Value;
+use aiden_shared::redaction::redact_credential_tokens;
 use aiden_subagents::safe_text::{
     collapse_subagent_text_to_single_line, is_safe_subagent_identifier, normalize_subagent_model_text,
-    sanitize_subagent_snapshot_text,
+    sanitize_subagent_snapshot_text, sanitize_subagent_text_and_paths,
 };
 use aiden_subagents::wire::SubagentWorkflowIsolation;
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 
+const CREDENTIAL_PLACEHOLDER: &str = "[REDACTED]";
 pub const MAX_SUBAGENT_WORKFLOW_ID_CHARS: usize = 64;
 pub const MAX_SUBAGENT_WORKFLOW_LABEL_CHARS: usize = 120;
 pub const MAX_SUBAGENT_WORKFLOW_LANES: usize = 8;
@@ -832,15 +834,14 @@ pub fn sanitize_workflow_handoff_text(raw: &str) -> String {
     let without_ctrl = strip_control_and_bidi(raw);
     let step1 = RE_XML_TAG_CLOSED.replace_all(&without_ctrl, "[TAG_REMOVED]");
     let step2 = RE_XML_TAG_UNCLOSED.replace_all(&step1, "[TAG_REMOVED]");
-    crate::watchdog::lsp_prepass_core::sanitize_subagent_text_with_paths(&step2)
+    // The registry of live connector secrets first: no shape gives those away.
+    sanitize_subagent_text_and_paths(&redact_credential_tokens(&step2, CREDENTIAL_PLACEHOLDER))
 }
 
 /// Sanitize a workflow skip/failure reason (`sanitizeWorkflowReason`).
 pub fn sanitize_workflow_reason(reason: &str) -> String {
-    let cleaned =
-        sanitize_subagent_snapshot_text(&collapse_subagent_text_to_single_line(&strip_control_and_bidi(reason)))
-            .trim()
-            .to_owned();
+    let known = redact_credential_tokens(&strip_control_and_bidi(reason), CREDENTIAL_PLACEHOLDER);
+    let cleaned = sanitize_subagent_snapshot_text(&collapse_subagent_text_to_single_line(&known)).trim().to_owned();
     let base = if cleaned.is_empty() { "Stage did not complete." } else { cleaned.as_str() };
     base.chars().take(MAX_SUBAGENT_WORKFLOW_SKIP_REASON_CHARS).collect()
 }
@@ -983,4 +984,22 @@ pub fn evaluate_stage_outcome(
     }
 
     EvaluatedWorkflowStageOutcome { outcome: EvaluatedStageOutcomeKind::Completed, reason: None, verdict: None }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use aiden_shared::redaction::{clear_secret_group, register_secret_values};
+
+    // rust-only: no pattern gives this key away, and a cut or a joined line could split it.
+    #[test]
+    fn a_registered_secret_never_reaches_the_next_stage_or_a_reason() {
+        let secret = "lin_api_Hq17sgTe55nBc9";
+        register_secret_values("test:lanes", [secret]);
+        assert_eq!(sanitize_workflow_handoff_text(&format!("got {secret} back")), "got [REDACTED] back");
+        assert!(!sanitize_workflow_reason(&format!("refused: {secret}")).contains(secret));
+        let late = sanitize_workflow_reason(&format!("{} {secret}", "x".repeat(230)));
+        assert!(!late.contains("lin_api"), "{late}");
+        clear_secret_group("test:lanes");
+    }
 }

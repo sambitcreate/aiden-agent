@@ -463,7 +463,8 @@ fn refusal(error: &str) -> &str {
 
 /// A `/btw` from the message box was refused: its words go back there, and the person hears why.
 fn refuse_slash_question(s: &mut App, chat_id: &str, question: &str, error: &str) {
-    s.return_to_draft(chat_id, &format!("/btw {question}"));
+    // Only the person's own text runs `/btw`.
+    s.return_to_draft(chat_id, &format!("/btw {question}"), true);
     s.toast_error_now(refusal(error), None);
 }
 
@@ -474,7 +475,8 @@ pub fn start_btw_from_slash(s: &mut App, argument: &str) {
     let has_messages = !s.transcript.messages.is_empty();
     let is_assistant_workspace = false;
     if let Some(reason) = btw_slash_blocked_reason(is_ordinary_chat, has_messages, is_assistant_workspace) {
-        s.toast_error_now(reason, None);
+        let owner = s.composer_owner.clone();
+        refuse_slash_question(s, &owner, argument.trim(), reason);
         return;
     }
     let question = argument.trim().to_owned();

@@ -320,10 +320,19 @@ pub fn fail(status: &'static str, message: &'static str) -> StepFn {
 }
 
 pub fn reject() -> StepFn {
+    refuse("400 Bad Request", "Rejected".to_owned())
+}
+
+/// A gateway that repeats the key it refused.
+pub fn refuse_key(key: &str) -> StepFn {
+    refuse("401 Unauthorized", format!("401 Invalid key: {key}"))
+}
+
+fn refuse(status: &'static str, message: String) -> StepFn {
     Box::new(move |stream, _, _| {
-        let body = aiden_json::to_string(&json!({ "error": { "message": "Rejected" } }));
+        let body = aiden_json::to_string(&json!({ "error": { "message": message } }));
         let resp = format!(
-            "HTTP/1.1 400 Bad Request\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+            "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
             body.len(),
             body
         );

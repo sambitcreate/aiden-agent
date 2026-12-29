@@ -9,15 +9,20 @@
 //! change. Main returns a delta that may rewrite what it returned before; a reader that ignores
 //! the rewrite (its Bot adapter), or applies it after text of the other stream (its hub), shows
 //! the first part of the secret.
+//!
+//! A line shows what main shows of it ([`crate::credential::floor`]), less what the rules of this app hide
+//! ([`crate::credential::extra`]): names such as `PGPASSWORD=` and `botToken:`, the whole of an `env` line. A
+//! name whose value is on a later line is remembered, so nothing has to wait for that line.
 
 use std::sync::LazyLock;
 
 use regex::Regex;
 
 use super::trim_command_output_tail;
-use crate::redaction::{
-    redact_credential_tokens, redact_cut_secret, redact_registered_secrets, redact_url_credentials,
-};
+use crate::credential::extra::{Hidden, LineRules, Masks, Place, is_putty_sentence};
+use crate::credential::floor;
+use crate::credential::marks::Tracked;
+use crate::redaction::{redact_cut_secret, registered_forms};
 
 /// Replacement marker for single-line secrets in command output.
 pub const REDACTED: &str = "[REDACTED]";
@@ -34,20 +39,15 @@ const MAX_PEM_END_CARRY_BYTES: usize = 128;
 const CUT_DISTANCES: [usize; 5] = [1024, 2 * 1024, 4 * 1024, 8 * 1024, 16 * 1024];
 /// Places tried at each distance, so that text that repeats itself does not refuse all of them.
 const CUTS_PER_DISTANCE: usize = 3;
+/// How often the start of a long line is redacted to find the place of a cut.
+const MAX_START_READS: usize = 3;
 
 struct Patterns {
     /// Where a private key starts: group 1 is a PuTTY key's header, everything else a PEM marker.
     key_begin: Regex,
     pem_end: Regex,
-    /// The last lines of a PuTTY key file.
+    /// The last line of a PuTTY key file, up to the end of its number.
     putty_end: Regex,
-    /// Name and separator of `ENV_OR_KEYED_SECRET_ASSIGNMENT`. The left boundary and the value are
-    /// checked by hand, because the TS pattern does both with lookarounds and backtracking.
-    keyed_name: Regex,
-    /// What may stand between the start of a line and a name whose value is the rest of the line.
-    line_lead: Regex,
-    /// `STANDALONE_AUTH_SCHEME`.
-    auth_scheme: Regex,
 }
 
 fn compile(pattern: &str) -> Regex {
@@ -57,242 +57,34 @@ fn compile(pattern: &str) -> Regex {
 fn patterns() -> &'static Patterns {
     static PATTERNS: LazyLock<Patterns> = LazyLock::new(|| Patterns {
         key_begin: compile(concat!(
-            r"(?i)-----BEGIN (?:[^-\r\n]+ )?PRIVATE KEY(?: BLOCK)?-----",
+            r"(?i)----[- ]BEGIN (?:[^-\r\n]+ )?PRIVATE KEY(?: BLOCK)?[- ]----",
             r"|(PuTTY-User-Key-File-[123]:)",
         )),
-        pem_end: compile(r"(?i)-----END (?:[^-\r\n]+ )?PRIVATE KEY(?: BLOCK)?-----"),
-        putty_end: compile(r"(?i)^Private-(?:MAC|Hash):"),
-        // Main allows 48 characters before the keyword so that its engine cannot backtrack for
-        // long. This engine is linear, so a longer prefix does not hide a name.
-        keyed_name: compile(concat!(
-            r"(?i)((?:[A-Za-z0-9_-]*[_-])?(?:access[._ -]?token|api[._ -]?key|auth(?:orization)?[._ -]?token",
-            r"|authorization|aws[._ -]?(?:access[._ -]?key[._ -]?id|secret[._ -]?access[._ -]?key|session[._ -]?token)",
-            r"|client[._ -]?secret|connection[._ -]?string|cookie|credential(?:s)?|database[._ -]?url|db[._ -]?url",
-            r"|encryption[._ -]?key|github[._ -]?token|id[._ -]?token|passwd|password|private[._ -]?key",
-            r"|private[._ -]?token|pwd|refresh[._ -]?token|secret(?:[._ -]?(?:key|token))?",
-            r"|session[._ -]?(?:id|key|secret|token)|set[._ -]?cookie|signing[._ -]?key|token))",
-            r#"(\\*["'])?([ \t]*[:=][ \t]*)"#,
-        )),
-        line_lead: compile(concat!(
-            // A diff's sign, a list's dash.
-            r"^[ \t]*(?:[+<>-]+[ \t]*)?",
-            // `grep`'s `file:12:` or `file:`, or the first part of a file name or dotted name.
-            r#"(?:[^\s"'=]+:[0-9]+:[ \t]*|[^\s"'=]*[:./])?"#,
-            // The shell's and a Dockerfile's words in front of an assignment.
-            r"(?:(?:export|set|setenv|declare|typeset|readonly|local|ENV|ARG)[ \t]+(?:-[A-Za-z]+[ \t]+)*)?$",
-        )),
-        auth_scheme: compile(r"(?i)(Bearer|Basic)[ \t]+[A-Za-z0-9._~+/=-]{8,}"),
+        pem_end: compile(r"(?i)----[- ]END (?:[^-\r\n]+ )?PRIVATE KEY(?: BLOCK)?[- ]----"),
+        putty_end: compile(r"(?i)^Private-(?:MAC|Hash):[ \t]*[0-9a-f]*[ \t]*"),
     });
     &PATTERNS
 }
 
-/// The first line break after `start`, or the end of `line`.
-fn line_end(line: &str, start: usize) -> usize {
-    line[start..].find(['\r', '\n']).map_or(line.len(), |at| start + at)
-}
-
-/// `[^\s,;&\r\n]+`
-fn word_end(line: &str, start: usize) -> usize {
-    line[start..]
-        .char_indices()
-        .find(|(_, ch)| crate::js::is_js_whitespace(*ch) || matches!(ch, ',' | ';' | '&'))
-        .map_or(line.len(), |(offset, _)| start + offset)
-}
-
-/// How a string opened: its quote, and the backslashes in front of it. A string that is quoted
-/// inside another one starts and ends with `\"`.
-#[derive(Clone, Copy)]
-struct Quote {
-    byte: u8,
-    escapes: usize,
-}
-
-impl Quote {
-    /// The quote at `start`, and where the text of its string starts.
-    fn at(line: &str, start: usize) -> Option<(Self, usize)> {
-        let bytes = line.as_bytes();
-        let escapes = bytes[start..].iter().take_while(|byte| **byte == b'\\').count();
-        let byte = *bytes.get(start + escapes).filter(|byte| matches!(byte, b'"' | b'\''))?;
-        Some((Self { byte, escapes }, start + escapes + 1))
-    }
-
-    /// The quote that ends right before `end`.
-    fn before(line: &str, end: usize) -> Option<Self> {
-        let (byte, rest) = line.as_bytes()[..end].split_last()?;
-        let escapes = rest.iter().rev().take_while(|byte| **byte == b'\\').count();
-        matches!(byte, b'"' | b'\'').then_some(Self { byte: *byte, escapes })
-    }
-
-    /// Where the string's text from `start` on ends, and where its closing quote does. Both are the
-    /// end of the line when the rest is on another line or has not arrived yet.
-    ///
-    /// Reads no further than that: many strings on one long line must not each read all of it.
-    fn close(self, line: &str, start: usize) -> (usize, usize) {
-        let bytes = line.as_bytes();
-        let mut escapes = 0;
-        for (at, byte) in bytes.iter().enumerate().skip(start) {
-            match byte {
-                b'\\' => escapes += 1,
-                b'\r' | b'\n' => return (at, at),
-                // More backslashes belong to a quote inside the string, fewer to a string around it.
-                byte if *byte == self.byte && escapes < self.escapes => return (at - escapes, at - escapes),
-                byte if *byte == self.byte && escapes % (2 * (self.escapes + 1)) == self.escapes => {
-                    return (at - self.escapes, at + 1);
-                }
-                _ => escapes = 0,
-            }
-        }
-        (line.len(), line.len())
-    }
-}
-
-/// Where the list that opens at `start` ends (`"set-cookie": ["a=1; b=2", "c=3"]`).
-fn list_end(line: &str, start: usize) -> usize {
-    let bytes = line.as_bytes();
-    let mut at = start + 1;
-    while let Some(byte) = bytes.get(at) {
-        match byte {
-            b']' => return at + 1,
-            b'\r' | b'\n' => return at,
-            b'"' | b'\'' => at = Quote::before(line, at + 1).map_or(at + 1, |quote| quote.close(line, at + 1).1),
-            _ => at += 1,
-        }
-    }
-    line.len()
-}
-
-/// A name that may be a secret's, and the separator behind it.
-struct Keyed {
-    name: std::ops::Range<usize>,
-    /// The name has quotes of its own (`"token": …`).
-    quoted: bool,
-    separator: std::ops::Range<usize>,
-}
-
-impl Keyed {
-    /// Where the value ends, or `None` when nothing follows. `leads` tells whether the name is the
-    /// first thing on its line.
-    fn value_end(&self, line: &str, leads: impl FnOnce() -> bool) -> Option<usize> {
-        let start = self.separator.end;
-        let next = line[start..].chars().next()?;
-        if crate::js::is_js_whitespace(next) || matches!(next, ',' | ';' | '&') {
-            return None;
-        }
-        let name = line[self.name.clone()].to_ascii_lowercase();
-        let separator = &line[self.separator.clone()];
-        let header = separator.contains(':') && (name.ends_with("cookie") || name.ends_with("authorization"));
-        if !self.quoted && (header || separator == "=") {
-            // Name and value stand in one string (`-H "Authorization: Token abc" https://…`,
-            // `"DB_PASSWORD=a b"`): the value ends with it.
-            if let Some(quote) = Quote::before(line, self.name.start) {
-                let end = quote.close(line, start).0;
-                return (end > start).then_some(end);
-            }
-            // A header holds several words (`Token abc`, `a=1; b=2`).
-            if header {
-                return Some(line_end(line, start));
-            }
-        }
-        if let Some((quote, text)) = Quote::at(line, start) {
-            return Some(quote.close(line, text).1);
-        }
-        // One line of `env` or of a dotenv file (not a `--db-password=` flag; one dash is a diff's):
-        // the rest of the line is the value, whatever it holds.
-        if separator == "=" && !name.starts_with("--") && leads() {
-            return Some(line_end(line, start));
-        }
-        if next == '[' {
-            return Some(list_end(line, start));
-        }
-        let first = word_end(line, start);
-        if ["basic", "bearer"].iter().any(|scheme| line[start..first].eq_ignore_ascii_case(scheme)) {
-            let blanks = line[first..].bytes().take_while(|byte| matches!(byte, b' ' | b'\t')).count();
-            let end = word_end(line, first + blanks);
-            if blanks > 0 && end > first + blanks {
-                return Some(end);
-            }
-        }
-        Some(first)
-    }
-}
-
-/// `ENV_OR_KEYED_SECRET_ASSIGNMENT`: keep the name, mask the value.
-///
-/// `continued` says that the text does not start where its line does.
-fn redact_assignments(line: &str, continued: bool) -> String {
-    let word = |ch: char| ch.is_ascii_alphanumeric() || matches!(ch, '_' | '-');
-    let mut out = String::with_capacity(line.len());
-    let (mut copied, mut search) = (0usize, 0usize);
-    // Where the line of the current name starts, until a name on it was asked whether it leads.
-    let (mut lead, mut seen) = ((!continued).then_some(0usize), 0usize);
-    while let Some(captures) = patterns().keyed_name.captures_at(line, search) {
-        let (Some(name), Some(separator)) = (captures.get(1), captures.get(3)) else { break };
-        let keyed = Keyed { name: name.range(), quoted: captures.get(2).is_some(), separator: separator.range() };
-        // `?token=` and `&token=` belong to a URL, whose other parameters stay readable.
-        let boundary = !line[..name.start()].ends_with(|ch: char| word(ch) || matches!(ch, '?' | '&'));
-        if boundary && let Some(at) = line[seen..name.start()].rfind(['\r', '\n']) {
-            lead = Some(seen + at + 1);
-        }
-        let end = if boundary {
-            seen = name.start();
-            keyed.value_end(line, || {
-                lead.take().is_some_and(|from| patterns().line_lead.is_match(&line[from..name.start()]))
-            })
-        } else {
-            None
-        };
-        if let Some(end) = end {
-            out.push_str(&line[copied..separator.end()]);
-            out.push_str(REDACTED);
-            copied = end;
-            search = end;
-            continue;
-        }
-        // Go on at the next word of the refused name (`xaccess token=`), or after it.
-        let mut chars = line[name.range()].char_indices().skip_while(|(_, ch)| word(*ch));
-        search = chars.find(|(_, ch)| word(*ch)).map_or(name.end(), |(offset, _)| name.start() + offset);
-    }
-    out.push_str(&line[copied..]);
-    out
-}
-
-/// `STANDALONE_AUTH_SCHEME`: keep the scheme, mask the credential.
-fn redact_auth_schemes(line: &str) -> String {
-    let mut out = String::with_capacity(line.len());
-    let (mut copied, mut search) = (0usize, 0usize);
-    while let Some(captures) = patterns().auth_scheme.captures_at(line, search) {
-        let (Some(found), Some(scheme)) = (captures.get(0), captures.get(1)) else { break };
-        if line[..found.start()].ends_with(|ch: char| ch.is_ascii_alphanumeric()) {
-            search = scheme.end();
-            continue;
-        }
-        out.push_str(&line[copied..scheme.end()]);
-        out.push(' ');
-        out.push_str(REDACTED);
-        copied = found.end();
-        search = found.end();
-    }
-    out.push_str(&line[copied..]);
-    out
-}
-
 /// `redactCommandOutputLine`: mask the secrets of one line. Idempotent.
-///
-/// Main's order, after the registered secrets: a later rule would otherwise mask part of a
-/// registered value, and the rest would no longer match it.
 pub fn redact_command_output_line(line: &str) -> String {
-    redact_line_part(line, false)
+    let place = Place { output: true, ..Place::WHOLE };
+    redact_line_part(&mut LineRules::default(), line, place)
 }
 
-fn redact_line_part(line: &str, continued: bool) -> String {
+fn redact_line_part(rules: &mut LineRules, line: &str, place: Place) -> String {
     if line.is_empty() {
         return String::new();
     }
-    let line = redact_registered_secrets(line, REDACTED);
-    let line = redact_url_credentials(&line);
-    let line = redact_assignments(&line, continued);
-    let line = redact_auth_schemes(&line);
-    redact_credential_tokens(&line, REDACTED)
+    let registered = registered_forms();
+    let mut extra = rules.read(line, place);
+    // Another rule would mask a part of a registered value, and the rest would no longer be found.
+    if let Some(forms) = &registered {
+        extra.extend(forms.ranges(line).map(|range| (range, Hidden::Key)));
+    }
+    let mut tracked = Tracked::new(line);
+    floor::redact_command_line(&mut tracked, REDACTED, registered.as_deref());
+    tracked.finish(extra, Masks { address: "***", ..Masks::all(REDACTED) }, false)
 }
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
@@ -310,10 +102,12 @@ pub struct CommandOutputRedactor {
     open_raw: String,
     open_chars: usize,
     open: String,
-    /// The start of the open line was handed out already.
+    /// The start of the open line was handed out already, or dropped inside a key.
     continued: bool,
     /// The open line was cut inside a masked value: nothing more of it is shown.
     hidden: bool,
+    /// What the lines before say about the open line.
+    rules: LineRules,
 }
 
 impl CommandOutputRedactor {
@@ -333,10 +127,10 @@ impl CommandOutputRedactor {
         for piece in chunk.split_inclusive('\n') {
             self.open_raw.push_str(piece);
             let complete = piece.ends_with('\n');
-            let (text, block) = redact_line(self.block, &self.open_raw, complete, self.continued);
+            let (text, block, rules) = self.read(&self.open_raw, complete);
             if complete {
                 done.push_str(if self.hidden { "\n" } else { &text });
-                *self = Self { block, ..Self::default() };
+                *self = Self { block, rules, ..Self::default() };
                 continue;
             }
             self.open_chars += piece.chars().count();
@@ -352,12 +146,19 @@ impl CommandOutputRedactor {
         done
     }
 
+    /// Redact the open line, or the start of it. Returns the block it ends in and what the next line has to know.
+    fn read(&self, line: &str, complete: bool) -> (String, Block, LineRules) {
+        let mut rules = self.rules.clone();
+        let (text, block) = redact_line(&mut rules, self.block, line, complete, self.continued);
+        (text, block, rules)
+    }
+
     /// Keep only what may be the start of the marker that begins or ends a key.
     fn keep_marker(&mut self, block: Block) {
-        // The END of an earlier key on this line must not end the one that is open.
-        let begun = patterns().key_begin.find_iter(&self.open_raw).last().filter(|_| block != Block::None);
-        let raw = &self.open_raw[begun.map_or(0, |begun| begun.end())..];
-        self.open_raw = trim_command_output_tail(raw, MAX_PEM_END_CARRY_BYTES).text;
+        let kept = trim_command_output_tail(&self.open_raw, MAX_PEM_END_CARRY_BYTES).text;
+        // Only a line that is really empty ends a PuTTY key.
+        self.continued |= kept.len() < self.open_raw.len();
+        self.open_raw = kept;
         self.open_chars = self.open_raw.len();
         self.block = block;
         self.open.clear();
@@ -376,15 +177,24 @@ impl CommandOutputRedactor {
         }
         let raw = std::mem::take(&mut self.open_raw);
         let mut first = None;
+        let mut starts_read = 0;
         for at in cuts(&raw) {
             first.get_or_insert(at);
             // A carriage return starts a new line on the screen.
             let continued = !raw[..at].ends_with('\r');
-            let (end, end_block) = redact_line(Block::None, &raw[at..], false, continued);
+            let mut rules = self.rules.clone();
+            rules.read(&raw[..at], Place { continued: self.continued, ..OPEN });
+            let rest = Self { continued, rules, ..Self::default() };
+            let (end, end_block, _) = rest.read(&raw[at..], false);
+            // The rest is short and shows most places that are wrong. The start is long.
             if end_block != Block::None || !text.ends_with(&end) {
                 continue;
             }
-            let (start, start_block) = redact_line(self.block, &raw[..at], false, self.continued);
+            if starts_read == MAX_START_READS {
+                break;
+            }
+            starts_read += 1;
+            let (start, start_block, _) = self.read(&raw[..at], false);
             if start_block == Block::None
                 && start.len() + end.len() == text.len()
                 && text.starts_with(&start)
@@ -395,16 +205,22 @@ impl CommandOutputRedactor {
                 self.open_chars = self.open_raw.chars().count();
                 self.open = end;
                 self.continued = continued;
+                self.rules = rest.rules;
                 return start;
             }
         }
-        let (mut start, _) = redact_line(self.block, &raw[..first.unwrap_or(0)], false, self.continued);
-        if !start.ends_with(REDACTED) {
+        let (mut start, _, rules) = self.read(&raw[..first.unwrap_or(0)], false);
+        self.rules = rules;
+        let shown = start.trim_end().len();
+        if start[..shown].ends_with(REDACTED) {
+            start.truncate(shown);
+        } else {
             start = redact_cut_secret(&start, REDACTED);
             start.push_str(REDACTED);
         }
         self.open_raw = raw;
         self.hidden = true;
+        self.continued = true;
         self.keep_marker(Block::None);
         start
     }
@@ -428,45 +244,73 @@ fn cuts(raw: &str) -> impl Iterator<Item = usize> {
     between.chain(inside.filter(long_word))
 }
 
+/// The place of a line that is still arriving.
+const OPEN: Place = Place { complete: false, continued: false, cut: true, output: true };
+
 /// Redact one line, which starts inside `block`. Returns the block the line ends in.
-fn redact_line(block: Block, line: &str, complete: bool, continued: bool) -> (String, Block) {
+fn redact_line(rules: &mut LineRules, block: Block, line: &str, complete: bool, continued: bool) -> (String, Block) {
     let patterns = patterns();
+    let place = Place { complete, continued, cut: !complete, output: true };
     match block {
-        Block::None => redact_outside_block(line, complete, continued),
+        Block::None => redact_outside_block(rules, line, place),
         Block::PrivateKey => match patterns.pem_end.find(line).map(|found| &line[found.end()..]) {
             None => (String::new(), Block::PrivateKey),
             Some("" | "\n" | "\r\n") => (String::new(), Block::None),
-            Some(after) => redact_outside_block(after, complete, true),
+            Some(after) => redact_outside_block(rules, after, Place { continued: true, ..place }),
         },
         // An empty line ends a PuTTY key, and so does the last line of its file.
-        Block::Putty if complete && matches!(line, "\n" | "\r\n") => (line.to_owned(), Block::None),
-        Block::Putty if complete && patterns.putty_end.is_match(line) => (String::new(), Block::None),
-        Block::Putty => (String::new(), Block::Putty),
+        Block::Putty if complete && !continued && matches!(line, "\n" | "\r\n") => (line.to_owned(), Block::None),
+        Block::Putty => {
+            let end = patterns.putty_end.find(line).filter(|_| complete && !continued);
+            match end.map(|found| &line[found.end()..]) {
+                Some("" | "\n" | "\r\n") => (String::new(), Block::None),
+                // The file has no line end, and the next one begins here: `cat a.ppk b.pem`.
+                Some(next) => match key_start(next) {
+                    Some(key) => redact_outside_block(rules, &next[key.start..], Place { continued: true, ..place }),
+                    None => (String::new(), Block::Putty),
+                },
+                None => (String::new(), Block::Putty),
+            }
+        }
     }
 }
 
-fn redact_outside_block(line: &str, complete: bool, continued: bool) -> (String, Block) {
+/// Where the first private key in `text` starts, its first line ends, and what it is.
+struct KeyStart {
+    start: usize,
+    end: usize,
+    block: Block,
+}
+
+fn key_start(text: &str) -> Option<KeyStart> {
+    // `PuTTY-User-Key-File-3: is not supported` is a message about the format.
+    let is_key =
+        |found: &regex::Captures<'_>| found.get(1).is_none_or(|header| !is_putty_sentence(&text[header.end()..]));
+    let begin = patterns().key_begin.captures_iter(text).find(is_key)?;
+    let block = if begin.get(1).is_some() { Block::Putty } else { Block::PrivateKey };
+    begin.get(0).map(|found| KeyStart { start: found.start(), end: found.end(), block })
+}
+
+fn redact_outside_block(rules: &mut LineRules, line: &str, mut place: Place) -> (String, Block) {
     let patterns = patterns();
     let mut out = String::new();
     let mut rest = line;
-    let mut continued = continued;
     loop {
-        let Some(begin) = patterns.key_begin.captures(rest) else {
-            out.push_str(&redact_line_part(rest, continued));
+        let Some(KeyStart { start: at, end: found_end, block }) = key_start(rest) else {
+            out.push_str(&redact_line_part(rules, rest, place));
             return (out, Block::None);
         };
-        let (at, found_end) = begin.get(0).map_or((0, 0), |found| (found.start(), found.end()));
-        let block = if begin.get(1).is_some() { Block::Putty } else { Block::PrivateKey };
-        out.push_str(&redact_line_part(&rest[..at], continued));
+        // The key is the value of the name in front of it.
+        out.push_str(&redact_line_part(rules, &rest[..at], Place { complete: false, cut: false, ..place }));
         out.push_str(REDACTED_PRIVATE_KEY);
         if block == Block::PrivateKey
             && let Some(end) = patterns.pem_end.find(&rest[found_end..])
         {
             rest = &rest[found_end + end.end()..];
-            continued = true;
+            place.continued = true;
             continue;
         }
-        if complete {
+        if place.complete {
             out.push('\n');
         }
         return (out, block);

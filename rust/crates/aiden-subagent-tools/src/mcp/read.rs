@@ -108,6 +108,20 @@ pub struct SubagentMcpRemoteTool {
     pub execution: Option<Value>,
 }
 
+impl From<aiden_mcp::identity::McpAgentToolDescriptor> for SubagentMcpRemoteTool {
+    fn from(listed: aiden_mcp::identity::McpAgentToolDescriptor) -> Self {
+        let aiden_mcp::identity::McpAgentToolDescriptor {
+            name,
+            description,
+            input_schema,
+            output_schema,
+            annotations,
+            execution,
+        } = listed;
+        Self { name, description, input_schema, output_schema, annotations, execution }
+    }
+}
+
 pub type FenceFn = Arc<dyn Fn() -> Result<(), String> + Send + Sync>;
 
 #[async_trait]

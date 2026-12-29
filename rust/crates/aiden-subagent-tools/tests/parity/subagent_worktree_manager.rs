@@ -384,6 +384,27 @@ async fn read_worktree_diff_enforces_managed_worktree_admission_rejects_discarde
     assert!(error.to_lowercase().contains("unavailable"), "{error}");
 }
 
+// rust-only: main filters the whole line, in quadratic time.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_minified_file_does_not_hold_up_a_worktree_diff() {
+    let env = TempGitRepo::new();
+    let mut deps = env.deps();
+    deps.verify_admission = Some(Arc::new(|_| Ok(true)));
+    let manager = SubagentWorktreeManager::new(deps);
+    let ws = env.workspace_id;
+    let allocated = manager.allocate_for_run("run-diff-min", "chat-diff-min", ws, &env.repo_dir).await.unwrap();
+    // One line of 1 MB, then short ones. The cut of the long line is inside a value.
+    let minified =
+        format!("{}password=\"made-up-horse-9 {}", "a(b), ".repeat(338), "token=\"https://a/b ".repeat(55_000));
+    let text = format!("{minified}\nDB_PASS=made-up-horse-9\nlast line\n");
+    std::fs::write(allocated.worktree_root.join("README.md"), text).unwrap();
+    manager.finalize_worktree("run-diff-min").await.unwrap();
+    let diff = manager.read_worktree_diff("run-diff-min", "chat-diff-min", ws).await.unwrap();
+    assert!(diff.truncated && diff.diff.len() < 4_096, "{}", diff.diff.len());
+    assert!(diff.diff.contains("... [line shortened]\n") && diff.diff.contains("+last line\n"), "{}", diff.diff);
+    assert!(!diff.diff.contains("made-up"), "{}", diff.diff);
+}
+
 /// ts: D4 auto-isolation policy matrix enforces Git isolation, single foreground checkout, non-Git warnings, and fail-closed flag gating
 #[test]
 fn d4_auto_isolation_policy_matrix_enforces_git_isolation_single_foreground_checkout_non_git_warnings_and_fail_closed_flag_gating()

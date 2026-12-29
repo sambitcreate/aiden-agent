@@ -785,3 +785,25 @@ fn the_new_worktree_chip_truncates_inside_the_composer_bar_at_1280_px() {
         drop(app.h.snap_to(std::path::Path::new(&dir).join("composer-worktree-chip-1280.png")));
     }
 }
+
+/// rust-only: `/goal` typed as a New worktree draft's first message sets the goal in the chat that
+/// starts in the worktree, with the objective as the message
+#[test]
+fn a_goal_typed_as_a_worktrees_first_message_is_set_in_its_chat() {
+    let mut app = launch_repo(|_| {});
+    choose_new_worktree(&mut app);
+    app.press("Escape");
+    app.send("/goal Fix the login bug");
+    app.wait_until("the worktree summary chip", |a| {
+        bar_button_starting(a, "aiden/fix-the-login-bug, worktree").is_some()
+    });
+    app.wait_until("the goal", |a| {
+        let goal = a.state().goal_for(a.state().open_chat_id().unwrap_or_default());
+        goal.is_some_and(|goal| goal.objective == "Fix the login bug")
+    });
+    let chat = app.state().open_chat_id().expect("the worktree's chat").to_owned();
+    let saved = read_json(&app.paths().user_data.join("chats").join(format!("{chat}.json")));
+    let first = saved.get("messages").and_then(Value::as_array).and_then(|messages| messages.first()).cloned();
+    let content = first.as_ref().and_then(|message| message.get("content")).and_then(Value::as_str);
+    assert_eq!(content, Some("Fix the login bug"));
+}

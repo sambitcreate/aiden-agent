@@ -237,6 +237,15 @@ fn antigravity_chat_streams_asks_for_approval_and_stops_through_the_acp_harness(
         "the ACP session runs in the chat's workspace folder"
     );
 
+    //    An agent draws inline visuals through Aiden's own tools (`acp/generative-ui-bridge.test.ts`).
+    app.send("bridge-draw:Harness revenue");
+    app.wait_for_reply("drawn");
+    let drawn = logged(&log, "bridgeDraw");
+    assert_ne!(drawn[0].pointer("/result/isError").and_then(serde_json::Value::as_bool), Some(true), "{drawn:?}");
+    app.wait_until("the agent's visual is in the chat", |a| {
+        a.state().transcript_ui.html_frames.frames.values().any(|frame| frame.title == "Harness revenue")
+    });
+
     // 2. The agent's permission request becomes a real desktop approval card; Allow lets the
     //    agent's confined write land in the workspace.
     let target = app.workspace_dir().join("notes.txt");

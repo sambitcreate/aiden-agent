@@ -10,6 +10,7 @@ use aiden_chat_orchestration::mcp::McpManager;
 use aiden_core::{Clock, EnvSnapshot, SystemClock};
 use aiden_schedule::chat_delivery::fence_as_data;
 use aiden_schedule::codemode::ScheduledCodemodeOutcome;
+use aiden_schedule::failure_text::mask_failure_text;
 use aiden_schedule::script::{BoundScriptRunOptions, assert_scheduled_script_binding, run_bound_scheduled_script};
 use aiden_schedule::service::{ScheduleExecutionPort, ScheduleServiceCore, ScheduleServiceEvents, ScheduledRunTrigger};
 use aiden_schedule::store::ScheduleStore;
@@ -399,6 +400,8 @@ impl ScheduleExecutionPort for CliScheduleExecution {
             }
             .await;
 
+            // The store masks what it saves; this also covers a run it could not save.
+            let exec_result = exec_result.map_err(|error| mask_failure_text(&error));
             self.active.lock().unwrap_or_else(PoisonError::into_inner).remove(&task.id);
             let finished_at = SystemClock::new().now_ms();
             let by_hand = matches!(trigger, ScheduledRunTrigger::Manual { .. });

@@ -220,3 +220,41 @@ fn a_time_missed_in_sleep_runs_once_after_the_computer_wakes() {
     });
     assert_eq!(recorded_runs(&app, &id).len(), 1);
 }
+
+/// rust-only: what a failed script printed goes into its chat, to the model and to phones, and
+/// `curl -v` prints the header it sent. Main puts it there as it is (schedule-chat-delivery.ts:307-311,
+/// .orch/ELECTRON-DEFECTS.md).
+#[test]
+fn a_failed_scripts_credentials_reach_no_chat() {
+    let mut app = AppHarness::launch(Options::default().with_workspace("Failing script E2E"));
+    app.finish_lm_studio_onboarding();
+    let scripts = app.workspace_dir().join(".aiden").join("scripts");
+    std::fs::create_dir_all(&scripts).unwrap();
+    let script = "#!/bin/sh\necho \"+ curl -H 'Authorization: Bearer zq7Wm-invented-41xK' https://api.example.test\" >&2\necho 'curl: (22) error: 401' >&2\nexit 22\n";
+    std::fs::write(scripts.join("fetch.sh"), script).unwrap();
+    for (name, in_chat) in [("Fetch here", true), ("Fetch apart", false)] {
+        let extra = json!({ "cron": "0 9 * * *", "mode": "script", "script": "fetch.sh", "post_in_chat": in_chat });
+        let id = propose(&mut app, name, &extra, "fetch.sh");
+        app.h.update(|s, _| s.scheduled_run_now(id.clone()));
+        app.wait_until("the failed run", |a| {
+            recorded_runs(a, &id).iter().any(|run| run_field(run, "result") == Some("error"))
+        });
+        let run = recorded_runs(&app, &id).remove(0);
+        let error = run_field(&run, "error").unwrap_or_default().to_owned();
+        assert!(error.contains("Bearer [redacted]") && error.contains("curl: (22) error: 401"), "{error}");
+        let chat_id = run_field(&run, "chatId").expect("the run's chat").to_owned();
+        let saved = |a: &AppHarness| {
+            let chat = a.state().services.chats.get(&chat_id).ok().flatten().unwrap_or_default();
+            aiden_json::to_string(&aiden_json::Value::Object(chat))
+        };
+        // The notice's summary is what a phone shows.
+        app.wait_until("the message about it", |a| saved(a).contains("Bearer [redacted]"));
+        assert!(!saved(&app).contains("zq7Wm"), "{}", saved(&app));
+    }
+    app.send("What went wrong?");
+    app.wait_for_reply(aiden_e2e::E2E_ASSISTANT_RESPONSE);
+    assert!(asked(&app, "Bearer [redacted]") > 0 && asked(&app, "zq7Wm") == 0, "the model reads the masked text");
+    let user_data = app.paths().user_data.clone();
+    let schedules = std::fs::read_to_string(user_data.join("schedules.json")).unwrap();
+    assert!(!schedules.contains("zq7Wm"), "{schedules}");
+}

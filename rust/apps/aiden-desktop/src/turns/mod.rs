@@ -26,7 +26,7 @@ pub(crate) mod late_answers;
 pub mod limits;
 pub mod model_load;
 pub mod model_operations;
-mod page_rule;
+pub(crate) mod page_rule;
 pub(crate) mod person_turns;
 pub mod post_turn;
 pub mod queue;
@@ -291,6 +291,12 @@ pub struct TurnsState {
     /// Optional `inputSource` (e.g. `"voice"` for Aiden Live) for the next person send/steer;
     /// taken once by `start_turn_inner`, `run_input`, or `queue_draft`.
     pub next_input_source: Option<String>,
+    /// The next person turn was sent with `/visualize` (`visualizeTurnRef`); taken once by
+    /// `start_turn_inner`, `queue_draft` or a New worktree draft's first send.
+    pub next_visualize: bool,
+    /// The objective the next person turn is sent with (`options.goal`); taken once by
+    /// `send_message_with_skill` or a New worktree draft's first send.
+    pub next_goal: Option<String>,
     /// The replies streaming now, by chat: each chat generates on its own, as in Electron.
     pub live: BTreeMap<String, LiveTurn>,
     /// Renderer-side `LiveReplyStream` folds keyed by `stream_id`.
@@ -880,7 +886,8 @@ impl App {
     }
 
     /// Sends `text` in the composer's chat: creates the draft chat on its first message,
-    /// saves the message, and starts a turn.
+    /// saves the message, and starts a turn. The text is only ever a message: commands are read in
+    /// the composer, because a connector's app, a visual or a model may have written this text.
     pub fn send_message(&mut self, text: &str) -> Result<(), String> {
         self.send_message_with(text, Vec::new())
     }
@@ -914,59 +921,22 @@ impl App {
         selected_skill: Option<aiden_slash::core::SelectedSkillInvocation>,
     ) -> Result<(), String> {
         let chat_id = self.composer_chat_id();
-        let trimmed = text.trim_start();
-        if let Some(rest) = trimmed.strip_prefix("/btw")
-            && (rest.is_empty() || rest.starts_with(char::is_whitespace))
-        {
-            btw::start_btw_from_slash(self, rest.trim());
-            return Ok(());
-        }
-        // NOTE S-final2: `parseGoalCommand` from `renderer/shared/goal.ts` (aiden-goals).
-        if let Some(cmd) = aiden_goals::parse_goal_command(text) {
-            use aiden_chat_orchestration::goal::GoalSource;
-            use aiden_goals::GoalCommand;
-            match cmd {
-                GoalCommand::Set { objective } => {
-                    // `composer.tsx`: finish the current answer first.
-                    if self.turns.live.contains_key(&chat_id) {
-                        self.toast_now(
-                            crate::app::ToastKind::Info,
-                            "Finish the current answer first, then set the goal.",
-                            None,
-                        );
-                        return Err("Finish the current answer first, then set the goal.".to_owned());
-                    }
-                    let was_draft = self.open_chat_id().is_none();
-                    // NOTE S-final2: the objective is the person's message; the goal is set once
-                    // it is saved (the chat exists then), before its answer starts, so the
-                    // objective's turn carries the kickoff note (`chat-pane.tsx` `options.goal`).
-                    self.queue_goal_for_send(&chat_id, &objective, GoalSource::Slash);
-                    if let Err(error) = self.start_turn_with_skill(&chat_id, &objective, attachments, selected_skill) {
-                        self.goals.pending_goal = None;
-                        return Err(error);
-                    }
-                    if was_draft {
-                        self.commit_draft_send(&chat_id);
-                    }
-                    if self.open_chat_id() != Some(chat_id.as_str()) {
-                        self.enter_promoted_chat(&chat_id);
-                        self.draft_id = self.env.ids.uuid();
-                        self.sync_current_draft(None);
-                    }
-                    self.transcript.chat_id = self.composer_chat_id();
-                    self.reload_transcript();
-                    self.sync();
-                    return Ok(());
-                }
-                other => return self.goal_command(&chat_id, other),
+        // NOTE S-final2: the objective is the person's message; the goal is set once it is saved
+        // (the chat exists then), before its answer starts, so the objective's turn carries the
+        // kickoff note (`chat-pane.tsx` `options.goal`).
+        let goal = self.turns.next_goal.take();
+        if let Some(objective) = &goal {
+            if self.turns.live.contains_key(&chat_id) {
+                self.toast_now(crate::app::ToastKind::Info, goals::GOAL_WAITS_FOR_ANSWER, None);
+                return Err(goals::GOAL_WAITS_FOR_ANSWER.to_owned());
             }
-        }
-        if let Some(command) = aiden_chat_orchestration::goal::parse_until_command(text) {
-            self.set_goal_check(&chat_id, &command)?;
-            return Ok(());
+            self.queue_goal_for_send(&chat_id, objective, aiden_chat_orchestration::goal::GoalSource::Slash);
         }
         let was_draft = self.open_chat_id().is_none();
-        self.start_turn_with_skill(&chat_id, text, attachments, selected_skill.clone())?;
+        if let Err(error) = self.start_turn_with_skill(&chat_id, text, attachments, selected_skill.clone()) {
+            self.goals.pending_goal = None;
+            return Err(error);
+        }
         let held = self.turns.test_seams.pending_post_append.iter().any(|p| p.chat_id == chat_id);
         if held {
             self.sync();
@@ -983,7 +953,10 @@ impl App {
         self.transcript.chat_id = self.composer_chat_id();
         self.reload_transcript();
         self.sync();
-        self.record_submitted_prompt(&chat_id, selected_skill);
+        // The goal is set with this message, so an early Stop cannot take it back.
+        if goal.is_none() {
+            self.record_submitted_prompt(&chat_id, selected_skill);
+        }
         Ok(())
     }
 
@@ -1070,6 +1043,7 @@ impl App {
         // NOTE O-browser5a: only a person's own send carries grabbed browser elements.
         let grabbed_elements = std::mem::take(&mut self.turns.next_grabbed_elements);
         let grabbed_elements = if notice.is_none() && !from_lead_chat { grabbed_elements } else { Vec::new() };
+        let visualize = std::mem::take(&mut self.turns.next_visualize) && notice.is_none() && !from_lead_chat;
         let alone = attachments.is_empty() && grabbed_elements.is_empty() && selected_skill.is_none();
         let input_source = std::mem::take(&mut self.turns.next_input_source)
             .or_else(|| self.restored_input_source(chat_id, text, alone))
@@ -1381,6 +1355,9 @@ impl App {
                 }
                 if scheduled {
                     extra.insert("scheduledRun", Value::Bool(true));
+                }
+                if visualize {
+                    extra.insert("visualize", Value::Bool(true));
                 }
                 extra
             },

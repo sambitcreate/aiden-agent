@@ -78,6 +78,23 @@ When the person presses Stop in `ChatPane` on a pane-owned local turn before any
 
 In the Rust app the same rules live in `rust/apps/aiden-desktop/src/turns/take_back.rs`. The window records the saved message id on the live turn, Stop sends `CancelOrigin::UserStopTakeBack`, and the terminal event's `empty_output` carries main's answer. Leaving the chat before the run settles leaves the prompt there without a reply. A start that fails for a reason of its own (context full, too many images, missing model) while Stop is pressed still shows its error and keeps the prompt. The window takes the prompt out and fills the composer in one step on its own thread, so it compares the composer itself and needs no draft revision: text typed and deleted again before the run settles still counts as an empty composer.
 
+## Who may run a slash command (Rust app)
+
+Commands like `/goal` and `/until` act on the computer, and `/until` runs a shell command without an approval card. The Rust app therefore runs one only from text the person typed or pasted into the message box. The Electron app reads the text alone.
+
+- Text that Aiden Live, a connector's app, a visual, a page or a saved message puts in the box is words. No command list opens for it, and Send delivers it as an ordinary message. That stays so when it is edited with Delete or undo, or left and found again in another chat.
+- Text dropped on the box, or written there by another program through the accessibility API, is words too, also when the box was empty or held the person's own command. A spelling suggestion picked from the menu counts the same, because the two cannot be told apart.
+- The person typing or pasting in the box, or emptying it, makes the draft theirs again. Undo brings a draft back as it was.
+- When Aiden Live presses Send, Enter or a row of the command list for a command the person typed, nothing runs. The draft stays, and the box says "Press Send yourself to run a command." Live cannot move the highlighted row either: while the list of commands or skills is open, its Up, Down, Home, End, Page Up, Page Down, Enter and Tab keys do nothing, so the person's own Enter runs the row the person chose.
+- A row picked from the list does nothing when the draft changed in the meantime: it must still be the person's text and hold the word the list was opened for.
+- In the composer and the cards above it, Aiden Live may only use the controls listed in `rust/apps/aiden-desktop/src/live/composer_controls.rs`: writing, sending, opening, stopping and refusing. What starts work or gives consent is the person's: Start on a suggested goal, Resume, Keep going and Continue here, Resume queue and Steer, Enter design mode, and the answers to an app or a missing folder. A control that is not listed is the person's too. A plain question from the model stays answerable, as in Electron.
+- Dictated words can finish a command whose name was typed. Speech alone starts none.
+- A command whose send failed comes back as a command; any other text comes back as words.
+- Prompts from the prompt history and from **Edit in fork** are words, because the chat does not record who wrote them. One that Send would run as a command is shown as a quote (`> /goal ...`). What an app or a visual stages is quoted whenever its first word begins with `/` and is not a path.
+- A Bot chat's command list follows the same rule.
+
+The record is `TypedText` in `rust/crates/aiden-ui/src/typed_text.rs`. It is closed by default: code that writes to a message box and says nothing makes the text words. A draft that goes on in another chat's box is copied with its authorship and gets a record of its own, so what the person does in one box says nothing about the other. A deletion leaves the text the person's only when the record describes the text the box held just before it. Who wrote a draft is not saved: one that comes back after a restart is words until the person types in it.
+
 ## Desktop question countdown
 
 While a question with a deadline is open, the desktop composer shows one countdown above the question card. Chat updates preserve the current answer and update that countdown in place. Answering or dismissing the question removes the countdown; a later question starts with its own card and countdown.

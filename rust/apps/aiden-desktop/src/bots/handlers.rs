@@ -179,8 +179,12 @@ impl BotHandoffOpenPort for DesktopBotHandoffOpenPort {
                 computer(b_id.to_owned(), w_id.to_owned(), url.map(str::to_owned))
             }));
         }
-        openers.on_opener_error =
-            Some(Arc::new(|error| eprintln!("[bots] A card's page couldn't open on the Bot's own screen: {error}")));
+        openers.on_opener_error = Some(Arc::new(|error| {
+            eprintln!(
+                "[bots] A card's page couldn't open on the Bot's own screen: {}",
+                aiden_shared::redaction::redact_diagnostic_text(&error)
+            )
+        }));
         open_bot_handoff(&prompt, BotHandoffOpenFrom::Desktop, &openers).await.map_err(|e| e.message().to_owned())
     }
 }
@@ -829,7 +833,7 @@ impl DesktopBotHandlers {
                 async move { app_service.initialize().map_err(|e| e.to_string()) }
             },
             || Ok(()),
-            |context, error| eprintln!("[bots] {context}: {error}"),
+            |context, error| eprintln!("[bots] {context}: {}", aiden_shared::redaction::redact_diagnostic_text(error)),
             move || {
                 let peers = Arc::clone(&peers);
                 async move {

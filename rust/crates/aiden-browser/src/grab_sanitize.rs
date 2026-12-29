@@ -2,6 +2,7 @@
 //! (`main/services/browser/grab-sanitize.ts`).
 
 use std::path::Path;
+use std::sync::LazyLock;
 
 use aiden_shared::browser_element_grab::{
     ComponentFrameEnvironment, GRABBED_ELEMENT_SCHEMA_VERSION, GrabbedElementBoundingBox, GrabbedElementComponentFrame,
@@ -51,12 +52,16 @@ pub struct SanitizedGrabResult {
 
 /// Redact common token/secret patterns (`redactGrabSecrets`).
 pub fn redact_grab_secrets(value: &str) -> String {
-    let re = Regex::new(
-        r"\b(?:gh[pousr]_[A-Za-z0-9]{20,}|sk-[A-Za-z0-9_-]{20,}|AKIA[0-9A-Z]{16}|Bearer\s+[A-Za-z0-9._~+/=-]{12,}|eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,})\b",
-    );
-    match re {
-        Ok(r) => r.replace_all(value, "[redacted]").into_owned(),
-        Err(_) => value.to_owned(),
+    static SECRETS: LazyLock<Option<Regex>> = LazyLock::new(|| {
+        Regex::new(
+            // JavaScript's `\b`: a letter outside ASCII is a boundary (`令牌ghp_…`).
+            r"(?-u:\b)(?:gh[pousr]_[A-Za-z0-9]{20,}|sk-[A-Za-z0-9_-]{20,}|AKIA[0-9A-Z]{16}|Bearer\s+[A-Za-z0-9._~+/=-]{12,}|eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,})(?-u:\b)",
+        )
+        .ok()
+    });
+    match SECRETS.as_ref() {
+        Some(re) => re.replace_all(value, "[redacted]").into_owned(),
+        None => "[redacted]".to_owned(),
     }
 }
 
@@ -406,4 +411,19 @@ pub fn sanitize_raw_grab_payload(
         measured_viewport,
         sensitive_rects: sanitize_sensitive_rects(rec.get("sensitiveRects")),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::redact_grab_secrets;
+
+    // rust-only: JavaScript's `\\b` sees a boundary between a letter of another script and a token.
+    #[test]
+    fn a_token_right_after_another_script_is_hidden() {
+        let token = format!("ghp_{}", "madeup12".repeat(4));
+        assert_eq!(
+            redact_grab_secrets(&format!("\u{4ee4}\u{724c}{token}\u{3002}")),
+            "\u{4ee4}\u{724c}[redacted]\u{3002}"
+        );
+    }
 }

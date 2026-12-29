@@ -55,7 +55,12 @@ impl CliBotSignals {
                         signals.bot_changed(&bot_id);
                     }
                 })),
-                on_error: Some(Arc::new(|bot_id, error| eprintln!("aiden: Bot {bot_id} row: {error}"))),
+                on_error: Some(Arc::new(|bot_id, error| {
+                    eprintln!(
+                        "aiden: Bot {bot_id} row: {}",
+                        aiden_shared::redaction::redact_diagnostic_text(&error.to_string())
+                    )
+                })),
                 question: None,
                 handoff: None,
                 access_request: None,

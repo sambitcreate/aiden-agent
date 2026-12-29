@@ -184,10 +184,11 @@ const DISABLED_NET_FEATURES: [&str; 20] = [
 
 /// Merge Chromium's `disable-features` switch into one deduplicated comma-separated list.
 ///
-/// In `--test-hooks` runs on macOS, also disable Chromium's `kMacAppCodeSignClone` feature so
-/// short-lived test engines do not leave `code_sign_clone.*` app-bundle clones in the per-user
-/// temporary directory; shipped launches leave Chromium's default enabled.
-fn merge_disabled_features(existing: &str, is_browser: bool, disable_code_sign_clone: bool) -> String {
+/// In `--test-hooks` runs, also disable `kMacAppCodeSignClone`, so short-lived test engines on
+/// macOS do not leave `code_sign_clone.*` app-bundle clones in the per-user temporary directory,
+/// and `LocalNetworkAccessChecks`, so a guest page can stand in for one whose origins are on the
+/// internet while its server is on loopback; shipped launches leave both at Chromium's default.
+fn merge_disabled_features(existing: &str, is_browser: bool, test_hooks: bool) -> String {
     let mut features: Vec<&str> = existing.split(',').map(str::trim).filter(|s| !s.is_empty()).collect();
     let mut push_unique = |feat: &'static str| {
         if !features.contains(&feat) {
@@ -199,8 +200,9 @@ fn merge_disabled_features(existing: &str, is_browser: bool, disable_code_sign_c
         // starts it again (Electron's `loadURL`, which TS's same-URL replacement relies on);
         // CEF 156 otherwise drops such a browser-initiated duplicate (`IgnoreDuplicateNavs`).
         push_unique("IgnoreDuplicateNavs");
-        if disable_code_sign_clone {
+        if test_hooks {
             push_unique("kMacAppCodeSignClone");
+            push_unique("LocalNetworkAccessChecks");
         }
     }
     for feat in DISABLED_NET_FEATURES {
@@ -286,7 +288,7 @@ wrap_app! {
             );
             let existing = CefString::from(&cmd.switch_value(Some(&"disable-features".into()))).to_string();
             cmd.remove_switch(Some(&"disable-features".into()));
-            let merged = merge_disabled_features(&existing, is_browser, cfg!(target_os = "macos") && self.test_hooks);
+            let merged = merge_disabled_features(&existing, is_browser, self.test_hooks);
             cmd.append_switch_with_value(Some(&"disable-features".into()), Some(&merged.as_str().into()));
             cmd.append_switch_with_value(
                 Some(&"force-webrtc-ip-handling-policy".into()),
