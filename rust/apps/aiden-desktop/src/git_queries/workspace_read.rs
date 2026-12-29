@@ -134,6 +134,11 @@ impl App {
             return;
         }
         let known = self.git_queries.known(&workspace_id, &folder).cloned();
+        let git = crate::workspace_folder::shared_git_service(self);
+        if known.is_none() || self.git_queries.is_stale(&workspace_id) {
+            // The service may still hold what the repository said before the event.
+            git.note_outside_change();
+        }
         let cancel = CancelToken::new();
         let reading = Reading {
             number: self.git_queries.reads + 1,
@@ -142,11 +147,13 @@ impl App {
             regular: look == Look::Regular,
             cancel: cancel.clone(),
         };
-        let git = crate::workspace_folder::shared_git_service(self);
         let started = self.run_apart(move || ask(&git, &folder, known.as_ref(), &cancel), App::workspace_git_answered);
-        // A thread that cannot start leaves what is known; the next look asks again.
+        // A thread that cannot start leaves what is known, as a read that failed does.
         if started.is_ok() {
             self.git_queries.begin(reading);
+        } else {
+            let now = self.now();
+            self.git_queries.failed(&reading.workspace_id, &reading.folder, now);
         }
     }
 
@@ -154,12 +161,13 @@ impl App {
         let Some(reading) = self.git_queries.reading.take() else { return };
         let open = self.git_workspace();
         if open.as_ref().is_none_or(|(id, folder)| *id != reading.workspace_id || Path::new(folder) != reading.folder) {
+            self.git_queries.unanswered(&reading.workspace_id);
             self.refresh_workspace_git_probe();
             return;
         }
         let now = self.now();
-        let changed_meanwhile = self.git_queries.is_stale(&reading.workspace_id);
-        // A read that failed keeps what was known (`useGitInfo` keeps its data).
+        let again = self.git_queries.is_stale(&reading.workspace_id) || reading.cancel.is_cancelled();
+        // A read that failed keeps what was known (`useGitInfo` keeps its data) and is tried again.
         if let Ok(answer) = answer {
             let folder = reading.folder.to_string_lossy().into_owned();
             self.git_queries.publish(&reading.workspace_id, answer.clone(), now);
@@ -170,8 +178,12 @@ impl App {
             if changed {
                 self.sync();
             }
+        } else if again {
+            self.git_queries.unanswered(&reading.workspace_id);
+        } else {
+            self.git_queries.failed(&reading.workspace_id, &reading.folder, now);
         }
-        if changed_meanwhile || reading.cancel.is_cancelled() {
+        if again {
             self.refresh_workspace_git_probe();
         }
     }

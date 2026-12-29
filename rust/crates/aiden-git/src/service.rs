@@ -812,6 +812,12 @@ impl GitService {
         self.read.invalidate_folder(worktree);
     }
 
+    /// Something outside Aiden changed a repository: a display read asked for from now on is not
+    /// answered from before this moment. Runs no Git and touches no file.
+    pub fn note_outside_change(&self) {
+        self.read.note_outside_change();
+    }
+
     /// A raw (uncached) status read for callers already inside a mutation.
     pub(crate) fn raw_status(&self, repo: &RepositoryPaths, cancel: Option<&CancelToken>) -> Result<GitInfo, GitError> {
         let raw = self.run(

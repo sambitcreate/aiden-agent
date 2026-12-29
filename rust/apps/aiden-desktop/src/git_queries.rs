@@ -36,7 +36,25 @@ struct Entry {
     answer: Option<GitAnswer>,
     stale: bool,
     fetched_at: i64,
+    /// Reads that failed since the last answer or event.
+    failures: usize,
+    /// When a failed read is tried again.
+    retry_at: Option<i64>,
 }
+
+impl Entry {
+    /// An event came: what is known is old, and a read that fails gets all its later attempts.
+    fn invalidate(&mut self) {
+        self.stale = true;
+        self.failures = 0;
+        self.retry_at = None;
+    }
+}
+
+/// How long after each failed read the window tries again. The renderer retries a failed query once
+/// after a second and then has its minute poll; the window has no such poll, so it tries a few times
+/// and then waits for the next event or look: a folder where Git always fails is not asked forever.
+const RETRY_AFTER_MS: [i64; 3] = [1_000, 5_000, 30_000];
 
 /// The window's Git display cache.
 #[derive(Default)]
@@ -88,19 +106,28 @@ impl GitQueries {
         self.entries.get(workspace_id).is_some_and(|entry| entry.stale)
     }
 
-    /// A read began: an event that comes from now on makes its answer stale.
-    fn begin(&mut self, reading: Reading) {
-        let entry = self.entries.entry(reading.workspace_id().to_owned()).or_insert_with(|| Entry {
-            folder: reading.folder().to_owned(),
+    /// The reads of `workspace_id` in `folder`; another folder's answer and failures are dropped.
+    fn entry(&mut self, workspace_id: &str, folder: &Path) -> &mut Entry {
+        let new = || Entry {
+            folder: folder.to_owned(),
             answer: None,
             stale: false,
             fetched_at: i64::MIN,
-        });
-        if entry.folder != reading.folder() {
-            entry.folder = reading.folder().to_owned();
-            entry.answer = None;
+            failures: 0,
+            retry_at: None,
+        };
+        let entry = self.entries.entry(workspace_id.to_owned()).or_insert_with(new);
+        if entry.folder != folder {
+            *entry = new();
         }
+        entry
+    }
+
+    /// A read began: an event that comes from now on makes its answer stale.
+    fn begin(&mut self, reading: Reading) {
+        let entry = self.entry(reading.workspace_id(), reading.folder());
         entry.stale = false;
+        entry.retry_at = None;
         self.invalidated.remove(reading.workspace_id());
         self.reads += 1;
         self.reading = Some(reading);
@@ -110,7 +137,33 @@ impl GitQueries {
         if let Some(entry) = self.entries.get_mut(workspace_id) {
             entry.answer = Some(answer);
             entry.fetched_at = now;
+            entry.failures = 0;
         }
+    }
+
+    /// A read ended without an answer: the event it was for is still to be answered.
+    fn unanswered(&mut self, workspace_id: &str) {
+        if let Some(entry) = self.entries.get_mut(workspace_id) {
+            entry.stale = true;
+        }
+    }
+
+    /// A read failed, or could not start: it is tried again later, a few times.
+    fn failed(&mut self, workspace_id: &str, folder: &Path, now: i64) {
+        let entry = self.entry(workspace_id, folder);
+        entry.stale = true;
+        entry.retry_at = RETRY_AFTER_MS.get(entry.failures).map(|delay| now.saturating_add(*delay));
+        entry.failures += 1;
+    }
+
+    /// When `workspace_id`'s failed read is tried again, if it is.
+    fn retry_at(&self, workspace_id: &str) -> Option<i64> {
+        self.entries.get(workspace_id)?.retry_at
+    }
+
+    /// Whether `workspace_id`'s failed read is due; it is asked for once.
+    fn take_due_retry(&mut self, workspace_id: &str, now: i64) -> bool {
+        self.entries.get_mut(workspace_id).is_some_and(|entry| entry.retry_at.take_if(|due| *due <= now).is_some())
     }
 
     /// One channel event: `git:changed`, `chats:settled`, `workspace:files-touched` or `chat:tool`.
@@ -171,7 +224,7 @@ impl GitQueryCache for Cache<'_> {
     fn invalidate_queries(&mut self, predicate: GitQueryPredicate<'_>) {
         for (workspace, entry) in self.entries.iter_mut() {
             if shows(workspace, predicate) {
-                entry.stale = true;
+                entry.invalidate();
                 self.invalidated.insert(workspace.clone());
             }
         }
@@ -184,7 +237,7 @@ impl GitQueryCache for Cache<'_> {
         for (workspace, entry) in self.entries.iter_mut() {
             let stale = entry.stale || now.saturating_sub(entry.fetched_at) >= GIT_STALE_MS;
             if stale && shows(workspace, predicate) {
-                entry.stale = true;
+                entry.invalidate();
                 self.invalidated.insert(workspace.clone());
             }
         }
@@ -379,6 +432,8 @@ impl crate::app::App {
     pub fn git_changed(&mut self, workspace_id: &str) {
         let now = self.now();
         self.git_queries.on_event("git:changed", Some(workspace_id), now);
+        // No reader beside the window's own (the base branches of a pull request) goes back behind it.
+        self.services.git.note_outside_change();
         if self.top_bar_workspace_entry().map(|workspace| workspace.id.as_str()) == Some(workspace_id) {
             self.refresh_workspace_git_probe();
             crate::git_review_ui::branches_changed(self);
@@ -413,8 +468,8 @@ impl crate::app::App {
 }
 
 /// The app's poll step for Git display queries: keeps the watcher on the active workspace's
-/// repository, fires the trailing tool-result refresh when due (waking the loop for it), and
-/// refetches the window's Git probe once its reads were invalidated.
+/// repository, fires the trailing tool-result refresh when due (waking the loop for it), refetches
+/// the window's Git probe once its reads were invalidated, and tries a failed read again.
 pub fn poll(s: &mut crate::app::App, tx: &mut rune::Tx) -> bool {
     let now = s.now();
     s.git_queries.poll(now);
@@ -435,16 +490,18 @@ pub fn poll(s: &mut crate::app::App, tx: &mut rune::Tx) -> bool {
         }
         None => s.git_watch.clear(),
     }
-    if let Some(workspace) = active
-        && s.git_queries.is_invalidated(&workspace.id)
-    {
+    let Some(workspace) = active else { return false };
+    let read = s.git_queries.take_due_retry(&workspace.id, now) || s.git_queries.is_invalidated(&workspace.id);
+    if read {
         s.refresh_workspace_git_probe();
         // A read that could not run (no access, no folder) must not refetch on every poll.
         s.git_queries.clear_invalidated(&workspace.id);
         s.sync_environment_ui();
-        return true;
     }
-    false
+    if let Some(due) = s.git_queries.retry_at(&workspace.id) {
+        tx.wake_after(std::time::Duration::from_millis(u64::try_from(due.saturating_sub(now).max(1)).unwrap_or(1)));
+    }
+    read
 }
 
 /// `chats:settled` for `chat_id`'s workspace: a turn finished (on this window or a paired
@@ -514,7 +571,14 @@ mod tests {
             let answer = workspace_read::ask(&git_service, &folder, None, &aiden_git::CancelToken::new()).unwrap();
             queries.entries.insert(
                 "ws".to_owned(),
-                Entry { folder: folder.clone(), answer: Some(answer), stale: false, fetched_at: now },
+                Entry {
+                    folder: folder.clone(),
+                    answer: Some(answer),
+                    stale: false,
+                    fetched_at: now,
+                    failures: 0,
+                    retry_at: None,
+                },
             );
         };
 
