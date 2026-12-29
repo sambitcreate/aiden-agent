@@ -548,7 +548,8 @@ test("a full-Mac Bot cannot write hook or agent settings files in any project, b
     });
     const write = byName(tools, "write_file");
     const edit = byName(tools, "edit_file");
-    const refusal = /cannot change hook or agent settings files[\s\S]*Settings → Hooks/u;
+    const refusal =
+      /cannot change hook or agent settings files[\s\S]*Settings → Skills & Connectors → Hooks/u;
 
     for (const target of [
       "code/app/.claude/settings.json",

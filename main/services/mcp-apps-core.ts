@@ -27,6 +27,7 @@ import {
   type McpAppToolInfo,
   type McpAppViewV1,
 } from "../../renderer/shared/mcp-apps.js";
+import { settingsPathLabel } from "../../renderer/shared/settings-section.js";
 
 export const MCP_APPS_EXTENSION_ID = "aiden.mcp-apps";
 const RESOURCE_READ_TIMEOUT_MS = 15_000;
@@ -304,7 +305,7 @@ export function mcpAppToolVerdict(input: {
   if (bot?.ruled === "block")
     return {
       verdict: "block",
-      reason: `A Block rule in Settings → Approvals stops this${bot.label ? `: ${bot.label}` : ""}.`,
+      reason: `A Block rule in ${settingsPathLabel("approvals")} stops this${bot.label ? `: ${bot.label}` : ""}.`,
     };
   if (bot?.ruled === "hand_off")
     return {
@@ -332,7 +333,7 @@ export function mcpAppToolVerdict(input: {
       verdict: "block",
       reason:
         decision.reason === "rule"
-          ? "A Block rule in Settings → Approvals stops this."
+          ? `A Block rule in ${settingsPathLabel("approvals")} stops this.`
           : "A hook or this workspace's access stops this.",
     };
   if (

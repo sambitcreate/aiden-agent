@@ -28,6 +28,7 @@ import {
   type BotComputerStatus,
   type BotComputerVmStatus,
 } from "../../shared/bot-computers";
+import { settingsPathLabel } from "../../lib/settings-section";
 
 type ComputerBot = Pick<BotDefinition, "id" | "name">;
 type Confirm = "reset" | "remove" | "stop" | null;
@@ -105,7 +106,7 @@ export function BotComputerSection({ bot }: { bot: ComputerBot }) {
       cache.putComputer(await botComputersApi.assignComputer(bot.id, target));
       if (leavingDedicatedName) {
         toast.info(
-          `${leavingDedicatedName} stays in Settings → Computers until you delete it there.`,
+          `${leavingDedicatedName} stays in ${settingsPathLabel("botComputers")} until you delete it there.`,
         );
       }
       void cache.refresh();
@@ -266,7 +267,7 @@ export function BotComputerSection({ bot }: { bot: ComputerBot }) {
           pendingAssign
             ? `${pendingAssign.targetName} is already used by ${pendingAssign.otherBotNames.join(", ")}. Bots on the same computer share one Linux desktop, user (aiden-bot), and Chromium sign-ins, with separate working folders (~/bots/<dir>) beside ~/Shared.${
                 pendingAssign.leavingDedicatedName
-                  ? ` ${pendingAssign.leavingDedicatedName} will stay in Settings → Computers until you delete it there.`
+                  ? ` ${pendingAssign.leavingDedicatedName} will stay in ${settingsPathLabel("botComputers")} until you delete it there.`
                   : ""
               }`
             : undefined
@@ -431,8 +432,8 @@ function ComputerRow({
             </span>
           ) : canSelect ? (
             <span className="mt-1 block text-tertiary">
-              Switching to another computer keeps this VM in Settings → Computers until you delete
-              it there.
+              Switching to another computer keeps this VM in {settingsPathLabel("botComputers")}{" "}
+              until you delete it there.
             </span>
           ) : null}
           {computer.outdated ? (

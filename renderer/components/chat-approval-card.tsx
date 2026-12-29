@@ -68,6 +68,7 @@ import {
 
 export { approvalCommand, approvalHeadline, toolLabel } from "../shared/approval-card-model";
 import { LiveGuard } from "./live-guard";
+import { settingsPathLabel } from "../lib/settings-section";
 
 function fileName(path: string): string {
   return path.split(/[\\/]/u).filter(Boolean).pop() ?? path;
@@ -300,7 +301,7 @@ function rememberScopeHint(
     return `Won't ask again before ${reach} in this workspace. Remove it in Workspace settings.`;
   }
   return scope === "always"
-    ? `Won't ask again for ${target} here. Undo in Settings → Approvals.`
+    ? `Won't ask again for ${target} here. Undo in ${settingsPathLabel("approvals")}.`
     : `Won't ask again for ${target} until Aiden quits.`;
 }
 

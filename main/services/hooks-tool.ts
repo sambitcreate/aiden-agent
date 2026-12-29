@@ -52,6 +52,7 @@ import {
 import type { PiRuntimeTool } from "./pi-runtime-tool.js";
 import { toolApprovalBlockReason, type ToolApprovalOutcome } from "./tool-approval.js";
 import { workspaceChatHookScopes } from "./workspace-chat-hooks.js";
+import { settingsPathLabel } from "../../renderer/shared/settings-section.js";
 
 export const HOOKS_TOOL_NAME = "hooks";
 
@@ -163,8 +164,8 @@ interface HooksToolParams {
 const DESCRIPTION = [
   "Read and propose Aiden hooks: shell commands Aiden runs at lifecycle events of this chat (before or after a tool, when a prompt is sent, at session start, when a turn stops).",
   `Actions: "list" shows this chat's hooks and pending proposals; "propose" asks the owner to add, change (hookId) or delete (change "delete", hookId) a workspace or chat hook, and waits for their answer on their ${localComputerNoun(process.platform)};`,
-  '"disable" turns off a workspace or chat hook an agent proposed (hooks the owner added are turned off only in Settings → Hooks, and only the owner can turn one back on); "test" shows the last run, since only the owner can run a test from Settings → Hooks; "logs" shows recent runs.',
-  `Agent hooks stop after at most ${MAX_AGENT_HOOK_TIMEOUT_SECONDS} seconds. Global hooks and a repo's .aiden/hooks.json are managed in Settings → Hooks only. Load the aiden-hooks skill for the hook protocol.`,
+  `"disable" turns off a workspace or chat hook an agent proposed (hooks the owner added are turned off only in ${settingsPathLabel("hooks")}, and only the owner can turn one back on); "test" shows the last run, since only the owner can run a test from ${settingsPathLabel("hooks")}; "logs" shows recent runs.`,
+  `Agent hooks stop after at most ${MAX_AGENT_HOOK_TIMEOUT_SECONDS} seconds. Global hooks and a repo's .aiden/hooks.json are managed in ${settingsPathLabel("hooks")} only. Load the aiden-hooks skill for the hook protocol.`,
 ].join(" ");
 
 const PARAMETERS = Type.Object(
@@ -200,7 +201,7 @@ const PARAMETERS = Type.Object(
     event: Type.Optional(
       Type.String({
         maxLength: 40,
-        description: `propose: one of ${HOOK_EVENTS.join(", ")}. WorktreeSetup takes scope "workspace" only; RoutineRun and RoutineFailed run only for global and Bot hooks, which the owner adds in Settings → Hooks.`,
+        description: `propose: one of ${HOOK_EVENTS.join(", ")}. WorktreeSetup takes scope "workspace" only; RoutineRun and RoutineFailed run only for global and Bot hooks, which the owner adds in ${settingsPathLabel("hooks")}.`,
       }),
     ),
     matcher: Type.Optional(
@@ -245,7 +246,7 @@ const PARAMETERS = Type.Object(
     name: Type.Optional(
       Type.String({
         maxLength: 80,
-        description: "propose: a short name shown in Settings → Hooks.",
+        description: `propose: a short name shown in ${settingsPathLabel("hooks")}.`,
       }),
     ),
   },
@@ -383,11 +384,13 @@ export function createHooksTool(deps: HooksToolDependencies): PiRuntimeTool {
   ): Promise<HookListing> => {
     const listing = await findVisible(service, hookId);
     if (listing.scope.kind === "global") {
-      throw new Error(`Global hooks can only be ${verb} by the owner in Settings → Hooks.`);
+      throw new Error(
+        `Global hooks can only be ${verb} by the owner in ${settingsPathLabel("hooks")}.`,
+      );
     }
     if (listing.source === "workspace-file") {
       throw new Error(
-        `Hooks in the repo's .aiden/hooks.json can't be ${verb} from a chat. The owner manages them in Settings → Hooks, or the file can be edited.`,
+        `Hooks in the repo's .aiden/hooks.json can't be ${verb} from a chat. The owner manages them in ${settingsPathLabel("hooks")}, or the file can be edited.`,
       );
     }
     if (!ownScopeKeys.has(hookScopeKey(listing.scope))) {
@@ -409,14 +412,14 @@ export function createHooksTool(deps: HooksToolDependencies): PiRuntimeTool {
       );
     else if (listed.paused)
       notes.push(
-        "The owner paused all hooks in Settings → Hooks, so none run until they resume them.",
+        `The owner paused all hooks in ${settingsPathLabel("hooks")}, so none run until they resume them.`,
       );
     if (!deps.workspaceRoot)
       notes.push("This chat has no folder, so only chat hooks can be proposed.");
     for (const file of listed.workspaceFiles) {
       if (file.problems.length > 0)
         notes.push(
-          `The repo's .aiden/hooks.json has ${file.problems.length} problem(s); the owner sees them in Settings → Hooks.`,
+          `The repo's .aiden/hooks.json has ${file.problems.length} problem(s); the owner sees them in ${settingsPathLabel("hooks")}.`,
         );
     }
     const body = [
@@ -438,7 +441,7 @@ export function createHooksTool(deps: HooksToolDependencies): PiRuntimeTool {
     // agent may only switch off what an agent proposed.
     if (listing.source !== "agent") {
       throw new Error(
-        `Hook ${hookId} was added by the owner, so only they can turn it off. Ask them to switch it off in Settings → Hooks.`,
+        `Hook ${hookId} was added by the owner, so only they can turn it off. Ask them to switch it off in ${settingsPathLabel("hooks")}.`,
       );
     }
     if (listing.status === "disabled" || listing.status === "disabled-after-failures") {
@@ -446,7 +449,7 @@ export function createHooksTool(deps: HooksToolDependencies): PiRuntimeTool {
     }
     await service.setEnabled(hookId, false);
     return text(
-      `Turned off hook ${hookId}. Only the owner can turn it back on, from Settings → Hooks or by approving a new proposal.`,
+      `Turned off hook ${hookId}. Only the owner can turn it back on, from ${settingsPathLabel("hooks")} or by approving a new proposal.`,
     );
   };
 
@@ -474,7 +477,7 @@ export function createHooksTool(deps: HooksToolDependencies): PiRuntimeTool {
     await findVisible(service, hookId);
     // Never run the command from here: a test run is the owner's action.
     const [last] = recentRuns(service, hookId);
-    const lead = `You can't run a hook. Ask the owner to press Test on hook ${hookId} in Settings → Hooks; it runs against a sample event and shows the result there.`;
+    const lead = `You can't run a hook. Ask the owner to press Test on hook ${hookId} in ${settingsPathLabel("hooks")}; it runs against a sample event and shows the result there.`;
     return text(
       last ? `${lead}\n\nIts last run:\n\n${fencedRuns([last])}` : `${lead}\n\nIt has not run yet.`,
     );
@@ -502,7 +505,7 @@ export function createHooksTool(deps: HooksToolDependencies): PiRuntimeTool {
     }
     if (requested === "chat") return { kind: "chat", chatId: deps.chatId };
     throw new Error(
-      'Say which scope: "workspace" (every chat in this folder) or "chat" (this chat only). Global hooks are added in Settings → Hooks.',
+      `Say which scope: "workspace" (every chat in this folder) or "chat" (this chat only). Global hooks are added in ${settingsPathLabel("hooks")}.`,
     );
   };
 
@@ -538,7 +541,7 @@ export function createHooksTool(deps: HooksToolDependencies): PiRuntimeTool {
       }
       if (existing.event === "unknown")
         throw new Error(
-          `Hook ${hookId} uses an event Aiden does not support; the owner manages it in Settings → Hooks.`,
+          `Hook ${hookId} uses an event Aiden does not support; the owner manages it in ${settingsPathLabel("hooks")}.`,
         );
       proposed = await service.proposeHook({
         origin: "agent",
@@ -594,7 +597,7 @@ export function createHooksTool(deps: HooksToolDependencies): PiRuntimeTool {
     const pausedNote = state.disabledByEnvironment
       ? ` Hooks are turned off on this ${localComputerNoun(process.platform)} (AIDEN_HOOKS=0), so it won't run until they're turned back on.`
       : state.paused
-        ? " All hooks are paused in Settings → Hooks, so it won't run until the owner resumes them."
+        ? ` All hooks are paused in ${settingsPathLabel("hooks")}, so it won't run until the owner resumes them.`
         : "";
     return text(
       `The owner approved. Hook ${proposal.hookId} is ${proposal.action === "update" ? "updated" : "saved"} and runs from the next matching ${proposal.definition.event} event; it doesn't run for this tool call.${pausedNote}`,

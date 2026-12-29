@@ -382,6 +382,8 @@ export interface AppSettings extends AidenLiveSettingsFields {
   formFillSpecialistEnabled?: boolean;
   /** Global scheduler gate. Turning it off pauses jobs without deleting them. */
   scheduledTasksEnabled?: boolean;
+  /** Desktop OS notification banner previews. Omitted means on (`true`); `false` hides message bodies. */
+  notificationPreviews?: boolean;
   scheduledDefaultMode?: ScheduledTaskMode;
   scheduledDefaultPermission?: ScheduledTaskPermission;
   scheduledDefaultMcpEnabled?: boolean;
