@@ -6,9 +6,13 @@ use std::path::Path;
 
 use aiden_core::EnvSnapshot;
 use aiden_json::{Object, Value};
+use aiden_pi_ai::catalog_generated::BUILTIN_PROVIDERS;
+use aiden_pi_ai::env_api_keys::api_key_env_vars;
 use aiden_secrets::stored_secrets::{credential_secrets, remember_stored_secrets, retain_stored_secrets};
 
-use super::is_provider_api_key_env;
+fn is_provider_api_key_env(name: &str) -> bool {
+    BUILTIN_PROVIDERS.iter().any(|p| api_key_env_vars(p.id).is_some_and(|vars| vars.contains(&name)))
+}
 
 fn stored_form(entry: &Value) -> String {
     match entry.get("ciphertext").and_then(Value::as_str) {

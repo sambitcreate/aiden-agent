@@ -270,6 +270,39 @@ pub fn launch_env(env: &EnvSnapshot, platform: Platform, viewport: (f32, f32)) -
     }
 }
 
+impl LaunchEnv {
+    /// `child_env`, for what takes a snapshot.
+    pub fn program_env(&self) -> EnvSnapshot {
+        EnvSnapshot::from_pairs(self.child_env.iter().cloned())
+    }
+
+    /// What hooks pick their names from (`process.env`), with the switch that turns them all off.
+    /// They search the `PATH` Aiden was started with, not the longer one of a command.
+    pub(crate) fn hook_env(&self) -> std::collections::BTreeMap<String, String> {
+        let mut env: std::collections::BTreeMap<_, _> = self.child_env.iter().cloned().collect();
+        for name in ["PATH", "AIDEN_HOOKS"] {
+            match self.env_snapshot.get(name) {
+                Some(value) => drop(env.insert(name.to_owned(), value.to_owned())),
+                None => drop(env.remove(name)),
+            }
+        }
+        env
+    }
+
+    /// Takes `child_env` from the person's whole environment.
+    #[must_use]
+    pub fn with_whole_environment(mut self, whole: &EnvSnapshot) -> Self {
+        self.child_env = aiden_tools::bounded_shell::agent_run_command_env(whole);
+        self
+    }
+}
+
+/// [`launch_env`] of this process: the programs it starts get the person's whole environment, while
+/// the app itself still reads only [`env_names::all`].
+pub fn process_launch_env(env: &EnvSnapshot, platform: Platform, viewport: (f32, f32)) -> LaunchEnv {
+    launch_env(env, platform, viewport).with_whole_environment(&EnvSnapshot::capture_all())
+}
+
 /// Takes the profile lease; another Aiden (Electron or Rust) holding it refuses the launch.
 pub fn take_lease(paths: &AppPaths) -> Result<ProfileLease, String> {
     ProfileLease::acquire(&paths.user_data).map_err(|e| e.to_string())

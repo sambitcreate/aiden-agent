@@ -7,7 +7,8 @@ use std::path::{Path, PathBuf};
 
 use aiden_desktop::launch::env_names;
 use aiden_e2e::env_names::TEST_ENV_NAMES;
-use aiden_e2e::{AppHarness, Options};
+use aiden_e2e::{AppHarness, Options, ScriptedCall, ToolScenario};
+use aiden_json::{Object, Value};
 
 /// Looked up under a name that is no variable of the launch, and why.
 const NOT_FROM_THE_LAUNCH: &[(&str, &[&str])] = &[
@@ -191,4 +192,95 @@ fn the_studio_switches_take_every_word_the_electron_app_takes() {
     );
     assert!(!app.state().design_mode_enabled());
     assert!(app.state().create_images_enabled());
+}
+
+/// What a program started for the person gets: all of their variables, and none of Aiden's own
+/// credentials (`agentShellCommandEnvironment`, main/services/agent-command-environment.ts:6). A
+/// hook gets a name beyond the basic ones only when it asks for it (`envAllow`).
+#[test]
+fn every_program_the_app_starts_gets_the_persons_environment() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let bin = tempfile::tempdir().expect("a folder");
+    let report = |name: &str| {
+        let file = bin.path().join(name);
+        // Cargo sets the last one for this process: nothing may pass that on by default.
+        let values = "${SSH_AUTH_SOCK-none} ${GH_TOKEN-none} ${AIDEN_TEST_THEIR_TOKEN-none} ${CARGO_PKG_NAME-none}";
+        (file.clone(), format!("echo \"{values}\" > '{0}.part' && mv '{0}.part' '{0}'", file.display()))
+    };
+    // Aiden's Git, by way of one that says what it was given.
+    let (git_file, git) = report("git-env");
+    std::fs::write(bin.path().join("git"), format!("#!/bin/sh\n{git}\nexec /usr/bin/git \"$@\"\n")).expect("git");
+    std::fs::set_permissions(bin.path().join("git"), std::fs::Permissions::from_mode(0o755)).expect("git runs");
+
+    let mut app = AppHarness::launch(
+        Options::default()
+            .with_workspace("Aiden E2E workspace")
+            .with_workspace_permission("full")
+            .with_executable(crate::terminal::hosting::app_executable())
+            .with_person_env("PATH", &format!("{}:/usr/bin:/bin", bin.path().display()))
+            .with_person_env("SSH_AUTH_SOCK", "/private/tmp/agent.sock")
+            .with_person_env("GH_TOKEN", "their-own")
+            .with_person_env("AIDEN_TEST_THEIR_TOKEN", "never"),
+    );
+    app.finish_lm_studio_onboarding();
+
+    let (hook_file, hook) = report("hook-env");
+    let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("rt");
+    let allow = ["SSH_AUTH_SOCK", "GH_TOKEN", "AIDEN_TEST_THEIR_TOKEN"];
+    let saved = rt.block_on(app.state().hooks.save_hook(aiden_hooks::HookProposalInput {
+        scope: aiden_hooks::HookScope::Global,
+        event: "PreToolUse".to_owned(),
+        matcher: Some("Bash".to_owned()),
+        handler: Some(serde_json::json!({ "type": "command", "command": hook, "envAllow": allow })),
+        name: Some("Say what you see".to_owned()),
+        existing_id: None,
+        delete: false,
+        origin: aiden_hooks::HookOrigin::Owner,
+    }));
+    assert!(matches!(saved, aiden_hooks::HookResult::Ok(_)), "the owner's hook saves");
+
+    let (command_file, command) = report("command-env");
+    let (job_file, job) = report("job-env");
+    let call = |name: &str, fields: &[(&str, &str)]| {
+        let mut arguments = Object::new();
+        for (key, value) in fields {
+            arguments.insert(*key, Value::from(*value));
+        }
+        ScriptedCall { name: name.to_owned(), arguments }
+    };
+    let calls = vec![
+        call("run_command", &[("command", &command), ("description", "Look around")]),
+        call("background_job", &[("action", "start"), ("command", &job), ("description", "Look around")]),
+    ];
+    let scenario = ToolScenario { prompt: "Look around".to_owned(), calls, final_text: "I looked around.".to_owned() };
+    app.provider.enqueue_tool_scenario(scenario).expect("enqueue the calls");
+    app.send("Look around");
+    app.wait_until("the turn finishes", |a| a.has_text_containing("I looked around."));
+
+    crate::terminal::hosting::open_terminal(&mut app);
+    let (terminal_file, terminal) = report("terminal-env");
+    crate::terminal::hosting::run(&mut app, &format!("{terminal}; echo $((40+2))-done"), "42-done");
+    // The folder is no repository, so Git only has to have run.
+    drop(aiden_desktop::workspace_folder::shared_git_service(app.state()).branch_exists(app.workspace_dir(), "main"));
+
+    let files = [command_file, job_file, hook_file, terminal_file, git_file];
+    app.wait_until("all of them", |_| files.iter().all(|file| file.exists()));
+    for file in files {
+        let got = std::fs::read_to_string(&file).expect("what it was given");
+        assert_eq!(got.trim(), "/private/tmp/agent.sock their-own none none", "{}", file.display());
+    }
+    // The app reads its own names only.
+    assert_eq!(app.state().env.env_snapshot.get("SSH_AUTH_SOCK"), None);
+}
+
+/// rust-only: what `main` starts the app with. Cargo sets this for every test, and it is on none of
+/// the app's lists.
+#[test]
+fn the_shipped_app_hands_its_whole_environment_to_the_programs_it_starts() {
+    let own = aiden_core::EnvSnapshot::capture(env_names::all());
+    let platform = aiden_core::Platform::current();
+    let launch = aiden_desktop::launch::process_launch_env(&own, platform, (800.0, 600.0));
+    let programs = launch.program_env();
+    assert!(programs.get("CARGO_PKG_NAME").is_some());
+    assert_eq!(launch.env_snapshot.get("CARGO_PKG_NAME"), None);
 }
