@@ -976,7 +976,7 @@ fn attach_design_element_chips(app: &App, chat_id: &str, draft: &mut SubmittedDr
             id: a.id.clone(),
             name: a.name.to_string(),
             kind: match a.kind {
-                AttachmentKind::Image => DesignAttachmentKind::Image,
+                AttachmentKind::Image | AttachmentKind::Document => DesignAttachmentKind::Image,
                 AttachmentKind::Text => DesignAttachmentKind::Text,
             },
             mime_type: a.mime_type.clone(),

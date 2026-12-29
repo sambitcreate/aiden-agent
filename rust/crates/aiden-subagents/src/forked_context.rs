@@ -215,6 +215,7 @@ fn is_hex64(value: &str) -> bool {
     value.len() == 64 && value.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
+const UNSUPPORTED_ATTACHMENT: &str = "Persisted fork context contains an unsupported attachment.";
 fn parse_persisted_user_attachments(
     raw_attachments: &[serde_json::Value],
     attachment_bytes: &mut usize,
@@ -223,28 +224,21 @@ fn parse_persisted_user_attachments(
         return Err("Persisted fork context exceeds per-message attachment limit.".to_owned());
     }
     let mut out = Vec::new();
-    for raw in raw_attachments {
-        let Some(obj) = raw.as_object() else {
-            return Err("Persisted fork context contains an unsupported attachment.".to_owned());
-        };
+    // A PDF is not sent to a model, so a helper starts without it, as without an image whose file is gone.
+    for raw in raw_attachments.iter().filter(|raw| raw["kind"] != "document") {
+        let obj = raw.as_object().ok_or(UNSUPPORTED_ATTACHMENT)?;
         let id = obj
             .get("id")
             .and_then(serde_json::Value::as_str)
             .filter(|s| !s.is_empty())
-            .ok_or_else(|| "Persisted fork context contains an unsupported attachment.".to_owned())?;
+            .ok_or(UNSUPPORTED_ATTACHMENT)?;
         let name = obj
             .get("name")
             .and_then(serde_json::Value::as_str)
             .filter(|s| !s.is_empty())
-            .ok_or_else(|| "Persisted fork context contains an unsupported attachment.".to_owned())?;
-        let mime_type = obj
-            .get("mimeType")
-            .and_then(serde_json::Value::as_str)
-            .ok_or_else(|| "Persisted fork context contains an unsupported attachment.".to_owned())?;
-        let kind = obj
-            .get("kind")
-            .and_then(serde_json::Value::as_str)
-            .ok_or_else(|| "Persisted fork context contains an unsupported attachment.".to_owned())?;
+            .ok_or(UNSUPPORTED_ATTACHMENT)?;
+        let mime_type = obj.get("mimeType").and_then(serde_json::Value::as_str).ok_or(UNSUPPORTED_ATTACHMENT)?;
+        let kind = obj.get("kind").and_then(serde_json::Value::as_str).ok_or(UNSUPPORTED_ATTACHMENT)?;
         let declared_size = obj
             .get("size")
             .and_then(serde_json::Value::as_u64)

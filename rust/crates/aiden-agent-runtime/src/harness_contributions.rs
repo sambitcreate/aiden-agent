@@ -457,6 +457,21 @@ pub fn apply_custom_model_tool_policy(
     next
 }
 
+/// The contributions of a turn whose model has Tool calling off: every extension still runs, no tool is
+/// declared, and the prompt leaves out what the extensions say about the tools they bring.
+pub fn contributions_without_tools(
+    base_prompt: &str,
+    extensions: &[Arc<dyn RuntimeExtension>],
+) -> Result<RuntimeContributionSnapshot, AgentError> {
+    let snapshotted: Vec<Arc<dyn RuntimeExtension>> = extensions.iter().cloned().map(snapshot_extension).collect();
+    let silent: Vec<_> = snapshotted.iter().filter(|extension| extension.tools().is_empty()).cloned().collect();
+    let resources = RuntimeResourceSnapshot::default();
+    let snapshot = resolve_extension_contribution_snapshot(base_prompt, &[], &resources, &silent, 0)?;
+    let mut snapshot = apply_custom_model_tool_policy(&snapshot, Some(false));
+    snapshot.extensions = snapshotted;
+    Ok(snapshot)
+}
+
 /// Disposer handle returned by [`PiAgentRuntimeExtensionRegistry::register`] and
 /// [`PiAgentRuntimeExtensionRegistry::replace`]. Calling `dispose()` removes the extension only if
 /// it is still the exact registration (a stale disposer after `replace` is a no-op).

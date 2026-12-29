@@ -781,7 +781,7 @@ pub struct BotChatAttachment {
     pub mime_type: String,
     /// Optional local file path for host upload/send.
     pub path: Option<String>,
-    /// Optional inline base64 payload for host upload/send or preview.
+    /// An image's base64 bytes or a text file's words, once read.
     pub data: Option<String>,
 }
 
@@ -954,8 +954,11 @@ pub enum BotChatPaneAction {
     OpenFile {
         path: String,
     },
-    ApprovalShortcutAllow,
-    ApprovalShortcutDeny,
+    /// ⌘↩ (`allow`) or ⌘⌫, pressed while the approval `wait_id` was on show.
+    ApprovalShortcut {
+        wait_id: String,
+        allow: bool,
+    },
     /// Composer Attach button: asks the host to open the file/image picker.
     OpenAttachmentPicker,
     /// Removes one staged composer attachment by id.
@@ -3532,11 +3535,8 @@ impl BotChatPaneState {
             BotChatPaneAction::ScrollToBottom => {
                 self.scroll_to_bottom();
             }
-            BotChatPaneAction::ApprovalShortcutAllow => {
-                effects.extend(self.approval_shortcut(true));
-            }
-            BotChatPaneAction::ApprovalShortcutDeny => {
-                effects.extend(self.approval_shortcut(false));
+            BotChatPaneAction::ApprovalShortcut { wait_id, allow } => {
+                effects.extend(self.approval_shortcut(&wait_id, allow));
             }
             BotChatPaneAction::Reload => {
                 self.live_failed = None;
@@ -3622,31 +3622,25 @@ impl BotChatPaneState {
 
     /// Whether ⌘↩ and ⌘⌫ answer a card now; otherwise the message box keeps both keys.
     pub fn approval_shortcut_offered(&self) -> bool {
-        self.draft.is_empty() && self.current_needs_you_key().is_some_and(|key| key.starts_with("approval:"))
+        self.approval_on_keys().is_some()
     }
 
-    /// The keyboard approval shortcut (⌘↩ allow once, ⌘⌫ deny) on the offered card.
-    pub fn approval_shortcut(&mut self, allow: bool) -> Vec<BotChatEffect> {
-        if !self.approval_shortcut_offered() {
-            return Vec::new();
-        }
-        let Some(current) = self.current_needs_you_key() else { return Vec::new() };
-        if !current.starts_with("approval:") {
-            return Vec::new();
-        }
-        // The card on show, never another one waiting behind it.
-        let on_show = |group: &Vec<BotApprovalPrompt>| {
-            group.first().is_some_and(|first| format!("approval:{}", bot_approval_group_key(first)) == current)
-        };
-        let Some(first) = self.approval_groups().into_iter().find(on_show).and_then(|group| group.into_iter().next())
-        else {
-            return Vec::new();
-        };
-        if self.answering_approval_waits.contains(&first.wait_id) {
+    /// The wait of the approval card on show, never another one behind it, while ⌘↩ and ⌘⌫ answer it.
+    pub fn approval_on_keys(&self) -> Option<String> {
+        let box_is_empty = self.draft.is_empty() && self.attachments.is_empty();
+        let current = box_is_empty.then(|| self.current_needs_you_key()).flatten()?;
+        let on_show = |first: &BotApprovalPrompt| format!("approval:{}", bot_approval_group_key(first)) == current;
+        self.approval_groups().into_iter().filter_map(|group| group.into_iter().next()).find(on_show).map(|p| p.wait_id)
+    }
+
+    /// Answers the card a shortcut was pressed on. A press for a card that is gone or already
+    /// answered does nothing: it never reaches the next one.
+    fn approval_shortcut(&mut self, wait_id: &str, allow: bool) -> Vec<BotChatEffect> {
+        if self.approval_on_keys().as_deref() != Some(wait_id) {
             return Vec::new();
         }
         self.handle_action(BotChatPaneAction::AnswerApproval {
-            wait_id: first.wait_id.clone(),
+            wait_id: wait_id.to_owned(),
             decision: if allow { "allow".to_owned() } else { "deny".to_owned() },
             scope: None,
         })

@@ -26,9 +26,9 @@ pub(super) const REMOTE_BOX: &str = "rb-composer";
 /// Sent-message browsing in the Bot composer on screen.
 #[derive(Debug, Clone, Default)]
 pub struct BotComposerHistory {
-    state: HistoryState,
+    pub(super) state: HistoryState,
     /// The chat it belongs to.
-    chat: Option<DesktopBotsRoute>,
+    pub(super) chat: Option<DesktopBotsRoute>,
     composer_width: f32,
 }
 
@@ -86,10 +86,8 @@ pub(super) fn before_give_back(app: &mut App, request_id: &str) {
 }
 
 /// [`before_give_back`] for a paired computer's Bot.
-pub(super) fn before_remote_give_back(app: &mut App, generation: u64, key: &str) {
-    let ours = matches!(app.bots_ui.composer_history.chat, Some(DesktopBotsRoute::RemoteBot { .. }));
-    let active = app.bots_ui.remote_bot.as_ref().filter(|active| active.generation == generation);
-    if ours && active.is_some_and(|active| active.state.is_sending(key)) {
+pub(super) fn before_remote_give_back(app: &mut App) {
+    if matches!(app.bots_ui.composer_history.chat, Some(DesktopBotsRoute::RemoteBot { .. })) {
         close_for_give_back(app);
     }
 }
@@ -308,6 +306,7 @@ pub(super) fn extras(
         })),
         on_blur: Some(Rc::new(|app: &mut App, ()| detach(app))),
         on_width: Some(Rc::new(|app: &mut App, width: f32| app.bots_ui.composer_history.composer_width = width)),
+        on_files: Some(Rc::new(super::message_files::receive)),
         active_option: highlighted.map(|entry| (HISTORY_LIST_KEY.to_owned(), history_option_key(&entry.id))),
     }
 }

@@ -300,6 +300,7 @@ reads files only and imports no npm package, so it needs no `npm ci`).
 | `aiden_shared::generation_thinking` | `renderer/shared/generation-thinking.ts` |
 | `aiden_shared::google_provider` | `migrateLegacyPiProviderId` and the Google id helpers of `renderer/shared/google-provider.ts` |
 | `aiden_shared::skill_provenance` | `parseSkillProvenanceV1` and `SkillInvocationError` of `renderer/shared/slash-commands.ts` |
+| `aiden_shared::built_in_skills` | `VISUAL_ROUTING_SKILL_LINE` of `main/services/visual-routing.ts` and the `load_tools` name, for the skill texts in aiden-artifacts, aiden-hooks and aiden-design-canvas |
 | `aiden_shared::model_visibility` | `renderer/shared/model-visibility.ts` (normalize, hide/show, Hide all, reveal future models, remap); exceptions sort with `js::locale_compare` (ICU4X root collation, as Node's `localeCompare`) |
 | `aiden_shared::bot_routine_thinking` | the thinking levels, labels and clamp of `renderer/shared/bot-routine-models.ts` |
 | `aiden_shared::app_controls` | the card topics and panel parsing of `renderer/shared/app-controls.ts`; phones know fewer topics (`REMOTE_APP_CONTROL_TOPICS`), and a card of an unknown topic stays in the chat file. A reply keeps its own cards (`appPanels`) |

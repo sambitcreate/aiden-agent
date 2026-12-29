@@ -15,13 +15,18 @@ use aiden_approvals::rules::{MAC_GRANT_OFFER, SCOPED_APPROVAL_OFFER};
 use aiden_approvals::workspace_tool_approval::{
     RunModeGrants, WorkspaceBlockReason, WorkspaceToolApproval, WorkspaceToolApprovalInput, workspace_tool_approval,
 };
+use aiden_artifacts::skill::AIDEN_ARTIFACTS_SKILL_ID;
 use aiden_artifacts::tool::WorkspaceArtifactCallApproval;
+use aiden_artifacts::types::WORKSPACE_ARTIFACT_TOOL_NAME;
 use aiden_chat_orchestration::mcp::McpTurnTools;
+use aiden_chat_orchestration::service::chat_hooks_surface;
 use aiden_chat_orchestration::{ApprovalAsk, ApprovalNeed, ToolCatalog, TurnToolContext};
 use aiden_chats::ChatStore;
 use aiden_config::PortableConfigStores;
 use aiden_core::Clock;
+use aiden_design_canvas::canvas_tools::skill::AIDEN_DESIGN_SKILL_ID;
 use aiden_design_canvas::design_md::turn_wiring::{DesignOfferableChat, design_offerable};
+use aiden_hooks::skill::AIDEN_HOOKS_SKILL_ID;
 use aiden_json::{Object, Value};
 use aiden_mcp::assistant::McpWorkspace;
 use aiden_memory::{MemoryChatMessage, MemoryStore, memory_enabled_for_chat};
@@ -866,11 +871,10 @@ impl WorkspaceTools {
         // Agent Skills (`buildSkillTools`): one `skill` tool for the skills this workspace's
         // snapshot published; No Access keeps global skills and withholds workspace ones.
         // A workspace without a folder has the global ones, as the turn's prompt lists.
-        if let Some(skills) = &self.skills {
-            let chat_workspace = workspace_id.clone().or_else(|| self.stored_workspace(chat_id));
-            let chat_workspace = chat_workspace.as_deref().unwrap_or(aiden_chats::DEFAULT_WORKSPACE_ID);
-            tools.extend(skills.tools(chat_workspace, has_folder && permission.as_deref() != Some("none")));
-        }
+        // It is built last, here in the list, once the turn's tools are known.
+        let skill_position = tools.len();
+        let skill_access = has_folder && permission.as_deref() != Some("none");
+        let mut canvas_holdable = false;
         // NOTE R-sched-A1: `scheduleTaskToolsForContext` — an ordinary turn declares `schedule_task`;
         // a scheduled run's policy withholds it (and what else the task does not grant).
         if let Some(spec) =
@@ -1142,6 +1146,8 @@ impl WorkspaceTools {
                     permission.as_deref(),
                 ));
                 let audience = self.turn_audiences.of(chat_id);
+                // Design mode can be switched on while the reply runs.
+                canvas_holdable = !audience.windowless() && !audience.excludes("canvas_place_frame");
                 let input = crate::design::DesignTurnToolsInput {
                     chat_id: chat_id.to_owned(),
                     workspace_id: ws_id.to_owned(),
@@ -1171,6 +1177,12 @@ impl WorkspaceTools {
                 tools.extend(design_tools.into_iter().filter(|tool| !excluded.contains(tool.name())));
             }
         }
+        if let Some(skills) = &self.skills {
+            let withheld = self.withheld_skills(chat_id, turn, &tools, canvas_holdable);
+            let chat_workspace = workspace_id.clone().or_else(|| self.stored_workspace(chat_id));
+            let chat_workspace = chat_workspace.as_deref().unwrap_or(aiden_chats::DEFAULT_WORKSPACE_ID);
+            tools.splice(skill_position..skill_position, skills.tools(chat_workspace, skill_access, &withheld));
+        }
         if let Some(retention) = retention {
             // `toolNames`: the generation's tools; the reader is appended last and never shadowed.
             retention.allow_tools(tools.iter().map(|tool| tool.name()));
@@ -1178,6 +1190,32 @@ impl WorkspaceTools {
             tools.push(Arc::new(SpecTool(retention.read_tool_output_spec())));
         }
         tools
+    }
+
+    /// The built-in skills (by stable id) of tools this turn doesn't have, noted for the turn's prompt.
+    fn withheld_skills(
+        &self,
+        chat_id: &str,
+        turn: Option<&TurnToolContext<'_>>,
+        tools: &[Arc<dyn AgentTool>],
+        canvas_holdable: bool,
+    ) -> Vec<&'static str> {
+        let Some(turn) = turn else { return self.turn_audiences.withheld_skills(chat_id) };
+        let audience = self.turn_audiences.of(chat_id);
+        let offers = |name: &str| !audience.excludes(name) && tools.iter().any(|tool| tool.name() == name);
+        let mut withheld = Vec::new();
+        if !offers(WORKSPACE_ARTIFACT_TOOL_NAME) || !matches!(audience.usage_source.as_deref(), None | Some("chat")) {
+            withheld.push(AIDEN_ARTIFACTS_SKILL_ID);
+        }
+        let provider_id = turn.model.map_or("", |(provider_id, _)| provider_id);
+        if !aiden_hooks::offers_hooks_tool(&chat_hooks_surface(&audience, turn.owner, provider_id)) {
+            withheld.push(AIDEN_HOOKS_SKILL_ID);
+        }
+        if !canvas_holdable && !offers("canvas_place_frame") && !offers("design_mode") {
+            withheld.push(AIDEN_DESIGN_SKILL_ID);
+        }
+        self.turn_audiences.withhold_skills(chat_id, withheld.clone());
+        withheld
     }
 }
 
@@ -1489,7 +1527,7 @@ pub(crate) fn ambient_base_tools(
     }
     // `buildSkillTools(snapshot, permission !== "none")` for the workspace's published snapshot.
     if let (Some(skills), Some(workspace_id)) = (crate::turns::skills::host_skills(services, env), workspace_id) {
-        tools.extend(skills.tools(workspace_id, permission != Some("none")));
+        tools.extend(skills.tools(workspace_id, permission != Some("none"), &[]));
     }
     tools
 }
