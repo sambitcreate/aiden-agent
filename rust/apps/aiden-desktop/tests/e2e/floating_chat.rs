@@ -765,3 +765,65 @@ fn quick_chat_never_starts_on_a_model_hidden_in_settings() {
     assert!(app.quick_chat.by_key(&qc_row_key(&provider, &start.model)).is_some(), "a visible model is listed");
     assert!(app.quick_chat.by_key(&qc_row_key(&provider, &saved)).is_none(), "the hidden model is not listed");
 }
+
+/// `sweepOrphanedEphemeralChats` (main/index.ts:3590): a temporary chat that a quit or a crash left
+/// behind goes at the next start. The files are as Electron v0.74 writes them.
+#[test]
+fn temporary_chats_left_behind_go_at_the_next_start_and_no_others() {
+    let app = launch_seeded();
+    let chat = |id: &str, workspace: &str| {
+        let message = serde_json::json!({ "id": format!("{id}-m1"), "role": "user", "content": id, "createdAt": 5 });
+        serde_json::json!({
+            "id": id, "title": id, "workspaceId": workspace, "createdAt": 5, "updatedAt": 5, "messages": [message],
+        })
+    };
+    let with = |mut chat: Value, key: &str, value: Value| {
+        chat[key] = value;
+        chat
+    };
+    let temporary = |id: &str| with(chat(id, E2E_WORKSPACE_ID), "ephemeral", Value::Bool(true));
+    let bot = with(temporary("of-a-bot"), "botId", Value::from("bot-1"));
+    let kept = [
+        chat("ordinary", E2E_WORKSPACE_ID),
+        // Kept with "Continue in Aiden", so its own file no longer says temporary; the index does.
+        chat("promoted", E2E_WORKSPACE_ID),
+        with(temporary("of-the-assistant"), "workspaceId", Value::from("assistant")),
+        bot,
+    ];
+    let left = [temporary("left-1"), temporary("left-2")];
+    let listed = |chat: &Value, ephemeral: bool| {
+        let mut meta = chat.clone();
+        let fields = meta.as_object_mut().expect("a chat");
+        fields.remove("messages");
+        if ephemeral {
+            fields.insert("ephemeral".to_owned(), Value::Bool(true));
+        }
+        meta
+    };
+    let mut index: Vec<Value> = kept.iter().chain(&left).map(|chat| listed(chat, chat["id"] == "promoted")).collect();
+    index.push(listed(&temporary("unreadable"), true));
+
+    const HALF_A_CHAT: &str = "{\"id\":\"unreadable\",\"ephemeral\":true,";
+    let folder = app.paths().user_data.join("chats");
+    let file = |id: &str| folder.join(format!("{id}.json"));
+    let app = app.relaunch_with(|_| {
+        std::fs::create_dir_all(&folder).expect("the chats folder");
+        for chat in kept.iter().chain(&left) {
+            std::fs::write(file(chat["id"].as_str().expect("an id")), chat.to_string()).expect("a chat");
+        }
+        std::fs::write(file("unreadable"), HALF_A_CHAT).expect("half a chat");
+        std::fs::write(folder.join("index.json"), Value::from(index).to_string()).expect("the index");
+    });
+    for id in ["left-1", "left-2"] {
+        assert!(!file(id).exists(), "{id} is gone");
+    }
+    for id in ["ordinary", "promoted", "of-a-bot", "of-the-assistant"] {
+        assert!(file(id).exists(), "{id} stays");
+    }
+    // The chat store moves what it cannot read aside, whole (`quarantinePayload`).
+    let mut names = std::fs::read_dir(&folder).expect("the chats folder").flatten().map(|entry| entry.path());
+    let aside = names.find(|path| path.to_string_lossy().contains("/.unreadable.json.")).expect("the unreadable chat");
+    assert_eq!(std::fs::read_to_string(aside).expect("its text"), HALF_A_CHAT);
+    let shown = |id: &str| app.state().sidebar.chats.iter().any(|chat| chat.id == id);
+    assert!(shown("ordinary") && shown("promoted"), "the sidebar has them");
+}

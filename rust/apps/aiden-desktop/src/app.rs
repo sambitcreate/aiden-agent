@@ -76,7 +76,9 @@ pub struct LaunchEnv {
     pub env_snapshot: aiden_core::EnvSnapshot,
     pub clock: Arc<dyn Clock>,
     pub ids: Arc<dyn IdSource>,
-    /// The environment `run_command` children see.
+    /// The environment of every program started for the person: commands, terminals, Git, hooks,
+    /// checks and jobs. All of theirs, unlike `env_snapshot`, without Aiden's own credentials
+    /// (`agentShellCommandEnvironment`).
     pub child_env: Vec<(String, String)>,
     /// The system appearance is dark.
     pub dark: bool,
@@ -1331,7 +1333,7 @@ impl Services {
                 paths.user_data.clone(),
                 Arc::clone(&stores),
                 Arc::clone(&chats),
-                &env.env_snapshot,
+                &env.program_env(),
                 env.clock.clone(),
                 ui.clone(),
                 &remote_changes,
@@ -1610,12 +1612,7 @@ impl App {
             tts: crate::tts::DesktopTtsState::new(&paths.user_data, &services, &env),
             // NOTE Fix-H1-live: real LiveDesktop over production seams (lazy until Start/Choose).
             live: crate::live::LiveDesktop::new(&paths.user_data, &services, &env),
-            devices: crate::devices::DesktopDevicesState::new(
-                &paths,
-                env.platform,
-                &env.env_snapshot,
-                Arc::clone(&env.opener),
-            ),
+            devices: crate::devices::DesktopDevicesState::new(&paths, &env),
             onboarding_ui: OnboardingUi { open: false, ..OnboardingUi::default() },
             models_ui: ModelsUi::default(),
             slider_settings_ui: aiden_feature_models::slider_settings::SliderSettingsUi::default(),
@@ -1907,6 +1904,7 @@ impl App {
         self.services.subagents_core.start(runtime.handle().clone());
         // NOTE I3C-M1: roll forward any crash-interrupted chat deletions across design canvases.
         self.reconcile_pending_design_chat_deletions();
+        self.sweep_left_temporary_chats();
         // NOTE O-subcore6: background subagent runtime host bound onto the V2 control plane.
         self.services
             .subagents

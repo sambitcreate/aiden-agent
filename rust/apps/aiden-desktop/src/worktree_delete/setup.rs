@@ -94,7 +94,7 @@ impl WorktreeSetup {
     ) -> Self {
         let ui = ui.clone();
         Self(Arc::new(Parts {
-            hooks: crate::chat_hooks::open(&paths.user_data, &paths.home, &env.env_snapshot),
+            hooks: crate::chat_hooks::open(&paths.user_data, &paths.home, env),
             stores: Arc::clone(stores),
             git: Arc::clone(git),
             operations: Arc::new(WorkspaceOperationRegistry::new()),
