@@ -46,8 +46,13 @@ fn run(app: &mut AppHarness, task_id: &str) -> (String, String) {
             new && run_field(run, "result").is_some_and(|result| result != "running")
         })
     };
+    // The record is written before the window hears of the end, and it takes no **Run now** until then.
+    app.wait_until("the last run to be over", |a| a.state().scheduled_view_state().busy_task_id.is_none());
     let id = task_id.to_owned();
-    app.h.update(move |s, _| s.scheduled_run_now(id));
+    app.h.update(move |s, _| {
+        s.scheduled_run_now(id.clone());
+        assert_eq!(s.scheduled_view_state().busy_task_id, Some(id), "Run now was not taken");
+    });
     app.wait_until("the run to be recorded", |a| ended(a).is_some());
     let run = ended(app).expect("the run");
     let of = |key: &str| run_field(&run, key).unwrap_or_default().to_owned();
