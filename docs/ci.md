@@ -330,10 +330,23 @@ Accessibility` in `assistant-scheduled-profile.spec.ts`) that the PR
   `darwin`, add it to `macos` (or `hostOnly` if it requires host permissions) in
   `scripts/ci-e2e-spec-map.json`; `npm run test:ci-policy` fails if any
   `darwin`-divergent spec in `tests/e2e/` is missing from both lists.
-- Linux runs the same Electron shards on four Ubuntu runners in `linux-e2e`,
-  beside the packaging job rather than after it. Any `desktop` or `linux` change
+- Linux runs the selected Electron specs across dynamically sized Ubuntu shards
+  in `linux-e2e` (`1..8` runners from `needs.changes.outputs.linux-e2e-shards`,
+  targeting `550s` net per shard using recorded Linux timings so scoped PRs run
+  on 1–3 runners while full PRs and `main` fan out up to 8 shards), beside the
+  packaging job rather than after it. Both full and scoped `linux-e2e` runs
+  execute the exact hosted runnable spec list and snapshotted Linux weights
+  recorded in `ci-test-selection.json` (`selection.linuxE2E`), failing closed if
+  a runner's resolved spec list or weights ever diverge from the `changes` plan.
+  `jobs.changes` uses a blobless full-history
+  checkout (`fetch-depth: 0` with `filter: blob:none`) to speed up diff routing
+  and shard planning, and each `linux-e2e` shard installs only its runtime X11 /
+  keyring dependencies (`xvfb`, `gnome-keyring`, `dbus-x11`) with slim APT index
+  flags and downloads `linux-desktop-build.tar` in `background: true` steps
+  overlapped with `actions/cache` and `npm ci` before an unconditional `wait:`
+  barrier. Any `desktop` or `linux` change
   selects `linux-build` and `linux-e2e`, so a renderer-only PR builds once on
-  `ubuntu-24.04` and runs its E2E specs across the four shards without waiting
+  `ubuntu-24.04` and runs its E2E specs across its planned shards without waiting
   on the macOS queue. `jobs.linux` uses `if: ${{ !failure() && !cancelled() }}`
   so its matrix still expands when `linux-build` skips on non-desktop PRs, and
   the required `Linux x64` and `Linux arm64` checks (`linux-required`) fail
