@@ -29,9 +29,12 @@ use super::common::{
     write_file_0600,
 };
 use super::component_discovery::SetupError;
+use crate::status_outbox::StatusOutbox;
 
 const BOARD_READY_TIMEOUT_MS: u64 = 60_000;
 const BOARD_FALLBACK_PORT: u16 = 5174;
+mod statuses;
+
 /// How often a start that lost its port to another server picks a new one.
 const MAX_PORT_CLASHES: usize = 3;
 const TAIL_LINES: usize = 20;
@@ -606,7 +609,7 @@ struct ManagerState {
     boards: IndexMap<String, BoardState>,
     session_origins: HashSet<String>,
     next_listener_id: u64,
-    listeners: HashMap<u64, Arc<dyn Fn(DesignBoardSnapshot) + Send + Sync>>,
+    listeners: BTreeMap<u64, Arc<dyn Fn(DesignBoardSnapshot) + Send + Sync>>,
     presence_timers: HashMap<String, u64>,
     poll_timer: Option<u64>,
     polling: bool,
@@ -626,6 +629,7 @@ pub struct DesignBoardServers {
     now: Arc<dyn Fn() -> u64 + Send + Sync>,
     timers: Arc<dyn BoardTimerScheduler>,
     state: Arc<Mutex<ManagerState>>,
+    statuses: Arc<StatusOutbox<DesignBoardSnapshot>>,
 }
 
 /// Create and wire a new [`DesignBoardServers`] instance.
@@ -638,11 +642,12 @@ pub fn create_design_board_servers(deps: DesignBoardServersDeps) -> DesignBoardS
         deps: Arc::new(deps),
         now,
         timers,
+        statuses: Arc::default(),
         state: Arc::new(Mutex::new(ManagerState {
             boards: IndexMap::new(),
             session_origins: HashSet::new(),
             next_listener_id: 1,
-            listeners: HashMap::new(),
+            listeners: BTreeMap::new(),
             presence_timers: HashMap::new(),
             poll_timer: None,
             polling: false,
@@ -681,14 +686,6 @@ impl DesignBoardServers {
         let boards =
             guard.boards.values().filter(|b| b.workspace_id == workspace_id).map(BoardState::to_public).collect();
         DesignBoardSnapshot { workspace_id: workspace_id.to_owned(), boards }
-    }
-
-    fn emit_snapshot(&self, snap: DesignBoardSnapshot) {
-        let listeners: Vec<Arc<dyn Fn(DesignBoardSnapshot) + Send + Sync>> =
-            self.state.lock().map(|g| g.listeners.values().cloned().collect()).unwrap_or_default();
-        for listener in listeners {
-            listener(snap.clone());
-        }
     }
 
     fn in_use_runtime_hashes(&self) -> HashSet<String> {
@@ -836,7 +833,7 @@ impl DesignBoardServers {
         let tail = last_lines(&raw_tail, TAIL_LINES, TAIL_CHARS);
         let parsed_problem = parse_board_error(&raw_tail);
 
-        let (config_to_remove, snap_to_emit) = {
+        let (config_to_remove, workspace_to_tell) = {
             let Ok(mut guard) = self.state.lock() else {
                 return;
             };
@@ -860,15 +857,14 @@ impl DesignBoardServers {
                 board.problem = Some(prob);
             }
             board.revision += 1;
-            let emit = (!board.forgotten).then(|| Self::snapshot_from_guard(&guard, &ws_id));
-            (cfg, emit)
+            (cfg, (!board.forgotten).then_some(ws_id))
         };
 
         if let Some(cfg) = config_to_remove {
             drop(std::fs::remove_file(cfg));
         }
-        if let Some(snap) = snap_to_emit {
-            self.emit_snapshot(snap);
+        if let Some(workspace_id) = workspace_to_tell {
+            self.emit(&workspace_id);
         }
         self.schedule_poll();
     }
@@ -932,7 +928,7 @@ impl DesignBoardServers {
         mutate: impl FnOnce(&mut BoardState, u64),
     ) -> DesignBoardStatus {
         let now = self.now_ms();
-        let (status, snap_opt) = {
+        let (status, forgotten) = {
             let Ok(mut guard) = self.state.lock() else {
                 return BoardState::new(workspace_id, app_root, now).to_public();
             };
@@ -953,11 +949,10 @@ impl DesignBoardServers {
             if let Some(origin) = origin_to_record {
                 guard.session_origins.insert(origin);
             }
-            let snap = (!forgotten).then(|| Self::snapshot_from_guard(&guard, workspace_id));
-            (status, snap)
+            (status, forgotten)
         };
-        if let Some(snap) = snap_opt {
-            self.emit_snapshot(snap);
+        if !forgotten {
+            self.emit(workspace_id);
         }
         self.schedule_poll();
         status

@@ -86,6 +86,122 @@ fn a_round_on_screen_can_use_computer_use_after_the_person_allows_it_in_the_chat
     });
 }
 
+/// rust-only: a round that starts while its chat is not on screen may not use the Mac or the window
+/// (`windowlessChatTurn`, `refusedForWantOfWindow`): the model reads why, and the goal bar offers
+/// Continue here, whose round in the open chat runs the same call.
+#[test]
+fn a_round_off_screen_is_refused_the_windows_tools_and_continue_here_runs_them_in_the_chat() {
+    refused_until_the_person_is_back(Away::InAnotherChat);
+}
+
+/// rust-only: the goal's chat is open and its window in front, but nobody sees a locked Mac
+/// (`screenLocked`, `goal-main.ts`), so its round counts as off screen too.
+#[test]
+fn a_round_on_a_locked_mac_is_refused_the_windows_tools_until_it_is_unlocked() {
+    refused_until_the_person_is_back(Away::MacLocked);
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Away {
+    InAnotherChat,
+    MacLocked,
+}
+
+fn refused_until_the_person_is_back(away_by: Away) {
+    let mut app = AppHarness::launch(
+        Options::default()
+            .with_platform(Platform::MacOs)
+            .with_workspace("Aiden E2E workspace")
+            .with_workspace_permission("ask")
+            .with_own_ids(if away_by == Away::MacLocked { 0x2b } else { 0x28 }),
+    );
+    app.finish_lm_studio_onboarding();
+    let driver = FakeCuaDriver::default_macos_desktop();
+    app.state().services.computer_use.set_driver_factory_for_tests(Some(driver.factory()));
+    app.state().services.computer_use.set_enabled(true).expect("enable computer use");
+
+    for (verdict, times) in [
+        (r#"{"verdict": "continue", "reason": "Finder has not been checked yet."}"#, Some(1)),
+        (r#"{"verdict": "blocked", "reason": "Finder can only be checked on screen."}"#, Some(1)),
+        (r#"{"verdict": "done", "reason": "Finder is listed."}"#, None),
+    ] {
+        app.provider.answer_tool_free_completions(REVIEW_PROMPT, verdict, times).expect("script a review");
+    }
+    let call = |name: &str, arguments: Value| ScriptedCall {
+        name: name.to_owned(),
+        arguments: arguments.as_object().expect("arguments").clone(),
+    };
+    let list_apps = || call("computer_use", json!({ "action": "list_apps" }));
+    let away = app
+        .provider
+        .enqueue_tool_scenario(ToolScenario {
+            prompt: "Keep going · round 2 of 50".to_owned(),
+            calls: vec![
+                list_apps(),
+                call("browser", json!({})),
+                call("aiden_window", json!({ "action": "minimize" })),
+                call("design_mode", json!({ "action": "enter", "reason": "To sketch it" })),
+                call("todo", json!({ "action": "create", "subject": "Check Finder" })),
+            ],
+            final_text: "I would list the running apps on screen.".to_owned(),
+        })
+        .expect("enqueue the round off screen");
+    let here = app
+        .provider
+        .enqueue_tool_scenario(ToolScenario {
+            // Continue here counts the rounds from one again.
+            prompt: "Keep going · round 1 of 50".to_owned(),
+            calls: vec![list_apps()],
+            final_text: "Finder is running.".to_owned(),
+        })
+        .expect("enqueue the round on screen");
+
+    app.provider.hold_completions();
+    app.send("/goal Check that Finder is running");
+    app.wait_until("goal bar visible", |a| a.role("group", "Goal: Check that Finder is running").is_some());
+    let chat_id = app.state().open_chat_id().expect("the goal's chat").to_owned();
+    match away_by {
+        Away::InAnotherChat => {
+            app.click_button("New chat in Aiden E2E workspace");
+            app.wait_until("another chat on screen", |a| a.state().open_chat_id() != Some(chat_id.as_str()));
+        }
+        Away::MacLocked => app.state().goals.engine.set_screen_locked_for_tests(|| true),
+    }
+    app.provider.release_completions();
+
+    app.wait_until("the round off screen", |_| away.state().completed);
+    let state = away.state();
+    assert_eq!(state.error, None);
+    assert_eq!(state.results.len(), 5, "{:?}", state.results);
+    for (name, (_, result)) in state.issued_tool_names.iter().zip(&state.results) {
+        let text = aiden_json::to_string(result);
+        assert!(text.contains("the chat isn't open on screen"), "{name}: {text}");
+    }
+    assert!(app.role("region", "Use your Mac with Computer Use?").is_none(), "nothing asks for the Mac");
+    app.wait_until("the goal needs the person", |a| {
+        a.state().goal_for(&chat_id).is_some_and(|g| g.status == GoalStatus::NeedsYou)
+    });
+
+    match away_by {
+        Away::InAnotherChat => {
+            let open = chat_id.clone();
+            app.h.update(move |s, tx| aiden_shell::host::SidebarHost::open_chat(s, &open, tx));
+        }
+        Away::MacLocked => app.state().goals.engine.set_screen_locked_for_tests(|| false),
+    }
+    app.wait_until("Continue here", |a| a.button("Continue here").is_some_and(|n| a.hittable(&n)));
+    app.click_button("Continue here");
+    app.wait_until("Allow in this chat button", |a| {
+        a.button("Allow in this chat").is_some_and(|n| !a.is_disabled("button", "Allow in this chat") && a.hittable(&n))
+    });
+    app.click_button("Allow in this chat");
+    app.wait_until("the round on screen", |_| here.state().completed);
+    let state = here.state();
+    assert_eq!(state.error, None);
+    let listed = state.results.first().map(|(_, v)| aiden_json::to_string(v)).unwrap_or_default();
+    assert!(listed.contains("Finder") && !listed.contains("not available in this"), "{listed}");
+}
+
 /// Desktop wiring of `access-gate.ts`: a deny holds for the rest of the stream, so the round's
 /// second `computer_use` call is refused without raising the card again.
 #[test]

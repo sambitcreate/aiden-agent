@@ -49,6 +49,8 @@ pub const OVERFLOW_EXHAUSTED: &str = "Context overflow recovery failed after one
 pub const PROVIDER_FAILED: &str = "The provider request failed. Try again in a moment or switch models.";
 /// Closed journal failure message (`PiCompactionSessionError`).
 pub const SESSION_OPERATION_FAILED: &str = "The Pi compaction journal operation failed.";
+/// Closed text for a summary that says nothing.
+const EMPTY_SUMMARY: &str = "The compaction summary was empty, so it was not stored.";
 /// Closed memory-fact restatement error (`MemoryFactInSummaryError`).
 pub const MEMORY_FACT_IN_SUMMARY: &str = "The compaction summary still stated a memory fact, so it was not stored.";
 /// Closed host-policy fault message.
@@ -933,8 +935,14 @@ impl Coordinator {
         };
 
         let kept = without_stated_memory_facts(&result.summary, &facts);
-        if kept.restated {
-            let message = MEMORY_FACT_IN_SUMMARY.to_owned();
+        // Whatever wrote it, nothing takes the place of the conversation unless it says something.
+        let refused = if kept.restated {
+            Some(MEMORY_FACT_IN_SUMMARY)
+        } else {
+            kept.text.trim().is_empty().then_some(EMPTY_SUMMARY)
+        };
+        if let Some(refused) = refused {
+            let message = refused.to_owned();
             self.emit(&CompactionEvent::End {
                 reason,
                 usage: None,

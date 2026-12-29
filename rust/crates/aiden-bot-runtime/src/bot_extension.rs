@@ -46,6 +46,7 @@ use crate::bot_approvals::{
     BotApprovalRuleRemember, PrepareAllowListRelease,
 };
 use crate::bot_call_decision::{BotCallDecision, BotCallFacts, decide_bot_call};
+use crate::bot_execution::{BotBeforeCompact, BotBeforeCompactHook};
 use crate::bot_handoffs::{BotRuleHandoffRequest, record_rule_handoff_entry};
 use crate::bot_input_entry::{BOT_MESSAGE_INPUT_KIND, BOT_ROUTINE_INPUT_KIND, BotMessageInputMetadata};
 use crate::bot_tool_assembly::{
@@ -1298,13 +1299,7 @@ pub struct BotExtensionRuntimeConfig {
     pub peer_reply:
         Option<Arc<dyn Fn(String, AssistantMessage, String) -> BoxFuture<Result<(), String>> + Send + Sync>>,
     /// Before compaction.
-    pub before_compact: Option<
-        Arc<
-            dyn Fn(String, String, bool, Option<DurableConversation>) -> BoxFuture<Result<Option<String>, String>>
-                + Send
-                + Sync,
-        >,
-    >,
+    pub before_compact: Option<BotBeforeCompactHook>,
     /// Owner snapshot reader override.
     pub run_owner_reader: Option<BotRuntimeRunOwnerReader>,
 }
@@ -4068,19 +4063,20 @@ impl BotExtensionRuntimeHandle {
     }
 
     /// Run the Bot's PreCompact hooks and `beforeCompact` port before compaction.
-    pub async fn before_compact(&self, reason: &str, conversation: Option<&DurableConversation>) -> Option<String> {
-        self.runtime.before_compact(reason, conversation).await
+    pub async fn before_compact(&self, compaction: BotBeforeCompact) -> Option<String> {
+        self.runtime.before_compact(compaction).await
     }
 
     /// Compact a conversation after running the Bot's PreCompact hooks (`CompactionTask.beforeCompact`).
     pub async fn compact_with_hooks(&self, conversation: &DurableConversation, reason: &str) -> Result<u64, String> {
-        let _ = self.before_compact(reason, Some(conversation)).await;
+        let _ = self.before_compact(BotBeforeCompact::of(conversation, &self.runtime.config.bot_id, reason)).await;
         conversation.compact().map_err(|error| error.to_string())
     }
 }
 
 impl Runtime {
-    async fn before_compact(&self, reason: &str, conversation: Option<&DurableConversation>) -> Option<String> {
+    async fn before_compact(&self, mut compaction: BotBeforeCompact) -> Option<String> {
+        let (reason, conversation) = (compaction.reason.as_str(), compaction.conversation.as_ref());
         if let Some(client) = self.hooks().await {
             let mut payload = HookPayload::new(HookEvent::PreCompact, "", "");
             payload.trigger = Some(if reason == "manual" { "manual" } else { "auto" }.to_owned());
@@ -4096,11 +4092,8 @@ impl Runtime {
             }
         }
         let before_compact = self.config.before_compact.clone()?;
-        let memory_offered = self.installed_tool_names().iter().any(|name| name == MEMORY_TOOL_NAME);
-        before_compact(self.config.bot_id.clone(), reason.to_owned(), memory_offered, conversation.cloned())
-            .await
-            .ok()
-            .flatten()
+        compaction.memory_offered = self.installed_tool_names().iter().any(|name| name == MEMORY_TOOL_NAME);
+        before_compact(compaction).await.ok().flatten()
     }
 }
 

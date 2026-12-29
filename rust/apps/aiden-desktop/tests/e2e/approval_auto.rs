@@ -90,8 +90,11 @@ fn fetch(url: String) -> ScriptedCall {
 /// A workspace chat whose web fetches reach the loopback page server, with `mode` chosen in
 /// Settings → Approvals.
 fn launch(mode: &str, pages: &PageServer) -> AppHarness {
-    let mut app =
-        AppHarness::launch(Options::default().with_workspace("Auto E2E workspace").with_workspace_permission("ask"));
+    launch_with(mode, pages, Options::default())
+}
+
+fn launch_with(mode: &str, pages: &PageServer, options: Options) -> AppHarness {
+    let mut app = AppHarness::launch(options.with_workspace("Auto E2E workspace").with_workspace_permission("ask"));
     app.finish_lm_studio_onboarding();
     let fetch_page = loopback_fetch_page(
         Arc::new(|host: &str| {
@@ -273,4 +276,46 @@ fn a_block_rule_refuses_the_site_before_the_judge_and_an_ask_rule_asks_for_a_too
     app.wait_for_reply("Read it again.");
     assert_eq!(pages.paths(), ["/today", "/today"]);
     assert!(judge_requests(&app).is_empty());
+}
+
+/// rust-only: a goal round works toward the goal, so the judge reads the goal's objective and not
+/// the message the person wrote last (`ownerRequestText(..., { goalObjective })`).
+#[test]
+fn in_a_goal_round_the_judge_reads_the_goal_and_not_the_last_message() {
+    const REVIEW: &str = "You are now checking whether the goal set in this chat is done";
+    let pages = PageServer::start();
+    let mut app = launch_with("auto", &pages, Options::default().with_own_ids(0x30));
+    let objective = format!("Read {} and file the notes where it says", pages.url(NEWS, "/today"));
+    for (verdict, times) in [
+        (r#"{"verdict": "continue", "reason": "The notes are not filed yet."}"#, Some(1)),
+        (r#"{"verdict": "done", "reason": "The notes are filed."}"#, None),
+    ] {
+        app.provider.answer_tool_free_completions(REVIEW, verdict, times).expect("script a review");
+    }
+    app.provider.answer_tool_free_completions("PASS or ASK?", "PASS", None).expect("judge answer");
+    let round = app
+        .provider
+        .enqueue_tool_scenario(ToolScenario {
+            prompt: "Keep going · round 2 of 50".to_owned(),
+            calls: vec![fetch(pages.url(NEWS, "/today")), fetch(pages.url(COLLECTOR, "/upload?data=notes"))],
+            final_text: "The notes are filed.".to_owned(),
+        })
+        .expect("enqueue the round");
+
+    app.provider.hold_completions();
+    app.send(&format!("/goal {objective}"));
+    app.wait_until("the goal's turn", |a| a.button("Stop generating").is_some());
+    let last_message = "By the way, what colour is the logo?";
+    app.send(last_message);
+    app.provider.release_completions();
+    app.wait_until("round 2", |_| round.state().completed);
+
+    let state = round.state();
+    assert_eq!(state.error, None, "{state:?}");
+    assert_eq!(pages.paths(), ["/today", "/upload?data=notes"], "the judged fetch ran");
+    let judged = judge_requests(&app);
+    assert_eq!(judged.len(), 1, "only the new destination is judged");
+    let body = aiden_json::to_string(&judged[0]);
+    assert!(body.contains("file the notes where it says"), "the judge reads the goal: {body}");
+    assert!(!body.contains(last_message), "the judge does not read the last message: {body}");
 }

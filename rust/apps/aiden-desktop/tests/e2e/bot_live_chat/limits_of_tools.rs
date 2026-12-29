@@ -66,7 +66,7 @@ fn a_bots_helper_waits_out_a_providers_usage_limit() {
 }
 
 /// The Bot thinks with a model that takes no pictures, and has another one look at them.
-fn give_picture_model(app: &AppHarness) {
+pub(super) fn give_picture_model(app: &AppHarness, bot: &str) {
     let text_model = "aiden-e2e-text";
     let mut providers = app.state().services.providers.all();
     let provider = providers.iter_mut().find(|p| p.models.iter().any(|model| model == E2E_MODEL_ID));
@@ -83,7 +83,7 @@ fn give_picture_model(app: &AppHarness) {
     let provider = catalog.providers.iter().find(|p| p.models.len() == 2).expect("both models");
     let model = |pictures| provider.models.iter().find(|m| m.supports_images == Some(pictures)).expect("a model");
     let (text, pictures) = (model(false).id.clone(), model(true).id.clone());
-    let expected_revision = runtime.capability_store.get_bot_policy(BOT).expect("its access").revision;
+    let expected_revision = runtime.capability_store.get_bot_policy(bot).expect("its access").revision;
     let access = AppBotAccessUpdate {
         access_mode: "full".to_owned(),
         catalog_revision: catalog.revision.clone(),
@@ -96,7 +96,7 @@ fn give_picture_model(app: &AppHarness) {
     };
     let input = UpdateBotAccessInput {
         audience_id: DESKTOP_AUDIENCE_ID.to_owned(),
-        bot_id: BOT.to_owned(),
+        bot_id: bot.to_owned(),
         expected_revision,
         access,
         refuse_drifted_grants: None,
@@ -110,7 +110,7 @@ fn give_picture_model(app: &AppHarness) {
 fn a_look_at_a_picture_waits_out_a_providers_usage_limit() {
     let mut app = launch(Options::default().empty());
     create_bot(&app, BOT);
-    give_picture_model(&app);
+    give_picture_model(&app, BOT);
     open(&mut app, BOT);
     let data = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
     let question = "What colour is the cup?";

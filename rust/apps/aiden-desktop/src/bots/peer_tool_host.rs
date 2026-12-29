@@ -147,7 +147,7 @@ async fn peer_source(
     let run_request_ids = call.request_ids().map_err(|e| e.message().to_owned())?;
     let conversation = runtime.sessions.conversation(bot_id).await?;
     let submission = conversation.submission_by_request(&claim.request_id).map_err(|e| e.to_string())?;
-    let entries = conversation.all_entries().map_err(|e| e.to_string())?;
+    let entries = call.history().map_err(|e| e.message().to_owned())?;
     let routine_quiet = claim.delivery_quiet.unwrap_or(false);
     let resolved = resolve_bot_peer_source(
         bot_id,

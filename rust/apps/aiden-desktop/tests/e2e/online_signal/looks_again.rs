@@ -82,8 +82,7 @@ fn a_push_from_the_window_asks_the_repositorys_followed_pull_requests_to_look_ag
     });
     app.click_key(REVIEW_PUSH_KEY);
     assert_eq!(pending_nudges(&app), 0, "nothing was pushed yet");
-    app.h.click(PUSH_CONFIRM_KEY);
-    app.pump();
+    app.click_key(PUSH_CONFIRM_KEY);
     app.wait_until("the push to finish", |a| a.state().git.pushed.is_some() || a.state().git.push_error.is_some());
     assert_eq!(app.state().git.push_error, None);
     assert_eq!(pending_nudges(&app), 1, "the followed pull request looks again soon");
