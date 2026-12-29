@@ -18,9 +18,25 @@ const SHARED_DOCS: [&str; 2] = [BOT_RESUME_OPERATIONS_DOC_KIND, BOT_COST_RECEIPT
 /// Documents only this app keeps, keyed by the name it uses. The Electron app never reads the kind.
 pub(super) const OWN_DOC: &str = "aiden.native-doc";
 
-/// The newest version of a document kind this app reads, and the one it writes.
+/// The version of `pi.live` a new conversation gets; [`live`] brings older ones up to it.
+const OLDEST_LIVE: i64 = 3;
+
+/// The newest version of a document kind this app reads.
 pub(super) fn known_version(kind: &str) -> i64 {
-    if kind == LIVE_DOC { 3 } else { 1 }
+    if kind == LIVE_DOC { 4 } else { 1 }
+}
+
+/// The version to write a document in. `pi.live` stays at the one it has, so the Electron app that
+/// wrote it can go on: 0.74 (Pi 1.8) reads up to 3. Version 4 (Pi 1.10) only adds when a waiting
+/// retry began, which this app never writes itself.
+pub(super) fn written_version(conn: &Connection, kind: &str, id: i64) -> Result<i64, DurableError> {
+    if kind != LIVE_DOC {
+        return Ok(known_version(kind));
+    }
+    let found: Option<i64> = conn
+        .query_row("SELECT max(version) FROM document_revisions WHERE document_id = ?1", params![id], |row| row.get(0))
+        .map_err(map_sqlite_err)?;
+    Ok(found.map_or(OLDEST_LIVE, |version| version.clamp(OLDEST_LIVE, known_version(kind))))
 }
 
 pub(super) fn task(conn: &Connection, id: i64) -> Result<Option<Map<String, Value>>, DurableError> {
@@ -126,14 +142,14 @@ pub(super) fn read(
     value_of(conn, id, kind).map(|(value, _)| Some(value))
 }
 
-/// `pi.live` in its current version, brought up from an older one as Pi does.
+/// `pi.live` in version 3 or, when it was saved so, 4; an older one is brought up to 3 as Pi does.
 pub(super) fn live(conn: &Connection, conversation: i64) -> Result<Map<String, Value>, DurableError> {
     let Some((id, _)) = find(conn, LIVE_DOC, Scope::Conversation(conversation), None)? else {
         return Ok(Map::new());
     };
     let (value, version) = value_of(conn, id, LIVE_DOC)?;
     let Value::Object(mut live) = value else { return Err(unreadable(LIVE_DOC)) };
-    if version < known_version(LIVE_DOC) {
+    if version < OLDEST_LIVE {
         if let Some(run) = live.get_mut("run").and_then(Value::as_object_mut)
             && !run.get("turns").is_some_and(Value::is_number)
         {
