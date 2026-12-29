@@ -1,0 +1,435 @@
+package sbtbiswas.AidenOnTheGo.features.shell
+
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.emptyFlow
+import kotlinx.coroutines.launch
+import sbtbiswas.AidenOnTheGo.features.remote.AidenPendingPromptKey
+import sbtbiswas.AidenOnTheGo.features.remote.AidenPendingPromptLoader
+import sbtbiswas.AidenOnTheGo.features.remote.AidenPendingPromptSettlement
+import sbtbiswas.AidenOnTheGo.features.remote.AidenPendingPromptSnapshot
+import sbtbiswas.AidenOnTheGo.features.remote.AidenPendingPromptSource
+import sbtbiswas.AidenOnTheGo.features.workspaces.AidenInboxApprovalChoice
+import sbtbiswas.AidenOnTheGo.features.workspaces.AidenInboxPromptAccess
+import sbtbiswas.AidenOnTheGo.features.workspaces.AidenInboxPromptCardState
+import sbtbiswas.AidenOnTheGo.features.workspaces.AidenInboxPromptCopy
+import sbtbiswas.AidenOnTheGo.features.workspaces.AidenInboxQuestionReply
+import sbtbiswas.AidenOnTheGo.features.workspaces.aidenInboxPromptAccess
+import sbtbiswas.AidenOnTheGo.models.AidenApprovalDecision
+import sbtbiswas.AidenOnTheGo.models.AidenApprovalScope
+import sbtbiswas.AidenOnTheGo.models.AidenCatchUpEnding
+import sbtbiswas.AidenOnTheGo.models.AidenCatchUpQueue
+import sbtbiswas.AidenOnTheGo.models.AidenChatRowState
+import sbtbiswas.AidenOnTheGo.models.AidenInboxSegment
+import sbtbiswas.AidenOnTheGo.models.AidenQuestionAnswer
+import sbtbiswas.AidenOnTheGo.models.AidenQuestionRespondRequest
+import sbtbiswas.AidenOnTheGo.models.AidenUnifiedInbox
+import sbtbiswas.AidenOnTheGo.models.AidenUnifiedInboxEntry
+import sbtbiswas.AidenOnTheGo.models.AidenUnifiedInboxHostInput
+import sbtbiswas.AidenOnTheGo.models.AidenUnifiedInboxSection
+import sbtbiswas.AidenOnTheGo.models.AidenUnifiedInboxSnapshot
+import sbtbiswas.AidenOnTheGo.networking.AidenRemoteClient
+import sbtbiswas.AidenOnTheGo.protocol.AidenRemoteClientException
+import java.time.Instant
+import java.util.UUID
+
+/** Everything the Unified Inbox screen draws, derived from all connected hosts. */
+data class AidenUnifiedInboxState(
+    val segment: AidenInboxSegment = AidenInboxSegment.NEEDS_YOU,
+    /** Rows of the selected segment, in display order. */
+    val entries: List<AidenUnifiedInboxEntry> = emptyList(),
+    /** Rows of the selected segment grouped under their section headings. */
+    val sections: List<AidenUnifiedInboxSection> = emptyList(),
+    /** Unique rows needing the person on online hosts, less prompts answered here. */
+    val needsYouCount: Int = 0,
+    val runningCount: Int = 0,
+    val needsYou: List<AidenUnifiedInboxEntry> = emptyList(),
+    val running: List<AidenUnifiedInboxEntry> = emptyList(),
+    val recent: List<AidenUnifiedInboxEntry> = emptyList(),
+    val done: List<AidenUnifiedInboxEntry> = emptyList(),
+    val machineCount: Int = 0,
+    val showsMachineBadges: Boolean = false,
+    val catchUpQueue: AidenCatchUpQueue? = null,
+    val catchUpCurrent: AidenUnifiedInboxEntry? = null,
+    val catchUpRemainingCount: Int = 0,
+    val catchUpEnding: AidenCatchUpEnding? = null,
+    val promptEntries: Map<AidenPendingPromptKey, AidenInboxPromptCardState> = emptyMap(),
+    val promptFailures: Map<AidenPendingPromptKey, String> = emptyMap(),
+    val answeredPromptKeys: Set<AidenPendingPromptKey> = emptySet(),
+    val hosts: List<AidenUnifiedInboxHostInput> = emptyList()
+) {
+    /** Whether the prominent Catch Up entry has rows waiting on the person. */
+    val showsCatchUp: Boolean get() = needsYouCount > 0
+
+    fun promptKey(entry: AidenUnifiedInboxEntry): AidenPendingPromptKey? =
+        if (entry.isBot || entry.chatSummary == null) null else AidenPendingPromptKey(entry.instanceId, entry.chatSummary.id)
+
+    /** Whether this Needs-you chat row shows a prompt card instead of its plain row. */
+    fun showsPromptCard(entry: AidenUnifiedInboxEntry): Boolean {
+        if (!entry.isOnline || entry.isBot) return false
+        val chat = entry.chatSummary ?: return false
+        if (chat.displayRowState != AidenChatRowState.NEEDS_APPROVAL &&
+            chat.displayRowState != AidenChatRowState.NEEDS_INPUT
+        ) return false
+        val key = promptKey(entry) ?: return false
+        val prompt = promptEntries[key] ?: return false
+        return prompt !is AidenInboxPromptCardState.Unavailable
+    }
+
+    fun promptFor(entry: AidenUnifiedInboxEntry): AidenInboxPromptCardState? {
+        if (!showsPromptCard(entry)) return null
+        val key = promptKey(entry) ?: return null
+        return promptEntries[key]
+    }
+
+    fun promptFailureFor(entry: AidenUnifiedInboxEntry): String? {
+        val key = promptKey(entry) ?: return null
+        return promptFailures[key]
+    }
+}
+
+/**
+ * The Unified Inbox across every paired computer: merges each host's chats and
+ * Bots into one set of sections, filters them by segment, runs Catch Up across
+ * Needs-you rows, and loads/answers inline approval and question cards through
+ * one [AidenPendingPromptLoader] keyed by host and chat.
+ */
+class AidenUnifiedInboxStore(
+    private val scope: CoroutineScope,
+    private val inboxPromptCopy: AidenInboxPromptCopy = AidenInboxPromptCopy.Empty,
+    promptSource: AidenPendingPromptSource? = null,
+    private val now: () -> Instant = { Instant.now() },
+    readTimeoutMillis: Long = AidenPendingPromptLoader.DEFAULT_READ_TIMEOUT_MILLIS,
+    settleDelayMillis: Long = AidenPendingPromptLoader.DEFAULT_SETTLE_DELAY_MILLIS,
+    private val onPromptAnswered: (AidenPendingPromptKey) -> Unit = {},
+    private val onPromptSettled: suspend (AidenPendingPromptKey, AidenPendingPromptSettlement) -> Unit = { _, _ -> }
+) {
+    private val _hosts = MutableStateFlow<List<AidenUnifiedInboxHostInput>>(emptyList())
+    /** The last host inputs handed to the store. */
+    val hosts: StateFlow<List<AidenUnifiedInboxHostInput>> = _hosts.asStateFlow()
+
+    private var selectedSegment: AidenInboxSegment = AidenInboxSegment.NEEDS_YOU
+    private var catchUpQueue: AidenCatchUpQueue? = null
+    private var catchUpEnding: AidenCatchUpEnding? = null
+
+    private val _state = MutableStateFlow(AidenUnifiedInboxState())
+    val state: StateFlow<AidenUnifiedInboxState> = _state.asStateFlow()
+
+    private val promptLoader = AidenPendingPromptLoader(
+        scope = scope,
+        source = promptSource ?: livePromptSource(),
+        readTimeoutMillis = readTimeoutMillis,
+        settleDelayMillis = settleDelayMillis
+    )
+
+    init {
+        scope.launch {
+            combine(promptLoader.entries, promptLoader.failures) { _, _ -> Unit }
+                .collect { publishState() }
+        }
+    }
+
+    // MARK: Hosts and segments
+
+    @Synchronized
+    fun setHosts(hosts: List<AidenUnifiedInboxHostInput>) {
+        _hosts.value = hosts.toList()
+        syncPrompts()
+        publishState()
+    }
+
+    @Synchronized
+    fun updateHost(host: AidenUnifiedInboxHostInput) {
+        val current = _hosts.value
+        val index = current.indexOfFirst { it.instanceId == host.instanceId }
+        setHosts(
+            if (index >= 0) current.toMutableList().also { it[index] = host } else current + host
+        )
+    }
+
+    @Synchronized
+    fun removeHost(instanceId: String) {
+        setHosts(_hosts.value.filterNot { it.instanceId == instanceId })
+    }
+
+    @Synchronized
+    fun selectSegment(segment: AidenInboxSegment) {
+        selectedSegment = segment
+        publishState()
+    }
+
+    fun setSegment(segment: AidenInboxSegment) = selectSegment(segment)
+
+    /** Re-reads prompt cards after a host grant or connection changed without new rows. */
+    @Synchronized
+    fun refreshPrompts() {
+        syncPrompts()
+        publishState()
+    }
+
+    fun stopReading() {
+        promptLoader.stopReading()
+    }
+
+    // MARK: Prompt cards
+
+    fun promptKeyFor(entry: AidenUnifiedInboxEntry): AidenPendingPromptKey? =
+        if (entry.isBot || entry.chatSummary == null) null else AidenPendingPromptKey(entry.instanceId, entry.id)
+
+    /** The prompt card state for [entry], or null when it should show its plain row. */
+    fun promptCardFor(entry: AidenUnifiedInboxEntry): AidenInboxPromptCardState? {
+        if (!entry.isOnline || entry.isBot) return null
+        val chat = entry.chatSummary ?: return null
+        if (chat.displayRowState != AidenChatRowState.NEEDS_APPROVAL &&
+            chat.displayRowState != AidenChatRowState.NEEDS_INPUT
+        ) return null
+        val key = promptKeyFor(entry) ?: return null
+        if (!promptLoader.showsCard(key)) return null
+        return promptLoader.entry(key)
+    }
+
+    fun answerApproval(entry: AidenUnifiedInboxEntry, choice: AidenInboxApprovalChoice) {
+        val key = promptKeyFor(entry) ?: return
+        answerApproval(key, choice)
+    }
+
+    fun answerApproval(key: AidenPendingPromptKey, choice: AidenInboxApprovalChoice) {
+        promptLoader.answer(key, choice)
+        publishState()
+    }
+
+    fun answerQuestion(entry: AidenUnifiedInboxEntry, reply: AidenInboxQuestionReply) {
+        val key = promptKeyFor(entry) ?: return
+        answerQuestion(key, reply)
+    }
+
+    fun answerQuestion(key: AidenPendingPromptKey, reply: AidenInboxQuestionReply) {
+        promptLoader.reply(key, reply)
+        publishState()
+    }
+
+    private fun syncPrompts() {
+        val snapshot = AidenUnifiedInbox.make(_hosts.value, now())
+        val wanted = LinkedHashMap<AidenPendingPromptKey, Pair<String, Boolean>>()
+        for (entry in snapshot.needsYou) {
+            if (!entry.isOnline || entry.isBot) continue
+            val chat = entry.chatSummary ?: continue
+            if (chat.displayRowState != AidenChatRowState.NEEDS_APPROVAL &&
+                chat.displayRowState != AidenChatRowState.NEEDS_INPUT
+            ) continue
+            val key = AidenPendingPromptKey(entry.instanceId, chat.id)
+            if (!promptLoader.canRead(key)) continue
+            wanted[key] = AidenPendingPromptLoader.version(chat) to
+                (chat.displayRowState == AidenChatRowState.NEEDS_APPROVAL)
+        }
+        promptLoader.retain(wanted.keys)
+        for ((key, spec) in wanted) {
+            promptLoader.appear(key, spec.first, spec.second)
+        }
+    }
+
+    // MARK: Catch Up
+
+    /** Starts Catch Up from the store's current Needs-you rows and returns its first row. */
+    @Synchronized
+    fun startCatchUp(): AidenUnifiedInboxEntry? {
+        val snapshot = AidenUnifiedInbox.make(_hosts.value, now())
+        val handled = handledEntryKeys(snapshot)
+        val queue = AidenCatchUpQueue(snapshot.needsYou.filterNot { it.key in handled })
+        val first = queue.current
+        if (first == null) {
+            catchUpQueue = null
+            catchUpEnding = queue.finish()
+            publishState()
+            return null
+        }
+        catchUpQueue = queue
+        catchUpEnding = null
+        publishState()
+        return first
+    }
+
+    /** Moves Catch Up to its next row, or finishes it when that was the last. */
+    @Synchronized
+    fun advanceCatchUp(): AidenUnifiedInboxEntry? {
+        val queue = catchUpQueue ?: return null
+        val next = queue.advance()
+        if (next == null) {
+            catchUpQueue = null
+            catchUpEnding = queue.finish()
+        }
+        publishState()
+        return next
+    }
+
+    /** Skips the current Catch Up row and moves to the next one. */
+    @Synchronized
+    fun skipCatchUp(): AidenUnifiedInboxEntry? {
+        val queue = catchUpQueue ?: return null
+        val next = queue.skip()
+        if (next == null) {
+            catchUpQueue = null
+            catchUpEnding = queue.finish()
+        }
+        publishState()
+        return next
+    }
+
+    /** Ends Catch Up where it is; leaving rows behind reports [AidenCatchUpEnding.LEFT_EARLY]. */
+    @Synchronized
+    fun finishCatchUp(): AidenCatchUpEnding {
+        val queue = catchUpQueue
+        val ending = when {
+            queue != null -> queue.finish()
+            catchUpEnding != null -> catchUpEnding!!
+            else -> AidenCatchUpEnding.ALL_CAUGHT_UP
+        }
+        catchUpQueue = null
+        catchUpEnding = ending
+        publishState()
+        return ending
+    }
+
+    @Synchronized
+    fun dismissCatchUpEnding() {
+        catchUpEnding = null
+        publishState()
+    }
+
+    // MARK: Publishing
+
+    @Synchronized
+    private fun publishState() {
+        val hosts = _hosts.value
+        val snapshot = AidenUnifiedInbox.make(hosts, now())
+        val promptEntries = promptLoader.entries.value
+        val promptFailures = promptLoader.failures.value
+        val handled = handledEntryKeys(snapshot)
+        val segment = selectedSegment
+        val queue = catchUpQueue
+        _state.value = AidenUnifiedInboxState(
+            segment = segment,
+            entries = AidenUnifiedInbox.entries(snapshot, segment),
+            sections = AidenUnifiedInbox.sections(snapshot, segment),
+            needsYouCount = (snapshot.needsYouCount - handled.size).coerceAtLeast(0),
+            runningCount = snapshot.runningCount,
+            needsYou = snapshot.needsYou,
+            running = snapshot.running,
+            recent = snapshot.recent,
+            done = snapshot.done,
+            machineCount = snapshot.machineCount,
+            showsMachineBadges = snapshot.showsMachineBadges,
+            catchUpQueue = queue,
+            catchUpCurrent = queue?.current,
+            catchUpRemainingCount = queue?.remainingCount ?: 0,
+            catchUpEnding = catchUpEnding,
+            promptEntries = promptEntries,
+            promptFailures = promptFailures,
+            answeredPromptKeys = promptLoader.answeredIDs,
+            hosts = hosts
+        )
+    }
+
+    /**
+     * Needs-you rows answered from their card, while their host still lists the
+     * same row version. A newer turn, prompt or state makes the row wait again.
+     */
+    private fun handledEntryKeys(snapshot: AidenUnifiedInboxSnapshot): Set<String> {
+        val answeredVersions = promptLoader.answeredVersions
+        if (answeredVersions.isEmpty()) return emptySet()
+        val handled = HashSet<String>()
+        for (entry in snapshot.needsYou) {
+            if (!entry.isOnline || entry.isBot) continue
+            val chat = entry.chatSummary ?: continue
+            val version = answeredVersions[AidenPendingPromptKey(entry.instanceId, chat.id)] ?: continue
+            if (version == AidenPendingPromptLoader.version(chat)) handled += entry.key
+        }
+        return handled
+    }
+
+    // MARK: Live prompt source
+
+    private fun hostFor(instanceId: String): AidenUnifiedInboxHostInput? =
+        _hosts.value.firstOrNull { it.instanceId == instanceId }
+
+    private fun promptAccess(instanceId: String): AidenInboxPromptAccess {
+        val host = hostFor(instanceId) ?: return AIDEN_NO_PROMPT_ACCESS
+        if (!host.isOnline || host.client == null) return AIDEN_NO_PROMPT_ACCESS
+        val installation = host.installation
+        val server = host.server
+        if (installation != null && server != null) return aidenInboxPromptAccess(installation, server)
+        return AidenInboxPromptAccess(
+            canObserve = true,
+            canRespondToApprovals = true,
+            canWriteSchedules = true,
+            canRespondToQuestions = true
+        )
+    }
+
+    private fun promptClient(instanceId: String): AidenRemoteClient {
+        val host = hostFor(instanceId)
+        val client = host?.client
+        if (host == null || !host.isOnline || client == null) throw AidenRemoteClientException.InstallationChanged
+        return client
+    }
+
+    private fun livePromptSource(): AidenPendingPromptSource = AidenPendingPromptSource(
+        access = { key -> promptAccess(key.instanceId) },
+        events = { key ->
+            val host = hostFor(key.instanceId)
+            val client = host?.client
+            if (host == null || !host.isOnline || client == null) emptyFlow() else client.currentRunEvents(key.chatId)
+        },
+        snapshot = { key ->
+            val host = hostFor(key.instanceId)
+            val client = host?.client
+            if (host != null && host.isOnline && host.supportsPromptSnapshot && client != null) {
+                AidenPendingPromptSnapshot { client.currentRunPendingPrompt(key.chatId) }
+            } else {
+                null
+            }
+        },
+        respondToApproval = { key, runId, approvalId, choice ->
+            val client = promptClient(key.instanceId)
+            val scope = choice.scope.takeIf {
+                choice.decision == AidenApprovalDecision.ALLOW && it != AidenApprovalScope.ONCE
+            }
+            client.respondToRunApproval(
+                runId = runId,
+                approvalId = approvalId,
+                decision = choice.decision,
+                scope = scope
+            )
+        },
+        respondToQuestion = { key, runId, promptId, reply ->
+            val client = promptClient(key.instanceId)
+            client.respondToRunQuestion(
+                runId = runId,
+                promptId = promptId,
+                response = AidenQuestionRespondRequest(
+                    cancelled = false,
+                    answers = listOf(AidenQuestionAnswer.Option(questionIndex = 0, answer = reply.answer))
+                ),
+                idempotencyKey = UUID.randomUUID()
+            )
+        },
+        answered = { key ->
+            onPromptAnswered(key)
+            publishState()
+        },
+        settled = { key, settlement -> onPromptSettled(key, settlement) },
+        copy = inboxPromptCopy
+    )
+
+    private companion object {
+        val AIDEN_NO_PROMPT_ACCESS = AidenInboxPromptAccess(
+            canObserve = false,
+            canRespondToApprovals = false,
+            canWriteSchedules = false,
+            canRespondToQuestions = false
+        )
+    }
+}
