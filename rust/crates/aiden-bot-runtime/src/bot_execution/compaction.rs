@@ -340,7 +340,12 @@ impl ExecutionInner {
                 return self.finish_op_error(&run, conversation, error).await.map(|_| false);
             }
             Err(OpError::Fatal(_)) if signal.aborted() => return Err("aborted".to_owned()),
-            Err(OpError::Fatal(error)) => eprintln!("aiden-bot-runtime: Bot {bot_id}: {error}"),
+            Err(OpError::Fatal(error)) => {
+                eprintln!(
+                    "aiden-bot-runtime: Bot {bot_id}: {}",
+                    aiden_shared::redaction::redact_diagnostic_text(&error)
+                );
+            }
         }
         // Now the refusal is the turn's answer, for the person and for whoever waits.
         self.report_provider_error(&run.bot_id, &run.claim, refused);

@@ -1265,6 +1265,9 @@ impl DesktopSubagentRuntime {
                 workflow_scripts_declared,
                 workflow_resume_declared,
                 mcp_mutations_declared: Some(mcp_mutations_rollout),
+                model_choice_declared: Some(
+                    model_binding.as_ref().is_some_and(|binding| binding.policy.overrides_allowed),
+                ),
                 ..SubagentToolDeclarationOptions::default()
             },
         );

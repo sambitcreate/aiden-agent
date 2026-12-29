@@ -78,7 +78,12 @@ pub struct ConnectorApps {
 impl ConnectorApps {
     /// The MCP Apps host over the app's stores.
     pub fn new(deps: McpAppsDeps) -> Arc<Self> {
-        let log: McpAppsLog = Arc::new(|event, detail| eprintln!("aiden: mcp-apps {event} {detail}"));
+        let log: McpAppsLog = Arc::new(|event, detail| {
+            eprintln!(
+                "aiden: mcp-apps {event} {}",
+                aiden_shared::redaction::redact_diagnostic_text(&detail.to_string())
+            );
+        });
         let store = {
             let log = Arc::clone(&log);
             // A Bot's conversation keeps its newest apps; say what went.

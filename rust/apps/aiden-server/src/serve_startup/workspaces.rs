@@ -329,7 +329,7 @@ impl CliWorkspaceHost {
 
     /// `aiden: ${area}: ${message}` on the server's own output.
     pub(super) fn log(&self, area: &str, message: &str) {
-        (self.stderr)(&format!("aiden: {area}: {message}\n"));
+        (self.stderr)(&format!("aiden: {area}: {}\n", aiden_shared::redaction::redact_diagnostic_text(message)));
     }
 
     /// A private folder of this server's own beside its workspaces.

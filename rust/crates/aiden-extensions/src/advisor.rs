@@ -1516,6 +1516,9 @@ impl AgentTool for AdvisorTool {
     fn name(&self) -> &str {
         ADVISOR_TOOL_NAME
     }
+    fn label(&self) -> &str {
+        "Advisor"
+    }
     fn description(&self) -> &str {
         "Request one tool-free second opinion. Pass providerId and modelId only when the user explicitly named the reviewer; otherwise omit them and Aiden will ask the user to choose through Ask User Question."
     }
@@ -1997,7 +2000,7 @@ impl AdvisorRuntime {
             "properties": {
                 "providerId": { "type": "string", "minLength": 1, "maxLength": 256 },
                 "modelId": { "type": "string", "minLength": 1, "maxLength": 256 },
-                "effort": { "type": "string", "enum": ADVISOR_EFFORTS }
+                "effort": aiden_json::schema::literals(&ADVISOR_EFFORTS)
             },
             "additionalProperties": false
         });

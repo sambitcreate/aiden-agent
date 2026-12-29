@@ -548,7 +548,7 @@ impl WorkspaceWorktreeDependencies for DesktopWorktrees<'_> {
         Ok(())
     }
     fn log_error(&mut self, area: &str, message: &str, error: &str) {
-        eprintln!("aiden: {area}: {message}: {error}");
+        eprintln!("aiden: {area}: {message}: {}", aiden_shared::redaction::redact_diagnostic_text(error));
     }
 }
 

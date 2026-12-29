@@ -1879,6 +1879,8 @@ pub struct BrowserService {
     /// Bumped on every persisted change (profiles, defaults, access): the window's cue to pull
     /// state again, as TS `emitAll()` broadcasts `{ type: "state" }` to every workspace.
     state_epoch: std::sync::atomic::AtomicU64,
+    /// Held while the engine's navigation events are taken and applied.
+    page_events: Mutex<()>,
     /// `browserFileService`: local preview leases follow the tabs that show them
     /// (`reserveUrl` while navigating, `commitConsumer` on commit, `releaseConsumer` on close).
     files: std::sync::OnceLock<Arc<crate::files::BrowserFileService>>,
@@ -2026,6 +2028,11 @@ struct DocumentRevision {
 }
 
 impl DocumentRevision {
+    fn count(&mut self, update: &EnginePageUpdate) {
+        self.engine_started = self.engine_started.max(update.navigation_sequence);
+        self.engine_committed = self.engine_committed.max(update.committed_navigation);
+    }
+
     fn render(self) -> String {
         format!("{}:{}", self.engine_started + self.local_started, self.engine_committed)
     }
@@ -2094,6 +2101,7 @@ impl BrowserService {
             action_queues: Mutex::new(HashMap::new()),
             show_events: Mutex::new(Vec::new()),
             state_epoch: std::sync::atomic::AtomicU64::new(0),
+            page_events: Mutex::new(()),
             files: std::sync::OnceLock::new(),
             preview_grants_seen: std::sync::atomic::AtomicU64::new(0),
             file_acquisitions: Mutex::new(HashMap::new()),
@@ -2645,8 +2653,7 @@ impl BrowserService {
         let mut revision = workspace.document_revisions.get(tab_id).copied().unwrap_or_default();
         let mut loading = tab.loading;
         if let Some(update) = latest {
-            revision.engine_started = revision.engine_started.max(update.navigation_sequence);
-            revision.engine_committed = revision.engine_committed.max(update.committed_navigation);
+            revision.count(&update);
             if update.seq > workspace.applied_page_seq.get(tab_id).copied().unwrap_or(0) {
                 loading |= update.loading;
             }
@@ -3090,9 +3097,10 @@ impl BrowserService {
         tab_id: &str,
         action: &str,
         params: serde_json::Value,
-        check: &crate::core_helpers::BrowserActionCheck,
+        check: impl Into<crate::page_actions::PageActionChecks>,
         agent: bool,
     ) -> Result<serde_json::Value, String> {
+        let check = &check.into();
         let tab = self.tab_from(workspace_id, tab_id)?;
         if tab.held_for_person.is_some() {
             return Err(BROWSER_HELD_TAB_REFUSED.to_owned());
@@ -3150,7 +3158,7 @@ impl BrowserService {
             .run(crate::core_helpers::BrowserActionSource::User, None, |check, interrupted| async move {
                 let _lease = service.acquire_background_lease(&tab, None);
                 let (tx, mut rx) = tokio::sync::oneshot::channel();
-                let op_check = Arc::clone(&check);
+                let op_check = (&check).into();
                 std::thread::spawn(move || {
                     let run = |()| crate::page_actions::run_page_action(&service.engine(), &tab, &action, params, &op_check, false);
                     drop(tx.send(service.wake_tab(&tab, true).map_err(|e| e.to_string()).and_then(run)));
@@ -3685,6 +3693,9 @@ impl BrowserService {
         tab_id: Option<&str>,
         presentation_chat_id: Option<&str>,
     ) -> Result<crate::policies::BrowserApprovalTarget, String> {
+        // `wc.getURL()` and the counters as the page has them now: whether or not a window has folded
+        // the engine's last word into the tab (only the workspace on screen is read all the time).
+        let engine = self.engine();
         let guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         let ws = guard.workspaces.get(workspace_id);
         let selected = tab_id
@@ -3699,11 +3710,21 @@ impl BrowserService {
         {
             return Err("This browser tab belongs to another chat.".to_owned());
         }
+        let mut revision = ws.document_revisions.get(&selected).copied().unwrap_or_default();
+        let mut url = tab.url.clone();
+        if let Some(update) = engine.latest_page_update(&selected).filter(|_| !self.residency.is_hibernated(&selected))
+        {
+            revision.count(&update);
+            let folded = update.seq <= ws.applied_page_seq.get(&selected).copied().unwrap_or(0);
+            if !folded && !update.info.url.is_empty() {
+                url = update.info.url;
+            }
+        }
         Ok(crate::policies::BrowserApprovalTarget {
             workspace_id: workspace_id.to_owned(),
             tab_id: selected.clone(),
-            url: tab.url.clone(),
-            document_revision: ws.document_revisions.get(&selected).copied().unwrap_or_default().render(),
+            url,
+            document_revision: revision.render(),
             control_revision: self.action_queue(&selected).epoch(),
         })
     }
@@ -4315,6 +4336,27 @@ impl BrowserService {
         changed.then(|| self.get_state(workspace_id))
     }
 
+    /// [`Self::apply_engine_page_updates`] for a caller that is not the window: a window that shows
+    /// this workspace hears of the change through [`Self::state_epoch`].
+    pub fn fold_pages(&self, workspace_id: &str) {
+        if self.apply_engine_page_updates(workspace_id).is_some() {
+            self.state_epoch.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        }
+    }
+
+    /// [`Self::fold_pages`] for every workspace with tabs but `shown`: the pages of a Bot and of
+    /// chats in other workspaces move, crash and finish loading unseen.
+    pub fn fold_background_pages(&self, shown: &str) {
+        let others: Vec<String> = {
+            let guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+            let with_tabs = guard.workspaces.iter().filter(|(id, ws)| *id != shown && !ws.tabs.is_empty());
+            with_tabs.map(|(id, _)| id.clone()).collect()
+        };
+        for workspace_id in others {
+            self.fold_pages(&workspace_id);
+        }
+    }
+
     /// NOTE O-browser14: fold each tab's ordered engine navigation events into its state, as
     /// `observe(tab)` and the session's `webRequest` listeners do in `service.ts`. Returns whether
     /// a tab of `workspace_id` changed. Safe to call at any time (a command calls it before it
@@ -4329,6 +4371,8 @@ impl BrowserService {
                 .map(|w| w.tabs.iter().map(|t| t.id.clone()).collect())
                 .unwrap_or_default()
         };
+        // One caller at a time: a page's commit is never applied before its start.
+        let _in_order = self.page_events.lock().unwrap_or_else(|e| e.into_inner());
         let mut changed = false;
         for tab_id in tab_ids {
             for event in engine.take_navigation_events(&tab_id) {

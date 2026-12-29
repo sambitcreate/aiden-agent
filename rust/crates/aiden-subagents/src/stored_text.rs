@@ -16,12 +16,16 @@ use serde_json::Value;
 use crate::main_filter::{
     CONTROL_SPLIT_REDACTION, ENCODED_TEXT_REDACTION, MARKDOWN_CONTENT_REDACTION, Shown, Surface, shown_by_main,
 };
-use crate::run_store_v2::{MAX_BACKGROUND_STEER_CHARS_V2, MAX_BACKGROUND_TERMINAL_REPORT_CHARS_V2};
+use crate::run_store_v2::{
+    BackgroundSubagentRunV2, MAX_BACKGROUND_STEER_CHARS_V2, MAX_BACKGROUND_TERMINAL_REPORT_CHARS_V2,
+    SubagentPrivateRunManifestV2, parse_background_subagent_run_v2, parse_mutable_subagent_private_run_manifest_v2,
+};
 use crate::safe_text::{mask_snapshot_values, mask_values, sanitize_subagent_snapshot_text, sanitize_subagent_text};
 use crate::structured_output::{js_len, js_prefix};
 use crate::wire::{
     MAX_SUBAGENT_ACTIVITY_CHARS, MAX_SUBAGENT_ERROR_CHARS, MAX_SUBAGENT_LABEL_CHARS, MAX_SUBAGENT_LATEST_TEXT_CHARS,
     MAX_SUBAGENT_TASK_PREVIEW_CHARS, MAX_SUBAGENT_TERMINAL_MARKDOWN_CHARS, MAX_SUBAGENT_WARNING_CHARS,
+    SubagentRunSnapshotV2, parse_subagent_run_snapshot_v2,
 };
 
 const REMOVED: &str = "[REDACTED TEXT]";
@@ -237,7 +241,7 @@ pub(crate) fn filter_saved_database(database: &mut Value) {
 }
 
 /// Filters every text of a saved background run again.
-pub(crate) fn filter_saved_background_run(run: &mut Value) {
+fn filter_saved_background_run(run: &mut Value) {
     if let Some(snapshot) = run.get_mut("snapshot") {
         filter_saved_run(snapshot);
     }
@@ -254,7 +258,7 @@ pub(crate) fn filter_saved_background_run(run: &mut Value) {
     }
 }
 
-pub(crate) fn filter_saved_manifest(manifest: &mut Value) {
+fn filter_saved_manifest(manifest: &mut Value) {
     if let Some(task) = manifest.get_mut("task") {
         refilter(task, MAX_SUBAGENT_TASK_PREVIEW_CHARS, TASK);
     }
@@ -270,6 +274,27 @@ pub(crate) fn saved_as_main_reads_it<T: Clone + serde::Serialize>(
     let given = saved.clone();
     filter(&mut saved);
     if saved == given { Some(record.clone()) } else { parse(&saved) }
+}
+
+/// A run and its manifest with the texts that Electron accepts in the shared file.
+/// The caller goes on with the readable ones.
+pub(crate) fn saved_run_and_manifest(
+    snapshot: &SubagentRunSnapshotV2,
+    manifest: &SubagentPrivateRunManifestV2,
+) -> Option<(SubagentRunSnapshotV2, SubagentPrivateRunManifestV2)> {
+    let filter_run = |run: &mut Value| {
+        filter_saved_run(run);
+    };
+    let run = saved_as_main_reads_it(snapshot, filter_run, parse_subagent_run_snapshot_v2)?;
+    Some((
+        run,
+        saved_as_main_reads_it(manifest, filter_saved_manifest, parse_mutable_subagent_private_run_manifest_v2)?,
+    ))
+}
+
+/// The same for a background run.
+pub(crate) fn saved_background_run(run: &BackgroundSubagentRunV2) -> Option<BackgroundSubagentRunV2> {
+    saved_as_main_reads_it(run, filter_saved_background_run, parse_background_subagent_run_v2)
 }
 
 #[cfg(test)]

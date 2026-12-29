@@ -311,7 +311,9 @@ pub(in crate::serve_startup) fn open_bot_service(
                 bots.bot_changed(bot_id);
             }
         })),
-        on_report: Some(Arc::new(|bot_id, error| eprintln!("aiden: Bot {bot_id}: {error}"))),
+        on_report: Some(Arc::new(|bot_id, error| {
+            eprintln!("aiden: Bot {bot_id}: {}", aiden_shared::redaction::redact_diagnostic_text(error));
+        })),
         prepare_tools: Some(Arc::new(move |bot_id, _| {
             let host = Arc::clone(&preparing);
             Box::pin(async move { host.prepare(&bot_id).await })

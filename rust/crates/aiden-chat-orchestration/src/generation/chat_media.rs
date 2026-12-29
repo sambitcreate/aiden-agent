@@ -47,6 +47,7 @@ fn limit_message(attachments: &[Attachment]) -> ImageLimitMessage {
     let kind = |attachment: &Attachment| match attachment.kind {
         AttachmentKind::Image => "image".to_owned(),
         AttachmentKind::Text => "text".to_owned(),
+        AttachmentKind::Document => "document".to_owned(),
     };
     ImageLimitMessage { role: "user".to_owned(), attachment_kinds: attachments.iter().map(kind).collect() }
 }

@@ -15,7 +15,7 @@ use aiden_subagents::safe_text::{
 };
 use aiden_subagents::wire::{SubagentRole, SubagentRunState};
 
-use super::credential_table::{CREDENTIALS, ESCAPED, MASKED, MASKS, NEIGHBOURS, ORDINARY};
+use crate::credential_table::{CREDENTIALS, ESCAPED, MASKED, MASKS, NEIGHBOURS, ORDINARY};
 
 #[test]
 fn no_credential_survives_in_helper_text() {

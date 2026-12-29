@@ -6,6 +6,7 @@ use std::collections::{HashMap, HashSet};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
+use aiden_mcp::identity::{McpToolNamingServer, mcp_scoped_agent_tool_name};
 use base64::Engine as _;
 use regex::Regex;
 use rustix::fs::{Mode, OFlags, fchmod, openat};
@@ -214,6 +215,7 @@ fn is_hex64(value: &str) -> bool {
     value.len() == 64 && value.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
+const UNSUPPORTED_ATTACHMENT: &str = "Persisted fork context contains an unsupported attachment.";
 fn parse_persisted_user_attachments(
     raw_attachments: &[serde_json::Value],
     attachment_bytes: &mut usize,
@@ -222,28 +224,21 @@ fn parse_persisted_user_attachments(
         return Err("Persisted fork context exceeds per-message attachment limit.".to_owned());
     }
     let mut out = Vec::new();
-    for raw in raw_attachments {
-        let Some(obj) = raw.as_object() else {
-            return Err("Persisted fork context contains an unsupported attachment.".to_owned());
-        };
+    // A PDF is not sent to a model, so a helper starts without it, as without an image whose file is gone.
+    for raw in raw_attachments.iter().filter(|raw| raw["kind"] != "document") {
+        let obj = raw.as_object().ok_or(UNSUPPORTED_ATTACHMENT)?;
         let id = obj
             .get("id")
             .and_then(serde_json::Value::as_str)
             .filter(|s| !s.is_empty())
-            .ok_or_else(|| "Persisted fork context contains an unsupported attachment.".to_owned())?;
+            .ok_or(UNSUPPORTED_ATTACHMENT)?;
         let name = obj
             .get("name")
             .and_then(serde_json::Value::as_str)
             .filter(|s| !s.is_empty())
-            .ok_or_else(|| "Persisted fork context contains an unsupported attachment.".to_owned())?;
-        let mime_type = obj
-            .get("mimeType")
-            .and_then(serde_json::Value::as_str)
-            .ok_or_else(|| "Persisted fork context contains an unsupported attachment.".to_owned())?;
-        let kind = obj
-            .get("kind")
-            .and_then(serde_json::Value::as_str)
-            .ok_or_else(|| "Persisted fork context contains an unsupported attachment.".to_owned())?;
+            .ok_or(UNSUPPORTED_ATTACHMENT)?;
+        let mime_type = obj.get("mimeType").and_then(serde_json::Value::as_str).ok_or(UNSUPPORTED_ATTACHMENT)?;
+        let kind = obj.get("kind").and_then(serde_json::Value::as_str).ok_or(UNSUPPORTED_ATTACHMENT)?;
         let declared_size = obj
             .get("size")
             .and_then(serde_json::Value::as_u64)
@@ -1044,33 +1039,16 @@ pub fn build_cached_fork_tools(
     BuiltCachedForkTools { tools, permitted_tool_names, disallowed_declared_tool_names }
 }
 
-/// Computes the exact MCP agent tool name matching TS `subagentMcpAgentToolNameForBinding`,
-/// disambiguating colliding sanitized server IDs (e.g. `my-server` vs `my_server`) via short SHA-256 suffix.
+/// A helper's name for a connector tool (`subagentMcpAgentToolNameForBinding`). A helper knows
+/// `peer_server_ids`, every server it was granted, by their ids alone; without peers the server stands alone.
 pub fn subagent_mcp_agent_tool_name_for_binding(
     server_id: &str,
     tool_name: &str,
     peer_server_ids: &[String],
 ) -> String {
-    let sanitize_seg = |s: &str| -> String {
-        let mut out = String::with_capacity(s.len());
-        for c in s.chars() {
-            if c.is_ascii_alphanumeric() {
-                out.push(c.to_ascii_lowercase());
-            } else {
-                out.push('_');
-            }
-        }
-        out
-    };
-    let base_srv = sanitize_seg(server_id);
-    let collides = peer_server_ids.iter().any(|other| other != server_id && sanitize_seg(other) == base_srv);
-    let srv_seg = if collides {
-        let h = sha256_hex(server_id.as_bytes());
-        format!("{base_srv}_{}", &h[..8])
-    } else {
-        base_srv
-    };
-    format!("mcp__{srv_seg}__{}", sanitize_seg(tool_name))
+    let server = |id: &str| McpToolNamingServer { id: id.to_owned(), name: id.to_owned() };
+    let peers: Vec<_> = peer_server_ids.iter().map(|id| server(id)).collect();
+    mcp_scoped_agent_tool_name(&server(server_id), tool_name, &peers)
 }
 
 /// Derives the required child tool names for a forked task (`requiredToolsForTask`).

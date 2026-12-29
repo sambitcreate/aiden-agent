@@ -29,6 +29,7 @@ use serde_json::json;
 
 mod fake_screen;
 pub(crate) mod fakes;
+mod rules;
 mod screen;
 mod turns;
 mod wiring;

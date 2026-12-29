@@ -2,7 +2,7 @@
 //! (`subagent-escalation-v2.ts`).
 //!
 //! Implements D5 split routing & deadlock freedom:
-//! - `progress_update`: non-blocking, bounded activity update (max 16/run).
+//! - `progress_update`: non-blocking, bounded activity update (max 32/run).
 //! - `need_decision` (foreground): refuses immediately (`foreground_parent_busy`).
 //! - `need_decision` (background): opens blocking escalation with fenced parent notice; answerable
 //!   by parent `steer` OR human UI/Remote; single-winner settlement.
@@ -23,14 +23,51 @@ use crate::wire::{SubagentExecutionModeV2, SubagentRole};
 
 pub const CONTACT_SUPERVISOR_TOOL_NAME: &str = "contact_supervisor";
 pub const MAX_SUBAGENT_ESCALATIONS_PER_RUN: usize = 3;
-pub const MAX_SUBAGENT_PROGRESS_UPDATES_PER_RUN: usize = 16;
-pub const MAX_SUBAGENT_ESCALATION_SUMMARY_CHARS: usize = 400;
+pub const MAX_SUBAGENT_PROGRESS_UPDATES_PER_RUN: usize = 32;
+pub const MAX_SUBAGENT_ESCALATION_SUMMARY_CHARS: usize = 500;
 pub const MIN_SUBAGENT_ESCALATION_OPTIONS: usize = 2;
-pub const MAX_SUBAGENT_ESCALATION_OPTIONS: usize = 6;
-pub const MAX_SUBAGENT_ESCALATION_OPTION_CHARS: usize = 80;
-pub const MAX_SUBAGENT_ESCALATION_REPLY_CHARS: usize = 4_000;
+pub const MAX_SUBAGENT_ESCALATION_OPTIONS: usize = 5;
+pub const MAX_SUBAGENT_ESCALATION_OPTION_CHARS: usize = 120;
+pub const MAX_SUBAGENT_ESCALATION_REPLY_CHARS: usize = 8_000;
 pub const SUBAGENT_ESCALATION_WAIT_TIMEOUT_MS: i64 = 30 * 60 * 1_000;
-pub const MAX_SUBAGENT_ESCALATION_PAUSE_TOTAL_MS: i64 = 30 * 60 * 1_000;
+/// The most a run's deadline may stand still for its questions: every allowed wait, in full.
+pub const MAX_SUBAGENT_ESCALATION_PAUSE_TOTAL_MS: i64 =
+    MAX_SUBAGENT_ESCALATIONS_PER_RUN as i64 * SUBAGENT_ESCALATION_WAIT_TIMEOUT_MS;
+
+pub const CONTACT_SUPERVISOR_TOOL_DESCRIPTION: &str = "Ask the parent chat (need_decision, background only), ask the human directly (interview_request), or report a non-blocking progress_update. At most 3 blocking escalations are allowed per run.";
+
+/// `CONTACT_SUPERVISOR_SCHEMA`.
+pub fn contact_supervisor_parameters() -> serde_json::Value {
+    serde_json::json!({
+        "type": "object",
+        "required": ["kind", "summary"],
+        "properties": {
+            "kind": {
+                "anyOf": [
+                    { "type": "string", "const": "need_decision" },
+                    { "type": "string", "const": "interview_request" },
+                    { "type": "string", "const": "progress_update" }
+                ]
+            },
+            "summary": {
+                "type": "string",
+                "description": "Concise question, decision request, or status note (1-500 characters). Never include secrets or raw file dumps."
+            },
+            "options": {
+                "type": "array",
+                "minItems": MIN_SUBAGENT_ESCALATION_OPTIONS,
+                "maxItems": MAX_SUBAGENT_ESCALATION_OPTIONS,
+                "description": "Optional 2-5 short, distinct choices for need_decision or interview_request.",
+                "items": { "type": "string" }
+            },
+            "blocking": {
+                "type": "boolean",
+                "description": "Optional explicit blocking confirmation: must be true (or omitted) for need_decision and interview_request, and false (or omitted) for progress_update."
+            }
+        },
+        "additionalProperties": false
+    })
+}
 
 /// Kind of `contact_supervisor` call.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -102,14 +139,19 @@ pub enum OpenBlockingRefusal {
     ForegroundParentBusy,
 }
 
+/// JavaScript's `String.length`, which main bounds a reply by.
+fn utf16_len(value: &str) -> usize {
+    value.encode_utf16().count()
+}
+
 /// Validates and sanitizes an incoming escalation reply (`parseSubagentEscalationReply`).
 pub fn parse_subagent_escalation_reply(value: &str) -> Option<String> {
-    if value.contains('\0') || value.chars().count() > MAX_SUBAGENT_ESCALATION_REPLY_CHARS {
+    if value.contains('\0') || utf16_len(value) > MAX_SUBAGENT_ESCALATION_REPLY_CHARS {
         return None;
     }
     let normalized = normalize_subagent_model_text(value).trim().to_owned();
     if normalized.is_empty()
-        || normalized.chars().count() > MAX_SUBAGENT_ESCALATION_REPLY_CHARS
+        || utf16_len(&normalized) > MAX_SUBAGENT_ESCALATION_REPLY_CHARS
         || sanitize_subagent_snapshot_text(&normalized).trim().is_empty()
     {
         return None;
@@ -117,9 +159,10 @@ pub fn parse_subagent_escalation_reply(value: &str) -> Option<String> {
     Some(normalized)
 }
 
+/// `sanitizeSubagentEscalationSummary`: a question may keep its line breaks.
 fn sanitize_summary(raw: &str) -> Option<String> {
     let normalized = normalize_subagent_model_text(raw).trim().to_owned();
-    let safe = collapse_subagent_text_to_single_line(&sanitize_subagent_snapshot_text(&normalized));
+    let safe = sanitize_subagent_snapshot_text(&normalized.replace("\r\n", "\n").replace('\r', "\n"));
     let trimmed = safe.trim();
     if trimmed.is_empty() || trimmed.chars().count() > MAX_SUBAGENT_ESCALATION_SUMMARY_CHARS {
         return None;

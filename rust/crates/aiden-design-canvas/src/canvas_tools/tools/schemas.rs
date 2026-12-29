@@ -36,7 +36,7 @@ fn enum_schema(values: &[&str]) -> Value {
 }
 
 fn design_width_schema() -> Value {
-    let any_of: Vec<Value> = DESIGN_WIDTHS.iter().map(|w| json!({ "const": w })).collect();
+    let any_of: Vec<Value> = DESIGN_WIDTHS.iter().map(|w| json!({ "type": "number", "const": w })).collect();
     json!({ "anyOf": any_of })
 }
 
@@ -99,7 +99,7 @@ fn guide_schema() -> Value {
 fn tweaks_schema() -> Value {
     json!({
         "type": "object",
-        "additionalProperties": { "anyOf": [{ "type": "string" }, { "type": "null" }] },
+        "patternProperties": { "^.*$": { "anyOf": [{ "type": "string" }, { "type": "null" }] } },
         "description": "Values for the tweaks the page declares (--accent, data-density); null resets one. Other names are refused."
     })
 }
@@ -397,7 +397,7 @@ pub fn canvas_page_schema() -> Value {
             "page": { "type": "string", "maxLength": 128 },
             "name": { "type": "string", "maxLength": DesignCanvasLimits::PAGE_NAME_CHARS },
             "show": { "type": "boolean" },
-            "step": { "anyOf": [{ "const": -1 }, { "const": 1 }] },
+            "step": { "anyOf": [{ "type": "number", "const": -1 }, { "type": "number", "const": 1 }] },
             "force": { "type": "boolean" }
         },
         "required": ["action"]

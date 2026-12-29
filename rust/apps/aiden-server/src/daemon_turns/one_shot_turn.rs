@@ -189,3 +189,14 @@ impl OneShotTurn {
         }
     }
 }
+
+/// Why a scheduled run got no answer. The provider's own words can repeat the key it refused, and this text is
+/// stored and shown.
+pub(super) fn scheduled_failure(error: Option<&str>) -> String {
+    error.map_or_else(
+        || "Scheduled inference failed.".to_owned(),
+        |error| {
+            format!("The model request failed ({}).", aiden_shared::provider_failure::provider_error_log_label(error))
+        },
+    )
+}

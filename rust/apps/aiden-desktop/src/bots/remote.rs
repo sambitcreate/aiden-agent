@@ -1310,7 +1310,9 @@ pub fn build_remote_bots_extensions_with_attachments(
         let services = Arc::clone(&runtime.services);
         Some(Arc::new(move |_| services.wake_window()))
     };
-    options.log = Some(Arc::new(|message, error| eprintln!("[aiden-remote] {message} {error}")));
+    options.log = Some(Arc::new(|message, error| {
+        eprintln!("[aiden-remote] {message} {}", aiden_shared::redaction::redact_diagnostic_text(error));
+    }));
     options.idempotency = Some(ledger.clone());
     options.persist_idempotency = persist_idempotency.clone();
     let bots_service = Arc::new(AidenRemoteBotService::new(options));

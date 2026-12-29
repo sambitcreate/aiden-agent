@@ -145,7 +145,11 @@ fn recorded_child_model_and_effort_are_optional_validated_and_survive_adapters()
         json!("requested")
     );
 
-    assert!(parse_subagent_run_snapshot(&merge(recorded.clone(), json!({ "thinkingLevel": "ultra" }))).is_none());
+    // `GENERATION_THINKING_LEVELS` (renderer/shared/generation-thinking.ts:1).
+    for (level, known) in [("off", true), ("max", true), ("minimal", false), ("ultra", false)] {
+        let run = merge(recorded.clone(), json!({ "thinkingLevel": level }));
+        assert_eq!(parse_subagent_run_snapshot(&run).is_some(), known, "{level}");
+    }
     assert!(parse_subagent_run_snapshot(&merge(recorded.clone(), json!({ "modelSelection": "guessed" }))).is_none());
     assert!(parse_subagent_run_snapshot(&merge(recorded, json!({ "providerId": "" }))).is_none());
 }

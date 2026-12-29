@@ -49,11 +49,11 @@ pub(crate) fn rendered(value: &str) -> Rendered {
                 shown.addresses.push(title.to_string());
             }
             Event::Start(Tag::CodeBlock(_)) => last_block = Some(shown.text.len()),
-            Event::End(TagEnd::CodeBlock) => {
-                // The tree holds the lines of a block without the last line break.
-                if last_block.is_some_and(|from| shown.text.len() > from) && shown.text.ends_with('\n') {
-                    shown.text.pop();
-                }
+            // The tree holds the lines of a block without the last line break.
+            Event::End(TagEnd::CodeBlock)
+                if last_block.is_some_and(|from| shown.text.len() > from) && shown.text.ends_with('\n') =>
+            {
+                shown.text.pop();
             }
             _ => {}
         }

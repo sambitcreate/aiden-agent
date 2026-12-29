@@ -44,6 +44,12 @@ pub(super) fn opened(state: &str) -> (tempfile::TempDir, Harness<App>) {
         s.sync();
     });
     h.settle();
+    follow(&mut h, state);
+    (dir, h)
+}
+
+/// The paired computer shares the chat that just opened.
+pub(super) fn follow(h: &mut Harness<App>, state: &str) {
     let wire = session(state, 1, 4);
     h.update(|s, tx| {
         let generation = s.bots_ui.remote_bot.as_ref().expect("active remote bot").generation;
@@ -56,7 +62,6 @@ pub(super) fn opened(state: &str) -> (tempfile::TempDir, Harness<App>) {
         assert!(poll_remote_bot(s, tx));
     });
     h.settle();
-    (dir, h)
 }
 
 fn boxed(h: &Harness<App>) -> String {
@@ -80,11 +85,10 @@ fn on_its_way(h: &Harness<App>) -> (String, serde_json::Value) {
 /// Delivers the paired computer's answer to a message.
 fn answered(h: &mut Harness<App>, key: &str, result: Result<(), RemoteCallError>) {
     h.update(|s, tx| {
-        let generation = s.bots_ui.remote_bot.as_ref().expect("active remote bot").generation;
         let inbox = &s.bots_ui.remote_bot_transport.inbox;
         // The real call has no computer to reach here; only this answer counts.
         remote_bot_lock(inbox).retain(|item| !matches!(item, RemoteBotIncoming::SendResult { .. }));
-        remote_bot_lock(inbox).push(RemoteBotIncoming::SendResult { generation, key: key.to_owned(), result });
+        remote_bot_lock(inbox).push(RemoteBotIncoming::SendResult { key: key.to_owned(), result });
         assert!(poll_remote_bot(s, tx));
         crate::app::poll(s, 0.0, tx);
     });
@@ -224,4 +228,136 @@ fn up_in_an_empty_paired_mac_bot_box_recalls_the_messages_sent_to_that_bot() {
     h.settle();
     assert_eq!(boxed(&h), "", "Escape puts the draft back");
     assert!(h.by_role("listbox", "Message history").is_none());
+}
+
+/// rust-only (`handlePaste` and `handleDrop` at renderer/components/composer.tsx:2920 and 2953, which
+/// `remote-bot-chat-view.tsx` mounts): files and pictures reach a paired computer's Bot.
+#[test]
+fn files_pasted_and_dropped_reach_a_paired_macs_bot() {
+    let (dir, mut h) = opened("idle");
+    h.update(|s, tx| {
+        crate::app::poll(s, 0.0, tx);
+        s.bots_ui.remote_bot_transport.recorded_effects.clear();
+    });
+    h.settle();
+    let attached = |h: &Harness<App>| -> Vec<(String, String)> {
+        let active = h.state().bots_ui.remote_bot.as_ref().expect("open");
+        active.state.attachments.iter().map(|file| (file.name.clone(), file.kind.clone())).collect()
+    };
+    let icon = concat!(env!("CARGO_MANIFEST_DIR"), "/../../../resources/app-icon.png");
+    let picture = rune::ClipboardImage::from_png(std::fs::read(icon).expect("the app icon")).expect("a picture");
+    message_box(&mut h, "Use these.");
+    h.rt.paste_content(rune::ClipboardContent::default().with_image(picture));
+    h.settle();
+    assert_eq!(attached(&h), [("Pasted image.png".to_owned(), "image".to_owned())]);
+    assert_eq!(boxed(&h), "Use these.");
+
+    let note = dir.path().join("pantry.txt");
+    std::fs::write(&note, "Lentils and rice").expect("write a note");
+    let rect = h.by_key("rb-composer-card").expect("the message box").info.rect;
+    let middle = (rect[0] + rect[2] / 2.0, rect[1] + rect[3] / 2.0);
+    h.rt.drop_files(vec![note], Some(middle));
+    h.advance(16.0);
+    assert_eq!(attached(&h)[1], ("pantry.txt".to_owned(), "text".to_owned()));
+
+    // The paired chat's own limits hold.
+    let many = (0..30).map(|i| {
+        let path = dir.path().join(format!("more-{i}.txt"));
+        std::fs::write(&path, "more").expect("write a note");
+        path
+    });
+    h.rt.drop_files(many.collect(), Some(middle));
+    h.advance(16.0);
+    assert_eq!(attached(&h).len(), aiden_shared::attachment_contract::MAX_ATTACHMENTS_PER_MESSAGE);
+
+    h.focus(crate::bots::composer_sync::REMOTE_BOX);
+    h.press("Enter");
+    h.settle();
+    // The picture goes up first; the message with the files' words follows it.
+    let ui = &h.state().bots_ui;
+    let pictures = ui.remote_bot_transport.recorded_effects.iter().filter(|effect| {
+        matches!(effect, RemoteBotChatEffect::UploadAttachment { body, .. } if body["mimeType"] == "image/png")
+    });
+    assert_eq!(pictures.count(), 1);
+    let active = ui.remote_bot.as_ref().expect("open");
+    let [sent] = active.state.pending_sends.as_slice() else { panic!("one message on its way") };
+    assert!(sent.text.starts_with("Use these.") && sent.text.contains("Lentils and rice"));
+    assert!(active.state.attachments.is_empty(), "the box is empty after the send");
+}
+
+/// rust-only (`approvalShortcutForKey` refuses a repeat, renderer/lib/approval-shortcuts.ts:24): a held
+/// ⌘↩ allows the approval it was pressed on, never the paired Bot's next one.
+#[test]
+fn a_held_key_answers_only_the_paired_card_it_was_pressed_on() {
+    use aiden_feature_bots_pages::remote_bot_session::{RemoteBotApproval, RemoteBotEventKind};
+    let (_dir, mut h) = opened("running");
+    let asks = |h: &mut Harness<App>, seq: u64, wait_id: &str| {
+        let approval = RemoteBotApproval {
+            wait_id: wait_id.to_owned(),
+            tool_call_id: wait_id.to_owned(),
+            tool_name: "shell".to_owned(),
+            summary: format!("Run {wait_id}"),
+            can_allow: true,
+        };
+        h.update(|s, tx| {
+            let event = RemoteBotSessionEvent {
+                bot_id: "bot-remote-1".to_owned(),
+                epoch: "epoch-1".to_owned(),
+                seq,
+                kind: RemoteBotEventKind::Approval(Some(approval)),
+            };
+            remote_bot_lock(&s.bots_ui.remote_bot_transport.inbox).push(RemoteBotIncoming::StreamEvent {
+                host_id: "host-studio".to_owned(),
+                bot_id: "bot-remote-1".to_owned(),
+                event,
+            });
+            poll_remote_bot(s, tx);
+            crate::app::poll(s, 0.0, tx);
+        });
+        h.settle();
+    };
+    let allow = |h: &mut Harness<App>, repeat: bool| {
+        let mac = cfg!(target_os = "macos");
+        let mods = rune::Mods { cmd: true, logo: mac, ctrl: !mac, ..rune::Mods::default() };
+        let input = rune::PhysicalInput::Key {
+            key: rune::PhysicalKeyCode::Enter,
+            mods,
+            pressed: true,
+            repeat,
+            text: None,
+            consumed_mods: rune::Mods::default(),
+        };
+        h.rt.physical_key_input(input, rune::KeyEvent { key: rune::Key::Enter, mods }, None);
+        h.settle();
+    };
+    let answered = |h: &Harness<App>| -> Vec<String> {
+        let effects = &h.state().bots_ui.remote_bot_transport.recorded_effects;
+        effects
+            .iter()
+            .filter_map(|effect| match effect {
+                RemoteBotChatEffect::RespondApproval { resource_id, .. } => Some(resource_id.clone()),
+                _ => None,
+            })
+            .collect()
+    };
+    asks(&mut h, 2, "wait-1");
+    h.focus(crate::bots::composer_sync::REMOTE_BOX);
+    allow(&mut h, false);
+    assert_eq!(answered(&h), ["wait-1"]);
+    asks(&mut h, 3, "wait-2");
+    assert!(h.by_key("rb-approval-card").is_some(), "the next approval is on show");
+    allow(&mut h, true);
+    allow(&mut h, true);
+    assert_eq!(answered(&h), ["wait-1"], "the held key did not allow the next one");
+
+    // A press that was made on the first card does nothing to the second.
+    for action in [
+        RemoteBotChatAction::ApprovalShortcut { wait_id: "wait-1".to_owned(), allow: true },
+        RemoteBotChatAction::AnswerApproval { wait_id: "wait-1".to_owned(), decision: "allow".to_owned() },
+    ] {
+        h.update(|s, _| handle_remote_bot_action(s, "host-studio", "bot-remote-1", action));
+    }
+    assert_eq!(answered(&h), ["wait-1"]);
+    allow(&mut h, false);
+    assert_eq!(answered(&h), ["wait-1", "wait-2"], "a new press answers it");
 }

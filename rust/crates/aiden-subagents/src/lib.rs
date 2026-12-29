@@ -20,6 +20,7 @@ pub mod capability_profile;
 pub mod chat_activity;
 pub mod chat_batch;
 pub mod child_runtime;
+pub mod child_tool_declarations;
 pub mod contracts;
 pub mod control_ipc;
 pub mod control_v2;
