@@ -36,6 +36,7 @@ pub mod summary_revision;
 pub mod sweeper;
 pub mod title;
 pub mod triage;
+mod unknown_parts;
 
 pub use chat_metadata_update::{apply_chat_meta_list_update, apply_chat_metadata_update};
 pub use image_placements::{
