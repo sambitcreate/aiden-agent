@@ -1,5 +1,7 @@
 package sbtbiswas.AidenOnTheGo
 
+import kotlin.coroutines.CoroutineContext
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -27,6 +29,8 @@ import org.junit.rules.TemporaryFolder
 import sbtbiswas.AidenOnTheGo.auth.InMemoryAidenSecureStore
 import sbtbiswas.AidenOnTheGo.features.remote.AidenConnectionState
 import sbtbiswas.AidenOnTheGo.features.remote.AidenHostRegistry
+import sbtbiswas.AidenOnTheGo.features.remote.AidenRemoteCoordinator
+import sbtbiswas.AidenOnTheGo.features.remote.pairing
 import sbtbiswas.AidenOnTheGo.features.shared.AidenMachineFinish
 import sbtbiswas.AidenOnTheGo.features.shared.AidenMachineKind
 import sbtbiswas.AidenOnTheGo.models.AidenHostObjectId
@@ -34,6 +38,7 @@ import sbtbiswas.AidenOnTheGo.models.AidenInstallation
 import sbtbiswas.AidenOnTheGo.models.AidenMachinePreferencesSnapshot
 import sbtbiswas.AidenOnTheGo.models.AidenMachinePreferencesStore
 import sbtbiswas.AidenOnTheGo.models.AidenPairingExchange
+import sbtbiswas.AidenOnTheGo.models.AidenServerHost
 import sbtbiswas.AidenOnTheGo.persistence.AidenInstallationStore
 import sbtbiswas.AidenOnTheGo.protocol.AidenRemoteCapability
 import java.io.File
@@ -66,11 +71,24 @@ class AidenHostRegistryTest {
         instanceId: String,
         name: String,
         capabilities: List<AidenRemoteCapability> = baseCapabilities,
-        features: List<String> = listOf("chat-summaries-v1")
+        features: List<String> = listOf("chat-summaries-v1"),
+        host: AidenServerHost? = null
     ): String {
         val caps = capabilitiesJson(capabilities)
         val featuresJson = features.joinToString(",", "[", "]") { "\"$it\"" }
-        return """{"protocolVersion":1,"instanceId":"$instanceId","name":"$name","appVersion":"0.74.0","capabilities":$caps,"serverCapabilities":$caps,"features":$featuresJson,"connectionMode":"lan","serverTime":"2026-12-29T12:00:00Z"}"""
+        val hostJson = host?.let {
+            val platform = when (it.platform) {
+                AidenServerHost.Platform.DARWIN -> "darwin"
+                AidenServerHost.Platform.LINUX -> "linux"
+                AidenServerHost.Platform.OTHER -> "other"
+            }
+            val kind = when (it.kind) {
+                AidenServerHost.Kind.DESKTOP -> "desktop"
+                AidenServerHost.Kind.SERVER -> "server"
+            }
+            ",\"host\":{\"platform\":\"$platform\",\"kind\":\"$kind\"}"
+        }.orEmpty()
+        return """{"protocolVersion":1,"instanceId":"$instanceId","name":"$name","appVersion":"0.74.0","capabilities":$caps,"serverCapabilities":$caps,"features":$featuresJson,"connectionMode":"lan","serverTime":"2026-12-29T12:00:00Z"$hostJson}"""
     }
 
     private fun workspacesJson(workspaceId: String, workspaceName: String): String =
@@ -101,6 +119,7 @@ class AidenHostRegistryTest {
         features: List<String> = listOf("chat-summaries-v1"),
         barrier: CountDownLatch? = null,
         requestLog: MutableList<String> = CopyOnWriteArrayList(),
+        host: AidenServerHost? = null,
         custom: ((String, RecordedRequest) -> MockResponse?)? = null
     ): Dispatcher = object : Dispatcher() {
         override fun dispatch(request: RecordedRequest): MockResponse {
@@ -121,7 +140,7 @@ class AidenHostRegistryTest {
                 }
             }
             return when {
-                route.endsWith("/server") -> jsonResponse(serverJson(instanceId, name, capabilities, features))
+                route.endsWith("/server") -> jsonResponse(serverJson(instanceId, name, capabilities, features, host))
                 route.endsWith("/workspaces") -> jsonResponse(workspacesJson(workspaceId, workspaceName))
                 route.endsWith("/chat-summaries") -> jsonResponse(chatSummariesJson(workspaceId, botPrefix))
                 route.endsWith("/bots") -> jsonResponse(botsJson(botPrefix))
@@ -173,6 +192,25 @@ class AidenHostRegistryTest {
         while (!condition()) {
             if (System.currentTimeMillis() > deadline) throw AssertionError("Timed out waiting for condition")
             delay(10)
+        }
+    }
+
+    private fun serverRequestCount(requests: List<String>): Int =
+        requests.count { it == "GET /api/aiden/v1/server" }
+
+    private class ManualCoroutineDispatcher : CoroutineDispatcher() {
+        private val tasks = java.util.concurrent.LinkedBlockingQueue<Runnable>()
+
+        override fun dispatch(context: CoroutineContext, block: Runnable) {
+            tasks.add(block)
+        }
+
+        fun hasPending(): Boolean = tasks.isNotEmpty()
+
+        fun runNext(timeoutMs: Long = 2_000): Boolean {
+            val task = tasks.poll(timeoutMs, TimeUnit.MILLISECONDS) ?: return false
+            task.run()
+            return true
         }
     }
 
@@ -715,6 +753,464 @@ class AidenHostRegistryTest {
             }
         } finally {
             reloaded.close()
+        }
+    }
+
+    @Test
+    fun closingHostConnectionDoesNotShutDownInjectedHttpClient() = runBlocking {
+        val server = MockWebServer()
+        server.dispatcher = macDispatcher(
+            instanceId = "mac-a",
+            name = "Studio A",
+            workspaceId = "ws-a",
+            workspaceName = "Workspace A",
+            botPrefix = "bot-a"
+        )
+        server.start()
+        val store = AidenInstallationStore(tempFolder.root, InMemoryAidenSecureStore())
+        addMac(store, server, "mac-a", "device-a", "Studio A")
+        val sharedHttp = OkHttpClient.Builder().retryOnConnectionFailure(false).build()
+        try {
+            val firstRegistry = AidenHostRegistry(
+                installationStore = store,
+                scope = CoroutineScope(Dispatchers.Default + SupervisorJob()),
+                httpClientProvider = { sharedHttp }
+            )
+            try {
+                withTimeout(15_000) { firstRegistry.refreshAll().join() }
+                val connection = firstRegistry.connection("mac-a")!!
+                assertEquals(AidenConnectionState.CONNECTED, connection.connectionState.value)
+                connection.close()
+                assertFalse(
+                    "An injected transport must stay usable after its connection closes",
+                    sharedHttp.dispatcher.executorService.isShutdown
+                )
+            } finally {
+                firstRegistry.close()
+            }
+
+            val secondRegistry = AidenHostRegistry(
+                installationStore = store,
+                scope = CoroutineScope(Dispatchers.Default + SupervisorJob()),
+                httpClientProvider = { sharedHttp }
+            )
+            try {
+                withTimeout(15_000) { secondRegistry.refreshAll().join() }
+                assertEquals(
+                    "Re-pairing with the shared transport still reaches the host",
+                    AidenConnectionState.CONNECTED,
+                    secondRegistry.connection("mac-a")!!.connectionState.value
+                )
+            } finally {
+                secondRegistry.close()
+            }
+        } finally {
+            server.shutdown()
+        }
+    }
+
+    @Test
+    fun switchActiveInstallationAdoptsLiveConnectionAndRejectsStaleReadAuthority() = runBlocking {
+        val serverA = MockWebServer()
+        val serverB = MockWebServer()
+        serverA.dispatcher = macDispatcher(
+            instanceId = "mac-a",
+            name = "Studio A",
+            workspaceId = "ws-a",
+            workspaceName = "Workspace A",
+            botPrefix = "bot-a"
+        )
+        serverB.dispatcher = macDispatcher(
+            instanceId = "mac-b",
+            name = "Laptop B",
+            workspaceId = "ws-b",
+            workspaceName = "Workspace B",
+            botPrefix = "bot-b"
+        )
+        serverA.start()
+        serverB.start()
+        val store = AidenInstallationStore(tempFolder.root, InMemoryAidenSecureStore())
+        val first = addMac(store, serverA, "mac-a", "device-a", "Studio A")
+        val second = addMac(store, serverB, "mac-b", "device-b", "Laptop B")
+        store.setActiveInstallation(first.id)
+        val coordinator = AidenRemoteCoordinator(
+            installationStore = store,
+            storageDir = tempFolder.newFolder("coordinator-switch"),
+            scope = CoroutineScope(Dispatchers.Unconfined + SupervisorJob().apply { cancel() })
+        )
+        val registry = testRegistry(store)
+        try {
+            coordinator.refreshClient()
+            val hostAClient = coordinator.client.value
+            assertNotNull(hostAClient)
+            assertTrue(coordinator.holdsReadAuthority(hostAClient, first.instanceId))
+            assertFalse(coordinator.holdsReadAuthority(hostAClient, second.instanceId))
+
+            withTimeout(15_000) { registry.refresh("mac-b").join() }
+            val connectionB = registry.connection("mac-b")!!
+            assertEquals(AidenConnectionState.CONNECTED, connectionB.connectionState.value)
+            assertNotNull(connectionB.client)
+            assertNotNull(connectionB.serverInfo.value)
+
+            coordinator.switchActiveInstallation(second.id)
+            assertNull("Switching without a live connection clears Host A's client", coordinator.client.value)
+            assertNull(coordinator.serverInfo.value)
+            assertTrue(coordinator.workspaces.value.isEmpty())
+            assertEquals(AidenConnectionState.CONNECTING, coordinator.connectionState.value)
+            assertFalse(coordinator.holdsReadAuthority(hostAClient, first.instanceId))
+
+            coordinator.switchActiveInstallation(second.id, connectionB)
+            assertTrue(coordinator.client.value === connectionB.client)
+            assertEquals(connectionB.serverInfo.value, coordinator.serverInfo.value)
+            assertEquals(connectionB.workspaces.value, coordinator.workspaces.value)
+            assertEquals(AidenConnectionState.CONNECTED, coordinator.connectionState.value)
+            assertTrue(coordinator.holdsReadAuthority(connectionB.client, second.instanceId))
+            assertFalse(coordinator.holdsReadAuthority(hostAClient, first.instanceId))
+            assertFalse(coordinator.holdsReadAuthority(connectionB.client, first.instanceId))
+
+            coordinator.refreshClient()
+            assertTrue(
+                "refreshClient must keep an already adopted connected client",
+                coordinator.client.value === connectionB.client
+            )
+            assertEquals(connectionB.serverInfo.value, coordinator.serverInfo.value)
+        } finally {
+            registry.close()
+            serverA.shutdown()
+            serverB.shutdown()
+        }
+    }
+
+    @Test
+    fun installationStoreGuardsStalePairingsAndConcurrentRemoveCannotResurrect() = runBlocking {
+        val store = AidenInstallationStore(tempFolder.root, InMemoryAidenSecureStore())
+        val exchange = AidenPairingExchange(
+            instanceId = "mac-a",
+            deviceId = "device-a",
+            endpoint = "https://mac-a.test/api/aiden/v1",
+            serverSpkiSha256 = "sha256/test-a",
+            credential = "secret-a",
+            capabilities = baseCapabilities,
+            displayName = "Studio A"
+        )
+        val first = store.addInstallation(exchange, null)
+        val firstPairing = first.pairing
+        Thread.sleep(5)
+        val second = store.addInstallation(exchange, null)
+        val secondPairing = second.pairing
+        assertFalse(firstPairing == secondPairing)
+
+        store.updateServerCapabilities(
+            instanceId = first.instanceId,
+            serverCapabilities = listOf(AidenRemoteCapability.CHAT_READ),
+            serverName = "Stale Name",
+            deviceCapabilities = listOf(AidenRemoteCapability.CHAT_READ),
+            expectedPairing = firstPairing
+        )
+        assertEquals("Studio A", store.installations.value.single { it.id == first.id }.name)
+
+        assertFalse(
+            store.updateNegotiatedCapabilities(
+                instanceId = first.instanceId,
+                serverCapabilities = listOf(AidenRemoteCapability.CHAT_READ),
+                serverName = "Stale Name",
+                deviceCapabilities = listOf(AidenRemoteCapability.CHAT_READ),
+                negotiatedCapabilities = listOf(AidenRemoteCapability.CHAT_READ),
+                expectedPairing = firstPairing
+            )
+        )
+        assertEquals("Studio A", store.installations.value.single { it.id == first.id }.name)
+
+        store.updateServerCapabilities(
+            instanceId = first.instanceId,
+            serverCapabilities = listOf(AidenRemoteCapability.CHAT_READ),
+            serverName = "Fresh Name",
+            deviceCapabilities = listOf(AidenRemoteCapability.CHAT_READ),
+            expectedPairing = secondPairing
+        )
+        assertEquals("Fresh Name", store.installations.value.single { it.id == first.id }.name)
+
+        val activePairing = store.installations.value.single { it.id == first.id }.pairing
+        val start = CountDownLatch(1)
+        val failures = CopyOnWriteArrayList<Throwable>()
+        val updaters = (1..4).map { index ->
+            Thread {
+                try {
+                    start.await()
+                    repeat(6) { iteration ->
+                        store.updateServerCapabilities(
+                            instanceId = first.instanceId,
+                            serverCapabilities = listOf(AidenRemoteCapability.CHAT_READ),
+                            serverName = "Racer-$index-$iteration",
+                            deviceCapabilities = listOf(AidenRemoteCapability.CHAT_READ),
+                            expectedPairing = activePairing
+                        )
+                    }
+                } catch (error: Throwable) {
+                    failures.add(error)
+                }
+            }.also { it.start() }
+        }
+        val remover = Thread {
+            try {
+                start.await()
+                store.removeInstallation(first.id)
+            } catch (error: Throwable) {
+                failures.add(error)
+            }
+        }.also { it.start() }
+        start.countDown()
+        remover.join(5_000)
+        updaters.forEach { it.join(5_000) }
+        assertTrue(failures.isEmpty())
+        assertNull(store.installations.value.firstOrNull { it.id == first.id })
+        assertFalse(store.activeInstallationId.value == first.id)
+    }
+
+    @Test
+    fun hostConnectionPublishesServerInfoBeforeConnected() = runBlocking {
+        val workspacesRequested = CountDownLatch(1)
+        val releaseWorkspaces = CountDownLatch(1)
+        val server = MockWebServer()
+        server.dispatcher = macDispatcher(
+            instanceId = "mac-a",
+            name = "Studio A",
+            workspaceId = "ws-a",
+            workspaceName = "Workspace A",
+            botPrefix = "bot-a",
+            custom = { route, _ ->
+                if (route.endsWith("/workspaces")) {
+                    workspacesRequested.countDown()
+                    releaseWorkspaces.await(5, TimeUnit.SECONDS)
+                }
+                null
+            }
+        )
+        server.start()
+        val store = AidenInstallationStore(tempFolder.root, InMemoryAidenSecureStore())
+        addMac(store, server, "mac-a", "device-a", "Studio A")
+        val registry = testRegistry(store)
+        try {
+            val refreshJob = registry.refreshAll()
+            assertTrue(workspacesRequested.await(5, TimeUnit.SECONDS))
+            awaitUntil {
+                registry.hostStates.value.any {
+                    it.instanceId == "mac-a" && it.connectionState == AidenConnectionState.CONNECTED
+                }
+            }
+            val early = registry.hostStates.value.single { it.instanceId == "mac-a" }
+            assertNotNull("serverInfo must be published before CONNECTED", early.serverInfo)
+            assertEquals("Studio A", early.serverInfo?.name)
+            releaseWorkspaces.countDown()
+            withTimeout(15_000) { refreshJob.join() }
+            assertEquals("Studio A", registry.connection("mac-a")!!.serverInfo.value?.name)
+        } finally {
+            releaseWorkspaces.countDown()
+            registry.close()
+            server.shutdown()
+        }
+    }
+
+    @Test
+    fun hostConnectionInitialHintReadyDoesNotRefresh() = runBlocking {
+        val capabilitiesWithHints = baseCapabilities + AidenRemoteCapability.INBOX_EVENTS
+        val requests = CopyOnWriteArrayList<String>()
+        val body = "event: ready\ndata: {\"protocolVersion\":1,\"type\":\"ready\"}\n\n" +
+            ": keep-alive\n".repeat(4_000)
+        val server = MockWebServer()
+        server.dispatcher = macDispatcher(
+            instanceId = "mac-a",
+            name = "Studio A",
+            workspaceId = "ws-a",
+            workspaceName = "Workspace A",
+            botPrefix = "bot-a",
+            capabilities = capabilitiesWithHints,
+            requestLog = requests,
+            custom = { route, _ ->
+                if (route.endsWith("/inbox/events")) {
+                    MockResponse()
+                        .setResponseCode(200)
+                        .setHeader("Content-Type", "text/event-stream")
+                        .setBody(body)
+                        .throttleBody(4096, 1_000, TimeUnit.MILLISECONDS)
+                } else {
+                    null
+                }
+            }
+        )
+        server.start()
+        val store = AidenInstallationStore(tempFolder.root, InMemoryAidenSecureStore())
+        addMac(store, server, "mac-a", "device-a", "Studio A", capabilitiesWithHints)
+        val registry = testRegistry(store)
+        try {
+            registry.onForegroundChanged(true)
+            withTimeout(15_000) { registry.refreshAll().join() }
+            val connection = registry.connection("mac-a")!!
+            awaitUntil { connection.inboxHintController.isHintStreamConnected.value }
+            assertEquals(1, serverRequestCount(requests))
+            delay(300)
+            assertEquals(
+                "The initial hint ready frame must not trigger a refresh loop",
+                1,
+                serverRequestCount(requests)
+            )
+        } finally {
+            registry.close()
+            server.shutdown()
+        }
+    }
+
+    @Test
+    fun hostConnectionInboxHintInvalidationTriggersRefresh() = runBlocking {
+        val capabilitiesWithHints = baseCapabilities + AidenRemoteCapability.INBOX_EVENTS
+        val requests = CopyOnWriteArrayList<String>()
+        val body = "event: ready\ndata: {\"protocolVersion\":1,\"type\":\"ready\"}\n\n" +
+            "event: hint\ndata: {\"protocolVersion\":1,\"type\":\"hint\",\"domains\":[\"chats\"]}\n\n" +
+            ": keep-alive\n".repeat(4_000)
+        val server = MockWebServer()
+        server.dispatcher = macDispatcher(
+            instanceId = "mac-a",
+            name = "Studio A",
+            workspaceId = "ws-a",
+            workspaceName = "Workspace A",
+            botPrefix = "bot-a",
+            capabilities = capabilitiesWithHints,
+            requestLog = requests,
+            custom = { route, _ ->
+                if (route.endsWith("/inbox/events")) {
+                    MockResponse()
+                        .setResponseCode(200)
+                        .setHeader("Content-Type", "text/event-stream")
+                        .setBody(body)
+                        .throttleBody(4096, 1_000, TimeUnit.MILLISECONDS)
+                } else {
+                    null
+                }
+            }
+        )
+        server.start()
+        val store = AidenInstallationStore(tempFolder.root, InMemoryAidenSecureStore())
+        addMac(store, server, "mac-a", "device-a", "Studio A", capabilitiesWithHints)
+        val registry = testRegistry(store)
+        try {
+            registry.onForegroundChanged(true)
+            withTimeout(15_000) { registry.refreshAll().join() }
+            val connection = registry.connection("mac-a")!!
+            awaitUntil { connection.inboxHintController.isHintStreamConnected.value }
+            awaitUntil(10_000) { serverRequestCount(requests) >= 2 }
+            delay(300)
+            assertEquals(2, serverRequestCount(requests))
+        } finally {
+            registry.close()
+            server.shutdown()
+        }
+    }
+
+    @Test
+    fun machinePreferencesEarlyRemoveBeforeDiskLoadIsNotResurrected() = runBlocking {
+        val dir = tempFolder.newFolder("prefs-early-remove")
+        File(dir, "machine_preferences.json").writeText(
+            """{"machines":{"mac-old":{"nameOverride":"Old","symbol":"laptopcomputer","color":"slate","isHidden":true},"mac-keep":{"nameOverride":"Keep"}},"defaultRunOnInstanceId":"mac-old"}""",
+            Charsets.UTF_8
+        )
+        val dispatcher = ManualCoroutineDispatcher()
+        val store = AidenMachinePreferencesStore(dir, dispatcher)
+        try {
+            store.remove("mac-old")
+            assertTrue(dispatcher.runNext())
+            withTimeout(2_000) { store.awaitLoaded() }
+            assertNull(store.saved("mac-old"))
+            assertNotNull(store.saved("mac-keep"))
+            assertNull(store.defaultRunOnInstanceId())
+            val persisted = File(dir, "machine_preferences.json").readText(Charsets.UTF_8)
+            assertFalse(persisted.contains("mac-old"))
+            assertTrue(persisted.contains("mac-keep"))
+        } finally {
+            store.close()
+        }
+    }
+
+    @Test
+    fun machinePreferencesFlushCompletesPromptlyWhenCloseRaces() = runBlocking {
+        val dir = tempFolder.newFolder("prefs-close-race")
+        val dispatcher = ManualCoroutineDispatcher()
+        val store = AidenMachinePreferencesStore(dir, dispatcher)
+        try {
+            assertTrue(dispatcher.runNext())
+            withTimeout(2_000) { store.awaitLoaded() }
+            val flushJob = launch(Dispatchers.IO) { store.flush() }
+            awaitUntil { dispatcher.hasPending() }
+            store.close()
+            withTimeout(2_000) { flushJob.join() }
+            assertTrue(flushJob.isCompleted)
+        } finally {
+            store.close()
+        }
+    }
+
+    @Test
+    fun machinePreferencesRetainOnlyPrunesUnpairedMachines() = runBlocking {
+        val dir = tempFolder.newFolder("prefs-retain")
+        File(dir, "machine_preferences.json").writeText(
+            """{"machines":{"mac-old":{"nameOverride":"Old"},"mac-keep":{"nameOverride":"Keep"}},"defaultRunOnInstanceId":"mac-old"}""",
+            Charsets.UTF_8
+        )
+        val store = AidenMachinePreferencesStore(dir)
+        try {
+            store.awaitLoaded()
+            store.retainOnly(setOf("mac-keep"))
+            store.flush()
+            assertNull(store.saved("mac-old"))
+            assertNotNull(store.saved("mac-keep"))
+            assertNull(store.defaultRunOnInstanceId())
+        } finally {
+            store.close()
+        }
+        val reloaded = AidenMachinePreferencesStore(dir)
+        try {
+            reloaded.awaitLoaded()
+            assertEquals(setOf("mac-keep"), reloaded.snapshot.value.machines.keys)
+            assertNull(reloaded.defaultRunOnInstanceId())
+        } finally {
+            reloaded.close()
+        }
+    }
+
+    @Test
+    fun hostConnectionLoadsKeepAwakeForTheSummaryAndSharedController() = runBlocking {
+        val capabilities = baseCapabilities + AidenRemoteCapability.SCHEDULE_READ
+        val server = MockWebServer()
+        server.dispatcher = macDispatcher(
+            instanceId = "mac-a",
+            name = "Studio A",
+            workspaceId = "ws-a",
+            workspaceName = "Workspace A",
+            botPrefix = "bot-a",
+            capabilities = capabilities,
+            host = AidenServerHost(AidenServerHost.Platform.DARWIN, AidenServerHost.Kind.DESKTOP),
+            custom = { route, _ ->
+                if (route.endsWith("/server/keep-awake")) {
+                    jsonResponse("""{"revision":"rev_keep","supported":true,"enabled":true,"active":true}""")
+                } else {
+                    null
+                }
+            }
+        )
+        server.start()
+        val store = AidenInstallationStore(tempFolder.root, InMemoryAidenSecureStore())
+        addMac(store, server, "mac-a", "device-a", "Studio A", capabilities)
+        val registry = testRegistry(store)
+        try {
+            withTimeout(15_000) { registry.refreshAll().join() }
+            val connection = registry.connection("mac-a")!!
+            assertTrue(connection.keepAwakeEnabled)
+            assertEquals(true, connection.keepAwakeState.value.isOn)
+            val summary = registry.hostStates.value.single { it.instanceId == "mac-a" }
+            assertTrue(summary.keepAwakeEnabled)
+            assertEquals(true, summary.keepAwakeState.isOn)
+        } finally {
+            registry.close()
+            server.shutdown()
         }
     }
 }

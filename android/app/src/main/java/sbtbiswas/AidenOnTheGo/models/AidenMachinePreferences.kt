@@ -103,6 +103,9 @@ class AidenMachinePreferencesStore(
     val snapshot: StateFlow<AidenMachinePreferencesSnapshot> = _snapshot.asStateFlow()
 
     private val locallyTouched = mutableSetOf<String>()
+    private val removedInstanceIds = mutableSetOf<String>()
+    private var retainedInstanceIds: Set<String>? = null
+    private val pendingAcks = mutableSetOf<CompletableDeferred<Unit>>()
     private var defaultRunOnTouched = false
     @Volatile
     private var closed = false
@@ -118,12 +121,19 @@ class AidenMachinePreferencesStore(
                 synchronized(this@AidenMachinePreferencesStore) {
                     if (disk != null && !closed) {
                         val current = _snapshot.value
-                        val mergedMachines = disk.machines.filterKeys { it !in locallyTouched } + current.machines
+                        val retained = retainedInstanceIds
+                        val mergedMachines = disk.machines.filterKeys { key ->
+                            key !in locallyTouched && key !in removedInstanceIds &&
+                                (retained?.contains(key) ?: true)
+                        } + current.machines
                         val currentDefault = current.defaultRunOnInstanceId
+                        val diskDefault = disk.defaultRunOnInstanceId
+                            ?.takeUnless { it in removedInstanceIds }
+                            ?.takeIf { retained?.contains(it) ?: true }
                         val mergedDefault = if (defaultRunOnTouched) {
                             currentDefault
                         } else {
-                            currentDefault ?: disk.defaultRunOnInstanceId
+                            currentDefault ?: diskDefault
                         }
                         _snapshot.value = AidenMachinePreferencesSnapshot(
                             machines = mergedMachines,
@@ -139,6 +149,8 @@ class AidenMachinePreferencesStore(
                 }
             } finally {
                 loaded.complete(Unit)
+                drainPersistRequests()
+                completePendingAcks()
             }
         }
     }
@@ -151,10 +163,16 @@ class AidenMachinePreferencesStore(
     /** Waits until every change made before this call has been written to disk. */
     suspend fun flush() {
         loaded.await()
-        if (closed) return
         val ack = CompletableDeferred<Unit>()
-        if (persistRequests.trySend(PersistRequest(ack)).isSuccess) {
+        synchronized(this) {
+            if (closed) return
+            if (persistRequests.trySend(PersistRequest(ack)).isFailure) return
+            pendingAcks.add(ack)
+        }
+        try {
             ack.await()
+        } finally {
+            synchronized(this) { pendingAcks.remove(ack) }
         }
     }
 
@@ -175,6 +193,7 @@ class AidenMachinePreferencesStore(
         val created = AidenMachineAppearancePref(finish = finish)
         _snapshot.value = current.copy(machines = current.machines + (instanceId to created))
         locallyTouched.add(instanceId)
+        removedInstanceIds.remove(instanceId)
         enqueuePersist()
         return created
     }
@@ -199,6 +218,7 @@ class AidenMachinePreferencesStore(
         if (current.machines[instanceId] == updated) return
         _snapshot.value = current.copy(machines = current.machines + (instanceId to updated))
         locallyTouched.add(instanceId)
+        removedInstanceIds.remove(instanceId)
         enqueuePersist()
     }
 
@@ -212,14 +232,43 @@ class AidenMachinePreferencesStore(
     @Synchronized
     fun remove(instanceId: String) {
         val current = _snapshot.value
-        if (!current.machines.containsKey(instanceId) && current.defaultRunOnInstanceId != instanceId) return
-        _snapshot.value = current.copy(
-            machines = current.machines - instanceId,
-            defaultRunOnInstanceId = if (current.defaultRunOnInstanceId == instanceId) null else current.defaultRunOnInstanceId
-        )
         locallyTouched.add(instanceId)
-        if (current.defaultRunOnInstanceId == instanceId) defaultRunOnTouched = true
+        removedInstanceIds.add(instanceId)
+        val hadMachine = current.machines.containsKey(instanceId)
+        val hadDefault = current.defaultRunOnInstanceId == instanceId
+        if (hadDefault) defaultRunOnTouched = true
+        if (hadMachine || hadDefault) {
+            _snapshot.value = current.copy(
+                machines = if (hadMachine) current.machines - instanceId else current.machines,
+                defaultRunOnInstanceId = if (hadDefault) null else current.defaultRunOnInstanceId
+            )
+        }
         enqueuePersist()
+    }
+
+    /** Prunes every machine not in [validInstanceIds] from memory and the next persisted snapshot. */
+    @Synchronized
+    fun retainOnly(validInstanceIds: Set<String>) {
+        val valid = validInstanceIds.toSet()
+        val hadRetained = retainedInstanceIds
+        retainedInstanceIds = valid
+        val current = _snapshot.value
+        val removed = current.machines.keys.filter { it !in valid }
+        val currentDefault = current.defaultRunOnInstanceId
+        val prunedDefault = currentDefault?.takeIf { it in valid }
+        removed.forEach {
+            locallyTouched.add(it)
+            removedInstanceIds.add(it)
+        }
+        val changedInMemory = removed.isNotEmpty() || prunedDefault != currentDefault
+        if (changedInMemory) {
+            if (prunedDefault != currentDefault) defaultRunOnTouched = true
+            _snapshot.value = current.copy(
+                machines = if (removed.isNotEmpty()) current.machines.filterKeys { it in valid } else current.machines,
+                defaultRunOnInstanceId = prunedDefault
+            )
+        }
+        if (changedInMemory || !loaded.isCompleted || hadRetained != valid) enqueuePersist()
     }
 
     /** The paired machine the Run on sheet preselects, or null for none. */
@@ -245,9 +294,25 @@ class AidenMachinePreferencesStore(
             if (closed) return
             closed = true
         }
+        completePendingAcks()
         persistRequests.close()
         loaded.complete(Unit)
+        drainPersistRequests()
         scope.cancel()
+    }
+
+    private fun completePendingAcks() {
+        val acks = synchronized(this) {
+            pendingAcks.toList().also { pendingAcks.clear() }
+        }
+        acks.forEach { it.complete(Unit) }
+    }
+
+    private fun drainPersistRequests() {
+        while (true) {
+            val request = persistRequests.tryReceive().getOrNull() ?: break
+            request.ack?.complete(Unit)
+        }
     }
 
     private fun enqueuePersist() {

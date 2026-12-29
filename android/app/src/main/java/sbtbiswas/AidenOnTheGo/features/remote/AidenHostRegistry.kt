@@ -14,6 +14,7 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.joinAll
 import kotlinx.coroutines.launch
@@ -29,8 +30,13 @@ import sbtbiswas.AidenOnTheGo.models.AidenInboxSection
 import sbtbiswas.AidenOnTheGo.models.AidenInstallation
 import sbtbiswas.AidenOnTheGo.models.AidenServer
 import sbtbiswas.AidenOnTheGo.models.AidenWorkspace
+import sbtbiswas.AidenOnTheGo.features.workspaces.AidenKeepAwakeAccess
+import sbtbiswas.AidenOnTheGo.features.workspaces.AidenKeepAwakeController
+import sbtbiswas.AidenOnTheGo.features.workspaces.AidenKeepAwakeState
+import sbtbiswas.AidenOnTheGo.features.workspaces.AidenRemoteClientKeepAwakeTransport
 import sbtbiswas.AidenOnTheGo.networking.AidenRemoteClient
 import sbtbiswas.AidenOnTheGo.persistence.AidenInstallationStore
+import sbtbiswas.AidenOnTheGo.persistence.AidenReadSnapshotCache
 import sbtbiswas.AidenOnTheGo.protocol.AidenRemoteCapability
 import sbtbiswas.AidenOnTheGo.protocol.AidenRemoteClientException
 import sbtbiswas.AidenOnTheGo.protocol.AidenRemoteContractException
@@ -56,7 +62,9 @@ data class AidenHostSummaryState(
     val bots: List<AidenBotSummary>,
     val needsYouCount: Int,
     val activeRunCount: Int,
-    val isRevoked: Boolean = false
+    val isRevoked: Boolean = false,
+    val keepAwakeState: AidenKeepAwakeState = AidenKeepAwakeState(),
+    val keepAwakeEnabled: Boolean = keepAwakeState.isOn == true
 ) {
     /** Alias matching the iOS connection property name. */
     val server: AidenServer? get() = serverInfo
@@ -113,9 +121,12 @@ class AidenHostConnection internal constructor(
     private val httpClientProvider: ((AidenInstallation) -> OkHttpClient)?,
     connectionDispatcher: CoroutineDispatcher,
     initialForeground: Boolean,
-    private val onChange: () -> Unit
+    private val onChange: () -> Unit,
+    readSnapshotCache: AidenReadSnapshotCache? = null
 ) {
     val instanceId: String = installation.id
+
+    private val ownsHttpClient: Boolean = httpClientProvider == null
 
     @Volatile
     var installation: AidenInstallation = installation
@@ -186,6 +197,19 @@ class AidenHostConnection internal constructor(
     }
     private val httpClient: OkHttpClient by httpClientLazy
 
+    /** One pairing-scoped Keep Awake controller, shared by every surface that asks this host. */
+    val keepAwakeController: AidenKeepAwakeController = AidenKeepAwakeController(
+        snapshotCache = readSnapshotCache,
+        saveScope = connectionScope,
+        canPersist = { holdsPairing() }
+    )
+    val keepAwakeState: StateFlow<AidenKeepAwakeState> get() = keepAwakeController.state
+    val keepAwakeEnabled: Boolean get() = keepAwakeController.current.isOn == true
+
+    private val hintReadyLock = Any()
+    @Volatile
+    private var expectInitialHintReady: Boolean = false
+
     /**
      * The per-host revision 73 `inbox:events` hint stream. It opens only while the connection is
      * connected, `inbox:events` is negotiated and the app is in the foreground; [onForegroundChanged]
@@ -200,8 +224,20 @@ class AidenHostConnection internal constructor(
             } else {
                 flow { throw AidenRemoteClientException.MissingCredential }
             }
-        }
+        },
+        onInvalidated = { domains ->
+            if (domains.any { it in AidenInboxPollPolicy.INBOX_RELEVANT_DOMAINS }) {
+                launchRefresh()
+            }
+        },
+        onReady = ::handleInboxHintReady
     )
+
+    init {
+        connectionScope.launch {
+            keepAwakeController.state.collect { onChange() }
+        }
+    }
 
     /**
      * Re-reads `/server`, workspaces, preferred chat summaries and (when `bot:read` is granted)
@@ -281,7 +317,8 @@ class AidenHostConnection internal constructor(
                         serverCapabilities = server.serverCapabilities ?: server.capabilities,
                         serverName = server.name,
                         deviceCapabilities = server.capabilities,
-                        serverFeatures = server.features
+                        serverFeatures = server.features,
+                        expectedPairing = pairing
                     )
                 }
                 if (!isAttemptCurrent(attempt)) {
@@ -290,6 +327,7 @@ class AidenHostConnection internal constructor(
                 }
                 latestInstallation()?.let { if (it.pairing == pairing) installation = it }
 
+                _serverInfo.value = server
                 _connectionState.value = AidenConnectionState.CONNECTED
                 _connectionIssue.value = null
                 onChange()
@@ -327,7 +365,8 @@ class AidenHostConnection internal constructor(
                         initialServer = server,
                         installationId = latest.id,
                         instanceId = instanceId,
-                        isCurrent = { isAttemptCurrent(attempt) }
+                        isCurrent = { isAttemptCurrent(attempt) },
+                        expectedPairing = pairing
                     )
                 } catch (error: CancellationException) {
                     throw error
@@ -340,7 +379,12 @@ class AidenHostConnection internal constructor(
                 _serverInfo.value = negotiated
                 _connectionState.value = AidenConnectionState.CONNECTED
                 _connectionIssue.value = null
+                if (!inboxHintController.isHintStreamConnected.value) {
+                    synchronized(hintReadyLock) { expectInitialHintReady = true }
+                }
                 applyHintLifecycle()
+                onChange()
+                loadKeepAwakeIfSupported(negotiated, activeClient)
                 onChange()
             }
         } catch (error: CancellationException) {
@@ -401,7 +445,9 @@ class AidenHostConnection internal constructor(
             bots = currentBots,
             needsYouCount = chatNeedsYou + botNeedsYou,
             activeRunCount = workingChats + runningBots,
-            isRevoked = _isRevoked.value
+            isRevoked = _isRevoked.value,
+            keepAwakeState = keepAwakeController.current,
+            keepAwakeEnabled = keepAwakeController.current.isOn == true
         )
     }
 
@@ -413,9 +459,10 @@ class AidenHostConnection internal constructor(
             refreshJob?.cancel()
             refreshJob = null
         }
+        keepAwakeController.close()
         inboxHintController.unpair()
         connectionScope.cancel()
-        if (httpClientLazy.isInitialized()) {
+        if (ownsHttpClient && httpClientLazy.isInitialized()) {
             val http = httpClientLazy.value
             runCatching { http.connectionPool.evictAll() }
             runCatching { http.dispatcher.executorService.shutdown() }
@@ -423,6 +470,30 @@ class AidenHostConnection internal constructor(
         }
         clientValue = null
         onChange()
+    }
+
+    private fun handleInboxHintReady() {
+        val initial = synchronized(hintReadyLock) {
+            if (expectInitialHintReady) {
+                expectInitialHintReady = false
+                true
+            } else {
+                false
+            }
+        }
+        if (!initial) launchRefresh()
+    }
+
+    private suspend fun loadKeepAwakeIfSupported(server: AidenServer, client: AidenRemoteClient) {
+        val latest = latestInstallation() ?: return
+        if (!holdsPairing()) return
+        val canReadSchedules = latest.hasNegotiatedAccess(AidenRemoteCapability.SCHEDULE_READ)
+        if (!AidenKeepAwakeAccess.canAsk(server.host, isOnline = true, canReadSchedules)) return
+        keepAwakeController.load(
+            computerId = instanceId,
+            deviceId = latest.deviceId,
+            transport = AidenRemoteClientKeepAwakeTransport(client)
+        )
     }
 
     private fun beginAttempt(): Int {
@@ -589,7 +660,8 @@ class AidenHostRegistry(
     private val installationStore: AidenInstallationStore,
     private val scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.Default),
     private val httpClientProvider: ((AidenInstallation) -> OkHttpClient)? = null,
-    private val connectionDispatcher: CoroutineDispatcher = Dispatchers.IO
+    private val connectionDispatcher: CoroutineDispatcher = Dispatchers.IO,
+    private val readSnapshotCache: AidenReadSnapshotCache? = null
 ) {
     private val registryJob = SupervisorJob(scope.coroutineContext[Job])
     private val registryScope = CoroutineScope(scope.coroutineContext + registryJob)
@@ -652,7 +724,8 @@ class AidenHostRegistry(
                         httpClientProvider = httpClientProvider,
                         connectionDispatcher = connectionDispatcher,
                         initialForeground = foreground,
-                        onChange = ::refreshSummaries
+                        onChange = ::refreshSummaries,
+                        readSnapshotCache = readSnapshotCache
                     )
                 } else {
                     existing.adopt(installation)

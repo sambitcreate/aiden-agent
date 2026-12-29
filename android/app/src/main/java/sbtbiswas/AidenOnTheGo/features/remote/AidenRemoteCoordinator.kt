@@ -285,7 +285,8 @@ internal suspend fun aidenNegotiateCapabilities(
     initialServer: AidenServer,
     installationId: String,
     instanceId: String,
-    isCurrent: () -> Boolean
+    isCurrent: () -> Boolean,
+    expectedPairing: AidenPairingIdentity? = null
 ): AidenServer {
     var currentServer = initialServer
     val attempted = mutableSetOf<AidenRemoteCapability>()
@@ -314,7 +315,8 @@ internal suspend fun aidenNegotiateCapabilities(
                 installationId = installationId,
                 instanceId = instanceId,
                 accepts = chunk,
-                isCurrent = isCurrent
+                isCurrent = isCurrent,
+                expectedPairing = expectedPairing
             )
             when (outcome) {
                 is BatchNegotiationOutcome.Succeeded -> {
@@ -331,7 +333,8 @@ internal suspend fun aidenNegotiateCapabilities(
                             installationId = installationId,
                             instanceId = instanceId,
                             accepts = group,
-                            isCurrent = isCurrent
+                            isCurrent = isCurrent,
+                            expectedPairing = expectedPairing
                         )
                         if (fallback is BatchNegotiationOutcome.Succeeded) {
                             currentServer = fallback.server
@@ -353,7 +356,8 @@ private suspend fun attemptCapabilityBatch(
     installationId: String,
     instanceId: String,
     accepts: List<AidenRemoteCapability>,
-    isCurrent: () -> Boolean
+    isCurrent: () -> Boolean,
+    expectedPairing: AidenPairingIdentity? = null
 ): BatchNegotiationOutcome {
     if (accepts.isEmpty() || !isCurrent()) {
         return BatchNegotiationOutcome.Skipped
@@ -378,7 +382,8 @@ private suspend fun attemptCapabilityBatch(
             serverName = refreshed.name,
             deviceCapabilities = refreshed.capabilities,
             negotiatedCapabilities = completeCapabilities,
-            serverFeatures = refreshed.features
+            serverFeatures = refreshed.features,
+            expectedPairing = expectedPairing
         )
         if (!updated) return BatchNegotiationOutcome.Skipped
         BatchNegotiationOutcome.Succeeded(refreshed)
@@ -487,6 +492,11 @@ class AidenRemoteCoordinator(
     /** The client [refreshClient] last made, with the pairing it was made for. */
     @Volatile
     private var clientOwner: Pair<AidenPairingIdentity, AidenRemoteClient>? = null
+    private val clientStateLock = Any()
+
+    /** A live host connection whose client and state were adopted synchronously on a switch. */
+    @Volatile
+    private var adoptedHostConnection: AidenHostConnection? = null
 
     private val _workspaces = MutableStateFlow<List<AidenWorkspace>>(emptyList())
     val workspaces: StateFlow<List<AidenWorkspace>> = _workspaces.asStateFlow()
@@ -603,14 +613,26 @@ class AidenRemoteCoordinator(
 
     /** Both delete entry points keep cleanup bound to the pairing that accepted the deletion. */
     suspend fun deleteBot(client: AidenRemoteClient, botId: String, deleter: sbtbiswas.AidenOnTheGo.features.bots.AidenBotDeleter) {
-        val pairing=activePairing ?: throw AidenRemoteClientException.InstallationChanged
-        if(pairedClient(pairing) !== client) throw AidenRemoteClientException.InstallationChanged
-        deleter.delete(client,botId)
-        botPeerJournals.purgeBot(pairing.instanceId,pairing.deviceId,pairing.pairedAt,botId)
-        botRoutineControlJournals.purgeBot(pairing.instanceId,pairing.deviceId,pairing.pairedAt,botId)
+        val pairing = activePairing ?: throw AidenRemoteClientException.InstallationChanged
+        if (pairedClient(pairing) !== client) throw AidenRemoteClientException.InstallationChanged
+        deleteBot(pairing, client, botId, deleter)
+    }
+
+    /** Deletes a Bot through a host-scoped client and purges that pairing's Bot state. */
+    suspend fun deleteBot(
+        pairing: AidenPairingIdentity,
+        client: AidenRemoteClient,
+        botId: String,
+        deleter: sbtbiswas.AidenOnTheGo.features.bots.AidenBotDeleter
+    ) {
+        deleter.delete(client, botId)
+        botPeerJournals.purgeBot(pairing.instanceId, pairing.deviceId, pairing.pairedAt, botId)
+        botRoutineControlJournals.purgeBot(pairing.instanceId, pairing.deviceId, pairing.pairedAt, botId)
         pairingMemos.entries.removeAll { entry ->
-            entry.key.first==pairing && ((entry.value as? sbtbiswas.AidenOnTheGo.features.bots.AidenBotRoutineModelsController)?.botId==botId ||
-                (entry.value as? sbtbiswas.AidenOnTheGo.features.bots.AidenBotPeersController)?.botId==botId)
+            entry.key.first == pairing && (
+                (entry.value as? sbtbiswas.AidenOnTheGo.features.bots.AidenBotRoutineModelsController)?.botId == botId ||
+                    (entry.value as? sbtbiswas.AidenOnTheGo.features.bots.AidenBotPeersController)?.botId == botId
+                )
         }
     }
 
@@ -627,8 +649,13 @@ class AidenRemoteCoordinator(
      * started before a pairing was removed, revoked, or switched must check this right before
      * it publishes or caches its response, so it can never recreate a purged cache.
      */
-    fun holdsReadAuthority(client: AidenRemoteClient?, instanceId: String?): Boolean =
-        client != null && instanceId != null && _client.value === client && activeInstanceId == instanceId
+    fun holdsReadAuthority(client: AidenRemoteClient?, instanceId: String?): Boolean {
+        val pairing = activePairing ?: return false
+        return client != null &&
+            instanceId != null &&
+            pairing.instanceId == instanceId &&
+            pairedClient(pairing) === client
+    }
 
     /** Stores [value] in the read-snapshot cache only if the request still holds read authority. */
     fun <T> storeReadSnapshotIfCurrent(
@@ -663,129 +690,202 @@ class AidenRemoteCoordinator(
         }
     }
 
+    /**
+     * Switches the active machine and immediately moves the coordinator's client, cache scope,
+     * server, workspaces and connection state to it. When a live [AidenHostConnection] is handed
+     * in for that pairing, its client and current state are adopted synchronously so a pushed
+     * detail screen never renders or sends against the previous host.
+     */
+    fun switchActiveInstallation(instanceId: String, adoptedConnection: AidenHostConnection? = null) {
+        val target = installationStore.installations.value.firstOrNull { it.id == instanceId } ?: return
+        val connection = adoptedConnection?.takeIf {
+            it.pairing == target.pairing &&
+                !it.isClosed &&
+                it.connectionState.value == AidenConnectionState.CONNECTED &&
+                it.client != null
+        }
+        synchronized(clientStateLock) {
+            activationGeneration += 1
+            cancelDetachedWork { it != null && it != target.pairing }
+            botCache.activate(target.instanceId, target.deviceId)
+            val adoptedClient = connection?.client
+            if (connection != null && adoptedClient != null) {
+                clientOwner = target.pairing to adoptedClient
+                adoptedHostConnection = connection
+                _client.value = adoptedClient
+                _serverInfo.value = connection.serverInfo.value
+                _workspaces.value = connection.workspaces.value
+                _connectionIssue.value = connection.connectionIssue.value
+                _connectionState.value = connection.connectionState.value
+                _hasCompletedWorkspaceRefresh.value = connection.serverInfo.value != null
+            } else {
+                val credential = installationStore.getCredential(target)
+                clientOwner = null
+                adoptedHostConnection = null
+                _client.value = null
+                _serverInfo.value = null
+                _workspaces.value = emptyList()
+                _hasCompletedWorkspaceRefresh.value = false
+                _connectionIssue.value = null
+                _connectionState.value = if (credential == null) {
+                    AidenConnectionState.NEEDS_PAIRING
+                } else {
+                    AidenConnectionState.CONNECTING
+                }
+            }
+        }
+        installationStore.setActiveInstallation(instanceId)
+        refreshIntentCatalog()
+    }
+
     fun refreshClient() {
-        activationGeneration += 1
-        val generation = activationGeneration
-        val installation = installationStore.activeInstallation
-        cancelDetachedWork { it != null && it == installation?.pairing }
-        if (installation == null) {
-            clientOwner = null
-            _client.value = null
+        synchronized(clientStateLock) {
+            activationGeneration += 1
+            val generation = activationGeneration
+            val installation = installationStore.activeInstallation
+            cancelDetachedWork { it != null && it == installation?.pairing }
+            if (installation == null) {
+                adoptedHostConnection = null
+                clientOwner = null
+                _client.value = null
+                _serverInfo.value = null
+                _workspaces.value = emptyList()
+                _hasCompletedWorkspaceRefresh.value = false
+                _connectionState.value = AidenConnectionState.NEEDS_PAIRING
+                return
+            }
+
+            val credential = installationStore.getCredential(installation)
+            if (credential == null) {
+                adoptedHostConnection = null
+                clientOwner = null
+                _client.value = null
+                _serverInfo.value = null
+                _workspaces.value = emptyList()
+                _hasCompletedWorkspaceRefresh.value = false
+                _connectionState.value = AidenConnectionState.NEEDS_PAIRING
+                return
+            }
+
+            val adopted = adoptedHostConnection
+            val currentClient = _client.value
+            if (adopted != null &&
+                !adopted.isClosed &&
+                adopted.pairing == installation.pairing &&
+                adopted.connectionState.value == AidenConnectionState.CONNECTED &&
+                adopted.client === currentClient &&
+                currentClient != null &&
+                currentClient.credential == credential &&
+                clientOwner == (installation.pairing to currentClient) &&
+                _serverInfo.value != null &&
+                _connectionState.value == AidenConnectionState.CONNECTED
+            ) {
+                botCache.activate(installation.instanceId, installation.deviceId)
+                return
+            }
+
+            adoptedHostConnection = null
+            val httpClient = httpClientProvider?.invoke(installation) ?: pinnedHttpClient(installation)
+            val newClient = AidenRemoteClient(installation, credential, httpClient)
+            botCache.activate(installation.instanceId, installation.deviceId)
+            clientOwner = installation.pairing to newClient
+            _client.value = newClient
             _serverInfo.value = null
-            _workspaces.value = emptyList()
+            // The last Workspace list renders at once while the desktop is reached.
+            _workspaces.value = cachedWorkspaces(installation.instanceId)
             _hasCompletedWorkspaceRefresh.value = false
-            _connectionState.value = AidenConnectionState.NEEDS_PAIRING
-            return
-        }
+            _connectionIssue.value = null
+            _connectionState.value = AidenConnectionState.CONNECTING
 
-        val credential = installationStore.getCredential(installation)
-        if (credential == null) {
-            clientOwner = null
-            _client.value = null
-            _serverInfo.value = null
-            _workspaces.value = emptyList()
-            _hasCompletedWorkspaceRefresh.value = false
-            _connectionState.value = AidenConnectionState.NEEDS_PAIRING
-            return
-        }
-
-        val httpClient = httpClientProvider?.invoke(installation) ?: pinnedHttpClient(installation)
-        val newClient = AidenRemoteClient(installation, credential, httpClient)
-        botCache.activate(installation.instanceId, installation.deviceId)
-        clientOwner = installation.pairing to newClient
-        _client.value = newClient
-        _serverInfo.value = null
-        // The last Workspace list renders at once while the desktop is reached.
-        _workspaces.value = cachedWorkspaces(installation.instanceId)
-        _hasCompletedWorkspaceRefresh.value = false
-        _connectionIssue.value = null
-        _connectionState.value = AidenConnectionState.CONNECTING
-
-        scope.launch {
-            try {
-                val prefetchWorkspaces = installation.deviceCapabilities.contains(AidenRemoteCapability.WORKSPACE_READ)
-                val (server, workspacesResult) = coroutineScope {
-                    val serverDeferred = async { newClient.server().requireInstance(installation) }
-                    val workspacesDeferred: Deferred<Result<List<AidenWorkspace>>>? = if (prefetchWorkspaces) {
-                        async {
-                            try {
-                                Result.success(newClient.workspaces())
-                            } catch (error: CancellationException) {
-                                throw error
-                            } catch (error: Exception) {
-                                Result.failure(error)
+            val pairing = installation.pairing
+            scope.launch {
+                try {
+                    val prefetchWorkspaces = installation.deviceCapabilities.contains(AidenRemoteCapability.WORKSPACE_READ)
+                    val (server, workspacesResult) = coroutineScope {
+                        val serverDeferred = async { newClient.server().requireInstance(installation) }
+                        val workspacesDeferred: Deferred<Result<List<AidenWorkspace>>>? = if (prefetchWorkspaces) {
+                            async {
+                                try {
+                                    Result.success(newClient.workspaces())
+                                } catch (error: CancellationException) {
+                                    throw error
+                                } catch (error: Exception) {
+                                    Result.failure(error)
+                                }
                             }
+                        } else {
+                            null
                         }
+                        val resolvedServer = try {
+                            serverDeferred.await()
+                        } catch (error: Throwable) {
+                            workspacesDeferred?.cancel()
+                            throw error
+                        }
+                        val resolvedWorkspaces = workspacesDeferred?.await()
+                        resolvedServer to resolvedWorkspaces
+                    }
+                    if (!isCurrent(generation, installation.id, newClient)) return@launch
+                    _connectionState.value = AidenConnectionState.CONNECTED
+                    val serverCapabilities = server.serverCapabilities ?: server.capabilities
+                    if (!serverCapabilities.contains(AidenRemoteCapability.SCHEDULE_READ)) {
+                        scheduledCache.purge(installation.instanceId)
+                    }
+                    installationStore.updateServerCapabilitiesAsync(
+                        instanceId = installation.instanceId,
+                        serverCapabilities = serverCapabilities,
+                        serverName = server.name,
+                        deviceCapabilities = server.capabilities,
+                        serverFeatures = server.features,
+                        expectedPairing = pairing
+                    )
+                    if (!isCurrent(generation, installation.id, newClient)) return@launch
+                    val negotiatedServer = aidenNegotiateCapabilities(
+                        installationStore = installationStore,
+                        client = newClient,
+                        initialServer = server,
+                        installationId = installation.id,
+                        instanceId = installation.instanceId,
+                        isCurrent = { isCurrent(generation, installation.id, newClient) },
+                        expectedPairing = pairing
+                    )
+                    if (!isCurrent(generation, installation.id, newClient)) return@launch
+                    // Persist the negotiated grant before publishing serverInfo;
+                    // progress consumers use both values as one capability gate.
+                    val finalWorkspacesResult = if (workspacesResult?.isSuccess == true) {
+                        workspacesResult
                     } else {
-                        null
+                        // The concurrent prefetch failed (or was skipped); retry once after
+                        // negotiation before applying anything, and never apply a stale result.
+                        try {
+                            Result.success(newClient.workspaces())
+                        } catch (error: CancellationException) {
+                            throw error
+                        } catch (error: Exception) {
+                            Result.failure(error)
+                        }
                     }
-                    val resolvedServer = try {
-                        serverDeferred.await()
-                    } catch (error: Throwable) {
-                        workspacesDeferred?.cancel()
-                        throw error
+                    if (!isCurrent(generation, installation.id, newClient)) return@launch
+                    applyWorkspaceRefreshResult(
+                        instanceId = installation.instanceId,
+                        result = finalWorkspacesResult
+                    )
+                    _serverInfo.value = negotiatedServer
+                } catch (e: AidenRemoteClientException.Server) {
+                    if (!isCurrent(generation, installation.id, newClient)) return@launch
+                    if (e.isCredentialRevoked) {
+                        removeInstallation(installation.id)
+                        _connectionState.value = AidenConnectionState.NEEDS_PAIRING
+                    } else {
+                        _connectionIssue.value = AidenConnectionIssue.classify(e)
+                        _connectionState.value = AidenConnectionState.OFFLINE
                     }
-                    val resolvedWorkspaces = workspacesDeferred?.await()
-                    resolvedServer to resolvedWorkspaces
-                }
-                if (!isCurrent(generation, installation.id, newClient)) return@launch
-                _connectionState.value = AidenConnectionState.CONNECTED
-                val serverCapabilities = server.serverCapabilities ?: server.capabilities
-                if (!serverCapabilities.contains(AidenRemoteCapability.SCHEDULE_READ)) {
-                    scheduledCache.purge(installation.instanceId)
-                }
-                installationStore.updateServerCapabilitiesAsync(
-                    instanceId = installation.instanceId,
-                    serverCapabilities = serverCapabilities,
-                    serverName = server.name,
-                    deviceCapabilities = server.capabilities,
-                    serverFeatures = server.features
-                )
-                if (!isCurrent(generation, installation.id, newClient)) return@launch
-                val negotiatedServer = aidenNegotiateCapabilities(
-                    installationStore = installationStore,
-                    client = newClient,
-                    initialServer = server,
-                    installationId = installation.id,
-                    instanceId = installation.instanceId,
-                    isCurrent = { isCurrent(generation, installation.id, newClient) }
-                )
-                if (!isCurrent(generation, installation.id, newClient)) return@launch
-                // Persist the negotiated grant before publishing serverInfo;
-                // progress consumers use both values as one capability gate.
-                val finalWorkspacesResult = if (workspacesResult?.isSuccess == true) {
-                    workspacesResult
-                } else {
-                    // The concurrent prefetch failed (or was skipped); retry once after
-                    // negotiation before applying anything, and never apply a stale result.
-                    try {
-                        Result.success(newClient.workspaces())
-                    } catch (error: CancellationException) {
-                        throw error
-                    } catch (error: Exception) {
-                        Result.failure(error)
-                    }
-                }
-                if (!isCurrent(generation, installation.id, newClient)) return@launch
-                applyWorkspaceRefreshResult(
-                    instanceId = installation.instanceId,
-                    result = finalWorkspacesResult
-                )
-                _serverInfo.value = negotiatedServer
-            } catch (e: AidenRemoteClientException.Server) {
-                if (!isCurrent(generation, installation.id, newClient)) return@launch
-                if (e.isCredentialRevoked) {
-                    removeInstallation(installation.id)
-                    _connectionState.value = AidenConnectionState.NEEDS_PAIRING
-                } else {
+                } catch (e: Exception) {
+                    if (e is CancellationException) throw e
+                    if (!isCurrent(generation, installation.id, newClient)) return@launch
                     _connectionIssue.value = AidenConnectionIssue.classify(e)
                     _connectionState.value = AidenConnectionState.OFFLINE
                 }
-            } catch (e: Exception) {
-                if (e is CancellationException) throw e
-                if (!isCurrent(generation, installation.id, newClient)) return@launch
-                _connectionIssue.value = AidenConnectionIssue.classify(e)
-                _connectionState.value = AidenConnectionState.OFFLINE
             }
         }
     }
@@ -874,6 +974,9 @@ class AidenRemoteCoordinator(
         navigationStore.purge(installation.instanceId)
         visualDocumentCache.purgeAll()
         purgeBrowserRecordings()
+        if (adoptedHostConnection?.pairing?.instanceId == installation.instanceId) {
+            adoptedHostConnection = null
+        }
         installationStore.removeInstallation(id)
         if (!wasActive) refreshIntentCatalog()
     }
@@ -921,10 +1024,13 @@ class AidenRemoteCoordinator(
         return this
     }
 
-    private fun isCurrent(generation: Long, installationId: String, client: AidenRemoteClient): Boolean =
-        activationGeneration == generation &&
-            installationStore.activeInstallation?.id == installationId &&
-            _client.value === client
+    private fun isCurrent(generation: Long, installationId: String, client: AidenRemoteClient): Boolean {
+        val active = installationStore.activeInstallation ?: return false
+        return activationGeneration == generation &&
+            active.id == installationId &&
+            _client.value === client &&
+            pairedClient(active.pairing) === client
+    }
 
     suspend fun createWorkspace(create: AidenWorkspaceCreate): AidenWorkspace {
         val currentClient = _client.value ?: throw AidenRemoteClientException.Disconnected()
