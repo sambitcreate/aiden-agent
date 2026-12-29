@@ -98,6 +98,11 @@ mod phone_control {
     mod grants;
 }
 
+/// The time and connection limits of the Remote server.
+mod server_guards {
+    mod http_server;
+}
+
 /// What a restart of the host keeps.
 mod restart {
     mod requests;

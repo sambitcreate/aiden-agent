@@ -9,6 +9,7 @@ use aiden_bots::runtime_authority::BotRuntimeProviderAuthority;
 use aiden_bots::tool_authority::exact_bot_mcp_tool_names;
 use aiden_mcp::identity::{McpAgentTool, McpAgentToolIdentity, has_mcp_agent_tool_name_shape};
 use aiden_remote_host::handles::{SystemFilesystem, verify_approved_root_identity};
+use aiden_tools::foreground::ReadScope;
 use futures_util::stream::{StreamExt, TryStreamExt};
 
 use super::super::*;
@@ -170,6 +171,7 @@ impl CliBots {
                 protected_roots: Some(self.bot_protected_roots(&working_dir)),
                 temporary_private_roots: None,
                 on_write: None,
+                reads: ReadScope::owned_by(format!("bot:{}", authority.bot_id)),
             })?,
         };
         if authority.shell.enabled {

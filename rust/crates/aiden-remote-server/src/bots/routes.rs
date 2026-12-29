@@ -39,12 +39,9 @@ use crate::http::{
     single_raw_query_value, url_search_params,
 };
 use crate::router::{
-    Ctx, Request, Router, attachment_reply, header_value, read_attachment_upload_body, read_json_body,
-    require_chat_access, required_header, strict_query_params,
+    Ctx, Request, Router, attachment_reply, header_value, read_json_body, require_chat_access, required_header,
+    strict_query_params,
 };
-
-/// `MAX_FILE_REQUEST_BODY_BYTES`.
-const MAX_FILE_REQUEST_BODY_BYTES: usize = 6 * 1024 * 1024;
 
 /// The projection grants a held session read must still have when it answers.
 const SESSION_PROJECTION_GRANTS: [Capability; 15] = [
@@ -654,8 +651,8 @@ impl Router {
             ("PUT", [chat_id, "files", file_id]) if is_safe_id(chat_id) && is_handle(file_id, "file_") => {
                 require_no_query(query)?;
                 ctx.route = RouteLabel::BotFile;
-                let body = read_json_body(request, MAX_FILE_REQUEST_BODY_BYTES).await?;
                 let grants = [Capability::BotRead, Capability::BotWrite];
+                let body = self.read_file_upload(request, Capability::FilesWrite, &grants).await?;
                 let device = self.bot_device(request, ctx, path, Capability::FilesWrite, &grants).await?;
                 let files = self.extensions().bots.files.as_ref().ok_or_else(endpoint_unavailable)?;
                 let saved = files.write(&device.id, chat_id, file_id, &body).await?;
@@ -929,7 +926,7 @@ impl Router {
             ("PUT", ["avatar"]) => {
                 require_no_query(query)?;
                 ctx.route = RouteLabel::BotAvatar;
-                let body = read_json_body(request, MAX_FILE_REQUEST_BODY_BYTES).await?;
+                let body = self.read_file_upload(request, write, &[read]).await?;
                 let device = self.bot_device(request, ctx, path, write, &[read]).await?;
                 let bots = self.bot_registry()?;
                 if !bots.supports_avatars() {
@@ -1114,7 +1111,7 @@ impl Router {
             ("POST", ["attachments"]) => {
                 require_no_query(query)?;
                 ctx.route = RouteLabel::BotAttachment;
-                let (body, raw) = read_attachment_upload_body(request).await?;
+                let (body, raw) = self.read_attachment_upload(request, write, &[read, Capability::ChatWrite]).await?;
                 let device = self.bot_device(request, ctx, path, write, &[read, Capability::ChatWrite]).await?;
                 if raw {
                     require(&device, &[Capability::AttachmentsRaw])?;

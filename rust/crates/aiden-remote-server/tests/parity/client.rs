@@ -314,6 +314,14 @@ async fn read_response(reader: &mut Reader, head_only: bool) -> Response {
 pub async fn serve_router(
     router: Arc<aiden_remote_server::router::Router>,
 ) -> (aiden_remote_server::server::RunningServer, Client, tempfile::TempDir) {
+    serve_router_with(router, |_| {}).await
+}
+
+/// [`serve_router`] with changed listener options (shorter limits).
+pub async fn serve_router_with(
+    router: Arc<aiden_remote_server::router::Router>,
+    change: impl FnOnce(&mut aiden_remote_server::server::ListenerOptions),
+) -> (aiden_remote_server::server::RunningServer, Client, tempfile::TempDir) {
     let dir = tempfile::tempdir().unwrap();
     let hostnames = vec!["aiden-test".to_owned()];
     let now = aiden_core::Clock::now_ms(&aiden_core::SystemClock::new());
@@ -326,6 +334,7 @@ pub async fn serve_router(
     let mut options =
         aiden_remote_server::server::ListenerOptions::new(0, aiden_remote_tls::server_config(&identity).unwrap());
     options.bind = aiden_remote_server::server::BindMode::Loopback;
+    change(&mut options);
     let listener = aiden_remote_server::server::bind(&options).await.unwrap();
     let running = aiden_remote_server::server::serve(router, listener, &options).unwrap();
     let client = Client::new(&identity.ca_certificate, running.local_addr);

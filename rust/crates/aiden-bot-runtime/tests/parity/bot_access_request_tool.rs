@@ -110,8 +110,7 @@ use aiden_bot_runtime::bot_file_candidates::{BotFileCandidateInput, BotFileLocat
 use aiden_bot_runtime::bot_run_access::{
     BotRunAccessCurrentCall, BotRunAccessGrant, RunAccessIdentity, RunAccessOwner,
 };
-use aiden_bot_runtime::contracts::BOT_ACCESS_REQUEST_MEMO;
-use aiden_bot_runtime::contracts::{BotAccessChoice, BotAccessTarget};
+use aiden_bot_runtime::contracts::{BOT_ACCESS_REQUEST_MEMO, BotAccessChoice, BotAccessTarget};
 use aiden_bot_runtime::error::{BotError, BotResult, now_ms};
 use aiden_bot_runtime::tools::{BotToolCandidate, result_text};
 use aiden_bots::file_tool_router::{BotFileToolAccess, BotFileToolLocation, PinnedWorkspaceRootIdentity};
@@ -1537,6 +1536,7 @@ async fn real_harness_cannot_call_request_access_from_nested_codemode() {
         protected_roots: None,
         temporary_private_roots: None,
         on_write: None,
+        reads: aiden_tools::foreground::ReadScope::default(),
     })
     .unwrap();
     let read: Arc<dyn AgentTool> = Arc::new(SpecTool(specs[0].clone()));

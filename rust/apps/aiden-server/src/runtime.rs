@@ -340,6 +340,7 @@ impl ToolCatalog for WorkspaceTools {
             };
         };
         let mut options = aiden_tools::coding::CodingToolsOptions::new(self.env.clone(), self.clock.clone());
+        options.reads = aiden_tools::foreground::ReadScope::owned_by(format!("chat:{chat_id}"));
         // `runCommandLeftovers`: a command's leftovers become this chat's background jobs.
         if let Some(jobs) = &self.background_jobs {
             options.leftovers = Some(aiden_chat_orchestration::background_jobs::run_command_leftovers(

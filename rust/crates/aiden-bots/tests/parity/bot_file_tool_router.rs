@@ -81,6 +81,7 @@ fn make_fixture() -> Fixture {
         protected_roots: None,
         temporary_private_roots: None,
         on_write: None,
+        reads: aiden_tools::foreground::ReadScope::default(),
     })
     .unwrap();
     Fixture { _tmp: tmp, parent, home, documents, outside, tools }
@@ -133,6 +134,7 @@ fn late_locations_resolve_per_call_and_retain_read_identity_privacy_and_redactio
         protected_roots: Some(Arc::new(move || vec![BotFileToolProtectedRoot::Path(outside.clone())])),
         temporary_private_roots: None,
         on_write: None,
+        reads: aiden_tools::foreground::ReadScope::default(),
     })
     .unwrap();
     let read = by_name(&tools, "read_file");
@@ -227,6 +229,7 @@ fn a_full_mac_write_into_a_bots_session_or_memory_files_is_refused_however_the_p
         protected_roots: Some(Arc::new(move || vec![BotFileToolProtectedRoot::Path(bots_c.clone())])),
         temporary_private_roots: None,
         on_write: None,
+        reads: aiden_tools::foreground::ReadScope::default(),
     })
     .unwrap();
     let write = by_name(&tools, "write_file");
@@ -337,6 +340,7 @@ fn home_and_whole_mac_task_grants_refuse_private_reads_and_writes_including_alia
                 })),
                 temporary_private_roots: Some(Arc::new(move || bot_access_private_roots(&prof_c2, &cfg_c))),
                 on_write: None,
+                reads: aiden_tools::foreground::ReadScope::default(),
             })
             .unwrap();
 
@@ -438,6 +442,7 @@ fn process_wide_temporary_privacy_registration_protects_existing_routers_without
         protected_roots: None,
         temporary_private_roots: None,
         on_write: None,
+        reads: aiden_tools::foreground::ReadScope::default(),
     })
     .unwrap();
 
@@ -484,6 +489,7 @@ fn a_full_mac_bot_cannot_edit_aidens_settings_files_but_can_write_next_to_them()
         protected_roots: Some(Arc::new(move || vec![BotFileToolProtectedRoot::Path(s_c.clone())])),
         temporary_private_roots: None,
         on_write: None,
+        reads: aiden_tools::foreground::ReadScope::default(),
     })
     .unwrap();
 
@@ -521,6 +527,7 @@ fn a_full_mac_bot_cannot_write_hook_or_agent_settings_files_in_any_project_but_c
         protected_roots: Some(Arc::new(Vec::new)),
         temporary_private_roots: None,
         on_write: None,
+        reads: aiden_tools::foreground::ReadScope::default(),
     })
     .unwrap();
     let write = by_name(&tools, "write_file");
@@ -591,6 +598,7 @@ fn a_cli_bot_cannot_edit_the_clis_settings_credentials_bot_storage_or_the_portab
         protected_roots: Some(Arc::new(move || cli_bot_protected_roots(&ad, &cd))),
         temporary_private_roots: None,
         on_write: None,
+        reads: aiden_tools::foreground::ReadScope::default(),
     })
     .unwrap();
 
@@ -641,6 +649,7 @@ fn bot_file_tools_support_an_approved_root_as_the_only_default_when_home_is_off(
         protected_roots: None,
         temporary_private_roots: None,
         on_write: None,
+        reads: aiden_tools::foreground::ReadScope::default(),
     })
     .unwrap();
     let read = by_name(&tools, "read_file");
@@ -722,6 +731,7 @@ fn bot_file_router_rejects_a_root_replaced_after_authority_resolution_but_before
         protected_roots: None,
         temporary_private_roots: None,
         on_write: None,
+        reads: aiden_tools::foreground::ReadScope::default(),
     })
     .err()
     .unwrap();
@@ -774,6 +784,7 @@ fn bot_file_router_rejects_ambiguous_or_unsafe_main_owned_locations() {
         protected_roots: None,
         temporary_private_roots: None,
         on_write: None,
+        reads: aiden_tools::foreground::ReadScope::default(),
     })
     .err()
     .unwrap();
@@ -787,6 +798,7 @@ fn bot_file_router_rejects_ambiguous_or_unsafe_main_owned_locations() {
         protected_roots: None,
         temporary_private_roots: None,
         on_write: None,
+        reads: aiden_tools::foreground::ReadScope::default(),
     })
     .err()
     .unwrap();
@@ -800,6 +812,7 @@ fn bot_file_router_rejects_ambiguous_or_unsafe_main_owned_locations() {
         protected_roots: None,
         temporary_private_roots: None,
         on_write: None,
+        reads: aiden_tools::foreground::ReadScope::default(),
     })
     .err()
     .unwrap();
@@ -814,6 +827,7 @@ fn bot_file_router_rejects_ambiguous_or_unsafe_main_owned_locations() {
             protected_roots: None,
             temporary_private_roots: None,
             on_write: None,
+            reads: aiden_tools::foreground::ReadScope::default(),
         })
         .err()
         .unwrap();
@@ -828,6 +842,7 @@ fn bot_file_router_rejects_ambiguous_or_unsafe_main_owned_locations() {
         protected_roots: None,
         temporary_private_roots: None,
         on_write: None,
+        reads: aiden_tools::foreground::ReadScope::default(),
     })
     .err()
     .unwrap();
@@ -847,6 +862,7 @@ fn bot_file_router_rejects_ambiguous_or_unsafe_main_owned_locations() {
         protected_roots: None,
         temporary_private_roots: None,
         on_write: None,
+        reads: aiden_tools::foreground::ReadScope::default(),
     })
     .err()
     .unwrap();
@@ -881,6 +897,7 @@ fn multiple_late_aliases_preserve_the_single_late_location_and_reject_duplicate_
         protected_roots: None,
         temporary_private_roots: None,
         on_write: None,
+        reads: aiden_tools::foreground::ReadScope::default(),
     })
     .unwrap();
     let read = by_name(&tools, "read_file");
@@ -905,6 +922,7 @@ fn multiple_late_aliases_preserve_the_single_late_location_and_reject_duplicate_
         protected_roots: None,
         temporary_private_roots: None,
         on_write: None,
+        reads: aiden_tools::foreground::ReadScope::default(),
     })
     .err()
     .unwrap();
@@ -974,6 +992,7 @@ async fn the_production_fixed_location_policy_prevents_consent_forgery_through_d
         protected_roots: Some(Arc::new(move || desktop_bot_protected_roots(&protected, &config, &service))),
         temporary_private_roots: None,
         on_write: None,
+        reads: aiden_tools::foreground::ReadScope::default(),
     })
     .unwrap();
     let nested = create_pi_codemode_tool(Arc::new(NestedHost(
@@ -1019,6 +1038,7 @@ fn full_mac(parent: &Path, protected: Vec<BotFileToolProtectedRoot>) -> Vec<Tool
         protected_roots: Some(Arc::new(move || protected.clone())),
         temporary_private_roots: None,
         on_write: None,
+        reads: aiden_tools::foreground::ReadScope::default(),
     })
     .unwrap()
 }
@@ -1092,6 +1112,7 @@ fn published_tools_match_the_typescript_declarations() {
             protected_roots: None,
             temporary_private_roots: None,
             on_write: None,
+            reads: aiden_tools::foreground::ReadScope::default(),
         })
         .unwrap()
     };

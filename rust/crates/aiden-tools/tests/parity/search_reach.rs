@@ -35,13 +35,19 @@ fn parent(root: &Path, observer: WorkspaceObserver) -> Vec<ToolSpec> {
     let mut options = CodingToolsOptions::new(Vec::new(), Arc::new(SystemClock::new()));
     options.observer = observer;
     // Its own capacity: a search another test holds up must not refuse this one.
-    options.foreground_reads = Some(Arc::new(ForegroundReadOperations::default()));
+    options.reads.pool = Some(ForegroundReadOperations::default());
     options.search_slots = Some(Arc::new(SearchSlots::default()));
     build_coding_tools(root, options)
 }
 
 fn subagent(root: &Path) -> Vec<ToolSpec> {
-    build_subagent_coding_tools(root, READ_AND_GREP, SubagentCodingObserver::default()).unwrap()
+    build_subagent_coding_tools(
+        root,
+        READ_AND_GREP,
+        SubagentCodingObserver::default(),
+        aiden_tools::foreground::ReadScope::default(),
+    )
+    .unwrap()
 }
 
 fn both(root: &Path) -> [Vec<ToolSpec>; 2] {
@@ -206,7 +212,13 @@ fn a_grep_that_stops_early_keeps_its_matches_and_names_what_it_did_not_finish() 
         "[no matches in the part searched]\n… [scan stopped after 5 entries]\n… [not fully searched: zeta/; set path to search one]"
     );
     let observer = SubagentCodingObserver { max_search_entries: Some(5), ..Default::default() };
-    let tools = build_subagent_coding_tools(&root, &[SubagentToolName::Grep], observer).unwrap();
+    let tools = build_subagent_coding_tools(
+        &root,
+        &[SubagentToolName::Grep],
+        observer,
+        aiden_tools::foreground::ReadScope::default(),
+    )
+    .unwrap();
     assert_eq!(
         call(&tools, "grep", json!({"pattern": "aa$"})).unwrap(),
         "early/a.txt:1: aa\n… [truncated after 5 entries]\n… [not fully searched: zeta/; set path to search one]"
@@ -223,7 +235,13 @@ fn a_grep_names_a_partly_listed_folder_and_not_what_it_listed() {
     let grep = |max_search_entries: usize| {
         let max_search_entries = Some(max_search_entries);
         let observer = SubagentCodingObserver { max_search_entries, ..Default::default() };
-        let tools = build_subagent_coding_tools(&root, &[SubagentToolName::Grep], observer).unwrap();
+        let tools = build_subagent_coding_tools(
+            &root,
+            &[SubagentToolName::Grep],
+            observer,
+            aiden_tools::foreground::ReadScope::default(),
+        )
+        .unwrap();
         let ran = parent(&root, WorkspaceObserver { max_search_entries, ..Default::default() });
         [ran, tools].map(|tools| call(&tools, "grep", json!({"pattern": "absent"})).unwrap())
     };
@@ -423,7 +441,7 @@ fn a_read_cancelled_while_it_runs_never_returns_its_result() {
                 assert!(run.aborted(), "the operation sees the cancellation at once");
                 Ok(round)
             },
-            || -1,
+            || Ok(-1),
         );
         assert!(outcome.expect_err("cancelled").aborted, "round {round}");
         assert_eq!(signal.listener_count(), 0);

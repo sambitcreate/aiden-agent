@@ -13,6 +13,7 @@ use std::sync::Arc;
 use aiden_approvals::coordinator::AbortSignal;
 use aiden_json::{Value, json};
 
+use crate::foreground::{ForegroundRun, ReadScope};
 use crate::seam::{ReplayPolicy, ToolCall, ToolError, ToolResult, ToolSpec};
 
 /// `SHARE_IMAGE_TOOL_NAME`.
@@ -41,8 +42,23 @@ pub struct SharedImage {
     pub data: String,
 }
 
-/// Places the image at the call's row (`share(attachment, toolCallId)`).
-pub type ShareImageFn = Arc<dyn Fn(SharedImage, &str) + Send + Sync>;
+/// Places the image at the call's row (`share(attachment, toolCallId)`); an error fails the call.
+pub type ShareImageFn = Arc<dyn Fn(SharedImage, &str) -> Result<(), String> + Send + Sync>;
+
+/// Turns the asked path into the picture's path, or refuses it.
+pub type LocateImageFn = Arc<dyn Fn(&str) -> Result<PathBuf, ToolError> + Send + Sync>;
+/// Refuses a picture that is no longer where it was allowed.
+pub type RecheckImageFn = Arc<dyn Fn(&Path) -> Result<(), ToolError> + Send + Sync>;
+
+/// `scopeToWorkspace`: the caller's own rules for where an image may come from. Both checks touch
+/// the disk, so they run inside the limited read.
+#[derive(Clone)]
+pub struct ImageBoundary {
+    /// Turns the supplied path into the one to read, or refuses it.
+    pub locate: LocateImageFn,
+    /// Checks the path that was read once more, before the image goes anywhere.
+    pub recheck: RecheckImageFn,
+}
 
 /// What the host provides.
 #[derive(Clone)]
@@ -51,22 +67,20 @@ pub struct ShareImageOptions {
     pub workspace_root: PathBuf,
     /// Where the image goes.
     pub share: ShareImageFn,
+    /// Rules beyond "a complete PNG or JPEG"; `None` accepts any path.
+    pub boundary: Option<ImageBoundary>,
+    /// Whose reads these are.
+    pub reads: ReadScope,
 }
 
 impl ShareImageOptions {
     /// Options for one workspace and sink.
     pub fn new(workspace_root: impl Into<PathBuf>, share: ShareImageFn) -> Self {
-        Self { workspace_root: workspace_root.into(), share }
+        Self { workspace_root: workspace_root.into(), share, boundary: None, reads: ReadScope::default() }
     }
 }
 
-fn cancelled() -> ToolError {
-    ToolError { message: "Image sharing was cancelled.".to_owned(), aborted: true }
-}
-
-fn check_aborted(signal: Option<&AbortSignal>) -> Result<(), ToolError> {
-    if signal.is_some_and(AbortSignal::aborted) { Err(cancelled()) } else { Ok(()) }
-}
+const CANCELLED: &str = "Image sharing was cancelled.";
 
 /// `imageBytesMatchMime`: the leading signature for PNG or JPEG.
 fn image_bytes_match_mime(bytes: &[u8], mime_type: &str) -> bool {
@@ -117,8 +131,8 @@ struct VerifiedImage {
 }
 
 /// `readVerifiedImage`: one stable, complete image file, read through a non-following descriptor.
-fn read_verified_image(file_path: &Path, signal: Option<&AbortSignal>) -> Result<VerifiedImage, ToolError> {
-    check_aborted(signal)?;
+fn read_verified_image(file_path: &Path, run: &ForegroundRun) -> Result<VerifiedImage, ToolError> {
+    run.check(CANCELLED)?;
     let resolved_path =
         fs::canonicalize(file_path).map_err(|_| ToolError::new("Choose a PNG or JPEG image no larger than 8 MB."))?;
     let before = fs::symlink_metadata(&resolved_path)
@@ -137,7 +151,7 @@ fn read_verified_image(file_path: &Path, signal: Option<&AbortSignal>) -> Result
     }
     let mut bytes = Vec::new();
     file.read_to_end(&mut bytes).map_err(|_| ToolError::new("The image could not be read."))?;
-    check_aborted(signal)?;
+    run.check(CANCELLED)?;
     let after = fs::symlink_metadata(&resolved_path)
         .map_err(|_| ToolError::new("The image changed while Aiden was reading it."))?;
     if after.dev() != opened.dev()
@@ -170,11 +184,24 @@ fn execute(
     let Some(supplied) = supplied.filter(|path| !aiden_approvals::text::js_trim(path).is_empty()) else {
         return Err(ToolError::new("An image path is required."));
     };
-    check_aborted(signal)?;
-    let requested =
-        if Path::new(supplied).is_absolute() { PathBuf::from(supplied) } else { options.workspace_root.join(supplied) };
-    let image = read_verified_image(&requested, signal)?;
-    check_aborted(signal)?;
+    let image = {
+        let (options, supplied) = (options.clone(), supplied.to_owned());
+        options.reads.clone().read("image", signal, move |run| {
+            let requested = match &options.boundary {
+                Some(boundary) => (boundary.locate)(&supplied)?,
+                None => options.workspace_root.join(&supplied),
+            };
+            let image = read_verified_image(&requested, run)?;
+            if let Some(boundary) = &options.boundary {
+                (boundary.recheck)(&requested)?;
+            }
+            Ok(image)
+        })
+    };
+    if signal.is_some_and(AbortSignal::aborted) {
+        return Err(ToolError { message: CANCELLED.to_owned(), aborted: true });
+    }
+    let image = image?;
     let name = safe_display_name(&image.resolved_path, image.mime_type);
     let attachment = SharedImage {
         id: share_id(),
@@ -184,8 +211,9 @@ fn execute(
         size: image.bytes.len(),
         data: base64_encode(&image.bytes),
     };
-    (options.share)(attachment.clone(), &call.id);
-    Ok(ToolResult::text(aiden_json::to_string(&json!({"shared": true, "name": name, "size": attachment.size}))))
+    let size = attachment.size;
+    (options.share)(attachment, &call.id).map_err(ToolError::new)?;
+    Ok(ToolResult::text(aiden_json::to_string(&json!({"shared": true, "name": name, "size": size}))))
 }
 
 fn base64_encode(bytes: &[u8]) -> String {
