@@ -14,6 +14,7 @@ import sbtbiswas.AidenOnTheGo.intents.AidenIntentChatRecord
 import sbtbiswas.AidenOnTheGo.intents.AidenIntentInstallationRecord
 import sbtbiswas.AidenOnTheGo.intents.AidenIntentWorkspaceRecord
 import sbtbiswas.AidenOnTheGo.intents.AidenLauncherShortcutPlanner
+import sbtbiswas.AidenOnTheGo.intents.aidenAvailableDynamicShortcutSlots
 import sbtbiswas.AidenOnTheGo.intents.toLauncherShortcutSpecs
 import sbtbiswas.AidenOnTheGo.notifications.AidenDeepLink
 import sbtbiswas.AidenOnTheGo.notifications.AidenNavigationDestination
@@ -329,6 +330,63 @@ class AidenShortcutsAndDeepLinksTest {
             assertFalse(spec.longLabel.contains("Private"))
         }
         assertNotNull(AidenDeepLink.parse(specs[0].uri))
+    }
+
+    @Test
+    fun testPlannerUsesLocalizedFallbackLabels() {
+        val catalog = AidenIntentCatalogSnapshot(
+            installations = listOf(AidenIntentInstallationRecord("inst-1", "Mac")),
+            recentChats = listOf(
+                AidenIntentChatRecord("chat_1", "inst-1", "   ", updatedAtEpochMs = 20L)
+            ),
+            bots = listOf(
+                AidenIntentBotRecord("bot_1", "inst-1", "", lastActiveAtEpochMs = 10L)
+            )
+        )
+        val localized = AidenLauncherShortcutPlanner.plan(
+            catalog,
+            maxCount = 4,
+            chatFallbackLabel = "Gespräch",
+            botFallbackLabel = "Helfer"
+        )
+        val chat = localized.first { !it.isBot }
+        val bot = localized.first { it.isBot }
+        assertEquals("Gespräch", chat.shortLabel)
+        assertEquals("Gespräch", chat.longLabel)
+        assertEquals("Helfer", bot.shortLabel)
+        assertEquals("Helfer", bot.longLabel)
+
+        val redacted = AidenLauncherShortcutPlanner.plan(
+            catalog,
+            maxCount = 4,
+            redactSensitive = true,
+            chatFallbackLabel = "Chat FR",
+            botFallbackLabel = "Bot FR"
+        )
+        assertEquals("Chat FR", redacted.first { !it.isBot }.shortLabel)
+        assertEquals("Chat FR", redacted.first { !it.isBot }.longLabel)
+        assertEquals("Bot FR", redacted.first { it.isBot }.shortLabel)
+        assertEquals("Bot FR", redacted.first { it.isBot }.longLabel)
+
+        val blankFallback = AidenLauncherShortcutPlanner.plan(
+            catalog,
+            chatFallbackLabel = "   ",
+            botFallbackLabel = "\n"
+        )
+        assertEquals("Chat", blankFallback.first { !it.isBot }.shortLabel)
+        assertEquals("Bot", blankFallback.first { it.isBot }.shortLabel)
+    }
+
+    @Test
+    fun testDynamicShortcutSlotsReserveStaticManifestShortcuts() {
+        assertEquals(3, aidenAvailableDynamicShortcutSlots(platformLimit = 5, staticCount = 2))
+        assertEquals(0, aidenAvailableDynamicShortcutSlots(platformLimit = 4, staticCount = 4))
+        assertEquals(1, aidenAvailableDynamicShortcutSlots(platformLimit = 5, staticCount = 4))
+        assertEquals(0, aidenAvailableDynamicShortcutSlots(platformLimit = 4, staticCount = 5))
+        assertEquals(0, aidenAvailableDynamicShortcutSlots(platformLimit = 0, staticCount = 2))
+        assertEquals(4, aidenAvailableDynamicShortcutSlots(platformLimit = 10, staticCount = 2, requestedMax = 4))
+        assertEquals(2, aidenAvailableDynamicShortcutSlots(platformLimit = 5, staticCount = 2, requestedMax = 2))
+        assertEquals(0, aidenAvailableDynamicShortcutSlots(platformLimit = 5, staticCount = 2, requestedMax = -1))
     }
 
     @Test

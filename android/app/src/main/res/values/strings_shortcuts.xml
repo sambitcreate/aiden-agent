@@ -5,9 +5,9 @@
     <string name="shortcut_new_chat_long">Start a new chat in Aiden</string>
     <string name="shortcut_catch_up_short">Catch Up</string>
     <string name="shortcut_catch_up_long">Review what needs you</string>
-    <string name="shortcut_live_voice_short">Live Voice</string>
-    <string name="shortcut_live_voice_long">Start a Live Voice call</string>
-    <string name="shortcut_bots_short">Bots</string>
-    <string name="shortcut_bots_long">Open your Bots</string>
     <string name="shortcut_disabled_message">Unavailable right now</string>
+
+    <!-- Dynamic shortcut fallback labels when titles are redacted or unavailable -->
+    <string name="shortcut_fallback_chat">Chat</string>
+    <string name="shortcut_fallback_bot">Bot</string>
 </resources>

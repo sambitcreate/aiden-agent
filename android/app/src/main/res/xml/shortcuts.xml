@@ -2,7 +2,7 @@
 <shortcuts xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:tools="http://schemas.android.com/tools"
     tools:ignore="UnusedResources">
-    <!-- Referenced from AndroidManifest's android.app.shortcuts meta-data once Phase 4 glue wires it. -->
+    <!-- Static launcher shortcuts referenced by AndroidManifest's android.app.shortcuts meta-data. -->
     <shortcut
         android:enabled="true"
         android:icon="@mipmap/ic_launcher"
@@ -27,34 +27,6 @@
         <intent
             android:action="android.intent.action.VIEW"
             android:data="aiden-otg://catch-up"
-            android:targetClass="sbtbiswas.AidenOnTheGo.MainActivity"
-            android:targetPackage="sbtbiswas.AidenOnTheGo" />
-        <categories android:name="android.shortcut.conversation" />
-    </shortcut>
-    <shortcut
-        android:enabled="true"
-        android:icon="@mipmap/ic_launcher"
-        android:shortcutDisabledMessage="@string/shortcut_disabled_message"
-        android:shortcutId="live_voice"
-        android:shortcutLongLabel="@string/shortcut_live_voice_long"
-        android:shortcutShortLabel="@string/shortcut_live_voice_short">
-        <intent
-            android:action="android.intent.action.VIEW"
-            android:data="aiden-otg://live-voice"
-            android:targetClass="sbtbiswas.AidenOnTheGo.MainActivity"
-            android:targetPackage="sbtbiswas.AidenOnTheGo" />
-        <categories android:name="android.shortcut.conversation" />
-    </shortcut>
-    <shortcut
-        android:enabled="true"
-        android:icon="@mipmap/ic_launcher"
-        android:shortcutDisabledMessage="@string/shortcut_disabled_message"
-        android:shortcutId="bots"
-        android:shortcutLongLabel="@string/shortcut_bots_long"
-        android:shortcutShortLabel="@string/shortcut_bots_short">
-        <intent
-            android:action="android.intent.action.VIEW"
-            android:data="aiden-otg://bots"
             android:targetClass="sbtbiswas.AidenOnTheGo.MainActivity"
             android:targetPackage="sbtbiswas.AidenOnTheGo" />
         <categories android:name="android.shortcut.conversation" />

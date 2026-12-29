@@ -44,6 +44,10 @@ class AidenQuickActionsWidgetProvider : AppWidgetProvider() {
         bindAction(views, context, R.id.widget_quick_live_voice, REQUEST_LIVE_VOICE, AidenWidgetQuickAction.LIVE_VOICE)
         bindAction(views, context, R.id.widget_quick_inbox, REQUEST_INBOX, AidenWidgetQuickAction.INBOX)
         bindAction(views, context, R.id.widget_quick_bots, REQUEST_BOTS, AidenWidgetQuickAction.BOTS)
+        views.setOnClickPendingIntent(
+            R.id.widget_quick_badge,
+            aidenWidgetPendingIntent(context, REQUEST_BADGE_INBOX, AidenWidgetLinks.INBOX)
+        )
         return views
     }
 
@@ -63,5 +67,6 @@ class AidenQuickActionsWidgetProvider : AppWidgetProvider() {
         const val REQUEST_LIVE_VOICE = 0x4102
         const val REQUEST_INBOX = 0x4103
         const val REQUEST_BOTS = 0x4104
+        const val REQUEST_BADGE_INBOX = 0x4105
     }
 }

@@ -27,16 +27,19 @@ object AidenLauncherShortcutPlanner {
     const val DEFAULT_MAX_COUNT = 4
     const val MAX_SHORT_LABEL_LENGTH = 25
     const val MAX_LONG_LABEL_LENGTH = 50
-
-    private const val CHAT_LABEL = "Chat"
-    private const val BOT_LABEL = "Bot"
+    const val DEFAULT_CHAT_LABEL = "Chat"
+    const val DEFAULT_BOT_LABEL = "Bot"
 
     fun plan(
         catalog: AidenIntentCatalogSnapshot,
         maxCount: Int = DEFAULT_MAX_COUNT,
-        redactSensitive: Boolean = false
+        redactSensitive: Boolean = false,
+        chatFallbackLabel: String = DEFAULT_CHAT_LABEL,
+        botFallbackLabel: String = DEFAULT_BOT_LABEL
     ): List<AidenLauncherShortcutSpec> {
         if (maxCount <= 0) return emptyList()
+        val chatFallback = normalizeLabel(chatFallbackLabel).ifEmpty { DEFAULT_CHAT_LABEL }
+        val botFallback = normalizeLabel(botFallbackLabel).ifEmpty { DEFAULT_BOT_LABEL }
         val installationIds = catalog.installations
             .filter { AidenDeepLink.isSafeId(it.id) }
             .mapTo(HashSet()) { it.id }
@@ -107,21 +110,12 @@ object AidenLauncherShortcutPlanner {
             .distinctBy { it.kind to (it.instanceId to it.objectId) }
             .take(maxCount)
             .mapIndexed { rank, candidate ->
-                val fallback = if (candidate.kind == ShortcutKind.BOT) BOT_LABEL else CHAT_LABEL
-                val shortLabel = if (redactSensitive) {
-                    fallback
-                } else {
-                    truncateLabel(candidate.label, MAX_SHORT_LABEL_LENGTH, fallback)
-                }
-                val longLabel = if (redactSensitive) {
-                    fallback
-                } else {
-                    truncateLabel(candidate.label, MAX_LONG_LABEL_LENGTH, fallback)
-                }
+                val fallback = if (candidate.kind == ShortcutKind.BOT) botFallback else chatFallback
+                val labelSource = if (redactSensitive) "" else candidate.label
                 AidenLauncherShortcutSpec(
                     id = shortcutId(candidate.kind, candidate.instanceId, candidate.objectId),
-                    shortLabel = shortLabel,
-                    longLabel = longLabel,
+                    shortLabel = truncateLabel(labelSource, MAX_SHORT_LABEL_LENGTH, fallback),
+                    longLabel = truncateLabel(labelSource, MAX_LONG_LABEL_LENGTH, fallback),
                     uri = candidate.uri,
                     rank = rank,
                     isBot = candidate.kind == ShortcutKind.BOT
@@ -180,6 +174,22 @@ object AidenLauncherShortcutPlanner {
     )
 }
 
+/** Maximum number of dynamic shortcuts the app asks the launcher for. */
+const val MAX_DYNAMIC_SHORTCUTS = AidenLauncherShortcutPlanner.DEFAULT_MAX_COUNT
+
+/**
+ * Computes how many dynamic shortcut slots remain when static manifest shortcuts share the
+ * launcher's combined per-activity shortcut cap. Never negative and never above [requestedMax].
+ */
+fun aidenAvailableDynamicShortcutSlots(
+    platformLimit: Int,
+    staticCount: Int,
+    requestedMax: Int = MAX_DYNAMIC_SHORTCUTS
+): Int {
+    val remaining = platformLimit.coerceAtLeast(0) - staticCount.coerceAtLeast(0)
+    return remaining.coerceIn(0, requestedMax.coerceAtLeast(0))
+}
+
 /**
  * Publishes dynamic launcher shortcuts through [ShortcutManagerCompat]. Every failure mode of the
  * platform launcher (rate limit, locked user, shortcut cap) is non-fatal and never leaks a title.
@@ -225,7 +235,16 @@ object AidenLauncherShortcuts {
         catalog: AidenIntentCatalogSnapshot,
         redactSensitive: Boolean = false
     ) {
-        publish(context, AidenLauncherShortcutPlanner.plan(catalog, redactSensitive = redactSensitive))
+        val appContext = context.applicationContext ?: context
+        publish(
+            appContext,
+            AidenLauncherShortcutPlanner.plan(
+                catalog,
+                redactSensitive = redactSensitive,
+                chatFallbackLabel = appContext.getString(R.string.shortcut_fallback_chat),
+                botFallbackLabel = appContext.getString(R.string.shortcut_fallback_bot)
+            )
+        )
     }
 
     fun clear(context: Context) {
@@ -243,10 +262,14 @@ object AidenLauncherShortcuts {
         } catch (_: RuntimeException) {
             0
         }
-        return if (platformLimit in 1 until AidenLauncherShortcutPlanner.DEFAULT_MAX_COUNT) {
-            platformLimit
-        } else {
-            AidenLauncherShortcutPlanner.DEFAULT_MAX_COUNT
+        val staticCount = try {
+            ShortcutManagerCompat.getShortcuts(
+                context,
+                ShortcutManagerCompat.FLAG_MATCH_MANIFEST
+            ).size
+        } catch (_: RuntimeException) {
+            0
         }
+        return aidenAvailableDynamicShortcutSlots(platformLimit, staticCount)
     }
 }
