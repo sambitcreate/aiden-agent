@@ -18,6 +18,7 @@ use aiden_pi_ai::catalog::{
 use aiden_pi_ai::catalog_generated::provider_data;
 use aiden_pi_ai::{Context, Message, MessageContent, SimpleStreamOptions, SystemMessage, Tool, UserMessage};
 use aiden_providers::pi_metadata::pi_model_metadata_for;
+use aiden_providers::provider_list::builtin_provider_records;
 
 /// `normalizeContext({ messages: [createInitialSystemMessage(prompt, [fixture_read]), user] })`.
 fn context(prompt: &str) -> Context {
@@ -186,4 +187,50 @@ fn unknown_local_openai_compatible_endpoints_omit_strict_tool_mode_by_default() 
     let tools = payload.get("tools").and_then(Value::as_array).unwrap_or(&Vec::new()).clone();
     assert_eq!(tools.len(), 1);
     assert_eq!(tools[0].get("function").and_then(|f| f.get("strict")), None);
+}
+
+/// A key every protocol accepts: Codex reads the account from it.
+const ACCOUNT_KEY: &str =
+    "e30.eyJodHRwczovL2FwaS5vcGVuYWkuY29tL2F1dGgiOnsiY2hhdGdwdF9hY2NvdW50X2lkIjoiYWNjb3VudCJ9fQ.signature";
+
+/// Why nothing can answer for `model`, found by building a request for it.
+fn cannot_answer(model: &aiden_pi_ai::Model) -> Option<String> {
+    let options = SimpleStreamOptions { api_key: Some(ACCOUNT_KEY.to_owned()), ..SimpleStreamOptions::default() };
+    match aiden_pi_ai::transport::prepare(model, &context("Prompt"), &options, 0.0) {
+        Err(refused) => Some(refused),
+        Ok((request, _)) if !request.url.starts_with("https://") || request.url.contains('{') => {
+            Some(format!("no address: {}", request.url))
+        }
+        Ok(_) => None,
+    }
+}
+
+/// Rust-only: nobody is offered a model that this app cannot send to, whatever the bundled lists
+/// name, and a provider that has none left is not offered at all.
+#[test]
+fn every_offered_model_of_the_bundled_lists_has_a_transport() {
+    let offered = builtin_provider_records(&|_| true);
+    let mut unreachable = std::collections::BTreeMap::<String, (usize, String)>::new();
+    for record in &offered {
+        let bundled = pinned_models(&record.id);
+        for id in &record.models {
+            let model = bundled.iter().find(|model| model.id == *id).expect("a bundled model");
+            if let Some(reason) = cannot_answer(model) {
+                unreachable.entry(record.id.clone()).or_insert((0, reason)).0 += 1;
+            }
+        }
+    }
+    assert!(unreachable.is_empty(), "offered without a transport: {unreachable:#?}");
+    assert!(pinned_models("openai-codex").iter().all(|model| cannot_answer(model).is_none()));
+
+    // Nothing that works is hidden, and only Concentrate reads its models from the account.
+    for id in builtin_provider_ids().into_iter().filter(|id| *id != "openai-codex") {
+        let working = pinned_models(id).into_iter().filter(|model| cannot_answer(model).is_none());
+        let working: Vec<String> = working.map(|model| model.id).collect();
+        let record = offered.iter().find(|record| record.id == id);
+        assert_eq!(record.map_or(&[][..], |record| &record.models), working, "{id}");
+        assert_eq!(record.is_some(), !working.is_empty(), "{id}");
+    }
+    let empty: Vec<&str> = offered.iter().filter(|one| one.models.is_empty()).map(|one| one.id.as_str()).collect();
+    assert_eq!(empty, ["concentrate"]);
 }

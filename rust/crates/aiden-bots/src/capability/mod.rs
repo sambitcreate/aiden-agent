@@ -3,6 +3,7 @@
 pub mod abort;
 pub mod authority;
 pub mod authority_item;
+mod binding_drift;
 pub mod bindings;
 pub mod catalog_core;
 pub mod catalog_main;

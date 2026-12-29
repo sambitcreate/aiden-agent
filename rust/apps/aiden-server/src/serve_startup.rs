@@ -3541,9 +3541,7 @@ pub(crate) fn build_cli_remote_schedule_port(
                 }
                 let rt = CliModelRuntime::open_with_env(&self.agent_dir, self.env.clone())?;
                 if rt.get_model(&pid, &mid).is_none() {
-                    return Err(crate::daemon_turns::unavailable(&pid, || {
-                        format!("Model {pid}/{mid} is unavailable.")
-                    }));
+                    return Err(rt.unavailable(&pid, &mid, || format!("Model {pid}/{mid} is unavailable.")));
                 }
                 Ok(ResolvedRemoteModel { provider_id: pid, model_id: mid })
             })
