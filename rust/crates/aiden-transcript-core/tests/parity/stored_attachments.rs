@@ -72,3 +72,14 @@ fn reusing_stored_images_loads_their_bytes_and_leaves_out_any_that_can_no_longer
         ]
     );
 }
+
+/// rust-only: a PDF from the Electron app stays with its message; the composer cannot take it yet.
+#[test]
+fn reusing_attachments_leaves_out_a_pdf() {
+    let pdf = attachment(
+        json!({ "id": "pdf", "name": "report.pdf", "mimeType": "application/pdf", "kind": "document", "size": 9, "sha256": sha() }),
+    );
+    let photo = stored("photo", json!({ "data": PNG }));
+    let ready = attachments_with_bytes("chat-1", &[pdf, photo], |_, _| Err("not read"));
+    assert_eq!(ready.iter().map(|a| a.id.as_str()).collect::<Vec<_>>(), ["photo"]);
+}

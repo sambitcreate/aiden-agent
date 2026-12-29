@@ -44,3 +44,17 @@ mod workflow_script_ast;
 mod workflow_script_orchestrator;
 mod workflow_script_sandbox;
 mod workflow_supervisor_support;
+
+/// The record of a worktree no test reads.
+fn fake_managed_worktree() -> aiden_subagent_tools::file_mutation::workspace_write::ManagedWorktreeInfo {
+    aiden_subagent_tools::file_mutation::workspace_write::ManagedWorktreeInfo {
+        repository_path: "/tmp/repository".to_owned(),
+        worktree_path: "/tmp/worktree".to_owned(),
+        branch: "aiden/subagent-new".to_owned(),
+        worktree_git_dir: None,
+        ownership_token: None,
+        worktree_device: None,
+        worktree_inode: None,
+        created_from_head: "0".repeat(40),
+    }
+}

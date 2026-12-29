@@ -9,6 +9,7 @@
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::let_underscore_must_use)]
 
+use aiden_bot_runtime::harness_host::bot_directory_name;
 use aiden_bots::capability::state_checkpoint::BOT_CAPABILITY_STATE_HEAD_FILE;
 use aiden_e2e::{AppHarness, E2E_ASSISTANT_RESPONSE, E2E_PROFILE_NAME, Options, ToolScenario};
 
@@ -203,4 +204,55 @@ fn a_bot_without_saved_access_leaves_the_others_working_after_a_relaunch() {
         pane.draft,
         completions(&app),
     );
+}
+
+/// rust-only: a Bot last used in an Electron app with Pi 1.10 (`pi.live` 4, open `pi.tool` tasks 5) opens with
+/// its chat, gives up the turn that was cut off, and answers
+#[test]
+fn a_bot_last_used_with_pi_1_10_opens_with_its_chat_and_answers() {
+    let mut app = AppHarness::launch(Options::default());
+    app.finish_lm_studio_onboarding();
+    app.click_role("button", "Bots");
+    app.wait_until("Bots navigation", |a| a.role("navigation", "Bots").is_some());
+    let bot = create_bot_through_dialog(&mut app, "Errand Planner");
+    let folder = app.state().services.bots.runtime.profile_dir.join("bots").join(bot_directory_name(&bot).unwrap());
+
+    let mut app = app.relaunch_with(|_| {
+        for name in ["session.sqlite-wal", "session.sqlite-shm"] {
+            drop(std::fs::remove_file(folder.join(name)));
+        }
+        std::fs::remove_file(folder.join("session.sqlite")).expect("the Bot's conversation");
+        let session = rusqlite::Connection::open(folder.join("session.sqlite")).unwrap();
+        session
+            .execute_batch(include_str!(
+                "../../../../crates/aiden-bot-runtime/tests/fixtures/electron-session-pi110-long.sql"
+            ))
+            .unwrap();
+    });
+    if app.role("navigation", "Bots").is_none() {
+        app.click_role("button", "Bots");
+    }
+    app.wait_until("Bots navigation after relaunch", |a| a.role("navigation", "Bots").is_some());
+    app.click_starting("button", "Errand Planner");
+    app.wait_until("the chat Electron saved", |a| {
+        // Its first message is above what the pane shows.
+        ["hi there", "still here", "after the summary", "fourth"].iter().all(|said| a.has_text(said))
+    });
+    assert!(app.state().bots_ui.chat_pane.error.is_none(), "{:?}", app.state().bots_ui.chat_pane.error);
+
+    // What the desktop records about a turn's model and cost is not part of this conversation, so its turn
+    // can't go on: the reason main gives (bot-session-service.ts:853).
+    app.click_button("Resume");
+    app.wait_until("why it can't go on", |a| a.has_text_containing("has no saved execution authority"));
+    app.click_button("Dismiss");
+    app.wait_until("the turn to be given up", |a| a.button("Resume").is_none());
+    let before = completions(&app);
+    app.fill("bcp-composer", "Still there?");
+    app.click_button("Send message");
+    app.wait_until("the answer", |a| {
+        completions(a) > before && a.has_text(E2E_ASSISTANT_RESPONSE) && !a.state().bots_ui.chat_pane.is_running()
+    });
+    let asked = app.provider.requests().into_iter().rfind(|request| request.url == "/v1/chat/completions").unwrap();
+    let asked = format!("{:?}", asked.body);
+    assert!(asked.contains("They said hello.") && asked.contains("after the summary"), "{asked}");
 }

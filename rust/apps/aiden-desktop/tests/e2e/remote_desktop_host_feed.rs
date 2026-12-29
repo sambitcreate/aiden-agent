@@ -19,6 +19,8 @@ use aiden_e2e::{AppHarness, Options, ScriptedCall, ToolScenario};
 use aiden_feature_settings::remote_access::{RemoteBeginPairingResult, RemotePairingTransport};
 use aiden_json::{Object, Value, json};
 
+use crate::managed_worktree::setup_hooks::{hook_log, logging, runs, save_setup_hook};
+
 const API: &str = "/api/aiden/v1";
 
 fn request(url: &str, method: &str, headers: &[(String, String)], body: Option<&str>) -> (u16, String) {
@@ -258,6 +260,8 @@ fn a_phone_moves_its_empty_chat_into_a_new_worktree_of_the_desktop_workspace() {
     let repository = app.workspace_dir().to_path_buf();
     git(&repository, &["init", "-q", "-b", "main"]);
     git(&repository, &["commit", "-q", "--allow-empty", "-m", "Initial commit"]);
+    let log = hook_log(&app);
+    save_setup_hook(&app, &logging(&log, "true"), false);
 
     let (status, server) = get(port, "/server", &credential);
     assert_eq!(status, 200, "server: {server:?}");
@@ -302,6 +306,9 @@ fn a_phone_moves_its_empty_chat_into_a_new_worktree_of_the_desktop_workspace() {
     assert_eq!(status, 200, "new worktree: {moved:?}");
     let branch = text(&moved, "branch").to_owned();
     assert!(branch.starts_with("aiden/"), "a branch named from the message: {branch}");
+    let told = runs(&log);
+    assert_eq!(told.len(), 1, "the person's hooks set it up before the phone hears of it: {told:?}");
+    assert_eq!(told[0]["branch"], branch.as_str());
     let moved_workspace = moved.get("chat").map(|chat| text(chat, "workspaceId").to_owned()).unwrap_or_default();
     assert!(!moved_workspace.is_empty() && moved_workspace != workspace_id, "the chat moved: {moved:?}");
     let (status, after) = get(port, "/workspaces", &credential);

@@ -107,6 +107,21 @@ fn a_worktree_card_makes_and_removes_its_checkout_while_the_window_runs() {
     s.reload_workspaces();
     let id = project.get("id").and_then(Value::as_str).unwrap();
 
+    let log = temp.path().join("worktree-setup.log");
+    let runtime = tokio::runtime::Builder::new_multi_thread().worker_threads(1).enable_all().build().unwrap();
+    s.services.worktree_setup.attach(runtime.handle().clone());
+    let saved = runtime.block_on(s.hooks.save_hook(aiden_hooks::HookProposalInput {
+        scope: aiden_hooks::HookScope::Global,
+        event: "WorktreeSetup".to_owned(),
+        matcher: None,
+        handler: Some(serde_json::json!({ "type": "command", "command": format!("cat >> '{}'", log.display()) })),
+        name: None,
+        existing_id: None,
+        delete: false,
+        origin: aiden_hooks::HookOrigin::Owner,
+    }));
+    assert!(saved.is_ok());
+
     let ask = json!({ "action": "propose_worktree_create", "workspaceId": id, "branch": "try-it", "name": "Try it" });
     let (_, card) = chat_with(&mut s, "aiden_manage_workspaces", ask);
     let (made, error) = approve(&mut s, &card);
@@ -120,6 +135,8 @@ fn a_worktree_card_makes_and_removes_its_checkout_while_the_window_runs() {
     let text = |name: &str| saved.get(name).and_then(Value::as_str).unwrap().to_owned();
     let checkout = std::path::PathBuf::from(text("folderPath"));
     assert!(checkout.join("README.md").is_file());
+    let told = std::fs::read_to_string(&log).expect("the person's hook set it up before the card was answered");
+    assert_eq!(told.matches("\"WorktreeSetup\"").count(), 1, "{told}");
 
     let ask = json!({ "action": "propose_worktree_remove", "workspaceId": text("id") });
     let (_, card) = chat_with(&mut s, "aiden_manage_workspaces", ask);

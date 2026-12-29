@@ -242,6 +242,16 @@ pub fn stored_max_images(provider: &Provider, model_id: &str) -> Option<f64> {
     parse_custom_model_options(Some(overrides)).ok()??.max_images
 }
 
+/// `modelMetadata[model].overrides.toolCall === false`: the person turned Tool calling off for the model.
+pub fn stored_tool_calling_off(provider: &Provider, model_id: &str) -> bool {
+    provider
+        .metadata(model_id)
+        .and_then(|metadata| metadata.overrides.as_ref())
+        .and_then(|overrides| overrides.get("toolCall"))
+        .and_then(Value::as_bool)
+        == Some(false)
+}
+
 /// `assertCustomModelImageLimit`: enforced in the shared generation path, including
 /// native-client requests. `fallback_max_images` applies when the options set no limit.
 pub fn assert_custom_model_image_limit(
