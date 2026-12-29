@@ -25,6 +25,7 @@ mod credential;
 pub mod credential_names;
 pub mod credential_text;
 pub mod deep_link;
+pub mod edit_hunks;
 pub mod follow_through;
 pub mod gemini_usage_scope;
 pub mod generation_thinking;

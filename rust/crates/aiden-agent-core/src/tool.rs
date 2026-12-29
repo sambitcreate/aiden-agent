@@ -188,6 +188,9 @@ impl AgentTool for SpecTool {
     fn codemode(&self) -> Option<bool> {
         if self.0.codemode { Some(true) } else { None }
     }
+    fn prepare_arguments(&self, arguments: &Object) -> Option<Object> {
+        self.0.prepare_arguments.and_then(|prepare| prepare(arguments))
+    }
     fn mcp_identity(&self) -> Option<(String, String)> {
         self.0.mcp.as_ref().map(|m| (m.server_id.clone(), m.tool_name.clone()))
     }

@@ -2,7 +2,7 @@
 // golden says which script and which TS commit produced it.
 
 import { execFileSync } from "node:child_process";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join, relative } from "node:path";
 import { repoRoot } from "./preflight.mjs";
 
@@ -29,6 +29,22 @@ export function writeFixture(shard, name, scriptPath, body) {
       note: "Generated; do not edit. Regenerate with `cargo xtask parity fixtures " + shard + "`.",
     },
     ...body,
+  };
+  writeFileSync(path, `${JSON.stringify(document, null, 2)}\n`);
+  return relative(repoRoot, path);
+}
+
+/**
+ * Replaces part of a fixture another script writes: `update(body)` changes the parsed document, and
+ * its header says which part came from this script and commit.
+ */
+export function updateFixture(shard, name, scriptPath, part, update) {
+  const path = join(repoRoot, "rust", "parity", "fixtures", shard, name);
+  const document = JSON.parse(readFileSync(path, "utf8"));
+  update(document);
+  document.generated.parts = {
+    ...document.generated.parts,
+    [part]: { by: relative(repoRoot, scriptPath), tsCommit: tsCommit(), node: process.version },
   };
   writeFileSync(path, `${JSON.stringify(document, null, 2)}\n`);
   return relative(repoRoot, path);

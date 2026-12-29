@@ -42,6 +42,7 @@ use aiden_generation_core::timeline::GenerationTimelineProjector;
 use aiden_json::{JsString, Object, Value};
 use aiden_pi_ai::{AssistantMessage, AssistantMessageEvent, MessageContent, Model, SystemMessage};
 use aiden_protocol::GenerationCancellationOrigin;
+use aiden_shared::tool_approval_preview::tool_approval_preview;
 use aiden_shared::tool_approval_scope::ToolApprovalScope;
 use async_trait::async_trait;
 use tokio::sync::{mpsc, oneshot};
@@ -2973,7 +2974,13 @@ impl ServiceHooks {
                 tool_name: call.tool_call.name.clone(),
                 summary: JsString::from(ask.summary.as_str()),
                 details: ask.details.clone(),
-                preview: None,
+                // The exact command or change, for a plain card only (`llm-client.ts:9964-9971`).
+                preview: ask
+                    .details
+                    .is_none()
+                    .then(|| tool_approval_preview(&call.tool_call.name, &Value::Object(call.args.clone())))
+                    .flatten()
+                    .map(|preview| preview.to_value()),
                 // `llm-client.ts` reads the command in plain words at request time, with the
                 // chat's workspace folder and the home directory as context, and only when the
                 // prompt carries no structured details (`approvalDetails ? undefined : ...`).

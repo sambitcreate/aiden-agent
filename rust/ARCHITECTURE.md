@@ -295,6 +295,7 @@ reads files only and imports no npm package, so it needs no `npm ci`).
 | `aiden_shared::attachment_contract` | `renderer/shared/attachment-contract.ts` (limits, slots, inline bytes, text body) |
 | `aiden_shared::assistant_turn_stats` | `renderer/shared/assistant-turn-stats.ts` (parse, formatting, footer items) |
 | `aiden_shared::tool_approval_preview` | `renderer/shared/tool-approval-preview.ts` |
+| `aiden_shared::edit_hunks` | `normalizeEditHunks` of `main/services/coding-tool-edit.ts`, shared by the tool and its approval card |
 | `aiden_shared::tool_approval_scope` | `renderer/shared/tool-approval-scope.ts` |
 | `aiden_shared::provider_failure` | `renderer/shared/provider-failure.ts` and the classification and copy of `main/services/provider-failure.ts` (`parseProviderFailureV1`, `providerFailureFromLegacyPiMessage`, diagnostics) |
 | `aiden_shared::generation_thinking` | `renderer/shared/generation-thinking.ts` |

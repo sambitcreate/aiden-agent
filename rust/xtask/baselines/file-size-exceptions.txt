@@ -248,8 +248,8 @@ rust/crates/aiden-subagents/tests/parity/subagent_inference_process_core.rs 1534
 rust/crates/aiden-subagents/tests/parity/subagent_run_store_core.rs 2480
 rust/crates/aiden-subagents/tests/parity/subagent_supervisor.rs 5558
 rust/crates/aiden-terminal/src/vt.rs 1975
-rust/crates/aiden-tools/src/coding.rs 2186
-rust/crates/aiden-tools/tests/parity/coding_tools.rs 2628
+rust/crates/aiden-tools/src/coding.rs 2070
+rust/crates/aiden-tools/tests/parity/coding_tools.rs 2512
 rust/crates/aiden-tts/src/service.rs 1572
 rust/crates/aiden-tts/tests/parity/tts_service.rs 1608
 rust/crates/aiden-web/src/search/adapters.rs 1724
