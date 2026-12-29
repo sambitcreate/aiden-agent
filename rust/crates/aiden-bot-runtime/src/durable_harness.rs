@@ -20,6 +20,7 @@ use crate::harness_host::BOT_PARTIAL_ANSWER_DOC_KEY;
 use crate::pi_session::{CallPlace, Outcome, ResumePoint, ToolOutcome};
 
 mod answers;
+mod compacting;
 mod identity;
 mod sqlite_memory;
 mod storage;
@@ -746,6 +747,26 @@ pub trait DurableModelProvider: Send + Sync {
         let _ = partial;
         self.generate(request, signal)
     }
+
+    /// Before each request is put together: shorten a conversation that leaves no room for an answer.
+    fn make_room(
+        &self,
+        _conversation: DurableConversation,
+        _signal: BotSignal,
+    ) -> Pin<Box<dyn Future<Output = Result<(), String>> + Send>> {
+        Box::pin(async { Ok(()) })
+    }
+
+    /// The model failed with `refused`. `true` when that was the conversation's length and it is
+    /// shorter now, so the request is put together again; `false` ends the turn with the failure.
+    fn recover_overflow(
+        &self,
+        _conversation: DurableConversation,
+        _refused: AssistantMessage,
+        _signal: BotSignal,
+    ) -> Pin<Box<dyn Future<Output = Result<bool, String>> + Send>> {
+        Box::pin(async { Ok(false) })
+    }
 }
 
 /// Receives the whole assistant message so far, each time a streaming answer grows.
@@ -777,6 +798,8 @@ pub(crate) struct LiveState {
     pub generation: Option<Value>,
     /// When the streamed message was last saved.
     pub saved_at: i64,
+    /// The turn waits while its conversation is shortened.
+    pub tidying: bool,
 }
 
 impl LiveState {
@@ -807,6 +830,9 @@ impl LiveState {
         });
         if let Some(message) = &self.generation {
             doc["generation"] = json!({ "message": message });
+        }
+        if self.tidying {
+            doc["compactions"] = json!([{ "blocking": true }]);
         }
         doc
     }
@@ -1233,82 +1259,9 @@ impl DurableConversation {
         Ok(out)
     }
 
-    /// Start a durable compaction task on this conversation (`root.compact()`).
-    /// Returns the durable task id. If the harness closes mid-compaction, the task stays `"pending"`
-    /// so reopening leaves scheduling paused without resuming compaction.
-    pub fn compact(&self) -> Result<u64, DurableError> {
-        if self.inner.closed.load(Ordering::SeqCst) {
-            return Err(DurableError::Closed);
-        }
-        let task = self.inner.storage.insert_compaction_task(&self.inner.id)?;
-        let conv = self.clone();
-        let task_id = task.id;
-        tokio::spawn(async move {
-            let _ = conv.inner.storage.update_compaction_task_status(task_id, "running");
-            let signal = BotSignal::new();
-            let entries = conv.inner.storage.active_context(&conv.inner.id, None).unwrap_or_default();
-            let messages: Vec<Value> = entries.iter().flat_map(|e| e.model.clone()).collect();
-            let agent = lock(&conv.inner.agent).clone();
-            let request = DurableModelRequest {
-                conversation_id: conv.inner.id.clone(),
-                model: agent.model,
-                system_prompt: Some("Summarize the conversation concisely.".to_owned()),
-                messages,
-                tool_names: Vec::new(),
-            };
-            let mut changes = conv.inner.notifier.subscribe();
-            let result = tokio::select! {
-                biased;
-                _ = async {
-                    loop {
-                        if conv.inner.closed.load(Ordering::SeqCst) {
-                            signal.abort(HARNESS_CLOSING);
-                            break;
-                        }
-                        if changes.recv().await.is_err() {
-                            break;
-                        }
-                    }
-                } => None,
-                res = conv.inner.models.generate(request, signal.clone()) => Some(res),
-            };
-            if conv.inner.closed.load(Ordering::SeqCst) {
-                let _ = conv.inner.storage.update_compaction_task_status(task_id, "pending");
-                return;
-            }
-            if let Some(Ok(_summary)) = result {
-                let _ = conv.inner.storage.update_compaction_task_status(task_id, "terminal");
-            } else {
-                let _ = conv.inner.storage.update_compaction_task_status(task_id, "pending");
-            }
-        });
-        Ok(task.id)
-    }
-
     /// Reset the conversation with a summary head marker.
     pub fn reset(&self, summary: &str) -> Result<EntryRecord, DurableError> {
         let rec = self.inner.storage.append_reset(&self.inner.id, summary)?;
-        let _ = self.inner.notifier.send(());
-        Ok(rec)
-    }
-
-    /// Append a `pi.compaction` head marker whose `head` points to `first_kept` (or itself).
-    pub fn append_compaction(
-        &self,
-        first_kept: Option<u64>,
-        data: Option<Value>,
-        summary: &str,
-    ) -> Result<EntryRecord, DurableError> {
-        let model = vec![json!({
-            "role": "assistant",
-            "stopReason": "stop",
-            "content": [{ "type": "text", "text": summary }],
-            "timestamp": now_ms(),
-        })];
-        let rec = match first_kept {
-            Some(_) => self.inner.storage.append_entry(&self.inner.id, "pi.compaction", first_kept, data, model)?,
-            None => self.inner.storage.append_self_head(&self.inner.id, "pi.compaction", data, model)?,
-        };
         let _ = self.inner.notifier.send(());
         Ok(rec)
     }
@@ -1760,6 +1713,11 @@ impl DurableConversation {
                 return Ok(stopped());
             }
             self.place_steers()?;
+            match self.make_room(signal).await {
+                Some(Ok(())) => {}
+                None => return Ok(stopped()),
+                Some(Err(error)) => return self.fail_turn(error),
+            }
             let mut entries = self.inner.storage.active_context(&self.inner.id, None)?;
             let registered_sections = self.inner.registry.sections();
             let section_order: Vec<String> = registered_sections.iter().map(|s| s.key.clone()).collect();
@@ -1837,16 +1795,17 @@ impl DurableConversation {
                     return Ok(end);
                 }
                 Some(Ok(message)) => message,
-                Some(Err(error)) => {
-                    let message = json!({
-                        "role": "assistant", "stopReason": "error", "errorMessage": error,
-                        "content": [], "timestamp": now_ms(),
-                    });
-                    self.append_assistant(message, &[], false)?;
-                    return Ok(TurnEnd::unanswered("model_error", Some(error)));
-                }
+                Some(Err(error)) => return self.fail_turn(error),
             };
             let failed = matches!(assistant.stop_reason, StopReason::Error | StopReason::Aborted);
+            if failed {
+                match self.recover_overflow(&assistant, signal).await? {
+                    Some(Ok(true)) => continue,
+                    Some(Ok(false)) => {}
+                    None => return Ok(stopped()),
+                    Some(Err(error)) => return Ok(TurnEnd::unanswered("model_error", Some(error))),
+                }
+            }
             let message = assistant_to_model_json(&assistant)?;
             let asked: Vec<(String, String)> = if assistant.stop_reason == StopReason::ToolUse {
                 tool_calls_of(0, &message).into_iter().map(|pending| (pending.call.id, pending.call.name)).collect()

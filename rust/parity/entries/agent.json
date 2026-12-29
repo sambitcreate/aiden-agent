@@ -270,6 +270,7 @@
     "status": "ported",
     "rust": [
       "rust/crates/aiden-compaction/tests/parity/pi_compaction_core.rs",
+      "rust/crates/aiden-compaction/tests/parity/pi_compaction_core/unusable_summaries.rs",
       "rust/crates/aiden-compaction/tests/parity/pi_compaction_core_journal.rs",
       "rust/crates/aiden-chat-orchestration/tests/parity/pi_turn_boundary.rs"
     ],

@@ -111,6 +111,11 @@ pub fn serialize_for_summary(messages: &[Message]) -> String {
 
 /// `steeredSummaryPrompt`.
 pub fn steered_summary_prompt(messages: &[Message], instructions: Option<&str>) -> String {
+    steered_transcript_prompt(&serialize_for_summary(messages), instructions)
+}
+
+/// [`steered_summary_prompt`] over a transcript [`serialize_for_summary`] already wrote.
+pub fn steered_transcript_prompt(transcript: &str, instructions: Option<&str>) -> String {
     let mut focus: Vec<&str> = vec![BOT_COMPACTION_FOCUS];
     if let Some(instructions) = instructions
         && instructions != BOT_COMPACTION_FOCUS
@@ -118,8 +123,7 @@ pub fn steered_summary_prompt(messages: &[Message], instructions: Option<&str>) 
         focus.push(instructions);
     }
     format!(
-        "<conversation>\n{}\n</conversation>\n\n{SUMMARIZATION_PROMPT}\n\nAdditional focus: {}",
-        serialize_for_summary(messages),
+        "<conversation>\n{transcript}\n</conversation>\n\n{SUMMARIZATION_PROMPT}\n\nAdditional focus: {}",
         focus.join("\n")
     )
 }
@@ -232,12 +236,24 @@ pub struct BotCompactionSteeringDeps {
     pub flush_timeout_ms: Option<u64>,
     /// Time source.
     pub now_ms: Option<NowFn>,
+    /// Only save the person's facts and mark the snapshot stale: the caller writes the same steered
+    /// summary itself, as part of the Bot's own turn (its spending, its Stop, its Resume).
+    pub flush_only: bool,
 }
 
 impl BotCompactionSteeringDeps {
     /// Required dependencies.
     pub fn new(memory: Arc<dyn BotMemoryAccess>, mark_stale: MarkStaleFn, admit: AdmitFn) -> Self {
-        Self { memory, mark_stale, admit, reserve_tokens: None, on_error: None, flush_timeout_ms: None, now_ms: None }
+        Self {
+            memory,
+            mark_stale,
+            admit,
+            reserve_tokens: None,
+            on_error: None,
+            flush_timeout_ms: None,
+            now_ms: None,
+            flush_only: false,
+        }
     }
 
     /// Set the reserve token budget.
@@ -321,7 +337,7 @@ fn steer(
     lease: &BotMemoryAuthorityLease,
 ) -> Result<Option<CompactionSummary>, BotMemoryError> {
     let caller_aborted = || context.abort_signal.as_ref().is_some_and(CancelSignal::is_aborted);
-    let summary_provenance = match &offer.conversation {
+    let summary_provenance = match offer.conversation.as_ref().filter(|_| !deps.flush_only) {
         Some(conversation) => super::review::memory_provenance(
             conversation.as_ref(),
             compaction.entries.first().map(|entry| entry.id.as_str()),
@@ -377,6 +393,9 @@ fn steer(
             }
             report_error(&deps.on_error, bot_id, &error);
         }
+    }
+    if deps.flush_only {
+        return Ok(None);
     }
 
     let summary = (|| -> Result<Option<CompactionSummary>, BotMemoryError> {

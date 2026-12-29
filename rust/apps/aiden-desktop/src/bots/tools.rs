@@ -2481,6 +2481,7 @@ impl DesktopBotServices {
             })),
             flush_timeout_ms: None,
             now_ms: Some(Arc::new(move || clock_for_compact.now_ms())),
+            flush_only: true,
         });
 
         let memory_for_review: Arc<dyn BotMemoryAccess> = Arc::new(RuntimeMemoryAccess(Arc::clone(&ctx.memory)));
