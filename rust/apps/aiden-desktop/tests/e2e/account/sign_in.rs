@@ -254,6 +254,56 @@ fn a_saved_model_that_the_account_may_not_use_is_refused_with_nothing_sent() {
     assert_eq!(to(&hosted, "/api.individual.githubcopilot.com/chat/completions").len(), 0);
 }
 
+/// GitHub takes its token as a bearer for Claude models too, never as an Anthropic key.
+#[test]
+fn a_claude_model_of_a_copilot_account_answers() {
+    let (mut app, hosted) = launch(Options::default().with_workspace("Aiden E2E workspace"), |request| {
+        request
+            .path
+            .starts_with("/api.individual.githubcopilot.com/v1/messages")
+            .then(|| message("Hello from Claude at GitHub."))
+    });
+    app.finish_lm_studio_onboarding();
+    let claude = aiden_pi_ai::catalog::pinned_models("github-copilot")
+        .into_iter()
+        .find(|model| model.api == aiden_pi_ai::types::API_ANTHROPIC_MESSAGES)
+        .expect("a Claude model")
+        .id;
+    let credential = json!({ "type": "oauth", "access": "copilot-token", "refresh": "gho_1", "expires": 4_102_444_800_000.0,
+        "availableModelIds": [claude.as_str()] });
+    store(&mut app, "github-copilot", credential);
+    choose(&mut app, "github-copilot", &claude);
+    app.send("Hi");
+    app.wait_for_reply("Hello from Claude at GitHub.");
+    let sent = to(&hosted, "/api.individual.githubcopilot.com/v1/messages");
+    let turn = sent.iter().find(|request| request.body_text().contains("Hi")).expect("the turn's request");
+    assert_eq!(turn.header("authorization"), Some("Bearer copilot-token"));
+    assert_eq!(turn.header("x-api-key"), None);
+    assert_eq!(turn.header("x-initiator"), Some("user"));
+    assert_eq!(turn.header("openai-intent"), Some("conversation-edits"));
+}
+
+/// Rust-only: this app has no transport for Google Vertex AI, so it is not offered. A chat that
+/// still names it says so.
+#[test]
+fn google_vertex_is_not_offered_and_a_chat_that_names_it_says_why() {
+    let options = Options::default()
+        .with_workspace("Aiden E2E workspace")
+        .with_env("GOOGLE_CLOUD_API_KEY", "ordinary-vertex-credential");
+    let (mut app, hosted) = launch(options, |_| None);
+    app.finish_lm_studio_onboarding();
+    store(&mut app, "google-vertex", json!({ "type": "api_key", "key": "stored-vertex-credential" }));
+    app.pump();
+    assert!(app.state().providers.list.iter().all(|provider| provider.id != "google-vertex"));
+    choose(&mut app, "google-vertex", "gemini-4-argon");
+    app.send("Hi");
+    app.wait_until("the reason", |a| {
+        a.has_text_containing("Google Vertex AI doesn't work in this version of Aiden yet. Choose another provider.")
+    });
+    assert!(hosted.requests().iter().all(|request| !request.path.contains("aiplatform")));
+    assert!(stored(&app, "google-vertex").is_some(), "the saved key stays");
+}
+
 /// An account that cannot be read is an error, never a reason to use another key.
 #[test]
 fn an_unreadable_sign_in_never_falls_back_to_the_environments_key() {

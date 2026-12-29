@@ -260,7 +260,7 @@ fn provider_auth(provider_id: &str, env: &EnvSnapshot, sign_ins: &ProviderOAuth)
 /// provider is its own refresh policy.
 pub fn pi_registry(clock: Arc<dyn Clock>, env: &EnvSnapshot, sign_ins: &ProviderOAuth) -> PiModelsRegistry {
     let registry = PiModelsRegistry::new();
-    for id in aiden_pi_ai::catalog::builtin_provider_ids() {
+    for id in aiden_pi_ai::catalog::usable_provider_ids() {
         if id == OPENAI_CODEX_PROVIDER_ID {
             continue;
         }
