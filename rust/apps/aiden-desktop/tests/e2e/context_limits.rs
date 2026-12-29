@@ -8,6 +8,7 @@ use aiden_fake_provider::FakeProvider;
 use aiden_json::{Value, json};
 
 use super::account_sign_in::{choose, store};
+use super::lmstudio_chat_attachments::{paste_clipboard_image, safe_png_bytes};
 
 fn launched(provider: &str) -> AppHarness {
     let fake = Arc::new(FakeProvider::start().expect("the stand-in"));
@@ -20,10 +21,10 @@ fn launched(provider: &str) -> AppHarness {
     app
 }
 
-/// `customModelOptions` of a built-in provider's saved record in `config.json`.
-fn save_length(app: &mut AppHarness, provider: &str, kind: &str, url: &str, options: Value) {
-    let record = json!({ "id": provider, "name": provider, "kind": kind, "baseUrl": url, "needsApiKey": true,
-        "customModelOptions": options });
+/// `customModelOptions` of a provider's saved record in `config.json`.
+fn save_options(app: &mut AppHarness, provider: &str, kind: &str, url: &str, options: Value) {
+    let record = json!({ "id": provider, "name": provider, "kind": kind, "baseUrl": url,
+        "needsApiKey": provider != "my-proxy", "customModelOptions": options });
     let save = move |document: &mut Value| {
         let document = document.as_object_mut().expect("the document");
         let mut all = document.get("providers").and_then(Value::as_array).cloned().unwrap_or_default();
@@ -74,7 +75,7 @@ fn a_length_the_person_saved_for_a_built_in_model_is_kept() {
     assert_meter(&mut app, "anthropic", "claude-opus-5-5", 384_000.0);
     let own =
         json!({ "claude-opus-5-5": { "contextLength": 1_000_000 }, "claude-opus-4-6": { "contextLength": 100_000 } });
-    save_length(&mut app, "anthropic", "anthropic", "https://api.anthropic.com", own);
+    save_options(&mut app, "anthropic", "anthropic", "https://api.anthropic.com", own);
     assert_meter(&mut app, "anthropic", "claude-opus-5-5", 1_000_000.0);
     assert_meter(&mut app, "anthropic", "claude-opus-4-6", 100_000.0);
     assert_meter(&mut app, "anthropic", "claude-sonnet-5-5", 384_000.0);
@@ -87,4 +88,31 @@ fn the_model_details_need_no_download() {
     let info = app.state().providers.models_info.clone().expect("the model facts");
     let claude = &info["anthropic"]["claude-opus-5-5"];
     assert!(claude.matched && claude.input_modalities.as_ref().is_some_and(|all| all.iter().any(|kind| kind == "pdf")));
+}
+
+/// The first public model of this name reads only text and reasons. A connection of the person's own
+/// is another server: only what it says of itself, and what the person switched on, counts.
+#[test]
+fn a_public_model_of_the_same_name_says_nothing_about_a_private_server() {
+    let mut app = launched("anthropic");
+    let options = json!({ "gpt-oss-120b": { "manuallyAdded": true, "vision": true },
+        "openai/gpt-oss-120b": { "manuallyAdded": true } });
+    save_options(&mut app, "my-proxy", "openai", "https://my-proxy.example/v1", options);
+    let info = app.state().providers.models_info.clone().expect("the model facts");
+    let (seeing, plain) = (&info["my-proxy"]["gpt-oss-120b"], &info["my-proxy"]["openai/gpt-oss-120b"]);
+    assert_eq!((seeing.vision, seeing.reasoning), (Some(true), Some(false)));
+    assert_eq!((plain.vision, plain.reasoning), (Some(false), Some(false)));
+    assert!(plain.matched && plain.name.is_some(), "its public name and price are still shown");
+
+    let image = |a: &AppHarness| a.button("Remove Pasted image.png").is_some();
+    let paste = |app: &mut AppHarness, model: &str| {
+        choose(app, "my-proxy", model);
+        app.h.update(|s, _| s.sync());
+        paste_clipboard_image(app, &safe_png_bytes(), "");
+    };
+    paste(&mut app, "openai/gpt-oss-120b");
+    app.wait_until("the refusal", |a| a.has_text_containing("clipboard image was skipped because"));
+    assert!(!image(&app));
+    paste(&mut app, "gpt-oss-120b");
+    app.wait_until("the image", image);
 }

@@ -3,16 +3,27 @@
 use aiden_config::PortableConfigStores;
 use aiden_json::Value;
 use aiden_provider_prefs::model_picker_data::InfoByProvider;
-use aiden_provider_prefs::types::Provider;
+use aiden_provider_prefs::types::{ModelInfo, Provider};
+use aiden_providers::model_info::{listed_as, shown_model_info};
 use aiden_providers::portable_provider::compose_stored_provider;
 
 use super::services::ProviderServices;
 
 /// `useProvidersModelInfo` (`providers:modelInfo`): each listed model's display facts through the
-/// offline reader (device cache over the bundled snapshot; no network).
+/// offline reader (device cache over the bundled snapshot; no network). A public model of the same
+/// name says nothing about a private server: there the connection and the person decide.
 pub fn model_info(services: &ProviderServices, providers: &[Provider]) -> InfoByProvider {
-    let info = services.reader.info_by_provider(providers.iter().map(|p| (p.into(), p.models.as_slice())));
-    providers.iter().zip(info).map(|(p, models)| (p.id.clone(), models.into_iter().collect())).collect()
+    let listed = services.reader.info_by_provider(providers.iter().map(|p| (listed_as(p.into()), p.models.as_slice())));
+    let codex = |id: &str| services.codex.as_ref()?.service.model_info(id);
+    let shown = |provider: &Provider, (id, listed): (String, ModelInfo)| {
+        let info = shown_model_info(&provider.id, provider.metadata(&id), &id, Some(listed), &codex);
+        (id, info)
+    };
+    providers
+        .iter()
+        .zip(listed)
+        .map(|(p, listed)| (p.id.clone(), listed.into_iter().map(|row| shown(p, row)).collect()))
+        .collect()
 }
 
 /// `withResolvedWorkingLimits`' stored record: the context and output length a person set for a
