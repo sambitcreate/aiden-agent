@@ -1243,6 +1243,10 @@ impl App {
         // round no window offered to run is answered with host authority.
         let in_window = lease.as_ref().is_some_and(|lease| lease.owner_id() != format!("goal:{stream_id}"));
         self.services.owed_runs.insert_attended(stream_id, in_window);
+        if !in_window {
+            // No window owns the round, so its calls that need one are refused.
+            extra.insert("offScreen", Value::Bool(true));
+        }
         let started = self.start_saved_prompt_turn(chat_id, stream_id, lease, prompt_id, params, extra);
         if !matches!(started, Ok(true)) {
             self.services.owed_runs.remove(stream_id);

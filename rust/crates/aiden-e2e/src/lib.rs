@@ -105,6 +105,8 @@ pub struct Options {
     /// The origin of a fake that answers for every hosted provider: a request to
     /// `https://host/path` reaches it as `/host/path`.
     pub hosted_providers: Option<String>,
+    /// The first group of the ids this app makes ([`Options::with_own_ids`]).
+    pub id_prefix: u32,
 }
 
 impl Default for Options {
@@ -124,6 +126,7 @@ impl Default for Options {
             fake_openrouter: false,
             executable: None,
             hosted_providers: None,
+            id_prefix: 0,
         }
     }
 }
@@ -181,6 +184,14 @@ impl Options {
     /// Runs the app as `executable`, so its terminals run in the helper beside it.
     pub fn with_executable(mut self, executable: PathBuf) -> Self {
         self.executable = Some(executable);
+        self
+    }
+
+    /// Every app of a test process makes the same ids in the same order. A test that relies on what
+    /// the process keeps per chat (goals, a scheduled run's limits) takes ids of its own, so a test
+    /// running beside it never answers for its chat.
+    pub fn with_own_ids(mut self, prefix: u32) -> Self {
+        self.id_prefix = prefix;
         self
     }
 
@@ -545,7 +556,7 @@ impl AppHarness {
             platform: options.platform.unwrap_or_else(Platform::current),
             env_snapshot: aiden_core::EnvSnapshot::from_pairs(env_pairs),
             clock: clock.clone(),
-            ids: Arc::new(SequentialIds::new(0, 7)),
+            ids: Arc::new(SequentialIds::new(options.id_prefix, 7)),
             child_env: vec![
                 ("HOME".into(), home),
                 ("PATH".into(), "/usr/bin:/bin".into()),

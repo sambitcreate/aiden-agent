@@ -397,7 +397,9 @@ impl ToolCatalog for WorkspaceTools {
         _chat_id: &str,
         tools: &[Arc<dyn AgentTool>],
     ) -> std::collections::BTreeSet<String> {
-        tools.iter().map(|tool| tool.name()).filter(|name| window_only_tool_name(name)).map(str::to_owned).collect()
+        let declared = tools.iter().map(|tool| tool.name()).filter(|name| window_only_tool_name(name));
+        // The canvas tools a turn holds join it later (`heldCanvasTools`), so all of them count.
+        declared.chain(crate::design::DESIGN_TURN_TOOL_NAMES).map(str::to_owned).collect()
     }
 
     /// `workspaceCodemodeEnabled`: a workspace chat with its folder whose access is not No Access.
@@ -429,6 +431,7 @@ impl ToolCatalog for WorkspaceTools {
         let has_folder = self.folders.lock().unwrap_or_else(PoisonError::into_inner).contains_key(chat_id);
         let allow_provider_auth = turn.renderer_attended()
             && has_folder
+            && !self.turn_audiences.of(chat_id).windowless()
             && self.chat_workspace_access(chat_id, local_doc.as_ref(), workspace_id.as_deref()).as_deref()
                 != Some("none");
         let workspace = mcp_workspace(local_doc.as_ref(), workspace_id.as_deref());
@@ -901,7 +904,7 @@ impl WorkspaceTools {
                 .is_some()
                 || child_chats.links.get(chat_id).is_some();
             let enabled = aiden_shared::child_chats::child_chats_enabled(
-                settings_doc.as_ref().and_then(|s| s.get("childChats")).and_then(Value::as_bool),
+                settings_doc.as_ref().and_then(|s| s.get("settings")?.get("childChats")).and_then(Value::as_bool),
             );
             if is_started_chat {
                 if let Some(schema) = child_chats.links.get(chat_id).and_then(|l| l.result_schema) {
@@ -1110,9 +1113,11 @@ impl WorkspaceTools {
             design.canvas_turns.end(chat_id);
             drop(design.design_md_turns.take(chat_id));
         }
-        // Live Design Mode tools (`canvas_*`, `design_system`, `design_app`, `design_mode`).
+        // Live Design Mode tools (`canvas_*`, `design_system`, `design_app`, `design_mode`). A
+        // scheduled run gets none: no window declares them (`designTurn.localRenderer`).
         if let Some(design) = &self.design
             && design.design_mode_enabled()
+            && crate::schedule_runtime::turn_policy(chat_id).is_none()
             && let Some(ws_root) = save_folder.clone()
             && let Some(ws_id) = workspace_id.as_deref().filter(|id| !id.trim().is_empty())
         {
@@ -1728,6 +1733,7 @@ fn window_only_tool_name(name: &str) -> bool {
     name == aiden_browser::discovery::BROWSER_DISCOVERY_TOOL_NAME
         || crate::app_proposals::DESKTOP_ONLY_TOOL_NAMES.contains(&name)
         || name.starts_with("browser_")
+        || aiden_devices::device_tools::DEVICE_TOOL_NAMES.contains(&name)
         || AIDEN_APP_TOOL_NAMES.contains(&name)
 }
 

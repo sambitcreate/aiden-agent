@@ -1911,12 +1911,13 @@ impl GenerationService {
                 &usage_owner,
                 &usage_recorder,
                 &mcp_turn,
+                unattended_turn.goal_round,
             ),
             chat_hooks: chat_hooks.clone(),
             projector: compaction_projector.clone(),
             unattended: unattended_turn.unattended,
             unattended_refusal: unattended_turn
-                .refusal(deps.tools.window_only_tool_names(&params.chat_id, &all_turn_tools)),
+                .refusal_in(&params.chat_id, deps.tools.window_only_tool_names(&params.chat_id, &all_turn_tools)),
         });
         let live_run_approval = hooks.run_approval.clone();
         let effect_store = lock(&self.0.effect_store).clone();
@@ -3323,7 +3324,9 @@ fn build_run_approval(
     owner: &UsageOwner,
     recorder: &Arc<dyn UsageRecorder>,
     mcp_turn: &crate::mcp::McpTurnTools,
+    goal_round: bool,
 ) -> Arc<crate::run_approval::RunApproval> {
+    let objective = goal_round.then(|| aiden_goals::goal_turn_hooks().objective(chat_id)).flatten();
     let connectors = run_connector_tools(&mcp_turn.metadata);
     let late = mcp_turn.late.clone();
     let chat_messages: Vec<Value> = lock(&inner.chat_store)
@@ -3359,6 +3362,7 @@ fn build_run_approval(
     });
     let run = crate::run_approval::RunApproval::new(&chat_messages, complete)
         .with_connectors(connectors)
+        .with_goal_objective(&chat_messages, objective.as_deref())
         .with_started_chat_trust(&chat_messages, deps.approvals.started_chat_run_trust(chat_id));
     // `isConnectorTool`: a server admitted after the turn started is a connection tool too.
     let run = match late {

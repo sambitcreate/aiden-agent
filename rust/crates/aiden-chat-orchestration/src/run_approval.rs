@@ -256,6 +256,19 @@ impl RunApproval {
         self.late_connectors.as_ref().and_then(|late| late().remove(tool_name))
     }
 
+    /// A goal round works toward the objective the person set
+    /// (`ownerRequestText(messages, currentUser, { goalObjective })`): the judge reads that, not the
+    /// person's last ordinary message.
+    #[must_use]
+    pub fn with_goal_objective(mut self, chat_messages: &[Value], objective: Option<&str>) -> Self {
+        if objective.is_some() {
+            let messages: Vec<RunTaintMessage> = chat_messages.iter().filter_map(run_taint_message_of).collect();
+            let current = messages.iter().rev().find(|message| message.role == "user");
+            self.request = owner_request_text(&messages, current, objective);
+        }
+        self
+    }
+
     /// The run's connection tools, by model-facing name.
     #[must_use]
     pub fn with_connectors(mut self, connectors: HashMap<String, RunConnectorTool>) -> Self {
