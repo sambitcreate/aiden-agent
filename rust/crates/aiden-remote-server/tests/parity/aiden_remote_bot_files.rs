@@ -560,9 +560,9 @@ impl Devices for MultiDevices {
     }
 }
 
-struct StubBotFilesHost {
-    calls: Arc<Mutex<Vec<String>>>,
-    hold: Arc<Mutex<Option<(Arc<Notify>, Arc<Notify>)>>>,
+pub struct StubBotFilesHost {
+    pub calls: Arc<Mutex<Vec<String>>>,
+    pub hold: Arc<Mutex<Option<(Arc<Notify>, Arc<Notify>)>>>,
 }
 
 impl RemoteBotFilesHost for StubBotFilesHost {
@@ -754,7 +754,9 @@ async fn stalled_bot_file_put_parses_its_body_before_device_revocation_admission
     client.read_exact(&mut interim).await.unwrap();
     assert_eq!(&interim, b"HTTP/1.1 100 Continue\r\n\r\n");
     client.write_all(&body.as_bytes()[..1]).await.unwrap();
-    assert_eq!(authentications.load(Ordering::SeqCst), 0, "a stalled body holds no device");
+    // v0.75 signs the caller in before the body (main aiden-remote-router.ts, `allowLongUpload`),
+    // and again after it, which is where the revocation is noticed.
+    assert_eq!(authentications.load(Ordering::SeqCst), 1, "a stalled body signs in once and holds no device");
     revoked.lock().unwrap().insert("device-authorized-12345678".to_owned());
     client.write_all(&body.as_bytes()[1..]).await.unwrap();
     let mut answer = String::new();
@@ -762,7 +764,7 @@ async fn stalled_bot_file_put_parses_its_body_before_device_revocation_admission
     assert!(answer.starts_with("HTTP/1.1 403 "), "{answer}");
     let payload = &answer[answer.find('{').expect("a JSON body")..=answer.rfind('}').expect("a JSON body")];
     assert_eq!(error_code(&aiden_json::parse(payload).unwrap()), "credential_revoked");
-    assert_eq!(authentications.load(Ordering::SeqCst), 1);
+    assert_eq!(authentications.load(Ordering::SeqCst), 2);
     assert!(calls.lock().unwrap().is_empty());
 }
 

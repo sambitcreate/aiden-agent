@@ -3327,6 +3327,20 @@ async fn parent_first_shutdown_projects_running_and_queued_local_children_as_int
     );
 }
 
+/// What a reviewer of an "ask" chat gets under `ceiling`.
+fn reviewer_tools(
+    root: &std::path::Path,
+    ceiling: Vec<String>,
+) -> Result<aiden_subagents::capability_profile::BuiltSubagentCapabilityTools, String> {
+    let request = SubagentCapabilityRequest {
+        kind: "subagent".to_owned(),
+        role: "reviewer".to_owned(),
+        feature_policy: None,
+        inherited_ceiling: Some(ceiling),
+    };
+    build_subagent_capability_tools(root, "ask", &request, None)
+}
+
 // ============================================================================
 // Case 50
 // ============================================================================
@@ -3375,15 +3389,9 @@ async fn child_runner_inherits_runtime_builds_read_tools_and_records_usage() {
     input.build_tools = Arc::new(move || {
         let root_c = root_c.clone();
         Box::pin(async move {
-            let built = build_subagent_capability_tools(
+            let built = reviewer_tools(
                 std::path::Path::new(&root_c),
-                "ask",
-                &SubagentCapabilityRequest {
-                    kind: "subagent".to_owned(),
-                    role: "reviewer".to_owned(),
-                    feature_policy: None,
-                    inherited_ceiling: Some(vec!["read_file".to_owned(), "list_dir".to_owned(), "glob".to_owned()]),
-                },
+                vec!["read_file".to_owned(), "list_dir".to_owned(), "glob".to_owned()],
             )?;
             let tools = built
                 .tools
@@ -3733,16 +3741,7 @@ async fn child_workspace_read_prompt_follows_assembled_tools_even_when_v2_grant_
             let root_c = root_c.clone();
             let ceil_c = ceil_c.clone();
             Box::pin(async move {
-                let built = build_subagent_capability_tools(
-                    &root_c,
-                    "ask",
-                    &SubagentCapabilityRequest {
-                        kind: "subagent".to_owned(),
-                        role: "reviewer".to_owned(),
-                        feature_policy: None,
-                        inherited_ceiling: Some(ceil_c),
-                    },
-                )?;
+                let built = reviewer_tools(&root_c, ceil_c)?;
                 let tools = built
                     .tools
                     .into_iter()

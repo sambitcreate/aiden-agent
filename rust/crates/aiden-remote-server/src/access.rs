@@ -35,7 +35,7 @@ use crate::chats::ChatService;
 use crate::devices::PairingGrants;
 use crate::loopback_ports::{PortRegistration, register_listening_port};
 use crate::router::{RequestLog, Router, RouterDeps, RouterExtensions, UsageSource};
-use crate::server::{Admit, BindMode, ListenerOptions, RunningServer, SAVED_PORT_WAIT, TlsConfigCell};
+use crate::server::{Admit, BindMode, DRAIN_TIMEOUT, ListenerOptions, RunningServer, SAVED_PORT_WAIT, TlsConfigCell};
 use crate::sse::SseTiming;
 use aiden_remote_host::ports::{ModelsPort, WorkspacesPort};
 
@@ -1308,13 +1308,18 @@ impl RemoteAccessService {
         self.inner.options.bonjour.stop();
         *lock(&self.inner.active) = None;
         self.inner.served_generation.store(0, Ordering::SeqCst);
-        if let Some(running) = live.take() {
-            running.lan.stop(Duration::ZERO).await;
-            running.companion.stop(Duration::ZERO).await;
-        }
         let settle = lock(&self.inner.settle).take();
-        if let Some(settle) = settle {
-            settle().await;
+        let settle = async {
+            if let Some(settle) = settle {
+                settle().await;
+            }
+        };
+        if let Some(running) = live.take() {
+            // Answers in progress may finish (`closeServer(lan, { graceMs })`); idle connections and
+            // event streams end at once, so an ordinary stop does not wait.
+            tokio::join!(running.lan.stop(DRAIN_TIMEOUT), running.companion.stop(DRAIN_TIMEOUT), settle);
+        } else {
+            settle.await;
         }
         // Undelivered approvals are revoked: nobody can collect them any more.
         if let Some(requests) = requests {
