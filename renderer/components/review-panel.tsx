@@ -34,6 +34,8 @@ import { errorMessage } from "../lib/ipc-error";
 import { turnCheckpointQueryKeys, turnCheckpointsApi } from "../lib/ipc-turn-checkpoints";
 import { useGitBranches, useGitComparison, useGitReview } from "../lib/queries";
 import { queryKeys } from "../lib/query-keys";
+import { useHighlightLines } from "../lib/syntax-highlight-hooks";
+import { resolveHighlightLanguageForPath } from "../lib/syntax-highlight-languages";
 import { cn } from "../lib/ui-utils";
 import { normalizeWorkspaceRelativePath } from "../lib/workspace-relative-path";
 import type {
@@ -278,6 +280,153 @@ function diffExcerptLines(
   return excerpt;
 }
 
+const DiffChunk = React.memo(function DiffChunk({
+  chunk,
+  chunkIndex,
+  language,
+  selectedRange,
+  commentedRanges,
+  onLineSelect,
+  popover,
+}: {
+  chunk: readonly DiffLine[];
+  chunkIndex: number;
+  language: string | undefined;
+  selectedRange: { start: number; end: number } | null;
+  commentedRanges: ReadonlyArray<{ startIndex: number; endIndex: number }>;
+  onLineSelect: (lineIndex: number, shiftKey: boolean) => void;
+  popover: React.ReactNode;
+}) {
+  const { codeLines, codeSlotByLineIndex } = React.useMemo(() => {
+    const extracted: string[] = [];
+    const slots = new Map<number, number>();
+    chunk.forEach((line, index) => {
+      if (line.kind === "addition" || line.kind === "deletion" || line.kind === "context") {
+        slots.set(index, extracted.length);
+        extracted.push(line.content);
+      }
+    });
+    return { codeLines: extracted, codeSlotByLineIndex: slots };
+  }, [chunk]);
+
+  const highlightedLines = useHighlightLines(
+    codeLines,
+    language,
+    Boolean(language && codeLines.length > 0),
+  );
+
+  return (
+    <div
+      data-diff-chunk={chunkIndex}
+      className="diff-viewer-chunk"
+      style={
+        {
+          "--diff-chunk-height": `${chunk.length * DIFF_LINE_HEIGHT_PX}px`,
+        } as React.CSSProperties
+      }
+    >
+      {chunk.map((line, offsetInChunk) => {
+        const lineIndex = chunkIndex * DIFF_CHUNK_SIZE + offsetInChunk;
+        const slot = codeSlotByLineIndex.get(offsetInChunk);
+        const highlighted = slot !== undefined ? (highlightedLines?.[slot] ?? null) : null;
+        const selectable = isSelectableDiffLine(line);
+        const isSelected = Boolean(
+          selectedRange &&
+          selectable &&
+          lineIndex >= selectedRange.start &&
+          lineIndex <= selectedRange.end,
+        );
+        const isCommented = Boolean(
+          selectable &&
+          commentedRanges.some(
+            (range) => lineIndex >= range.startIndex && lineIndex <= range.endIndex,
+          ),
+        );
+        const showPopover = Boolean(selectedRange && lineIndex === selectedRange.end && popover);
+        const lineLabel =
+          line.newLine !== undefined
+            ? `Select diff line ${line.newLine}`
+            : line.oldLine !== undefined
+              ? `Select removed diff line ${line.oldLine}`
+              : `Select diff line ${lineIndex + 1}`;
+        return (
+          <React.Fragment key={line.key}>
+            <div
+              data-diff-line-kind={line.kind}
+              data-diff-line-index={lineIndex}
+              data-diff-line-selected={isSelected ? "true" : undefined}
+              data-diff-line-commented={isCommented ? "true" : undefined}
+              className={cn(
+                "grid min-h-[18px] grid-cols-[42px_42px_minmax(320px,1fr)]",
+                !isSelected && line.kind === "addition" && "bg-status-green-surface",
+                !isSelected && line.kind === "deletion" && "bg-status-red-surface",
+                line.kind === "hunk" && "my-1 bg-status-accent-surface text-status-accent",
+                line.kind === "meta" && "text-tertiary",
+                isSelected && "bg-status-accent-surface",
+                !isSelected && isCommented && "bg-status-accent-surface/50",
+              )}
+            >
+              {selectable ? (
+                <>
+                  <button
+                    type="button"
+                    data-diff-gutter-old={lineIndex}
+                    aria-label={`${lineLabel} (old)`}
+                    onClick={(event) => onLineSelect(lineIndex, event.shiftKey)}
+                    className={cn(
+                      "cursor-pointer border-0 border-r border-separator bg-transparent px-2 text-right font-mono tabular-nums outline-none transition-colors hover:bg-list-hover hover:text-primary focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-focus-ring",
+                      isSelected ? "text-status-accent font-medium" : "text-tertiary",
+                    )}
+                  >
+                    {line.oldLine ?? ""}
+                  </button>
+                  <button
+                    type="button"
+                    data-diff-gutter-new={lineIndex}
+                    aria-label={lineLabel}
+                    onClick={(event) => onLineSelect(lineIndex, event.shiftKey)}
+                    className={cn(
+                      "cursor-pointer border-0 border-r border-separator bg-transparent px-2 text-right font-mono tabular-nums outline-none transition-colors hover:bg-list-hover hover:text-primary focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-focus-ring",
+                      isSelected ? "text-status-accent font-medium" : "text-tertiary",
+                    )}
+                  >
+                    {line.newLine ?? ""}
+                  </button>
+                </>
+              ) : (
+                <>
+                  <span className="border-r border-separator px-2 text-right tabular-nums text-tertiary">
+                    {line.oldLine ?? ""}
+                  </span>
+                  <span className="border-r border-separator px-2 text-right tabular-nums text-tertiary">
+                    {line.newLine ?? ""}
+                  </span>
+                </>
+              )}
+              <pre className="m-0 whitespace-pre px-3 text-primary">
+                {line.kind === "addition" || line.kind === "deletion" ? (
+                  <span className="sr-only">
+                    {line.kind === "addition" ? "Added line: " : "Deleted line: "}
+                  </span>
+                ) : null}
+                <span className="diff-line-marker" aria-hidden="true">
+                  {line.kind === "addition" ? "+" : line.kind === "deletion" ? "−" : " "}
+                </span>
+                {highlighted !== null ? (
+                  <span className="hljs" dangerouslySetInnerHTML={{ __html: highlighted }} />
+                ) : (
+                  <span className="hljs">{line.content}</span>
+                )}
+              </pre>
+            </div>
+            {showPopover ? popover : null}
+          </React.Fragment>
+        );
+      })}
+    </div>
+  );
+});
+
 function DiffViewer({
   diff,
   workspaceId,
@@ -289,6 +438,7 @@ function DiffViewer({
 }) {
   const lines = React.useMemo(() => parseUnifiedDiff(diff.patch), [diff.patch]);
   const chunks = React.useMemo(() => chunkDiffLines(lines, DIFF_CHUNK_SIZE), [lines]);
+  const language = React.useMemo(() => resolveHighlightLanguageForPath(diff.path), [diff.path]);
   const [selection, setSelection] = React.useState<{
     anchorIndex: number;
     endIndex: number;
@@ -351,7 +501,6 @@ function DiffViewer({
     setSelection(null);
     setCommentText("");
   }, [commentText, filePath, lines, selectedRange, selectedRangeLabel, workspaceId]);
-
   if (diff.binary) {
     return (
       <EmptyState
@@ -378,152 +527,71 @@ function DiffViewer({
         </div>
       ) : null}
       <div className="min-w-max py-2">
-        {chunks.map((chunk, chunkIndex) => (
-          <div
-            key={chunk[0]?.key ?? chunkIndex}
-            data-diff-chunk={chunkIndex}
-            className="diff-viewer-chunk"
-            style={
-              {
-                "--diff-chunk-height": `${chunk.length * DIFF_LINE_HEIGHT_PX}px`,
-              } as React.CSSProperties
-            }
-          >
-            {chunk.map((line, offsetInChunk) => {
-              const lineIndex = chunkIndex * DIFF_CHUNK_SIZE + offsetInChunk;
-              const selectable = isSelectableDiffLine(line);
-              const isSelected = Boolean(
-                selectedRange &&
-                selectable &&
-                lineIndex >= selectedRange.start &&
-                lineIndex <= selectedRange.end,
-              );
-              const isCommented = Boolean(
-                selectable &&
-                commentedRanges.some(
-                  (range) => lineIndex >= range.startIndex && lineIndex <= range.endIndex,
-                ),
-              );
-              const showPopover = Boolean(selectedRange && lineIndex === selectedRange.end);
-              const lineLabel =
-                line.newLine !== undefined
-                  ? `Select diff line ${line.newLine}`
-                  : line.oldLine !== undefined
-                    ? `Select removed diff line ${line.oldLine}`
-                    : `Select diff line ${lineIndex + 1}`;
-              return (
-                <React.Fragment key={line.key}>
-                  <div
-                    data-diff-line-kind={line.kind}
-                    data-diff-line-index={lineIndex}
-                    data-diff-line-selected={isSelected ? "true" : undefined}
-                    data-diff-line-commented={isCommented ? "true" : undefined}
-                    className={cn(
-                      "grid min-h-[18px] grid-cols-[42px_42px_minmax(320px,1fr)]",
-                      !isSelected && line.kind === "addition" && "bg-status-green-surface",
-                      !isSelected && line.kind === "deletion" && "bg-status-red-surface",
-                      line.kind === "hunk" && "my-1 bg-status-accent-surface text-status-accent",
-                      line.kind === "meta" && "text-tertiary",
-                      isSelected && "bg-status-accent-surface",
-                      !isSelected && isCommented && "bg-status-accent-surface/50",
-                    )}
-                  >
-                    {selectable ? (
-                      <>
-                        <button
-                          type="button"
-                          data-diff-gutter-old={lineIndex}
-                          aria-label={`${lineLabel} (old)`}
-                          onClick={(event) => handleLineSelect(lineIndex, event.shiftKey)}
-                          className={cn(
-                            "cursor-pointer border-0 border-r border-separator bg-transparent px-2 text-right font-mono tabular-nums outline-none transition-colors hover:bg-list-hover hover:text-primary focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-focus-ring",
-                            isSelected ? "text-status-accent font-medium" : "text-tertiary",
-                          )}
-                        >
-                          {line.oldLine ?? ""}
-                        </button>
-                        <button
-                          type="button"
-                          data-diff-gutter-new={lineIndex}
-                          aria-label={lineLabel}
-                          onClick={(event) => handleLineSelect(lineIndex, event.shiftKey)}
-                          className={cn(
-                            "cursor-pointer border-0 border-r border-separator bg-transparent px-2 text-right font-mono tabular-nums outline-none transition-colors hover:bg-list-hover hover:text-primary focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-focus-ring",
-                            isSelected ? "text-status-accent font-medium" : "text-tertiary",
-                          )}
-                        >
-                          {line.newLine ?? ""}
-                        </button>
-                      </>
-                    ) : (
-                      <>
-                        <span className="border-r border-separator px-2 text-right tabular-nums text-tertiary">
-                          {line.oldLine ?? ""}
-                        </span>
-                        <span className="border-r border-separator px-2 text-right tabular-nums text-tertiary">
-                          {line.newLine ?? ""}
-                        </span>
-                      </>
-                    )}
-                    <pre className="m-0 whitespace-pre px-3 text-primary">
-                      {line.kind === "addition" || line.kind === "deletion" ? (
-                        <span className="sr-only">
-                          {line.kind === "addition" ? "Added line: " : "Deleted line: "}
-                        </span>
-                      ) : null}
-                      <span className="diff-line-marker" aria-hidden="true">
-                        {line.kind === "addition" ? "+" : line.kind === "deletion" ? "−" : " "}
-                      </span>
-                      {line.content}
-                    </pre>
-                  </div>
-                  {showPopover ? (
-                    <div
-                      data-review-comment-inline-popover=""
-                      className="border-y border-separator bg-well/70 px-4 py-2.5 font-sans"
-                    >
-                      <div className="max-w-lg rounded-popover bg-popover p-3 shadow-popover">
-                        <div className="mb-2 flex items-center justify-between gap-2">
-                          <Text variant="small" color="secondary">
-                            Comment on{" "}
-                            <span className="font-mono font-medium text-accent-text">
-                              {selectedRangeLabel}
-                            </span>
-                          </Text>
-                        </div>
-                        <Input
-                          ref={commentInputRef}
-                          value={commentText}
-                          onChange={(event) => setCommentText(event.target.value)}
-                          onKeyDown={(event) => {
-                            if (event.key === "Enter" && !event.shiftKey) {
-                              event.preventDefault();
-                              handleSubmitComment();
-                            } else if (event.key === "Escape") {
-                              event.preventDefault();
-                              handleCancelComment();
-                            }
-                          }}
-                          placeholder="Add a comment for Aiden (optional)…"
-                          aria-label={`Review comment for ${selectedRangeLabel}`}
-                          className="w-full"
-                        />
-                        <div className="mt-2.5 flex items-center justify-end gap-2">
-                          <Button variant="transparent" size="small" onClick={handleCancelComment}>
-                            Cancel
-                          </Button>
-                          <Button variant="filled" size="small" onClick={handleSubmitComment}>
-                            Add to chat
-                          </Button>
-                        </div>
-                      </div>
-                    </div>
-                  ) : null}
-                </React.Fragment>
-              );
-            })}
-          </div>
-        ))}
+        {chunks.map((chunk, chunkIndex) => {
+          const chunkStart = chunkIndex * DIFF_CHUNK_SIZE;
+          const chunkEnd = chunkStart + chunk.length - 1;
+          const chunkSelectedRange =
+            selectedRange && selectedRange.end >= chunkStart && selectedRange.start <= chunkEnd
+              ? selectedRange
+              : null;
+          const showPopoverInChunk = Boolean(
+            selectedRange && selectedRange.end >= chunkStart && selectedRange.end <= chunkEnd,
+          );
+          const popover = showPopoverInChunk ? (
+            <div
+              data-review-comment-inline-popover=""
+              className="border-y border-separator bg-well/70 px-4 py-2.5 font-sans"
+            >
+              <div className="max-w-lg rounded-popover bg-popover p-3 shadow-popover">
+                <div className="mb-2 flex items-center justify-between gap-2">
+                  <Text variant="small" color="secondary">
+                    Comment on{" "}
+                    <span className="font-mono font-medium text-accent-text">
+                      {selectedRangeLabel}
+                    </span>
+                  </Text>
+                </div>
+                <Input
+                  ref={commentInputRef}
+                  value={commentText}
+                  onChange={(event) => setCommentText(event.target.value)}
+                  onKeyDown={(event) => {
+                    if (event.key === "Enter" && !event.shiftKey) {
+                      event.preventDefault();
+                      handleSubmitComment();
+                    } else if (event.key === "Escape") {
+                      event.preventDefault();
+                      handleCancelComment();
+                    }
+                  }}
+                  placeholder="Add a comment for Aiden (optional)…"
+                  aria-label={`Review comment for ${selectedRangeLabel}`}
+                  className="w-full"
+                />
+                <div className="mt-2.5 flex items-center justify-end gap-2">
+                  <Button variant="transparent" size="small" onClick={handleCancelComment}>
+                    Cancel
+                  </Button>
+                  <Button variant="filled" size="small" onClick={handleSubmitComment}>
+                    Add to chat
+                  </Button>
+                </div>
+              </div>
+            </div>
+          ) : null;
+          return (
+            <DiffChunk
+              key={chunk[0]?.key ?? chunkIndex}
+              chunk={chunk}
+              chunkIndex={chunkIndex}
+              language={language}
+              selectedRange={chunkSelectedRange}
+              commentedRanges={commentedRanges}
+              onLineSelect={handleLineSelect}
+              popover={popover}
+            />
+          );
+        })}
       </div>
     </div>
   );

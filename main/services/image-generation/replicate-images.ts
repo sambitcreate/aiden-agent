@@ -33,6 +33,7 @@ import {
   type RequestScope,
   requestedAspectRatio,
 } from "./adapter-core.js";
+import { settingsPathLabel } from "../../../renderer/shared/settings-section.js";
 
 export const REPLICATE_IMAGES_API = "replicate-images";
 export const REPLICATE_API_BASE = "https://api.replicate.com/v1";
@@ -164,7 +165,9 @@ export function replicateImagesApi(deps: ReplicateImagesDeps): ProviderImages {
         scope = requestScope(options, deps);
         key = options?.apiKey?.trim();
         if (!key)
-          throw new ImageAdapterError("Add a Replicate key in Settings → Image Generation.");
+          throw new ImageAdapterError(
+            `Add a Replicate key in ${settingsPathLabel("imageGeneration")}.`,
+          );
         if (!MODEL_ID.test(model.id))
           throw new ImageAdapterError("This Replicate model id isn't valid.");
         const meta = deps.metadata(model.id) ?? { kind: "replicate" as const };

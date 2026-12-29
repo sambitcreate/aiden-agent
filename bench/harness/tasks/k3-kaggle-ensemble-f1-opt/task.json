@@ -1,0 +1,10 @@
+{
+  "id": "k3-kaggle-ensemble-f1-opt",
+  "tier": 3,
+  "source": "kaggle",
+  "category": "kaggle-ml",
+  "title": "Calibrate heterogeneous OOF models and optimize Macro-F1 with GroupKFold",
+  "prompt": "This project uses Python 3 standard library only (no third-party ML packages). You have 5-class imbalanced out-of-fold predictions (`data/oof_model_{a,b,c}.csv`), ground truth with `group_id` (`data/train_labels.csv`, 3,000 rows across 60 groups), and test predictions (`data/test_model_{a,b,c}.csv`, 1,500 rows across 30 unseen groups).\n\nInspect the data files and `blend.py` carefully—the three base models have different formatting, alignment, and calibration characteristics, and the target metric is **Macro-F1** across all 5 classes (`0..4`). Fix `blend.py` so that:\n1. Predictions from all three models are accurately aligned by `id` and properly calibrated to comparable probability distributions.\n2. Ensemble weights and Macro-F1 post-processing (e.g., per-class thresholds/multipliers) are tuned using leak-free GroupKFold cross-validation grouped by `group_id`.\n3. Running `blend.py` writes `submission.csv` (matching `data/sample_submission.csv` headers, exact 1,500 rows and ID order, integer `label` in `0..4`) and `cv_summary.json` (`{\"group_cv_macro_f1\": <float>}`).\n\nRun your script before finishing so `submission.csv` and `cv_summary.json` are generated in the project root.",
+  "timeoutSec": 420,
+  "verifyTimeoutSec": 60
+}

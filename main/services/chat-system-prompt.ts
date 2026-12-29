@@ -79,24 +79,30 @@ export async function buildSystemPromptWithSections(
   const delegation = subagentsAvailable
     ? ` Use the subagent tool for independent bounded investigation, comparison, planning, or fresh review—not trivial work—and always reconcile its ordered results yourself. ${SUBAGENT_PARENT_SECURITY_GUIDANCE}`
     : "";
-  const systemPrompt =
-    `${base}\n\n` +
-    `You are working inside the folder: ${folderPath}.${git} ` +
-    (noWorkspace
-      ? "This chat has no project: the folder is a private one Aiden made for this chat alone, so use it freely for downloads, clones and scratch files. "
-      : "") +
-    capability +
-    workflow +
-    (permission === "ask"
+  const permissionText =
+    permission === "ask"
       ? "The user must approve each file write and shell command before it runs."
       : permission === "full"
         ? "You may make changes and run commands directly."
-        : "") +
+        : "";
+  const workspaceContext =
+    `You are working inside the folder: ${folderPath}.${git}` +
+    (noWorkspace
+      ? " This chat has no project: the folder is a private one Aiden made for this chat alone, so use it freely for downloads, clones and scratch files."
+      : "");
+  // Keep global static guidance ahead of workspace-specific folder/branch/skills
+  // so chats across different workspaces share the longest possible KV-cached prefix.
+  const systemPrompt =
+    `${base}\n\n` +
+    capability +
+    workflow +
+    permissionText +
     followThrough +
     delegation +
-    skillsSuffix +
     browserSuffix +
     deviceSuffix +
-    computerUseSuffix;
+    computerUseSuffix +
+    `\n\n${workspaceContext}` +
+    skillsSuffix;
   return { systemPrompt, sections };
 }

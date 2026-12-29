@@ -30,6 +30,7 @@ import {
   createAntigravityDefinition,
 } from "./definition.js";
 import { ANTIGRAVITY_RELEASE } from "./release.js";
+import { settingsPathLabel } from "../../../renderer/shared/settings-section.js";
 
 export interface AntigravityStatus {
   runtime: AcpRuntimeState;
@@ -189,7 +190,9 @@ export class AntigravityService {
   async signIn(interaction: AuthInteraction): Promise<void> {
     await this.ready();
     if (this.installer.state().status !== "installed") {
-      throw new Error(`Install ${ANTIGRAVITY_LABEL} in Settings → Providers before signing in.`);
+      throw new Error(
+        `Install ${ANTIGRAVITY_LABEL} in ${settingsPathLabel("providers")} before signing in.`,
+      );
     }
     await signInWithGoogle(interaction, {
       cwd: this.scratchDir(),

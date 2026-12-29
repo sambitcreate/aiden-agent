@@ -1,0 +1,7 @@
+{
+  "id": "py-perf-dedupe",
+  "title": "Make a slow function fast",
+  "category": "performance",
+  "prompt": "`find_duplicates` in dupes.py is far too slow for large inputs. Rewrite it to be efficient while preserving its\n exact output (including order). `python3 -m unittest` must pass and should finish quickly.",
+  "timeoutSec": 600
+}

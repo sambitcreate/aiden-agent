@@ -18,6 +18,7 @@ import {
 import type { AppSettings } from "./types.js";
 import { isModelHidden } from "../../renderer/shared/model-visibility.js";
 import { isNonChatModel } from "../../renderer/shared/model-eligibility.js";
+import { settingsPathLabel } from "../../renderer/shared/settings-section.js";
 
 export interface AppControlContext {
   actor: string;
@@ -572,7 +573,9 @@ export class AppControlsService {
         operation.control === "models.newChat" &&
         !state.newChatModels?.selectable.has(String(operation.value))
       )
-        throw new Error("That model is not available for new chats. Check Settings → Providers.");
+        throw new Error(
+          `That model is not available for new chats. Check ${settingsPathLabel("providers")}.`,
+        );
       const key = `${context.actor}:${context.workspaceId ?? "host"}:${operation.operationId}`;
       const operations = (await this.deps.loadOperations()).filter(
         (item) =>

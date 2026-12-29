@@ -24,6 +24,7 @@ import type {
   DigestTrustVerdict,
   SubagentAgentTrustStore,
 } from "./agent-trust-store.js";
+import { settingsPathLabel } from "../../../renderer/shared/settings-section.js";
 
 export type DiscoveredSubagentStatus = DigestTrustVerdict | "invalid";
 
@@ -477,7 +478,7 @@ export async function resolveApprovedCustomSubagentForLaunch(input: {
   if (projectMatch) {
     if (projectMatch.status !== "approved" || !projectMatch.definition) {
       throw new Error(
-        `Project custom agent "${input.agentName}" is ${projectMatch.status}. Approve it in Settings → Subagents before running it.`,
+        `Project custom agent "${input.agentName}" is ${projectMatch.status}. Approve it in ${settingsPathLabel("subagents")} before running it.`,
       );
     }
     return verifyCustomAgentOnDiskBeforeUse({
@@ -499,7 +500,7 @@ export async function resolveApprovedCustomSubagentForLaunch(input: {
   if (userMatch) {
     if (userMatch.status !== "approved" || !userMatch.definition) {
       throw new Error(
-        `User custom agent "${input.agentName}" is ${userMatch.status}. Approve it in Settings → Subagents before running it.`,
+        `User custom agent "${input.agentName}" is ${userMatch.status}. Approve it in ${settingsPathLabel("subagents")} before running it.`,
       );
     }
     return verifyCustomAgentOnDiskBeforeUse({
@@ -547,7 +548,7 @@ async function verifyCustomAgentOnDiskBeforeUse(input: {
   });
   if (verdict !== "approved") {
     throw new Error(
-      `Custom agent "${parsed.definition.name}" is ${verdict}. Approve it in Settings → Subagents.`,
+      `Custom agent "${parsed.definition.name}" is ${verdict}. Approve it in ${settingsPathLabel("subagents")}.`,
     );
   }
   return {

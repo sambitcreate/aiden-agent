@@ -13,6 +13,7 @@ import {
 import { ImageModelLogo } from "../components/image-model-logo";
 import type { ImageModelOption } from "../shared/images/port";
 import type { ImageModelRef } from "../shared/images/schema";
+import { settingsPathLabel } from "../lib/settings-section";
 
 const keyOf = (provider: string, model: string) => `${provider}\u0000${model}`;
 
@@ -44,7 +45,7 @@ export function ModelPicker({
     return (
       <div className="flex flex-col items-start gap-1.5">
         <Text variant="small" color="secondary">
-          Add an image key in Settings → Image Generation.
+          Add an image key in {settingsPathLabel("imageGeneration")}.
         </Text>
         {onOpenSettings ? (
           <Button size="small" variant="muted" className="nodrag" onClick={onOpenSettings}>

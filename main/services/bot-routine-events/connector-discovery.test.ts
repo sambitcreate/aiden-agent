@@ -170,7 +170,7 @@ test("discoverTaskConnectorSources overlaps 6 mail and Composio servers up to co
   );
   assert.deepEqual(result.unavailableReasons, [
     "Mail 2 custom unavailable",
-    "Calendar sources are unavailable. Review Composio in Settings → Connectors.",
+    "Calendar sources are unavailable. Review Composio in Settings → Skills & Connectors → Connectors.",
   ]);
 });
 
@@ -249,10 +249,10 @@ test("discoverBotConnectorSources overlaps 6 servers up to concurrency 4, preser
     ["mail-2"],
   );
   assert.deepEqual(result.unavailableReasons, [
-    "Mail sources are unavailable. Finish existing access in Settings → Connectors.",
+    "Mail sources are unavailable. Finish existing access in Settings → Skills & Connectors → Connectors.",
     "inspected:comp-1",
     "inspected:comp-2",
-    "Composio sources are unavailable. Review its existing setup in Settings → Connectors.",
+    "Composio sources are unavailable. Review its existing setup in Settings → Skills & Connectors → Connectors.",
     "inspected:comp-4",
     "Calendar watches await verified Composio account routing, schemas and read-response acceptance.",
   ]);

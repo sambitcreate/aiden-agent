@@ -10,6 +10,11 @@ import {
 import { createMemoryExtension } from "./memory-context.js";
 import type { MemoryFact, MemoryScope, MemoryStore } from "./memory-store.js";
 import { LOAD_TOOLS_TOOL_NAME } from "./on-demand-tools.js";
+import {
+  buildCoreCodingSystemPrompt,
+  codingToolOptionsForAccess,
+} from "./coding-harness-assembly.js";
+import { createTodoExtension } from "./rpiv-todo/extension.js";
 
 function tool(name: string, description = `The ${name} tool.`): AgentTool {
   return {
@@ -188,6 +193,48 @@ describe("chat prompt assembly", () => {
     assert.ok(declared.includes("classify"));
     assert.ok(!declared.includes(LOAD_TOOLS_TOOL_NAME));
   });
+
+  test("with codemode and on-demand tools enabled, deferred extensions with load notes omit eager systemPrompt", () => {
+    const todoExtension = createTodoExtension({ tasks: [], nextId: 1 });
+    const withOnDemand = assemble({
+      tools: [...everyday, tool("codemode")],
+      extensions: [todoExtension],
+      allowOnDemandTools: true,
+    });
+    assert.ok(!names(withOnDemand.toolsFor([])).includes("todo"));
+    assert.ok(names(withOnDemand.toolsFor([])).includes(LOAD_TOOLS_TOOL_NAME));
+    assert.doesNotMatch(
+      withOnDemand.systemPrompt,
+      /at least three distinct, verifiable checkpoints/u,
+      "todo guidance is delivered on load_tools rather than eagerly in Turn-1 systemPrompt",
+    );
+
+    const withoutOnDemand = assemble({
+      tools: [...everyday, tool("codemode")],
+      extensions: [todoExtension],
+      allowOnDemandTools: false,
+    });
+    assert.ok(names(withoutOnDemand.toolsFor([])).includes("todo"));
+    assert.match(
+      withoutOnDemand.systemPrompt,
+      /at least three distinct, verifiable checkpoints/u,
+      "non-on-demand chats still receive eager guidance",
+    );
+
+    // When load_tools is already present, createOnDemandTools returns undefined so eager guidance must stay.
+    const withPreexistingLoader = assemble({
+      tools: [...everyday, tool("codemode"), tool(LOAD_TOOLS_TOOL_NAME)],
+      extensions: [todoExtension],
+      allowOnDemandTools: true,
+    });
+    assert.equal(withPreexistingLoader.onDemandTools, undefined);
+    assert.ok(names(withPreexistingLoader.toolsFor([])).includes("todo"));
+    assert.match(
+      withPreexistingLoader.systemPrompt,
+      /at least three distinct, verifiable checkpoints/u,
+      "eager guidance is preserved whenever onDemandTools does not activate",
+    );
+  });
 });
 
 describe("workspace base prompt", () => {
@@ -216,5 +263,67 @@ describe("workspace base prompt", () => {
       /follow_pull_request/u,
       "not in a read-only run",
     );
+  });
+
+  test("desktop workspace base prompt places global static guidance before workspace folder and branch", async () => {
+    const promptA = await buildWorkspaceChatBasePrompt({
+      folderPath: "/workspace/alpha",
+      branch: "feat-a",
+      permission: "full",
+      tools: [{ name: "read_file" }],
+    }).then((r) => r.systemPrompt);
+    const promptB = await buildWorkspaceChatBasePrompt({
+      folderPath: "/workspace/beta",
+      branch: "feat-b",
+      permission: "full",
+      tools: [{ name: "read_file" }],
+    }).then((r) => r.systemPrompt);
+    const folderIndexA = promptA.indexOf("You are working inside the folder:");
+    const folderIndexB = promptB.indexOf("You are working inside the folder:");
+    assert.ok(folderIndexA > 200, "global static prefix precedes workspace folder");
+    assert.equal(folderIndexA, folderIndexB);
+    assert.equal(
+      promptA.slice(0, folderIndexA),
+      promptB.slice(0, folderIndexB),
+      "global static prefix is byte-identical across workspaces and branches",
+    );
+  });
+});
+
+describe("shared coding-harness-assembly", () => {
+  test("codingToolOptionsForAccess returns lean 4-tool full mode and search-enabled ask/read-only mode", () => {
+    assert.deepEqual(codingToolOptionsForAccess("full"), {
+      includeSearchTools: false,
+      includeRunCommandDescription: false,
+    });
+    assert.deepEqual(codingToolOptionsForAccess("ask"), {
+      includeSearchTools: true,
+      includeRunCommandDescription: true,
+    });
+    assert.deepEqual(codingToolOptionsForAccess("read-only"), {
+      includeSearchTools: true,
+      includeRunCommandDescription: true,
+    });
+  });
+
+  test("buildCoreCodingSystemPrompt keeps global static head byte-identical across workspaces and omits <model> unless provided", () => {
+    const a = buildCoreCodingSystemPrompt({ includeSearchTools: false, cwd: "/tmp/ws-a" });
+    const b = buildCoreCodingSystemPrompt({ includeSearchTools: false, cwd: "/tmp/ws-b" });
+    const cwdIdxA = a.indexOf("<cwd>");
+    const cwdIdxB = b.indexOf("<cwd>");
+    assert.ok(cwdIdxA > 400);
+    assert.equal(cwdIdxA, cwdIdxB);
+    assert.equal(a.slice(0, cwdIdxA), b.slice(0, cwdIdxB));
+    assert.ok(!a.includes("<model>"), "no <model> emitted unless explicitly passed");
+    assert.match(a, /Final reply: 1-3 short sentences/u);
+
+    const withModel = buildCoreCodingSystemPrompt({
+      includeSearchTools: false,
+      modelLine: "DeepSeek V4.1 (deepseek-v4.1-flash)",
+      cwd: "/tmp/ws-a",
+    });
+    assert.equal(withModel.match(/<model>/gu)?.length, 1);
+    assert.ok(withModel.indexOf("</rules>") < withModel.indexOf("<model>"));
+    assert.ok(withModel.indexOf("</model>") < withModel.indexOf("<cwd>"));
   });
 });

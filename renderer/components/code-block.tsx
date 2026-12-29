@@ -1,9 +1,10 @@
-// Fenced code block for the chat transcript: syntax highlighting via highlight.js,
-// a language label, and a per-block copy button. Source formatting is preserved
-// so a valid-looking JSON prefix never reformats and jumps while streaming.
-// Grammars load lazily per language; the block renders as plain text until its
-// grammar is ready, and unlabeled fences stay plain text (no auto-detection).
-// Highlighting is memoized so streaming re-renders stay cheap.
+// Fenced code block for the chat transcript: off-main-thread syntax highlighting
+// via the highlight.js Web Worker pool, a language label, and a per-block copy
+// button. Source formatting is preserved so a valid-looking JSON prefix never
+// reformats and jumps while streaming.
+// Open streaming fences highlight incrementally line by line while keeping
+// completed line DOM nodes stable; closed blocks highlight asynchronously off
+// the main thread. Unlabeled or unknown fences stay plain text (no auto-detection).
 // Closed ```svg fences in chat replies can also be previewed as a drawing.
 
 import * as React from "react";
@@ -11,20 +12,17 @@ import { Code, Eye } from "lucide-react";
 import { CopyButton, inlineActionButtonClassName } from "./copy-button";
 import { cn } from "../lib/ui-utils";
 import { svgPreviewSource } from "../lib/svg-fence-preview";
-import {
-  highlightCode,
-  isHighlightLanguageReady,
-  loadHighlightLanguage,
-  subscribeHighlightLanguage,
-} from "../lib/syntax-highlight";
+import { useHighlightCode, useIncrementalHighlight } from "../lib/syntax-highlight-hooks";
 
 interface CodeBlockProps {
   /** Raw code text (without the enclosing fence). */
   code: string;
   /** Language hint parsed from the ```lang fence, if any. */
   lang?: string;
-  /** Skip highlighting, e.g. while a streamed fence is still growing. */
+  /** Skip highlighting completely (e.g. explicit plain mode). */
   plain?: boolean;
+  /** Fence is still open and streaming: use line-stable incremental highlighting. */
+  streaming?: boolean;
   /** Offer a Preview toggle on svg fences (chat replies only, not render_ui). */
   previewable?: boolean;
 }
@@ -33,38 +31,47 @@ interface CodeBlockProps {
 const HEADER_ACTION_VISIBILITY =
   "opacity-0 transition-opacity group-hover/code:opacity-100 focus-visible:opacity-100";
 
+const CodeBlockLine = React.memo(function CodeBlockLine({
+  text,
+  html,
+  hasNewline,
+}: {
+  text: string;
+  html: string | null;
+  hasNewline: boolean;
+}) {
+  return (
+    <span data-code-line="">
+      {html !== null ? <span dangerouslySetInnerHTML={{ __html: html }} /> : text}
+      {hasNewline ? "\n" : null}
+    </span>
+  );
+});
+
 export const CodeBlock = React.memo(function CodeBlock({
   code,
   lang,
   plain = false,
+  streaming = false,
   previewable = false,
 }: CodeBlockProps) {
-  const display = code.replace(/\n$/, "");
+  const display = code.replace(/\n$/u, "");
   const language = lang;
-  const subscribeLanguage = React.useCallback(
-    (listener: () => void) => subscribeHighlightLanguage(language, listener),
-    [language],
-  );
-  const getLanguageReady = React.useCallback(() => isHighlightLanguageReady(language), [language]);
-  // Changes only when this block's grammar finishes loading.
-  const languageReady = React.useSyncExternalStore(
-    subscribeLanguage,
-    getLanguageReady,
-    getLanguageReady,
-  );
 
-  React.useEffect(() => {
-    void loadHighlightLanguage(language);
-  }, [language]);
+  // Once a fence has streamed incrementally, keep line-stable rendering through
+  // its closing transition so completed line DOM nodes never remount.
+  const [hasStreamed, setHasStreamed] = React.useState(streaming);
+  if (streaming && !hasStreamed) {
+    setHasStreamed(true);
+  }
+  const incrementalMode = !plain && (streaming || hasStreamed);
 
-  const html = React.useMemo(
-    () => (plain || !languageReady ? null : highlightCode(display, language)),
-    [display, language, languageReady, plain],
-  );
+  const incremental = useIncrementalHighlight(code, language, streaming, incrementalMode);
+  const blockHtml = useHighlightCode(display, language, !plain && !incrementalMode);
 
   const previewSrc = React.useMemo(
-    () => (previewable && !plain ? svgPreviewSource(display, language) : null),
-    [display, language, plain, previewable],
+    () => (previewable && !plain && !streaming ? svgPreviewSource(display, language) : null),
+    [display, language, plain, previewable, streaming],
   );
   const [previewing, setPreviewing] = React.useState(false);
   const [failedSrc, setFailedSrc] = React.useState<string | null>(null);
@@ -117,10 +124,27 @@ export const CodeBlock = React.memo(function CodeBlock({
         </div>
       ) : (
         <pre className="code-font-sized overflow-x-auto p-3 leading-relaxed">
-          {html ? (
+          {incrementalMode ? (
+            <code className="hljs font-mono text-small">
+              {incremental.completedLines.map((line, index) => (
+                <CodeBlockLine
+                  key={index}
+                  text={line.text}
+                  html={line.html}
+                  hasNewline={
+                    index < incremental.completedLines.length - 1 ||
+                    incremental.trailingLine !== null
+                  }
+                />
+              ))}
+              {incremental.trailingLine !== null ? (
+                <span data-code-line-trailing="">{incremental.trailingLine}</span>
+              ) : null}
+            </code>
+          ) : blockHtml ? (
             <code
               className="hljs font-mono text-small"
-              dangerouslySetInnerHTML={{ __html: html }}
+              dangerouslySetInnerHTML={{ __html: blockHtml }}
             />
           ) : (
             <code className="hljs font-mono text-small">{display}</code>

@@ -26,6 +26,7 @@ import {
   type CodexProviderSnapshot,
 } from "../../renderer/shared/ipc-provider-contracts.js";
 import type { ModelInfo } from "./types.js";
+import { settingsPathLabel } from "../../renderer/shared/settings-section.js";
 
 export { OPENAI_CODEX_PROVIDER_ID, type CodexModelSummary, type CodexProviderSnapshot };
 export const OPENAI_CODEX_PROVIDER_LABEL = "ChatGPT / Codex";
@@ -599,7 +600,7 @@ export class CodexProviderService {
           this.updateLocalAttention(attempt, false);
           throw new CodexRuntimeError(
             "sign_in_required",
-            "Sign in with ChatGPT in Settings → Providers to use Codex.",
+            `Sign in with ChatGPT in ${settingsPathLabel("providers")} to use Codex.`,
           );
         }
         this.updateLocalAttention(attempt, false);
@@ -631,7 +632,7 @@ export class CodexProviderService {
         throw new CodexRuntimeError(
           requiresSignIn ? "sign_in_needs_attention" : "temporarily_unavailable",
           requiresSignIn
-            ? "Your ChatGPT sign-in needs attention. Sign in again in Settings → Providers."
+            ? `Your ChatGPT sign-in needs attention. Sign in again in ${settingsPathLabel("providers")}.`
             : "ChatGPT sign-in could not be refreshed right now. Check your connection and try again.",
         );
       }

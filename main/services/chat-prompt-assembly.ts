@@ -24,7 +24,11 @@ import {
   type ChatSystemPromptPermission,
 } from "./chat-system-prompt.js";
 import { MEMORY_EXTENSION_ID } from "./memory-context.js";
-import { createOnDemandTools, type OnDemandTools } from "./on-demand-tools.js";
+import {
+  createOnDemandTools,
+  hasOnDemandLoadNotes,
+  type OnDemandTools,
+} from "./on-demand-tools.js";
 import {
   extensionSkillsPrompt,
   extensionVolatileSystemPrompt,
@@ -132,14 +136,58 @@ export function assembleChatPrompt(input: ChatPromptAssemblyInput): ChatPromptAs
   const botPrompt = bot
     ? withBotRuntimeInstructions(input.basePrompt, bot.definition, bot.workspace, bot.fileAuthority)
     : input.basePrompt;
-  const resolved = resolvePiAgentRuntimeContributionSnapshot(
+  const initialResolved = resolvePiAgentRuntimeContributionSnapshot(
     botPrompt,
     input.tools,
     input.resources,
     input.extensions,
     input.extensionRevision ?? 0,
   );
-  const contributions = applyCustomModelToolPolicy(resolved, input.modelOptions);
+  const initialContributions = applyCustomModelToolPolicy(initialResolved, input.modelOptions);
+  // Freeze only the already-admitted MCP inventory. The provider sees the
+  // discovery/script tools; nested calls still use the ordinary host gates.
+  const initialPartition = partitionPiCodemodeTools(initialContributions.tools);
+  const initialOnDemand =
+    !bot &&
+    input.allowOnDemandTools &&
+    initialPartition.declared.some((tool) => tool.name === "codemode")
+      ? createOnDemandTools(initialPartition.declared)
+      : undefined;
+  // When on-demand loading actually activates (post-policy), omit eager
+  // `extension.systemPrompt` for any extension whose tools are all deferred
+  // behind `load_tools` and deliver their instructions via `onDemandLoadNotes`
+  // (e.g. todo, advisor), keeping `volatileSystemPrompt` (e.g. memory) intact.
+  const deferredNames = initialOnDemand
+    ? new Set(initialOnDemand.onDemand.map((tool) => tool.name))
+    : undefined;
+  let strippedAnyExtensionPrompt = false;
+  const effectiveExtensions = deferredNames
+    ? input.extensions.map((extension) => {
+        const extTools = extension.tools ?? [];
+        if (
+          extension.systemPrompt &&
+          extTools.length > 0 &&
+          extTools.every((tool) => deferredNames.has(tool.name) && hasOnDemandLoadNotes(tool))
+        ) {
+          strippedAnyExtensionPrompt = true;
+          const { systemPrompt: _deferredGuidance, ...rest } = extension;
+          return rest;
+        }
+        return extension;
+      })
+    : input.extensions;
+  const resolved = strippedAnyExtensionPrompt
+    ? resolvePiAgentRuntimeContributionSnapshot(
+        botPrompt,
+        input.tools,
+        input.resources,
+        effectiveExtensions,
+        input.extensionRevision ?? 0,
+      )
+    : initialResolved;
+  const contributions = strippedAnyExtensionPrompt
+    ? applyCustomModelToolPolicy(resolved, input.modelOptions)
+    : initialContributions;
   const promptSections = {
     skills: (input.baseSkills ?? "") + extensionSkillsPrompt(resolved.extensions),
     memory:
@@ -148,13 +196,14 @@ export function assembleChatPrompt(input: ChatPromptAssemblyInput): ChatPromptAs
         ?.volatileSystemPrompt?.trim() ?? "",
     "bot-instructions": botPrompt.slice(input.basePrompt.length),
   };
-  // Freeze only the already-admitted MCP inventory. The provider sees the
-  // discovery/script tools; nested calls still use the ordinary host gates.
-  const { declared, deferred: deferredTools } = partitionPiCodemodeTools(contributions.tools);
-  const onDemandTools =
-    !bot && input.allowOnDemandTools && declared.some((tool) => tool.name === "codemode")
+  const { declared, deferred: deferredTools } = strippedAnyExtensionPrompt
+    ? partitionPiCodemodeTools(contributions.tools)
+    : initialPartition;
+  const onDemandTools = strippedAnyExtensionPrompt
+    ? !bot && input.allowOnDemandTools && declared.some((tool) => tool.name === "codemode")
       ? createOnDemandTools(declared)
-      : undefined;
+      : undefined
+    : initialOnDemand;
   // Held-back tools a script can call join the callable inventory the way
   // late MCP tools do, so loading one later never collides with the frozen deferred set.
   const onDemandCallable =

@@ -135,7 +135,7 @@ test("service: three approvals offer Always, once assigns one durable weekly hin
       label: "Google Calendar · Create event",
       count: 4,
       choice: "Always allow for Jester",
-      place: "add a rule in Settings → Approvals",
+      place: "add a rule in Settings → Approvals & Automation → Approvals",
     }),
   );
   assert.deepEqual(await createBotAllowList(f.deps).settle(once), result);

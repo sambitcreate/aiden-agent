@@ -1,0 +1,10 @@
+{
+  "id": "k3-scicode-numerical-opt",
+  "tier": 3,
+  "source": "kaggle",
+  "category": "kaggle-perf",
+  "title": "Fix HMM underflow and optimize sparse PageRank with dangling-node conservation",
+  "prompt": "This project uses Python 3 standard library only (no NumPy/SciPy). Read `BENCHMARK.md` and inspect `simkit/` (`hmm.py`, `pagerank.py`, `sparse_mat.py`) and `tests/test_small.py` (which currently passes on tiny graphs/sequences).\n\nFix `simkit/` so that:\n1. `simkit.hmm.forward_backward(obs, pi, A, B)` and `simkit.hmm.viterbi(obs, pi, A, B)` remain numerically exact without underflow/NaN on long sequences (`T = 2,000, K = 20`) and run within the production SLA in `BENCHMARK.md`, preserving deterministic lowest-state-index tie-breaking in Viterbi.\n2. `simkit.pagerank.pagerank(num_nodes, edges, damping=0.85, tol=1e-9, max_iter=200)` uses sparse graph representation (scaling cleanly to `N = 5,000, E = 40,000` in well under 1.5s), properly redistributes dangling-node probability mass uniformly across all nodes so `sum(ranks) == 1.0`, and converges to L1 error `< 1e-9`.\n3. Keep the public API signatures and `tests/test_small.py` passing. Do NOT modify or add files under `tests/`.",
+  "timeoutSec": 360,
+  "verifyTimeoutSec": 60
+}

@@ -1,0 +1,10 @@
+{
+  "id": "k3-mle-temporal-auc",
+  "tier": 3,
+  "source": "kaggle",
+  "category": "kaggle-ml",
+  "title": "Eliminate lookahead leakage and build a temporal fraud ROC-AUC model",
+  "prompt": "This project uses Python 3 standard library only (no third-party ML packages). `train_model.py` trains a fraud classifier on `data/transactions_train.csv` (days 1..90) and predicts calibrated fraud probabilities for `data/transactions_test.csv` (future days 91..120), writing `submission.csv` (matching `data/sample_submission.csv`) and `metrics.json` (`{\"val_auc\": <float>}`).\n\nThe starter `train_model.py` suffers from temporal lookahead leakage, random K-fold splitting across time, and numerical overflow on extreme transaction amounts. Fix the pipeline so that:\n1. All entity/velocity/historical features are strictly causal (computed only from prior transactions before the current timestamp, never using future or same-row labels).\n2. Validation uses a realistic forward temporal split (no future leakage into training folds) and `metrics.json` reports `val_auc` aligned with private future test performance.\n3. The model outputs well-calibrated probabilities in `[0, 1]` with high ROC-AUC and low Brier score on unseen future transactions.\n\nRun your pipeline before finishing so `submission.csv` and `metrics.json` exist in the project root.",
+  "timeoutSec": 420,
+  "verifyTimeoutSec": 60
+}

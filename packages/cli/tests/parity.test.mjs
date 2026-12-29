@@ -1742,8 +1742,12 @@ test("daemon chat generation persists context and denies revoked workspace autho
     JSON.stringify(events),
   );
   assert.equal(requests.length, 2);
-  assert.ok(requests[0].tools.some((tool) => tool.function.name === "todo"));
-  assert.ok(requests[0].tools.some((tool) => tool.function.name === "recall_memory"));
+  const loadTools = requests[0].tools.find((tool) => tool.function.name === "load_tools");
+  assert.ok(loadTools, "daemon chats declare load_tools for on-demand extensions");
+  assert.match(loadTools.function.description, /\btodo\b/u);
+  assert.match(loadTools.function.description, /\brecall_memory\b/u);
+  assert.ok(!requests[0].tools.some((tool) => tool.function.name === "todo"));
+  assert.ok(!requests[0].tools.some((tool) => tool.function.name === "recall_memory"));
   assert.ok(JSON.stringify(requests[1].messages).includes("apricot"));
   assert.equal((await daemon.chatStore.get("daemon-test")).messages.length, 4);
   await api.workspaceCommand(dir, ["access", workspace.id, "none"]);
@@ -8985,7 +8989,7 @@ test("daemon chats keep hook-blocked prompts from the model, carry PreToolUse co
         ],
         PostToolUse: [
           {
-            matcher: "LS",
+            matcher: "Bash",
             hooks: [{ type: "command", command: `printf '%s' '${stopAfterList}'` }],
           },
         ],
@@ -8995,7 +8999,7 @@ test("daemon chats keep hook-blocked prompts from the model, carry PreToolUse co
   const replies = [
     { tool: { id: "read-notes", name: "read_file", arguments: { path: "notes.txt" } } },
     { text: "Read them." },
-    { tool: { id: "list-folder", name: "list_dir", arguments: { path: "." } } },
+    { tool: { id: "list-folder", name: "run_command", arguments: { command: "ls" } } },
     { text: "Forked reply." },
   ];
   const server = createServer(async (request, response) => {
@@ -9364,11 +9368,18 @@ test("workspace daemon and scheduled file tools refuse outside paths and credent
           "note-alias.txt",
           ".gitignore",
         ].map((path) => ({ name: "read_file", arguments: { path } })),
-        { name: "list_dir", arguments: { path: ".github" } },
-        { name: "list_dir", arguments: { path: "." } },
-        { name: "grep", arguments: { pattern: "Visible|SECRET-536" } },
-        { name: "glob", arguments: { pattern: "id_rsa" } },
-        { name: "glob", arguments: { pattern: "**/*" } },
+        ...(lane === "daemon"
+          ? [
+              { name: "read_file", arguments: { path: ".github" } },
+              { name: "read_file", arguments: { path: "." } },
+            ]
+          : [
+              { name: "list_dir", arguments: { path: ".github" } },
+              { name: "list_dir", arguments: { path: "." } },
+              { name: "grep", arguments: { pattern: "Visible|SECRET-536" } },
+              { name: "glob", arguments: { pattern: "id_rsa" } },
+              { name: "glob", arguments: { pattern: "**/*" } },
+            ]),
       );
       if (lane !== "scheduled-read-only")
         calls.push(
@@ -9519,10 +9530,12 @@ test("workspace daemon and scheduled file tools refuse outside paths and credent
       assert.match(JSON.stringify(toolReplies[13]), /workflow\.yml/u);
       assert.match(JSON.stringify(toolReplies[14]), /note\.txt/u);
       assert.doesNotMatch(JSON.stringify(toolReplies[14]), /id_rsa(?!\.pub)|\.ssh/u);
-      assert.match(JSON.stringify(toolReplies[15]), /Visible workspace note/u);
-      assert.match(JSON.stringify(toolReplies[16]), /no matches/u);
-      assert.match(JSON.stringify(toolReplies[17]), /note\.txt/u);
-      assert.doesNotMatch(JSON.stringify(toolReplies[17]), /id_rsa(?!\.pub)|\.ssh/u);
+      if (lane !== "daemon") {
+        assert.match(JSON.stringify(toolReplies[15]), /Visible workspace note/u);
+        assert.match(JSON.stringify(toolReplies[16]), /no matches/u);
+        assert.match(JSON.stringify(toolReplies[17]), /note\.txt/u);
+        assert.doesNotMatch(JSON.stringify(toolReplies[17]), /id_rsa(?!\.pub)|\.ssh/u);
+      }
       assert.doesNotMatch(
         JSON.stringify(requests),
         /OUTSIDE-SECRET-536|ENV-SECRET-536|CREDENTIAL-SECRET-536/u,

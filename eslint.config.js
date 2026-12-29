@@ -57,6 +57,7 @@ const tsRecommendedRules = Object.assign(
 export default [
   {
     ignores: [
+      "bench/**",
       "build/**",
       "release/**",
       "android/**/build/**",
