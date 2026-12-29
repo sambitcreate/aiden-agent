@@ -476,11 +476,10 @@ fn reads_the_refusals() {
         let log = std::fs::read_to_string(&log).unwrap_or_default();
         log.lines().filter(|line| line.contains("design_app_frame_added")).map(str::to_owned).collect::<Vec<_>>()
     };
-    app.wait_until("the frame reported", |_| !added().is_empty());
-    let [reported] = added().try_into().expect("one frame, one event");
-    assert!(reported.contains(r#""source":"aiden""#), "{reported}");
-    assert!(reported.contains(r#""device_bucket":"laptop""#), "{reported}");
-    assert!(!reported.contains("Home"), "{reported}");
+    // Apps of other tests that already run report to the same place, so there can be more lines.
+    let ours = r#"{"source":"aiden","device_bucket":"laptop","platform":"#;
+    app.wait_until("the frame reported", |_| added().iter().any(|line| line.contains(ours)));
+    assert!(added().iter().all(|line| !line.contains("Home")), "{:?}", added());
 
     let home = id_of(&only_frame_titled(&mut app, "Home"));
     wait_page_text(&mut app, &home, "#home-title", "Fixture home", 30);
