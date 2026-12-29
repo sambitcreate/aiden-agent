@@ -817,7 +817,7 @@ fn set_builtin_key(services: &ProviderServices, provider_id: &str, key: &str) ->
     if key.is_empty() {
         return Err("Enter an API key before continuing.".to_owned());
     }
-    let pi = registered_builtin_provider(provider_id).ok_or("This Pi provider is no longer available.")?;
+    let pi = account_auth::offered_provider(provider_id)?;
     if !pi.api_key_login {
         return Err(format!("{} does not offer interactive API-key setup.", pi.name));
     }

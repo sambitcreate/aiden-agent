@@ -552,10 +552,17 @@ async fn a_terminal_sign_in_shows_the_code_and_stores_the_account() {
                 }
                 "/login/oauth/access_token" => json!({ "access_token": "gho_account" }),
                 "/copilot_internal/v2/token" => json!({ "token": "tid=1;exp=2", "expires_at": 4_102_444_800_u64 }),
+                "/api/models/providers/github-copilot" => {
+                    let mut model = aiden_pi_ai::catalog::pinned_models("github-copilot").remove(0);
+                    model.id = "copilot-new".to_owned();
+                    Value::Array(vec![aiden_json::to_value(&model).unwrap()])
+                }
                 _ => json!({ "data": [] }),
             };
+            let mut answer = FetchResponse::json(200, &aiden_json::to_string(&body));
+            answer.headers.push(("last-modified".to_owned(), super::provider_requests::newer(60)));
             self.0.lock().unwrap().push(path);
-            Ok(FetchResponse::json(200, &aiden_json::to_string(&body)))
+            Ok(answer)
         }
     }
 
@@ -576,6 +583,11 @@ async fn a_terminal_sign_in_shows_the_code_and_stores_the_account() {
     assert_eq!((&stored["type"], &stored["refresh"]), (&"oauth".into(), &"gho_account".into()));
     let file = std::fs::read_to_string(agent_dir.path().join("auth.json")).unwrap();
     assert!(!file.contains("gho_account"), "stored encrypted");
+    // The account's list came with it (`commitCredential`, main's packages/cli/src/auth.ts:100-105).
+    let lists = std::fs::read_to_string(agent_dir.path().join("models-store.json")).unwrap();
+    assert!(lists.contains("copilot-new"), "{lists}");
+    let asked = github.0.lock().unwrap();
+    assert_eq!(asked.iter().filter(|path| path.starts_with("/api/models/")).count(), 1, "{asked:?}");
 }
 
 /// Rust-only: a terminal that closes ends the sign-in, and nothing is stored.

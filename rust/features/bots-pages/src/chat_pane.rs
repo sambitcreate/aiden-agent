@@ -2238,7 +2238,7 @@ impl BotChatPaneState {
     }
 
     pub fn on_send_failed(&mut self, request_id: &str, message: &str) {
-        // What a connector app sent goes back to the app, so the pane only says it failed.
+        // The message box never held an app's words, so its failure is only a toast.
         if !self.give_back_send(request_id) {
             self.error = Some(message.to_owned());
         }
@@ -2252,7 +2252,8 @@ impl BotChatPaneState {
         self.stopping_requested = false;
     }
 
-    /// Whether the send came from a connector app, whose words never were the person's draft.
+    /// Puts a send that did not go back in the message box. True when a connector's app made it: its
+    /// words were never there.
     fn give_back_send(&mut self, request_id: &str) -> bool {
         if let Some(send) = self.pending_sends.iter().find(|s| s.request_id == request_id).cloned() {
             self.pending_sends.retain(|s| s.request_id != request_id);

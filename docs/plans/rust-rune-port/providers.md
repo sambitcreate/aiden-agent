@@ -34,6 +34,14 @@ So the Rust port of this area is, at its core, **a Rust port of the subset of pi
 - Only the ChatGPT sign-in sends the per-install device id: `<userData>/provider-login-device-id` on the desktop, `deviceId` in `<agentDir>/settings.json` for the server.
 - Radius speaks Pi's own `pi-messages` protocol (`aiden_pi_ai::api::pi_messages`). Its account's model list comes from `https://radius.pi.dev/v1/config`, only when the person refreshes the catalogs or signs in.
 
+**Provider requests (2026-12-28).**
+
+- Claude through GitHub Copilot is sent as Pi sends it: `authorization: Bearer`, the Copilot headers, no `x-api-key` (goldens `anthropic-copilot*`).
+- `aiden_pi_ai::catalog::PROVIDERS_WITHOUT_TRANSPORT` names the providers that are hidden on the desktop and the server because no protocol of `transport::prepare` is theirs. Today that is Google Vertex AI. Saved keys and choices stay, and a request says why it doesn't run. The full `builtin_provider_ids()` still decides which saved providers a built-in one shadows.
+- `aiden catalog refresh` and a sign-in on the server fetch pi.dev's lists into `<agentDir>/models-store.json` in Pi's own format (`daemon_turns::model_lists`). Image and decision models that the npm CLI saved there are kept. Serve only reads the file.
+- `headers`, `authHeader` and `compat` of `models.json` count on the server (`daemon_turns::{configured_models, request_headers}`). Headers never enter a `Model`, so no list, session or reply can hold one. Their secrets are masked when the file is read, and again as they are sent.
+- Every request of the server is signed by `daemon_turns::account_auth::signed`, a chat's own turn too: an account's headers and address, a renewed token and configured headers count for each request.
+
 Note: this worktree's `node_modules/@earendil-works/pi-ai/package.json` reports `1.5.2` while `package.json:292` pins `1.6.0`. Port from a fresh `npm pack @earendil-works/pi-ai@1.6.0`, not from the stale `node_modules`.
 
 ---

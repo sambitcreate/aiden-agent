@@ -417,7 +417,7 @@ impl DesktopBotCatalog {
                             return Err("MCP manager is not ready.".to_owned());
                         };
                         let listed = manager
-                            .inspect_tools_for_bot_catalog(&server.id)
+                            .inspect_tools_for_bot_catalog(&server.id, &|| sig.aborted())
                             .map_err(|error| error.message().to_owned())?;
                         if sig.aborted() {
                             return Err(sig.reason());

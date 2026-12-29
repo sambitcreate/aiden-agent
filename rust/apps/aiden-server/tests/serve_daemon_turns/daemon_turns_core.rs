@@ -2173,45 +2173,51 @@ async fn auto_compaction_preserves_retained_tail_messages_into_rebuilt_context()
     f.daemon.stop().await;
 }
 
-/// B2-4: `run_command` never sees `AIDEN_*` secret variables, provider API keys, or passwords.
+/// `run_command` gets the person's environment, their own keys and passwords included. Only the
+/// `AIDEN_*` names of a credential stay out (`agent-command-environment.ts:33-43`, which
+/// `coding-tools.ts:2715` and so `packages/cli/src/workspace-coding-tools.ts:45` use).
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn run_command_strips_aiden_secrets_and_provider_api_keys() {
+async fn run_command_gets_the_persons_keys_but_not_aidens() {
     let path = EnvSnapshot::capture_all().get("PATH").unwrap_or("/usr/bin:/bin:/usr/sbin:/sbin").to_owned();
     let env = EnvSnapshot::from_pairs([
         ("PATH", path.as_str()),
-        ("AIDEN_ANALYTICS_KEY", "secret-aiden-analytics-901"),
-        ("AIDEN_API_TOKEN", "secret-aiden-token-902"),
-        ("OPENAI_API_KEY", "sk-secret-openai-903"),
-        ("ANTHROPIC_API_KEY", "sk-secret-anthropic-904"),
-        ("DB_PASSWORD", "secret-db-password-905"),
-        ("SAFE_USER_FLAG", "safe-visible-906"),
+        ("AIDEN_ANALYTICS_KEY", "aiden-analytics-901"),
+        ("AIDEN_API_TOKEN", "aiden-token-902"),
+        ("OPENAI_API_KEY", "openai-903"),
+        ("ANTHROPIC_API_KEY", "anthropic-904"),
+        ("STRIPE_SECRET_KEY", "stripe-905"),
+        ("CLIENT_SECRET", "client-906"),
+        ("DB_PASSWORD", "db-907"),
+        ("SAFE_USER_FLAG", "flag-908"),
     ]);
     let f = DaemonFixture::new(FixtureOptions { env: Some(env), ..Default::default() }).await;
 
+    // Into a file: what the model reads of the output may be masked.
     f.server.push_step(call_tool(
         "run_command",
-        json!({
-            "command": "printf 'A=%s|B=%s|C=%s|D=%s|E=%s|F=%s' \"$AIDEN_ANALYTICS_KEY\" \"$AIDEN_API_TOKEN\" \"$OPENAI_API_KEY\" \"$ANTHROPIC_API_KEY\" \"$DB_PASSWORD\" \"$SAFE_USER_FLAG\"",
-            "description": "Prints selected environment variables to verify secret scrubbing."
-        }),
+        json!({ "command": "env > seen.txt", "description": "Writes the environment to a file." }),
     ));
     f.server.push_step(reply("Checked env."));
     let turn =
-        begin_turn(&f.daemon, &f.workspace, &f.provider_id, "env-scrub", BeginTurnOpts::default()).await.unwrap();
-    f.daemon.wait_for_chat_idle("env-scrub").await;
+        begin_turn(&f.daemon, &f.workspace, &f.provider_id, "env-names", BeginTurnOpts::default()).await.unwrap();
+    f.daemon.wait_for_chat_idle("env-names").await;
     assert_eq!(turn.owner.of("chat:done").len(), 1);
 
-    let tool_output = tool_result_seen(&f.server.request_bodies()[1]);
-    for leaked in [
-        "secret-aiden-analytics-901",
-        "secret-aiden-token-902",
-        "sk-secret-openai-903",
-        "sk-secret-anthropic-904",
-        "secret-db-password-905",
+    let seen = std::fs::read_to_string(std::path::Path::new(&f.workspace.folder_path).join("seen.txt")).unwrap();
+    let has = |line: &str| seen.lines().any(|seen| seen == line);
+    for arrives in [
+        "OPENAI_API_KEY=openai-903",
+        "ANTHROPIC_API_KEY=anthropic-904",
+        "STRIPE_SECRET_KEY=stripe-905",
+        "CLIENT_SECRET=client-906",
+        "DB_PASSWORD=db-907",
+        "SAFE_USER_FLAG=flag-908",
     ] {
-        assert!(!tool_output.contains(leaked), "run_command leaked secret {leaked}: {tool_output}");
+        assert!(has(arrives), "run_command did not get {arrives}: {seen}");
     }
-    assert!(tool_output.contains("F=safe-visible-906"), "benign env var should remain visible: {tool_output}");
+    for withheld in ["AIDEN_ANALYTICS_KEY", "AIDEN_API_TOKEN"] {
+        assert!(!seen.contains(withheld), "run_command got Aiden's own {withheld}: {seen}");
+    }
     f.daemon.stop().await;
 }
 

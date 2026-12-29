@@ -21,9 +21,12 @@ const load = (path) => import(pathToFileURL(join(tsRoot, path)).href);
 const { redactText } = await load("main/shared/redaction.ts");
 const { redactCommandOutputLine } = await load("main/shared/command-output-redaction.ts");
 const { createStderrDiagnosticFramer } = await load("main/shared/stderr-diagnostics.ts");
-const { sanitizeCredentialText, sanitizeSubagentText, redactMultilineCredentialBlocks } = await load(
-  "renderer/shared/subagent-safe-text.ts",
-);
+const {
+  sanitizeCredentialText,
+  sanitizeSubagentSnapshotText,
+  sanitizeSubagentText,
+  redactMultilineCredentialBlocks,
+} = await load("renderer/shared/subagent-safe-text.ts");
 
 const ESCAPE = /\\(?:\n\s*|u\{([0-9a-f]+)\}|x([0-9a-f]{2})|([^]))/giu;
 const ESCAPED = { n: "\n", r: "\r", t: "\t", 0: "\0" };
@@ -68,6 +71,15 @@ forms.push(
   "{\n  \"password\": \"a b\",\n  \"n\": [1,\n2]\n}\nend", "Error: failed {\n  token: 'a}',\n}\nend", "\u001b[31mpassword:\u001b[0m x",
   "{\"password\": \"[REDACTED]\", \"a\": 1}", "{\"token\": {\"a\": \"[REDACTED]\"}} rest", "session: load(a).b session: user.session x",
 );
+// Names that only the filter of saved helper text knows, also in JSON inside a string.
+const savedNames = ["STORAGE_KEY", "anon_key", "otp", "publishable_key", "recovery_codes", "wallet_key", "private_key", "botToken"];
+const savedForms = [
+  (name, value) => `body: {\"${name}\":\"${value}\"}`, (name, value) => `body: {\"${name}\": \"${value} (cut)`,
+  (name, value) => `{"a":"${name}:\n  ${value}\nuser: bob"}`, (name, value) => `{"a":"${name}: |\n  ${value}\nuser: bob"}`,
+  (name, value) => `\\\"${name}\\\":\\\"${value}\\\"`, (name, value) => `{\"${name}\":[\"${value}\"]}`,
+  (name, value) => `\`${name}\`: ${value}`, (name, value) => `\`${name}\`: ${value}`, (name, value) => `${name}\: ${value}`,
+];
+for (const name of savedNames) for (const form of savedForms) forms.push(form(name, "q7Zp0-xW3vN"), form(name, "pferd9"));
 
 const seen = new Set();
 const rows = [];
@@ -84,6 +96,7 @@ for (const text of [...tableTexts(), ...forms]) {
     stderr: records.join("\n"),
     helper: sanitizeCredentialText(text),
     report: sanitizeSubagentText(text),
+    snapshot: sanitizeSubagentSnapshotText(text),
     blocks: redactMultilineCredentialBlocks(text),
   };
   // A redactor that changes nothing is left out.

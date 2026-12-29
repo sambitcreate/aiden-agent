@@ -122,7 +122,7 @@ impl GoalsState {
             env.clock.clone(),
             env.ids.clone(),
             boot.clone(),
-            &env.env_snapshot,
+            &env.program_env(),
             &goals,
             kept_checks,
             env.redirect.is_none(),

@@ -15,6 +15,7 @@ pub mod agent_trust_store;
 pub mod approval_v2;
 pub mod authority_v2;
 pub mod background_runtime;
+mod below_escapes;
 pub mod capability_profile;
 pub mod chat_activity;
 pub mod chat_batch;

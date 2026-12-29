@@ -229,10 +229,9 @@ pub fn written_file_extensions(
     workspace_id: &str,
     root: std::path::PathBuf,
 ) -> Vec<Arc<dyn RuntimeExtension>> {
-    let mut extensions: Vec<Arc<dyn RuntimeExtension>> = Vec::new();
-    if let Some(turn) = runtime.canvas_turns.of(chat_id) {
-        extensions.push(Arc::new(WrittenPagesExtension(turn)));
-    }
+    // A turn no window attends (a scheduled run, a goal round off screen) places nothing.
+    let Some(turn) = runtime.canvas_turns.of(chat_id).filter(|turn| turn.pages.is_some()) else { return Vec::new() };
+    let mut extensions: Vec<Arc<dyn RuntimeExtension>> = vec![Arc::new(WrittenPagesExtension(turn))];
     if let Some(routes) = super::tools::WrittenRoutesExtension::for_turn(runtime, chat_id, workspace_id, root) {
         extensions.push(routes);
     }

@@ -345,6 +345,10 @@ impl Harness {
         }
     }
 
+    fn sw_file_says(&self, origin: &str) -> bool {
+        std::fs::read_to_string(&self.sw_file).is_ok_and(|raw| raw.contains(origin))
+    }
+
     fn admit(&self, id: i64, frame_id: &str, token: &str, origin: &str) -> Arc<FakeFrame> {
         let net = self.net.as_ref().unwrap();
         let main = self.main_slot.lock().unwrap().clone().unwrap();
@@ -863,9 +867,7 @@ async fn recreated_main_window_filters_denies_and_receives_events() {
 async fn admitted_origin_remembered_and_cleared_on_forget_workspace() {
     let h = Harness::new(true, RENDERER);
     let _app = h.admit(10, "f1", "tok-0000000000000001", APP_ORIGIN);
-    tokio::time::sleep(std::time::Duration::from_millis(20)).await;
-    let raw = std::fs::read_to_string(&h.sw_file).unwrap();
-    assert!(raw.contains(APP_ORIGIN));
+    crate::until("the record of the origin", || h.sw_file_says(APP_ORIGIN)).await;
 
     h.net.as_ref().unwrap().forget_workspace("ws-1").await;
     assert!(h.sw_session.cleared.lock().unwrap().contains(&APP_ORIGIN.to_owned()));
@@ -975,8 +977,7 @@ async fn frame_reaching_origin_during_clear_reloads_when_clear_finishes() {
     });
     release.notify_waiters();
     forget_task.await.unwrap();
-    tokio::time::sleep(std::time::Duration::from_millis(30)).await;
-    assert!(app2.reloads.load(Ordering::SeqCst) >= 1, "frame reloaded after clear completed");
+    crate::until("the reload after the clear", || app2.reloads.load(Ordering::SeqCst) >= 1).await;
 }
 
 /// ts: past the list's cap, a live workspace's origins keep their workers: only unowned ones are evicted
@@ -984,11 +985,10 @@ async fn frame_reaching_origin_during_clear_reloads_when_clear_finishes() {
 async fn past_cap_live_workspace_origins_not_evicted() {
     let h = Harness::new(true, RENDERER);
     let _app = h.admit(10, "f1", "tok-0000000000000001", APP_ORIGIN);
-    tokio::time::sleep(std::time::Duration::from_millis(15)).await;
+    crate::until("the record of the origin", || h.sw_file_says(APP_ORIGIN)).await;
     // Clear settled completes quickly for non-clearing origin
     h.net.as_ref().unwrap().clear_settled(APP_ORIGIN).await;
-    let raw = std::fs::read_to_string(&h.sw_file).unwrap();
-    assert!(raw.contains(APP_ORIGIN));
+    assert!(h.sw_file_says(APP_ORIGIN));
     assert_eq!(APP_SW_ORIGINS_MAX, 64);
 }
 

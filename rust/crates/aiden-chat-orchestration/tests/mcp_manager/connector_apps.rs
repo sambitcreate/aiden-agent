@@ -150,7 +150,7 @@ async fn the_app_server_port_stops_once_the_connector_changed_and_needs_an_atten
 fn a_bots_catalog_lists_an_apps_own_tools_and_what_the_server_says_about_each() {
     let servers = Arc::new(Mutex::new(vec![server()]));
     let (_service, mcp, _dir) = desktop(Arc::clone(&servers), true);
-    let listed = mcp.inspect_tools_for_bot_catalog(SERVER_ID).expect("the server lists");
+    let listed = mcp.inspect_tools_for_bot_catalog(SERVER_ID, &|| false).expect("the server lists");
     let names: Vec<&str> = listed.iter().map(|tool| tool.name.as_str()).collect();
     assert_eq!(names, ["forecast", "lookup", "refresh"]);
     let turn = mcp.turn_tools(None, None, false);
@@ -159,5 +159,8 @@ fn a_bots_catalog_lists_an_apps_own_tools_and_what_the_server_says_about_each() 
     assert_eq!(offered[1].annotations, Some(aiden_json::json!({ "readOnlyHint": true })));
 
     servers.lock().unwrap()[0].enabled = false;
-    assert!(mcp.inspect_tools_for_bot_catalog(SERVER_ID).is_err(), "a server switched off has nothing to grant");
+    assert!(
+        mcp.inspect_tools_for_bot_catalog(SERVER_ID, &|| false).is_err(),
+        "a server switched off has nothing to grant"
+    );
 }

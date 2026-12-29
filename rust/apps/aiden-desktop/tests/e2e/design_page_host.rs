@@ -21,6 +21,8 @@ use crate::design_live_styles::helpers::{
     repository_root, seed_fixture, texts_in,
 };
 
+mod opening;
+
 fn bundled_browser_engine() -> PathBuf {
     let path = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../target/Aiden Browser Engine.app/Contents/MacOS/aiden-browser-engine");
@@ -81,7 +83,7 @@ impl Beacon {
 /// Waits for `pred`; a timeout says what the pages reported and what the frames show.
 #[track_caller]
 fn wait_for_page(app: &mut AppHarness, beacon: Option<&Beacon>, what: &str, pred: impl Fn(&AppHarness) -> bool) {
-    let watch = aiden_e2e::Stopwatch::start();
+    let mut watch = aiden_e2e::RealWait::start();
     while !pred(app) {
         if watch.passed(std::time::Duration::from_secs(30)) {
             let shell = &app.state().design_pane.shell;
@@ -97,8 +99,7 @@ fn wait_for_page(app: &mut AppHarness, beacon: Option<&Beacon>, what: &str, pred
                 crate::design_live_styles::helpers::canvas(app).map(|c| texts_in(app, &c)),
             );
         }
-        app.pump();
-        aiden_e2e::pause(std::time::Duration::from_millis(20));
+        watch.round(app);
     }
 }
 

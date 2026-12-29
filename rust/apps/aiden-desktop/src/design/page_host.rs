@@ -15,7 +15,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use aiden_browser::design_page::{BRIDGE_NONCE_PLACEHOLDER, DesignPage, DesignPageKind, DesignPageMessage};
-use aiden_browser::engine::{BrowserEngine, EngineInput};
+use aiden_browser::engine::{BrowserEngine, BrowserEngineError, EngineInput};
 use aiden_design_canvas::app_frames::app_bridge_source::app_bridge_injection;
 use aiden_design_core::app_frame_events::DesignAppFrameEvent;
 use aiden_feature_design_mode::canvas_shell::design_canvas_state::DesignCanvasShell;
@@ -30,6 +30,9 @@ use super::runtime::new_uuid;
 
 /// The most device pixels a page is drawn at before its picture is scaled up instead.
 const MAX_PIXELS: f32 = 4_000_000.0;
+/// How often a page is opened before its frame says that it cannot be. The engine loses a page to a
+/// busy computer or to its own process ending, and nothing but the person would ask for it again.
+const OPEN_TRIES: u32 = 3;
 /// How often an open page's newest picture is looked for.
 const FRAME_INTERVAL: Duration = Duration::from_millis(33);
 
@@ -79,6 +82,8 @@ struct Page {
     picture: u64,
     /// The engine process it opened in; `None` while it is opening.
     generation: Option<u64>,
+    /// Which try to open it this is, from 1.
+    try_number: u32,
 }
 
 /// A page that could not open or died: it stays down until the iframe asks to load again.
@@ -88,11 +93,17 @@ struct Down {
     navigation: u64,
 }
 
+impl Down {
+    fn is_for(&self, want: &Wanted) -> bool {
+        want.key == self.key && want.src == self.src && want.navigation == self.navigation
+    }
+}
+
 struct Opened {
     frame_id: String,
     tab_id: String,
     generation: u64,
-    error: Option<String>,
+    error: Option<BrowserEngineError>,
 }
 
 /// Runs the live pages of one window's canvas.
@@ -102,6 +113,8 @@ pub struct DesignPageHost {
     engine: Option<Arc<dyn BrowserEngine>>,
     pages: HashMap<String, Page>,
     down: HashMap<String, Down>,
+    /// The tries that failed for a page that is about to be opened again.
+    failed_tries: HashMap<String, (Down, u32)>,
     /// Iframe names that were already admitted once; their next page needs a new admission.
     opened_names: HashSet<String>,
     opened: Arc<Mutex<Vec<Opened>>>,
@@ -208,6 +221,7 @@ impl DesignPageHost {
             engine: None,
             pages: HashMap::new(),
             down: HashMap::new(),
+            failed_tries: HashMap::new(),
             opened_names: HashSet::new(),
             opened: Arc::default(),
             worker: None,
@@ -266,16 +280,16 @@ impl DesignPageHost {
             self.close(shell, &frame_id);
         }
         self.down.clear();
+        self.failed_tries.clear();
         self.opened_names.clear();
         drop(self.broker.take_notices());
     }
 
     fn open(&mut self, shell: &DesignCanvasShell, want: Wanted) {
         let Some(engine) = self.engine.clone() else { return };
+        let failed = self.failed_tries.remove(&want.frame_id).filter(|(failed, _)| failed.is_for(&want));
         // An address is admitted once per mount. A page that died asks again under the same name.
-        if want.kind != FrameKind::File && !self.opened_names.insert(want.name.clone()) {
-            self.broker.expect_again(&want.name, &want.src);
-        }
+        let again = want.kind != FrameKind::File && !self.opened_names.insert(want.name.clone());
         let tab_id = format!("design-page-{}", new_uuid());
         let scale = device_scale(want.size, shell.stores.live_pages.size(&want.frame_id));
         let (width, height) = want.size;
@@ -301,8 +315,13 @@ impl DesignPageHost {
         };
         let (opened, wake) = (Arc::clone(&self.opened), self.wake.clone());
         let (frame, tab) = (want.frame_id.clone(), tab_id.clone());
+        let broker = Arc::clone(&self.broker);
         self.enqueue(Box::new(move || {
-            let error = engine.create_design_page(&page).err().map(|e| e.to_string());
+            // Pages open one after another. An admission lasts for seconds, not for that queue.
+            if again || !broker.awaits(&page.name) {
+                broker.expect_again(&page.name, &page.src);
+            }
+            let error = engine.create_design_page(&page).err();
             let generation = engine.process_generation();
             opened.lock().unwrap_or_else(PoisonError::into_inner).push(Opened {
                 frame_id: frame,
@@ -328,6 +347,7 @@ impl DesignPageHost {
                 surface: NativeSurface::new(),
                 picture: 0,
                 generation: None,
+                try_number: failed.map_or(1, |(_, tries)| tries + 1),
             },
         );
     }
@@ -378,7 +398,6 @@ impl DesignPageHost {
             }
             PageNotice::Message { tab_id, origin, data } => {
                 let Some((id, kind)) = self.frame_of(&tab_id) else { return };
-                let Ok(data) = serde_json::from_value::<aiden_json::Value>(data) else { return };
                 match kind {
                     FrameKind::File => {
                         if let Some(node) = shell.file_nodes.get_mut(&id) {
@@ -487,7 +506,14 @@ impl DesignPageHost {
                     shell.stores.live_pages.attach(&done.frame_id, page.surface.clone());
                 }
                 Some(error) => {
-                    self.take_down(shell, &done.frame_id, &format!("The page could not be opened. {error}"));
+                    let failed = Down { key: page.key.clone(), src: page.src.clone(), navigation: page.navigation };
+                    let tries = page.try_number;
+                    if tries < OPEN_TRIES && !matches!(error, BrowserEngineError::SidecarUnavailable(_)) {
+                        self.close(shell, &done.frame_id);
+                        self.failed_tries.insert(done.frame_id, (failed, tries));
+                    } else {
+                        self.take_down(shell, &done.frame_id, &format!("The page could not be opened. {error}"));
+                    }
                 }
             }
         }
@@ -549,14 +575,14 @@ impl DesignPageHost {
             changed = true;
         }
         self.down.retain(|id, down| {
-            let stays = wanted.iter().any(|w| {
-                w.frame_id == *id && w.key == down.key && w.src == down.src && w.navigation == down.navigation
-            });
+            let stays = wanted.iter().any(|w| w.frame_id == *id && down.is_for(w));
             if !stays {
                 shell.stores.live_pages.say(id, None);
             }
             stays
         });
+
+        self.failed_tries.retain(|id, _| wanted.iter().any(|w| w.frame_id == *id));
 
         for want in wanted {
             if self.down.contains_key(&want.frame_id) {
@@ -640,6 +666,11 @@ impl DesignPageHost {
 }
 
 impl DesignPageBroker {
+    /// Whether the mount named `name` still has its admission (a design file needs none).
+    fn awaits(&self, name: &str) -> bool {
+        self.registry().is_none_or(|registry| registry.awaits(name))
+    }
+
     /// Expects the same mount's page once more, if its address is still one of the workspace's.
     fn expect_again(&self, name: &str, src: &str) {
         if let Some((frame_id, token)) = aiden_design_core::app_frame::parse_app_frame_name(name)

@@ -19,7 +19,7 @@ use aiden_server::serve_parity::sessions_usage_cache::SessionManager;
 use aiden_server::serve_parity::state::{acquire_lease, atomic_json};
 use serde_json::{Value, json};
 
-use super::support::{run_real_aiden_binary, temp_dir};
+use super::support::{real_aiden_command, run_real_aiden_binary, temp_dir};
 
 fn aj(v: &Value) -> aiden_json::Value {
     aiden_json::parse(&v.to_string()).unwrap()
@@ -738,4 +738,25 @@ async fn mcp_startup_failure_reports_the_servers_stderr_without_its_configured_s
     assert!(stderr.contains("cannot sign in with [redacted]"), "{stderr}");
     assert!(!stderr.contains("stderr-secret"), "{stderr}");
     pool.close().await;
+}
+
+/// Rust-only: the program itself. Nothing is set up here, so there is nothing to ask pi.dev for
+/// (`catalogCommand`, main's packages/cli/src/providers.ts:66-70).
+#[test]
+fn catalog_refresh_without_a_provider_answers_without_the_network() {
+    let dir = temp_dir();
+    let mut command = real_aiden_command(dir.path(), dir.path(), &["catalog", "refresh"]);
+    let settings: Vec<_> =
+        command.get_envs().filter_map(|(name, value)| Some((name.to_owned(), value?.to_owned()))).collect();
+    // Without this computer's own provider keys.
+    let output = command.env_clear().envs(settings).output().unwrap();
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    let answer: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(answer, json!({ "aborted": false, "errors": {} }));
+    assert!(!dir.path().join("models-store.json").exists());
+
+    let usage = real_aiden_command(dir.path(), dir.path(), &["catalog", "refresh", "now"]).output().unwrap();
+    assert_eq!(usage.status.code(), Some(1));
+    let said = String::from_utf8_lossy(&usage.stderr);
+    assert!(said.contains("Usage: catalog refresh | models-dev fetch | models-dev status"), "{said}");
 }

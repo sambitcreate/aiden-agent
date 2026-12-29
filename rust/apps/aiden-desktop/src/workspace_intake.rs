@@ -332,7 +332,7 @@ pub fn start_clone(app: &mut App, request: WorkspaceCloneRequest) -> Option<Work
     app.workspace_clones.tokens.insert(request.clone_id.clone(), token.clone());
     let active_destinations = app.workspace_clones.active_destinations.clone();
     let ui = app.services.ui.clone();
-    let env_snapshot = app.env.env_snapshot.clone();
+    let program_env = app.env.program_env();
     let exec_platform = match app.env.platform {
         aiden_core::Platform::MacOs => ExecPlatform::Darwin,
         aiden_core::Platform::Linux | aiden_core::Platform::Other => ExecPlatform::Linux,
@@ -352,7 +352,7 @@ pub fn start_clone(app: &mut App, request: WorkspaceCloneRequest) -> Option<Work
             &destination,
             &staging,
             &marker_token,
-            &env_snapshot,
+            &program_env,
             exec_platform,
             clock,
             &token,
@@ -415,7 +415,7 @@ fn run_staged_clone(
     destination: &Path,
     staging: &Path,
     marker_token: &str,
-    env_snapshot: &aiden_core::EnvSnapshot,
+    program_env: &aiden_core::EnvSnapshot,
     platform: ExecPlatform,
     clock: Arc<dyn aiden_core::Clock>,
     cancel: &CancelToken,
@@ -433,7 +433,7 @@ fn run_staged_clone(
 
     let resolver = GitExecutableResolver::system(Arc::clone(&clock));
     let staging_str = staging.to_string_lossy();
-    let git_bin = match resolver.resolve("git", &staging_str, env_snapshot, Some(cancel)) {
+    let git_bin = match resolver.resolve("git", &staging_str, program_env, Some(cancel)) {
         Ok(p) => p,
         Err(_) => {
             remove_staging(staging, marker_token);
@@ -445,7 +445,7 @@ fn run_staged_clone(
         return Err(err_out("cancelled", "Clone cancelled."));
     }
 
-    let git_env = git_environment(env_snapshot, platform, true);
+    let git_env = git_environment(program_env, platform, true);
     let repo_dir = staging.join(CLONE_STAGING_REPO);
     let mut cmd = Command::new(&git_bin);
     cmd.args(git_clone_config_args(extra_config))
@@ -644,10 +644,10 @@ mod tests {
         }
         let env = LaunchEnv {
             platform: Platform::current(),
-            env_snapshot: EnvSnapshot::from_pairs(pairs),
+            env_snapshot: EnvSnapshot::from_pairs(pairs.clone()),
             clock: Arc::new(FakeClock::new(1_767_225_600_000)),
             ids: Arc::new(SequentialIds::new(1, 1)),
-            child_env: Vec::new(),
+            child_env: pairs,
             dark: false,
             viewport: (1280.0, 800.0),
             version: "0.2.0".to_owned(),
@@ -773,10 +773,10 @@ mod tests {
         app.env.clock = clock.clone();
         let bin = dir.path().join("bin");
         std::fs::create_dir(&bin).unwrap();
-        app.env.env_snapshot = EnvSnapshot::from_pairs([
+        app.env.child_env = vec![
             ("PATH".to_owned(), format!("{}:/usr/bin:/bin", bin.display())),
             ("HOME".to_owned(), app.paths.home.to_string_lossy().into_owned()),
-        ]);
+        ];
         let destination = app.paths.home.join("widget").to_string_lossy().into_owned();
         for (then, code) in [
             ("exit 128", "auth-failed"),

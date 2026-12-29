@@ -1,13 +1,19 @@
 //! rust-only: the attack table of the masking review, for the text of helpers
 //! (`.orch/reports/impl/review/REV-P1-VISUALS-ATTACK.md`).
 
+use std::sync::Arc;
+
 use aiden_core::{Clock as _, SystemClock};
 use aiden_json::Value;
 use aiden_shared::redaction::redact_credential_tokens;
+use aiden_subagents::event_projector::{
+    FinishSubagentRunInput, RegisterSubagentRunInput, SubagentEventProjector, SubagentEventProjectorOptions,
+};
 use aiden_subagents::safe_text::{
     normalize_subagent_model_text, sanitize_subagent_snapshot_text, sanitize_subagent_text,
     sanitize_subagent_text_and_paths,
 };
+use aiden_subagents::wire::{SubagentRole, SubagentRunState};
 
 use super::credential_table::{CREDENTIALS, ESCAPED, MASKED, MASKS, NEIGHBOURS, ORDINARY};
 
@@ -30,7 +36,7 @@ fn no_credential_survives_in_helper_text() {
 
 /// What main shows of a helper's text, with the text itself
 /// (`rust/tools/ts-fixtures/foundation/redaction-floor.mjs`).
-fn shown_by_main() -> Vec<(String, String)> {
+fn shown_by_main(field: &str) -> Vec<(String, String)> {
     let fixture = aiden_testkit::repo_file("rust/parity/fixtures/foundation/redaction-floor.json");
     let fixture = aiden_json::parse(&fixture).unwrap();
     let rows = fixture.get("rows").and_then(Value::as_array).unwrap();
@@ -38,8 +44,8 @@ fn shown_by_main() -> Vec<(String, String)> {
     rows.iter()
         .map(|row| {
             let input = text(row, "text").unwrap();
-            let report = text(row, "report").unwrap_or_else(|| input.clone());
-            (input, report)
+            let shown = text(row, field).unwrap_or_else(|| input.clone());
+            (input, shown)
         })
         .collect()
 }
@@ -51,7 +57,7 @@ fn ordinary_text_is_not_hidden_where_main_shows_it() {
     // Of a path below the home folder main leaves the `~`.
     let mask = regex::Regex::new(r"~?\[REDACTED[A-Z ]*\]").unwrap();
     let plain = |text: &str| text.replace([' ', '\t', '\n', '\\'], "");
-    let rows = shown_by_main();
+    let rows = shown_by_main("report");
     let mut changed = Vec::new();
     for (id, input) in ORDINARY {
         let main = &rows.iter().find(|(text, _)| text == input).unwrap().1;
@@ -74,10 +80,14 @@ fn ordinary_text_is_not_hidden_where_main_shows_it() {
 fn no_credential_is_shown_that_main_hides() {
     const PARTS: [&str; 6] = ["q7Zp", "xW3", "vN8", "korrekt", "pferd9", "Ym9i"];
     let mut leaks = Vec::new();
-    for (input, main) in shown_by_main() {
-        let shown = sanitize_subagent_text(&input);
-        if PARTS.iter().any(|part| shown.contains(part) && !main.contains(part)) {
-            leaks.push(format!("{input:?}\n  main {main:?}\n  here {shown:?}"));
+    let surfaces =
+        [("report", sanitize_subagent_text as fn(&str) -> String), ("snapshot", sanitize_subagent_snapshot_text)];
+    for (surface, filter) in surfaces {
+        for (input, main) in shown_by_main(surface) {
+            let shown = filter(&input);
+            if PARTS.iter().any(|part| shown.contains(part) && !main.contains(part)) {
+                leaks.push(format!("[{surface}] {input:?}\n  main {main:?}\n  here {shown:?}"));
+            }
         }
     }
     assert!(leaks.is_empty(), "{}\n{}", leaks.len(), leaks.join("\n"));
@@ -215,24 +225,92 @@ fn escape_sequences_are_removed_in_linear_time() {
 #[test]
 fn hostile_reports_are_redacted_in_linear_time() {
     let clock = SystemClock::new();
-    let time = |unit: &str, kilobytes: usize| {
+    let time = |(unit, filter): (&str, fn(&str) -> String), kilobytes: usize| {
         let text = unit.repeat(kilobytes * 1024 / unit.len());
         let started = clock.monotonic();
-        assert!(!sanitize_subagent_text(&text).is_empty());
+        assert!(!filter(&text).is_empty());
         clock.monotonic().saturating_sub(started)
     };
     std::thread::scope(|scope| {
-        for unit in ["secret:not set ", "secret:`a` ", "secret:{secret:{", "\"passwords\":[", "password: {", "token: >"]
-        {
+        let report =
+            ["secret:not set ", "secret:`a` ", "secret:{secret:{", "\"passwords\":[", "password: {", "token: >"]
+                .map(|unit| (unit, sanitize_subagent_text as fn(&str) -> String));
+        let saved = [r#"{\"otp\":\"a"#, r"\\\otp\: ", r"otp: |\n  a", "`otp`: a\n", r"\`otp\`:\n"]
+            .map(|unit| (unit, sanitize_subagent_snapshot_text as fn(&str) -> String));
+        for unit in report.into_iter().chain(saved) {
             scope.spawn(move || {
                 let mut times = [100, 200, 400].map(|kilobytes| time(unit, kilobytes));
                 // Quadratic work takes 16 times as long for four times the text. A busy computer slows one of them.
                 if times[2] > times[0] * 9 {
                     times = [times[0].max(time(unit, 100)), times[1], times[2].min(time(unit, 400))];
                 }
-                println!("{unit:?}: {times:?}");
-                assert!(times[2] <= times[0] * 9, "{unit:?}: {times:?}");
+                println!("{:?}: {times:?}", unit.0);
+                assert!(times[2] <= times[0] * 9, "{:?}: {times:?}", unit.0);
             });
         }
     });
+}
+
+/// Main reads the text without the backslashes of Markdown (subagent-safe-text.ts, normalizeMarkdownEscapes).
+#[test]
+fn projector_saves_no_named_value_of_escaped_json() {
+    let key = "0x4c0883a69102937d6231471b5dbb6204fe512961708279";
+    let deep = r#"\\\""#;
+    let cases = [
+        (r#"Response body: {\"recovery_codes\":\"q7Zp0-xW3vN\"}"#.to_owned(), "q7Zp0"),
+        (format!(r#"The log line is {{\"wallet_key\":\"{key}\"}}"#), "0x4c08"),
+        (r#"The tool returned {\"dbPassword\": \"letmein (truncated)"#.to_owned(), "letmein"),
+        (format!(r#"{{"yaml":"private_key:\n  {key}\nuser: bob"}}"#), "0x4c08"),
+        (format!(r#"{{"yaml":"signature: |\n  {key}\nuser: bob"}}"#), "0x4c08"),
+        (r#"{"yaml":"STORAGE_KEY:\n  letmein\nuser: bob"}"#.to_owned(), "letmein"),
+        ("`service_role_key`: q7Zp0xW3vN8mT2".to_owned(), "q7Zp0"),
+        (r#"{\"otp\":[\"letmein\",\"sommer\"]}"#.to_owned(), "sommer"),
+        (format!("body: {{{deep}ssh_key{deep}:{deep}letmein{deep}}}"), "letmein"),
+        (r"\*\*anon\_key\*\*: letmein".to_owned(), "letmein"),
+        (r#"{\"dbPassword\": \"a\\\"letmein"#.to_owned(), "letmein"),
+        (r"The setting is dbPassword\=ab{c} letmein".to_owned(), "letmein"),
+        ("TOKEN_TTL = |\n  sommer\n\n  letmein".to_owned(), "letmein"),
+    ];
+    for (text, secret) in cases {
+        let proj = SubagentEventProjector::new(SubagentEventProjectorOptions {
+            generation_id: "gen-esc".to_owned(),
+            chat_id: "chat-esc".to_owned(),
+            workspace_id: "ws-esc".to_owned(),
+            persist: None,
+            publish: None,
+            publish_context_usage: None,
+            now: Some(Arc::new(|| 50)),
+        });
+        proj.register(RegisterSubagentRunInput {
+            run_id: "run-esc".to_owned(),
+            group_id: "gen-esc:group-1".to_owned(),
+            generation_id: "gen-esc".to_owned(),
+            child_id: "child-run-esc".to_owned(),
+            chat_id: "chat-esc".to_owned(),
+            workspace_id: "ws-esc".to_owned(),
+            role: SubagentRole::Reviewer,
+            label: "Read the log".to_owned(),
+            task: "Read it".to_owned(),
+            model_id: "model-esc".to_owned(),
+            model_selection_source: None,
+            context_window: None,
+        })
+        .unwrap();
+        proj.record_text_delta("run-esc", &text);
+        proj.finish(FinishSubagentRunInput {
+            run_id: "run-esc".to_owned(),
+            state: SubagentRunState::Completed,
+            report: Some(format!("All tests pass.\n\n{text}\n\nNothing \\*else\\* was found.")),
+            error: None,
+            warnings: Vec::new(),
+            turns: None,
+            tools: None,
+            tokens: None,
+            report_truncated: false,
+        });
+        let saved = serde_json::to_string(&proj.snapshots()[0]).unwrap();
+        assert!(!saved.contains(secret), "{text} became {saved}");
+        // Only the line with the secret changes.
+        assert!(saved.contains("All tests pass.") && saved.contains(r"Nothing \\*else\\* was found."), "{saved}");
+    }
 }

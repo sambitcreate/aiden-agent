@@ -952,7 +952,14 @@ impl McpManager {
     /// Like a turn, it takes the kept listing of a server that is not connected and refreshes that in
     /// the background: a slow connector never holds up what reads the catalog. Each call is checked
     /// against the live listing again.
-    pub fn inspect_tools_for_bot_catalog(&self, server_id: &str) -> Result<Vec<McpAgentToolDescriptor>, McpError> {
+    ///
+    /// Once `given_up` says that nobody waits any more, the look ends, and so does an attempt to connect
+    /// that only it waited for.
+    pub fn inspect_tools_for_bot_catalog(
+        &self,
+        server_id: &str,
+        given_up: &(dyn Fn() -> bool + Sync),
+    ) -> Result<Vec<McpAgentToolDescriptor>, McpError> {
         self.reconcile_for_admission().map_err(McpError::io)?;
         let configured = self.configured_servers();
         let server = configured.iter().find(|server| server.id == server_id && server.enabled);
@@ -966,7 +973,8 @@ impl McpManager {
             let failed_before = self.recent_failures.recent(server_id, generation).is_some();
             let budget_ms = mcp_server_discovery_budget_ms(MCP_DISCOVERY_DEADLINES);
             let label = format!("MCP server \"{}\"", server.name);
-            let found = race_deadline(self.discover_catalog(server, &naming, false), budget_ms, &label, None).await;
+            let look = race_deadline(self.discover_catalog(server, &naming, false), budget_ms, &label, None);
+            let found = self.unless_given_up(server, given_up, look).await?;
             let (catalog, lease) = found.unwrap_or_else(Err).inspect_err(|error| {
                 if !failed_before {
                     self.live_reconnector().record_failure(server_id, generation, error);

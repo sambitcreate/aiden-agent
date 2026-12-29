@@ -35,9 +35,8 @@ pub fn factory(app: &App) -> aiden_chat_orchestration::service::ChatHooksFactory
 pub fn service(paths: &AppPaths, env: &LaunchEnv) -> HookService {
     let hooks_root = paths.user_data.join("hooks");
     aiden_tools::coding::add_protected_agent_config_roots(std::slice::from_ref(&hooks_root));
-    // `process.env`: hook commands inherit it, and `AIDEN_HOOKS=0` turns hooks off.
     let mut deps = HookServiceDeps::new(hooks_root, paths.home.clone());
-    deps.env = env.env_snapshot.iter().map(|(k, v)| (k.to_owned(), v.to_owned())).collect();
+    deps.env = env.hook_env();
     HookService::new(deps)
 }
 

@@ -46,7 +46,7 @@ struct Patterns {
     /// Where a private key starts: group 1 is a PuTTY key's header, everything else a PEM marker.
     key_begin: Regex,
     pem_end: Regex,
-    /// The last lines of a PuTTY key file.
+    /// The last line of a PuTTY key file, up to the end of its number.
     putty_end: Regex,
 }
 
@@ -61,7 +61,7 @@ fn patterns() -> &'static Patterns {
             r"|(PuTTY-User-Key-File-[123]:)",
         )),
         pem_end: compile(r"(?i)----[- ]END (?:[^-\r\n]+ )?PRIVATE KEY(?: BLOCK)?[- ]----"),
-        putty_end: compile(r"(?i)^Private-(?:MAC|Hash):"),
+        putty_end: compile(r"(?i)^Private-(?:MAC|Hash):[ \t]*[0-9a-f]*[ \t]*"),
     });
     &PATTERNS
 }
@@ -260,9 +260,35 @@ fn redact_line(rules: &mut LineRules, block: Block, line: &str, complete: bool, 
         },
         // An empty line ends a PuTTY key, and so does the last line of its file.
         Block::Putty if complete && !continued && matches!(line, "\n" | "\r\n") => (line.to_owned(), Block::None),
-        Block::Putty if complete && !continued && patterns.putty_end.is_match(line) => (String::new(), Block::None),
-        Block::Putty => (String::new(), Block::Putty),
+        Block::Putty => {
+            let end = patterns.putty_end.find(line).filter(|_| complete && !continued);
+            match end.map(|found| &line[found.end()..]) {
+                Some("" | "\n" | "\r\n") => (String::new(), Block::None),
+                // The file has no line end, and the next one begins here: `cat a.ppk b.pem`.
+                Some(next) => match key_start(next) {
+                    Some(key) => redact_outside_block(rules, &next[key.start..], Place { continued: true, ..place }),
+                    None => (String::new(), Block::Putty),
+                },
+                None => (String::new(), Block::Putty),
+            }
+        }
     }
+}
+
+/// Where the first private key in `text` starts, its first line ends, and what it is.
+struct KeyStart {
+    start: usize,
+    end: usize,
+    block: Block,
+}
+
+fn key_start(text: &str) -> Option<KeyStart> {
+    // `PuTTY-User-Key-File-3: is not supported` is a message about the format.
+    let is_key =
+        |found: &regex::Captures<'_>| found.get(1).is_none_or(|header| !is_putty_sentence(&text[header.end()..]));
+    let begin = patterns().key_begin.captures_iter(text).find(is_key)?;
+    let block = if begin.get(1).is_some() { Block::Putty } else { Block::PrivateKey };
+    begin.get(0).map(|found| KeyStart { start: found.start(), end: found.end(), block })
 }
 
 fn redact_outside_block(rules: &mut LineRules, line: &str, mut place: Place) -> (String, Block) {
@@ -270,15 +296,10 @@ fn redact_outside_block(rules: &mut LineRules, line: &str, mut place: Place) -> 
     let mut out = String::new();
     let mut rest = line;
     loop {
-        // `PuTTY-User-Key-File-3: is not supported` is a message about the format.
-        let is_key =
-            |found: &regex::Captures<'_>| found.get(1).is_none_or(|header| !is_putty_sentence(&rest[header.end()..]));
-        let Some(begin) = patterns.key_begin.captures_iter(rest).find(is_key) else {
+        let Some(KeyStart { start: at, end: found_end, block }) = key_start(rest) else {
             out.push_str(&redact_line_part(rules, rest, place));
             return (out, Block::None);
         };
-        let (at, found_end) = begin.get(0).map_or((0, 0), |found| (found.start(), found.end()));
-        let block = if begin.get(1).is_some() { Block::Putty } else { Block::PrivateKey };
         // The key is the value of the name in front of it.
         out.push_str(&redact_line_part(rules, &rest[..at], Place { complete: false, cut: false, ..place }));
         out.push_str(REDACTED_PRIVATE_KEY);
