@@ -462,6 +462,30 @@ fn published_source_intent_replays_once_holds_a_paused_recipient_then_returns_on
     assert!(f.service.accept(src, changed).is_err());
 }
 
+/// rust-only: an answer that only looks like `[SILENT]` is no result, neither the asked Bot's nor the
+/// final one (v0.75.0 bot-peers/service.ts, `isSilentReply`)
+#[test]
+fn an_answer_that_only_looks_silent_is_no_verified_result() {
+    let f = ActorFixture::new();
+    let pair = f.approve("A", "B");
+    let accepted = f.service.accept(f.source("A", None, "person1", false), req_msg(&pair, "Check", "Verify")).unwrap();
+    f.service.reconcile().unwrap();
+    let asked = f.st.lock().unwrap().sent[0][2..].to_owned();
+    f.reply("B", &asked, "[NO_UPDATE]");
+    f.service.reconcile().unwrap();
+    let result = f.service.exchange("A", &accepted.exchange_id).unwrap().unwrap().result.unwrap();
+    assert_eq!(result.outcome, "failed");
+    assert!(!result.text.contains("NO_UPDATE"), "{}", result.text);
+
+    let returned = f.st.lock().unwrap().sent[1][2..].to_owned();
+    f.reply("A", &returned, "(no update)");
+    f.service.reconcile().unwrap();
+    f.service.reconcile().unwrap();
+    let state = f.st.lock().unwrap();
+    assert_eq!((state.finals.len(), state.finals[0].status.as_str()), (1, "failed"));
+    assert!(!state.finals[0].text.contains("no update"), "{}", state.finals[0].text);
+}
+
 /// ts: revocation aborts only its branch and protected Stop remains retryable after 24h without cancelling an unrelated input
 #[test]
 fn revocation_aborts_only_its_branch_and_protected_stop_remains_retryable_after_24h_without_cancelling_an_unrelated_input()

@@ -129,6 +129,31 @@ fn a_bot_goes_on_past_its_models_limit() {
     assert!(after.contains(SUMMARY) && !after.contains("Garden 0 is large"), "a restart reads the shortened chat");
 }
 
+/// v0.75.0 (bot-runtime/bot-extension.ts:2086): the first answer that goes on from a summary is
+/// reminded of the language the person wrote in, and no later one
+#[test]
+fn a_shortened_bot_chat_is_reminded_of_the_persons_language_once() {
+    const REMINDER: &str = "<aiden_reply_language>";
+    let mut app = launch(Options::default().empty());
+    create_bot(&app, BOT);
+    app.provider.answer_tool_free_completions("Additional focus:", SUMMARY, None).expect("scripted summary");
+    open(&mut app, BOT);
+    talk_until_shortened(&mut app);
+    let reminded = |app: &AppHarness| -> Vec<String> {
+        let bodies = completion_bodies(app).into_iter();
+        bodies.filter(|body| body.contains(REMINDER)).collect()
+    };
+    let first = reminded(&app);
+    assert_eq!(first.len(), 1, "one run, one request");
+    assert!(first[0].contains(SUMMARY));
+    assert!(first[0].contains("Latest user message sample: Tell me about garden"), "{}", first[0]);
+    assert!(!app.has_text_containing("Latest user message sample"), "the person does not see it");
+
+    exchange(&mut app, "¿Cuál fue el mejor?", "El último. Tiene peras.");
+    assert!(asked(&app, "¿Cuál fue el mejor?").contains(SUMMARY));
+    assert_eq!(reminded(&app).len(), 1, "the next answer is not reminded again");
+}
+
 /// rust-only: the provider refuses a request as too long. The Bot shortens its chat and asks once
 /// more; a second refusal is the answer, and nothing is asked again
 #[test]
@@ -222,14 +247,9 @@ fn a_turn_shortened_while_it_works_still_knows_who_asked() {
         std::fs::write(folder.join(page(number)), "Roses and pears.\n".repeat(1_400)).expect("a page");
     }
     let read = |number| call("read_file", json!({ "path": page(number) }));
-    let reading = ToolScenario {
-        prompt: PROMPT.to_owned(),
-        calls: (0..8).map(read).collect(),
-        final_text: "All read.".to_owned(),
-    };
-    let reading = app.provider.enqueue_tool_scenario(reading).expect("scripted reads");
     let send = json!({ "action": "send", "peerId": pair, "kind": "request", "title": "Pages", "text": "Keep these." });
-    // The model answers what it reads last: the summary, once the chat was shortened.
+    // The model answers what it reads last: the summary, once the chat was shortened. First, because the
+    // language reminder behind the summary (bot-runtime/bot-extension.ts:2102) holds the message too.
     let passing_on = ToolScenario {
         prompt: GO_ON.to_owned(),
         calls: vec![
@@ -239,10 +259,17 @@ fn a_turn_shortened_while_it_works_still_knows_who_asked() {
         final_text: "Passed on.".to_owned(),
     };
     let passing_on = app.provider.enqueue_tool_scenario(passing_on).expect("scripted calls");
+    let reading = ToolScenario {
+        prompt: PROMPT.to_owned(),
+        calls: (0..8).map(read).collect(),
+        final_text: "All read.".to_owned(),
+    };
+    let reading = app.provider.enqueue_tool_scenario(reading).expect("scripted reads");
     send_and_finish(&mut app, PROMPT, "Passed on.");
 
     assert_eq!(summary_requests(&app), 1, "{:?}", reading.state().issued_tool_names);
-    assert!(!asked(&app, GO_ON).contains(PROMPT), "the message was summarized away");
+    let reminder = format!("Latest user message sample: {PROMPT}");
+    assert!(!asked(&app, GO_ON).replace(&reminder, "").contains(PROMPT), "the message was summarized away");
     let answers = passing_on.state().results;
     let told = |index: usize| aiden_json::to_string(&answers[index].1);
     assert!(told(0).contains("accepted"), "{answers:?}");

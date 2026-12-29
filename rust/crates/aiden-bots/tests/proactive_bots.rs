@@ -20,10 +20,10 @@ use aiden_bots::proactive::{
     parse_bot_routine_approved_read_actions, render_active_bot_waits, routine_approved_read_call_allowed,
 };
 use aiden_bots::scheduled_routines::{
-    BotRoutineExecutor, BotRoutineExecutorDeps, BotRoutineExecutorPorts, BotRoutineRunOptions, BotRoutineSchedule,
-    BotRoutineSendError, BotRoutineSendRequest, BotRoutineSendResult, BotRoutineService, BotRoutineServiceDeps,
-    BotRoutineSubmissionOutcome, BotRoutineUpdateInput, BotSessionState, ScheduleServiceCore, ScheduleServiceCoreDeps,
-    ScheduleStore, bot_routine_prompt_of, parse_bot_routine_create, parse_bot_routine_update,
+    BotRoutineExecutor, BotRoutineExecutorDeps, BotRoutineExecutorPorts, BotRoutineFiled, BotRoutineRunOptions,
+    BotRoutineSchedule, BotRoutineSendError, BotRoutineSendRequest, BotRoutineSendResult, BotRoutineService,
+    BotRoutineServiceDeps, BotRoutineSubmissionOutcome, BotRoutineUpdateInput, BotSessionState, ScheduleServiceCore,
+    ScheduleServiceCoreDeps, ScheduleStore, bot_routine_prompt_of, parse_bot_routine_create, parse_bot_routine_update,
 };
 use aiden_schedule::settings::scheduled_settings_patch;
 use serde_json::json;
@@ -315,6 +315,9 @@ fn routine_no_update_collapses_executor_turn_to_silent_and_clears_on_failure() {
         }
         fn submission_for_request(&self, _bot_id: &str, _request_id: &str) -> Result<Option<String>, String> {
             Ok(None)
+        }
+        fn filed_request(&self, _: &str, _: &str) -> Result<BotRoutineFiled, String> {
+            Ok(BotRoutineFiled::Nowhere)
         }
         fn send(
             &self,

@@ -55,6 +55,34 @@ async fn a_conversation_that_fills_the_model_is_summarized_and_goes_on() {
     host.close().await;
 }
 
+/// v0.75.0 (bot-runtime/bot-extension.ts:2086): the summary may be in another language than the chat.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_first_answer_after_a_summary_is_reminded_of_the_language_once() {
+    const OPENING: &str = "<aiden_reply_language>";
+    let tmp = temp_dir();
+    let host = Host::open(tmp.path()).await;
+    host.script([
+        Reply::Say("Uno."),
+        Reply::SayAfter("Dos.", 17_000),
+        Reply::Say("They told a story."),
+        Reply::Say("Tres."),
+        Reply::Say("Cuatro."),
+    ]);
+    for text in ["Hola", "Sigue", "Continúa <así>"] {
+        let _ = send(&host, &part(text)).await.unwrap();
+    }
+    assert_eq!(send(&host, "¿Y luego?").await.unwrap()["reply"], "Cuatro.");
+    let asked = |index: usize| request(&host, index).to_string();
+    assert!(asked(2).contains("Note and preserve the user's reply language"), "the summary keeps it");
+    for before in 0..3 {
+        assert!(!asked(before).contains(OPENING), "request {before}");
+    }
+    assert_eq!(asked(3).matches(OPENING).count(), 1);
+    assert!(asked(3).contains("Latest user message sample: Continúa &lt;así&gt; word word"));
+    assert!(!asked(4).contains(OPENING), "the reminder is for one answer");
+    host.close().await;
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_request_the_model_finds_too_long_goes_again_shorter_once() {
     let tmp = temp_dir();

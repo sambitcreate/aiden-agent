@@ -1149,3 +1149,12 @@ async fn deleting_the_chat_aborts_its_background_summary() {
     assert!(run.aborted());
     assert!(!chat_compaction_precomputes().has(chat));
 }
+
+/// rust-only: v0.75.0: cachedPrefixSummaryInstruction instructs preserving the user's reply language
+/// (pi-compaction-core.ts:231, 254)
+#[test]
+fn the_summary_instruction_keeps_the_reply_language() {
+    let instruction = aiden_compaction::cached_prefix::cached_prefix_summary_instruction(None, false);
+    assert!(instruction.contains("## Constraints & Preferences\n- [Any constraints, preferences, reply language, or requirements mentioned or used by the user]\n"));
+    assert!(instruction.contains("function names, and error messages. Note and preserve the user's reply language so the continuing assistant responds in the same language. Include what any earlier summary in the conversation records. The latest messages"));
+}
