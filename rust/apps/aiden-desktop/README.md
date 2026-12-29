@@ -78,7 +78,7 @@ The ledger rows are in `rust/parity/entries/desktop.json`. Partial entries list 
 - **Providers, keys & catalogs.** API keys persist through `ProviderKeyStore` (macOS Keychain /
   Linux Secret Service with item creation; tests inject `MemoryKeyring`). `Update model catalogs`
   is the manual `models.dev` refresh; `PiCatalogRefresher` runs the pinned `pi.dev` overlay at
-  launch. No bundled `models.dev` snapshot; ambient env keys cover `openai`/`anthropic`/`google`.
+  launch. The packaged `models.dev` list is read once, off the window thread, for model details, PDF input and the context a chat uses of a model; ambient env keys cover `openai`/`anthropic`/`google`.
   `agentSlider` persists in portable `config.json`.
 - **Turns.** Starts follow TS `ChatTurnAdmission` → first-message commit →
   `startGenerationAndMaybeTitle`, with the shared `EffectStore`, `rust-runs/` session journals and workspace

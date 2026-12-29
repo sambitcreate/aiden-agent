@@ -22,7 +22,7 @@ use aiden_config::PortableConfigStores;
 use aiden_core::{Clock, EnvSnapshot, IdSource, Platform};
 use aiden_json::Value;
 use aiden_provider_prefs::types::Provider;
-use aiden_providers::catalog::{ModelCatalog, model_catalog_loader};
+use aiden_providers::bundled_catalog::{preload_shipped_catalog, shipped_catalog_if_ready};
 use aiden_providers::catalog_service::{
     CatalogInventory, ModelsCatalogReader, ProviderCatalogDependencies, ProviderCatalogService,
 };
@@ -93,7 +93,7 @@ pub struct ProviderServices {
     pub env: EnvSnapshot,
     /// The manual models.dev cache and the offline display reader over it.
     pub catalog: Arc<ProviderCatalogService>,
-    /// Display-only model facts: the device cache over the (empty in v0.1) bundled snapshot.
+    /// Display-only model facts: the device cache over the list that ships with the app.
     pub reader: Arc<ModelsCatalogReader>,
     /// The pinned pi.dev collection and its launch + hourly stale-only refresher.
     pub refresher: Arc<PiCatalogRefresher>,
@@ -209,12 +209,6 @@ fn models_dev_runtime(
     ))
 }
 
-/// The v0.1 bundled models.dev snapshot: the Rust app ships none yet, so display facts come from
-/// the device cache the manual refresh writes (unmatched rows otherwise).
-fn bundled_catalog_loader() -> impl Fn() -> Arc<ModelCatalog> + Send + Sync {
-    model_catalog_loader(|| Ok(aiden_json::Value::Object(aiden_json::Object::new())), |_| {})
-}
-
 /// The pi.dev refresher's credential view: Pi's own store, exactly as `provider-registry.ts` hands
 /// `this.credentials` to `refreshPiCatalogs`. `modify` runs under the store's per-provider lock,
 /// so an OAuth rotation and its write are one critical section (Pi `refreshStoredOAuthCredential`).
@@ -324,10 +318,15 @@ impl ProviderServices {
         let models_dev =
             models_dev_runtime(&paths.user_data, &env.version, env.clock.clone(), env.ids.clone(), Arc::new(UreqFetch));
         let catalog_reader = Arc::new(ModelsCatalogReader::new(
-            bundled_catalog_loader(),
+            // The window reads this too, so it never waits for the file.
+            || shipped_catalog_if_ready().unwrap_or_default(),
             Some(Arc::clone(&models_dev)),
             Arc::new(|message: &str, error: &str| eprintln!("{message}: {error}")),
         ));
+        let list_ui = ui.clone();
+        preload_shipped_catalog(move || {
+            list_ui.send(UiEvent::Providers(crate::providers::Event::ModelListRead));
+        });
         let oauth = provider_oauth(paths, env, &snapshot);
         let registry = pi_registry(env.clock.clone(), &snapshot, &oauth);
         let owned = Arc::new(OwnedPiModelsStore::new(Arc::new(PiModelsBackingStore::production(

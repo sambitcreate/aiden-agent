@@ -38,6 +38,7 @@ mod fake_timers;
 mod generation_context;
 mod context {
     mod reduction;
+    mod working_context;
 }
 mod generation_emergency_outcome;
 mod generation_initialization_terminal;

@@ -110,8 +110,34 @@ fn validate_model(model_value: &Value, provider_id: &str, model_id: &str) -> Res
         ),
     };
     assert_optional_limit(limit.and_then(|l| l.get("context")), &format!("{provider_id}/{model_id}.limit.context"))?;
+    assert_optional_limit(limit.and_then(|l| l.get("input")), &format!("{provider_id}/{model_id}.limit.input"))?;
     assert_optional_limit(limit.and_then(|l| l.get("output")), &format!("{provider_id}/{model_id}.limit.output"))?;
-    Ok(())
+
+    let Some(tiers) = model.get("cost").and_then(record).and_then(|cost| cost.get("tiers")) else { return Ok(()) };
+    let path = format!("{provider_id}/{model_id}.cost.tiers");
+    let Some(tiers) = tiers.as_array() else {
+        return Err(format!("models.dev model {path} must be an array."));
+    };
+    tiers.iter().enumerate().try_for_each(|(index, tier)| validate_cost_tier(tier, &format!("{path}[{index}]")))
+}
+
+/// The price of a model from a size of the request on.
+fn validate_cost_tier(entry: &Value, path: &str) -> Result<(), String> {
+    let Some(entry) = record(entry) else {
+        return Err(format!("models.dev model {path} must be an object."));
+    };
+    let tier = entry.get("tier").and_then(record);
+    if !tier.and_then(|tier| tier.get("type")).and_then(Value::as_str).is_some_and(|kind| !kind.is_empty()) {
+        return Err(format!("models.dev model {path}.tier must have a non-empty type."));
+    }
+    let size = tier.and_then(|tier| tier.get("size")).filter(|size| size.is_number());
+    if size.is_none() {
+        return Err(format!("models.dev model {path}.tier.size must be a non-negative number."));
+    }
+    assert_optional_limit(size, &format!("{path}.tier.size"))?;
+    ["input", "output", "cache_read", "cache_write"]
+        .into_iter()
+        .try_for_each(|field| assert_optional_limit(entry.get(field), &format!("{path}.{field}")))
 }
 
 /// Validate a fetched models.dev catalog and return it unchanged.

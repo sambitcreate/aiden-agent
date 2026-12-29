@@ -9,6 +9,7 @@ pub mod artwork;
 pub mod book;
 pub mod codex;
 pub mod codex_sign_in;
+pub mod model_facts;
 pub mod onboarding;
 pub mod services;
 pub mod sign_in;
@@ -27,7 +28,6 @@ use aiden_provider_prefs::types::{Provider, ProviderModelMetadata};
 use aiden_providers::anthropic_provider::parse_anthropic_thinking_selection_with;
 use aiden_providers::discovery::{DiscoveryProvider, ModelDiscovery};
 use aiden_providers::google_provider::parse_google_thinking_selection_with;
-use aiden_providers::model_info::ModelCatalogReader;
 use aiden_providers::onboarding::validate_onboarding_provider_credential;
 use aiden_providers::portable_provider::{compose_stored_provider, split_stored_provider};
 use aiden_providers::provider_list::{
@@ -40,6 +40,7 @@ use aiden_secrets::provider_key_policy::can_use_stored_provider_key;
 use aiden_secrets::provider_keys::ProviderConnection;
 
 use crate::app::{App, LaunchEnv, UiEvent, UiSender};
+use crate::providers::model_facts::{keep_own_lengths, model_info};
 use crate::providers::services::{ProviderServices, provider_connection};
 
 /// `RequestId`.
@@ -54,6 +55,8 @@ pub enum Event {
     Request { id: ProvidersRequestId, reply: Box<ProviderReply> },
     /// A pi.dev catalog pass finished (launch, hourly or setup): reread the list and model facts.
     CatalogRefreshed,
+    /// The model list that ships with the app is read: there are more model facts to show.
+    ModelListRead,
     /// An ACP harness runtime state changed asynchronously (`providers:harness:changed`).
     HarnessChanged(Box<aiden_acp::shared::AcpHarnessStatus>),
     /// Live sign-in progress / authorization URL / manual callback prompt (`providers:auth:event`).
@@ -1019,6 +1022,7 @@ impl App {
                         }
                     }
                 }
+                keep_own_lengths(&self.services.stores, &mut list);
                 self.providers.load_error = None;
                 self.services.providers.set(list.clone());
                 self.providers.models_info = Some(model_info(&self.services.provider_services, &list));
@@ -1185,8 +1189,9 @@ impl App {
         let family = thinking_family(&sel.provider_id);
         // `parse{Anthropic,Google}ThinkingSelection`: only a level this exact model offers is saved.
         let (model, requested) = (Value::from(sel.model.as_str()), Value::from(level));
-        let resolve =
-            |id: &str| self.services.providers.native_model(&sel.provider_id, id).map(|model| thinking_model(&model));
+        let resolve = |id: &str| {
+            self.services.providers.registered_model(&sel.provider_id, id).map(|model| thinking_model(&model))
+        };
         let checked = match family {
             ThinkingFamily::Google => {
                 parse_google_thinking_selection_with(&model, &requested, &resolve).map(|_selection| ())
@@ -1297,26 +1302,6 @@ fn thinking_family(provider_id: &str) -> ThinkingFamily {
     }
 }
 
-/// `useProvidersModelInfo` (`providers:modelInfo`): each listed model's display facts through the
-/// offline reader (device cache over the bundled snapshot; no network).
-pub fn model_info(services: &ProviderServices, providers: &[Provider]) -> InfoByProvider {
-    providers
-        .iter()
-        .map(|p| {
-            let source = aiden_providers::catalog::CatalogProvider {
-                id: p.id.clone(),
-                kind: Some(p.kind.clone()),
-                base_url: p.base_url.clone(),
-                model_metadata: p.model_metadata.clone(),
-                deployment: p.deployment.clone(),
-            };
-            let models: std::collections::HashMap<String, aiden_provider_prefs::types::ModelInfo> =
-                services.reader.info_many(&source, &p.models).into_iter().collect();
-            (p.id.clone(), models)
-        })
-        .collect()
-}
-
 /// The generation runtime's key source: a built-in's stored Pi credential, else Pi's environment
 /// key from the launch snapshot; a custom connection's key only for its exact connection.
 pub fn credential_source(services: ProviderServices) -> crate::turns::generation::KeySource {
@@ -1341,6 +1326,12 @@ pub fn apply_event(s: &mut App, event: Event, tx: &mut rune::Tx) {
         Event::CatalogRefreshed => {
             // A launch/hourly pi.dev pass: a changed catalog changes the list and model facts.
             s.reload_providers();
+            return;
+        }
+        Event::ModelListRead => {
+            if s.providers.loaded {
+                s.providers.models_info = Some(model_info(&s.services.provider_services, &s.providers.list));
+            }
             return;
         }
         Event::Codex(event) => {

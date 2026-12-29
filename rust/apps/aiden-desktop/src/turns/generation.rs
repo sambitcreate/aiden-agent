@@ -43,7 +43,10 @@ use aiden_provider_prefs::custom_model_options::{
     ImageLimitMessage, assert_custom_model_image_limit, parse_custom_model_options,
 };
 use aiden_provider_prefs::types::Provider;
-use aiden_providers::catalog::{CatalogProvider, ModelCatalog as DevCatalog, resolve_provider_runtime_limits};
+use aiden_providers::bundled_catalog::shipped_catalog;
+use aiden_providers::catalog::{
+    CatalogProvider, ModelCatalog as ShippedModels, resolve_provider_runtime_limits, with_working_limits,
+};
 pub use aiden_providers::generation_runtime::PI_AUTH_COMPATIBILITY_TOKEN;
 use aiden_providers::generation_runtime::{
     AgentRuntimeTransport, Completion, GenerationCleanupEntry, build_agent_runtime_options,
@@ -334,9 +337,9 @@ impl GenerationSink for CoalescingSink {
 
 const CODEX_UNAVAILABLE: &str = "ChatGPT / Codex is unavailable.";
 
-/// `buildModel(provider, modelId, CONSERVATIVE_RUNTIME_LIMITS)` via
+/// `buildModel(provider, modelId, modelsCatalog.runtimeLimits(provider, modelId))` via
 /// [`aiden_providers::generation_runtime::build_model`].
-pub fn build_model(provider: &Provider, model_id: &str) -> Model {
+pub fn build_model(list: &ShippedModels, provider: &Provider, model_id: &str) -> Model {
     if provider.id == aiden_acp::antigravity::ANTIGRAVITY_PROVIDER_ID
         || aiden_acp::shared::is_acp_harness_api(&provider.kind)
     {
@@ -367,16 +370,10 @@ pub fn build_model(provider: &Provider, model_id: &str) -> Model {
     if provider.is_builtin == Some(true)
         && let Some(model) = aiden_pi_ai::catalog::builtin_model(&provider.id, model_id)
     {
-        return model;
+        return with_working_limits(list, &provider.into(), model);
     }
-    let catalog = CatalogProvider {
-        id: provider.id.clone(),
-        kind: Some(provider.kind.clone()),
-        base_url: provider.base_url.clone(),
-        model_metadata: provider.model_metadata.clone(),
-        deployment: provider.deployment.clone(),
-    };
-    let limits = resolve_provider_runtime_limits(&DevCatalog::default(), &catalog, model_id, None);
+    let catalog = CatalogProvider::from(provider);
+    let limits = resolve_provider_runtime_limits(list, &catalog, model_id, None);
     build_runtime_model(&catalog, model_id, &limits)
 }
 
@@ -700,6 +697,7 @@ impl PiRuntime {
         let native_get_providers = self.providers.clone();
         let native_redirect = self.redirect.clone();
         let native_catalog = self.providers.clone();
+        let codex_limits = self.providers.clone();
         ModelRuntimeDependencies {
             get_provider: Box::new(move |provider_id| {
                 let Some(mut provider) = providers.get(provider_id) else { return Ok(None) };
@@ -713,20 +711,14 @@ impl PiRuntime {
                 None => (keys)(&provider.id),
             }),
             resolve_runtime_limits: Box::new(|provider, model_id| {
-                let catalog = CatalogProvider {
-                    id: provider.id.clone(),
-                    kind: Some(provider.kind.clone()),
-                    base_url: provider.base_url.clone(),
-                    model_metadata: provider.model_metadata.clone(),
-                    deployment: provider.deployment.clone(),
-                };
-                Ok(resolve_provider_runtime_limits(&DevCatalog::default(), &catalog, model_id, None))
+                Ok(resolve_provider_runtime_limits(&shipped_catalog(), &provider.into(), model_id, None))
             }),
             codex_models,
             // Main refreshes the sign-in here, with the turn's signal. The stream does it anyway.
             codex_prepare_runtime_model: Box::new(move |model_id, _| {
                 let codex = codex.as_ref().ok_or_else(|| CODEX_UNAVAILABLE.to_owned())?;
-                let mut model = codex.service.runtime_model(model_id).map_err(|error| error.to_string())?;
+                let model = codex.service.runtime_model(model_id).map_err(|error| error.to_string())?;
+                let mut model = codex_limits.with_working_limits(model);
                 if let Some(redirect) = &codex_redirect {
                     model.base_url = redirect.apply(&model.base_url);
                 }
@@ -2332,7 +2324,7 @@ mod tests {
             needs_key: true,
             ..Provider::default()
         };
-        let model = build_model(&anthropic, "claude-proxy");
+        let model = build_model(&ShippedModels::new(), &anthropic, "claude-proxy");
         assert_eq!(model.api, "anthropic-messages");
         assert_eq!(model.base_url, "https://proxy.example");
 
@@ -2352,7 +2344,7 @@ mod tests {
             needs_key: false,
             ..Provider::default()
         };
-        let thinking_model = build_model(&custom_openai, "qwen-think");
+        let thinking_model = build_model(&ShippedModels::new(), &custom_openai, "qwen-think");
         assert!(thinking_model.reasoning);
         assert!(thinking_model.thinking_level_map.is_some());
     }
@@ -2378,7 +2370,7 @@ mod tests {
         let book = ProviderBook::default();
         book.set(vec![provider.clone()]);
         let runtime = PiRuntime::new(Arc::new(aiden_core::SystemClock::new()), book, Arc::new(|_| Ok(None)), None);
-        let model = build_model(&provider, "vision-1");
+        let model = build_model(&ShippedModels::new(), &provider, "vision-1");
         let two_images = vec![Message::User(aiden_pi_ai::UserMessage {
             content: MessageContent::Blocks(vec![
                 Content::Image(aiden_pi_ai::ImageContent { data: "a".into(), mime_type: "image/png".into() }),

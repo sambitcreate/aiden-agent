@@ -37,15 +37,15 @@ use aiden_limits::usage_store::{
 };
 use aiden_limits::zone::UTC;
 use aiden_pi_ai::transport::Client;
-use aiden_pi_ai::{
-    API_ANTHROPIC_MESSAGES, API_OPENAI_COMPLETIONS, AbortHandle, AssistantMessage, AssistantMessageEvent, Context,
-    Message, Model,
-};
+use aiden_pi_ai::{AbortHandle, AssistantMessage, AssistantMessageEvent, Context, Message, Model};
 use aiden_provider_prefs::types::Provider;
+use aiden_providers::bundled_catalog::shipped_catalog;
+use aiden_providers::catalog::{
+    CatalogProvider, RuntimeModelLimits, resolve_provider_runtime_limits, with_working_limits,
+};
 pub use aiden_providers::generation_runtime::PI_AUTH_COMPATIBILITY_TOKEN;
 use aiden_providers::runtime::{
-    ModelRuntimeDependencies, RuntimeModels, RuntimeStreamOptions, conservative_limits, pi_transport_stream,
-    resolve_model_runtime_with,
+    ModelRuntimeDependencies, RuntimeModels, RuntimeStreamOptions, pi_transport_stream, resolve_model_runtime_with,
 };
 use futures_util::StreamExt as _;
 
@@ -124,26 +124,19 @@ impl ProviderBook {
     }
 }
 
-/// `buildModel(provider, modelId, CONSERVATIVE_RUNTIME_LIMITS)`.
+/// `buildModel(provider, modelId, modelsCatalog.runtimeLimits(provider, modelId))`.
 pub fn build_model(provider: &Provider, model_id: &str) -> Model {
     if provider.is_builtin == Some(true)
         && let Some(model) = aiden_pi_ai::catalog::builtin_model(&provider.id, model_id)
     {
-        return model;
+        return with_working_limits(&shipped_catalog(), &CatalogProvider::from(provider), model);
     }
-    let limits = aiden_providers::catalog::conservative_runtime_limits();
-    Model {
-        id: model_id.to_owned(),
-        name: model_id.to_owned(),
-        api: if provider.kind == "anthropic" { API_ANTHROPIC_MESSAGES } else { API_OPENAI_COMPLETIONS }.to_owned(),
-        provider: provider.id.clone(),
-        base_url: provider.base_url.clone(),
-        reasoning: limits.reasoning,
-        input: limits.input.iter().map(|s| (*s).to_owned()).collect(),
-        context_window: limits.context_window,
-        max_tokens: limits.max_tokens,
-        ..Model::default()
-    }
+    let source = CatalogProvider::from(provider);
+    aiden_providers::generation_runtime::build_model(&source, model_id, &runtime_limits(&source, model_id))
+}
+
+fn runtime_limits(provider: &CatalogProvider, model_id: &str) -> RuntimeModelLimits {
+    resolve_provider_runtime_limits(&shipped_catalog(), provider, model_id, None)
 }
 
 impl ModelCatalog for ProviderBook {
@@ -194,7 +187,7 @@ impl PiRuntime {
         ModelRuntimeDependencies {
             get_provider: Box::new(move |provider_id| Ok(providers.get(provider_id))),
             get_api_key: Box::new(move |_| Ok(explicit_api_key.clone())),
-            resolve_runtime_limits: Box::new(|_, _| Ok(conservative_limits())),
+            resolve_runtime_limits: Box::new(|provider, model_id| Ok(runtime_limits(&provider.into(), model_id))),
             codex_models,
             codex_prepare_runtime_model: Box::new(|_, _| {
                 Err("ChatGPT / Codex is not configured in headless server mode.".to_owned())

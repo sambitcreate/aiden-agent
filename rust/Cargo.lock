@@ -1046,6 +1046,7 @@ dependencies = [
  "aiden-generation-core",
  "aiden-json",
  "aiden-protocol",
+ "aiden-providers",
  "aiden-rune-test",
  "aiden-testkit",
  "pretty_assertions",

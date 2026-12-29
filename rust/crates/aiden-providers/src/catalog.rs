@@ -5,12 +5,18 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, LazyLock, Mutex, PoisonError};
 
 use aiden_json::{Object, Value};
-use aiden_provider_prefs::helpers::{is_local_provider_deployment, model_id_leaf};
-use aiden_provider_prefs::types::{ModelInfo, ProviderModelMetadata};
+use aiden_provider_prefs::helpers::is_local_provider_deployment;
+use aiden_provider_prefs::types::{ModelInfo, Provider, ProviderModelMetadata};
 use regex::Regex;
 
-/// A parsed models.dev catalog (`Record<providerId, RawProvider>`), key order kept.
-pub type ModelCatalog = Object;
+mod rows;
+mod working_limits;
+
+pub use rows::ModelCatalog;
+pub use working_limits::{
+    CLAUDE_WORKING_CONTEXT_CAP, OPENAI_DEFAULT_WORKING_CONTEXT_CAP, OPENAI_SOL_TERRA_WORKING_CONTEXT_CAP,
+    with_working_limits,
+};
 
 /// Limits on a catalog document.
 pub const MAX_MODELS_DEV_PROVIDERS: usize = 1_024;
@@ -47,11 +53,28 @@ impl CatalogProvider {
     }
 }
 
+impl From<&Provider> for CatalogProvider {
+    fn from(provider: &Provider) -> Self {
+        Self {
+            id: provider.id.clone(),
+            kind: Some(provider.kind.clone()),
+            base_url: provider.base_url.clone(),
+            model_metadata: provider.model_metadata.clone(),
+            deployment: provider.deployment.clone(),
+        }
+    }
+}
+
 /// `catalogProviderSlug`: Aiden provider id → shared Pi/models.dev provider id.
 pub fn catalog_provider_slug(provider_id: &str) -> Option<&'static str> {
     Some(match provider_id {
         "openai" | "openai-codex" => "openai",
         "anthropic" => "anthropic",
+        "azure" => "azure",
+        "openrouter" => "openrouter",
+        "amazon-bedrock" => "amazon-bedrock",
+        "google-vertex" => "google-vertex",
+        "github-copilot" => "github-copilot",
         "gemini" | "google" => "google",
         "deepseek" => "deepseek",
         "moonshot" | "moonshotai" => "moonshotai",
@@ -92,7 +115,7 @@ pub struct RuntimeModelLimits {
     pub max_tokens: f64,
     /// Reasoning.
     pub reasoning: bool,
-    /// `["text"]` or `["text", "image"]`.
+    /// `"text"`, then `"image"` and `"pdf"` where the model reads them.
     pub input: Vec<&'static str>,
     /// Per-level sampling.
     pub sampling_params_by_thinking_level: Option<Value>,
@@ -176,12 +199,41 @@ fn validate_raw_model(value: &Value, provider_id: &str, model_id: &str) -> Resul
         Some(_) => return Err(format!("Bundled model catalog {provider_id}/{model_id}.limit must be an object.")),
     };
     optional_limit(limit.and_then(|l| l.get("context")), &path("limit.context"))?;
+    optional_limit(limit.and_then(|l| l.get("input")), &path("limit.input"))?;
     optional_limit(limit.and_then(|l| l.get("output")), &path("limit.output"))?;
+    let tiers = match record(model.get("cost")).and_then(|cost| cost.get("tiers")) {
+        None => return Ok(()),
+        Some(Value::Array(tiers)) => tiers,
+        Some(_) => return Err(format!("Bundled model catalog {} must be an array.", path("cost.tiers"))),
+    };
+    for (index, entry) in tiers.iter().enumerate() {
+        validate_cost_tier(entry, &path(&format!("cost.tiers[{index}]")))?;
+    }
+    Ok(())
+}
+
+fn validate_cost_tier(entry: &Value, path: &str) -> Result<(), String> {
+    if !entry.is_object() {
+        return Err(format!("Bundled model catalog {path} must be an object."));
+    }
+    let tier = entry.get("tier");
+    if !matches!(tier.and_then(|t| t.get("type")), Some(Value::String(kind)) if !kind.as_str().is_empty()) {
+        return Err(format!("Bundled model catalog {path}.tier must have a non-empty type."));
+    }
+    // A tier always says from which size it applies.
+    optional_limit(Some(tier.and_then(|t| t.get("size")).unwrap_or(&Value::Null)), &format!("{path}.tier.size"))?;
+    for (source, _) in MODELS_DEV_COST_FIELDS {
+        optional_limit(entry.get(source), &format!("{path}.{source}"))?;
+    }
     Ok(())
 }
 
 /// `parseModelCatalog`: validate the static models.dev catalog.
 pub fn parse_model_catalog(value: &Value) -> Result<ModelCatalog, String> {
+    Ok(validated(value)?.clone().into())
+}
+
+fn validated(value: &Value) -> Result<&Object, String> {
     let Some(catalog) = value.as_object() else { return Err("Bundled model catalog must be an object.".into()) };
     if catalog.len() > MAX_MODELS_DEV_PROVIDERS {
         return Err("Bundled model catalog contains too many providers.".into());
@@ -210,7 +262,7 @@ pub fn parse_model_catalog(value: &Value) -> Result<ModelCatalog, String> {
     if count == 0 {
         return Err("Bundled model catalog must contain at least one model.".into());
     }
-    Ok(catalog.clone())
+    Ok(catalog)
 }
 
 /// `createModelCatalogLoader`: one shared load; a failure reports once and yields `{}`.
@@ -224,14 +276,19 @@ pub fn model_catalog_loader(
         if let Some(catalog) = slot.as_ref() {
             return Arc::clone(catalog);
         }
-        let catalog = match load().and_then(|v| parse_model_catalog(&v)) {
-            Ok(catalog) => catalog,
+        let loaded = load().and_then(|value| {
+            validated(&value)?;
+            Ok(value)
+        });
+        let catalog = match loaded {
+            Ok(Value::Object(catalog)) => ModelCatalog::from(catalog),
+            Ok(_) => ModelCatalog::new(),
             Err(error) => {
                 // Diagnostics cannot turn a safe catalog fallback into a chat failure.
                 if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| on_error(&error))).is_err() {
                     // The diagnostic itself failed; the fallback stands.
                 }
-                Object::new()
+                ModelCatalog::new()
             }
         };
         let catalog = Arc::new(catalog);
@@ -240,50 +297,36 @@ pub fn model_catalog_loader(
     }
 }
 
-fn models_of(provider: Option<&Value>) -> Vec<(&str, &Value)> {
-    record(provider.and_then(|p| p.get("models")))
-        .into_iter()
-        .flat_map(|m| m.iter().map(|(k, v)| (k.as_str(), v)))
-        .collect()
-}
-
-/// An exact (case-insensitive) id match wins over a leaf match; first occurrence wins.
-fn lookup<'a>(rows: Vec<(&'a str, &'a Value)>, model_id: &str) -> Option<&'a Value> {
-    let exact = model_id.to_lowercase();
-    let leaf = model_id_leaf(model_id);
-    rows.iter()
-        .find(|(k, _)| k.to_lowercase() == exact)
-        .or_else(|| rows.iter().find(|(k, _)| model_id_leaf(k) == leaf))
-        .map(|(_, v)| *v)
-}
-
-fn find_raw_in_provider<'a>(provider: Option<&'a Value>, model_id: &str) -> Option<&'a Value> {
-    provider.and_then(|p| lookup(models_of(Some(p)), model_id))
-}
-
-fn slug_provider<'a>(catalog: &'a ModelCatalog, provider_id: &str) -> Option<&'a Value> {
-    catalog.get(catalog_provider_slug(provider_id).unwrap_or(""))
+fn slug_of(provider_id: &str) -> &'static str {
+    catalog_provider_slug(provider_id).unwrap_or("")
 }
 
 fn find_raw_for_provider<'a>(catalog: &'a ModelCatalog, provider_id: &str, model_id: &str) -> Option<&'a Value> {
-    find_raw_in_provider(catalog.get(provider_id).or_else(|| slug_provider(catalog, provider_id)), model_id)
+    let listed = if catalog.contains_key(provider_id) { provider_id } else { slug_of(provider_id) };
+    catalog.find_in(listed, model_id)
 }
 
 fn find_raw<'a>(catalog: &'a ModelCatalog, provider_id: &str, model_id: &str) -> Option<&'a Value> {
-    find_raw_in_provider(slug_provider(catalog, provider_id), model_id)
-        .or_else(|| lookup(catalog.values().flat_map(|p| models_of(Some(p))).collect(), model_id))
+    catalog.find_in(slug_of(provider_id), model_id).or_else(|| catalog.find_anywhere(model_id))
+}
+
+/// A row's `limit.context`, `limit.input` or `limit.output`.
+fn limit_of(row: Option<&Value>, name: &str) -> Option<f64> {
+    row?.get("limit")?.get(name)?.as_f64()
 }
 
 fn strings(value: Option<&Value>) -> Option<Vec<String>> {
     value?.as_array().map(|a| a.iter().filter_map(Value::as_str).map(str::to_owned).collect())
 }
 
+/// `MODELS_DEV_COST_FIELDS`: models.dev's names of the prices, and Aiden's.
+const MODELS_DEV_COST_FIELDS: [(&str, &str); 4] =
+    [("input", "input"), ("output", "output"), ("cache_read", "cacheRead"), ("cache_write", "cacheWrite")];
+
 fn models_dev_cost(value: Option<&Value>) -> Option<Value> {
     let raw = value?.as_object()?;
     let mut cost = Object::new();
-    for (source, target) in
-        [("input", "input"), ("output", "output"), ("cache_read", "cacheRead"), ("cache_write", "cacheWrite")]
-    {
+    for (source, target) in MODELS_DEV_COST_FIELDS {
         if let Some(Value::Number(price)) = raw.get(source)
             && price.is_finite()
             && *price >= 0.0
@@ -299,6 +342,15 @@ static EMBEDDING_DESCRIPTION: LazyLock<Option<Regex>> =
 static RERANKING_DESCRIPTION: LazyLock<Option<Regex>> =
     LazyLock::new(|| Regex::new(r"(?i)^reranking model(?-u:\b)").ok());
 
+fn matches(pattern: &LazyLock<Option<Regex>>, description: &str) -> bool {
+    pattern.as_ref().is_some_and(|pattern| pattern.is_match(aiden_shared::js::trim(description)))
+}
+
+/// Whether a description says that the model only makes embeddings or ranks results.
+pub(crate) fn is_non_chat_description(description: &str) -> bool {
+    matches(&EMBEDDING_DESCRIPTION, description) || matches(&RERANKING_DESCRIPTION, description)
+}
+
 fn models_dev_info(catalog: &ModelCatalog, provider_id: &str, model_id: &str) -> ModelInfo {
     let Some(raw) = find_raw(catalog, provider_id, model_id) else {
         return ModelInfo::new(model_id, "fallback", false);
@@ -307,22 +359,19 @@ fn models_dev_info(catalog: &ModelCatalog, provider_id: &str, model_id: &str) ->
     let inputs = strings(modalities.and_then(|m| m.get("input"))).unwrap_or_default();
     let outputs = strings(modalities.and_then(|m| m.get("output"))).unwrap_or_default();
     let family = raw.get("family").and_then(Value::as_str).map(|f| aiden_shared::js::trim(f).to_lowercase());
-    let description = raw.get("description").and_then(Value::as_str).map_or("", aiden_shared::js::trim);
+    let description = raw.get("description").and_then(Value::as_str).unwrap_or_default();
     let has = |list: &[String], x: &str| list.iter().any(|v| v == x);
     let media = (!outputs.is_empty() && !has(&outputs, "text"))
         .then(|| ["image", "video", "audio"].into_iter().find(|t| has(&outputs, t)))
         .flatten();
-    let matches = |re: &LazyLock<Option<Regex>>| re.as_ref().is_some_and(|r| r.is_match(description));
-    let model_type = if family.as_deref() == Some("text-embedding") || matches(&EMBEDDING_DESCRIPTION) {
+    let model_type = if family.as_deref() == Some("text-embedding") || matches(&EMBEDDING_DESCRIPTION, description) {
         Some("embedding")
-    } else if matches(&RERANKING_DESCRIPTION) {
+    } else if matches(&RERANKING_DESCRIPTION, description) {
         Some("reranker")
     } else {
         media
     };
     let bool_of = |key: &str| raw.get(key).and_then(Value::as_bool);
-    let limit = raw.get("limit");
-    let number = |key: &str| limit.and_then(|l| l.get(key)).and_then(Value::as_f64);
     let canonical = raw
         .get("canonical_model_id")
         .and_then(Value::as_str)
@@ -339,8 +388,8 @@ fn models_dev_info(catalog: &ModelCatalog, provider_id: &str, model_id: &str) ->
         reasoning: bool_of("reasoning"),
         open_weights: bool_of("open_weights"),
         model_type: model_type.map(str::to_owned),
-        context_length: number("context"),
-        output_limit: number("output"),
+        context_length: limit_of(Some(raw), "context"),
+        output_limit: limit_of(Some(raw), "output"),
         input_modalities: (!inputs.is_empty()).then_some(inputs),
         knowledge: raw.get("knowledge").and_then(Value::as_str).map(str::to_owned),
         release_date: raw.get("release_date").and_then(Value::as_str).map(str::to_owned),
@@ -362,8 +411,8 @@ fn positive_integer(value: Option<f64>) -> Option<f64> {
     (value > 0.0).then_some(value)
 }
 
-fn supports_image(input: Option<&[String]>) -> Option<bool> {
-    input.map(|i| i.iter().any(|v| v == "image"))
+fn supports(input: Option<&[String]>, kind: &str) -> Option<bool> {
+    input.map(|i| i.iter().any(|v| v == kind))
 }
 
 /// `resolveRuntimeLimits`: exact Pi metadata, then the provider's bundled row, then the
@@ -378,7 +427,7 @@ pub fn resolve_runtime_limits(
     let bundled_inputs = bundled.and_then(|b| strings(b.get("modalities").and_then(|m| m.get("input"))));
     let attachment = bundled.and_then(|b| b.get("attachment")).and_then(Value::as_bool);
     let bundled_vision = bundled.and_then(|_| {
-        if attachment == Some(true) || supports_image(bundled_inputs.as_deref()) == Some(true) {
+        if attachment == Some(true) || supports(bundled_inputs.as_deref(), "image") == Some(true) {
             Some(true)
         } else if attachment == Some(false) || bundled_inputs.is_some() {
             Some(false)
@@ -386,21 +435,30 @@ pub fn resolve_runtime_limits(
             None
         }
     });
-    let vision = supports_image(exact.and_then(|e| e.input.as_deref())).or(bundled_vision).unwrap_or(false);
-    let limit = |key: &str| bundled.and_then(|b| b.get("limit")).and_then(|l| l.get(key)).and_then(Value::as_f64);
+    let exact_inputs = exact.and_then(|e| e.input.as_deref());
+    let vision = supports(exact_inputs, "image").or(bundled_vision).unwrap_or(false);
+    // A provider and Pi only know of text and images, so that they don't name PDF files says nothing.
+    let pdf = supports(exact_inputs, "pdf") == Some(true) || supports(bundled_inputs.as_deref(), "pdf") == Some(true);
+    let input = [("text", true), ("image", vision), ("pdf", pdf)];
     let fallback = conservative_runtime_limits();
+    let exact_window = positive_integer(exact.and_then(|e| e.context_window));
+    let bundled_window = positive_integer(limit_of(bundled, "context"));
+    let bundled_input = positive_integer(limit_of(bundled, "input"));
+    let bundled_most = [bundled_window, bundled_input].into_iter().flatten().reduce(f64::min);
+    let context_window = exact_window.or(bundled_most).unwrap_or(fallback.context_window);
+    let max_tokens = positive_integer(exact.and_then(|e| e.max_tokens))
+        .or_else(|| positive_integer(limit_of(bundled, "output")))
+        .unwrap_or(fallback.max_tokens);
+    let input_capped = exact_window.is_none()
+        && bundled_input.is_some_and(|input| bundled_window.is_none_or(|context| input < context));
     RuntimeModelLimits {
-        context_window: positive_integer(exact.and_then(|e| e.context_window))
-            .or_else(|| positive_integer(limit("context")))
-            .unwrap_or(fallback.context_window),
-        max_tokens: positive_integer(exact.and_then(|e| e.max_tokens))
-            .or_else(|| positive_integer(limit("output")))
-            .unwrap_or(fallback.max_tokens),
+        context_window,
+        max_tokens: if input_capped { max_tokens.min(context_window) } else { max_tokens },
         reasoning: exact
             .and_then(|e| e.reasoning)
             .or_else(|| bundled.and_then(|b| b.get("reasoning")).and_then(Value::as_bool))
             .unwrap_or(fallback.reasoning),
-        input: if vision { vec!["text", "image"] } else { vec!["text"] },
+        input: input.into_iter().filter_map(|(kind, reads)| reads.then_some(kind)).collect(),
         sampling_params_by_thinking_level: exact.and_then(|e| e.sampling_params_by_thinking_level.clone()),
         thinking_level_map: exact.and_then(|e| e.thinking_level_map.clone()),
         force_adaptive_thinking: exact.and_then(|e| e.force_adaptive_thinking),
@@ -445,7 +503,8 @@ fn merge_runtime_metadata(
 
 /// `resolveProviderRuntimeLimits`: Pi's composition semantics. Built-in metadata survives a
 /// proxy base URL; connection-discovered fields act as per-model overrides; an unrelated custom
-/// id cannot borrow another provider's catalog row.
+/// id cannot borrow another provider's catalog row. A known hosted provider's context is lowered to
+/// what a chat should use of it.
 pub fn resolve_provider_runtime_limits(
     catalog: &ModelCatalog,
     provider: &CatalogProvider,
@@ -457,13 +516,13 @@ pub fn resolve_provider_runtime_limits(
     let exact = if slug.is_some() { merge_runtime_metadata(discovered, pi_exact) } else { discovered };
     let mut limits =
         resolve_runtime_limits(catalog, if slug.is_some() { &provider.id } else { "" }, model_id, exact.as_ref());
-    if let Some(metadata) = provider.metadata(model_id) {
-        if override_value(metadata, "maxImages").and_then(Value::as_f64) == Some(0.0) {
-            limits.input = vec!["text"];
-        }
-        if metadata.overrides.is_some() {
-            limits.max_tokens = limits.max_tokens.min(limits.context_window);
-        }
+    let capped = working_limits::cap(&mut limits, catalog, provider, model_id);
+    let metadata = provider.metadata(model_id);
+    if metadata.and_then(|own| override_value(own, "maxImages")).and_then(Value::as_f64) == Some(0.0) {
+        limits.input.retain(|kind| *kind != "image");
+    }
+    if capped || metadata.is_some_and(|own| own.overrides.is_some()) {
+        limits.max_tokens = limits.max_tokens.min(limits.context_window);
     }
     limits
 }
