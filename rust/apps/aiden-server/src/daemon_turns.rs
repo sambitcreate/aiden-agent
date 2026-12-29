@@ -58,8 +58,7 @@ use aiden_mcp::identity::mcp_tool_activity_label;
 use aiden_memory::shared::shared_workspace_scope_id;
 use aiden_memory::writer::MemoryScope as WriterMemoryScope;
 use aiden_pi_ai::catalog::pi_default_model_for;
-use aiden_pi_ai::catalog_generated::BUILTIN_PROVIDERS;
-use aiden_pi_ai::env_api_keys::{api_key_env_vars, env_api_key};
+use aiden_pi_ai::env_api_keys::env_api_key;
 use aiden_pi_ai::transport::{Client, PayloadFn, prepare_with_payload, stream_simple_with_payload};
 use aiden_pi_ai::types::{
     API_ANTHROPIC_MESSAGES, AssistantMessage, CacheRetention, Content, Context, Message, MessageContent, Model,
@@ -3192,24 +3191,13 @@ impl ReplyMeter {
     }
 }
 
-fn is_provider_api_key_env(name: &str) -> bool {
-    BUILTIN_PROVIDERS.iter().any(|p| api_key_env_vars(p.id).is_some_and(|vars| vars.contains(&name)))
-}
-
 pub(crate) fn raw_env_pairs(env: &EnvSnapshot) -> Vec<(String, String)> {
     env.iter().map(|(k, v)| (k.to_owned(), v.to_owned())).collect()
 }
 
+/// What `run_command` gets: the person's environment without Aiden's own credentials, as in the app.
 fn coding_tool_env(env: &EnvSnapshot) -> Vec<(String, String)> {
     let mut pairs = agent_run_command_env(env);
-    pairs.retain(|(k, _)| {
-        let upper = k.to_ascii_uppercase();
-        !is_provider_api_key_env(&upper)
-            && !(upper.ends_with("_API_KEY")
-                || upper.ends_with("_SECRET")
-                || upper.ends_with("_SECRET_KEY")
-                || upper.ends_with("_PASSWORD"))
-    });
     if !pairs.iter().any(|(k, _)| k == "PATH") {
         let path = EnvSnapshot::capture_all().get("PATH").unwrap_or("/usr/bin:/bin:/usr/sbin:/sbin").to_owned();
         pairs.push(("PATH".to_owned(), path));
