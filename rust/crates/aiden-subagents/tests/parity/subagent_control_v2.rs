@@ -450,6 +450,34 @@ async fn steering_is_serial_bounded_abort_aware_and_closes_at_terminal_state() {
     assert!(late_err.contains("terminal"), "got: {late_err}");
 }
 
+/// rust-only: what may wait for one helper is main's (main/services/subagents/subagent-control-v2.ts:17-19),
+/// and the instruction being delivered still counts
+#[tokio::test]
+async fn the_text_waiting_to_steer_a_helper_has_main_s_limit() {
+    assert_eq!((MAX_SUBAGENT_CONTROL_WAITERS_PER_RUN, MAX_SUBAGENT_CONTROL_STEERING_PER_RUN), (32, 8));
+    let reg = Arc::new(SubagentControlRegistryV2::new(None));
+    let steer =
+        SubagentControlHooks { steer: Some(Arc::new(|_| Box::pin(std::future::pending()))), ..Default::default() };
+    let snapshot = make_snapshot("run-one", SubagentRunStateV2::Running, 1);
+    let registration =
+        SubagentControlRegistration { snapshot, owner_document_id: "document-one".to_owned(), hooks: steer };
+    reg.register(registration).await.unwrap();
+    let send = |chars: usize| {
+        let reg = Arc::clone(&reg);
+        let request = SubagentManagementRequestV2::Steer {
+            version: 2,
+            run_id: "run-one".to_owned(),
+            instruction: "\u{1F600}".repeat(chars / 2),
+        };
+        async move { reg.execute(&request, "document-one", "chat-one", "workspace-one", 7).await }
+    };
+    let waiting: Vec<_> = (0..4).map(|_| tokio::spawn(send(8_000))).collect();
+    tokio::time::sleep(std::time::Duration::from_millis(30)).await;
+    assert!(waiting.iter().all(|steer| !steer.is_finished()), "32,000 characters may wait");
+    let full = send(2).await.unwrap_err();
+    assert!(full.contains("steering queue is full"), "got: {full}");
+}
+
 /// ts: stop settles an active steering request even when an integration ignores abort
 #[tokio::test]
 async fn stop_settles_active_steering_request_even_when_integration_ignores_abort() {

@@ -27,7 +27,7 @@ pub const MAX_SUBAGENT_STEER_INSTRUCTION_CHARS: usize = 8_000;
 pub const SUBAGENT_SAFE_LABEL_PATTERN: &str =
     r"^(?!\s)(?![\s\S]*\s$)(?![\s\S]*[\u0000-\u001f\u007f-\u009f\u061c\u200e\u200f\u2028-\u202e\u2066-\u2069])[\s\S]+$";
 
-pub const GENERATION_THINKING_LEVELS: [&str; 6] = ["off", "minimal", "low", "medium", "high", "xhigh"];
+pub use aiden_shared::generation_thinking::GENERATION_THINKING_LEVELS;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]

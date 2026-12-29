@@ -396,3 +396,23 @@ async fn editing_a_trigger_task_keeps_its_trigger_and_shows_it() {
     assert!(card.details.when_label.is_some());
     assert!(card.details.prompt.unwrap().ends_with("\n\n[Prompt]\nExplain briefly."));
 }
+
+/// rust-only: Aiden Assistant's tools are declared as main declares them
+#[test]
+fn the_assistant_s_automation_tools_are_declared_as_main_declares_them() {
+    let deps: Arc<dyn ScheduleToolDependencies> = Arc::new(ToolTestDeps::new());
+    let model = ToolModelSelection {
+        provider_id: "openai".to_owned(),
+        provider_name: "OpenAI".to_owned(),
+        model: "model".to_owned(),
+        model_name: "Model".to_owned(),
+        provider_fingerprint: Some("0".repeat(64)),
+    };
+    let tools = aiden_schedule::assistant_tool::assistant_schedule_tools(Some(&model), &deps).unwrap();
+    assert_eq!(tools.len(), 3);
+    for tool in tools {
+        let variant = if tool.name() == "schedule_task" { "assistant" } else { "default" };
+        let parameters = aiden_json::parse(&tool.parameters().to_string()).unwrap();
+        aiden_testkit::assert_published(tool.name(), variant, tool.description(), &parameters);
+    }
+}

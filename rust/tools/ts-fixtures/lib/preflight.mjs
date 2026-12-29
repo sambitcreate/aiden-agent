@@ -71,6 +71,24 @@ export function pinnedPiRoot(extra = []) {
   return root;
 }
 
+/**
+ * The checkout a fixture reads main's TypeScript from: this repository, or `--ts-root <checkout>`.
+ * The port follows `main`, whose app code this branch does not carry, so a golden of current
+ * behaviour comes from a checkout of `main` (pass `--ts-commit <sha>` to record which one). Its
+ * node_modules must match its own package-lock.json.
+ */
+export function tsRoot(extra = []) {
+  const flag = process.argv.indexOf("--ts-root");
+  const root = flag === -1 ? repoRoot : resolve(process.argv[flag + 1] ?? "");
+  const problems = preflightProblems(extra, root);
+  if (problems.length > 0) {
+    console.error(`ts-fixtures preflight failed: node_modules of ${root} differs from its package-lock.json.`);
+    for (const problem of problems) console.error(`  ${problem}`);
+    process.exit(1);
+  }
+  return root;
+}
+
 /** Exit non-zero when node_modules does not match package-lock.json. */
 export function preflight(extra = []) {
   const problems = preflightProblems(extra);

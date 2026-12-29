@@ -848,3 +848,29 @@ async fn without_a_tab_id_only_the_tab_the_tools_opened_closes() {
     // Never the person's next tab.
     rejects(browser.call("browser_close", json!({})).await, "No current browser tab");
 }
+
+/// rust-only: every page tool is declared as main declares it, for a chat and for a Bot
+#[test]
+fn the_browser_tools_are_declared_as_main_declares_them() {
+    for (variant, profile) in [("workspace", BrowserToolProfile::default()), ("bot", BrowserToolProfile::Bot)] {
+        let harness = harness(HarnessOptions { profile: Some(profile), ..HarnessOptions::default() });
+        let mut declared: Vec<String> = Vec::new();
+        for tool in &harness.tools {
+            let name = AgentTool::name(tool.as_ref());
+            let by_profile = matches!(name, "browser_navigate" | "browser_open");
+            let variant = if by_profile { variant } else { "default" };
+            let parameters = AgentTool::parameters(tool.as_ref());
+            aiden_testkit::assert_published(name, variant, AgentTool::description(tool.as_ref()), parameters);
+            declared.push(name.to_owned());
+        }
+        declared.sort();
+        let published = aiden_testkit::published_tools();
+        let main: Vec<&str> =
+            published.iter().map(|(name, _)| name.as_str()).filter(|name| name.starts_with("browser_")).collect();
+        // A Bot gets neither scripts nor recordings (main/services/browser-tools.ts:70, 469).
+        let withheld = ["browser_evaluate", "browser_recording_start", "browser_recording_stop"];
+        let main: Vec<&str> =
+            main.into_iter().filter(|name| variant == "workspace" || !withheld.contains(name)).collect();
+        assert_eq!(declared, main);
+    }
+}
