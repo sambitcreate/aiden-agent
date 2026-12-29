@@ -53,6 +53,7 @@ export interface ChildChatWorkLedger {
 }
 
 export interface ChildChatWorkLedgerDeps {
+  hasActiveSubagentRuns?(chatId: string): boolean;
   listSubagentRunsForChat(chatId: string): Promise<readonly BackgroundSubagentRunV2[]>;
   hasPendingSubagentNotice(chatId: string): boolean;
   hasPendingNoticeDelivery(chatId: string): boolean;
@@ -124,6 +125,7 @@ export function createChildChatWorkLedger(deps: ChildChatWorkLedgerDeps): ChildC
       if (deps.hasPendingNoticeDelivery(chatId)) return true;
       if (deps.hasPendingSubagentNotice(chatId)) return true;
       if (deps.listBackgroundJobs(chatId).some(isBlockingBackgroundJob)) return true;
+      if (deps.hasActiveSubagentRuns?.(chatId)) return true;
       const runs = await deps.listSubagentRunsForChat(chatId);
       if (runs.some((run) => !isSubagentRunStateTerminal(run.snapshot.state))) {
         return true;

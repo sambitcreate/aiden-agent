@@ -2287,3 +2287,225 @@ test("failed send/startTurn during an active headless wake-up preserves the hold
     { leadChatId: LEAD, chatId, runId: "followup-send-1", end: "done" },
   ]);
 });
+
+test("failed background-work lookup during settlement keeps hold until helper actually finishes (#1248)", async () => {
+  const env = setupWithWorkLedger();
+  const lookupErrors: unknown[] = [];
+  const origList = env.workLedger.hasBlockingWork.bind(env.workLedger);
+  let failLookupCount = 1;
+  env.workLedger.hasBlockingWork = async (chatId) => {
+    if (failLookupCount > 0) {
+      failLookupCount -= 1;
+      throw new Error("subagent store read failed");
+    }
+    return origList(chatId);
+  };
+  const childChats = new ChildChats({
+    onRunEnded: (event) => env.ended.push(event),
+    onError: (error) => lookupErrors.push(error),
+    recheckRetryDelaysMs: [5, 10],
+    services: async () => env.remote.services,
+    links: env.links,
+    workLedger: env.workLedger,
+    lead: async () => ({ workspaceId: "w1", title: "Release prep", ceiling: LEAD_CEILING }),
+    answerIn: async () => "Aiden on Studio",
+    now: () => 1_000,
+  });
+
+  const [started] = (await childChats.start(LEAD, "call-lookup-fail-helper", [
+    { title: "Helper running", task: "do work" },
+  ])) as Array<{ chatId: string; runId: string }>;
+  const { chatId, runId } = started!;
+
+  env.addSubagent(chatId, "sub-1248", "running");
+  env.remote.finish(runId, "Helper still running.");
+  await flushMicrotasks();
+
+  // First lookup rejected: hold must stay intact, no premature completion emitted.
+  assert.equal(env.ended.length, 0, "failed lookup must not release hold or emit done");
+  assert.equal(lookupErrors.length, 1);
+  const [midView] = await childChats.list(LEAD);
+  assert.equal(midView?.state, "running");
+
+  // Wait past bounded retry delay: retry sees the active helper and still holds.
+  await new Promise((resolve) => setTimeout(resolve, 25));
+  await flushMicrotasks();
+  assert.equal(env.ended.length, 0, "retry confirms helper is still running");
+
+  // Finish helper and suppress wake-up notice so chat settles directly.
+  await env.finishSubagent("sub-1248", "completed");
+  await env.subagentNotices.markStoppedByCaller({ chatId, workspaceId: "w1" }, "sub-1248");
+  await flushMicrotasks();
+
+  assert.deepEqual(env.ended, [{ leadChatId: LEAD, chatId, runId, end: "done" }]);
+});
+
+test("transient background-work lookup failure with no active work settles via bounded retry (#1248)", async () => {
+  const env = setupWithWorkLedger();
+  let calls = 0;
+  const origHasBlocking = env.workLedger.hasBlockingWork.bind(env.workLedger);
+  env.workLedger.hasBlockingWork = async (chatId) => {
+    calls += 1;
+    if (calls <= 2) throw new Error("transient io error");
+    return origHasBlocking(chatId);
+  };
+  const childChats = new ChildChats({
+    onRunEnded: (event) => env.ended.push(event),
+    recheckRetryDelaysMs: [5, 10, 20],
+    services: async () => env.remote.services,
+    links: env.links,
+    workLedger: env.workLedger,
+    lead: async () => ({ workspaceId: "w1", title: "Release prep", ceiling: LEAD_CEILING }),
+    answerIn: async () => "Aiden on Studio",
+    now: () => 1_000,
+  });
+
+  const [started] = (await childChats.start(LEAD, "call-lookup-transient", [
+    { title: "Transient blip", task: "quick task" },
+  ])) as Array<{ chatId: string; runId: string }>;
+  const { chatId, runId } = started!;
+
+  env.remote.finish(runId, "Quick answer.");
+  await flushMicrotasks();
+  assert.equal(env.ended.length, 0, "not released while lookup is failing");
+
+  await new Promise((resolve) => setTimeout(resolve, 40));
+  await flushMicrotasks();
+  assert.equal(calls, 3);
+  assert.deepEqual(env.ended, [{ leadChatId: LEAD, chatId, runId, end: "done" }]);
+});
+
+test("persistent background-work lookup failure stays fail-closed across bounded retries, wait, and list (#1248)", async () => {
+  const env = setupWithWorkLedger();
+  const origHasBlocking = env.workLedger.hasBlockingWork.bind(env.workLedger);
+  let failAll = false;
+  let failedCalls = 0;
+  env.workLedger.hasBlockingWork = async (chatId) => {
+    if (failAll) {
+      failedCalls += 1;
+      throw new Error("persistent store error");
+    }
+    return origHasBlocking(chatId);
+  };
+  const childChats = new ChildChats({
+    onRunEnded: (event) => env.ended.push(event),
+    recheckRetryDelaysMs: [5, 5],
+    services: async () => env.remote.services,
+    links: env.links,
+    workLedger: env.workLedger,
+    lead: async () => ({ workspaceId: "w1", title: "Release prep", ceiling: LEAD_CEILING }),
+    answerIn: async () => "Aiden on Studio",
+    now: () => 1_000,
+  });
+
+  const [alreadyDone, blocked] = (await childChats.start(LEAD, "call-lookup-persistent", [
+    { title: "Already delivered", task: "a" },
+    { title: "Store broken", task: "b" },
+  ])) as Array<{ chatId: string; runId: string }>;
+
+  // Settle and deliver the first chat before the store fails.
+  env.remote.finish(alreadyDone!.runId, "Done early.");
+  await flushMicrotasks();
+  const [doneView] = await childChats.wait(
+    LEAD,
+    { chatIds: [alreadyDone!.chatId], timeoutMs: 100, until: "all" },
+    never(),
+  );
+  assert.equal(doneView?.state, "done");
+  assert.ok(env.links.get(alreadyDone!.chatId)?.delivered?.includes(alreadyDone!.runId));
+
+  // Now fail all lookups and finish the second chat while a helper is active.
+  failAll = true;
+  env.addSubagent(blocked!.chatId, "sub-persist", "running");
+  env.remote.finish(blocked!.runId, "Still running helper.");
+  await new Promise((resolve) => setTimeout(resolve, 40));
+  await flushMicrotasks();
+
+  // Initial attempt + 2 retries = 3 calls, then stops spinning and remains held.
+  assert.equal(failedCalls, 3);
+  assert.equal(env.ended.length, 1, "second chat never falsely emitted done");
+
+  // wait() times out returning running and does NOT call markTold; list() keeps sibling healthy.
+  const [waited] = await childChats.wait(
+    LEAD,
+    { chatIds: [blocked!.chatId], timeoutMs: 15, until: "all" },
+    never(),
+  );
+  assert.equal(waited?.state, "running");
+  assert.equal(
+    env.links.get(blocked!.chatId)?.delivered,
+    undefined,
+    "must not mark unconfirmed run told",
+  );
+
+  const listed = await childChats.list(LEAD);
+  assert.equal(listed.find((v) => v.chatId === alreadyDone!.chatId)?.state, "done");
+  assert.equal(listed.find((v) => v.chatId === blocked!.chatId)?.state, "running");
+
+  // Also test unheld wait/view (e.g. fresh ChildChats instance after restart with link.runId done and undelivered).
+  const freshChildChats = new ChildChats({
+    services: async () => env.remote.services,
+    links: env.links,
+    workLedger: env.workLedger,
+    lead: async () => ({ workspaceId: "w1", title: "Release prep", ceiling: LEAD_CEILING }),
+    answerIn: async () => "Aiden on Studio",
+    now: () => 1_000,
+  });
+  const [freshWait] = await freshChildChats.wait(
+    LEAD,
+    { chatIds: [blocked!.chatId], timeoutMs: 15, until: "all" },
+    never(),
+  );
+  assert.equal(freshWait?.state, "running", "unheld wait must fail closed on lookup error");
+  assert.equal(
+    env.links.get(blocked!.chatId)?.delivered,
+    undefined,
+    "unheld wait must not mark told",
+  );
+
+  // Once the store recovers and the helper finishes, settlement completes normally.
+  failAll = false;
+  await env.finishSubagent("sub-persist", "completed");
+  await env.subagentNotices.markStoppedByCaller(
+    { chatId: blocked!.chatId, workspaceId: "w1" },
+    "sub-persist",
+  );
+  await flushMicrotasks();
+  assert.deepEqual(env.ended[1], {
+    leadChatId: LEAD,
+    chatId: blocked!.chatId,
+    runId: blocked!.runId,
+    end: "done",
+  });
+});
+
+test("work ledger short-circuits active in-memory subagents without touching persisted run storage (#1248)", async () => {
+  let activeInMemory = true;
+  let diskListCalls = 0;
+  const ledger = createChildChatWorkLedger({
+    hasActiveSubagentRuns: () => activeInMemory,
+    listSubagentRunsForChat: async () => {
+      diskListCalls += 1;
+      throw new Error("disk store unavailable");
+    },
+    hasPendingSubagentNotice: () => false,
+    hasPendingNoticeDelivery: () => false,
+    listBackgroundJobs: () => [],
+    currentHostRunForChat: () => undefined,
+    onHostRunChange: () => () => undefined,
+    onSubagentSnapshot: () => () => undefined,
+    onBackgroundJobsChange: () => () => undefined,
+    cancelHostRun: () => false,
+    stopSubagentRun: async () => false,
+    markSubagentStoppedByCaller: async () => undefined,
+    abortChatSubagents: () => undefined,
+    stopBackgroundJobsForChat: async () => undefined,
+  });
+
+  assert.equal(await ledger.hasBlockingWork("chat-1"), true);
+  assert.equal(diskListCalls, 0, "in-memory active subagent avoids disk lookup");
+
+  activeInMemory = false;
+  await assert.rejects(ledger.hasBlockingWork("chat-1"), /disk store unavailable/u);
+  assert.equal(diskListCalls, 1);
+});

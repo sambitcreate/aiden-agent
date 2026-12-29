@@ -181,9 +181,10 @@ other share one notice ("2 started chats ended").
 - A chat whose turn finished while owned background subagents, pending
   follow-up notices, finite background jobs (not persistent dev-server jobs
   marked to stop on settle), or an unattended wake-up turn are still active
-  stays `running` to `list`, `wait`, and completion delivery until that work
-  settles; non-`done` endings and writing in the chat release the hold
-  immediately.
+  stays `running` to `list`, `wait`, and completion delivery until a successful
+  check confirms that work has settled (if checking background work fails, the
+  chat stays `running` and retries rather than announcing completion early);
+  non-`done` endings and writing in the chat release the hold immediately.
 - A turn the lead already got back from `wait`, or stopped itself, isn't
   told again.
 - A woken lead can list, read, wait, send and stop, but not start more chats.

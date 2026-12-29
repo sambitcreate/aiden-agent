@@ -97,6 +97,10 @@ export interface ChildChatsDependencies {
   onChanged?(leadChatId: string): void;
   /** Tracks owned background subagents, background jobs, notices, and wake-up turns. */
   workLedger?: ChildChatWorkLedger;
+  /** Called when a background-work settlement lookup rejects. */
+  onError?(error: unknown): void;
+  /** Bounded backoff delays (ms) for retrying failed settlement work checks. */
+  recheckRetryDelaysMs?: readonly number[];
   now?(): number;
 }
 
@@ -177,6 +181,8 @@ export type ChildChatView = {
 };
 
 const ENDED: ReadonlySet<ChatRunSnapshot["state"]> = new Set(["done", "failed"]);
+/** Bounded backoff schedule (ms) when `hasBlockingWork` rejects during settlement. */
+const DEFAULT_SETTLEMENT_RETRY_DELAYS_MS: readonly number[] = [100, 250, 500];
 /** A tool name the lead may read as one. */
 const TOOL_NAME = /^[A-Za-z0-9_.:-]{1,128}$/u;
 
@@ -232,6 +238,10 @@ interface HeldChildChat {
   deferredRecheck?: boolean;
   /** Pending terminal release waiting for `pendingLinkUpdate` to finish. */
   pendingRelease?: { runId: string; end: ChatLinkRunEnd; takeover?: true };
+  /** Pending bounded retry timer for a failed `hasBlockingWork` check. */
+  recheckTimer?: ReturnType<typeof setTimeout>;
+  /** Consecutive failed `hasBlockingWork` retry attempts since the last success or wake-up attach. */
+  recheckAttempts?: number;
 }
 
 export class ChildChats {
@@ -262,6 +272,7 @@ export class ChildChats {
   personTookOver(chatId: string): void {
     const held = this.held.get(chatId);
     if (!held) return;
+    this.clearRecheckTimer(held);
     if (held.pendingLinkUpdates === 0) {
       this.releaseHoldAndEmit(chatId, {
         leadChatId: held.leadChatId,
@@ -823,7 +834,45 @@ export class ChildChats {
 
   private suspendSettlement(chatId: string): void {
     this.settlementSuspended.set(chatId, (this.settlementSuspended.get(chatId) ?? 0) + 1);
+    this.clearRecheckTimer(this.held.get(chatId));
     this.bumpSettlementVersion(chatId);
+  }
+
+  private clearRecheckTimer(held: HeldChildChat | undefined): void {
+    if (!held?.recheckTimer) return;
+    clearTimeout(held.recheckTimer);
+    held.recheckTimer = undefined;
+  }
+
+  private async checkBlockingWork(chatId: string): Promise<"settled" | "blocked" | "unknown"> {
+    if (!this.dependencies.workLedger) return "settled";
+    try {
+      return (await this.dependencies.workLedger.hasBlockingWork(chatId)) ? "blocked" : "settled";
+    } catch (error) {
+      this.dependencies.onError?.(error);
+      return "unknown";
+    }
+  }
+
+  private scheduleRetryRecheck(held: HeldChildChat, version: number): void {
+    const delays = this.dependencies.recheckRetryDelaysMs ?? DEFAULT_SETTLEMENT_RETRY_DELAYS_MS;
+    const attempt = held.recheckAttempts ?? 0;
+    if (attempt >= delays.length) return;
+    held.recheckAttempts = attempt + 1;
+    this.clearRecheckTimer(held);
+    const delay = Math.max(0, delays[attempt]!);
+    const timer = setTimeout(() => {
+      if (held.recheckTimer === timer) held.recheckTimer = undefined;
+      if (this.settlementVersions.get(held.chatId) !== version) return;
+      if (this.held.get(held.chatId) !== held) return;
+      if (this.isSettlementSuspended(held.chatId)) {
+        held.deferredRecheck = true;
+        return;
+      }
+      void this.recheckSettlement(held.chatId, version);
+    }, delay);
+    timer.unref?.();
+    held.recheckTimer = timer;
   }
 
   private nonDoneHostRunEnd(runId: string): ChatLinkRunEnd | undefined {
@@ -933,6 +982,7 @@ export class ChildChats {
     this.bumpSettlementVersion(chatId);
     const existing = this.held.get(chatId);
     if (!existing) return undefined;
+    this.clearRecheckTimer(existing);
     this.held.delete(chatId);
     this.followDetachers.get(existing.runId)?.();
     this.maybeDetachLedgerSubscription();
@@ -943,6 +993,7 @@ export class ChildChats {
   private releaseHoldAndEmit(chatId: string, event: ChildChatRunEnded): void {
     this.bumpSettlementVersion(chatId);
     const existing = this.held.get(chatId);
+    this.clearRecheckTimer(existing);
     this.held.delete(chatId);
     if (existing) this.followDetachers.get(existing.runId)?.();
     this.followDetachers.get(event.runId)?.();
@@ -962,6 +1013,8 @@ export class ChildChats {
       pendingLinkUpdate: Promise.resolve(),
       pendingLinkUpdates: 0,
     };
+    if (entry.runId !== runId) entry.recheckAttempts = 0;
+    this.clearRecheckTimer(entry);
     entry.runId = runId;
     entry.services = services;
     entry.waiting = undefined;
@@ -973,11 +1026,13 @@ export class ChildChats {
   private attachWakeUpRun(held: HeldChildChat, wakeRunId: string): void {
     const chatId = held.chatId;
     this.bumpSettlementVersion(chatId);
+    this.clearRecheckTimer(held);
     this.followDetachers.get(held.runId)?.();
     held.runId = wakeRunId;
     held.waiting = undefined;
     held.deferredEnd = undefined;
     held.pendingRelease = undefined;
+    held.recheckAttempts = 0;
     const audience = chatAudience(held.leadChatId);
     this.core.track(audience, wakeRunId);
     held.pendingLinkUpdates += 1;
@@ -1010,6 +1065,7 @@ export class ChildChats {
       }
       return;
     }
+    this.clearRecheckTimer(held);
     if (held.pendingLinkUpdates === 0) {
       this.releaseHoldAndEmit(chatId, { leadChatId, chatId, runId, end });
       return;
@@ -1075,6 +1131,7 @@ export class ChildChats {
       held.deferredRecheck = true;
       return;
     }
+    this.clearRecheckTimer(held);
     const version = this.bumpSettlementVersion(chatId);
     queueMicrotask(() => {
       if (this.settlementVersions.get(chatId) !== version) return;
@@ -1110,15 +1167,14 @@ export class ChildChats {
       }
       return;
     }
-    let blocking = false;
-    try {
-      blocking = (await this.dependencies.workLedger?.hasBlockingWork(chatId)) ?? false;
-    } catch {
-      blocking = false;
-    }
+    const workState = await this.checkBlockingWork(chatId);
     if (this.settlementVersions.get(chatId) !== version) return;
     const currentHeld = this.held.get(chatId);
-    if (!currentHeld) return;
+    if (!currentHeld || currentHeld.pendingRelease) return;
+    if (this.isSettlementSuspended(chatId)) {
+      currentHeld.deferredRecheck = true;
+      return;
+    }
     const latestLink = this.dependencies.links.get(chatId);
     if (!latestLink || latestLink.leadChatId !== currentHeld.leadChatId) {
       this.clearHold(chatId);
@@ -1128,7 +1184,13 @@ export class ChildChats {
       this.personTookOver(chatId);
       return;
     }
-    if (blocking) {
+    if (workState === "unknown") {
+      this.scheduleRetryRecheck(currentHeld, version);
+      return;
+    }
+    currentHeld.recheckAttempts = 0;
+    this.clearRecheckTimer(currentHeld);
+    if (workState === "blocked") {
       const latestActive = this.dependencies.workLedger?.activeRunForChat(chatId);
       if (
         latestActive &&
@@ -1240,12 +1302,13 @@ export class ChildChats {
         snapshot.state === "done" &&
         snapshot.outcome === "completed" &&
         !personTookOver(latestLink) &&
-        this.dependencies.workLedger
+        this.dependencies.workLedger &&
+        !latestLink.delivered?.includes(runId)
       ) {
-        const blocking = await this.dependencies.workLedger
-          .hasBlockingWork(chatId)
-          .catch(() => false);
-        if (blocking) return { snapshot: { chatId, runId, state: "running" }, holding: true };
+        const workState = await this.checkBlockingWork(chatId);
+        if (workState !== "settled") {
+          return { snapshot: { chatId, runId, state: "running" }, holding: true };
+        }
       }
       return { snapshot, holding: false };
     };
@@ -1395,9 +1458,8 @@ export class ChildChats {
         (snapshot?.state === "done" &&
           snapshot.outcome === "completed" &&
           this.dependencies.workLedger !== undefined &&
-          (await this.dependencies.workLedger
-            .hasBlockingWork(link.childChatId)
-            .catch(() => false))));
+          !link.delivered?.includes(currentRunId) &&
+          (await this.checkBlockingWork(link.childChatId)) !== "settled"));
     if (!snapshot) {
       if (holding) {
         return {

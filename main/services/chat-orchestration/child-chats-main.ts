@@ -65,6 +65,7 @@ export const childChatCompletions = new ChildChatCompletions({
 });
 
 export const childChatWorkLedger = createChildChatWorkLedger({
+  hasActiveSubagentRuns: (chatId) => backgroundSubagentMain.hasActiveRunsForChat(chatId),
   listSubagentRunsForChat: (chatId) => backgroundSubagentMain.listRunsForChat(chatId),
   hasPendingSubagentNotice: (chatId) => backgroundSubagentNoticesMain.hasPending(chatId),
   hasPendingNoticeDelivery: (chatId) => noticeDelivery.hasPending(chatId),
@@ -94,6 +95,8 @@ export const childChats = new ChildChats({
   services: async () => (await remote()).aidenChatOrchestrationServices(),
   links: chatLinks,
   workLedger: childChatWorkLedger,
+  onError: (error) =>
+    logger.warn("chat-orchestration", "Could not check background work for a started chat.", error),
   lead: async (leadChatId) => {
     const meta = await chatStore.getMeta(leadChatId);
     if (meta?.botId) {
