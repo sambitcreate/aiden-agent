@@ -3,7 +3,7 @@
 
 use std::collections::HashSet;
 use std::sync::Arc;
-use std::sync::mpsc::{Receiver, RecvTimeoutError, TryRecvError, channel};
+use std::sync::mpsc::{Receiver, TryRecvError, channel};
 use std::time::Duration;
 
 use aiden_core::{Clock, SystemClock};
@@ -192,35 +192,9 @@ impl Hosting {
         }
     }
 
-    /// Ends the workspace's shells and waits until none of them, and none of their jobs, is left
-    /// (`terminateDaemonWorkspacePtys`). Close its panes first.
-    pub fn close_and_wait(&mut self, workspace_id: &str, sessions: &WorkspaceSessions) -> Result<(), String> {
-        let clock = SystemClock::new();
-        let deadline = clock.monotonic() + WORKSPACE_EXIT_TIMEOUT;
-        let left = || deadline.saturating_sub(clock.monotonic());
-        self.close_known(workspace_id, sessions);
-        let awaited: Vec<_> = self.arriving.extract_if(.., |arrival| arrival.may_bring(workspace_id)).collect();
-        let mut missing = false;
-        for arrival in awaited {
-            match arrival.shells.recv_timeout(left()) {
-                Ok(shells) => {
-                    self.welcome(shells, &arrival.closed, sessions);
-                }
-                Err(RecvTimeoutError::Timeout) => {
-                    self.arriving.push(arrival);
-                    missing = true;
-                }
-                Err(RecvTimeoutError::Disconnected) => {}
-            }
-        }
-        if missing {
-            return Err(AUDIT_FAILED.to_owned());
-        }
-        end_workspace(self.helper.as_ref(), workspace_id, left(), sessions)
-    }
-
-    /// [`Self::close_and_wait`] without the wait, for [`close_from_elsewhere`]. `None` while shells
-    /// of the workspace may still arrive, which end as they do.
+    /// Ends the workspace's shells, for [`close_from_elsewhere`], which waits until none of them, and
+    /// none of their jobs, is left (`terminateDaemonWorkspacePtys`). `None` while shells of the
+    /// workspace may still arrive, which end as they do. Close its panes first.
     pub fn close_to_wait(&mut self, workspace_id: &str, sessions: &WorkspaceSessions) -> Option<EndWorkspace> {
         self.close_known(workspace_id, sessions);
         if self.may_arrive(workspace_id) {
@@ -278,7 +252,7 @@ impl Hosting {
     }
 }
 
-/// [`Hosting::close_and_wait`] on a thread of its own. `close` has the terminals' owner call
+/// Closes a workspace's shells from another thread than the window's. `close` has their owner call
 /// [`Hosting::close_to_wait`], and keep picking up what arrives in between.
 ///
 /// # Errors

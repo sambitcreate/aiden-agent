@@ -66,6 +66,7 @@ pub(crate) use workflow_bridge::{prepare_panel_resume, startup_resume_options};
 // NOTE Gate-sub-d: `subagents:manage` and foreground control bindings (SubagentControlMainV2).
 #[path = "subagent_control_plane.rs"]
 pub(crate) mod control_plane;
+mod questions;
 
 pub const ENVIRONMENT_SUBAGENTS_PANEL_KEY: &str = "environment-subagents-panel";
 /// `aiden_feature_subagents::helper_chat::keys::article(HelperSurface::Expanded)`.
@@ -433,6 +434,8 @@ pub struct DesktopSubagentRuntime {
     /// TS `subagentEscalationRegistryMain`: the app-wide pending helper questions (shared with
     /// `DesktopSubagentCore::escalations`).
     escalations: OnceLock<Arc<aiden_subagents::escalation_v2::SubagentEscalationRegistryV2>>,
+    /// `chatProgressEvents`: the paired phones that follow a chat read its roster again.
+    phones: Arc<aiden_remote_host::progress_events::ChatProgressEvents>,
     /// TS `subagentNotificationsMain`: background helper OS notifications (Gate-sub-b).
     pub notifications: Arc<crate::subagent_notifications::DesktopSubagentNotifications>,
     /// TS llm-client `subagentModelPolicy` / `subagentChildModelResolver` per chat (Gate-sub-c).
@@ -471,6 +474,7 @@ impl DesktopSubagentRuntime {
             run_writer: OnceLock::new(),
             escalations: OnceLock::new(),
             model_policies: Arc::default(),
+            phones: Arc::default(),
             notifications: Arc::new(
                 crate::subagent_notifications::DesktopSubagentNotifications::new(notifications_chats)
                     .with_opener(notifications_ui),
@@ -485,6 +489,15 @@ impl DesktopSubagentRuntime {
         drop(self.runtime_registry.set(Arc::clone(&core.runtime_registry)));
         drop(self.escalations.set(Arc::clone(&core.escalations)));
         drop(self.run_writer.set(Arc::clone(core)));
+        self
+    }
+
+    /// Tells the phones that follow a chat about its helpers and their questions.
+    #[must_use]
+    pub fn with_phone_progress(mut self, phones: Arc<aiden_remote_host::progress_events::ChatProgressEvents>) -> Self {
+        let questions = Arc::clone(&phones);
+        self.escalation_registry().on_change(Arc::new(move |chat_id: &str| questions.changed(chat_id)));
+        self.phones = phones;
         self
     }
 
@@ -517,65 +530,6 @@ impl DesktopSubagentRuntime {
             && !ephemeral
             && !owned
             && self.subagent_tools.run_store_v2.is_some()
-    }
-
-    /// TS `subagents:escalations`: the chat's pending helper questions (none for a Bot,
-    /// ephemeral or owned chat, or a workspace without access).
-    pub fn pending_escalations(
-        &self,
-        chat_id: &str,
-    ) -> Vec<aiden_subagents::escalation_v2::SubagentPendingEscalationView> {
-        let meta = self.chats.get_meta(chat_id).ok().flatten();
-        let Some(meta) = meta else { return Vec::new() };
-        let bot = meta.get("botId").and_then(Value::as_str).is_some_and(|id| !id.is_empty());
-        let ephemeral = meta.get("ephemeral").and_then(Value::as_bool) == Some(true);
-        let owned = meta.get("owner").is_some_and(|owner| !owner.is_null());
-        if bot || ephemeral || owned {
-            return Vec::new();
-        }
-        let workspace_id = meta
-            .get("workspaceId")
-            .and_then(Value::as_str)
-            .filter(|id| !id.is_empty())
-            .unwrap_or(aiden_chats::DEFAULT_WORKSPACE_ID)
-            .to_owned();
-        if self.workspace_permission(&workspace_id).as_deref() == Some("none") {
-            return Vec::new();
-        }
-        self.escalation_registry().list_pending_for_scope(chat_id, &workspace_id)
-    }
-
-    /// TS `subagents:answerEscalation` → `answerByHuman`: `Ok(true)` when the helper got the
-    /// reply, `Ok(false)` when the question is no longer waiting.
-    pub fn answer_escalation(
-        &self,
-        chat_id: &str,
-        run_id: &str,
-        escalation_id: &str,
-        reply: &str,
-    ) -> Result<bool, String> {
-        let meta =
-            self.chats.get_meta(chat_id).ok().flatten().ok_or_else(|| "Subagent chat is unavailable.".to_owned())?;
-        let bot = meta.get("botId").and_then(Value::as_str).is_some_and(|id| !id.is_empty());
-        let ephemeral = meta.get("ephemeral").and_then(Value::as_bool) == Some(true);
-        let owned = meta.get("owner").is_some_and(|owner| !owner.is_null());
-        if bot || ephemeral || owned {
-            return Err("Subagent chat is unavailable.".to_owned());
-        }
-        let workspace_id = meta
-            .get("workspaceId")
-            .and_then(Value::as_str)
-            .filter(|id| !id.is_empty())
-            .unwrap_or(aiden_chats::DEFAULT_WORKSPACE_ID)
-            .to_owned();
-        match self.workspace_permission(&workspace_id).as_deref() {
-            None | Some("none") => return Err("Workspace access is unavailable.".to_owned()),
-            Some(_) => {}
-        }
-        if aiden_subagents::escalation_v2::parse_subagent_escalation_reply(reply).is_none() {
-            return Err("Reply must be 1..8,000 non-empty characters.".to_owned());
-        }
-        Ok(self.escalation_registry().answer_human(chat_id, &workspace_id, run_id, escalation_id, reply).is_ok())
     }
 
     /// The workspace's permission (`None` when the workspace has no folder record).
@@ -862,6 +816,13 @@ impl DesktopSubagentRuntime {
     /// through `parseSubagentManagementResultV2`, and both snapshots reach the chat (React
     /// `applyManagedSnapshot`).
     pub async fn manage_rerun(self: &Arc<Self>, chat_id: &str, run_id: &str, action: &str) -> Result<Value, String> {
+        if control_plane::is_addressable(self, chat_id, run_id) {
+            let request = serde_json::json!({ "version": 2, "action": action, "runId": run_id });
+            return control_plane::manage(self, chat_id, request).await.and_then(|parsed| {
+                let text = serde_json::to_string(&parsed).map_err(|e| e.to_string())?;
+                aiden_json::parse(&text).map_err(|e| e.to_string())
+            });
+        }
         let Some(SubagentRunSnapshot::V2(run)) =
             self.snapshots_for_chat(chat_id).into_iter().find(|s| snapshot_fields(s).run_id == run_id)
         else {
@@ -871,13 +832,6 @@ impl DesktopSubagentRuntime {
                 "This subagent cannot be run again.".to_owned()
             });
         };
-        if control_plane::control_for(self).is_some() {
-            let request = serde_json::json!({ "version": 2, "action": action, "runId": run_id });
-            return control_plane::manage(self, chat_id, request).await.and_then(|parsed| {
-                let text = serde_json::to_string(&parsed).map_err(|e| e.to_string())?;
-                aiden_json::parse(&text).map_err(|e| e.to_string())
-            });
-        }
         let host = supervisor_bridge::background_host::host_for(self);
         let (source, snapshot) = match action {
             "detach" => host.control_detach(chat_id, &run.workspace_id, run_id).await?,
@@ -1147,6 +1101,7 @@ impl DesktopSubagentRuntime {
                 list.push(snap.clone());
             }
         }
+        self.phones.changed(chat_id);
         control_plane::forward_snapshot(self, &snap);
         let manifest = self.manifest_for_run(snapshot_fields(&snap).run_id);
         self.publish_saved(SubagentsEvent::Snapshot { chat_id: chat_id.to_owned(), snapshot: snap }, manifest);
@@ -2219,9 +2174,7 @@ impl SubagentComposerPillHost for App {
         }
         self.subagents_ui.commit_stop_state(begun.state);
         // A V2 run stops through `subagents:manage` (`SubagentControlMainV2.executeForDocument`).
-        if control_plane::is_v2_run(&self.services.subagents, &chat_id, &run_id)
-            && control_plane::control_for(&self.services.subagents).is_some()
-        {
+        if control_plane::is_addressable(&self.services.subagents, &chat_id, &run_id) {
             let runtime = Arc::clone(&self.services.subagents);
             spawn_helper_task(self, async move {
                 let request = serde_json::json!({ "version": 2, "action": "stop", "runId": run_id });

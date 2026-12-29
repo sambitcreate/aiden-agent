@@ -5,8 +5,8 @@
 //! computer (`chatMessageQueue`'s registry).
 
 use aiden_composer_core::queue::{
-    QueuedChatMessage, RunInputAdmission, RunInputRejectionReason, SettleOutcome, SteerQueuedOutcome,
-    committed_run_input_notice, steer_queued_message, steer_rejection_message,
+    QueuedChatMessage, RunInputAdmission, RunInputRejectionReason, SteerQueuedOutcome, begin_steer_queued,
+    committed_run_input_notice, steer_rejection_message,
 };
 use aiden_feature_composer::SubmittedDraft;
 use aiden_peer::hosts::host_chat_adapter::{
@@ -15,7 +15,9 @@ use aiden_peer::hosts::host_chat_adapter::{
 use aiden_peer::hosts::remote_stream_translator::RemoteRunStatus;
 use aiden_ui::toast::ToastKind;
 
-use super::{chat_key, current_lineage, feed_row, fence_holds, holds_send, open_binding, refresh, send_turn};
+use super::{
+    background, chat_key, current_lineage, feed_row, fence_holds, holds_send, open_binding, refresh, send_turn,
+};
 use crate::app::App;
 use crate::peers::{PeerRoute, active_peer_route};
 use crate::turns::queue;
@@ -58,6 +60,7 @@ pub(super) fn drain(app: &mut App) -> bool {
         && adapter.status().availability == HostAvailability::Online
         && !(live.run.run_id.is_some() && !live.run.ended)
         && !control.sending
+        && !app.peers.remote_ui.requests.sending.contains(&key)
         && !control.recovering
         && control.unresolved.is_none()
         && ctrl.refusal(HostChatCapability::Send).is_none()
@@ -66,11 +69,14 @@ pub(super) fn drain(app: &mut App) -> bool {
         return false;
     }
     let Some(next) = queue::claim(app, &key) else { return false };
-    let sent = queue::queued_skill(&next).and_then(|skill| send_turn(app, &next.text, &next.attachments, skill));
-    // A refused send stays queued, paused, for the person to resume or delete.
-    queue::settle(app, &key, &next.id, if sent.is_ok() { SettleOutcome::Sent } else { SettleOutcome::Failed });
-    if let Err(error) = sent {
-        app.toast_error_now(&error, None);
+    let (row_key, row_id) = (key.clone(), next.id.clone());
+    let sent = queue::queued_skill(&next).and_then(|skill| {
+        send_turn(app, &next.text, &next.attachments, skill, move |app, _tx, result| {
+            background::settle_row(app, &row_key, &row_id, result);
+        })
+    });
+    if sent.is_err() {
+        background::settle_row(app, &key, &next.id, sent);
     }
     true
 }
@@ -89,16 +95,20 @@ pub fn steer_queued(app: &mut App, id: &str) -> bool {
         return true;
     };
     let label = app.peers.live_host(&host_id).label;
-    let peers = &app.peers;
-    let admit = |text: &str| {
-        let text = text.to_owned();
-        peers
-            .run_async(async move { ctrl.submit_input(run_id, ChatRunInputMode::Steer, text, None).await })
-            .map(|receipt| admission(&receipt))
-            .map_err(Box::new)
-    };
-    let outcome = steer_queued_message(app.queue.queue(&key), id, admit, || false);
+    let Some(claimed) = begin_steer_queued(app.queue.queue(&key), id) else { return true };
     queue::changed(app, &key);
+    let text = claimed.text.clone();
+    let admit = async move {
+        let receipt = ctrl.submit_input(run_id, ChatRunInputMode::Steer, text, None).await;
+        receipt.map(|receipt| admission(&receipt)).map_err(drop)
+    };
+    background::steer_row(app, key, label, claimed, admit);
+    refresh(app);
+    true
+}
+
+/// Says what became of a steered row (`steerQueued`'s toasts).
+pub(super) fn report_steer(app: &mut App, label: &str, outcome: SteerQueuedOutcome<()>) {
     match outcome {
         SteerQueuedOutcome::Admitted => {
             app.toast_now(ToastKind::Info, "Guidance sent. Aiden will read it at the next step.", None);
@@ -109,7 +119,7 @@ pub fn steer_queued(app: &mut App, id: &str) -> bool {
         SteerQueuedOutcome::Rejected(reason) => {
             app.toast_error_now(&format!("{} The message stays queued.", steer_rejection_message(reason)), None);
         }
-        SteerQueuedOutcome::Unknown(_) => {
+        SteerQueuedOutcome::Unknown(()) => {
             let message = format!(
                 "{label} didn't confirm the guidance. The queue is paused; check the conversation before resuming."
             );
@@ -117,8 +127,6 @@ pub fn steer_queued(app: &mut App, id: &str) -> bool {
         }
         SteerQueuedOutcome::Unavailable => {}
     }
-    refresh(app);
-    true
 }
 
 /// The host's receipt as the queue reads it.
@@ -143,5 +151,5 @@ fn admission(receipt: &ChatRunInputAdmissionResult) -> RunInputAdmission {
 pub fn forget_host(app: &mut App, host_id: &str) {
     let prefix = chat_key(host_id, "");
     queue::forget_chats_starting(app, &prefix);
-    super::background::forget_drafts(app, &prefix);
+    background::forget_drafts(app, &prefix);
 }

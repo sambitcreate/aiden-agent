@@ -182,8 +182,14 @@ pub type ValidateWorktree = Arc<dyn Fn(&Object) -> HostResult<()> + Send + Sync>
 pub trait RemoteWorktreesPort: Send + Sync {
     /// `worktrees.create(owner, sourceWorkspaceId, branch, name)`.
     fn create(&self, owner: &WorkspaceOwner, source_workspace_id: &str, branch: &str, name: &str) -> HostResult<Value>;
-    /// `worktrees.remove(owner, workspaceId, validate)`.
-    fn remove(&self, owner: &WorkspaceOwner, workspace_id: &str, validate: ValidateWorktree) -> HostResult<Value>;
+    /// `worktrees.remove(owner, workspaceId, validate)`. [`ActionError::NotExecuted`] forgets the
+    /// request's key, so the same request can be sent again.
+    fn remove(
+        &self,
+        owner: &WorkspaceOwner,
+        workspace_id: &str,
+        validate: ValidateWorktree,
+    ) -> Result<Value, ActionError>;
 }
 
 /// `AidenRemoteGitService` options.
@@ -1047,12 +1053,12 @@ impl RemoteGitService {
             });
             let result = match worktrees.remove(owner.as_ref(), &workspace_id, validate) {
                 Ok(result) => result,
-                Err(error) if error.as_service_error().message.contains("terminal process") => {
+                Err(ActionError::Failed(error)) if error.as_service_error().message.contains("terminal process") => {
                     // The terminal drain refused before Git or workspace metadata changed: forget
                     // this admission so the same key can retry after the process exits.
                     return Err(ActionError::NotExecuted(error));
                 }
-                Err(error) => return Err(ActionError::Failed(error)),
+                Err(error) => return Err(error),
             };
             let branch_deleted = result.get("branchDeleted").and_then(Value::as_bool).unwrap_or(false);
             Ok(Self::result_body(

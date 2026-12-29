@@ -28,7 +28,7 @@ pub fn resume_interrupted_workflows(app: &App, handle: &tokio::runtime::Handle) 
         let settings = doc.get("settings")?.get("subagentModels")?;
         parse_subagent_model_settings(&serde_json::to_value(settings).ok()?)?.auto_resume_on_reopen
     });
-    let (ui, handoffs) = (app.services.ui.clone(), super::handoffs(app));
+    let (ui, handoffs) = (app.services.ui.clone(), super::handoffs(&runtime, &app.services.ui));
     handle.spawn(async move {
         runtime.runs_reconciled().await;
         let result = run_startup_workflow_auto_resume(crate::subagents_ui::startup_resume_options(

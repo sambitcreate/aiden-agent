@@ -3,7 +3,7 @@
 //! The top bar's workspace Git info and the composer's branch read are display queries: they are
 //! cached for [`aiden_worktrees::GIT_STALE_MS`] and refreshed from events instead of fast polling.
 //! [`GitQuerySync`] decides what an event invalidates; this module owns the cache those decisions
-//! apply to and performs the reads through the one shared [`GitService`].
+//! apply to, and [`workspace_read`] reads through the one shared Git service, off the window's thread.
 //!
 //! Events fed here are the desktop's own: `git:changed` after a mutation the window made,
 //! `chats:settled` when a turn ends (a local generation's done/error, or a remote chat settling),
@@ -18,18 +18,22 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::mpsc;
 
-use aiden_git::GitService;
-use aiden_json::{Object, Value};
+use aiden_json::Value;
 use aiden_worktrees::repo_watcher::{GitRepoWatcher, PolledWatchEvent, PollingWatchSource};
 use aiden_worktrees::{
     GIT_STALE_MS, GitQueryCache, GitQueryPredicate, GitQueryRef, GitQuerySync, PULL_REQUEST_ROOT, REPOSITORY_ROOTS,
     WORKING_TREE_ROOTS,
 };
 
-/// One cached display read.
+mod workspace_read;
+
+use workspace_read::{GitAnswer, Reading};
+
+/// One workspace's display reads.
 #[derive(Debug, Clone)]
 struct Entry {
-    value: Option<Value>,
+    folder: PathBuf,
+    answer: Option<GitAnswer>,
     stale: bool,
     fetched_at: i64,
 }
@@ -38,7 +42,10 @@ struct Entry {
 #[derive(Default)]
 pub struct GitQueries {
     sync: GitQuerySync,
-    entries: BTreeMap<(String, String), Entry>,
+    entries: BTreeMap<String, Entry>,
+    reading: Option<Reading>,
+    /// How many reads began.
+    reads: u64,
     /// Workspaces whose mounted reads an event invalidated since they were last read: the app's
     /// poll refetches the active one (`refetchType: "active"`).
     invalidated: BTreeSet<String>,
@@ -61,79 +68,49 @@ impl GitQueries {
         Self::default()
     }
 
-    /// `useGitInfo` for `workspace_id`: the cached answer while it is fresh, else a read through
-    /// `git` (the one shared service, so a mutation's epoch applies).
-    pub fn read_info(&mut self, git: &GitService, workspace_id: &str, folder: &Path, now: i64) -> Option<Value> {
-        if let Some(entry) = self.entries.get(&(GIT_ROOT.to_owned(), workspace_id.to_owned()))
-            && !entry.stale
-            && now.saturating_sub(entry.fetched_at) < GIT_STALE_MS
-            && let Some(value) = &entry.value
-        {
-            return Some(value.clone());
-        }
-        let info = git.info(folder, None).ok()?;
-        let mut value = Object::new();
-        value.insert("isRepo", info.is_repo.into());
-        if let Some(branch) = &info.branch {
-            value.insert("branch", branch.clone().into());
-        }
-        value.insert("detached", info.detached.into());
-        value.insert("unborn", info.unborn.into());
-        value.insert("uncommitted", (info.uncommitted as f64).into());
-        if let Some(upstream) = &info.upstream {
-            value.insert("upstream", upstream.clone().into());
-        }
-        value.insert("ahead", (info.ahead as f64).into());
-        value.insert("behind", (info.behind as f64).into());
-        if let Some(default_branch) = &info.default_branch {
-            value.insert("defaultBranch", default_branch.clone().into());
-        }
-        value.insert("hasRemote", info.has_remote.into());
-        let value = Value::Object(value);
-        // A folder that is not a repository can become one any moment (a clone, `git init`): its
-        // answer is never cached as fresh.
-        let stale = !info.is_repo;
-        self.publish_stale(GIT_ROOT, workspace_id, value.clone(), now, stale);
-        Some(value)
+    /// The last answer for `workspace_id` in `folder`, however old.
+    fn known(&self, workspace_id: &str, folder: &Path) -> Option<&GitAnswer> {
+        self.entries.get(workspace_id).filter(|entry| entry.folder == folder)?.answer.as_ref()
     }
 
-    /// `useGitBranches` for `workspace_id`.
-    pub fn read_branches(&mut self, git: &GitService, workspace_id: &str, folder: &Path, now: i64) -> Option<Value> {
-        if let Some(entry) = self.entries.get(&(BRANCHES_ROOT.to_owned(), workspace_id.to_owned()))
-            && !entry.stale
-            && now.saturating_sub(entry.fetched_at) < GIT_STALE_MS
-            && let Some(value) = &entry.value
-        {
-            return Some(value.clone());
-        }
-        let branches = git.branches(folder, None).ok()?;
-        let mut value = Object::new();
-        if let Some(current) = &branches.current {
-            value.insert("current", current.clone().into());
-        }
-        value.insert("branches", Value::Array(branches.branches.iter().map(|b| Value::from(b.as_str())).collect()));
-        value.insert(
-            "remoteBranches",
-            Value::Array(branches.remote_branches.iter().map(|b| Value::from(b.as_str())).collect()),
-        );
-        value.insert("uncommitted", (branches.info.uncommitted as f64).into());
-        if let Some(default_branch) = &branches.info.default_branch {
-            value.insert("defaultBranch", default_branch.clone().into());
-        }
-        value.insert("hasRemote", branches.info.has_remote.into());
-        value.insert("unborn", branches.info.unborn.into());
-        let value = Value::Object(value);
-        // As for `read_info`: a folder that is not a repository yet (no branches) can become one any
-        // moment, so its empty answer is never cached as fresh.
-        let stale = !branches.info.is_repo;
-        self.publish_stale(BRANCHES_ROOT, workspace_id, value.clone(), now, stale);
-        Some(value)
+    /// Whether the last answer needs no new read. A folder that is not a repository can become one
+    /// any moment (a clone, `git init`): its answer is never fresh.
+    fn is_fresh(&self, workspace_id: &str, now: i64) -> bool {
+        self.entries.get(workspace_id).is_some_and(|entry| {
+            !entry.stale
+                && now.saturating_sub(entry.fetched_at) < GIT_STALE_MS
+                && entry.answer.as_ref().is_some_and(|answer| answer.branches.info.is_repo)
+        })
     }
 
-    fn publish_stale(&mut self, root: &str, workspace_id: &str, value: Value, now: i64, stale: bool) {
-        self.invalidated.remove(workspace_id);
-        self.entries
-            .insert((root.to_owned(), workspace_id.to_owned()), Entry { value: Some(value), stale, fetched_at: now });
+    /// Whether an event came for `workspace_id` since its read began.
+    fn is_stale(&self, workspace_id: &str) -> bool {
+        self.entries.get(workspace_id).is_some_and(|entry| entry.stale)
+    }
+
+    /// A read began: an event that comes from now on makes its answer stale.
+    fn begin(&mut self, reading: Reading) {
+        let entry = self.entries.entry(reading.workspace_id().to_owned()).or_insert_with(|| Entry {
+            folder: reading.folder().to_owned(),
+            answer: None,
+            stale: false,
+            fetched_at: i64::MIN,
+        });
+        if entry.folder != reading.folder() {
+            entry.folder = reading.folder().to_owned();
+            entry.answer = None;
+        }
+        entry.stale = false;
+        self.invalidated.remove(reading.workspace_id());
+        self.reads += 1;
+        self.reading = Some(reading);
+    }
+
+    fn publish(&mut self, workspace_id: &str, answer: GitAnswer, now: i64) {
+        if let Some(entry) = self.entries.get_mut(workspace_id) {
+            entry.answer = Some(answer);
+            entry.fetched_at = now;
+        }
     }
 
     /// One channel event: `git:changed`, `chats:settled`, `workspace:files-touched` or `chat:tool`.
@@ -174,31 +151,26 @@ impl GitQueries {
     pub fn clear_invalidated(&mut self, workspace_id: &str) {
         self.invalidated.remove(workspace_id);
     }
-
-    /// Whether any entry is stale (the next read refetches it).
-    pub fn has_stale(&self) -> bool {
-        self.entries.values().any(|entry| entry.stale)
-    }
-
-    /// Drops every entry of `workspace_id` (a workspace that went away).
-    pub fn forget(&mut self, workspace_id: &str) {
-        self.entries.retain(|(_, id), _| id != workspace_id);
-        self.invalidated.remove(workspace_id);
-    }
 }
 
 /// The `QueryClient` subset `subscribeGitQuerySync` drives.
 struct Cache<'a> {
-    entries: &'a mut BTreeMap<(String, String), Entry>,
+    entries: &'a mut BTreeMap<String, Entry>,
     invalidated: &'a mut BTreeSet<String>,
     now: i64,
 }
 
+/// Whether `predicate` takes `workspace`'s reads: one read answers both queries.
+fn shows(workspace: &str, predicate: GitQueryPredicate<'_>) -> bool {
+    [GIT_ROOT, BRANCHES_ROOT]
+        .into_iter()
+        .any(|root| predicate(&GitQueryRef { root, workspace_id: Some(workspace), data: None }))
+}
+
 impl GitQueryCache for Cache<'_> {
     fn invalidate_queries(&mut self, predicate: GitQueryPredicate<'_>) {
-        for ((root, workspace), entry) in self.entries.iter_mut() {
-            let query = GitQueryRef { root, workspace_id: Some(workspace), data: entry.value.as_ref() };
-            if predicate(&query) {
+        for (workspace, entry) in self.entries.iter_mut() {
+            if shows(workspace, predicate) {
                 entry.stale = true;
                 self.invalidated.insert(workspace.clone());
             }
@@ -207,13 +179,11 @@ impl GitQueryCache for Cache<'_> {
 
     fn refetch_active_stale_queries(&mut self, predicate: GitQueryPredicate<'_>) {
         // Every cached entry belongs to a mounted surface. Only a stale one (invalidated, or past
-        // its five-second freshness) refetches; the app's poll performs the read for the active
-        // workspace (`read_info` / `read_branches` publish the fresh value).
+        // its five-second freshness) refetches; the app's poll asks for the active workspace's.
         let now = self.now;
-        for ((root, workspace), entry) in self.entries.iter_mut() {
+        for (workspace, entry) in self.entries.iter_mut() {
             let stale = entry.stale || now.saturating_sub(entry.fetched_at) >= GIT_STALE_MS;
-            let query = GitQueryRef { root, workspace_id: Some(workspace), data: entry.value.as_ref() };
-            if stale && predicate(&query) {
+            if stale && shows(workspace, predicate) {
                 entry.stale = true;
                 self.invalidated.insert(workspace.clone());
             }
@@ -497,7 +467,7 @@ mod tests {
     use std::sync::Arc;
 
     use aiden_core::{EnvSnapshot, FakeClock};
-    use aiden_git::{ExecPlatform, GitExecutableResolver, GitServiceOptions};
+    use aiden_git::{ExecPlatform, GitExecutableResolver, GitService, GitServiceOptions};
 
     use super::*;
 
@@ -529,18 +499,10 @@ mod tests {
         assert!(status.success(), "git {args:?}");
     }
 
-    fn branch_names(value: &Value) -> Vec<String> {
-        value
-            .get("branches")
-            .and_then(Value::as_array)
-            .map(|branches| branches.iter().filter_map(Value::as_str).map(str::to_owned).collect())
-            .unwrap_or_default()
-    }
-
     /// A workspace folder that becomes a repository (`git init`, a commit, a branch) after the
-    /// window read it is read again at once: the earlier not-a-repository answers were never
-    /// fresh, so neither the five-second display cache nor a missing `git:changed` (the watcher
-    /// had not polled yet) can keep the branch picker empty.
+    /// window read it is read again at once: the earlier not-a-repository answer was never fresh, so
+    /// neither the five-second display cache nor a missing `git:changed` (the watcher had not polled
+    /// yet) can keep the branch picker empty.
     #[test]
     fn a_folder_that_becomes_a_repository_is_read_again_without_waiting_for_git_changed() {
         let dir = tempfile::tempdir().unwrap();
@@ -548,21 +510,28 @@ mod tests {
         let git_service = service();
         let mut queries = GitQueries::new();
         let now = 5_000;
+        let read = |queries: &mut GitQueries| {
+            let answer = workspace_read::ask(&git_service, &folder, None, &aiden_git::CancelToken::new()).unwrap();
+            queries.entries.insert(
+                "ws".to_owned(),
+                Entry { folder: folder.clone(), answer: Some(answer), stale: false, fetched_at: now },
+            );
+        };
 
-        let info = queries.read_info(&git_service, "ws", &folder, now).unwrap();
-        assert_eq!(info.get("isRepo").and_then(Value::as_bool), Some(false));
-        let branches = queries.read_branches(&git_service, "ws", &folder, now).unwrap();
-        assert!(branch_names(&branches).is_empty());
+        read(&mut queries);
+        assert!(!queries.known("ws", &folder).unwrap().branches.info.is_repo);
+        assert!(!queries.is_fresh("ws", now), "the same instant asks again");
 
         git(&folder, &["init", "-b", "main"]);
         git(&folder, &["commit", "--allow-empty", "-m", "Fixture"]);
         git(&folder, &["branch", "focus-test"]);
 
         // Same instant: no time passed and no event was delivered.
-        let info = queries.read_info(&git_service, "ws", &folder, now).unwrap();
-        assert_eq!(info.get("isRepo").and_then(Value::as_bool), Some(true));
-        assert_eq!(info.get("branch").and_then(Value::as_str), Some("main"));
-        let branches = queries.read_branches(&git_service, "ws", &folder, now).unwrap();
-        assert_eq!(branch_names(&branches), ["focus-test", "main"].map(str::to_owned).to_vec());
+        read(&mut queries);
+        let known = &queries.known("ws", &folder).unwrap().branches;
+        assert_eq!(known.info.branch.as_deref(), Some("main"));
+        assert_eq!(known.branches, ["focus-test", "main"]);
+        assert!(queries.is_fresh("ws", now));
+        assert!(!queries.is_fresh("ws", now + GIT_STALE_MS));
     }
 }

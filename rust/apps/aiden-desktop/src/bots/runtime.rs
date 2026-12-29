@@ -755,12 +755,9 @@ impl DesktopBotRuntime {
     }
 
     /// The address that starts a link routine, while Aiden On The Go is running
-    /// (`botRoutineWebhookLink`). Tailscale first: it reaches this computer from anywhere the
-    /// person's devices are.
+    /// (`botRoutineWebhookLink`).
     pub fn routine_webhook_link(&self, token: &str) -> Option<String> {
-        let status = self.remote.get()?.snapshot(None).status;
-        let base = status.running.then(|| status.tailscale_endpoint.or(status.lan_endpoint))??;
-        Some(format!("{}/hooks/bot-routines/{token}", base.trim_end_matches('/')))
+        Some(format!("{}/hooks/bot-routines/{token}", self.remote.get()?.listener_base()?))
     }
 
     #[allow(clippy::too_many_arguments)]
