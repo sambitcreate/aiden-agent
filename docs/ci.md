@@ -205,16 +205,21 @@ release. Runner capacity can still cause queueing.
   `test (shell UI)`) so a stall shows which phase hung. iOS-only changes also run shipping and
   TestFlight policies in that job; full desktop runs execute them through the
   preserved regression lane.
-- Four desktop lanes use `scripts/ci-test-registry.json`. GitHub allows five
-  concurrent macOS jobs on this plan, and macOS is where jobs queue, so on PRs
-  `core-git`, `runtime-subagents` and `renderer-other` run on Ubuntu and only the
-  `macos` lane runs on macOS. That lane holds every file that fails, skips or
-  asserts less off macOS, plus the native helper suites, terminal coverage and
-  Rust checks. Main runs all four lanes on macOS, so a macOS-only regression in a
-  file that stayed in an Ubuntu lane is caught at merge rather than on its PR.
+- Eight desktop lanes use `scripts/ci-test-registry.json`: `core-git`,
+  `runtime-subagents`, `runtime-bots`, `renderer-components`, `renderer-ui`,
+  `renderer-other`, `cli-unit` (running only the preserved `cli-package` suite),
+  and `macos`. GitHub allows five concurrent macOS jobs on this plan, and macOS
+  is where jobs queue, so both pull requests and `main` (matching `release.yml`)
+  run the seven Linux-clean lanes on Ubuntu and keep only the `macos` lane on
+  `macos-26`. To keep catching unexpected Mac-only regressions in the seven
+  Ubuntu lanes without saturating `macos-26` on every push to `main`,
+  `.github/workflows/unit-macos-nightly.yml` runs all eight lanes on `macos-26`
+  daily (`09:00 UTC`, plus `workflow_dispatch`) and fails red on any failure.
+  The `macos` lane holds every file that fails, skips or asserts less off
+  macOS, plus the native helper suites, terminal coverage and Rust checks.
   When you add a test that only does its work on macOS, put its file in `macos`:
   `validateRegistry()` and `npm run test:ci-policy` fail closed if any file in
-  `core-git`, `runtime-subagents`, or `renderer-other` skips off `darwin`,
+  a non-`macos` lane skips off `darwin`,
   skips on case-sensitive filesystems (`caseInsensitive`), or puts Darwin-only
   assertions inside an `if (process.platform === "darwin")` branch; a bare
   runtime comparison that renders the same assertion on both platforms (for
@@ -284,8 +289,11 @@ release. Runner capacity can still cause queueing.
     manual, Linux-only, or Darwin-divergent target. Prerequisite and preserved
     ids must be unique, so the runner schedules each build once.
 - `npm test` runs `scripts/run-ci-tests.mjs --parallel`: the prerequisites
-  concurrently, then the four lanes concurrently with prefixed output (sharing
-  one machine-sized pool of Node test workers), then the preserved commands.
+  concurrently, then the unit lanes concurrently with prefixed output (sharing
+  one machine-sized pool of Node test workers), then independent preserved
+  commands with bounded concurrency (2). Single-lane CI runs pass
+  `--lane <name> --parallel --summary` so prerequisites and independent
+  preserved commands overlap without splitting the lane's own Node test workers.
   Each registered file runs once. `npm run test:serial` keeps the original chain,
   which runs some files more than once, for comparison.
 - When a lane fails, the runner lists its failed tests again after all of its
@@ -454,7 +462,7 @@ fixtures, `package.json`, lockfiles, CI files, or test infra (`map.full`) are
 edited directly. `scripts/ci-select-tests.mjs` also records `packages/cli`
 reachability (`cli.run`) in `ci-test-selection.json`: on pull requests whose
 changed paths neither lie under `packages/cli/` nor reach `packages/cli/`
-through the reverse import graph, `renderer-other` skips the preserved
+through the reverse import graph, `cli-unit` skips the preserved
 `cli-package` install/bundle/test command, whereas `push`, `merge_group`,
 `workflow_dispatch`, infrastructure PRs, and changes reaching `packages/cli`
 run `cli-package` unconditionally. Empty unit lanes skip their `tsx --test`
@@ -483,8 +491,10 @@ Use `node scripts/run-ci-tests.mjs --list` or `--dry-run` to inspect assignments
 Set `AIDEN_CI_TEST_SELECTION` to the downloaded selection file to reproduce
 the PR's filtered lane locally. The runner reads this variable at its CLI
 entry point so tests can build independent plans in the same environment.
-Use `--lane core-git`, `--lane runtime-subagents`, `--lane renderer-other`, or
-`--lane macos` to reproduce a lane, and `--summary` to report timings. The `macos`
+Use `--lane core-git`, `--lane runtime-subagents`, `--lane runtime-bots`,
+`--lane renderer-components`, `--lane renderer-ui`, `--lane renderer-other`,
+`--lane cli-unit`, or `--lane macos` to reproduce a lane, and `--summary` to
+report timings. The `macos`
 lane needs a Mac. For fast local related-test runs outside CI, use
 `npm run test:changed` (inspects working-tree edits, falls back to committed
 changes ahead of `origin/main` when the working tree is clean, or accepts
