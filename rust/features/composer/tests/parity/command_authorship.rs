@@ -389,9 +389,11 @@ fn a_row_picked_for_a_draft_that_is_gone_does_nothing() {
                 })
                 .and_then(|e| e.key.clone())
                 .unwrap_or_else(|| panic!("{open} lists {row}"));
-            // No frame in between: the list on screen is the old one.
-            h.rt.update(move |s, _| s.state.put_back(draft, typed));
-            h.rt.accessibility_action(&row, Action::Click, None);
+            let (x, y) = h.by_key(&row).expect("the row").center();
+            h.hover_at(x, y);
+            // No frame in between: the list on screen is the old one, and the click meets its row.
+            h.rt.update_retained(move |s, _| s.state.put_back(draft, typed));
+            h.press_at(x, y);
             h.settle();
             assert_eq!(h.state().draft(), draft, "{open}, typed {typed}");
             assert!(h.state().slash_runs.is_empty() && h.state().sent.is_empty(), "{open}, typed {typed}");
