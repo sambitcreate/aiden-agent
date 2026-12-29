@@ -4,6 +4,7 @@ mod browser_actions;
 mod composer;
 #[cfg(target_os = "macos")]
 mod computer_use;
+mod connectors;
 mod folder_answer_ends;
 mod folder_answers;
 mod hooks;
@@ -28,6 +29,15 @@ use std::fs;
 
 use aiden_e2e::{AppHarness, Options, ScriptedCall, ToolScenario};
 use aiden_json::Value;
+
+/// Writes `<AIDEN_SNAP_DIR>/<name>.png` when a review sets that folder.
+fn snap(app: &mut AppHarness, name: &str) {
+    if let Some(dir) = crate::snap_env("AIDEN_SNAP_DIR") {
+        drop(fs::create_dir_all(&dir));
+        app.h.settle();
+        app.h.snap_to(std::path::Path::new(&dir).join(format!("{name}.png"))).expect("write the screenshot");
+    }
+}
 
 const QUESTION: &str = "What should I cook tonight?";
 const ANSWER: &str = "Lemon chicken with rice.";

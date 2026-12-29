@@ -262,6 +262,12 @@ impl TerminalState {
         self.cursor_blink_anchor_ms = now_ms;
     }
 
+    /// Whether Aiden's window is the active one.
+    pub fn set_window_active(&mut self, active: bool) {
+        self.window_active = active;
+        self.panes.iter().chain(&self.parked).for_each(|pane| pane.set_window_active(active));
+    }
+
     pub fn is_open(&self) -> bool {
         self.phase == DrawerPhase::Open
     }

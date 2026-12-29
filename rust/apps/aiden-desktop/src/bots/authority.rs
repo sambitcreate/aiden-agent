@@ -51,7 +51,7 @@ use aiden_bots::runtime_inventory_lease::{
 use aiden_bots::runtime_inventory_publication::admit_bot_after_provider_auth_preflight;
 use aiden_bots::skill_content_watcher::BotSkillContentWatcher;
 use aiden_bots::skill_inventory::{
-    BotSkillApprovals, BotSkillInventoryDeps, ConfiguredSkillInput, DiscoveredSkillInput, resolve_bot_capability_skills,
+    BotSkillApprovals, BotSkillInventoryDeps, ConfiguredSkillInput, resolve_bot_capability_skills,
 };
 use aiden_chat_orchestration::mcp::{McpManager, load_mcp_servers_from_value};
 use aiden_chats::ChatStore;
@@ -59,8 +59,6 @@ use aiden_config::PortableConfigStores;
 use aiden_core::{Clock, EnvSnapshot};
 use aiden_secrets::pi_store::EncryptedPiCredentialStore;
 use aiden_secrets::provider_keys::{ProviderConnection, ProviderKeyStore};
-use aiden_skills::core::SkillSource;
-use aiden_skills::discovery::parse_skill_md;
 use aiden_skills::host::configured_skill_from_value;
 use aiden_subagents::eligibility::can_dispatch_subagent_model;
 use aiden_subagents::feature_flag::SUBAGENTS_FEATURE_FLAG;
@@ -248,100 +246,6 @@ fn configured_mcp_servers(
     Ok(load_mcp_servers_from_value(&document))
 }
 
-fn scan_catalog_skill_files(root: &Path, depth: usize, out: &mut Vec<PathBuf>) {
-    if depth > 4 {
-        return;
-    }
-    let Ok(entries) = std::fs::read_dir(root) else {
-        return;
-    };
-    for entry in entries.flatten() {
-        let path = entry.path();
-        let Ok(file_type) = entry.file_type() else {
-            continue;
-        };
-        if file_type.is_file() {
-            if path.file_name().is_some_and(|name| name == "SKILL.md") {
-                out.push(path);
-            }
-        } else if file_type.is_dir() {
-            scan_catalog_skill_files(&path, depth + 1, out);
-        }
-    }
-}
-
-fn discover_catalog_skill_inputs(roots: &[(PathBuf, SkillSource)]) -> Vec<DiscoveredSkillInput> {
-    let mut skills = Vec::new();
-    for (root, source) in roots {
-        let mut files = Vec::new();
-        scan_catalog_skill_files(root, 0, &mut files);
-        files.sort();
-        files.dedup();
-        for file in files {
-            let Ok(text) = std::fs::read_to_string(&file) else {
-                continue;
-            };
-            let Some(parsed) = parse_skill_md(&text) else {
-                continue;
-            };
-            let name = parsed
-                .frontmatter
-                .name
-                .clone()
-                .or_else(|| file.parent().and_then(Path::file_name).map(|n| n.to_string_lossy().into_owned()))
-                .unwrap_or_default();
-            if name.trim().is_empty() {
-                continue;
-            }
-            skills.push(DiscoveredSkillInput {
-                id: format!("discovered:{}", file.to_string_lossy()),
-                name,
-                description: parsed.frontmatter.description.clone().unwrap_or_default(),
-                instructions: parsed.body,
-                source: source.as_str().to_owned(),
-                path: file.to_string_lossy().into_owned(),
-                model_invocable: parsed.frontmatter.model_invocable,
-                user_invocable: parsed.frontmatter.user_invocable,
-            });
-        }
-    }
-    skills
-}
-
-fn catalog_global_skill_roots(config_dir: &Path, home: Option<&Path>) -> Vec<(PathBuf, SkillSource)> {
-    let mut roots = Vec::new();
-    let mut push = |path: PathBuf| {
-        if !roots.iter().any(|(existing, _)| existing == &path) {
-            roots.push((path, SkillSource::Global));
-        }
-    };
-    if let Some(home) = home {
-        push(home.join(".agents"));
-        push(home.join(".claude"));
-    }
-    push(config_dir.to_path_buf());
-    push(config_dir.join(".aiden"));
-    roots
-}
-
-fn catalog_workspace_skill_roots(profile_dir: &Path, bot_id: Option<&str>, root: &Path) -> Vec<(PathBuf, SkillSource)> {
-    let mut roots = Vec::new();
-    let mut push = |path: PathBuf| {
-        if !roots.iter().any(|(existing, _)| existing == &path) {
-            roots.push((path, SkillSource::Workspace));
-        }
-    };
-    push(root.join(".agents"));
-    push(root.join(".claude"));
-    push(root.join(".aiden"));
-    if let Some(bot_id) = bot_id
-        && let Ok(bot_dir) = aiden_bots::issues::store::bot_session_directory(profile_dir, bot_id)
-    {
-        push(bot_dir.join("skills"));
-    }
-    roots
-}
-
 fn web_search_ready(
     stores: &PortableConfigStores,
     keys: &Arc<ProviderKeyStore>,
@@ -447,11 +351,9 @@ impl DesktopBotCatalog {
             list_providers: Some(Arc::new(move || {
                 // A catalog without them would count every provider as removed, and a Bot whose
                 // provider "came back" has to choose its model again.
-                if !providers_for_list.is_read() {
-                    return Err(message("Aiden is still reading your AI providers. Try again in a moment."));
-                }
                 providers_for_list
-                    .all()
+                    .listed()
+                    .ok_or_else(|| message("Aiden is still reading your AI providers. Try again in a moment."))?
                     .into_iter()
                     .map(|provider| {
                         let mut value = serde_json::to_value(&provider).map_err(message)?;
@@ -514,8 +416,13 @@ impl DesktopBotCatalog {
                         let Some(manager) = mcp_inspect.lock().unwrap_or_else(PoisonError::into_inner).clone() else {
                             return Err("MCP manager is not ready.".to_owned());
                         };
-                        let turn =
-                            manager.turn_tools_admitting(Some(std::slice::from_ref(&server.id)), None, false, false);
+                        let turn = manager.turn_tools_admitting(
+                            Some(std::slice::from_ref(&server.id)),
+                            None,
+                            false,
+                            false,
+                            None,
+                        );
                         if sig.aborted() {
                             return Err(sig.reason());
                         }
@@ -571,7 +478,6 @@ impl DesktopBotCatalog {
                 let config_dir = config_dir_for_skills.clone();
                 let home = host_env_for_skills.get().map(|env| env.home.clone());
                 let target_owned = target.map(str::to_owned);
-                let bot_id_for_discover = target_owned.clone();
                 let load_bot_home_path = match target_owned.as_deref() {
                     Some(bot_id) => match ws_for_skills.resolve(bot_id) {
                         Ok(resolved) => {
@@ -633,15 +539,7 @@ impl DesktopBotCatalog {
                     bot_id: target_owned,
                     load_bot_home_path,
                     discover: Box::new(move |root| {
-                        let roots = match root {
-                            Some(root_path) => catalog_workspace_skill_roots(
-                                &profile_dir,
-                                bot_id_for_discover.as_deref(),
-                                Path::new(root_path),
-                            ),
-                            None => catalog_global_skill_roots(&config_dir, home.as_deref()),
-                        };
-                        Ok(discover_catalog_skill_inputs(&roots))
+                        Ok(super::skill_files::discover(home.as_deref(), &config_dir, root.map(Path::new)))
                     }),
                     is_home_skill_approved,
                     on_unapproved_home_skills: None,
@@ -718,9 +616,27 @@ impl DesktopBotCatalog {
     /// Attach the desktop's shared OAuth/secret-aware [`McpManager`] so Bot capability snapshots
     /// read live MCP server configurations and inspect verified MCP tool scopes.
     pub fn set_mcp_manager(&self, manager: Arc<McpManager>) {
+        // A connector that comes up is there for the next message, however it failed before.
+        let scopes = self.mcp_scope_cache.clone();
+        drop(manager.on_connected(Arc::new(move |server_id: &str| scopes.forget_failure(server_id))));
         *self.mcp_manager.lock().unwrap_or_else(PoisonError::into_inner) = Some(manager);
         self.mcp_scope_cache.clear();
         self.inventory_leases.invalidate(BotRuntimeInventoryMutation::McpConfiguration);
+    }
+
+    /// Forgets that this connector failed: the next message asks it again.
+    pub(super) fn ask_connector_again(&self, server_id: &str) {
+        self.mcp_scope_cache.forget_failure(server_id);
+    }
+
+    /// Whether this connector answered, with a list of tools that Aiden can't use.
+    pub(super) fn lists_unusable_tools(&self, server_id: &str) -> bool {
+        self.mcp_scope_cache.lists_unusable_tools(server_id)
+    }
+
+    /// Whether reading what the Bots may use would wait for this connector's answer.
+    pub(super) fn waits_for_connector(&self, server_id: &str) -> bool {
+        self.mcp_scope_cache.is_unknown(server_id)
     }
 
     /// Invalidate cached Bot inventory leases after the desktop attaches or updates providers/runtime.

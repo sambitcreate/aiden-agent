@@ -45,6 +45,9 @@ pub type ApprovalCardRenderer<S> = Rc<dyn Fn(&BotApprovalCardSlotProps, &Cb<S>, 
 /// Host-supplied shared-image resolver callback type for [`BotChatPaneViewHooks`].
 pub type SharedImageResolver = Rc<dyn Fn(&BotSharedImageRef<'_>) -> Option<rune::Image>>;
 
+/// Host callback type for [`BotChatPaneViewHooks::over_transcript`].
+pub type TranscriptOverlay = Rc<dyn Fn(El) -> El>;
+
 /// Host-supplied rendering and image-resolution hooks for [`bot_chat_pane_view_with_hooks`].
 ///
 /// Every hook defaults to `None`, falling back to the built-in Rune views so existing tests and
@@ -57,11 +60,15 @@ pub struct BotChatPaneViewHooks<S> {
     pub render_approval_card: Option<ApprovalCardRenderer<S>>,
     /// Custom shared-image resolver returning a decoded [`rune::Image`] for a transcript image row.
     pub resolve_shared_image: Option<SharedImageResolver>,
+    /// The person allows motion, so a running step shimmers.
+    pub moves: bool,
+    /// Adds what the app lays over the conversation (Find in chat) to the finished transcript.
+    pub over_transcript: Option<TranscriptOverlay>,
 }
 
 impl<S> Default for BotChatPaneViewHooks<S> {
     fn default() -> Self {
-        Self { render_approval_card: None, resolve_shared_image: None }
+        Self { render_approval_card: None, resolve_shared_image: None, moves: false, over_transcript: None }
     }
 }
 
@@ -70,6 +77,8 @@ impl<S> Clone for BotChatPaneViewHooks<S> {
         Self {
             render_approval_card: self.render_approval_card.clone(),
             resolve_shared_image: self.resolve_shared_image.clone(),
+            moves: self.moves,
+            over_transcript: self.over_transcript.clone(),
         }
     }
 }
@@ -597,6 +606,19 @@ fn handoff_card<S: 'static>(
     }
     children.push(row().gap(8.0).children(actions));
     card_group(format!("{prefix}-handoff-card"), format!("{} needs you", state.bot_name), children, p, t)
+}
+
+/// Ends the reply, or a message the Bot has yet to take.
+fn stop_button<S: 'static>(on_action: &Cb<S>, p: &Pal, t: &Type) -> El {
+    let on_action = on_action.clone();
+    Button::<S>::new("bcp-stop-generating", "Stop")
+        .aria_label("Stop generating")
+        .icon(&aiden_icons::lucide::SQUARE)
+        .icon_only()
+        .size(Size::Small)
+        .variant(Variant::Filled)
+        .on_press(move |s: &mut S, _tx: &mut Tx| on_action(s, BotChatPaneAction::Stop))
+        .build(p, t)
 }
 
 /// The panel's copy of the hand-off card while it floats over the chat (`BotPanelHandoff`).
@@ -1218,15 +1240,12 @@ pub fn bot_chat_pane_view_with_hooks_and_composer<S: 'static>(
     let _cb = on_action.clone();
     let mut root =
         col().key("bot-chat-pane").w_full().grow(1.0).min_w(0.0).min_h(0.0).fill(p.background).gap(8.0).padding(12.0);
-    if state.bot_found {
+    // The host's header has the Bot's name and the panel's button already.
+    if state.bot_found && !host_provides_header {
         let cb_panel = on_action.clone();
         let panel_label = if state.panel_open { "Hide panel" } else { "Show panel" };
         let mut header = row().key("bcp-header").w_full().gap(8.0).items_center();
-        if !host_provides_header {
-            header = header.child(text(state.bot_name.clone(), t.strong, p.text));
-        } else {
-            header = header.justify_end();
-        }
+        header = header.child(text(state.bot_name.clone(), t.strong, p.text));
         header = header.child(
             button(
                 "bcp-panel-toggle",
@@ -1341,6 +1360,8 @@ pub fn bot_chat_pane_view_with_hooks_and_composer<S: 'static>(
         .key("bcp-transcript")
         .role("region")
         .label("Chat")
+        .focusable(true)
+        .tab_index(-1)
         .w_full()
         .min_w(0.0)
         .grow(1.0)
@@ -1457,6 +1478,7 @@ pub fn bot_chat_pane_view_with_hooks_and_composer<S: 'static>(
                     level,
                     mode: WorkDetailsMode::Standard,
                     retain_details: false,
+                    moves: hooks.moves,
                 };
                 let cb_recap = on_action.clone();
                 let recap_id = id.clone();
@@ -1744,6 +1766,14 @@ pub fn bot_chat_pane_view_with_hooks_and_composer<S: 'static>(
             BotTranscriptRow::WakeUp { id, wake_up_id, fire_at } => {
                 transcript = transcript.child(wake_up_row(state, id, wake_up_id, *fire_at, &on_action, p, t));
             }
+            BotTranscriptRow::ConnectorsLeftOut { id, connectors } => {
+                let mut note = col().key(format!("bcp-connectors-left-out-{id}")).role("note").gap(2.0);
+                for connector in connectors {
+                    let line = format!("{} was left out of this reply: {}", connector.name, connector.reason);
+                    note = note.child(text(line, t.small, p.text3));
+                }
+                transcript = transcript.child(note);
+            }
             BotTranscriptRow::RoutinesSkipped { id, routines, .. } => {
                 let count = routines.len();
                 let title = format!("{count} {} skipped while paused", if count == 1 { "routine" } else { "routines" });
@@ -1787,7 +1817,10 @@ pub fn bot_chat_pane_view_with_hooks_and_composer<S: 'static>(
             t,
         ));
     }
-    root = root.child(transcript);
+    root = root.child(match &hooks.over_transcript {
+        Some(add) => add(transcript),
+        None => transcript,
+    });
 
     // ---- Status line --------------------------------------------------------------------
     if let Some(activity) = &status_activity {
@@ -2312,17 +2345,7 @@ pub fn bot_chat_pane_view_with_hooks_and_composer<S: 'static>(
                 p,
                 t,
             ));
-            let cb_stop = on_action.clone();
-            actions = actions.child(
-                Button::<S>::new("bcp-stop-generating", "Stop")
-                    .aria_label("Stop generating")
-                    .icon(&aiden_icons::lucide::SQUARE)
-                    .icon_only()
-                    .size(Size::Small)
-                    .variant(Variant::Filled)
-                    .on_press(move |s: &mut S, _tx: &mut Tx| cb_stop(s, BotChatPaneAction::Stop))
-                    .build(p, t),
-            );
+            actions = actions.child(stop_button(&on_action, p, t));
         } else {
             let cb_attach = on_action.clone();
             actions = actions.child(
@@ -2353,19 +2376,26 @@ pub fn bot_chat_pane_view_with_hooks_and_composer<S: 'static>(
                     .on_press(move |s: &mut S, _tx: &mut Tx| cb_voice(s, BotChatPaneAction::ToggleVoiceInput))
                     .build(p, t),
             );
-            let cb_send = on_action.clone();
-            let disabled = blocked;
-            actions = actions.child(button(
-                "bcp-send",
-                "Send message",
-                Variant::Accent,
-                Size::Small,
-                disabled,
-                cb_send,
-                BotChatPaneAction::Send,
-                p,
-                t,
-            ));
+            // The Bot has yet to take the message: it may still wait for a connector.
+            let stops = state.can_stop() && !has_handoff;
+            if stops {
+                actions = actions.child(stop_button(&on_action, p, t));
+            }
+            if !stops || !state.nothing_to_send() {
+                let cb_send = on_action.clone();
+                let disabled = blocked;
+                actions = actions.child(button(
+                    "bcp-send",
+                    "Send message",
+                    Variant::Accent,
+                    Size::Small,
+                    disabled,
+                    cb_send,
+                    BotChatPaneAction::Send,
+                    p,
+                    t,
+                ));
+            }
         }
         composer_card = composer_card.child(actions);
         footer = footer.child(composer_card);

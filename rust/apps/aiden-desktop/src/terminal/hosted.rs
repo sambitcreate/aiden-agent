@@ -44,16 +44,9 @@ impl TerminalState {
         self.hosting.close(workspace_id, &self.sessions);
     }
 
-    /// `closeForWorkspaceAndWait(id)`: ends the workspace's shells and waits for them, refusing
-    /// while one is still exiting or left a job behind.
-    pub fn close_workspace_and_wait(&mut self, workspace_id: &str) -> Result<(), String> {
-        self.leave(workspace_id);
-        self.hosting.close_and_wait(workspace_id, &self.sessions)
-    }
-
-    /// Ends the workspace's shells. What it returns waits for them on any thread; `None` while some
-    /// may still arrive (`close_from_elsewhere`).
-    pub(crate) fn close_workspace_to_wait(&mut self, workspace_id: &str) -> Option<EndWorkspace> {
+    /// `closeForWorkspaceAndWait(id)`: ends the workspace's shells. What it returns waits for them on
+    /// any other thread; `None` while some may still arrive (`aiden_terminal::pty::close_from_elsewhere`).
+    pub fn close_workspace_to_wait(&mut self, workspace_id: &str) -> Option<EndWorkspace> {
         self.leave(workspace_id);
         self.hosting.close_to_wait(workspace_id, &self.sessions)
     }
@@ -125,6 +118,7 @@ impl TerminalState {
         if let Some(helper) = self.hosting.helper() {
             pty.use_helper(Arc::clone(helper));
         }
+        pty.set_window_active(self.window_active);
         pty
     }
 }

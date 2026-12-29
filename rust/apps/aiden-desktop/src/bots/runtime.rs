@@ -31,6 +31,7 @@ use std::time::Duration;
 
 use super::hooks::{approval_mode, prompt_rules};
 use super::learning::{bot_can_schedule, memory_tool_options};
+use super::panel::{BotPanelPart, PanelChanges};
 use super::pending_changes::PendingChanges;
 use super::person_answers::{ask_person, open_rule_handoffs, settle_answers};
 use super::remote_lists::RemoteBotFeed;
@@ -672,6 +673,8 @@ pub struct DesktopBotRuntime {
     pub connection_dismissals: Arc<BotConnectionDismissalStore>,
     /// Changes sent from a Bot's panels whose outcome isn't known yet.
     pub pending_changes: Arc<PendingChanges>,
+    /// What the open panel reads again: every store below tells it.
+    pub panel_changes: PanelChanges,
     pub app_service: BotApplicationService,
     pub models: BotRuntimeModels,
     pub model_stream: Arc<DesktopBotModelStream>,
@@ -750,12 +753,9 @@ impl DesktopBotRuntime {
     }
 
     /// The address that starts a link routine, while Aiden On The Go is running
-    /// (`botRoutineWebhookLink`). Tailscale first: it reaches this computer from anywhere the
-    /// person's devices are.
+    /// (`botRoutineWebhookLink`).
     pub fn routine_webhook_link(&self, token: &str) -> Option<String> {
-        let status = self.remote.get()?.snapshot(None).status;
-        let base = status.running.then(|| status.tailscale_endpoint.or(status.lan_endpoint))??;
-        Some(format!("{}/hooks/bot-routines/{token}", base.trim_end_matches('/')))
+        Some(format!("{}/hooks/bot-routines/{token}", self.remote.get()?.listener_base()?))
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -850,24 +850,32 @@ impl DesktopBotRuntime {
 
         let memory_store = Arc::new(FileBotMemoryStore::new(profile_dir.to_path_buf()));
         let memory = create_bot_memory_service(memory_store);
+        let panel_changes = PanelChanges::default();
+        let memory_changes = panel_changes.clone();
+        memory.on_changed(Arc::new(move |event| {
+            memory_changes.add(&event.bot_id, &[BotPanelPart::Memory], Some(&event.revision));
+        }));
 
         let linked_sessions: Arc<LateSlot<BotSessionService>> = Arc::default();
         let profile_for_ow = profile_dir.to_path_buf();
         let bot_store_for_ow = Arc::clone(&bot_store);
+        let clock_for_ow = Arc::clone(&clock);
         let open_work_store = Arc::new(BotOpenWorkStore::new(BotOpenWorkStoreOptions {
             profile_dir: Box::new(move || profile_for_ow.clone()),
             bot_exists: Box::new(move |bot_id| {
                 bot_store_for_ow.get(bot_id).map(|b| b.is_some()).map_err(|e| e.to_string())
             }),
-            now: None,
+            // The clock of the Bots that message each other: a place kept for a request ends on its time.
+            now: Some(Box::new(move || clock_for_ow.now_ms())),
             id: None,
             before_publish: None,
         }));
+        let open_work_changes = panel_changes.clone();
         let open_work = Arc::new(BotOpenWorkService::new(BotOpenWorkServiceOptions {
             store: open_work_store,
             peer: None,
             execution: Box::new(DesktopLinkedWorkExecution { sessions: Arc::clone(&linked_sessions) }),
-            publish: None,
+            publish: Some(Box::new(move |bot_id| open_work_changes.add(bot_id, &[BotPanelPart::OpenWork], None))),
         }));
 
         let profile_for_issues = profile_dir.to_path_buf();
@@ -1168,6 +1176,10 @@ impl DesktopBotRuntime {
             Arc::clone(&extension_handles),
         );
         let capability_for_model = Arc::clone(&capability_store);
+        let deliveries = {
+            let (profile, clock) = (profile_dir.to_path_buf(), Arc::clone(&clock));
+            BotDeliveryLog::new(Arc::new(move || profile.clone()), Arc::new(move || clock.now_ms()))
+        };
         // The live view is built over the session service, whose changes it then follows.
         let live_slot: Arc<LateSlot<SessionBotLiveProjection>> = Arc::default();
         let registries_for_delete = Arc::clone(&registries);
@@ -1217,10 +1229,6 @@ impl DesktopBotRuntime {
                     Arc::clone(&bot_computers),
                 ),
                 delete_effects: bot_delete_effects(BotDeleteDeps {
-                    deliveries: {
-                        let (profile, clock) = (profile_dir.to_path_buf(), Arc::clone(&clock));
-                        BotDeliveryLog::new(Arc::new(move || profile.clone()), Arc::new(move || clock.now_ms()))
-                    },
                     memory: Arc::clone(&memory),
                     event_routines: event_routines.clone(),
                     models: models.clone(),
@@ -1266,6 +1274,7 @@ impl DesktopBotRuntime {
                 intents: Arc::clone(&live_turn_intents),
                 peers: Arc::clone(&peers_slot),
                 open_work: Arc::clone(&open_work),
+                deliveries: deliveries.clone(),
                 routine_models: Arc::clone(&routine_models),
                 url_watches: Arc::clone(&url_watch_authority),
                 schedule: Arc::clone(&schedule_store),
@@ -1321,8 +1330,9 @@ impl DesktopBotRuntime {
                     };
                     services.note_bot_run_progress(&bot_id);
                     let existing = locked(&handles).get(&bot_id).cloned();
+                    let turn_error = |message| services.connectors.turn_error(&bot_id, message);
                     if let Some(handle) = existing {
-                        handle.refresh().await?;
+                        handle.refresh().await.map_err(turn_error)?;
                     } else {
                         let bot_name = ctx
                             .bot_store
@@ -1334,7 +1344,8 @@ impl DesktopBotRuntime {
                         let steering = compaction_slot.get();
                         let (_, handle) =
                             prepare_bot_turn_runtime_inner(&ctx, &services, steering, &bot_id, &bot_name, &registry)
-                                .await?;
+                                .await
+                                .map_err(turn_error)?;
                         locked(&handles).insert(bot_id.clone(), handle);
                     }
                     Ok(registry.tool_names().into_iter().filter_map(|name| registry.tool(&name)).collect())
@@ -1354,6 +1365,7 @@ impl DesktopBotRuntime {
         let tool_ctx = DesktopBotToolContext {
             profile_dir: profile_dir.to_path_buf(),
             config_dir: config_dir.to_path_buf(),
+            deliveries,
             pauses: Arc::clone(&pause_store),
             host_env,
             stores: stores_for_tools,
@@ -1537,6 +1549,7 @@ impl DesktopBotRuntime {
             plans,
             memory,
             open_work,
+            panel_changes,
             issues,
             connection_dismissals,
             pending_changes,
@@ -1710,7 +1723,7 @@ impl DesktopBotRuntime {
     pub fn attach_host(&self, env: BotHostEnv, remote: Arc<DesktopRemoteHost>) {
         self.remote.set(remote);
         if self.tool_ctx.host_env.set(env).is_ok() {
-            self.startup.follow_messages(Arc::clone(&self.services.message_lifecycle));
+            self.startup.attach_messages(Arc::clone(&self.services.message_lifecycle));
         }
     }
 

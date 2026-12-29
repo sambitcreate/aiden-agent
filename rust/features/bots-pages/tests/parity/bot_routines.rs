@@ -1,6 +1,6 @@
 //! port-of: renderer/main/bots/bot-routines.test.tsx
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 use aiden_feature_bots_pages::routines::{
@@ -22,6 +22,7 @@ fn sample_routine(id: &str, name: &str, schedule: BotRoutineSchedule, label: &st
         label: label.to_owned(),
         enabled: true,
         updated_at: 10,
+        order: 0,
         pending_fire_count: 0,
         overdue_since: None,
         approved_read_actions: Vec::new(),
@@ -52,6 +53,7 @@ fn view(s: &State, _: &mut Cx<State>) -> El {
         s.more_below,
         s.load_error,
         &HashSet::new(),
+        &HashMap::new(),
         s.editor.as_ref(),
         &s.edits,
         |st: &mut State| &mut st.edits,
@@ -497,6 +499,7 @@ fn failed_view(s: &Failed, _: &mut Cx<Failed>) -> El {
         false,
         false,
         &s.fixing,
+        &HashMap::new(),
         None,
         &s.edits,
         |st: &mut Failed| &mut st.edits,

@@ -1209,6 +1209,11 @@ impl SettingsEffects for DesktopSettingsEffects {
         }
     }
 
+    fn approval_mode_changed(&self, mode: &str) {
+        let props = aiden_json::json!({ "mode": mode, "scope": "global" });
+        aiden_analytics::report::report_analytics_event("approval_mode_changed", props.as_object());
+    }
+
     /// `stopAllPiCacheWarmers()`: cache warming was turned off, so nothing refreshes after this.
     fn stop_cache_warmers(&self) {
         aiden_agent_runtime::cache_warming::stop_all_pi_cache_warmers();

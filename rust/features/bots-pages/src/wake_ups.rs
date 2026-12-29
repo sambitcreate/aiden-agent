@@ -32,6 +32,9 @@ pub struct BotWakeUpRoutine {
     pub last_error: Option<String>,
     /// The revision a cancel names, so one that changed since is refused.
     pub updated_at: i64,
+    /// Its place among the Bot's routines and wake-ups, oldest first.
+    #[serde(default)]
+    pub order: usize,
 }
 
 impl BotWakeUpRoutine {

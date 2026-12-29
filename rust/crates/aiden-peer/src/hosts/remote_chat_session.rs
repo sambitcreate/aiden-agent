@@ -215,7 +215,12 @@ impl RemoteChatSession {
             st.disposed = true;
             st.frame_pending = false;
             st.listeners.clear();
-            st.queue.clear();
+            // Whoever asked for an older page that will never be read stops waiting for it.
+            for task in st.queue.drain(..) {
+                if let SessionTask::LoadOlder(done) = task {
+                    done.notify_waiters();
+                }
+            }
             st.idle_notify.notify_waiters();
             (std::mem::take(&mut st.cleanups), st.cancel_frame.take())
         };

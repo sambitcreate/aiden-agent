@@ -8,6 +8,7 @@
 #![allow(clippy::type_complexity, reason = "the flow cases record heterogeneous closures")]
 
 mod concurrent_sign_ins;
+mod late_renewals;
 mod sign_in_secrets;
 mod undescribed_server;
 

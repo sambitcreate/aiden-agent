@@ -119,12 +119,11 @@ impl CliChecks {
         }
         if let Some(ids) = task.mcp_server_ids.clone().filter(|ids| !ids.is_empty()) {
             let mcp = (self.mcp)();
-            let task = task.clone();
-            let listed = tokio::task::spawn_blocking(move || {
-                assert_task_mcp_servers(&mcp, &task, live)?;
-                mcp.strict_tools(Some(&ids), task.workspace_id.as_deref())
-            });
-            tools.extend(listed.await.map_err(|error| error.to_string())??);
+            let (checked, listed) = (Arc::clone(&mcp), task.clone());
+            let checked = tokio::task::spawn_blocking(move || assert_task_mcp_servers(&checked, &listed, live)).await;
+            checked.map_err(|error| error.to_string())??;
+            // A cancelled check is dropped, which ends the wait.
+            tools.extend(mcp.strict_tools_or_drop(Some(&ids), task.workspace_id.as_deref()).await?.tools);
         }
         Ok(tools)
     }

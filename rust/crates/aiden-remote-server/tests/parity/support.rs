@@ -866,65 +866,6 @@ impl aiden_remote_host::ports::SchedulesPort for V3Host {
     }
 }
 
-/// The TS background-job views, already ordered running first and newest first.
-fn background_job_views(stopped_job: Option<&str>) -> Value {
-    let view = |id: &str, command: &str, state: &str, ports: Value, extra: Value| -> Value {
-        let mut job = json!({
-            "id": id,
-            "chatId": "chat-1",
-            "workspaceId": "workspace-1",
-            "command": command,
-            "state": state,
-            "startedAt": 1_787_166_000_000.0,
-            "outputBytes": 10,
-            "ports": ports,
-        });
-        if let Some(extra) = extra.as_object() {
-            for (key, value) in extra {
-                job.as_object_mut().unwrap().insert(key.clone(), value.clone());
-            }
-        }
-        job
-    };
-    let mut jobs = vec![
-        view("job_5e6f7a8b", "node api.js &", "running", json!([3000]), json!({"fromCommand": true})),
-        view("job_1a2b3c4d", "npm run dev", "running", json!([5173]), json!({"label": "Run the dev server"})),
-        view("job_00000001", "npm run build", "failed", json!([]), json!({"exitCode": 1})),
-    ];
-    if let Some(stopped) = stopped_job
-        && let Some(job) = jobs.iter_mut().find(|job| job.get("id").and_then(Value::as_str) == Some(stopped))
-    {
-        job.as_object_mut().unwrap().insert("state".to_owned(), Value::from("stopped"));
-        job.as_object_mut().unwrap().insert("endReason".to_owned(), Value::from("person"));
-        job.as_object_mut().unwrap().insert("ports".to_owned(), json!([]));
-    }
-    json!({ "jobs": jobs })
-}
-
-impl aiden_remote_host::ports::BackgroundJobsPort for V3Host {
-    fn list(&self, chat_id: &str) -> HostResult<Value> {
-        self.calls.lock().unwrap().push(format!("jobs-list:{chat_id}"));
-        Ok(background_job_views(None))
-    }
-
-    fn stop<'a>(&'a self, chat_id: &'a str, job_id: &'a str) -> aiden_remote_host::util::BoxFut<'a, HostResult<Value>> {
-        let known = matches!(job_id, "job_1a2b3c4d" | "job_5e6f7a8b" | "job_00000001");
-        if known {
-            self.calls.lock().unwrap().push(format!("job-stop:{chat_id}:{job_id}"));
-        }
-        Box::pin(async move {
-            if !known {
-                return Err(HostError::service(
-                    aiden_remote_proto::ErrorCode::NotFound,
-                    "This job is no longer available.",
-                    404,
-                ));
-            }
-            Ok(background_job_views(Some(job_id)))
-        })
-    }
-}
-
 impl aiden_remote_host::ports::ApprovalSettingsPort for V3Host {
     fn mode(&self) -> aiden_remote_host::util::BoxFut<'_, HostResult<Value>> {
         self.calls.lock().unwrap().push("approvals-mode".to_owned());
@@ -982,6 +923,8 @@ impl aiden_remote_host::ports::ProvidersPort for V3Host {
     }
 }
 
+use aiden_remote_host::ports::AgentRequest;
+
 impl aiden_remote_host::ports::ChatProgressPort for V3Host {
     fn task_snapshot<'a>(
         &'a self,
@@ -1002,21 +945,18 @@ impl aiden_remote_host::ports::ChatProgressPort for V3Host {
         })
     }
 
-    fn agent_roster(&self, _device_id: &str, chat_id: &str, turn_id: Option<&str>) -> HostResult<Option<Value>> {
+    fn agent_roster<'a>(
+        &'a self,
+        asked: AgentRequest<'a>,
+        turn_id: Option<&'a str>,
+    ) -> aiden_remote_host::util::BoxFut<'a, HostResult<Option<Value>>> {
+        let chat_id = asked.chat_id;
         self.calls.lock().unwrap().push(format!("agent-roster:{chat_id}:{}", turn_id.unwrap_or("")));
-        let mut roster = json!({
-            "version": 1,
-            "chatId": chat_id,
-            "availability": "ready",
-            "epoch": "epoch_fixture_01",
-            "revision": 2,
-            "updatedAt": "1970-01-01T00:00:04.000Z",
-            "agents": [],
-        });
+        let mut roster = agent_roster_value(asked, 2);
         if let Some(turn_id) = turn_id {
             roster.as_object_mut().unwrap().insert("turnId".to_owned(), Value::from(turn_id));
         }
-        Ok(Some(roster))
+        Box::pin(async move { Ok(Some(roster)) })
     }
 
     fn events(
@@ -1031,72 +971,90 @@ impl aiden_remote_host::ports::ChatProgressPort for V3Host {
         Ok(Vec::new())
     }
 
-    fn interrupt_agent(&self, device_id: &str, chat_id: &str, agent_id: &str) -> HostResult<Option<Value>> {
+    fn supports_agent_interrupt(&self) -> bool {
+        self.agent_interrupt
+    }
+
+    fn interrupt_agent<'a>(
+        &'a self,
+        to: AgentRequest<'a>,
+    ) -> aiden_remote_host::util::BoxFut<'a, HostResult<Option<Value>>> {
         if !self.agent_interrupt {
-            return Ok(None);
+            return Box::pin(async { Ok(None) });
         }
+        let AgentRequest { device_id, chat_id, agent_id, .. } = to;
         self.calls.lock().unwrap().push(format!("agent-interrupt:{device_id}:{chat_id}:{agent_id}"));
-        Ok(Some(agent_roster_value(chat_id, 5)))
+        Box::pin(async move { Ok(Some(agent_roster_value(to, 5))) })
     }
 
-    fn steer_agent(
-        &self,
-        device_id: &str,
-        chat_id: &str,
-        agent_id: &str,
-        instruction: &str,
-    ) -> HostResult<Option<Value>> {
+    fn steer_agent<'a>(
+        &'a self,
+        to: AgentRequest<'a>,
+        instruction: &'a str,
+    ) -> aiden_remote_host::util::BoxFut<'a, HostResult<Option<Value>>> {
+        let AgentRequest { device_id, chat_id, agent_id, .. } = to;
         self.calls.lock().unwrap().push(format!("agent-steer:{device_id}:{chat_id}:{agent_id}:{instruction}"));
-        Ok(Some(agent_roster_value(chat_id, 6)))
+        Box::pin(async move { Ok(Some(agent_roster_value(to, 6))) })
     }
 
-    fn retry_agent(&self, device_id: &str, chat_id: &str, agent_id: &str) -> HostResult<Option<Value>> {
+    fn retry_agent<'a>(
+        &'a self,
+        to: AgentRequest<'a>,
+    ) -> aiden_remote_host::util::BoxFut<'a, HostResult<Option<Value>>> {
+        let AgentRequest { device_id, chat_id, agent_id, .. } = to;
         self.calls.lock().unwrap().push(format!("agent-retry:{device_id}:{chat_id}:{agent_id}"));
-        Ok(Some(agent_roster_value(chat_id, 7)))
+        Box::pin(async move { Ok(Some(agent_roster_value(to, 7))) })
     }
 
-    fn detach_agent(&self, device_id: &str, chat_id: &str, agent_id: &str) -> HostResult<Option<Value>> {
+    fn detach_agent<'a>(
+        &'a self,
+        to: AgentRequest<'a>,
+    ) -> aiden_remote_host::util::BoxFut<'a, HostResult<Option<Value>>> {
+        let AgentRequest { device_id, chat_id, agent_id, .. } = to;
         self.calls.lock().unwrap().push(format!("agent-detach:{device_id}:{chat_id}:{agent_id}"));
-        Ok(Some(agent_roster_value(chat_id, 8)))
+        Box::pin(async move { Ok(Some(agent_roster_value(to, 8))) })
     }
 
-    fn discard_agent_worktree(
-        &self,
-        device_id: &str,
-        chat_id: &str,
-        agent_id: &str,
+    fn discard_agent_worktree<'a>(
+        &'a self,
+        to: AgentRequest<'a>,
         confirmed: bool,
-    ) -> HostResult<Option<Value>> {
+    ) -> aiden_remote_host::util::BoxFut<'a, HostResult<Option<Value>>> {
+        let AgentRequest { device_id, chat_id, agent_id, .. } = to;
         self.calls.lock().unwrap().push(format!("agent-discard:{device_id}:{chat_id}:{agent_id}:{confirmed}"));
-        Ok(Some(agent_roster_value(chat_id, 9)))
+        Box::pin(async move { Ok(Some(agent_roster_value(to, 9))) })
     }
 
-    fn answer_agent_question(
-        &self,
-        device_id: &str,
-        chat_id: &str,
-        agent_id: &str,
-        question_id: &str,
-        reply: &Value,
-    ) -> HostResult<Option<Value>> {
-        self.calls.lock().unwrap().push(format!(
-            "agent-question-answer:{device_id}:{chat_id}:{agent_id}:{question_id}:{}",
-            reply.as_str().unwrap_or_default()
-        ));
-        Ok(Some(agent_roster_value(chat_id, 10)))
+    fn answer_agent_question<'a>(
+        &'a self,
+        to: AgentRequest<'a>,
+        question_id: &'a str,
+        reply: &'a str,
+    ) -> aiden_remote_host::util::BoxFut<'a, HostResult<Option<Value>>> {
+        let AgentRequest { device_id, chat_id, agent_id, .. } = to;
+        self.calls
+            .lock()
+            .unwrap()
+            .push(format!("agent-question-answer:{device_id}:{chat_id}:{agent_id}:{question_id}:{reply}"));
+        Box::pin(async move { Ok(Some(agent_roster_value(to, 10))) })
     }
 
-    fn resume_workflow(&self, device_id: &str, chat_id: &str, workflow_id: &str) -> HostResult<Option<Value>> {
+    fn resume_workflow<'a>(
+        &'a self,
+        to: AgentRequest<'a>,
+        workflow_id: &'a str,
+    ) -> aiden_remote_host::util::BoxFut<'a, HostResult<Option<Value>>> {
+        let AgentRequest { device_id, chat_id, .. } = to;
         self.calls.lock().unwrap().push(format!("workflow-resume:{device_id}:{chat_id}:{workflow_id}"));
-        Ok(Some(agent_roster_value(chat_id, 11)))
+        Box::pin(async move { Ok(Some(agent_roster_value(to, 11))) })
     }
 }
 
 /// The roster shape the agent-control fixtures return.
-fn agent_roster_value(chat_id: &str, revision: i64) -> Value {
+fn agent_roster_value(asked: AgentRequest<'_>, revision: i64) -> Value {
     json!({
         "version": 1,
-        "chatId": chat_id,
+        "chatId": asked.chat_id,
         "availability": "ready",
         "epoch": "epoch_fixture_01",
         "revision": revision,
@@ -1221,7 +1179,7 @@ pub fn v3_extensions(
             .filter_map(|token| aiden_remote_proto::Capability::parse(token))
             .chain(approval_settings.then_some(aiden_remote_proto::Capability::ApprovalsSettings))
             .collect(),
-        background_jobs: background_jobs.then(|| host.clone() as Arc<dyn aiden_remote_host::ports::BackgroundJobsPort>),
+        background_jobs: background_jobs.then(|| super::phone_control::background_jobs::service(host.calls.clone())),
         app_controls: app_controls.map(|controls| controls as Arc<dyn aiden_remote_host::ports::AppControlsPort>),
         app_controls_enabled,
         progress_port: progress.then_some(host as Arc<dyn aiden_remote_host::ports::ChatProgressPort>),
@@ -1475,7 +1433,7 @@ impl App {
             };
             let service = if options.agent_slider {
                 service.with_agent_slider(aiden_remote_server::chats::AgentSlider {
-                    device_supports: Arc::new(|_| true),
+                    device_supports: Arc::new(|_| Box::pin(async { true })),
                     host_has: Some(Arc::new(|| true)),
                 })
             } else {
@@ -1911,4 +1869,9 @@ impl aiden_remote_host::ports::HostRunsPort for RecordingHostRuns {
 /// One of the shared Remote v1 fixtures (`protocol/aiden-remote/v1/fixtures/`).
 pub fn fixture_file(name: &str) -> Value {
     aiden_json::parse(&aiden_testkit::repo_file(&format!("protocol/aiden-remote/v1/fixtures/{name}"))).unwrap()
+}
+
+/// The strings of a JSON list.
+pub fn strings(value: Option<&Value>) -> Vec<String> {
+    value.and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str).map(str::to_owned).collect()
 }

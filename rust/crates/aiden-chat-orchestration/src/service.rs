@@ -32,8 +32,8 @@ use aiden_compaction::{
 use aiden_core::{Clock, IdSource, QuitFence};
 use aiden_generation_core::contracts::{
     AgentCommand, AgentCommandError, ApprovalDecision, ApprovalOutcome, ApprovalPrompt, CancelOrigin, GenerationEnd,
-    GenerationEvent, GenerationEventBody, GenerationOwner, LimitsPort, MemoryFactsPort, ResponseSpend, RunInputMode,
-    SpendingPort, StartReceipt, StartTurnParams, StatusPhase, ToolPhase, UsageOwner, UsagePort,
+    GenerationEvent, GenerationEventBody, GenerationOwner, LimitsPort, MemoryFactsPort, ResponseSpend, SpendingPort,
+    StartReceipt, StartTurnParams, StatusPhase, ToolPhase, UsageOwner, UsagePort,
 };
 use aiden_generation_core::messages::PiModelRef;
 use aiden_generation_core::runtime_events::{PiRuntimeIdentity, PiRuntimeLane};
@@ -48,9 +48,8 @@ use tokio::sync::{mpsc, oneshot};
 use crate::admission::run_input::PersonWroteHook;
 use crate::admission::{
     ActiveGenerations, ChatRunInputAdmission, ChatRunInputAdmissionDeps, ChatRunInputAdmissionRequest,
-    ChatRunInputAdmissionResult, ChatRunInputMode, OwedChatInput, OwedInputHold, QueueBlocked, QueueDispatchError,
-    QueueReceipt, RunInputAdmissionError, RunInputGeneration, RunInputQueue, RunInputRejectionReason,
-    RunInputScreening,
+    ChatRunInputAdmissionResult, OwedChatInput, OwedInputHold, QueueBlocked, QueueDispatchError, QueueReceipt,
+    RunInputAdmissionError, RunInputGeneration, RunInputQueue, RunInputRejectionReason, RunInputScreening,
 };
 use crate::generation::pi_turn::{PendingPiTurn, PiTurnSlot};
 use crate::generation::turn_prep::{PiTurnContextPreparation, TurnPreparationOptions};
@@ -72,10 +71,17 @@ use crate::usage::{NoopUsageRecorder, ResponseUsage, UsageRecorder};
 
 mod codemode_host;
 mod command_run;
+mod continuation;
+mod person_turns;
+mod run_input;
 mod run_input_store;
 mod settling;
+mod starting;
 mod stop;
 mod tool_review;
+
+pub use continuation::{TurnContinuationHook, UndeliveredSteer};
+pub use person_turns::PersonTurnHook;
 
 /// The visible text when a turn cannot be built.
 pub const START_FAILED: &str = "The response could not start. Try again.";
@@ -117,8 +123,11 @@ pub trait ToolCatalog: Send + Sync {
     /// description, server instructions and identity) for the turn's `mcp_servers` section and
     /// the context meter. A catalog that owns MCP connections overrides this; the default wraps
     /// [`ToolCatalog::mcp_tools`] with no metadata.
-    fn mcp_turn(&self, chat_id: &str, turn: &TurnToolContext<'_>) -> crate::mcp::McpTurnTools {
-        crate::mcp::McpTurnTools { tools: self.mcp_tools(chat_id, turn), ..crate::mcp::McpTurnTools::default() }
+    ///
+    /// # Errors
+    /// Why the turn can't run: one of the connectors it was given by name is not available.
+    fn mcp_turn(&self, chat_id: &str, turn: &TurnToolContext<'_>) -> Result<crate::mcp::McpTurnTools, String> {
+        Ok(crate::mcp::McpTurnTools { tools: self.mcp_tools(chat_id, turn), ..crate::mcp::McpTurnTools::default() })
     }
 
     /// `workspaceCodemodeEnabled(...)`: whether this turn runs in the workspace codemode lane (a
@@ -421,8 +430,9 @@ pub fn workspace_chat_hooks_factory(
     })
 }
 
-/// Start fields carrying an owed turn's already-screened prompt (`options.screenedPrompt`).
-pub fn screened_prompt_extra(message_id: &str, context: Option<&str>) -> Object {
+/// The start fields of an owed turn (`startOwedTurn`): its already-screened prompt
+/// (`options.screenedPrompt`), an owner without a window, and whether it answers the person.
+pub fn owed_turn_extra(message_id: &str, context: Option<&str>, answers_person: bool) -> Object {
     let mut screened = Object::new();
     screened.insert("messageId", Value::from(message_id));
     if let Some(context) = context {
@@ -430,6 +440,8 @@ pub fn screened_prompt_extra(message_id: &str, context: Option<&str>) -> Object 
     }
     let mut extra = Object::new();
     extra.insert("screenedPrompt", Value::Object(screened));
+    extra.insert("owedTurn", Value::Bool(true));
+    extra.insert("answersPerson", Value::Bool(answers_person));
     extra
 }
 
@@ -776,6 +788,8 @@ struct Live {
     chat_id: String,
     owner: GenerationOwner,
     harness: RuntimeHarness,
+    /// Cancelled by the first Stop: what the turn runs outside its harness ends with it.
+    signal: CancelSignal,
     cancellation: Mutex<Option<GenerationCancellationOrigin>>,
     /// Whether a Stop before any answer gives the prompt back.
     take_back: stop::TakeBack,
@@ -794,6 +808,8 @@ struct Live {
     run_approval: Arc<crate::run_approval::RunApproval>,
     /// Reads the started chat's link when the lead's message arrives (`leadChatInput`).
     approvals: Arc<dyn ApprovalPolicy>,
+    /// Told of an accepted steer, so the turn's helpers do not hold it up (`chatBatch`).
+    continuation: Option<Arc<dyn TurnContinuationHook>>,
 }
 
 fn queue_blocked_from_rejection(rejection: QueueRejection) -> QueueBlocked {
@@ -855,6 +871,11 @@ impl RunInputGeneration for Live {
             QueueOptions { visible_chat_message_id: Some(visible_chat_message_id.to_owned()) },
         );
         Ok(map_runtime_receipt(receipt))
+    }
+
+    fn stop_subagents_for_guidance(&self) -> Result<(), String> {
+        self.steered();
+        Ok(())
     }
 
     fn hold_owed_turn(&self) -> Option<Box<dyn OwedInputHold>> {
@@ -1052,20 +1073,6 @@ type ChatDeletingProbe = Arc<dyn Fn(&str) -> bool + Send + Sync>;
 type ReasoningVisibilityProbe = Arc<dyn Fn() -> Option<bool> + Send + Sync>;
 type CompactionPreferencesProbe = Arc<dyn Fn() -> TurnCompactionPreferences + Send + Sync>;
 
-/// Optional turn continuation & context-transform hook (used by subagent `SubagentChatBatch`
-/// so a parent turn steered while foreground helpers work resumes automatically with their report).
-#[async_trait]
-pub trait TurnContinuationHook: Send + Sync {
-    async fn finish_turn(
-        &self,
-        chat_id: &str,
-        turn: &aiden_agent_core::CompletedTurn,
-        signal: &CancelSignal,
-    ) -> Result<Option<aiden_agent_core::TurnAction>, AgentError>;
-
-    fn transform_context(&self, chat_id: &str, messages: Vec<AgentMessage>) -> Vec<AgentMessage>;
-}
-
 /// Told about each turn once its stream is registered and before its first request, so a host can
 /// watch the stream from its start (`initialization.loadMonitor`).
 pub type TurnRegisteredHook = Arc<dyn Fn(&str, &GenerationOwner, &StartTurnParams) + Send + Sync>;
@@ -1083,6 +1090,7 @@ struct Inner {
     retry_wait_on_clock: std::sync::atomic::AtomicBool,
     on_person_wrote: Mutex<Option<PersonWroteHook>>,
     turn_registered: Mutex<Option<TurnRegisteredHook>>,
+    person_turns: Mutex<Option<Arc<dyn PersonTurnHook>>>,
     quit: Mutex<QuitFence>,
     admission: Mutex<Option<Arc<ChatRunInputAdmission>>>,
     chat_hooks: Mutex<Option<ChatHooksFactory>>,
@@ -1090,6 +1098,8 @@ struct Inner {
     prompt_cache: Mutex<Arc<dyn ChatPromptCacheHost>>,
     /// Settled turns whose warmer waits for the host to save the reply.
     settling_caches: Mutex<HashMap<String, Arc<TurnPromptCache>>>,
+    /// Turns admitted but not registered in `live` yet. Locked before `live`.
+    starting: Mutex<HashMap<String, Arc<starting::Starting>>>,
     live: Mutex<HashMap<String, Arc<Live>>>,
     /// Runs that left `live` whose end the host has not been told yet. Raised under `live`'s lock.
     settling: settling::Unreported,
@@ -1158,12 +1168,14 @@ impl GenerationService {
             retry_wait_on_clock: std::sync::atomic::AtomicBool::new(false),
             on_person_wrote: Mutex::new(None),
             turn_registered: Mutex::new(None),
+            person_turns: Mutex::new(None),
             quit: Mutex::default(),
             admission: Mutex::new(None),
             chat_hooks: Mutex::new(None),
             turn_continuation: Mutex::new(None),
             prompt_cache: Mutex::new(Arc::new(NoPromptCacheHost)),
             settling_caches: Mutex::new(HashMap::new()),
+            starting: Mutex::default(),
             live: Mutex::new(HashMap::new()),
             settling: settling::Unreported::default(),
             pending_pi_turns: Mutex::new(HashMap::new()),
@@ -1192,7 +1204,7 @@ impl GenerationService {
         self
     }
 
-    /// Attaches an optional [`TurnContinuationHook`] (e.g. subagent `SubagentChatBatch`).
+    /// Attaches the host's [`TurnContinuationHook`] (the `subagent` tool's `SubagentChatBatch`).
     pub fn with_turn_continuation(self, hook: Arc<dyn TurnContinuationHook>) -> Self {
         *lock(&self.0.turn_continuation) = Some(hook);
         self
@@ -1355,6 +1367,7 @@ impl GenerationService {
     pub fn abort_all_for_shutdown(&self) {
         lock(&self.0.quit).commit();
         self.shut_down_owed_turns();
+        self.stop_all_starting();
         let stops: Vec<_> = lock(&self.0.live)
             .values()
             .map(|entry| (entry.harness.clone(), entry.stop(GenerationCancellationOrigin::ApplicationShutdown)))
@@ -1383,9 +1396,12 @@ impl GenerationService {
         tokio::time::timeout(grace, settled).await.is_ok()
     }
 
-    /// Every live turn as `(stream_id, chat_id)`, whoever owns it.
+    /// Every live or starting turn as `(stream_id, chat_id)`, whoever owns it.
     pub fn live_turns(&self) -> Vec<(String, String)> {
-        lock(&self.0.live).values().map(|live| (live.stream_id.clone(), live.chat_id.clone())).collect()
+        let mut turns: std::collections::BTreeMap<String, String> =
+            self.starting_turns().into_iter().map(|(stream_id, chat_id, _)| (stream_id, chat_id)).collect();
+        turns.extend(lock(&self.0.live).values().map(|live| (live.stream_id.clone(), live.chat_id.clone())));
+        turns.into_iter().collect()
     }
 
     /// Stops `stream_id` because its workspace's access, folder or record is changing
@@ -1401,15 +1417,16 @@ impl GenerationService {
     }
 
     fn cancel_as_host(&self, stream_id: &str, origin: GenerationCancellationOrigin) {
-        let owner = lock(&self.0.live).get(stream_id).map(|live| live.owner.clone());
+        let starting = self.starting_turns().into_iter().find(|(id, _, _)| id == stream_id).map(|(_, _, owner)| owner);
+        let owner = starting.or_else(|| lock(&self.0.live).get(stream_id).map(|live| live.owner.clone()));
         if let Some(owner) = owner {
             self.cancel(stream_id, &owner, CancelOrigin::Lifecycle(origin));
         }
     }
 
-    /// The live `stream_id` currently running for `chat_id`, if any.
+    /// The `stream_id` currently running or starting for `chat_id`, if any.
     pub fn stream_id_for_chat(&self, chat_id: &str) -> Option<String> {
-        lock(&self.0.live).values().find(|live| live.chat_id == chat_id).map(|live| live.stream_id.clone())
+        self.live_turns().into_iter().find(|(_, chat)| chat == chat_id).map(|(stream_id, _)| stream_id)
     }
 
     /// Admits a steer or follow-up input through [`ChatRunInputAdmission`] when configured.
@@ -1435,8 +1452,14 @@ impl GenerationService {
         CommandSender(tx)
     }
 
-    /// Whether `chat_id` has a live turn or an owed turn waiting on an in-flight input save.
+    /// Whether `chat_id` has a live or starting turn, or an owed turn waiting on an in-flight input
+    /// save.
     pub fn is_busy(&self, chat_id: &str) -> bool {
+        // Starting turns first: one on its way to `live` is in both, never in neither.
+        self.starting_turns().iter().any(|(_, chat, _)| chat == chat_id) || self.runs_or_owes(chat_id)
+    }
+
+    fn runs_or_owes(&self, chat_id: &str) -> bool {
         lock(&self.0.live).values().any(|live| live.chat_id == chat_id)
             || lock(&self.0.owed_turns).as_ref().is_some_and(|owed| owed.is_holding(chat_id))
     }
@@ -1445,36 +1468,10 @@ impl GenerationService {
     pub fn handle(&self, command: AgentCommand) {
         match command {
             AgentCommand::StartTurn { stream_id, owner, params, reply } => {
-                reply(self.start_turn(stream_id, owner, *params))
+                self.begin_start(stream_id, owner, *params, reply);
             }
             AgentCommand::RunInput { stream_id, owner, mode, text, reply } => {
-                if let Some(admission) = lock(&self.0.admission).clone() {
-                    let live_owner = lock(&self.0.live).get(&stream_id).map(|entry| entry.owner.clone());
-                    if let Some(expected_owner) = live_owner
-                        && expected_owner != owner
-                    {
-                        reply(Err(AgentCommandError::NotOwner));
-                        return;
-                    }
-                    let req = ChatRunInputAdmissionRequest {
-                        mode: match mode {
-                            RunInputMode::Steer => ChatRunInputMode::Steer,
-                            RunInputMode::FollowUp => ChatRunInputMode::Queue,
-                        },
-                        owner_document_id: Some(owner.id),
-                        ..ChatRunInputAdmissionRequest::new(stream_id, ChatRunInputMode::Steer, String::from(text))
-                    };
-                    tokio::spawn(async move {
-                        let outcome = match admission.admit(req).await {
-                            Ok(res) if res.admitted => Ok(()),
-                            Ok(_) => Err(AgentCommandError::Failed(INPUT_REFUSED.to_owned())),
-                            Err(err) => Err(AgentCommandError::Failed(err.to_string())),
-                        };
-                        reply(outcome);
-                    });
-                } else {
-                    reply(self.run_input(&stream_id, &owner, mode, text));
-                }
+                self.handle_run_input(stream_id, owner, mode, text, reply);
             }
             AgentCommand::Cancel { stream_id, owner, origin } => self.cancel(&stream_id, &owner, origin),
             AgentCommand::Approve { approval_id, owner, decision, reply } => {
@@ -1487,47 +1484,15 @@ impl GenerationService {
         }
     }
 
-    /// The saved chat, not the request, decides the turn's workspace and whether it is the
-    /// attended Assistant (`authoritativeChatWorkspaceId`, `authoritativeChatGenerationMode`).
-    fn bind_to_saved_chat(&self, params: &mut StartTurnParams) -> Result<(), AgentCommandError> {
-        use aiden_generation_core::workspace_authority::{
-            authoritative_chat_generation_mode, authoritative_chat_workspace_id,
-        };
-        let store = lock(&self.0.chat_store).clone();
-        let Some(chat) = store.and_then(|store| store.get_meta(&params.chat_id).ok().flatten()) else {
-            return Ok(());
-        };
-        let refused = |message: &str| AgentCommandError::Failed(message.to_owned());
-        let persisted = chat.get("workspaceId").and_then(Value::as_str);
-        if let Some(requested) = params.extra.get("workspaceId").and_then(Value::as_str) {
-            authoritative_chat_workspace_id(persisted, Some(requested)).map_err(refused)?;
-        }
-        let requested = params.extra.get("mode").and_then(Value::as_str);
-        match authoritative_chat_generation_mode(persisted, requested).map_err(refused)?.map(str::to_owned) {
-            Some(mode) => drop(params.extra.insert("mode", mode.into())),
-            None => drop(params.extra.remove("mode")),
-        }
-        Ok(())
-    }
-
     fn start_turn(
         &self,
         stream_id: String,
         owner: GenerationOwner,
-        mut params: StartTurnParams,
+        params: StartTurnParams,
+        starting: &starting::Starting,
     ) -> Result<StartReceipt, AgentCommandError> {
         let deps = &self.0.deps;
-        if self.is_quitting() {
-            return Err(AgentCommandError::Failed(QUITTING.to_owned()));
-        }
-        if self.is_busy(&params.chat_id) || lock(&self.0.live).contains_key(&stream_id) {
-            return Err(AgentCommandError::Busy);
-        }
-        self.bind_to_saved_chat(&mut params)?;
         let usage_owner = UsageOwner::Chat(params.chat_id.clone());
-        if let Some(notice) = deps.limits.check_admission(&usage_owner, &params.provider_id, &params.model) {
-            return Err(AgentCommandError::Limited(notice));
-        }
         deps.models.assert_available(&params.provider_id, &params.model).map_err(AgentCommandError::Failed)?;
         let Some((model, deployment)) = deps.models.resolve(&params.provider_id, &params.model) else {
             return Err(AgentCommandError::Failed(START_FAILED.to_owned()));
@@ -1550,11 +1515,7 @@ impl GenerationService {
         let session =
             deps.sessions.open(&params.chat_id).map_err(|_| AgentCommandError::Failed(START_FAILED.to_owned()))?;
         let pi_model = crate::generation::pi_turn::model_ref(&model);
-        let thinking_level = params
-            .thinking_level
-            .clone()
-            .or_else(|| lock(&self.0.thinking).get(&params.chat_id).cloned().flatten())
-            .unwrap_or_else(|| "off".to_owned());
+        let thinking_level = starting.thinking_level.clone();
         // Compaction events reach the timeline through this slot: its projector needs the harness.
         let compaction_projector: Arc<Mutex<Option<Weak<Projector>>>> = Arc::default();
         let usage_recorder = lock(&self.0.usage_recorder).clone();
@@ -1621,6 +1582,7 @@ impl GenerationService {
             turn_id: params.turn_id.as_deref(),
             owner: &owner,
             supports_images: Some(model.accepts_images()),
+            stop: Some(&starting.signal),
             model: Some((&params.provider_id, &params.model)),
         };
         // `options.unattended` / `options.allowMcpTools` (an unattended follow-up's
@@ -1635,14 +1597,19 @@ impl GenerationService {
         )));
         // `options.excludeToolNames`: every assembly step skips the excluded names.
         tools.retain(|tool| !unattended_turn.excludes(tool.name()));
-        // MCP tools join the turn after the chat's own tools: a server that fails discovery simply
-        // contributes nothing, and codemode/direct exposure was decided when they were built.
+        // MCP tools join the turn after the chat's own tools: in a chat a server that fails discovery
+        // simply contributes nothing, while a routine that names its connectors doesn't start without
+        // one. Codemode/direct exposure was decided when they were built.
         // `allowMcpTools: false` connects none of the chat's servers.
         let mcp_turn = if unattended_turn.mcp_withheld {
             crate::mcp::McpTurnTools::default()
         } else {
-            deps.tools.mcp_turn(&params.chat_id, &turn_tools)
+            deps.tools.mcp_turn(&params.chat_id, &turn_tools).map_err(AgentCommandError::Failed)?
         };
+        // A Stop while the servers were connecting: nothing else is prepared.
+        if starting.is_stopped() {
+            return Err(AgentCommandError::Failed(QUITTING.to_owned()));
+        }
         tools.extend(mcp_turn.tools.iter().filter(|tool| !unattended_turn.excludes(tool.name())).cloned());
         let codemode_harness_slot: Arc<Mutex<Option<WeakRuntimeHarness>>> = Arc::new(Mutex::new(None));
         let has_deferred_mcp = mcp_turn.tools.iter().any(|tool| {
@@ -1684,7 +1651,9 @@ impl GenerationService {
                 }),
             })
         });
-        let chat_hooks = turn_chat_hooks.as_ref().map(|turn| turn.hooks.clone());
+        // A Stop ends a hook of this turn that is still running.
+        let chat_hooks =
+            turn_chat_hooks.as_ref().map(|turn| turn.hooks.clone().with_run_signal(starting.signal.clone()));
         // `preCompactCompactionOptions(chatHooks, "auto")`: every compaction inside this turn asks
         // the chat's PreCompact hooks for summary instructions.
         let coordinator = match chat_hooks.clone() {
@@ -2079,6 +2048,7 @@ impl GenerationService {
             chat_id: params.chat_id.clone(),
             owner: owner.clone(),
             harness: harness.clone(),
+            signal: starting.signal.clone(),
             cancellation: Mutex::new(None),
             take_back: stop::TakeBack::default(),
             cache,
@@ -2089,8 +2059,9 @@ impl GenerationService {
             input_contexts: input_contexts.clone(),
             run_approval: live_run_approval,
             approvals: self.0.deps.approvals.clone(),
+            continuation: lock(&self.0.turn_continuation).clone(),
         });
-        lock(&self.0.live).insert(stream_id.clone(), live_entry);
+        self.register_live(starting, &live_entry);
         // A quit that began while this reply was being set up may not have seen it to stop it.
         if self.is_quitting() {
             lock(&self.0.live).remove(&stream_id);
@@ -2180,6 +2151,7 @@ impl GenerationService {
         let receipt_stream = stream_id.clone();
         let chat_for_lease = params.chat_id.clone();
         let stop_hooks = chat_hooks.clone();
+        let signal = starting.signal.clone();
         let mcp_metadata = mcp_turn.metadata.clone();
         tokio::spawn(async move {
             // A settled turn whose host never committed (an event the window did not apply, a
@@ -2210,6 +2182,18 @@ impl GenerationService {
             .await;
             let hook_turn_context = match intake {
                 Ok(context) => context,
+                // The person's Stop came first: the turn is theirs, not a failure.
+                Err(_) if signal.is_cancelled() => {
+                    let stopped = TerminalOutcome {
+                        kind: OutcomeKind::AppCancelled,
+                        final_message: None,
+                        final_message_was_abandoned: false,
+                        attempts: 0,
+                        provider_failure: None,
+                    };
+                    service.settle(&stream_id, &owner, &projector, &stopped, &context_transform);
+                    return;
+                }
                 Err(refusal) => {
                     service.settle_refused(&stream_id, &owner, &projector, refusal);
                     return;
@@ -2370,7 +2354,7 @@ impl GenerationService {
             };
             service.settle(&stream_id, &owner, &projector, &outcome, &context_transform);
         });
-        Ok(StartReceipt { stream_id: receipt_stream })
+        Ok(StartReceipt { stream_id: receipt_stream, stopped: starting.is_stopped() })
     }
 
     /// `onCompactionEvent`: a compaction shows as a `compact_context` step on the run's timeline,
@@ -2606,37 +2590,6 @@ impl GenerationService {
         crate::generation::pi_turn::rollback_visible_turn(pending, reconcile_evidence, store)
     }
 
-    fn run_input(
-        &self,
-        stream_id: &str,
-        owner: &GenerationOwner,
-        mode: RunInputMode,
-        text: JsString,
-    ) -> Result<(), AgentCommandError> {
-        let entry = {
-            let live = lock(&self.0.live);
-            let Some(entry) = live.get(stream_id) else {
-                return Err(AgentCommandError::Failed(INPUT_REFUSED.to_owned()));
-            };
-            if &entry.owner != owner {
-                return Err(AgentCommandError::NotOwner);
-            }
-            entry.clone()
-        };
-        let message = AgentMessage::user_text(String::from(text), self.0.deps.clock.now_ms() as f64);
-        let receipt = match mode {
-            RunInputMode::Steer => entry.harness.queue_steer(message),
-            RunInputMode::FollowUp => entry.harness.queue_follow_up(message),
-        };
-        match receipt {
-            RuntimeQueueReceipt::Accepted(_) => {
-                entry.take_back.input_committed();
-                Ok(())
-            }
-            RuntimeQueueReceipt::Rejected(_) => Err(AgentCommandError::Failed(INPUT_REFUSED.to_owned())),
-        }
-    }
-
     fn approve(&self, approval_id: &str, owner: &GenerationOwner, decision: ApprovalDecision) -> bool {
         let mut approvals = lock(&self.0.approvals);
         match approvals.get(approval_id) {
@@ -2728,7 +2681,7 @@ impl AgentHooks for ServiceHooks {
         }
         let hook = self.service.upgrade().and_then(|inner| lock(&inner.turn_continuation).clone());
         if let Some(hook) = hook {
-            return hook.finish_turn(&self.chat_id, turn, signal).await;
+            return hook.finish_turn(&self.stream_id, turn, signal).await;
         }
         Ok(None)
     }
@@ -2740,7 +2693,7 @@ impl AgentHooks for ServiceHooks {
     ) -> Result<Vec<AgentMessage>, AgentError> {
         let mut out = if self.context_window > 0.0 { self.context_transform.transform(&messages) } else { messages };
         if let Some(hook) = self.service.upgrade().and_then(|inner| lock(&inner.turn_continuation).clone()) {
-            out = hook.transform_context(&self.chat_id, out);
+            out = hook.transform_context(&self.stream_id, out);
         }
         Ok(out)
     }
@@ -3534,19 +3487,14 @@ pub fn pre_compact_instructions(
     Arc::new(move |reason, signal| {
         let hooks = hooks.clone();
         Box::pin(async move {
-            let token = tokio_util::sync::CancellationToken::new();
-            let child = token.clone();
-            let watch = tokio::spawn(async move {
-                signal.cancelled().await;
-                child.cancel();
-            });
+            let signal = aiden_hooks::HookSignal::of(&signal);
             let reason = match reason {
                 aiden_compaction::coordinator::CompactionReason::Threshold => "threshold",
                 aiden_compaction::coordinator::CompactionReason::Overflow => "overflow",
                 aiden_compaction::coordinator::CompactionReason::Manual => "manual",
             };
-            let text = aiden_hooks::pre_compact_summary_instructions(&hooks, trigger, reason, Some(token)).await;
-            watch.abort();
+            let text =
+                aiden_hooks::pre_compact_summary_instructions(&hooks, trigger, reason, Some(signal.token())).await;
             Ok(text)
         })
     })

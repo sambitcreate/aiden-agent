@@ -34,8 +34,6 @@ use aiden_bot_runtime::bot_allow_target::bot_approval_target_of;
 use aiden_bot_runtime::bot_approval_judge::{
     BotApprovalJudge, BotApprovalJudgeDeps, BotJudgeRuntime, create_bot_approval_judge,
 };
-use aiden_bot_runtime::bot_approval_tallies::BotApprovalSource;
-use aiden_bot_runtime::bot_approvals::BotApprovalOwner as RuntimeApprovalOwner;
 use aiden_bot_runtime::bot_approvals::BotApprovals;
 use aiden_bot_runtime::bot_attention::{BotAttentionDeps, BotAttentionPayload, BotAttentionStop, wire_bot_attention};
 use aiden_bot_runtime::bot_browser_handoff::{
@@ -58,7 +56,9 @@ use aiden_bot_runtime::bot_handoff_notifications::{
 };
 use aiden_bot_runtime::bot_handoff_tool::{BotHandoffDeps, BotHandoffTargets, bot_handoff_candidate};
 use aiden_bot_runtime::bot_handoffs::BotHandoffs;
-use aiden_bot_runtime::bot_message_sessions::{BotSessionServiceCourierAdapter, tokio_bot_message_timer};
+use aiden_bot_runtime::bot_message_sessions::{
+    BotCourierApprovals, BotSessionServiceCourierAdapter, tokio_bot_message_timer,
+};
 use aiden_bot_runtime::bot_owner_request::{BotRunInputForJudge, owner_request_of};
 use aiden_bot_runtime::bot_plan_tools::{
     BotPlanToolDeps, BotPlansToolPort, bot_plan_validate_with_authority, plan_step_candidate, propose_plan_candidate,
@@ -91,6 +91,7 @@ use aiden_bot_runtime::error::BotError;
 use aiden_bot_runtime::error::BotSignal;
 use aiden_bot_runtime::live_projection::{BotLiveRunObservation, SessionBotLiveProjection};
 use aiden_bot_runtime::tool_adapter::{AdaptOptions, AdaptedAgentTool, adapt_aiden_tool};
+use aiden_bot_runtime::tools::host::message_bot_offer_candidate;
 use aiden_bot_runtime::tools::{BotLiveApproval, arguments_to_serde};
 use aiden_bot_runtime::tools::{BotToolCandidate, BotToolReplay};
 use aiden_bots::application_service::BotApplicationService;
@@ -130,10 +131,6 @@ use aiden_bots::memory::transcript::MemoryConversation;
 use aiden_bots::memory::{
     BotMemoryApplyOptions, BotMemoryApplyResult, BotMemoryError, BotMemoryOperation, BotMemoryTarget, BotMemoryView,
 };
-use aiden_bots::messages::approvals::{
-    BotApprovalAnswer, BotApprovalListener, BotApprovalOwner as CourierApprovalOwner, BotApprovalOwnerInput,
-    BotApprovalPrompt as CourierApprovalPrompt, BotApprovalUnsubscribe, BotApprovals as CourierBotApprovals,
-};
 use aiden_bots::messages::candidate::{MessageBotOfferBot, MessageBotOfferDeps};
 use aiden_bots::messages::courier::{BotMessageCourier, BotMessageCourierDeps};
 use aiden_bots::messages::courier::{BotMessageDeliveryInput, BotMessageStateListener};
@@ -141,7 +138,6 @@ use aiden_bots::messages::framing::{bot_message_input_text, bot_reply_input_text
 use aiden_bots::messages::ledger::{BotMessageLedger, BotMessageLedgerOptions, create_bot_message_ledger};
 use aiden_bots::messages::lifecycle::{BotMessageLifecycle, BotMessageLifecycleOptions};
 use aiden_bots::messages::roster::{BotRosterDeps, BotRosterSpendingError, project_bot_message_roster};
-use aiden_bots::messages::sessions::BotMessageInputMetadata;
 use aiden_bots::messages::shared::bot_messaging_enabled;
 use aiden_bots::messages::tool::MessageBotToolDeps;
 use aiden_bots::open_work::host_origin::bot_routine_task_id_of;
@@ -202,8 +198,6 @@ use aiden_limits::spending_core::SpendingOwner;
 use aiden_mcp::identity::McpAgentTool;
 use aiden_schedule::tz::system_timezone;
 use aiden_skills::WorkspacePermission;
-use aiden_skills::core::SkillSource;
-use aiden_skills::discovery::parse_skill_md;
 use aiden_skills::host::{HostSkills, SkillHostSources};
 use aiden_skills::registry::RegistryWorkspace;
 use aiden_tools::coding::{CodingToolsOptions, PinnedWorkspaceIdentity, build_pinned_coding_tools};
@@ -213,8 +207,7 @@ use tokio_util::sync::CancellationToken;
 use super::access_answers::BotAccessAnswers;
 use super::agent_tools;
 use super::agent_tools::{
-    append_to_call, json_candidate, message_bot_offer_candidate, open_work_candidate, share_image_candidate,
-    update_bot_candidate,
+    append_to_call, json_candidate, open_work_candidate, share_image_candidate, update_bot_candidate,
 };
 use super::authority::DesktopBotCatalog;
 use super::execution_issues::execution_issue_options;
@@ -227,6 +220,7 @@ use super::issues::desktop_issue_service;
 use super::learning::BotLearning;
 use super::routine_events::host_for_profile;
 use super::self_readout::self_readout_candidates;
+use super::skill_files;
 use super::skill_reviews::HomeSkillReviews;
 use crate::bot_computers::DesktopBotComputers;
 use crate::quit::LateSlot;
@@ -269,6 +263,8 @@ impl BotMemoryAccess for RuntimeMemoryAccess {
 pub struct DesktopBotToolContext {
     pub profile_dir: PathBuf,
     pub config_dir: PathBuf,
+    /// What the Bots told the person. The one log of this app, so that a deleted Bot's stays gone.
+    pub deliveries: BotDeliveryLog,
     pub pauses: Arc<BotPauseStore>,
     pub bot_store: Arc<BotStore>,
     pub capability_store: Arc<BotCapabilityStore>,
@@ -978,114 +974,6 @@ pub(super) fn configured_mcp_servers(stores: &PortableConfigStores) -> Vec<aiden
         .unwrap_or_default()
 }
 
-fn skill_roots(
-    profile_dir: &Path,
-    config_dir: &Path,
-    home: Option<&Path>,
-    bot_id: &str,
-    bot_home: Option<&Path>,
-) -> Vec<(PathBuf, SkillSource)> {
-    let mut roots: Vec<(PathBuf, SkillSource)> = Vec::new();
-    let mut push = |path: PathBuf, source: SkillSource| {
-        if !roots.iter().any(|(existing, _)| existing == &path) {
-            roots.push((path, source));
-        }
-    };
-    if let Some(home) = home {
-        push(home.join(".agents"), SkillSource::Global);
-        push(home.join(".claude"), SkillSource::Global);
-    }
-    push(config_dir.to_path_buf(), SkillSource::Global);
-    push(config_dir.join(".aiden"), SkillSource::Global);
-    if let Some(bot_home) = bot_home {
-        push(bot_home.join(".agents"), SkillSource::Workspace);
-        push(bot_home.join(".claude"), SkillSource::Workspace);
-        push(bot_home.join(".aiden"), SkillSource::Workspace);
-    }
-    // The legacy Bot profile skills folder stays visible too.
-    if let Ok(bot_dir) = aiden_bots::issues::store::bot_session_directory(profile_dir, bot_id) {
-        push(bot_dir.join("skills"), SkillSource::Workspace);
-    }
-    roots
-}
-
-fn scan_skill_files(root: &Path, depth: usize, out: &mut Vec<PathBuf>) {
-    if depth > 4 {
-        return;
-    }
-    let Ok(entries) = std::fs::read_dir(root) else { return };
-    for entry in entries.flatten() {
-        let path = entry.path();
-        let Ok(file_type) = entry.file_type() else { continue };
-        if file_type.is_file() {
-            if path.file_name().is_some_and(|name| name == "SKILL.md") {
-                out.push(path);
-            }
-        } else if file_type.is_dir() {
-            scan_skill_files(&path, depth + 1, out);
-        }
-    }
-}
-
-fn discover_skill_inputs(
-    roots: &[(PathBuf, SkillSource)],
-    source_filter: Option<&str>,
-) -> Vec<aiden_bots::skill_inventory::DiscoveredSkillInput> {
-    let mut skills = Vec::new();
-    for (root, source) in roots {
-        if source_filter.is_some_and(|wanted| wanted != source.as_str()) {
-            continue;
-        }
-        let mut files = Vec::new();
-        scan_skill_files(root, 0, &mut files);
-        for file in files {
-            let Ok(text) = std::fs::read_to_string(&file) else { continue };
-            let Some(parsed) = parse_skill_md(&text) else { continue };
-            let name = parsed
-                .frontmatter
-                .name
-                .clone()
-                .or_else(|| file.parent().and_then(Path::file_name).map(|name| name.to_string_lossy().into_owned()))
-                .unwrap_or_default();
-            if name.trim().is_empty() {
-                continue;
-            }
-            skills.push(aiden_bots::skill_inventory::DiscoveredSkillInput {
-                id: format!("discovered:{}", file.to_string_lossy()),
-                name,
-                description: parsed.frontmatter.description.clone().unwrap_or_default(),
-                instructions: parsed.body,
-                source: source.as_str().to_owned(),
-                path: file.to_string_lossy().into_owned(),
-                model_invocable: parsed.frontmatter.model_invocable,
-                user_invocable: parsed.frontmatter.user_invocable,
-            });
-        }
-    }
-    skills
-}
-
-fn skill_files_on_disk(
-    profile_dir: &Path,
-    config_dir: &Path,
-    home: Option<&Path>,
-    bots: &[aiden_bots::types::BotDefinition],
-    managed_workspace: &BotManagedWorkspaceCore,
-) -> Vec<PathBuf> {
-    let mut files = Vec::new();
-    let mut roots = skill_roots(profile_dir, config_dir, home, "", None);
-    for bot in bots {
-        let bot_home = managed_workspace.resolve(&bot.id).ok().map(|resolved| PathBuf::from(resolved.home_path));
-        roots.extend(skill_roots(profile_dir, config_dir, home, &bot.id, bot_home.as_deref()));
-    }
-    for (root, _) in roots {
-        scan_skill_files(&root, 0, &mut files);
-    }
-    files.sort();
-    files.dedup();
-    files
-}
-
 fn configured_skills_from_stores(stores: &PortableConfigStores) -> Vec<aiden_skills::core::ConfiguredSkill> {
     let Ok(document) = stores.portable.load() else { return Vec::new() };
     document
@@ -1142,8 +1030,6 @@ fn bot_skill_inventory_deps(
     let stores_discover = Arc::clone(&ctx.stores);
     let home = ctx.host_env.get().map(|env| env.home.clone());
     let bot_home = ctx.managed_workspace.resolve(bot_id).ok().map(|resolved| PathBuf::from(resolved.home_path));
-    let roots = skill_roots(&profile, &config_dir, home.as_deref(), bot_id, bot_home.as_deref());
-    let roots_discover = roots.clone();
     let profile_key = profile.clone();
     let profile_approve = profile.clone();
     let stores_enabled = stores.clone();
@@ -1170,15 +1056,7 @@ fn bot_skill_inventory_deps(
                 .map(|path| path.to_string_lossy().into_owned())
                 .ok_or_else(|| "This Bot has no managed home yet.".to_owned())
         })),
-        discover: Box::new(move |root| {
-            let root_path = root.map(Path::new);
-            let scanned = if let Some(root_path) = root_path {
-                vec![(root_path.to_path_buf(), SkillSource::Workspace)]
-            } else {
-                roots_discover.iter().filter(|(_, source)| *source == SkillSource::Global).cloned().collect()
-            };
-            Ok(discover_skill_inputs(&scanned, root_path.map(|_| "workspace")))
-        }),
+        discover: Box::new(move |root| Ok(skill_files::discover(home.as_deref(), &config_dir, root.map(Path::new)))),
         is_home_skill_approved: Some(Box::new({
             let approvals = BotSkillApprovals::new(Arc::new(move || profile_approve.clone()));
             let owner = bot_id.to_owned();
@@ -1188,7 +1066,42 @@ fn bot_skill_inventory_deps(
     }
 }
 
-fn bot_skills_facts(
+/// `resolveBotRuntimeCatalogSnapshot(authority)`: what the Bot's grants are checked against.
+pub(super) fn bot_tool_catalog(
+    ctx: &DesktopBotToolContext,
+    bot_id: &str,
+    authority: &BotRuntimeEffectiveAuthority,
+) -> Result<BotToolCatalog, String> {
+    // With what the Bot holds, as its admission reads it (bot-runtime-authority-main.ts:80): any other view
+    // has its own revision, and that would end the turn as "access changed".
+    let binding = ctx.capability_store.get_bot_binding(bot_id).map_err(|error| error.to_string())?;
+    let retained: Vec<_> = std::iter::once(&authority.provider)
+        .chain(&authority.vision_provider)
+        .map(|model| (model.source_provider_id.clone(), model.source_model_id.clone()))
+        .collect();
+    let binding = binding.as_ref().map(std::slice::from_ref);
+    let snapshot = ctx.catalog.runtime_snapshot(Some(bot_id), binding, &retained)?;
+    let mut connections = snapshot.resources.connections;
+    for synthesized in synthesized_connection_resources(authority) {
+        if !connections.iter().any(|connection| {
+            connection.source_id == synthesized.source_id
+                && connection.connection_fingerprint == synthesized.connection_fingerprint
+        }) {
+            connections.push(synthesized);
+        }
+    }
+    let mut skills = snapshot.resources.skills;
+    for synthesized in synthesized_skill_resources(authority) {
+        if !skills.iter().any(|skill| {
+            skill.source_id == synthesized.source_id && skill.content_fingerprint == synthesized.content_fingerprint
+        }) {
+            skills.push(synthesized);
+        }
+    }
+    Ok(BotToolCatalog { connections, skills })
+}
+
+pub(super) fn bot_skills_facts(
     ctx: &DesktopBotToolContext,
     reviews: &HomeSkillReviews,
     bot_id: &str,
@@ -1391,57 +1304,6 @@ fn preflight_action(action: PreflightIssueAction) -> BotIssueAction {
     }
 }
 
-/// The courier's view of the one approval registry Bot turns wait on.
-struct CourierApprovals(Arc<BotApprovals>);
-
-fn courier_owner(owner: &RuntimeApprovalOwner) -> CourierApprovalOwner {
-    let text = |input: &Value, key: &str| input.get(key).and_then(Value::as_str).map(str::to_owned);
-    CourierApprovalOwner {
-        run_id: owner.run_id.clone(),
-        inputs: owner
-            .inputs
-            .iter()
-            .map(|input| BotApprovalOwnerInput {
-                submission_id: text(input, "submissionId").unwrap_or_default(),
-                request_id: text(input, "requestId"),
-                bot_message: input
-                    .get("botMessage")
-                    .and_then(|message| serde_json::from_value::<BotMessageInputMetadata>(message.clone()).ok()),
-            })
-            .collect(),
-    }
-}
-
-impl CourierBotApprovals for CourierApprovals {
-    fn pending(&self, bot_id: Option<&str>) -> Vec<CourierApprovalPrompt> {
-        self.0
-            .pending(bot_id)
-            .into_iter()
-            .map(|prompt| CourierApprovalPrompt {
-                owner: prompt.owner.as_ref().map(courier_owner),
-                bot_id: prompt.bot_id,
-                wait_id: prompt.wait_id,
-                tool_call_id: prompt.tool_call_id,
-                tool_name: prompt.tool_name,
-                summary: prompt.summary,
-                authorization_fingerprint: prompt.authorization_fingerprint,
-                decision_source: prompt.decision_source.map(|source| source.as_str().to_owned()),
-            })
-            .collect()
-    }
-
-    fn decide(&self, wait_id: &str, answer: BotApprovalAnswer, scope: Option<&str>, source: &str) -> bool {
-        // An unknown source must not be recorded as the person's answer.
-        let Some(source) = BotApprovalSource::parse(source) else { return false };
-        self.0.decide(wait_id, answer.as_str(), scope, Some(source))
-    }
-
-    fn on_change(&self, listener: BotApprovalListener) -> BotApprovalUnsubscribe {
-        let stop = self.0.on_change(move |bot_id| listener(bot_id));
-        Box::new(move || stop.call())
-    }
-}
-
 /// Live background Bot services owned by [`super::runtime::DesktopBotRuntime`].
 pub struct DesktopBotServices {
     pub access_requests: Arc<BotAccessRequests>,
@@ -1487,6 +1349,7 @@ pub struct DesktopBotServices {
     clock: Arc<dyn Clock>,
     mcp_manager: Mutex<Arc<McpManager>>,
     mcp_metadata: Arc<Mutex<HashMap<String, Vec<McpAgentTool>>>>,
+    pub(super) connectors: super::connectors::BotRunConnectors,
     banner_hub: Arc<BannerHub>,
     window_focused: Arc<AtomicBool>,
     attention_hub: Arc<AttentionHub>,
@@ -1889,14 +1752,8 @@ impl DesktopBotServices {
         let mcp_manager = Mutex::new(default_mcp_manager(ctx));
         let mcp_metadata: Arc<Mutex<HashMap<String, Vec<McpAgentTool>>>> = Arc::default();
         let connection_dismissals = Arc::clone(&ctx.connection_dismissals);
-        let profile_for_delivery = ctx.profile_dir.clone();
-        let clock_for_delivery_log = Arc::clone(&ctx.clock);
         let clock_for_delivery = Arc::clone(&ctx.clock);
         let bots_for_delivery_name = Arc::clone(&ctx.bot_store);
-        let delivery_log = BotDeliveryLog::new(
-            Arc::new(move || profile_for_delivery.clone()),
-            Arc::new(move || clock_for_delivery_log.now_ms()),
-        );
         let mac_banners = Arc::clone(&banner_hub);
         let mac_focused = Arc::clone(&window_focused);
         let mac_navigation = Arc::clone(&navigation);
@@ -1904,10 +1761,10 @@ impl DesktopBotServices {
         let push_sink = crate::remote_api::push::BotPushSink::default();
         let delivery_push = push_sink.clone();
         let delivery_funnel = Arc::new(BotDeliveryFunnel::new(BotDeliveryFunnelDeps {
-            log: delivery_log.clone(),
+            log: ctx.deliveries.clone(),
             gate: Arc::new(StoredBotDeliveryGate {
                 bots: Arc::clone(&ctx.bot_store),
-                log: delivery_log,
+                log: ctx.deliveries.clone(),
                 time_zone: system_timezone,
             }),
             mac: Arc::new(move |input: &BotDeliveryInput| {
@@ -2235,7 +2092,7 @@ impl DesktopBotServices {
                         exists.get(bot_id).map(|b| b.is_some()).map_err(|e| e.to_string())
                     })),
                     enabled: Arc::new(move || switch.bots_may_message()),
-                    approvals: Arc::new(CourierApprovals(Arc::clone(&ctx.approvals))),
+                    approvals: Arc::new(BotCourierApprovals::new((*ctx.approvals).clone())),
                     on_state_change: Arc::new(move |listener| changes.subscribe(listener)),
                     deliver: Some(Arc::new(move |input: BotMessageDeliveryInput| {
                         funnel
@@ -2419,27 +2276,18 @@ impl DesktopBotServices {
             }),
             approvals: skill_approvals.clone(),
             existing_sources: Arc::new(move |bot_id| {
-                let mut existing = HashMap::new();
-                for configured in configured_skills_from_stores(&existing_ctx.stores) {
-                    existing.insert(configured.name, "configured".to_owned());
-                }
                 let home = existing_ctx.host_env.get().map(|env| env.home.clone());
                 let bot_home = existing_ctx
                     .managed_workspace
                     .resolve(bot_id)
-                    .ok()
-                    .map(|resolved| PathBuf::from(resolved.home_path));
-                let roots = skill_roots(
-                    &existing_ctx.profile_dir,
-                    &existing_ctx.config_dir,
+                    .map(|resolved| PathBuf::from(resolved.home_path))
+                    .map_err(|error| error.to_string())?;
+                Ok(skill_files::name_sources(
                     home.as_deref(),
-                    bot_id,
-                    bot_home.as_deref(),
-                );
-                for skill in discover_skill_inputs(&roots, None) {
-                    existing.entry(skill.name).or_insert(skill.source);
-                }
-                Ok(existing)
+                    &existing_ctx.config_dir,
+                    &bot_home,
+                    configured_skills_from_stores(&existing_ctx.stores).into_iter().map(|skill| skill.name),
+                ))
             }),
             append_entry: {
                 let sessions = ctx.sessions.clone();
@@ -2630,8 +2478,9 @@ impl DesktopBotServices {
         let watched_skill_files = {
             let bots = ctx.bot_store.list().unwrap_or_default();
             let home = ctx.host_env.get().map(|env| env.home.clone());
-            let files =
-                skill_files_on_disk(&ctx.profile_dir, &ctx.config_dir, home.as_deref(), &bots, &ctx.managed_workspace);
+            let homes = bots.iter().filter_map(|bot| ctx.managed_workspace.resolve(&bot.id).ok());
+            let homes: Vec<PathBuf> = homes.map(|resolved| PathBuf::from(resolved.home_path)).collect();
+            let files = skill_files::on_disk(home.as_deref(), &ctx.config_dir, &homes);
             if !files.is_empty() {
                 ctx.catalog.watch_skill_files(&files);
             }
@@ -2684,6 +2533,7 @@ impl DesktopBotServices {
             clock: Arc::clone(&ctx.clock),
             mcp_manager,
             mcp_metadata,
+            connectors: super::connectors::BotRunConnectors::default(),
             banner_hub,
             window_focused,
             attention_hub,
@@ -2830,6 +2680,7 @@ impl DesktopBotServices {
     /// The Bot's run is over: the watchdog stops watching it. Returns whether there was one.
     pub fn run_ended(&self, bot_id: &str) -> bool {
         let ended = locked(&self.active_runs).remove(bot_id);
+        self.connectors.run_ended(bot_id);
         self.run_watchdog.note_run_ended();
         ended.is_some()
     }
@@ -3894,11 +3745,13 @@ impl BotToolAssemblySources for DesktopBotToolSources {
 
         // 0. Real MCP/Composio connector tools: discovered from the configured servers the Bot's
         // authority grants and classified through the Bot rules facts.
-        if !authority.connections.is_empty() {
-            let manager = self.services.mcp_manager();
-            let scope: Vec<String> =
-                authority.connections.iter().map(|connection| connection.source_id.clone()).collect();
-            let built = manager.turn_tools_admitting(Some(&scope), None, false, false);
+        let manager = self.services.mcp_manager();
+        let scope: Vec<String> = authority.connections.iter().map(|connection| connection.source_id.clone()).collect();
+        let built = self.services.connectors.tools(&manager, bot_id, &scope).await?;
+        if authority.access_mode == "full" {
+            self.services.connectors.tell_left_out(&manager, &self.ctx, bot_id, &scope).await;
+        }
+        if !scope.is_empty() {
             locked(&self.services.mcp_metadata).insert(bot_id.to_owned(), built.metadata.clone());
             let live: BTreeMap<String, aiden_bots::mcp_inventory::BotMcpRemoteTool> = built
                 .metadata
@@ -4600,17 +4453,14 @@ pub(super) mod tests {
     #[test]
     fn skill_inventory_discovers_real_skills_on_disk() {
         let temp = TempDir::new().unwrap();
-        let profile = temp.path().join("profile");
         let config = temp.path().join("config");
         let home = temp.path().join("home");
-        std::fs::create_dir_all(&profile).unwrap();
         let global_file = write_skill(&config.join("skills"), "weekly-review", "Plan the week", "Read notes.");
         let bot_home = temp.path().join("bot-home");
         let bot_file =
             write_skill(&bot_home.join(".aiden").join("skills"), "inbox-triage", "Triage mail", "Sort by sender.");
 
-        let roots = skill_roots(&profile, &config, Some(&home), "bot-1", Some(&bot_home));
-        let discovered = discover_skill_inputs(&roots, None);
+        let discovered = skill_files::discover(Some(&home), &config, Some(&bot_home));
         let names: Vec<&str> = discovered.iter().map(|skill| skill.name.as_str()).collect();
         assert!(names.contains(&"weekly-review"), "{names:?}");
         assert!(names.contains(&"inbox-triage"), "{names:?}");
@@ -4620,23 +4470,9 @@ pub(super) mod tests {
         let workspace = discovered.iter().find(|skill| skill.name == "inbox-triage").unwrap();
         assert_eq!(workspace.source, "workspace");
 
-        let files = skill_files_on_disk(&profile, &config, Some(&home), &[], &empty_managed_workspace(temp.path()));
-        assert!(files.contains(&global_file));
-        assert!(files.iter().all(|file| file != &bot_file || file.exists()));
-    }
-
-    fn empty_managed_workspace(root: &Path) -> BotManagedWorkspaceCore {
-        aiden_bots::managed_workspace::create_bot_managed_workspace_service(
-            aiden_bots::managed_workspace::FileBotManagedWorkspaceStorageOptions {
-                root: Box::new({
-                    let root = root.to_path_buf();
-                    move || root.clone()
-                }),
-                sync_directory: None,
-            },
-            None,
-            None,
-        )
+        assert_eq!(skill_files::on_disk(Some(&home), &config, &[]), [global_file.canonicalize().unwrap()]);
+        let files = skill_files::on_disk(Some(&home), &config, &[bot_home]);
+        assert!(files.contains(&bot_file.canonicalize().unwrap()), "{files:?}");
     }
 
     fn test_stores(root: &Path) -> Arc<PortableConfigStores> {
@@ -4895,6 +4731,7 @@ pub(super) mod tests {
         DesktopBotToolContext {
             profile_dir: runtime.profile_dir.clone(),
             config_dir: runtime.config_dir.clone(),
+            deliveries: runtime.tool_ctx.deliveries.clone(),
             pauses: Arc::clone(&runtime.pause_store),
             bot_store: Arc::clone(&runtime.bot_store),
             capability_store: Arc::clone(&runtime.capability_store),
@@ -5475,15 +5312,16 @@ pub(super) mod tests {
         assert!(!file.exists(), "undo removed the added skill file");
     }
 
+    /// A Bot may use every skill the inventory names: a grant and the skill registry agree on each.
     #[test]
-    fn skill_watcher_receives_real_disk_skills_and_the_inventory_resolves_them() {
+    fn skill_watcher_receives_real_disk_skills_and_a_bot_may_use_them_with_the_configured_ones() {
         let mut captured_file: Option<PathBuf> = None;
-        let (_tmp, app, bot) = test_app_with_bot_setup(|paths| {
+        let (_tmp, mut app, bot) = test_app_with_bot_setup(|paths| {
             let file = paths.config_dir.join("skills").join("weekly-review").join("SKILL.md");
             std::fs::create_dir_all(file.parent().unwrap()).unwrap();
             std::fs::write(&file, "---\nname: weekly-review\ndescription: \"Plan the week\"\n---\n\nRead the notes.\n")
                 .unwrap();
-            captured_file = Some(file);
+            captured_file = file.canonicalize().ok();
         });
         let runtime = app.services.bots.runtime.clone();
         let watched = runtime.services.watched_skill_files();
@@ -5491,17 +5329,28 @@ pub(super) mod tests {
             watched.iter().any(|file| Some(file) == captured_file.as_ref()),
             "the skill file is watched: {watched:?}"
         );
+        let configured = aiden_json::json!({
+            "id": "release-notes", "name": "Release notes", "description": "Write them.",
+            "instructions": "Newest first.", "enabled": true,
+        });
+        crate::turns::skills::save_skill(&mut app, &configured).expect("the skill is saved");
         let chat_id = canonical_chat_id(&runtime.app_service, &bot.id).unwrap();
         let admitted = runtime.authority.admit(DESKTOP_AUDIENCE_ID, &bot.id, &chat_id).unwrap();
         let authority = admitted.authority.clone();
         admitted.release();
         let ctx = test_tool_context(&app, &runtime);
         let facts = bot_skills_facts(&ctx, &runtime.services.skill_reviews, &bot.id, &authority).expect("skills facts");
-        assert!(
-            facts.resolved.iter().any(|skill| skill.skill.label == "weekly-review"),
-            "the global skill resolves into the Bot inventory: {:?}",
-            facts.resolved.iter().map(|skill| &skill.skill.label).collect::<Vec<_>>()
+        let mut labels: Vec<&str> = facts.resolved.iter().map(|skill| skill.skill.label.as_str()).collect();
+        labels.sort_unstable();
+        assert_eq!(labels, ["Release notes", "weekly-review"]);
+        let catalog = bot_tool_catalog(&ctx, &bot.id, &authority).expect("the Bot's catalog");
+        let names = aiden_bots::tool_authority::exact_bot_skill_tool_names(
+            &authority,
+            &catalog.skills,
+            &facts.resolved,
+            &facts.snapshot,
         );
+        assert_eq!(names.expect("the grants name the registry's skills").len(), 2);
     }
 
     #[tokio::test]

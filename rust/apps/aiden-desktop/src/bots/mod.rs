@@ -16,10 +16,11 @@ pub(crate) mod computers;
 pub mod connect_cards;
 mod connector_sources;
 mod connector_transport;
+mod connectors;
 mod execution_issues;
 pub mod execution_port;
 pub mod file_access;
-pub mod files;
+pub(crate) mod find;
 pub mod handlers;
 mod health;
 pub(crate) mod hooks;
@@ -34,6 +35,7 @@ mod peer_tool_host;
 pub mod peers;
 pub mod pending_changes;
 mod person_answers;
+pub mod phone_skills;
 pub mod remote;
 pub mod remote_lists;
 mod reply_admission;
@@ -41,7 +43,9 @@ pub mod routine_events;
 pub mod runtime;
 mod self_readout;
 pub(crate) mod settings_links;
+pub mod side_panel;
 pub mod sidebar;
+mod skill_files;
 mod skill_reviews;
 mod spending;
 mod spending_gate;
@@ -53,11 +57,13 @@ pub mod ui;
 
 use std::future::Future;
 use std::path::Path;
+use std::sync::atomic::AtomicU64;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use aiden_bot_handlers::bot_lazy_groups::{BotPlatformCapabilities, BotStartupOutcome};
 use aiden_bot_runtime::bot_resume_operations::BotResumeOperationOptions;
 use aiden_bot_runtime::bot_session_service::{BotInputAttachment, BotSendInput, BotWithdrawResult};
+use aiden_bot_runtime::bot_starter::creation_keys::{BotCreationKeyStore, preset_bots};
 use aiden_bot_runtime::bot_starter::{BotStartOptions, BotStarter};
 use aiden_bot_runtime::live_projection::stop_with_intents;
 use aiden_bots::application_service::AppBotAccessUpdate;
@@ -76,7 +82,6 @@ use self::bubbles::DesktopBotBubbles;
 use self::handlers::{DesktopBotHandlers, desktop_bot_platform_capabilities};
 use self::live::{BotLiveFeed, BotUiOutcome};
 use self::runtime::{DESKTOP_AUDIENCE_ID, DesktopBotRuntime};
-use self::starter::BotCreationKeyStore;
 use crate::app::UiSender;
 use crate::bot_computers::DesktopBotComputers;
 use crate::turns::generation::{PiRuntime, ProviderBook};
@@ -100,6 +105,8 @@ pub struct DesktopBots {
     tokio_handle: Mutex<Option<tokio::runtime::Handle>>,
     /// Bots that started or stopped needing the person.
     attention: Arc<Mutex<Vec<String>>>,
+    /// How many reads and changes the panel asked for (`panel::next_read`).
+    panel_reads: AtomicU64,
     /// Why Bots could not start. Until they do, every list of them is this error (`list`).
     startup_error: Mutex<Option<String>>,
     ui: UiSender,
@@ -172,6 +179,7 @@ impl DesktopBots {
             locked(&needing).push(payload.bot_id);
             attention_ui.wake();
         }));
+        runtime.panel_changes.show_in(ui.clone());
         let handlers = DesktopBotHandlers::new(platform, &runtime, &bubbles, ui.clone());
 
         let live = BotLiveFeed::new(runtime.live_projection.clone(), ui.clone());
@@ -187,6 +195,7 @@ impl DesktopBots {
             starter,
             tokio_handle: Mutex::new(None),
             attention,
+            panel_reads: AtomicU64::new(0),
             startup_error: Mutex::default(),
             ui,
         })
@@ -210,14 +219,12 @@ impl DesktopBots {
                 bots.initialize();
             }
             access_answers::repair_approval_history(&runtime.tool_ctx).await;
-            // Finish deletes a quit cut short, and find the turns it interrupted.
-            let recovered = match started {
-                Ok(()) => runtime.sessions.initialize().await.map(|_| ()),
-                Err(error) => Err(error),
-            };
-            if let Err(error) = recovered {
+            if let Err(error) = started {
                 eprintln!("[bots] Bots could not finish starting: {error}");
             }
+            let opened = runtime.open_sessions();
+            drop((handlers, runtime, bots));
+            opened.await;
             ui.wake();
         });
     }
@@ -369,7 +376,7 @@ impl DesktopBots {
         if !self.capabilities.bots {
             return Default::default();
         }
-        starter::preset_bots(&self.creation_keys, &self.runtime.bot_store)
+        preset_bots(&self.creation_keys, &self.runtime.bot_store)
     }
 
     /// What this computer answered to the full access notice.

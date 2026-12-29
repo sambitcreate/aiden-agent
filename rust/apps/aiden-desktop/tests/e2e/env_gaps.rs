@@ -313,7 +313,8 @@ fn branch_menu_disables_a_branch_checked_out_in_another_worktree() {
     app.finish_lm_studio_onboarding();
     open_environment_branch_menu(&mut app);
     let key = app.role("option", "feature/wt").expect("the feature/wt row").info.key.clone().expect("keyed row");
-    assert_eq!(texts_under(&app, &key), ["feature/wt", "Checked out in wt-feature"]);
+    // The other checkouts are a query of their own (`worktrees`, git-branch-picker.tsx).
+    app.wait_until("the other checkout", |a| texts_under(a, &key) == ["feature/wt", "Checked out in wt-feature"]);
     assert!(app.is_disabled("option", "feature/wt"), "a branch checked out elsewhere can't be switched to");
     assert!(!app.is_disabled("option", "main"));
 }

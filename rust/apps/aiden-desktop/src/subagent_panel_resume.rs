@@ -18,7 +18,7 @@ use async_trait::async_trait;
 use tokio::sync::oneshot;
 
 use crate::app::{App, AppEvent, UiEvent, UiSender};
-use crate::subagents_ui::SubagentsEvent;
+use crate::subagents_ui::{DesktopSubagentRuntime, SubagentsEvent};
 
 pub use startup::resume_interrupted_workflows;
 
@@ -65,35 +65,39 @@ pub fn resume_workflow_from_panel(app: &mut App, workflow_id: &str) {
     let Some((chat_id, workspace_id)) = app.subagents_ui.owner.clone() else { return };
     let Some(bg) = app.services.background.as_ref() else { return };
     let runtime = Arc::clone(&app.services.subagents);
-    let handoffs = handoffs(app);
     let ui = app.services.ui.clone();
     let workflow_id = workflow_id.to_owned();
     bg.runtime.spawn(async move {
-        let prepared = crate::subagents_ui::prepare_panel_resume(&runtime, &chat_id, &workspace_id, &workflow_id);
-        let prepared = match prepared.await {
-            Ok(prepared) => prepared,
-            Err(error) => {
-                eprintln!("subagents: Workflow \"{workflow_id}\" could not resume: {error}");
-                return;
-            }
-        };
-        if prepared.status == "needs_attention" {
-            startup::needs_attention(&ui, &prepared);
-            prepared.release_claim().await;
-            return;
-        }
-        let result = handoffs.hand_off(prepared.clone(), WorkflowResumeMode::ExplicitResume).await;
-        prepared.release_claim().await;
-        if let Err(error) = result {
-            eprintln!("subagents: {error}");
+        let resumed = resume_workflow(&runtime, &ui, (&chat_id, &workspace_id), &workflow_id).await;
+        if let Err(error) = resumed {
+            eprintln!("subagents: Workflow \"{workflow_id}\" could not resume: {error}");
         }
     });
 }
 
+/// `subagents:manage { action: "resume_workflow" }`, from the panel or a paired phone: prepares
+/// the resume and hands it to a chat turn. Returns once that turn holds the workflow.
+pub(crate) async fn resume_workflow(
+    runtime: &Arc<DesktopSubagentRuntime>,
+    ui: &UiSender,
+    (chat_id, workspace_id): (&str, &str),
+    workflow_id: &str,
+) -> Result<(), String> {
+    let prepared = crate::subagents_ui::prepare_panel_resume(runtime, chat_id, workspace_id, workflow_id).await?;
+    if prepared.status == "needs_attention" {
+        startup::needs_attention(ui, &prepared);
+        prepared.release_claim().await;
+        return Ok(());
+    }
+    let result = handoffs(runtime, ui).hand_off(prepared.clone(), WorkflowResumeMode::ExplicitResume).await;
+    prepared.release_claim().await;
+    result.map(drop).map_err(|error| error.to_string())
+}
+
 /// The process's one `workflowResumeHandoffs`, over this app's turn starter.
-fn handoffs(app: &App) -> Arc<WorkflowResumeHandoffs> {
-    let ui = app.services.ui.clone();
-    app.services.subagents.workflow_resume_handoffs(move |store| {
+fn handoffs(runtime: &Arc<DesktopSubagentRuntime>, ui: &UiSender) -> Arc<WorkflowResumeHandoffs> {
+    let ui = ui.clone();
+    runtime.workflow_resume_handoffs(move |store| {
         let start_ui = ui.clone();
         let settled_ui = ui.clone();
         let deliver = create_workflow_resume_turn_delivery(

@@ -54,7 +54,7 @@ use crate::serve_hosts::{
 };
 use crate::serve_lifetime::{SERVE_LOG, atomic_json, bots_args_for_daemon, read_json, remote_daemon_command};
 use crate::serve_parity::credentials::CliProviderCredentials;
-use crate::serve_parity::mcp_and_oauth::{mcp_command_with_warnings, migrate_aiden_mcp_config_once};
+use crate::serve_parity::mcp_and_oauth::{finish_renewals, mcp_command_with_warnings, migrate_aiden_mcp_config_once};
 use crate::serve_parity::providers_and_config::worktrees::cli_git_service;
 use crate::serve_parity::providers_and_config::{
     CliAppControls, catalog_command, import_providers, migrate_cli_azure_config, read_aiden_help, worktree_command,
@@ -1149,6 +1149,7 @@ fn run_legacy(argv: &[String], env: &EnvSnapshot) -> ExitCode {
             _ => serve_legacy(&args, &paths, env).await,
         }
     });
+    finish_renewals();
     match result {
         Ok(()) => ExitCode::SUCCESS,
         Err(message) => {
@@ -1226,6 +1227,7 @@ pub fn main() -> ExitCode {
         }
     };
     let _ignored = std::io::stderr().flush();
+    finish_renewals();
     if first == Some("run") {
         // Its result is out, and everything it started was stopped. Dropping the runtime would still wait
         // for blocking work the run gave up on, such as a connector that never answered.

@@ -102,9 +102,11 @@ fn the_screen_shows_and_only_a_person_who_took_over_reaches_it() {
     let (computers, screens) = with_computer(&mut app, &[BOT_ID]);
     let service = Arc::clone(&app.state().services.bot_computers);
     open_chat(&mut app);
-    app.click_button("Planner settings");
-    app.wait_until("the Computer tab", |a| a.role("tab", "Computer").is_some());
-    app.click_role("tab", "Computer");
+    // As a launch restores it: only a person who picks the view from another one starts it.
+    app.h.update(|s, _| {
+        s.bots_ui.panel_open = true;
+        s.bots_ui.panel_tab = "computer".to_owned();
+    });
     app.wait_until("Start", |a| a.button("Start").is_some());
     assert_eq!(screens.opened(), 0, "looking at a computer that is off watches nothing");
     app.click_button("Start");
@@ -165,9 +167,9 @@ fn the_screen_floats_over_the_chat_stops_while_hidden_and_reconnects() {
     let service = Arc::clone(&app.state().services.bot_computers);
     start(&app, BOT_ID);
     open_chat(&mut app);
-    app.click_button("Planner settings");
-    app.wait_until("the Computer tab", |a| a.role("tab", "Computer").is_some());
-    app.click_role("tab", "Computer");
+    app.click_button("Show panel");
+    app.wait_until("the computer's card", |a| a.h.by_key("bot-computer-card").is_some());
+    app.click_key("bot-computer-card");
     app.wait_until("the picture", |a| a.h.by_key(FRAME).is_some());
 
     app.click_button("Float over chat");
@@ -221,11 +223,11 @@ fn finish_on_your_mac_from_a_phone_brings_the_computer_forward_once() {
     assert_eq!(app.state().bots_ui.panel_tab, "computer");
     assert_eq!(app.h.focused().as_deref(), Some("bcp-composer"), "the keyboard stays in the chat");
 
-    app.click_role("tab", "Settings");
-    app.wait_until("Settings", |a| a.state().bots_ui.panel_tab == "settings");
+    app.click_key("bot-panel-back");
+    app.wait_until("Activity", |a| a.role("tabpanel", "Activity").is_some());
     app.pump();
     app.pump();
-    assert_eq!(app.state().bots_ui.panel_tab, "settings", "one card shows the computer once");
+    assert_eq!(app.state().bots_ui.panel_tab, "activity", "one card shows the computer once");
     app.state().services.bot_computers.shutdown();
 }
 

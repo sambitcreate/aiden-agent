@@ -48,7 +48,8 @@ deviations are in section 8.9 (earlier: 8.4–8.8).
     cases).
 - v0.5 (wave H, 2026-12-15 to 2026-12-16):
   - **Webhooks:** scheduled-task inbound webhooks and trigger-book persistence/routing
-    (`aiden-schedule`, `apps/aiden-desktop/src/scheduled_handlers.rs`, `scheduled_webhooks` e2e).
+    (`aiden-schedule`, `apps/aiden-desktop/src/scheduled_handlers.rs`, `scheduled_webhooks` e2e). The
+    links are answered by Aiden On The Go's listener; the desktop has no listener of its own for them.
   - **Speech and Read Aloud:** `aiden-tts` (TTS service, audio store, voice provider resolution,
     Read Aloud chat footer and Settings voice preview), `aiden-voice::local_speech::live`
     (`LivePreviewSession`/`LivePreviewManager`, speech detection, streaming driver callbacks),
@@ -160,7 +161,7 @@ deviations are in section 8.9 (earlier: 8.4–8.8).
     triage writes to `chat-triage.json`, Snooze submenu, Undo toast, `⇧⌘[`/`⇧⌘]` stepping,
     `⌘1`–`⌘9`, Dock badge count from `chat-read-markers.json` and live attention
     (`HostRunRegistry` + `pending_attention`); the badge is written only by a packaged build.
-  - **`⌘K` command palette and `⌘/` shortcuts dialog** (v0.2 command surface, recent commands,
+  - **`⌘K` command palette and `⌘/` shortcuts dialog** (every command of the catalog, a Bots page, recent commands,
     match highlights, result-count live region), slash palette ranking, and the keybinding
     editor's recording state.
   - **Quick Chat** in its own Rune window (`quick_chat/window.rs`) on the global shortcut, sharing
@@ -1224,8 +1225,9 @@ Known differences from Electron and remaining caveats from Reviews 4–10 (`.orc
   (`Review-Batch-4`, `Review-Batch-5`, `Review-Batch-7`, `Review-Batch-8`)
 - **Bot pages against Electron:**
   - The Bots list sits beside the main sidebar; Electron replaces the sidebar and opens the latest Bot.
-  - The Bot panel uses Electron's width limits and floats over the chat in a narrow window, but it can't be
-    resized and its width isn't saved.
+  - The Bot panel has Electron's Activity, Library and Settings, and remembers its view, width and whether it
+    is open. Memory, Open work, What I've learned and Approved Bot pairs open inside it under a Back button,
+    where Electron has pages or a dialog for some of them.
   - The bubble's shrink animation has no caller.
   - A paired computer's Bot chat has no avatar or photo, Markdown bubbles, find bar, attach control, tool
     activity setting or "Update Aiden" photo notice. Its attachments use a store of their own.

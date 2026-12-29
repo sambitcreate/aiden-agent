@@ -70,31 +70,7 @@ impl DesktopBotToolSources {
             authority,
             file_locations,
             has_computer,
-            catalog: Arc::new(move || {
-                let snapshot = catalog_ctx
-                    .catalog
-                    .runtime_snapshot(Some(&catalog_bot), None, &[])
-                    .map_err(|error| error.to_string())?;
-                let mut connections = snapshot.resources.connections;
-                for synthesized in synthesized_connection_resources(&catalog_authority) {
-                    if !connections.iter().any(|connection| {
-                        connection.source_id == synthesized.source_id
-                            && connection.connection_fingerprint == synthesized.connection_fingerprint
-                    }) {
-                        connections.push(synthesized);
-                    }
-                }
-                let mut skills = snapshot.resources.skills;
-                for synthesized in synthesized_skill_resources(&catalog_authority) {
-                    if !skills.iter().any(|skill| {
-                        skill.source_id == synthesized.source_id
-                            && skill.content_fingerprint == synthesized.content_fingerprint
-                    }) {
-                        skills.push(synthesized);
-                    }
-                }
-                Ok(BotToolCatalog { connections, skills })
-            }),
+            catalog: Arc::new(move || bot_tool_catalog(&catalog_ctx, &catalog_bot, &catalog_authority)),
             mcp_tools: Arc::new(move || {
                 Ok(locked(&services_mcp.mcp_metadata).get(&mcp_bot).cloned().unwrap_or_default())
             }),

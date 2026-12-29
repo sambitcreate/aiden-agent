@@ -12,13 +12,20 @@ mod serve_parity {
     pub mod bot {
         pub mod access;
         pub mod access_files;
+        pub mod connections;
         pub mod cut_short;
         pub mod erase;
+        pub mod held_elsewhere;
         pub mod hooks;
         pub mod limits;
+        pub mod messages;
         pub mod old_chats;
         pub mod outside_words;
-        pub mod phone_errors;
+        pub mod phone {
+            pub mod errors;
+            pub mod refusals;
+            pub mod sessions;
+        }
         pub mod phones;
         pub mod planning;
         pub mod queue;

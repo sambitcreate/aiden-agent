@@ -58,6 +58,15 @@ Every other cancellation (Quick Chat, detached Stop, run controls, Bot pause, go
 
 In the Rust app, `CancelOrigin::UserStopTakeBack` is the opt-in and is recorded as an ordinary `user_stop`. Only the Stop that ended the run can opt in, and only for a renderer owner (`aiden-chat-orchestration/src/service/stop.rs`). `EmptyCancelledReply::is_skipped` (`aiden-generation-core::settlement`) is the predicate, `GenerationEnd.empty_output` is `emptyOutput`, and `RendererChatMutations::take_back_user_message` rolls the prompt back. The service answers a start before it reads the Stop behind it, so a failed start is never the Stop's doing: it saves its failed terminal message and shows its error. A run that offers its prompt back does not re-journal that prompt when its visible turn rolls back, because the window removes it from the chat only afterwards. If the window keeps it, the next prompt's sync journals it.
 
+## Stop and the person's own turns in the Rust app
+
+Every surface stops and starts a run through `GenerationService`, so what a Stop or a message of the person means for the chat's background work is decided there and not in a view (`aiden-chat-orchestration/src/service/person_turns.rs`, `PersonTurnHook`; the desktop's side is `apps/aiden-desktop/src/turns/person_turns.rs`).
+
+- **Stop**, from the window or a phone: the chat's background helpers no longer wake it, and the chats it started stop, except those the person took over.
+- **A turn or a steer the person wrote**, from the window or a phone: both may wake the chat again, a started chat becomes the person's, and a snooze ends. A scheduled run, a goal's round, a lead chat's message and an unattended follow-up are not the person.
+- The run's cancel signal also ends the person's hooks (`aiden-hooks` `HookSignal`) and the wait for a turn's MCP servers. Discovery runs beside the service's command loop, so a slow server holds up no other chat's Stop or approval. The same holds for a scheduled run in `aiden serve`.
+- The state of a helper batch belongs to the run (`turns/helper_batches.rs`, keyed by stream id), never to the chat: a stopped reply's batch cannot hold or change the next one's. A stopped reply frees its chat at once while its helpers still stop; a quit waits for them (`GenerationService::has_unsettled_runs`), because a helper saves its last words and its end as it stops.
+
 ## Stale events
 
 - A late path from an old run cannot delete a replacement in the same map slot, whether or not the old entry had settled.

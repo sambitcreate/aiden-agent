@@ -43,6 +43,7 @@ use aiden_bot_runtime::bot_session_service::{
     BotSendInput, BotSessionFailure, BotSessionService, BotSessionState as RuntimeBotSessionState, BotWithdrawResult,
 };
 use aiden_bot_runtime::contracts::{BotPendingAccessRequest, BotPendingHandoff};
+use aiden_bot_runtime::live_projection::{connectors_left_out_text, left_out_connectors};
 use aiden_bots::open_work::provenance::{entry_continues_turn, words_to_retry};
 use aiden_bots::plans::model::{BotPlanStatus, BotPlanView, PlanFileAccess};
 use aiden_bots::types::BotDefinition;
@@ -89,6 +90,7 @@ use replay::{LegacyFrame, SessionReplay};
 use turns::{TurnState, continue_turn, input_answered};
 
 mod replay;
+mod routines;
 mod turns;
 use crate::sse::SseCursor;
 pub use replay::{BOT_SESSION_REPLAY_MAX_BYTES, BOT_SESSION_REPLAY_MAX_FRAMES};
@@ -2213,7 +2215,10 @@ pub fn project_bot_transcript(entries: &[SjValue]) -> Vec<SjValue> {
                             }
                         }
                     }
-                    _ => {}
+                    _ => mapped.extend(left_out_connectors(kind, Some(data)).map(|left_out| {
+                        let text = connectors_left_out_text(&left_out);
+                        (serde_json::json!({ "id": id, "type": "connectors_left_out", "text": text }), current_turn)
+                    })),
                 }
             }
             continue;
@@ -2856,10 +2861,10 @@ fn project_single_session_entry(entry: &SjValue, submissions: &HashMap<String, S
                 obj.insert("retryText", retry.into());
             }
         }
-        "question_answer" => {
+        "question_answer" | "connectors_left_out" => {
             obj.insert("type", "message".into());
             obj.insert("id", wire_id.into());
-            obj.insert("role", "user".into());
+            obj.insert("role", if ty == "question_answer" { "user" } else { "assistant" }.into());
             obj.insert("text", bounded_text(sv_str(entry, "text").unwrap_or("")).into());
             with_created(&mut obj, created_at.as_ref());
         }
@@ -2980,10 +2985,14 @@ pub fn project_bot_session_entries_detailed(
     let mut output: Vec<Value> = Vec::new();
     let mut cards: HashMap<String, usize> = HashMap::new();
     let mut shared_images: HashMap<String, SjValue> = HashMap::new();
+    let mut left_out: Vec<usize> = Vec::new();
     for entry in &transcript {
         let ty = sv_str(entry, "type").unwrap_or("");
         let id = sv_str(entry, "id").unwrap_or("");
         let wire_id = wire_entry_id(id);
+        if ty == "connectors_left_out" {
+            left_out.push(output.len());
+        }
         if ty == "shared_image" {
             shared_images.insert(wire_id.clone(), entry.clone());
         }
@@ -2991,7 +3000,8 @@ pub fn project_bot_session_entries_detailed(
             if sv_str(entry, "notice") == Some("session_reset") {
                 output.push(json!({ "type": "notice", "id": wire_id, "notice": "session_reset" }));
             } else {
-                for index in (0..output.len()).rev() {
+                // What the Bot went without is no answer that was cut off.
+                for index in (0..output.len()).rev().filter(|index| !left_out.contains(index)) {
                     let item = &mut output[index];
                     let is_message = item.get("type").and_then(Value::as_str) == Some("message");
                     if is_message {
@@ -8173,95 +8183,6 @@ impl MemoryPort for Arc<dyn aiden_bots::memory::service::BotMemoryRuntime> {
                 message: result.message,
                 view: MemoryView::from(&result.view),
             })
-        })
-    }
-}
-
-fn routine_data_from_real(routine: aiden_bots::scheduled_routines::BotRoutine) -> RoutineData {
-    RoutineData {
-        id: routine.id,
-        bot_id: routine.bot_id,
-        name: routine.name,
-        prompt: routine.prompt,
-        schedule: routine
-            .schedule
-            .as_ref()
-            .and_then(|schedule| serde_json::to_value(schedule).ok())
-            .unwrap_or(SjValue::Null),
-        timezone: routine.timezone,
-        label: routine.label,
-        enabled: routine.enabled,
-        next_run_at: routine.next_run_at,
-        last_run_at: routine.last_run_at,
-        last_result: routine.last_result,
-        last_error: routine.last_error,
-        updated_at: routine.updated_at,
-    }
-}
-
-fn routine_schedule_from_value(value: &SjValue) -> HostResult<aiden_schedule::types::BotRoutineSchedule> {
-    serde_json::from_value(value.clone()).map_err(|_| HostError::msg("Invalid routine schedule."))
-}
-
-impl RoutinesPort for aiden_bots::scheduled_routines::BotRoutineService {
-    fn list(&self, bot_id: String) -> BoxFut<'static, HostResult<Vec<RoutineData>>> {
-        let service = self.clone();
-        Box::pin(async move { Ok(service.list(&bot_id).into_iter().map(routine_data_from_real).collect()) })
-    }
-
-    fn create(&self, input: RoutinePatch) -> BoxFut<'static, HostResult<RoutineData>> {
-        let service = self.clone();
-        Box::pin(async move {
-            let schedule = routine_schedule_from_value(&input.schedule.unwrap_or(SjValue::Null))?;
-            let routine = service
-                .create(aiden_bots::scheduled_routines::BotRoutineCreateInput {
-                    bot_id: input.bot_id,
-                    name: input.name.unwrap_or_default(),
-                    schedule,
-                    prompt: input.prompt.unwrap_or_default(),
-                    timezone: input.timezone,
-                    source_proposal_id: None,
-                    wake_up: None,
-                    enabled: input.enabled,
-                })
-                .map_err(HostError::msg)?;
-            Ok(routine_data_from_real(routine))
-        })
-    }
-
-    fn update(&self, input: RoutinePatch) -> BoxFut<'static, HostResult<RoutineData>> {
-        let service = self.clone();
-        Box::pin(async move {
-            let schedule = match input.schedule {
-                Some(value) => Some(routine_schedule_from_value(&value)?),
-                None => None,
-            };
-            let routine = service
-                .update(aiden_bots::scheduled_routines::BotRoutineUpdateInput {
-                    bot_id: input.bot_id,
-                    id: input.id.unwrap_or_default(),
-                    expected_updated_at: input.expected_updated_at.unwrap_or_default(),
-                    name: input.name,
-                    schedule,
-                    prompt: input.prompt,
-                    timezone: input.timezone,
-                    enabled: input.enabled,
-                })
-                .map_err(HostError::msg)?;
-            Ok(routine_data_from_real(routine))
-        })
-    }
-
-    fn delete(&self, input: RoutinePatch) -> BoxFut<'static, HostResult<()>> {
-        let service = self.clone();
-        Box::pin(async move {
-            service
-                .delete(aiden_bots::scheduled_routines::BotRoutineDeleteInput {
-                    bot_id: input.bot_id,
-                    id: input.id.unwrap_or_default(),
-                    expected_updated_at: input.expected_updated_at,
-                })
-                .map_err(HostError::msg)
         })
     }
 }

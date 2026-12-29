@@ -357,6 +357,26 @@ fn an_adoption_that_could_not_connect_can_be_tried_again() {
     assert!(profile.is_empty());
 }
 
+/// rust-only: no second helper starts while a handover may still be claimed, so one that died is
+/// noticed at once and not when its ticket ends.
+#[test]
+fn a_helper_that_died_after_the_handover_is_not_waited_for() {
+    let profile = Profile::short();
+    let first = profile.app();
+    let (session, _) = open_shell(&profile, &first);
+    restart(&first, session);
+    let helper = profile.helper_pid();
+    send_signal("-KILL", helper);
+    eventually("the helper to end", || !is_running(helper));
+
+    let second = profile.app();
+    assert_eq!(second.adopt(), Adoption::Nothing);
+    assert!(profile.is_empty(), "its handoff and its folder are gone");
+    let (_, window) = open_shell(&profile, &second);
+    assert!(is_running(window.pid()));
+    second.shutdown();
+}
+
 #[test]
 fn a_helper_nobody_comes_back_for_ends_when_its_ticket_does() {
     let profile = Profile::new();

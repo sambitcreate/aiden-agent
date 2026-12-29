@@ -2231,8 +2231,7 @@ impl ResolvedCliRuntime {
         self.auth.resolve_api_key(&self.model.provider, self.api_key.as_deref())
     }
 
-    /// Dispatches one streaming request through `aiden-pi-ai` with authority revalidation at
-    /// pre-dispatch, `get_auth`, `transform_headers`, and `on_payload` boundaries.
+    /// Sends one streaming request through `aiden-pi-ai`, checking the authority again at each step.
     pub fn stream_simple(
         &self,
         context: &Context,
@@ -2240,6 +2239,19 @@ impl ResolvedCliRuntime {
         abort: AbortHandle,
         transform_headers: Option<&HeaderTransformFn>,
         on_payload: Option<&PayloadFn>,
+    ) -> Result<AssistantMessage, String> {
+        self.stream_observed(context, options, abort, transform_headers, on_payload, &mut |_| {})
+    }
+
+    /// [`Self::stream_simple`], showing `on_event` the answer while it is written.
+    pub fn stream_observed(
+        &self,
+        context: &Context,
+        options: &SimpleStreamOptions,
+        abort: AbortHandle,
+        transform_headers: Option<&HeaderTransformFn>,
+        on_payload: Option<&PayloadFn>,
+        on_event: &mut dyn FnMut(&AssistantMessageEvent),
     ) -> Result<AssistantMessage, String> {
         // 1. and 2. Credential resolution between two authority checks
         let (model, opts) = account_auth::signed_unless_aborted(self, options.clone(), &abort)?;
@@ -2262,7 +2274,7 @@ impl ResolvedCliRuntime {
             AssistantMessageEvent::Done { message, .. } | AssistantMessageEvent::Error { error: message, .. } => {
                 final_msg = Some(message);
             }
-            _ => {}
+            event => on_event(&event),
         });
         final_msg.ok_or_else(|| "Model stream ended without a terminal message.".to_owned())
     }
@@ -6393,15 +6405,14 @@ where
         // Gone, off, hidden from the model or kept for some workspaces: the run stops here.
         aiden_mcp::selection::selected_mcp_servers(&mcp_mgr.configured_servers(), Some(&task.mcp_server_ids), None)
             .map_err(|_| "An approved scheduled MCP connection is unavailable.".to_owned())?;
-        let ids_c = task.mcp_server_ids.clone();
-        let mgr_c = Arc::clone(&mcp_mgr);
-        let mcp_tools = tokio::task::spawn_blocking(move || mgr_c.turn_tools(Some(&ids_c), None, false).tools)
-            .await
-            .map_err(|e| e.to_string())?;
-        for tool in mcp_tools {
-            declared_tools.push(tool_declaration(tool.as_ref()));
-            extra_tools.push(tool);
-        }
+        // A stop ends the wait for servers that do not answer, and the attempts to reach them.
+        let mcp_tools = tokio::select! {
+            biased;
+            () = external_cancel.cancelled() => return Err("Scheduled inference cancelled.".to_owned()),
+            tools = mcp_mgr.strict_tools_or_drop(Some(&task.mcp_server_ids), None) => tools?.tools,
+        };
+        declared_tools.extend(mcp_tools.iter().map(|tool| tool_declaration(tool.as_ref())));
+        extra_tools.extend(mcp_tools);
         guard
     } else {
         None

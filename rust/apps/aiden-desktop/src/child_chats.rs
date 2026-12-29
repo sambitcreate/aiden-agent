@@ -950,8 +950,16 @@ impl DesktopChildChats {
         });
     }
 
+    /// The person started a turn: endings of the chats this one started may wake it again
+    /// (`leadChatResumed`), and a started chat is theirs from now on.
     pub fn on_person_sent(&self, chat_id: String, now_ms: u64, rt: &tokio::runtime::Handle) {
         self.completions.resume_lead(&chat_id);
+        self.on_person_steered(chat_id, now_ms, rt);
+    }
+
+    /// `personTookOverStartedChat`: the lead's `send` and Stop leave a started chat the person
+    /// wrote in alone.
+    pub fn on_person_steered(&self, chat_id: String, now_ms: u64, rt: &tokio::runtime::Handle) {
         let links = Arc::clone(&self.links);
         let ui = self.ui.clone();
         rt.spawn(async move {
@@ -1049,16 +1057,25 @@ impl DesktopChildChats {
         failure.map_or(Ok(()), Err)
     }
 
+    /// `leadChatStopped`: the chats it started stop too (except those the person took over), and
+    /// their endings stop waking it until the person next sends there.
     pub fn on_lead_stopped(&self, lead_chat_id: String, rt: &tokio::runtime::Handle) {
         let links = Arc::clone(&self.links);
         let completions = Arc::clone(&self.completions);
         let child_chats = Arc::clone(&self.child_chats);
-        rt.spawn(async move {
-            links.restore().await;
-            if links.children_of(&lead_chat_id).is_empty() {
-                return;
-            }
+        // Now, not on the runtime: a message sent right after the Stop must win.
+        let quieted = !links.children_of(&lead_chat_id).is_empty();
+        if quieted {
             completions.quiet_lead(&lead_chat_id);
+        }
+        rt.spawn(async move {
+            if !quieted {
+                links.restore().await;
+                if links.children_of(&lead_chat_id).is_empty() {
+                    return;
+                }
+                completions.quiet_lead(&lead_chat_id);
+            }
             drop(child_chats.stop_all(&lead_chat_id, false).await);
         });
     }
@@ -1085,7 +1102,7 @@ pub fn apply_event(app: &mut App, event: ChildChatEvent) -> bool {
         ChildChatEvent::SubmitInput { chat_id, run_id, mode, text, reply } => {
             let live = app.turns.live.get(&chat_id).and_then(|live| live.stream_id.as_deref()) == Some(run_id.as_str());
             let outcome = if live {
-                match app.run_input(&chat_id, &text, mode) {
+                match app.run_input_from(&chat_id, &text, mode, true) {
                     Ok(result) if result.admitted => SubmitInputOutcome::Admitted,
                     Ok(result) => SubmitInputOutcome::Rejected { reason: result.reason.map(rejection_reason) },
                     Err(_) => SubmitInputOutcome::Rejected { reason: Some("unknown".to_owned()) },

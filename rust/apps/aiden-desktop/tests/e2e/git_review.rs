@@ -16,6 +16,9 @@ use aiden_desktop::git_review_ui::{
 use aiden_e2e::{AppHarness, Options};
 use rune_kit::diff::DiffMode;
 
+mod create_pull_request;
+mod held_git;
+
 fn git(dir: &Path, args: &[&str]) -> String {
     let output = Command::new("git").arg("-C").arg(dir).args(args).output().unwrap();
     assert!(output.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&output.stderr));
@@ -76,6 +79,7 @@ fn review_lists_files_shows_a_frozen_diff_and_commits() {
     assert!(app.h.by_key(REVIEW_PUSH_KEY).is_some());
     app.h.click(&format!("{REVIEW_FILE_ROW_PREFIX}reviewed.txt"));
     app.pump();
+    app.wait_until("the diff", |app| app.state().git.diff.is_some());
     assert!(app.h.by_key(REVIEW_DIFF_KEY).is_some(), "the diff pane renders");
     let diff = app.state().git.diff.clone().expect("a frozen diff");
     assert!(diff.patch.lines().any(|line| line == "+reviewed contents"), "{}", diff.patch);
@@ -108,6 +112,7 @@ fn review_panel_snapshot_for_visual_review() {
     let mut app = launched();
     open_review(&mut app);
     app.h.click(&format!("{REVIEW_FILE_ROW_PREFIX}reviewed.txt"));
+    app.wait_until("the diff", |app| app.state().git.diff.is_some());
     // Let the onboarding overlay and its toast finish fading before the visual capture.
     for _ in 0..400 {
         app.pump();
@@ -422,8 +427,7 @@ fn review_pushes_the_reviewed_head_to_an_explicit_remote_branch() {
         app.state().git.capability.as_ref().is_some_and(|capability| capability.allowed)
     });
     app.h.click(REVIEW_PUSH_KEY);
-    app.pump();
-    assert!(app.h.by_key(PUSH_DESTINATION_KEY).is_some(), "the push dialog opens");
+    app.wait_until("the push dialog", |app| app.h.by_key(PUSH_DESTINATION_KEY).is_some());
     assert_eq!(app.state().git.push_destination.text.trim(), "main");
     assert_eq!(app.state().git.push_remote, "origin");
     app.h.click(PUSH_CONFIRM_KEY);
@@ -460,12 +464,14 @@ fn clean_tree_disables_commit_and_pushes_explain_unavailable_states() {
     );
 
     app.h.update(|s, _| s.git_refresh_capability());
-    app.pump();
+    app.wait_until("the push state", |app| !app.state().git_reading_push_state());
     let capability = app.state().git.capability.clone().expect("push state");
     assert!(!capability.allowed);
     assert!(capability.reason.unwrap_or_default().contains("Add a Git remote"));
-    app.h.click(REVIEW_PUSH_KEY);
-    app.pump();
+    app.h.update(|s, tx| s.git_open_push(tx));
+    app.wait_until("why it cannot push", |app| {
+        app.state().live_toasts().iter().any(|toast| toast.contains("Add a Git remote"))
+    });
     assert!(!app.state().git.push_dialog.open, "an unavailable push does not open the dialog");
 }
 
@@ -589,15 +595,11 @@ fn a_slow_commit_hook_runs_off_the_ui_thread_and_the_window_stays_responsive() {
     assert_eq!(git(&ws, &["log", "-1", "--format=%s"]).trim(), "Slow hook commit");
 }
 
-/// NOTE S-final3. `git-push-dialog.tsx` from a chat: the dialog stays open as "Pushed", says what
-/// was pushed, and explains that a non-GitHub destination cannot be matched to a pull request.
-/// Close dismisses it. (A push without an open chat closes the dialog, as above.)
-#[test]
-fn a_push_from_a_chat_keeps_the_dialog_open_as_pushed() {
-    use aiden_desktop::git_review_ui::{PUSH_AND_CREATE_KEY, PUSHED_NONE_KEY, PUSHED_STATUS_KEY};
+/// A chat whose branch was just pushed to a bare repository: the dialog says "Pushed".
+fn pushed_from_a_chat() -> (AppHarness, std::path::PathBuf) {
+    use aiden_desktop::git_review_ui::{PUSH_AND_CREATE_KEY, PUSHED_STATUS_KEY};
     let mut app = launched();
-    let root = app.root().to_path_buf();
-    let remote = root.join("remote.git");
+    let remote = app.root().join("remote.git");
     std::fs::create_dir_all(&remote).unwrap();
     assert!(
         Command::new("git").arg("-C").arg(&remote).args(["init", "--bare", "-b", "main"]).status().unwrap().success()
@@ -617,10 +619,23 @@ fn a_push_from_a_chat_keeps_the_dialog_open_as_pushed() {
         app.state().git.capability.as_ref().is_some_and(|capability| capability.allowed)
     });
     app.click_key(REVIEW_PUSH_KEY);
-    assert!(app.h.by_key(PUSH_AND_CREATE_KEY).is_some(), "a chat offers Push & create pull request");
+    app.wait_until("Push & create pull request, which a chat offers", |app| {
+        app.h.by_key(PUSH_AND_CREATE_KEY).is_some()
+    });
     app.h.click(PUSH_CONFIRM_KEY);
     app.pump();
     app.wait_until("the Pushed state", |app| app.h.by_key(PUSHED_STATUS_KEY).is_some());
+    (app, remote)
+}
+
+/// NOTE S-final3. `git-push-dialog.tsx` from a chat: the dialog stays open as "Pushed", says what
+/// was pushed, and explains that a non-GitHub destination cannot be matched to a pull request.
+/// Close dismisses it. (A push without an open chat closes the dialog, as above.)
+#[test]
+fn a_push_from_a_chat_keeps_the_dialog_open_as_pushed() {
+    use aiden_desktop::git_review_ui::PUSHED_NONE_KEY;
+    let (mut app, remote) = pushed_from_a_chat();
+    let ws = app.workspace_dir().to_path_buf();
 
     assert!(app.state().git.push_dialog.open, "the dialog stays open after a push from a chat");
     assert!(app.role("dialog", "Pushed").is_some(), "the dialog is titled Pushed");

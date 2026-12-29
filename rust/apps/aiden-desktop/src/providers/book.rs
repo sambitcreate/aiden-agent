@@ -1,7 +1,7 @@
 //! The configured providers, as every service thread resolves models and sign-ins through them.
 
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::Arc;
+use std::time::Duration;
 
 use aiden_chat_orchestration::ModelCatalog;
 use aiden_chat_orchestration::projection::Deployment;
@@ -10,18 +10,19 @@ use aiden_provider_prefs::custom_model_options::stored_max_images;
 use aiden_provider_prefs::types::Provider;
 use aiden_providers::provider_list::OPENAI_CODEX_PROVIDER_ID;
 use aiden_providers::runtime::AuthResult;
+use tokio::sync::watch;
 
 use crate::turns::generation::build_model;
 
 /// The configured providers, shared with the service threads.
 #[derive(Clone, Default)]
 pub struct ProviderBook(
-    Arc<Mutex<Vec<Provider>>>,
+    /// `None` until the saved providers are read, just after the app starts.
+    Arc<watch::Sender<Option<Vec<Provider>>>>,
     Arc<std::sync::OnceLock<Arc<aiden_acp::provider::AcpHarnessProvider>>>,
     Arc<std::sync::OnceLock<aiden_providers::pi_catalog_refresh::PiModelsRegistry>>,
     Arc<std::sync::OnceLock<Arc<crate::providers::codex::DesktopCodex>>>,
     Arc<std::sync::OnceLock<crate::providers::account_auth::AccountAuth>>,
-    Arc<AtomicBool>,
 );
 
 impl ProviderBook {
@@ -83,23 +84,29 @@ impl ProviderBook {
 
     /// Replaces the list.
     pub fn set(&self, providers: Vec<Provider>) {
-        *self.0.lock().unwrap_or_else(PoisonError::into_inner) = providers;
-        self.5.store(true, Ordering::Release);
+        self.0.send_replace(Some(providers));
     }
 
-    /// Whether the providers were read. Until then an empty list doesn't mean there are none.
-    pub fn is_read(&self) -> bool {
-        self.5.load(Ordering::Acquire)
+    /// Every configured provider, once they are read. "Not read yet" is not "there are none": a Bot
+    /// whose provider is gone needs its model chosen again.
+    pub fn listed(&self) -> Option<Vec<Provider>> {
+        self.0.borrow().clone()
+    }
+
+    /// Waits until the providers are read, for at most `limit`.
+    pub async fn wait_until_listed(&self, limit: Duration) {
+        let mut listed = self.0.subscribe();
+        drop(tokio::time::timeout(limit, listed.wait_for(Option::is_some)).await);
     }
 
     /// Every configured provider (`GET /models` on a paired phone).
     pub fn all(&self) -> Vec<Provider> {
-        self.0.lock().unwrap_or_else(PoisonError::into_inner).clone()
+        self.listed().unwrap_or_default()
     }
 
     /// The provider `id`.
     pub fn get(&self, id: &str) -> Option<Provider> {
-        self.0.lock().unwrap_or_else(PoisonError::into_inner).iter().find(|p| p.id == id).cloned()
+        self.0.borrow().iter().flatten().find(|p| p.id == id).cloned()
     }
 }
 

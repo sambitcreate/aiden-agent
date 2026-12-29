@@ -4,7 +4,6 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 use aiden_agent_core::{AgentTool, AgentToolResult, CancelSignal, ToolFailure, ToolUpdates};
@@ -40,6 +39,7 @@ use aiden_transcript_core::subagent_view_state::{
 };
 use async_trait::async_trait;
 use rune::{El, TextEdit, Tx, col};
+use tokio_util::sync::{CancellationToken, DropGuard};
 
 use aiden_feature_subagents::helper_chat::{
     self, HelperChatApprovalProps, HelperChatHandlers, HelperChatUi, HelperSurface, HelperWorktreeDiff,
@@ -66,6 +66,7 @@ pub(crate) use workflow_bridge::{prepare_panel_resume, startup_resume_options};
 // NOTE Gate-sub-d: `subagents:manage` and foreground control bindings (SubagentControlMainV2).
 #[path = "subagent_control_plane.rs"]
 pub(crate) mod control_plane;
+mod questions;
 
 pub const ENVIRONMENT_SUBAGENTS_PANEL_KEY: &str = "environment-subagents-panel";
 /// `aiden_feature_subagents::helper_chat::keys::article(HelperSurface::Expanded)`.
@@ -371,20 +372,6 @@ impl SubagentsUi {
     }
 }
 
-struct DeferredBatchReport {
-    tool_call_id: String,
-    handle: Option<tokio::task::JoinHandle<String>>,
-    result: Option<String>,
-    delivered: bool,
-}
-
-#[derive(Default)]
-struct ChatBatchCoordinator {
-    steer_notify: tokio::sync::Notify,
-    steer_pending: AtomicBool,
-    deferred: tokio::sync::Mutex<Vec<DeferredBatchReport>>,
-}
-
 /// `backgroundSubagentMain.shutdown(2_000)` (main/index.ts:897).
 const BACKGROUND_RUN_GRACE_MS: u64 = 2_000;
 /// `SHUTDOWN_BUDGET_MS.backgroundSubagents`.
@@ -416,7 +403,7 @@ pub struct DesktopSubagentRuntime {
     acceptance_progress:
         Mutex<HashMap<String, aiden_subagents::foreground_persistence::SubagentAcceptanceProgressUpdate>>,
     transcripts: Mutex<HashMap<String, SubagentTranscriptV1>>,
-    batches: Mutex<HashMap<String, Arc<ChatBatchCoordinator>>>,
+    pub(crate) batches: crate::turns::helper_batches::HelperBatches,
     /// TS foreground persistence `workflowMetaByRunId`: where each workflow stage run stands.
     stage_progress: Mutex<HashMap<String, supervisor_bridge::stage_runs::StageProgress>>,
     /// `workflowResumeHandoffs`: explicit resumes handed to a chat turn (the panel's Resume).
@@ -433,6 +420,8 @@ pub struct DesktopSubagentRuntime {
     /// TS `subagentEscalationRegistryMain`: the app-wide pending helper questions (shared with
     /// `DesktopSubagentCore::escalations`).
     escalations: OnceLock<Arc<aiden_subagents::escalation_v2::SubagentEscalationRegistryV2>>,
+    /// `chatProgressEvents`: the paired phones that follow a chat read its roster again.
+    phones: Arc<aiden_remote_host::progress_events::ChatProgressEvents>,
     /// TS `subagentNotificationsMain`: background helper OS notifications (Gate-sub-b).
     pub notifications: Arc<crate::subagent_notifications::DesktopSubagentNotifications>,
     /// TS llm-client `subagentModelPolicy` / `subagentChildModelResolver` per chat (Gate-sub-c).
@@ -463,7 +452,7 @@ impl DesktopSubagentRuntime {
             manifests: Mutex::new(HashMap::new()),
             acceptance_progress: Mutex::new(HashMap::new()),
             transcripts: Mutex::new(HashMap::new()),
-            batches: Mutex::new(HashMap::new()),
+            batches: crate::turns::helper_batches::HelperBatches::default(),
             stage_progress: Mutex::new(HashMap::new()),
             workflow_resume_handoffs: OnceLock::new(),
             live_children: Mutex::new(Vec::new()),
@@ -471,6 +460,7 @@ impl DesktopSubagentRuntime {
             run_writer: OnceLock::new(),
             escalations: OnceLock::new(),
             model_policies: Arc::default(),
+            phones: Arc::default(),
             notifications: Arc::new(
                 crate::subagent_notifications::DesktopSubagentNotifications::new(notifications_chats)
                     .with_opener(notifications_ui),
@@ -485,6 +475,15 @@ impl DesktopSubagentRuntime {
         drop(self.runtime_registry.set(Arc::clone(&core.runtime_registry)));
         drop(self.escalations.set(Arc::clone(&core.escalations)));
         drop(self.run_writer.set(Arc::clone(core)));
+        self
+    }
+
+    /// Tells the phones that follow a chat about its helpers and their questions.
+    #[must_use]
+    pub fn with_phone_progress(mut self, phones: Arc<aiden_remote_host::progress_events::ChatProgressEvents>) -> Self {
+        let questions = Arc::clone(&phones);
+        self.escalation_registry().on_change(Arc::new(move |chat_id: &str| questions.changed(chat_id)));
+        self.phones = phones;
         self
     }
 
@@ -517,65 +516,6 @@ impl DesktopSubagentRuntime {
             && !ephemeral
             && !owned
             && self.subagent_tools.run_store_v2.is_some()
-    }
-
-    /// TS `subagents:escalations`: the chat's pending helper questions (none for a Bot,
-    /// ephemeral or owned chat, or a workspace without access).
-    pub fn pending_escalations(
-        &self,
-        chat_id: &str,
-    ) -> Vec<aiden_subagents::escalation_v2::SubagentPendingEscalationView> {
-        let meta = self.chats.get_meta(chat_id).ok().flatten();
-        let Some(meta) = meta else { return Vec::new() };
-        let bot = meta.get("botId").and_then(Value::as_str).is_some_and(|id| !id.is_empty());
-        let ephemeral = meta.get("ephemeral").and_then(Value::as_bool) == Some(true);
-        let owned = meta.get("owner").is_some_and(|owner| !owner.is_null());
-        if bot || ephemeral || owned {
-            return Vec::new();
-        }
-        let workspace_id = meta
-            .get("workspaceId")
-            .and_then(Value::as_str)
-            .filter(|id| !id.is_empty())
-            .unwrap_or(aiden_chats::DEFAULT_WORKSPACE_ID)
-            .to_owned();
-        if self.workspace_permission(&workspace_id).as_deref() == Some("none") {
-            return Vec::new();
-        }
-        self.escalation_registry().list_pending_for_scope(chat_id, &workspace_id)
-    }
-
-    /// TS `subagents:answerEscalation` → `answerByHuman`: `Ok(true)` when the helper got the
-    /// reply, `Ok(false)` when the question is no longer waiting.
-    pub fn answer_escalation(
-        &self,
-        chat_id: &str,
-        run_id: &str,
-        escalation_id: &str,
-        reply: &str,
-    ) -> Result<bool, String> {
-        let meta =
-            self.chats.get_meta(chat_id).ok().flatten().ok_or_else(|| "Subagent chat is unavailable.".to_owned())?;
-        let bot = meta.get("botId").and_then(Value::as_str).is_some_and(|id| !id.is_empty());
-        let ephemeral = meta.get("ephemeral").and_then(Value::as_bool) == Some(true);
-        let owned = meta.get("owner").is_some_and(|owner| !owner.is_null());
-        if bot || ephemeral || owned {
-            return Err("Subagent chat is unavailable.".to_owned());
-        }
-        let workspace_id = meta
-            .get("workspaceId")
-            .and_then(Value::as_str)
-            .filter(|id| !id.is_empty())
-            .unwrap_or(aiden_chats::DEFAULT_WORKSPACE_ID)
-            .to_owned();
-        match self.workspace_permission(&workspace_id).as_deref() {
-            None | Some("none") => return Err("Workspace access is unavailable.".to_owned()),
-            Some(_) => {}
-        }
-        if aiden_subagents::escalation_v2::parse_subagent_escalation_reply(reply).is_none() {
-            return Err("Reply must be 1..8,000 non-empty characters.".to_owned());
-        }
-        Ok(self.escalation_registry().answer_human(chat_id, &workspace_id, run_id, escalation_id, reply).is_ok())
     }
 
     /// The workspace's permission (`None` when the workspace has no folder record).
@@ -611,15 +551,13 @@ impl DesktopSubagentRuntime {
         live.push(Arc::downgrade(session));
     }
 
-    fn batch_for_chat(&self, chat_id: &str) -> Arc<ChatBatchCoordinator> {
-        self.batches.lock().unwrap_or_else(PoisonError::into_inner).entry(chat_id.to_owned()).or_default().clone()
-    }
-
-    /// Wakes a foreground `subagent` batch in `chat_id` when the user steers the parent turn.
-    pub fn notify_parent_steer(&self, chat_id: &str) {
-        let batch = self.batch_for_chat(chat_id);
-        batch.steer_pending.store(true, Ordering::SeqCst);
-        batch.steer_notify.notify_waiters();
+    /// `stopLiveChildrenForGuidance()`: a steer of a run whose helpers cannot outlast it stops them,
+    /// so the guidance does not wait for them to finish.
+    pub(crate) fn stop_children_for_guidance(&self, generation_id: &str) {
+        let supervisor = supervisor_bridge::live_supervisor(self, generation_id);
+        if let (Some(supervisor), Ok(runtime)) = (supervisor, tokio::runtime::Handle::try_current()) {
+            runtime.spawn(async move { supervisor.stop_live_children_for_guidance().await });
+        }
     }
 
     pub fn set_pi_runtime(&self, runtime: PiRuntime) {
@@ -862,6 +800,13 @@ impl DesktopSubagentRuntime {
     /// through `parseSubagentManagementResultV2`, and both snapshots reach the chat (React
     /// `applyManagedSnapshot`).
     pub async fn manage_rerun(self: &Arc<Self>, chat_id: &str, run_id: &str, action: &str) -> Result<Value, String> {
+        if control_plane::is_addressable(self, chat_id, run_id) {
+            let request = serde_json::json!({ "version": 2, "action": action, "runId": run_id });
+            return control_plane::manage(self, chat_id, request).await.and_then(|parsed| {
+                let text = serde_json::to_string(&parsed).map_err(|e| e.to_string())?;
+                aiden_json::parse(&text).map_err(|e| e.to_string())
+            });
+        }
         let Some(SubagentRunSnapshot::V2(run)) =
             self.snapshots_for_chat(chat_id).into_iter().find(|s| snapshot_fields(s).run_id == run_id)
         else {
@@ -871,13 +816,6 @@ impl DesktopSubagentRuntime {
                 "This subagent cannot be run again.".to_owned()
             });
         };
-        if control_plane::control_for(self).is_some() {
-            let request = serde_json::json!({ "version": 2, "action": action, "runId": run_id });
-            return control_plane::manage(self, chat_id, request).await.and_then(|parsed| {
-                let text = serde_json::to_string(&parsed).map_err(|e| e.to_string())?;
-                aiden_json::parse(&text).map_err(|e| e.to_string())
-            });
-        }
         let host = supervisor_bridge::background_host::host_for(self);
         let (source, snapshot) = match action {
             "detach" => host.control_detach(chat_id, &run.workspace_id, run_id).await?,
@@ -1147,6 +1085,7 @@ impl DesktopSubagentRuntime {
                 list.push(snap.clone());
             }
         }
+        self.phones.changed(chat_id);
         control_plane::forward_snapshot(self, &snap);
         let manifest = self.manifest_for_run(snapshot_fields(&snap).run_id);
         self.publish_saved(SubagentsEvent::Snapshot { chat_id: chat_id.to_owned(), snapshot: snap }, manifest);
@@ -1417,6 +1356,22 @@ fn parse_role(raw: Option<&str>) -> SubagentRole {
     }
 }
 
+/// The reply's `signal` as the token helpers take, for as long as the guard is held.
+pub(crate) fn reply_token(signal: &CancelSignal) -> (CancellationToken, DropGuard) {
+    let (token, settled) = (CancellationToken::new(), CancellationToken::new());
+    let (follower, over, signal) = (token.clone(), settled.clone(), signal.clone());
+    if signal.is_cancelled() {
+        token.cancel();
+    }
+    tokio::spawn(async move {
+        tokio::select! {
+            () = signal.cancelled() => follower.cancel(),
+            () = over.cancelled() => {}
+        }
+    });
+    (token, settled.drop_guard())
+}
+
 #[async_trait]
 impl AgentTool for DesktopSubagentTool {
     fn name(&self) -> &str {
@@ -1463,6 +1418,7 @@ impl AgentTool for DesktopSubagentTool {
             return self.execute_workflow_action(action.unwrap_or_default(), &params, &signal).await;
         }
 
+        let manages = action.is_some();
         // Task batches (`tasks`, foreground or background) run through the generation's
         // `SubagentSupervisor`: TS request parsing, launch/tree budgets, per-run V2 authority,
         // role system prompt, turn/output limits and authority-assembled child tools.
@@ -1472,153 +1428,35 @@ impl AgentTool for DesktopSubagentTool {
                     .get("tasks")
                     .and_then(Value::as_array)
                     .is_some_and(|t| !t.is_empty() && t.iter().all(|t| t.get("previousRunId").is_some())));
+        // `tasks.length === 1 && typeof tasks[0].previousRunId === "string"`.
+        let follow_up = params.get("tasks").and_then(Value::as_array).is_some_and(|tasks| {
+            matches!(tasks.as_slice(), [task] if task.get("previousRunId").is_some_and(|id| id.as_str().is_some()))
+        });
         let rt = Arc::clone(&self.runtime);
         let chat_id = self.chat_id.clone();
         let workspace_id = self.workspace_id.clone();
         let workspace_root = self.workspace_root.clone();
         let generation_id = self.generation_id.clone();
-        let parent_signal = tokio_util::sync::CancellationToken::new();
-        let settled = tokio_util::sync::CancellationToken::new();
-        if !is_background {
-            // Stopping the parent reply stops its foreground helpers (TS parent abort signal).
-            let token = parent_signal.clone();
-            let settled = settled.clone();
-            let signal = signal.clone();
-            tokio::spawn(async move {
-                tokio::select! {
-                    () = signal.cancelled() => token.cancel(),
-                    () = settled.cancelled() => {}
-                }
-            });
-        }
-        let batch_handle = tokio::spawn(async move {
-            let result = supervisor_bridge::execute_supervised(
-                &rt,
-                &chat_id,
-                &workspace_id,
-                workspace_root,
-                &generation_id,
-                &params,
-                Some(parent_signal),
-            )
-            .await;
-            settled.cancel();
-            result
-        });
-        if is_background {
-            let text = batch_handle
-                .await
-                .unwrap_or_else(|_| Err("The helper batch ended before it could start.".to_owned()))
-                .map_err(ToolFailure)?;
-            return Ok(AgentToolResult { content: vec![Content::text(text)], ..AgentToolResult::default() });
-        }
-        // Foreground errors reach the model as the tool's text, like a settled batch report.
-        let batch_handle = tokio::spawn(async move {
-            batch_handle
-                .await
-                .unwrap_or_else(|_| Err("The helper batch ended before it could return its findings.".to_owned()))
-                .unwrap_or_else(|err| err)
-        });
-
-        // Foreground execution: if the person steers the parent
-        // while helpers are still working, yield early with the deferred report parked for
-        // `TurnContinuationHook::finish_turn` + `transform_context` (`SubagentChatBatch`).
-        let batch_coord = self.runtime.batch_for_chat(&self.chat_id);
-        let notified = batch_coord.steer_notify.notified();
-        tokio::pin!(notified);
-        let mut batch_handle = batch_handle;
-        let output_text = if batch_coord.steer_pending.swap(false, Ordering::SeqCst) {
-            batch_coord.deferred.lock().await.push(DeferredBatchReport {
-                tool_call_id: tool_call_id.to_owned(),
-                handle: Some(batch_handle),
-                result: None,
-                delivered: false,
-            });
-            "The helpers are still working. Respond to the new chat message. Their findings will arrive automatically for one combined answer.".to_owned()
-        } else {
-            tokio::select! {
-                res = &mut batch_handle => {
-                    res.unwrap_or_else(|_| "The helper batch ended before it could return its findings.".to_owned())
-                }
-                () = &mut notified => {
-                    batch_coord.steer_pending.store(false, Ordering::SeqCst);
-                    batch_coord.deferred.lock().await.push(DeferredBatchReport {
-                        tool_call_id: tool_call_id.to_owned(),
-                        handle: Some(batch_handle),
-                        result: None,
-                        delivered: false,
-                    });
-                    "The helpers are still working. Respond to the new chat message. Their findings will arrive automatically for one combined answer.".to_owned()
-                }
-            }
-        };
-
-        Ok(AgentToolResult { content: vec![Content::text(output_text)], ..AgentToolResult::default() })
-    }
-}
-
-#[async_trait]
-impl aiden_chat_orchestration::service::TurnContinuationHook for DesktopSubagentRuntime {
-    async fn finish_turn(
-        &self,
-        chat_id: &str,
-        turn: &aiden_agent_core::CompletedTurn,
-        signal: &CancelSignal,
-    ) -> Result<Option<aiden_agent_core::TurnAction>, aiden_agent_core::AgentError> {
-        if !turn.tool_results.is_empty()
-            || matches!(turn.message.stop_reason, aiden_pi_ai::StopReason::Error | aiden_pi_ai::StopReason::Aborted)
-        {
-            return Ok(None);
-        }
-        let batch = self.batch_for_chat(chat_id);
-        let pending_handle = {
-            let mut list = batch.deferred.lock().await;
-            let Some(item) = list.iter_mut().find(|r| !r.delivered && r.result.is_none() && r.handle.is_some()) else {
-                let has_ready = list.iter().any(|r| !r.delivered && r.result.is_some());
-                return Ok(has_ready.then_some(aiden_agent_core::TurnAction::Continue));
+        let execute = move |scope: CancellationToken, renewed: bool| {
+            // A background helper outlives the reply that launched it; a foreground one stops with it.
+            let scope = if is_background && !manages { CancellationToken::new() } else { scope };
+            let run = async move {
+                let root = workspace_root;
+                let call = supervisor_bridge::SupervisedCall { params: &params, parent_signal: Some(scope), renewed };
+                supervisor_bridge::execute_supervised(&rt, &chat_id, &workspace_id, root, &generation_id, call).await
             };
-            (item.tool_call_id.clone(), item.handle.take())
+            Box::pin(run) as aiden_subagents::chat_batch::BoxFuture<'static, Result<String, String>>
         };
-        let (call_id, Some(handle)) = pending_handle else {
-            return Ok(None);
-        };
-        let settled = tokio::select! {
-            res = handle => res.unwrap_or_else(|_| "The helper batch ended before it could return its findings.".to_owned()),
-            () = signal.cancelled() => return Ok(None),
-        };
-        {
-            let mut list = batch.deferred.lock().await;
-            if let Some(item) = list.iter_mut().find(|r| r.tool_call_id == call_id) {
-                item.result = Some(settled);
-            }
+        let output_text = if manages {
+            // `supervisor.manage(parsed, signal)` acts on helpers that already run, whatever the
+            // batch does; a Stop ends a `wait`.
+            let (scope, _following) = reply_token(&signal);
+            execute(scope, false).await
+        } else {
+            self.runtime.batches.run(&self.generation_id, tool_call_id, follow_up, signal, execute).await
         }
-        Ok(Some(aiden_agent_core::TurnAction::Continue))
-    }
-
-    fn transform_context(
-        &self,
-        chat_id: &str,
-        mut messages: Vec<aiden_agent_core::AgentMessage>,
-    ) -> Vec<aiden_agent_core::AgentMessage> {
-        let batch = self.batch_for_chat(chat_id);
-        let Ok(mut list) = batch.deferred.try_lock() else {
-            return messages;
-        };
-        if !list.iter().any(|r| !r.delivered && r.result.is_some()) {
-            return messages;
-        }
-        for msg in &mut messages {
-            if let aiden_agent_core::AgentMessage::ToolResult(tr) = msg
-                && tr.tool_name == "subagent"
-                && let Some(report) =
-                    list.iter_mut().find(|r| !r.delivered && r.tool_call_id == tr.tool_call_id && r.result.is_some())
-                && let Some(text) = report.result.clone()
-            {
-                tr.content = vec![Content::text(text)];
-                report.delivered = true;
-            }
-        }
-        messages
+        .map_err(ToolFailure)?;
+        Ok(AgentToolResult { content: vec![Content::text(output_text)], ..AgentToolResult::default() })
     }
 }
 
@@ -1631,20 +1469,8 @@ impl DesktopSubagentTool {
         params: &Value,
         signal: &CancelSignal,
     ) -> Result<AgentToolResult, ToolFailure> {
-        let parent_signal = tokio_util::sync::CancellationToken::new();
-        let settled = tokio_util::sync::CancellationToken::new();
-        {
-            // Stopping the parent reply stops its workflow (TS parent abort signal).
-            let token = parent_signal.clone();
-            let settled = settled.clone();
-            let signal = signal.clone();
-            tokio::spawn(async move {
-                tokio::select! {
-                    () = signal.cancelled() => token.cancel(),
-                    () = settled.cancelled() => {}
-                }
-            });
-        }
+        // Stopping the parent reply stops its workflow (TS parent abort signal).
+        let (parent_signal, _following) = reply_token(signal);
         let scope = workflow_bridge::WorkflowScope {
             chat_id: self.chat_id.clone(),
             workspace_id: self.workspace_id.clone(),
@@ -1664,7 +1490,6 @@ impl DesktopSubagentTool {
             }
             _ => workflow_bridge::resume_workflow(&self.runtime, scope, params, Some(parent_signal)).await,
         };
-        settled.cancel();
         let text = result.map_err(ToolFailure)?;
         Ok(AgentToolResult { content: vec![Content::text(text)], ..AgentToolResult::default() })
     }
@@ -2219,9 +2044,7 @@ impl SubagentComposerPillHost for App {
         }
         self.subagents_ui.commit_stop_state(begun.state);
         // A V2 run stops through `subagents:manage` (`SubagentControlMainV2.executeForDocument`).
-        if control_plane::is_v2_run(&self.services.subagents, &chat_id, &run_id)
-            && control_plane::control_for(&self.services.subagents).is_some()
-        {
+        if control_plane::is_addressable(&self.services.subagents, &chat_id, &run_id) {
             let runtime = Arc::clone(&self.services.subagents);
             spawn_helper_task(self, async move {
                 let request = serde_json::json!({ "version": 2, "action": "stop", "runId": run_id });

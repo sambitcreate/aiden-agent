@@ -81,12 +81,7 @@ impl FirstMessageCommitDeps for DesktopFirstMessageDeps {
     fn skill_committed(&self, prepared: &PreparedSkillInvocation) {
         // `reportSkillUsed`: a user skill reports only its source, a bundled one its name.
         let event = aiden_skills::invocation::skill_used_event(&prepared.provenance);
-        let mut props = Object::new();
-        props.insert("source", event.source.into());
-        if let Some(skill_id) = event.skill_id {
-            props.insert("skill_id", skill_id.into());
-        }
-        self.analytics.track_raw("skill_used", Some(&props));
+        self.analytics.track_raw("skill_used", Some(&crate::turns::skills::skill_used_props(&event)));
     }
 
     fn report_analytics(&self, event: &str, props: Object) {

@@ -6,8 +6,9 @@ use std::sync::atomic::{AtomicI64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use aiden_core::Clock;
-use http_body_util::{BodyExt, Full};
-use hyper::body::{Bytes, Incoming};
+use futures_util::StreamExt as _;
+use http_body_util::{BodyExt, Full, StreamBody};
+use hyper::body::{Bytes, Frame, Incoming};
 use hyper::service::service_fn;
 use hyper_util::rt::TokioIo;
 use serde_json::{Value, json};
@@ -122,11 +123,55 @@ pub struct LoopbackServer {
     cancel: CancellationToken,
 }
 
+/// What a loopback server answers with.
+pub enum ServedBody {
+    Whole(String),
+    /// The first part, and the second once told.
+    Gated(String, Arc<tokio::sync::Notify>, String),
+}
+
+impl From<String> for ServedBody {
+    fn from(whole: String) -> Self {
+        Self::Whole(whole)
+    }
+}
+
+impl ServedBody {
+    fn stream(self) -> impl futures_util::Stream<Item = Result<Frame<Bytes>, std::convert::Infallible>> {
+        let (first, rest) = match self {
+            Self::Whole(whole) => (whole, None),
+            Self::Gated(first, told, rest) => (first, Some((told, rest))),
+        };
+        let rest = futures_util::stream::iter(rest).then(|(told, rest)| async move {
+            told.notified().await;
+            rest
+        });
+        let parts = futures_util::stream::once(std::future::ready(first)).chain(rest);
+        parts.map(|part| Ok(Frame::data(Bytes::from(part))))
+    }
+}
+
 impl LoopbackServer {
     pub async fn start<F, Fut>(handler: F) -> Self
     where
         F: Fn(String, String, Vec<(String, String)>, String) -> Fut + Send + Sync + 'static,
         Fut: std::future::Future<Output = (u16, String, String)> + Send + 'static,
+    {
+        Self::start_streaming(move |method, uri, headers, body| {
+            let answer = handler(method, uri, headers, body);
+            async move {
+                let (status, content_type, body) = answer.await;
+                (status, content_type, ServedBody::Whole(body))
+            }
+        })
+        .await
+    }
+
+    /// [`Self::start`] for answers that arrive in parts.
+    pub async fn start_streaming<F, Fut>(handler: F) -> Self
+    where
+        F: Fn(String, String, Vec<(String, String)>, String) -> Fut + Send + Sync + 'static,
+        Fut: std::future::Future<Output = (u16, String, ServedBody)> + Send + 'static,
     {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = listener.local_addr().unwrap().port();
@@ -162,7 +207,7 @@ impl LoopbackServer {
                                 hyper::Response::builder()
                                     .status(status)
                                     .header("content-type", ct)
-                                    .body(Full::new(Bytes::from(resp_body)))
+                                    .body(StreamBody::new(Box::pin(resp_body.stream())))
                                     .unwrap(),
                             )
                         }
@@ -400,6 +445,17 @@ pub struct HttpsSseStream {
 impl HttpsSseStream {
     /// Opens an authenticated TLS HTTPS SSE stream to `CliRemote`.
     pub async fn open(port: u16, ca_pem_path: &Path, path: &str, credential: &str) -> Result<Self, String> {
+        Self::open_after(port, ca_pem_path, path, credential, None).await
+    }
+
+    /// Opens the stream again after the event `last_event_id`, as a phone does when its network came back.
+    pub async fn open_after(
+        port: u16,
+        ca_pem_path: &Path,
+        path: &str,
+        credential: &str,
+        last_event_id: Option<&str>,
+    ) -> Result<Self, String> {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
         let connector = tokio_rustls::TlsConnector::from(build_tls_client_config(ca_pem_path));
         let tcp = tokio::net::TcpStream::connect(("127.0.0.1", port)).await.map_err(|e| e.to_string())?;
@@ -407,8 +463,9 @@ impl HttpsSseStream {
         let mut tls = connector.connect(server_name, tcp).await.map_err(|e| e.to_string())?;
 
         let target = if path.starts_with("/api/aiden/v1") { path.to_owned() } else { format!("/api/aiden/v1{path}") };
+        let after = last_event_id.map(|id| format!("Last-Event-ID: {id}\r\n")).unwrap_or_default();
         let req = format!(
-            "GET {target} HTTP/1.1\r\nHost: localhost:{port}\r\nAiden-Protocol-Version: 1\r\nAccept: text/event-stream\r\nAuthorization: Bearer {credential}\r\n\r\n"
+            "GET {target} HTTP/1.1\r\nHost: localhost:{port}\r\nAiden-Protocol-Version: 1\r\nAccept: text/event-stream\r\nAuthorization: Bearer {credential}\r\n{after}\r\n"
         );
         tls.write_all(req.as_bytes()).await.map_err(|e| e.to_string())?;
         tls.flush().await.map_err(|e| e.to_string())?;

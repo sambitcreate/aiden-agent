@@ -171,6 +171,7 @@ fn the_parent_answers_a_steer_while_a_scout_works_then_receives_the_scouts_actua
     let mut app = AppHarness::launch(Options::default().with_workspace("Aiden E2E workspace"));
     app.finish_lm_studio_onboarding();
 
+    std::fs::write(app.workspace_dir().join("appendix.md"), "seven\n").expect("write appendix.md");
     let prompt = "Delegate a check of the build notes.";
     let task = "E2E hold scout while the main chat answers";
     let steer = "Show me a quick status while the scout works.";
@@ -200,7 +201,10 @@ fn the_parent_answers_a_steer_while_a_scout_works_then_receives_the_scouts_actua
         .provider
         .enqueue_tool_scenario(ToolScenario {
             prompt: steer.to_owned(),
-            calls: vec![],
+            calls: vec![ScriptedCall {
+                name: "read_file".to_owned(),
+                arguments: object(aiden_json::json!({ "path": "appendix.md" })),
+            }],
             final_text: final_text.to_owned(),
         })
         .expect("enqueue post-steer scenario");
@@ -252,6 +256,13 @@ fn the_parent_answers_a_steer_while_a_scout_works_then_receives_the_scouts_actua
     child.push(finding);
     child.finish(false);
     app.wait_until("parent delivers combined final answer", |a| a.has_text_containing(final_text));
+
+    // The report stays in every later request of the reply, not only in the first one.
+    let requests = app.provider.requests().into_iter().map(|request| aiden_json::to_string(&request.body));
+    let lead: Vec<String> = requests.filter(|body| body.contains(steer)).collect();
+    let told = lead.iter().position(|body| body.contains(finding)).expect("the report reached the parent");
+    assert!(lead.len() > told + 1, "the parent went on after the report: {told} of {}", lead.len());
+    assert!(lead[told..].iter().all(|body| body.contains(finding)), "a later request lost the report");
 
     let guided_tool_outputs: Vec<String> = app
         .provider

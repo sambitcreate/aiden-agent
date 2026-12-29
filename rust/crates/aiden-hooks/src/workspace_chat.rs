@@ -19,6 +19,7 @@ use crate::blocked_prompt::{
     PromptHookBlockStore, clear_prompt_hook_block, hook_blocked_field, is_hook_blocked_prompt, mark_prompt_hook_blocked,
 };
 use crate::config::tool_call_idempotency_key;
+use crate::hook_signal::HookSignal;
 use crate::merge::hook_may_rewrite_input;
 use crate::types::{
     HookDispatchContext, HookDispatcher, HookEvent, HookOutcome, HookPayload, HookPermissionDecision, HookScope,
@@ -238,6 +239,8 @@ pub struct WorkspaceChatHooks {
     on_messages: Option<Arc<dyn Fn(Vec<String>) + Send + Sync>>,
     pre_tool_context: Arc<Mutex<BTreeMap<String, String>>>,
     stop_reason: Arc<Mutex<Option<String>>>,
+    /// The run these hooks serve: stopping it ends a hook that is still going.
+    run_signal: Option<CancelSignal>,
 }
 
 pub type InputContextFn = Arc<dyn Fn(f64, &str) -> Option<String> + Send + Sync>;
@@ -259,7 +262,15 @@ impl WorkspaceChatHooks {
             on_messages: options.on_messages,
             pre_tool_context: Arc::new(Mutex::new(BTreeMap::new())),
             stop_reason: Arc::new(Mutex::new(None)),
+            run_signal: None,
         }
+    }
+
+    /// These hooks for one run: each waited hook without a signal of its own ends with the run
+    /// (`signal` on every `dispatch` of a generation in `llm-client.ts`).
+    pub fn with_run_signal(mut self, signal: CancelSignal) -> Self {
+        self.run_signal = Some(signal);
+        self
     }
 
     pub fn target(&self) -> &WorkspaceChatHookTarget {
@@ -322,6 +333,9 @@ impl WorkspaceChatHooks {
         payload.hook_event_name = event;
         payload.session_id = self.target.chat_id.clone();
         payload.cwd = self.cwd.clone();
+        // Held until the hooks answered.
+        let run = self.run_signal.as_ref().filter(|_| signal.is_none()).map(HookSignal::of);
+        let signal = signal.or_else(|| run.as_ref().map(HookSignal::token));
         let ctx = HookDispatchContext {
             scopes: self.scopes.clone(),
             cwd: self.cwd.clone(),
@@ -493,7 +507,8 @@ impl WorkspaceChatHooks {
         if !self.has(HookEvent::Notification, None) {
             return;
         }
-        let this = self.clone();
+        // The person hears about a card even when the run ends in the meantime.
+        let this = Self { run_signal: None, ..self.clone() };
         let message = message.to_owned();
         let notification_type = notification_type.to_owned();
         tokio::spawn(async move {

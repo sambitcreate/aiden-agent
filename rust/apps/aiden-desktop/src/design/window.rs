@@ -272,6 +272,17 @@ impl DesktopDesignPane {
         );
     }
 
+    /// Every canvas goes back to what is saved: the window closes, and the person gave its unsaved
+    /// edits up.
+    pub fn discard_unsaved(&mut self) {
+        for workspace_id in self.shell.sync.discard_unsaved() {
+            aiden_feature_design_mode::canvas_shell::ipc::DesignCanvasIpc::clear_refused(
+                &mut *self.ipc.borrow_mut(),
+                &workspace_id,
+            );
+        }
+    }
+
     /// Switches the stacked pane (`Chat` or `Canvas`) for `chat_id`.
     pub fn set_stacked_pane(&mut self, chat_id: &str, pane: LayoutDesignPane) {
         self.stacked_panes.insert(chat_id.to_owned(), pane);

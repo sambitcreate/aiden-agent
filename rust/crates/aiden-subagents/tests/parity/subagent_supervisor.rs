@@ -4,7 +4,8 @@ use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
-use aiden_agent_core::AgentToolResult;
+use aiden_agent_core::{AgentMessage, AgentToolResult};
+use aiden_pi_ai::{Content, StopReason};
 use aiden_subagents::authority_v2::{
     CreateSubagentAuthorityV2Input, SubagentAuthorityV2, SubagentBudgetV2, SubagentCapabilitySetV2,
     create_subagent_authority_v2,
@@ -2863,7 +2864,7 @@ async fn steering_delivers_guidance_while_helpers_finish_then_reports() {
     let batch_run = batch.clone();
     let original_handle = tokio::spawn(async move {
         batch_run
-            .run("audit", false, move |_sig, _renewed| Box::pin(async move { Ok(rx.await.unwrap()) }))
+            .run("audit", false, None, move |_sig, _renewed| Box::pin(async move { Ok(rx.await.unwrap()) }))
             .await
             .unwrap()
     });
@@ -2872,7 +2873,7 @@ async fn steering_delivers_guidance_while_helpers_finish_then_reports() {
     let initial_receipt = original_handle.await.unwrap();
     assert!(initial_receipt.contains("still working"));
 
-    let turn = ChatBatchTurnInfo { stop_reason: "stop".to_owned(), tool_results_len: 0 };
+    let turn = ChatBatchTurnInfo { stop_reason: StopReason::Stop, tool_results_len: 0 };
     let batch_ft = batch.clone();
     let turn_c = turn.clone();
     let wait_ft = tokio::spawn(async move { batch_ft.finish_turn(&turn_c, None).await });
@@ -2880,25 +2881,21 @@ async fn steering_delivers_guidance_while_helpers_finish_then_reports() {
     tx.send("Main: done. Renderer: partial evidence. Tests: done.".to_owned()).unwrap();
     assert_eq!(wait_ft.await.unwrap(), Some(FinishTurnAction::Continue));
 
-    let receipt = json!({
-        "role": "toolResult",
-        "toolName": "subagent",
-        "toolCallId": "audit",
-        "content": [{ "type": "text", "text": "working" }],
-        "timestamp": 1,
-        "isError": false
-    });
-    let synth = batch.context(&[receipt]);
-    assert_eq!(
-        synth[0]["content"],
-        json!([{ "type": "text", "text": "Main: done. Renderer: partial evidence. Tests: done." }])
-    );
+    let report = "Main: done. Renderer: partial evidence. Tests: done.";
+    let receipt = json!({ "role": "toolResult", "toolName": "subagent", "toolCallId": "audit", "isError": false,
+        "content": [{ "type": "text", "text": "working" }], "timestamp": 1 });
+    let receipt: AgentMessage = serde_json::from_value(receipt).unwrap();
+    // Every later request sees the report: the transcript keeps the receipt.
+    for _ in 0..2 {
+        let synth = batch.context(vec![receipt.clone()], 2.0);
+        let [AgentMessage::ToolResult(result)] = synth.as_slice() else { panic!("one tool result: {synth:?}") };
+        assert_eq!(result.content, vec![Content::text(report)]);
+    }
     assert_eq!(batch.finish_turn(&turn, None).await, None);
-    let r1 = batch.run("follow", true, |_s, renewed| Box::pin(async move { Ok(renewed.to_string()) })).await.unwrap();
-    assert_eq!(r1, "true");
-    let r2 =
-        batch.run("automatic", true, |_s, renewed| Box::pin(async move { Ok(renewed.to_string()) })).await.unwrap();
-    assert_eq!(r2, "false");
+    for (call, renewed) in [("follow", "true"), ("automatic", "false")] {
+        let ran = batch.run(call, true, None, |_, renewed| Box::pin(async move { Ok(renewed.to_string()) })).await;
+        assert_eq!(ran.unwrap(), renewed, "{call}");
+    }
     batch.close().await;
 }
 
@@ -2912,7 +2909,9 @@ async fn helper_call_that_cannot_queue_says_it_started_nothing() {
     let (tx, rx) = tokio::sync::oneshot::channel::<String>();
     let b1 = batch.clone();
     let orig = tokio::spawn(async move {
-        b1.run("audit", false, move |_, _| Box::pin(async move { Ok(rx.await.unwrap_or_default()) })).await.unwrap()
+        b1.run("audit", false, None, move |_, _| Box::pin(async move { Ok(rx.await.unwrap_or_default()) }))
+            .await
+            .unwrap()
     });
     tokio::task::yield_now().await;
     batch.user_input();
@@ -2921,7 +2920,7 @@ async fn helper_call_that_cannot_queue_says_it_started_nothing() {
     let launches = Arc::new(AtomicUsize::new(0));
     let l2 = launches.clone();
     let mixed = batch
-        .run("mixed", false, move |_, _| {
+        .run("mixed", false, None, move |_, _| {
             let l2 = l2.clone();
             Box::pin(async move {
                 l2.fetch_add(1, Ordering::AcqRel);
@@ -2947,7 +2946,7 @@ async fn unconsumed_steer_prevents_stale_helper_call_from_launching() {
     let launches = Arc::new(AtomicUsize::new(0));
     let l2 = launches.clone();
     let res = batch
-        .run("stale", false, move |_, _| {
+        .run("stale", false, None, move |_, _| {
             let l2 = l2.clone();
             Box::pin(async move {
                 l2.fetch_add(1, Ordering::AcqRel);
@@ -3112,18 +3111,19 @@ async fn subagent_call_while_guidance_waits_launches_nothing() {
     let sup = SubagentSupervisor::new(
         cfg,
         FnHooks::new(move |child| {
-            let l2 = l2.clone();
-            Box::pin(async move {
-                l2.fetch_add(1, Ordering::AcqRel);
-                Ok(completed_res(&child.request.label, child.request.role))
-            })
+            l2.fetch_add(1, Ordering::AcqRel);
+            Box::pin(async move { Ok(completed_res(&child.request.label, child.request.role)) })
         }),
     );
     let p2 = pending.clone();
     sup.observe_pending_user_guidance(Arc::new(move || p2.load(Ordering::Acquire)));
 
-    let stopped = sup.execute(scout_req(&["Late"])).await.unwrap();
-    assert!(matches_in_order(&stopped, &["Status: interrupted", "user sent new guidance"]));
+    // `launchBackgroundBatch` comes after the check too.
+    for execution in [None, Some(SubagentExecutionModeV2::Background)] {
+        let request = SubagentToolRequest { execution, ..scout_req(&["Late"]) };
+        let stopped = sup.execute(request).await.unwrap();
+        assert!(matches_in_order(&stopped, &["Status: interrupted", "user sent new guidance"]));
+    }
     assert_eq!(launched.load(Ordering::Acquire), 0);
 
     pending.store(false, Ordering::Release);

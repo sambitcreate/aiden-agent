@@ -4,6 +4,7 @@ use aiden_bot_runtime::durable_harness::{
     DurableConversation, EntryRecord, EntryScanOrder, SYSTEM_ENTRY_KIND, SubmissionRecord,
 };
 
+use aiden_bot_runtime::live_projection::left_out_connectors;
 use aiden_bots::open_work::provenance::entry_continues_turn;
 
 use super::super::*;
@@ -66,7 +67,7 @@ fn shown_entry(entry: &EntryRecord, submission: Option<&SubmissionRecord>) -> Va
     if !calls.is_empty() {
         shown["toolCalls"] = json!(calls);
     }
-    // Its turn failed or was stopped. Why it failed never reaches a phone (`phone_view`).
+    // Its turn failed or was stopped. Only this computer is told why.
     if let Some(reason @ ("error" | "aborted")) = message["stopReason"].as_str() {
         shown["stopReason"] = json!(reason);
         if let (true, Some(error)) = (reason == "error", message["errorMessage"].as_str()) {
@@ -110,13 +111,13 @@ impl CliBots {
         }
         let conversation = self.bot_service.conversation(bot_id).await?;
         let pause = self.pauses.get(bot_id).map_err(|error| error.to_string())?;
-        let pending = {
-            let waiting = self.pending_approvals.lock().unwrap_or_else(PoisonError::into_inner);
-            waiting.values().filter(|wait| wait.prompt.bot_id == bot_id).min_by_key(|wait| wait.created_at).cloned()
-        };
+        let pending = self.approvals.pending(Some(bot_id)).into_iter().next().map(|prompt| {
+            let asked_at = self.asked_at.lock().unwrap_or_else(PoisonError::into_inner).get(&prompt.wait_id).copied();
+            json!({ "waitId": prompt.wait_id, "summary": prompt.summary, "createdAt": asked_at.unwrap_or_default() })
+        });
         // Reading a long conversation must not hold up the server.
         let bot_id = bot_id.to_owned();
-        tokio::task::spawn_blocking(move || snapshot_of(&bot_id, &conversation, pause.as_ref(), pending.as_ref()))
+        tokio::task::spawn_blocking(move || snapshot_of(&bot_id, &conversation, pause.as_ref(), pending))
             .await
             .map_err(|error| error.to_string())?
     }
@@ -140,8 +141,9 @@ fn leave_out_resent(entries: &mut Vec<EntryRecord>, resent: &HashSet<u64>) {
 fn only_failed(after: &[EntryRecord]) -> Option<usize> {
     let mut failed = None;
     for (index, entry) in after.iter().enumerate() {
-        // What only the model reads may stand between the message and its reply.
-        if entry.kind == SYSTEM_ENTRY_KIND {
+        // What only the model reads may stand between the message and its reply, and so may what the turn
+        // went without.
+        if entry.kind == SYSTEM_ENTRY_KIND || left_out_connectors(&entry.kind, entry.data.as_ref()).is_some() {
             continue;
         }
         let shown = shown_entry(entry, None);
@@ -170,7 +172,7 @@ fn snapshot_of(
     bot_id: &str,
     conversation: &DurableConversation,
     pause: Option<&aiden_bots::pause_store::BotPauseRecord>,
-    pending: Option<&PendingBotApproval>,
+    pending: Option<Value>,
 ) -> Result<Value, String> {
     let with_status = |status: &str| conversation.submissions_with_status(status).map_err(|error| error.to_string());
     let running = conversation.running_inputs();
@@ -192,7 +194,7 @@ fn snapshot_of(
         let entries = entries.iter().filter(|entry| entry.kind != SYSTEM_ENTRY_KIND);
         entries.map(|entry| shown_entry(entry, sent.get(&entry.id).copied())).collect()
     };
-    let status = match (open, pending) {
+    let status = match (open, &pending) {
         (Some(_), Some(_)) if !running.is_empty() => "waiting_approval",
         (Some(_), _) if !running.is_empty() => "running",
         (Some(_), _) => "interrupted",
@@ -219,7 +221,7 @@ fn snapshot_of(
         doc["runningEntries"] = json!(shown(entries.get(split + 1..).unwrap_or_default()));
     }
     if let (Some(pending), "waiting_approval") = (pending, status) {
-        doc["pendingApproval"] = json!({ "waitId": pending.prompt.wait_id, "summary": pending.prompt.summary, "createdAt": pending.created_at });
+        doc["pendingApproval"] = pending;
     }
     if let Some(pause) = pause {
         doc["paused"] = json!({ "since": pause.since, "by": pause.by.as_str() });
