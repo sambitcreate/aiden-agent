@@ -24,7 +24,7 @@ const TAB_FADE: f32 = 16.0;
 /// The floating panel's top edge, below the top bar.
 const FLOATING_TOP: f32 = 56.0;
 /// The floating panel's right and bottom inset.
-const FLOATING_EDGE: f32 = 12.0;
+pub const FLOATING_EDGE: f32 = 12.0;
 
 /// Preferred width of a workbench and whether it is being dragged (`useWorkbenchWidth`).
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -504,22 +504,27 @@ pub fn workbench_panel<S: 'static>(panel: WorkbenchPanel<S>, look: &WorkbenchLoo
         .role("complementary")
         .label(panel.label)
         .description_static(crate::focus_regions::AREA_HINT)
-        .fill(if inline { p.window_base } else { p.popover })
         .w(if open { layout.width as f32 } else { 0.0 })
         .child(divider)
         .child(el().w(1.0).h_full().fill(p.separator))
         .child(content);
-    surface = if inline {
-        surface.h_full()
-    } else {
-        // The sheet lies over the chat: a press on its blank space stays on it.
-        let sheet = if open { surface.on_background_press(|_: &mut S| {}) } else { surface };
-        let sheet = sheet
-            .pin(None, Some(FLOATING_TOP), Some(FLOATING_EDGE), Some(panel.floating_above + FLOATING_EDGE))
-            .radius(RADII.sheet)
-            .clip_rounded(RADII.sheet)
-            .paint_order(55);
-        p.apply_shadows(sheet, p.elevation.dialog)
-    };
+    surface = workbench_surface::<S>(surface, inline, open, panel.floating_above, p);
     if panel.state == WorkbenchState::Open { surface } else { surface.opacity(0.0).inert().a11y_hidden() }
+}
+
+/// The surface of a panel: the content's full height beside it, or a sheet over it below the top bar
+/// that stays clear of the `floating_above` points under it.
+pub fn workbench_surface<S: 'static>(surface: El, inline: bool, open: bool, floating_above: f32, p: &Pal) -> El {
+    if inline {
+        return surface.fill(p.window_base).h_full();
+    }
+    // The sheet lies over the chat: a press on its blank space stays on it.
+    let sheet = if open { surface.on_background_press(|_: &mut S| {}) } else { surface };
+    let sheet = sheet
+        .fill(p.popover)
+        .pin(None, Some(FLOATING_TOP), Some(FLOATING_EDGE), Some(floating_above + FLOATING_EDGE))
+        .radius(RADII.sheet)
+        .clip_rounded(RADII.sheet)
+        .paint_order(55);
+    p.apply_shadows(sheet, p.elevation.dialog)
 }

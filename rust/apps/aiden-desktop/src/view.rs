@@ -452,6 +452,7 @@ fn toasts(s: &App, cx: &Cx<App>) -> Option<El> {
                 && !crate::github_pr::toast_action(s, action)
                 && !crate::live::toast_action(s, action)
                 && !crate::create_images::toast_action(s, action, tx)
+                && !crate::bots::side_panel::memory::toast_action(s, action)
             {
                 crate::image_actions::toast_action(s, action);
             }
