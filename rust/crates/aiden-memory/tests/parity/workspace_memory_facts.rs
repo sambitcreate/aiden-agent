@@ -234,3 +234,34 @@ fn every_no_workspace_chat_recalls_the_facts_the_folderless_default_workspace_sa
     }
     assert_eq!(f.facts.list(&json!("project")).unwrap(), Vec::new());
 }
+
+/// rust-only: v0.75.0 "archived facts are excluded from workspace memory list until restored"
+#[test]
+fn archived_facts_are_excluded_from_workspace_memory_list_until_restored() {
+    let f = fixture();
+    for (id, text) in
+        [("active-fact", "Keep builds reproducible."), ("archived-fact", "Archived note about velvetlantern.")]
+    {
+        put(
+            &f.store,
+            id,
+            &f.project_scope,
+            text,
+            MemoryProvenance::ChatMessage { chat_id: "chat-1".into(), message_id: "m-1".into() },
+            None,
+            false,
+        );
+    }
+    let db = rusqlite::Connection::open(f.store.file()).unwrap();
+    db.execute("UPDATE memory_facts SET archived_at = 900 WHERE id = 'archived-fact'", []).unwrap();
+    drop(db);
+    let listed = || {
+        let mut ids: Vec<String> = f.facts.list(&json!("project")).unwrap().into_iter().map(|fact| fact.id).collect();
+        ids.sort();
+        ids
+    };
+    assert_eq!(listed(), ["active-fact"]);
+
+    f.store.search(&f.project_scope, "velvetlantern", 8).unwrap();
+    assert_eq!(listed(), ["active-fact", "archived-fact"]);
+}

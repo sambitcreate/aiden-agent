@@ -219,7 +219,8 @@
     "milestone": "v0.1",
     "status": "ported",
     "rust": [
-      "rust/crates/aiden-memory/tests/parity/memory_store.rs"
+      "rust/crates/aiden-memory/tests/parity/memory_store.rs",
+      "rust/crates/aiden-memory/tests/parity/fact_archive.rs"
     ],
     "portedAgainst": {
       "commit": "fef272760",
