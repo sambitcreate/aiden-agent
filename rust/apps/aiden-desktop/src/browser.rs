@@ -1022,7 +1022,11 @@ impl BrowserHost for App {
                 Ok(image) => crate::browser_screenshot::save(image, tx),
                 Err(err) => self.browser.ui.error = Some(err.to_string()),
             },
+            // The page is as large as its place in the window: the window's own zoom does not
+            // enlarge it (`b * getZoomFactor()`, service.ts:1697).
             BrowserPanelCommand::Resize { tab_id, width, height, scale } => {
+                let zoom = self.zoom_factor();
+                let (width, height) = ((width * zoom).round(), (height * zoom).round());
                 let changed = self.browser.last_sizes.get(&tab_id).is_none_or(|(pw, ph, ps)| {
                     (pw - width).abs() > 0.5 || (ph - height).abs() > 0.5 || (ps - scale).abs() > 0.01
                 });
@@ -1038,14 +1042,17 @@ impl BrowserHost for App {
                     2 => "right",
                     _ => "left",
                 };
+                let (x, y) = (x * self.zoom_factor(), y * self.zoom_factor());
                 drop(self.services.browser.send_mouse(&tab_id, &kind, x, y, button, mods, clicks));
             }
             BrowserPanelCommand::Wheel { tab_id, x, y, dx, dy, mods } => {
+                let [x, y, dx, dy] = [x, y, dx, dy].map(|points| points * self.zoom_factor());
                 drop(self.services.browser.send_wheel(&tab_id, x, y, dx.round() as i32, dy.round() as i32, mods));
             }
             BrowserPanelCommand::Key { tab_id, kind, key, text, mods, repeat } => {
                 if crate::browser_annotate::intercept_page_key(self, &tab_id, &kind, &key, mods, tx)
                     || crate::browser_grab::intercept_page_key(self, &tab_id, &kind, &key, mods, repeat, tx)
+                    || self.zoom_page_key(&tab_id, &kind, &key, mods)
                 {
                     return;
                 }

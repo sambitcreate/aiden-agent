@@ -1,5 +1,5 @@
 //! Command palette (`⌘K`, `renderer/components/command-palette.tsx`):
-//! Root commands, Search chats, Change model, Manage providers, Search settings, and
+//! Root commands, Open a Bot, Search chats, Change model, Manage providers, Search settings, and
 //! New chat in… (Workspaces) with stable-id selection preservation, keyboard navigation,
 //! Escape back-navigation, and typed-path workspace intake.
 
@@ -7,9 +7,11 @@ use std::cell::{OnceCell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
+use aiden_feature_settings::host::SettingsHost;
 use aiden_icons::{Icon, lucide};
 use aiden_keymap::accelerator::{KeyboardPlatform, pretty_accelerator_for_platform};
-use aiden_keymap::{COMMANDS, CommandId, CommandSurface};
+use aiden_keymap::dispatch::palette_commands;
+use aiden_keymap::{CommandCapability, CommandId};
 use aiden_settings_core::{NARROW_YOUR_SEARCH, SettingsSearchEntry, SettingsSearchIndex, SettingsSection, section};
 use aiden_shared::chat_row_state::ChatRowState;
 use aiden_shared::text_match::{MatchRange, title_ranges};
@@ -27,6 +29,7 @@ use rune::{Key, KeyEvent, Tx};
 
 use crate::app::App;
 
+mod bots;
 mod snippets;
 pub mod tabs;
 mod view;
@@ -51,6 +54,7 @@ const ANNOUNCE_DEBOUNCE_MS: i64 = 500;
 pub enum PaletteMode {
     #[default]
     Root,
+    Bots,
     Chats,
     Models,
     Providers,
@@ -62,6 +66,7 @@ impl PaletteMode {
     pub fn combobox_label(self) -> &'static str {
         match self {
             Self::Root => "Search commands",
+            Self::Bots => "Search bots",
             Self::Chats => "Search chats",
             Self::Models => "Search models",
             Self::Providers => "Search providers",
@@ -73,6 +78,7 @@ impl PaletteMode {
     pub fn placeholder(self) -> &'static str {
         match self {
             Self::Root => "Search commands, chats, models, providers, or settings…",
+            Self::Bots => "Search bots…",
             Self::Chats => "Search chats…",
             Self::Models => "Search models…",
             Self::Providers => "Search providers…",
@@ -210,6 +216,7 @@ pub enum PaletteAction {
     RunCommand(CommandId),
     NewChat,
     OpenChat(String),
+    OpenBot(String),
     SelectModel {
         provider_id: String,
         model: String,
@@ -472,6 +479,7 @@ fn rank(rows: Vec<Candidate>, query: &str, ranges: &mut HashMap<String, Vec<Matc
 /// The palette mode a root command opens instead of running (`runCommand`'s mode switches).
 fn mode_for_command(id: CommandId) -> Option<PaletteMode> {
     match id {
+        CommandId::BotsSearch => Some(PaletteMode::Bots),
         CommandId::ChatSearch => Some(PaletteMode::Chats),
         CommandId::ChatNewIn => Some(PaletteMode::Workspaces),
         CommandId::ModelChange => Some(PaletteMode::Models),
@@ -485,6 +493,7 @@ fn mode_for_command(id: CommandId) -> Option<PaletteMode> {
 fn command_for_mode(mode: PaletteMode) -> Option<CommandId> {
     match mode {
         PaletteMode::Root => None,
+        PaletteMode::Bots => Some(CommandId::BotsSearch),
         PaletteMode::Chats => Some(CommandId::ChatSearch),
         PaletteMode::Workspaces => Some(CommandId::ChatNewIn),
         PaletteMode::Models => Some(CommandId::ModelChange),
@@ -496,6 +505,7 @@ fn command_for_mode(mode: PaletteMode) -> Option<CommandId> {
 fn mode_row_id(mode: PaletteMode) -> &'static str {
     match mode {
         PaletteMode::Root => "mode:root",
+        PaletteMode::Bots => "mode:bots",
         PaletteMode::Chats => "mode:chats",
         PaletteMode::Models => "mode:models",
         PaletteMode::Providers => "mode:providers",
@@ -581,21 +591,10 @@ fn items_for_inner(
     let (items, status_message) = match state.mode {
         PaletteMode::Root => {
             // `paletteCommands(capabilities, canExecute)` in command order, recent ones first.
-            let surface = CommandSurface::v0_2();
-            let mut defs: Vec<_> = COMMANDS
-                .iter()
-                .filter(|def| {
-                    def.show_in_palette
-                        && (surface.has(def.id)
-                            || (def.id == CommandId::ImagesOpen && s.create_images_enabled())
-                            || (def.id == CommandId::DesignToggle && s.design_mode_enabled())
-                            || (def.id == CommandId::DesignExpand && crate::design::layout::expanded(s).is_some())
-                            || (def.id == CommandId::DesignCanvasFind
-                                && s.design_live_enabled()
-                                && s.is_open_chat_design_mode_on()))
-                })
-                .filter(|def| !def.palette_when_available.unwrap_or(false) || s.kernel.commands.can_run(def.id, s))
-                .collect();
+            let capabilities =
+                [CommandCapability::DesignMode, CommandCapability::DesignLive, CommandCapability::CreateImages]
+                    .map(|capability| (capability, SettingsHost::command_capability(s, capability)));
+            let mut defs = palette_commands(&capabilities, |id| s.kernel.commands.can_run(id, s));
             defs.sort_by_key(|def| state.recent_commands.iter().position(|id| *id == def.id).unwrap_or(usize::MAX));
             let kp = KeyboardPlatform::from_host(s.env.platform);
             let mut rows: Vec<Candidate> = defs
@@ -640,6 +639,7 @@ fn items_for_inner(
             items.extend(settings_rows(s, state, ROOT_SETTINGS, named, ranges).0);
             (items, None)
         }
+        PaletteMode::Bots => (bots::rows(s, query, ranges), None),
         PaletteMode::Chats => {
             let mut items = Vec::new();
             let mut new_chat = PaletteItem::new("chat-action:new", "New chat", PaletteAction::NewChat);
@@ -1164,6 +1164,12 @@ pub fn activate(s: &mut App, item: &PaletteItem, tx: &mut Tx) {
             close(s, tx);
             aiden_shell::host::SidebarHost::open_chat(s, &chat_id, tx);
         }
+        PaletteAction::OpenBot(bot_id) => {
+            let bot_id = bot_id.clone();
+            remember_command(s, CommandId::BotsSearch);
+            close(s, tx);
+            s.open_bot_route(&bot_id);
+        }
         PaletteAction::SelectModel { provider_id, model } => {
             let provider_id = provider_id.clone();
             let model = model.clone();
@@ -1387,6 +1393,7 @@ pub fn handle_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
 fn mode_label(mode: PaletteMode) -> &'static str {
     match mode {
         PaletteMode::Root => "Commands",
+        PaletteMode::Bots => "Bots",
         PaletteMode::Chats => "Chats",
         PaletteMode::Models => "Models",
         PaletteMode::Providers => "Providers",

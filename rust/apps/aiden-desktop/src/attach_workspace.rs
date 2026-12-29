@@ -127,6 +127,16 @@ pub fn blocked_reason(s: &App, chat_id: &str) -> Option<String> {
     refused.then(|| aiden_chats::application::design::REFUSED_DESIGN_MOVE_ERROR.to_owned())
 }
 
+/// `chat.moveToWorkspace`: whether the chat is one a person can move, and can be moved now. The
+/// chat list names no chat of a Bot or of another feature, and the Assistant's stay where they are.
+pub fn can_move(s: &App, chat_id: &str) -> bool {
+    let listed = s.sidebar.chats.iter().find(|chat| chat.id == chat_id && !chat.draft && chat.remote.is_none());
+    let known = listed.is_some_and(|chat| {
+        chat.workspace_id != ASSISTANT_WORKSPACE_ID && s.workspaces.iter().any(|w| w.id == chat.workspace_id)
+    });
+    known && blocked_reason(s, chat_id).is_none()
+}
+
 /// Opens the dialog for `chat_id`.
 pub fn open(s: &mut App, chat_id: &str, tx: &mut Tx) {
     s.attach_workspace = AttachWorkspaceState { chat_id: Some(chat_id.to_owned()), ..AttachWorkspaceState::default() };

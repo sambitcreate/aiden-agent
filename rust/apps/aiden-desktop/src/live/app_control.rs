@@ -31,6 +31,11 @@ use aiden_shell_core::app_navigation::NavigationStatus;
 use rune::rune_json::Value;
 use rune::{Key, KeyEvent, Mods, Pick, Picked, Runtime, Tx};
 
+/// Live is there to open: this computer has it, and Settings leaves it on.
+pub(crate) fn live_offered(app: &App) -> bool {
+    app.live.enabled_ui && app.live.gemini_live
+}
+
 /// Checks every feature crate's Live guard marker on a Rune hit (`approvals`, `composer`,
 /// `browser`, `bots`, and `live`). `"you"` anywhere in the hit path always wins over `"confirm"`.
 pub fn picked_any_live_guard(picked: &Picked) -> Option<&'static str> {
