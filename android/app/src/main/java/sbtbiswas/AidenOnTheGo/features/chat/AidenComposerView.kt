@@ -1,11 +1,16 @@
 package sbtbiswas.AidenOnTheGo.features.chat
 
+import android.graphics.Bitmap
+import android.net.Uri
 import androidx.compose.animation.*
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyRow
@@ -26,14 +31,21 @@ import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.disabled
+import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
@@ -43,6 +55,12 @@ import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.launch
 import sbtbiswas.AidenOnTheGo.config.AidenPalette
 import androidx.compose.ui.res.stringResource
 import sbtbiswas.AidenOnTheGo.R
@@ -54,6 +72,7 @@ import sbtbiswas.AidenOnTheGo.ui.theme.AidenMotion
 import sbtbiswas.AidenOnTheGo.ui.theme.AidenShape
 import sbtbiswas.AidenOnTheGo.ui.theme.AidenTheme
 import sbtbiswas.AidenOnTheGo.ui.theme.AidenUi
+import sbtbiswas.AidenOnTheGo.ui.theme.LocalAidenHaptics
 import sbtbiswas.AidenOnTheGo.ui.theme.aidenGroupItemShape
 import sbtbiswas.AidenOnTheGo.ui.theme.aidenReduceMotion
 import sbtbiswas.AidenOnTheGo.ui.theme.tactilePress
@@ -103,13 +122,39 @@ fun AidenComposerView(
     recentModelRoutes: List<AidenModelRoute> = emptyList(),
     placeholder: String = stringResource(R.string.chat_composer_placeholder),
     isReadOnly: Boolean = false,
-    voiceErrorMessage: String? = null
+    voiceErrorMessage: String? = null,
+    voiceController: ComposerVoiceInputController? = null,
+    audioLevel: Float? = null,
+    levelHistory: List<Float>? = null,
+    attachmentProgressById: Map<String, AidenAttachmentUploadState> = emptyMap(),
+    attachmentThumbnailLoader: (suspend (AidenComposerPendingAttachment) -> ByteArray?)? = null,
+    onRetryAttachment: (AidenComposerPendingAttachment) -> Unit = {},
+    onPreviewAttachment: (AidenComposerPendingAttachment) -> Unit = {},
+    onAddPhotoUris: ((List<Uri>) -> Unit)? = null,
+    onCameraPhotoCaptured: ((AidenCapturedPhoto) -> Unit)? = null,
+    onCancelVoice: (() -> Unit)? = null
 ) {
     val palette = AidenTheme.palette
     val reduceMotion = aidenReduceMotion()
+    val context = LocalContext.current
+    val haptics = LocalAidenHaptics.current
+    val meterLevelFlow: StateFlow<Float> = voiceController?.audioLevel ?: ComposerVoiceMeterBus.level
+    val meterHistoryFlow: StateFlow<List<Float>> = voiceController?.levelHistory ?: ComposerVoiceMeterBus.levels
+    val collectedVoiceLevel by meterLevelFlow.collectAsStateWithLifecycle()
+    val collectedVoiceHistory by meterHistoryFlow.collectAsStateWithLifecycle()
+    val liveVoiceLevel = audioLevel ?: collectedVoiceLevel
+    val liveVoiceHistory = levelHistory ?: collectedVoiceHistory
     var isFieldFocused by remember { mutableStateOf(false) }
     var showModelMenu by remember { mutableStateOf(false) }
     var showAttachmentMenu by remember { mutableStateOf(false) }
+    var showQuickPhotos by remember { mutableStateOf(false) }
+    var showCamera by remember { mutableStateOf(false) }
+    var isHoldingToTalk by remember { mutableStateOf(false) }
+    var previewAttachment by remember { mutableStateOf<AidenComposerPendingAttachment?>(null) }
+    var previewBitmap by remember { mutableStateOf<Bitmap?>(null) }
+    LaunchedEffect(isVoiceListening, isVoiceBusy) {
+        if (!isVoiceListening && !isVoiceBusy) isHoldingToTalk = false
+    }
     val surfaceColor by animateColorAsState(
         targetValue = if (isFieldFocused) MaterialTheme.colorScheme.surfaceContainer else MaterialTheme.colorScheme.surfaceContainerLow,
         animationSpec = AidenMotion.nonSpatial(reduceMotion),
@@ -139,6 +184,28 @@ fun AidenComposerView(
                 AidenUploadProgressRow(progress = progress, onCancel = onCancelUpload)
             }
 
+            // 0b. Quick photo strip (long-press + or the tray entry).
+            AidenComposerReveal(value = if (showQuickPhotos) Unit else null) {
+                AidenQuickPhotoStrip(
+                    onPickPhoto = { uri ->
+                        showQuickPhotos = false
+                        val sink = onAddPhotoUris
+                        if (sink != null) sink(listOf(uri)) else onAddImage()
+                    },
+                    onOpenCamera = {
+                        showQuickPhotos = false
+                        showCamera = true
+                    },
+                    onOpenLibrary = {
+                        showQuickPhotos = false
+                        onAddImage()
+                    },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(bottom = 8.dp)
+                )
+            }
+
             // 1. Pending Attachments Carousel
             AidenComposerReveal(value = pendingAttachments.takeIf { it.isNotEmpty() }) { attachments ->
                 LazyRow(
@@ -148,48 +215,28 @@ fun AidenComposerView(
                         .padding(bottom = 8.dp)
                 ) {
                     items(attachments, key = { it.id }) { attachment ->
-                        Surface(
-                            color = palette.canvas.copy(alpha = 0.7f),
-                            shape = MaterialTheme.shapes.medium,
+                        AidenPendingAttachmentCard(
+                            attachment = attachment,
+                            uploadState = attachmentProgressById[attachment.id]
+                                ?: AidenAttachmentUploadState.Ready,
+                            palette = palette,
+                            thumbnailLoader = attachmentThumbnailLoader,
+                            onRemove = { onRemoveAttachment(attachment) },
+                            onRetry = { onRetryAttachment(attachment) },
+                            onPreview = { bitmap ->
+                                if (attachment.isImage && bitmap != null) {
+                                    previewAttachment = attachment
+                                    previewBitmap = bitmap
+                                } else {
+                                    onPreviewAttachment(attachment)
+                                }
+                            },
                             modifier = Modifier.animateItem(
                                 fadeInSpec = if (reduceMotion) null else AidenMotion.short(),
                                 placementSpec = if (reduceMotion) null else AidenMotion.spatialExpressiveSpring(),
                                 fadeOutSpec = if (reduceMotion) null else AidenMotion.short()
                             )
-                        ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
-                            ) {
-                                Icon(
-                                    imageVector = if (attachment.isImage) Icons.Default.Image else Icons.Default.Description,
-                                    contentDescription = null,
-                                    tint = palette.accent,
-                                    modifier = Modifier.size(14.dp)
-                                )
-                                Spacer(modifier = Modifier.width(6.dp))
-                                Text(
-                                    text = attachment.name,
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = palette.foreground,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.widthIn(max = 140.dp)
-                                )
-                                Spacer(modifier = Modifier.width(4.dp))
-                                IconButton(
-                                    onClick = { onRemoveAttachment(attachment) },
-                                    modifier = Modifier.size(48.dp)
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Default.Close,
-                                        contentDescription = stringResource(R.string.chat_composer_remove_attachment, attachment.name),
-                                        tint = palette.secondary,
-                                        modifier = Modifier.size(16.dp)
-                                    )
-                                }
-                            }
-                        }
+                        )
                     }
                 }
             }
@@ -296,23 +343,41 @@ fun AidenComposerView(
                     .fillMaxWidth()
                     .padding(top = 6.dp)
             ) {
-                // iOS parity: expose images and files as distinct native choices.
+                // iOS parity: tap offers images, camera and files; touch and hold opens the quick photo strip.
+                val attachEnabled = !isReadOnly && !isStreaming && pendingAttachments.size < 10
                 Box {
                     val attachInteraction = remember { MutableInteractionSource() }
-                    IconButton(
-                        onClick = { showAttachmentMenu = true },
-                        enabled = !isReadOnly && !isStreaming && pendingAttachments.size < 10,
-                        interactionSource = attachInteraction,
+                    val attachLabel = stringResource(R.string.chat_composer_add_attachment)
+                    val quickPhotoHint = stringResource(R.string.composer_parity_add_attachment_hint)
+                    Box(
+                        contentAlignment = Alignment.Center,
                         modifier = Modifier
                             .size(AidenUi.MinimumTouchTarget)
                             .tactilePress(attachInteraction)
                             .clip(CircleShape)
                             .background(MaterialTheme.colorScheme.surfaceContainer)
+                            .combinedClickable(
+                                interactionSource = attachInteraction,
+                                indication = ripple(),
+                                enabled = attachEnabled,
+                                role = Role.Button,
+                                onLongClickLabel = quickPhotoHint,
+                                onLongClick = {
+                                    showAttachmentMenu = false
+                                    showQuickPhotos = !showQuickPhotos
+                                    haptics.selection()
+                                },
+                                onClick = {
+                                    showQuickPhotos = false
+                                    showAttachmentMenu = true
+                                }
+                            )
+                            .semantics { contentDescription = attachLabel }
                     ) {
                         Icon(
                             imageVector = Icons.Default.Add,
-                            contentDescription = stringResource(R.string.chat_composer_add_attachment),
-                            tint = if (!isReadOnly && !isStreaming) palette.foreground else palette.secondary.copy(alpha = 0.4f),
+                            contentDescription = null,
+                            tint = if (attachEnabled) palette.foreground else palette.secondary.copy(alpha = 0.4f),
                             modifier = Modifier.size(20.dp)
                         )
                     }
@@ -335,6 +400,21 @@ fun AidenComposerView(
                             onClick = {
                                 showAttachmentMenu = false
                                 onAddImage()
+                            }
+                        )
+                        DropdownMenuItem(
+                            text = { Text(stringResource(R.string.composer_parity_camera)) },
+                            leadingIcon = {
+                                Icon(
+                                    Icons.Default.PhotoCamera,
+                                    contentDescription = null,
+                                    tint = palette.foreground
+                                )
+                            },
+                            onClick = {
+                                showAttachmentMenu = false
+                                showQuickPhotos = false
+                                showCamera = true
                             }
                         )
                         DropdownMenuItem(
@@ -438,45 +518,52 @@ fun AidenComposerView(
                     Spacer(modifier = Modifier.weight(1f))
                 }
 
-                // Voice Mic / Waveform Button. Dictation is off while a response
-                // streams, so the busy Queue/Steer pill takes its place (a
+                // Voice Mic / Waveform Button. A tap toggles dictation, a hold dictates
+                // until release, and dragging left cancels. Dictation is off while a
+                // response streams, so the busy Queue/Steer pill takes its place (a
                 // dictation already running keeps its stop control).
                 val showsBusyPill = isStreaming && showsRunInputOptions
                 if (!showsBusyPill || isVoiceListening) {
-                    AidenComposerMorphingAction(
-                        state = aidenComposerVoiceActionState(isVoiceListening),
-                        containerColor = if (isVoiceListening) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainer,
-                        onClick = onToggleVoice,
-                        enabled = !isReadOnly && !isStreaming && (!isVoiceBusy || isVoiceListening)
-                    ) {
-                        if (isVoiceListening) {
-                            // The live waveform loops forever, so reduced motion shows a still glyph.
-                            if (reduceMotion) {
-                                Icon(
-                                    imageVector = Icons.Default.GraphicEq,
-                                    contentDescription = stringResource(R.string.chat_composer_stop_voice),
-                                    tint = palette.accent,
-                                    modifier = Modifier.size(20.dp)
-                                )
-                            } else {
-                                val stopVoiceLabel = stringResource(R.string.chat_composer_stop_voice)
-                                AidenHarmonicWaveform(
-                                    amplitude = 0.8f,
-                                    palette = palette,
-                                    modifier = Modifier
-                                        .size(24.dp, 16.dp)
-                                        .semantics { contentDescription = stopVoiceLabel }
-                                )
-                            }
-                        } else {
-                            Icon(
-                                imageVector = Icons.Default.Mic,
-                                contentDescription = stringResource(R.string.chat_composer_start_voice),
-                                tint = palette.secondary,
-                                modifier = Modifier.size(20.dp)
-                            )
-                        }
+                    if (isHoldingToTalk) {
+                        Text(
+                            text = stringResource(R.string.composer_parity_voice_slide_to_cancel),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = palette.secondary,
+                            maxLines = 1
+                        )
+                        Spacer(modifier = Modifier.width(4.dp))
                     }
+                    if (isVoiceListening) {
+                        AidenAudioLevelMeter(
+                            levels = liveVoiceHistory,
+                            maxHeight = 20.dp,
+                            modifier = Modifier.padding(end = 2.dp)
+                        )
+                        Spacer(modifier = Modifier.width(2.dp))
+                    }
+                    val voiceBaseEnabled = !isReadOnly && !isStreaming && (!isVoiceBusy || isVoiceListening)
+                    AidenHoldToTalkMicButton(
+                        isListening = isVoiceListening,
+                        reduceMotion = reduceMotion,
+                        enabled = voiceBaseEnabled || isHoldingToTalk,
+                        amplitude = liveVoiceLevel.coerceIn(0f, 1f),
+                        palette = palette,
+                        onTap = onToggleVoice,
+                        onHoldBegan = {
+                            val controller = voiceController ?: ComposerVoiceMeterBus.activeController()
+                            controller?.beginHoldToTalk()
+                            if (!isVoiceListening && !isVoiceBusy) onToggleVoice()
+                        },
+                        onHoldEnded = {
+                            val controller = voiceController ?: ComposerVoiceMeterBus.activeController()
+                            if (controller != null) controller.endHoldToTalk() else onToggleVoice()
+                        },
+                        onSlideCancel = {
+                            val controller = voiceController ?: ComposerVoiceMeterBus.activeController()
+                            if (controller != null) controller.cancelDiscardingRecording() else onCancelVoice?.invoke()
+                        },
+                        onHoldingChanged = { isHoldingToTalk = it }
+                    )
 
                     Spacer(modifier = Modifier.width(8.dp))
                 }
@@ -583,6 +670,39 @@ fun AidenComposerView(
                 )
             }
         }
+    }
+
+    if (showCamera) {
+        AidenAttachmentCameraSheet(
+            onBack = { showCamera = false },
+            onDismiss = { showCamera = false },
+            onCaptured = { photo ->
+                showCamera = false
+                AidenPendingAttachmentThumbnails.rememberForName(photo.fileName, photo.bytes)
+                val cacheUri = AidenAttachmentCamera.saveTemporaryCapture(context, photo)
+                cacheUri?.lastPathSegment?.let { name ->
+                    AidenPendingAttachmentThumbnails.rememberForName(name, photo.bytes)
+                }
+                val sink = onAddPhotoUris
+                if (sink != null && cacheUri != null) {
+                    sink(listOf(cacheUri))
+                } else {
+                    onCameraPhotoCaptured?.invoke(photo)
+                }
+            }
+        )
+    }
+
+    val previewedAttachment = previewAttachment
+    if (previewedAttachment != null) {
+        AidenPendingAttachmentPreviewDialog(
+            attachment = previewedAttachment,
+            bitmap = previewBitmap,
+            onDismiss = {
+                previewAttachment = null
+                previewBitmap = null
+            }
+        )
     }
 }
 
@@ -979,6 +1099,417 @@ internal fun AidenUploadProgressRow(progress: AidenUploadProgress, onCancel: () 
                     modifier = Modifier.size(16.dp)
                 )
             }
+        }
+    }
+}
+
+@Composable
+private fun AidenPendingAttachmentCard(
+    attachment: AidenComposerPendingAttachment,
+    uploadState: AidenAttachmentUploadState,
+    palette: AidenPalette,
+    thumbnailLoader: (suspend (AidenComposerPendingAttachment) -> ByteArray?)?,
+    onRemove: () -> Unit,
+    onRetry: () -> Unit,
+    onPreview: (Bitmap?) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    var bitmap by remember(attachment.id) {
+        mutableStateOf(AidenPendingAttachmentThumbnails.peek(attachment.id))
+    }
+    var failed by remember(attachment.id) { mutableStateOf(false) }
+    LaunchedEffect(attachment.id) {
+        if (!attachment.isImage || bitmap != null) return@LaunchedEffect
+        val loaded = AidenPendingAttachmentThumbnails.load(
+            id = attachment.id,
+            name = attachment.name,
+            loader = thumbnailLoader?.let { loader -> { loader(attachment) } }
+        )
+        if (loaded != null) {
+            bitmap = loaded
+            failed = false
+        } else if (thumbnailLoader != null) {
+            failed = true
+        }
+    }
+    val shape = RoundedCornerShape(AidenAttachmentCardMetrics.cornerRadius)
+    val statusDescription = when (uploadState) {
+        AidenAttachmentUploadState.Ready -> stringResource(R.string.composer_parity_attachment_ready)
+        AidenAttachmentUploadState.Queued -> stringResource(R.string.composer_parity_attachment_queued)
+        AidenAttachmentUploadState.Preparing -> stringResource(R.string.composer_parity_attachment_preparing)
+        is AidenAttachmentUploadState.Uploading -> stringResource(
+            R.string.composer_parity_attachment_uploading,
+            uploadState.percent
+        )
+        is AidenAttachmentUploadState.Failed -> stringResource(R.string.composer_parity_attachment_failed)
+    }
+    val previewLabel = stringResource(R.string.composer_parity_attachment_preview, attachment.name)
+    Box(
+        modifier = modifier
+            .size(
+                width = if (attachment.isImage) AidenAttachmentCardMetrics.imageSide else AidenAttachmentCardMetrics.fileWidth,
+                height = if (attachment.isImage) AidenAttachmentCardMetrics.imageSide else AidenAttachmentCardMetrics.fileHeight
+            )
+            .clip(shape)
+    ) {
+        Box(
+            modifier = Modifier
+                .matchParentSize()
+                .clickable(role = Role.Button, onClickLabel = previewLabel) { onPreview(bitmap) }
+                .semantics {
+                    contentDescription = attachment.name
+                    stateDescription = statusDescription
+                }
+        ) {
+            if (attachment.isImage) {
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(palette.raised)
+                ) {
+                    val image = bitmap
+                    if (image != null) {
+                        Image(
+                            bitmap = image.asImageBitmap(),
+                            contentDescription = null,
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier.fillMaxSize()
+                        )
+                    } else {
+                        Icon(
+                            imageVector = if (failed) Icons.Default.BrokenImage else Icons.Default.Image,
+                            contentDescription = null,
+                            tint = palette.secondary,
+                            modifier = Modifier.size(24.dp)
+                        )
+                    }
+                }
+            } else {
+                Column(
+                    verticalArrangement = Arrangement.SpaceBetween,
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(palette.raised)
+                        .padding(9.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Description,
+                        contentDescription = null,
+                        tint = palette.foreground,
+                        modifier = Modifier.size(20.dp)
+                    )
+                    Text(
+                        text = attachment.name,
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.Medium,
+                        color = palette.foreground,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+
+            if (uploadState is AidenAttachmentUploadState.Failed || AidenAttachmentProgressRingModel.isRingVisible(uploadState)) {
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(Color.Black.copy(alpha = 0.45f))
+                ) {
+                    if (uploadState !is AidenAttachmentUploadState.Failed) {
+                        AidenAttachmentProgressRing(state = uploadState, tint = Color.White)
+                    }
+                }
+            }
+        }
+
+        if (uploadState is AidenAttachmentUploadState.Failed) {
+            val retryLabel = stringResource(R.string.composer_parity_attachment_retry)
+            val retryInteraction = remember { MutableInteractionSource() }
+            Box(
+                contentAlignment = Alignment.Center,
+                modifier = Modifier
+                    .align(Alignment.Center)
+                    .size(AidenUi.MinimumTouchTarget)
+                    .clip(CircleShape)
+                    .clickable(
+                        interactionSource = retryInteraction,
+                        indication = ripple(),
+                        role = Role.Button,
+                        onClick = onRetry
+                    )
+                    .tactilePress(retryInteraction)
+                    .semantics { contentDescription = retryLabel }
+            ) {
+                Icon(
+                    imageVector = Icons.Default.Refresh,
+                    contentDescription = null,
+                    tint = Color.White,
+                    modifier = Modifier.size(24.dp)
+                )
+            }
+        }
+
+        val removeLabel = stringResource(R.string.chat_composer_remove_attachment, attachment.name)
+        val removeInteraction = remember { MutableInteractionSource() }
+        Box(
+            contentAlignment = Alignment.TopEnd,
+            modifier = Modifier
+                .align(Alignment.TopEnd)
+                .size(AidenUi.MinimumTouchTarget)
+                .clip(CircleShape)
+                .clickable(
+                    interactionSource = removeInteraction,
+                    indication = ripple(),
+                    role = Role.Button,
+                    onClick = onRemove
+                )
+                .tactilePress(removeInteraction)
+                .semantics { contentDescription = removeLabel }
+        ) {
+            Box(
+                contentAlignment = Alignment.Center,
+                modifier = Modifier
+                    .padding(5.dp)
+                    .size(22.dp)
+                    .clip(CircleShape)
+                    .background(Color.Black.copy(alpha = 0.66f))
+            ) {
+                Icon(
+                    imageVector = Icons.Default.Close,
+                    contentDescription = null,
+                    tint = Color.White,
+                    modifier = Modifier.size(12.dp)
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun AidenPendingAttachmentPreviewDialog(
+    attachment: AidenComposerPendingAttachment,
+    bitmap: Bitmap?,
+    onDismiss: () -> Unit
+) {
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(
+            usePlatformDefaultWidth = false,
+            decorFitsSystemWindows = false
+        )
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(Color.Black)
+                .systemBarsPadding()
+        ) {
+            val image = bitmap
+            if (image != null) {
+                Image(
+                    bitmap = image.asImageBitmap(),
+                    contentDescription = attachment.name,
+                    contentScale = ContentScale.Fit,
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(24.dp)
+                )
+            }
+            IconButton(
+                onClick = onDismiss,
+                modifier = Modifier
+                    .align(Alignment.TopStart)
+                    .padding(12.dp)
+                    .size(AidenUi.MinimumTouchTarget)
+            ) {
+                Icon(
+                    imageVector = Icons.Default.Close,
+                    contentDescription = stringResource(R.string.composer_parity_preview_close),
+                    tint = Color.White
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun AidenHoldToTalkMicButton(
+    isListening: Boolean,
+    reduceMotion: Boolean,
+    enabled: Boolean,
+    amplitude: Float,
+    palette: AidenPalette,
+    onTap: () -> Unit,
+    onHoldBegan: () -> Unit,
+    onHoldEnded: () -> Unit,
+    onSlideCancel: () -> Unit,
+    onHoldingChanged: (Boolean) -> Unit
+) {
+    val haptics = LocalAidenHaptics.current
+    val scope = rememberCoroutineScope()
+    val density = LocalDensity.current
+    val cancelThresholdPx = remember(density) { with(density) { 64.dp.toPx() } }
+    val tracker = remember { AidenHoldToTalkTracker() }
+    var isPressed by remember { mutableStateOf(false) }
+    var isHolding by remember { mutableStateOf(false) }
+    val currentEnabled by rememberUpdatedState(enabled)
+    val currentOnTap by rememberUpdatedState(onTap)
+    val currentOnHoldBegan by rememberUpdatedState(onHoldBegan)
+    val currentOnHoldEnded by rememberUpdatedState(onHoldEnded)
+    val currentOnSlideCancel by rememberUpdatedState(onSlideCancel)
+    val currentOnHoldingChanged by rememberUpdatedState(onHoldingChanged)
+    val currentHaptics by rememberUpdatedState(haptics)
+
+    val corner by animateDpAsState(
+        targetValue = aidenComposerActionCornerRadius(
+            aidenComposerVoiceActionState(isListening),
+            AidenUi.MinimumTouchTarget
+        ),
+        animationSpec = AidenMotion.spatial(reduceMotion),
+        label = "composer_mic_corner"
+    )
+    val fill by animateColorAsState(
+        targetValue = if (isListening) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainer,
+        animationSpec = AidenMotion.nonSpatial(reduceMotion),
+        label = "composer_mic_fill"
+    )
+    val scale by animateFloatAsState(
+        targetValue = AidenMotion.pressedScale(isPressed, reduceMotion),
+        animationSpec = AidenMotion.snappy(reduceMotion),
+        label = "composer_mic_scale"
+    )
+    val label = stringResource(
+        if (isListening) R.string.chat_composer_stop_voice else R.string.chat_composer_start_voice
+    )
+    val holdHint = stringResource(R.string.composer_parity_voice_hold_hint)
+    val slideHint = stringResource(R.string.composer_parity_voice_slide_to_cancel)
+
+    Box(
+        contentAlignment = Alignment.Center,
+        modifier = Modifier
+            .size(AidenUi.MinimumTouchTarget)
+            .graphicsLayer {
+                scaleX = scale
+                scaleY = scale
+            }
+            .clip(RoundedCornerShape(corner))
+            .background(fill)
+            .pointerInput(Unit) {
+                awaitEachGesture {
+                    val down = awaitFirstDown(requireUnconsumed = false)
+                    if (!currentEnabled) return@awaitEachGesture
+                    tracker.press()
+                    isPressed = true
+                    val startX = down.position.x
+                    var cancelled = false
+                    val holdJob = scope.launch {
+                        delay(AidenHoldToTalkTracker.HOLD_DELAY_MS)
+                        if (tracker.holdTimerFired() == AidenHoldToTalkTracker.Event.HOLD_BEGAN) {
+                            isHolding = true
+                            currentOnHoldingChanged(true)
+                            currentHaptics.impactLight()
+                            currentOnHoldBegan()
+                        }
+                    }
+                    try {
+                        while (true) {
+                            val event = awaitPointerEvent()
+                            val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                            if (!change.pressed) {
+                                holdJob.cancel()
+                                val released = tracker.release()
+                                isPressed = false
+                                if (isHolding) {
+                                    isHolding = false
+                                    currentOnHoldingChanged(false)
+                                }
+                                when (released) {
+                                    AidenHoldToTalkTracker.Event.TAP -> {
+                                        currentHaptics.selection()
+                                        currentOnTap()
+                                    }
+                                    AidenHoldToTalkTracker.Event.HOLD_ENDED -> {
+                                        currentHaptics.impactLight()
+                                        currentOnHoldEnded()
+                                    }
+                                    else -> Unit
+                                }
+                                break
+                            }
+                            val dx = change.position.x - startX
+                            if (!cancelled && dx <= -cancelThresholdPx) {
+                                holdJob.cancel()
+                                val cancelledEvent = tracker.slideCancelled()
+                                cancelled = true
+                                if (cancelledEvent == AidenHoldToTalkTracker.Event.SLIDE_TO_CANCEL) {
+                                    if (isHolding) {
+                                        isHolding = false
+                                        currentOnHoldingChanged(false)
+                                    }
+                                    currentHaptics.warning()
+                                    currentOnSlideCancel()
+                                }
+                                change.consume()
+                            } else if (cancelled) {
+                                change.consume()
+                            }
+                        }
+                    } finally {
+                        holdJob.cancel()
+                        if (tracker.isPressed) {
+                            tracker.release()
+                            isPressed = false
+                            if (isHolding) {
+                                isHolding = false
+                                currentOnHoldingChanged(false)
+                            }
+                        }
+                    }
+                }
+            }
+            .semantics {
+                role = Role.Button
+                contentDescription = label
+                if (isHolding) {
+                    stateDescription = slideHint
+                } else if (!isListening) {
+                    stateDescription = holdHint
+                }
+                if (enabled) {
+                    onClick(label = label) {
+                        currentOnTap()
+                        true
+                    }
+                } else {
+                    disabled()
+                }
+            }
+    ) {
+        if (isListening) {
+            // The live waveform loops forever, so reduced motion shows a still glyph.
+            if (reduceMotion) {
+                Icon(
+                    imageVector = Icons.Default.GraphicEq,
+                    contentDescription = null,
+                    tint = palette.accent,
+                    modifier = Modifier.size(20.dp)
+                )
+            } else {
+                AidenHarmonicWaveform(
+                    amplitude = amplitude,
+                    palette = palette,
+                    modifier = Modifier.size(24.dp, 16.dp)
+                )
+            }
+        } else {
+            Icon(
+                imageVector = Icons.Default.Mic,
+                contentDescription = null,
+                tint = palette.secondary,
+                modifier = Modifier.size(20.dp)
+            )
         }
     }
 }

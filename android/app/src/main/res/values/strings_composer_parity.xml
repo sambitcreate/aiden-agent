@@ -1,0 +1,34 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Workspace composer parity: camera, quick photo strip, attachment cards, voice -->
+    <string name="composer_parity_camera">Camera</string>
+    <string name="composer_parity_quick_photos">Quick photos</string>
+    <string name="composer_parity_all_photos">All photos</string>
+    <string name="composer_parity_photo_description">Photo</string>
+    <string name="composer_parity_camera_starting">Starting camera</string>
+    <string name="composer_parity_camera_permission_title">Camera access is off</string>
+    <string name="composer_parity_camera_permission_detail">Allow camera access in Settings to take a photo for this chat.</string>
+    <string name="composer_parity_camera_request_detail">Allow camera access to take a photo for this chat.</string>
+    <string name="composer_parity_camera_allow">Allow camera</string>
+    <string name="composer_parity_camera_open_settings">Open Settings</string>
+    <string name="composer_parity_camera_unavailable_title">Camera unavailable</string>
+    <string name="composer_parity_camera_unavailable_detail">This device does not have an available camera.</string>
+    <string name="composer_parity_camera_paused_title">Camera paused</string>
+    <string name="composer_parity_camera_paused_detail">The camera will resume when it is available again.</string>
+    <string name="composer_parity_camera_failed_detail">Camera became unavailable.</string>
+    <string name="composer_parity_camera_capture_failed">Photo capture failed. Try again.</string>
+    <string name="composer_parity_camera_back">Back to attachment choices</string>
+    <string name="composer_parity_camera_take_photo">Take photo</string>
+    <string name="composer_parity_camera_switch">Switch camera</string>
+    <string name="composer_parity_attachment_ready">Ready to send</string>
+    <string name="composer_parity_attachment_queued">Waiting to upload</string>
+    <string name="composer_parity_attachment_preparing">Preparing</string>
+    <string name="composer_parity_attachment_uploading">%1$d%% uploaded</string>
+    <string name="composer_parity_attachment_failed">Upload failed</string>
+    <string name="composer_parity_attachment_retry">Retry upload</string>
+    <string name="composer_parity_attachment_preview">Preview %1$s</string>
+    <string name="composer_parity_preview_close">Close preview</string>
+    <string name="composer_parity_add_attachment_hint">Tap for attachment options, or touch and hold for quick photos</string>
+    <string name="composer_parity_voice_hold_hint">Or hold and speak, then let go.</string>
+    <string name="composer_parity_voice_slide_to_cancel">Slide to cancel</string>
+</resources>
