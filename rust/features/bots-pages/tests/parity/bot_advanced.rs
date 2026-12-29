@@ -6,6 +6,7 @@ use aiden_feature_bots_pages::advanced::{
     BOT_ADVANCED_HEADINGS, BotAdvancedAction, BotAdvancedState, BotAvatarSpec, BotSettingsView,
     UnsavedBotSettingsDraft, bot_advanced_view, bot_full_access_description,
 };
+use aiden_feature_bots_pages::advanced_tools::{BotToolRow, BotToolsState};
 use aiden_feature_bots_pages::interruptions_page::BotInterruptions;
 use aiden_feature_bots_pages::routine_models::BotRoutineThinkingLevel;
 use rune::{Cx, El};
@@ -20,6 +21,7 @@ struct State {
     fail_access_update: bool,
     navigated_settings: Option<String>,
     quiet_hours_opened: bool,
+    instructions_opened: bool,
     opened: Vec<BotSettingsView>,
 }
 
@@ -28,6 +30,8 @@ fn make_adv(platform: &str) -> BotAdvancedState {
         platform: platform.to_owned(),
         saved_name: "Planner".to_owned(),
         saved_description: Some("Plans trips".to_owned()),
+        saved_instructions: "\n  Plan trips.\nAsk for dates.".to_owned(),
+        tools: BotToolsState { full: true, rows: vec![mail(true, true)], ..Default::default() },
         saved_model_id: "model-text".to_owned(),
         saved_model_label: "Writer".to_owned(),
         saved_model_supports_images: false,
@@ -47,6 +51,23 @@ fn make_adv(platform: &str) -> BotAdvancedState {
     }
 }
 
+fn mail(on: bool, available: bool) -> BotToolRow {
+    BotToolRow {
+        id: "connectionIds:mail".to_owned(),
+        label: "Mail".to_owned(),
+        group: "Connected apps".to_owned(),
+        on,
+        available,
+    }
+}
+
+fn switch_tool(adv: &mut BotAdvancedState, id: &str, on: bool) {
+    adv.tools.rows.iter_mut().filter(|tool| tool.id == id).for_each(|tool| tool.on = on);
+    adv.tools.full &= on;
+    adv.tools.picking = false;
+    adv.draft.tools_changed = true;
+}
+
 fn make_state(adv: BotAdvancedState) -> State {
     State {
         adv,
@@ -56,6 +77,7 @@ fn make_state(adv: BotAdvancedState) -> State {
         fail_access_update: false,
         navigated_settings: None,
         quiet_hours_opened: false,
+        instructions_opened: false,
         opened: Vec::new(),
     }
 }
@@ -70,7 +92,7 @@ fn view(s: &State, _: &mut Cx<State>) -> El {
                     st.adv.error = Some(msg.to_owned());
                     return;
                 }
-                let access_changed = st.adv.draft.model_id.is_some() || !st.adv.draft.disabled_tools.is_empty();
+                let access_changed = st.adv.draft.model_id.is_some() || st.adv.draft.tools_changed;
                 let bot_changed = st.adv.draft.name.is_some()
                     || st.adv.draft.description.is_some()
                     || st.adv.draft.thinking_level.is_some();
@@ -83,7 +105,7 @@ fn view(s: &State, _: &mut Cx<State>) -> El {
                     let model_id = st.adv.draft.model_id.clone().unwrap_or_else(|| st.adv.saved_model_id.clone());
                     let vision =
                         if st.adv.display_model_supports_images() { None } else { Some("model-vision".to_owned()) };
-                    let mode = if st.adv.draft.disabled_tools.is_empty() { "full" } else { "custom" };
+                    let mode = if st.adv.tools.full { "full" } else { "custom" };
                     st.access_updates.push((model_id.clone(), vision, mode.to_owned()));
                     st.adv.saved_model_id = model_id;
                     st.adv.saved_model_supports_images = st.adv.display_model_supports_images();
@@ -137,14 +159,15 @@ fn view(s: &State, _: &mut Cx<State>) -> El {
             BotAdvancedAction::OpenApprovalsSettings => {
                 st.navigated_settings = Some("approvals".to_owned());
             }
-            BotAdvancedAction::DisableTool(tool) => {
-                if !st.adv.draft.disabled_tools.contains(&tool) {
-                    st.adv.draft.disabled_tools.push(tool);
-                }
+            BotAdvancedAction::DisableTool(id) => switch_tool(&mut st.adv, &id, false),
+            BotAdvancedAction::EnableTool(id) => switch_tool(&mut st.adv, &id, true),
+            BotAdvancedAction::PickTool(open) => st.adv.tools.picking = open,
+            BotAdvancedAction::UseEveryTool => {
+                st.adv.tools.full = true;
+                st.adv.tools.rows.iter_mut().for_each(|tool| tool.on = true);
+                st.adv.draft.tools_changed = true;
             }
-            BotAdvancedAction::EnableTool(tool) => {
-                st.adv.draft.disabled_tools.retain(|t| t != &tool);
-            }
+            BotAdvancedAction::OpenInstructions => st.instructions_opened = true,
             BotAdvancedAction::OpenView(view) => st.opened.push(view),
             BotAdvancedAction::EditSubtitle(subtitle) => st.adv.draft.description = Some(subtitle),
             BotAdvancedAction::SetThinking(level) => st.adv.draft.thinking_level = Some(level),
@@ -354,10 +377,16 @@ fn no_thinking_row_shows_while_a_models_levels_are_unknown() {
 /// ts: Disable a tool narrows the Bot to Custom access on Save
 #[test]
 fn disable_a_tool_narrows_the_bot_to_custom_access_on_save() {
-    let mut adv = make_adv("darwin");
-    adv.draft.disabled_tools.push("Mail".to_owned());
-    let mut h = mount_with(make_state(adv), view);
+    let mut h = mount_with(make_state(make_adv("darwin")), view);
+    assert!(!has_role_name(&h, "region", "Unsaved changes"));
+    assert!(h.click("ba-disable-tool-btn"));
+    h.settle();
+    assert!(has_role_name(&h, "dialog", "Disable a tool"));
+    assert!(h.click("ba-disable-opt-connectionIds:mail"));
+    h.settle();
+    assert!(!has_role_name(&h, "dialog", "Disable a tool"));
     assert!(has_role_name(&h, "button", "Turn on Mail"));
+    assert!(has_role_name(&h, "button", "Use everything"));
     h.click("ba-save");
     h.settle();
     assert_eq!(h.state().access_updates.len(), 1);
@@ -452,4 +481,28 @@ fn scheduled_tasks_turned_off_for_the_app_can_be_turned_on_from_the_bot() {
     assert!(h.click("ba-enable-schedules"));
     h.settle();
     assert!(!has_role_name(&h, "button", "Turn on Scheduled tasks"));
+}
+
+/// rust-only: a tool of a Custom Bot that is away can be taken from it; one that is off and away waits
+#[test]
+fn a_tool_that_is_away_can_be_turned_off_and_not_on() {
+    let mut adv = make_adv("darwin");
+    adv.tools = BotToolsState { rows: vec![mail(true, false)], ..Default::default() };
+    let mut h = mount_with(make_state(adv), view);
+    assert!(all_text(&h).contains("Connected apps · Not available right now"));
+    assert!(h.click("ba-tool-connectionIds:mail"));
+    h.settle();
+    assert!(all_text(&h).contains("Connected apps · Off for this Bot · Not available right now"));
+    assert!(!has_role_name(&h, "button", "Turn on Mail"));
+    assert!(!has_role_name(&h, "button", "Turn off Mail"));
+}
+
+/// main: `ChevronRow` "Instructions" shows their first line and opens the editor
+#[test]
+fn instructions_show_their_first_line_and_open_the_editor() {
+    let mut h = mount_with(make_state(make_adv("darwin")), view);
+    assert!(has_role_name(&h, "button", "Instructions Plan trips."));
+    assert!(h.click("ba-instructions"));
+    h.settle();
+    assert!(h.state().instructions_opened);
 }

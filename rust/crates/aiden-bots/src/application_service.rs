@@ -802,6 +802,19 @@ pub trait AppCatalogPort: Send + Sync {
         catalog_revision: &str,
         snapshot: &AppCatalogSnapshot,
     ) -> Result<AppBotBinding, BotApplicationError>;
+    /// [`Self::bind_custom`] for a Bot that has `saved`: skills it was given stay given while skills
+    /// are switched off for the whole app (`retainedBindings` in `saveBotAccess`).
+    fn bind_custom_over(
+        &self,
+        _saved: Option<&AppBotBinding>,
+        audience_id: &str,
+        bot_id: Option<&str>,
+        selection: &BotCustomSelection,
+        catalog_revision: &str,
+        snapshot: &AppCatalogSnapshot,
+    ) -> Result<AppBotBinding, BotApplicationError> {
+        self.bind_custom(audience_id, bot_id, selection, catalog_revision, snapshot)
+    }
     /// Reconcile a saved binding against `snapshot` (`"ready" | "drifted"`).
     fn reconcile(
         &self,
@@ -2248,7 +2261,8 @@ impl BotApplicationService {
                 }
                 let binding = if access.access_mode == "custom" {
                     let c = access.custom.as_ref().ok_or("Missing custom selection.")?;
-                    Some(self.deps.catalog.bind_custom(
+                    Some(self.deps.catalog.bind_custom_over(
+                        saved_binding.as_ref(),
                         &input.audience_id,
                         Some(&input.bot_id),
                         c,

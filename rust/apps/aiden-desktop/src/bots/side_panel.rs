@@ -333,6 +333,10 @@ pub(super) fn poll(app: &mut App, tx: &mut Tx) -> bool {
     follow_changes(app);
     let id = shown_view(app).to_owned();
     let open = app.bots_ui.panel_open && chat_open(app);
+    if !open && id == "settings" {
+        // The person may be connecting an app or a model for this Bot elsewhere.
+        app.bots_ui.side_panel.read = None;
+    }
     if open && app.services.bots.can_run() {
         let read = app.bots_ui.side_panel.read.as_ref();
         let level = read.is_some_and(|(bot, tab)| app.bots_ui.active_bot_id.as_ref() == Some(bot) && *tab == id);
@@ -364,6 +368,12 @@ pub(super) fn poll(app: &mut App, tx: &mut Tx) -> bool {
 
 /// Reads again what the view on screen shows of a store that changed, whoever changed it.
 fn follow_changes(app: &mut App) {
+    let saved = app.services.bots.runtime.panel_changes.take_settings();
+    let ui = &app.bots_ui;
+    let read = ui.side_panel.read.as_ref().is_some_and(|(bot, view)| saved.contains(bot) && view == "settings");
+    if read && ui.panel_open && shown_view(app) == "settings" {
+        ui::load_bot_settings(app);
+    }
     let changes = app.services.bots.runtime.panel_changes.take();
     if changes.is_empty() || !app.bots_ui.panel_open {
         // Opening the panel reads its view again.

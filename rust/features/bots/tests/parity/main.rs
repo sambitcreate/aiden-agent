@@ -29,6 +29,7 @@ mod bot_profile_photo;
 mod bot_sidebar;
 mod bot_status_line;
 mod bot_status_slot;
+mod bot_tool_changes;
 mod bots_home;
 mod bots_view;
 mod handoff_card;
