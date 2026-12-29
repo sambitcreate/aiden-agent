@@ -1,0 +1,121 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources xmlns:tools="http://schemas.android.com/tools">
+    <string name="scheduled_editor_new_title">New scheduled task</string>
+    <string name="scheduled_editor_edit_title">Edit scheduled task</string>
+    <string name="scheduled_editor_saving">Saving…</string>
+    <string name="scheduled_editor_save_failed">Aiden couldn\'t save this scheduled task.</string>
+    <string name="scheduled_editor_connect_to_save">Connect to your paired desktop to save this scheduled task.</string>
+    <string name="scheduled_editor_write_required">Schedule write access is required to change scheduled tasks.</string>
+    <string name="scheduled_editor_already_saving">Aiden is already saving this scheduled task.</string>
+    <string name="scheduled_editor_create_cd">New scheduled task</string>
+    <string name="scheduled_editor_edit_cd">Edit %1$s</string>
+    <string name="scheduled_editor_access_required_title">Schedule write access required</string>
+    <string name="scheduled_editor_access_required_body">Task fields are hidden because this paired device no longer has permission to manage scheduled tasks.</string>
+    <string name="scheduled_editor_legacy_edit_unavailable">Editing is unavailable until Aiden refreshes the enabled connectors.</string>
+
+    <string name="scheduled_editor_section_task">What should Aiden do?</string>
+    <string name="scheduled_editor_name_label">Name</string>
+    <string name="scheduled_editor_name_placeholder">Daily repository brief</string>
+    <string name="scheduled_editor_mode_label">Mode</string>
+    <string name="scheduled_editor_mode_ask_aiden">Ask Aiden</string>
+    <string name="scheduled_editor_mode_run_script">Run Script</string>
+    <string name="scheduled_editor_prompt_label">Prompt</string>
+    <string name="scheduled_editor_prompt_placeholder">Summarize unread Git changes and highlight anything risky.</string>
+    <string name="scheduled_editor_script_label">Aiden script</string>
+    <string name="scheduled_editor_script_choose">Choose a script</string>
+    <string name="scheduled_editor_script_unavailable">Unavailable script</string>
+    <string name="scheduled_editor_script_note">Only scripts inventoried by Aiden Agent can be selected. The phone never sends a path.</string>
+
+    <string name="scheduled_editor_section_schedule">When should it run?</string>
+    <string name="scheduled_editor_repeat_label">Repeat</string>
+    <string name="scheduled_editor_cadence_minutes">Every few minutes</string>
+    <string name="scheduled_editor_cadence_hourly">Every hour</string>
+    <string name="scheduled_editor_cadence_daily">Every day</string>
+    <string name="scheduled_editor_cadence_weekdays">Weekdays</string>
+    <string name="scheduled_editor_cadence_weekly">Every week</string>
+    <string name="scheduled_editor_cadence_monthly">Every month</string>
+    <string name="scheduled_editor_cadence_custom">Custom schedule</string>
+    <plurals name="scheduled_editor_every_minutes">
+        <item quantity="one">Every %1$d minute</item>
+        <item quantity="other">Every %1$d minutes</item>
+    </plurals>
+    <string name="scheduled_editor_minute_label">Minute</string>
+    <string name="scheduled_editor_minute_start">At the start of the hour</string>
+    <string name="scheduled_editor_minute_15">15 minutes past</string>
+    <string name="scheduled_editor_minute_30">30 minutes past</string>
+    <string name="scheduled_editor_minute_45">45 minutes past</string>
+    <string name="scheduled_editor_minute_at">At minute %1$d</string>
+    <string name="scheduled_editor_time_label">Time</string>
+    <string name="scheduled_editor_hour_label">Hour</string>
+    <string name="scheduled_editor_minute_component">Minute</string>
+    <string name="scheduled_editor_decrease_cd">Decrease %1$s</string>
+    <string name="scheduled_editor_increase_cd">Increase %1$s</string>
+    <string name="scheduled_editor_weekday_label">Day</string>
+    <string name="scheduled_editor_weekday_sunday">Sunday</string>
+    <string name="scheduled_editor_weekday_monday">Monday</string>
+    <string name="scheduled_editor_weekday_tuesday">Tuesday</string>
+    <string name="scheduled_editor_weekday_wednesday">Wednesday</string>
+    <string name="scheduled_editor_weekday_thursday">Thursday</string>
+    <string name="scheduled_editor_weekday_friday">Friday</string>
+    <string name="scheduled_editor_weekday_saturday">Saturday</string>
+    <string name="scheduled_editor_day_of_month">Day %1$d of month</string>
+    <string name="scheduled_editor_timezone_label">Timezone</string>
+    <string name="scheduled_editor_timezone_placeholder">America/New_York</string>
+    <string name="scheduled_editor_advanced_schedule">Advanced schedule</string>
+    <string name="scheduled_editor_cron_label">Custom cron schedule</string>
+    <!-- Cron ranges require a literal hyphen. -->
+    <string name="scheduled_editor_cron_placeholder" tools:ignore="TypographyDashes">0 9 * * 1-5</string>
+    <string name="scheduled_editor_summary_label">Summary</string>
+    <string name="scheduled_editor_next_runs_title">Next 3 runs</string>
+    <string name="scheduled_editor_next_runs_empty">No upcoming runs for this schedule.</string>
+    <string name="scheduled_editor_next_runs_zone">Times shown in %1$s.</string>
+
+    <string name="scheduled_editor_section_context">Run context</string>
+    <string name="scheduled_editor_workspace_label">Workspace</string>
+    <string name="scheduled_editor_no_workspace">No workspace</string>
+    <string name="scheduled_editor_unavailable_workspace">Unavailable workspace</string>
+    <string name="scheduled_editor_bot_label">Bot</string>
+    <string name="scheduled_editor_no_bot">No Bot</string>
+    <string name="scheduled_editor_unavailable_bot">Unavailable Bot</string>
+
+    <string name="scheduled_editor_section_scripts">Scripts</string>
+    <string name="scheduled_editor_pre_script_title">Pre-run script</string>
+    <string name="scheduled_editor_post_script_title">Post-run script</string>
+    <string name="scheduled_editor_script_none">No script</string>
+    <string name="scheduled_editor_script_add_pre">Add pre-run script</string>
+    <string name="scheduled_editor_script_add_post">Add post-run script</string>
+    <string name="scheduled_editor_script_edit_cd">Edit %1$s</string>
+    <string name="scheduled_editor_script_remove_cd">Remove %1$s</string>
+    <string name="scheduled_editor_script_dialog_title">Edit %1$s</string>
+    <string name="scheduled_editor_script_dialog_label">Shell script</string>
+    <string name="scheduled_editor_script_dialog_placeholder">#!/bin/sh</string>
+    <string name="scheduled_editor_script_dialog_save">Save script</string>
+
+    <string name="scheduled_editor_section_connectors">Connectors</string>
+    <string name="scheduled_editor_connectors_legacy_note">This legacy task inherits every enabled connector. Saving freezes access to the exact enabled connectors listed here.</string>
+    <string name="scheduled_editor_connectors_empty_note">No connectors are currently enabled. Saving freezes this task with no connector access.</string>
+    <string name="scheduled_editor_connectors_privacy_note">Only enabled server names are shown. Connection details and credentials remain on your computer.</string>
+    <string name="scheduled_editor_unavailable_connection">Unavailable connection</string>
+
+    <string name="scheduled_editor_section_access">Access and notifications</string>
+    <string name="scheduled_editor_permission_label">Permission</string>
+    <string name="scheduled_editor_permission_read_only">Read Only</string>
+    <string name="scheduled_editor_permission_full">Full</string>
+    <string name="scheduled_editor_notify_label">Notify after runs</string>
+    <string name="scheduled_editor_enabled_label">Enabled</string>
+    <string name="scheduled_editor_access_note">Enabled tasks run on your computer while Aiden is open. Full permission can edit files and run commands without asking.</string>
+
+    <string name="scheduled_editor_review_title">Check this task</string>
+    <string name="scheduled_editor_issue_name_required">Name is required.</string>
+    <string name="scheduled_editor_issue_schedule_required">Schedule is required.</string>
+    <string name="scheduled_editor_issue_timezone_required">Timezone is required.</string>
+    <string name="scheduled_editor_issue_mcp_inventory_required">Refresh the enabled connectors before reviewing this legacy task.</string>
+    <string name="scheduled_editor_issue_prompt_required">Prompt is required.</string>
+    <string name="scheduled_editor_issue_too_many_connectors">Choose no more than 16 connectors.</string>
+    <string name="scheduled_editor_issue_connectors_require_full">Connector access requires Full permission.</string>
+    <string name="scheduled_editor_issue_connectors_require_no_workspace">Connector access is available only without a workspace binding.</string>
+    <string name="scheduled_editor_issue_script_required">Choose a script from Aiden Agent.</string>
+    <string name="scheduled_editor_issue_script_requires_full">Script tasks require Full permission.</string>
+    <string name="scheduled_editor_issue_connector_scope_refresh">Refresh the enabled connectors before reviewing connector access.</string>
+    <string name="scheduled_editor_issue_unavailable_connectors">Remove unavailable connectors before reviewing this task.</string>
+</resources>

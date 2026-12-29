@@ -70,7 +70,8 @@ import sbtbiswas.AidenOnTheGo.ui.theme.aidenSwitchColors
 fun AidenScheduledTasksScreen(
     coordinator: AidenRemoteCoordinator,
     pendingRunKeys: AidenScheduledRunIdempotencyKeys,
-    onNavigateBack: () -> Unit
+    onNavigateBack: () -> Unit,
+    mutationTransport: AidenScheduledTaskMutationTransport? = null
 ) {
     val palette = AidenTheme.palette
     val scope = rememberCoroutineScope()
@@ -112,7 +113,25 @@ fun AidenScheduledTasksScreen(
     // A pending label for writes that wait for the desktop (Run now, Delete).
     var operationLabel by remember { mutableStateOf<String?>(null) }
     var selectedTaskId by rememberSaveable { mutableStateOf<String?>(null) }
-    BackHandler(enabled = selectedTaskId != null) { selectedTaskId = null }
+    var creatingTask by rememberSaveable { mutableStateOf(false) }
+    var editingTaskId by rememberSaveable { mutableStateOf<String?>(null) }
+    var editorWorkspaces by remember { mutableStateOf<List<AidenWorkspace>>(emptyList()) }
+    var editorBots by remember { mutableStateOf<List<AidenScheduledBot>>(emptyList()) }
+    var editorMcpServers by remember { mutableStateOf<List<AidenScheduledMcpServer>>(emptyList()) }
+    var editorHasMcpInventory by remember { mutableStateOf(false) }
+    val coordinatorWorkspaces by coordinator.workspaces.collectAsStateWithLifecycle()
+    val effectiveTransport = remember(mutationTransport, client) {
+        mutationTransport ?: (client as Any?) as? AidenScheduledTaskMutationTransport
+    }
+    val editorOpen = creatingTask || editingTaskId != null
+    fun closeEditor() {
+        if (operationTaskId == null) {
+            creatingTask = false
+            editingTaskId = null
+        }
+    }
+    BackHandler(enabled = editorOpen) { closeEditor() }
+    BackHandler(enabled = !editorOpen && selectedTaskId != null) { selectedTaskId = null }
     var query by rememberSaveable { mutableStateOf("") }
     var filter by rememberSaveable { mutableStateOf(AidenScheduledTaskFilter.ALL) }
     var runs by remember { mutableStateOf<List<AidenScheduledRun>>(emptyList()) }
@@ -146,6 +165,13 @@ fun AidenScheduledTasksScreen(
 
     fun isCurrentRequest(activeClient: AidenRemoteClient, capability: AidenRemoteCapability): Boolean =
         coordinator.client.value === activeClient && hasCurrentAccess(capability)
+
+    fun canEditTask(task: AidenScheduledTask): Boolean =
+        client != null &&
+            connectionState == AidenConnectionState.CONNECTED &&
+            canWriteSchedules &&
+            hasCurrentAccess(AidenRemoteCapability.SCHEDULE_WRITE) &&
+            task.canBeginEdit(editorHasMcpInventory)
 
     fun retainSnapshot(next: List<AidenScheduledTask>, nextSettings: AidenScheduledSettings? = scheduledSettings) {
         tasks = next
@@ -288,12 +314,63 @@ fun AidenScheduledTasksScreen(
 
     LaunchedEffect(instanceId) {
         selectedTaskId = null
+        creatingTask = false
+        editingTaskId = null
         query = ""
         filter = AidenScheduledTaskFilter.ALL
         errorMessage = null
         operationTaskId = null
         operationRequestId = null
         runs = emptyList()
+    }
+
+    LaunchedEffect(canWriteSchedules, effectiveTransport) {
+        if (!canWriteSchedules) return@LaunchedEffect
+        val loaded = try {
+            effectiveTransport?.loadMcpServers()
+        } catch (error: CancellationException) {
+            throw error
+        } catch (_: Exception) {
+            null
+        }
+        if (loaded != null) {
+            editorMcpServers = loaded
+            editorHasMcpInventory = true
+        }
+    }
+
+    LaunchedEffect(editorOpen, coordinatorWorkspaces, client) {
+        if (!editorOpen) return@LaunchedEffect
+        val activeClient = client
+        editorWorkspaces = coordinatorWorkspaces.ifEmpty {
+            if (activeClient == null) {
+                emptyList()
+            } else {
+                try {
+                    activeClient.workspaces()
+                } catch (error: CancellationException) {
+                    throw error
+                } catch (_: Exception) {
+                    emptyList()
+                }
+            }
+        }
+    }
+
+    LaunchedEffect(editorOpen, client) {
+        if (!editorOpen) return@LaunchedEffect
+        val activeClient = client ?: return@LaunchedEffect
+        editorBots = try {
+            activeClient.bots().bots.map { AidenScheduledBot(it.id, it.name) }
+        } catch (error: CancellationException) {
+            throw error
+        } catch (_: Exception) {
+            emptyList()
+        }
+    }
+
+    LaunchedEffect(editingTaskId, tasks) {
+        if (editingTaskId != null && tasks.none { it.id == editingTaskId }) editingTaskId = null
     }
 
     LaunchedEffect(selectedTaskId, client) {
@@ -305,8 +382,9 @@ fun AidenScheduledTasksScreen(
         AidenScheduledTaskPresentation.visible(tasks, query, filter)
     }
 
-    Scaffold(
-        topBar = {
+    Box(modifier = Modifier.fillMaxSize()) {
+        Scaffold(
+            topBar = {
             TopAppBar(
                 title = {
                     Text(
@@ -325,6 +403,19 @@ fun AidenScheduledTasksScreen(
                     }
                 },
                 actions = {
+                    if (selectedTaskId == null && canWriteSchedules && !editorOpen) {
+                        IconButton(
+                            onClick = {
+                                if (operationTaskId == null && hasCurrentAccess(AidenRemoteCapability.SCHEDULE_WRITE)) {
+                                    creatingTask = true
+                                    editingTaskId = null
+                                }
+                            },
+                            enabled = operationTaskId == null && hasCurrentAccess(AidenRemoteCapability.SCHEDULE_WRITE)
+                        ) {
+                            Icon(Icons.Default.Add, contentDescription = stringResource(R.string.scheduled_editor_create_cd), tint = palette.foreground)
+                        }
+                    }
                     if (selectedTaskId == null && client != null && canReadSchedules) {
                         IconButton(
                             onClick = { scope.launch { refresh(showSpinner = tasks.isEmpty()) } },
@@ -393,6 +484,13 @@ fun AidenScheduledTasksScreen(
                     }
                 },
                 onDelete = { showDeleteConfirmation = true },
+                canEdit = canEditTask(selectedTask),
+                onEdit = {
+                    if (canEditTask(selectedTask)) {
+                        editingTaskId = selectedTask.id
+                        creatingTask = false
+                    }
+                },
                 modifier = Modifier.padding(padding).aidenReadableWidth()
             )
         } else {
@@ -411,6 +509,13 @@ fun AidenScheduledTasksScreen(
                 onSelectTask = { selectedTaskId = it.id },
                 onToggleEnabled = ::toggle,
                 onRetry = { scope.launch { refresh(showSpinner = tasks.isEmpty()) } },
+                canEditTask = ::canEditTask,
+                onEditTask = { task ->
+                    if (canEditTask(task)) {
+                        editingTaskId = task.id
+                        creatingTask = false
+                    }
+                },
                 scheduledSettings = scheduledSettings,
                 settingsSaving = settingsSaving,
                 onToggleGlobalEnabled = { nextEnabled ->
@@ -437,8 +542,42 @@ fun AidenScheduledTasksScreen(
                         }
                     }
                 },
-                modifier = Modifier.padding(padding).aidenReadableWidth()
-            )
+                    modifier = Modifier.padding(padding).aidenReadableWidth()
+                )
+            }
+        }
+
+        val editingTask = editingTaskId?.let { id -> tasks.firstOrNull { it.id == id } }
+        val editorTask = if (creatingTask) null else editingTask
+        if (creatingTask || editorTask != null) {
+            val editorDefaultTimezone = scheduledSettings
+                ?.defaultTimezone
+                ?.trim()
+                .orEmpty()
+                .ifEmpty { java.time.ZoneId.systemDefault().id }
+            Surface(
+                modifier = Modifier.fillMaxSize(),
+                color = palette.canvas
+            ) {
+                AidenScheduledTaskEditorScreen(
+                    task = editorTask,
+                    transport = effectiveTransport,
+                    onDismiss = ::closeEditor,
+                    onSaved = { saved ->
+                        retainSnapshot(aidenScheduledTasksUpserting(tasks, saved))
+                        creatingTask = false
+                        editingTaskId = null
+                        errorMessage = null
+                        scope.launch { refresh() }
+                    },
+                    workspaceChoices = editorWorkspaces,
+                    botChoices = editorBots,
+                    mcpServers = editorMcpServers,
+                    hasCurrentMcpInventory = editorHasMcpInventory,
+                    canWrite = canWriteSchedules && hasCurrentAccess(AidenRemoteCapability.SCHEDULE_WRITE),
+                    defaultTimezone = editorDefaultTimezone
+                )
+            }
         }
     }
 
@@ -517,7 +656,9 @@ internal fun AidenScheduledTaskList(
     modifier: Modifier = Modifier,
     scheduledSettings: AidenScheduledSettings? = null,
     settingsSaving: Boolean = false,
-    onToggleGlobalEnabled: ((Boolean) -> Unit)? = null
+    onToggleGlobalEnabled: ((Boolean) -> Unit)? = null,
+    canEditTask: (AidenScheduledTask) -> Boolean = { false },
+    onEditTask: (AidenScheduledTask) -> Unit = {}
 ) {
     val palette = AidenTheme.palette
     LazyColumn(
@@ -639,7 +780,9 @@ internal fun AidenScheduledTaskList(
                 count = tasks.size,
                 enabled = canManage && operationTaskId == null,
                 operationInProgress = operationTaskId == task.id,
+                canEdit = canManage && operationTaskId == null && canEditTask(task),
                 onClick = { onSelectTask(task) },
+                onEdit = { onEditTask(task) },
                 onToggleEnabled = { onToggleEnabled(task) },
                 modifier = Modifier
                     .padding(horizontal = AidenUi.ScreenGutter)
@@ -713,7 +856,9 @@ private fun AidenScheduledTaskRow(
     count: Int,
     enabled: Boolean,
     operationInProgress: Boolean,
+    canEdit: Boolean,
     onClick: () -> Unit,
+    onEdit: () -> Unit,
     onToggleEnabled: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -767,6 +912,16 @@ private fun AidenScheduledTaskRow(
             )
         }
         Spacer(Modifier.width(8.dp))
+        if (canEdit) {
+            IconButton(onClick = onEdit) {
+                Icon(
+                    Icons.Outlined.Edit,
+                    contentDescription = stringResource(R.string.scheduled_editor_edit_cd, task.name),
+                    tint = palette.secondary,
+                    modifier = Modifier.size(19.dp)
+                )
+            }
+        }
         val toggleDescription = if (task.enabled) {
             stringResource(R.string.scheduled_pause_cd, task.name)
         } else {
@@ -795,6 +950,8 @@ private fun AidenScheduledTaskDetail(
     onToggleEnabled: () -> Unit,
     onRunNow: () -> Unit,
     onDelete: () -> Unit,
+    canEdit: Boolean,
+    onEdit: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val palette = AidenTheme.palette
@@ -846,13 +1003,28 @@ private fun AidenScheduledTaskDetail(
                 leadingIcon = if (task.enabled) Icons.Default.Pause else Icons.Default.PlayArrow
             )
         }
-        TextButton(
-            onClick = onDelete,
-            enabled = canManage && !operationInProgress,
-            shape = AidenShape.Button,
-            colors = ButtonDefaults.textButtonColors(contentColor = palette.danger),
-            contentPadding = PaddingValues(horizontal = 0.dp)
-        ) { Text(stringResource(R.string.scheduled_delete_automation)) }
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            AidenTonalButton(
+                text = stringResource(R.string.action_edit),
+                onClick = onEdit,
+                enabled = canManage && !operationInProgress && canEdit,
+                leadingIcon = Icons.Default.Edit
+            )
+            TextButton(
+                onClick = onDelete,
+                enabled = canManage && !operationInProgress,
+                shape = AidenShape.Button,
+                colors = ButtonDefaults.textButtonColors(contentColor = palette.danger),
+                contentPadding = PaddingValues(horizontal = 0.dp)
+            ) { Text(stringResource(R.string.scheduled_delete_automation)) }
+        }
+        if (!canManage && task.usesLegacyInheritedMcpAccess && !canEdit) {
+            Text(
+                stringResource(R.string.scheduled_editor_legacy_edit_unavailable),
+                style = MaterialTheme.typography.bodySmall,
+                color = palette.secondary
+            )
+        }
 
         if (!isConnected) {
             Text(stringResource(R.string.scheduled_connect_to_manage), style = MaterialTheme.typography.bodySmall, color = palette.secondary)
