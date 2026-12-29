@@ -785,14 +785,17 @@ impl WorkspaceArtifactRunner {
         };
 
         if let Some(sig) = signal {
+            tokio::pin!(wait_done);
             tokio::select! {
-                res = wait_done => {
+                res = &mut wait_done => {
                     shared.callers.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
                     res
                 }
                 () = sig.cancelled() => {
                     if shared.callers.fetch_sub(1, std::sync::atomic::Ordering::SeqCst) == 1 {
                         shared.cancel.cancel();
+                        // Whoever cancelled may change the folder next, so its commands end first.
+                        drop(wait_done.await);
                     }
                     Ok(cancelled_results(&view.artifact.sources, (self.deps.now)()))
                 }

@@ -13,7 +13,7 @@ use std::time::Duration;
 use super::{BrowserEngine, BrowserEngineError, BrowserService, EnginePageInfo, SidecarBrowserEngine, UserAction};
 use crate::residency::{ResidencyBlocker, ResidencyStep, TabResidency, is_sign_in_url};
 use crate::scheduling::lock;
-use crate::types::{BrowserAppearance, BrowserProfileKind, BrowserTab, BrowserViewportMode};
+use crate::types::{BrowserAppearance, BrowserProfileKind, BrowserTab, BrowserViewport, BrowserViewportMode};
 
 /// How often a sweep looks at the tabs. The first step is a minute away.
 const SWEEP_EVERY: Duration = Duration::from_secs(1);
@@ -45,6 +45,8 @@ struct Entry {
     in_flight: bool,
     /// What kept the tab from its last refused step.
     blockers: Vec<ResidencyBlocker>,
+    /// The person stopped the load before there was a page to stop.
+    stopped: bool,
     /// Held while the page is being closed or opened.
     gate: Arc<Mutex<()>>,
 }
@@ -93,6 +95,28 @@ impl TabResidencies {
         self.state(tab_id).is_hibernated()
     }
 
+    /// `tab_id` has no page, and another thread is about to open it.
+    pub(super) fn opening(&self, tab_id: &str) {
+        let mut tabs = lock(&self.tabs);
+        let entry = tabs.entry(tab_id.to_owned()).or_default();
+        entry.state = TabResidency::Hibernated { failed: false };
+        entry.in_flight = true;
+        entry.stopped = false;
+    }
+
+    /// Whether `tab_id` gets its page right now.
+    pub(super) fn is_opening(&self, tab_id: &str) -> bool {
+        lock(&self.tabs).get(tab_id).is_some_and(|entry| entry.in_flight && entry.state.is_hibernated())
+    }
+
+    /// Stop `tab_id` once it has its page. False when it is not about to get one.
+    pub(super) fn stop_opening(&self, tab_id: &str) -> bool {
+        let mut tabs = lock(&self.tabs);
+        let Some(entry) = tabs.get_mut(tab_id).filter(|e| e.in_flight && e.state.is_hibernated()) else { return false };
+        entry.stopped = true;
+        true
+    }
+
     /// `tab_id` opened from `opener` as a popup at `url`.
     pub(super) fn popup_opened(&self, tab_id: &str, opener: &str, url: &str) {
         let popup = Popup { opener: opener.to_owned(), signs_in: is_sign_in_url(url) };
@@ -116,6 +140,17 @@ impl TabResidencies {
     }
 }
 
+/// What a tab's page takes from the tab when it opens.
+#[derive(Debug, PartialEq)]
+struct PageLook {
+    slot: Option<(f32, f32, f32)>,
+    viewport: BrowserViewport,
+    zoom: f64,
+    appearance: BrowserAppearance,
+    muted: bool,
+    visible: bool,
+}
+
 /// One tab as a sweep sees it.
 struct Facts {
     awake: bool,
@@ -131,6 +166,11 @@ impl BrowserService {
     /// Where `tab_id` is between shown and hibernated.
     pub fn tab_residency(&self, tab_id: &str) -> TabResidency {
         self.residency.state(tab_id)
+    }
+
+    /// Whether `tab_id` gets its page right now: it is loading, and there is nothing to draw yet.
+    pub fn tab_opening(&self, tab_id: &str) -> bool {
+        self.residency.is_opening(tab_id)
     }
 
     /// What the engine or the tab's own state gave for its last refused step.
@@ -246,14 +286,14 @@ impl BrowserService {
         sweep
     }
 
-    fn show_loading(&self, workspace_id: &str, tab_id: &str) {
+    pub(super) fn show_loading(&self, workspace_id: &str, tab_id: &str) {
         self.change_tab(workspace_id, tab_id, |tab| {
             tab.loading = true;
             tab.error = None;
         });
     }
 
-    fn change_tab(&self, workspace_id: &str, tab_id: &str, change: impl FnOnce(&mut BrowserTab)) {
+    pub(super) fn change_tab(&self, workspace_id: &str, tab_id: &str, change: impl FnOnce(&mut BrowserTab)) {
         self.with_tab_state(workspace_id, tab_id, change);
         if let Some(workspace) = lock(&self.inner).workspaces.get_mut(workspace_id) {
             workspace.revision += 1;
@@ -361,32 +401,52 @@ impl BrowserService {
         let opened = match self.find_tab(tab_id) {
             Some((workspace_id, tab)) => {
                 self.show_loading(&workspace_id, tab_id);
-                self.open_page_again(&workspace_id, &tab, wait).inspect_err(|error| {
-                    self.change_tab(&workspace_id, tab_id, |tab| {
-                        tab.loading = false;
-                        tab.error = Some(error.to_string());
-                    });
-                })
+                self.open_page_again(&workspace_id, &tab, wait).map(|look| (workspace_id.clone(), look)).inspect_err(
+                    |error| {
+                        self.change_tab(&workspace_id, tab_id, |tab| {
+                            tab.loading = false;
+                            tab.error = Some(error.to_string());
+                        });
+                    },
+                )
             }
             None => Err(BrowserEngineError::CommandFailed(format!("Browser tab {tab_id} not found."))),
         };
         let now = self.residency.now();
+        let mut stopped = false;
         if let Some(entry) = lock(&self.residency.tabs).get_mut(tab_id) {
             entry.in_flight = false;
+            stopped = std::mem::take(&mut entry.stopped);
             match opened {
-                Ok(()) => entry.state.done(ResidencyStep::Wake),
+                Ok(_) => entry.state.done(ResidencyStep::Wake),
                 Err(_) => entry.state.refused(ResidencyStep::Wake, now),
             }
         }
-        opened
+        let (workspace_id, look) = opened?;
+        if stopped {
+            drop(self.engine().stop_load(tab_id));
+            self.change_tab(&workspace_id, tab_id, |tab| tab.loading = false);
+        }
+        // What the person changed while the page opened.
+        if let Some((_, tab)) = self.find_tab(tab_id).filter(|(_, tab)| self.look_of(tab) != look) {
+            self.dress_page(&tab);
+        }
+        Ok(())
     }
 
-    fn open_page_again(&self, workspace_id: &str, tab: &BrowserTab, wait: bool) -> Result<(), BrowserEngineError> {
+    fn open_page_again(
+        &self,
+        workspace_id: &str,
+        tab: &BrowserTab,
+        wait: bool,
+    ) -> Result<PageLook, BrowserEngineError> {
         self.deleting.refuse(&tab.profile_id)?;
         let preview = self.begin_preview_navigation(workspace_id, Some(&tab.url))?;
         self.crash_recovery.navigation_started(&tab.id, &tab.url);
         let engine = self.engine();
-        let info = engine.restore_page(UserAction::explicit(), workspace_id, &tab.id, &tab.profile_id, &tab.url, wait);
+        let info = self.in_session(&tab.profile_id, || {
+            engine.restore_page(UserAction::explicit(), workspace_id, &tab.id, &tab.profile_id, &tab.url, wait)
+        });
         if let Some(preview) = preview {
             preview.release();
         }
@@ -394,10 +454,40 @@ impl BrowserService {
         // The tab closed while its page opened.
         let Some((_, tab)) = self.find_tab(&tab.id) else {
             drop(engine.close_page(&tab.id));
+            self.clear_private_session_after(&lock(&self.inner), &tab.profile_id);
             return Err(BrowserEngineError::CommandFailed(format!("Browser tab {} not found.", tab.id)));
         };
         self.commit_preview_consumer(workspace_id, &tab.id, &info.url);
-        if let Some((width, height, scale)) = lock(&self.residency.slots).get(&tab.id).copied() {
+        let look = self.dress_page(&tab);
+        if wait {
+            self.change_tab(workspace_id, &tab.id, |tab| {
+                tab.loading = false;
+                if !info.title.trim().is_empty() {
+                    tab.title.clone_from(&info.title);
+                }
+            });
+            // Fold in what the load reported, so a caller that reads the tab next sees this page.
+            self.apply_engine_page_updates(workspace_id);
+        }
+        Ok(look)
+    }
+
+    fn look_of(&self, tab: &BrowserTab) -> PageLook {
+        PageLook {
+            slot: lock(&self.residency.slots).get(&tab.id).copied(),
+            viewport: tab.viewport.clone(),
+            zoom: tab.zoom,
+            appearance: tab.appearance,
+            muted: tab.muted,
+            visible: tab.visible == Some(true),
+        }
+    }
+
+    /// Give a new page the tab's size, viewport, zoom, colours, sound and visibility.
+    fn dress_page(&self, tab: &BrowserTab) -> PageLook {
+        let engine = self.engine();
+        let look = self.look_of(tab);
+        if let Some((width, height, scale)) = look.slot {
             drop(engine.resize(&tab.id, width, height, scale));
         }
         drop(engine.set_page_state(
@@ -409,18 +499,8 @@ impl BrowserService {
         ));
         // The new page starts shown and throttled.
         let throttled = self.background_throttling(&tab.id);
-        drop(engine.set_tab_scheduling(&tab.id, Some(tab.visible == Some(true)), Some(throttled)));
-        if wait {
-            self.change_tab(workspace_id, &tab.id, |tab| {
-                tab.loading = false;
-                if !info.title.trim().is_empty() {
-                    tab.title.clone_from(&info.title);
-                }
-            });
-            // Fold in what the load reported, so a caller that reads the tab next sees this page.
-            self.apply_engine_page_updates(workspace_id);
-        }
-        Ok(())
+        drop(engine.set_tab_scheduling(&tab.id, Some(look.visible), Some(throttled)));
+        look
     }
 
     /// Resize the engine surface for `tab_id`.

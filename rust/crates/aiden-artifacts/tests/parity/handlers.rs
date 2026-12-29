@@ -8,7 +8,7 @@ use aiden_agent_core::CancelSignal;
 use aiden_artifacts::file_policy::RegularFileError;
 use aiden_artifacts::handlers::{
     ExportPageStatus, WorkspaceArtifactChatMeta, WorkspaceArtifactChatVisual, WorkspaceArtifactFiles,
-    WorkspaceArtifactHandlerDeps, WorkspaceArtifactHandlers, WorkspaceArtifactRunnerLike,
+    WorkspaceArtifactHandlerDeps, WorkspaceArtifactHandlers, WorkspaceArtifactRun, WorkspaceArtifactRunnerLike,
 };
 use aiden_artifacts::runner::{
     WorkspaceArtifactActionResult, WorkspaceArtifactRefreshOptions, WorkspaceArtifactRunContext,
@@ -233,13 +233,14 @@ async fn setup() -> Fixture {
         }),
         resolve_run_context: Arc::new(|_owner, _ws| {
             Box::pin(async move {
-                Ok((
-                    WorkspaceArtifactRunContext {
+                Ok(WorkspaceArtifactRun {
+                    context: WorkspaceArtifactRunContext {
                         folder_path: Some(std::path::PathBuf::from("/work/ws1")),
                         permission: WorkspaceArtifactPermission::Full,
                     },
-                    CancelSignal::new(),
-                ))
+                    signal: CancelSignal::new(),
+                    held: Box::new(()),
+                })
             })
         }),
     });

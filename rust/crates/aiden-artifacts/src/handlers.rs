@@ -118,9 +118,17 @@ pub type WorkspaceExistsFn = Arc<dyn Fn(&str) -> BoxFut<bool> + Send + Sync>;
 pub type ChatVisualLookupFn =
     Arc<dyn Fn(&str, &str, &str) -> BoxFut<Option<WorkspaceArtifactChatVisual>> + Send + Sync>;
 
-/// Callback resolving the workspace run context and cancel signal for an artifact run.
-pub type ResolveRunContextFn =
-    Arc<dyn Fn(&str, &str) -> BoxFut<Result<(WorkspaceArtifactRunContext, CancelSignal), String>> + Send + Sync>;
+/// A page's run its workspace admitted (`runInWorkspace`).
+pub struct WorkspaceArtifactRun {
+    pub context: WorkspaceArtifactRunContext,
+    /// Ends the run, for example when the workspace changes.
+    pub signal: CancelSignal,
+    /// Dropped once the run has ended.
+    pub held: Box<dyn Send>,
+}
+
+/// Callback admitting a page's run in its workspace.
+pub type ResolveRunContextFn = Arc<dyn Fn(&str, &str) -> BoxFut<Result<WorkspaceArtifactRun, String>> + Send + Sync>;
 
 /// Host dependencies for [`WorkspaceArtifactHandlers`].
 pub struct WorkspaceArtifactHandlerDeps {
@@ -517,8 +525,11 @@ impl WorkspaceArtifactHandlers {
     ) -> Result<IndexMap<String, WorkspaceArtifactSourceResultV1>, String> {
         let ws = self.existing_workspace(workspace_id).await?;
         let id = as_artifact_id(artifact_id)?;
-        let (ctx, signal) = (self.deps.resolve_run_context)(owner, ws).await?;
-        self.deps.runner.refresh(ws, id, ctx, Some(signal), WorkspaceArtifactRefreshOptions::default()).await
+        let run = (self.deps.resolve_run_context)(owner, ws).await?;
+        let options = WorkspaceArtifactRefreshOptions::default();
+        let result = self.deps.runner.refresh(ws, id, run.context, Some(run.signal), options).await;
+        drop(run.held);
+        result
     }
 
     /// `workspaces:artifacts:run`.
@@ -542,7 +553,10 @@ impl WorkspaceArtifactHandlers {
         if !is_hex64(digest) {
             return Err("Invalid button request.".to_owned());
         }
-        let (ctx, signal) = (self.deps.resolve_run_context)(owner, ws).await?;
-        self.deps.runner.run_action(ws, id, action_name, args, ctx, Some(signal), digest).await
+        let run = (self.deps.resolve_run_context)(owner, ws).await?;
+        let result =
+            self.deps.runner.run_action(ws, id, action_name, args, run.context, Some(run.signal), digest).await;
+        drop(run.held);
+        result
     }
 }
