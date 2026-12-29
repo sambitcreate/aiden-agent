@@ -244,7 +244,10 @@ impl KeptImages {
     /// The model goes on with tools: it has seen the held images.
     fn take_in(&mut self) {
         self.taken_in = true;
-        self.fit_learned_limits();
+        // Tighter limits come from a refusal, which the held images may have caused.
+        if self.limits != SCREENSHOT_TRIM_LIMITS {
+            self.cut_if_full();
+        }
     }
 
     /// The person's message is answered or another follows: its images are like any other from now on.
@@ -252,15 +255,21 @@ impl KeptImages {
         let held = std::mem::replace(&mut self.held, 0..0);
         if refused {
             held.filter(|index| !self.out[*index]).collect::<Vec<_>>().into_iter().for_each(|i| self.leave_out(i));
-        } else {
-            self.fit_learned_limits();
+        } else if self.limits != SCREENSHOT_TRIM_LIMITS {
+            self.count_again();
         }
     }
 
-    /// Tighter limits come from a refusal, which the images that were held may have caused.
-    fn fit_learned_limits(&mut self) {
-        if self.limits != SCREENSHOT_TRIM_LIMITS {
-            self.cut_if_full();
+    /// Counts the kept images one by one, so a cut leaves as many as if none had been held.
+    fn count_again(&mut self) {
+        let counted = std::mem::replace(self, Self { limits: self.limits, taken_in: self.taken_in, ..Self::default() });
+        for (size, out) in counted.sizes.into_iter().zip(counted.out) {
+            if out {
+                self.sizes.push(size);
+                self.out.push(true);
+            } else {
+                self.add(size);
+            }
         }
     }
 }
