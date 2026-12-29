@@ -3,11 +3,16 @@
 
 use std::path::Path;
 
-use aiden_e2e::{AppHarness, Options};
+use aiden_bot_runtime::bot_session_service::{BotInputAttachment, BotSendInput};
+use aiden_bot_runtime::bot_tool_assembly::bot_image_reference;
+use aiden_e2e::{AppHarness, Options, ToolScenario};
+use aiden_json::json;
 
 use super::completion_bodies;
 use super::hooks::{folder, of, save_hook};
-use super::outside_content::{create_bot, launch, open};
+use super::limits_of_tools::give_picture_model;
+use super::outside_content::{approve_peer, ask, call, create_bot, launch, open};
+use super::pause_and_stop::{on_app, running};
 
 const BOT: &str = "bot-long";
 /// What the model answers when it is asked for a summary.
@@ -31,15 +36,18 @@ fn recorded(folder: &Path, file: &str, field: &str) -> Vec<String> {
 
 /// The person asks and the Bot answers with `answer`.
 fn exchange(app: &mut AppHarness, question: &str, answer: &str) {
-    let script = app.provider.enqueue_tool_scenario(aiden_e2e::ToolScenario {
+    let script = app.provider.enqueue_tool_scenario(ToolScenario {
         prompt: question.to_owned(),
         calls: Vec::new(),
         final_text: answer.to_owned(),
     });
     script.expect("scripted reply");
+    send_and_finish(app, question, answer.split('.').next().unwrap_or_default());
+}
+
+fn send_and_finish(app: &mut AppHarness, question: &str, shown: &str) {
     send(app, question);
-    let shown = answer.split('.').next().unwrap_or_default().to_owned();
-    app.wait_until("the Bot's reply", |a| a.has_text_containing(&shown) && !a.state().bots_ui.chat_pane.is_running());
+    app.wait_until("the Bot's reply", |a| a.has_text_containing(shown) && !a.state().bots_ui.chat_pane.is_running());
 }
 
 fn send(app: &mut AppHarness, question: &str) {
@@ -58,6 +66,22 @@ fn asked(app: &AppHarness, question: &str) -> String {
     bodies.iter().rfind(asks).expect("the model was asked").clone()
 }
 
+/// About 7,000 tokens: the model's window is full after the fourth.
+fn long_exchange(app: &mut AppHarness, garden: usize) {
+    let answer = format!("Garden {garden} is large. {}", "It has roses and pears. ".repeat(1_200));
+    exchange(app, &format!("Tell me about garden {garden}"), &answer);
+}
+
+/// Long answers until the chat is shortened once.
+fn talk_until_shortened(app: &mut AppHarness) {
+    for garden in 0..6 {
+        if summary_requests(app) == 0 {
+            long_exchange(app, garden);
+        }
+    }
+    assert_eq!(summary_requests(app), 1, "the chat was shortened");
+}
+
 /// rust-only: a Bot whose model holds 32,768 tokens goes on answering far past that. Its chat is
 /// shortened before the request that would not fit, its PreCompact hook runs with main's reason and
 /// SessionStart follows with `compact`, and a restart reads the whole chat
@@ -72,9 +96,7 @@ fn a_bot_goes_on_past_its_models_limit() {
     open(&mut app, BOT);
     let folder = folder(&app, BOT);
     for garden in 0..GARDENS {
-        // About 7,000 tokens each: the window is full after the fourth.
-        let answer = format!("Garden {garden} is large. {}", "It has roses and pears. ".repeat(1_200));
-        exchange(&mut app, &format!("Tell me about garden {garden}"), &answer);
+        long_exchange(&mut app, garden);
     }
 
     let shortened = summary_requests(&app);
@@ -147,8 +169,7 @@ fn a_failed_summary_leaves_the_bots_chat_as_it_was() {
     app.provider.answer_tool_free_completions("Additional focus:", " ", Some(1)).expect("scripted empty summary");
     app.provider.answer_tool_free_completions("Additional focus:", SUMMARY, None).expect("scripted summary");
     for garden in 0..4 {
-        let answer = format!("Garden {garden} is large. {}", "It has roses and pears. ".repeat(1_200));
-        exchange(&mut app, &format!("Tell me about garden {garden}"), &answer);
+        long_exchange(&mut app, garden);
         if summary_requests(&app) > 0 {
             panic!("the chat fits up to here");
         }
@@ -163,4 +184,92 @@ fn a_failed_summary_leaves_the_bots_chat_as_it_was() {
     let summarized = completion_bodies(&app);
     let summarized = summarized.iter().rfind(|body| body.contains("context summarization assistant")).expect("asked");
     assert!(summarized.contains("Garden 0 is large"), "the failed summary took nothing away");
+}
+
+/// rust-only: `bot_recall` finds what the person said before the chat was shortened, though the summary
+/// left it out (`bot-memory/recall.ts:7-9`)
+#[test]
+fn a_bot_recalls_what_its_summary_left_out() {
+    let mut app = launch(Options::default().empty());
+    create_bot(&app, BOT);
+    app.provider.answer_tool_free_completions("Additional focus:", SUMMARY, None).expect("scripted summary");
+    open(&mut app, BOT);
+    exchange(&mut app, "My locker word is heron.", "Noted. It stays between us.");
+    talk_until_shortened(&mut app);
+    let question = "What did I tell you to keep?";
+    let found = ask(&mut app, question, vec![call("bot_recall", json!({ "query": "locker" }))]);
+    assert!(found[0].1.contains("My locker word is heron."), "{found:?}");
+    let first = completion_bodies(&app).into_iter().find(|body| body.contains(question)).expect("the model was asked");
+    assert!(!first.contains("heron"), "the model itself no longer had the word");
+}
+
+/// rust-only: a turn that is shortened while it works may still write to another Bot and file open work:
+/// the message that started it counts, though the model only has its summary (`bot-peers/source.ts:32-37`,
+/// `bot-open-work/provenance.ts:36-46`)
+#[test]
+fn a_turn_shortened_while_it_works_still_knows_who_asked() {
+    const PROMPT: &str = "Read the pages, then pass them on.";
+    const GO_ON: &str = "The pages are read and wait to be passed on.";
+    let mut app = launch(Options::default().empty());
+    create_bot(&app, BOT);
+    create_bot(&app, "bot-receiver");
+    let pair = approve_peer(&app, BOT, "bot-receiver");
+    app.provider.answer_tool_free_completions("Additional focus:", GO_ON, None).expect("scripted summary");
+    open(&mut app, BOT);
+    let folder = folder(&app, BOT);
+    let page = |number: usize| format!("page-{number}.txt");
+    for number in 0..8 {
+        std::fs::write(folder.join(page(number)), "Roses and pears.\n".repeat(1_400)).expect("a page");
+    }
+    let read = |number| call("read_file", json!({ "path": page(number) }));
+    let reading = ToolScenario {
+        prompt: PROMPT.to_owned(),
+        calls: (0..8).map(read).collect(),
+        final_text: "All read.".to_owned(),
+    };
+    let reading = app.provider.enqueue_tool_scenario(reading).expect("scripted reads");
+    let send = json!({ "action": "send", "peerId": pair, "kind": "request", "title": "Pages", "text": "Keep these." });
+    // The model answers what it reads last: the summary, once the chat was shortened.
+    let passing_on = ToolScenario {
+        prompt: GO_ON.to_owned(),
+        calls: vec![
+            call("message_peer", send),
+            call("open_work", json!({ "action": "add", "title": "Sort the pages" })),
+        ],
+        final_text: "Passed on.".to_owned(),
+    };
+    let passing_on = app.provider.enqueue_tool_scenario(passing_on).expect("scripted calls");
+    send_and_finish(&mut app, PROMPT, "Passed on.");
+
+    assert_eq!(summary_requests(&app), 1, "{:?}", reading.state().issued_tool_names);
+    assert!(!asked(&app, GO_ON).contains(PROMPT), "the message was summarized away");
+    let answers = passing_on.state().results;
+    let told = |index: usize| aiden_json::to_string(&answers[index].1);
+    assert!(told(0).contains("accepted"), "{answers:?}");
+    let work = app.state().services.bots.runtime.open_work.tool_snapshot(BOT).expect("open work").items;
+    assert!(work.iter().any(|item| item.title == "Sort the pages"), "{answers:?}");
+}
+
+/// rust-only: a Bot whose model takes no pictures can still have one looked at after its message was
+/// summarized (`bot-tool-candidates.ts:157`)
+#[test]
+fn a_picture_from_before_a_summary_can_still_be_looked_at() {
+    let mut app = launch(Options::default().empty());
+    create_bot(&app, BOT);
+    give_picture_model(&app, BOT);
+    app.provider.answer_tool_free_completions("Additional focus:", SUMMARY, None).expect("scripted summary");
+    open(&mut app, BOT);
+    let data = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
+    let sessions = app.state().services.bots.runtime.sessions.clone();
+    let mut input = BotSendInput::new("Here is my cup.");
+    input.attachments = vec![BotInputAttachment { mime_type: "image/png".to_owned(), data: data.to_owned() }];
+    on_app(&app, async move { sessions.send(BOT, input).await }).expect("send the picture");
+    app.wait_until("the reply", |a| !running(a, BOT) && !a.state().bots_ui.chat_pane.is_running());
+    talk_until_shortened(&mut app);
+    let question = "What colour is the cup?";
+    app.provider.answer_tool_free_completions(question, "The cup is blue.", None).expect("an answer");
+    let look = json!({ "imageRef": bot_image_reference(data), "question": question });
+    let seen = ask(&mut app, "Look at my cup again.", vec![call("inspect_image", look)]);
+    assert!(!asked(&app, "Look at my cup again.").contains("Here is my cup."), "its message was summarized");
+    assert!(seen[0].1.contains("The cup is blue."), "{seen:?}");
 }

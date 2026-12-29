@@ -1063,7 +1063,7 @@ impl DurableConversation {
         self.inner.storage.set_doc(&self.inner.id, &key, value)
     }
 
-    /// Read all entries in this conversation's active context.
+    /// What the model reads: the newest summary and what follows it. The whole chat: `BotToolCall::history`.
     pub fn all_entries(&self) -> Result<Vec<EntryRecord>, DurableError> {
         Ok(self.context(None)?.entries)
     }

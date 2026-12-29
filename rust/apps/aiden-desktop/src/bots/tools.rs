@@ -4471,8 +4471,6 @@ impl BotToolAssemblySources for DesktopBotToolSources {
                 })
             });
             if let Some(candidate) = agent_tools::vision_candidate(
-                bot_id,
-                &self.ctx.sessions,
                 &authority,
                 revalidate,
                 // The call itself records what it used.
