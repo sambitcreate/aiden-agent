@@ -53,6 +53,9 @@ pub type SettingsSource = Arc<dyn Fn() -> Result<Option<Value>, String> + Send +
 /// Change broadcaster; an `Err` is reported to `on_error` and never fails the operation.
 pub type Broadcast = Arc<dyn Fn(&SpendingChangedEvent) -> Result<(), String> + Send + Sync>;
 
+/// Whether the answers of the provider with this id cost money ([`spend_counts`]), asked at each answer.
+pub type ProviderCounts = Arc<dyn Fn(&str) -> bool + Send + Sync>;
+
 /// Reports a failure (never amounts or ids).
 pub type ErrorReporter = Arc<dyn Fn(&str) + Send + Sync>;
 
@@ -95,6 +98,7 @@ struct Inner {
 pub struct SpendingService {
     deps: SpendingServiceDependencies,
     inner: Mutex<Inner>,
+    provider_counts: Mutex<Option<ProviderCounts>>,
 }
 
 impl std::fmt::Debug for SpendingService {
@@ -131,7 +135,22 @@ impl SpendingService {
     /// A service over `deps`; nothing is read until the first call.
     pub fn new(deps: SpendingServiceDependencies) -> Self {
         let ledger = SpendingLedger::new(empty_spending_document(), deps.zone.clone());
-        Self { deps, inner: Mutex::new(Inner { ledger, loaded: None, reconcile: false }) }
+        Self {
+            deps,
+            inner: Mutex::new(Inner { ledger, loaded: None, reconcile: false }),
+            provider_counts: Mutex::new(None),
+        }
+    }
+
+    /// Says how the configured providers are paid for. Until then every answer counts.
+    pub fn set_provider_counts(&self, counts: ProviderCounts) {
+        *self.provider_counts.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(counts);
+    }
+
+    /// `spendCounts(runtime)`: whether the answers of `provider_id` count toward a limit now.
+    pub fn provider_counts(&self, provider_id: &str) -> bool {
+        let counts = self.provider_counts.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone();
+        counts.is_none_or(|counts| counts(provider_id))
     }
 
     fn now(&self) -> f64 {
@@ -415,6 +434,21 @@ impl SpendingService {
             self.changed(&parsed);
             Ok(())
         })
+    }
+
+    /// Records one answer of `provider_id` as `owner`'s spending, when its answers cost money:
+    /// `responseCostUsd(message)`, then `spendCounts(runtime)`, then `record(owner, usd)`.
+    pub fn record_answer(
+        &self,
+        owner: &SpendingOwner,
+        provider_id: &str,
+        cost_total: f64,
+    ) -> Result<(), SpendingDispatchError> {
+        let cost = response_cost_usd(Some(cost_total));
+        if cost <= 0.0 || !self.provider_counts(provider_id) {
+            return Ok(());
+        }
+        self.record(owner, cost)
     }
 
     /// `status(kind, id)`.

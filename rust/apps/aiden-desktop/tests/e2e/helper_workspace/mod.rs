@@ -1,11 +1,12 @@
 //! rust-only: what a helper's workspace gives and refuses it, through the real `subagent` tool against
 //! the loopback fake provider: the code check after its edits, the second model's review, the
-//! contract a Retry keeps, and the worktree it works in.
+//! contract a Retry keeps, the worktree it works in, and the ids its records carry.
 
 mod code_check;
 mod rerun;
 mod review_spending;
-mod second_model;
+mod safe_ids;
+pub(crate) mod second_model;
 mod settings;
 mod worktree;
 

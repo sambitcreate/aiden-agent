@@ -2,7 +2,7 @@
 
 Aiden handles two kinds of limits on the Mac and Linux desktop app: the ones a provider sets (rate limits and plan windows), and the dollar limits the owner sets. Both live in **Settings → Context & Limits**. Nothing about either leaves the computer. The two settings travel with Aiden's portable settings like other preferences; the saved waits and the spending ledger stay on this computer only.
 
-The CLI does not wait for provider usage limits. Its Bot runner records paid response costs in the profile-local `spending.json` and enforces the monthly Bot and routine-run limits configured in the profile's `aiden.json`. It uses the same API-key versus subscription classification as desktop. The CLI has no Context & Limits editor or temporary spending-allowance controls.
+The CLI does not wait for provider usage limits. Its Bot runner records paid response costs in the profile-local `spending.json` and enforces the monthly Bot and routine-run limits configured in the profile's `aiden.json`. It uses the same API-key versus subscription classification as desktop. That file stays in format version 1, the only one the CLI reads. The CLI has no Context & Limits editor or temporary spending-allowance controls.
 
 ## Waiting out a provider's usage limit
 
@@ -51,11 +51,11 @@ Spending limits stop a chat, a Bot or a routine run once it has spent a set amou
 
 ### What counts
 
-Only requests paid for with an **API key** count. A Claude or ChatGPT sign-in (a subscription), and models running on the computer, count as $0. A chat's helpers count toward that chat, including the summaries a helper writes to shorten its history; a helper checks the balance before each summary. Prices come from the model catalog Aiden ships; a model with no price counts as $0.
+Only requests paid for with an **API key** count. A Claude or ChatGPT sign-in (a subscription), and models running on the computer, count as $0. When Aiden can't read how a provider is signed in, its requests count, so an error never gets around a limit. A chat's helpers count toward that chat, including the summaries a helper writes to shorten its history; a helper checks the balance before each summary. Prices come from the model catalog Aiden ships; a model with no price counts as $0.
 
 The check that asks a keep-going goal's chat model whether the goal is done (`goal-review` in usage) counts toward that chat too, and is checked against the chat's limit before it is sent: a chat at its limit sends no review.
 
-Bot conversation summaries and helpers run under the originating input’s Bot and routine budget scopes. The Bot memory review and chat titles remain outside this accounting.
+Bot conversation summaries and helpers run under the originating input’s Bot and routine budget scopes. The Bot's memory work (its review, the step before a summary, tidying and routine reflection) counts toward the Bot's month too, and does not start once the Bot is at its limit. Chat titles remain outside this accounting.
 
 ### The three limits
 

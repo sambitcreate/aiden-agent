@@ -351,10 +351,9 @@ async fn a_deletion_that_failed_is_finished_later() {
     let tmp = temp_dir();
     let host = Host::open(tmp.path()).await;
     host.bots.spending().record_request(&host.bot_id, None, 0.01, false, Some("api_key")).unwrap();
-    // Its past requests stay in `dispatches`, as in main (spending-core.ts:435-445).
     let spent = || {
         let spending = read_json_value(&host.dir.join("spending.json"), json!({})).unwrap();
-        spending["botPeriods"].to_string().contains(&host.bot_id)
+        spending["bots"].to_string().contains(&host.bot_id)
     };
     assert!(spent());
     // Where those versions kept it.

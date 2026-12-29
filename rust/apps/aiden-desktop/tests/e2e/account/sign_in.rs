@@ -86,7 +86,7 @@ fn stored(app: &AppHarness, id: &str) -> Option<Value> {
     app.state().services.provider_services.pi_credentials.read(id, None).expect("readable").map(Value::Object)
 }
 
-fn choose(app: &mut AppHarness, provider: &str, model: &str) {
+pub(crate) fn choose(app: &mut AppHarness, provider: &str, model: &str) {
     let (provider_id, model) = (provider.to_owned(), model.to_owned());
     app.h.update(move |s, _| {
         s.providers.selection = aiden_feature_models::ModelSelection { provider_id, model, thinking_level: None };
@@ -225,7 +225,7 @@ fn leaving_the_page_or_closing_the_window_ends_a_sign_in() {
 }
 
 /// Stores what a sign-in would have, as Electron leaves it behind.
-fn store(app: &mut AppHarness, id: &str, credential: Value) {
+pub(crate) fn store(app: &mut AppHarness, id: &str, credential: Value) {
     let credential = credential.as_object().unwrap().clone();
     let store = app.state().services.provider_services.pi_credentials.clone();
     store.modify(id, Box::new(move |_| Ok(Some(credential))), None).expect("stored");

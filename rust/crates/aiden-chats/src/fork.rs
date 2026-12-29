@@ -8,7 +8,6 @@
 use std::cell::{Cell, RefCell};
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use aiden_core::{IdSource, RandomIds};
 use aiden_json::{Object, Value};
 
 use crate::contracts::chat_surface;
@@ -488,7 +487,7 @@ impl<'d, D: ChatForkDeps + ?Sized> ChatForkService<'d, D> {
         caller: &dyn ChatForkCaller,
         assert_current: &dyn Fn() -> Result<(), ChatForkError>,
     ) -> Result<Object, ChatForkError> {
-        let target_chat_id = self.deps.new_chat_id().unwrap_or_else(|| RandomIds.uuid());
+        let target_chat_id = self.deps.new_chat_id().unwrap_or_else(|| self.deps.store().new_chat_id());
         let preparation: RefCell<Option<ChatForkError>> = RefCell::new(None);
         let journal_forked = Cell::new(false);
         let source_id = source.get("id").and_then(Value::as_str).unwrap_or_default().to_owned();

@@ -372,7 +372,7 @@ impl WorkspaceHost for DesktopWorkspaceHost {
     }
 
     fn create_id(&self) -> String {
-        self.ids.uuid()
+        aiden_subagents::new_ids::new_safe_uuid(self.ids.as_ref())
     }
     fn now(&self) -> i64 {
         self.clock.now_ms()

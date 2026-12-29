@@ -16,7 +16,7 @@ fn object(val: Value) -> Object {
 }
 
 /// TS `validAgentMd({ name, baseRole, extraFrontmatter, body })`.
-fn agent_md(name: &str, base_role: &str, extra_frontmatter: &str, body: &str) -> String {
+pub(crate) fn agent_md(name: &str, base_role: &str, extra_frontmatter: &str, body: &str) -> String {
     format!(
         "---\nname: {name}\ndescription: Audits authentication and trust boundaries.\nbaseRole: {base_role}\n{extra_frontmatter}---\n\n{body}\n"
     )
@@ -24,7 +24,7 @@ fn agent_md(name: &str, base_role: &str, extra_frontmatter: &str, body: &str) ->
 
 /// Writes `.aiden/agents/<file>` in the workspace and approves its exact digest, as the Settings
 /// Agents page does (`service.approve({ source: "project", ... })`).
-fn write_and_approve_agent(app: &AppHarness, file: &str, contents: &str) {
+pub(crate) fn write_and_approve_agent(app: &AppHarness, file: &str, contents: &str) {
     use aiden_subagents::agent_discovery::{
         DiscoverWorkspace, SubagentAgentsService, approve_custom_subagent_on_disk, discover_subagent_agents,
     };
