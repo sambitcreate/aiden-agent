@@ -22,7 +22,7 @@ pub enum BotRoutineFiled {
     Nowhere,
     /// One has it.
     Request(BotRoutineFiledRequest),
-    /// None of those that could be read has it, and one could not be read.
+    /// None of those that could be read has it, and one that may have it could not be read.
     Unreadable,
 }
 

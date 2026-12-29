@@ -90,6 +90,22 @@ fn a_routine_file_that_cannot_be_read_stops_the_resend_and_is_reported() {
     assert!(told.len() == 1 && told[0].contains("could not read"), "{told:?}");
 }
 
+/// Nobody was sent a fire that comes up for the first time, so a damaged file says nothing about it.
+#[test]
+fn a_first_fire_is_sent_whatever_the_files_say() {
+    let h = Harness::new(None, false, false);
+    let id = routine(&h).id;
+    let due = h.now.load(Ordering::SeqCst) - 1_000;
+    h.store.update_runtime(&id, Some(Some(due)), None, None, None).unwrap();
+    let request_id = format!("routine:{id}:{due}");
+    h.session.st.lock().unwrap().filed.insert(request_id.clone(), Ok(BotRoutineFiled::Unreadable));
+    let run = h.scheduler.trigger_job(&id).unwrap();
+    assert_eq!((run.result.as_str(), run.id.as_str(), run.error), ("success", request_id.as_str(), None));
+    let sent: Vec<_> = h.session.st.lock().unwrap().sends.iter().map(|(_, sent)| sent.request_id.clone()).collect();
+    assert_eq!(sent, [request_id]);
+    assert!(h.store.get(&id).unwrap().pending_routine_fires.is_empty());
+}
+
 #[test]
 fn a_failure_or_a_stop_in_the_routines_file_ends_the_fire() {
     let h = Harness::new(None, false, false);

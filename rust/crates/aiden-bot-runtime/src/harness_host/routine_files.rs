@@ -4,22 +4,31 @@
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
-use super::{BOT_SESSION_FILE, bot_id_from_directory_name};
+use aiden_bots::open_work::host_origin::bot_routine_task_id_of;
+
+use super::{BOT_SESSION_FILE, bot_directory_name, bot_id_from_directory_name};
 use crate::pi_session::{SavedRequest, saved_request};
 
 /// `BOT_ROUTINES_DIR`
 pub const BOT_ROUTINES_DIR: &str = "routines";
 
 /// What the routine files under `bot_dir` say about `request_id`. None when no routine was sent it.
-/// The files are only read. `Err` when one can't be, unless another one has the request.
+/// The files are only read. `Err` when one that may have it can't be, unless another one has it: a
+/// request that names its routine was only ever sent in that routine's own file (`routineId` in
+/// `main/services/scheduled-bot-routines.ts`).
 pub(super) fn request_in_routine_files(bot_dir: &Path, request_id: &str) -> Result<Option<SavedRequest>, String> {
     let routines = match std::fs::read_dir(bot_dir.join(BOT_ROUTINES_DIR)) {
         Ok(routines) => routines,
         Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
         Err(error) => return Err(error.to_string()),
     };
+    let own = bot_routine_task_id_of(request_id).and_then(|routine| bot_directory_name(routine).ok());
     let mut unreadable = None;
     for routine in routines {
+        let elsewhere = match (&own, &routine) {
+            (Some(own), Ok(routine)) => routine.file_name() != own.as_str(),
+            _ => false,
+        };
         let found = routine.map_err(|error| error.to_string()).and_then(|routine| {
             let session = routine.path().join(BOT_SESSION_FILE);
             match std::fs::metadata(&session) {
@@ -31,6 +40,7 @@ pub(super) fn request_in_routine_files(bot_dir: &Path, request_id: &str) -> Resu
         match found {
             Ok(Some(request)) => return Ok(Some(request)),
             Ok(None) => {}
+            Err(_) if elsewhere => {}
             Err(error) => unreadable = Some(error),
         }
     }

@@ -154,12 +154,15 @@ async fn a_routine_file_that_cannot_be_read_is_an_error_and_is_reported() {
         .hooks(|hooks| hooks.on_report = Some(Arc::new(move |_, report| told.lock().unwrap().push(report.to_owned()))))
         .open(profile.path());
     let look = async |request: &str| service.filed_routine_request(BOT, request).await.unwrap();
-    assert_eq!(look("routine:mail:9").await, BotRoutineFiled::Unreadable, "a newer Aiden's file");
+    assert_eq!(look("routine:next:9").await, BotRoutineFiled::Unreadable, "a newer Aiden's file");
     std::fs::remove_dir_all(newer.parent().unwrap()).unwrap();
-    assert_eq!(look("routine:mail:9").await, BotRoutineFiled::Nowhere);
+    assert_eq!(look("routine:next:9").await, BotRoutineFiled::Nowhere);
     std::fs::write(&broken, "not a database, and long enough to be read as one of them").unwrap();
-    assert_eq!(look("routine:mail:9").await, BotRoutineFiled::Unreadable);
-    assert!(!service.can_retry_routine_request(BOT, "routine:mail:9").await);
+    assert_eq!(look("routine:news:event-9").await, BotRoutineFiled::Unreadable);
+    assert!(!service.can_retry_routine_request(BOT, "routine:news:event-9").await);
+    assert_eq!(look("no-routine-is-named").await, BotRoutineFiled::Unreadable);
+    // The Bot's other routines go on: their requests were never sent in that file.
+    assert_eq!(look("routine:mail:9").await, BotRoutineFiled::Nowhere);
     // What another file has is known all the same.
     assert_eq!(look("routine:mail:1").await, answered("hi there"));
     let reports = reports.lock().unwrap().clone();

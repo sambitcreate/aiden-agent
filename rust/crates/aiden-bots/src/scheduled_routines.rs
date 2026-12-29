@@ -2128,8 +2128,8 @@ impl ScheduleServiceCore {
         }
         let claimed =
             self.deps.store.claim_routine_fire_with_occurrence(&task.id, due_ms, next_after, fire_time, None)?;
-        let req_id = bot_routine_request_id(&claimed.id, &trigger);
-        self.run_direct(&claimed, Some(req_id), Some(trigger))
+        // Without a run id: nobody was sent this request yet. Only a replay names the request it recovers.
+        self.run_direct(&claimed, None, Some(trigger))
     }
 
     /// Trigger an automatic fire at the task's current `next_run_at`.

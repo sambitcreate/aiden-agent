@@ -1,6 +1,7 @@
 //! rust-only: what a routine did before a relaunch, or has nothing to say about, through the app's own
 //! routine host, Bot sessions and notices.
 
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use aiden_bot_runtime::harness_host::{BOT_ROUTINES_DIR, BOT_SESSION_FILE, bot_directory_name};
@@ -55,6 +56,14 @@ fn routine(app: &AppHarness, prompt: &str) -> String {
     routine.expect("create the routine").id
 }
 
+/// Where Electron v0.75.0 keeps the routine's own conversation.
+fn routine_file(user_data: &Path, routine: &str) -> PathBuf {
+    let dir = user_data.join("bots").join(bot_directory_name(BOT).unwrap()).join(BOT_ROUTINES_DIR);
+    let dir = dir.join(bot_directory_name(routine).unwrap());
+    std::fs::create_dir_all(&dir).unwrap();
+    dir.join(BOT_SESSION_FILE)
+}
+
 fn asked(app: &AppHarness) -> usize {
     app.provider.requests().iter().filter(|request| format!("{:?}", request.body).contains(PROMPT)).count()
 }
@@ -79,11 +88,9 @@ fn a_fire_electron_sent_in_the_routines_own_file_never_reaches_the_model_again()
             json!([{ "requestId": fire, "fireTime": 2, "prompt": PROMPT, "name": "Night review" }]);
         std::fs::write(&schedules, saved.to_string()).unwrap();
 
-        let dir = profile.paths.user_data.join("bots").join(bot_directory_name(BOT).unwrap()).join(BOT_ROUTINES_DIR);
-        let dir = dir.join(bot_directory_name(&routine).unwrap());
-        std::fs::create_dir_all(&dir).unwrap();
         let session = ELECTRON.replace("desk-", &format!("routine:{routine}:"));
-        rusqlite::Connection::open(dir.join(BOT_SESSION_FILE)).unwrap().execute_batch(&session).unwrap();
+        let file = routine_file(&profile.paths.user_data, &routine);
+        rusqlite::Connection::open(file).unwrap().execute_batch(&session).unwrap();
     });
     let store = Arc::clone(&app.state().services.bots.runtime.schedule_store);
     app.wait_until("the fire is settled", |_| {
@@ -95,6 +102,23 @@ fn a_fire_electron_sent_in_the_routines_own_file_never_reaches_the_model_again()
     assert_eq!(runs[0].failure.as_ref().map(|failure| failure.code.as_str()), Some("retry_effect_unknown"));
     assert_eq!(asked(&app), 0, "the model gets no second call");
     app.wait_until("the person is told", |a| notices(a) == 1);
+}
+
+/// A fire that comes up for the first time was never sent, so a damaged file does not hold it up.
+#[test]
+fn a_due_routine_runs_though_its_own_file_is_damaged() {
+    let mut app = app_with_bot();
+    let answer = "Two builds failed overnight.";
+    let scenario = ToolScenario { prompt: PROMPT.to_owned(), calls: Vec::new(), final_text: answer.to_owned() };
+    app.provider.enqueue_tool_scenario(scenario).expect("script the answer");
+    let routine = routine(&app, PROMPT);
+    std::fs::write(routine_file(&app.state().paths.user_data, &routine), "damaged").unwrap();
+    let store = Arc::clone(&app.state().services.bots.runtime.schedule_store);
+    store.update_runtime(&routine, Some(Some(2)), None, None, None).expect("make it due");
+    app.wait_until("the run is recorded", |_| !store.runs(&routine).is_empty());
+    let runs = store.runs(&routine);
+    assert_eq!((runs[0].result.as_str(), runs[0].output.as_str()), ("success", answer), "{runs:?}");
+    assert_eq!(asked(&app), 1);
 }
 
 #[test]
