@@ -81,6 +81,10 @@ pub trait AcpTurnHost: Send + Sync {
 
     fn bridgeable_tools(&self, tools: &[Tool]) -> Vec<Tool>;
 
+    /// The agent went away from this call of an Aiden tool, which it had already made: whatever
+    /// still waits for the person on its behalf (an approval card) must end.
+    fn bridged_call_dropped(&self, _tool_call_id: &str) {}
+
     fn notice(&self, _text: &str) {}
     fn on_file_write(&self, _absolute_path: &str, _before: Option<&str>, _after: &str) {}
 }
