@@ -882,9 +882,10 @@ function WorkingChangesPanel({
   );
   const files = review.data?.files ?? EMPTY_REVIEW_FILES;
   const reviewSnapshotKey = review.data?.commit.snapshot ?? `review:${review.dataUpdatedAt}`;
+  const { refetch } = review;
   const refresh = React.useCallback(() => {
-    void review.refetch();
-  }, [review.refetch]);
+    void refetch();
+  }, [refetch]);
   const [refetchedRequestId, setRefetchedRequestId] = React.useState<number | null>(null);
   const fallbackOpenPath =
     normalizeWorkspaceRelativePath(reviewRequest?.focusPath) ??
@@ -915,8 +916,8 @@ function WorkingChangesPanel({
   React.useEffect(() => {
     if (!awaitingRefetch || !reviewRequest) return;
     setRefetchedRequestId(reviewRequest.id);
-    void review.refetch();
-  }, [awaitingRefetch, review.refetch, reviewRequest]);
+    void refetch();
+  }, [awaitingRefetch, refetch, reviewRequest]);
   const reviewError = review.error
     ? errorMessage(review.error, "Aiden could not load workspace changes.")
     : null;
