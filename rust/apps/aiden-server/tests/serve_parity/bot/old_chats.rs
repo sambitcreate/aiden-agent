@@ -223,3 +223,44 @@ async fn a_picture_of_an_old_chat_is_looked_at_with_the_model_for_pictures() {
     phone.remote.stop().await;
     host.close().await;
 }
+
+/// Pi shortens a Bot's old chat like any other (`daemon-chats.ts:1170-1212`): when it has grown too long,
+/// and when the model refuses a request as too long. Nothing of it goes to the workspace's memory.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_long_old_chat_is_shortened_and_goes_on() {
+    let tmp = temp_dir();
+    let host = Host::open_with_chats(tmp.path()).await;
+    let phone = Phone::pair(&host).await;
+    let chat_id = create_bot_chat(&host.bots, &host.bot_id, "test").await;
+    let part = |name: &str| json!({ "text": format!("{name} {}", "word ".repeat(6_000)) });
+    host.script([
+        Reply::Say("One."),
+        Reply::Say("Two."),
+        Reply::SayAfter("Three.", 24_500),
+        Reply::Say("They told a story."),
+    ]);
+    for name in ["ALPHA", "BETA", "GAMMA"] {
+        send(&host, &phone, &chat_id, part(name)).await;
+    }
+    let asked = host.asked.lock().unwrap().clone();
+    assert_eq!(asked.len(), 4, "three answers and one summary");
+    assert!(asked[3].contains("ALPHA") && offered(&asked[3]).is_empty(), "{}", asked[3]);
+    assert_eq!(host.daemon.compaction_summaries(&chat_id).len(), 1);
+
+    host.script([Reply::Say("Four.")]);
+    send(&host, &phone, &chat_id, part("DELTA")).await;
+    let next = host.asked.lock().unwrap().last().unwrap().clone();
+    assert!(next.contains("They told a story.") && next.contains("GAMMA") && !next.contains("ALPHA"), "{next}");
+
+    let refused = "This model's maximum context length is 8000 tokens. However, your messages resulted in 9000 tokens.";
+    host.script([Reply::Refuse(400, refused), Reply::Say("They went on."), Reply::Say("Five.")]);
+    send(&host, &phone, &chat_id, json!({ "text": "And then?" })).await;
+    let next = host.asked.lock().unwrap().last().unwrap().clone();
+    assert_eq!(host.asked(), 8, "the refused request, a summary and the answer");
+    assert!(
+        next.contains("They went on.") && next.contains("And then?") && !next.contains("They told a story."),
+        "{next}"
+    );
+    phone.remote.stop().await;
+    host.close().await;
+}

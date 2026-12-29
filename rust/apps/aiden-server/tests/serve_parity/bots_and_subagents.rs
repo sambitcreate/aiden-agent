@@ -1709,7 +1709,7 @@ async fn durable_cli_bot_migration_preserves_history_dedupes_across_restart_and_
 
     let srv = LoopbackServer::start_sync(move |_m, _p, _h, body| {
         if fail_next_c.swap(false, Ordering::SeqCst) {
-            return (500, "text/plain".into(), "transient provider outage".into());
+            return (401, "text/plain".into(), "invalid api key".into());
         }
         let parsed: Value = serde_json::from_str(&body).unwrap_or(Value::Null);
         assert_eq!(
@@ -1853,11 +1853,11 @@ async fn durable_cli_bot_migration_preserves_history_dedupes_across_restart_and_
     let hello_entry = entries.iter().find(|entry| entry["content"].as_str() == Some("Hello")).expect("Hello entry");
     assert_eq!(hello_entry["attachments"][0]["data"].as_str(), Some(image_data));
 
-    // 5. Failed turn MUST NOT be cached as completed:
+    // 5. Failed turn MUST NOT be cached as completed (a server error would be tried again: harness-host.ts:55-58):
     fail_next.store(true, Ordering::SeqCst);
     assert!(
         bots.send_durable(&bot_id, "Retryable turn", Some("retry-after-fail-1"), None).await.is_err(),
-        "transient 500 must fail"
+        "a refused key must fail"
     );
     let recovered = bots.send_durable(&bot_id, "Retryable turn", Some("retry-after-fail-1"), None).await.unwrap();
     assert_eq!(recovered["status"].as_str(), Some("completed"));

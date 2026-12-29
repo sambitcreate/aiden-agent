@@ -18,9 +18,11 @@ use tokio_util::sync::CancellationToken;
 
 use crate::durable_harness::{
     DurableAgentConfig, DurableConversation, DurableError, DurableHarness, DurableHarnessOptions, DurableModelProvider,
-    DurableModelRef, DurableModelRequest, DurablePartialSink, DurableRegistry, HarnessInspection, SqliteDurableStorage,
+    DurableModelRef, DurableModelRequest, DurablePartialSink, DurableRegistry, HarnessInspection, ModelFailures,
+    SqliteDurableStorage,
 };
 use crate::error::BotSignal;
+use crate::model_requests::recovery::{self, BotModelCompaction};
 /// Bound Bot SQLite growth (~1 GiB at the default 4 KiB page size).
 pub const BOT_SQLITE_MAX_PAGE_COUNT: u32 = crate::pi_session::BOT_SQLITE_MAX_PAGE_COUNT;
 use crate::profile_lock::{
@@ -89,6 +91,8 @@ pub trait BotModelStream: Send + Sync {
 pub struct BotModelRuntime {
     pub model: BotModelSpec,
     pub stream: Arc<dyn BotModelStream>,
+    /// How long conversations are shortened. `None` leaves them as they are.
+    pub compaction: Option<BotModelCompaction>,
 }
 
 /// Per-Bot model runtimes (`createBotRuntimeModels` in `bot-models.ts`): two Bots on the same
@@ -145,6 +149,13 @@ struct BotRuntimeModelsProvider {
     bot_id: String,
 }
 
+impl BotRuntimeModelsProvider {
+    /// The runtime `conversation` is answered with. Without one, the request itself says what is missing.
+    fn runtime_of(&self, conversation: &DurableConversation) -> Option<Arc<BotModelRuntime>> {
+        self.models.runtime_for(&self.bot_id, &conversation.model()?)
+    }
+}
+
 impl DurableModelProvider for BotRuntimeModelsProvider {
     fn generate(
         &self,
@@ -170,6 +181,32 @@ impl DurableModelProvider for BotRuntimeModelsProvider {
                 return Err("This Bot's AI model is not ready yet.".to_owned());
             };
             runtime.stream.generate_streaming(&runtime.model, request, signal, partial).await
+        })
+    }
+
+    fn make_room(
+        &self,
+        conversation: DurableConversation,
+        signal: BotSignal,
+    ) -> Pin<Box<dyn Future<Output = Result<(), String>> + Send>> {
+        let (runtime, bot_id) = (self.runtime_of(&conversation), self.bot_id.clone());
+        Box::pin(async move {
+            let Some(runtime) = runtime else { return Ok(()) };
+            recovery::make_room(&bot_id, runtime, conversation, signal).await
+        })
+    }
+
+    fn recover(
+        &self,
+        conversation: DurableConversation,
+        failed: AssistantMessage,
+        before: ModelFailures,
+        signal: BotSignal,
+    ) -> Pin<Box<dyn Future<Output = Result<bool, String>> + Send>> {
+        let (runtime, bot_id) = (self.runtime_of(&conversation), self.bot_id.clone());
+        Box::pin(async move {
+            let Some(runtime) = runtime else { return Ok(false) };
+            recovery::recover(&bot_id, runtime, conversation, failed, before, signal).await
         })
     }
 }

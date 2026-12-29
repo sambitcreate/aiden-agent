@@ -9,6 +9,8 @@ use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
+use aiden_agent_runtime::media::{MediaTurn, ModelReply};
+use aiden_compaction::is_context_overflow;
 use aiden_pi_ai::types::{AssistantMessage, StopReason, ToolCall};
 use rusqlite::ErrorCode;
 use serde::{Deserialize, Serialize};
@@ -620,7 +622,7 @@ impl DurableRegistry {
 /// images and every tool result's count together. Stored transcript entries stay intact; only the
 /// model request sees a note in place of each older image a batch cut leaves out.
 pub(crate) fn trim_request_images(mut messages: Vec<Value>) -> Vec<Value> {
-    use aiden_chat_orchestration::generation::{SCREENSHOT_TRIM_LIMITS, omitted_image_note, screenshots_left_out};
+    use aiden_agent_runtime::media::{SCREENSHOT_TRIM_LIMITS, images_left_out, omitted_image_note};
     let is_image = |part: &Value| part.get("type").and_then(Value::as_str) == Some("image");
     let note_for = |message: &Value| match message.get("role").and_then(Value::as_str) {
         Some("user") => Some(omitted_image_note(None)),
@@ -629,27 +631,38 @@ pub(crate) fn trim_request_images(mut messages: Vec<Value>) -> Vec<Value> {
         }
         _ => None,
     };
-    let sizes: Vec<usize> = messages
-        .iter()
-        .filter(|message| note_for(message).is_some())
-        .filter_map(|message| message.get("content").and_then(Value::as_array))
-        .flatten()
-        .filter(|part| is_image(part))
-        .map(|part| part.get("data").and_then(Value::as_str).unwrap_or_default().len())
-        .collect();
-    let mut left_out = screenshots_left_out(&sizes, SCREENSHOT_TRIM_LIMITS);
+    let mut left_out = images_left_out(messages.iter().filter_map(media_turn), SCREENSHOT_TRIM_LIMITS).into_iter();
     for message in &mut messages {
         let Some(note) = note_for(message) else { continue };
         let parts = message.as_object_mut().and_then(|m| m.get_mut("content")).and_then(Value::as_array_mut);
         for part in parts.into_iter().flatten().filter(|part| is_image(part)) {
-            if left_out == 0 {
-                return messages;
+            if left_out.next() == Some(true) {
+                *part = json!({ "type": "text", "text": note });
             }
-            left_out -= 1;
-            *part = json!({ "type": "text", "text": note });
         }
     }
     messages
+}
+
+/// `message` as the image trimming reads it.
+fn media_turn(message: &Value) -> Option<MediaTurn> {
+    let parts = || message.get("content").and_then(Value::as_array).into_iter().flatten();
+    let is = |part: &Value, kind: &str| part.get("type").and_then(Value::as_str) == Some(kind);
+    let sizes = || {
+        let images = parts().filter(|part| is(part, "image"));
+        images.map(|part| part.get("data").and_then(Value::as_str).unwrap_or_default().len()).collect()
+    };
+    match message.get("role").and_then(Value::as_str)? {
+        "user" => Some(MediaTurn::Person { sizes: sizes() }),
+        "toolResult" => Some(MediaTurn::Tool { sizes: sizes() }),
+        "assistant" => {
+            let stop = message.get("stopReason").cloned();
+            let stop = stop.and_then(|stop| serde_json::from_value(stop).ok()).unwrap_or(StopReason::Stop);
+            let error = message.get("errorMessage").and_then(Value::as_str);
+            Some(MediaTurn::Model(ModelReply::of(stop, error, parts().any(|part| is(part, "toolCall")))))
+        }
+        _ => None,
+    }
 }
 
 /// Fold all journaled `role == "system"` section patches in `messages` into one combined system prompt.
@@ -757,16 +770,28 @@ pub trait DurableModelProvider: Send + Sync {
         Box::pin(async { Ok(()) })
     }
 
-    /// The model failed with `refused`. `true` when that was the conversation's length and it is
-    /// shorter now, so the request is put together again; `false` ends the turn with the failure.
-    fn recover_overflow(
+    /// The model failed with `failed`. `true` once it is worth asking again: the conversation was too long
+    /// and is shorter now, or the failure was a passing one and has been waited out. The request is then
+    /// put together again. `false` ends the turn with the failure. `before` is what this very request
+    /// went through already.
+    fn recover(
         &self,
         _conversation: DurableConversation,
-        _refused: AssistantMessage,
+        _failed: AssistantMessage,
+        _before: ModelFailures,
         _signal: BotSignal,
     ) -> Pin<Box<dyn Future<Output = Result<bool, String>> + Send>> {
         Box::pin(async { Ok(false) })
     }
+}
+
+/// How often one request was sent again already, and why.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ModelFailures {
+    /// Passing failures that were waited out.
+    pub retries: u32,
+    /// The conversation was shortened for it.
+    pub shortened: bool,
 }
 
 /// Receives the whole assistant message so far, each time a streaming answer grows.
@@ -1708,6 +1733,7 @@ impl DurableConversation {
             }
         }
 
+        let mut failures = ModelFailures::default();
         loop {
             if signal.aborted() {
                 return Ok(stopped());
@@ -1788,7 +1814,7 @@ impl DurableConversation {
                     Some(response).filter(|r| !signal.aborted() || r.as_ref().is_ok_and(|m| !cut_off(m.stop_reason)))
                 }
             };
-            let assistant = match response {
+            let mut assistant = match response {
                 None => {
                     let end = stopped();
                     self.end_partial(end.status == "unanswered")?;
@@ -1799,13 +1825,21 @@ impl DurableConversation {
             };
             let failed = matches!(assistant.stop_reason, StopReason::Error | StopReason::Aborted);
             if failed {
-                match self.recover_overflow(&assistant, signal).await? {
-                    Some(Ok(true)) => continue,
-                    Some(Ok(false)) => {}
+                match self.recover(&assistant, failures, signal).await? {
+                    Some(Ok(true)) => {
+                        if is_context_overflow(&assistant, None) {
+                            failures.shortened = true;
+                        } else {
+                            failures.retries += 1;
+                        }
+                        continue;
+                    }
+                    Some(Ok(false)) => self.name_refused_pictures(&mut assistant)?,
                     None => return Ok(stopped()),
                     Some(Err(error)) => return Ok(TurnEnd::unanswered("model_error", Some(error))),
                 }
             }
+            failures = ModelFailures::default();
             let message = assistant_to_model_json(&assistant)?;
             let asked: Vec<(String, String)> = if assistant.stop_reason == StopReason::ToolUse {
                 tool_calls_of(0, &message).into_iter().map(|pending| (pending.call.id, pending.call.name)).collect()

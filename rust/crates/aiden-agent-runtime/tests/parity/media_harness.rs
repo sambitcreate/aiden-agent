@@ -15,6 +15,7 @@ use aiden_agent_testkit::{
 };
 use aiden_compaction::{Coordinator, CoordinatorOptions, DEFAULT_COMPACTION_SETTINGS, ProviderRetry};
 use aiden_pi_ai::{AssistantMessage, Content, ImageContent, Message, MessageContent, UserMessage};
+use aiden_shared::provider_failure::{PICTURES_REFUSED, provider_failure_presentation};
 
 use crate::support::{Managed, ManagedHarness, Recorded, managed, prompt};
 
@@ -117,11 +118,27 @@ async fn an_image_count_refusal_is_retried_with_fewer_images() {
 #[tokio::test(start_paused = true)]
 async fn repeated_refusals_end_the_run_after_the_cuts_run_out() {
     let refusals = vec![error_reply("", "Too many images"); 4];
-    let m = vision_harness([refusals, vec![text_reply("must not be reached")]].concat(), Vec::new()).await;
-    let outcome = m.harness.run_managed(send(mockups(0, 8)), RunOptions::default()).await.unwrap();
+    let history = vec![mockups(0, 7), AgentMessage::Assistant(text_reply("Looks good."))];
+    let m = vision_harness([refusals, vec![text_reply("must not be reached")]].concat(), history).await;
+    let outcome = m.harness.run_managed(send(mockups(7, 1)), RunOptions::default()).await.unwrap();
     assert_eq!(outcome.kind, OutcomeKind::ProviderFailed(FailureReason::RequestFailed));
     assert_eq!(sent_images(&m), [8, 4, 2, 1], "one try and three cuts, the newest image in every one");
     assert_eq!(m.model.call_count(), 4);
+}
+
+/// rust-only: main sends the person's own eight new pictures again as four, two and one
+/// (screenshot-trimming.ts:98-120), so the model answers about some of them (ELECTRON-DEFECTS.md). Here
+/// the turn says that they were refused
+#[tokio::test(start_paused = true)]
+async fn refused_pictures_of_the_newest_message_are_named_and_never_sent_in_part() {
+    let m =
+        vision_harness(vec![error_reply("", "413 Payload Too Large"), text_reply("must not be reached")], Vec::new())
+            .await;
+    let outcome = m.harness.run_managed(send(mockups(0, 8)), RunOptions::default()).await.unwrap();
+    assert!(matches!(outcome.kind, OutcomeKind::ProviderFailed(_)), "{:?}", outcome.kind);
+    let failure = outcome.provider_failure.unwrap();
+    assert_eq!(provider_failure_presentation(&failure).description, PICTURES_REFUSED);
+    assert_eq!(sent_images(&m), [8]);
 }
 
 /// rust-only: successful stop continuations do not consume the provider retry budget

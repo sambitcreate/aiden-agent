@@ -80,12 +80,13 @@ async fn last_request(reads: usize, image_input: bool) -> (String, Vec<String>) 
 }
 
 /// rust-only: bot beforeRequest applies unified media trimming across user attachments and
-/// non-screenshot tool images
+/// non-screenshot tool images. Main cuts the person's image too while the Bot works on their message
+/// (screenshot-trimming.ts:98-120), which is wrong (ELECTRON-DEFECTS.md)
 #[tokio::test]
 async fn a_bots_request_counts_the_persons_image_with_every_tool_image() {
     let (request, images) = last_request(8, true).await;
-    assert_eq!(images, ["canvas-6", "canvas-7", "canvas-8"]);
-    assert!(request.contains(OLDER_USER_IMAGE_NOTE) && request.contains(OLDER_TOOL_IMAGE_NOTE), "{request}");
+    assert_eq!(images, ["user-mockup", "canvas-7", "canvas-8"]);
+    assert!(!request.contains(OLDER_USER_IMAGE_NOTE) && request.contains(OLDER_TOOL_IMAGE_NOTE), "{request}");
 }
 
 /// rust-only: bot beforeRequest still trims inline tool images for a Bot switched to a text-only

@@ -3,10 +3,12 @@
 use aiden_agent_core::{AgentMessage, AgentToolResultMessage};
 use aiden_agent_runtime::media::{
     InlineMediaMeasurement, OLDER_BROWSER_SCREENSHOT_NOTE, OLDER_COMPUTER_SCREENSHOT_NOTE, OLDER_TOOL_IMAGE_NOTE,
-    OLDER_USER_IMAGE_NOTE, SCREENSHOT_TRIM_LIMITS, ScreenshotTrimLimits, measure_inline_media, trim_request_media,
-    trim_request_screenshots,
+    OLDER_USER_IMAGE_NOTE, PICTURES_REFUSED, SCREENSHOT_TRIM_LIMITS, ScreenshotTrimLimits, measure_inline_media,
+    trim_request_media, trim_request_screenshots,
 };
-use aiden_pi_ai::{Content, ImageContent, MessageContent, UserMessage};
+use aiden_agent_testkit::{error_reply, text_reply, tool_reply};
+use aiden_json::json;
+use aiden_pi_ai::{AssistantMessage, Content, ImageContent, MessageContent, UserMessage};
 
 const MIB: usize = 1024 * 1024;
 
@@ -150,10 +152,12 @@ fn all_images(messages: &[AgentMessage]) -> Vec<&str> {
 }
 
 /// rust-only: all inline images (user attachments, screenshot tools, and other tools) share one
-/// rolling budget with distinct notes (main `c4eed4f557` replaced this checkout's case)
+/// rolling budget with distinct notes (main `c4eed4f557` replaced this checkout's case). The person's
+/// picture is of a message answered before: until then main cuts it too (screenshot-trimming.ts:98-120),
+/// which is wrong (ELECTRON-DEFECTS.md)
 #[test]
 fn all_inline_images_share_one_rolling_budget_with_distinct_notes() {
-    let mut transcript = vec![user(MessageContent::Blocks(vec![Content::text("Look."), image("person")]))];
+    let mut transcript = vec![pictures("Look.", &["person"]), reply(text_reply("I see.")), pictures("Go on.", &[])];
     let tools = ["computer_use", "browser_snapshot", "computer", "canvas_read"];
     for index in 0..8 {
         transcript.push(screenshot(&format!("shot-{index}"), tools[index % 4], &format!("png-{index}")));
@@ -189,12 +193,78 @@ fn learned(max_bytes: usize) -> ScreenshotTrimLimits {
     }
 }
 
-/// rust-only: learned limits with allowDropAll can drop even a single oversized image
+/// rust-only: learned limits with allowDropAll can drop even a single oversized image. Not while the
+/// person waits for an answer about it: main drops that too, so the model answers about nothing
+/// (ELECTRON-DEFECTS.md)
 #[test]
 fn learned_limits_that_allow_it_drop_even_a_single_oversized_image() {
-    let transcript = vec![user(MessageContent::Blocks(vec![Content::text("Inspect."), image(&"x".repeat(4 * MIB))]))];
+    let huge = "x".repeat(4 * MIB);
+    let shot = vec![user(MessageContent::Text("Watch.".to_owned())), screenshot("shot", "computer_use", &huge)];
+    assert_eq!(measure_inline_media(&trim_request_media(shot, learned(2 * MIB))), InlineMediaMeasurement::default());
+
+    let mut transcript = vec![pictures("Inspect.", &[huge.as_str()])];
+    assert!(trim_request_media(transcript.clone(), learned(2 * MIB)) == transcript);
+    transcript.push(pictures("Never mind.", &[]));
     let trimmed = trim_request_media(transcript, learned(2 * MIB));
-    assert_eq!(measure_inline_media(&trimmed), InlineMediaMeasurement::default());
+    assert_eq!(measure_inline_media(&trimmed), InlineMediaMeasurement::default(), "the chat goes on without it");
+}
+
+fn pictures(text: &str, datas: &[&str]) -> AgentMessage {
+    let mut blocks = vec![Content::text(text)];
+    blocks.extend(datas.iter().copied().map(image));
+    user(MessageContent::Blocks(blocks))
+}
+
+fn reply(message: AssistantMessage) -> AgentMessage {
+    AgentMessage::Assistant(message)
+}
+
+fn cut(mut transcript: Vec<AgentMessage>, next: AgentMessage) -> (Vec<AgentMessage>, Vec<String>) {
+    transcript.push(next);
+    let sent = all_images(&trim_request_screenshots(&transcript)).into_iter().map(str::to_owned).collect();
+    (transcript, sent)
+}
+
+/// rust-only: of five new pictures after four old ones main sends three (ELECTRON-DEFECTS.md). Here the
+/// newest message keeps all of them until it is answered, and no cut brings an image back
+#[test]
+fn the_pictures_of_an_unanswered_message_are_never_cut() {
+    let old = vec![pictures("Old.", &["o1", "o2", "o3", "o4"]), reply(text_reply("Four."))];
+    let new = ["n1", "n2", "n3", "n4", "n5"];
+    let (chat, sent) = cut(old, pictures("New.", &new));
+    assert_eq!(sent, new);
+
+    // Not for the screenshots of the work on it, nor for words the person adds meanwhile.
+    let mut chat = chat;
+    for step in 1..=4 {
+        chat.push(reply(tool_reply(&[("look", "computer_use", json!({}))])));
+        let shot = format!("shot-{step}");
+        let (next, sent) = cut(chat, screenshot(&shot, "computer_use", &shot));
+        chat = next;
+        assert_eq!(sent[..5], new, "step {step}");
+        assert_eq!(sent.last(), Some(&shot), "step {step}");
+    }
+    let (chat, sent) = cut(chat, pictures("The third one first.", &[]));
+    assert_eq!(sent[..5], new);
+
+    // Answered, they are like any other image.
+    let (chat, sent) = cut(chat, reply(text_reply("Five.")));
+    assert_eq!(sent[..5], new);
+    let (_, sent) = cut(chat, pictures("More.", &["m1", "m2", "m3"]));
+    assert_eq!(sent, ["m1", "m2", "m3"]);
+}
+
+/// rust-only: pictures the provider refused stay in their message's request, and out of every later one
+#[test]
+fn refused_pictures_leave_once_the_person_writes_again() {
+    for refusal in ["413 Payload Too Large", PICTURES_REFUSED] {
+        let (chat, sent) = cut(vec![pictures("Look.", &["a", "b"])], reply(error_reply("", refusal)));
+        assert_eq!(sent, ["a", "b"], "{refusal}");
+        let (_, sent) = cut(chat, pictures("Never mind.", &[]));
+        assert_eq!(sent, [""; 0], "{refusal}");
+    }
+    let (chat, _) = cut(vec![pictures("Look.", &["a", "b"])], reply(error_reply("", "503 Service unavailable")));
+    assert_eq!(cut(chat, pictures("Try again.", &[])).1, ["a", "b"], "another failure says nothing about them");
 }
 
 /// rust-only: learned byte limits keep the newest image whenever it alone fits the trigger
