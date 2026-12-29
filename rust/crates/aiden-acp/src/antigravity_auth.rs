@@ -146,7 +146,10 @@ pub fn sign_in_failure_message_parts(
     if rpc_code == Some(-32603) {
         return "Antigravity signed in but could not start a session. Try again in a moment.".to_owned();
     }
-    if matches!(harness_code, Some(AcpHarnessErrorCode::Install | AcpHarnessErrorCode::Timeout)) {
+    if matches!(
+        harness_code,
+        Some(AcpHarnessErrorCode::Install | AcpHarnessErrorCode::Timeout | AcpHarnessErrorCode::ProcessExit)
+    ) {
         return text.to_owned();
     }
     "Google sign-in did not finish. Start sign-in again.".to_owned()

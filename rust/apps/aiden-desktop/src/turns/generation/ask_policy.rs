@@ -67,6 +67,10 @@ impl AskPolicy {
 }
 
 impl ApprovalPolicy for AskPolicy {
+    fn dropped_calls(&self) -> Option<Arc<aiden_chat_orchestration::service::DroppedCalls>> {
+        self.extensions.as_ref().map(|extensions| Arc::clone(&extensions.dropped_calls))
+    }
+
     fn started_chat_run_trust(
         &self,
         chat_id: &str,

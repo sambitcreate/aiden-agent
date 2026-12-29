@@ -234,3 +234,22 @@ fn renderer_presentation_is_fixed_and_content_free() {
     assert!(presentation.description.to_lowercase().contains("after retrying"));
     assert!(!presentation.description.contains(PRIVATE_CANARY));
 }
+
+// rust-only: main's "ACP process_exit messages with stderr crash causes classify beyond unknown"
+#[test]
+fn an_external_agents_crash_is_classified_by_the_cause_in_its_message() {
+    use ProviderFailureCategory as C;
+    for (cause, expected) in [
+        ("(code 1). Error: connect ECONNREFUSED 127.0.0.1:8080", C::Network),
+        (
+            "(code 1). Post \"[redacted]\": proxyconnect tcp: dial tcp 127.0.0.1:3128: connect: connection refused",
+            C::Network,
+        ),
+        ("(code 1). Error: request timed out (ETIMEDOUT)", C::Timeout),
+        ("(code 1). Error: 401 Unauthorized: authentication failed", C::Authentication),
+        ("(code 2). fatal error: runtime: out of memory", C::Unknown),
+    ] {
+        let message = format!("The agent stopped unexpectedly {cause}");
+        assert_eq!(classify(Reason::RequestFailed, Some(&message), 1.0).category, expected, "{message}");
+    }
+}

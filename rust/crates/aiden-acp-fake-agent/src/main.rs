@@ -4,8 +4,8 @@
 //!
 //! Speaks real ACP JSON-RPC 2.0 over stdin/stdout NDJSON and supports every scripted prompt:
 //! `echo:`, `think:`, `edit:`, `stream-diff`, `tool-updates:`, `read:`, `exec`, `question`,
-//! `bridge:`, `bridge-late:`, `bridge-abandon:`, `write:`, `read-later:`, `slow`, `crash`,
-//! `history`, `prompt-dump`, plus `authenticate` (loopback HTTP redirect listener + `BROWSER`
+//! `bridge:`, `bridge-late:`, `bridge-abandon:`, `bridge-disconnect:`,
+//! `bridge-disconnect-beside:`, `write:`, `read-later:`, `slow`, `crash` (`crash:<stderr>`), `history`, `prompt-dump`, plus `authenticate` (loopback HTTP redirect listener + `BROWSER`
 //! hook), `initialize`, `session/new`, `session/resume`, `session/set_config_option`,
 //! `session/cancel`, and `logout`.
 
@@ -69,7 +69,8 @@ impl AgentState {
         if let Ok(line) = serde_json::to_string(&entry)
             && let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(path)
         {
-            drop(writeln!(f, "{line}"));
+            // One write with its newline: entries of two threads must not join into one line.
+            drop(f.write_all(format!("{line}\n").as_bytes()));
         }
     }
 
@@ -811,22 +812,15 @@ async fn handle_prompt(state: &Arc<AgentState>, params: &Value) -> Result<Value,
         }
         "slow" => {
             say("working");
-            // `session.wake = resolve; if (session.cancelled) resolve();`: register for the wake
-            // before checking the flag, so a cancel landing between the check and the wait is seen.
-            loop {
-                let notified = wake.notified();
-                tokio::pin!(notified);
-                notified.as_mut().enable();
-                if session_arc.lock().await.cancelled {
-                    break;
-                }
-                notified.await;
-            }
+            wait_for_cancel(&session_arc, &wake).await;
             say(" late chunk after cancel");
             return Ok(json!({ "stopReason": "cancelled" }));
         }
         "crash" => {
             say("about to crash");
+            if !argument.is_empty() {
+                drop(writeln!(std::io::stderr(), "{argument}"));
+            }
             tokio::time::sleep(Duration::from_millis(20)).await;
             std::process::exit(3);
         }
@@ -835,6 +829,42 @@ async fn handle_prompt(state: &Arc<AgentState>, params: &Value) -> Result<Value,
         }
         "prompt-dump" => {
             say(&serde_json::to_string(&prompt_blocks).unwrap_or_default());
+        }
+        "bridge-disconnect-beside" => {
+            // Hangs up on a second call while the first one still waits for its answer.
+            let Some(server) = mcp_servers.first() else { return Err((-32603, "no bridge".to_owned())) };
+            let client = McpClient::connect(server).await.map_err(|e| (-32603, e))?;
+            let second = async {
+                tokio::time::sleep(Duration::from_millis(400)).await;
+                let call = json!({ "name": argument, "arguments": { "value": "second" } });
+                let socket = open_tool_call(server, &call).await;
+                tokio::time::sleep(Duration::from_millis(100)).await;
+                state.log(json!({ "method": "bridgeDisconnected", "tool": argument }));
+                drop(socket);
+            };
+            let (first, ()) = tokio::join!(client.call_tool(argument, "first", None), second);
+            say(&format!("beside:{}", first.map_err(|e| (-32603, e))?));
+        }
+        "bridge-disconnect" => {
+            // Hangs up in the middle of a call: `aiden_lookup`, or `{"name", "arguments", "until"}`
+            // with a file the agent waits for, so a test can look at the open call first.
+            let Some(server) = mcp_servers.first() else { return Err((-32603, "no bridge".to_owned())) };
+            let call = serde_json::from_str::<Value>(argument)
+                .unwrap_or_else(|_| json!({ "name": argument, "arguments": { "value": "drop" } }));
+            let socket = open_tool_call(server, &call).await.map_err(|e| (-32603, e.to_string()))?;
+            match call.get("until").and_then(Value::as_str) {
+                Some(file) => {
+                    while !std::path::Path::new(file).exists() {
+                        tokio::time::sleep(Duration::from_millis(20)).await;
+                    }
+                }
+                None => tokio::time::sleep(Duration::from_millis(200)).await,
+            }
+            // Logged first: Aiden answers the hang-up at once.
+            state.log(json!({ "method": "bridgeDisconnected", "tool": call.get("name") }));
+            drop(socket);
+            wait_for_cancel(&session_arc, &wake).await;
+            say("disconnected");
         }
         _ => {
             say(&format!("unknown:{text}"));
@@ -887,7 +917,9 @@ async fn main() {
         drop(std::io::stdout().write_all(b"Opening in existing browser session.\n"));
         drop(std::io::stdout().flush());
     }
-    drop(std::io::stderr().write_all(b"I1006 fake agent starting\n"));
+    if env_snap.get("FAKE_AGENT_QUIET_STDERR") != Some("1") {
+        drop(std::io::stderr().write_all(b"I1006 fake agent starting\n"));
+    }
     drop(std::io::stderr().flush());
 
     if env_snap.get("FAKE_AGENT_SILENT") == Some("1") {
@@ -1076,5 +1108,38 @@ async fn main() {
             };
             st.send_json(&envelope);
         });
+    }
+}
+
+/// Sends one `tools/call` to Aiden's bridge and leaves the answer unread: closing the returned
+/// connection is what an agent does that gives up on the call or dies.
+async fn open_tool_call(server: &McpHttpServer, call: &Value) -> std::io::Result<tokio::net::TcpStream> {
+    use tokio::io::AsyncWriteExt as _;
+
+    let url = url::Url::parse(&server.url).map_err(std::io::Error::other)?;
+    let address = (url.host_str().unwrap_or("127.0.0.1"), url.port().unwrap_or(80));
+    let body = json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": call }).to_string();
+    let headers: String = server.headers.iter().map(|(name, value)| format!("{name}: {value}\r\n")).collect();
+    let mut socket = tokio::net::TcpStream::connect(address).await?;
+    let request = format!(
+        "POST {} HTTP/1.1\r\nHost: 127.0.0.1\r\n{headers}Content-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+        url.path(),
+        body.len()
+    );
+    socket.write_all(request.as_bytes()).await?;
+    Ok(socket)
+}
+
+/// `session.wake = resolve; if (session.cancelled) resolve();`: registers for the wake before
+/// checking the flag, so a cancel landing between the check and the wait is seen.
+async fn wait_for_cancel(session: &Mutex<SessionState>, wake: &Notify) {
+    loop {
+        let notified = wake.notified();
+        tokio::pin!(notified);
+        notified.as_mut().enable();
+        if session.lock().await.cancelled {
+            break;
+        }
+        notified.await;
     }
 }
