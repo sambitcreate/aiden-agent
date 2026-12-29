@@ -1070,6 +1070,7 @@ async fn a_bots_requests_to_openrouter_carry_no_pi_attribution_headers() {
         BotModelRuntime {
             model: BotModelSpec::new("openrouter", "anthropic/claude", headers),
             stream: Arc::new(OpenRouterBotStream { addr }),
+            compaction: None,
         },
     );
     opened

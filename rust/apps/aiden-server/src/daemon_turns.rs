@@ -5244,6 +5244,7 @@ impl DaemonChats {
             workspace_root: workspace_root_opt.as_deref(),
             pinned_workspace: pinned_workspace.as_ref(),
             has_workspace_access,
+            bot: bot_runtime.as_ref(),
             hooks: surface_hooks.as_ref(),
             report_hooks: &report_hooks,
             thinking_level: thinking.as_deref(),
@@ -5259,7 +5260,7 @@ impl DaemonChats {
         let mut next = vec![Message::User(user_msg.clone())];
         next.extend(hook_context.iter().flat_map(|context| convert_to_llm(std::slice::from_ref(context))));
         // A chat that grew under a larger model, or a long paste, may not fit the first request.
-        if bot_runtime.is_none() && self.compact_turn(&compaction, &next).await? {
+        if self.compact_turn(&compaction, &next).await? {
             messages.truncate(1);
             messages.extend(convert_to_llm(&session.build_context().await.map_err(|e| e.0)?.messages));
         }
@@ -5415,10 +5416,8 @@ impl DaemonChats {
                     _ => None,
                 })
                 .collect();
-            let may_compact = bot_runtime.is_none();
             let calls_tools = !tool_calls.is_empty();
-            let step =
-                recovery.after_reply(self, &compaction, watchdog, &assistant_msg, calls_tools, may_compact).await?;
+            let step = recovery.after_reply(self, &compaction, watchdog, &assistant_msg, calls_tools).await?;
             if step != NextStep::Keep {
                 if step == NextStep::ResendCompacted {
                     messages.truncate(1);
@@ -5551,7 +5550,7 @@ impl DaemonChats {
                     break;
                 }
                 // One large step can fill the window before the turn answers.
-                if bot_runtime.is_none() && self.compact_turn(&compaction, &[]).await? {
+                if self.compact_turn(&compaction, &[]).await? {
                     messages.truncate(1);
                     messages.extend(convert_to_llm(&session.build_context().await.map_err(|e| e.0)?.messages));
                 }
@@ -5625,7 +5624,7 @@ impl DaemonChats {
             }
 
             // Nobody goes on from the summary of a chat that ends with this turn.
-            if bot_runtime.is_none() && one_shot.is_none() {
+            if one_shot.is_none() {
                 self.compact_turn(&compaction, &[]).await?;
             }
 

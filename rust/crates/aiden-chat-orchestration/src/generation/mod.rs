@@ -14,7 +14,7 @@ pub mod turn_prep;
 pub use aiden_agent_runtime::media::{
     MediaLimitsResolver, OLDER_BROWSER_SCREENSHOT_NOTE, OLDER_COMPUTER_SCREENSHOT_NOTE, OLDER_TOOL_IMAGE_NOTE,
     OLDER_USER_IMAGE_NOTE, SCREENSHOT_TRIM_LIMITS, ScreenshotTrimLimits, omitted_image_note, resolve_media_limits,
-    screenshots_left_out, trim_request_media, trim_request_screenshots,
+    trim_request_media, trim_request_screenshots,
 };
 pub use context::{
     CONTEXT_CATEGORY_IDS, ChatContextPressure, CompactionListener, ContextBreakdown, ContextBreakdownCategory,

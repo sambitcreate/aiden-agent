@@ -77,6 +77,29 @@ impl Hooked {
     }
 }
 
+/// `beforeCompact` (bot-extension.ts:2216-2240): a hook hears that the conversation is shortened, and what
+/// it writes goes into the request that the summary makes room for
+#[tokio::test(flavor = "multi_thread")]
+async fn a_hook_hears_of_a_shortened_conversation() {
+    let tmp = temp_dir();
+    let on = Hooked::open(tmp.path()).await;
+    on.own("PreCompact", None, "cat > shortened.json").await;
+    let ada = on.host.bot_id.clone();
+    on.host.script([
+        Reply::Say("One."),
+        Reply::SayAfter("Two.", 17_000),
+        Reply::Say("They told a story."),
+        Reply::Say("Three."),
+    ]);
+    for part in ["first", "second", "third"] {
+        on.say(&ada, &format!("{part} {}", "word ".repeat(6_000)), None).await;
+    }
+    let told = told(&on.folder().join("shortened.json")).await;
+    assert_eq!((&told["session_id"], &told["trigger"]), (&json!(ada), &json!("auto")), "{told}");
+    assert!(on.last_asked().contains("They told a story."));
+    on.host.close().await;
+}
+
 fn remember(note: &str) -> Reply {
     routine_turns::remember("memory", note)
 }

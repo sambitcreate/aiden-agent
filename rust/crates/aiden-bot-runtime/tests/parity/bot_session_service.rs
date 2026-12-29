@@ -1349,7 +1349,11 @@ async fn two_bots_on_the_same_opencode_model_keep_their_own_session_header() {
             headers.insert("x-opencode-session".to_owned(), bot_id.clone());
             register.register(
                 &bot_id,
-                BotModelRuntime { model: BotModelSpec::new("faux", "faux-1", headers), stream: Arc::clone(&stream) },
+                BotModelRuntime {
+                    model: BotModelSpec::new("faux", "faux-1", headers),
+                    stream: Arc::clone(&stream),
+                    compaction: None,
+                },
             );
             Box::pin(async { Ok(Some(faux_ref())) })
         })

@@ -18,6 +18,7 @@ mod serve_parity {
         pub mod held_elsewhere;
         pub mod hooks;
         pub mod limits;
+        pub mod long_chats;
         pub mod messages;
         pub mod old_chats;
         pub mod outside_words;
