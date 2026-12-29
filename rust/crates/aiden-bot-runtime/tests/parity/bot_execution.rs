@@ -1992,6 +1992,7 @@ mod full_turn_parity {
         opts.compaction = BotExecutionCompactionConfig {
             enabled: true,
             reserve_tokens: 128,
+            keep_recent_tokens: 0,
             background_tokens: 0,
             call_slots: 1,
             first_slot_body_salt: None,
@@ -2180,6 +2181,7 @@ mod full_turn_parity {
         opts.compaction = BotExecutionCompactionConfig {
             enabled: true,
             reserve_tokens: 128,
+            keep_recent_tokens: 0,
             background_tokens: 50,
             call_slots: 1,
             first_slot_body_salt: None,
@@ -4222,6 +4224,7 @@ mod full_turn_parity {
         let compaction_cfg = BotExecutionCompactionConfig {
             enabled: true,
             reserve_tokens: 128,
+            keep_recent_tokens: 0,
             background_tokens: 0,
             call_slots: 3,
             first_slot_body_salt: None,
@@ -4336,6 +4339,7 @@ mod full_turn_parity {
         opts1.compaction = BotExecutionCompactionConfig {
             enabled: true,
             reserve_tokens: 128,
+            keep_recent_tokens: 0,
             background_tokens: 0,
             call_slots: 2,
             first_slot_body_salt: None,
@@ -4357,6 +4361,7 @@ mod full_turn_parity {
         opts2.compaction = BotExecutionCompactionConfig {
             enabled: true,
             reserve_tokens: 128,
+            keep_recent_tokens: 0,
             background_tokens: 0,
             call_slots: 2,
             first_slot_body_salt: Some("changed-body".to_owned()),
@@ -4459,6 +4464,7 @@ mod full_turn_parity {
         let cfg = BotExecutionCompactionConfig {
             enabled: true,
             reserve_tokens: 128,
+            keep_recent_tokens: 0,
             background_tokens: 0,
             call_slots: 3,
             first_slot_body_salt: None,
@@ -4799,6 +4805,7 @@ mod full_turn_parity {
         let cfg = BotExecutionCompactionConfig {
             enabled: true,
             reserve_tokens: 128,
+            keep_recent_tokens: 0,
             background_tokens: 0,
             call_slots: 3,
             first_slot_body_salt: None,
