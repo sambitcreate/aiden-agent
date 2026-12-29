@@ -148,7 +148,8 @@ pub fn pick_mention(h: &mut dyn ComposerHost, trigger: &MentionTrigger, candidat
         let state = h.composer_mut();
         state.mentions = next_mentions;
         state.mentions_workspace = workspace;
-        state.edit = rune::TextEdit::new(&cleaned);
+        let typed = state.is_typed() && !state.driven;
+        state.put_back(&cleaned, typed);
         state.edit.set_caret(caret);
         state.mention_selected = None;
         state.mention_dismissed_trigger = None;

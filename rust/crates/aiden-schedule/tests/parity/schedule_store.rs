@@ -565,6 +565,46 @@ async fn run_history_capped_at_50_per_task() {
     assert_eq!(runs[49].id, "run-10");
 }
 
+/// rust-only: main stores what a failed run said as it came. Every host records through the store, so
+/// the run history, the task and the task file are masked here, also when the cut falls inside the
+/// credential.
+#[tokio::test]
+async fn a_failed_runs_credentials_are_masked_before_the_run_is_stored() {
+    let secret = "zq7Wm-invented-41xK";
+    let store = ScheduleStore::in_memory(Some(Arc::new(|| NOW)));
+    let input = ScheduledTaskInput {
+        name: "Fetch".to_owned(),
+        mode: Some(ScheduledTaskMode::Llm),
+        cron: "0 9 * * *".to_owned(),
+        timezone: Some("UTC".to_owned()),
+        prompt: Some("Run".to_owned()),
+        ..Default::default()
+    };
+    let task = store.save(&input).await.unwrap();
+    for (index, error) in [
+        format!("Scheduled script failed: curl -H 'Authorization: Bearer {secret}' failed with 401"),
+        format!("{}token={secret}", "x ".repeat(2_042)),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let mut run = ScheduledRun::started(task.clone(), format!("run-{index}"), NOW);
+        run.result = ScheduledRunResult::Error;
+        run.error = Some(error.clone());
+        let recorded = store.record_run(run).await.unwrap();
+        let patch = RuntimePatch { last_error: Some(Some(format!("Paused: {error}"))), ..Default::default() };
+        let after_run = store.get(&task.id).await.unwrap().last_error;
+        store.update_runtime(&task.id, patch).await.unwrap();
+        let paused = store.get(&task.id).await.unwrap().last_error;
+        for shown in [recorded.error, store.runs(&task.id, 1).await[0].error.clone(), after_run, paused] {
+            let shown = shown.expect("the reason");
+            assert!(!shown.contains("zq7") && shown.chars().count() <= 4_096, "{shown}");
+        }
+    }
+    let first = store.run_by_id(&task.id, "run-0").await.unwrap().error.unwrap();
+    assert!(first.contains("Bearer [redacted]") && first.contains("failed with 401"), "{first}");
+}
+
 /// ts: script names reject traversal, whitespace padding, hidden files, keys, and path separators
 #[test]
 fn script_names_reject_unsafe_inputs() {

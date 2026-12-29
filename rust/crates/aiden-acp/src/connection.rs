@@ -10,7 +10,7 @@ use async_trait::async_trait;
 use tokio::sync::oneshot;
 use tokio_util::sync::CancellationToken;
 
-use crate::errors::{AcpHarnessError, AcpHarnessErrorCode, abort_error, error_message};
+use crate::errors::{AcpHarnessError, AcpHarnessErrorCode, abort_error, error_message, extract_stderr_crash_cause};
 use crate::process::{AcpProcess, LineEvent};
 use crate::protocol::{
     InitializeResponse, LoadSessionResponse, McpServer, NewSessionResponse, PROTOCOL_VERSION, PromptRequest,
@@ -20,6 +20,8 @@ use crate::protocol::{
 
 pub const INITIALIZE_TIMEOUT_MS: u64 = 60_000;
 pub const SESSION_TIMEOUT_MS: u64 = 120_000;
+/// How long a closed pipe waits for the agent's exit, which names the cause (`preferExitError`).
+const EXIT_AFTER_CLOSE_MS: u64 = 500;
 
 const READ_TEXT_FILE: &str = "fs/read_text_file";
 const WRITE_TEXT_FILE: &str = "fs/write_text_file";
@@ -167,6 +169,11 @@ impl AcpConnection {
                         }
                     }
                 }
+                // Nothing can answer once the agent's output ended. An agent that lingers is
+                // stopped, so the open requests fail with its exit instead of waiting for ever.
+                if exit_after_close(&proc_reader).await.is_none() {
+                    proc_reader.close().await;
+                }
             });
         }
 
@@ -175,18 +182,7 @@ impl AcpConnection {
         let pending_exit = Arc::clone(&pending);
         tokio::spawn(async move {
             let exit = proc_exit.exited().await;
-            let detail = if let Some(sig) = &exit.signal {
-                format!("signal {sig}")
-            } else if let Some(code) = exit.code {
-                format!("code {code}")
-            } else {
-                "code unknown".to_owned()
-            };
-            let err = AcpHarnessError::new(
-                AcpHarnessErrorCode::ProcessExit,
-                format!("The agent stopped unexpectedly ({detail})."),
-            );
-            fail_all_pending(&pending_exit, &err);
+            fail_all_pending(&pending_exit, &exit_error(&exit));
         });
 
         conn
@@ -379,7 +375,7 @@ impl AcpConnection {
             .map_err(|e| AcpHarnessError::new(AcpHarnessErrorCode::Protocol, e.to_string()))?;
         if let Err(err) = self.process.write_line(&line) {
             self.pending.lock().unwrap_or_else(|e| e.into_inner()).remove(&id);
-            return Err(err);
+            return Err(exit_after_close(&self.process).await.unwrap_or(err));
         }
 
         let cancel_fut = async {
@@ -416,6 +412,13 @@ impl AcpConnection {
     }
 }
 
+/// The agent's exit failure, if it exits shortly after one of its pipes closed.
+async fn exit_after_close(process: &AcpProcess) -> Option<AcpHarnessError> {
+    let exit = tokio::time::timeout(Duration::from_millis(EXIT_AFTER_CLOSE_MS), process.exited()).await.ok()?;
+    Some(exit_error(&exit))
+}
+
+/// "The agent stopped unexpectedly (code 1). <cause>": the cause comes from its last error output.
 fn exit_error(exit: &crate::process::AcpProcessExit) -> AcpHarnessError {
     let detail = if let Some(sig) = &exit.signal {
         format!("signal {sig}")
@@ -424,7 +427,12 @@ fn exit_error(exit: &crate::process::AcpProcessExit) -> AcpHarnessError {
     } else {
         "code unknown".to_owned()
     };
-    AcpHarnessError::new(AcpHarnessErrorCode::ProcessExit, format!("The agent stopped unexpectedly ({detail})."))
+    let mut message = format!("The agent stopped unexpectedly ({detail}).");
+    if let Some(cause) = extract_stderr_crash_cause(&exit.stderr_tail) {
+        message.push(' ');
+        message.push_str(&cause);
+    }
+    AcpHarnessError::new(AcpHarnessErrorCode::ProcessExit, message)
 }
 
 fn fail_all_pending(pending: &Arc<Mutex<PendingMap>>, err: &AcpHarnessError) {

@@ -43,6 +43,7 @@ use aiden_bots::runtime_authority::BotRuntimeAuthorityResolver;
 use aiden_bots::scheduled_routines::ScheduledTask;
 use aiden_limits::spending_core::SpendingOwner;
 use aiden_schedule::tz::{system_timezone, to_local_datetime};
+use aiden_shared::provider_failure::provider_error_log_label;
 use serde_json::{Value, json};
 
 use super::execution_port::{BotProviderRequest, DESKTOP_AUDIENCE_ID, canonical_chat_id, stream_bot_request};
@@ -417,7 +418,7 @@ impl BotLearning {
         let (learning, bot_id) = (Arc::clone(self), bot_id.to_owned());
         let spawned = std::thread::Builder::new().name("aiden-bot-learning".to_owned()).spawn(move || {
             if let Err(error) = work(&learning, &bot_id) {
-                eprintln!("aiden-desktop: Bot {bot_id} {what} failed: {error}");
+                eprintln!("aiden-desktop: Bot {bot_id} {what} failed: {}", provider_error_log_label(&error));
             }
         });
         if let Err(error) = spawned {

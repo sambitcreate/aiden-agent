@@ -551,13 +551,9 @@ async fn a_crash_sweep_stops_a_real_tool_process_whose_agent_already_exited() {
     let dir = tempfile::tempdir().unwrap();
     let pid_file = dir.path().join("tool.pid");
     let marker = "c".repeat(32);
-    // macOS `ps -E` hides the environment of Apple SIP system binaries like `/bin/sleep`,
-    // so launch a non-SIP user binary (`node` if present, matching TS `process.execPath`).
-    let tool_cmd = ["/opt/homebrew/bin/node", "/usr/local/bin/node", "/usr/bin/node"]
-        .into_iter()
-        .find(|p| std::path::Path::new(p).is_file())
-        .map(|node| format!(r#""{node}" -e "setInterval(() => {{}}, 1000)""#))
-        .unwrap_or_else(|| "sleep 60".to_owned());
+    // macOS `ps -E` hides the environment of Apple's own binaries like `/bin/sleep`, so the tool is
+    // the fake agent, which only waits when it is silent.
+    let tool_cmd = format!(r#"FAKE_AGENT_SILENT=1 "{}""#, crate::support::fake_acp_agent_bin());
     let script = format!(r#"{tool_cmd} & echo $! > "{}"; exit 0"#, pid_file.display());
     let mut child = std::process::Command::new("/bin/sh")
         .args(["-c", &script])

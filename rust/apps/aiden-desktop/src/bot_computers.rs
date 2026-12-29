@@ -341,7 +341,7 @@ fn monotonic_now() -> Instant {
 }
 
 fn log_line(message: &str) {
-    eprintln!("bot-computers: {message}");
+    eprintln!("bot-computers: {}", aiden_shared::redaction::redact_diagnostic_text(message));
 }
 
 #[derive(Default)]

@@ -1,7 +1,8 @@
 //! rust-only: the cases of `main/shared/command-output-redaction.test.ts` as of main #1157.
 
 use aiden_core::{Clock as _, SystemClock};
-use aiden_shared::command_output::{CommandOutputRedactor, MAX_OPEN_LINE_CHARS, redact_command_output_line};
+use aiden_shared::command_output::{CommandOutputRedactor, MAX_OPEN_LINE_CHARS, REDACTED, redact_command_output_line};
+use aiden_shared::redaction::redact_credential_text;
 
 /// What a reader shows after these pieces: the finished lines, then the open one.
 fn run_stream(chunks: &[&str]) -> String {
@@ -151,7 +152,89 @@ fn a_putty_key_ends_with_its_file() {
     assert_eq!(run_stream(&["PuTTY-User-Key-File-2: ssh-rsa\nAAAA\n", "\ndone\n"]), "[REDACTED PRIVATE KEY]\n\ndone\n");
 }
 
+/// `cat a.ppk b.pem`, where the first file has no line end: the next key begins behind the number of the first.
+#[test]
+fn a_key_behind_a_putty_key_without_a_line_end_is_hidden() {
+    let first = "PuTTY-User-Key-File-2: ssh-rsa\nEncryption: none\nPrivate-Lines: 1\nabcd\nPrivate-MAC: 3f2a1b9c";
+    let body = "MIIEvQIBADANBgkq7Zp0xW3";
+    let pem = format!("-----BEGIN PRIVATE KEY-----\n{body}\n-----END PRIVATE KEY-----\ndone\n");
+    let ppk = format!("PuTTY-User-Key-File-3: ssh-rsa\nPrivate-Lines: 1\n{body}\nPrivate-MAC: 00ff\ndone\n");
+    // No key that is known: main hides everything up to an empty line.
+    let block = format!("private_key: |\n  {body}\n\ndone\n");
+    let mask = "[REDACTED PRIVATE KEY]\n";
+    for (second, shown) in
+        [(pem, format!("{mask}{mask}done\n")), (ppk, format!("{mask}{mask}done\n")), (block, format!("{mask}\ndone\n"))]
+    {
+        for between in ["", " "] {
+            for text in [format!("{first}{between}{second}"), format!("{first}{between}{second}").replace('\n', "\r\n")]
+            {
+                let shown = if text.contains('\r') {
+                    shown.replace("done\n", "done\r\n").replace("\n\n", "\n\r\n")
+                } else {
+                    shown.clone()
+                };
+                assert_eq!(run_stream(&[&text]), shown, "{text:?}");
+                for size in [1, 7, 40] {
+                    let chars: Vec<char> = text.chars().collect();
+                    let pieces: Vec<String> = chars.chunks(size).map(|piece| piece.iter().collect()).collect();
+                    let pieces: Vec<&str> = pieces.iter().map(String::as_str).collect();
+                    assert_eq!(run_stream(&pieces), shown, "{text:?} in pieces of {size}");
+                }
+            }
+        }
+    }
+}
+
 // rust-only: main has the limit (command-output-redaction.ts, MAX_OPEN_LINE_CHARS) and no test.
+/// The key files of `head -5 a.ppk; cat b.pem` from a program that writes a line and its end separately: only a
+/// line that is really empty ends the first one.
+#[test]
+fn a_line_end_alone_does_not_end_a_putty_key() {
+    let start = "PuTTY-User-Key-File-2: ssh-rsa\nEncryption: none\n";
+    let pem = "-----BEGIN PRIVATE KEY-----";
+    for begin in [pem, "PuTTY-User-Key-File-2: ssh-rsa", &"q7Zp0xW3".repeat(40), "Comment: bob"] {
+        for end in ["\n", "\r\n"] {
+            let shown = run_stream(&[start, begin, end, "MIIEq7Zp0xW3\n", "-----END PRIVATE KEY-----\n"]);
+            assert_eq!(shown, "[REDACTED PRIVATE KEY]\n", "{begin}");
+        }
+    }
+    // The end of a long line is not the last line of the file.
+    let long = format!("{}Private-MAC: ", "a".repeat(200));
+    let shown = run_stream(&[start, &long, &"0".repeat(115), "\n", "MIIEq7Zp0xW3\n"]);
+    assert_eq!(shown, "[REDACTED PRIVATE KEY]\n");
+    assert_eq!(run_stream(&[start, "Comment: bob", "\n", "\n", "done\n"]), "[REDACTED PRIVATE KEY]\n\ndone\n");
+}
+
+/// A new key behind the end of another one on a line that is too long to be kept.
+#[test]
+fn a_key_that_begins_on_a_long_line_stays_open() {
+    let (begin, end) = ("-----BEGIN PRIVATE KEY-----", "-----END PRIVATE KEY-----");
+    let long = format!("{}{end} {begin}", "word ".repeat(14_000));
+    let shown = run_stream(&[&format!("{begin}\nMIIE\n"), &long, "q7Zp0", "\nq7Zp0xW3\n", end, "\ndone\n"]);
+    assert!(!shown.contains("q7Zp0") && shown.ends_with("done\n"), "{}", &shown[shown.len() - 200..]);
+}
+
+/// The first characters behind a name that main does not know look like a word.
+#[test]
+fn the_start_of_a_value_is_not_shown_while_its_line_arrives() {
+    let mut redactor = CommandOutputRedactor::new();
+    for piece in ["error: botToken: ", "sommer", "7Zp0xW3"] {
+        assert_eq!(redactor.push(piece), "");
+        assert!(!redactor.open_line().contains("sommer"), "{}", redactor.open_line());
+    }
+    assert_eq!(redactor.push("\n"), "error: botToken: [REDACTED]\n");
+}
+
+/// A registered secret may have blanks in it and be so long that a line is cut before its end has arrived.
+#[test]
+fn a_long_line_is_not_cut_inside_a_registered_secret() {
+    let secret = "regen und sommer und wind und ".repeat(150);
+    aiden_shared::redaction::register_secret_values("test-long-secret", [secret.trim_end()]);
+    let line = format!("{}{}", "word ".repeat(12_600), &secret[..3000]);
+    let shown = run_stream(&[&line, &secret[3000..], "end\n"]);
+    assert!(!shown.contains("regen und"), "{}", &shown[62_900..63_100.min(shown.len())]);
+}
+
 #[test]
 fn a_line_without_an_end_is_redacted_whole_up_to_the_limit() {
     let mut redactor = CommandOutputRedactor::new();
@@ -253,6 +336,11 @@ fn a_long_line_is_redacted_in_linear_time() {
         "token:[q7Zp",
         "\\\"password\\\":\\\"q7Zp\\\",",
         "-----BEGIN PRIVATE KEY-----q7Zp-----END PRIVATE KEY-----",
+        // Names that their words give away, with values of every kind.
+        "botToken=q7Zp",
+        "dbPassword: {\"q7Zp\", ",
+        "PGPASSWORD=\"q7Zp\"\"",
+        "aPass=,",
     ] {
         let (small, large) = (time(unit, 64 * 1024), time(unit, 512 * 1024));
         // Eight times the text; quadratic work would take 64 times as long.
@@ -304,7 +392,86 @@ fn a_long_line_in_pieces_shows_the_same_as_in_one_piece() {
             rest = after;
         }
         let shown = run_stream(&pieces);
-        assert!(!shown.contains("q7Zp"));
+        if let Some(at) = shown.find("q7Zp") {
+            panic!("shown: {}", &shown[shown.floor_char_boundary(at.saturating_sub(200))..at + 8]);
+        }
         assert!(shown == run_stream(&[&line]), "{} pieces", pieces.len());
+    }
+}
+
+/// Names that only the shared rule for credential names knows, and forms of their values.
+const NAMED: &[(&str, &str)] = &[
+    ("PGPASSWORD=q7Zp0xW3vN8", "PGPASSWORD=[REDACTED]"),
+    ("DB_PASS=q7Zp0,xW3;vN8", "DB_PASS=[REDACTED]"),
+    ("SECRET_KEY_BASE=q7Zp0xW3vN8", "SECRET_KEY_BASE=[REDACTED]"),
+    ("botToken=q7Zp0xW3vN8", "botToken=[REDACTED]"),
+    ("dbPassword=\"q7Zp0 xW3vN8\"", "dbPassword=[REDACTED]"),
+    ("  botToken: 'q7Zp0xW3vN8',", "  botToken: [REDACTED],"),
+    ("{\"dbPassword\":\"q7Zp0 xW3vN8\",\"port\":1}", "{\"dbPassword\":[REDACTED],\"port\":1}"),
+    (
+        "{\"credentials\": {\"user\": \"q7Zp0\", \"key\": \"xW3vN8\"}, \"port\": 1}",
+        "{\"credentials\": [REDACTED], \"port\": 1}",
+    ),
+    ("tool --db-pass q7Zp0xW3vN8 -v", "tool --db-pass [REDACTED] -v"),
+    ("Secret Access Key: q7Zp0xW3vN8", "Secret Access Key: [REDACTED]"),
+];
+
+// rust-only: main's list of names has none of these, in its shared redactor either.
+#[test]
+fn the_shared_rule_for_names_holds_for_command_output() {
+    for (line, expected) in NAMED {
+        assert_eq!(redact_command_output_line(line), *expected);
+        assert_eq!(redact_command_output_line(expected), *expected, "idempotent");
+        assert_eq!(redact_credential_text(line, REDACTED), *expected, "the shared redactor");
+        let text = format!("before\n{line}\nafter\n");
+        let shown = format!("before\n{expected}\nafter\n");
+        for split in 0..=text.len() {
+            let (start, end) = text.split_at(split);
+            let mut redactor = CommandOutputRedactor::new();
+            let done = redactor.push(start);
+            // What is shown while the line is not finished has no part of the value that the name owns.
+            let open = done.clone() + redactor.open_line();
+            assert!(!["q7Zp", "W3v", "vN8"].iter().any(|part| open.contains(part)), "{split}: {open}");
+            assert_eq!(done + &redactor.push(end), shown, "{split}");
+        }
+        let letters: Vec<String> = text.chars().map(String::from).collect();
+        assert_eq!(run_stream(&letters.iter().map(String::as_str).collect::<Vec<_>>()), shown);
+    }
+    for line in [
+        "max_tokens=4096 maxTokens: 4096 tokenCount=3 tokens: 5",
+        "nextPageToken: \"CAUQAA\"",
+        "PATH=/usr/bin:/bin primaryKey: id CACHE_KEY=linux-v2 RENDER_PASS: shadow",
+        "TESTS_PASS=12 pass=12 fail=0 hasCredentials: true",
+        "sha256: 9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08",
+        "/Users/bob/keys/api_key.txt:12: tokens.map(id)",
+        "A password reset mail was sent. Choose a new password and sign in.",
+        "The token expired, so ask for a new token.",
+        "use --token to sign in, or --no-password",
+        "Error: PuTTY-User-Key-File-3: is not supported",
+    ] {
+        assert_eq!(redact_command_output_line(line), line);
+    }
+    // Main hides the place in a list too when its name is written like this
+    // (`main/shared/command-output-redaction.ts:28`).
+    assert_eq!(redact_command_output_line("next_page_token=CAUQAA"), "next_page_token=[REDACTED]");
+    assert_eq!(redact_command_output_line("map(token => token.id)"), "map(token =[REDACTED] token.id)");
+}
+
+// rust-only: the same at the cut of a long line.
+#[test]
+fn a_named_secret_at_the_cut_of_a_long_line_stays_masked() {
+    // The value of an environment variable ends with white space.
+    let after = format!(" next{}\nend\n", " z".repeat(8_000));
+    for (secret, shown) in [
+        ("PGPASSWORD=q7Zp0xW3SecretValue", "PGPASSWORD=[REDACTED]"),
+        ("DB_PASS=q7Zp0xW3SecretValue", "DB_PASS=[REDACTED]"),
+        ("SECRET_KEY_BASE=q7Zp0xW3SecretValue", "SECRET_KEY_BASE=[REDACTED]"),
+        ("botToken=\"q7Zp0xW3 Secret, Value\"", "botToken=[REDACTED]"),
+        ("dbPassword=\"q7Zp0xW3 Secret, Value\"", "dbPassword=[REDACTED]"),
+    ] {
+        for inside in 0..=secret.len() {
+            let text = cut_line(9 * 8192 - inside, secret, &after);
+            assert_eq!(text, format!("{shown}{after}"), "{inside} characters of {secret} before the cut");
+        }
     }
 }

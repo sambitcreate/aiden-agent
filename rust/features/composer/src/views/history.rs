@@ -10,6 +10,7 @@ use aiden_composer_core::history::{
 };
 use aiden_composer_core::text::clipped_unicode;
 use aiden_icons::lucide;
+use aiden_slash::core::quote_submitted_command;
 use aiden_ui::components::overlay::{PopupMotion, popup_motion};
 use aiden_ui::{Motion, Pal, Type};
 use rune::{Align, El, LiveRegion, ScrollSpec, Side, Tx, col, el, icon, row, text};
@@ -54,15 +55,14 @@ pub fn reply_status_label(status: ReplyStatus) -> &'static str {
 }
 
 fn apply_history_move(h: &mut dyn ComposerHost, mv: HistoryMove, persist: bool, tx: &mut Tx) {
-    let text = mv.text;
-    let caret = text.len();
+    // The history does not say whether the person or an app wrote a prompt, so none is a command.
+    let text = quote_submitted_command(&mv.text).into_owned();
     let suppressed = if text.is_empty() { None } else { Some(text.clone()) };
     {
         let state = h.composer_mut();
         state.history = mv.state;
         state.history_palette_suppress = suppressed;
-        state.edit = rune::TextEdit::new(&text);
-        state.edit.set_caret(caret);
+        state.put_back(&text, false);
         state.send_error = None;
     }
     if persist {
@@ -222,12 +222,14 @@ pub fn settle_history(h: &mut dyn ComposerHost) -> bool {
     changed
 }
 
-/// Puts a move's text in the box without touching the focus or the saved draft.
+/// Puts a move's text in the box without touching the focus or the saved draft. A sent message is
+/// words, as in [`apply_history_move`].
 fn show_history_move(h: &mut dyn ComposerHost, mv: HistoryMove) {
+    let text = if mv.state.open { quote_submitted_command(&mv.text).into_owned() } else { mv.text };
     let state = h.composer_mut();
-    state.history_palette_suppress = (mv.state.open && !mv.text.is_empty()).then(|| mv.text.clone());
+    state.history_palette_suppress = (mv.state.open && !text.is_empty()).then(|| text.clone());
     state.history = mv.state;
-    state.edit.replace_text(mv.text);
+    state.edit.replace_text(text);
 }
 
 /// The highlighted prompt's message, while it can be changed in a fork (`canForkActiveHistory`).

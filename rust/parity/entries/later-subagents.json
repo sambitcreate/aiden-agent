@@ -55,7 +55,8 @@
     "milestone": "v0.4",
     "status": "ported",
     "rust": [
-      "rust/crates/aiden-acp/tests/parity/infrastructure.rs"
+      "rust/crates/aiden-acp/tests/parity/infrastructure.rs",
+      "rust/crates/aiden-acp/tests/parity/crash_cause.rs"
     ],
     "portedAgainst": {
       "commit": "bc5766395",
@@ -149,7 +150,8 @@
     "milestone": "v0.4",
     "status": "ported",
     "rust": [
-      "rust/crates/aiden-acp/tests/parity/runtime.rs"
+      "rust/crates/aiden-acp/tests/parity/runtime.rs",
+      "rust/crates/aiden-acp/tests/parity/bridge_disconnect.rs"
     ],
     "portedAgainst": {
       "commit": "bc5766395",

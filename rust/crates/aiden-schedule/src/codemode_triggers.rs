@@ -14,6 +14,7 @@ use sha2::{Digest, Sha256};
 use tokio::sync::watch;
 
 use crate::codemode::{ScheduledCodemodeEventInput, ScheduledCodemodeOutcome};
+use crate::failure_text::mask_failure_text;
 use crate::link_trigger::merge_link_batches;
 use crate::mcp_push::McpPushEventEnvelope;
 use crate::trigger::{
@@ -414,6 +415,7 @@ impl Inner {
                 return Ok(WatchCheckOutcome::Skipped);
             }
             ScheduledCodemodeOutcome::Err { error, logs, .. } => {
+                let error = mask_failure_text(&error);
                 let failed =
                     self.record_codemode_failure(task_id, revision, checked_at, Some(next_check_at), &error, logs);
                 let Some((paused, task)) = failed.await? else { return Ok(WatchCheckOutcome::Skipped) };

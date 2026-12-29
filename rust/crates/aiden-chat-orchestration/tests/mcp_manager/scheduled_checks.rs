@@ -188,6 +188,24 @@ fn a_stop_ends_the_wait_for_a_silent_connector_and_the_attempt_itself() {
     assert_eq!(names(&found.tools), ["remote__lookup"]);
 }
 
+/// A look at what a server offers that nobody waits for any more (a Bot's catalog gave up on it).
+#[test]
+fn a_catalog_look_that_was_given_up_leaves_no_attempt_behind() {
+    let (mcp, silent, _dir) = silent_manager();
+    let given_up = std::sync::atomic::AtomicBool::new(false);
+    let refused = std::thread::scope(|scope| {
+        let look =
+            scope.spawn(|| mcp.inspect_tools_for_bot_catalog(SERVER_ID, &|| given_up.load(Ordering::SeqCst)).map(drop));
+        soon("the connector is asked", || silent.open.load(Ordering::SeqCst) == 1);
+        given_up.store(true, Ordering::SeqCst);
+        look.join().unwrap().expect_err("given up")
+    });
+    assert_eq!(refused.message(), "This operation was aborted");
+    soon("nothing goes on asking the connector", || silent.open.load(Ordering::SeqCst) == 0);
+    let state = mcp.status_registry().get(SERVER_ID).and_then(|status| status.state);
+    assert_ne!(state, Some(McpLiveState::Failed), "giving up is no failure of the connector");
+}
+
 /// The same for work that is dropped instead of signalled (a schedule, a check, a Bot's turn).
 #[tokio::test]
 async fn work_that_no_longer_waits_leaves_no_attempt_behind() {

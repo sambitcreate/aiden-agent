@@ -6,8 +6,8 @@ use std::sync::LazyLock;
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 
-use crate::credential_redaction::{redact_multiline_credential_blocks, sanitize_credential_text};
 use crate::page_text::page_text_str;
+use aiden_shared::credential_text::{redact_multiline_credential_blocks, sanitize_credential_text};
 
 /// Minimum supported Node.js major version.
 pub const DESIGN_NODE_MIN_MAJOR: u32 = 22;

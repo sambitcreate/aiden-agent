@@ -83,8 +83,7 @@ fn opening_and_rendering_the_maximum_slash_catalog_stays_within_the_release_late
         assert_eq!(session.kind, SlashSessionKind::Skill);
         let ranked = rank_slash_results(&session.query, &catalog, session.kind, &[]).expect("ranked");
         assert!(ranked.results.len() <= SLASH_LIMITS.visible_results);
-        host.state.edit = rune::TextEdit::new(&draft);
-        host.state.edit.set_caret(draft.len());
+        host.state.put_back(&draft, true);
         let _tree = aiden_feature_composer::slash_palette_view(&host, &p, &t);
         ranked
     };
@@ -104,8 +103,7 @@ fn opening_and_rendering_the_maximum_slash_catalog_stays_within_the_release_late
     assert!(p95 < 100.0, "slash palette p95 {p95:.2}ms exceeded the 100ms budget");
 
     // Also verify the mounted Rune harness renders the capped visible results with zero side effects.
-    host.state.edit = rune::TextEdit::new("$");
-    host.state.edit.set_caret(1);
+    host.state.put_back("$", true);
     let h = mount(host);
     assert!(h.by_role("listbox", "Skills").is_some());
     assert_eq!(h.all_by_role("option").len(), SLASH_LIMITS.visible_results);

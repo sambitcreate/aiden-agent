@@ -180,7 +180,13 @@ impl ExecutionInner {
                 return self.finish_op_error(run, conversation, error).await.map(|_| false);
             }
             Err(OpError::Fatal(_)) if signal.aborted() => return Err("aborted".to_owned()),
-            Err(OpError::Fatal(error)) => eprintln!("aiden-bot-runtime: Bot {}: {error}", run.bot_id),
+            Err(OpError::Fatal(error)) => {
+                eprintln!(
+                    "aiden-bot-runtime: Bot {}: {}",
+                    run.bot_id,
+                    aiden_shared::redaction::redact_diagnostic_text(&error)
+                );
+            }
         }
         self.report_refusal(run, refused).await;
         Ok(false)

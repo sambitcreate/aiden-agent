@@ -4,6 +4,7 @@
 //! Draft offsets (`token_start`, `token_end`, carets) are UTF-8 byte offsets into the draft;
 //! the TypeScript uses UTF-16 units. They agree on ASCII drafts.
 
+use std::borrow::Cow;
 use std::cmp::Ordering;
 use std::collections::BTreeSet;
 use std::sync::LazyLock;
@@ -508,6 +509,29 @@ pub fn parse_submitted_slash_command<'c>(
 /// [`parse_submitted_slash_command`] against [`SLASH_COMMANDS`].
 pub fn parse_submitted_slash_command_default(draft: &str) -> Option<(&'static SlashCommandDefinition, SlashSession)> {
     parse_submitted_slash_command(draft, &SLASH_COMMANDS)
+}
+
+fn is_space(c: char) -> bool {
+    c.is_whitespace() || is_js_whitespace(c)
+}
+
+fn quoted(text: &str) -> Cow<'_, str> {
+    Cow::Owned(format!("> {}", text.trim_start_matches(is_space)))
+}
+
+/// `text` that somebody else wrote (a connector's app, a visual) as a draft Send delivers as
+/// words: one whose first word reads like a command, whole or only begun, becomes a quote. The
+/// first word of a path has a second slash, and stays.
+pub fn quote_leading_command(text: &str) -> Cow<'_, str> {
+    let first = text.trim_start_matches(is_space).split(is_space).next().unwrap_or_default();
+    let reads_as_command = first.strip_prefix('/').is_some_and(|name| !name.contains('/'));
+    if reads_as_command { quoted(text) } else { Cow::Borrowed(text) }
+}
+
+/// A saved message as a draft that Send delivers as words. It may be the person's own, so it
+/// becomes a quote only when Send would run it as a command.
+pub fn quote_submitted_command(text: &str) -> Cow<'_, str> {
+    if parse_submitted_slash_command_default(text).is_some() { quoted(text) } else { Cow::Borrowed(text) }
 }
 
 /// Remove exactly the trigger token; whitespace and formatting stay byte-for-byte.

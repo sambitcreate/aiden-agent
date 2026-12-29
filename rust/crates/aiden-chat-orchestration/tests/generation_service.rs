@@ -46,6 +46,8 @@ use aiden_protocol::GenerationCancellationOrigin;
 use aiden_shared::tool_approval_scope::ToolApprovalScope;
 use tokio::sync::{Notify, mpsc, oneshot};
 
+#[path = "generation_service/dropped_calls.rs"]
+mod dropped_calls;
 #[path = "generation_service/quit_waits.rs"]
 mod quit_waits;
 #[path = "generation_service/saved_compaction.rs"]

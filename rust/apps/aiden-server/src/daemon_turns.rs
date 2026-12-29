@@ -6341,7 +6341,7 @@ where
                 if let Some(reason) = lock(&expiry_reason).clone() {
                     return Err(reason);
                 }
-                return Err(msg.error_message.unwrap_or_else(|| "Scheduled inference failed.".to_owned()));
+                return Err(one_shot_turn::scheduled_failure(msg.error_message.as_deref()));
             }
             reply_meter.next_message();
             let reply_bytes = reply_meter.finish_assistant(&msg);

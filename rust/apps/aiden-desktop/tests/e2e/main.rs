@@ -53,16 +53,18 @@ mod chat_top_bar;
 mod chat_top_bar_presence;
 #[path = "account/codex_sign_in.rs"]
 mod codex_sign_in;
+#[path = "command/authorship.rs"]
+mod command_authorship;
 #[path = "command/output_live.rs"]
 mod command_output_live;
 mod command_palette;
 mod command_palette_contract;
 mod command_palette_modes;
 // NOTE H1-live: Live voice and app control e2e.
+mod compaction_preferences;
 mod live_app_control;
 mod live_voice;
 // NOTE R-voice2: composer dictation guards (port of composer-dictation.test.tsx).
-mod compaction_preferences;
 mod composer_dictation;
 #[cfg(target_os = "macos")]
 mod computer_use_status_probe;
@@ -164,6 +166,8 @@ mod remote_window_question;
 mod rounds_off_screen;
 #[path = "scheduled/app_default.rs"]
 mod scheduled_app_default;
+#[path = "scheduled/check_secrets.rs"]
+mod scheduled_check_secrets;
 #[path = "scheduled/checks.rs"]
 mod scheduled_checks;
 mod scheduled_storage_mcp;
@@ -392,4 +396,9 @@ mod terminal_drawer;
 mod terminal_sessions;
 mod type_to_compose;
 mod updates_ui;
+mod visuals {
+    mod connector_apps;
+    mod guest_page_engine;
+    mod turns;
+}
 mod workspace_remove;

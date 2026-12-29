@@ -30,6 +30,7 @@ mod loopback_gate;
 mod mac_app;
 #[cfg(target_os = "macos")]
 pub mod mp4_writer;
+mod page_reach;
 mod profile;
 pub mod protocol;
 

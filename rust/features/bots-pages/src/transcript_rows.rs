@@ -2,9 +2,10 @@
 
 use std::collections::HashMap;
 
+use aiden_shared::mcp_apps::McpBotAppCall;
 use serde::{Deserialize, Serialize};
 
-use crate::activity_steps::{BotRecapStep, BotToolPhase, bot_recap_issues, bot_settle_steps};
+use crate::activity_steps::{BotRecapStep, BotRecapStepStatus, BotToolPhase, bot_recap_issues, bot_settle_steps};
 use crate::turns::{
     BotFileOperation, BotHandoffKind, BotHandoffOutcome, BotLeftOutConnector, BotNoticeKind, BotPeerDirection,
     BotPeerMessageKind, BotSkippedRoutineEntry, BotTranscriptEntry, BotTurn, BotTurnVisitor, bot_handoff_result_line,
@@ -95,6 +96,12 @@ pub enum BotTranscriptRow {
         steps: Vec<BotRecapStep>,
         duration_ms: u64,
         live: bool,
+    },
+    /// The connector apps a turn's finished calls may have shown, under its steps, whatever the
+    /// activity level.
+    McpApps {
+        id: String,
+        calls: Vec<McpBotAppCall>,
     },
     Stopped {
         id: String,
@@ -190,6 +197,7 @@ impl BotTranscriptRow {
             Self::Peer { .. } => "peer",
             Self::Assistant { .. } => "assistant",
             Self::Recap { .. } => "recap",
+            Self::McpApps { .. } => "mcp_apps",
             Self::Stopped { .. } => "stopped",
             Self::Queued { .. } => "queued",
             Self::File { .. } => "file",
@@ -229,6 +237,35 @@ fn bot_retryable_failed_turn_id(entries: &[BotTranscriptEntry]) -> Option<&str> 
     None
 }
 
+/// Each reply's calls with the window an app for it was taken in: from the reply to the next reply
+/// that made the same call id (providers may reuse one), keyed by the reply's entry id
+/// (`botCallWindows`).
+fn bot_call_windows(entries: &[BotTranscriptEntry]) -> HashMap<&str, Vec<McpBotAppCall>> {
+    let mut made: Vec<(&str, McpBotAppCall)> = Vec::new();
+    let mut last: HashMap<&str, usize> = HashMap::new();
+    for entry in entries {
+        let BotTranscriptEntry::Assistant { id: entry_id, tool_calls, at, .. } = entry else { continue };
+        let at = at.and_then(|at| u64::try_from(at).ok());
+        for call in tool_calls {
+            if let (Some(previous), Some(_)) = (last.get(call.id.as_str()).and_then(|i| made.get_mut(*i)), at) {
+                previous.1.until = at;
+            }
+            // Only a connector tool (named `<server>__<tool>`) can show an app.
+            if call.name.contains("__") {
+                last.insert(&call.id, made.len());
+                made.push((entry_id, McpBotAppCall { id: call.id.clone(), since: at, until: None }));
+            } else {
+                last.remove(call.id.as_str());
+            }
+        }
+    }
+    let mut by_entry: HashMap<&str, Vec<McpBotAppCall>> = HashMap::new();
+    for (entry_id, call) in made {
+        by_entry.entry(entry_id).or_default().push(call);
+    }
+    by_entry
+}
+
 /// Projects durable Bot transcript entries into chat rows (`botTranscriptRows`).
 pub fn bot_transcript_rows(
     entries: &[BotTranscriptEntry],
@@ -238,6 +275,10 @@ pub fn bot_transcript_rows(
     struct RowBuilder<'a> {
         rows: Vec<BotTranscriptRow>,
         answer_rows: HashMap<usize, usize>,
+        /// Each reply's connector calls, by entry id.
+        windows: HashMap<&'a str, Vec<McpBotAppCall>>,
+        /// Each turn's connector calls.
+        turn_calls: HashMap<usize, Vec<McpBotAppCall>>,
         retryable_id: Option<&'a str>,
         level: BotChatActivityLevel,
     }
@@ -263,12 +304,23 @@ pub fn bot_transcript_rows(
                     duration_ms,
                     live,
                 };
-                if live {
-                    self.rows.push(recap);
-                } else if let Some(&answer_row) = self.answer_rows.get(&turn.seq) {
-                    self.rows.insert(answer_row, recap);
-                } else {
-                    self.rows.push(recap);
+                match self.answer_rows.get_mut(&turn.seq) {
+                    Some(answer_row) if !live => {
+                        self.rows.insert(*answer_row, recap);
+                        *answer_row += 1;
+                    }
+                    _ => self.rows.push(recap),
+                }
+            }
+            // An app shows below the turn's steps (or where they would be), live or not.
+            let finished = |id: &str| steps.iter().any(|s| s.id == id && s.status == BotRecapStepStatus::Ok);
+            let mut calls = self.turn_calls.remove(&turn.seq).unwrap_or_default();
+            calls.retain(|call| finished(&call.id));
+            if !calls.is_empty() {
+                let apps = BotTranscriptRow::McpApps { id: format!("{}:apps", turn.start.id()), calls };
+                match self.answer_rows.get(&turn.seq) {
+                    Some(answer_row) if !live => self.rows.insert(*answer_row, apps),
+                    _ => self.rows.push(apps),
                 }
             }
             if turn.stopped && !live {
@@ -277,6 +329,11 @@ pub fn bot_transcript_rows(
         }
 
         fn on_entry(&mut self, entry: &BotTranscriptEntry, turn: Option<&BotTurn>) {
+            if let (BotTranscriptEntry::Assistant { id, .. }, Some(turn)) = (entry, turn)
+                && let Some(calls) = self.windows.remove(id.as_str())
+            {
+                self.turn_calls.entry(turn.seq).or_default().extend(calls);
+            }
             match entry {
                 BotTranscriptEntry::User { id, text, .. } | BotTranscriptEntry::QuestionAnswer { id, text, .. } => {
                     self.rows.push(BotTranscriptRow::User { id: id.clone(), text: text.clone() });
@@ -441,7 +498,14 @@ pub fn bot_transcript_rows(
     }
 
     let retryable_id = if options.running { None } else { bot_retryable_failed_turn_id(entries) };
-    let mut builder = RowBuilder { rows: Vec::new(), answer_rows: HashMap::new(), retryable_id, level: options.level };
+    let mut builder = RowBuilder {
+        rows: Vec::new(),
+        answer_rows: HashMap::new(),
+        windows: bot_call_windows(entries),
+        turn_calls: HashMap::new(),
+        retryable_id,
+        level: options.level,
+    };
     walk_bot_turns(entries, options.running, &mut builder);
     let mut rows = builder.rows;
 
