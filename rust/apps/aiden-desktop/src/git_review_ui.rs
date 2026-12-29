@@ -147,8 +147,6 @@ pub struct GitPanel {
 pub enum GitJobOutcome {
     Commit(Result<CommitResult, GitError>),
     Push(Result<PushResult, GitError>),
-    /// A new worktree's setup hooks are done.
-    Worktree(crate::environment_ui::ReadyWorktree),
 }
 
 /// A commit or push in flight.
@@ -297,7 +295,7 @@ impl App {
     }
 
     /// Runs `work` on its own thread with `git_busy` set; [`poll`] lands its answer.
-    pub(crate) fn start_git_job(
+    fn start_git_job(
         &mut self,
         workspace_id: String,
         chat_id: Option<String>,
@@ -683,13 +681,16 @@ fn poll_jobs(s: &mut App, tx: &mut Tx) -> bool {
         match outcome {
             GitJobOutcome::Commit(result) => s.finish_commit(result, tx),
             GitJobOutcome::Push(result) => s.finish_push(&job, result, tx),
-            GitJobOutcome::Worktree(ready) => s.finish_worktree_setup(ready, tx),
         }
         s.sync();
         changed = true;
     }
-    let events = s.git.pushed.as_ref().and_then(|pushed| pushed.rx.as_ref());
-    let events: Vec<_> = events.map(|rx| rx.try_iter().collect()).unwrap_or_default();
+    let mut events = Vec::new();
+    if let Some(rx) = s.git.pushed.as_ref().and_then(|pushed| pushed.rx.as_ref()) {
+        while let Ok(event) = rx.try_recv() {
+            events.push(event);
+        }
+    }
     for event in events {
         s.land_follow_up(event, tx);
         changed = true;

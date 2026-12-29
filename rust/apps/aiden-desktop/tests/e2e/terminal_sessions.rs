@@ -51,9 +51,9 @@ fn terminal_teardown_is_scoped_by_workspace() {
     let mut app = open_terminal(Options::default());
     let workspace = app.state().terminal.panes[0].workspace_id.clone();
     let shell = shell_pid(&app, 0).expect("shell");
-    app.with_app(|s| s.terminal.close_workspace_and_wait("another-workspace")).expect("nothing ran there");
+    crate::terminal::close_workspace_and_wait(&mut app, "another-workspace").expect("nothing ran there");
     assert_eq!(shell_pid(&app, 0), Some(shell), "another workspace's teardown leaves this shell");
-    let closed = app.with_app(|s| s.terminal.close_workspace_and_wait(&workspace));
+    let closed = crate::terminal::close_workspace_and_wait(&mut app, &workspace);
     assert_eq!(closed, Ok(()));
     assert!(app.state().terminal.panes.is_empty());
     let members = aiden_worktrees::managed_worktree_session_has_members(i64::from(shell)).expect("audit");

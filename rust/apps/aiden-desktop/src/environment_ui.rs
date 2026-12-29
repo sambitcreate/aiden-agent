@@ -10,9 +10,6 @@ use std::rc::Rc;
 
 pub mod files;
 pub mod launcher;
-mod ready_worktree;
-
-pub use ready_worktree::{ReadyWorktree, WorktreeForm};
 
 use aiden_icons::lucide;
 use aiden_json::{Object, Value};
@@ -683,7 +680,7 @@ pub fn github_repository_url(canonical_key: &str) -> Option<String> {
 }
 
 fn run_git(folder: &Path, args: &[&str]) -> Option<String> {
-    // The window waits for some of these, so Git has the time limit of a display read.
+    // The time limit of a display read.
     let limit = std::time::Duration::from_millis(aiden_git::service::DEFAULT_READ_TIMEOUT_MS);
     let mut git = Command::new("git");
     let text = aiden_core::run_bounded_command(git.arg("-C").arg(folder).args(args), limit, 64 * 1024 * 1024).ok()?;
@@ -707,48 +704,9 @@ fn parse_numstat(output: &str) -> (usize, usize) {
     (add, del)
 }
 
-/// Probes Git repository state for `folder`.
-pub fn probe_git_info(folder: &Path) -> WorkspaceGitProbe {
-    let folder_str = folder.to_string_lossy().into_owned();
-    let is_repo = run_git(folder, &["rev-parse", "--is-inside-work-tree"]).as_deref() == Some("true");
-    if !is_repo {
-        return WorkspaceGitProbe { folder: Some(folder_str), is_repo: false, ..Default::default() };
-    }
-    let (branch, detached) = match run_git(folder, &["symbolic-ref", "--short", "HEAD"]) {
-        Some(b) if !b.is_empty() => (Some(b), false),
-        _ => (None, true),
-    };
-    let unborn = run_git(folder, &["rev-parse", "--verify", "HEAD"]).is_none();
-    let github_url = run_git(folder, &["remote", "get-url", "origin"]).and_then(|u| github_url_from_remote(&u));
-    let mut branches: Vec<String> = run_git(folder, &["branch", "--format=%(refname:short)"])
-        .map(|out| out.lines().map(str::trim).filter(|l| !l.is_empty()).map(str::to_owned).collect())
-        .unwrap_or_default();
-    if unborn
-        && let Some(ref b) = branch
-        && !branches.contains(b)
-    {
-        branches.insert(0, b.clone());
-    }
-    let porcelain = run_git(folder, &["status", "--porcelain"]).unwrap_or_default();
-    let changed_files = porcelain.lines().filter(|l| !l.trim().is_empty()).count();
-    // Line totals are read off the UI thread by `refresh_workspace_line_counts`.
-    WorkspaceGitProbe {
-        folder: Some(folder_str),
-        is_repo: true,
-        branch,
-        detached,
-        unborn,
-        github_url,
-        branches,
-        changed_files,
-        ahead: 0,
-        behind: 0,
-        upstream: None,
-        default_branch: None,
-        remote_branches: Vec::new(),
-        additions: 0,
-        deletions: 0,
-    }
+/// The GitHub page of `folder`'s `origin`. Runs git, so call it off the UI thread.
+pub(crate) fn github_url_of_origin(folder: &Path) -> Option<String> {
+    github_url_from_remote(&run_git(folder, &["remote", "get-url", "origin"])?)
 }
 
 /// Known line totals of the working tree against `HEAD`: `git diff HEAD --numstat` plus the lines of
@@ -1006,87 +964,6 @@ impl App {
         }
     }
 
-    /// Refreshes the cached Git probe for the active workspace folder.
-    pub fn refresh_workspace_git_probe(&mut self) {
-        let ws = self.top_bar_workspace_entry().cloned();
-        let Some(ws) = ws else {
-            self.environment_ui.git_probe = WorkspaceGitProbe::default();
-            return;
-        };
-        let access = self.workspace_permission_for(&ws.id) != "none";
-        let Some(folder) = ws.folder_path.as_deref().filter(|p| !p.is_empty() && !ws.no_workspace && access) else {
-            self.environment_ui.git_probe = WorkspaceGitProbe::default();
-            return;
-        };
-        let previous = std::mem::take(&mut self.environment_ui.git_probe);
-        // NOTE DS-git: the top bar's Git info is a display query: cached for five seconds and
-        // refreshed from `git:changed`/`chats:settled`/window activation
-        // (`renderer/lib/git-query-sync.ts`) instead of five Git spawns on every refresh.
-        let mut probe = {
-            let git = crate::workspace_folder::shared_git_service(self);
-            let now = self.now();
-            let info = self.git_queries.read_info(&git, &ws.id, Path::new(folder), now);
-            let branches = self.git_queries.read_branches(&git, &ws.id, Path::new(folder), now);
-            match (info, branches) {
-                (Some(info), branches) => {
-                    let branches = branches.unwrap_or(Value::Null);
-                    let str_of = |v: &Value, k: &str| v.get(k).and_then(Value::as_str).map(str::to_owned);
-                    let num = |v: &Value, k: &str| v.get(k).and_then(Value::as_f64).unwrap_or(0.0) as usize;
-                    let bool_of = |v: &Value, k: &str| v.get(k).and_then(Value::as_bool).unwrap_or(false);
-                    let arr = |k: &str| branches.get(k).and_then(Value::as_array);
-                    let list_of = |k| {
-                        arr(k)
-                            .map_or_else(Vec::new, |l| l.iter().filter_map(Value::as_str).map(str::to_owned).collect())
-                    };
-                    let is_repo = bool_of(&info, "isRepo");
-                    let github_url = if is_repo && bool_of(&info, "hasRemote") {
-                        previous.github_url.clone().filter(|_| previous.folder.as_deref() == Some(folder)).or_else(
-                            || {
-                                run_git(Path::new(folder), &["remote", "get-url", "origin"])
-                                    .and_then(|u| github_url_from_remote(&u))
-                            },
-                        )
-                    } else {
-                        None
-                    };
-                    WorkspaceGitProbe {
-                        folder: Some(folder.to_owned()),
-                        is_repo,
-                        branch: str_of(&info, "branch"),
-                        detached: bool_of(&info, "detached"),
-                        unborn: bool_of(&info, "unborn"),
-                        github_url,
-                        branches: list_of("branches"),
-                        changed_files: num(&info, "uncommitted"),
-                        ahead: num(&info, "ahead"),
-                        behind: num(&info, "behind"),
-                        upstream: str_of(&info, "upstream"),
-                        default_branch: str_of(&branches, "defaultBranch").or_else(|| str_of(&info, "defaultBranch")),
-                        remote_branches: list_of("remoteBranches"),
-                        additions: 0,
-                        deletions: 0,
-                    }
-                }
-                _ => probe_git_info(Path::new(folder)),
-            }
-        };
-        if probe.folder == previous.folder && probe.changed_files > 0 {
-            // Keep the last known totals until the background read below answers.
-            probe.additions = previous.additions;
-            probe.deletions = previous.deletions;
-        }
-        // The composer's branch chip follows the same read, so a branch learned after the draft
-        // mounted still shows (`useGitBranches` shares the display query).
-        let branch = probe.branch.clone();
-        let id = ws.id.clone();
-        if self.workspace_folder.cached_branch.as_ref().and_then(|(_, branch)| branch.clone()) != branch {
-            self.workspace_folder.cached_branch = Some((id, branch));
-            crate::worktree_send::refresh_branches(self);
-        }
-        self.environment_ui.git_probe = probe;
-        self.refresh_workspace_line_counts();
-    }
-
     /// `useGitWorktrees(workspaceId, open && showBranchList && !createMode)`: the branches checked
     /// out in this repository's other worktrees, read when the branch list is shown.
     pub fn refresh_branch_worktrees(&mut self) {
@@ -1096,16 +973,21 @@ impl App {
             return;
         };
         let git = crate::workspace_folder::shared_git_service(self);
+        let read = folder.clone();
+        let worktrees = move || git.worktrees(Path::new(&read), None).map_err(|error| error.message);
         // A failed read shows no badges, as React's query leaves `worktrees.data` empty.
-        self.environment_ui.branch_worktrees = git
-            .worktrees(Path::new(&folder), None)
-            .map(|list| {
-                list.into_iter()
-                    .filter(|w| !w.current)
-                    .filter_map(|w| w.branch.map(|b| (b, w.path.to_string_lossy().into_owned())))
-                    .collect()
-            })
-            .unwrap_or_default();
+        let started = self.run_apart(worktrees, move |s, worktrees| {
+            if s.environment_ui.git_probe.folder.as_deref() != Some(&folder) {
+                return;
+            }
+            let elsewhere = worktrees.unwrap_or_default().into_iter().filter(|worktree| !worktree.current);
+            s.environment_ui.branch_worktrees = elsewhere
+                .filter_map(|worktree| Some((worktree.branch?, worktree.path.to_string_lossy().into_owned())))
+                .collect();
+        });
+        if started.is_err() {
+            self.environment_ui.branch_worktrees.clear();
+        }
     }
 
     /// Reads the Changes line totals for the probed folder on a background thread; the answer
@@ -1537,24 +1419,24 @@ impl App {
         self.sync();
     }
 
-    /// Creates and checks out a new Git branch `name` in the active workspace's repository.
     /// `git:createWorktree` (`GitBranchPicker`'s "New isolated worktree…"): the branch name is
     /// validated at the boundary (`parseWorktreeCreateParams`) and the worktree goes through the
     /// managed-worktree application service, so it is registered, provisioned and owned like the
     /// composer's New worktree.
-    /// Failures toast, as `GitBranchPicker`, and give `None`. `Some(true)` when it opened a chat whose
-    /// message box takes the focus; while setup hooks run, that comes later
-    /// ([`crate::git_review_ui::poll`]).
-    pub fn create_worktree_from_branch(&mut self, name: &str, from: WorktreeForm) -> Option<bool> {
+    /// Git and the copied files take their time off the window; `created` runs once the worktree
+    /// exists (failures toast, as `GitBranchPicker`). False when nothing was asked of Git.
+    pub fn create_worktree_from_branch(&mut self, name: &str, created: impl FnOnce(&mut App) + Send + 'static) -> bool {
         if self.environment_ui.git_busy || self.environment_ui.git_probe.unborn {
-            return None;
+            return false;
         }
-        let workspace_id = self.top_bar_workspace_entry().map(|ws| ws.id.clone())?;
+        let Some(workspace_id) = self.top_bar_workspace_entry().map(|ws| ws.id.clone()) else {
+            return false;
+        };
         let parsed = match aiden_worktrees::parse_worktree_create_params(Some(&workspace_id), Some(name)) {
             Ok(parsed) => parsed,
             Err(error) => {
                 self.toast_error_now(&error, None);
-                return None;
+                return false;
             }
         };
         // `createGitWorktree`'s refusals: work that leaving this checkout would interrupt or lose.
@@ -1568,29 +1450,80 @@ impl App {
         };
         if let Some(reason) = blocked {
             self.toast_error_now(reason, None);
-            return None;
+            return false;
         }
-        let result = crate::worktree_delete::create_managed_worktree(self, &parsed.workspace_id, &parsed.branch);
-        match result {
-            Ok(created) => {
-                let id = created.workspace.get("id").and_then(Value::as_str).unwrap_or_default().to_owned();
-                let ready = ReadyWorktree::new(id, from, started, self.draft_id.clone());
-                match created.setup {
-                    // `Creating workspace…` stays until the person's hooks have set it up.
-                    Some(setup) => {
-                        self.start_worktree_setup(parsed.workspace_id, setup, ready);
-                        Some(false)
-                    }
-                    None => Some(self.open_ready_worktree(ready)),
+        let worktrees = crate::worktree_delete::ManagedWorktrees::of(self);
+        let asked = WorktreeAsk {
+            draft: crate::remote_chat::background::draft_owner(self),
+            started: started.is_some(),
+            source: parsed.workspace_id,
+        };
+        let source = asked.source.clone();
+        let spawned = self.run_apart(
+            move || worktrees.create(None, &source, &parsed.branch, None).map_err(|error| error.message),
+            move |s, workspace| {
+                if s.finish_worktree_create(&asked, workspace) {
+                    created(s);
                 }
+            },
+        );
+        let begun = spawned.is_ok();
+        match spawned {
+            Ok(()) => self.environment_ui.git_busy = true,
+            Err(error) => self.toast_error_now(&error, None),
+        }
+        self.sync();
+        begun
+    }
+
+    /// The worktree [`Self::create_worktree_from_branch`] asked for exists, or not (`false`).
+    fn finish_worktree_create(&mut self, asked: &WorktreeAsk, workspace: Result<Value, String>) -> bool {
+        self.environment_ui.git_busy = false;
+        match workspace {
+            Ok(workspace) => {
+                self.environment_ui.create_worktree_open = false;
+                self.environment_ui.create_branch_open = false;
+                self.environment_ui.branch_picker_open = false;
+                self.environment_ui.branch_picker_programmatic = false;
+                self.environment_ui.create_name_focused = false;
+                self.environment_ui.branch_search = TextEdit::new("");
+                self.environment_ui.new_branch_name = TextEdit::new("");
+                self.reload_workspaces();
+                self.git_changed(&asked.source);
+                if workspace.get("id").and_then(Value::as_str).is_none_or(|id| self.workspace_by_id(id).is_none()) {
+                    // Deleted while the person's setup hooks ran in it.
+                    self.refresh_workspace_git_probe();
+                    self.sync();
+                    return false;
+                }
+                // A started chat stays where it is and a new one opens in the worktree; a new chat
+                // moves to the worktree itself (`moveNewChatToWorkspace`). Whoever went elsewhere
+                // meanwhile stays there.
+                let here = crate::remote_chat::background::draft_owner(self) == asked.draft;
+                if let Some(id) = workspace.get("id").and_then(Value::as_str).filter(|_| here) {
+                    if asked.started {
+                        self.new_chat(Some(id));
+                        // `requestChatDraftComposerFocus`.
+                        self.shell_cores.focus_composer_asked = true;
+                    } else {
+                        self.enter_workspace(id);
+                    }
+                }
+                self.refresh_workspace_git_probe();
+                self.sync();
+                true
             }
             Err(error) => {
-                self.toast_error_now(&error.message, None);
-                None
+                let message = if error.is_empty() { "Couldn't create isolated workspace." } else { &error };
+                self.toast_error_now(message, None);
+                self.refresh_workspace_git_probe();
+                self.sync();
+                false
             }
         }
     }
 
+    /// Creates and checks out a new Git branch `name` in the active workspace's repository.
     pub fn create_and_checkout_branch(&mut self, name: &str) {
         if self.environment_ui.git_busy || self.environment_ui.git_probe.unborn {
             return;
@@ -1903,6 +1836,14 @@ fn strip_tab_by_key(s: &App, key: &str) -> Option<StripTab> {
     strip_tabs(s).into_iter().find(|tab| tab.key == key)
 }
 
+/// What was on screen when a managed worktree was asked for.
+struct WorktreeAsk {
+    draft: String,
+    /// The chat had started: it stays, and a new one opens in the worktree.
+    started: bool,
+    source: String,
+}
+
 /// Closes a strip tab and puts focus on the one now selected (`focusStripTabNextFrame`).
 fn close_strip_tab(s: &mut App, key: &str, tx: &mut Tx) {
     let Some(tab) = strip_tab_by_key(s, key) else { return };
@@ -1912,14 +1853,6 @@ fn close_strip_tab(s: &mut App, key: &str, tx: &mut Tx) {
         StripTarget::Device(key) => s.close_device_tab(key.as_deref(), tx),
     }
     tx.focus(selected_strip_key(s), tx.focus_visible());
-}
-
-/// The worktree form's submit: the new chat it opens takes focus in its message box
-/// (`requestChatDraftComposerFocus`).
-fn create_worktree_and_focus(s: &mut App, name: &str, tx: &mut Tx) {
-    if s.create_worktree_from_branch(name, WorktreeForm::Menu) == Some(true) {
-        tx.focus(aiden_feature_composer::COMPOSER_INPUT_KEY, false);
-    }
 }
 
 /// The inline name field of a device tab (`DeviceTabRenameInput`). Enter or blur saves; Escape keeps
@@ -2292,7 +2225,7 @@ fn branch_picker_popover(s: &App) -> El {
             })
             .autofocus();
         if !busy {
-            field = field.on_submit(move |s: &mut App, tx| {
+            field = field.on_submit(move |s: &mut App, _tx| {
                 if s.environment_ui.git_busy || s.environment_ui.git_probe.unborn {
                     return;
                 }
@@ -2301,7 +2234,7 @@ fn branch_picker_popover(s: &App) -> El {
                     return;
                 }
                 if is_worktree {
-                    create_worktree_and_focus(s, &name, tx);
+                    s.create_worktree_from_branch(&name, |_| ());
                 } else {
                     s.create_and_checkout_branch(&name);
                 }
@@ -2346,10 +2279,10 @@ fn branch_picker_popover(s: &App) -> El {
                         .size(Size::Small)
                         .disabled(submit_disabled)
                         .reduced(m.reduced)
-                        .on_press(move |s: &mut App, tx| {
+                        .on_press(move |s: &mut App, _tx| {
                             let name = s.environment_ui.new_branch_name.text.clone();
                             if is_worktree {
-                                create_worktree_and_focus(s, &name, tx);
+                                s.create_worktree_from_branch(&name, |_| ());
                             } else {
                                 s.create_and_checkout_branch(&name);
                             }
@@ -2924,9 +2857,6 @@ mod tests {
         std::fs::write(dir.path().join("a.txt"), "one\nTWO\nthree\nfour\n").expect("write");
         std::fs::write(dir.path().join("new.txt"), "x\ny\n").expect("write");
         assert_eq!(workspace_line_counts(dir.path()), (4, 1));
-        // The synchronous probe leaves the totals to the background read.
-        let probe = probe_git_info(dir.path());
-        assert_eq!((probe.changed_files, probe.additions, probe.deletions), (2, 0, 0));
     }
 
     #[test]

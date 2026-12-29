@@ -34,12 +34,8 @@ use aiden_pi_ai::{
     AssistantMessage, AssistantMessageEvent, Content, Message, MessageContent, Model, StopReason, SystemMessage,
     Tool as PiTool, ToolCall, ToolResultMessage, UserMessage,
 };
-use aiden_remote_host::chat_progress::{ChatProgressService, ProgressCursor};
-use aiden_remote_host::chat_progress_agents::AgentRosterProjectionOptions;
 use aiden_remote_host::error::{HostError, HostResult};
-use aiden_remote_host::ports::{ChatProgressPort, WorkspacesPort};
-use aiden_remote_host::util::BoxFut;
-use aiden_remote_proto::Capability;
+use aiden_remote_host::ports::WorkspacesPort;
 use aiden_schedule::service::ScheduledRunTrigger;
 use aiden_schedule::types::{ScheduledRun, ScheduledTask};
 use aiden_subagent_tools::background::acceptance::run_background_acceptance_gate;
@@ -889,121 +885,6 @@ impl NoticePoster for CliChatNoticePoster {
                 Err(_) => NoticePostOutcome::Dropped,
             }
         })
-    }
-}
-
-///
-/// `resume_workflow` intentionally returns `Ok(None)` (`404`) because `aiden serve` chat turns
-/// declare no subagent tool.
-pub(crate) struct CliChatProgressPort {
-    pub(crate) service: Arc<ChatProgressService>,
-}
-
-impl ChatProgressPort for CliChatProgressPort {
-    fn task_snapshot<'a>(&'a self, device_id: &'a str, chat_id: &'a str) -> BoxFut<'a, HostResult<Option<Value>>> {
-        Box::pin(async move { self.service.task_snapshot(device_id, chat_id).await.map(Some) })
-    }
-
-    fn agent_roster(&self, device_id: &str, chat_id: &str, turn_id: Option<&str>) -> HostResult<Option<Value>> {
-        tokio::task::block_in_place(|| {
-            tokio::runtime::Handle::current().block_on(self.service.agent_roster(
-                device_id,
-                chat_id,
-                turn_id,
-                AgentRosterProjectionOptions::default(),
-            ))
-        })
-        .map(Some)
-    }
-
-    fn open_stream<'a>(
-        &'a self,
-        device_id: &'a str,
-        chat_id: &'a str,
-        grants: &'a [Capability],
-        after: u64,
-        epoch: Option<&'a str>,
-    ) -> BoxFut<'a, HostResult<Option<Box<dyn ProgressCursor>>>> {
-        Box::pin(async move {
-            let stream = self.service.open_events(device_id, chat_id, grants, after, epoch).await?;
-            Ok(Some(Box::new(stream) as Box<dyn ProgressCursor>))
-        })
-    }
-
-    fn interrupt_agent(&self, device_id: &str, chat_id: &str, agent_id: &str) -> HostResult<Option<Value>> {
-        tokio::task::block_in_place(|| {
-            tokio::runtime::Handle::current().block_on(self.service.interrupt_agent(
-                device_id,
-                chat_id,
-                agent_id,
-                AgentRosterProjectionOptions::default(),
-            ))
-        })
-        .map(Some)
-    }
-
-    fn steer_agent(
-        &self,
-        device_id: &str,
-        chat_id: &str,
-        agent_id: &str,
-        instruction: &str,
-    ) -> HostResult<Option<Value>> {
-        tokio::task::block_in_place(|| {
-            tokio::runtime::Handle::current().block_on(self.service.steer_agent(
-                device_id,
-                chat_id,
-                agent_id,
-                instruction,
-                AgentRosterProjectionOptions::default(),
-            ))
-        })
-        .map(Some)
-    }
-
-    fn discard_agent_worktree(
-        &self,
-        device_id: &str,
-        chat_id: &str,
-        agent_id: &str,
-        confirmed: bool,
-    ) -> HostResult<Option<Value>> {
-        tokio::task::block_in_place(|| {
-            tokio::runtime::Handle::current().block_on(self.service.discard_agent_worktree(
-                device_id,
-                chat_id,
-                agent_id,
-                confirmed,
-                AgentRosterProjectionOptions::default(),
-            ))
-        })
-        .map(Some)
-    }
-
-    fn answer_agent_question(
-        &self,
-        device_id: &str,
-        chat_id: &str,
-        agent_id: &str,
-        question_id: &str,
-        reply: &Value,
-    ) -> HostResult<Option<Value>> {
-        let reply_str = reply.as_str().unwrap_or("");
-        tokio::task::block_in_place(|| {
-            tokio::runtime::Handle::current().block_on(self.service.answer_agent_question(
-                device_id,
-                chat_id,
-                agent_id,
-                question_id,
-                reply_str,
-                AgentRosterProjectionOptions::default(),
-            ))
-        })
-        .map(Some)
-    }
-
-    fn resume_workflow(&self, _device_id: &str, _chat_id: &str, _workflow_id: &str) -> HostResult<Option<Value>> {
-        Ok(None)
     }
 }
 

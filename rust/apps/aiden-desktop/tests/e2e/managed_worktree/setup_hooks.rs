@@ -5,7 +5,6 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use aiden_desktop::environment_ui::WorktreeForm;
 use aiden_e2e::{AppHarness, E2E_ASSISTANT_RESPONSE, E2E_WORKSPACE_ID, Options, ScriptedCall, ToolScenario};
 use aiden_json::Value;
 
@@ -146,8 +145,7 @@ fn a_repository_hook_sets_up_a_slash_worktree_only_once_it_is_approved() {
     app.h.update(|s, _| {
         s.new_chat(Some(E2E_WORKSPACE_ID));
         s.refresh_workspace_git_probe();
-        let opened = s.create_worktree_from_branch("feature/approved", WorktreeForm::Menu);
-        assert_eq!(opened, Some(false), "the worktree opens once its hooks are done");
+        assert!(s.create_worktree_from_branch("feature/approved", |_| ()));
         assert!(s.environment_ui.git_busy);
         s.sync();
     });
@@ -241,9 +239,11 @@ fn deleting_a_worktree_stops_the_hook_that_still_sets_it_up() {
     assert!(crate::follow_through_lifecycle::alive(pid));
     assert_eq!(app.state().composer.edit.text, "", "the command was carried out");
     let (id, folder) = worktree_on(&app, "feature/slow").expect("the worktree");
-    app.h.update(|s, _| {
-        aiden_desktop::worktree_delete::remove(s, &id, false).expect("delete");
+    let deleted = id.clone();
+    let removed = crate::follow_through_lifecycle::off_the_window(&mut app, move |worktrees| {
+        worktrees.remove(None, &deleted, None)
     });
+    removed.expect("delete");
     assert!(!crate::follow_through_lifecycle::alive(pid), "the hook ended first");
     assert!(!folder.exists());
     app.wait_until("the window is free again", |a| !a.state().environment_ui.git_busy);

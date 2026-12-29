@@ -1,6 +1,5 @@
 //! The person's hooks do not outlive the app (`hook-service-main.ts:64-71`, `before-quit`).
 
-use aiden_desktop::environment_ui::WorktreeForm;
 use aiden_e2e::{ScriptedCall, ToolScenario};
 
 use crate::follow_through_lifecycle::alive;
@@ -14,7 +13,7 @@ fn the_hooks_that_set_up_a_worktree_end_with_the_app() {
     save_setup_hook(&app, &long_running(&background), true);
     save_setup_hook(&app, &long_running(&waited), false);
     app.h.update(|s, _| {
-        s.create_worktree_from_branch("feature/quit", WorktreeForm::Menu);
+        s.create_worktree_from_branch("feature/quit", |_| ());
     });
     app.wait_until("both hooks", |_| pids(&background).len() == 1 && pids(&waited).len() == 1);
     drop(app.relaunch_with(|_| {

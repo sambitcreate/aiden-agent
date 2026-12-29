@@ -199,9 +199,7 @@ impl DesktopPeersHost {
         let mut session = None;
         let mut cleanups: Vec<Unsubscribe> = Vec::new();
         if let Some(view) = host_view.as_ref() {
-            let entered = handle.as_ref().map(tokio::runtime::Handle::enter);
             let adapter = self.host_adapter(view);
-            drop(entered);
             // The adapter's first status read, from this computer's own connection list.
             let first = Arc::clone(&adapter);
             self.run_async(async move { first.ready().await });

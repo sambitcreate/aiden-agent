@@ -125,6 +125,8 @@ fn steps() -> Vec<TeardownStep<App>> {
             work(move || remote.stop_and_settle(&handle))
         }),
         Step::on_host("the window's own services", order::SYNC_CLEANUP, ms(1_000), |s| {
+            // Before the Bots end: what the person deleted from a Bot's memory stays deleted.
+            crate::bots::side_panel::memory::delete_before_quit(s);
             // `browserService.shutdown()` on quit: its file previews stop too.
             s.services.browser_files.shutdown();
             s.services.updater.dispose();

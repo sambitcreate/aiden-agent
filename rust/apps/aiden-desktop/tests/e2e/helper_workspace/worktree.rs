@@ -4,12 +4,11 @@
 
 use std::path::{Path, PathBuf};
 
-use aiden_desktop::worktree_delete;
 use aiden_e2e::{AppHarness, E2E_WORKSPACE_ID, ToolScenarioHandle};
 use aiden_json::Value;
 
 use super::{allow_button, call, script, write_file};
-use crate::follow_through_lifecycle::alive;
+use crate::follow_through_lifecycle::{alive, off_the_window};
 use crate::managed_worktree::setup_hooks::{
     git, hook_log, launch_with_repository, logging, long_running, pids, runs, save_setup_hook, worktree_on,
 };
@@ -54,9 +53,12 @@ fn finish(app: &mut AppHarness) {
 }
 
 fn open_worktree_chat(app: &mut AppHarness, branch: &str) -> PathBuf {
+    let name = branch.to_owned();
+    let created = off_the_window(app, move |worktrees| {
+        worktrees.create(None, E2E_WORKSPACE_ID, &name, None).expect("the worktree")
+    });
+    let id = created.get("id").and_then(Value::as_str).expect("id").to_owned();
     app.h.update(|s, _| {
-        let created = worktree_delete::create_managed_worktree(s, E2E_WORKSPACE_ID, branch).expect("the worktree");
-        let id = created.set_up().get("id").and_then(Value::as_str).expect("id").to_owned();
         s.reload_workspaces();
         s.new_chat(Some(&id));
         s.sync();

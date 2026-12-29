@@ -4,7 +4,7 @@
 //! edit along, and quitting names each file.
 
 use aiden_desktop::command_palette::PaletteMode;
-use aiden_desktop::environment_ui::{FILE_EDITOR_KEY, FILE_SAVE_KEY, TOOLS_SURFACE_KEY, WorktreeForm};
+use aiden_desktop::environment_ui::{FILE_EDITOR_KEY, FILE_SAVE_KEY, TOOLS_SURFACE_KEY};
 use aiden_desktop::view::COMPOSER_INPUT_KEY;
 use aiden_e2e::{AppHarness, Options};
 use aiden_json::json;
@@ -318,7 +318,7 @@ fn a_file_takes_no_edit_while_a_new_worktree_is_set_up() {
     save_setup_hook(&app, &format!("while [ ! -e '{}' ]; do sleep 0.05; done", go.display()), false);
 
     app.h.update(|s, _| {
-        s.create_worktree_from_branch("feature/later", WorktreeForm::Menu);
+        s.create_worktree_from_branch("feature/later", |_| ());
         s.sync();
     });
     app.pump();

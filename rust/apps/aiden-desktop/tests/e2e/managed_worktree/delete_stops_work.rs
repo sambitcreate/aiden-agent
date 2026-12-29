@@ -8,30 +8,35 @@ use std::sync::Arc;
 use aiden_chat_orchestration::background_jobs::StartJobInput;
 use aiden_chats::NewChat;
 use aiden_core::Clock as _;
-use aiden_desktop::worktree_delete;
 use aiden_e2e::{AppHarness, E2E_WORKSPACE_ID, ScriptedCall, ToolScenario};
 use aiden_json::Value;
 use aiden_worktrees::ManagedWorktreeRecord;
 
 use crate::design_app_server::helpers::{self, allow_and_run, answers, canvas, seed_app, send_first_message, slash};
-use crate::follow_through_lifecycle::alive;
+use crate::follow_through_lifecycle::{alive, off_the_window};
 use crate::managed_worktree::setup_hooks::{
     git, hook_log, launch_with_repository, logging, long_running, pids, save_hook, save_setup_hook,
 };
 
 /// A worktree on `branch` as the window makes it, set up and listed.
 fn make_worktree(app: &mut AppHarness, branch: &str) -> (String, PathBuf) {
-    let mut made = None;
+    let name = branch.to_owned();
+    let workspace = off_the_window(app, move |worktrees| {
+        worktrees.create(None, E2E_WORKSPACE_ID, &name, None).expect("the worktree")
+    });
     app.h.update(|s, _| {
-        let created = worktree_delete::create_managed_worktree(s, E2E_WORKSPACE_ID, branch).expect("the worktree");
-        made = Some(created.set_up());
         s.reload_workspaces();
         s.sync();
     });
     app.pump();
-    let workspace = made.expect("the workspace");
     let text = |key: &str| workspace.get(key).and_then(Value::as_str).expect("saved worktree").to_owned();
     (text("id"), text("folderPath").into())
+}
+
+/// Deletes the worktree while the window goes on.
+fn delete(app: &mut AppHarness, workspace_id: &str) {
+    let id = workspace_id.to_owned();
+    off_the_window(app, move |worktrees| worktrees.remove(None, &id, None)).expect("delete");
 }
 
 /// Opens a new chat in the worktree.
@@ -105,20 +110,19 @@ fn a_worktrees_background_command_and_follow_end_with_it_and_its_git_watch_close
     // Files Git ignores make Delete refuse, after everything in the folder was stopped.
     std::fs::write(folder.join(".gitignore"), "keep.local\n").expect(".gitignore");
     std::fs::write(folder.join("keep.local"), "keep me").expect("keep.local");
-    app.h.update(|s, _| {
-        let refused = worktree_delete::remove(s, &id, false).expect_err("ignored files");
-        assert!(refused.message.to_ascii_lowercase().contains("ignored files"), "{}", refused.message);
-        assert_ne!(s.git_watch.watching(), Some(id.as_str()), "its watch closed");
-    });
+    let deleted = id.clone();
+    let refused = off_the_window(&mut app, move |worktrees| worktrees.remove(None, &deleted, None));
+    let refused = refused.expect_err("ignored files").message;
+    assert!(refused.to_ascii_lowercase().contains("ignored files"), "{refused}");
     assert!(!alive(first), "the command stopped before Delete looked at the folder");
     assert_eq!(follow_state(&app, &chat_id), ("following".to_owned(), None), "the follow goes on");
 
     drop(start(&app, "second.pid"));
     app.wait_until("the second job", |_| pid_in(&folder.join("second.pid")).is_some());
     let second = pid_in(&folder.join("second.pid")).expect("pid");
-    app.h.update(|s, _| {
-        worktree_delete::remove(s, &id, true).expect("delete");
-    });
+    std::fs::remove_file(folder.join("keep.local")).expect("the ignored file goes");
+    delete(&mut app, &id);
+    app.wait_until("its watch closes", |a| a.state().git_watch.watching() != Some(id.as_str()));
     assert!(!alive(second));
     assert!(!folder.exists());
     assert_eq!(follow_state(&app, &chat_id).1.as_deref(), Some("access-changed"));
@@ -136,9 +140,7 @@ fn a_background_hook_in_a_worktree_stops_before_the_worktree_goes() {
     app.wait_until("the background hook", |_| pid_in(&pid_file).is_some());
     let pid = pid_in(&pid_file).expect("pid");
     assert!(alive(pid), "it goes on after the worktree was set up");
-    app.h.update(|s, _| {
-        worktree_delete::remove(s, &id, true).expect("delete");
-    });
+    delete(&mut app, &id);
     assert!(!alive(pid), "the hook ended first");
     assert!(!folder.exists());
 }
@@ -167,9 +169,7 @@ fn a_reply_that_ends_with_its_worktree_starts_no_background_hook_there() {
     app.wait_until("the hook of the first command and the second command", |_| {
         pids(&hooks).len() == 1 && folder.join("at-work").exists()
     });
-    app.h.update(|s, _| {
-        worktree_delete::remove(s, &id, true).expect("delete");
-    });
+    delete(&mut app, &id);
     assert!(!folder.exists());
     let working = app.state().hooks.dispatcher().background_hook_count();
     assert_eq!(working, 0, "no hook works in the deleted folder: {:?}", pids(&hooks));
@@ -251,9 +251,7 @@ fn a_worktrees_design_app_canvas_and_grant_go_with_it() {
     let canvas_file = app.paths().user_data.join("design-canvases").join(format!("{id}.json"));
     app.wait_until("the canvas is saved", |_| canvas_file.is_file());
 
-    app.h.update(|s, _| {
-        worktree_delete::remove(s, &id, true).expect("delete");
-    });
+    delete(&mut app, &id);
     assert!(!answers(&origin), "the dev server stopped before its folder went");
     assert!(!folder.exists());
     assert!(design.grants.resolve(&root).is_none(), "the chat's design grant is revoked");

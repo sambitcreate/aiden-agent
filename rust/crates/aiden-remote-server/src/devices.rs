@@ -294,6 +294,30 @@ pub fn pairing_hooks(support: HostSupport, display_name: Arc<dyn Fn() -> String 
     }
 }
 
+/// What a pairing device may be given beyond the grants every device gets: only what `/server`
+/// offers, whether it pairs by code or by a connection request.
+#[derive(Clone)]
+pub(crate) struct PairingGrants {
+    /// `hostCapabilitiesSupported`: host-wide run authority for a computer, only where it is
+    /// served (`hostFeed && hostRuns && chats`, either host-feed seam).
+    pub(crate) host: Arc<dyn Fn() -> bool + Send + Sync>,
+    /// `progressCapabilitySupported`.
+    pub(crate) progress: Arc<dyn Fn(Capability) -> bool + Send + Sync>,
+}
+
+impl PairingGrants {
+    pub(crate) fn of(extensions: &crate::router::RouterExtensions, support: HostSupport, chats: bool) -> Self {
+        let feed = extensions.host_feed.is_some() || extensions.host_feed_live.is_some();
+        let host = chats && feed && extensions.host_runs.is_some();
+        let mut progress = support.progress();
+        progress.extend_from_slice(&extensions.progress);
+        if extensions.app_controls.is_some() {
+            progress.extend([Capability::AppControlsRead, Capability::AppControlsRespond]);
+        }
+        Self { host: Arc::new(move || host), progress: Arc::new(move |capability| progress.contains(&capability)) }
+    }
+}
+
 /// `AIDEN_REMOTE_BOT_OPT_IN_CAPABILITIES`: the Bot display and route opt-ins.
 pub fn is_bot_opt_in(capability: Capability) -> bool {
     capability.as_str().starts_with("bot:") && aiden_remote_proto::tokens::OPT_IN_CAPABILITIES.contains(&capability)

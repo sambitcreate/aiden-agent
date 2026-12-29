@@ -100,6 +100,12 @@ pub enum ActionError {
     ReplaySafeRetry(HostError),
 }
 
+impl From<HostError> for ActionError {
+    fn from(error: HostError) -> Self {
+        Self::Failed(error)
+    }
+}
+
 /// What a ledger call returns on failure.
 #[derive(Debug, Clone, PartialEq)]
 pub enum LedgerError {

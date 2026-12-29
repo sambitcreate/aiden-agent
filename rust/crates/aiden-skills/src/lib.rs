@@ -34,8 +34,8 @@ pub use crate::discovery::{
     parse_skill_md,
 };
 pub use crate::host::{
-    HostSkills, LiveSkillsGate, SkillHostSources, configured_skill_from_value, registry_workspace_from_value,
-    skills_enabled_from_settings, workspace_ids_from_local,
+    HostSkills, LiveSkillsGate, SkillHostSources, configured_skill_from_value, discover_candidates,
+    registry_workspace_from_value, skills_enabled_from_settings, workspace_ids_from_local,
 };
 pub use crate::invocation::{
     CONFIGURED_SKILL_LOCATION, CurrentUserMessage, NoSkillAnalytics, PrepareSkillInvocationForAppendInput,

@@ -18,7 +18,7 @@ use aiden_ui::toast::ToastKind;
 use rune::Tx;
 
 use crate::app::App;
-use crate::environment_ui::{ReviewSubtab, WorktreeForm};
+use crate::environment_ui::ReviewSubtab;
 
 /// Runs `command`; false when the app could not, and the draft keeps it.
 pub(super) fn run(app: &mut App, command: &SlashCommandDefinition, argument: &str, tx: &mut Tx) -> bool {
@@ -79,8 +79,10 @@ fn open_worktree(app: &mut App, branch: &str) -> bool {
         ui.branch_picker_from_composer = true;
         ui.new_branch_name = rune::TextEdit::new("");
     } else {
-        // It says itself that the worktree is there, once the person's setup hooks are done.
-        opened = app.create_worktree_from_branch(branch, WorktreeForm::Slash).is_some();
+        // Git takes its time off the window: the toast comes with the worktree.
+        opened = app.create_worktree_from_branch(branch, |app| {
+            app.toast_now(ToastKind::Success, "Isolated worktree created", None);
+        });
     }
     app.sync();
     opened

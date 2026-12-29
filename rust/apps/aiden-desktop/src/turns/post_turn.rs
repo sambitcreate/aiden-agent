@@ -281,10 +281,10 @@ pub(crate) fn drain_blocking(queue: &PostTurnSettlementQueue, chat_id: &str) {
 
 /// Drains the queued cleanup of `chat_id`'s staged images and HTML visuals without waiting behind
 /// slower post-turn tasks (such as subagent transcript flushes) queued afterwards.
-pub(crate) fn drain_artifact_cleanup(services: &Services, chat_id: &str) {
+pub(crate) fn drain_artifact_cleanup(queue: &PostTurnSettlementQueue, chat_id: &str) {
     for label in [DISPLAY_IMAGE_CLEANUP_LABEL, HTML_ARTIFACT_COMMIT_LABEL] {
         let timeout = Some(DEFAULT_POST_TURN_DRAIN_TIMEOUT_MS);
-        note_drain(chat_id, services.post_turn_settlement.drain_label_blocking(chat_id, label, timeout));
+        note_drain(chat_id, queue.drain_label_blocking(chat_id, label, timeout));
     }
 }
 

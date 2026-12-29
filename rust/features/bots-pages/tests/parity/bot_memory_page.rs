@@ -6,6 +6,7 @@ use aiden_feature_bots_pages::memory_page::{
     BotMemoryAction, BotMemoryEdit, BotMemoryEntry, BotMemoryPageState, BotMemoryStoreView, BotMemoryTarget,
     BotMemoryView, MemoryEditDialog, PendingMemoryDelete, bot_memory_page, memory_edit_error_message,
 };
+use aiden_ui::toast::ToastId;
 use rune::{Cx, El};
 
 use super::{all_text, has_role_name, kit, mount_with};
@@ -42,6 +43,8 @@ struct State {
     host_view: BotMemoryView,
     edits: Vec<BotMemoryEdit>,
     block_password: bool,
+    /// How many deletes offered Undo.
+    offers: u64,
 }
 
 fn view(s: &State, _: &mut Cx<State>) -> El {
@@ -100,10 +103,9 @@ fn view(s: &State, _: &mut Cx<State>) -> El {
                 st.page.edit_dialog = None;
             }
             BotMemoryAction::StageDelete { target, entry } => {
-                st.page.pending_delete = Some(PendingMemoryDelete { target, entry });
-            }
-            BotMemoryAction::UndoDelete => {
-                st.page.pending_delete = None;
+                st.offers += 1;
+                let undo = Some(ToastId(st.offers));
+                st.page.pending_deletes.push(PendingMemoryDelete { target, entry_id: entry.id, undo });
             }
             BotMemoryAction::OpenForgetAll => st.page.confirm_forget_all = true,
             BotMemoryAction::CancelForgetAll => st.page.confirm_forget_all = false,
@@ -130,6 +132,7 @@ fn make_state(v: BotMemoryView) -> State {
         host_view: v,
         edits: Vec::new(),
         block_password: false,
+        offers: 0,
     }
 }
 
@@ -218,7 +221,8 @@ fn delete_hides_a_memory_at_once_undo_brings_it_back_untouched_and_a_kept_delete
     h.settle();
     assert!(!all_text(&h).contains("Has two kids"));
 
-    h.click("bot-memory-undo");
+    // Undo on the toast.
+    h.update(|s, _| s.page.unhide(BotMemoryTarget::User, "u-kids"));
     h.settle();
     assert!(all_text(&h).contains("Has two kids"));
     assert!(h.state().edits.is_empty());
@@ -228,8 +232,28 @@ fn delete_hides_a_memory_at_once_undo_brings_it_back_untouched_and_a_kept_delete
     assert!(!all_text(&h).contains("Has two kids"));
     assert!(h.state().edits.is_empty());
 
-    let flushed = super::edit(&mut h, |s| s.page.flush_pending_delete().unwrap());
-    assert_eq!(flushed, BotMemoryEdit::Remove { target: BotMemoryTarget::User, entry_id: "u-kids".to_owned() });
+    let sent = super::edit(&mut h, |s| s.page.take_due_deletes(|_| true));
+    let removed = BotMemoryEdit::Remove { target: BotMemoryTarget::User, entry_id: "u-kids".to_owned() };
+    assert_eq!(sent, [(ToastId(2), removed)]);
+    assert!(!all_text(&h).contains("Has two kids"), "hidden until the delete is answered");
+    assert!(super::edit(&mut h, |s| s.page.take_due_deletes(|_| true)).is_empty(), "sent once");
+}
+
+/// rust-only: v0.74's `bot-memory-page.tsx:371-372`: each delete is sent when its own toast ends.
+#[test]
+fn each_deleted_memory_waits_for_its_own_undo() {
+    let mut h = mount_with(make_state(make_view(vec![short_entry(), kids_entry()], vec![meals_entry()], true)), view);
+    h.click("mem-del-u-kids");
+    h.settle();
+    h.click("mem-del-u-short");
+    h.settle();
+    assert!(!all_text(&h).contains("Has two kids") && !all_text(&h).contains("Prefers short"));
+    let sent = super::edit(&mut h, |s| s.page.take_due_deletes(|toast| toast == ToastId(1)));
+    let removed = BotMemoryEdit::Remove { target: BotMemoryTarget::User, entry_id: "u-kids".to_owned() };
+    assert_eq!(sent, [(ToastId(1), removed)]);
+    h.update(|s, _| s.page.unhide(BotMemoryTarget::User, "u-short"));
+    h.settle();
+    assert!(all_text(&h).contains("Prefers short"), "the second can still be undone");
 }
 
 /// ts: Forget all asks first, then clears both groups

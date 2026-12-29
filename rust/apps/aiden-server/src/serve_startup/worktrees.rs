@@ -16,6 +16,7 @@ use aiden_hooks::{ClosedFolder, HookService};
 use aiden_json::{Object, Value};
 use aiden_remote_host::files::{WorkspaceEnvironmentService, WorkspaceOwner};
 use aiden_remote_host::git::{RemoteWorktreesPort, ValidateWorktree};
+use aiden_remote_host::operations::ActionError;
 use aiden_remote_host::workspace_service::WorkspaceHost as _;
 use aiden_remote_host::{HostError, HostResult, ServiceError};
 use aiden_remote_proto::ErrorCode;
@@ -93,7 +94,12 @@ impl RemoteWorktreesPort for ServeWorktrees {
             .map_err(|error| self.refusal(&error))
     }
 
-    fn remove(&self, owner: &WorkspaceOwner, workspace_id: &str, validate: ValidateWorktree) -> HostResult<Value> {
+    fn remove(
+        &self,
+        owner: &WorkspaceOwner,
+        workspace_id: &str,
+        validate: ValidateWorktree,
+    ) -> Result<Value, ActionError> {
         // The worktree service's own errors carry no wire code, so a refusal of `validate` is kept.
         let refused = Mutex::new(None);
         let mut check = |workspace: &Value| -> ServiceResult<()> {
@@ -114,7 +120,7 @@ impl RemoteWorktreesPort for ServeWorktrees {
             Ok(removed) => Ok(aiden_json::json!({ "branchDeleted": removed.branch_deleted })),
             Err(error) => {
                 let refused = refused.into_inner().unwrap_or_else(PoisonError::into_inner);
-                Err(refused.unwrap_or_else(|| self.refusal(&error)))
+                Err(refused.unwrap_or_else(|| self.refusal(&error)).into())
             }
         }
     }
