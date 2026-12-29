@@ -358,7 +358,7 @@ jobs:
           node -e 'const fs=require("fs"); const s=JSON.parse(fs.readFileSync(process.argv[1],"utf8")); fs.appendFileSync(process.env.GITHUB_OUTPUT, `empty=${s.files.length===0}\n`);' "$RUNNER_TEMP/e2e-shard.json"
       - name: Restore Electron binary cache
         if: ${{ steps.plan.outputs.empty != 'true' }}
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
         with:
           path: ~/Library/Caches/electron
           key: electron-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('package-lock.json') }}
@@ -689,7 +689,15 @@ jobs:
         run: npx playwright install --with-deps chromium
       - name: Install Playwright Chromium system dependencies
         if: ${{ matrix.chromium == true && runner.os == 'Linux' && steps.playwright-cache.outputs.cache-hit == 'true' }}
-        run: npx playwright install-deps chromium
+        shell: bash
+        run: |
+          set -euo pipefail
+          chrome_bin="$(find "$HOME/.cache/ms-playwright" -maxdepth 4 -type f \( -name chrome -o -name headless_shell \) 2>/dev/null | head -n 1 || true)"
+          if [[ -z "$chrome_bin" ]] || ldd "$chrome_bin" | grep -q '=> not found'; then
+            npx playwright install-deps chromium
+          else
+            echo "Playwright Chromium shared libraries already satisfied ($chrome_bin); skipping apt-get."
+          fi
       - name: Download test selection
         uses: actions/download-artifact@95815c38cf2ff2164869cbab79da8d1f422bc89e
         with:
@@ -906,170 +914,9 @@ jobs:
           retention-days: 7
           if-no-files-found: warn
 
-  # Same simulator steps on the Xcode 27 image, to see early whether the app
-  # still builds and tests with the toolchain people's phones run. Policy checks
-  # run once, in the ios job.
-  ios-27:
-    name: iOS build and simulator tests (Xcode 27, non-blocking)
-    needs: changes
-    if: ${{ !failure() && !cancelled() && needs.changes.outputs.ios == 'true' }}
-    runs-on: xcode-27
-    timeout-minutes: 50
-    # The xcode-27 image is a preview, so a failure here reports without
-    # blocking the PR. Release builds stay on Xcode 26.6 in the ios job.
-    continue-on-error: true
-    env:
-      DEVELOPER_DIR: /Applications/Xcode_27.1.app/Contents/Developer
-    steps:
-      - name: Check out source
-        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
-        with:
-          persist-credentials: false
-      # Only the resolved Swift package checkouts are cached. Build products
-      # stay uncached because a fresh checkout invalidates them anyway.
-      - name: Restore Swift package checkouts
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
-        with:
-          path: ${{ runner.temp }}/AidenOnTheGoSourcePackages
-          key: ios-spm-xcode-27.1-${{ hashFiles('ios/AidenOnTheGo.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved') }}
-      - name: Compile Aiden On The Go tests for generic iOS hardware
-        shell: bash
-        run: |
-          set -euo pipefail
-          phase="ios / build (device)"
-          started=$SECONDS
-          status="failed"
-          echo "[phase] $phase: started"
-          trap 'echo "[phase] $phase: $((SECONDS - started))s ($status)"' EXIT
-          xcodebuild build-for-testing -quiet \
-            -project ios/AidenOnTheGo.xcodeproj \
-            -scheme AidenOnTheGo \
-            -configuration Debug \
-            -destination 'generic/platform=iOS' \
-            -derivedDataPath '${{ runner.temp }}/AidenOnTheGoDerivedData' \
-            -clonedSourcePackagesDirPath '${{ runner.temp }}/AidenOnTheGoSourcePackages' \
-            CODE_SIGNING_ALLOWED=NO
-          status="ok"
-      - name: Select the newest available iPhone simulator
-        id: simulator
-        shell: bash
-        run: |
-          set -euo pipefail
-          udid="$(xcrun simctl list devices available --json | python3 -c '
-          import json, re, sys
-          runtimes = json.load(sys.stdin)["devices"]
-          def version(key):
-              return [int(part) for part in re.findall(r"\d+", key.rsplit(".", 1)[-1])]
-          for key in sorted((k for k in runtimes if ".SimRuntime.iOS-" in k), key=version, reverse=True):
-              phones = [d for d in runtimes[key] if d["name"].startswith("iPhone")]
-              if phones:
-                  print(phones[0]["udid"])
-                  break
-          ')"
-          if [[ -z "$udid" ]]; then
-            echo "No available iPhone simulator on this runner." >&2
-            xcrun simctl list devices available >&2
-            exit 1
-          fi
-          echo "udid=$udid" >> "$GITHUB_OUTPUT"
-      - name: Build Aiden On The Go tests for the simulator
-        shell: bash
-        run: |
-          set -euo pipefail
-          phase="ios / build (simulator)"
-          started=$SECONDS
-          status="failed"
-          echo "[phase] $phase: started"
-          trap 'echo "[phase] $phase: $((SECONDS - started))s ($status)"' EXIT
-          xcodebuild build-for-testing -quiet \
-            -project ios/AidenOnTheGo.xcodeproj \
-            -scheme AidenOnTheGo \
-            -configuration Debug \
-            -destination 'platform=iOS Simulator,id=${{ steps.simulator.outputs.udid }}' \
-            -derivedDataPath '${{ runner.temp }}/AidenOnTheGoDerivedData' \
-            -clonedSourcePackagesDirPath '${{ runner.temp }}/AidenOnTheGoSourcePackages' \
-            CODE_SIGNING_ALLOWED=NO
-          status="ok"
-      # One simulator, no clones. On the 3-core, 7 GB hosted runner two clones
-      # took 6-9 minutes to boot, stalled whole test processes for minutes, and
-      # sometimes never launched, which hung the step until the job timed out.
-      # The suite's summed test time is below what the clones took end to end.
-      - name: Run Aiden On The Go XCTest on the simulator
-        shell: bash
-        run: |
-          set -euo pipefail
-          phase="ios / test (unit)"
-          started=$SECONDS
-          status="failed"
-          echo "[phase] $phase: started"
-          trap 'echo "[phase] $phase: $((SECONDS - started))s ($status)"' EXIT
-          xcodebuild test-without-building -quiet \
-            -project ios/AidenOnTheGo.xcodeproj \
-            -scheme AidenOnTheGo \
-            -configuration Debug \
-            -destination 'platform=iOS Simulator,id=${{ steps.simulator.outputs.udid }}' \
-            -derivedDataPath '${{ runner.temp }}/AidenOnTheGoDerivedData' \
-            -clonedSourcePackagesDirPath '${{ runner.temp }}/AidenOnTheGoSourcePackages' \
-            -resultBundlePath '${{ runner.temp }}/AidenOnTheGoSimulator.xcresult' \
-            -skip-testing:AidenOnTheGoUITests \
-            -parallel-testing-enabled NO \
-            CODE_SIGNING_ALLOWED=NO
-          status="ok"
-
-      # Cover the demo launch matrix, pairing, Agent Slider, and offline HTML previews.
-      - name: Run Aiden On The Go shell UI smoke tests on the simulator
-        shell: bash
-        run: |
-          set -euo pipefail
-          phase="ios / test (shell UI)"
-          started=$SECONDS
-          status="failed"
-          echo "[phase] $phase: started"
-          trap 'echo "[phase] $phase: $((SECONDS - started))s ($status)"' EXIT
-          xcodebuild test-without-building -quiet \
-            -project ios/AidenOnTheGo.xcodeproj \
-            -scheme AidenOnTheGo \
-            -configuration Debug \
-            -destination 'platform=iOS Simulator,id=${{ steps.simulator.outputs.udid }}' \
-            -derivedDataPath '${{ runner.temp }}/AidenOnTheGoDerivedData' \
-            -clonedSourcePackagesDirPath '${{ runner.temp }}/AidenOnTheGoSourcePackages' \
-            -resultBundlePath '${{ runner.temp }}/AidenOnTheGoShellUI.xcresult' \
-            -only-testing:AidenOnTheGoUITests/AidenShellUITests/testShellLaunchesForEveryScenario \
-            -only-testing:AidenOnTheGoUITests/AidenShellUITests/testUnpairedChatsOffersPairingAndExplainsInvalidManualInput \
-            -only-testing:AidenOnTheGoUITests/AidenSandboxedHTMLUITests \
-            -only-testing:AidenOnTheGoUITests/AidenWorkspaceHTMLUITests \
-            -only-testing:AidenOnTheGoUITests/AidenAgentSliderUITests \
-            CODE_SIGNING_ALLOWED=NO
-          status="ok"
-
-      - name: Print failed iOS simulator test messages
-        if: failure()
-        shell: bash
-        run: |
-          set -euo pipefail
-          # Parallel test runs print only test names; the failure messages
-          # live in the result bundles. A bundle is missing when its step never
-          # ran, so each one is optional.
-          for bundle in AidenOnTheGoSimulator AidenOnTheGoShellUI; do
-            path='${{ runner.temp }}'/"$bundle.xcresult"
-            [[ -d "$path" ]] || continue
-            xcrun xcresulttool get test-results summary --compact --path "$path" | python3 -c '
-          import json, sys
-          for failure in json.load(sys.stdin).get("testFailures", []):
-              print("::error title=" + failure.get("testName", "test") + "::" + failure.get("failureText", "").replace("\n", " "))
-          '
-          done
-
-      - name: Preserve failed iOS simulator test results
-        if: failure()
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
-        with:
-          name: ios-27-simulator-results-${{ github.run_id }}-${{ github.run_attempt }}
-          path: |
-            ${{ runner.temp }}/AidenOnTheGoSimulator.xcresult
-            ${{ runner.temp }}/AidenOnTheGoShellUI.xcresult
-          retention-days: 7
-          if-no-files-found: warn
+  # Xcode 27 preview tests run in .github/workflows/ios-xcode27-nightly.yml on
+  # schedule, workflow_dispatch, and main iOS/protocol pushes so PRs do not
+  # compete for scarce hosted macOS runner slots.
 
   android-verify:
     name: Android verify and APK
@@ -1328,7 +1175,7 @@ jobs:
 
   timings:
     name: CI timing report
-    needs: [required, linux-required, ios-27]
+    needs: [required, linux-required]
     if: ${{ always() && !cancelled() }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
@@ -1420,17 +1267,27 @@ jobs:
         if: ${{ needs.changes.outputs.linux == 'true' }}
         run: sudo apt-get update && sudo apt-get install --yes rpm xvfb pkg-config libsecret-1-dev libselinux1-dev gnome-keyring dbus-x11
 
-      - name: Restore Electron and electron-builder caches
+      - name: Restore Electron binary cache
         if: ${{ needs.changes.outputs.linux == 'true' }}
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
         with:
-          path: |
-            ~/.cache/electron
-            ~/.cache/electron-builder
-          key: electron-packaging-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('package-lock.json') }}
+          path: ~/.cache/electron
+          key: electron-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('package-lock.json') }}
+
+      - name: Resolve electron-builder toolset key
+        id: electron-builder-toolset
+        if: ${{ needs.changes.outputs.linux == 'true' }}
+        run: >-
+          node -e 'const fs=require("fs"); const p=JSON.parse(fs.readFileSync("package-lock.json","utf8")).packages||{}; const v=(n)=>p[`node_modules/${n}`]?.version||"unknown"; fs.appendFileSync(process.env.GITHUB_OUTPUT, `key=${v("electron-builder")}-${v("app-builder-lib")}-${v("builder-util")}\n`);'
+
+      - name: Restore electron-builder toolset cache
+        if: ${{ needs.changes.outputs.linux == 'true' }}
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: ~/.cache/electron-builder
+          key: electron-builder-toolset-${{ runner.os }}-${{ runner.arch }}-${{ steps.electron-builder-toolset.outputs.key }}
           restore-keys: |
-            electron-packaging-${{ runner.os }}-${{ runner.arch }}-
-            electron-${{ runner.os }}-${{ runner.arch }}-
+            electron-builder-toolset-${{ runner.os }}-${{ runner.arch }}-
 
       - name: Restore Cargo cache
         if: ${{ needs.changes.outputs.linux == 'true' }}
@@ -1670,7 +1527,7 @@ jobs:
 
       - name: Restore Electron binary cache
         if: ${{ steps.plan.outputs.empty != 'true' }}
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
         with:
           path: ~/.cache/electron
           key: electron-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('package-lock.json') }}

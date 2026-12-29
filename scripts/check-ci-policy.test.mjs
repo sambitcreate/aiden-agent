@@ -49,6 +49,10 @@ const linuxInstallersWorkflowUrl = new URL(
   import.meta.url,
 );
 const serverBundleWorkflowUrl = new URL("../.github/workflows/server-bundle.yml", import.meta.url);
+const iosXcode27WorkflowUrl = new URL(
+  "../.github/workflows/ios-xcode27-nightly.yml",
+  import.meta.url,
+);
 const pullfrogWorkflowUrl = new URL("../.github/workflows/pullfrog.yml", import.meta.url);
 
 const CI_CHECKED_TSCONFIGS = [
@@ -1395,12 +1399,15 @@ test("desktop E2E and unit work are sharded with independent Apple and iOS check
     "${{ matrix.chromium == true && steps.playwright-cache.outputs.cache-hit != 'true' }}",
   );
   const browserDeps = jobs.unit.steps.find(
-    (step) => step.run === "npx playwright install-deps chromium",
+    (step) => step.name === "Install Playwright Chromium system dependencies",
   );
+  assert.ok(browserDeps, "unit must define Playwright system dependencies step");
   assert.equal(
     browserDeps.if,
     "${{ matrix.chromium == true && runner.os == 'Linux' && steps.playwright-cache.outputs.cache-hit == 'true' }}",
   );
+  assert.match(String(browserDeps.run ?? ""), /ldd "\$chrome_bin" \| grep -q '=> not found'/u);
+  assert.match(String(browserDeps.run ?? ""), /\bnpx playwright install-deps chromium\b/u);
   const registry = readRegistry();
   const browserModes = new Set(
     registry.preserved
@@ -1570,13 +1577,17 @@ test("desktop E2E and unit work are sharded with independent Apple and iOS check
     simulatorTest.run.includes("-skip-testing:AidenOnTheGoUITests"),
     "the unit run must not launch the UI target",
   );
-  for (const job of ["ios", "ios-27"]) {
-    const unitRun = jobs[job].steps.find((step) =>
+  const iosXcode27Workflow = parse(await readFile(iosXcode27WorkflowUrl, "utf8"));
+  for (const [label, targetJob] of [
+    ["ios", jobs.ios],
+    ["ios-27", iosXcode27Workflow.jobs["ios-27"]],
+  ]) {
+    const unitRun = targetJob.steps.find((step) =>
       step.run?.includes("-skip-testing:AidenOnTheGoUITests"),
     );
     assert.ok(
       unitRun?.run.includes("-parallel-testing-enabled NO"),
-      `${job}: simulator clones stall and hang the hosted runner; the unit run uses one simulator`,
+      `${label}: simulator clones stall and hang the hosted runner; the unit run uses one simulator`,
     );
   }
   const shellSmoke = jobs.ios.steps.find((step) =>
@@ -3426,7 +3437,7 @@ test("CI supersedes older PR and merge-group runs, isolates main pushes and disp
   assert.equal(workflow.jobs.timings.if, "${{ always() && !cancelled() }}");
   assert.equal(workflow.jobs.timings["continue-on-error"], true);
   assert.equal(workflow.jobs.timings.permissions.actions, "read");
-  assert.deepEqual(workflow.jobs.timings.needs, ["required", "linux-required", "ios-27"]);
+  assert.deepEqual(workflow.jobs.timings.needs, ["required", "linux-required"]);
 });
 
 test("CLI package version stays synchronized with root package.json", async () => {
@@ -3792,16 +3803,39 @@ test("the Xcode 27 iOS check never gates a PR or release builds", async () => {
   assert.equal(jobs.ios["runs-on"], "macos-26");
   assert.equal(jobs.ios.env.DEVELOPER_DIR, "/Applications/Xcode_26.6.app/Contents/Developer");
   assert.equal(jobs.ios["continue-on-error"], undefined, "the Xcode 26.6 job must stay blocking");
-  const preview = jobs["ios-27"];
-  assert.equal(preview["runs-on"], "xcode-27");
-  assert.equal(preview.env.DEVELOPER_DIR, "/Applications/Xcode_27.1.app/Contents/Developer");
-  assert.equal(preview["continue-on-error"], true, "the preview image must not block");
-  assert.equal(preview.if, jobs.ios.if, "both iOS jobs run for the same changes");
+  assert.equal(
+    jobs["ios-27"],
+    undefined,
+    "ios-27 must live in ios-xcode27-nightly.yml rather than consuming PR macOS slots in ci.yml",
+  );
   assert.ok(
     !jobs.required.needs.includes("ios-27"),
     "the required gate must not wait on the preview job",
   );
   assert.ok(!("ios-27" in REQUIRED_JOB_RULES));
+
+  const previewWorkflow = parse(await readFile(iosXcode27WorkflowUrl, "utf8"));
+  assert.deepEqual(previewWorkflow.permissions, { contents: "read" });
+  assert.ok(
+    Array.isArray(previewWorkflow.on?.schedule) && previewWorkflow.on.schedule.length > 0,
+    "ios-xcode27-nightly.yml must run on a schedule",
+  );
+  assert.ok("workflow_dispatch" in (previewWorkflow.on ?? {}));
+  assert.deepEqual(previewWorkflow.on?.push?.branches, ["main"]);
+  assert.deepEqual(previewWorkflow.on?.push?.paths, [
+    "ios/**",
+    "protocol/**",
+    ".github/workflows/ios-xcode27-nightly.yml",
+  ]);
+  const preview = previewWorkflow.jobs["ios-27"];
+  assert.ok(preview, "ios-xcode27-nightly.yml must define ios-27");
+  assert.equal(preview["runs-on"], "xcode-27");
+  assert.equal(preview.env.DEVELOPER_DIR, "/Applications/Xcode_27.1.app/Contents/Developer");
+  assert.equal(
+    preview["continue-on-error"],
+    undefined,
+    "standalone nightly Xcode 27 workflow must fail red rather than masking failures with continue-on-error: true",
+  );
   const commands = (job) =>
     job.steps.filter((step) => step.run?.includes("xcodebuild")).map((step) => step.run);
   assert.deepEqual(
@@ -3938,6 +3972,9 @@ test("Linux required contexts exist for scoped PRs and fail closed", async () =>
 
 const WORKFLOWS_DIR = new URL("../.github/workflows/", import.meta.url);
 const CACHE_ACTION = "actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9";
+const CACHE_RESTORE_ACTION = "actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9";
+const CACHE_SAVE_ACTION = "actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9";
+const CACHE_READ_ACTIONS = new Set([CACHE_ACTION, CACHE_RESTORE_ACTION]);
 
 function isRootElectronInstallStep(job, step) {
   if (typeof step.run !== "string") return false;
@@ -4000,7 +4037,7 @@ function assertElectronCacheCoverage(workflowDocs) {
           ...(oses.has("macos") ? ["~/Library/Caches/electron"] : []),
         ];
         const precedingCache = steps.slice(0, installIndex).find((candidate) => {
-          if (candidate.uses !== CACHE_ACTION) return false;
+          if (!CACHE_READ_ACTIONS.has(candidate.uses)) return false;
           const cachePaths = String(candidate.with?.path ?? "")
             .split(/\r?\n/u)
             .map((line) => line.trim())
@@ -4056,7 +4093,7 @@ function assertElectronCacheCoverage(workflowDocs) {
           ...(oses.has("macos") ? ["~/Library/Caches/electron-builder"] : []),
         ];
         const builderCache = steps.find((candidate) => {
-          if (candidate.uses !== CACHE_ACTION) return false;
+          if (!CACHE_READ_ACTIONS.has(candidate.uses)) return false;
           const cachePaths = String(candidate.with?.path ?? "")
             .split(/\r?\n/u)
             .map((line) => line.trim())
@@ -4252,7 +4289,8 @@ test("workflows pin actions to 40-char SHAs, resolve dependencies, and configure
 
   const hasCachePath = (job, substring) =>
     job.steps.some(
-      (step) => step.uses === CACHE_ACTION && String(step.with?.path ?? "").includes(substring),
+      (step) =>
+        CACHE_READ_ACTIONS.has(step.uses) && String(step.with?.path ?? "").includes(substring),
     );
 
   // Derive every root npm ci/install job across all workflows so any new job
@@ -4294,10 +4332,71 @@ test("workflows pin actions to 40-char SHAs, resolve dependencies, and configure
   const releaseJobs = parsed.get("release.yml").doc.jobs;
   const linuxInstallerJobs = parsed.get("linux-installers.yml").doc.jobs;
 
-  // Playwright Chromium cache in release.yml unit as well as ci.yml unit.
+  // Sharded E2E jobs rely on upstream build/linux-build to populate Electron caches and stay restore-only.
+  for (const jobName of ["e2e", "linux-e2e"]) {
+    const job = ciJobs[jobName];
+    for (const step of job.steps ?? []) {
+      assert.notEqual(
+        step.uses,
+        CACHE_ACTION,
+        `ci.yml:${jobName} must use restore-only cache steps since upstream build populates the Electron cache`,
+      );
+      assert.notEqual(
+        step.uses,
+        CACHE_SAVE_ACTION,
+        `ci.yml:${jobName} must not upload duplicate shard caches`,
+      );
+    }
+  }
+
+  // unit and linux keep read+write actions/cache so PRs always populate warm caches.
+  for (const jobName of ["unit", "linux"]) {
+    const job = ciJobs[jobName];
+    for (const step of job.steps ?? []) {
+      assert.notEqual(
+        step.uses,
+        CACHE_RESTORE_ACTION,
+        `ci.yml:${jobName} must keep read+write actions/cache so PR runs get warm caches`,
+      );
+      assert.notEqual(
+        step.uses,
+        CACHE_SAVE_ACTION,
+        `ci.yml:${jobName} must keep read+write actions/cache instead of non-PR-only saves`,
+      );
+    }
+  }
+
+  // All 4 packaging jobs key electron-builder caches on toolset versions, not package-lock.json.
+  for (const [label, job] of [
+    ["ci.yml:linux", ciJobs.linux],
+    ["linux-installers.yml:build", linuxInstallerJobs.build],
+    ["release.yml:linux-release", releaseJobs["linux-release"]],
+    ["release.yml:release", releaseJobs.release],
+  ]) {
+    const ebCache = (job.steps ?? []).find(
+      (step) =>
+        CACHE_READ_ACTIONS.has(step.uses) &&
+        String(step.with?.path ?? "").includes("electron-builder"),
+    );
+    assert.ok(ebCache, `${label}: missing electron-builder cache step`);
+    assert.match(
+      String(ebCache.with?.key ?? ""),
+      /^electron-builder-toolset-\$\{\{\s*runner\.os\s*\}\}-\$\{\{\s*runner\.arch\s*\}\}-\$\{\{\s*steps\.electron-builder-toolset\.outputs\.key\s*\}\}$/u,
+      `${label}: electron-builder cache must key on electron-builder toolset versions`,
+    );
+  }
+
+  // Playwright Chromium cache and ldd-guarded deps in release.yml unit as well as ci.yml unit.
   const releasePlaywright = releaseJobs.unit.steps.find((step) => step.id === "playwright-cache");
   assert.equal(releasePlaywright?.uses, CACHE_ACTION);
   assert.ok(String(releasePlaywright?.with?.path ?? "").includes("~/Library/Caches/ms-playwright"));
+  const releasePlaywrightDeps = releaseJobs.unit.steps.find(
+    (step) => step.name === "Install Playwright Chromium system dependencies",
+  );
+  assert.match(
+    String(releasePlaywrightDeps?.run ?? ""),
+    /ldd "\$chrome_bin" \| grep -q '=> not found'/u,
+  );
 
   // Cargo caches across all 9 Rust job instances, isolating fedora:44 keys from ubuntu-24.04.
   assert.ok(hasCachePath(ciJobs.unit, "build/computer-use-broker-test"));
@@ -4308,12 +4407,12 @@ test("workflows pin actions to 40-char SHAs, resolve dependencies, and configure
   assert.ok(hasCachePath(releaseJobs["linux-release"], "native/linux-managed-payload/target"));
   const fedoraCargo = ciJobs["linux-rpm"].steps.find(
     (step) =>
-      step.uses === CACHE_ACTION &&
+      CACHE_READ_ACTIONS.has(step.uses) &&
       String(step.with?.path ?? "").includes("native/linux-managed-payload/target"),
   );
   const ubuntuCargo = ciJobs.linux.steps.find(
     (step) =>
-      step.uses === CACHE_ACTION &&
+      CACHE_READ_ACTIONS.has(step.uses) &&
       String(step.with?.path ?? "").includes("native/linux-managed-payload/target"),
   );
   assert.match(fedoraCargo.with.key, /fedora-44/u);
@@ -4503,7 +4602,7 @@ test("Electron cache coverage policy rejects missing, misordered, wrong-OS, mism
   const missingCache = cloneCi();
   missingCache.get("ci.yml").jobs["linux-build"].steps = missingCache
     .get("ci.yml")
-    .jobs["linux-build"].steps.filter((step) => step.uses !== CACHE_ACTION);
+    .jobs["linux-build"].steps.filter((step) => !CACHE_READ_ACTIONS.has(step.uses));
   assert.throws(
     () => assertElectronCacheCoverage(missingCache),
     /ci\.yml:linux-build.*preceded by an Electron cache restore/u,
@@ -4511,7 +4610,7 @@ test("Electron cache coverage policy rejects missing, misordered, wrong-OS, mism
 
   const cacheAfterInstall = cloneCi();
   const buildSteps = cacheAfterInstall.get("ci.yml").jobs.build.steps;
-  const cacheIdx = buildSteps.findIndex((step) => step.uses === CACHE_ACTION);
+  const cacheIdx = buildSteps.findIndex((step) => CACHE_READ_ACTIONS.has(step.uses));
   const [cacheStep] = buildSteps.splice(cacheIdx, 1);
   buildSteps.push(cacheStep);
   assert.throws(
@@ -4523,7 +4622,8 @@ test("Electron cache coverage policy rejects missing, misordered, wrong-OS, mism
   const unitCache = missingMacPathOnMultiOs
     .get("ci.yml")
     .jobs.unit.steps.find(
-      (step) => step.uses === CACHE_ACTION && String(step.with?.path ?? "").includes("electron"),
+      (step) =>
+        CACHE_READ_ACTIONS.has(step.uses) && String(step.with?.path ?? "").includes("electron"),
     );
   unitCache.with.path = "~/.cache/electron";
   assert.throws(
@@ -4535,7 +4635,8 @@ test("Electron cache coverage policy rejects missing, misordered, wrong-OS, mism
   const iosCache = mismatchedGuard
     .get("ci.yml")
     .jobs.ios.steps.find(
-      (step) => step.uses === CACHE_ACTION && String(step.with?.path ?? "").includes("electron"),
+      (step) =>
+        CACHE_READ_ACTIONS.has(step.uses) && String(step.with?.path ?? "").includes("electron"),
     );
   iosCache.if = undefined;
   assert.throws(
@@ -4547,7 +4648,8 @@ test("Electron cache coverage policy rejects missing, misordered, wrong-OS, mism
   const rpmCache = unisolatedContainerKey
     .get("ci.yml")
     .jobs["linux-rpm"].steps.find(
-      (step) => step.uses === CACHE_ACTION && String(step.with?.path ?? "").includes("electron"),
+      (step) =>
+        CACHE_READ_ACTIONS.has(step.uses) && String(step.with?.path ?? "").includes("electron"),
     );
   rpmCache.with.key =
     "electron-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('package-lock.json') }}";
@@ -5125,8 +5227,12 @@ test("all five Linux packaging jobs verify aiden-agent and all 8 native ELF help
 
 test("iOS failure summary steps fail closed without || true while skipping absent bundles", async () => {
   const { jobs } = parse(await readFile(workflowUrl, "utf8"));
-  for (const jobName of ["ios", "ios-27"]) {
-    const step = jobs[jobName].steps.find(
+  const previewJobs = parse(await readFile(iosXcode27WorkflowUrl, "utf8")).jobs;
+  for (const [jobName, targetJob] of [
+    ["ios", jobs.ios],
+    ["ios-27", previewJobs["ios-27"]],
+  ]) {
+    const step = targetJob.steps.find(
       (entry) => entry.name === "Print failed iOS simulator test messages",
     );
     assert.ok(step, `${jobName}: missing simulator failure message step`);
