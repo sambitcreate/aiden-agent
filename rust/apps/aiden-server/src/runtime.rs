@@ -383,10 +383,13 @@ impl ToolCatalog for WorkspaceTools {
         &self,
         _chat_id: &str,
         turn: &aiden_chat_orchestration::TurnToolContext<'_>,
-    ) -> aiden_chat_orchestration::mcp::McpTurnTools {
+    ) -> Result<aiden_chat_orchestration::mcp::McpTurnTools, String> {
         // `createMcpExtension`: every enabled server in `aiden-mcp.json` (serve has no
         // per-workspace connector switches).
-        self.mcp.as_ref().map(|mcp| mcp.turn_tools_admitting(None, None, false, false, turn.stop)).unwrap_or_default()
+        let tools = |mcp: &Arc<aiden_chat_orchestration::mcp::McpManager>| {
+            mcp.turn_tools_admitting(None, None, false, false, turn.stop)
+        };
+        Ok(self.mcp.as_ref().map(tools).unwrap_or_default())
     }
 }
 

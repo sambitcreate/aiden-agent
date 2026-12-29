@@ -1,6 +1,11 @@
 //! The person's MCP connectors in `aiden run` when they do not work.
 
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+use aiden_server::serve_parity::credentials::InsightCredentials;
+
 use super::super::connector_changes::{Watched, changed_lists, echo_after};
+use super::super::connector_sign_ins::sign_in;
 use super::super::http_mcp::{HttpMcp, Mcp};
 use super::super::turn_content::unreconciled_servers;
 use super::*;
@@ -121,6 +126,45 @@ async fn a_run_goes_on_without_a_connector_that_never_answers() {
     let ended = tokio::time::timeout(limit, finish(child)).await.expect("the run ends");
     assert_eq!((ended.code, ended.stdout.as_str()), (Some(0), "ok\n"), "{}", ended.stderr);
     assert_eq!(ended.stderr, "aiden: MCP web unavailable (timed out). Check its configuration or sign in.\n");
+}
+
+/// rust-only: a run that gave up on a connector whose sign-in is renewed waits, before its process ends,
+/// for the tokens on their way: the authorization server took the old refresh token already. Main's
+/// process ends without them
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_run_that_ends_while_a_sign_in_is_renewed_keeps_the_new_one() {
+    let mcp = Watched::start();
+    let asked = Arc::new(AtomicUsize::new(0));
+    let ask = Arc::clone(&asked);
+    let (answer, answered) = std::sync::mpsc::channel::<()>();
+    let answered = std::sync::Mutex::new(answered);
+    mcp.authority().waits_before_it_renews(move || {
+        ask.fetch_add(1, Ordering::SeqCst);
+        answered.lock().unwrap().recv().ok();
+    });
+    let renewed = json!({ "access_token": "renewed", "refresh_token": "two-refresh", "token_type": "Bearer" });
+    mcp.authority().renews_with(200, renewed);
+    mcp.accept(&["renewed"]);
+    // The first run ends after the connector's 10 s, the second by a stop.
+    for (run, stopped) in [false, true].into_iter().enumerate() {
+        let sandbox = Sandbox::new(vec![reply("ok")]);
+        let id = sign_in(&sandbox.agent_dir, &mcp, "one", "refused", None).await;
+        let mut child = sandbox.start(&MODEL).await;
+        until(|| asked.load(Ordering::SeqCst) > run, "the refresh").await;
+        if stopped {
+            send(&child, Signal::TERM);
+        } else {
+            until(|| sandbox.provider.request_count() > 0, "the run to go on without the connector").await;
+        }
+        let waits = tokio::time::timeout(Duration::from_secs(1), child.wait()).await;
+        assert!(waits.is_err(), "stopped: {stopped}: the run ended without the new sign-in");
+        answer.send(()).unwrap();
+        let ended = tokio::time::timeout(CLOSES, finish(child)).await.expect("the run ends");
+        assert_eq!(ended.code, Some(if stopped { 143 } else { 0 }), "{}", ended.stderr);
+        let saved = InsightCredentials::new(&sandbox.agent_dir).read(&id).await.unwrap().unwrap();
+        assert!(saved.contains("two-refresh"), "stopped: {stopped}: {saved}");
+    }
+    assert_eq!(mcp.authority().refreshes(), ["one-refresh", "one-refresh"]);
 }
 
 /// rust-only: a stop does not wait for a local connector that never answers, and none is left running

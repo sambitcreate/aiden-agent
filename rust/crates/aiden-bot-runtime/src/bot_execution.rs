@@ -45,7 +45,7 @@ use crate::bot_resume_operations::{BotResumeOperationOptions, bot_cost_receipt_s
 use crate::bot_session_service::{
     BotExecutionAdmission, BotResumeResult, BotSendInput, BotSendResult, BotSessionErrorReason, BotSessionExecution,
     BotSessionFailure, BotSessionService, BotSessionServiceHooks, BotSessionServiceOptions, BotSessionState,
-    WeakBotSessionService, create_bot_session_service_with_hooks,
+    SEND_STOPPED, WeakBotSessionService, create_bot_session_service_with_hooks,
 };
 use crate::durable_harness::{
     ASSISTANT_ENTRY_KIND, DurableConversation, DurableExtension, DurableModelProvider, DurableModelRef,
@@ -671,6 +671,17 @@ impl BotExecutionRuntimeV2 {
 /// Backed in production by the protected Bot routine model/authority store
 /// (`aiden_bots::routine_models::BotRoutineModelService`) and the per-Bot provider runtime.
 pub trait BotExecutionPort: Send + Sync {
+    /// Get ready what [`Self::claim`] checks, before an input is accepted. It may wait for a connector
+    /// that the Bot was given; `stop` ends that wait.
+    fn prepare_claim(
+        &self,
+        _bot_id: String,
+        _connector_server_id: Option<String>,
+        _stop: BotSignal,
+    ) -> BoxFuture<Result<(), BotExecutionError>> {
+        Box::pin(async { Ok(()) })
+    }
+
     /// Admit (or look up) the immutable model/thinking claim for an input.
     fn claim(
         &self,
@@ -1341,6 +1352,15 @@ struct ReleasingPort {
 }
 
 impl BotExecutionPort for ReleasingPort {
+    fn prepare_claim(
+        &self,
+        bot_id: String,
+        connector_server_id: Option<String>,
+        stop: BotSignal,
+    ) -> BoxFuture<Result<(), BotExecutionError>> {
+        self.port.prepare_claim(bot_id, connector_server_id, stop)
+    }
+
     fn claim(
         &self,
         bot_id: String,
@@ -1555,7 +1575,7 @@ pub type BotExecutionBlockedCallback = Arc<
 pub type BotExecutionProviderErrorCallback =
     Arc<dyn Fn(String, BotExecutionClaim, AssistantMessage) -> BoxFuture<Result<(), String>> + Send + Sync>;
 /// Per-turn tool build under the active execution claim scope (`prepareRegistry`).
-pub type BotPerTurnTools = Arc<dyn Fn() -> BoxFuture<Result<Vec<DurableTool>, String>> + Send + Sync>;
+pub type BotPerTurnTools = Arc<dyn Fn() -> BoxFuture<Result<Vec<DurableTool>, BotExecutionError>> + Send + Sync>;
 /// Callback invoked when a background compaction task starts.
 pub type BotExecutionBackgroundCompactionEnter = Arc<dyn Fn() -> BoxFuture<()> + Send + Sync>;
 /// `beforeCompact` port (`BotExtensionRuntimeConfig::before_compact`).
@@ -1633,6 +1653,17 @@ impl OpError {
 
     fn fatal(message: impl Into<String>) -> Self {
         Self::Fatal(message.into())
+    }
+}
+
+impl From<BotExecutionError> for OpError {
+    /// A run waits until what stopped it is put right, but a missing connector fails the turn with its
+    /// name, so the person can try again (`strict` in main/services/mcp-tool-discovery-core.ts).
+    fn from(error: BotExecutionError) -> Self {
+        match error.kind {
+            BotExecutionErrorKind::ConnectorUnavailable => Self::Fatal(error.message),
+            _ => Self::Blocked(error),
+        }
     }
 }
 
@@ -1974,11 +2005,9 @@ impl ExecutionInner {
                         .get_claim(bot_id.to_owned(), claim.id.clone(), claim.request_id.clone())
                         .await
                         .map_err(OpError::Blocked)?;
-                    resolve_claim_runtime(&self.port, bot_id, claim.clone(), signal.clone())
-                        .await
-                        .map_err(OpError::Blocked)?
+                    resolve_claim_runtime(&self.port, bot_id, claim.clone(), signal.clone()).await?
                 } else {
-                    return Err(OpError::Blocked(error));
+                    return Err(error.into());
                 }
             }
         };
@@ -3290,7 +3319,7 @@ impl ExecutionInner {
         run: &Arc<ActiveRun>,
         conversation: &DurableConversation,
         fallback_names: Vec<String>,
-    ) -> Result<Vec<String>, String> {
+    ) -> Result<Vec<String>, BotExecutionError> {
         let Some(provider) = self.per_turn_tools.clone() else {
             return Ok(fallback_names);
         };
@@ -3500,6 +3529,11 @@ impl BotExecutionRuntimeHandle {
     /// The active claim id.
     pub fn claim(&self) -> &BotExecutionClaim {
         &self.claim
+    }
+
+    /// The turn's signal: a Stop aborts it.
+    pub fn signal(&self) -> &BotSignal {
+        &self.task_signal
     }
 
     /// The selected provider/model pair.
@@ -3750,12 +3784,32 @@ struct SessionExecution {
     inner: Arc<ExecutionInner>,
 }
 
+/// Why an input was refused before it was accepted.
+fn refusal(stop: &BotSignal, error: BotExecutionError) -> BotSessionFailure {
+    if stop.aborted() || error.kind == BotExecutionErrorKind::Aborted {
+        BotSessionFailure::with(BotSessionErrorReason::Unavailable, SEND_STOPPED)
+    } else {
+        BotSessionFailure::with(BotSessionErrorReason::ModelError, error.message)
+    }
+}
+
 impl BotSessionExecution for SessionExecution {
+    fn prepare(
+        &self,
+        bot_id: &str,
+        connector_server_id: Option<String>,
+        stop: BotSignal,
+    ) -> BoxFuture<Result<(), BotSessionFailure>> {
+        let prepared = self.inner.port.prepare_claim(bot_id.to_owned(), connector_server_id, stop.clone());
+        Box::pin(async move { prepared.await.map_err(|error| refusal(&stop, error)) })
+    }
+
     fn admit(
         &self,
         bot_id: &str,
         input: &BotSendInput,
         _conversation: &DurableConversation,
+        stop: BotSignal,
     ) -> BoxFuture<Result<BotExecutionAdmission, BotSessionFailure>> {
         let inner = Arc::clone(&self.inner);
         let bot_id = bot_id.to_owned();
@@ -3775,6 +3829,9 @@ impl BotSessionExecution for SessionExecution {
                 expected_choice_hash: None,
             };
             let model_error = |message: String| BotSessionFailure::with(BotSessionErrorReason::ModelError, message);
+            let connector = claim_input.connector_server_id.clone();
+            let refused = |error| refusal(&stop, error);
+            inner.port.prepare_claim(bot_id.clone(), connector, stop.clone()).await.map_err(refused)?;
             let claim = inner.port.claim(bot_id.clone(), claim_input).await.map_err(|error| {
                 model_error(if error.message.is_empty() {
                     "This Bot's AI model is not available right now.".to_owned()
@@ -3783,31 +3840,31 @@ impl BotSessionExecution for SessionExecution {
                 })
             })?;
             let mut selected_claim = claim;
-            let runtime =
-                match resolve_claim_runtime(&inner.port, &bot_id, selected_claim.clone(), BotSignal::new()).await {
-                    Ok(runtime) => runtime,
-                    Err(error) => {
-                        if let BotExecutionErrorKind::ModelUnavailable(reason) = error.kind
-                            && bot_execution_can_select_fallback(&selected_claim, "prepare", Some(reason))
-                        {
-                            inner
-                                .port
-                                .select_fallback(bot_id.clone(), selected_claim.id.clone(), reason)
-                                .await
-                                .map_err(|error| model_error(error.message))?;
-                            selected_claim = inner
-                                .port
-                                .get_claim(bot_id.clone(), selected_claim.id.clone(), selected_claim.request_id.clone())
-                                .await
-                                .map_err(|error| model_error(error.message))?;
-                            resolve_claim_runtime(&inner.port, &bot_id, selected_claim.clone(), BotSignal::new())
-                                .await
-                                .map_err(|error| model_error(error.message))?
-                        } else {
-                            return Err(model_error(error.message));
-                        }
+            let runtime = match resolve_claim_runtime(&inner.port, &bot_id, selected_claim.clone(), stop.clone()).await
+            {
+                Ok(runtime) => runtime,
+                Err(error) => {
+                    if let BotExecutionErrorKind::ModelUnavailable(reason) = error.kind
+                        && bot_execution_can_select_fallback(&selected_claim, "prepare", Some(reason))
+                    {
+                        inner
+                            .port
+                            .select_fallback(bot_id.clone(), selected_claim.id.clone(), reason)
+                            .await
+                            .map_err(|error| model_error(error.message))?;
+                        selected_claim = inner
+                            .port
+                            .get_claim(bot_id.clone(), selected_claim.id.clone(), selected_claim.request_id.clone())
+                            .await
+                            .map_err(|error| model_error(error.message))?;
+                        resolve_claim_runtime(&inner.port, &bot_id, selected_claim.clone(), stop.clone())
+                            .await
+                            .map_err(refused)?
+                    } else {
+                        return Err(refused(error));
                     }
-                };
+                }
+            };
             let model = DurableModelRef { provider: runtime.provider.clone(), model_id: runtime.model_id.clone() };
             runtime.release();
             Ok(BotExecutionAdmission { claim_id: selected_claim.id, model })
@@ -3848,6 +3905,25 @@ impl BotSessionExecution for SessionExecution {
         let bot_id = bot_id.to_owned();
         let request_id = request_id.unwrap_or("").to_owned();
         Box::pin(async move { inner.port.release_unsubmitted_claim(bot_id, request_id).await })
+    }
+
+    fn prepare_to_resume(
+        &self,
+        bot_id: &str,
+        conversation: &DurableConversation,
+        interrupted_submission_id: &str,
+        stop: BotSignal,
+    ) -> BoxFuture<Result<(), BotSessionFailure>> {
+        let inner = Arc::clone(&self.inner);
+        let (bot_id, conversation) = (bot_id.to_owned(), conversation.clone());
+        let submission_id = interrupted_submission_id.to_owned();
+        Box::pin(async move {
+            // `resume_prepare` says what is wrong with a turn that has no claim.
+            let claim = inner.execution_source_claim(&bot_id, &conversation, &submission_id).await;
+            let Ok(claim) = claim else { return Ok(()) };
+            let prepared = inner.port.prepare_claim(bot_id, claim.connector_server_id, stop.clone()).await;
+            prepared.map_err(|error| refusal(&stop, error))
+        })
     }
 
     fn prepare_resume(
@@ -3998,10 +4074,7 @@ impl ExecutionInner {
         };
         let tool_names = match self.refresh_tools_for_run(&run, &conversation, request.tool_names.clone()).await {
             Ok(names) => names,
-            Err(message) => {
-                let error = OpError::Blocked(BotExecutionError::new(BotExecutionErrorKind::Unavailable, message));
-                return self.finish_op_error(&run, &conversation, error).await;
-            }
+            Err(error) => return self.finish_op_error(&run, &conversation, error.into()).await,
         };
         self.wrap_registry_tools(bot_id);
         let messages = match self.maybe_compact(&run, &conversation, tool_names.clone()).await {
