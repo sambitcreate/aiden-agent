@@ -3,11 +3,26 @@ package sbtbiswas.AidenOnTheGo.notifications
 import java.net.URI
 import java.net.URLDecoder
 
-sealed class AidenNavigationDestination {
+/**
+ * Destinations reachable from external links, launcher shortcuts, widgets, and notifications.
+ *
+ * Kept as an open hierarchy so the app can add destinations without breaking dispatchers that
+ * have not learned them yet; dispatchers fail closed on anything they do not recognize.
+ */
+abstract class AidenNavigationDestination {
     object NewChat : AidenNavigationDestination()
     data class Chat(val chatId: String) : AidenNavigationDestination()
     /** A Bot's conversation, addressed by the Bot's stable ID; the app resolves its chat. */
     data class BotChat(val botId: String) : AidenNavigationDestination()
+    data object Inbox : AidenNavigationDestination()
+    data object Bots : AidenNavigationDestination()
+    data object Workspaces : AidenNavigationDestination()
+    data object CatchUp : AidenNavigationDestination()
+    /** A Live Voice call, optionally attached to an existing chat or Bot. */
+    data class LiveVoice(val chatId: String? = null, val botId: String? = null) : AidenNavigationDestination()
+    data object ScheduledTasks : AidenNavigationDestination()
+    data object Search : AidenNavigationDestination()
+    data object Machines : AidenNavigationDestination()
 }
 
 data class AidenNavigationRequest(
@@ -43,6 +58,39 @@ object AidenDeepLink {
         return if (instanceId == null) base else "$base?instance=$instanceId"
     }
 
+    fun inboxUrl(): String = "$SCHEME://inbox"
+
+    fun botsUrl(): String = "$SCHEME://bots"
+
+    fun workspacesUrl(): String = "$SCHEME://workspaces"
+
+    fun catchUpUrl(): String = "$SCHEME://catch-up"
+
+    fun searchUrl(): String = "$SCHEME://search"
+
+    fun machinesUrl(): String = "$SCHEME://machines"
+
+    /** `aiden-otg://live-voice[?instance=…&chat=…&bot=…]`; null when any supplied ID is unsafe. */
+    fun liveVoiceUrl(
+        instanceId: String? = null,
+        chatId: String? = null,
+        botId: String? = null
+    ): String? {
+        if (listOfNotNull(instanceId, chatId, botId).any { !isSafeId(it) }) return null
+        val params = buildList {
+            instanceId?.let { add("instance=$it") }
+            chatId?.let { add("chat=$it") }
+            botId?.let { add("bot=$it") }
+        }
+        return if (params.isEmpty()) "$SCHEME://live-voice" else "$SCHEME://live-voice?${params.joinToString("&")}"
+    }
+
+    /** `aiden-otg://scheduled-tasks[?instance=…]`; null when the instance ID is unsafe. */
+    fun scheduledTasksUrl(instanceId: String? = null): String? {
+        if (instanceId != null && !isSafeId(instanceId)) return null
+        return if (instanceId == null) "$SCHEME://scheduled-tasks" else "$SCHEME://scheduled-tasks?instance=$instanceId"
+    }
+
     fun parse(uriString: String): AidenNavigationRequest? {
         return try {
             val uri = URI(uriString)
@@ -50,32 +98,89 @@ object AidenDeepLink {
             val host = uri.host?.lowercase() ?: return null
             if (host == "bot") return parseBotChat(uri)
 
-            if (uri.rawUserInfo != null || uri.port != -1 || uri.rawFragment != null || !uri.rawPath.isNullOrEmpty()) return null
-            val items = uri.rawQuery?.takeIf { it.isNotEmpty() }?.split("&") ?: emptyList()
-            val queryMap = mutableMapOf<String, String>()
-            for (item in items) {
-                val parts = item.split("=", limit = 2)
-                if (parts.size != 2) return null
-                val name = URLDecoder.decode(parts[0], "UTF-8")
-                val value = URLDecoder.decode(parts[1], "UTF-8")
-                if (name !in setOf("instance", "workspace", "chat") || !isSafeId(value) || queryMap.put(name, value) != null) return null
-            }
-            val instanceId = queryMap["instance"]
-            val workspaceId = queryMap["workspace"]
-            val chatId = queryMap["chat"]
+            if (uri.rawUserInfo != null || uri.port != -1 || uri.rawFragment != null) return null
+            // Widgets and shortcuts use `aiden-otg://chat/{chatId}?instance=…`; links built by the
+            // app and iOS use `aiden-otg://chat?instance=…&chat=…`. Both open the same chat.
+            if (host == "chat" && !uri.rawPath.isNullOrEmpty()) return parsePathChat(uri)
+            if (!uri.rawPath.isNullOrEmpty()) return null
             when (host) {
                 // Legacy voice links still open the new-chat confirmation, without recording authority.
-                "new-chat", "new-chat-voice" -> if (chatId == null) {
-                    AidenNavigationRequest(AidenNavigationDestination.NewChat, instanceId, workspaceId, false)
-                } else null
-                "chat" -> if (chatId != null && instanceId != null && workspaceId == null) {
+                "new-chat", "new-chat-voice" -> {
+                    val query = parseQuery(uri, NEW_CHAT_KEYS) ?: return null
+                    if (query["chat"] != null) return null
+                    AidenNavigationRequest(
+                        destination = AidenNavigationDestination.NewChat,
+                        instanceId = query["instance"],
+                        workspaceId = query["workspace"],
+                        startsVoice = false
+                    )
+                }
+                "chat" -> {
+                    val query = parseQuery(uri, CHAT_KEYS) ?: return null
+                    val instanceId = query["instance"] ?: return null
+                    val chatId = query["chat"] ?: return null
+                    if (query["workspace"] != null) return null
                     AidenNavigationRequest(AidenNavigationDestination.Chat(chatId), instanceId, null, false)
-                } else null
+                }
+                "inbox" -> simpleRequest(uri, AidenNavigationDestination.Inbox)
+                "bots" -> simpleRequest(uri, AidenNavigationDestination.Bots)
+                "workspaces" -> simpleRequest(uri, AidenNavigationDestination.Workspaces)
+                "catch-up" -> simpleRequest(uri, AidenNavigationDestination.CatchUp)
+                "search" -> simpleRequest(uri, AidenNavigationDestination.Search)
+                "machines" -> simpleRequest(uri, AidenNavigationDestination.Machines)
+                "live-voice" -> {
+                    val query = parseQuery(uri, LIVE_VOICE_KEYS) ?: return null
+                    AidenNavigationRequest(
+                        destination = AidenNavigationDestination.LiveVoice(
+                            chatId = query["chat"],
+                            botId = query["bot"]
+                        ),
+                        instanceId = query["instance"],
+                        workspaceId = null,
+                        startsVoice = false
+                    )
+                }
+                "scheduled-tasks" -> {
+                    val query = parseQuery(uri, SCHEDULED_TASKS_KEYS) ?: return null
+                    AidenNavigationRequest(
+                        destination = AidenNavigationDestination.ScheduledTasks,
+                        instanceId = query["instance"],
+                        workspaceId = null,
+                        startsVoice = false
+                    )
+                }
                 else -> null
             }
         } catch (_: Exception) {
             null
         }
+    }
+
+    private fun parsePathChat(uri: URI): AidenNavigationRequest? {
+        val segments = (uri.rawPath ?: return null).split("/")
+        if (segments.size != 2 || segments[0].isNotEmpty() || !isSafeId(segments[1])) return null
+        val query = parseQuery(uri, PATH_CHAT_KEYS) ?: return null
+        val instanceId = query["instance"] ?: return null
+        return AidenNavigationRequest(AidenNavigationDestination.Chat(segments[1]), instanceId, null, false)
+    }
+
+    private fun simpleRequest(uri: URI, destination: AidenNavigationDestination): AidenNavigationRequest? {
+        val query = parseQuery(uri, SIMPLE_KEYS) ?: return null
+        if (query.isNotEmpty()) return null
+        return AidenNavigationRequest(destination, null, null, false)
+    }
+
+    private fun parseQuery(uri: URI, allowedKeys: Set<String>): Map<String, String>? {
+        val items = uri.rawQuery?.takeIf { it.isNotEmpty() }?.split("&") ?: return emptyMap()
+        val queryMap = mutableMapOf<String, String>()
+        for (item in items) {
+            val parts = item.split("=", limit = 2)
+            if (parts.size != 2) return null
+            val name = URLDecoder.decode(parts[0], "UTF-8")
+            val value = URLDecoder.decode(parts[1], "UTF-8")
+            if (name !in allowedKeys || !isSafeId(value) || queryMap.put(name, value) != null) return null
+        }
+        return queryMap
     }
 
     private fun parseBotChat(uri: URI): AidenNavigationRequest? {
@@ -100,5 +205,12 @@ object AidenDeepLink {
 
     private val safeIdPattern = Regex("^[A-Za-z0-9._:-]{1,160}$")
 
-    private fun isSafeId(value: String): Boolean = safeIdPattern.matches(value)
+    internal fun isSafeId(value: String): Boolean = safeIdPattern.matches(value)
+
+    private val NEW_CHAT_KEYS = setOf("instance", "workspace", "chat")
+    private val CHAT_KEYS = setOf("instance", "workspace", "chat")
+    private val PATH_CHAT_KEYS = setOf("instance")
+    private val LIVE_VOICE_KEYS = setOf("instance", "chat", "bot")
+    private val SCHEDULED_TASKS_KEYS = setOf("instance")
+    private val SIMPLE_KEYS = emptySet<String>()
 }
