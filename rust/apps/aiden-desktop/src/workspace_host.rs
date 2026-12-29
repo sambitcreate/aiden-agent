@@ -105,6 +105,32 @@ impl DesktopWorkspaceHost {
         Arc::new(Self { stores, chats, ids, clock, home, user_data, operations, mutations, runtime })
     }
 
+    pub(crate) fn stores(&self) -> &PortableConfigStores {
+        &self.stores
+    }
+
+    pub(crate) fn user_data(&self) -> &Path {
+        &self.user_data
+    }
+
+    pub(crate) fn operations(&self) -> &Arc<WorkspaceOperationRegistry> {
+        &self.operations
+    }
+
+    pub(crate) fn mutations(&self) -> &Arc<WorkspaceMutationGate> {
+        &self.mutations
+    }
+
+    /// The app's async runtime, once it has started.
+    pub(crate) fn runtime_handle(&self) -> Option<tokio::runtime::Handle> {
+        self.runtime.as_ref().and_then(|runtime| runtime.links.handle())
+    }
+
+    /// The way to the window from another thread, in the app.
+    pub(crate) fn window(&self) -> Option<crate::app_proposals::Window> {
+        self.runtime.as_ref().map(|runtime| crate::app_proposals::Window::new(runtime.ui.clone()))
+    }
+
     fn chat_ids(&self, workspace_id: Option<&str>) -> Result<Vec<Object>, String> {
         match self.chats.list(workspace_id) {
             Ok(list) => Ok(list),
@@ -132,7 +158,7 @@ impl DesktopWorkspaceHost {
 }
 
 /// Runs `future` to its end from any thread, off the caller's own runtime.
-fn run_to_end<F>(handle: Option<tokio::runtime::Handle>, future: F) -> Result<F::Output, String>
+pub(crate) fn run_to_end<F>(handle: Option<tokio::runtime::Handle>, future: F) -> Result<F::Output, String>
 where
     F: Future + Send,
     F::Output: Send,

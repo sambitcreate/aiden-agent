@@ -294,7 +294,8 @@ fn a_phone_question_answered_on_the_phone_first_keeps_the_phones_answer() {
             answers: vec![AskUserQuestionAnswer::Option { question_index: 0, answer: "JSON".to_owned() }],
         };
         // The host scope is the chat the window shows (`respondQuestionFromHost(chatId, …)`).
-        settled = s.services.extensions.respond_remote_question_from_host(&chat_id, &window_answer);
+        let answer = aiden_desktop::turns::extensions::response_value(&window_answer);
+        settled = s.services.remote.respond_question_from_host(&chat_id, &window_answer.prompt_id, &answer);
     });
     assert!(!settled, "the question was already answered on the phone");
 

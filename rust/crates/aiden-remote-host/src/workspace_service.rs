@@ -218,6 +218,20 @@ pub struct ChatAssignment {
     held: Option<Arc<Mutex<HashSet<String>>>>,
 }
 
+impl From<String> for ChatAssignment {
+    /// A workspace any number of chats may use, so nothing is held.
+    fn from(workspace_id: String) -> Self {
+        Self { workspace_id, held: None }
+    }
+}
+
+impl ChatAssignment {
+    /// Never gives the folder to another chat: this one's saving may have gone through.
+    pub fn keep(mut self) {
+        self.held = None;
+    }
+}
+
 impl std::fmt::Debug for ChatAssignment {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("ChatAssignment").field("workspace_id", &self.workspace_id).finish_non_exhaustive()
@@ -542,7 +556,7 @@ impl WorkspaceService {
         let workspace = self.host.get_workspace(workspace_id)?;
         let no_workspace = self.host.no_workspace();
         let Some(no_workspace) = no_workspace.filter(|_| workspace.as_ref().is_none_or(is_no_workspace)) else {
-            return Ok(ChatAssignment { workspace_id: workspace_id.to_owned(), held: None });
+            return Ok(ChatAssignment::from(workspace_id.to_owned()));
         };
         let available = workspace.is_some()
             && !lock(&self.assigned).contains(workspace_id)

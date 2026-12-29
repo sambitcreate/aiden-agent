@@ -91,6 +91,13 @@ mod seamless_sync {
     mod router;
 }
 
+/// What a phone does with a running chat's helpers, questions and background jobs.
+mod phone_control {
+    mod agent_routes;
+    pub mod background_jobs;
+    mod grants;
+}
+
 /// What a restart of the host keeps.
 mod restart {
     mod requests;

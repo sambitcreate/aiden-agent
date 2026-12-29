@@ -10,6 +10,8 @@
 //! real network or Keychain.
 
 mod queue;
+mod sidebar_writes;
+pub(crate) mod slow_host;
 
 use aiden_core::Clock as _;
 use aiden_core::SystemClock;
@@ -164,7 +166,9 @@ fn a_remote_chat_is_renamed_forked_edited_in_a_fork_and_deleted_on_its_host_from
             .flatten()
             .is_some_and(|c| c.get("title").and_then(aiden_json::Value::as_str) == Some("Release plan"))
     });
-    wait_both(&mut mac_a, &mut mac_b, "the header shows the new name", |a, _| a.has_text("Release plan"));
+    wait_both(&mut mac_a, &mut mac_b, "the header shows the new name", |a, _| {
+        a.has_text("Release plan") && !buttons_named(a, "Fork from here").is_empty()
+    });
 
     // Fork from here on the first reply: the fork opens on Mac B with its lineage.
     let fork = buttons_named(&mac_a, "Fork from here").remove(0);
@@ -216,7 +220,9 @@ fn a_remote_chat_is_renamed_forked_edited_in_a_fork_and_deleted_on_its_host_from
     wait_both(&mut mac_a, &mut mac_b, "Mac B removed the chat", |_, b| {
         b.state().services.chats.get(&edit_id).ok().flatten().is_none()
     });
-    assert!(!mac_a.state().route().path().contains(&edit_id), "the pane left the deleted chat");
+    wait_both(&mut mac_a, &mut mac_b, "the pane left the deleted chat", |a, _| {
+        !a.state().route().path().contains(&edit_id)
+    });
     let words = mac_a.paths().user_data.join(aiden_desktop::composer::drafts::DRAFTS_FILE);
     wait_both(&mut mac_a, &mut mac_b, "the prompt waiting in the fork's box is forgotten", |_, _| {
         !std::fs::read_to_string(&words).unwrap_or_default().contains(&edit_id)

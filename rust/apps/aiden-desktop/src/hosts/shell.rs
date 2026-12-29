@@ -32,6 +32,13 @@ pub(crate) fn app_icon_pixels() -> Option<rune::Pixels> {
     })
 }
 
+/// `toast.error` of the sidebar's dialogs: what [`aiden_shell::host::ShellUi::notice`] holds.
+pub(crate) fn show_notice(s: &mut App) -> bool {
+    let Some(notice) = s.shell.notice.take() else { return false };
+    s.toast_error_now(&notice, None);
+    true
+}
+
 /// Opens a new chat on a paired computer, in its project `workspace_id` when one is given.
 pub(crate) fn go_to_new_remote_chat(s: &mut App, host_id: &str, workspace_id: Option<&str>) {
     if s.held_by_open_work() {
@@ -257,8 +264,16 @@ impl SidebarHost for App {
     fn mark_remote_chat_read(&mut self, host_id: &str, chat_id: &str, _tx: &mut Tx) {
         crate::peer_sidebar::mark_chat_read(self, host_id, chat_id);
     }
-    fn rename_remote_chat(&mut self, host_id: &str, chat_id: &str, title: &str) -> Result<(), String> {
-        crate::peer_sidebar::rename_chat(self, host_id, chat_id, title)
+    fn rename_remote_chat(
+        &mut self,
+        row: &str,
+        chat: &aiden_shell::host::SidebarRemoteChatRef,
+        title: &str,
+    ) -> Result<(), String> {
+        let row = row.to_owned();
+        crate::peer_sidebar::rename_chat(self, chat, title, move |s, tx, result| {
+            aiden_shell::dialogs::settle_remote_rename(s, &row, result, tx);
+        })
     }
     fn triage_remote_chat(
         &mut self,

@@ -557,6 +557,14 @@ impl DesktopSubagentCore {
         .unwrap_or_default()
     }
 
+    /// `subagentRunStore.listByChat` on the app's runtime (a paired phone's roster). None where
+    /// this profile keeps no run history.
+    pub async fn runs_by_chat(&self, chat_id: &str) -> Result<Vec<SubagentRunSnapshot>, String> {
+        let Some(store) = self.run_store.as_ref() else { return Ok(Vec::new()) };
+        ensure_store_initialized(store, &self.init).await?;
+        store.list_by_chat(chat_id).await.map_err(|error| error.to_string())
+    }
+
     /// `subagentRunStore.listByChat` for callers that fail closed (the empty-chat migration): an
     /// unavailable or unreadable run history is an error, never "no runs".
     pub fn try_runs_for_chat(&self, chat_id: &str) -> Result<Vec<SubagentRunSnapshot>, String> {
