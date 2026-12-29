@@ -24,6 +24,7 @@ mod plans;
 mod self_readout;
 mod settings_links;
 mod spent_once;
+mod tries_again;
 mod unknown_cost;
 
 pub(crate) use outside_content::saved_inputs;

@@ -13,7 +13,7 @@ pub enum RequestFailure {
     Http { status: u16, body: String },
     /// No response: the reason (connection refused, TLS, timeout).
     Connection(String),
-    /// The body stream broke after the response started.
+    /// The body stream broke after the response started: what the chat shows and the retry rules read.
     Body(String),
     /// A local error thrown before sending (for example a missing API key).
     Local(String),

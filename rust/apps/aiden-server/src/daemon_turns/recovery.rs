@@ -98,7 +98,6 @@ impl Recovery {
         watchdog: &GenerationWatchdog,
         reply: &AssistantMessage,
         calls_tools: bool,
-        may_compact: bool,
     ) -> Result<NextStep, String> {
         let failed = reply.stop_reason == StopReason::Error;
         let too_large = is_context_overflow(reply, Some(turn.model.context_window));
@@ -116,9 +115,6 @@ impl Recovery {
             if !failed && reply.stop_reason != StopReason::Length {
                 self.compacted = false;
             }
-            return Ok(NextStep::Keep);
-        }
-        if !may_compact {
             return Ok(NextStep::Keep);
         }
         if std::mem::replace(&mut self.compacted, true) {

@@ -128,6 +128,8 @@ pub enum ServedBody {
     Whole(String),
     /// The first part, and the second once told.
     Gated(String, Arc<tokio::sync::Notify>, String),
+    /// The first part, and then the connection breaks.
+    Broken(String),
 }
 
 impl From<String> for ServedBody {
@@ -137,17 +139,23 @@ impl From<String> for ServedBody {
 }
 
 impl ServedBody {
-    fn stream(self) -> impl futures_util::Stream<Item = Result<Frame<Bytes>, std::convert::Infallible>> {
-        let (first, rest) = match self {
-            Self::Whole(whole) => (whole, None),
-            Self::Gated(first, told, rest) => (first, Some((told, rest))),
+    fn stream(self) -> impl futures_util::Stream<Item = std::io::Result<Frame<Bytes>>> {
+        let (first, rest, breaks) = match self {
+            Self::Whole(whole) => (whole, None, false),
+            Self::Gated(first, told, rest) => (first, Some((told, rest)), false),
+            Self::Broken(first) => (first, None, true),
         };
         let rest = futures_util::stream::iter(rest).then(|(told, rest)| async move {
             told.notified().await;
             rest
         });
         let parts = futures_util::stream::once(std::future::ready(first)).chain(rest);
-        parts.map(|part| Ok(Frame::data(Bytes::from(part))))
+        let end = futures_util::stream::iter(breaks.then_some(())).then(|()| async {
+            // The first part leaves before the connection breaks.
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+            Err(std::io::ErrorKind::ConnectionReset.into())
+        });
+        parts.map(|part| Ok(Frame::data(Bytes::from(part)))).chain(end)
     }
 }
 

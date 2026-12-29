@@ -155,7 +155,12 @@ pub fn classify_media_rejection(message: &AssistantMessage) -> Option<MediaRejec
     if message.stop_reason != StopReason::Error {
         return None;
     }
-    let text = message.error_message.as_deref()?.trim();
+    media_rejection(message.error_message.as_deref()?)
+}
+
+/// [`classify_media_rejection`] of the error's text.
+pub(super) fn media_rejection(error: &str) -> Option<MediaRejection> {
+    let text = error.trim();
     let patterns = &*PATTERNS;
     if text.is_empty() || any(&patterns.non_media, text) || any(&patterns.context_overflow, text) {
         return None;
