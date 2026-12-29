@@ -24,6 +24,8 @@ use crate::canvas_shell::ipc::{
 };
 pub use crate::canvas_shell::ipc::{DesignCanvasSaveOptions, DesignCanvasSaveReply};
 
+mod discard;
+
 /// Debounce delay before saving edits to main (`DESIGN_CANVAS_SAVE_DELAY_MS`).
 pub const DESIGN_CANVAS_SAVE_DELAY_MS: u64 = 800;
 
@@ -1872,15 +1874,6 @@ impl DesignCanvasRuntime {
         self.refused_workspaces.get(workspace_id).is_some_and(|set| !set.is_empty())
     }
 
-    /// Explicitly discards refused canvas edits for `workspace_id` (`discardRefusedDesignCanvas`).
-    pub fn discard_refused_design_canvas(&mut self, workspace_id: &str) {
-        let ids: Vec<u64> =
-            self.refused_workspaces.get(workspace_id).map(|s| s.iter().copied().collect()).unwrap_or_default();
-        for sid in ids {
-            self.release_closed_refusal_session(sid);
-        }
-    }
-
     /// Applies an edit on the active mounted session (`controller.change`).
     pub fn change(&mut self, mutate: CanvasMutation, record_history: bool) {
         if let Some(id) = self.active_session {
@@ -2047,16 +2040,6 @@ impl DesignCanvasRuntime {
             self.dispatch_session(sid, event);
         }
         self.now_ms = target;
-    }
-
-    /// Clears all stashed closed refused sessions.
-    pub fn reset_closed_refused(&mut self) {
-        let ids: Vec<u64> = self.closed_refused.values().map(|e| e.session_id).collect();
-        self.closed_refused.clear();
-        for sid in ids {
-            self.release_closed_refusal_session(sid);
-        }
-        self.refused_workspaces.clear();
     }
 
     fn dispatch_session(&mut self, sid: u64, event: DesignCanvasSyncEvent) {

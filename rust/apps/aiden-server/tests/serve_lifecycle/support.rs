@@ -12,6 +12,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use aiden_core::EnvSnapshot;
+use aiden_core::spawn_lock::SpawnLocked as _;
 use aiden_mcp::rpc::Transport as _;
 use aiden_mcp::transport::{McpStdioTransportOptions, StdioTransport};
 use aiden_server::serve_lifetime::{atomic_json, daemon_socket, pid_alive, record_serve_mcp_groups};
@@ -97,7 +98,7 @@ impl Sandbox {
         if let Some(dir) = cwd {
             cmd.current_dir(dir);
         }
-        cmd.output().expect("run CLI wrapper")
+        cmd.spawn_locked().and_then(Child::wait_with_output).expect("run CLI wrapper")
     }
 
     /// Spawns a long-running foreground server (`serve ...`) and waits until `ready` appears in
@@ -111,7 +112,7 @@ impl Sandbox {
         if let Some(dir) = cwd {
             cmd.current_dir(dir);
         }
-        let mut child = cmd.spawn().expect("spawn foreground server");
+        let mut child = cmd.spawn_locked().expect("spawn foreground server");
         let stdout_buf = Arc::new(Mutex::new(String::new()));
         let stderr_buf = Arc::new(Mutex::new(String::new()));
         if let Some(mut out) = child.stdout.take() {
@@ -233,7 +234,7 @@ sys.exit(proc.wait())
         for (k, v) in extra_env {
             cmd.env(k, v);
         }
-        let mut child = cmd.spawn().expect("spawn PTY foreground server");
+        let mut child = cmd.spawn_locked().expect("spawn PTY foreground server");
         let stdout_buf = Arc::new(Mutex::new(String::new()));
         let stderr_buf = Arc::new(Mutex::new(String::new()));
         if let Some(mut out) = child.stdout.take() {
@@ -529,7 +530,9 @@ pub fn is_process_running(pid: i32) -> bool {
     if !pid_alive(pid) {
         return false;
     }
-    let Ok(out) = Command::new("ps").args(["-o", "stat=", "-p", &pid.to_string()]).output() else {
+    let mut ps = Command::new("ps");
+    ps.args(["-o", "stat=", "-p", &pid.to_string()]).stdout(Stdio::piped()).stderr(Stdio::null());
+    let Ok(out) = ps.spawn_locked().and_then(Child::wait_with_output) else {
         return false;
     };
     if !out.status.success() {

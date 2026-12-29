@@ -41,6 +41,23 @@ fn fixture_bin() -> PathBuf {
     candidate
 }
 
+/// Saves the connector `Silent`, whose program runs and never says anything, and approves it.
+pub(crate) fn add_silent_server(app: &AppHarness) {
+    add_server(
+        app,
+        &McpServer {
+            id: "mcp-silent".to_owned(),
+            name: "Silent".to_owned(),
+            transport: McpTransport::Stdio,
+            command: Some("/bin/sleep".to_owned()),
+            args: vec!["600".to_owned()],
+            enabled: true,
+            exposure: aiden_mcp::exposure::McpExposure::Direct,
+            ..McpServer::default()
+        },
+    );
+}
+
 /// Saves the fixture as the connector `mcp-fixture` and approves its launch on this device.
 pub(crate) fn add_fixture_server(app: &AppHarness, args: &[&str]) {
     // "Always visible" (`exposure: direct`): the workspace chat runs in the codemode lane, where an
@@ -56,11 +73,15 @@ pub(crate) fn add_fixture_server(app: &AppHarness, args: &[&str]) {
         exposure: aiden_mcp::exposure::McpExposure::Direct,
         ..McpServer::default()
     };
+    add_server(app, &server);
+}
+
+fn add_server(app: &AppHarness, server: &McpServer) {
     let approvals_path = app.state().paths.user_data.join("mcp-stdio-approvals.json");
     let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("rt");
     rt.block_on(async {
         let approvals = McpStdioApprovalStore::new(move || approvals_path.clone());
-        approvals.approve(&server).await.expect("approve stdio server");
+        approvals.approve(server).await.expect("approve stdio server");
     });
     app.state()
         .services

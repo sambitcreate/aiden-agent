@@ -120,6 +120,21 @@ pub(super) fn load_cli_mcp_manager(agent_dir: &Path, env: &EnvSnapshot) -> Resul
     Ok(any.then(|| shared_cli_mcp_manager(agent_dir, env)))
 }
 
+/// Asks the servers (those of `ids`, or all) for their tools. `None` when `cancel` came first: a stop
+/// ends the wait for servers that do not answer.
+pub(super) async fn discovered_tools(
+    manager: Arc<McpManager>,
+    ids: Option<Vec<String>>,
+    cancel: &CancellationToken,
+) -> Result<Option<McpTurnTools>, String> {
+    let discovery = tokio::task::spawn_blocking(move || manager.turn_tools(ids.as_deref(), None, false));
+    tokio::select! {
+        biased;
+        () = cancel.cancelled() => Ok(None),
+        turn = discovery => turn.map(Some).map_err(|e| e.to_string()),
+    }
+}
+
 /// `errorText`: one short line.
 fn short(text: &str) -> String {
     let line = text.split_whitespace().collect::<Vec<_>>().join(" ");
@@ -147,13 +162,8 @@ impl DaemonChats {
             }
         };
         let open = OpenConnectors::new(Arc::clone(&manager), Some(Arc::clone(&self.closing_connectors)));
-        let discovery = tokio::task::spawn_blocking(move || manager.turn_tools(None, None, false));
-        // A stop ends the wait for servers that do not answer.
-        let turn = tokio::select! {
-            biased;
-            () = cancel.cancelled() => return Err("Generation cancelled.".to_owned()),
-            turn = discovery => turn.map_err(|e| e.to_string())?,
-        };
+        let discovered = discovered_tools(manager, None, cancel).await?;
+        let turn = discovered.ok_or_else(|| "Generation cancelled.".to_owned())?;
         for (id, error) in &turn.unavailable {
             let why = error_text(error);
             self.log_diagnostic(&format!("MCP {id} unavailable ({why}). Check its configuration or sign in."));

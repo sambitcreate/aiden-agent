@@ -494,6 +494,8 @@ pub struct StartTurnParams {
 pub struct StartReceipt {
     /// The stream the turn's events arrive on.
     pub stream_id: String,
+    /// A Stop ended the turn while it was being prepared (`llmClient.start` answers `false`).
+    pub stopped: bool,
 }
 
 /// Why a command was refused.

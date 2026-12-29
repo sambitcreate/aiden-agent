@@ -426,8 +426,12 @@ impl SupervisorHooks for BridgeHooks {
         Box::pin(self.bridge.launch_background_batch(request))
     }
 
-    fn manage_action<'a>(&'a self, action: SubagentManagementToolAction) -> BoxFuture<'a, Result<String, String>> {
-        Box::pin(self.bridge.manage(action))
+    fn manage_action<'a>(
+        &'a self,
+        action: SubagentManagementToolAction,
+        signal: Option<CancellationToken>,
+    ) -> BoxFuture<'a, Result<String, String>> {
+        Box::pin(self.bridge.manage(action, signal))
     }
 
     fn run_child<'a>(&'a self, input: SupervisorChildInput) -> BoxFuture<'a, Result<SubagentTaskResult, String>> {
@@ -600,11 +604,14 @@ async fn supervisor_and_background_bridge_default_to_background_and_manage_runs(
 
     // 2. wait consumes terminal report and marks noticeDelivered=true (preventing duplicate notice!)
     let wait_text = supervisor
-        .manage(SubagentManagementToolAction::Wait {
-            run_id: Some(first_run_id.clone()),
-            group_id: None,
-            timeout_ms: 5_000,
-        })
+        .manage(
+            SubagentManagementToolAction::Wait {
+                run_id: Some(first_run_id.clone()),
+                group_id: None,
+                timeout_ms: 5_000,
+            },
+            None,
+        )
         .await
         .unwrap();
     assert!(matches("Result for Quick scan", &wait_text), "{wait_text}");
@@ -651,12 +658,31 @@ async fn supervisor_and_background_bridge_default_to_background_and_manage_runs(
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
     supervisor
-        .manage(SubagentManagementToolAction::Steer {
-            run_id: hold_run_id.clone(),
-            instruction: "Check edge cases".to_owned(),
-        })
+        .manage(
+            SubagentManagementToolAction::Steer {
+                run_id: hold_run_id.clone(),
+                instruction: "Check edge cases".to_owned(),
+            },
+            None,
+        )
         .await
         .unwrap();
+    // rust-only (`signal?.addEventListener("abort", finish)`): the parent's Stop ends a wait at once,
+    // and leaves the helper alone; nothing is managed for a reply that was stopped already.
+    let stop = CancellationToken::new();
+    let hold =
+        SubagentManagementToolAction::Wait { run_id: Some(hold_run_id.clone()), group_id: None, timeout_ms: 30_000 };
+    let waiting = supervisor.manage(hold.clone(), Some(stop.clone()));
+    let stopping = async {
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        stop.cancel();
+    };
+    let (waited, ()) = tokio::time::timeout(Duration::from_secs(10), async { tokio::join!(waiting, stopping) })
+        .await
+        .expect("the Stop ends the wait");
+    assert!(matches("1 still active", &waited.unwrap()));
+    assert_eq!(lifecycle.get(&hold_run_id).await.unwrap().unwrap().snapshot.state, SubagentRunStateV2::Running);
+    assert_eq!(supervisor.manage(hold, Some(stop)).await.unwrap_err(), "Parent generation cancelled.");
     let boundary = driver.hold_safe_boundary.lock().unwrap().clone();
     if let Some(boundary) = boundary {
         boundary().await;
@@ -664,15 +690,18 @@ async fn supervisor_and_background_bridge_default_to_background_and_manage_runs(
     assert_eq!(*driver.child_steers.lock().unwrap(), vec![(hold_run_id.clone(), "Check edge cases".to_owned())]);
 
     let stop_text =
-        supervisor.manage(SubagentManagementToolAction::Stop { run_id: hold_run_id.clone() }).await.unwrap();
+        supervisor.manage(SubagentManagementToolAction::Stop { run_id: hold_run_id.clone() }, None).await.unwrap();
     assert!(matches("Stopped helper", &stop_text), "{stop_text}");
 
     // 6. resume mints fresh runId & fresh authority with sanitized fenced transcript (never raw secrets!)
     let resume_text = supervisor
-        .manage(SubagentManagementToolAction::Resume {
-            run_id: first_run_id.clone(),
-            instruction: "Dig deeper into findings".to_owned(),
-        })
+        .manage(
+            SubagentManagementToolAction::Resume {
+                run_id: first_run_id.clone(),
+                instruction: "Dig deeper into findings".to_owned(),
+            },
+            None,
+        )
         .await
         .unwrap();
     assert!(matches("Resumed helper", &resume_text), "{resume_text}");
@@ -686,11 +715,14 @@ async fn supervisor_and_background_bridge_default_to_background_and_manage_runs(
     assert_ne!(resumed_run.manifest.authority.grant_id, runs_after_launch[0].manifest.authority.grant_id);
     assert!(!resumed_run.manifest.reusable_authority);
     supervisor
-        .manage(SubagentManagementToolAction::Wait {
-            run_id: Some(resumed_run.snapshot.run_id.clone()),
-            group_id: None,
-            timeout_ms: 5_000,
-        })
+        .manage(
+            SubagentManagementToolAction::Wait {
+                run_id: Some(resumed_run.snapshot.run_id.clone()),
+                group_id: None,
+                timeout_ms: 5_000,
+            },
+            None,
+        )
         .await
         .unwrap();
     let seeded_task =
@@ -701,13 +733,18 @@ async fn supervisor_and_background_bridge_default_to_background_and_manage_runs(
 
     // 7. retry & resume fail closed when workspace is revoked or chat is deleted
     *workspace_live.lock().unwrap() = None;
-    let retry_err =
-        supervisor.manage(SubagentManagementToolAction::Retry { run_id: first_run_id.clone() }).await.unwrap_err();
+    let retry_err = supervisor
+        .manage(SubagentManagementToolAction::Retry { run_id: first_run_id.clone() }, None)
+        .await
+        .unwrap_err();
     assert!(matches("(?i)workspace.*no longer available", &retry_err), "{retry_err}");
     *workspace_live.lock().unwrap() = Some(base_workspace());
     *chat_live.lock().unwrap() = false;
     let resume_err = supervisor
-        .manage(SubagentManagementToolAction::Resume { run_id: first_run_id.clone(), instruction: "More".to_owned() })
+        .manage(
+            SubagentManagementToolAction::Resume { run_id: first_run_id.clone(), instruction: "More".to_owned() },
+            None,
+        )
         .await
         .unwrap_err();
     assert!(matches("(?i)chat is no longer available", &resume_err), "{resume_err}");
@@ -734,8 +771,10 @@ async fn supervisor_and_background_bridge_default_to_background_and_manage_runs(
         detached_child.clone(),
         Arc::new(|_| {}),
     ));
-    let fork_detach_err =
-        supervisor.manage(SubagentManagementToolAction::Detach { run_id: "fg-fork-1".to_owned() }).await.unwrap_err();
+    let fork_detach_err = supervisor
+        .manage(SubagentManagementToolAction::Detach { run_id: "fg-fork-1".to_owned() }, None)
+        .await
+        .unwrap_err();
     assert!(matches("(?i)depth-1, fresh-context, non-delegating", &fork_detach_err), "{fork_detach_err}");
 
     // Eligible depth-1 fresh non-delegating run detaches cleanly
@@ -760,7 +799,7 @@ async fn supervisor_and_background_bridge_default_to_background_and_manage_runs(
         },
     ));
     let detach_text =
-        supervisor.manage(SubagentManagementToolAction::Detach { run_id: "fg-ok-1".to_owned() }).await.unwrap();
+        supervisor.manage(SubagentManagementToolAction::Detach { run_id: "fg-ok-1".to_owned() }, None).await.unwrap();
     assert!(matches("Detached foreground helper `fg-ok-1`", &detach_text), "{detach_text}");
     assert_eq!(*runtime_detached.lock().unwrap(), vec!["fg-ok-1".to_owned()]);
     assert_eq!(detached_callbacks.lock().unwrap().len(), 1);
@@ -768,7 +807,10 @@ async fn supervisor_and_background_bridge_default_to_background_and_manage_runs(
     resolve_detached_child.send(Some(result(SubagentRole::Scout, "Detachable fg", "Finished after detach"))).unwrap();
     let detached_run_id = detached_callbacks.lock().unwrap()[0].clone();
     let detached_wait = supervisor
-        .manage(SubagentManagementToolAction::Wait { run_id: Some(detached_run_id), group_id: None, timeout_ms: 5_000 })
+        .manage(
+            SubagentManagementToolAction::Wait { run_id: Some(detached_run_id), group_id: None, timeout_ms: 5_000 },
+            None,
+        )
         .await
         .unwrap();
     assert!(matches("Finished after detach", &detached_wait), "{detached_wait}");
@@ -815,7 +857,7 @@ async fn supervisor_and_background_bridge_default_to_background_and_manage_runs(
         next_uuid,
     );
     let ask_err = ask_bridge
-        .manage(SubagentManagementToolAction::Detach { run_id: "fg-ask-writer".to_owned() })
+        .manage(SubagentManagementToolAction::Detach { run_id: "fg-ask-writer".to_owned() }, None)
         .await
         .unwrap_err();
     assert!(matches("(?i)Ask permission without active background grants", &ask_err), "{ask_err}");

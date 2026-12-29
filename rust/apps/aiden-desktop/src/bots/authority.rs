@@ -514,8 +514,13 @@ impl DesktopBotCatalog {
                         let Some(manager) = mcp_inspect.lock().unwrap_or_else(PoisonError::into_inner).clone() else {
                             return Err("MCP manager is not ready.".to_owned());
                         };
-                        let turn =
-                            manager.turn_tools_admitting(Some(std::slice::from_ref(&server.id)), None, false, false);
+                        let turn = manager.turn_tools_admitting(
+                            Some(std::slice::from_ref(&server.id)),
+                            None,
+                            false,
+                            false,
+                            None,
+                        );
                         if sig.aborted() {
                             return Err(sig.reason());
                         }
