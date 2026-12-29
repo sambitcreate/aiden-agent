@@ -155,7 +155,7 @@ fn setup(s: &mut App, waker: rune::Waker) {
 /// and the window's zoom.
 pub fn on_key(s: &mut App, ev: &rune::KeyEvent, tx: &mut rune::Tx) -> bool {
     if tx.focused().is_none() {
-        crate::live::user_key(s, ev, false);
+        crate::live::user_input::user_key(s, ev, false);
     }
     html_guests::note_keydown(s, &ev.key);
     if matches!(ev.key, rune::Key::Modifier { .. }) {

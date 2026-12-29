@@ -119,6 +119,16 @@ fn printable_key_focuses_composer_while_space_and_f6_remain_unaffected() {
     assert_eq!(app.state().composer.edit.text, "h");
 }
 
+/// rust-only: a slash typed anywhere is the person's, so it opens the commands like one typed in the box
+#[test]
+fn a_slash_typed_outside_the_composer_opens_the_commands() {
+    let mut app = launched();
+    blur_composer(&mut app);
+    send_text_key(&mut app, "/");
+    assert_eq!(app.state().composer.edit.text, "/");
+    app.wait_until("the commands", |a| a.h.by_role("listbox", "Slash commands").is_some());
+}
+
 #[test]
 fn guards_block_type_to_compose_for_modal_menu_drawer_selection_a11y_modifier_and_ime() {
     let mut app = launched();

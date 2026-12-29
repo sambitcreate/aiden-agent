@@ -107,12 +107,14 @@ pub struct ActiveSend {
 }
 
 impl ActiveSend {
-    /// The message as the person typed it, with its command, for when it returns to the composer.
-    fn typed(&self) -> String {
+    /// The message with its command, for when it returns to the composer, and whether it had one.
+    /// Only the person starts a command, so that text is still theirs. Other text comes back as
+    /// the words it was sent as: Aiden Live's voice sends arrive here too.
+    fn typed(&self) -> (String, bool) {
         match (&self.goal, self.visualize) {
-            (Some(_), _) => format!("/goal {}", self.text),
-            (None, true) => format!("/visualize {}", self.text),
-            (None, false) => self.text.clone(),
+            (Some(_), _) => (format!("/goal {}", self.text), true),
+            (None, true) => (format!("/visualize {}", self.text), true),
+            (None, false) => (self.text.clone(), false),
         }
     }
 }
@@ -760,12 +762,12 @@ fn commit_send(s: &mut App, key: &str, workspace_id: Option<&str>) {
             s.shell.expanded.remove(&group);
         }
     }
-    let typed = send.typed();
+    let (typed, was_command) = send.typed();
     let ActiveSend { text, attachments, skill, grabbed_elements, visualize, goal, .. } = send;
     if let Err(error) = s.set_draft_git_mode(ChatDraftGitMode::Checkout) {
         // Still in New worktree mode, the send would start another worktree: the text returns to
         // the composer instead.
-        s.composer.edit = TextEdit::new(&typed);
+        s.composer.put_back(&typed, was_command);
         s.composer.attachments = attachments;
         s.composer.grabbed_elements = grabbed_elements;
         s.toast_error_now(&error.to_string(), None);
@@ -778,7 +780,7 @@ fn commit_send(s: &mut App, key: &str, workspace_id: Option<&str>) {
         s.turns.next_visualize = false;
         s.turns.next_goal = None;
         // The send failed after the worktree was made: the text returns to the composer.
-        s.composer.edit = TextEdit::new(&typed);
+        s.composer.put_back(&typed, was_command);
         s.composer.attachments = attachments;
         s.composer.grabbed_elements = grabbed_elements;
         s.toast_error_now(&error, None);
@@ -796,7 +798,8 @@ pub fn decide(s: &mut App, decision: WorktreeSendDecision, tx: &mut Tx) {
     match decision {
         WorktreeSendDecision::Cancel => {
             let Some(send) = s.worktree_sends.sends.remove(&key) else { return };
-            s.composer.edit = TextEdit::new(send.typed());
+            let (typed, was_command) = send.typed();
+            s.composer.put_back(&typed, was_command);
             s.composer.attachments = send.attachments;
             s.composer.grabbed_elements = aiden_feature_composer::grab::merge_failed_send_grabbed_elements(
                 &send.grabbed_elements,
