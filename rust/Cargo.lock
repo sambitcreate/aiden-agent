@@ -998,6 +998,7 @@ dependencies = [
  "rune",
  "rune-core",
  "rune-kit-core",
+ "rusqlite",
  "rustix",
  "serde",
  "serde_json",
