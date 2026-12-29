@@ -31,7 +31,16 @@ pub(crate) fn above_main(value: &str, surface: Surface, own: impl Fn(&str) -> St
     let mut placeholder = ENCODED_TEXT_REDACTION;
     for _ in 0..MAX_ROUNDS {
         let safe = match shown_with_paths(&text, surface) {
-            Shown::Text(safe) | Shown::Unread(safe) => safe,
+            Shown::Text(safe) => safe,
+            Shown::Unread(safe) => {
+                // Main's patterns hold here too. Only what it would have decoded is not known.
+                let lines = hide_lines(&text, ENCODED_TEXT_REDACTION, may_be_value_line);
+                if lines != text {
+                    text = lines;
+                    continue;
+                }
+                safe
+            }
             Shown::Nothing(mask) => {
                 placeholder = mask;
                 let sentences = only_sentences(&text, mask);
@@ -50,6 +59,10 @@ pub(crate) fn above_main(value: &str, surface: Surface, own: impl Fn(&str) -> St
                 text = sentences;
                 continue;
             }
+        }
+        // Neither hides anything. Main still drops marks: `mcp__mail__send` is `mcpmailsend` there.
+        if shown == text && safe == normalized(&text) {
+            return text;
         }
         let mine = shown_by_both(&shown, &safe);
         // Main decodes `&#112;`, `%70` and `pass**word**`, and its words are others then.

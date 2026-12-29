@@ -8,7 +8,9 @@ use aiden_json::Value;
 use aiden_subagents::event_projector::{
     FinishSubagentRunInput, RegisterSubagentRunInput, SubagentEventProjector, SubagentEventProjectorOptions,
 };
-use aiden_subagents::safe_text::{sanitize_subagent_snapshot_text, sanitize_subagent_text};
+use aiden_subagents::safe_text::{
+    is_safe_subagent_identifier, sanitize_subagent_snapshot_text, sanitize_subagent_text,
+};
 use aiden_subagents::wire::{SubagentRole, SubagentRunSnapshotV1, SubagentRunState};
 
 struct Row {
@@ -74,6 +76,16 @@ fn a_filtered_text_stays_as_it_is() {
             let shown = filter(&text);
             assert_eq!(filter(&shown), shown, "{text:?}");
         }
+    }
+}
+
+/// Names with marks of Markdown stay, also when main drops the marks: a store refuses a name that changes.
+#[test]
+fn names_with_marks_are_not_changed() {
+    for text in ["mcp__mail__send_mail", "effect-mcp__mail__x", "Read __init__.py and **all** of src/main.rs."] {
+        assert_eq!(sanitize_subagent_text(text), text);
+        assert_eq!(sanitize_subagent_snapshot_text(text), text);
+        assert!(!text.contains(' ') == is_safe_subagent_identifier(text), "{text}");
     }
 }
 
