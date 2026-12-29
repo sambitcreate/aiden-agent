@@ -10,4 +10,6 @@
     <string name="markdown_svg_failed">Couldn\'t draw this SVG.</string>
     <string name="markdown_svg_loading">Loading drawing</string>
     <string name="markdown_image">Image</string>
+    <string name="markdown_task_checked">Task complete</string>
+    <string name="markdown_task_unchecked">Task incomplete</string>
 </resources>

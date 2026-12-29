@@ -10,7 +10,11 @@ import sbtbiswas.AidenOnTheGo.config.AidenPalette
 import sbtbiswas.AidenOnTheGo.features.chat.AidenListItem
 import sbtbiswas.AidenOnTheGo.features.chat.AidenMarkdownBlock
 import sbtbiswas.AidenOnTheGo.features.chat.AidenMarkdownInline
+import sbtbiswas.AidenOnTheGo.features.chat.AidenMarkdownFallbackReason
 import sbtbiswas.AidenOnTheGo.features.chat.AidenMarkdownParser
+import sbtbiswas.AidenOnTheGo.features.chat.AidenMarkdownRenderingPolicy
+import sbtbiswas.AidenOnTheGo.features.chat.AidenStreamingMarkdownSplitter
+import sbtbiswas.AidenOnTheGo.features.chat.AidenStreamingSeams
 import sbtbiswas.AidenOnTheGo.features.chat.AidenSvgPreview
 import sbtbiswas.AidenOnTheGo.features.chat.AidenTableAlignment
 import sbtbiswas.AidenOnTheGo.features.chat.buildAidenFormattedMessage
@@ -356,6 +360,9 @@ class AidenMarkdownParserTest {
         assertNull(AidenSvgPreview.document("<svg><rect></svg>"))
         assertNull(AidenSvgPreview.document("<html></html>"))
         assertNull(AidenSvgPreview.document(""))
+        assertNull(AidenSvgPreview.document("<!DOCTYPE svg><svg/>"))
+        val cap = AidenSvgPreview.maximumSourceBytes
+        assertNull(AidenSvgPreview.document("<svg>" + "a".repeat(cap) + "</svg>"))
     }
 
     @Test
@@ -369,6 +376,152 @@ class AidenMarkdownParserTest {
         assertNull(AidenSvgPreview.document("<x:svg xmlns:x=\"urn:other\"/>"))
         assertNull(AidenSvgPreview.document("<svg xmlns=\"\" viewBox=\"0 0 10 10\"/>"))
         assertNull(AidenSvgPreview.document("<svg viewBox=\"0 0 10 10\" xmlns = ''><rect/></svg>"))
+    }
+
+
+    @Test
+    fun nestedListsAllowLeadingTabIndentation() {
+        val list = AidenMarkdownParser.parse("- Parent\n\t- Child").single() as AidenMarkdownBlock.ListBlock
+        assertEquals(1, list.items.size)
+        val parentBlocks = list.items.single().blocks
+        assertEquals(2, parentBlocks.size)
+        assertEquals(AidenMarkdownBlock.Paragraph("Parent"), parentBlocks[0])
+        val nested = parentBlocks[1] as AidenMarkdownBlock.ListBlock
+        assertEquals(listOf("Child"), nested.items.map { itemText(it) })
+    }
+
+    @Test
+    fun orderedListsInterruptParagraphsOnlyWhenStartingAtOne() {
+        assertEquals(
+            listOf(AidenMarkdownBlock.Paragraph("paragraph\n2. still prose")),
+            AidenMarkdownParser.parse("paragraph\n2. still prose")
+        )
+        val blocks = AidenMarkdownParser.parse("paragraph\n1. item")
+        assertEquals(AidenMarkdownBlock.Paragraph("paragraph"), blocks[0])
+        val list = blocks[1] as AidenMarkdownBlock.ListBlock
+        assertTrue(list.ordered)
+        assertEquals(1, list.startNumber)
+        assertEquals(listOf("item"), list.items.map { itemText(it) })
+    }
+
+    @Test
+    fun tablesStopAtListMarkersAndUnmatchedBackticksDoNotSwallowCells() {
+        val blocks = AidenMarkdownParser.parse(
+            "| A | B |\n| --- | --- |\n| 1 | 2 |\n- item"
+        )
+        assertEquals(2, blocks.size)
+        val table = blocks[0] as AidenMarkdownBlock.Table
+        assertEquals(listOf(listOf("1", "2")), table.rows)
+        assertTrue(blocks[1] is AidenMarkdownBlock.ListBlock)
+
+        val broken = AidenMarkdownParser.parse(
+            "| A | B |\n| --- | --- |\n| `oops | second |"
+        ).single() as AidenMarkdownBlock.Table
+        assertEquals(listOf("`oops", "second"), broken.rows.single())
+    }
+
+    @Test
+    fun inlineTildesAndCodeSpansInsideLabelsParse() {
+        assertEquals(
+            listOf(AidenMarkdownInline.Text("~~~foo~~~")),
+            AidenMarkdownParser.parseInline("~~~foo~~~")
+        )
+        assertEquals(
+            listOf(AidenMarkdownInline.Strikethrough(listOf(AidenMarkdownInline.Text("text")))),
+            AidenMarkdownParser.parseInline("~text~")
+        )
+        val link = AidenMarkdownParser.parseInline("[a `]` b](https://example.com/x)").single() as AidenMarkdownInline.Link
+        assertEquals("https://example.com/x", link.destination)
+        assertEquals("a ] b", inlineText(link.children))
+    }
+
+    @Test
+    fun linkDestinationsHandleAnglesAndBackslashEscapes() {
+        val angle = AidenMarkdownParser.parseInline("[x](<https://example.com/a(b)>)").single() as AidenMarkdownInline.Link
+        assertEquals("https://example.com/a(b)", angle.destination)
+        val escaped = AidenMarkdownParser.parseInline("[x](https://example.com/a\\)b)").single() as AidenMarkdownInline.Link
+        assertEquals("https://example.com/a)b", escaped.destination)
+        val backslash = AidenMarkdownParser.parseInline("[x](https://example.com/a\\\\b)").single() as AidenMarkdownInline.Link
+        assertEquals("https://example.com/a\\b", backslash.destination)
+    }
+
+    @Test
+    fun mixedEmphasisClosesItsInnerItalicAndOuterBold() {
+        val nodes = AidenMarkdownParser.parseInline("***bold and* italic**")
+        assertEquals(
+            listOf(
+                AidenMarkdownInline.Bold(
+                    listOf(
+                        AidenMarkdownInline.Italic(listOf(AidenMarkdownInline.Text("bold and"))),
+                        AidenMarkdownInline.Text(" italic")
+                    )
+                )
+            ),
+            nodes
+        )
+        assertEquals("bold and italic", inlineText(nodes))
+    }
+
+    @Test(timeout = 5_000)
+    fun deepAndUnmatchedDelimitersParseWithoutStackOverflowOrQuadraticWork() {
+        assertTrue(AidenMarkdownParser.parse("> ".repeat(5_000)).isNotEmpty())
+        assertTrue(AidenMarkdownParser.parse("- ".repeat(5_000)).isNotEmpty())
+        assertTrue(AidenMarkdownParser.parseInline("*(".repeat(3_000)).isNotEmpty())
+        val unmatched = "*a ".repeat(10_000)
+        assertEquals(unmatched, inlineText(AidenMarkdownParser.parseInline(unmatched)))
+    }
+
+    @Test
+    fun renderingPolicyCapsCharactersAndCrossPlatformLineBreaks() {
+        assertNull(AidenMarkdownRenderingPolicy.fallbackReason("a".repeat(AidenMarkdownRenderingPolicy.MAX_CHARACTER_COUNT)))
+        assertEquals(
+            AidenMarkdownFallbackReason.TOO_MANY_CHARACTERS,
+            AidenMarkdownRenderingPolicy.fallbackReason(
+                "a".repeat(AidenMarkdownRenderingPolicy.MAX_CHARACTER_COUNT + 1)
+            )
+        )
+        val allowedLines = List(AidenMarkdownRenderingPolicy.MAX_LINE_COUNT) { "line" }.joinToString("\r\n")
+        assertNull(AidenMarkdownRenderingPolicy.fallbackReason(allowedLines))
+        assertEquals(
+            AidenMarkdownFallbackReason.TOO_MANY_LINES,
+            AidenMarkdownRenderingPolicy.fallbackReason(allowedLines + "\u2028overflow")
+        )
+    }
+
+
+    @Test
+    fun streamingSplitterTracksTildeAndLongerFences() {
+        val prose = "Line of prose.\n".repeat(450)
+        val tilde = AidenStreamingMarkdownSplitter.split("$prose~~~\ncode\n\nmore code\n~~~\nStill")
+        assertEquals(1, tilde.stableChunks.size)
+        assertEquals(AidenStreamingMarkdownSplitter.Seam.CODE_FENCE, tilde.stableChunks.single().seam)
+        assertEquals("Still", tilde.activeMarkdown)
+
+        val long = AidenStreamingMarkdownSplitter.split(
+            "$prose````markdown\n```swift\nlet a = 1\n\nlet b = 2\n```\n````\nStill"
+        )
+        assertEquals(1, long.stableChunks.size)
+        assertEquals(AidenStreamingMarkdownSplitter.Seam.CODE_FENCE, long.stableChunks.single().seam)
+        assertEquals("Still", long.activeMarkdown)
+    }
+
+    @Test
+    fun streamingSplitterRefusesBlankLineSeamBeforeIndentedLine() {
+        val body = "A".repeat(6_100)
+        val indented = AidenStreamingMarkdownSplitter.split("$body\n\n  continuation")
+        assertTrue(indented.stableChunks.isEmpty())
+
+        val plain = AidenStreamingMarkdownSplitter.split("$body\n\nnext")
+        assertEquals(1, plain.stableChunks.size)
+        assertEquals(AidenStreamingMarkdownSplitter.Seam.BLANK_LINE, plain.stableChunks.single().seam)
+    }
+
+    @Test
+    fun streamingSeamsUseParserFenceInspectionForInfoStrings() {
+        assertTrue(AidenStreamingSeams.joinsCode("", "```c++\nint x = 1;\n```"))
+        assertTrue(AidenStreamingSeams.joinsCode("```c#\nclass A {}\n```", "next"))
+        assertTrue(AidenStreamingSeams.joinsCode("", "```swift title=\"a b\"\nlet x = 1\n```"))
+        assertFalse(AidenStreamingSeams.joinsCode("```c++\nint x = 1;", "next"))
     }
 
     private fun drawnSvg(page: String): String {

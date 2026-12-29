@@ -1035,6 +1035,31 @@ fun AidenChatDetailScreen(
                 }
             }
         }
+        val workspaceHtmlLoader: suspend (String) -> AidenWorkspaceFileDocument? = remember(coordinator, chat?.workspaceId) {
+            val workspaceId = chat?.workspaceId
+            { reference ->
+                val client = coordinator.client.value
+                val instanceId = coordinator.activeInstanceId
+                val cached = if (workspaceId != null && instanceId != null) {
+                    coordinator.workspaceCache.document(reference, instanceId, workspaceId)
+                } else null
+                if (workspaceId == null || client == null || instanceId == null) {
+                    cached
+                } else {
+                    try {
+                        val document = client.workspaceLinkedFile(workspaceId, reference)
+                        if (coordinator.holdsReadAuthority(client, instanceId)) {
+                            coordinator.workspaceCache.store(document, instanceId, workspaceId)
+                        }
+                        document
+                    } catch (error: kotlinx.coroutines.CancellationException) {
+                        throw error
+                    } catch (_: Exception) {
+                        cached
+                    }
+                }
+            }
+        }
         val forkSummaryCard: @Composable () -> Unit = {
             forkSummary?.let { summary ->
                 AidenForkSummaryCard(
@@ -1050,7 +1075,8 @@ fun AidenChatDetailScreen(
                             content = text,
                             palette = palette,
                             onOpenUrl = onOpenMessageUrl,
-                            onCopy = onCopyMessage
+                            onCopy = onCopyMessage,
+                            selectable = true
                         )
                     }
                 )
@@ -1203,6 +1229,7 @@ fun AidenChatDetailScreen(
                                     ?.takeIf { it in imageArrivalRevealIds },
                                 onImageArrivalRevealed = viewModel::finishImageArrivalReveal,
                                 onOpenVisual = onOpenVisual,
+                                loadWorkspaceHtml = workspaceHtmlLoader,
                                 runChanges = latestRunChanges?.takeIf { it.messageId == message.id }?.changes,
                                 onReviewChanges = {
                                     runChangesWorkspaceId?.let { onNavigateToGit?.invoke(it, false) }
@@ -1488,7 +1515,8 @@ private fun UserMessageRow(
                                     palette = palette,
                                     onOpenUrl = onOpenUrl,
                                     isUser = true,
-                                    onCopy = onCopy
+                                    onCopy = onCopy,
+                                    selectable = false
                                 )
                             }
                             fallbackAttachments.forEach { att ->
@@ -1564,6 +1592,8 @@ private fun AssistantMessageRow(
     onImageArrivalRevealed: (String) -> Unit = {},
     /** Opens a visual in the interactive viewer; null keeps snapshot taps on the image viewer. */
     onOpenVisual: ((AidenVisualViewerRequest) -> Unit)? = null,
+    /** Loads a workspace HTML file for an inline produced-file preview. */
+    loadWorkspaceHtml: suspend (String) -> AidenWorkspaceFileDocument? = { null },
     /** What this reply's run edited, on the chat's latest reply between runs; see AidenRunChanges. */
     runChanges: AidenRunChanges? = null,
     onReviewChanges: () -> Unit = {},
@@ -1652,7 +1682,12 @@ private fun AssistantMessageRow(
         message.timeline?.let { timeline ->
             val activity = AidenAgentActivityPresentation.activityTimeline(timeline)
             if (activity.steps.isNotEmpty()) {
-                AidenTimelineCollapsibleCard(timeline = activity, palette = palette, isPinnedToStreamingEdge = isPinnedToStreamingEdge)
+                AidenTimelineCollapsibleCard(
+                    timeline = activity,
+                    palette = palette,
+                    isPinnedToStreamingEdge = isPinnedToStreamingEdge,
+                    loadHtml = loadWorkspaceHtml
+                )
                 Spacer(modifier = Modifier.height(4.dp))
             }
             timeline.steps.forEach { step ->
@@ -1727,7 +1762,8 @@ private fun AssistantMessageRow(
                             content = displayText,
                             palette = palette,
                             onOpenUrl = onOpenUrl,
-                            onCopy = onCopy
+                            onCopy = onCopy,
+                            selectable = false
                         )
                     }
                 }
@@ -2310,7 +2346,8 @@ private fun AidenChronologicalTranscript(
                                 content = row.text,
                                 palette = palette,
                                 onOpenUrl = onOpenUrl,
-                                onCopy = onCopy
+                                onCopy = onCopy,
+                                selectable = false
                             )
                         }
                     }
@@ -2549,6 +2586,7 @@ private fun AidenTimelineCollapsibleCard(
     timeline: AidenGenerationTimeline,
     palette: sbtbiswas.AidenOnTheGo.config.AidenPalette,
     isPinnedToStreamingEdge: () -> Boolean,
+    loadHtml: suspend (String) -> AidenWorkspaceFileDocument? = { null }
 ) {
     var isExpanded by rememberSaveable { mutableStateOf(false) }
     val reduceMotion = aidenReduceMotion()
@@ -2653,9 +2691,18 @@ private fun AidenTimelineCollapsibleCard(
                                 modifier = Modifier.weight(1f)
                             )
                             step.producedFile?.let { file ->
-                                Text(stringResource(R.string.chat_timeline_file, file.operation, file.relativePath.substringAfterLast('/')),
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = palette.foreground, maxLines = 1)
+                                if (AidenHtmlFileLink.fromProducedFile(file, step.toolName) != null) {
+                                    AidenHtmlFileWrittenRow(
+                                        file = file,
+                                        toolName = step.toolName,
+                                        loadHtml = loadHtml,
+                                        modifier = Modifier.widthIn(max = 180.dp)
+                                    )
+                                } else {
+                                    Text(stringResource(R.string.chat_timeline_file, file.operation, file.relativePath.substringAfterLast('/')),
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = palette.foreground, maxLines = 1)
+                                }
                             }
                             step.lineChanges?.let { lines ->
                                 Surface(
@@ -2684,7 +2731,7 @@ internal const val LIVE_STREAM_ITEM_KEY = "live_stream"
 /** The reply body's text style, shared by finished messages and the live card. */
 @Composable
 internal fun aidenMessageBodyStyle(palette: sbtbiswas.AidenOnTheGo.config.AidenPalette): TextStyle =
-    MaterialTheme.typography.bodyLarge.copy(color = palette.foreground, lineHeight = MESSAGE_LINE_HEIGHT)
+    MaterialTheme.typography.bodyLarge.copy(color = palette.foreground)
 
 internal val CODE_BLOCK_REGEX = Regex("```([a-zA-Z0-9_-]*)\\n?([\\s\\S]*?)```")
 
@@ -2694,14 +2741,16 @@ internal fun RichFormattedMessage(
     palette: sbtbiswas.AidenOnTheGo.config.AidenPalette,
     onCopy: (String) -> Unit,
     onOpenUrl: (String) -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    selectable: Boolean = false
 ) {
     AidenMarkdownView(
         content = text,
         palette = palette,
         onOpenUrl = onOpenUrl,
         onCopy = onCopy,
-        modifier = modifier
+        modifier = modifier,
+        selectable = selectable
     )
 }
 

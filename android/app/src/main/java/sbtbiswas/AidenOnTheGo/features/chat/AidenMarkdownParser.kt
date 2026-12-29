@@ -36,6 +36,44 @@ data class AidenListItem(
     val checked: Boolean? = null
 )
 
+enum class AidenMarkdownFallbackReason { TOO_MANY_CHARACTERS, TOO_MANY_LINES }
+
+/** Parity with the iOS `AidenMarkdownRenderingPolicy` cap for very large replies. */
+object AidenMarkdownRenderingPolicy {
+    const val MAX_CHARACTER_COUNT = 80_000
+    const val MAX_LINE_COUNT = 2_000
+
+    fun fallbackReason(content: String): AidenMarkdownFallbackReason? {
+        if (content.codePointCount(0, content.length) > MAX_CHARACTER_COUNT) {
+            return AidenMarkdownFallbackReason.TOO_MANY_CHARACTERS
+        }
+        var lineCount = 1
+        var previousWasCarriageReturn = false
+        var index = 0
+        while (index < content.length) {
+            val codePoint = content.codePointAt(index)
+            index += Character.charCount(codePoint)
+            when (codePoint) {
+                0x0A -> {
+                    if (!previousWasCarriageReturn) lineCount++
+                    previousWasCarriageReturn = false
+                }
+                0x0D -> {
+                    lineCount++
+                    previousWasCarriageReturn = true
+                }
+                0x2028, 0x2029 -> {
+                    lineCount++
+                    previousWasCarriageReturn = false
+                }
+                else -> previousWasCarriageReturn = false
+            }
+            if (lineCount > MAX_LINE_COUNT) return AidenMarkdownFallbackReason.TOO_MANY_LINES
+        }
+        return null
+    }
+}
+
 sealed interface AidenMarkdownInline {
     data class Text(val text: String) : AidenMarkdownInline
     data class Bold(val children: List<AidenMarkdownInline>) : AidenMarkdownInline
@@ -49,6 +87,9 @@ sealed interface AidenMarkdownInline {
 }
 
 object AidenMarkdownParser {
+    const val MAX_BLOCK_DEPTH = 16
+    const val MAX_INLINE_DEPTH = 16
+
     fun parse(markdown: String): List<AidenMarkdownBlock> {
         val normalized = markdown.replace("\r\n", "\n").replace('\r', '\n')
         if (normalized.isEmpty()) return emptyList()
@@ -66,9 +107,40 @@ object AidenMarkdownParser {
         if (!word.all { it.isLetterOrDigit() || it in "+#-_." }) return null
         return word
     }
+
+    /** Whether [markdown] begins with a fenced code block that closes later in the text. */
+    fun startsWithCodeBlock(markdown: String): Boolean {
+        val lines = markdown.split('\n')
+        val opening = parseFenceOpening(lines.firstOrNull() ?: return false) ?: return false
+        for (index in 1 until lines.size) {
+            if (isFenceClosing(lines[index], opening)) return true
+        }
+        return false
+    }
+
+    /** Whether [markdown] ends with the closing fence of a fenced code block. */
+    fun endsWithCodeBlock(markdown: String): Boolean {
+        val lines = markdown.split('\n')
+        var opening: FenceOpening? = null
+        for ((index, line) in lines.withIndex()) {
+            val current = opening
+            if (current == null) {
+                val fence = parseFenceOpening(line)
+                if (fence != null) opening = fence
+            } else if (isFenceClosing(line, current)) {
+                opening = null
+                if (index == lines.lastIndex) return true
+            }
+        }
+        return false
+    }
 }
 
-private fun parseBlocks(lines: List<String>): List<AidenMarkdownBlock> {
+private fun parseBlocks(lines: List<String>, depth: Int = 0): List<AidenMarkdownBlock> {
+    if (depth >= AidenMarkdownParser.MAX_BLOCK_DEPTH) {
+        val text = lines.joinToString("\n").trim()
+        return if (text.isEmpty()) emptyList() else listOf(AidenMarkdownBlock.Paragraph(text))
+    }
     val blocks = mutableListOf<AidenMarkdownBlock>()
     var index = 0
     while (index < lines.size) {
@@ -107,7 +179,7 @@ private fun parseBlocks(lines: List<String>): List<AidenMarkdownBlock> {
         }
 
         if (isQuoteLine(line)) {
-            val parsed = parseBlockquote(lines, index)
+            val parsed = parseBlockquote(lines, index, depth)
             blocks += parsed.first
             index = parsed.second
             continue
@@ -122,7 +194,7 @@ private fun parseBlocks(lines: List<String>): List<AidenMarkdownBlock> {
 
         val marker = parseListMarker(line)
         if (marker != null) {
-            val parsed = parseList(lines, index, marker)
+            val parsed = parseList(lines, index, marker, depth)
             blocks += parsed.first
             index = parsed.second
             continue
@@ -135,14 +207,14 @@ private fun parseBlocks(lines: List<String>): List<AidenMarkdownBlock> {
     return blocks
 }
 
-private data class FenceOpening(
+internal data class FenceOpening(
     val char: Char,
     val length: Int,
     val indent: Int,
     val info: String
 )
 
-private fun parseFenceOpening(line: String): FenceOpening? {
+internal fun parseFenceOpening(line: String): FenceOpening? {
     var index = 0
     while (index < line.length && line[index] == ' ') index++
     if (index > 3 || index >= line.length) return null
@@ -157,7 +229,7 @@ private fun parseFenceOpening(line: String): FenceOpening? {
     return FenceOpening(char, length, index, info)
 }
 
-private fun isFenceClosing(line: String, fence: FenceOpening): Boolean {
+internal fun isFenceClosing(line: String, fence: FenceOpening): Boolean {
     var index = 0
     while (index < line.length && line[index] == ' ') index++
     if (index > 3) return false
@@ -298,7 +370,8 @@ private fun stripQuoteLine(line: String): String {
 
 private fun parseBlockquote(
     lines: List<String>,
-    start: Int
+    start: Int,
+    depth: Int
 ): Pair<AidenMarkdownBlock.Quote, Int> {
     val inner = mutableListOf<String>()
     var index = start
@@ -330,7 +403,7 @@ private fun parseBlockquote(
         }
         break
     }
-    return AidenMarkdownBlock.Quote(parseBlocks(inner)) to index
+    return AidenMarkdownBlock.Quote(parseBlocks(inner, depth + 1)) to index
 }
 
 private fun parseParagraph(
@@ -357,7 +430,9 @@ private fun startsNonParagraphBlock(lines: List<String>, index: Int): Boolean {
     if (parseHeading(line) != null) return true
     if (isHorizontalRule(line)) return true
     if (isQuoteLine(line)) return true
-    if (parseListMarker(line) != null) return true
+    val marker = parseListMarker(line)
+    // A paragraph is only interrupted by an ordered list that begins at 1 (CommonMark).
+    if (marker != null && (!marker.ordered || marker.number == 1)) return true
     if (isTableStart(lines, index)) return true
     return false
 }
@@ -366,6 +441,29 @@ private fun leadingSpaces(line: String): Int {
     var count = 0
     while (count < line.length && line[count] == ' ') count++
     return count
+}
+
+/** Expands leading tabs to the next tab stop of four columns, leaving content untouched. */
+private fun expandLeadingTabs(line: String): String {
+    var index = 0
+    var column = 0
+    var sawTab = false
+    while (index < line.length) {
+        when (line[index]) {
+            ' ' -> {
+                column++
+                index++
+            }
+            '\t' -> {
+                column += 4 - (column % 4)
+                sawTab = true
+                index++
+            }
+            else -> break
+        }
+    }
+    if (!sawTab) return line
+    return " ".repeat(column) + line.substring(index)
 }
 
 private data class ListMarker(
@@ -377,7 +475,8 @@ private data class ListMarker(
     val markerChar: Char
 )
 
-private fun parseListMarker(line: String): ListMarker? {
+private fun parseListMarker(input: String): ListMarker? {
+    val line = expandLeadingTabs(input)
     var index = 0
     while (index < line.length && line[index] == ' ' && index < 4) index++
     if (index > 3 || index >= line.length) return null
@@ -446,14 +545,15 @@ private fun parseTaskCheckbox(content: String): Pair<Boolean, String>? {
 private fun parseList(
     lines: List<String>,
     start: Int,
-    first: ListMarker
+    first: ListMarker,
+    depth: Int
 ): Pair<AidenMarkdownBlock.ListBlock, Int> {
     val items = mutableListOf<AidenListItem>()
     var index = start
     while (index < lines.size) {
-        val marker = parseListMarker(lines[index]) ?: break
+        val line = expandLeadingTabs(lines[index])
+        val marker = parseListMarker(line) ?: break
         if (!sameListKind(marker, first)) break
-        val line = lines[index]
         val firstContent = line.substring(marker.contentStart.coerceAtMost(line.length))
         val task = parseTaskCheckbox(firstContent)
         val itemLines = mutableListOf<String>()
@@ -461,7 +561,7 @@ private fun parseList(
         index++
         var lastBlank = false
         while (index < lines.size) {
-            val current = lines[index]
+            val current = expandLeadingTabs(lines[index])
             if (current.isBlank()) {
                 var next = index + 1
                 while (next < lines.size && lines[next].isBlank()) next++
@@ -474,7 +574,7 @@ private fun parseList(
                     index = next
                     break
                 }
-                if (leadingSpaces(lines[next]) > first.indent) {
+                if (leadingSpaces(expandLeadingTabs(lines[next])) > first.indent) {
                     itemLines += ""
                     lastBlank = true
                     index = next
@@ -499,9 +599,10 @@ private fun parseList(
                 break
             }
         }
-        items += AidenListItem(parseBlocks(itemLines), task?.first)
+        items += AidenListItem(parseBlocks(itemLines, depth + 1), task?.first)
         if (index >= lines.size) break
-        val next = parseListMarker(lines[index]) ?: break
+        val nextLine = expandLeadingTabs(lines[index])
+        val next = parseListMarker(nextLine) ?: break
         if (!sameListKind(next, first)) break
     }
     val startNumber = if (first.ordered) first.number else 1
@@ -550,7 +651,9 @@ private fun parseTable(
     while (index < lines.size) {
         val line = lines[index]
         if (line.isBlank() || !line.contains('|')) break
-        if (isQuoteLine(line) || parseFenceOpening(line) != null || parseHeading(line) != null || isHorizontalRule(line)) {
+        if (isQuoteLine(line) || parseFenceOpening(line) != null || parseHeading(line) != null ||
+            isHorizontalRule(line) || parseListMarker(line) != null
+        ) {
             break
         }
         val cells = splitTableRow(line)
@@ -558,6 +661,26 @@ private fun parseTable(
         index++
     }
     return AidenMarkdownBlock.Table(header, alignments, rows) to index
+}
+
+private fun findMatchingBacktickRun(line: String, from: Int, runLength: Int): Int {
+    var cursor = from
+    while (cursor < line.length) {
+        val char = line[cursor]
+        if (char == '\\' && cursor + 1 < line.length) {
+            cursor += 2
+            continue
+        }
+        if (char == '`') {
+            var run = 1
+            while (cursor + run < line.length && line[cursor + run] == '`') run++
+            if (run == runLength) return cursor
+            cursor += run
+            continue
+        }
+        cursor++
+    }
+    return -1
 }
 
 private fun splitTableRow(raw: String): List<String> {
@@ -586,8 +709,10 @@ private fun splitTableRow(raw: String): List<String> {
             var run = 1
             while (index + run < line.length && line[index + run] == '`') run++
             if (!inCode) {
-                inCode = true
-                codeTicks = run
+                if (findMatchingBacktickRun(line, index + run, run) >= 0) {
+                    inCode = true
+                    codeTicks = run
+                }
             } else if (run == codeTicks) {
                 inCode = false
                 codeTicks = 0
@@ -614,12 +739,20 @@ private fun splitTableRow(raw: String): List<String> {
     return cells
 }
 
-private class InlineParser(private val text: String) {
+private class InlineParser(private val text: String, private val depth: Int = 0) {
     private val output = mutableListOf<AidenMarkdownInline>()
     private val literal = StringBuilder()
     private var index = 0
+    private val noCloserFrom = HashMap<String, Int>()
+    private val bracketMatches = HashMap<Int, Int>()
+    private var bracketMatchesReady = false
+    private val parenMatches = HashMap<Int, Int>()
+    private var parenNoCloserFrom = -1
 
     fun parse(): List<AidenMarkdownInline> {
+        if (depth >= AidenMarkdownParser.MAX_INLINE_DEPTH) {
+            return if (text.isEmpty()) emptyList() else listOf(AidenMarkdownInline.Text(text))
+        }
         while (index < text.length) {
             val char = text[index]
             when {
@@ -660,10 +793,14 @@ private class InlineParser(private val text: String) {
                         index++
                     }
                 }
-                char == '~' && index + 1 < text.length && text[index + 1] == '~' -> {
-                    if (!parseStrikethrough()) {
-                        literal.append(char)
-                        index++
+                char == '~' -> {
+                    val run = delimiterRun(index, '~')
+                    if (run > 2) {
+                        literal.append(text, index, index + run)
+                        index += run
+                    } else if (!parseStrikethrough(run)) {
+                        literal.append(text, index, index + run)
+                        index += run
                     }
                 }
                 else -> {
@@ -727,6 +864,9 @@ private class InlineParser(private val text: String) {
     }
 
     private fun findExactDelimiterRun(from: Int, char: Char, length: Int): Int {
+        val key = "delimiter:$char:$length"
+        val limit = noCloserFrom[key]
+        if (limit != null && from >= limit) return -1
         var cursor = from
         while (cursor < text.length) {
             if (text[cursor] == char) {
@@ -737,10 +877,12 @@ private class InlineParser(private val text: String) {
                 cursor++
             }
         }
+        noCloserFrom[key] = minOf(noCloserFrom[key] ?: Int.MAX_VALUE, from)
         return -1
     }
 
     private fun parseLinkOrImage(isImage: Boolean): Boolean {
+        if (depth >= AidenMarkdownParser.MAX_INLINE_DEPTH) return false
         val bracket = if (isImage) index + 1 else index
         val closeBracket = findClosingBracket(bracket)
         if (closeBracket < 0) return false
@@ -753,35 +895,51 @@ private class InlineParser(private val text: String) {
         if (isImage) {
             add(AidenMarkdownInline.Image(label, destination))
         } else {
-            add(AidenMarkdownInline.Link(InlineParser(label).parse(), destination))
+            add(AidenMarkdownInline.Link(InlineParser(label, depth + 1).parse(), destination))
         }
         index = closeParen + 1
         return true
     }
 
-    private fun findClosingBracket(open: Int): Int {
-        var depth = 0
-        var cursor = open
+    private fun ensureBracketMatches() {
+        if (bracketMatchesReady) return
+        bracketMatchesReady = true
+        val stack = ArrayList<Int>()
+        var cursor = 0
         while (cursor < text.length) {
             val char = text[cursor]
             if (char == '\\' && cursor + 1 < text.length) {
                 cursor += 2
                 continue
             }
-            if (char == '[') depth++
-            if (char == ']') {
-                depth--
-                if (depth == 0) return cursor
+            if (char == '`') {
+                val run = delimiterRun(cursor, '`')
+                val close = findExactDelimiterRun(cursor + run, '`', run)
+                cursor = if (close >= 0) close + run else cursor + run
+                continue
+            }
+            if (char == '[') {
+                stack += cursor
+            } else if (char == ']' && stack.isNotEmpty()) {
+                val open = stack.removeAt(stack.lastIndex)
+                bracketMatches[open] = cursor
             }
             cursor++
         }
-        return -1
+    }
+
+    private fun findClosingBracket(open: Int): Int {
+        ensureBracketMatches()
+        return bracketMatches[open] ?: -1
     }
 
     private fun findClosingParen(open: Int): Int {
+        parenMatches[open]?.let { return it }
+        if (parenNoCloserFrom >= 0 && open >= parenNoCloserFrom) return -1
         var depth = 0
         var quote: Char? = null
         var cursor = open
+        var sawClose = false
         while (cursor < text.length) {
             val char = text[cursor]
             if (char == '\\' && cursor + 1 < text.length) {
@@ -798,12 +956,41 @@ private class InlineParser(private val text: String) {
                 cursor++
                 continue
             }
+            if (char == '<' && text.substring(open + 1, cursor).isBlank()) {
+                val angleEnd = findClosingAngle(cursor)
+                if (angleEnd > 0) {
+                    cursor = angleEnd + 1
+                    continue
+                }
+            }
             if (char == '(') {
                 depth++
             } else if (char == ')') {
+                sawClose = true
                 depth--
-                if (depth == 0) return cursor
+                if (depth == 0) {
+                    parenMatches[open] = cursor
+                    return cursor
+                }
             }
+            cursor++
+        }
+        if (!sawClose) {
+            parenNoCloserFrom = if (parenNoCloserFrom < 0) open else minOf(parenNoCloserFrom, open)
+        }
+        return -1
+    }
+
+    private fun findClosingAngle(open: Int): Int {
+        var cursor = open + 1
+        while (cursor < text.length) {
+            val char = text[cursor]
+            if (char == '\\' && cursor + 1 < text.length) {
+                cursor += 2
+                continue
+            }
+            if (char == '>') return cursor
+            if (char == '\n' || char == '\r') return -1
             cursor++
         }
         return -1
@@ -814,10 +1001,28 @@ private class InlineParser(private val text: String) {
         if (trimmed.isEmpty()) return ""
         if (trimmed.startsWith("<")) {
             val close = trimmed.indexOf('>', 1)
-            return if (close > 0) trimmed.substring(1, close).trim() else ""
+            return if (close > 0) unescapeBackslashes(trimmed.substring(1, close).trim()) else ""
         }
         val whitespace = trimmed.indexOfFirst { it.isWhitespace() }
-        return (if (whitespace < 0) trimmed else trimmed.substring(0, whitespace)).trim()
+        val destination = if (whitespace < 0) trimmed else trimmed.substring(0, whitespace)
+        return unescapeBackslashes(destination.trim())
+    }
+
+    private fun unescapeBackslashes(value: String): String {
+        if ('\\' !in value) return value
+        val result = StringBuilder(value.length)
+        var cursor = 0
+        while (cursor < value.length) {
+            val char = value[cursor]
+            if (char == '\\' && cursor + 1 < value.length && isEscapable(value[cursor + 1])) {
+                result.append(value[cursor + 1])
+                cursor += 2
+            } else {
+                result.append(char)
+                cursor++
+            }
+        }
+        return result.toString()
     }
 
     private fun parseAngleAutolink(): Boolean {
@@ -893,40 +1098,46 @@ private class InlineParser(private val text: String) {
     private fun parseEmphasis(): Boolean {
         val char = text[index]
         val run = delimiterRun(index, char)
-        val width = when {
-            run >= 3 -> 3
-            run >= 2 -> 2
-            else -> 1
+        val widths = when {
+            run >= 3 -> intArrayOf(3, 2, 1)
+            run == 2 -> intArrayOf(2, 1)
+            else -> intArrayOf(1)
         }
-        val contentStart = index + width
-        if (contentStart >= text.length || text[contentStart].isWhitespace()) return false
-        val closer = findCloser(char, width, contentStart) ?: return false
-        val content = text.substring(contentStart, closer.first)
-        if (content.isEmpty()) return false
-        val children = InlineParser(content).parse()
-        val node = when (width) {
-            3 -> AidenMarkdownInline.BoldItalic(children)
-            2 -> AidenMarkdownInline.Bold(children)
-            else -> AidenMarkdownInline.Italic(children)
+        for (width in widths) {
+            if (width > run) continue
+            val contentStart = index + width
+            if (contentStart >= text.length || text[contentStart].isWhitespace()) continue
+            val closer = findCloser(char, width, contentStart) ?: continue
+            val content = text.substring(contentStart, closer.first)
+            if (content.isEmpty()) continue
+            val children = InlineParser(content, depth + 1).parse()
+            val node = when (width) {
+                3 -> AidenMarkdownInline.BoldItalic(children)
+                2 -> AidenMarkdownInline.Bold(children)
+                else -> AidenMarkdownInline.Italic(children)
+            }
+            add(node)
+            index = closer.second
+            return true
         }
-        add(node)
-        index = closer.second
-        return true
+        return false
     }
 
-    private fun parseStrikethrough(): Boolean {
-        if (delimiterRun(index, '~') != 2) return false
-        val contentStart = index + 2
+    private fun parseStrikethrough(width: Int): Boolean {
+        val contentStart = index + width
         if (contentStart >= text.length || text[contentStart].isWhitespace()) return false
-        val closer = findCloser('~', 2, contentStart) ?: return false
+        val closer = findCloser('~', width, contentStart) ?: return false
         val content = text.substring(contentStart, closer.first)
         if (content.isEmpty()) return false
-        add(AidenMarkdownInline.Strikethrough(InlineParser(content).parse()))
+        add(AidenMarkdownInline.Strikethrough(InlineParser(content, depth + 1).parse()))
         index = closer.second
         return true
     }
 
     private fun findCloser(char: Char, width: Int, from: Int): Pair<Int, Int>? {
+        val key = "delimiter:$char:$width"
+        val limit = noCloserFrom[key]
+        if (limit != null && from >= limit) return null
         var cursor = from
         while (cursor < text.length) {
             val current = text[cursor]
@@ -946,7 +1157,13 @@ private class InlineParser(private val text: String) {
             }
             val run = delimiterRun(cursor, char)
             val runEnd = cursor + run
-            val validRun = if (width == 1) run == 1 || run >= 3 else run >= width
+            val validRun = if (char == '~') {
+                run == width
+            } else if (width == 1) {
+                run == 1 || run >= 3
+            } else {
+                run >= width
+            }
             val precededByWhitespace = cursor > 0 && text[cursor - 1].isWhitespace()
             val followedByAlphanumeric = runEnd < text.length &&
                 (text[runEnd].isLetterOrDigit() || text[runEnd] == '_')
@@ -959,6 +1176,7 @@ private class InlineParser(private val text: String) {
             }
             cursor = runEnd
         }
+        noCloserFrom[key] = minOf(noCloserFrom[key] ?: Int.MAX_VALUE, from)
         return null
     }
 }

@@ -55,10 +55,12 @@ import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import sbtbiswas.AidenOnTheGo.R
 import sbtbiswas.AidenOnTheGo.config.AidenPalette
+import sbtbiswas.AidenOnTheGo.models.AidenWorkspaceFileLink
 
 private data class AidenMarkdownTheme(
     val textColor: Color,
@@ -110,10 +112,23 @@ internal fun AidenMarkdownView(
     onOpenUrl: (String) -> Unit,
     modifier: Modifier = Modifier,
     isUser: Boolean = false,
-    onCopy: ((String) -> Unit)? = null
+    onCopy: ((String) -> Unit)? = null,
+    selectable: Boolean = false
 ) {
-    val blocks = remember(content) { AidenMarkdownParser.parse(content) }
+    val fallbackReason = remember(content) { AidenMarkdownRenderingPolicy.fallbackReason(content) }
     val theme = remember(palette, isUser) { aidenMarkdownTheme(palette, isUser) }
+    if (fallbackReason != null) {
+        val body: @Composable () -> Unit = {
+            Text(
+                text = content,
+                style = aidenBodyStyle(theme),
+                modifier = if (selectable) Modifier else modifier
+            )
+        }
+        if (selectable) SelectionContainer(modifier = modifier) { body() } else body()
+        return
+    }
+    val blocks = remember(content) { AidenMarkdownParser.parse(content) }
     val context = LocalContext.current
     val fallbackCopy: (String) -> Unit = remember(context) {
         { text ->
@@ -122,20 +137,27 @@ internal fun AidenMarkdownView(
         }
     }
     val effectiveCopy: (String) -> Unit = onCopy ?: fallbackCopy
+    val bodyStyle = aidenBodyStyle(theme)
+    val inlineCodeFontSize = (bodyStyle.fontSize.value * 0.875f).sp
     if (blocks.isNotEmpty()) {
-        SelectionContainer(modifier = modifier) {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        val body: @Composable () -> Unit = {
+            Column(
+                modifier = if (selectable) Modifier else modifier,
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
                 for (block in blocks) {
                     AidenMarkdownBlockView(
                         block = block,
                         palette = palette,
                         theme = theme,
                         onOpenUrl = onOpenUrl,
-                        onCopy = effectiveCopy
+                        onCopy = effectiveCopy,
+                        inlineCodeFontSize = inlineCodeFontSize
                     )
                 }
             }
         }
+        if (selectable) SelectionContainer(modifier = modifier) { body() } else body()
     }
 }
 
@@ -146,6 +168,7 @@ private fun AidenMarkdownBlockView(
     theme: AidenMarkdownTheme,
     onOpenUrl: (String) -> Unit,
     onCopy: (String) -> Unit,
+    inlineCodeFontSize: TextUnit,
     listDepth: Int = 0
 ) {
     when (block) {
@@ -154,7 +177,8 @@ private fun AidenMarkdownBlockView(
                 text = block.text,
                 theme = theme,
                 onOpenUrl = onOpenUrl,
-                style = aidenHeadingStyle(block.level, theme)
+                style = aidenHeadingStyle(block.level, theme),
+                codeFontSize = inlineCodeFontSize
             )
         }
         is AidenMarkdownBlock.Paragraph -> {
@@ -162,7 +186,8 @@ private fun AidenMarkdownBlockView(
                 text = block.text,
                 theme = theme,
                 onOpenUrl = onOpenUrl,
-                style = aidenBodyStyle(theme)
+                style = aidenBodyStyle(theme),
+                codeFontSize = inlineCodeFontSize
             )
         }
         is AidenMarkdownBlock.CodeBlock -> {
@@ -198,6 +223,7 @@ private fun AidenMarkdownBlockView(
                         theme = quoteTheme,
                         onOpenUrl = onOpenUrl,
                         onCopy = onCopy,
+                        inlineCodeFontSize = inlineCodeFontSize,
                         listDepth = listDepth
                     )
                 }
@@ -210,6 +236,7 @@ private fun AidenMarkdownBlockView(
                 theme = theme,
                 onOpenUrl = onOpenUrl,
                 onCopy = onCopy,
+                inlineCodeFontSize = inlineCodeFontSize,
                 listDepth = listDepth
             )
         }
@@ -218,7 +245,8 @@ private fun AidenMarkdownBlockView(
                 block = block,
                 palette = palette,
                 theme = theme,
-                onOpenUrl = onOpenUrl
+                onOpenUrl = onOpenUrl,
+                inlineCodeFontSize = inlineCodeFontSize
             )
         }
         AidenMarkdownBlock.HorizontalRule -> {
@@ -233,7 +261,7 @@ private fun AidenMarkdownBlockView(
 
 @Composable
 private fun aidenBodyStyle(theme: AidenMarkdownTheme): TextStyle =
-    MaterialTheme.typography.bodyLarge.copy(color = theme.textColor, lineHeight = MESSAGE_LINE_HEIGHT)
+    MaterialTheme.typography.bodyLarge.copy(color = theme.textColor)
 
 @Composable
 private fun aidenHeadingStyle(level: Int, theme: AidenMarkdownTheme): TextStyle {
@@ -241,16 +269,19 @@ private fun aidenHeadingStyle(level: Int, theme: AidenMarkdownTheme): TextStyle 
     return when (level) {
         1 -> typography.headlineSmall.copy(color = theme.textColor, fontWeight = FontWeight.Bold)
         2 -> typography.titleLarge.copy(color = theme.textColor, fontWeight = FontWeight.Bold)
-        3 -> typography.titleMedium.copy(
-            color = theme.textColor,
-            fontWeight = FontWeight.Bold,
-            fontSize = 18.sp,
-            lineHeight = 24.sp
-        )
+        3 -> {
+            val base = typography.titleMedium
+            val scale = base.fontSize.value / 16f
+            base.copy(
+                color = theme.textColor,
+                fontWeight = FontWeight.Bold,
+                fontSize = (18f * scale).sp,
+                lineHeight = (24f * scale).sp
+            )
+        }
         4 -> typography.bodyLarge.copy(
             color = theme.textColor,
-            fontWeight = FontWeight.SemiBold,
-            lineHeight = MESSAGE_LINE_HEIGHT
+            fontWeight = FontWeight.SemiBold
         )
         5 -> typography.bodyMedium.copy(color = theme.textColor, fontWeight = FontWeight.SemiBold)
         else -> typography.bodySmall.copy(color = theme.secondaryColor, fontWeight = FontWeight.SemiBold)
@@ -264,6 +295,7 @@ private fun AidenMarkdownList(
     theme: AidenMarkdownTheme,
     onOpenUrl: (String) -> Unit,
     onCopy: (String) -> Unit,
+    inlineCodeFontSize: TextUnit,
     listDepth: Int
 ) {
     val bodyStyle = aidenBodyStyle(theme)
@@ -271,6 +303,8 @@ private fun AidenMarkdownList(
         color = theme.secondaryColor,
         fontWeight = if (block.ordered) FontWeight.Medium else FontWeight.Normal
     )
+    val checkedTaskDescription = stringResource(R.string.markdown_task_checked)
+    val uncheckedTaskDescription = stringResource(R.string.markdown_task_unchecked)
     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
         block.items.forEachIndexed { index, item ->
             Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.Top) {
@@ -281,7 +315,7 @@ private fun AidenMarkdownList(
                     if (item.checked != null) {
                         Icon(
                             imageVector = if (item.checked) Icons.Default.CheckBox else Icons.Default.CheckBoxOutlineBlank,
-                            contentDescription = null,
+                            contentDescription = if (item.checked) checkedTaskDescription else uncheckedTaskDescription,
                             tint = if (item.checked) theme.linkColor else theme.secondaryColor,
                             modifier = Modifier
                                 .padding(top = 2.dp)
@@ -311,6 +345,7 @@ private fun AidenMarkdownList(
                             theme = theme,
                             onOpenUrl = onOpenUrl,
                             onCopy = onCopy,
+                            inlineCodeFontSize = inlineCodeFontSize,
                             listDepth = listDepth + 1
                         )
                     }
@@ -331,7 +366,8 @@ private fun AidenMarkdownTable(
     block: AidenMarkdownBlock.Table,
     palette: AidenPalette,
     theme: AidenMarkdownTheme,
-    onOpenUrl: (String) -> Unit
+    onOpenUrl: (String) -> Unit,
+    inlineCodeFontSize: TextUnit
 ) {
     val imagePlaceholder = stringResource(R.string.markdown_image)
     val headerNodes = remember(block.header) {
@@ -340,22 +376,20 @@ private fun AidenMarkdownTable(
     val rowNodes = remember(block.rows) {
         block.rows.map { row -> row.map { AidenMarkdownParser.parseInline(it) } }
     }
-    val headerAnnotated = remember(headerNodes, theme, imagePlaceholder) {
-        headerNodes.map { buildAidenMarkdownInlineString(it, theme, imagePlaceholder) }
+    val headerAnnotated = remember(headerNodes, theme, imagePlaceholder, inlineCodeFontSize) {
+        headerNodes.map { buildAidenMarkdownInlineString(it, theme, imagePlaceholder, inlineCodeFontSize) }
     }
-    val rowsAnnotated = remember(rowNodes, theme, imagePlaceholder) {
+    val rowsAnnotated = remember(rowNodes, theme, imagePlaceholder, inlineCodeFontSize) {
         rowNodes.map { row ->
-            row.map { buildAidenMarkdownInlineString(it, theme, imagePlaceholder) }
+            row.map { buildAidenMarkdownInlineString(it, theme, imagePlaceholder, inlineCodeFontSize) }
         }
     }
     val headerStyle = MaterialTheme.typography.bodyMedium.copy(
         color = theme.textColor,
-        fontWeight = FontWeight.SemiBold,
-        lineHeight = 20.sp
+        fontWeight = FontWeight.SemiBold
     )
     val cellStyle = MaterialTheme.typography.bodyMedium.copy(
-        color = theme.textColor,
-        lineHeight = 20.sp
+        color = theme.textColor
     )
     val measurer = rememberTextMeasurer()
     val density = LocalDensity.current
@@ -476,12 +510,13 @@ private fun AidenMarkdownInlineText(
     theme: AidenMarkdownTheme,
     onOpenUrl: (String) -> Unit,
     style: TextStyle,
+    codeFontSize: TextUnit,
     modifier: Modifier = Modifier
 ) {
     val nodes = remember(text) { AidenMarkdownParser.parseInline(text) }
     val imagePlaceholder = stringResource(R.string.markdown_image)
-    val annotated = remember(nodes, theme, imagePlaceholder) {
-        buildAidenMarkdownInlineString(nodes, theme, imagePlaceholder)
+    val annotated = remember(nodes, theme, imagePlaceholder, codeFontSize) {
+        buildAidenMarkdownInlineString(nodes, theme, imagePlaceholder, codeFontSize)
     }
     AidenMarkdownAnnotatedText(annotated, onOpenUrl, style, modifier)
 }
@@ -528,13 +563,26 @@ private fun rememberAidenLinkedText(
     }
 }
 
+private fun isAllowedMarkdownLinkDestination(destination: String): Boolean {
+    val trimmed = destination.trim()
+    if (trimmed.isEmpty()) return false
+    if (trimmed.startsWith("https://", ignoreCase = true) ||
+        trimmed.startsWith("http://", ignoreCase = true) ||
+        trimmed.startsWith("mailto:", ignoreCase = true)
+    ) {
+        return true
+    }
+    return AidenWorkspaceFileLink.path(trimmed) != null
+}
+
 private fun buildAidenMarkdownInlineString(
     nodes: List<AidenMarkdownInline>,
     theme: AidenMarkdownTheme,
-    imagePlaceholder: String
+    imagePlaceholder: String,
+    codeFontSize: TextUnit
 ): AnnotatedString {
     val builder = AnnotatedString.Builder()
-    appendAidenMarkdownInlines(builder, nodes, theme, imagePlaceholder)
+    appendAidenMarkdownInlines(builder, nodes, theme, imagePlaceholder, codeFontSize)
     return builder.toAnnotatedString()
 }
 
@@ -542,24 +590,25 @@ private fun appendAidenMarkdownInlines(
     builder: AnnotatedString.Builder,
     nodes: List<AidenMarkdownInline>,
     theme: AidenMarkdownTheme,
-    imagePlaceholder: String
+    imagePlaceholder: String,
+    codeFontSize: TextUnit
 ) {
     for (node in nodes) {
         when (node) {
             is AidenMarkdownInline.Text -> builder.append(node.text)
             is AidenMarkdownInline.Bold -> {
                 val start = builder.length
-                appendAidenMarkdownInlines(builder, node.children, theme, imagePlaceholder)
+                appendAidenMarkdownInlines(builder, node.children, theme, imagePlaceholder, codeFontSize)
                 builder.addStyle(SpanStyle(fontWeight = FontWeight.Bold), start, builder.length)
             }
             is AidenMarkdownInline.Italic -> {
                 val start = builder.length
-                appendAidenMarkdownInlines(builder, node.children, theme, imagePlaceholder)
+                appendAidenMarkdownInlines(builder, node.children, theme, imagePlaceholder, codeFontSize)
                 builder.addStyle(SpanStyle(fontStyle = FontStyle.Italic), start, builder.length)
             }
             is AidenMarkdownInline.BoldItalic -> {
                 val start = builder.length
-                appendAidenMarkdownInlines(builder, node.children, theme, imagePlaceholder)
+                appendAidenMarkdownInlines(builder, node.children, theme, imagePlaceholder, codeFontSize)
                 builder.addStyle(
                     SpanStyle(fontWeight = FontWeight.Bold, fontStyle = FontStyle.Italic),
                     start,
@@ -568,7 +617,7 @@ private fun appendAidenMarkdownInlines(
             }
             is AidenMarkdownInline.Strikethrough -> {
                 val start = builder.length
-                appendAidenMarkdownInlines(builder, node.children, theme, imagePlaceholder)
+                appendAidenMarkdownInlines(builder, node.children, theme, imagePlaceholder, codeFontSize)
                 builder.addStyle(SpanStyle(textDecoration = TextDecoration.LineThrough), start, builder.length)
             }
             is AidenMarkdownInline.Code -> {
@@ -577,7 +626,7 @@ private fun appendAidenMarkdownInlines(
                 builder.addStyle(
                     SpanStyle(
                         fontFamily = FontFamily.Monospace,
-                        fontSize = 13.sp,
+                        fontSize = codeFontSize,
                         background = theme.inlineCodeBackground
                     ),
                     start,
@@ -585,19 +634,22 @@ private fun appendAidenMarkdownInlines(
                 )
             }
             is AidenMarkdownInline.Link -> {
+                val allowed = isAllowedMarkdownLinkDestination(node.destination)
                 val start = builder.length
                 if (node.children.isEmpty()) {
                     builder.append(node.destination)
                 } else {
-                    appendAidenMarkdownInlines(builder, node.children, theme, imagePlaceholder)
+                    appendAidenMarkdownInlines(builder, node.children, theme, imagePlaceholder, codeFontSize)
                 }
                 val end = builder.length
-                builder.addStyle(
-                    SpanStyle(color = theme.linkColor, textDecoration = TextDecoration.Underline),
-                    start,
-                    end
-                )
-                builder.addStringAnnotation(AidenAnnotationTag.LINK.name, node.destination, start, end)
+                if (allowed) {
+                    builder.addStyle(
+                        SpanStyle(color = theme.linkColor, textDecoration = TextDecoration.Underline),
+                        start,
+                        end
+                    )
+                    builder.addStringAnnotation(AidenAnnotationTag.LINK.name, node.destination, start, end)
+                }
             }
             is AidenMarkdownInline.Image -> {
                 val label = node.alt.ifBlank { imagePlaceholder }

@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.selection.DisableSelection
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Check
@@ -59,6 +60,7 @@ import kotlinx.coroutines.delay
 import sbtbiswas.AidenOnTheGo.R
 import sbtbiswas.AidenOnTheGo.config.AidenPalette
 import sbtbiswas.AidenOnTheGo.ui.theme.AidenMotion
+import sbtbiswas.AidenOnTheGo.ui.theme.LocalAidenHaptics
 import sbtbiswas.AidenOnTheGo.ui.theme.aidenReduceMotion
 import sbtbiswas.AidenOnTheGo.ui.theme.tactilePress
 
@@ -88,6 +90,7 @@ fun AidenCodeBlock(
             copied = false
         }
     }
+    val haptics = LocalAidenHaptics.current
     val svgPreviewOffered = remember(code, language, isOpen) {
         AidenSvgPreview.offersView(language, code, isOpen)
     }
@@ -100,63 +103,66 @@ fun AidenCodeBlock(
         modifier = modifier.fillMaxWidth()
     ) {
         Column {
-            // Header Bar
-            Surface(
-                color = palette.raised,
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 12.dp),
-                    verticalAlignment = Alignment.CenterVertically
+            // Header Bar: language badge and actions never join a text selection.
+            DisableSelection {
+                Surface(
+                    color = palette.raised,
+                    modifier = Modifier.fillMaxWidth()
                 ) {
-                    Text(
-                        text = language?.uppercase()?.ifEmpty { stringResource(R.string.chat_code_label) }
-                            ?: stringResource(R.string.chat_code_label),
-                        style = MaterialTheme.typography.labelSmall,
-                        fontWeight = FontWeight.Bold,
-                        fontFamily = FontFamily.Monospace,
-                        color = palette.secondary,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f)
-                    )
-                    if (svgPreviewOffered) {
-                        IconButton(
-                            onClick = { showPreview = !showPreview },
-                            modifier = Modifier.size(48.dp)
-                        ) {
-                            Icon(
-                                imageVector = if (showPreview) Icons.Default.Code else Icons.Default.Visibility,
-                                contentDescription = stringResource(
-                                    if (showPreview) R.string.markdown_svg_show_code
-                                    else R.string.markdown_svg_show_preview
-                                ),
-                                tint = palette.secondary,
-                                modifier = Modifier.size(18.dp)
-                            )
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = language?.uppercase()?.ifEmpty { stringResource(R.string.chat_code_label) }
+                                ?: stringResource(R.string.chat_code_label),
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.Bold,
+                            fontFamily = FontFamily.Monospace,
+                            color = palette.secondary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f)
+                        )
+                        if (svgPreviewOffered) {
+                            IconButton(
+                                onClick = { showPreview = !showPreview },
+                                modifier = Modifier.size(48.dp)
+                            ) {
+                                Icon(
+                                    imageVector = if (showPreview) Icons.Default.Code else Icons.Default.Visibility,
+                                    contentDescription = stringResource(
+                                        if (showPreview) R.string.markdown_svg_show_code
+                                        else R.string.markdown_svg_show_preview
+                                    ),
+                                    tint = palette.secondary,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                            IconButton(
+                                onClick = { showFullscreen = true },
+                                modifier = Modifier.size(48.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Fullscreen,
+                                    contentDescription = stringResource(R.string.markdown_svg_fullscreen),
+                                    tint = palette.secondary,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
                         }
-                        IconButton(
-                            onClick = { showFullscreen = true },
-                            modifier = Modifier.size(48.dp)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.Fullscreen,
-                                contentDescription = stringResource(R.string.markdown_svg_fullscreen),
-                                tint = palette.secondary,
-                                modifier = Modifier.size(18.dp)
-                            )
-                        }
+                        AidenCodeCopyPill(
+                            copied = copied,
+                            palette = palette,
+                            onClick = {
+                                haptics.selection()
+                                onCopy(code)
+                                copyCount++
+                            }
+                        )
                     }
-                    AidenCodeCopyPill(
-                        copied = copied,
-                        palette = palette,
-                        onClick = {
-                            onCopy(code)
-                            copyCount++
-                        }
-                    )
                 }
             }
 
@@ -248,7 +254,7 @@ private fun AidenCodeCopyPill(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(5.dp)
                 ) {
-                    val ink = if (isCopied) palette.success else palette.secondary
+                    val ink = if (isCopied) palette.successText else palette.secondary
                     Icon(
                         imageVector = if (isCopied) Icons.Default.Check else Icons.Default.ContentCopy,
                         contentDescription = null,

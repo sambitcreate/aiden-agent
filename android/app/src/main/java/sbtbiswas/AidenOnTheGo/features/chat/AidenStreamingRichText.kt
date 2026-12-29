@@ -39,7 +39,8 @@ internal fun AidenStreamingRichText(
     showCursor: Boolean,
     onCopy: (String) -> Unit,
     onOpenUrl: (String) -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    selectable: Boolean = false
 ) {
     val splitter = remember { AidenStreamingMarkdownSplitter.Session() }
     val segments = remember(text) { splitter.split(text) }
@@ -58,7 +59,8 @@ internal fun AidenStreamingRichText(
     val blankLineGap = remember(bodyStyle, density) {
         with(density) {
             val oneLine = measurer.measure("A", bodyStyle).size.height
-            (MESSAGE_LINE_HEIGHT.toPx() * 2 - oneLine).toDp()
+            val lineHeightPx = bodyStyle.lineHeight.value.sp.toPx()
+            (lineHeightPx * 2 - oneLine).toDp()
         }
     }
     val chunks = segments.stableChunks
@@ -82,7 +84,8 @@ internal fun AidenStreamingRichText(
                         content = body,
                         palette = palette,
                         onOpenUrl = onOpenUrl,
-                        onCopy = onCopy
+                        onCopy = onCopy,
+                        selectable = selectable
                     )
                 }
                 val next = chunks.getOrNull(index + 1)?.text ?: tail
@@ -101,7 +104,8 @@ internal fun AidenStreamingRichText(
                         palette = palette,
                         onOpenUrl = onOpenUrl,
                         onCopy = onCopy,
-                        modifier = Modifier.weight(1f, fill = false)
+                        modifier = Modifier.weight(1f, fill = false),
+                        selectable = selectable
                     )
                 }
                 if (showCursor) AidenStreamingCursor(palette = palette)
@@ -128,12 +132,7 @@ internal object AidenStreamingSeams {
         else -> 0.dp
     }
 
-    private fun startsWithCodeBlock(text: String): Boolean =
-        text.startsWith("```") && CODE_BLOCK_REGEX.find(text)?.range?.first == 0
+    private fun startsWithCodeBlock(text: String): Boolean = AidenMarkdownParser.startsWithCodeBlock(text)
 
-    private fun endsWithCodeBlock(text: String): Boolean =
-        text.endsWith("```") && CODE_BLOCK_REGEX.findAll(text).lastOrNull()?.range?.last == text.lastIndex
+    private fun endsWithCodeBlock(text: String): Boolean = AidenMarkdownParser.endsWithCodeBlock(text)
 }
-
-/** The reply body's line height, shared with [RichFormattedMessage]. */
-internal val MESSAGE_LINE_HEIGHT = 22.sp

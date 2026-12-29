@@ -37,17 +37,17 @@ import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Warning
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.produceState
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -72,6 +72,8 @@ import org.xml.sax.InputSource
 import org.xml.sax.SAXParseException
 import sbtbiswas.AidenOnTheGo.R
 import sbtbiswas.AidenOnTheGo.config.AidenPalette
+import sbtbiswas.AidenOnTheGo.ui.theme.AidenSkeletonBlock
+import sbtbiswas.AidenOnTheGo.ui.theme.aidenReduceMotion
 import java.io.ByteArrayInputStream
 import java.io.StringReader
 import java.util.Base64
@@ -103,6 +105,9 @@ object AidenSvgPreview {
      * Parses the whole source, so call it off the main thread.
      */
     fun document(source: String): String? {
+        if (source.length > maximumSourceBytes) return null
+        if (source.toByteArray(Charsets.UTF_8).size > maximumSourceBytes) return null
+        if (source.contains("<!DOCTYPE", ignoreCase = true)) return null
         val trimmed = source.trim()
         if (trimmed.isEmpty()) return null
         val root = parseRootElement(trimmed) ?: return null
@@ -138,7 +143,8 @@ object AidenSvgPreview {
                 setEntityResolver { _, _ -> InputSource(StringReader("")) }
                 setErrorHandler(ThrowingSaxErrorHandler)
             }
-            builder.parse(InputSource(StringReader(source))).documentElement
+            val document = builder.parse(InputSource(StringReader(source)))
+            if (document.doctype != null) null else document.documentElement
         } catch (_: Exception) {
             null
         }
@@ -242,23 +248,24 @@ fun AidenSvgPreviewWebView(
     scrollable: Boolean = true,
     zoomable: Boolean = false
 ) {
-    val state by produceState<SvgDocumentState>(
-        initialValue = SvgDocumentState.Loading,
-        key1 = source
-    ) {
-        value = SvgDocumentState.Loading
+    var state by remember(source) { mutableStateOf<SvgDocumentState>(SvgDocumentState.Loading) }
+    LaunchedEffect(source) {
+        state = SvgDocumentState.Loading
         val html = withContext(Dispatchers.Default) { AidenSvgPreview.document(source) }
-        value = if (html != null) SvgDocumentState.Ready(html) else SvgDocumentState.Failed
+        state = if (html != null) SvgDocumentState.Ready(html) else SvgDocumentState.Failed
     }
     when (val current = state) {
         SvgDocumentState.Loading -> {
             val loadingDescription = stringResource(R.string.markdown_svg_loading)
-            Box(modifier = modifier, contentAlignment = Alignment.Center) {
-                CircularProgressIndicator(
-                    color = palette.secondary,
-                    modifier = Modifier
-                        .size(24.dp)
-                        .semantics { contentDescription = loadingDescription }
+            val reduceMotion = aidenReduceMotion()
+            Box(
+                modifier = modifier.semantics { contentDescription = loadingDescription },
+                contentAlignment = Alignment.Center
+            ) {
+                AidenSkeletonBlock(
+                    width = 120.dp,
+                    height = 20.dp,
+                    animate = !reduceMotion
                 )
             }
         }
@@ -266,11 +273,20 @@ fun AidenSvgPreviewWebView(
             key(current.html) {
                 AndroidView(
                     factory = { context ->
-                        createAidenSvgWebView(context, current.html, scrollable, zoomable)
+                        createAidenSvgWebView(
+                            context = context,
+                            html = current.html,
+                            scrollable = scrollable,
+                            zoomable = zoomable,
+                            onRendererGone = { state = SvgDocumentState.Failed }
+                        )
                     },
                     modifier = modifier,
                     onRelease = { webView ->
                         webView.stopLoading()
+                        webView.webChromeClient = null
+                        webView.webViewClient = AidenSvgTeardownWebViewClient()
+                        webView.removeAllViews()
                         webView.destroy()
                     }
                 )
@@ -393,7 +409,8 @@ private fun createAidenSvgWebView(
     context: Context,
     html: String,
     scrollable: Boolean,
-    zoomable: Boolean
+    zoomable: Boolean,
+    onRendererGone: () -> Unit
 ): WebView = WebView(context).apply {
     settings.apply {
         // Scripts stay off: the page is a static image on white paper.
@@ -417,7 +434,7 @@ private fun createAidenSvgWebView(
         }
     }
     setBackgroundColor(android.graphics.Color.TRANSPARENT)
-    webViewClient = AidenSvgWebViewClient()
+    webViewClient = AidenSvgWebViewClient(onRendererGone)
     webChromeClient = AidenSvgWebChromeClient()
     isVerticalScrollBarEnabled = scrollable
     isHorizontalScrollBarEnabled = scrollable
@@ -425,13 +442,20 @@ private fun createAidenSvgWebView(
     loadDataWithBaseURL(null, html, "text/html", "utf-8", null)
 }
 
+/** Detached teardown client; it only needs the renderer-gone override lint requires. */
+private class AidenSvgTeardownWebViewClient : WebViewClient() {
+    override fun onRenderProcessGone(view: WebView?, detail: RenderProcessGoneDetail?): Boolean = true
+}
+
 /** Denies every navigation and every subresource request except the inline data image. */
-private class AidenSvgWebViewClient : WebViewClient() {
+private class AidenSvgWebViewClient(
+    private val onRendererGone: () -> Unit
+) : WebViewClient() {
     override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean = true
 
     override fun shouldInterceptRequest(view: WebView?, request: WebResourceRequest?): WebResourceResponse? {
         val scheme = request?.url?.scheme?.lowercase()
-        if (scheme == null || scheme == "data" || scheme == "about") return null
+        if (scheme == "data" || scheme == "about") return null
         return WebResourceResponse(
             "text/plain",
             "utf-8",
@@ -443,7 +467,7 @@ private class AidenSvgWebViewClient : WebViewClient() {
     }
 
     override fun onRenderProcessGone(view: WebView?, detail: RenderProcessGoneDetail?): Boolean {
-        view?.destroy()
+        onRendererGone()
         return true
     }
 }
