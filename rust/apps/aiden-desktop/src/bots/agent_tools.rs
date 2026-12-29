@@ -135,9 +135,9 @@ fn open_work(
             ))
         })
         .collect::<Result<Vec<_>, String>>()?;
-    let entries = conversation
-        .all_entries()
-        .map_err(|e| e.to_string())?
+    let entries = call
+        .history()
+        .map_err(|e| e.message().to_owned())?
         .into_iter()
         .map(|entry| BotToolCallEntry {
             id: entry.id,
@@ -215,8 +215,8 @@ pub fn update_bot_candidate(bot_id: &str, service: &Arc<BotSettingsChangeService
                     let bound = UpdateBotToolCall {
                         // The whole history, not the active context: a summary still says what a page said.
                         entries: &|| {
-                            let read = call.full_entries.as_ref().ok_or("This Bot conversation can't be read.")?;
-                            Ok(read()
+                            Ok(call
+                                .history()
                                 .map_err(|e| e.message().to_owned())?
                                 .iter()
                                 .map(|entry| UpdateBotToolEntry {
@@ -512,8 +512,6 @@ pub type VisionBoxFuture<T> = Pin<Box<dyn std::future::Future<Output = T> + Send
 /// One `inspect_image` tool bound to the calling Bot conversation's attached images.
 struct BoundVisionTool {
     call: BotToolCall,
-    bot_id: String,
-    sessions: BotSessionService,
     authority: VisionAnalysisAuthority,
     revalidate: Arc<dyn Fn() -> VisionBoxFuture<Result<(), String>> + Send + Sync>,
     dependencies: VisionDependencies,
@@ -539,8 +537,7 @@ impl AgentTool for BoundVisionTool {
     }
 
     async fn execute(&self, id: &str, arguments: Object, signal: CancelSignal, updates: ToolUpdates) -> Outcome {
-        let conversation = conversation(&self.sessions, &self.bot_id, &self.call).await?;
-        let entries = conversation.all_entries().map_err(failed)?;
+        let entries = self.call.history().map_err(|error| failed(error.message()))?;
         let attachments: Vec<BotImageAttachment> = image_attachments_from_entries(&entries);
         let tool = inspect_image_tool(
             attachments,
@@ -564,8 +561,6 @@ impl AgentTool for BoundVisionTool {
 /// the Bot's own model does not take images. Reads the person's images from the calling
 /// conversation at call time.
 pub fn vision_candidate(
-    bot_id: &str,
-    sessions: &BotSessionService,
     authority: &BotRuntimeEffectiveAuthority,
     revalidate: Arc<dyn Fn() -> VisionBoxFuture<Result<(), String>> + Send + Sync>,
     dependencies: VisionDependencies,
@@ -577,12 +572,9 @@ pub fn vision_candidate(
     };
     let declaration = inspect_image_tool(Vec::new(), info.clone(), Arc::clone(&revalidate), dependencies.clone());
     let parameters = declaration.parameters().clone();
-    let (bot_id, sessions) = (bot_id.to_owned(), sessions.clone());
     Some(BotToolCandidate::bound(declaration, Some(BotToolReplay::Safe), move |call| {
         Arc::new(BoundVisionTool {
             call,
-            bot_id: bot_id.clone(),
-            sessions: sessions.clone(),
             authority: info.clone(),
             revalidate: Arc::clone(&revalidate),
             dependencies: dependencies.clone(),

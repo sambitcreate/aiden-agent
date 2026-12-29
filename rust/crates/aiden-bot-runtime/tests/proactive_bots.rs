@@ -994,8 +994,11 @@ async fn b20_listing_routines_taints_only_with_words_written_after_a_page() {
         .unwrap();
     person_says(&read_a_page, "desk-3", "Read https://example.com").await.unwrap();
     assert_eq!(bot.proposals.pending("bot:real").unwrap().len(), 2, "a suggestion is allowed: the person decides");
-    read_a_page.append_compaction(None, None, "We talked about a page.").unwrap();
     let outside = || read_a_page.all_entries().unwrap().iter().any(entry_brings_outside_content);
+    read_a_page.append_compaction(None, None, "We talked about a page.").unwrap();
+    assert!(outside(), "a summary may repeat the page");
+    let clean = json!({ "outsideContent": false });
+    read_a_page.append_compaction(None, Some(clean), "We talked about routines.").unwrap();
     assert!(!outside(), "the page is gone from what the model reads");
     person_says(&read_a_page, "desk-4", "What do you run?").await.unwrap();
     assert!(outside(), "the list brought it back");
