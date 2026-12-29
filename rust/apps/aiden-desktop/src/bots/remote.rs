@@ -12,6 +12,7 @@ use aiden_bot_routine_events::connector_service::BotConnectorWatchService;
 use aiden_bot_runtime::bot_access_requests::BotAccessAnswerOutcome;
 use aiden_bot_runtime::bot_handoff_open::{BotHandoffOpenFrom, BotHandoffOpeners, open_bot_handoff, opened_str};
 use aiden_bot_runtime::bot_session_service::bot_session_deletion_pending;
+use aiden_bot_runtime::bot_starter::creation_keys::{BotCreationKeyStore, preset_bots};
 use aiden_bot_runtime::bot_starter::{
     BotStartOptions, BotStarter, BotStarterBot, BotStarterCreateInput, BotStarterCustomCreate,
 };
@@ -30,7 +31,6 @@ use aiden_bots::learning::BotLearningUndoOutcome;
 use aiden_bots::memory::service::{BotMemoryRuntime, BotMemoryService};
 use aiden_bots::memory::types::{BotMemoryEdit, BotMemoryEditInput, BotMemoryTarget};
 use aiden_bots::routine_models::{BotRoutineModelLifetime, BotRoutineModelSave};
-use aiden_bots::routine_proposals::{BotRoutineProposalRespondInput, BotRoutineProposalService};
 use aiden_bots::scheduled_routines::{
     BotRoutine, BotRoutineCreateInput, BotRoutineDeleteInput, BotRoutineSchedule, BotRoutineUpdateInput,
     is_spent_bot_wake_up, project_bot_routine,
@@ -61,10 +61,9 @@ use aiden_remote_server::bots::session::{
     AccessAnswerFailure, AccessAnswerReceipt, AccessRequestsPort, AidenRemoteBotSessionOptions,
     AidenRemoteBotSessionService, AnswerAccessRequestFn, BotSessionBots, BotSessionServiceRuntime, ConnectCardStatusFn,
     ConnectionRequestedFn, IssuesPort, LessonRespond, MemoryEdit, MemoryEditResult, MemoryPort, MemoryView,
-    OpenHandoffOnMacFn, PresetCreateOutcome, PresetData, PresetsPort, ProposalRespondInput, ProposalRespondResult,
-    ProposalsError, ProposalsPort, RoutineData, RoutinePatch, RoutinesPort, SessionBotRegistry, SettingsChangeRespond,
-    SettingsChangesPort, SkillProposalRespond, StateChangesFn, Subscription, SuggestionsPort, UndoLearningRespond,
-    builtin_presets, project_bot_session_state, state_from_runtime,
+    OpenHandoffOnMacFn, PresetCreateOutcome, PresetData, PresetsPort, RoutineData, RoutinePatch, RoutinesPort,
+    SessionBotRegistry, SettingsChangeRespond, SettingsChangesPort, SkillProposalRespond, StateChangesFn, Subscription,
+    SuggestionsPort, UndoLearningRespond, builtin_presets, project_bot_session_state, state_from_runtime,
 };
 use aiden_remote_server::bots::spending::RemoteSpendingService;
 use aiden_remote_server::bots::webhooks::{TaskTriggerAdmission, TaskTriggerDelivery, TaskTriggerWebhook};
@@ -79,7 +78,7 @@ use aiden_shared::bots::connections::connection_suggestion_for;
 use super::remote_lists::{list_conversations, resolve_provider_model, resume_status_value, routine_model_directory};
 use super::routine_events::{DesktopRoutineNotificationsPort, DesktopRoutineWebhookPort, host_for_profile};
 use super::runtime::{DESKTOP_AUDIENCE_ID, DesktopBotRuntime};
-use super::starter::{BotCreationKeyStore, SharedBotStarter, preset_bots, shared_starter};
+use super::starter::{SharedBotStarter, shared_starter};
 use super::tools::bots_may_message;
 
 type HostResult<T> = Result<T, HostError>;
@@ -795,34 +794,6 @@ impl RoutinesPort for DesktopRemoteRoutinesPort {
     }
 }
 
-/// Routine proposal settlement port over `runtime.services.routine_proposals`.
-struct DesktopRemoteProposalsPort {
-    proposals: Arc<BotRoutineProposalService>,
-}
-
-impl ProposalsPort for DesktopRemoteProposalsPort {
-    fn respond(&self, input: ProposalRespondInput) -> BoxFut<'static, Result<ProposalRespondResult, ProposalsError>> {
-        let proposals = Arc::clone(&self.proposals);
-        Box::pin(async move {
-            let req = BotRoutineProposalRespondInput {
-                bot_id: input.bot_id,
-                proposal_id: input.proposal_id,
-                decision: input.decision,
-                reason: None,
-                settled_by: None,
-            };
-            let answer = blocking(move || proposals.respond_remotely(req)).await;
-            match answer.map_err(|e| ProposalsError::message(e.to_string()))? {
-                Ok(answer) => Ok(ProposalRespondResult { status: answer.status, routine_id: answer.routine_id }),
-                Err(message) if message.contains("no longer available") => {
-                    Err(ProposalsError::code("routine_proposal_not_found", message))
-                }
-                Err(message) => Err(ProposalsError::message(message)),
-            }
-        })
-    }
-}
-
 fn settings_change_status_str(status: BotSettingsChangeStatus) -> &'static str {
     match status {
         BotSettingsChangeStatus::Restored => "restored",
@@ -1368,8 +1339,7 @@ pub fn build_remote_bots_extensions_with_attachments(
     session_options.issues = Some(Arc::new(DesktopRemoteIssuesPort { service: runtime.services.issues.clone() }));
     session_options.memory = Some(Arc::new(DesktopRemoteMemoryPort { memory: Arc::clone(&runtime.memory) }));
     session_options.routines = Some(Arc::new(DesktopRemoteRoutinesPort { runtime: Arc::clone(runtime) }));
-    session_options.proposals =
-        Some(Arc::new(DesktopRemoteProposalsPort { proposals: Arc::clone(&runtime.services.routine_proposals) }));
+    session_options.proposals = Some(Arc::new((*runtime.services.routine_proposals).clone()));
     session_options.routine_notifications = Some(Arc::new(DesktopRoutineNotificationsPort::for_runtime(runtime)));
     session_options.presets = Some(Arc::new(DesktopRemotePresetsPort::new(runtime)));
     session_options.settings_changes =

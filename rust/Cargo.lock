@@ -2440,6 +2440,7 @@ dependencies = [
  "pretty_assertions",
  "qrcode",
  "regex",
+ "rusqlite",
  "rustix",
  "rustls",
  "serde",

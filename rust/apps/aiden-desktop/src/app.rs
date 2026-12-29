@@ -1347,7 +1347,7 @@ impl App {
     }
     /// Opens the profile at `paths` with the launch environment `env`. Nothing runs in the
     /// background until [`App::start`].
-    pub fn new(paths: AppPaths, env: LaunchEnv) -> Self {
+    pub fn new(paths: AppPaths, mut env: LaunchEnv) -> Self {
         crate::step_recaps::install();
         let services = Services::new(&paths, &env);
         services.bots.runtime.attach_child_chats(&services.child_chats);
@@ -1472,6 +1472,10 @@ impl App {
         let appearance = AppearanceConfig::default();
         let applied =
             aiden_theme::apply(&appearance, SystemAppearance { dark: env.dark, ..SystemAppearance::default() });
+        let window_state = crate::window_state::WindowState::load(&paths.user_data, env.viewport);
+        // From here on the window is as large as its zoomed contents.
+        let zoom = window_state.zoom.factor();
+        env.viewport = (env.viewport.0 / zoom, env.viewport.1 / zoom);
         let mut shell = ShellUi::new(host, env.viewport, false, 272.0);
         shell.dark = env.dark;
         let saved_ui_state = crate::ui_state::load_from(&paths.user_data);
@@ -1485,7 +1489,6 @@ impl App {
         let quick_view = crate::quick_view::QuickViewState::load_from(&saved_ui_state);
         let draft_id = env.ids.uuid();
         let shell_cores = crate::shell_wiring::ShellCores::new(&env, services.wake.clone());
-        let window_state = crate::window_state::WindowState::load(&paths.user_data, env.viewport);
         // The Settings route reuses the chat sidebar's width and collapsed flag so the chrome
         // does not jump (REVIEW-W1-16).
         let settings_ui = SettingsUi::with_sidebar(
@@ -3517,6 +3520,7 @@ impl App {
         self.navigation.route_opens += 1;
         let path = self.route().path();
         self.bots_ui.sidebar_bot_list_requested = self.bot_list_requested();
+        crate::bots::find::route_changed(self);
         match crate::bots::ui::parse_bots_route(&path) {
             Some(crate::bots::ui::DesktopBotsRoute::Home) => {
                 self.bots_ui.bots_home_entered_at_ms = Some(self.now());
@@ -4381,6 +4385,7 @@ pub fn poll(s: &mut App, _now: f64, tx: &mut rune::Tx) -> bool {
         s.sync_window_controls(ev, tx);
     }
     changed |= crate::kernel_features::apply_full_screen(s);
+    crate::menu::follow_commands(s, tx);
     let _ = s.shell_cores.app_navigation.tick(&*s.env.clock);
     let now = s.now();
     // `mainWindowState.save`: a size or maximized change is written after its debounce, and a

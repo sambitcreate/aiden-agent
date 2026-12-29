@@ -22,6 +22,8 @@ use aiden_shared::bots::messages::BOT_MESSAGE_STATUS_ENTRY_KIND;
 use aiden_theme::{AppearanceMode, ReduceMotionPref, Scheme};
 use serde_json::json;
 
+mod held_elsewhere;
+
 const BOT_PLANNER: &str = "bot-planner";
 const BOT_JESTER: &str = "bot-jester";
 const BOT_COS: &str = "bot-cos";

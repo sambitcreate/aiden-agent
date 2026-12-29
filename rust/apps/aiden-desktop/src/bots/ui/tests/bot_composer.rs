@@ -21,7 +21,7 @@ fn shows(h: &mut Harness<App>, seq: u64, messages: &[BotTranscriptEntry]) {
     h.settle();
 }
 
-fn opened() -> (tempfile::TempDir, Harness<App>) {
+pub(super) fn opened() -> (tempfile::TempDir, Harness<App>) {
     let (dir, app) = test_app();
     let mut h = Harness::mount(app, crate::view::view, (1280.0, 900.0), true);
     h.update(|s, _| {

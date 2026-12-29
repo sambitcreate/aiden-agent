@@ -10,7 +10,7 @@ use std::os::unix::fs::{DirBuilderExt as _, MetadataExt as _, OpenOptionsExt as 
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::time::Duration;
 
 use aiden_agent_core::AgentToolResult;
@@ -119,7 +119,7 @@ use aiden_remote_host::state::{
     SystemStateDependencies, create_default_state,
 };
 use aiden_remote_host::streams::journal::{SERVER_JOURNAL_FILE, StreamJournal};
-use aiden_remote_host::streams::{Pull, StreamOptions, StreamService};
+use aiden_remote_host::streams::{StreamOptions, StreamService};
 use aiden_remote_host::util::BoxFut;
 use aiden_remote_host::workspaces::{RemoteWorkspaceService, WorkspaceApplicationPort, WorkspaceServiceOptions};
 use aiden_remote_host::{HostError, HostResult};
@@ -134,7 +134,8 @@ use aiden_remote_server::bots::service::{
     AidenRemoteBotService, BotAccessChange, BotApplicationPort, BotChatCreate, BotMessagingSwitch, BotServiceError,
     BotServiceOptions,
 };
-use aiden_remote_server::bots::{BotRecency, BotSessionAudience, RemoteBotSessionHost, RemoteBotsExtensions};
+use aiden_remote_server::bots::session::AidenRemoteBotSessionService;
+use aiden_remote_server::bots::{BotNeedsYouFn, BotRecency, BotRecencyFn, RemoteBotSessionHost, RemoteBotsExtensions};
 use aiden_remote_server::chats::{
     BotTurnAuthorityRequest, ChatAccess, ChatAnalytics, ChatBots, ChatService, ChatServiceDeps, ForkDeps,
     RetainedBotChatRequest, SentMessageFacts, StoreForks, SummarySources, TurnRefusal, TurnRunner, TurnStart,
@@ -147,7 +148,7 @@ use aiden_remote_server::push::{PushRoutes, PushSender, PushService, PushService
 use aiden_remote_server::router::{RouterExtensions, UsageSource};
 use aiden_remote_server::schedules::{SavedScheduleOperations, ScheduleServicePort};
 use aiden_remote_server::server::BindMode;
-use aiden_remote_server::sse::{SseCursor, SseTiming};
+use aiden_remote_server::sse::SseTiming;
 use aiden_remote_server::tailscale::{
     ControllerOptions, PendingRouteOutcome, SystemTailscaleRunner, TailscaleController, TailscaleOutcomeStore,
     TailscaleOwnership,
@@ -232,16 +233,18 @@ use crate::stopping::{self, Surfaces};
 mod bot;
 mod chat_workspaces;
 mod deliveries;
+mod host_feed_bots;
 mod routine_host;
 mod workspace_services;
 mod workspaces;
 mod worktrees;
 
-use aiden_bot_runtime::bot_approvals::BotApprovalPrompt;
+use aiden_bot_runtime::bot_approvals::BotApprovals;
+use aiden_bot_runtime::bot_starter::BotStarter;
 use bot::authority::ServeBotAuthority;
 use bot::host::{BotHost, open_bot_service};
 use bot::inventory::{CliBotCatalog, CliBotSkills};
-use bot::phone::{phone_view, snapshot_frame};
+use bot::signals::CliBotSignals;
 use routine_host::CliRoutineHost;
 use workspace_services::WorkspaceServicesDeps;
 use workspaces::WorkspaceStops;
@@ -2263,102 +2266,6 @@ pub async fn enable_cli_durable_bots(
         .await
 }
 
-type BotSignalListener = Arc<dyn Fn() + Send + Sync>;
-
-/// Live Bot attention & recency signals (`CliBotSignals`).
-#[derive(Clone, Default)]
-pub struct CliBotSignals {
-    inner: Arc<tokio::sync::RwLock<BotSignalsState>>,
-    listeners: Arc<Mutex<Vec<BotSignalListener>>>,
-}
-
-#[derive(Default)]
-struct BotSignalsState {
-    needs_you: HashSet<String>,
-    recency: HashMap<String, Value>,
-}
-
-impl CliBotSignals {
-    /// Creates a new signal registry.
-    pub fn new() -> Self {
-        Self::default()
-    }
-
-    /// Marks or clears `needs_you` for `bot_id` and notifies listeners.
-    pub async fn set_needs_you(&self, bot_id: &str, needs: bool) {
-        {
-            let mut g = self.inner.write().await;
-            if needs {
-                g.needs_you.insert(bot_id.to_owned());
-            } else {
-                g.needs_you.remove(bot_id);
-            }
-        }
-        self.notify();
-    }
-
-    /// Updates recency for `bot_id` and notifies listeners.
-    pub async fn record_activity(&self, bot_id: &str, last_active_at: i64, last_turn_end: Value) {
-        {
-            let mut g = self.inner.write().await;
-            g.recency
-                .insert(bot_id.to_owned(), json!({ "lastActiveAt": last_active_at, "lastTurnEnd": last_turn_end }));
-        }
-        self.notify();
-    }
-
-    /// Returns the subset of `bot_ids` currently waiting on the person.
-    pub async fn bot_needs_you(&self, bot_ids: &[String]) -> HashSet<String> {
-        let g = self.inner.read().await;
-        bot_ids.iter().filter(|id| g.needs_you.contains(*id)).cloned().collect()
-    }
-
-    /// Returns recency records for `bot_ids`.
-    pub async fn bot_recency(&self, bot_ids: &[String]) -> HashMap<String, Value> {
-        let g = self.inner.read().await;
-        bot_ids.iter().filter_map(|id| g.recency.get(id).map(|v| (id.clone(), v.clone()))).collect()
-    }
-
-    /// Registers a change listener.
-    pub fn on_change<F>(&self, cb: F)
-    where
-        F: Fn() + Send + Sync + 'static,
-    {
-        self.listeners.lock().unwrap_or_else(PoisonError::into_inner).push(Arc::new(cb));
-    }
-
-    fn notify(&self) {
-        let list = self.listeners.lock().unwrap_or_else(PoisonError::into_inner).clone();
-        for cb in list {
-            cb();
-        }
-    }
-}
-
-/// Capabilities exposed by CLI Remote Bot sessions.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct CliRemoteBotSessionCapabilities {
-    /// Routines supported.
-    pub supports_routines: bool,
-    /// Presets supported.
-    pub supports_presets: bool,
-    /// Bot memory supported.
-    pub supports_memory: bool,
-    /// Proactive wake-ups (false on CLI).
-    pub supports_proactive: bool,
-    /// Attachments (false on CLI durable sessions).
-    pub supports_attachments: bool,
-    /// Activity stream (false on CLI durable sessions).
-    pub supports_activity: bool,
-}
-
-#[derive(Debug, Clone)]
-struct PendingBotApproval {
-    prompt: BotApprovalPrompt,
-    created_at: i64,
-    responder: Arc<Mutex<Option<tokio::sync::oneshot::Sender<bool>>>>,
-}
-
 fn compute_bot_message_cost_usd(msg: &AssistantMessage, model: &aiden_pi_ai::Model) -> f64 {
     if msg.usage.cost.total.is_finite() && msg.usage.cost.total > 0.0 {
         return msg.usage.cost.total;
@@ -2445,14 +2352,20 @@ pub struct CliBots {
     catalog: CliBotCatalog,
     skills: CliBotSkills,
     fence: LegacyBotChatFence,
-    signals: CliBotSignals,
     clock: Arc<dyn aiden_core::Clock>,
     durable_latched: Arc<AtomicBool>,
     inventory_leases: Arc<BotRuntimeInventoryLeaseRegistry>,
     inventory_files: Arc<bot::authority::InventoryFiles>,
     daemon_chats: Arc<DaemonChats>,
     chat_store: Arc<ChatStore>,
-    pending_approvals: Arc<Mutex<HashMap<String, PendingBotApproval>>>,
+    /// What waits for the person's answer.
+    approvals: BotApprovals,
+    /// When each of them was asked.
+    asked_at: Mutex<HashMap<String, i64>>,
+    /// Makes Bots from templates.
+    starter: OnceLock<BotStarter>,
+    /// What the Bots write to each other.
+    messages: OnceLock<Arc<bot::messages::BotMessages>>,
     /// The Bots' conversations, in the files the desktop app uses.
     bot_service: BotSessionService,
     host: Arc<BotHost>,
@@ -2462,7 +2375,6 @@ pub struct CliBots {
     routine_host: Mutex<Option<Arc<CliRoutineHost>>>,
     /// Ends the server's own Bot work.
     stopping: CancellationToken,
-    device_sse_cancels: Arc<Mutex<HashMap<String, Vec<CancellationToken>>>>,
     /// The one gate the shared application changes a Bot behind.
     mutation_gate: BotMutationGate,
     initialized: OnceCell<()>,
@@ -2481,10 +2393,6 @@ impl CliBots {
             })
             .await
             .copied()
-    }
-
-    fn messages_file(&self) -> PathBuf {
-        self.agent_dir.join("bots").join("bot-messages.json")
     }
 
     /// Returns whether durable Bot sessions are active (latched once observed enabled).
@@ -2520,26 +2428,9 @@ impl CliBots {
         &self.fence
     }
 
-    /// Returns the live Bot signals handle.
-    pub fn signals(&self) -> &CliBotSignals {
-        &self.signals
-    }
-
     /// Returns the Bot spending tracker.
     pub fn spending(&self) -> &CliBotSpending {
         &self.spending
-    }
-
-    /// Returns the CLI Remote Bot session capability flags.
-    pub fn remote_session_capabilities() -> CliRemoteBotSessionCapabilities {
-        CliRemoteBotSessionCapabilities {
-            supports_routines: true,
-            supports_presets: true,
-            supports_memory: true,
-            supports_proactive: false,
-            supports_attachments: false,
-            supports_activity: false,
-        }
     }
 
     /// Returns whether `bot_id` is currently paused (fails closed on corrupt `bot-pauses.json`).
@@ -2548,7 +2439,7 @@ impl CliBots {
     }
 
     /// Pauses `bot_id`, cancels any active durable or legacy turns, transitions a running durable
-    /// submission to `"interrupted"`, updates signals, and emits an SSE snapshot.
+    /// submission to `"interrupted"`, and tells whoever watches it.
     pub async fn pause_bot(self: &Arc<Self>, bot_id: &str, by: BotPauseOrigin) -> Result<Value, String> {
         if self.get_bot(bot_id)?.is_none() {
             return Err(format!("Bot {bot_id} no longer exists."));
@@ -2560,7 +2451,6 @@ impl CliBots {
         let rec = rec.ok_or_else(|| format!("Bot {bot_id} is no longer paused."))?;
         let interrupted = self.interrupted_turn(bot_id).await;
         self.bot_changed(bot_id);
-        self.signals.set_needs_you(bot_id, false).await;
         let mut out = json!({
             "botId": bot_id,
             "paused": true,
@@ -2580,7 +2470,6 @@ impl CliBots {
         let was_paused = self.bot_service.unpause(bot_id).await?;
         self.answer_queued(bot_id).await;
         self.bot_changed(bot_id);
-        self.signals.set_needs_you(bot_id, false).await;
         Ok(json!({
             "botId": bot_id,
             "paused": false,
@@ -2612,160 +2501,6 @@ impl CliBots {
         Ok(json!({ "enabled": enabled }))
     }
 
-    fn read_messages_doc(&self) -> Result<Value, String> {
-        Ok(read_json::<Value>(&self.messages_file())?.unwrap_or_else(|| json!({ "version": 1, "messages": [] })))
-    }
-
-    fn write_messages_doc(&self, doc: &Value) -> Result<(), String> {
-        let p = self.messages_file();
-        if let Some(parent) = p.parent() {
-            ensure_private_dir_0700(parent)?;
-        }
-        atomic_json(&p, doc)?;
-        #[cfg(unix)]
-        {
-            let _ignored = fs::set_permissions(&p, fs::Permissions::from_mode(0o600));
-        }
-        Ok(())
-    }
-
-    fn purge_messages_for_bot(&self, bot_id: &str) -> Result<(), String> {
-        let mut doc = self.read_messages_doc()?;
-        if let Some(arr) = doc.get_mut("messages").and_then(Value::as_array_mut) {
-            arr.retain(|m| {
-                m.get("fromBotId").and_then(Value::as_str) != Some(bot_id)
-                    && m.get("toBotId").and_then(Value::as_str) != Some(bot_id)
-            });
-        }
-        self.write_messages_doc(&doc)
-    }
-
-    /// Lists persisted Bot-to-Bot messages (optionally filtered to `bot_id`).
-    pub fn list_bot_messages(&self, bot_id: Option<&str>) -> Result<Vec<Value>, String> {
-        let doc = self.read_messages_doc()?;
-        let msgs = doc.get("messages").and_then(Value::as_array).cloned().unwrap_or_default();
-        Ok(match bot_id {
-            Some(id) => msgs
-                .into_iter()
-                .filter(|m| {
-                    m.get("fromBotId").and_then(Value::as_str) == Some(id)
-                        || m.get("toBotId").and_then(Value::as_str) == Some(id)
-                })
-                .collect(),
-            None => msgs,
-        })
-    }
-
-    /// Whether `bot_id` may message the other Bots.
-    fn may_message_bots(&self, bot_id: &str) -> Result<bool, String> {
-        let bot = self.bot_store.get(bot_id).map_err(|error| error.to_string())?;
-        Ok(self.global_bot_messaging_enabled() && bot.is_some_and(|bot| bot.messages_other_bots != Some(false)))
-    }
-
-    /// Sends a Bot-to-Bot message (`message_bot` tool), enforcing global & per-Bot switches,
-    /// pauses, spending limits, recipient existence, self-message refusal, and max 3-hop depth.
-    pub async fn send_bot_message(
-        self: &Arc<Self>,
-        from_bot_id: &str,
-        to_bot_ref: &str,
-        text: &str,
-        chain_depth: u32,
-        deliver_to_recipient: bool,
-    ) -> Result<Value, String> {
-        if !self.global_bot_messaging_enabled() {
-            return Err("switched_off: Bot-to-Bot messaging is turned off in settings.".to_owned());
-        }
-        if chain_depth >= 2 {
-            return Err("chain_too_deep: Bot reply chain limit reached (maximum 2 hops).".to_owned());
-        }
-        let sender = self
-            .get_bot(from_bot_id)?
-            .ok_or_else(|| format!("unknown_bot: Sender Bot {from_bot_id} does not exist."))?;
-        let recipient = match self.get_bot(to_bot_ref)? {
-            Some(b) => b,
-            None => self
-                .list_bots()?
-                .into_iter()
-                .find(|b| b.get("name").and_then(Value::as_str).is_some_and(|n| n.eq_ignore_ascii_case(to_bot_ref)))
-                .ok_or_else(|| format!("unknown_bot: Recipient Bot {to_bot_ref} does not exist."))?,
-        };
-        let to_bot_id = recipient
-            .get("id")
-            .and_then(Value::as_str)
-            .ok_or_else(|| format!("unknown_bot: Recipient Bot {to_bot_ref} missing id."))?
-            .to_owned();
-        if from_bot_id == to_bot_id {
-            return Err("switched_off: A Bot cannot message itself.".to_owned());
-        }
-        let sender_can_send = sender.get("messagesOtherBots").and_then(Value::as_bool).unwrap_or(true);
-        if !sender_can_send {
-            return Err(format!("switched_off: Bot {from_bot_id} is not allowed to send messages to other Bots."));
-        }
-        let recip_can_recv = recipient.get("acceptsBotMessages").and_then(Value::as_bool).unwrap_or(true);
-        if !recip_can_recv {
-            return Err(format!("switched_off: Bot {to_bot_id} does not accept messages from other Bots."));
-        }
-        if self.is_paused(from_bot_id)? {
-            return Err(format!("bot_paused: Bot {from_bot_id} is paused."));
-        }
-        if self.is_paused(&to_bot_id)? {
-            return Err(format!("bot_paused: Bot {to_bot_id} is paused and cannot receive messages."));
-        }
-        match self.spending.refusal(&to_bot_id, recipient.get("name").and_then(Value::as_str), None) {
-            Ok(Some(refusal)) => return Err(format!("spending_limit: {refusal}")),
-            Ok(None) => {}
-            Err(err) => return Err(format!("unavailable: {err}")),
-        }
-        let msg_id = format!("bmsg_{}", &uuid::Uuid::new_v4().to_string().replace('-', "")[..16]);
-        let record = json!({
-            "id": msg_id,
-            "fromBotId": from_bot_id,
-            "toBotId": to_bot_id,
-            "text": text,
-            "chainDepth": chain_depth,
-            "createdAt": self.clock.now_ms(),
-        });
-        let mut doc = self.read_messages_doc()?;
-        if let Some(arr) = doc.get_mut("messages").and_then(Value::as_array_mut) {
-            arr.push(record.clone());
-        }
-        self.write_messages_doc(&doc)?;
-
-        if deliver_to_recipient && self.is_durable_active() {
-            let from = (from_bot_id, sender.get("name").and_then(Value::as_str).unwrap_or(from_bot_id));
-            let hop = if chain_depth == 0 { 1 } else { 2 };
-            let reply = Box::pin(self.deliver_bot_message(&to_bot_id, from, text, hop)).await?;
-            return Ok(json!({
-                "id": msg_id,
-                "fromBotId": from_bot_id,
-                "toBotId": to_bot_id,
-                "text": text,
-                "message": record,
-                "reply": reply,
-            }));
-        }
-        Ok(json!({
-            "id": msg_id,
-            "fromBotId": from_bot_id,
-            "toBotId": to_bot_id,
-            "text": text,
-            "message": record,
-        }))
-    }
-
-    /// Closes all open `/api/aiden/v1/bots/{id}/session/events` SSE streams belonging to `device_id`.
-    pub fn revoke_device_streams(&self, device_id: &str) {
-        let tokens = self
-            .device_sse_cancels
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .remove(device_id)
-            .unwrap_or_default();
-        for tok in tokens {
-            tok.cancel();
-        }
-    }
-
     /// Enables durable Bot sessions atomically under [`LegacyBotChatFence`].
     pub async fn enable_durable(&self) -> Result<Value, String> {
         let res = enable_cli_durable_bots(&self.agent_dir, &self.daemon_chats, &self.fence, 15_000).await?;
@@ -2779,272 +2514,19 @@ impl CliBots {
         entry.get("type").and_then(Value::as_str).map(ToOwned::to_owned)
     }
 
-    fn remote_bot_sessions(self: &Arc<Self>) -> Arc<dyn RemoteBotSessionHost> {
-        Arc::new(CliRemoteBotSessionHost { bots: Arc::clone(self) })
-    }
-
-    /// Stops all active durable Bot turns and SSE streams, and waits for the turns to end. A question that
+    /// Stops all active durable Bot turns and waits for the turns to end. A question that
     /// waits for the person ends with its turn, unanswered (bots.ts:882-886).
     pub async fn stop(&self) {
         self.stopping.cancel();
-        let sse_cancels: Vec<CancellationToken> = self
-            .device_sse_cancels
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .drain()
-            .flat_map(|(_, v)| v)
-            .collect();
-        for tok in sse_cancels {
-            tok.cancel();
-        }
         self.inventory_leases
             .invalidate(aiden_bots::runtime_inventory_lease::BotRuntimeInventoryMutation::InventoryChanged);
+        self.stop_messages();
         // Each turn that was cut short waits for Resume at the next start.
         self.host.changed.notify_waiters();
         if let Err(error) = self.bot_service.shutdown().await {
             eprintln!("aiden: the Bot sessions did not close cleanly: {error}");
         }
         self.host.mcp.close().await;
-    }
-}
-
-struct CliBotSessionSseCursor {
-    bot_id: String,
-    initial: Option<String>,
-    /// The last snapshot this device got. Saving a turn says "changed" more often than anything shows.
-    last: Value,
-    pending: Vec<String>,
-    rx: tokio::sync::broadcast::Receiver<(String, Value)>,
-    cancel: CancellationToken,
-    closed: bool,
-}
-
-impl SseCursor for CliBotSessionSseCursor {
-    fn pull(&mut self) -> Pull {
-        if self.closed || self.cancel.is_cancelled() {
-            self.closed = true;
-            return Pull::End;
-        }
-        let mut frames = Vec::new();
-        if let Some(init) = self.initial.take() {
-            frames.push(init);
-        }
-        frames.append(&mut self.pending);
-        loop {
-            match self.rx.try_recv() {
-                Ok((bid, snap)) if bid == self.bot_id && snap != self.last => {
-                    self.last = snap.clone();
-                    frames.push(snapshot_frame(snap));
-                }
-                Ok(_) => {}
-                Err(tokio::sync::broadcast::error::TryRecvError::Lagged(_)) => {}
-                Err(tokio::sync::broadcast::error::TryRecvError::Empty) => break,
-                Err(tokio::sync::broadcast::error::TryRecvError::Closed) => {
-                    self.closed = true;
-                    break;
-                }
-            }
-        }
-        if !frames.is_empty() {
-            Pull::Frames(frames)
-        } else if self.closed {
-            Pull::End
-        } else {
-            Pull::Wait
-        }
-    }
-
-    fn changed(&mut self) -> std::pin::Pin<Box<dyn std::future::Future<Output = bool> + Send + '_>> {
-        Box::pin(async move {
-            if self.closed || self.cancel.is_cancelled() {
-                self.closed = true;
-                return false;
-            }
-            if self.initial.is_some() || !self.pending.is_empty() {
-                return true;
-            }
-            loop {
-                tokio::select! {
-                    () = self.cancel.cancelled() => {
-                        self.closed = true;
-                        return false;
-                    }
-                    msg = self.rx.recv() => {
-                        match msg {
-                            Ok((bid, snap)) if bid == self.bot_id && snap != self.last => {
-                                self.last = snap.clone();
-                                self.pending.push(snapshot_frame(snap));
-                                return true;
-                            }
-                            Ok(_) => continue,
-                            Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
-                            Err(tokio::sync::broadcast::error::RecvError::Closed) => {
-                                self.closed = true;
-                                return false;
-                            }
-                        }
-                    }
-                }
-            }
-        })
-    }
-
-    fn close(&mut self, _finished: bool) {
-        self.closed = true;
-        self.cancel.cancel();
-    }
-
-    fn is_closed(&self) -> bool {
-        self.closed || self.cancel.is_cancelled()
-    }
-}
-
-struct CliRemoteBotSessionHost {
-    bots: Arc<CliBots>,
-}
-
-impl RemoteBotSessionHost for CliRemoteBotSessionHost {
-    fn session<'a>(
-        &'a self,
-        bot_id: &'a str,
-        _audience: BotSessionAudience,
-    ) -> BoxFut<'a, HostResult<aiden_json::Value>> {
-        Box::pin(async move {
-            let snap = self.bots.durable_session_snapshot(bot_id).await.map_err(HostError::msg)?;
-            Ok(serde_to_aiden_json(&phone_view(snap)))
-        })
-    }
-
-    fn open_events<'a>(
-        &'a self,
-        device_id: &'a str,
-        bot_id: &'a str,
-        _audience: BotSessionAudience,
-        _last_event_id: Option<&'a str>,
-        admit: &'a (dyn Fn() -> HostResult<()> + Send + Sync),
-    ) -> BoxFut<'a, HostResult<Box<dyn SseCursor>>> {
-        Box::pin(async move {
-            admit()?;
-            let rx = self.bots.host.subscribe();
-            let snap = self.bots.durable_session_snapshot(bot_id).await.map_err(HostError::msg)?;
-            let cancel = CancellationToken::new();
-            self.bots
-                .device_sse_cancels
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .entry(device_id.to_owned())
-                .or_default()
-                .push(cancel.clone());
-            Ok(Box::new(CliBotSessionSseCursor {
-                bot_id: bot_id.to_owned(),
-                initial: Some(snapshot_frame(snap.clone())),
-                last: snap,
-                pending: Vec::new(),
-                rx,
-                cancel,
-                closed: false,
-            }) as Box<dyn SseCursor>)
-        })
-    }
-
-    fn send<'a>(
-        &'a self,
-        _device_id: &'a str,
-        bot_id: &'a str,
-        key: &'a str,
-        body: &'a aiden_json::Value,
-        _handoffs: bool,
-    ) -> BoxFut<'a, HostResult<aiden_json::Value>> {
-        Box::pin(async move {
-            let text = body.get("text").and_then(aiden_json::Value::as_str).unwrap_or("");
-            let res = self.bots.send_from_phone(bot_id, text, key).await.map_err(HostError::msg)?;
-            Ok(serde_to_aiden_json(&res))
-        })
-    }
-
-    fn resume<'a>(
-        &'a self,
-        _device_id: &'a str,
-        bot_id: &'a str,
-        key: &'a str,
-        _body: &'a aiden_json::Value,
-        _handoffs: bool,
-        _routine_models: bool,
-    ) -> BoxFut<'a, HostResult<aiden_json::Value>> {
-        Box::pin(async move {
-            let res = self.bots.resume_from_phone(bot_id, key).await.map_err(HostError::msg)?;
-            Ok(serde_to_aiden_json(&res))
-        })
-    }
-
-    fn dismiss<'a>(
-        &'a self,
-        _device_id: &'a str,
-        bot_id: &'a str,
-        key: &'a str,
-        _body: &'a aiden_json::Value,
-        _handoffs: bool,
-    ) -> BoxFut<'a, HostResult<aiden_json::Value>> {
-        Box::pin(async move {
-            let mut res = self.bots.dismiss_durable(bot_id, Some(key)).await.map_err(HostError::msg)?;
-            res["session"] = phone_view(res["session"].take());
-            Ok(serde_to_aiden_json(&res))
-        })
-    }
-
-    fn stop<'a>(
-        &'a self,
-        _device_id: &'a str,
-        bot_id: &'a str,
-        _key: &'a str,
-        _body: &'a aiden_json::Value,
-        _handoffs: bool,
-    ) -> BoxFut<'a, HostResult<aiden_json::Value>> {
-        Box::pin(async move {
-            self.bots.stop_bot_active_turns(bot_id).await;
-            let snap = self.bots.durable_session_snapshot(bot_id).await.map_err(HostError::msg)?;
-            Ok(serde_to_aiden_json(&phone_view(snap)))
-        })
-    }
-
-    fn answer_question<'a>(
-        &'a self,
-        _device_id: &'a str,
-        _bot_id: &'a str,
-        _wait_id: &'a str,
-        _key: &'a str,
-        _body: &'a aiden_json::Value,
-        _handoffs: bool,
-    ) -> BoxFut<'a, HostResult<aiden_json::Value>> {
-        Box::pin(async move {
-            Err(HostError::service(aiden_remote_proto::ErrorCode::NotFound, "This endpoint is unavailable.", 404))
-        })
-    }
-
-    fn owns_approval(&self, approval_id: &str) -> bool {
-        self.bots.pending_approvals.lock().unwrap_or_else(PoisonError::into_inner).contains_key(approval_id)
-    }
-
-    fn respond_approval<'a>(
-        &'a self,
-        _device_id: &'a str,
-        approval_id: &'a str,
-        decision: &'a str,
-        _key: &'a str,
-        _scope: Option<&'a str>,
-        _allowed: bool,
-    ) -> BoxFut<'a, HostResult<aiden_json::Value>> {
-        Box::pin(async move {
-            let allow = decision == "allow";
-            if !self.bots.answer_approval(approval_id, allow) {
-                return Err(HostError::service(
-                    aiden_remote_proto::ErrorCode::NotFound,
-                    "This approval is no longer pending.",
-                    404,
-                ));
-            }
-            Ok(aiden_json::json!({ "approvalId": approval_id, "decision": decision }))
-        })
     }
 }
 
@@ -4155,6 +3637,8 @@ pub struct CliRemote {
     progress: Arc<ChatProgressService>,
     daemon_chats: Arc<DaemonChats>,
     bots: Arc<CliBots>,
+    bot_sessions: Option<Arc<AidenRemoteBotSessionService>>,
+    bot_signals: Option<Arc<CliBotSignals>>,
     mcp: Arc<AidenMcpHost>,
     speech: CliSpeech,
     stderr: OutputSink,
@@ -4270,6 +3754,7 @@ struct RevokeDeviceDeps<'a> {
     progress: &'a Arc<ChatProgressService>,
     daemon_chats: &'a Arc<DaemonChats>,
     bots: &'a Arc<CliBots>,
+    bot_sessions: Option<&'a Arc<AidenRemoteBotSessionService>>,
     stderr: &'a OutputSink,
 }
 
@@ -4284,6 +3769,9 @@ async fn revoke_device_runtime(
     deps.host_runs.revoke_device(device_id);
     deps.progress.revoke_device(device_id);
     deps.daemon_chats.release_device_attendance(device_id);
+    if let Some(sessions) = deps.bot_sessions {
+        sessions.revoke_device(device_id);
+    }
     let chat_adapter = ChatServiceRevokeAdapter(Arc::clone(deps.remote_chats));
     let owner_adapter = WorkspaceOwnersRevokeAdapter(Arc::clone(deps.owners));
     let revoked = revoke_runtime_device(
@@ -4303,7 +3791,10 @@ async fn revoke_device_runtime(
     deps.host_runs.revoke_device(device_id);
     deps.progress.revoke_device(device_id);
     deps.daemon_chats.release_device_attendance(device_id);
-    deps.bots.revoke_device_streams(device_id);
+    // One it opened while it was being revoked.
+    if let Some(sessions) = deps.bot_sessions {
+        sessions.revoke_device(device_id);
+    }
     match notice_policy {
         BotNoticeRevokePolicy::Required => deps.bots.ensure_init().await?,
         BotNoticeRevokePolicy::WhenAvailable => {
@@ -4730,9 +4221,12 @@ impl CliRemote {
             streams: streams.clone(),
             models: Arc::clone(&models_port),
         });
-
-        let host_feed = Arc::new(HostFeedService::new(HostFeedOptions {
-            source: Arc::new(aiden_remote_host::workspace_application::ClosureHostFeedSource::new({
+        // Both belong to durable Bots (remote-bots.ts:252-274).
+        let durable = bots.is_durable_enabled();
+        let bot_sessions = durable.then(|| bots.remote_bot_sessions(Arc::clone(&remote_bots), &operations));
+        let bot_signals = durable.then(|| CliBotSignals::new(&bots));
+        let feed_source = Arc::new(host_feed_bots::ServeHostFeedSource::new(
+            aiden_remote_host::workspace_application::ClosureHostFeedSource::new({
                 let chats = Arc::clone(&remote_chats);
                 let (ws, git) = (Arc::clone(&workspaces), Arc::clone(&git));
                 Arc::new(move || {
@@ -4746,7 +4240,12 @@ impl CliRemote {
                         handoff_bots: None,
                     })
                 })
-            })),
+            }),
+            Arc::clone(&remote_bots) as _,
+            bot_signals.clone(),
+        ));
+        let host_feed = Arc::new(HostFeedService::new(HostFeedOptions {
+            source: Arc::clone(&feed_source) as _,
             now: Arc::clone(&now_fn),
             heartbeat_ms: Some(15_000),
             drain_timeout_ms: None,
@@ -4797,10 +4296,15 @@ impl CliRemote {
                 hints.notify(InboxHintDomain::Workspaces);
             })
         });
-        bots.signals().on_change({
-            let hints = inbox_hints.clone();
-            move || hints.notify_bots()
-        });
+        if let Some(signals) = &bot_signals {
+            let (feed, hints) = (Arc::downgrade(&host_feed), inbox_hints.clone());
+            signals.on_change(move || {
+                if let Some(feed) = feed.upgrade() {
+                    feed.invalidate();
+                }
+                hints.notify_bots();
+            });
+        }
         inbox_listeners.lock().unwrap_or_else(PoisonError::into_inner).push(Arc::clone(&chats_changed));
         let chat_index_sub = daemon_chats.chat_store.on_index_changed(move || chats_changed());
         let run_change_detach = remote_run_journal.on_change({
@@ -5310,33 +4814,17 @@ impl CliRemote {
             bots: RemoteBotsExtensions {
                 bots: Some(remote_bots),
                 files: Some(bot_files),
-                sessions: bots.is_durable_enabled().then(|| bots.remote_bot_sessions()),
-                needs_you: Some({
-                    let signals = bots.signals().clone();
-                    Arc::new(move |ids: Vec<String>| {
-                        let signals = signals.clone();
-                        Box::pin(async move { Ok(signals.bot_needs_you(&ids).await) })
+                sessions: bot_sessions.clone().map(|sessions| sessions as Arc<dyn RemoteBotSessionHost>),
+                needs_you: bot_signals.clone().map(|signals| -> BotNeedsYouFn {
+                    Arc::new(move |ids| {
+                        let signals = Arc::clone(&signals);
+                        Box::pin(async move { Ok(signals.needs_you(ids).await) })
                     })
                 }),
-                recency: Some({
-                    let signals = bots.signals().clone();
-                    Arc::new(move |ids: Vec<String>| {
-                        let signals = signals.clone();
-                        Box::pin(async move {
-                            let map = signals.bot_recency(&ids).await;
-                            let converted = map
-                                .into_iter()
-                                .map(|(k, v)| {
-                                    let last_active_at = v.get("lastActiveAt").and_then(Value::as_f64);
-                                    let last_turn_end = v
-                                        .get("lastTurnEnd")
-                                        .filter(|e| e.get("kind").and_then(Value::as_str) != Some("completed"))
-                                        .map(serde_to_aiden_json);
-                                    (k, BotRecency { last_active_at, last_turn_end })
-                                })
-                                .collect();
-                            Ok(converted)
-                        })
+                recency: bot_signals.clone().map(|signals| -> BotRecencyFn {
+                    Arc::new(move |ids| {
+                        let signals = Arc::clone(&signals);
+                        Box::pin(async move { signals.recency(ids).await })
                     })
                 }),
                 ..RemoteBotsExtensions::default()
@@ -5395,6 +4883,7 @@ impl CliRemote {
                 let progress_c = Arc::clone(&progress);
                 let daemon_chats_c = Arc::clone(&daemon_chats);
                 let bots_c = Arc::clone(&bots);
+                let bot_sessions_c = bot_sessions.clone();
                 let stderr_c = Arc::clone(&stderr);
                 Arc::new(move |device_id: String| {
                     let state_c = Arc::clone(&state_c);
@@ -5408,6 +4897,7 @@ impl CliRemote {
                     let progress_c = Arc::clone(&progress_c);
                     let daemon_chats_c = Arc::clone(&daemon_chats_c);
                     let bots_c = Arc::clone(&bots_c);
+                    let bot_sessions_c = bot_sessions_c.clone();
                     let stderr_c = Arc::clone(&stderr_c);
                     Box::pin(async move {
                         revoke_device_runtime(
@@ -5423,6 +4913,7 @@ impl CliRemote {
                                 progress: &progress_c,
                                 daemon_chats: &daemon_chats_c,
                                 bots: &bots_c,
+                                bot_sessions: bot_sessions_c.as_ref(),
                                 stderr: &stderr_c,
                             },
                             &device_id,
@@ -5467,6 +4958,8 @@ impl CliRemote {
             progress,
             daemon_chats,
             bots,
+            bot_sessions,
+            bot_signals,
             mcp,
             speech,
             stderr,
@@ -5590,6 +5083,7 @@ impl CliRemote {
                 progress: &self.progress,
                 daemon_chats: &self.daemon_chats,
                 bots: &self.bots,
+                bot_sessions: self.bot_sessions.as_ref(),
                 stderr: &self.stderr,
             },
             device_id,
@@ -5655,7 +5149,15 @@ impl CliRemote {
             self.push.service().suspend();
             self.inbox_hints.service().close();
         };
-        stopping::end_replies(self.mcp.stop(), quiet, self.daemon_chats.stop()).await;
+        let bots = async {
+            if let Some(sessions) = &self.bot_sessions {
+                sessions.close().await;
+            }
+            if let Some(signals) = &self.bot_signals {
+                signals.close().await;
+            }
+        };
+        stopping::end_replies(self.mcp.stop(), quiet, async { tokio::join!(bots, self.daemon_chats.stop()).1 }).await;
         self.service.stop_and_settle().await;
         self.speech.stop().await;
         self.owners.revoke_all();
@@ -5735,6 +5237,7 @@ impl CliRemote {
                         progress: &self.progress,
                         daemon_chats: &self.daemon_chats,
                         bots: &self.bots,
+                        bot_sessions: self.bot_sessions.as_ref(),
                         stderr: &self.stderr,
                     },
                     id,

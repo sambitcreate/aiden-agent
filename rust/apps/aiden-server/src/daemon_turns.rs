@@ -2275,8 +2275,7 @@ impl ResolvedCliRuntime {
         self.auth.resolve_api_key(&self.model.provider, self.api_key.as_deref())
     }
 
-    /// Dispatches one streaming request through `aiden-pi-ai` with authority revalidation at
-    /// pre-dispatch, `get_auth`, `transform_headers`, and `on_payload` boundaries.
+    /// Sends one streaming request through `aiden-pi-ai`, checking the authority again at each step.
     pub fn stream_simple(
         &self,
         context: &Context,
@@ -2284,6 +2283,19 @@ impl ResolvedCliRuntime {
         abort: AbortHandle,
         transform_headers: Option<&HeaderTransformFn>,
         on_payload: Option<&PayloadFn>,
+    ) -> Result<AssistantMessage, String> {
+        self.stream_observed(context, options, abort, transform_headers, on_payload, &mut |_| {})
+    }
+
+    /// [`Self::stream_simple`], showing `on_event` the answer while it is written.
+    pub fn stream_observed(
+        &self,
+        context: &Context,
+        options: &SimpleStreamOptions,
+        abort: AbortHandle,
+        transform_headers: Option<&HeaderTransformFn>,
+        on_payload: Option<&PayloadFn>,
+        on_event: &mut dyn FnMut(&AssistantMessageEvent),
     ) -> Result<AssistantMessage, String> {
         // 1. and 2. Credential resolution between two authority checks
         let (model, opts) = account_auth::signed_unless_aborted(self, options.clone(), &abort)?;
@@ -2306,7 +2318,7 @@ impl ResolvedCliRuntime {
             AssistantMessageEvent::Done { message, .. } | AssistantMessageEvent::Error { error: message, .. } => {
                 final_msg = Some(message);
             }
-            _ => {}
+            event => on_event(&event),
         });
         final_msg.ok_or_else(|| "Model stream ended without a terminal message.".to_owned())
     }

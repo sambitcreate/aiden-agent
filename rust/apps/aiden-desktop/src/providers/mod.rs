@@ -1,7 +1,6 @@
-//! The app side of Settings → Providers: the provider list read from `~/.aiden/config.json`
-//! and `provider-model-cache.json`, the model selection, and the requests the page sends, each
-//! run on a worker thread on an explicit user action only (AGENTS.md: discovery and catalogs are
-//! manual).
+//! The app side of Settings → Providers: the provider list read from `~/.aiden/config.json` and
+//! `provider-model-cache.json`, the model selection, and the requests the page sends, each run on a
+//! worker thread on an explicit user action only (AGENTS.md: discovery and catalogs are manual).
 
 pub mod account_auth;
 pub mod account_sign_in;
