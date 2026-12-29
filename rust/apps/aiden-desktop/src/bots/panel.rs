@@ -3,7 +3,7 @@
 //! Every read and change goes through the same `bots:*` handlers or routine host the rest of the
 //! app uses. A change is shown only after the service confirms it; a refusal is shown as one.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
@@ -88,6 +88,8 @@ type ChangedParts = HashMap<(String, BotPanelPart), Option<String>>;
 #[derive(Clone, Default)]
 pub struct PanelChanges {
     waiting: Arc<Mutex<ChangedParts>>,
+    /// Bots whose settings or access were saved.
+    settings: Arc<Mutex<HashSet<String>>>,
     ui: Arc<OnceLock<UiSender>>,
 }
 
@@ -107,6 +109,18 @@ impl PanelChanges {
         if let Some(ui) = self.ui.get() {
             ui.wake();
         }
+    }
+
+    /// `bot_id`'s settings or access were saved, here, by the Bot or on a phone.
+    pub(super) fn add_settings(&self, bot_id: &str) {
+        self.settings.lock().unwrap_or_else(PoisonError::into_inner).insert(bot_id.to_owned());
+        if let Some(ui) = self.ui.get() {
+            ui.wake();
+        }
+    }
+
+    pub(super) fn take_settings(&self) -> HashSet<String> {
+        std::mem::take(&mut *self.settings.lock().unwrap_or_else(PoisonError::into_inner))
     }
 
     pub(super) fn take(&self) -> ChangedParts {
@@ -826,9 +840,22 @@ impl DesktopBots {
 
     /// Changes some of a Bot's settings and keeps the rest. Returns the saved Bot.
     pub fn update_bot(&self, bot_id: &str, change: impl FnOnce(&mut BotUpdateInput)) -> Result<BotDefinition, String> {
+        self.try_update_bot(bot_id, |input| {
+            change(input);
+            Ok(())
+        })
+    }
+
+    /// [`Self::update_bot`] for a change that may refuse what is saved now. Nothing can be saved between
+    /// what `change` sees and its own save: the revision it saw goes with it.
+    pub fn try_update_bot(
+        &self,
+        bot_id: &str,
+        change: impl FnOnce(&mut BotUpdateInput) -> Result<(), String>,
+    ) -> Result<BotDefinition, String> {
         let bot = self.get_bot(bot_id)?.ok_or("This Bot no longer exists.")?;
         let mut input = unchanged(&bot)?;
-        change(&mut input);
+        change(&mut input)?;
         let saved = self.runtime.app_service.update_bot(&input).map_err(|error| error.to_string())?;
         self.runtime.services.announce_settings_change(bot_id);
         Ok(saved)
