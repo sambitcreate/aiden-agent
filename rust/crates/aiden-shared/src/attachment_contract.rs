@@ -6,6 +6,8 @@ pub const MAX_ATTACHMENTS_PER_MESSAGE: usize = 20;
 pub const MAX_ATTACHMENT_INLINE_BYTES: u64 = 16 * 1024 * 1024;
 /// `MAX_INLINE_IMAGE_BYTES`.
 pub const MAX_INLINE_IMAGE_BYTES: u64 = 8 * 1024 * 1024;
+/// `MAX_INLINE_PDF_BYTES`.
+pub const MAX_INLINE_PDF_BYTES: u64 = 8 * 1024 * 1024;
 
 /// `CANONICAL_RASTER_IMAGE_MIME_TYPES`.
 pub const CANONICAL_RASTER_IMAGE_MIME_TYPES: [&str; 7] =
@@ -14,6 +16,11 @@ pub const CANONICAL_RASTER_IMAGE_MIME_TYPES: [&str; 7] =
 /// `isCanonicalRasterImageMimeType`.
 pub fn is_canonical_raster_image_mime_type(value: &str) -> bool {
     CANONICAL_RASTER_IMAGE_MIME_TYPES.contains(&value)
+}
+
+/// `isCanonicalDocumentMimeType`.
+pub fn is_canonical_document_mime_type(value: &str) -> bool {
+    value == "application/pdf"
 }
 
 /// `attachmentSlotsRemaining`. A count that is not a safe integer (NaN) leaves no slots.
@@ -29,7 +36,7 @@ pub fn attachment_slots_remaining(current_count: f64) -> usize {
 /// What [`attachment_inline_bytes_remaining`] reads of an attachment.
 #[derive(Debug, Clone, PartialEq)]
 pub enum InlineAttachment<'a> {
-    /// An image counts its stored size.
+    /// An image or a PDF counts its stored size.
     Image {
         /// Bytes.
         size: f64,

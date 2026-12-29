@@ -289,7 +289,7 @@ fn project_visible_message(value: &Value) -> Option<Object> {
         return None;
     }
     let mut visible = message.clone();
-    for key in ["pi", "timeline", "subagents", "reasoning", "turnStats", "hookBlocked"] {
+    for key in ["pi", "timeline", "subagents", "reasoning", "turnStats", "turnCheckpoint", "hookBlocked"] {
         visible.remove(key);
     }
     if role == "user" {
@@ -333,7 +333,8 @@ pub fn project_aiden_chat_export(chat: &Object) -> Result<Value, String> {
                             .iter()
                             .filter_map(|value| {
                                 let attachment = value.as_object()?;
-                                if attachment.get("kind").and_then(Value::as_str) != Some("image") {
+                                let kind = attachment.get("kind").and_then(Value::as_str);
+                                if !matches!(kind, Some("image" | "document")) {
                                     return Some(value.clone());
                                 }
                                 let data = attachment.get("data")?.as_str()?;

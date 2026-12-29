@@ -1003,9 +1003,9 @@
     "milestone": "v0.2",
     "status": "ported",
     "rust": [
-      "rust/apps/aiden-desktop/tests/e2e/custom_model_options.rs"
+      "rust/apps/aiden-desktop/tests/e2e/custom_model_options/mod.rs"
     ],
-    "reason": "All 3 cases ported on AppHarness. The Configure dialog's Model options (features/providers/src/model_options.rs, desktop providers/mod.rs save/load) and the composer thinking radiogroup (App::active_thinking_levels) are reached from Settings -> Providers -> Manage and New Agent.",
+    "reason": "All 3 cases ported on AppHarness. The Configure dialog's Model options (features/providers/src/model_options.rs, desktop providers/mod.rs save/load) and the composer thinking radiogroup (App::active_thinking_levels) are reached from Settings -> Providers -> Manage and New Agent. Tool calling off is read by ModelCatalog::tool_calling_off for every turn of a chat (desktop providers/book.rs, aiden-server runtime.rs).",
     "portedAgainst": {
       "commit": "fef272760",
       "sha256": "687c16089322e00a4afa851a134d1836a2f53436d49c9d36b1c34daf788ec00b"

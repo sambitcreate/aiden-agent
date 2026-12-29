@@ -1,6 +1,6 @@
 //! Pi's entries and submissions as the records this app works with.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Mutex;
 
 use rusqlite::types::Value as SqlValue;
@@ -49,7 +49,8 @@ fn message_time(record: &Map<String, Value>) -> Option<i64> {
     time.as_i64().or_else(|| time.as_f64().map(|time| time as i64))
 }
 
-/// Entries of a conversation that match `condition`, in id order.
+/// Entries of a conversation that match `condition`, in id order. A system prompt that a later entry
+/// of the same page leaves out has no messages.
 pub(crate) fn entry_page(
     conn: &Connection,
     names: &Names,
@@ -83,14 +84,17 @@ pub(crate) fn entry_page(
     let mut entries = Vec::with_capacity(found.len());
     // Pi keeps no time of its own: a message's is the only one, and order fills the gaps.
     let mut last: Option<i64> = None;
+    let mut omitted = HashSet::new();
     for (id, head, mut record) in found {
         let time = match message_time(&record).or(last) {
             Some(time) => time,
             None => time_before(conn, conversation, id)?,
         };
         last = Some(time);
-        if record.get("edits").and_then(Value::as_array).is_some_and(|edits| !edits.is_empty()) {
-            return Err(DurableError::ForeignSession);
+        for edit in record.get("edits").and_then(Value::as_array).into_iter().flatten() {
+            // `open` accepts no other edit than one system prompt leaving out an older one.
+            let target = edit.get("target").and_then(Value::as_u64);
+            omitted.extend(target.filter(|_| edit.get("action") == Some(&json!("omit"))));
         }
         let model = match record.shift_remove("model") {
             Some(Value::Array(model)) => model,
@@ -117,6 +121,9 @@ pub(crate) fn entry_page(
             model,
             created_at: time,
         });
+    }
+    for entry in entries.iter_mut().filter(|entry| omitted.contains(&entry.id)) {
+        entry.model.clear();
     }
     if newest_first {
         entries.reverse();

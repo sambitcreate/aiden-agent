@@ -11,6 +11,7 @@ mod core_flow;
 mod hooks_on_phone;
 mod lease;
 mod mcp_turn;
+mod newer_electron_chat;
 mod prompt;
 mod push;
 #[path = "../../../../crates/aiden-remote-server/tests/parity/push/relay.rs"]
