@@ -154,20 +154,29 @@ release. Runner capacity can still cause queueing.
   every root `npm ci` that runs `electron/install.js` (isolating digest-pinned
   `fedora:44` and `archlinux:base-*` container keys from host Ubuntu runners because
   container `HOME` differs, and
-  never setting `ELECTRON_SKIP_BINARY_DOWNLOAD` on workflow jobs) plus
-  `electron-builder` caches on all packaging jobs,
+  never setting `ELECTRON_SKIP_BINARY_DOWNLOAD` on workflow jobs),
+  `electron-builder` caches on all packaging jobs keyed on the resolved
+  `electron-builder`, `app-builder-lib`, and `builder-util` versions from
+  `package-lock.json` (so unrelated npm bumps do not bust AppImage/fpm/7zip toolsets),
   Playwright Chromium (`~/.cache/ms-playwright` and `~/Library/Caches/ms-playwright`,
-  still running `npx playwright install-deps chromium` on Linux cache hits),
+  checking `ldd` on Linux cache hits and running `npx playwright install-deps chromium`
+  only when a required shared library is missing),
   Cargo registries, git checkouts, and crate target directories across all 9 Rust
   job instances (isolating `fedora:44` keys from Ubuntu), `packages/cli/package-lock.json`
   alongside the root lockfile in `actions/setup-node`, rotated `docker buildx`
   BuildKit caches for `apt-get` and `/root/.npm` mounts in `cli-linux`, SwiftPM
-  `AidenOnTheGoSourcePackages` checkouts in `ios`, `ios-27`, and both TestFlight
-  workflows (`DerivedData` stays uncached), and Android 36 SDK platform,
-  build-tools, emulator, and x86_64 system-image directories in `android`.
+  `AidenOnTheGoSourcePackages` checkouts in `ios`, `ios-27` (`.github/workflows/ios-xcode27-nightly.yml`),
+  and both TestFlight workflows (`DerivedData` stays uncached), and Android 36 SDK platform,
+  build-tools, emulator, and x86_64 system-image directories in `android`. High-fanout
+  PR jobs in `ci.yml` (`e2e`, `linux-e2e`, `unit`, and `linux`) use restore-only
+  `actions/cache/restore` steps on pull requests and save cache misses only on
+  non-PR runs via `actions/cache/save` to eliminate post-job upload stalls and cache thrash.
 - The `apple` job runs both Apple Foundation Models (`test:native`) and CUA-S1
   form-fill (`test:form-fill:native`) Swift package tests. The `ios` job (and
-  non-blocking `ios-27` preview) resolves Swift packages into a cached directory
+  non-blocking `ios-27` preview in `.github/workflows/ios-xcode27-nightly.yml`,
+  which runs on a daily schedule, `workflow_dispatch`, and `main` pushes touching
+  `ios/**` or `protocol/**` so pull requests do not burn scarce hosted macOS slots)
+  resolves Swift packages into a cached directory
   keyed on `Package.resolved`, builds for testing once for the generic device
   and once for the simulator, lets `xcodebuild` boot the selected iPhone
   simulator (a separate `simctl bootstatus -b` step made the shell UI smoke
@@ -239,9 +248,10 @@ release. Runner capacity can still cause queueing.
   - **iOS UI tests (`ios/AidenOnTheGoUITests/*.swift`)**: every `XCTestCase`
     subclass (direct, or through another parsed test class in any file;
     including cross-file `extension` methods) and zero-argument
-    `func test*()` method must be selected identically in `jobs.ios` and
-    `jobs.ios-27` via `-only-testing:AidenOnTheGoUITests/...` flags in `ci.yml`
-    (with `jobs.ios` and both UI test steps remaining blocking) or listed in
+    `func test*()` method must be selected identically in `jobs.ios` (in `ci.yml`)
+    and `jobs.ios-27` (in `ios-xcode27-nightly.yml`) via
+    `-only-testing:AidenOnTheGoUITests/...` flags (with `jobs.ios` and both UI test
+    steps remaining blocking) or listed in
     `manualIosUiTests` with a reason. The scanner skips string interpolation
     (`\(…)`, nested strings included), and a `func test*()` in a class that
     inherits something it cannot tie to `XCTestCase`, or in an extension of an
@@ -450,7 +460,7 @@ system libraries.
 ## Measurement and rollout
 
 An advisory report (`scripts/ci-timings.mjs`, running in `timings` after
-`required`, `linux-required`, and `ios-27` settle) fetches every job page for the current
+`required` and `linux-required` settle) fetches every job page for the current
 workflow attempt and summarizes execution, **Queue** (runner wait from
 `job.created_at` to `job.started_at`), **Waiting on jobs** (dependency wait from
 attempt start to `job.created_at`), per-platform runner-minutes and slow steps.
@@ -459,7 +469,7 @@ attempt.
 
 When any attempt in the workflow run failed, the summary opens with a **First
 failure** block (or **Non-blocking failure** when required gates passed and only
-a non-blocking job such as `ios-27` failed) naming the earliest failing blocking
+an advisory job failed) naming the earliest failing blocking
 job (preferring validation jobs over aggregate gates such as `CI required` and
 over non-blocking jobs), its failed step, the first failed test extracted from
 its job log (including `##[error]` runner lines and workflow `::error`
@@ -475,7 +485,8 @@ Named `[phase]` timings identify where a slow or stalled run stopped:
 - Headless server chart rendering (`packages/cli/tests/server-visuals.test.mjs`,
   via `renderServerVisualImage`'s `onPhase` hook): `browser launch`, `page ready`,
   `screenshot`, and `close`.
-- iOS build and simulator jobs (`ios` and `ios-27` in `.github/workflows/ci.yml`):
+- iOS build and simulator jobs (`ios` in `.github/workflows/ci.yml` and `ios-27`
+  in `.github/workflows/ios-xcode27-nightly.yml`):
   `build (device)`, `build (simulator)`, `test (unit)`, and `test (shell UI)`;
   `xcodebuild` boots the simulator inside `test (unit)`.
 
