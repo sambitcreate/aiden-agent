@@ -53,3 +53,4 @@ mod html_snapshot_worker;
 mod page_action_checks;
 mod tab_residency;
 mod visual_viewer_document;
+mod window_never_waits;

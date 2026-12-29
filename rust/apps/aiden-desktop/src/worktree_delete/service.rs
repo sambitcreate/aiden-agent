@@ -29,11 +29,11 @@ use super::setup::{NewWorktree, SetupRun, WorktreeSetup};
 use super::{delete_error, delete_with_git, folder_of, forget_removed_worktree, git_error};
 use crate::app::App;
 use crate::app_proposals::Window;
+use crate::environment_ui::operations::CHANGED_BEFORE_START;
 use crate::workspace_host::DesktopWorkspaceHost;
 
 /// `workspaceOwner(event)` for the desktop window.
 const OWNER: &str = "desktop";
-const CHANGED_BEFORE_START: &str = "The workspace changed before the operation could start.";
 /// The code of an error that came before anything changed, because the window did not answer.
 pub(crate) const WINDOW_UNAVAILABLE: &str = "window_unavailable";
 
