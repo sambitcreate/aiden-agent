@@ -10,9 +10,9 @@ use serde_json::{Value, json};
 
 use crate::design_app_server::helpers::choose;
 use helpers::{
-    audit_names, chat_id, edit_design_md, fixture, link_node_modules, on_big_stack, open_design_chat, open_live_chat,
-    options, place_apps, poll_until, running, saved_canvas, saved_frames, seed_design_md, seed_fixture, texts_in, turn,
-    use_real_engine, wait_page_text,
+    audit_names, chat_id, design_md_is_watched, edit_design_md, fixture, link_node_modules, on_big_stack,
+    open_design_chat, open_live_chat, options, place_apps, poll_until, running, saved_canvas, saved_frames,
+    seed_design_md, seed_fixture, texts_in, turn, use_real_engine, wait_page_text,
 };
 
 fn styles_frames(app: &AppHarness) -> Vec<Value> {
@@ -265,6 +265,7 @@ fn b_watch_an_editors_save_redraws_the_styles_frame() {
         let id = add_styles_frame(&mut app, None);
         // Not entered, the frame draws its items as text.
         app.wait_until("the accent", |a| shows(a, node_of(a, &id), "#3366ff"));
+        design_md_is_watched(&mut app);
         // A canvas that reloaded is a new shell, with its own stores, or a new session of its sync runtime.
         let canvas = |a: &AppHarness| {
             let shell = &a.state().design_pane.shell;

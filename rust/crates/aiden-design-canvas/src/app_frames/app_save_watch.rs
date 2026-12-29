@@ -444,6 +444,8 @@ struct AppWatch {
     roots: Vec<WatchRoot>,
     folders: HashMap<PathBuf, FolderWatch>,
     burst: Option<Burst>,
+    /// Whether all its folders are open.
+    opened: bool,
     closed: bool,
     logged: bool,
 }
@@ -886,6 +888,7 @@ impl DesignAppSaveWatcher {
             roots: Vec::new(),
             folders: HashMap::new(),
             burst: None,
+            opened: false,
             closed: false,
             logged: false,
         }));
@@ -904,6 +907,20 @@ impl DesignAppSaveWatcher {
         if !self.is_current(&key, &app, generation) {
             Self::shut(&app);
         }
+        app.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).opened = true;
+    }
+
+    /// The app roots of `workspace_id` whose folders are open by now: a save from here on is told by the system.
+    pub fn open_apps(&self, workspace_id: &str) -> Vec<String> {
+        let apps: Vec<_> = {
+            let st = self.state.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+            st.apps.values().cloned().collect()
+        };
+        let open = |app: &Arc<Mutex<AppWatch>>| {
+            let app = app.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+            (app.workspace_id == workspace_id && app.opened && !app.closed).then(|| app.app_root.clone())
+        };
+        apps.iter().filter_map(open).collect()
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1306,7 +1323,8 @@ impl DesignAppSaveWatcher {
                 this.follow_rename(&app_clone, &parent, &name_owned, &changed_owned, depth).await;
             });
         }
-        self.note(app, name.as_ref().map(|_| changed));
+        let age_ms = name.as_ref().map_or(0, |name| crate::file_change::age_ms(&absolute.join(name)));
+        self.note(app, name.is_some().then_some(changed), age_ms);
     }
 
     async fn follow_rename(&self, app: &Arc<Mutex<AppWatch>>, parent: &Path, name: &str, relative: &str, depth: usize) {
@@ -1341,8 +1359,10 @@ impl DesignAppSaveWatcher {
         }
     }
 
-    fn note(&self, app: &Arc<Mutex<AppWatch>>, changed: Option<String>) {
-        let now = self.clock.now_ms();
+    /// Adds a change made `age_ms` ago to the burst. The page may have shown it before the system told of it, so the
+    /// burst began when the file was saved, not when this heard of it.
+    fn note(&self, app: &Arc<Mutex<AppWatch>>, changed: Option<String>, age_ms: i64) {
+        let saved_at = self.clock.now_ms() - age_ms;
         let (old_quiet, need_cap) = {
             let mut guard = match app.lock() {
                 Ok(g) => g,
@@ -1353,9 +1373,10 @@ impl DesignAppSaveWatcher {
             }
             let need_cap = guard.burst.is_none();
             if need_cap {
-                guard.burst = Some(Burst { first: now, paths: Vec::new(), quiet: None, cap: None });
+                guard.burst = Some(Burst { first: saved_at, paths: Vec::new(), quiet: None, cap: None });
             }
             let old_quiet = if let Some(burst) = guard.burst.as_mut() {
+                burst.first = burst.first.min(saved_at);
                 if let Some(path) = changed
                     && !burst.paths.iter().any(|p| p == &path)
                     && burst.paths.len() < 1000

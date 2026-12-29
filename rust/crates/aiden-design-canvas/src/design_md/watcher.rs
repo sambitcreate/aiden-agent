@@ -25,6 +25,7 @@ use crate::design_md::support::{
     CANVAS_CONFIG_PATH, ConfineRefusal, ConfinedRoot, O_NOFOLLOW_ANY, OS_O_DIRECTORY, PIN_RACE_CODES, code_of_io_error,
     confined_folder, linux_pin_folder_handle, open_dir_with_flags, read_canvas_config, sanitize_error_code, still_at,
 };
+use crate::file_change::{changed_at_ms, now_ms};
 
 /// IPC channel name broadcast when an app root's `DESIGN.md` changes or its watch fails.
 pub const DESIGN_SYSTEM_CHANGED_CHANNEL: &str = "designCanvas:designSystemChanged";
@@ -535,6 +536,8 @@ struct AppWatch {
     running: bool,
     again: bool,
     open_rx: watch::Receiver<Option<Option<String>>>,
+    /// When this was asked for; whoever asked may have read the files from then on.
+    asked_at_ms: i64,
 }
 
 struct WatcherState {
@@ -699,6 +702,7 @@ impl DesignMdWatcher {
                         running: false,
                         again: false,
                         open_rx: open_rx.clone(),
+                        asked_at_ms: now_ms(),
                     }));
                     st.apps.insert(key.clone(), Arc::clone(&created));
                     new_apps_to_spawn.push((Arc::clone(&created), open_tx));
@@ -742,6 +746,15 @@ impl DesignMdWatcher {
         }
         failed.extend(over);
         WatchSetResult { failed }
+    }
+
+    /// The app roots of `workspace_id` whose folders are open by now: a save from here on is told by the system.
+    pub fn open_apps(&self, workspace_id: &str) -> Vec<String> {
+        let apps: Vec<_> = self.inner.state.lock().map(|st| st.apps.values().cloned().collect()).unwrap_or_default();
+        let open = |app: &AppWatch| app.workspace_id == workspace_id && app.opened && !app.closed;
+        let open =
+            apps.iter().filter_map(|app| app.lock().ok().filter(|app| open(app)).map(|app| app.app_root.clone()));
+        open.collect()
     }
 
     /// Drop all watches held only by `chat_id` (preserving its last `seq`).
@@ -887,10 +900,29 @@ impl WatcherInner {
             app.again = false;
             (again, app.closed, app.failure.clone())
         };
-        if again && !closed {
+        // Its folders open one after the other, and nothing tells of a change made before that.
+        if !closed && (again || Self::changed_while_opening(app_arc).await) {
             self.flush(app_arc);
         }
         failure
+    }
+
+    async fn changed_while_opening(app_arc: &Arc<Mutex<AppWatch>>) -> bool {
+        let (asked_at_ms, paths) = {
+            let Ok(app) = app_arc.lock() else { return false };
+            let paths: Vec<PathBuf> = app
+                .folders
+                .values()
+                .flat_map(|folder| {
+                    // The folder's own time tells of a file that came or went.
+                    let names = folder.names.iter().map(|name| folder.absolute.join(name));
+                    names.chain([folder.absolute.clone()])
+                })
+                .collect();
+            (app.asked_at_ms, paths)
+        };
+        let changed = move || paths.iter().any(|path| changed_at_ms(path).is_some_and(|at| at > asked_at_ms));
+        tokio::task::spawn_blocking(changed).await.unwrap_or(false)
     }
 
     async fn apply(self: &Arc<Self>, app_arc: &Arc<Mutex<AppWatch>>) -> Option<String> {
