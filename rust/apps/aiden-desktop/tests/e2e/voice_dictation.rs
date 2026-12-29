@@ -1096,13 +1096,12 @@ fn a_recording_gemini_live_could_not_transcribe_is_only_sent_when_the_user_says_
     app.wait_until("every request is counted", |a| voice_usage(a) == counted);
 }
 
-/// Dictation that ends without words after the person went to another chat brings its draft there.
-/// The old chat keeps the same draft, and what is typed in the new one does not make it the person's.
+/// Going to another chat ends dictation (`resetKey`, use-voice-recorder.ts). The old chat's draft is as it was,
+/// and still the person's only if they typed it.
 #[test]
-fn a_draft_dictation_takes_to_another_chat_says_nothing_about_the_old_one() {
+fn a_draft_left_during_dictation_keeps_its_author() {
     for typed in [false, true] {
-        let (mut app, live, _uploads) = gemini_voice_app("never asked");
-        live.0.lock().unwrap().refuse = true;
+        let (mut app, _live, uploads) = gemini_voice_app("never asked");
         app.send("Hello");
         app.wait_until("idle", |a| a.state().turns.live.is_empty() && a.button("Stop generating").is_none());
         let old_chat = app.state().open_chat_id().expect("the chat").to_owned();
@@ -1115,25 +1114,18 @@ fn a_draft_dictation_takes_to_another_chat_says_nothing_about_the_old_one() {
         }
         app.click_button("Start voice input");
         app.wait_until("the mic records", |a| a.button("Stop recording").is_some());
-        let wav = app.paths().user_data.join("dictation-captures").join("composer-1.wav");
-        app.wait_until("the recording file", |_| wav.metadata().is_ok_and(|m| m.len() >= 44));
         app.with_app(|s| s.new_chat(None));
         app.pump();
+        assert!(app.button("Start voice input").is_some(), "the recording ended with the chat");
         assert_eq!(app.state().composer.edit.text, "");
-        app.click_button("Stop recording");
-        app.wait_until("the question", |a| a.role("dialog", "Retry Gemini transcription?").is_some());
-        app.click_button("Cancel");
-        app.wait_until("the dictation ends", |a| !a.state().composer_dictation.blocks_send());
-        assert_eq!((app.state().composer.edit.text.as_str(), app.state().composer.is_typed()), (text, typed));
 
         app.h.focus(aiden_feature_composer::COMPOSER_INPUT_KEY);
-        app.press("End");
-        app.type_text("x");
-        app.press("Backspace");
-        assert!(app.state().composer.is_typed(), "the person went on with it here");
+        app.type_text(text);
+        assert!(app.state().composer.is_typed(), "the person wrote it here");
         app.h.update(move |s, tx| aiden_shell::host::SidebarHost::open_chat(s, &old_chat, tx));
         app.pump();
         assert_eq!((app.state().composer.edit.text.as_str(), app.state().composer.is_typed()), (text, typed));
+        assert_eq!(*uploads.lock().unwrap(), 0);
     }
 }
 
