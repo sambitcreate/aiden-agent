@@ -10,10 +10,7 @@ use aiden_remote_host::ports::GitPort;
 use aiden_remote_proto::routes::{RouteLabel, RouteMatch};
 use aiden_remote_proto::{Capability, ErrorCode};
 
-use super::{
-    Ctx, MAX_FILE_REQUEST_BODY_BYTES, Request, Router, files_tree_query, management_key, read_json_body,
-    required_header,
-};
+use super::{Ctx, Request, Router, files_tree_query, management_key, read_json_body, required_header};
 use crate::http::{self, Reply, endpoint_unavailable, require_no_query};
 
 /// Runs `work` off the server's async threads. It goes on if the phone hangs up.
@@ -122,8 +119,7 @@ impl Router {
         ctx.route = RouteLabel::WorkspaceFile;
         let file_id = found.param("fileId").unwrap_or_default().to_owned();
         let answer = if request.method == "PUT" {
-            // `MAX_FILE_REQUEST_BODY_BYTES`: a 5 MiB draft still fits once JSON-escaped.
-            let body = read_json_body(request, MAX_FILE_REQUEST_BODY_BYTES).await?;
+            let body = self.read_file_upload(request, Capability::FilesWrite, &[]).await?;
             let device = self.authenticate(request, ctx, &[Capability::FilesWrite], path).await?;
             let port = self.extensions.files.clone().ok_or_else(endpoint_unavailable)?;
             off_thread(move || port.write(&device.id, &workspace_id, &file_id, &body)).await?

@@ -34,8 +34,7 @@ use crate::bounded_shell::{
     run_bounded_shell_command_with,
 };
 use crate::foreground::{
-    ForegroundReadOperations, ForegroundRun, SEARCH_ABANDONED, SEARCH_BUDGET_MS, SEARCH_STOPPED, SearchFailure,
-    SearchSlots, foreground_reads,
+    ForegroundRun, ReadScope, SEARCH_ABANDONED, SEARCH_BUDGET_MS, SEARCH_STOPPED, SearchFailure, SearchSlots,
 };
 use crate::image_save::{describe_image_save, is_image_aspect_ratio};
 use crate::seam::{ReplayPolicy, ToolCall, ToolContent, ToolError, ToolResult, ToolSpec};
@@ -1822,8 +1821,8 @@ pub struct CodingToolsOptions {
     pub output_sink: Option<crate::tool_output_context::OutputSink>,
     /// `leftovers`: hands what a command leaves running to the chat's background jobs.
     pub leftovers: Option<Arc<dyn CommandLeftovers>>,
-    /// Test seam: the foreground admission pool (defaults to the process-wide one).
-    pub foreground_reads: Option<Arc<ForegroundReadOperations>>,
+    /// Whose reads these are (one stuck read per owner), with the pool and time-limit seams.
+    pub reads: ReadScope,
     /// Test seam: the search matcher capacity (defaults to the process-wide one).
     pub search_slots: Option<Arc<SearchSlots>>,
     /// Caller's canonical read fence (`CodingToolOptions.assertReadPath`).
@@ -1892,7 +1891,7 @@ impl CodingToolsOptions {
             observer: WorkspaceObserver::default(),
             output_sink: None,
             leftovers: None,
-            foreground_reads: None,
+            reads: ReadScope::default(),
             search_slots: None,
             assert_read_path: None,
             on_command_output: None,
@@ -2079,29 +2078,30 @@ fn build_tools_at(workspace: Workspace, options: CodingToolsOptions) -> Vec<Tool
     workspace.search_slots =
         options.search_slots.clone().unwrap_or_else(|| Arc::new(crate::foreground::search_slots().clone()));
     workspace.assert_read_path = options.assert_read_path.clone();
-    let pool = options.foreground_reads.clone().unwrap_or_else(|| Arc::new(foreground_reads().clone()));
+    let (reads, pool) = (options.reads.clone(), options.reads.reads());
     let ws = Arc::new(workspace);
     let bind =
         |f: fn(&Workspace, &ToolCall, Option<&AbortSignal>) -> Result<ToolResult, ToolError>| -> crate::seam::Execute {
             let ws = Arc::clone(&ws);
             Arc::new(move |call, signal| f(&ws, call, signal))
         };
-    // `withForegroundReadScope`: admission, the search deadline and the matcher capacity around
+    // `withForegroundReadScope`: admission, the deadline and the matcher capacity around
     // every read; the slot outlives a cancelled call until the operation really ends.
     let scope = |name: &'static str,
                  f: fn(&Workspace, &ToolCall, &ForegroundRun) -> Result<ToolResult, ToolError>|
      -> crate::seam::Execute {
         let ws = Arc::clone(&ws);
-        let pool = Arc::clone(&pool);
-        let deadline = (name != "read_file").then(|| Duration::from_millis(crate::foreground::SEARCH_DEADLINE_MS));
+        let (reads, pool) = (reads.clone(), pool.clone());
         Arc::new(move |call, signal| {
-            let ws = Arc::clone(&ws);
-            let call = call.clone();
+            let (ws, call) = (Arc::clone(&ws), call.clone());
+            if name == "read_file" {
+                return reads.read("file", signal, move |run| f(&ws, &call, run));
+            }
             pool.run(
                 signal,
-                deadline,
+                Some(Duration::from_millis(crate::foreground::SEARCH_DEADLINE_MS)),
                 move |run| f(&ws, &call, run).map_err(Into::into),
-                || ToolResult::text(SEARCH_ABANDONED),
+                || Ok(ToolResult::text(SEARCH_ABANDONED)),
             )
         })
     };

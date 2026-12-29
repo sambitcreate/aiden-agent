@@ -1684,6 +1684,7 @@ async fn an_outside_folder_plan_cannot_expose_private_files_through_a_broad_home
         protected_roots: None,
         temporary_private_roots: Some(Arc::new(move || vec![(*private_for_tools).clone()])),
         on_write: None,
+        reads: aiden_tools::foreground::ReadScope::default(),
     })
     .unwrap();
     let read_spec = specs.into_iter().find(|spec| spec.name == "read_file").unwrap();

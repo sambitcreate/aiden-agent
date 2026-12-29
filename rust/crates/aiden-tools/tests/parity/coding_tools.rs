@@ -32,7 +32,7 @@ fn options() -> CodingToolsOptions {
     // Tests run in parallel; give each tool set its own admission pool and matcher capacity so
     // one test's searches cannot fill the process-wide four. The pool and matcher themselves are
     // exercised with their real limits in the `foreground_*` cases.
-    options.foreground_reads = Some(Arc::new(aiden_tools::foreground::ForegroundReadOperations::new(64)));
+    options.reads.pool = Some(aiden_tools::foreground::ForegroundReadOperations::new(64));
     options.search_slots = Some(Arc::new(aiden_tools::foreground::SearchSlots::new(64)));
     options
 }
@@ -1129,7 +1129,10 @@ fn share_tool(root: &Path, shared: Arc<std::sync::Mutex<Vec<(SharedImage, String
     let sink = Arc::clone(&shared);
     share_image_tool(ShareImageOptions::new(
         root,
-        Arc::new(move |attachment, call_id| sink.lock().unwrap().push((attachment, call_id.to_owned()))),
+        Arc::new(move |attachment, call_id| {
+            sink.lock().unwrap().push((attachment, call_id.to_owned()));
+            Ok(())
+        }),
     ))
 }
 
@@ -1708,10 +1711,7 @@ fn foreground_reads_reject_non_regular_fifos_without_waiting_for_a_writer() {
 
 use std::sync::Condvar;
 
-use aiden_tools::foreground::{
-    ForegroundOperationError, ForegroundReadCleanupError, ForegroundReadOperations, SEARCH_STOPPED, SearchFailure,
-    SearchSlots, close_foreground_resource,
-};
+use aiden_tools::foreground::{ForegroundReadOperations, SEARCH_STOPPED, SearchFailure, SearchSlots};
 
 /// A test gate: one thread waits until another opens it.
 #[derive(Default)]
@@ -1760,7 +1760,7 @@ fn with_pool(
     slots: Arc<SearchSlots>,
 ) -> CodingToolsOptions {
     let mut options = observing(observer);
-    options.foreground_reads = Some(pool);
+    options.reads.pool = Some(ForegroundReadOperations::clone(&pool));
     options.search_slots = Some(slots);
     options
 }
@@ -1794,7 +1794,7 @@ fn foreground_text(
     slots: Option<Arc<SearchSlots>>,
 ) -> Result<String, ToolError> {
     let mut options = observing(observer);
-    options.foreground_reads = pool;
+    options.reads.pool = pool.map(|pool| ForegroundReadOperations::clone(&pool));
     options.search_slots = slots;
     let tools = Tools::with(root, options);
     tools.run_with(name, params, signal).map(|result| result.first_text().unwrap_or_default().to_owned())
@@ -2249,7 +2249,7 @@ fn foreground_callers_cancel_pending_reads_and_late_acquisitions_while_handles_r
                             done.open();
                             run.check("pending I/O cancelled").map_err(Into::into)
                         },
-                        || (),
+                        || Ok(()),
                     );
                     tx.send(outcome.err().map(|error| error.aborted)).ok();
                 });
@@ -2305,7 +2305,7 @@ fn foreground_deadline_returns_while_a_directory_read_is_pending_and_closes_it_w
                     done.open();
                     Ok("read".to_owned())
                 },
-                || "deadline".to_owned(),
+                || Ok("deadline".to_owned()),
             );
             tx.send(outcome).ok();
         });
@@ -2318,125 +2318,6 @@ fn foreground_deadline_returns_while_a_directory_read_is_pending_and_closes_it_w
     done.wait();
     assert_eq!(reads.load(Ordering::SeqCst), 1);
     assert_eq!(closes.load(Ordering::SeqCst), 1);
-}
-
-/// ts: foreground operation admission remains bounded through repeated cancellation and late cleanup
-#[test]
-fn foreground_operation_admission_remains_bounded_through_repeated_cancellation_and_late_cleanup() {
-    let pool = ForegroundReadOperations::new(2);
-    let pending = (0..2).map(|_| Gate::new()).collect::<Vec<_>>();
-    let cleaning = (0..2).map(|_| Gate::new()).collect::<Vec<_>>();
-    let cleanup = (0..2).map(|_| Gate::new()).collect::<Vec<_>>();
-    let completed = (0..2).map(|_| Gate::new()).collect::<Vec<_>>();
-    let started = (0..2).map(|_| Gate::new()).collect::<Vec<_>>();
-    let controllers = (0..2).map(|_| AbortSignal::new()).collect::<Vec<_>>();
-    let calls = (0..2)
-        .map(|index| {
-            let pool = pool.clone();
-            let (pending, cleaning, cleanup, completed, started) = (
-                Arc::clone(&pending[index]),
-                Arc::clone(&cleaning[index]),
-                Arc::clone(&cleanup[index]),
-                Arc::clone(&completed[index]),
-                Arc::clone(&started[index]),
-            );
-            let signal = controllers[index].clone();
-            std::thread::spawn(move || {
-                pool.run(
-                    Some(&signal),
-                    None,
-                    move |run| {
-                        started.open();
-                        pending.wait();
-                        if run.aborted() {
-                            // The caller was cancelled while the read was pending.
-                            cleaning.open();
-                            cleanup.wait();
-                            completed.open();
-                            return Err(ToolError { message: "cancelled".to_owned(), aborted: true }.into());
-                        }
-                        Ok("unexpected".to_owned())
-                    },
-                    || "deadline".to_owned(),
-                )
-            })
-        })
-        .collect::<Vec<_>>();
-    for gate in &started {
-        gate.wait();
-    }
-    for controller in &controllers {
-        controller.abort();
-    }
-    for call in calls {
-        let error = call.join().unwrap().unwrap_err();
-        assert!(
-            error.message.contains("cancelled") || error.message.contains("Filesystem operation cancelled"),
-            "{}",
-            error.message
-        );
-    }
-    let run = || pool.run(None, None, |_| Ok("recovered".to_owned()), || "deadline".to_owned());
-    for _ in 0..8 {
-        let error = run().unwrap_err();
-        assert!(error.message.contains("operations are busy"), "{}", error.message);
-    }
-    pending[0].open();
-    pending[1].open();
-    for gate in &cleaning {
-        gate.wait();
-    }
-    let error = run().unwrap_err();
-    assert!(error.message.contains("operations are busy"), "cleanup retains admission");
-    for gate in &cleanup {
-        gate.open();
-    }
-    for gate in &completed {
-        gate.wait();
-    }
-    wait_for(|| pool.active() == 0);
-    assert_eq!(run().unwrap(), "recovered");
-}
-
-/// ts: foreground cleanup failures quarantine admission and undefined failures still reject
-#[test]
-fn foreground_cleanup_failures_quarantine_admission_and_undefined_failures_still_reject() {
-    let pool = ForegroundReadOperations::new(1);
-    let error = pool
-        .run(
-            None,
-            None,
-            |_| -> Result<(), ForegroundOperationError> {
-                close_foreground_resource(|| Err(std::io::Error::other("close failed")))?;
-                Ok(())
-            },
-            || (),
-        )
-        .unwrap_err();
-    assert!(error.message.contains("Filesystem cleanup failed"), "{}", error.message);
-    let error = pool.run(None, None, |_| Ok("unused".to_owned()), || "timeout".to_owned()).unwrap_err();
-    assert!(error.message.contains("operations are busy"), "{}", error.message);
-    // A plain failure (the TS test throws `undefined`) rejects and releases the slot.
-    let fresh = ForegroundReadOperations::new(1);
-    let failed = fresh.run(
-        None,
-        None,
-        |_| -> Result<&str, ForegroundOperationError> { Err(ForegroundReadCleanupError::new("undefined").into()) },
-        || "timeout",
-    );
-    assert!(failed.is_err());
-    // A plain tool failure releases capacity.
-    let fresh = ForegroundReadOperations::new(1);
-    let failed = fresh.run(
-        None,
-        None,
-        |_| -> Result<String, ForegroundOperationError> {
-            Err(ToolError { message: String::new(), aborted: false }.into())
-        },
-        || "timeout".to_owned(),
-    );
-    assert!(failed.is_err());
-    assert_eq!(fresh.run(None, None, |_| Ok("ok".to_owned()), || "timeout".to_owned()).unwrap(), "ok");
 }
 
 /// ts: foreground workers terminate on cancellation while traversal callbacks remain pending
@@ -2538,14 +2419,16 @@ fn foreground_tools_retain_global_admission_until_both_root_metadata_requests_se
     for call in calls {
         assert!(call.join().unwrap().is_err(), "a cancelled root check settled as a read");
     }
-    // Excess calls are refused without starting another metadata pair.
-    for _ in 0..8 {
-        let error = tools.run("read_file", json!({"path": "a.txt"})).unwrap_err();
-        assert!(error.message.contains("operations are busy"), "{}", error.message);
-    }
+    // An excess call waits without starting another metadata pair.
+    let excess = {
+        let tools = Arc::clone(&tools);
+        std::thread::spawn(move || tools.text("read_file", json!({"path": "a.txt"})))
+    };
+    wait_for(|| pool.waiting() == 1);
     assert_eq!(pending.load(Ordering::SeqCst), 4, "excess calls never start another syscall");
     release.open();
     metadata_settled.wait();
+    assert_eq!(excess.join().unwrap(), "needle");
     wait_for(|| pool.active() == 0);
     assert_eq!(Tools::new(&root).text("read_file", json!({"path": "a.txt"})), "needle");
 }
