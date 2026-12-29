@@ -14,6 +14,7 @@ import sbtbiswas.AidenOnTheGo.config.AidenThemeCatalog
 import sbtbiswas.AidenOnTheGo.config.AidenThemePresetID
 import sbtbiswas.AidenOnTheGo.features.shared.AidenMachineFinish
 import sbtbiswas.AidenOnTheGo.features.shared.AidenMachineKind
+import sbtbiswas.AidenOnTheGo.features.shell.aidenDockSupportsRecents
 import sbtbiswas.AidenOnTheGo.models.AidenAppNavigationV3Snapshot
 import sbtbiswas.AidenOnTheGo.models.AidenAppNavigationV3Store
 import sbtbiswas.AidenOnTheGo.models.AidenAppRouteV3
@@ -426,6 +427,14 @@ class AidenV3NavigationAndDockTest {
         )
         assertEquals(4, AidenDockRecents.CAP)
         assertEquals(12, AidenDockRecents.DRAWER_LIMIT)
+    }
+
+    @Test
+    fun dockRecentsOpenOnLongPressForChatsBotsAndWorkspacesOnly() {
+        assertTrue(aidenDockSupportsRecents(AidenAppTabV3.CHATS))
+        assertTrue(aidenDockSupportsRecents(AidenAppTabV3.BOTS))
+        assertTrue(aidenDockSupportsRecents(AidenAppTabV3.WORKSPACES))
+        assertFalse(aidenDockSupportsRecents(AidenAppTabV3.INBOX))
     }
 
     @Test

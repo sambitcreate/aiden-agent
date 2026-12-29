@@ -34,6 +34,7 @@ import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.Menu
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material.icons.outlined.Add
+import androidx.compose.material.icons.outlined.ChatBubbleOutline
 import androidx.compose.material.icons.outlined.Mic
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.Settings
@@ -57,6 +58,7 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
@@ -91,9 +93,30 @@ import sbtbiswas.AidenOnTheGo.ui.theme.AidenSkeletonList
 import sbtbiswas.AidenOnTheGo.ui.theme.AidenTheme
 import sbtbiswas.AidenOnTheGo.ui.theme.AidenUi
 import sbtbiswas.AidenOnTheGo.ui.theme.LocalAidenHaptics
+import sbtbiswas.AidenOnTheGo.ui.theme.aidenReadableWidth
 import sbtbiswas.AidenOnTheGo.ui.theme.tactilePress
 import java.time.Instant
 import java.util.Locale
+
+/** One chat in Home's compact Recent list under the Bots digest. */
+data class AidenHomeRecentChat(
+    val instanceId: String,
+    val chatId: String,
+    val title: String,
+    val subtitle: String,
+    val workspaceName: String? = null,
+    val machineName: String? = null,
+    val updatedAt: Instant? = null,
+    val needsYou: Boolean = false,
+    val isRunning: Boolean = false
+)
+
+internal const val AIDEN_HOME_RECENT_CHAT_LIMIT = 5
+
+/** The newest few recent chats Home renders below its Bots digest. */
+internal fun aidenHomeRecentChatDisplayRows(
+    chats: List<AidenHomeRecentChat>
+): List<AidenHomeRecentChat> = chats.take(AIDEN_HOME_RECENT_CHAT_LIMIT)
 
 /** Everything the v3 Home screen renders. Built by the shell from the session, Bots and active runs. */
 data class AidenHomeScreenState(
@@ -113,7 +136,11 @@ data class AidenHomeScreenState(
     val composerNotice: String? = null,
     val isSending: Boolean = false,
     val isLoadingBots: Boolean = false,
-    val hiddenMachineIds: Set<String> = emptySet()
+    val hiddenMachineIds: Set<String> = emptySet(),
+    /** Whether rows carry their computer's name: only when more than one computer is paired. */
+    val showsMachineBadges: Boolean = machines.size > 1,
+    /** Recent chats shown under the Bots digest, newest first; Home caps the list at five. */
+    val recentChats: List<AidenHomeRecentChat> = emptyList()
 )
 
 /** User actions Home raises; the shell owns navigation, persistence, and chat creation. */
@@ -133,7 +160,8 @@ data class AidenHomeActions(
     val onComposerTextChange: (String) -> Unit = {},
     val onSend: (String, String?) -> Unit = { _, _ -> },
     val onVoiceInput: () -> Unit = {},
-    val onOpenActiveRun: (AidenHomeActiveRunItem) -> Unit = {}
+    val onOpenActiveRun: (AidenHomeActiveRunItem) -> Unit = {},
+    val onOpenChat: (instanceId: String, chatId: String) -> Unit = { _, _ -> }
 )
 
 /** The localized digest copy from `strings_home_v3.xml`. */
@@ -181,7 +209,9 @@ fun AidenHomeScreen(
     state: AidenHomeScreenState,
     modifier: Modifier = Modifier,
     actions: AidenHomeActions = AidenHomeActions(),
-    coordinator: AidenRemoteCoordinator? = null
+    coordinator: AidenRemoteCoordinator? = null,
+    showTopBar: Boolean = true,
+    applyBottomSystemInsets: Boolean = true
 ) {
     val palette = AidenTheme.palette
     val copy = rememberAidenHomeDigestCopy()
@@ -274,6 +304,7 @@ fun AidenHomeScreen(
                         haptics.impactLight()
                         actions.onAddComputer()
                     },
+                    applySystemInsets = applyBottomSystemInsets,
                     modifier = Modifier
                         .fillMaxWidth()
                         .weight(1f)
@@ -281,27 +312,33 @@ fun AidenHomeScreen(
             }
         } else {
             Column(Modifier.fillMaxSize()) {
-                val pillLabel = if (state.machines.size == 1) {
-                    state.machines.first().name
-                } else {
-                    stringResource(R.string.home_run_on_many, state.machines.size)
+                if (showTopBar) {
+                    val pillLabel = if (state.machines.size == 1) {
+                        state.machines.first().name
+                    } else {
+                        pluralStringResource(
+                            R.plurals.home_run_on_many,
+                            state.machines.size,
+                            state.machines.size
+                        )
+                    }
+                    AidenHomePairedTopBar(
+                        pillLabel = pillLabel,
+                        hasOnline = state.machines.any { it.isConnected },
+                        needsYouCount = needsYouTotal,
+                        onOpenDrawer = actions.onOpenDrawer,
+                        onOpenRunOn = {
+                            haptics.selection()
+                            showsRunOnSheet = true
+                        },
+                        onOpenSearch = actions.onOpenSearch,
+                        onOpenInbox = actions.onOpenInbox
+                    )
                 }
-                AidenHomePairedTopBar(
-                    pillLabel = pillLabel,
-                    hasOnline = state.machines.any { it.isConnected },
-                    needsYouCount = needsYouTotal,
-                    onOpenDrawer = actions.onOpenDrawer,
-                    onOpenRunOn = {
-                        haptics.selection()
-                        showsRunOnSheet = true
-                    },
-                    onOpenSearch = actions.onOpenSearch,
-                    onOpenInbox = actions.onOpenInbox
-                )
                 Column(
                     modifier = Modifier
                         .weight(1f)
-                        .fillMaxWidth()
+                        .aidenReadableWidth()
                         .verticalScroll(rememberScrollState())
                 ) {
                     Column(
@@ -367,7 +404,7 @@ fun AidenHomeScreen(
                         }
                         AidenHomeDigestSection(
                             digest = digest,
-                            showMachine = state.machines.size > 1,
+                            showMachine = state.showsMachineBadges,
                             hasBots = visibleBots.isNotEmpty(),
                             isLoading = state.isLoadingBots,
                             coordinator = coordinator,
@@ -375,6 +412,13 @@ fun AidenHomeScreen(
                             onSeeAllBots = actions.onSeeAllBots,
                             onOpenBots = actions.onOpenBots
                         )
+                        if (state.recentChats.isNotEmpty()) {
+                            AidenHomeRecentChatsSection(
+                                chats = state.recentChats,
+                                showMachine = state.showsMachineBadges,
+                                onOpenChat = actions.onOpenChat
+                            )
+                        }
                     }
                 }
                 AidenHomeBottomArea(
@@ -391,7 +435,8 @@ fun AidenHomeScreen(
                     onSend = actions.onSend,
                     onOpenActiveRun = actions.onOpenActiveRun,
                     notice = state.composerNotice,
-                    isSending = state.isSending
+                    isSending = state.isSending,
+                    applySystemInsets = applyBottomSystemInsets
                 )
             }
         }
@@ -506,12 +551,13 @@ private fun AidenHomeUnpairedTopBar(
 @Composable
 private fun AidenHomeUnpairedContent(
     onAddComputer: () -> Unit,
+    applySystemInsets: Boolean,
     modifier: Modifier = Modifier
 ) {
     val palette = AidenTheme.palette
     Box(
         modifier = modifier
-            .navigationBarsPadding()
+            .then(if (applySystemInsets) Modifier.navigationBarsPadding() else Modifier)
             .padding(horizontal = 32.dp),
         contentAlignment = Alignment.Center
     ) {
@@ -593,7 +639,7 @@ private fun AidenHomePairedTopBar(
                 color = palette.raised,
                 interactionSource = interaction,
                 modifier = Modifier
-                    .heightIn(min = 44.dp)
+                    .heightIn(min = AidenUi.MinimumTouchTarget)
                     .tactilePress(interaction, targetScale = 0.97f)
                     .semantics {
                         role = Role.Button
@@ -601,7 +647,9 @@ private fun AidenHomePairedTopBar(
                     }
             ) {
                 Row(
-                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
+                    modifier = Modifier
+                        .clearAndSetSemantics {}
+                        .padding(horizontal = 14.dp, vertical = 8.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
@@ -694,6 +742,7 @@ private fun AidenInboxShortcut(
                     .align(Alignment.TopEnd)
                     .offset(x = 2.dp, y = (-2).dp)
                     .heightIn(min = 18.dp)
+                    .clearAndSetSemantics {}
             ) {
                 Text(
                     text = badgeText,
@@ -916,6 +965,145 @@ private fun AidenHomeDigestSection(
 }
 
 @Composable
+private fun AidenHomeRecentChatsSection(
+    chats: List<AidenHomeRecentChat>,
+    showMachine: Boolean,
+    onOpenChat: (instanceId: String, chatId: String) -> Unit
+) {
+    val palette = AidenTheme.palette
+    val rows = remember(chats) { aidenHomeRecentChatDisplayRows(chats) }
+    Column(
+        modifier = Modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        Text(
+            text = stringResource(R.string.home_recent_chats_heading),
+            style = MaterialTheme.typography.titleSmall,
+            fontWeight = FontWeight.SemiBold,
+            color = palette.secondary,
+            modifier = Modifier.semantics { heading() }
+        )
+        Column(
+            modifier = Modifier.fillMaxWidth(),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            rows.forEach { chat ->
+                AidenHomeRecentChatCard(
+                    chat = chat,
+                    showMachine = showMachine,
+                    onOpen = { onOpenChat(chat.instanceId, chat.chatId) }
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun AidenHomeRecentChatCard(
+    chat: AidenHomeRecentChat,
+    showMachine: Boolean,
+    onOpen: () -> Unit
+) {
+    val palette = AidenTheme.palette
+    val haptics = LocalAidenHaptics.current
+    val interaction = remember { MutableInteractionSource() }
+    val statusLabel = when {
+        chat.needsYou -> stringResource(R.string.home_status_needs_you)
+        chat.isRunning -> stringResource(R.string.home_status_working)
+        else -> null
+    }
+    val secondary = chat.subtitle.ifBlank { chat.workspaceName.orEmpty() }
+    val machine = chat.machineName?.takeIf { showMachine && it.isNotBlank() }
+    val description = listOfNotNull(
+        chat.title.takeIf { it.isNotBlank() },
+        secondary.takeIf { it.isNotBlank() },
+        machine,
+        statusLabel
+    ).joinToString(", ")
+    val shape = MaterialTheme.shapes.large
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(min = AidenUi.MinimumTouchTarget)
+            .clip(shape)
+            .background(palette.raised)
+            .tactilePress(interaction, targetScale = 0.985f)
+            .clickable(
+                interactionSource = interaction,
+                indication = ripple(),
+                role = Role.Button,
+                onClick = {
+                    haptics.selection()
+                    onOpen()
+                }
+            )
+            .semantics {
+                role = Role.Button
+                contentDescription = description
+            }
+            .padding(horizontal = 14.dp, vertical = 10.dp)
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .clearAndSetSemantics {}
+        ) {
+            Icon(
+                imageVector = Icons.Outlined.ChatBubbleOutline,
+                contentDescription = null,
+                tint = palette.secondary,
+                modifier = Modifier.size(18.dp)
+            )
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(2.dp)
+            ) {
+                Text(
+                    text = chat.title,
+                    style = MaterialTheme.typography.bodyLarge,
+                    fontWeight = FontWeight.SemiBold,
+                    color = palette.foreground,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                if (secondary.isNotBlank() || machine != null) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        if (secondary.isNotBlank()) {
+                            Text(
+                                text = secondary,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = palette.secondary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f, fill = false)
+                            )
+                        }
+                        if (machine != null) {
+                            AidenHomeMachineBadge(name = machine)
+                        }
+                    }
+                }
+            }
+            if (statusLabel != null) {
+                AidenHomeStatusChip(
+                    kind = if (chat.needsYou) {
+                        AidenHomeDigestStatus.NEEDS_YOU
+                    } else {
+                        AidenHomeDigestStatus.WORKING
+                    },
+                    label = statusLabel
+                )
+            }
+        }
+    }
+}
+
+@Composable
 private fun AidenHomeNoBotsCard(onOpenBots: () -> Unit) {
     val palette = AidenTheme.palette
     Surface(
@@ -951,7 +1139,7 @@ private fun AidenHomeNoBotsCard(onOpenBots: () -> Unit) {
                 interactionSource = interaction,
                 modifier = Modifier
                     .padding(top = 6.dp)
-                    .heightIn(min = 44.dp)
+                    .heightIn(min = AidenUi.MinimumTouchTarget)
                     .tactilePress(interaction, targetScale = 0.97f)
                     .semantics { role = Role.Button }
             ) {
@@ -1145,13 +1333,20 @@ private fun AidenHomeBottomArea(
     onSend: (String, String?) -> Unit,
     onOpenActiveRun: (AidenHomeActiveRunItem) -> Unit,
     notice: String?,
-    isSending: Boolean
+    isSending: Boolean,
+    applySystemInsets: Boolean
 ) {
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .navigationBarsPadding()
-            .imePadding(),
+            .then(
+                if (applySystemInsets) {
+                    Modifier.navigationBarsPadding().imePadding()
+                } else {
+                    Modifier
+                }
+            )
+            .aidenReadableWidth(),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
         if (connectedRuns.isNotEmpty()) {
@@ -1207,7 +1402,7 @@ private fun AidenHomeStarterRow(
                 color = palette.raised,
                 interactionSource = interaction,
                 modifier = Modifier
-                    .heightIn(min = 44.dp)
+                    .heightIn(min = AidenUi.MinimumTouchTarget)
                     .tactilePress(interaction, targetScale = 0.97f)
                     .semantics { role = Role.Button }
             ) {
@@ -1279,7 +1474,7 @@ private fun AidenHomeQuickComposer(
                     color = palette.canvas,
                     interactionSource = chipInteraction,
                     modifier = Modifier
-                        .heightIn(min = 40.dp)
+                        .heightIn(min = AidenUi.MinimumTouchTarget)
                         .tactilePress(chipInteraction, targetScale = 0.97f)
                         .semantics {
                             role = Role.Button
@@ -1287,7 +1482,9 @@ private fun AidenHomeQuickComposer(
                         }
                 ) {
                     Row(
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                        modifier = Modifier
+                            .clearAndSetSemantics {}
+                            .padding(horizontal = 10.dp, vertical = 6.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
@@ -1346,7 +1543,8 @@ private fun AidenHomeQuickComposer(
                                     style = MaterialTheme.typography.bodyLarge,
                                     color = palette.secondary,
                                     maxLines = 2,
-                                    overflow = TextOverflow.Ellipsis
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.clearAndSetSemantics {}
                                 )
                             }
                             innerTextField()

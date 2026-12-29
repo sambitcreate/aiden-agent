@@ -2,8 +2,10 @@ package sbtbiswas.AidenOnTheGo.features.shell
 
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -39,6 +41,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalDrawerSheet
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.ripple
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
@@ -236,6 +239,8 @@ private fun AidenDrawerSearchEntry(
 ) {
     val palette = AidenTheme.palette
     val interaction = remember { MutableInteractionSource() }
+    val focused by interaction.collectIsFocusedAsState()
+    val shape = MaterialTheme.shapes.large
     val placeholder = stringResource(R.string.drawer_search_placeholder)
     val description = stringResource(R.string.drawer_search_cd)
     Row(
@@ -244,12 +249,13 @@ private fun AidenDrawerSearchEntry(
         modifier = modifier
             .fillMaxWidth()
             .heightIn(min = 48.dp)
-            .clip(MaterialTheme.shapes.large)
+            .clip(shape)
             .background(MaterialTheme.colorScheme.surfaceContainerHigh)
             .tactilePress(interaction, targetScale = 0.985f)
+            .then(if (focused) Modifier.border(2.dp, palette.focusRing, shape) else Modifier)
             .clickable(
                 interactionSource = interaction,
-                indication = null,
+                indication = ripple(),
                 enabled = true,
                 onClickLabel = null,
                 role = Role.Button,
@@ -269,7 +275,8 @@ private fun AidenDrawerSearchEntry(
             style = MaterialTheme.typography.bodyMedium,
             color = palette.foreground,
             maxLines = 1,
-            overflow = TextOverflow.Ellipsis
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.clearAndSetSemantics {}
         )
     }
 }
@@ -313,6 +320,8 @@ private fun AidenDrawerRow(
     val palette = AidenTheme.palette
     val reduceMotion = aidenReduceMotion()
     val interaction = remember { MutableInteractionSource() }
+    val focused by interaction.collectIsFocusedAsState()
+    val shape = MaterialTheme.shapes.medium
     val container by animateColorAsState(
         targetValue = if (selected) palette.foreground.copy(alpha = 0.09f) else Color.Transparent,
         animationSpec = AidenMotion.nonSpatial(reduceMotion),
@@ -325,12 +334,13 @@ private fun AidenDrawerRow(
         modifier = modifier
             .fillMaxWidth()
             .heightIn(min = 48.dp)
-            .clip(MaterialTheme.shapes.medium)
+            .clip(shape)
             .background(container)
             .tactilePress(interaction, targetScale = 0.985f)
+            .then(if (focused) Modifier.border(2.dp, palette.focusRing, shape) else Modifier)
             .clickable(
                 interactionSource = interaction,
-                indication = null,
+                indication = ripple(),
                 enabled = enabled,
                 onClickLabel = null,
                 role = Role.Button,
@@ -360,9 +370,19 @@ private fun AidenDrawerRow(
             color = ink,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.weight(1f)
+            modifier = Modifier
+                .weight(1f)
+                .then(
+                    if (contentDescription != null) Modifier.clearAndSetSemantics {} else Modifier
+                )
         )
-        trailing?.invoke()
+        if (contentDescription != null) {
+            Box(modifier = Modifier.clearAndSetSemantics {}) {
+                trailing?.invoke()
+            }
+        } else {
+            trailing?.invoke()
+        }
     }
 }
 
@@ -404,17 +424,18 @@ private fun AidenDrawerMachineRow(
         if (needsYouText != null) add(needsYouText)
     }.joinToString(", ")
     val interaction = remember { MutableInteractionSource() }
-    Row(
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
+    val focused by interaction.collectIsFocusedAsState()
+    val shape = MaterialTheme.shapes.medium
+    Box(
         modifier = modifier
             .fillMaxWidth()
             .heightIn(min = 56.dp)
-            .clip(MaterialTheme.shapes.medium)
+            .clip(shape)
             .tactilePress(interaction, targetScale = 0.985f)
+            .then(if (focused) Modifier.border(2.dp, palette.focusRing, shape) else Modifier)
             .clickable(
                 interactionSource = interaction,
-                indication = null,
+                indication = ripple(),
                 enabled = true,
                 onClickLabel = null,
                 role = Role.Button,
@@ -423,8 +444,12 @@ private fun AidenDrawerMachineRow(
             .semantics(mergeDescendants = true) { contentDescription = description }
             .padding(horizontal = 14.dp, vertical = 8.dp)
     ) {
-        Box(
-            modifier = Modifier.clearAndSetSemantics { }
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .clearAndSetSemantics {}
         ) {
             AidenMachineIcon(
                 kind = machine.machineKind,
@@ -432,40 +457,40 @@ private fun AidenDrawerMachineRow(
                 size = 38.dp,
                 isOnline = online
             )
-        }
-        Text(
-            text = machine.name,
-            style = MaterialTheme.typography.bodyLarge,
-            color = palette.foreground,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.weight(1f)
-        )
-        if (machine.keepAwakeActive) {
-            Icon(
-                imageVector = Icons.Outlined.Bolt,
-                contentDescription = null,
-                tint = palette.successText,
-                modifier = Modifier.size(18.dp)
+            Text(
+                text = machine.name,
+                style = MaterialTheme.typography.bodyLarge,
+                color = palette.foreground,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f)
             )
-        }
-        if (activeRunsText != null) {
-            Surface(
-                shape = CircleShape,
-                color = palette.accent.copy(alpha = 0.12f),
-                contentColor = palette.foreground
-            ) {
-                Text(
-                    text = activeRunsText,
-                    style = MaterialTheme.typography.labelMedium,
-                    color = palette.foreground,
-                    maxLines = 1,
-                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+            if (machine.keepAwakeActive) {
+                Icon(
+                    imageVector = Icons.Outlined.Bolt,
+                    contentDescription = null,
+                    tint = palette.successText,
+                    modifier = Modifier.size(18.dp)
                 )
             }
-        }
-        if (machine.needsYouCount > 0) {
-            AidenDrawerCountBadge(count = machine.needsYouCount)
+            if (activeRunsText != null) {
+                Surface(
+                    shape = CircleShape,
+                    color = palette.accent.copy(alpha = 0.12f),
+                    contentColor = palette.foreground
+                ) {
+                    Text(
+                        text = activeRunsText,
+                        style = MaterialTheme.typography.labelMedium,
+                        color = palette.foreground,
+                        maxLines = 1,
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                    )
+                }
+            }
+            if (machine.needsYouCount > 0) {
+                AidenDrawerCountBadge(count = machine.needsYouCount)
+            }
         }
     }
 }

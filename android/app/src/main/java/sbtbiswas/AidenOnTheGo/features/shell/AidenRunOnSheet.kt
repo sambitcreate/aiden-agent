@@ -471,7 +471,9 @@ private fun AidenRunOnRow(
             )
         }
         Column(
-            modifier = Modifier.weight(1f),
+            modifier = Modifier
+                .weight(1f)
+                .clearAndSetSemantics {},
             verticalArrangement = Arrangement.spacedBy(2.dp)
         ) {
             Text(

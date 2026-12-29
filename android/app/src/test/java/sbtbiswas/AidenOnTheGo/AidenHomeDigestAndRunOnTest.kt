@@ -7,6 +7,8 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import sbtbiswas.AidenOnTheGo.features.shared.AidenMachineFinish
 import sbtbiswas.AidenOnTheGo.features.shared.AidenMachineKind
+import sbtbiswas.AidenOnTheGo.features.shell.AidenHomeRecentChat
+import sbtbiswas.AidenOnTheGo.features.shell.AidenHomeScreenState
 import sbtbiswas.AidenOnTheGo.features.shell.AidenRunOnActivity
 import sbtbiswas.AidenOnTheGo.features.shell.AidenRunOnCopy
 import sbtbiswas.AidenOnTheGo.features.shell.AidenRunOnPower
@@ -14,6 +16,7 @@ import sbtbiswas.AidenOnTheGo.features.shell.AidenRunOnResolver
 import sbtbiswas.AidenOnTheGo.features.shell.AidenRunOnTone
 import sbtbiswas.AidenOnTheGo.features.shell.AidenRunningCopy
 import sbtbiswas.AidenOnTheGo.features.shell.aidenConnectedActiveRuns
+import sbtbiswas.AidenOnTheGo.features.shell.aidenHomeRecentChatDisplayRows
 import sbtbiswas.AidenOnTheGo.features.shell.aidenRunningSummary
 import sbtbiswas.AidenOnTheGo.models.AidenBotAvatarColor
 import sbtbiswas.AidenOnTheGo.models.AidenBotAvatarRecipe
@@ -518,6 +521,54 @@ class AidenHomeDigestAndRunOnTest {
         assertEquals("59m ago", AidenHomeDigestBuilder.relativeTime(now.minusSeconds(59 * 60), now, copy))
         assertEquals("1h ago", AidenHomeDigestBuilder.relativeTime(now.minusSeconds(60 * 60), now, copy))
         assertEquals("1d ago", AidenHomeDigestBuilder.relativeTime(now.minusSeconds(24 * 60 * 60), now, copy))
+    }
+
+    // MARK: Home recent chats and machine badges
+
+    @Test
+    fun homeScreenStateDefaultsRecentChatsEmptyAndMachineBadgesByPairedCount() {
+        val empty = AidenHomeScreenState()
+        assertTrue(empty.recentChats.isEmpty())
+        assertFalse(empty.showsMachineBadges)
+
+        val single = AidenHomeScreenState(machines = listOf(machine("studio")))
+        assertTrue(single.recentChats.isEmpty())
+        assertFalse(single.showsMachineBadges)
+
+        val multi = AidenHomeScreenState(machines = listOf(machine("studio"), machine("mini")))
+        assertTrue(multi.showsMachineBadges)
+    }
+
+    @Test
+    fun homeRecentChatsCarryActivityAndCapAtFiveForDisplay() {
+        val chats = (1..7).map { index ->
+            AidenHomeRecentChat(
+                instanceId = "studio",
+                chatId = "chat-$index",
+                title = "Chat $index",
+                subtitle = "Workspace $index",
+                workspaceName = "alpha",
+                machineName = "Studio Mac",
+                updatedAt = ago(index.toLong()),
+                needsYou = index == 1,
+                isRunning = index == 2
+            )
+        }
+
+        val rows = aidenHomeRecentChatDisplayRows(chats)
+        assertEquals(5, rows.size)
+        assertEquals(
+            listOf("chat-1", "chat-2", "chat-3", "chat-4", "chat-5"),
+            rows.map { it.chatId }
+        )
+        assertTrue(rows[0].needsYou)
+        assertFalse(rows[0].isRunning)
+        assertTrue(rows[1].isRunning)
+        assertEquals("alpha", rows[0].workspaceName)
+        assertEquals("Studio Mac", rows[0].machineName)
+        assertEquals(ago(1), rows[0].updatedAt)
+        assertEquals(chats, AidenHomeScreenState(recentChats = chats).recentChats)
+        assertTrue(aidenHomeRecentChatDisplayRows(emptyList()).isEmpty())
     }
 
     // MARK: Run-On default selection and rows

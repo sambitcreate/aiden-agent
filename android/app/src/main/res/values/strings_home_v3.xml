@@ -6,7 +6,10 @@
     <string name="home_inbox_needs_you_cd" tools:ignore="PluralsCandidate">Inbox, %1$d waiting</string>
     <string name="home_inbox_badge_count">%1$d</string>
     <string name="home_inbox_badge_overflow">99+</string>
-    <string name="home_run_on_many" tools:ignore="PluralsCandidate">%1$d Macs</string>
+    <plurals name="home_run_on_many">
+        <item quantity="one">%1$d computer</item>
+        <item quantity="other">%1$d computers</item>
+    </plurals>
     <string name="home_run_on_pill_cd">Run on %1$s. Choose a computer.</string>
     <string name="home_unpaired_title">Connect your computer</string>
     <string name="home_unpaired_body">Pair Aiden on your Mac, Linux computer, or server to start chats and keep up with your Bots.</string>
@@ -49,6 +52,7 @@
     <string name="home_from_your_bots">From your Bots</string>
     <string name="home_see_all_bots">See all Bots</string>
     <string name="home_digest_quiet">Nothing new from your Bots today.</string>
+    <string name="home_recent_chats_heading">Recent</string>
     <string name="home_digest_no_bots_title">No Bots yet</string>
     <string name="home_digest_no_bots_body">Bots that run on your computer show up here.</string>
     <string name="home_make_first_bot">Make your first Bot</string>

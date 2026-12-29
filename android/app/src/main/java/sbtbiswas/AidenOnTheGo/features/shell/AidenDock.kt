@@ -9,6 +9,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -38,6 +39,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.ripple
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -102,6 +104,12 @@ internal fun aidenBadgeCountLabel(count: Int): String {
     return if (safe > 99) stringResource(R.string.dock_badge_overflow) else safe.toString()
 }
 
+/** Tabs whose long-press opens the dock's recents popover: Chats, Bots and Workspaces on iOS. */
+internal fun aidenDockSupportsRecents(tab: AidenAppTabV3): Boolean = when (tab) {
+    AidenAppTabV3.CHATS, AidenAppTabV3.BOTS, AidenAppTabV3.WORKSPACES -> true
+    AidenAppTabV3.INBOX -> false
+}
+
 /**
  * The compact-width floating dock: a frosted, translucent pill holding the
  * three bar tabs (Chats, Bots, Workspaces) with a neutral active pill behind
@@ -110,8 +118,8 @@ internal fun aidenBadgeCountLabel(count: Int): String {
  *
  * A tap on another tab switches to it and plays the dock's selection haptic;
  * a tap on the chosen tab selects it again (the shell returns it to its root).
- * A long-press on Chats or Bots opens [AidenDockRecentsPopover] with recent
- * conversations across every connected Mac. The active pill animates unless
+ * A long-press on Chats, Bots or Workspaces opens [AidenDockRecentsPopover] with
+ * recent destinations across every connected Mac. The active pill animates unless
  * Reduce Motion is on, and every tab and action keeps a 48dp touch target.
  */
 @Composable
@@ -150,7 +158,7 @@ fun AidenDock(
                     onSelect(tab)
                 },
                 onLongPress = { tab ->
-                    if (tab == AidenAppTabV3.CHATS || tab == AidenAppTabV3.BOTS) {
+                    if (aidenDockSupportsRecents(tab)) {
                         recentsTab = tab
                     }
                 },
@@ -222,11 +230,10 @@ private fun AidenDockCapsule(
                 selected = tab == selection.barTab,
                 needsYouCount = if (tab == AidenAppTabV3.CHATS) needsYouCount else 0,
                 onClick = { onSelect(tab) },
-                onLongClick = when (tab) {
-                    AidenAppTabV3.CHATS, AidenAppTabV3.BOTS -> {
-                        { onLongPress(tab) }
-                    }
-                    else -> null
+                onLongClick = if (aidenDockSupportsRecents(tab)) {
+                    { onLongPress(tab) }
+                } else {
+                    null
                 },
                 modifier = Modifier.weight(1f)
             )
@@ -246,6 +253,8 @@ private fun AidenDockTab(
     val palette = AidenTheme.palette
     val reduceMotion = aidenReduceMotion()
     val interaction = remember { MutableInteractionSource() }
+    val focused by interaction.collectIsFocusedAsState()
+    val shape = RoundedCornerShape(22.dp)
     val pillColor by animateColorAsState(
         targetValue = if (selected) palette.foreground.copy(alpha = 0.09f) else Color.Transparent,
         animationSpec = AidenMotion.nonSpatial(reduceMotion),
@@ -273,12 +282,13 @@ private fun AidenDockTab(
         verticalArrangement = Arrangement.Center,
         modifier = modifier
             .heightIn(min = 52.dp)
-            .clip(RoundedCornerShape(22.dp))
+            .clip(shape)
             .background(pillColor)
             .tactilePress(interaction, targetScale = 0.94f)
+            .then(if (focused) Modifier.border(2.dp, palette.focusRing, shape) else Modifier)
             .combinedClickable(
                 interactionSource = interaction,
-                indication = null,
+                indication = ripple(),
                 enabled = true,
                 onClickLabel = null,
                 role = Role.Tab,
@@ -293,44 +303,57 @@ private fun AidenDockTab(
             }
             .padding(horizontal = 2.dp, vertical = 7.dp)
     ) {
-        Box(
-            contentAlignment = Alignment.Center,
-            modifier = Modifier.graphicsLayer {
-                scaleX = indicatorScale
-                scaleY = indicatorScale
-            }
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.Center,
+            modifier = Modifier
+                .fillMaxWidth()
+                .clearAndSetSemantics {}
         ) {
-            AidenNavIconGlyph(
-                icon = aidenDockNavIcon(tab),
-                selected = selected,
-                tint = if (selected) palette.foreground else palette.secondary,
-                modifier = Modifier.size(24.dp)
-            )
-            if (tab == AidenAppTabV3.CHATS && count > 0) {
-                AidenDockCountBadge(
-                    count = count,
-                    modifier = Modifier
-                        .align(Alignment.TopEnd)
-                        .offset(x = 10.dp, y = (-6).dp)
+            Box(
+                contentAlignment = Alignment.Center,
+                modifier = Modifier.graphicsLayer {
+                    scaleX = indicatorScale
+                    scaleY = indicatorScale
+                }
+            ) {
+                AidenNavIconGlyph(
+                    icon = aidenDockNavIcon(tab),
+                    selected = selected,
+                    tint = if (selected) palette.foreground else palette.secondary,
+                    modifier = Modifier.size(24.dp)
                 )
+                if (tab == AidenAppTabV3.CHATS && count > 0) {
+                    AidenDockCountBadge(
+                        count = count,
+                        announceCount = false,
+                        modifier = Modifier
+                            .align(Alignment.TopEnd)
+                            .offset(x = 10.dp, y = (-6).dp)
+                    )
+                }
             }
+            Spacer(Modifier.height(2.dp))
+            Text(
+                text = title,
+                style = MaterialTheme.typography.labelSmall,
+                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                color = if (selected) palette.foreground else palette.secondary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                textAlign = TextAlign.Center,
+                modifier = Modifier.fillMaxWidth()
+            )
         }
-        Spacer(Modifier.height(2.dp))
-        Text(
-            text = title,
-            style = MaterialTheme.typography.labelSmall,
-            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
-            color = if (selected) palette.foreground else palette.secondary,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            textAlign = TextAlign.Center,
-            modifier = Modifier.fillMaxWidth()
-        )
     }
 }
 
 @Composable
-private fun AidenDockCountBadge(count: Int, modifier: Modifier = Modifier) {
+private fun AidenDockCountBadge(
+    count: Int,
+    modifier: Modifier = Modifier,
+    announceCount: Boolean = true
+) {
     val palette = AidenTheme.palette
     val safe = count.coerceAtLeast(0)
     val label = aidenBadgeCountLabel(safe)
@@ -342,7 +365,13 @@ private fun AidenDockCountBadge(count: Int, modifier: Modifier = Modifier) {
             .widthIn(min = 16.dp)
             .clip(CircleShape)
             .background(palette.dangerFill.fill)
-            .clearAndSetSemantics { contentDescription = description }
+            .then(
+                if (announceCount) {
+                    Modifier.clearAndSetSemantics { contentDescription = description }
+                } else {
+                    Modifier.clearAndSetSemantics {}
+                }
+            )
             .padding(horizontal = 4.dp, vertical = 1.dp)
     ) {
         Text(
@@ -365,6 +394,7 @@ private fun AidenDockCircularAction(
 ) {
     val palette = AidenTheme.palette
     val interaction = remember { MutableInteractionSource() }
+    val focused by interaction.collectIsFocusedAsState()
     val shape = CircleShape
     val fill = if (emphasized) palette.accentFill.fill else palette.raised.copy(alpha = 0.92f)
     val content = if (emphasized) palette.accentFill.content else palette.foreground
@@ -377,10 +407,10 @@ private fun AidenDockCircularAction(
             .clip(shape)
             .background(fill)
             .then(
-                if (emphasized) {
-                    Modifier
-                } else {
-                    Modifier.border(
+                when {
+                    focused -> Modifier.border(2.dp, palette.focusRing, shape)
+                    emphasized -> Modifier
+                    else -> Modifier.border(
                         width = 1.dp,
                         color = palette.foreground.copy(alpha = 0.08f),
                         shape = shape
@@ -390,7 +420,7 @@ private fun AidenDockCircularAction(
             .tactilePress(interaction, targetScale = 0.94f)
             .clickable(
                 interactionSource = interaction,
-                indication = null,
+                indication = ripple(),
                 enabled = true,
                 onClickLabel = null,
                 role = Role.Button,
@@ -460,7 +490,7 @@ fun AidenDockRecentsPopover(
                 .background(palette.scrim)
                 .clickable(
                     interactionSource = backdropInteraction,
-                    indication = null,
+                    indication = ripple(),
                     enabled = true,
                     onClickLabel = null,
                     role = Role.Button,
@@ -475,7 +505,7 @@ fun AidenDockRecentsPopover(
                 modifier = Modifier
                     .fillMaxSize()
                     .navigationBarsPadding()
-                    .padding(horizontal = 14.dp, vertical = 12.dp),
+                    .padding(start = 14.dp, end = 14.dp, top = 12.dp, bottom = 88.dp),
                 contentAlignment = alignment
             ) {
                 Surface(
@@ -530,16 +560,26 @@ fun AidenDockRecentsPopover(
                                 modifier = Modifier.padding(horizontal = 16.dp)
                             )
                             val footerInteraction = remember { MutableInteractionSource() }
+                            val footerFocused by footerInteraction.collectIsFocusedAsState()
+                            val footerShape = MaterialTheme.shapes.medium
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(12.dp),
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .heightIn(min = 48.dp)
+                                    .clip(footerShape)
                                     .tactilePress(footerInteraction, targetScale = 0.985f)
+                                    .then(
+                                        if (footerFocused) {
+                                            Modifier.border(2.dp, palette.focusRing, footerShape)
+                                        } else {
+                                            Modifier
+                                        }
+                                    )
                                     .clickable(
                                         interactionSource = footerInteraction,
-                                        indication = null,
+                                        indication = ripple(),
                                         enabled = true,
                                         onClickLabel = null,
                                         role = Role.Button,
@@ -583,16 +623,20 @@ private fun AidenDockRecentRow(
 ) {
     val palette = AidenTheme.palette
     val interaction = remember { MutableInteractionSource() }
+    val focused by interaction.collectIsFocusedAsState()
+    val shape = MaterialTheme.shapes.medium
     Row(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp),
         modifier = Modifier
             .fillMaxWidth()
             .heightIn(min = 48.dp)
+            .clip(shape)
             .tactilePress(interaction, targetScale = 0.985f)
+            .then(if (focused) Modifier.border(2.dp, palette.focusRing, shape) else Modifier)
             .clickable(
                 interactionSource = interaction,
-                indication = null,
+                indication = ripple(),
                 enabled = true,
                 onClickLabel = null,
                 role = Role.Button,
