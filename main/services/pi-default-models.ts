@@ -1,6 +1,6 @@
 /**
  * The model Pi starts each built-in provider on, copied from the pinned
- * pi-coding-agent's `defaultModelPerProvider` (Pi 1.8.0). The CLI server takes
+ * pi-coding-agent's `defaultModelPerProvider` (Pi 1.10.0). The CLI server takes
  * these defaults from Pi directly; the desktop does not depend on
  * pi-coding-agent, so it keeps this copy. Update it with every Pi upgrade.
  *
@@ -15,11 +15,12 @@ export const PI_DEFAULT_MODEL_PER_PROVIDER: Readonly<Record<string, string>> = {
   openai: "gpt-6.2-sol",
   azure: "gpt-6.2-sol",
   "openai-codex": "gpt-6.2-sol",
-  radius: "balanced",
+  radius: "deepseek-v4.1-flash",
   nvidia: "nvidia/nemotron-3.5-super-vl-120b-a12b",
   deepseek: "deepseek-v4-pro",
   google: "gemini-4-argon",
   "google-vertex": "gemini-4-argon",
+  "google-ai-ultra": "gemini-4-hydrogen",
   "github-copilot": "gpt-6.1-sol",
   openrouter: "moonshotai/kimi-k2.7-code",
   "vercel-ai-gateway": "zai/glm-5.3",

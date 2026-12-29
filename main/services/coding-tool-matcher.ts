@@ -35,7 +35,7 @@ parentPort.on('message', (msg) => {
         activeKind = 'glob';
         parentPort.postMessage({ id: msg.id, result: session.seeds });
       } else {
-        activeRegex = new RegExp(msg.pattern);
+        activeRegex = new RegExp(msg.pattern, msg.flags || "");
         activeKind = 'grep';
         parentPort.postMessage({ id: msg.id, result: [] });
       }
@@ -99,12 +99,19 @@ export function withCodingToolMatcher<T>(
   run: (
     match: (texts: string[], limit: number, hits?: CodingGrepHit[]) => Promise<CodingGrepHit[]>,
   ) => Promise<T>,
+  flags = "",
 ): Promise<T> {
-  return withWorker(kind, pattern, deadline, signal, (send) =>
-    run(async (texts, limit, hits = []) => {
-      await send({ texts, limit }, hits);
-      return hits;
-    }),
+  return withWorker(
+    kind,
+    pattern,
+    deadline,
+    signal,
+    (send) =>
+      run(async (texts, limit, hits = []) => {
+        await send({ texts, limit }, hits);
+        return hits;
+      }),
+    flags,
   );
 }
 
@@ -228,6 +235,7 @@ async function withWorker<T>(
     send: (request: unknown, hits?: CodingGrepHit[]) => Promise<unknown>,
     ready: unknown,
   ) => Promise<T>,
+  flags = "",
 ): Promise<T> {
   signal?.throwIfAborted();
   if (activeMatchers >= MAX_ACTIVE_MATCHERS) {
@@ -278,7 +286,7 @@ async function withWorker<T>(
   };
   const sendRequest = (
     payload:
-      | { type: "init"; kind: "grep" | "glob"; pattern: string }
+      | { type: "init"; kind: "grep" | "glob"; pattern: string; flags?: string }
       | { type: "step"; request: unknown },
     hits?: CodingGrepHit[],
   ) =>
@@ -332,7 +340,7 @@ async function withWorker<T>(
       worker.postMessage({ ...payload, id: requestId });
     });
   try {
-    const ready = await sendRequest({ type: "init", kind, pattern });
+    const ready = await sendRequest({ type: "init", kind, pattern, ...(flags ? { flags } : {}) });
     return await run((request, hits) => sendRequest({ type: "step", request }, hits), ready);
   } finally {
     clearTimeout(lifetimeTimer);

@@ -43,7 +43,7 @@ import { useApprovalStatusLine } from "../../lib/use-approval-status-line";
 import { SafeMessageBubble } from "../../components/message-bubble";
 import { MessageAttachmentPreviewProvider } from "../../components/message-attachments";
 import { insertTextIntoTextarea } from "../../lib/composer-type-focus";
-import { composerHistoryFromBotEntries } from "../../lib/composer-history";
+import { composerHistoryFromBotEntries } from "../../lib/bot-composer-history";
 import { returnFocus } from "../../lib/focus-return";
 import {
   AlertDialog,
@@ -111,7 +111,7 @@ import {
   useBotApprovals,
 } from "./bot-approvals";
 import { BOT_INTERRUPTED_TEXT, BotQueuedBubble, TranscriptEntries } from "./bot-transcript-entries";
-import { McpAppsTranscriptProvider } from "../../components/mcp-app-frame";
+import { McpAppsTranscriptProvider } from "../../components/mcp-app-slot";
 import { mcpAppBotChatId } from "../../shared/mcp-apps";
 import { BotBubbleCard, useBotChatHome } from "./bot-bubble-card";
 import { useBotMenuActions } from "./bot-menu";

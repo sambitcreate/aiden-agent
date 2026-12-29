@@ -37,6 +37,7 @@ test("Bot IPC registration is narrowed by the main-owned host policy", () => {
                 registered.push(targetChannel);
               }),
             capture: (run) => scope.capture(run),
+            beforeLoad: () => undefined,
           },
           descriptor,
           loadRegistrar,

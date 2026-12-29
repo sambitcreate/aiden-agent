@@ -33,10 +33,20 @@ import {
   withCodingToolMatcher,
   type CodingGrepHit,
 } from "./coding-tool-matcher.js";
+import {
+  applyEditHunks,
+  compactEditDiffSnippet,
+  normalizeEditHunks,
+  withCanonicalFileMutationQueue,
+} from "./coding-tool-edit.js";
 import { describeTruncatedRead, readLineRange, type LineRange } from "./coding-tool-line-range.js";
 import { literalPrefilter } from "./coding-tool-literals.js";
 import { agentShellCommandEnvironment } from "./agent-command-environment.js";
-import { runBoundedShellCommand } from "./bounded-shell-command.js";
+import {
+  formatHeadTailShellOutput,
+  runBoundedShellCommand,
+  spillShellOutputToTempFile,
+} from "./bounded-shell-command.js";
 import { CommandOutputRedactor } from "../shared/command-output-redaction.js";
 import {
   constants as fsConstants,
@@ -54,7 +64,7 @@ import { Type } from "typebox";
 import type { AgentTool, AgentToolResult } from "@earendil-works/pi-agent-core";
 import type { RE2 as RE2Matcher } from "re2-wasm";
 import { declarePiRuntimeReplay } from "./pi-runtime-tool.js";
-import { boundedToolOutput } from "./tool-output-context.js";
+import { retainToolOutputInSink } from "./tool-output-context.js";
 import { MAX_PDF_BYTES } from "./attachments.js";
 import { formatExtractedPdfForPrompt, isPdfMagicBytes } from "./pdf-extract-core.js";
 import { extractPdfTextIsolated } from "./pdf-extract.js";
@@ -65,6 +75,7 @@ import { assertAgentMayWriteConfigPath } from "./protected-agent-config-paths.js
 const MAX_READ_BYTES = 200_000;
 /** How far into a file a line range can reach. */
 const MAX_RANGED_READ_BYTES = 16 * 1024 * 1024;
+const MAX_READ_DIR_ENTRIES = 200;
 const MAX_OUTPUT_CHARS = 20_000;
 const MAX_COMMAND_OUTPUT_BYTES = 10 * 1024 * 1024;
 const COMMAND_TIMEOUT_MS = 120_000;
@@ -1194,13 +1205,36 @@ function makeParentReadFile(workspace: WorkspaceRootGuard): AgentTool {
   return {
     name: "read_file",
     label: "Read File",
-    description: READ_FILE_DESCRIPTION,
-    parameters: READ_FILE_PARAMETERS,
+    description: "Read a file (optional offset/limit) or list a directory.",
+    parameters: Type.Object({
+      path: Type.String(),
+      offset: Type.Optional(Type.Integer({ minimum: 1, description: "1-based start line." })),
+      limit: Type.Optional(Type.Integer({ minimum: 1, description: "Max lines to read." })),
+    }),
     execute: async (_id, params, signal): Promise<AgentToolResult<null>> => {
       const { path: p } = params as { path: string };
       const range = requestedLineRange(params);
       const { root: realRoot, full } = await resolveExistingInRoot(workspace, p, signal);
+      await workspace.assertReadPath?.(full);
       rejectEnvironmentSecret(realRoot, full);
+      const entryStat = await fs.stat(full);
+      if (entryStat.isDirectory()) {
+        const budget = parentScanBudget();
+        const entries = await parentDirectoryEntries(workspace, full, budget, signal);
+        const truncated = entries.length > MAX_READ_DIR_ENTRIES;
+        entries.sort(compareEntryNames);
+        entries.length = Math.min(entries.length, MAX_READ_DIR_ENTRIES);
+        const lines = entries.map((entry) => `${entry.name}${entry.isDirectory() ? "/" : ""}`);
+        if (truncated) budget.warnings.add(`… [truncated at ${MAX_READ_DIR_ENTRIES} entries]`);
+        await verifyWorkspaceRoot(workspace, signal);
+        return textResult(
+          formatBoundedSearchResult(
+            lines,
+            budget.stopped ? "[no entries returned]" : "[empty directory]",
+            [...budget.warnings],
+          ),
+        );
+      }
       const isPdfPath = path.extname(p).toLowerCase() === ".pdf";
       const { buffer, truncated } = await readParentFile(
         workspace,
@@ -1498,11 +1532,10 @@ function makeWriteFile(workspace: WorkspaceRootGuard, binary?: string): AgentToo
   return {
     name: "write_file",
     label: "Write File",
-    description:
-      "Create or overwrite a text file in the workspace folder with the given content. Creates parent directories as needed.",
+    description: "Create or overwrite a file (creates parent dirs).",
     parameters: Type.Object({
-      path: Type.String({ description: "File path relative to the workspace folder." }),
-      content: Type.String({ description: "Full file content to write." }),
+      path: Type.String(),
+      content: Type.String(),
     }),
     execute: async (_id, params, signal): Promise<AgentToolResult<FileMutationDetailsV1>> => {
       const activeWorkspace =
@@ -1512,39 +1545,41 @@ function makeWriteFile(workspace: WorkspaceRootGuard, binary?: string): AgentToo
       const { path: p, content } = params as { path: string; content: string };
       const full = await resolveWritableInRoot(activeWorkspace, p, signal);
       assertAgentMayWriteConfigPath(p, full);
-      const existing = await readReplacedFile(full, p, signal);
-      const before: { text?: string; lines: number } = existing?.source ?? { text: "", lines: 0 };
-      const preimage = existing?.preimage;
-      throwIfAborted(signal, "File write cancelled.");
-      const details: FileMutationDetailsV1 =
-        before.text === undefined
-          ? // Too large to diff: count the replacement as whole-file.
-            {
-              kind: "file_line_changes",
-              version: 1,
-              additions: textLines(content).length,
-              deletions: before.lines,
-            }
-          : fileMutationDetails(before.text, content);
-      throwIfAborted(signal, "File write cancelled.");
-      const root = await verifyWorkspaceRoot(activeWorkspace, signal);
-      const relativePath = path.relative(root, full).split(path.sep).join("/");
-      const updated = Buffer.from(content, "utf8");
-      details.producedFile = parseProducedFile(
-        { relativePath, operation: "written", bytes: updated.length },
-        "write_file",
-      );
-      await activeWorkspace.testObserver?.beforeFileWrite?.(full);
-      throwIfAborted(signal, "File write cancelled.");
-      await commitPinnedWrite({
-        binary,
-        root,
-        rootIdentity: activeWorkspace.exactIdentity!,
-        relativePath,
-        before: preimage,
-        updated,
+      return withCanonicalFileMutationQueue(full, signal, async () => {
+        const existing = await readReplacedFile(full, p, signal);
+        const before: { text?: string; lines: number } = existing?.source ?? { text: "", lines: 0 };
+        const preimage = existing?.preimage;
+        throwIfAborted(signal, "File write cancelled.");
+        const details: FileMutationDetailsV1 =
+          before.text === undefined
+            ? // Too large to diff: count the replacement as whole-file.
+              {
+                kind: "file_line_changes",
+                version: 1,
+                additions: textLines(content).length,
+                deletions: before.lines,
+              }
+            : fileMutationDetails(before.text, content);
+        throwIfAborted(signal, "File write cancelled.");
+        const root = await verifyWorkspaceRoot(activeWorkspace, signal);
+        const relativePath = path.relative(root, full).split(path.sep).join("/");
+        const updated = Buffer.from(content, "utf8");
+        details.producedFile = parseProducedFile(
+          { relativePath, operation: "written", bytes: updated.length },
+          "write_file",
+        );
+        await activeWorkspace.testObserver?.beforeFileWrite?.(full);
+        throwIfAborted(signal, "File write cancelled.");
+        await commitPinnedWrite({
+          binary,
+          root,
+          rootIdentity: activeWorkspace.exactIdentity!,
+          relativePath,
+          before: preimage,
+          updated,
+        });
+        return fileMutationResult(`Wrote ${content.length} chars to ${p}.`, details);
       });
-      return fileMutationResult(`Wrote ${content.length} chars to ${p}.`, details);
     },
   };
 }
@@ -1605,106 +1640,111 @@ function makeEditFile(workspace: WorkspaceRootGuard, binary?: string): AgentTool
   return {
     name: "edit_file",
     label: "Edit File",
-    description:
-      "Replace an exact substring in an existing file. old_string must appear exactly once; use enough surrounding context to make it unique.",
+    description: "Edit an existing file. Use old_string/new_string or batch edits[].",
     parameters: Type.Object({
-      path: Type.String({ description: "File path relative to the workspace folder." }),
-      old_string: Type.String({
-        description: "Exact text to replace (must be unique in the file).",
-      }),
-      new_string: Type.String({ description: "Replacement text." }),
+      path: Type.String(),
+      old_string: Type.Optional(Type.String()),
+      new_string: Type.Optional(Type.String()),
+      replace_all: Type.Optional(Type.Boolean()),
+      edits: Type.Optional(
+        Type.Array(
+          Type.Object({
+            old_string: Type.String(),
+            new_string: Type.String(),
+            replace_all: Type.Optional(Type.Boolean()),
+          }),
+          { description: "Batch multiple edits." },
+        ),
+      ),
     }),
     execute: async (_id, params, signal): Promise<AgentToolResult<FileMutationDetailsV1>> => {
-      const {
-        path: p,
-        old_string,
-        new_string,
-      } = params as {
-        path: string;
-        old_string: string;
-        new_string: string;
-      };
+      const { path: p } = params as { path: string };
       const { root, full } = await resolveExistingInRoot(workspace, p, signal);
       assertAgentMayWriteConfigPath(p, full);
-      const handle = await fs.open(
-        full,
-        fsConstants.O_RDONLY | (fsConstants.O_NOFOLLOW ?? 0) | (fsConstants.O_NONBLOCK ?? 0),
-      );
-      let source: Buffer;
-      let fileIdentity: PinnedWorkspaceRootIdentity;
-      try {
-        const stat = await handle.stat({ bigint: true });
-        if (!stat.isFile() || stat.nlink !== 1n) {
-          throw new Error(`Path "${p}" is not an exclusively linked regular file.`);
+      const hunks = normalizeEditHunks(params);
+      return withCanonicalFileMutationQueue(full, signal, async () => {
+        const handle = await fs.open(
+          full,
+          fsConstants.O_RDONLY | (fsConstants.O_NOFOLLOW ?? 0) | (fsConstants.O_NONBLOCK ?? 0),
+        );
+        let source: Buffer;
+        let fileIdentity: PinnedWorkspaceRootIdentity;
+        try {
+          const stat = await handle.stat({ bigint: true });
+          if (!stat.isFile() || stat.nlink !== 1n) {
+            throw new Error(`Path "${p}" is not an exclusively linked regular file.`);
+          }
+          await workspace.testObserver?.afterFileStat?.(full);
+          const bounded =
+            stat.size > BigInt(MAX_EDIT_SOURCE_BYTES)
+              ? undefined
+              : await readAtMost(handle, MAX_EDIT_SOURCE_BYTES, Number(stat.size));
+          if (!bounded) {
+            throw new Error(
+              `${p} is larger than edit_file's ${MAX_EDIT_SOURCE_BYTES / 1024 / 1024} MiB limit; use write_file or run_command for files this large.`,
+            );
+          }
+          source = bounded;
+          fileIdentity = { device: stat.dev.toString(), inode: stat.ino.toString() };
+        } finally {
+          await handle.close();
         }
-        await workspace.testObserver?.afterFileStat?.(full);
-        const bounded =
-          stat.size > BigInt(MAX_EDIT_SOURCE_BYTES)
-            ? undefined
-            : await readAtMost(handle, MAX_EDIT_SOURCE_BYTES, Number(stat.size));
-        if (!bounded) {
+        const original = source.toString("utf8");
+        // Decoding is lossy for invalid sequences; never rewrite bytes we cannot round-trip.
+        if (!Buffer.from(original, "utf8").equals(source)) {
           throw new Error(
-            `${p} is larger than edit_file's ${MAX_EDIT_SOURCE_BYTES / 1024 / 1024} MiB limit; use write_file or run_command for files this large.`,
+            `edit_file only edits valid UTF-8 text files; ${p} contains bytes that are not UTF-8.`,
           );
         }
-        source = bounded;
-        fileIdentity = { device: stat.dev.toString(), inode: stat.ino.toString() };
-      } finally {
-        await handle.close();
-      }
-      if (old_string.length === 0) throw new Error("old_string must not be empty.");
-      const original = source.toString("utf8");
-      // Decoding is lossy for invalid sequences; never rewrite bytes we cannot round-trip.
-      if (!Buffer.from(original, "utf8").equals(source)) {
-        throw new Error(
-          `edit_file only edits valid UTF-8 text files; ${p} contains bytes that are not UTF-8.`,
+        throwIfAborted(signal, "File edit cancelled.");
+        const { updated } = applyEditHunks(original, hunks, p);
+        if (updated === original) {
+          throw new Error(
+            `No changes made to ${p}; old_string and new_string produced identical content.`,
+          );
+        }
+        await workspace.testObserver?.beforeWriteCommit?.(full);
+        throwIfAborted(signal, "File edit cancelled.");
+        const details = fileMutationDetails(original, updated);
+        throwIfAborted(signal, "File edit cancelled.");
+        const relativePath = path.relative(root, full).split(path.sep).join("/");
+        const updatedBytes = Buffer.from(updated, "utf8");
+        details.producedFile = parseProducedFile(
+          { relativePath, operation: "edited", bytes: updatedBytes.length },
+          "edit_file",
         );
-      }
-      throwIfAborted(signal, "File edit cancelled.");
-      let count = 0;
-      for (
-        let at = original.indexOf(old_string);
-        at !== -1;
-        at = original.indexOf(old_string, at + old_string.length)
-      ) {
-        count += 1;
-      }
-      if (count === 0) {
-        const numbered = old_string.split("\n").every((line) => /^(?:\d+\t|$)/.test(line));
-        throw new Error(
-          `old_string not found in ${p}.${numbered ? " Leave out the line numbers read_file adds." : ""}`,
-        );
-      }
-      if (count > 1)
-        throw new Error(`old_string is not unique in ${p} (${count} matches). Add more context.`);
-      await workspace.testObserver?.beforeWriteCommit?.(full);
-      throwIfAborted(signal, "File edit cancelled.");
-      const start = original.indexOf(old_string);
-      const updated =
-        original.slice(0, start) + new_string + original.slice(start + old_string.length);
-      const details = fileMutationDetails(original, updated);
-      throwIfAborted(signal, "File edit cancelled.");
-      const relativePath = path.relative(root, full).split(path.sep).join("/");
-      const updatedBytes = Buffer.from(updated, "utf8");
-      details.producedFile = parseProducedFile(
-        { relativePath, operation: "edited", bytes: updatedBytes.length },
-        "edit_file",
-      );
-      const rootStat =
-        workspace.exactIdentity === null ? await fs.stat(root, { bigint: true }) : null;
-      await commitPinnedEdit({
-        binary,
-        root,
-        rootIdentity: workspace.exactIdentity ?? {
-          device: rootStat!.dev.toString(),
-          inode: rootStat!.ino.toString(),
-        },
-        relativePath,
-        fileIdentity,
-        originalSha256: createHash("sha256").update(source).digest("hex"),
-        updated: updatedBytes,
+        const rootStat =
+          workspace.exactIdentity === null ? await fs.stat(root, { bigint: true }) : null;
+        await commitPinnedEdit({
+          binary,
+          root,
+          rootIdentity: workspace.exactIdentity ?? {
+            device: rootStat!.dev.toString(),
+            inode: rootStat!.ino.toString(),
+          },
+          relativePath,
+          fileIdentity,
+          originalSha256: createHash("sha256").update(source).digest("hex"),
+          updated: updatedBytes,
+        });
+        const suppressDiff =
+          isEnvironmentSecretPath(relativePath) ||
+          isEnvironmentSecretPath(p) ||
+          isProtectedCredentialPath(relativePath, "file") ||
+          isProtectedCredentialPath(p, "file") ||
+          containsPrivateKeyMaterial(source) ||
+          containsPrivateKeyMaterial(updatedBytes) ||
+          (workspace.assertReadPath
+            ? await Promise.resolve()
+                .then(() => workspace.assertReadPath!(full))
+                .then(
+                  () => false,
+                  () => true,
+                )
+            : false);
+        const diff = suppressDiff ? "" : compactEditDiffSnippet(original, updated);
+        return fileMutationResult(diff ? `Edited ${p}.\n${diff}` : `Edited ${p}.`, details);
       });
-      return fileMutationResult(`Edited ${p}.`, details);
     },
   };
 }
@@ -2449,6 +2489,132 @@ function makeSubagentGrep(workspace: WorkspaceRootGuard): AgentTool {
   };
 }
 
+/**
+ * Translates leading PCRE/ripgrep inline flags such as `(?i)`, `(?m)`, `(?s)`
+ * (and combinations like `(?im)`) into JavaScript RegExp flags so models using
+ * ripgrep syntax do not crash with `Invalid group`.
+ */
+export function parseGrepPattern(
+  pattern: string,
+  ignoreCase?: boolean,
+): { source: string; flags: string } {
+  let source = pattern;
+  const flagSet = new Set<string>();
+  for (;;) {
+    const match = /^\(\?([ims]+)\)/u.exec(source);
+    if (!match) break;
+    for (const ch of match[1]!) flagSet.add(ch);
+    source = source.slice(match[0].length);
+  }
+  if (ignoreCase) flagSet.add("i");
+  const flags = ["i", "m", "s"].filter((flag) => flagSet.has(flag)).join("");
+  return { source, flags };
+}
+
+function expandSimpleBraces(pattern: string): string[] {
+  const MAX_VARIANTS = 16;
+  let variants = [pattern];
+  for (;;) {
+    let expandedAny = false;
+    const next: string[] = [];
+    for (const current of variants) {
+      const open = current.indexOf("{");
+      const close = open === -1 ? -1 : current.indexOf("}", open + 1);
+      const body = open !== -1 && close !== -1 ? current.slice(open + 1, close) : "";
+      if (open === -1 || close === -1 || !body.includes(",") || body.includes("{")) {
+        next.push(current);
+        continue;
+      }
+      expandedAny = true;
+      const prefix = current.slice(0, open);
+      const suffix = current.slice(close + 1);
+      for (const part of body.split(",")) {
+        if (next.length >= MAX_VARIANTS) break;
+        next.push(`${prefix}${part}${suffix}`);
+      }
+      if (next.length >= MAX_VARIANTS) break;
+    }
+    variants = next;
+    if (!expandedAny || variants.length >= MAX_VARIANTS) break;
+  }
+  return variants;
+}
+
+function matchGlobPatternLinear(pattern: string, text: string): boolean {
+  const pLen = pattern.length;
+  const tLen = text.length;
+  // Two-row DP: O(pLen * tLen) worst-case, zero regex backtracking.
+  let prev = new Uint8Array(tLen + 1);
+  let curr = new Uint8Array(tLen + 1);
+  prev[0] = 1;
+  let pi = 0;
+  while (pi < pLen) {
+    curr.fill(0);
+    const ch = pattern[pi]!;
+    if (ch === "*") {
+      let end = pi;
+      while (end + 1 < pLen && pattern[end + 1] === "*") end++;
+      const isGlobstar = end > pi;
+      const skipSlash = isGlobstar && pattern[end + 1] === "/";
+      if (skipSlash) {
+        // `**/` matches zero or more whole directory segments.
+        let seenStart = false;
+        for (let ti = 0; ti <= tLen; ti++) {
+          if (prev[ti]) {
+            curr[ti] = 1;
+            seenStart = true;
+          } else if (seenStart && ti > 0 && text[ti - 1] === "/") {
+            curr[ti] = 1;
+          }
+        }
+        pi = end + 2;
+      } else if (isGlobstar) {
+        let matched = 0;
+        for (let ti = 0; ti <= tLen; ti++) {
+          if (prev[ti]) matched = 1;
+          curr[ti] = matched;
+        }
+        pi = end + 1;
+      } else {
+        let matched = 0;
+        for (let ti = 0; ti <= tLen; ti++) {
+          if (ti > 0 && text[ti - 1] === "/") matched = 0;
+          if (prev[ti]) matched = 1;
+          curr[ti] = matched;
+        }
+        pi = end + 1;
+      }
+    } else if (ch === "?") {
+      for (let ti = 1; ti <= tLen; ti++) {
+        if (prev[ti - 1] && text[ti - 1] !== "/") curr[ti] = 1;
+      }
+      pi += 1;
+    } else {
+      for (let ti = 1; ti <= tLen; ti++) {
+        if (prev[ti - 1] && text[ti - 1] === ch) curr[ti] = 1;
+      }
+      pi += 1;
+    }
+    const swap = prev;
+    prev = curr;
+    curr = swap;
+  }
+  return prev[tLen] === 1;
+}
+
+function compileParentGrepGlob(glob: string): (relPath: string) => boolean {
+  const normalized = glob.replace(/\\/gu, "/").replace(/^\.\//u, "");
+  const variants = expandSimpleBraces(normalized);
+  const matchers = variants.map((variant) => {
+    const matchPath = variant.includes("/");
+    return (relPath: string) => {
+      const target = matchPath ? relPath : (relPath.split("/").pop() ?? relPath);
+      return matchGlobPatternLinear(variant, target);
+    };
+  });
+  return (relPath: string) => matchers.some((fn) => fn(relPath));
+}
+
 function makeParentGrep(workspace: WorkspaceRootGuard): AgentTool {
   return {
     name: "grep",
@@ -2458,20 +2624,54 @@ function makeParentGrep(workspace: WorkspaceRootGuard): AgentTool {
     parameters: Type.Object({
       pattern: Type.String({
         maxLength: MAX_SEARCH_PATTERN_CHARS,
-        description: "JavaScript regular expression to search for.",
+        description: "Regular expression to search for (supports leading (?i)/(?m)/(?s)).",
       }),
       path: GREP_PATH_PARAMETER,
+      ignore_case: Type.Optional(Type.Boolean({ description: "Case-insensitive search." })),
+      glob: Type.Optional(
+        Type.String({
+          maxLength: MAX_SEARCH_PATTERN_CHARS,
+          description: 'Filter files by glob, e.g. "*.ts".',
+        }),
+      ),
+      context: Type.Optional(
+        Type.Integer({
+          minimum: 0,
+          maximum: 10,
+          description: "Context lines before and after each match.",
+        }),
+      ),
     }),
     execute: async (_id, params, signal): Promise<AgentToolResult<null>> => {
-      const { pattern, path: p } = params as { pattern: string; path?: string };
+      const {
+        pattern,
+        path: p,
+        ignore_case,
+        glob,
+        context,
+      } = params as {
+        pattern: string;
+        path?: string;
+        ignore_case?: boolean;
+        glob?: string;
+        context?: number;
+      };
       throwIfAborted(signal, "File search cancelled.");
       validateSearchPattern(pattern);
+      if (glob !== undefined) validateSearchPattern(glob);
+      const { source: regexSource, flags: regexFlags } = parseGrepPattern(pattern, ignore_case);
+      const matchesGlob = glob && glob.trim() ? compileParentGrepGlob(glob.trim()) : undefined;
+      const contextLines =
+        typeof context === "number" && Number.isInteger(context) && context > 0
+          ? Math.min(context, 10)
+          : 0;
       const budget = parentScanBudget();
       const search = withSharedRootChecks(workspace);
       const { root, full: start } = await resolveExistingInRoot(search, p ?? ".", signal);
       const out: string[] = [];
       const byteLimit = grepByteLimit(search);
-      const mayMatch = literalPrefilter(pattern);
+      const mayMatch = regexFlags.includes("i") ? () => true : literalPrefilter(regexSource);
+      let matchCount = 0;
       let matchLimited = false;
       // A stack: the end is searched next, and whatever is left was never searched.
       const pending: PendingGrepItem[] = [{ full: start, kind: "unknown" }];
@@ -2542,71 +2742,119 @@ function makeParentGrep(workspace: WorkspaceRootGuard): AgentTool {
       };
 
       try {
-        await withCodingToolMatcher("grep", pattern, budget.deadline, signal, async (match) => {
-          let entriesExhausted = false;
-          while (pending.length > 0 && !entriesExhausted && !parentScanStopped(budget, signal)) {
-            const remaining = byteLimit - budget.bytes;
-            if (remaining <= 1) {
-              budget.stopped = true;
-              budget.warnings.add(`… [scan stopped after ${byteLimit} bytes]`);
-              break;
-            }
-            // Opening folders until a batch is full keeps reads parallel across small folders.
-            batch = [];
-            while (
-              pending.length > 0 &&
-              batch.length < grepBatchSize(remaining) &&
-              !parentScanStopped(budget, signal)
-            ) {
-              const item = pending.pop()!;
-              if (item.kind === "file") batch.push(item);
-              else await expand(item);
-            }
-            // The entry limit ends the walk, but files already found are still searched.
-            if (budget.stopped && Date.now() < budget.deadline) {
-              entriesExhausted = true;
-              budget.stopped = false;
-            }
-            const files = budget.stopped
-              ? []
-              : await Promise.all(batch.map(({ full }) => readCandidate(full, remaining)));
-            if (parentScanStopped(budget, signal)) {
-              pending.push(...batch);
-              break;
-            }
-            const candidates = files.filter((file) => file !== undefined);
-            for (let from = 0, to = 0; from < candidates.length && !matchLimited; from = to) {
-              let size = 0;
-              do size += candidates[to++]!.text.length;
-              while (
-                to < candidates.length &&
-                size + candidates[to]!.text.length <= MAX_GREP_STEP_CHARS
-              );
-              const step = candidates.slice(from, to);
-              const hits: CodingGrepHit[] = [];
-              try {
-                await match(
-                  step.map(({ text }) => text),
-                  MAX_GREP_MATCHES + 1 - out.length,
-                  hits,
-                );
-                searchedThrough(step[step.length - 1]!.full);
-              } finally {
-                for (const { text, line, preview } of hits) {
-                  out.push(`${path.relative(root, step[text]!.full)}:${line}: ${preview}`);
-                }
-                if (hits.length > 0) searchedThrough(step[hits[hits.length - 1]!.text]!.full);
-              }
-              if (out.length > MAX_GREP_MATCHES) {
-                out.length = MAX_GREP_MATCHES;
-                matchLimited = true;
+        await withCodingToolMatcher(
+          "grep",
+          regexSource,
+          budget.deadline,
+          signal,
+          async (match) => {
+            let entriesExhausted = false;
+            while (pending.length > 0 && !entriesExhausted && !parentScanStopped(budget, signal)) {
+              const remaining = byteLimit - budget.bytes;
+              if (remaining <= 1) {
                 budget.stopped = true;
-                budget.warnings.add(`… [truncated at ${MAX_GREP_MATCHES} matches]`);
+                budget.warnings.add(`… [scan stopped after ${byteLimit} bytes]`);
+                break;
+              }
+              // Opening folders until a batch is full keeps reads parallel across small folders.
+              batch = [];
+              let globChecks = 0;
+              while (
+                pending.length > 0 &&
+                batch.length < grepBatchSize(remaining) &&
+                !parentScanStopped(budget, signal)
+              ) {
+                if (++globChecks % 64 === 0 && parentScanStopped(budget, signal)) break;
+                const item = pending.pop()!;
+                if (item.kind === "file") {
+                  if (matchesGlob) {
+                    const relPosix = path.relative(root, item.full).split(path.sep).join("/");
+                    if (!matchesGlob(relPosix)) continue;
+                  }
+                  batch.push(item);
+                } else await expand(item);
+              }
+              // The entry limit ends the walk, but files already found are still searched.
+              if (budget.stopped && Date.now() < budget.deadline) {
+                entriesExhausted = true;
+                budget.stopped = false;
+              }
+              const files = budget.stopped
+                ? []
+                : await Promise.all(batch.map(({ full }) => readCandidate(full, remaining)));
+              if (parentScanStopped(budget, signal)) {
+                pending.push(...batch);
+                break;
+              }
+              const candidates = files.filter((file) => file !== undefined);
+              for (let from = 0, to = 0; from < candidates.length && !matchLimited; from = to) {
+                let size = 0;
+                do size += candidates[to++]!.text.length;
+                while (
+                  to < candidates.length &&
+                  size + candidates[to]!.text.length <= MAX_GREP_STEP_CHARS
+                );
+                const step = candidates.slice(from, to);
+                const hits: CodingGrepHit[] = [];
+                try {
+                  await match(
+                    step.map(({ text }) => text),
+                    MAX_GREP_MATCHES + 1 - matchCount,
+                    hits,
+                  );
+                  searchedThrough(step[step.length - 1]!.full);
+                } finally {
+                  const usable = hits.slice(0, Math.max(0, MAX_GREP_MATCHES - matchCount));
+                  if (hits.length > usable.length) {
+                    matchLimited = true;
+                    budget.stopped = true;
+                    budget.warnings.add(`… [truncated at ${MAX_GREP_MATCHES} matches]`);
+                  }
+                  matchCount += usable.length;
+                  if (contextLines === 0) {
+                    for (const { text, line, preview } of usable) {
+                      out.push(`${path.relative(root, step[text]!.full)}:${line}: ${preview}`);
+                    }
+                  } else if (usable.length > 0) {
+                    const perFile = new Map<number, number[]>();
+                    for (const { text, line } of usable) {
+                      const list = perFile.get(text) ?? [];
+                      list.push(line - 1);
+                      perFile.set(text, list);
+                    }
+                    for (const [textIdx, matchedLines] of perFile) {
+                      const candidate = step[textIdx]!;
+                      const relPath = path.relative(root, candidate.full);
+                      const fileLines = textLines(candidate.text);
+                      const matchSet = new Set(matchedLines);
+                      const included = new Set<number>();
+                      for (const lineIndex of matchedLines) {
+                        const lo = Math.max(0, lineIndex - contextLines);
+                        const hi = Math.min(fileLines.length - 1, lineIndex + contextLines);
+                        for (let idx = lo; idx <= hi; idx++) included.add(idx);
+                      }
+                      const sorted = [...included].sort((a, b) => a - b);
+                      let prevLine: number | undefined;
+                      for (const lineIndex of sorted) {
+                        if (prevLine !== undefined && lineIndex > prevLine + 1) out.push("--");
+                        const trimmed = fileLines[lineIndex]!.trim().slice(0, 200);
+                        out.push(
+                          matchSet.has(lineIndex)
+                            ? `${relPath}:${lineIndex + 1}: ${trimmed}`
+                            : `${relPath}-${lineIndex + 1}- ${trimmed}`,
+                        );
+                        prevLine = lineIndex;
+                      }
+                    }
+                  }
+                  if (hits.length > 0) searchedThrough(step[hits[hits.length - 1]!.text]!.full);
+                }
               }
             }
-          }
-          if (entriesExhausted) budget.stopped = true;
-        });
+            if (entriesExhausted) budget.stopped = true;
+          },
+          regexFlags,
+        );
       } catch (error) {
         if (!(error instanceof CodingToolMatchTimeout)) throw error;
         budget.stopped = true;
@@ -2640,6 +2888,28 @@ export interface CodingToolOptions {
   fileMutatorBinary?: string;
   /** Tracks what a command leaves running; without it, leftovers run untracked as before. */
   leftovers?: RunCommandLeftovers;
+  /**
+   * Include the required plain-language `description` field on `run_command`.
+   * Defaults to true (for Ask-mode approval cards); set false in Full-access/CLI
+   * runs where no approval prompt is shown.
+   */
+  includeRunCommandDescription?: boolean;
+  /**
+   * Include dedicated search/listing tools (`list_dir`, `glob`, `grep`).
+   * Defaults to true (preserving approval-free read-only search in Ask/Read-only
+   * modes); set false in Full-access mode for the lean 4-tool coding core.
+   */
+  includeSearchTools?: boolean;
+  /**
+   * When true and no durable `ToolOutputStore` sink is active, oversized
+   * `run_command` output spills its full untruncated text to a `0o600` temp
+   * file under `os.tmpdir()` noted in the head+tail truncation banner.
+   */
+  spillCommandOutput?: boolean;
+  /** Called with each spilled temp file path so callers can bound and clean them up. */
+  onCommandOutputSpilled?: (filePath: string) => void;
+  /** Optional per-file byte cap for spilled command output (default 2 MiB). */
+  maxSpillBytes?: number;
   /** Stable owner key for per-owner stuck-read fencing in ForegroundReadOperations. */
   ownerKey?: string;
   /** Optional test seam to inject an isolated ForegroundReadOperations instance. */
@@ -2703,7 +2973,41 @@ function untrackedLeftoversNote(group: number): string {
  * command touches. Aiden adds its own tags from the command text beside it.
  */
 export const RUN_COMMAND_DESCRIPTION_GUIDANCE =
-  'Required. One short, plain-language sentence for someone who does not read code, saying what the command will do and naming the files, folders and websites it touches, e.g. "Runs the unit tests" or "Makes a bf-out folder, points fetch.py at it and runs it". Be accurate and complete: the person approves the command from this line, and Aiden shows the exact command beside it.';
+  "Short plain-English summary of what this command does for the approval prompt.";
+
+async function formatRunCommandOutput(
+  text: string,
+  limit: number,
+  options: {
+    readonly spillToTempFile: boolean;
+    readonly maxSpillBytes?: number;
+    readonly onCommandOutputSpilled?: (filePath: string) => void;
+  },
+): Promise<string> {
+  if (text.length <= limit) return text;
+  let retained = await retainToolOutputInSink(text);
+  if (!retained && options.spillToTempFile) {
+    try {
+      const spilledPath = await spillShellOutputToTempFile(text, {
+        maxSpillBytes: options.maxSpillBytes,
+      });
+      try {
+        options.onCommandOutputSpilled?.(spilledPath);
+      } catch {
+        // Tracking callback errors never fail a completed command.
+      }
+      retained = `full output saved to ${spilledPath} (outside workspace; inspect with run_command such as sed/rg, not read_file)`;
+    } catch {
+      // Spill errors never turn a completed command into a failure.
+    }
+  }
+  const notice = retained ?? "no retained output available";
+  return formatHeadTailShellOutput(text, {
+    maxChars: limit,
+    marker: (omitted) =>
+      `\n[Output truncated: ${omitted} of ${text.length} characters omitted from the middle; ${notice}.]\n`,
+  });
+}
 
 function commandLimitNote(timeoutMs: number | undefined): string {
   if (timeoutMs === undefined) return "";
@@ -2713,24 +3017,25 @@ function commandLimitNote(timeoutMs: number | undefined): string {
 
 function makeRunCommand(workspace: WorkspaceRootGuard, options: CodingToolOptions = {}): AgentTool {
   const root = workspace.lexical;
+  const parameters =
+    options.includeRunCommandDescription === false
+      ? Type.Object({
+          command: Type.String(),
+        })
+      : Type.Object({
+          command: Type.String(),
+          // At least one visible character: a blank line would leave the card with nothing to say.
+          description: Type.String({
+            pattern: "\\S",
+            description: RUN_COMMAND_DESCRIPTION_GUIDANCE,
+          }),
+        });
   return {
     name: "run_command",
     label: "Run Command",
     description:
-      "Run a shell command with the workspace folder as the working directory. Returns combined stdout/stderr (capped). Use for builds, tests, git, package managers, etc." +
-      commandLimitNote(options.commandTimeoutMs),
-    // `description` is what the activity feed shows and what the approval
-    // card says in plain words; the command itself is never written to the
-    // timeline or to chat history. It is required so every card can explain
-    // the command; the card still keeps the exact command one flip away.
-    parameters: Type.Object({
-      command: Type.String({ description: "The shell command to run." }),
-      // At least one visible character: a blank line would leave the card with nothing to say.
-      description: Type.String({
-        pattern: "\\S",
-        description: RUN_COMMAND_DESCRIPTION_GUIDANCE,
-      }),
-    }),
+      "Run a shell command in the workspace folder." + commandLimitNote(options.commandTimeoutMs),
+    parameters,
     execute: async (_id, params, signal, onUpdate): Promise<AgentToolResult<null>> => {
       const { command, description } = params as { command: string; description?: string };
       if (signal?.aborted) {
@@ -2807,9 +3112,20 @@ function makeRunCommand(workspace: WorkspaceRootGuard, options: CodingToolOption
         const combined = result.backgroundStopped
           ? [output, BACKGROUND_STOPPED_NOTE].filter(Boolean).join("\n\n")
           : output;
+        const spillOptions = {
+          spillToTempFile: options.spillCommandOutput === true,
+          maxSpillBytes: options.maxSpillBytes,
+          onCommandOutputSpilled: options.onCommandOutputSpilled,
+        };
         if (result.exitCode === 0 && !result.timedOut && !result.outputLimitExceeded) {
           return markHostCommandObservation(
-            textResult(await boundedToolOutput(combined || "[no output]", MAX_OUTPUT_CHARS)),
+            textResult(
+              await formatRunCommandOutput(
+                combined || "[no output]",
+                MAX_OUTPUT_CHARS,
+                spillOptions,
+              ),
+            ),
             result,
           );
         }
@@ -2821,9 +3137,10 @@ function makeRunCommand(workspace: WorkspaceRootGuard, options: CodingToolOption
         return markHostCommandObservation(
           {
             ...textResult(
-              await boundedToolOutput(
+              await formatRunCommandOutput(
                 `${reason}${combined ? `\n${combined}` : ""}`,
                 MAX_OUTPUT_CHARS,
+                spillOptions,
               ),
             ),
             isError: true,
@@ -2888,11 +3205,26 @@ function buildParentCodingToolSet(
   options: CodingToolOptions = {},
 ): AgentTool[] {
   workspace.assertReadPath = options.assertReadPath;
+  const searchTools =
+    options.includeSearchTools === false
+      ? []
+      : [
+          declarePiRuntimeReplay(
+            withForegroundReadScope(makeParentListDir(workspace), options),
+            "safe",
+          ),
+          declarePiRuntimeReplay(
+            withForegroundReadScope(makeParentGlob(workspace), options),
+            "safe",
+          ),
+          declarePiRuntimeReplay(
+            withForegroundReadScope(makeParentGrep(workspace), options),
+            "safe",
+          ),
+        ];
   return [
     declarePiRuntimeReplay(withForegroundReadScope(makeParentReadFile(workspace), options), "safe"),
-    declarePiRuntimeReplay(withForegroundReadScope(makeParentListDir(workspace), options), "safe"),
-    declarePiRuntimeReplay(withForegroundReadScope(makeParentGlob(workspace), options), "safe"),
-    declarePiRuntimeReplay(withForegroundReadScope(makeParentGrep(workspace), options), "safe"),
+    ...searchTools,
     declarePiRuntimeReplay(makeEditFile(workspace, options.fileMutatorBinary), "never"),
     declarePiRuntimeReplay(makeWriteFile(workspace, options.fileMutatorBinary), "never"),
     declarePiRuntimeReplay(makeRunCommand(workspace, options), "never"),

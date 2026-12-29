@@ -82,7 +82,7 @@ test("GitHub Copilot publishes its own idle lifetimes per model family", () => {
     60 * MINUTE,
   );
   assert.equal(promptCacheTtlMs(catalogModel("github-copilot", "gpt-5.6-sol")), 24 * 60 * MINUTE);
-  assert.equal(promptCacheTtlMs(catalogModel("github-copilot", "gemini-3.8-flash")), 0);
+  assert.equal(promptCacheTtlMs(catalogModel("github-copilot", "gemini-4-carbon")), 0);
 });
 
 test("Kimi K3 and MiniMax M2 use five minutes; models and providers without a documented lifetime show none", () => {

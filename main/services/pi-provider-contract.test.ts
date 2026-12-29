@@ -1,6 +1,10 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { builtinModels, builtinProviders } from "@earendil-works/pi-ai/providers/all";
+import {
+  builtinModels,
+  builtinProviders,
+  googleAiUltraProvider,
+} from "@earendil-works/pi-ai/providers/all";
 import { createInitialSystemMessage, normalizeContext } from "@earendil-works/pi-ai";
 import { Type } from "typebox";
 import { openAICompletionsApi } from "@earendil-works/pi-ai/api/openai-completions.lazy";
@@ -59,6 +63,10 @@ test("the pinned Pi release exposes native OpenAI Codex OAuth", async () => {
 
 test("every provider without a saved model starts on a model the pinned Pi catalog serves", () => {
   const models = builtinModels();
+  // google-ai-ultra requires the app's own Google OAuth client, so Pi omits it from builtinProviders().
+  models.setProvider(
+    googleAiUltraProvider({ clientId: "contract-test", clientSecret: "contract-test" }),
+  );
   for (const [providerId, modelId] of Object.entries(PI_DEFAULT_MODEL_PER_PROVIDER)) {
     assert.ok(models.getProvider(providerId), `${providerId} is a pinned Pi provider`);
     assert.ok(

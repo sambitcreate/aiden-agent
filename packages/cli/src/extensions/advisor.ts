@@ -9,6 +9,10 @@
  * preserving the once-per-response semantics.
  */
 
+import {
+  declareOnDemandLoadNotes,
+  declareOnDemandSummary,
+} from "../../../../main/services/on-demand-tools.js";
 import type { ResolvedModelRuntime } from "../../../../main/services/model-runtime.js";
 import { recordUsage, recordUsageRecord } from "../usage-ledger.ts";
 import type { AssistantMessage } from "@earendil-works/pi-ai";
@@ -34,6 +38,9 @@ import {
   getCliModelRuntimeAuthority,
   type CliAuthorityCheck,
 } from "../cli-agents-instructions.ts";
+
+const CLI_ADVISOR_TRANSFER_NOTICE =
+  "Advisor sends bounded surviving conversation, completed tool evidence, a sanitized tool inventory, and supported images to the selected provider in a separate tool-free request. When the reviewer is the model already running this chat, the review instead continues that model's own request, so the same provider receives the conversation and tool list it already has, and no tool runs; if that review fails, the separate tool-free request is sent instead. Aiden never attaches provider credentials and applies best-effort credential redaction to a separate request, but remaining content may still be sensitive.";
 
 const DEFAULT_EFFORTS = GENERATION_THINKING_LEVELS.filter((level) => level !== "off");
 
@@ -67,6 +74,12 @@ interface VendorAdvisorRuntime {
 export function createAdvisorInlineExtension(context: {
   agentDir: string;
   assertAuthority?: CliAuthorityCheck;
+  /**
+   * When true (daemon chats with load_tools), do not eagerly load AdvisorRuntime or inject
+   * the 1.4k-char executor prompt into Turn 1; deliver guidance via on-demand load notes and
+   * initialize the consultation runtime lazily on first advisor call.
+   */
+  deferPrompt?: boolean;
 }): { name: string; factory: ExtensionFactory } {
   const attempts = new AdvisorAttemptStore({ root: () => join(context.agentDir, "advisor") });
   let runtime: VendorAdvisorRuntime | undefined;
@@ -140,33 +153,41 @@ export function createAdvisorInlineExtension(context: {
       }
     | undefined;
 
+  const ensureTurn = async (advisorContext: ModelRuntimeContext) => {
+    turnContext = advisorContext;
+    const input: AdvisorExtensionInput = {
+      scope,
+      executor: advisorContext.model
+        ? { providerId: advisorContext.model.provider, modelId: advisorContext.model.id }
+        : { providerId: "", modelId: "" },
+      executorTools: [],
+      getLiveMessages: () => projectLiveMessages(advisorContext),
+      // Headless sessions have no one to ask, so the reviewer must be named.
+      requestQuestionnaire: undefined,
+    };
+    const extension = await (await ensureRuntime()).extensionForGeneration(input);
+    const advisorTool = extension?.tools?.[0] as
+      | { execute: (id: string, params: unknown, signal?: AbortSignal) => Promise<unknown> }
+      | undefined;
+    if (!extension || !advisorTool) {
+      currentTurn = undefined;
+      return undefined;
+    }
+    currentTurn = { tool: advisorTool, prompt: extension.systemPrompt ?? "" };
+    return currentTurn;
+  };
+
   const factory: ExtensionFactory = (pi) => {
     pi.on("before_agent_start", async (event, ctx) => {
       const advisorContext = asModelRuntimeContext(ctx);
       turnContext = advisorContext;
-      const input: AdvisorExtensionInput = {
-        scope,
-        executor: advisorContext.model
-          ? { providerId: advisorContext.model.provider, modelId: advisorContext.model.id }
-          : { providerId: "", modelId: "" },
-        executorTools: [],
-        getLiveMessages: () => projectLiveMessages(advisorContext),
-        // Headless sessions have no one to ask, so the reviewer must be named.
-        requestQuestionnaire: undefined,
-      };
-      const extension = await (await ensureRuntime()).extensionForGeneration(input);
-      const advisorTool = extension?.tools?.[0] as
-        | { execute: (id: string, params: unknown, signal?: AbortSignal) => Promise<unknown> }
-        | undefined;
-      if (!extension || !advisorTool) {
-        currentTurn = undefined;
-        return;
-      }
-      currentTurn = { tool: advisorTool, prompt: extension.systemPrompt ?? "" };
-      const promptBlock = currentTurn.prompt.trim();
+      currentTurn = undefined;
+      if (context.deferPrompt) return undefined;
+      const turn = await ensureTurn(advisorContext);
+      const promptBlock = turn?.prompt.trim();
       return promptBlock ? { systemPrompt: `${event.systemPrompt}\n\n${promptBlock}` } : undefined;
     });
-    pi.registerTool({
+    const advisorTool = {
       name: "advisor",
       label: "Advisor",
       description:
@@ -180,10 +201,19 @@ export function createAdvisorInlineExtension(context: {
         effort: Type.Optional(Type.Union(DEFAULT_EFFORTS.map((effort) => Type.Literal(effort)))),
       }),
       executionMode: "sequential" as const,
-      execute: async (toolCallId, params, signal) => {
+      execute: async (
+        toolCallId: string,
+        params: unknown,
+        signal?: AbortSignal,
+        _onUpdate?: unknown,
+        ctx?: object,
+      ) => {
         const assertAuthority = effectiveAuthority();
         await assertAuthority?.(signal);
-        const turn = currentTurn;
+        const resolvedContext = turnContext ?? (ctx ? asModelRuntimeContext(ctx) : undefined);
+        const turn =
+          currentTurn ??
+          (context.deferPrompt && resolvedContext ? await ensureTurn(resolvedContext) : undefined);
         if (!turn) {
           return {
             content: [
@@ -199,7 +229,23 @@ export function createAdvisorInlineExtension(context: {
         await assertAuthority?.(signal);
         return result;
       },
-    });
+    };
+    declareOnDemandSummary(advisorTool as never, "Second opinion from named model.");
+    declareOnDemandLoadNotes(advisorTool as never, [
+      {
+        key: "cli-advisor-guidance",
+        text: () =>
+          currentTurn?.prompt.trim() ||
+          [
+            "An advisor tool is available for one optional second opinion during this response. Never silently choose a reviewer.",
+            "",
+            `Advisor transfer notice: ${CLI_ADVISOR_TRANSFER_NOTICE}`,
+            "",
+            "This surface cannot show the Advisor model chooser. Call advisor only when the latest user request explicitly names both exact reviewer IDs (`providerId` and `modelId`); first state the Advisor transfer notice visibly, then pass both IDs. Otherwise do not call advisor.",
+          ].join("\n"),
+      },
+    ]);
+    pi.registerTool(advisorTool);
   };
 
   // Not built via the bridge: the advisor tool is per-turn dynamic, so this
