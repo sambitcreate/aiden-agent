@@ -636,6 +636,20 @@ fn route(shared: &Shared, stream: &mut TcpStream, request: http::Request) -> io:
         shared.lock().requests.push(capture(body.clone()));
         return complete(shared, stream, &body);
     }
+    // The three routes of a llama.cpp server that a classification reads; every letter is one token.
+    if method == "POST" && matches!(url, "/tokenize" | "/apply-template" | "/completion") {
+        let body = aiden_json::parse_bytes(&request.body).unwrap_or(Value::Null);
+        let content = body.get("content").and_then(Value::as_str).unwrap_or_default();
+        let answer = match url {
+            "/tokenize" => json!({ "tokens": content.chars().map(u32::from).collect::<Vec<_>>() }),
+            "/apply-template" => json!({ "prompt": "Classify" }),
+            _ => json!({ "completion_probabilities": [{ "top_logprobs": [
+                { "id": 65, "logprob": -0.1 }, { "id": 66, "logprob": -2.5 },
+            ] }] }),
+        };
+        shared.lock().requests.push(capture(body));
+        return http::write_response(stream, 200, &json_headers(), aiden_json::to_string(&answer).as_bytes());
+    }
     let message = format!("Unhandled E2E route: {method} {url}");
     http::write_response(stream, 404, &json_headers()[1..], &error_body(&message, None))
 }

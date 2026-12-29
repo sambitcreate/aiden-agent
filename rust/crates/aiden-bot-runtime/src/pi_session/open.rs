@@ -2,7 +2,7 @@
 
 use std::path::Path;
 
-use rusqlite::{Connection, OpenFlags, OptionalExtension as _, params};
+use rusqlite::{Connection, OpenFlags, params};
 use serde_json::Value;
 
 use super::commit::{Commit, Scope, ensure_root};
@@ -14,7 +14,7 @@ use super::{
 };
 use crate::bot_execution::BOT_EXECUTION_DOC_KIND;
 use crate::bot_resume_operations::{BOT_COST_RECEIPT_SCOPE_DOC_KIND, BOT_RESUME_OPERATIONS_DOC_KIND};
-use crate::durable_harness::{DurableError, map_sqlite_err};
+use crate::durable_harness::{DurableError, SYSTEM_ENTRY_KIND, map_sqlite_err};
 
 /// The documents this app writes to.
 const WRITTEN_DOCS: [&str; 8] = [
@@ -28,7 +28,7 @@ const WRITTEN_DOCS: [&str; 8] = [
     BOT_RESUME_OPERATIONS_DOC_KIND,
 ];
 /// The task kinds a Bot's turn is made of, with the newest version of each this app can take over.
-const KNOWN_TASKS: [(&str, i64); 3] = [(GENERATION_TASK, 3), (TOOL_TASK, 4), (COMPACTION_TASK, 1)];
+const KNOWN_TASKS: [(&str, i64); 3] = [(GENERATION_TASK, 3), (TOOL_TASK, 5), (COMPACTION_TASK, 1)];
 
 /// Bound Bot SQLite growth (~1 GiB at the default 4 KiB page size).
 pub const BOT_SQLITE_MAX_PAGE_COUNT: u32 = 262_144;
@@ -124,14 +124,21 @@ fn check_versions(path: &Path, schema: i64) -> Result<(), DurableError> {
     if open.iter().any(|(kind, version, conversation)| *conversation != ROOT || !known(kind, *version)) {
         return Err(DurableError::ForeignSession);
     }
-    // An entry that changes earlier ones: read without it, the conversation would say something else.
-    let edited: Option<i64> = conn
-        .query_row("SELECT id FROM entries WHERE json_array_length(record, '$.edits') > 0 LIMIT 1", [], |row| {
-            row.get(0)
-        })
-        .optional()
+    // An entry that changes what was said: read without it, the conversation would say something else.
+    // After a summary Pi's new system prompt leaves out the ones the summary kept, which this app does too.
+    let edited: bool = conn
+        .query_row(
+            "SELECT EXISTS (
+                 SELECT 1 FROM entries, json_each(entries.record, '$.edits') AS edit
+                 LEFT JOIN entries AS target ON target.id = json_extract(edit.value, '$.target')
+                 WHERE json_extract(edit.value, '$.action') IS NOT 'omit' OR entries.head IS NOT NULL
+                 OR json_extract(entries.record, '$.kind') IS NOT ?1 OR json_extract(target.record, '$.kind') IS NOT ?1
+             )",
+            params![SYSTEM_ENTRY_KIND],
+            |row| row.get(0),
+        )
         .map_err(map_sqlite_err)?;
-    if edited.is_some() {
+    if edited {
         return Err(DurableError::ForeignSession);
     }
     // The documents a turn is read from must hold together before anything is built on them.

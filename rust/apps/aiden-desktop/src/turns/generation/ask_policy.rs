@@ -135,6 +135,7 @@ impl ApprovalPolicy for AskPolicy {
             Some(extensions) if tool_name == "generate_image" => {
                 extensions.disclose_image_references(chat_id, args, need)
             }
+            Some(extensions) if tool_name == "classify" => extensions.review_classification(args, need),
             _ => need,
         }
     }

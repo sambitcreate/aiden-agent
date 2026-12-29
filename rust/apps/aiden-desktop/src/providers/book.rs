@@ -7,7 +7,7 @@ use aiden_acp::antigravity::ANTIGRAVITY_PROVIDER_ID;
 use aiden_chat_orchestration::ModelCatalog;
 use aiden_chat_orchestration::projection::Deployment;
 use aiden_pi_ai::{AbortHandle, Model};
-use aiden_provider_prefs::custom_model_options::stored_max_images;
+use aiden_provider_prefs::custom_model_options::{stored_max_images, stored_tool_calling_off};
 use aiden_provider_prefs::helpers::is_local_provider_deployment;
 use aiden_provider_prefs::types::Provider;
 use aiden_providers::provider_list::OPENAI_CODEX_PROVIDER_ID;
@@ -151,5 +151,9 @@ impl ModelCatalog for ProviderBook {
 
     fn max_images_override(&self, provider_id: &str, model: &str) -> Option<f64> {
         stored_max_images(&self.get(provider_id)?, model)
+    }
+
+    fn tool_calling_off(&self, provider_id: &str, model: &str) -> bool {
+        self.get(provider_id).is_some_and(|provider| stored_tool_calling_off(&provider, model))
     }
 }

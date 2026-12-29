@@ -483,6 +483,7 @@ impl Host {
                 aiden_skills::skills_enabled_from_settings(document.as_ref())
             })),
             git_branch: Some(crate::runtime::git_branch_lookup(options.child_env.clone(), clock.clone())),
+            models: Arc::new(providers.clone()),
         };
         // NOTE R-hooksgoals: `initializeHookService` before the first turn; the person's hooks run
         // on this host's chat turns like the desktop's (`aiden serve` daemon parity).

@@ -13,6 +13,7 @@ pub mod file_policy;
 pub mod handlers;
 pub mod markup_edits;
 pub mod runner;
+pub mod skill;
 pub mod slots;
 pub mod store;
 pub mod template;

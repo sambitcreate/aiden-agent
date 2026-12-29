@@ -15,6 +15,7 @@ pub mod runner;
 pub mod script_files;
 pub mod service;
 pub mod settings;
+pub mod skill;
 pub mod store;
 pub mod surface;
 pub mod tool;

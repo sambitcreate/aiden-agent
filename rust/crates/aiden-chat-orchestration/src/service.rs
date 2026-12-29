@@ -15,6 +15,7 @@ use aiden_agent_core::{
 };
 use aiden_agent_runtime::cut_off::MAX_CUT_OFF_CONTINUATIONS;
 use aiden_agent_runtime::effects::{EffectOwner, EffectStore};
+use aiden_agent_runtime::harness_contributions::contributions_without_tools;
 use aiden_agent_runtime::tool_loop_guard::end_run_after_ignored_tool_recovery;
 use aiden_agent_runtime::{
     Accounting, AppendEach, BeforeQueuedUser, CompletionRequest, ContinueEvent, Durability, EffectBinding,
@@ -388,6 +389,25 @@ impl aiden_hooks::HookDispatcher for ServiceDispatcher {
 /// A chat's workspace folder, `None` for a folderless or No-workspace chat.
 pub type ChatWorkspaceRootFn = Arc<dyn Fn(&str) -> Option<String> + Send + Sync>;
 
+/// What decides whether a chat's `turn` runs hooks and has the `hooks` tool.
+pub fn chat_hooks_surface(
+    turn: &crate::unattended_turn::UnattendedTurn,
+    owner: &GenerationOwner,
+    provider_id: &str,
+) -> aiden_hooks::HooksToolSurface {
+    use aiden_generation_core::contracts::GenerationOwnerKind;
+    aiden_hooks::HooksToolSurface {
+        usage_source: turn.usage_source.clone(),
+        interaction_surface: turn.interaction_surface.clone(),
+        bot: turn.bot,
+        assistant: turn.assistant,
+        harness_provider: aiden_goals::core::is_acp_harness_provider(provider_id),
+        unattended: owner.kind == GenerationOwnerKind::Headless || owner.id.starts_with("owed:"),
+        remote_audience: owner.kind == GenerationOwnerKind::Remote,
+        excluded_tool_names: turn.excluded_tool_names.iter().cloned().collect(),
+    }
+}
+
 /// The shared [`ChatHooksFactory`] over the app's [`aiden_hooks::HookService`]
 /// (`runsWorkspaceChatHooks` + `createWorkspaceChatHooks` + `offersHooksTool`): ordinary chats
 /// run hooks; Bot chats, the attended Assistant, other usage sources and ACP harness providers
@@ -400,17 +420,8 @@ pub fn workspace_chat_hooks_factory(
     workspace_root: ChatWorkspaceRootFn,
 ) -> ChatHooksFactory {
     Arc::new(move |request: &ChatHooksRequest<'_>| {
-        let surface = aiden_hooks::HooksToolSurface {
-            usage_source: request.extra.get("usageSource").and_then(Value::as_str).map(str::to_owned),
-            interaction_surface: request.extra.get("interactionSurface").and_then(Value::as_str).map(str::to_owned),
-            bot: request.extra.get("botId").and_then(Value::as_str).is_some_and(|id| !id.is_empty()),
-            assistant: request.extra.get("mode").and_then(Value::as_str) == Some("assistant"),
-            harness_provider: aiden_goals::core::is_acp_harness_provider(request.provider_id),
-            unattended: request.owner.kind == aiden_generation_core::contracts::GenerationOwnerKind::Headless
-                || request.owner.id.starts_with("owed:"),
-            remote_audience: request.owner.kind == aiden_generation_core::contracts::GenerationOwnerKind::Remote,
-            excluded_tool_names: std::collections::HashSet::new(),
-        };
+        let turn = crate::unattended_turn::UnattendedTurn::of(request.extra);
+        let surface = chat_hooks_surface(&turn, request.owner, request.provider_id);
         if !aiden_hooks::runs_workspace_chat_hooks(&surface) {
             return None;
         }
@@ -1515,6 +1526,8 @@ impl GenerationService {
         let media_limits = crate::generation::chat_media::admit_images(&params, &prior_visible, &model, max_images)?;
         let session =
             deps.sessions.open(&params.chat_id).map_err(|_| AgentCommandError::Failed(START_FAILED.to_owned()))?;
+        // The model's Tool calling switch is off: the turn declares no tool, and says nothing of any.
+        let tools_off = deps.models.tool_calling_off(&params.provider_id, &params.model);
         let pi_model = crate::generation::pi_turn::model_ref(&model);
         let thinking_level = starting.thinking_level.clone();
         // Compaction events reach the timeline through this slot: its projector needs the harness.
@@ -1602,7 +1615,7 @@ impl GenerationService {
         // simply contributes nothing, while a routine that names its connectors doesn't start without
         // one. Codemode/direct exposure was decided when they were built.
         // `allowMcpTools: false` connects none of the chat's servers.
-        let mcp_turn = if unattended_turn.mcp_withheld {
+        let mcp_turn = if unattended_turn.mcp_withheld || tools_off {
             crate::mcp::McpTurnTools::default()
         } else {
             deps.tools.mcp_turn(&params.chat_id, &turn_tools).map_err(AgentCommandError::Failed)?
@@ -1612,6 +1625,9 @@ impl GenerationService {
             return Err(AgentCommandError::Failed(QUITTING.to_owned()));
         }
         tools.extend(mcp_turn.tools.iter().filter(|tool| !unattended_turn.excludes(tool.name())).cloned());
+        if tools_off {
+            tools.clear();
+        }
         let codemode_harness_slot: Arc<Mutex<Option<WeakRuntimeHarness>>> = Arc::new(Mutex::new(None));
         let has_deferred_mcp = mcp_turn.tools.iter().any(|tool| {
             tool.codemode() == Some(true)
@@ -1619,7 +1635,7 @@ impl GenerationService {
                 && tool.discovery().is_some()
                 && aiden_agent_runtime::codemode::is_pi_codemode_callable(tool.as_ref())
         });
-        let codemode_lane = deps.tools.codemode_lane(&params.chat_id, &turn_tools);
+        let codemode_lane = !tools_off && deps.tools.codemode_lane(&params.chat_id, &turn_tools);
         let deferred_mcp_tools = if codemode_lane || has_deferred_mcp {
             let inventory: Vec<Arc<dyn AgentTool>> = tools.clone();
             let cm_host = Arc::new(codemode_host::TurnCodemodeHost {
@@ -1672,7 +1688,8 @@ impl GenerationService {
         // The agent's `hooks` tool where chat hooks run on an attended turn. A proposal waits for
         // the owner's card, raised from inside the tool so Full access and remembered approvals
         // never answer it.
-        if let Some(turn) = &turn_chat_hooks
+        if !tools_off
+            && let Some(turn) = &turn_chat_hooks
             && let Some(hook_service) = turn.tool_service.clone()
             && !tools.iter().any(|tool| tool.name() == aiden_hooks::HOOKS_TOOL_NAME)
         {
@@ -1735,7 +1752,7 @@ impl GenerationService {
             ));
         }
         let mut all_turn_tools: Vec<Arc<dyn aiden_agent_core::AgentTool>> = tools.clone();
-        for ext in &turn_extensions {
+        for ext in turn_extensions.iter().filter(|_| !tools_off) {
             for tool in ext.tools() {
                 if !all_turn_tools.iter().any(|existing| existing.name() == tool.name()) {
                     all_turn_tools.push(tool);
@@ -1831,6 +1848,7 @@ impl GenerationService {
         // messages the journal kept, or appended before this prompt.
         let head_tools = on_demand.as_ref().map_or_else(|| all_turn_tools.clone(), |held| held.head_tools());
         let declared_tools: Vec<aiden_pi_ai::Tool> = head_tools.iter().map(|t| tool_declaration(t.as_ref())).collect();
+        let request_prompt = system_prompt_text.clone();
         let system = AgentMessage::System(SystemMessage {
             content: MessageContent::Text(system_prompt_text),
             sections: system_sections,
@@ -1907,6 +1925,7 @@ impl GenerationService {
             agents_refresher: agents_refresher.map(|r| Arc::new(Mutex::new(r))),
             turn_prep,
             on_demand: on_demand.clone(),
+            tools_off,
             tool_recovery_requested,
             run_approval: build_run_approval(
                 &self.0,
@@ -1962,6 +1981,10 @@ impl GenerationService {
                 }) as aiden_agent_runtime::harness::LateDeferredToolsFn
             }),
             retry_wait_on_clock: self.0.retry_wait_on_clock.load(std::sync::atomic::Ordering::SeqCst),
+            contributions: tools_off
+                .then(|| contributions_without_tools(&request_prompt, &turn_extensions))
+                .transpose()
+                .map_err(|error| AgentCommandError::Failed(error.to_string()))?,
             ..HarnessExtras::default()
         };
         let lease_hook = crate::generation::pi_turn::visible_turn_hook(journal.clone(), pi_turn.clone());
@@ -2628,6 +2651,8 @@ struct ServiceHooks {
     turn_prep: PiTurnContextPreparation,
     /// The turn's held-back tools, declared as the model loads them.
     on_demand: Option<Arc<crate::prompt::on_demand_turn::TurnOnDemandTools>>,
+    /// The model's Tool calling switch is off: no step declares a tool.
+    tools_off: bool,
     /// Set once the guard asked for its text-only recovery turn (`attendedToolRecoveryRequested`).
     tool_recovery_requested: Arc<AtomicBool>,
     /// The run's Auto judge, taint and request (`runApprovalJudge`, `runTaint`, `approvalRequestText`).
@@ -2652,7 +2677,9 @@ impl AgentHooks for ServiceHooks {
     ) -> Result<Option<aiden_agent_core::TurnUpdate>, AgentError> {
         let mut next = crate::request_notes::with_current_agents_file(self.agents_refresher.as_ref(), &turn.context)?;
         if let Some(catalog) = self.service.upgrade().map(|inner| Arc::clone(&inner.deps.tools)) {
-            next = catalog.prepare_turn_context(&self.chat_id, next);
+            if !self.tools_off {
+                next = catalog.prepare_turn_context(&self.chat_id, next);
+            }
             if let Some(notes) = catalog.turn_notes() {
                 next = notes.next_request(&self.chat_id, next, signal).await;
             }

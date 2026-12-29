@@ -745,6 +745,16 @@ impl DesktopExtensions {
         self.image_references.disclose(chat_id, args, need)
     }
 
+    /// A `classify` approval shows everything the call sends, and to whom.
+    pub fn review_classification(
+        &self,
+        args: &Object,
+        need: aiden_chat_orchestration::service::ApprovalNeed,
+    ) -> aiden_chat_orchestration::service::ApprovalNeed {
+        let providers = lock(&self.pi_runtime).as_ref().map(|pi| pi.classifier_providers()).unwrap_or_default();
+        model_operations::review_classification(&providers, args, need)
+    }
+
     /// The phone-turn extensions when `chat_id`'s current turn was started by a paired phone.
     fn remote_turn(&self, chat_id: &str) -> Option<Arc<aiden_remote_server::turn_extensions::RemoteTurnExtensions>> {
         self.phone_turns().filter(|remote| remote.is_remote_turn(chat_id))
