@@ -13,7 +13,8 @@ use serde_json::{Value, json};
 
 const CHAT: &str = "electron-chat";
 /// Written by main's `createChatStore` at 2edd2fadf5; see aiden-chats `newer_electron_chats.rs`.
-const FILE: &str = include_str!("../../../../crates/aiden-chats/tests/fixtures/electron-pdf-and-checkpoint-chat.json");
+const FILE: &str =
+    include_str!("../../../../../crates/aiden-chats/tests/fixtures/electron-pdf-and-checkpoint-chat.json");
 const FRONT: &str = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVQIHWP4z8DwHwAFgAI/ScL2aQAAAABJRU5ErkJggg==";
 const BACK: &str = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
 const PDF: &[u8] = b"%PDF-1.4\n1 0 obj\n<< /Type /Catalog >>\nendobj\ntrailer\n<< /Root 1 0 R >>\n%%EOF\n";
