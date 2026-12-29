@@ -351,7 +351,7 @@ pub(crate) fn delete_chat_entry(app: &mut App, id: &str) -> Result<(), String> {
 pub(crate) struct HeldChatDeletion(Option<OwnedChatDeletionRelease>);
 
 impl HeldChatDeletion {
-    fn begin(gate: &Arc<ChatDeletionGate>, chat_id: &str) -> Result<Self, String> {
+    pub(crate) fn begin(gate: &Arc<ChatDeletionGate>, chat_id: &str) -> Result<Self, String> {
         gate.begin_owned(chat_id).map(|release| Self(Some(release)))
     }
 
@@ -370,28 +370,24 @@ impl Drop for HeldChatDeletion {
 }
 
 fn finish_delete_chat_entry(app: &mut App, id: &str, held: Option<HeldChatDeletion>) -> Result<(), String> {
-    if app.turns.live.contains_key(id) || app.turns.manual_compacting.contains_key(id) {
+    // A reply that this window did not start (a phone's, a scheduled task's) counts as well: the
+    // window's thread must not wait for it to stop.
+    let replying =
+        app.services.background.as_ref().is_some_and(|started| started.service.stream_id_for_chat(id).is_some());
+    if replying || app.turns.live.contains_key(id) || app.turns.manual_compacting.contains_key(id) {
         return Err("Finish or stop the current run before deleting this chat.".to_owned());
     }
     if held.is_none() && app.services.deleting_chats.is_deleting(id) {
         return Err("This chat is already being deleted.".to_owned());
     }
     let deleted_workspace = crate::workspaces::chat_workspace_id(app, id);
-    let service = app.chat_application_holding(held);
-    service.remove(
+    app.chat_application().deps().remove_chat(
         id,
+        held,
         &aiden_chats::application::ChatMutationOptions { reject_feature_owned: true, ..Default::default() },
     )?;
     app.after_chat_removed(id, deleted_workspace.as_deref());
     Ok(())
-}
-
-/// Drains queued post-turn side effects for `chat_id` before a paired phone deletes the chat
-/// (`remote_api.rs` -> `GatedChats::with_before_delete`).
-pub(crate) fn before_remote_delete(
-    queue: Arc<PostTurnSettlementQueue>,
-) -> aiden_remote_server::chat_deletion::OnChatDeleted {
-    Arc::new(move |chat_id: &str| drain_blocking(&queue, chat_id))
 }
 
 /// Flushes pending post-turn settlement tasks and any coalesced `index.json` rewrite during clean
@@ -626,7 +622,10 @@ mod tests {
             Arc::clone(&app.services.deleting_chats),
             Arc::new(move |_| log.lock().unwrap().push("deleted")),
         )
-        .with_before_delete(before_remote_delete(Arc::clone(&app.services.post_turn_settlement)));
+        .with_remover(crate::remote_api::chat_deletion::remover(
+            Arc::clone(&app.workspace_changes.runtime),
+            Arc::clone(&app.services.deleting_chats),
+        ));
         gated.remove(&chat_id, &revision).expect("the phone deletes the chat");
         assert_eq!(*order.lock().unwrap(), ["work with the chat", "deleted"]);
         assert!(app.services.chats.get(&chat_id).unwrap().is_none());

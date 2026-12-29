@@ -2,6 +2,12 @@
 //! (1:1 port of `background-lifecycle-v2.ts`, `background-subagent-coordinator-v2.ts`,
 //! `background-subagent-runtime-core.ts`, and `background-subagent-notices.ts`).
 
+mod run_memory;
+
+pub use run_memory::{
+    BackgroundAcceptanceMemory, BackgroundOutputSchemaMemory, BackgroundRunMemory, MAX_RETAINED_OUTPUT_SCHEMAS,
+};
+
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::future::Future;
 use std::pin::Pin;
@@ -2139,77 +2145,5 @@ impl BackgroundSubagentNotices {
             }
         }
         Ok(posted)
-    }
-}
-
-/// TS `MAX_RETAINED_OUTPUT_SCHEMAS`.
-pub const MAX_RETAINED_OUTPUT_SCHEMAS: usize = 128;
-
-#[derive(Clone)]
-struct RetainedOutputSchema {
-    run_id: String,
-    chat_id: String,
-    workspace_id: String,
-    schema: serde_json::Value,
-}
-
-/// TS `outputSchemasByRunId` + `rememberOutputSchema` / `getOutputSchemaForRun`: the in-memory
-/// output schemas of launched background runs (the run store keeps only digests), scoped to the
-/// launching chat and workspace and capped at [`MAX_RETAINED_OUTPUT_SCHEMAS`], oldest first. A
-/// restart forgets them, so retry/resume of a structured-output run then fails closed.
-#[derive(Default)]
-pub struct BackgroundOutputSchemaMemory {
-    entries: std::sync::Mutex<std::collections::VecDeque<RetainedOutputSchema>>,
-}
-
-impl BackgroundOutputSchemaMemory {
-    pub fn new() -> Self {
-        Self::default()
-    }
-
-    fn lock(&self) -> std::sync::MutexGuard<'_, std::collections::VecDeque<RetainedOutputSchema>> {
-        self.entries.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
-    }
-
-    /// TS `rememberOutputSchema` (re-remembering moves the run to the newest slot).
-    pub fn remember(&self, run_id: &str, chat_id: &str, workspace_id: &str, schema: serde_json::Value) {
-        let mut entries = self.lock();
-        entries.retain(|entry| entry.run_id != run_id);
-        entries.push_back(RetainedOutputSchema {
-            run_id: run_id.to_owned(),
-            chat_id: chat_id.to_owned(),
-            workspace_id: workspace_id.to_owned(),
-            schema,
-        });
-        while entries.len() > MAX_RETAINED_OUTPUT_SCHEMAS {
-            entries.pop_front();
-        }
-    }
-
-    /// TS `outputSchemasByRunId.delete(runId)` (a launch that failed).
-    pub fn forget(&self, run_id: &str) {
-        self.lock().retain(|entry| entry.run_id != run_id);
-    }
-
-    /// TS chat deletion: forgets every schema the chat launched.
-    pub fn forget_chat(&self, chat_id: &str) {
-        self.lock().retain(|entry| entry.chat_id != chat_id);
-    }
-
-    /// TS workspace deletion: forgets every schema launched in the workspace.
-    pub fn forget_workspace(&self, workspace_id: &str) {
-        self.lock().retain(|entry| entry.workspace_id != workspace_id);
-    }
-
-    /// TS `getOutputSchemaForRun(runId, { chatId, workspaceId })`: only the launching chat and
-    /// workspace get the schema back.
-    pub fn get(&self, run_id: &str, chat_id: &str, workspace_id: &str) -> Option<serde_json::Value> {
-        if ![run_id, chat_id, workspace_id].iter().all(|id| crate::safe_text::is_safe_subagent_identifier(id)) {
-            return None;
-        }
-        self.lock()
-            .iter()
-            .find(|entry| entry.run_id == run_id && entry.chat_id == chat_id && entry.workspace_id == workspace_id)
-            .map(|entry| entry.schema.clone())
     }
 }

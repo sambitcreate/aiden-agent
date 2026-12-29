@@ -306,6 +306,21 @@ pub struct SubagentManagedWorktree {
 }
 
 impl SubagentManagedWorktree {
+    /// The worktree as a helper's workspace states it (`{...workspace, managedWorktree}`).
+    #[must_use]
+    pub fn info(&self) -> crate::file_mutation::workspace_write::ManagedWorktreeInfo {
+        crate::file_mutation::workspace_write::ManagedWorktreeInfo {
+            repository_path: self.repository_path.to_string_lossy().into_owned(),
+            worktree_path: self.worktree_path.to_string_lossy().into_owned(),
+            branch: self.branch.clone(),
+            worktree_git_dir: Some(self.worktree_git_dir.to_string_lossy().into_owned()),
+            ownership_token: Some(self.ownership_token.clone()),
+            worktree_device: Some(self.worktree_device.to_string()),
+            worktree_inode: Some(self.worktree_inode.to_string()),
+            created_from_head: self.created_from_head.clone(),
+        }
+    }
+
     fn admission(&self) -> ManagedWorktree {
         ManagedWorktree {
             repository_path: self.repository_path.clone(),
@@ -379,9 +394,24 @@ pub type DeleteManagedWorktreeFn =
     Arc<dyn Fn(&SubagentManagedWorktree, bool, &[String]) -> Result<(), String> + Send + Sync>;
 /// `provisionIncludedFiles` override: `(sourceRoot, worktreePath) -> provisioned ignored paths`.
 pub type ProvisionIncludedFilesFn = Arc<dyn Fn(&Path, &Path) -> Result<Vec<String>, String> + Send + Sync>;
-/// `runWorktreeSetupHooks`: `(sourceFolder, sourceRoot, worktreePath, branch)`.
-pub type WorktreeSetupHookFn = Arc<dyn Fn(&Path, &Path, &Path, &str) -> Result<(), String> + Send + Sync>;
+/// A helper's worktree that was just made and admitted.
+#[derive(Debug, Clone, Copy)]
+pub struct CreatedSubagentWorktree<'a> {
+    /// The parent chat's workspace.
+    pub workspace_id: &'a str,
+    pub source_folder: &'a Path,
+    pub source_root: &'a Path,
+    /// Also the folder the helper works in.
+    pub worktree_path: &'a Path,
+    pub branch: &'a str,
+}
+/// `runWorktreeSetupHooks`: an error takes the worktree back.
+pub type WorktreeSetupHookFn = Arc<dyn Fn(CreatedSubagentWorktree<'_>) -> Result<(), String> + Send + Sync>;
 /// `verifyAdmission` override.
+/// Ends what the person's hooks still do in a worktree that is about to be deleted, and starts no
+/// more there while the answer is held. An error keeps the worktree.
+pub type CloseWorktreeFn = Arc<dyn Fn(&Path) -> Result<Box<dyn Send>, String> + Send + Sync>;
+
 pub type VerifyAdmissionFn = Arc<dyn Fn(&ManagedWorktree) -> Result<bool, String> + Send + Sync>;
 
 /// `SubagentWorktreeManagerDependencies`.
@@ -398,6 +428,7 @@ pub struct SubagentWorktreeManagerDeps {
     pub delete_managed_worktree: Option<DeleteManagedWorktreeFn>,
     pub provision_included_files: Option<ProvisionIncludedFilesFn>,
     pub run_worktree_setup_hooks: Option<WorktreeSetupHookFn>,
+    pub close_worktree: Option<CloseWorktreeFn>,
     pub verify_admission: Option<VerifyAdmissionFn>,
     /// `checkCreateCapacity` / `checkWorktreeAllocation` (tests on small volumes skip it).
     pub check_capacity: bool,
@@ -426,6 +457,7 @@ impl SubagentWorktreeManagerDeps {
             delete_managed_worktree: None,
             provision_included_files: None,
             run_worktree_setup_hooks: None,
+            close_worktree: None,
             verify_admission: None,
             check_capacity: true,
             worktree_enabled: true,
@@ -837,12 +869,18 @@ impl Inner {
         .map_err(|error| error.to_string())
     }
 
+    /// Main deletes a helper's worktree while the person's background hooks still work in it.
+    fn close(&self, worktree: &Path) -> Result<Option<Box<dyn Send>>, String> {
+        self.deps.close_worktree.as_ref().map(|close| close(worktree)).transpose()
+    }
+
     fn delete_managed(
         &self,
         managed: &SubagentManagedWorktree,
         force: bool,
         provisioned: &[String],
     ) -> Result<(), String> {
+        let _closed = self.close(&managed.worktree_path)?;
         if let Some(delete) = &self.deps.delete_managed_worktree {
             return delete(managed, force, provisioned);
         }
@@ -958,7 +996,13 @@ impl Inner {
             };
             self.admit(&canonical, &managed.admission())?;
             if let Some(hooks) = &self.deps.run_worktree_setup_hooks {
-                hooks(source_folder, &top_level, &canonical, &managed.branch)?;
+                hooks(CreatedSubagentWorktree {
+                    workspace_id,
+                    source_folder,
+                    source_root: &top_level,
+                    worktree_path: &canonical,
+                    branch: &managed.branch,
+                })?;
             }
             let summary = build_worktree_summary(&managed.branch, SubagentWorktreeDisposition::Active, None)?;
             let record = SubagentWorktreeRecord {
@@ -985,7 +1029,13 @@ impl Inner {
             Ok(SubagentWorktreeAllocation { record, worktree_root: canonical, summary })
         })();
         if outcome.is_err() {
-            drop(git.rollback_worktree(source_folder, &created, &provisioned));
+            match self.close(&created.path) {
+                Ok(_closed) => drop(git.rollback_worktree(source_folder, &created, &provisioned)),
+                Err(error) => {
+                    let error = aiden_shared::redaction::redact_diagnostic_text(&error.to_string());
+                    eprintln!("aiden: subagents: An unused helper worktree was kept: {error}");
+                }
+            }
         }
         outcome
     }
@@ -1372,11 +1422,17 @@ impl SubagentWorktreeManager {
 
     /// The registry record whose canonical worktree root is `worktree_root`.
     async fn record_for_root(&self, worktree_root: &Path) -> Result<Option<SubagentWorktreeRecord>, String> {
+        let (manager, root) = (self.clone(), worktree_root.to_path_buf());
+        blocking(&self.inner, move |_| manager.record_at(&root)).await
+    }
+
+    /// The registry record of the worktree at `worktree_root`, read on the calling thread.
+    ///
+    /// # Errors
+    /// When the registry cannot be read.
+    pub fn record_at(&self, worktree_root: &Path) -> Result<Option<SubagentWorktreeRecord>, String> {
         let root = std::fs::canonicalize(worktree_root).unwrap_or_else(|_| worktree_root.to_path_buf());
-        blocking(&self.inner, move |inner| {
-            Ok(inner.load()?.into_values().find(|record| record.managed_worktree.worktree_path == root))
-        })
-        .await
+        Ok(self.inner.load()?.into_values().find(|record| record.managed_worktree.worktree_path == root))
     }
 }
 
@@ -1442,7 +1498,11 @@ impl WorkflowLaneWorktreeManager for WorkspaceWorktreeManager {
             }
         };
         let allocation = self.manager.allocate_for_run(run_id, chat_id, &workspace_id, workspace_root).await?;
-        Ok(AllocatedLaneWorktree { worktree_root: allocation.worktree_root, summary: allocation.summary })
+        Ok(AllocatedLaneWorktree {
+            worktree_root: allocation.worktree_root,
+            managed_worktree: allocation.record.managed_worktree.info(),
+            summary: allocation.summary,
+        })
     }
 
     async fn validate_allocated_worktree(&self, worktree_root: &PathBuf) -> Result<(), String> {
