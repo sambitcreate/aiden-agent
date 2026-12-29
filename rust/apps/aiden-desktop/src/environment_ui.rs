@@ -1490,8 +1490,11 @@ impl App {
                 self.environment_ui.new_branch_name = TextEdit::new("");
                 self.reload_workspaces();
                 self.git_changed(&asked.source);
-                if workspace.get("id").and_then(Value::as_str).is_none_or(|id| self.workspace_by_id(id).is_none()) {
-                    // Deleted while the person's setup hooks ran in it.
+                // Deleting it while the person's setup hooks ran stopped them, and may not be done yet.
+                let going = |id: &str| {
+                    self.workspace_by_id(id).is_none() || self.workspace_changes.mutations.is_changing(Some(id))
+                };
+                if workspace.get("id").and_then(Value::as_str).is_none_or(going) {
                     self.refresh_workspace_git_probe();
                     self.sync();
                     return false;
