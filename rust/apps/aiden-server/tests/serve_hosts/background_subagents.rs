@@ -3,7 +3,6 @@
 use std::collections::HashMap;
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
-use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -88,7 +87,7 @@ use aiden_tools::coding::{
 };
 use tokio::sync::Notify;
 
-use crate::support::{MemorySubagentStorageFactory, wait_until};
+use crate::support::{MemorySubagentStorageFactory, offered_tool, run_git, wait_until, which_node};
 
 /// Deterministic [`StreamFn`] for testing real multi-turn `run_cli_subagent` and default
 /// background/reviewer execution over the exact production streaming loop.
@@ -376,19 +375,6 @@ impl NoticePoster for RecordingNoticePoster {
             NoticePostOutcome::Recorded
         })
     }
-}
-
-fn run_git(cwd: &Path, args: &[&str]) {
-    let status = Command::new("git")
-        .args(args)
-        .current_dir(cwd)
-        .env("GIT_AUTHOR_NAME", "Aiden CLI Test")
-        .env("GIT_AUTHOR_EMAIL", "cli@aiden.local")
-        .env("GIT_COMMITTER_NAME", "Aiden CLI Test")
-        .env("GIT_COMMITTER_EMAIL", "cli@aiden.local")
-        .status()
-        .unwrap();
-    assert!(status.success(), "git {args:?} failed");
 }
 
 /// ts: aiden serve background subagents launch with 8k task, persist 240 preview, deliver notice once, and enforce chat scope
@@ -1375,12 +1361,6 @@ process.stdin.on("data", (chunk) => {{
             .and_then(|v| v.first())
             .is_some_and(|line| line.contains("src/cli-edit.ts:1:1"))
     );
-}
-
-fn which_node() -> String {
-    let out = Command::new("which").arg("node").output().unwrap();
-    assert!(out.status.success(), "node binary required for fake LSP script");
-    String::from_utf8(out.stdout).unwrap().trim().to_owned()
 }
 
 /// ts: Slice C1 CLI bundle: zero-dep custom Markdown agent parser, TOCTOU approval, and additive protected roots
@@ -2496,13 +2476,6 @@ async fn aiden_serve_v2_workflow_store_persists_records_reconciles_on_restart_ru
     bg.delete_chat("chat_cli_d3_1").await.unwrap();
     assert!(bg.get_workflow_run("wf_cli_d3_1").await.unwrap().is_none());
     bg.shutdown(500).await.unwrap();
-}
-
-/// The declaration of `name` a request carries.
-#[track_caller]
-fn offered_tool(request: &StreamRequest, name: &str) -> aiden_pi_ai::Tool {
-    let tools = aiden_pi_ai::transcript::current_tools(&request.messages);
-    tools.into_iter().find(|tool| tool.name == name).unwrap_or_else(|| panic!("no {name}"))
 }
 
 /// Real default background child runner (`run_child: None`), live steer delivery, read-only depth-1

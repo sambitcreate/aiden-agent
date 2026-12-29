@@ -67,9 +67,7 @@ use aiden_design_canvas::app_server_b::server_main::{
 use aiden_design_canvas::app_server_b::toolchain::{
     DesignToolchainRuntime, clear_app_toolchain_cache, default_app_toolchain_deps, resolve_design_toolchain,
 };
-use aiden_design_canvas::canvas_store::canvas_snapshots::{
-    DesignCanvasSnapshotRequest, DesignCanvasSnapshots, SnapshotOwner, SnapshotOwnerIdentity,
-};
+use aiden_design_canvas::canvas_store::canvas_snapshots::DesignCanvasSnapshots;
 use aiden_design_canvas::canvas_store::carry::{DesignCanvasCarryDeps, DesignCanvasCarryService};
 use aiden_design_canvas::canvas_store::cleanup::{
     DesignChatCleanupDeps, DesignChatCleanupService, DesignDeletedChatCanvasRecovery, DesignWorkspaceCleanupDeps,
@@ -345,13 +343,13 @@ type ConsentInvalidatedListener = Box<dyn FnOnce() + Send>;
 /// Desktop window consent owner implementing [`DesignAppConsentOwner`], [`BoardConsentOwner`],
 /// and [`ChatGenerationOwner`] so app/board/design-mode consent cards route cleanly to the window.
 pub struct DesktopConsentOwner {
-    id: u64,
-    document_id: String,
-    destroyed: Arc<AtomicBool>,
+    pub(super) id: u64,
+    pub(super) document_id: String,
+    pub(super) destroyed: Arc<AtomicBool>,
     next_listener: AtomicU64,
     listeners: Arc<Mutex<Vec<(u64, ConsentInvalidatedListener)>>>,
-    notify: Arc<dyn Fn(DesignRuntimeNotification) + Send + Sync>,
-    wake: Option<Arc<dyn Fn() + Send + Sync>>,
+    pub(super) notify: Arc<dyn Fn(DesignRuntimeNotification) + Send + Sync>,
+    pub(super) wake: Option<Arc<dyn Fn() + Send + Sync>>,
 }
 
 impl DesktopConsentOwner {
@@ -397,7 +395,7 @@ impl DesktopConsentOwner {
         }
     }
 
-    fn add_invalidation_listener(&self, listener: ConsentInvalidatedListener) -> Box<dyn FnOnce() + Send> {
+    pub(super) fn add_invalidation_listener(&self, listener: ConsentInvalidatedListener) -> Box<dyn FnOnce() + Send> {
         if self.destroyed.load(Ordering::SeqCst) {
             listener();
             return Box::new(|| {});
@@ -451,36 +449,6 @@ impl DesignAppConsentOwner for DesktopConsentOwner {
 
     fn on_invalidated(&self, listener: Box<dyn Fn() + Send + Sync>) -> AppConsentUnsubscribeFn {
         self.add_invalidation_listener(listener)
-    }
-}
-
-impl SnapshotOwner for DesktopConsentOwner {
-    fn id(&self) -> u64 {
-        self.id
-    }
-
-    fn document_id(&self) -> &str {
-        &self.document_id
-    }
-
-    fn is_destroyed(&self) -> bool {
-        self.destroyed.load(Ordering::SeqCst)
-    }
-
-    fn send(&self, _channel: &str, payload: DesignCanvasSnapshotRequest) -> Result<(), String> {
-        if self.destroyed.load(Ordering::SeqCst) {
-            return Err("Window owner is destroyed.".to_owned());
-        }
-        let DesignCanvasSnapshotRequest { request_id, chat_id } = payload;
-        (self.notify)(DesignRuntimeNotification::SnapshotRequested { request_id, chat_id });
-        if let Some(wake) = &self.wake {
-            wake();
-        }
-        Ok(())
-    }
-
-    fn on_invalidated(&self, callback: Box<dyn FnOnce() + Send>) -> Box<dyn FnOnce() + Send> {
-        self.add_invalidation_listener(callback)
     }
 }
 
@@ -1320,19 +1288,6 @@ pub struct DesktopDesignRuntime {
 }
 
 impl DesktopDesignRuntime {
-    /// The window's answer to a [`DesignRuntimeNotification::SnapshotRequested`]: its picture, or
-    /// `None` when the canvas is not on screen.
-    pub fn answer_snapshot(&self, request_id: &str, data_url: Option<&str>) {
-        if let Some(owner) = self.primary_owner() {
-            let answerer = SnapshotOwnerIdentity {
-                id: owner.window_id(),
-                document_id: owner.doc_id().to_owned(),
-                is_destroyed: SnapshotOwner::is_destroyed(owner.as_ref()),
-            };
-            self.snapshots.answer(request_id, data_url, &answerer);
-        }
-    }
-
     /// `settleDesignSystemOffer`: the chat's turn ended, normally when `delivered`. A DESIGN.md it
     /// drafted and wrote gets its Styles frame, and `on_drafted` runs for each.
     pub(crate) fn settle_design_md_turn(
