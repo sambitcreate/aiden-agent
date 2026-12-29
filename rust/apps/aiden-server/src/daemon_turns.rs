@@ -126,7 +126,7 @@ use advisor::{TurnAdvisor, advisor_attempts, advisor_declaration};
 pub use bot_turn::{DaemonBotAdmission, DaemonBotTurn, DaemonBotTurnRequest, DaemonCustomTool, DaemonToolExecutor};
 pub use compaction::CompactionReason;
 use compaction::{TurnCompaction, last_prompt_tokens, message_to_agent, prompt_tokens};
-use config_value::resolve_config_value;
+use config_value::filled_in_key;
 pub use connectors::shared_cli_mcp_manager;
 use connectors::{ClosingConnectors, OpenConnectors, load_cli_mcp_manager};
 pub use instructions::read_cli_agents_instructions;
@@ -2175,7 +2175,7 @@ fn read_or_refresh_saved_provider_secret(
 /// 1. Saved credentials in `<agentDir>/auth.json` (encrypted v1 via `credentials/wrapping-key`
 ///    or legacy plaintext, with automatic locked OAuth refresh & atomic write-back on expiry),
 /// 2. `models.json` `apiKey`,
-/// 3. Provider environment variables from the captured [`EnvSnapshot`].
+/// 3. Provider environment variables from the captured [`EnvSnapshot`], when `models.json` has no key.
 #[derive(Clone)]
 pub struct CliProviderAuth {
     agent_dir: PathBuf,
@@ -2187,12 +2187,6 @@ impl CliProviderAuth {
     pub fn new(agent_dir: impl Into<PathBuf>, env: EnvSnapshot) -> Self {
         Self { agent_dir: agent_dir.into(), env }
     }
-
-    /// The key `models.json` names, with its environment variables filled in.
-    fn configured_key(&self, configured: Option<&str>) -> Option<String> {
-        let configured = configured.map(str::trim).filter(|key| !key.is_empty())?;
-        resolve_config_value(configured, &self.env).filter(|key| !key.is_empty())
-    }
 }
 
 impl ProviderAuthPort for CliProviderAuth {
@@ -2200,7 +2194,8 @@ impl ProviderAuthPort for CliProviderAuth {
         if let Some(saved) = read_or_refresh_saved_provider_secret(&self.agent_dir, provider_id, &self.env)? {
             return Ok(Some(saved));
         }
-        if let Some(configured) = self.configured_key(configured_key) {
+        if let Some(configured) = filled_in_key(provider_id, configured_key, &self.env) {
+            let configured = configured?;
             stored_keys::remember_filled_in_key(
                 &self.agent_dir.join("models.json"),
                 provider_id,
@@ -2221,8 +2216,8 @@ impl ProviderAuthPort for CliProviderAuth {
         {
             return true;
         }
-        if self.configured_key(configured_key).is_some() {
-            return true;
+        if let Some(configured) = filled_in_key(provider_id, configured_key, &self.env) {
+            return configured.is_ok();
         }
         env_api_key(provider_id, &|name| self.env.get(name).map(str::to_owned)).is_some()
     }

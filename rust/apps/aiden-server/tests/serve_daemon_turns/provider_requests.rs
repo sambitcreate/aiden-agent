@@ -187,6 +187,24 @@ async fn a_header_that_cannot_be_filled_in_stops_the_request_and_says_why() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_providers_own_key_never_goes_to_a_custom_address_in_place_of_a_missing_one() {
+    let own = [("OPENAI_API_KEY", "umber-otter-thirty-lanterns")];
+    let env = EnvSnapshot::from_pairs(own);
+    let f = DaemonFixture::new(FixtureOptions { env: Some(env.clone()), ..FixtureOptions::default() }).await;
+    let openai = json!({ "api": API_OPENAI_COMPLETIONS, "baseUrl": format!("{}/v1", f.server.base_url),
+        "apiKey": "$GONE", "authHeader": true, "models": [{ "id": "house-model" }] });
+    save_providers(&f.dir, json!({ "openai": openai }));
+    let told = turn(&f, &f.daemon, "gone", "openai", "house-model").await;
+    assert_eq!(f.server.request_count(), 0, "{told}");
+    assert!(told.contains("Failed to resolve API key for provider") && told.contains("variable: GONE"), "{told}");
+    assert!(!told.contains("umber-otter"), "{told}");
+    assert!(!models_on_the_phone(&f.dir, &env).contains("house-model"));
+    let both = EnvSnapshot::from_pairs([own[0], ("GONE", "a-key-of-the-gateway")]);
+    assert!(models_on_the_phone(&f.dir, &both).contains("house-model"));
+    f.daemon.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn google_vertex_is_not_offered_and_what_is_saved_for_it_stays() {
     let env = EnvSnapshot::from_pairs([("GOOGLE_CLOUD_API_KEY", "vertex-key")]);
     let f = DaemonFixture::new(FixtureOptions { env: Some(env.clone()), ..FixtureOptions::default() }).await;

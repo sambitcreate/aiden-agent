@@ -19,6 +19,23 @@ pub(super) fn resolve_config_value(value: &str, env: &EnvSnapshot) -> Option<Str
     Some(resolved)
 }
 
+/// The `apiKey` of `provider_id` in `models.json` with its variables filled in, or `None` when there is no key.
+/// Only then may the provider's own variable count: its key is not meant for the address in that file.
+///
+/// # Errors
+/// Names the variable that is not set.
+pub(super) fn filled_in_key(
+    provider_id: &str,
+    configured: Option<&str>,
+    env: &EnvSnapshot,
+) -> Option<Result<String, String>> {
+    let configured = configured.map(str::trim).filter(|key| !key.is_empty())?;
+    Some(resolve_config_value(configured, env).ok_or_else(|| {
+        let missing = missing_variable(configured, env).unwrap_or_default();
+        format!("Failed to resolve API key for provider \"{provider_id}\" from environment variable: {missing}")
+    }))
+}
+
 /// The first variable that `value` names and `env` does not have. Never a value.
 pub(super) fn missing_variable(value: &str, env: &EnvSnapshot) -> Option<String> {
     variables(value).into_iter().find(|name| env.get(name).is_none_or(str::is_empty))
