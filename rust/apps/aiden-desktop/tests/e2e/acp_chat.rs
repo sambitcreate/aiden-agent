@@ -286,6 +286,7 @@ fn antigravity_chat_streams_asks_for_approval_and_stops_through_the_acp_harness(
     app.wait_until("the card leaves with the agent's call", |a| a.button("Allow once").is_none());
     app.wait_until("the turn settles", |a| a.button("Stop generating").is_none() && a.state().turns.live.is_empty());
     assert_eq!(logged(&log, "bridgeDisconnected").len(), 1);
+    app.wait_until("the agent hears that its turn ended", |_| logged(&log, "cancel").len() > cancels);
     assert_eq!(logged(&log, "cancel").len(), cancels + 1, "Aiden ended the agent's orphaned turn");
     assert_eq!(app.state().services.chats.list(None).expect("chats").len(), 1, "a dropped call never acts");
 

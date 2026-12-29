@@ -69,7 +69,8 @@ impl AgentState {
         if let Ok(line) = serde_json::to_string(&entry)
             && let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(path)
         {
-            drop(writeln!(f, "{line}"));
+            // One write with its newline: entries of two threads must not join into one line.
+            drop(f.write_all(format!("{line}\n").as_bytes()));
         }
     }
 
@@ -838,8 +839,8 @@ async fn handle_prompt(state: &Arc<AgentState>, params: &Value) -> Result<Value,
                 let call = json!({ "name": argument, "arguments": { "value": "second" } });
                 let socket = open_tool_call(server, &call).await;
                 tokio::time::sleep(Duration::from_millis(100)).await;
-                drop(socket);
                 state.log(json!({ "method": "bridgeDisconnected", "tool": argument }));
+                drop(socket);
             };
             let (first, ()) = tokio::join!(client.call_tool(argument, "first", None), second);
             say(&format!("beside:{}", first.map_err(|e| (-32603, e))?));
@@ -859,8 +860,9 @@ async fn handle_prompt(state: &Arc<AgentState>, params: &Value) -> Result<Value,
                 }
                 None => tokio::time::sleep(Duration::from_millis(200)).await,
             }
-            drop(socket);
+            // Logged first: Aiden answers the hang-up at once.
             state.log(json!({ "method": "bridgeDisconnected", "tool": call.get("name") }));
+            drop(socket);
             wait_for_cancel(&session_arc, &wake).await;
             say("disconnected");
         }
