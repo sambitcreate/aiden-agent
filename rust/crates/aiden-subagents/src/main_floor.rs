@@ -6,13 +6,20 @@
 use crate::main_filter::{ENCODED_TEXT_REDACTION, PATH_MASK, Shown, Surface, normalized, shown_by_main};
 use crate::safe_text::{ts_is_recovery_phrase, without_ansi};
 use crate::shown_by_both::{shown_by_both, words};
+use crate::unchanged_texts::{Rules, filter_once};
 
 /// How often the rules may change what they made of the text themselves.
 const MAX_ROUNDS: usize = 5;
 
 /// What both main and the rules of this app (`own`) show of `value`. Each of them reads the text itself: what one
-/// writes in place of a value would mislead the other. Neither changes the result once more.
+/// writes in place of a value would mislead the other. Neither changes the result once more. `own` is always the
+/// same for a surface: what it leaves as it is is not read twice.
 pub(crate) fn above_main(value: &str, surface: Surface, own: impl Fn(&str) -> String) -> String {
+    filter_once(value, Rules::Both, surface, || read_above_main(value, surface, own), |shown| shown == value)
+        .unwrap_or_else(|| value.to_owned())
+}
+
+fn read_above_main(value: &str, surface: Surface, own: impl Fn(&str) -> String) -> String {
     let plain = without_ansi(value);
     let mut text = plain.replace("\r\n", "\n").replace('\r', "\n");
     // Main reads the colors of a terminal as text, and hides more for them.

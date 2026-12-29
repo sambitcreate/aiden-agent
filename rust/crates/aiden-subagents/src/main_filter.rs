@@ -26,6 +26,7 @@ use crate::safe_text::{
     strip_internal_security_markup, ts_block_name_has_secret_hint, ts_is_recovery_phrase,
     ts_two_word_secret_name_start, wrapped_encoding_compacts,
 };
+use crate::unchanged_texts::{Rules, filter_once};
 use crate::value_ends::{ValueEnds, indented_value_end};
 
 /// `ENCODED_TEXT_REDACTION` and `UNSETTLED_TEXT_REDACTION`, `CONTROL_SPLIT_REDACTION`, `MARKDOWN_CONTENT_REDACTION`.
@@ -803,6 +804,12 @@ fn markdown_verdict(value: &str) -> Verdict {
 
 /// `sanitizeWithPolicyFacts`.
 pub(crate) fn shown_by_main(value: &str, surface: Surface) -> Shown {
+    let is_same = |shown: &Shown| matches!(shown, Shown::Text(text) if text == value);
+    filter_once(value, Rules::Main, surface, || read_as_main(value, surface), is_same)
+        .unwrap_or_else(|| Shown::Text(value.to_owned()))
+}
+
+fn read_as_main(value: &str, surface: Surface) -> Shown {
     let variants = control_variants(value);
     let mut safe = sanitize_variant(&variants.spaced, surface);
     for _ in 1..MAX_SANITIZE_PASSES {

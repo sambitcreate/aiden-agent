@@ -64,6 +64,7 @@ pub mod subagent_tool;
 pub mod supervisor;
 mod transcript_sanitize_cache;
 pub mod transcript_store;
+mod unchanged_texts;
 mod unsafe_lines;
 mod value_ends;
 pub mod wire;
