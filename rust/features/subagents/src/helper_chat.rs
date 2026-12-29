@@ -38,11 +38,6 @@ use crate::copy::{CopyButtonHost, copy_button};
 use crate::detail::{format_subagent_detail_elapsed, subagent_state_label};
 use crate::panel_state::{SubagentDetailGrowthAction, subagent_detail_growth_action};
 
-/// `MAX_SUBAGENT_MANAGEMENT_INSTRUCTION_CHARS`.
-pub const MAX_SUBAGENT_MANAGEMENT_INSTRUCTION_CHARS: usize = 4_000;
-/// `MAX_SUBAGENT_ESCALATION_REPLY_CHARS`.
-pub const MAX_SUBAGENT_ESCALATION_REPLY_CHARS: usize = 4_000;
-
 /// Which surface draws a helper chat: the Environment side panel or the main pane (expanded).
 /// `MainChat` draws only question cards, above the main chat's message box (chat-pane
 /// `chatSubagentEscalations`).

@@ -1739,7 +1739,7 @@ async fn revision_77_agents_usage_v1_gates_model_label_effort_and_usage_and_isol
         "childId": "child-1", "chatId": "chat-1", "workspaceId": "ws-1", "depth": 1,
         "execution": "background", "context": "fresh", "authorityRevision": 1,
         "role": "implementer", "label": "Apply auth fix", "taskPreview": "Implementer task",
-        "state": "completed", "modelId": "claude-sonnet-4-6", "thinkingLevel": "high",
+        "state": "completed", "modelId": "claude-sonnet-4-6", "thinkingLevel": "max",
         "startedAt": 1000, "updatedAt": 2000, "finishedAt": 2000, "revision": 3,
         "turns": 2, "tools": 4, "tokens": 14200, "milestones": ["reading", "composing"],
         "warnings": [],
@@ -1782,7 +1782,7 @@ async fn revision_77_agents_usage_v1_gates_model_label_effort_and_usage_and_isol
     assert_ne!(modern.get("revision"), legacy.get("revision"));
     let ma = &modern.get("agents").unwrap().as_array().unwrap()[0];
     assert_eq!(ma.get("modelLabel").and_then(Value::as_str), Some("claude-sonnet-4-6"));
-    assert_eq!(ma.get("effort").and_then(Value::as_str), Some("high"));
+    assert_eq!(ma.get("effort").and_then(Value::as_str), Some("max"));
     assert_eq!(ma.get("usage").unwrap().get("turns").and_then(Value::as_f64), Some(2.0));
     assert_eq!(ma.get("usage").unwrap().get("estimatedCostUsd").and_then(Value::as_f64), Some(0.0215));
 

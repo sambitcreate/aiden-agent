@@ -739,7 +739,7 @@
     "rust": [
       "rust/crates/aiden-design-canvas/tests/canvas_store/canvas_snapshots.rs"
     ],
-    "reason": "Ported DesignCanvasSnapshots and all 2 TS tests to aiden-design-canvas::canvas_store::canvas_snapshots (v0.6).",
+    "reason": "Ported DesignCanvasSnapshots and all 2 TS tests to aiden-design-canvas::canvas_store::canvas_snapshots (v0.6). Reached since A2-17.2 (2026-12-25): canvas_read asks the window for its picture (design/canvas_snapshot.rs), e2e design_canvas/canvas_read.rs.",
     "portedAgainst": {
       "commit": "262ece632ce74decd7c46dd71a452a3976fb5f3c",
       "sha256": "66d613ead57625cc23b8ca417974988d940ee9ab30212b6da7bc81476802e465"

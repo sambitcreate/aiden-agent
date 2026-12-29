@@ -75,6 +75,7 @@ use aiden_studio::{
 };
 use serde_json::{Value, json};
 
+use super::canvas_snapshot::{parse_capture_rect_reply, parse_copy_image_reply};
 use crate::design::page_host::FramePost;
 use crate::design::runtime::{
     DesignHostRequest, DesignRuntimeNotification, DesktopConsentOwner, DesktopDesignRuntime, save_watch_off,
@@ -293,6 +294,18 @@ pub enum DesignUiEvent {
     },
     /// Host UI request (`PickFile`, `SaveFile`, `WriteClipboardImage`).
     HostRequest(DesignHostRequest),
+    /// A turn asks for a picture of `chat_id`'s canvas (`designCanvas:snapshot`).
+    SnapshotRequested {
+        request_id: String,
+        chat_id: String,
+    },
+    /// The picture taken for a [`DesignUiEvent::SnapshotRequested`], and what the canvas showed then.
+    SnapshotCaptured {
+        request_id: String,
+        chat_id: String,
+        epoch: u64,
+        data_url: Option<String>,
+    },
     /// Broadcast `designCanvas:updated`.
     CanvasUpdated(DesignCanvasUpdatedEvent),
     /// Broadcast `designCanvas:filesChanged`.
@@ -350,7 +363,7 @@ pub type DesignWakeFn = Arc<dyn Fn() + Send + Sync>;
 
 /// Live host IPC implementation backed by [`DesktopDesignRuntime`].
 pub struct DesktopDesignCanvasIpc {
-    runtime: Arc<DesktopDesignRuntime>,
+    pub(super) runtime: Arc<DesktopDesignRuntime>,
     sender_id: String,
     owner: Arc<DesktopConsentOwner>,
     bridge_id: AtomicU64,
@@ -438,7 +451,7 @@ impl DesktopDesignCanvasIpc {
     }
 
     /// Runs `reply` off the UI thread and hands its event to the window.
-    fn reply_with(&self, reply: impl Future<Output = DesignUiEvent> + Send + 'static) {
+    pub(super) fn reply_with(&self, reply: impl Future<Output = DesignUiEvent> + Send + 'static) {
         let tx = self.event_tx.clone();
         let wake = self.wake.clone();
         self.runtime.spawn(async move {
@@ -558,6 +571,9 @@ impl DesktopDesignCanvasIpc {
                 DesignRuntimeNotification::ModeConsentClosed(request_id) => {
                     self.emit(DesignUiEvent::ModeConsentClosed(request_id));
                 }
+                DesignRuntimeNotification::SnapshotRequested { request_id, chat_id } => {
+                    self.emit(DesignUiEvent::SnapshotRequested { request_id, chat_id });
+                }
                 DesignRuntimeNotification::HostRequest(req) => {
                     self.emit(DesignUiEvent::HostRequest(req));
                 }
@@ -586,7 +602,7 @@ impl DesktopDesignCanvasIpc {
         }
     }
 
-    fn event_for_sender(&self) -> DesignCanvasEvent {
+    pub(super) fn event_for_sender(&self) -> DesignCanvasEvent {
         DesignCanvasEvent::from_sender(self.sender_id.clone())
     }
 
@@ -1316,24 +1332,6 @@ fn parse_pick_file_reply(val: &Value) -> PickFileReply {
         return PickFileReply::Error(err.to_owned());
     }
     PickFileReply::Cancelled
-}
-
-fn parse_capture_rect_reply(val: &Value) -> Option<String> {
-    val.get("dataUrl").and_then(Value::as_str).map(ToOwned::to_owned)
-}
-
-fn parse_copy_image_reply(val: &Value) -> CopyImageReply {
-    let width = val.get("width").and_then(Value::as_u64).unwrap_or(0) as u32;
-    let height = val.get("height").and_then(Value::as_u64).unwrap_or(0) as u32;
-    if val.get("ok").and_then(Value::as_bool) == Some(true) && width > 0 && height > 0 {
-        CopyImageReply::Ok { width, height }
-    } else if let Some(err) = val.get("error").and_then(Value::as_str) {
-        CopyImageReply::Error(err.to_owned())
-    } else if width > 0 && height > 0 {
-        CopyImageReply::Ok { width, height }
-    } else {
-        CopyImageReply::Error("Could not copy image.".to_owned())
-    }
 }
 
 fn parse_app_frame_mount_reply(val: &Value) -> Option<AppFrameMountReply> {

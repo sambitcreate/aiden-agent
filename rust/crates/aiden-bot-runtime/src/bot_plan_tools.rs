@@ -914,7 +914,12 @@ fn propose_parameters() -> Value {
                             "type": "object",
                             "properties": {
                                 "files": { "type": "string", "minLength": 1, "maxLength": 4096 },
-                                "action": { "type": "string", "enum": ["read", "write"] }
+                                "action": {
+                                    "anyOf": [
+                                        { "type": "string", "const": "read" },
+                                        { "type": "string", "const": "write" }
+                                    ]
+                                }
                             },
                             "required": ["files", "action"],
                             "additionalProperties": false
@@ -950,7 +955,9 @@ fn step_parameters() -> Value {
         "type": "object",
         "properties": {
             "step": { "type": "integer", "minimum": 1, "maximum": BOT_PLAN_LIMITS.steps },
-            "status": { "type": "string", "enum": ["done", "skipped"] }
+            "status": {
+                "anyOf": [{ "type": "string", "const": "done" }, { "type": "string", "const": "skipped" }]
+            }
         },
         "required": ["step", "status"],
         "additionalProperties": false

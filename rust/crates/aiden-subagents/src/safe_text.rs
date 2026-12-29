@@ -1719,8 +1719,8 @@ fn decode_javascript_escape_layer(value: &str) -> Option<(String, bool)> {
                     i += 3 + close_rel + 1;
                     continue;
                 }
-            } else if i + 6 <= bytes.len()
-                && let Ok(cp) = u32::from_str_radix(&value[i + 2..i + 6], 16)
+            } else if let Some(hex) = value.get(i + 2..i + 6)
+                && let Ok(cp) = u32::from_str_radix(hex, 16)
                 && let Some(c) = char::from_u32(cp)
             {
                 decoded.push(c);
@@ -1730,8 +1730,8 @@ fn decode_javascript_escape_layer(value: &str) -> Option<(String, bool)> {
                 continue;
             }
         } else if next == b'x'
-            && i + 4 <= bytes.len()
-            && let Ok(cp) = u32::from_str_radix(&value[i + 2..i + 4], 16)
+            && let Some(hex) = value.get(i + 2..i + 4)
+            && let Ok(cp) = u32::from_str_radix(hex, 16)
             && let Some(c) = char::from_u32(cp)
         {
             decoded.push(c);

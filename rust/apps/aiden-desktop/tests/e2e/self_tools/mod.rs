@@ -3,6 +3,7 @@
 
 mod dictation;
 mod other_windows;
+mod tool_declarations;
 mod turn_access;
 
 use aiden_desktop::app::App;

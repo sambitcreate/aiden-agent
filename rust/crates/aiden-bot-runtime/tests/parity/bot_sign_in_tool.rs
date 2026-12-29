@@ -974,3 +974,16 @@ async fn sign_in_is_offered_only_with_the_browser_in_the_bots_access_and_refused
     let _: Option<BotResult<()>> = None;
     let _: Option<BotHandoffAnswerOutcome> = None;
 }
+
+/// Rust-only: wherever a Bot can have the person sign in, `sign_in` is main's declaration for it.
+#[test]
+fn sign_in_is_declared_as_main_declares_it_for_every_place_a_bot_has() {
+    let handoffs = create_bot_handoffs();
+    for (variant, browser, computer) in
+        [("browser", true, false), ("computer", false, true), ("browser-computer", true, true)]
+    {
+        let deps = BotSignInDeps { targets: BotSignInTargets { browser, computer }, ..BotSignInDeps::default() };
+        let tool = sign_in_candidate("bot-a", &handoffs, deps).tool;
+        aiden_testkit::assert_published("sign_in", variant, tool.description(), tool.parameters());
+    }
+}

@@ -4,6 +4,7 @@
 
 use std::sync::Arc;
 
+use aiden_json::schema::literals;
 use aiden_json::{Object, Value};
 use aiden_tools::seam::{Execute, ToolCall, ToolError, ToolResult, ToolSpec};
 
@@ -121,7 +122,7 @@ pub fn background_job_tool(options: BackgroundJobToolOptions) -> ToolSpec {
     )
     .to_owned();
     let mut properties = Object::new();
-    properties.insert("action", aiden_json::json!({ "type": "string", "enum": ["start", "read", "list", "stop"] }));
+    properties.insert("action", literals(&["start", "read", "list", "stop"]));
     properties.insert(
         "command",
         aiden_json::json!({ "description": "The shell command to run (action \"start\").", "type": "string" }),

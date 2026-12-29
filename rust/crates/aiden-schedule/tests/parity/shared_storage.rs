@@ -407,18 +407,101 @@ fn a_new_run_history_can_be_opened_from_several_places_at_once() {
     }
 }
 
+/// Electron after v0.74 (main/services/sqlite-migrations/schedule-runs/0002_finished_at_index.ts at
+/// 2edd2fadf5), run as its `applyScheduleRunsMigrations` does.
+fn electron_migrates(dir: &Path) -> rusqlite::Connection {
+    let db = rusqlite::Connection::open(dir.join(SCHEDULE_RUNS_DB_FILE)).unwrap();
+    db.execute_batch(
+        "BEGIN IMMEDIATE;
+         CREATE INDEX idx_schedule_runs_finished_result
+           ON schedule_runs (finished_at ASC, result, task_id ASC, run_id ASC);
+         PRAGMA user_version = 2;
+         COMMIT;",
+    )
+    .unwrap();
+    db
+}
+
+fn schema_version(dir: &Path) -> i64 {
+    let db = rusqlite::Connection::open(dir.join(SCHEDULE_RUNS_DB_FILE)).unwrap();
+    db.query_row("PRAGMA user_version", [], |row| row.get(0)).unwrap()
+}
+
+#[tokio::test]
+async fn a_version_2_run_history_is_read_added_to_and_cleared() {
+    let dir = tempfile::tempdir().unwrap();
+    let earlier = ledger(dir.path());
+    earlier.record(&run("task", "run-1", 1), &HashSet::new()).unwrap();
+    earlier.record(&run("other", "run-other", 1), &HashSet::new()).unwrap();
+    let electron = electron_migrates(dir.path());
+    // Also while this app has it open already.
+    earlier.record(&run("task", "run-2", 2), &HashSet::new()).unwrap();
+    drop(earlier);
+
+    let ledger = ledger(dir.path());
+    assert_eq!(ids(&ledger, "task"), ["run-2", "run-1"]);
+    for index in 3..60 {
+        ledger.record(&run("task", &format!("run-{index}"), index), &HashSet::new()).unwrap();
+    }
+    assert_eq!(ids(&ledger, "task").len(), 50);
+    assert!(ledger.get("task", "run-59").unwrap().is_some());
+    ledger.remove("task").unwrap();
+    assert!(ids(&ledger, "task").is_empty());
+    assert_eq!(ids(&ledger, "other"), ["run-other"]);
+    drop(ledger);
+
+    // Through the store too, as the app and serve use it.
+    let store = open(dir.path());
+    let task = store.save(&daily("Daily")).await.unwrap();
+    store.record_run(run(&task.id, "run-daily", NOW).run).await.unwrap();
+    assert_eq!(store.runs(&task.id, 10).await.len(), 1);
+
+    assert_eq!(schema_version(dir.path()), 2);
+    let sound: String = electron.query_row("PRAGMA integrity_check", [], |row| row.get(0)).unwrap();
+    assert_eq!(sound, "ok");
+    // Electron's notification query, which needs its index.
+    let recent: Vec<String> = electron
+        .prepare(
+            "SELECT run_id FROM schedule_runs INDEXED BY idx_schedule_runs_finished_result
+             WHERE finished_at >= 0 ORDER BY finished_at ASC",
+        )
+        .unwrap()
+        .query_map([], |row| row.get(0))
+        .unwrap()
+        .map(Result::unwrap)
+        .collect();
+    assert_eq!(recent, ["run-other", "run-daily"]);
+    assert_eq!(files_starting(dir.path(), "schedule-runs-v1.sqlite.corrupt"), Vec::<String>::new());
+}
+
+/// Electron 0.74 opens version 1 only.
+#[test]
+fn a_version_1_run_history_and_a_new_one_stay_at_version_1() {
+    let dir = tempfile::tempdir().unwrap();
+    for index in 1..3 {
+        let ledger = ledger(dir.path());
+        ledger.record(&run("task", &format!("run-{index}"), index), &HashSet::new()).unwrap();
+        drop(ledger);
+        assert_eq!(schema_version(dir.path()), 1);
+    }
+    assert_eq!(ids(&ledger(dir.path()), "task"), ["run-2", "run-1"]);
+}
+
 #[test]
 fn a_run_history_from_a_newer_app_is_refused_and_left_alone() {
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join(SCHEDULE_RUNS_DB_FILE);
-    let newer = rusqlite::Connection::open(&path).unwrap();
-    newer.execute_batch("CREATE TABLE later (x); PRAGMA user_version = 99;").unwrap();
-    drop(newer);
-    let before = std::fs::read(&path).unwrap();
-    let ledger = ledger(dir.path());
-    let error = ledger.record(&run("task", "run-1", 1), &HashSet::new()).unwrap_err();
-    assert!(error.to_string().contains("schema version 99"), "{error}");
-    assert_eq!(std::fs::read(&path).unwrap(), before);
+    for version in [3, 99] {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(SCHEDULE_RUNS_DB_FILE);
+        let newer = rusqlite::Connection::open(&path).unwrap();
+        newer.execute_batch(&format!("CREATE TABLE later (x); PRAGMA user_version = {version};")).unwrap();
+        drop(newer);
+        let before = std::fs::read(&path).unwrap();
+        let ledger = ledger(dir.path());
+        let error = ledger.record(&run("task", "run-1", 1), &HashSet::new()).unwrap_err();
+        assert!(error.to_string().contains(&format!("schema version {version}")), "{error}");
+        assert!(ledger.list("task", 1).is_err());
+        assert_eq!(std::fs::read(&path).unwrap(), before);
+    }
 }
 
 #[test]

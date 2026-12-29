@@ -16,7 +16,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use aiden_browser::bot_workspaces::{
     bot_id_for_browser_workspace, browser_workspaces_of_bot, forget_bot_browser_workspace,
 };
-use aiden_browser::core_helpers::BrowserActionSource;
+use aiden_browser::core_helpers::{BrowserActionCheck, BrowserActionSource};
 use aiden_browser::credential_boundary::BROWSER_HELD_TAB_REFUSED;
 use aiden_browser::engine::BrowserService;
 use aiden_browser::policies::BrowserApprovalTarget;
@@ -169,6 +169,7 @@ impl AidenBrowserBotService {
 impl BotBrowserService for AidenBrowserBotService {
     fn get_state(&self, workspace_id: &str) -> BrowserState {
         if let Some(live) = &self.live {
+            live.fold_pages(workspace_id);
             return live.get_state(workspace_id);
         }
         let map = lock(&self.workspaces);
@@ -181,6 +182,7 @@ impl BotBrowserService for AidenBrowserBotService {
 
     fn get_bot_state(&self, workspace_id: &str) -> BrowserState {
         if let Some(live) = &self.live {
+            live.fold_pages(workspace_id);
             return live.get_bot_state(workspace_id);
         }
         bot_visible_browser_state(self.get_state(workspace_id))
@@ -201,9 +203,6 @@ impl BotBrowserService for AidenBrowserBotService {
             let source = if context.source == "user" { BrowserActionSource::User } else { BrowserActionSource::Agent };
             live.check_bot_command(workspace_id, &command, source, context.credential_boundary)?;
         }
-        if let Some(before_effect) = &context.before_effect {
-            before_effect().map_err(|error| error.to_string())?;
-        }
         let signal = context.signal.unwrap_or_default();
         if signal.is_aborted() {
             return Err(signal.reason().unwrap_or_else(|| "Aborted".to_owned()));
@@ -213,7 +212,16 @@ impl BotBrowserService for AidenBrowserBotService {
             _ => (self.port_for_workspace)(workspace_id),
         };
         let call_id = format!("bot-browser-{workspace_id}");
-        let result = port.command(command, &signal, &call_id).await?;
+        let result = match context.before_effect {
+            // The port asks again right before the page changes: an action may wait for its turn and
+            // for its target, and the page may move meanwhile.
+            Some(before_effect) => {
+                let check: BrowserActionCheck = Arc::new(move || before_effect().map_err(|error| error.to_string()));
+                check()?;
+                port.allowed_command(command, &signal, &call_id, check).await?
+            }
+            None => port.command(command, &signal, &call_id).await?,
+        };
         self.update_cached_state(workspace_id, result.state.clone());
         Ok(result)
     }

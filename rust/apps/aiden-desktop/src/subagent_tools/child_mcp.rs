@@ -1,58 +1,100 @@
-//! One child's read-only MCP tools: each server is inspected once, on its first call. Every call
-//! still re-checks the live tool.
+//! One helper's connector tools: its servers are looked at once, before the helper's first request, so
+//! that its model is told what each tool takes. Every call still re-checks the live tool.
 
 use std::sync::Arc;
 
-use aiden_subagent_tools::mcp::read::ReadOnlySubagentMcpTool;
-use aiden_subagents::authority_v2::SubagentMcpScopeV2;
+use aiden_subagent_tools::mcp::read::{
+    ReadOnlySubagentMcpTool, SubagentMcpChildTools, subagent_mcp_agent_tool_name_for_binding,
+};
+use aiden_subagents::authority_v2::{SubagentAuthorityV2, SubagentMcpScopeV2};
+use aiden_subagents::child_runtime::ChildMcpToolDeclaration;
 use tokio::sync::OnceCell;
 use tokio_util::sync::CancellationToken;
 
 use super::DesktopSubagentTools;
 use super::child_grant::ChildGrant;
 
-/// The read tools a child was granted, built per server when first used.
-pub struct ChildMcpReadTools {
+/// The name a helper's model knows a granted connector tool by. Reads and changes share one set of
+/// names, told apart across every server of the grant.
+#[must_use]
+pub fn child_mcp_tool_name(authority: &SubagentAuthorityV2, server_id: &str, tool_name: &str) -> String {
+    let peers: Vec<String> = authority.capabilities.mcp.iter().map(|scope| scope.server_id.clone()).collect();
+    subagent_mcp_agent_tool_name_for_binding(server_id, tool_name, &peers)
+}
+
+/// The connector tools a helper was granted.
+pub struct ChildMcpTools {
     tools: Arc<DesktopSubagentTools>,
     grant: ChildGrant,
     signal: CancellationToken,
-    servers: Vec<(SubagentMcpScopeV2, OnceCell<Vec<ReadOnlySubagentMcpTool>>)>,
+    built: OnceCell<SubagentMcpChildTools>,
 }
 
-impl ChildMcpReadTools {
-    /// Keeps `scopes` for one child; contacts no server yet.
+impl ChildMcpTools {
+    /// Keeps the grant of one helper; contacts no server yet.
     #[must_use]
-    pub fn new(
-        tools: Arc<DesktopSubagentTools>,
-        grant: ChildGrant,
-        scopes: Vec<SubagentMcpScopeV2>,
-        signal: CancellationToken,
-    ) -> Self {
-        Self { tools, grant, signal, servers: scopes.into_iter().map(|scope| (scope, OnceCell::new())).collect() }
+    pub fn new(tools: Arc<DesktopSubagentTools>, grant: ChildGrant, signal: CancellationToken) -> Self {
+        Self { tools, grant, signal, built: OnceCell::new() }
     }
 
-    /// Whether the child was granted this tool for reading.
-    #[must_use]
-    pub fn grants(&self, server_id: &str, tool_name: &str) -> bool {
-        self.servers
-            .iter()
-            .any(|(scope, _)| scope.server_id == server_id && scope.tools.iter().any(|t| t.tool_name() == tool_name))
+    fn scopes(&self) -> &[SubagentMcpScopeV2] {
+        &self.grant.authority().capabilities.mcp
     }
 
-    /// The live tool. A failed inspection isn't kept, so the next call tries again.
+    /// Whether the helper was granted this tool for reading.
+    #[must_use]
+    pub fn reads(&self, server_id: &str, tool_name: &str) -> bool {
+        self.scopes().iter().any(|scope| {
+            scope.server_id == server_id && scope.tools.iter().any(|t| t.is_read() && t.tool_name() == tool_name)
+        })
+    }
+
+    /// The live tools. A failed look isn't kept, so the next one tries again.
+    async fn built(&self) -> Result<&SubagentMcpChildTools, String> {
+        self.built.get_or_try_init(|| self.tools.build_child_mcp_tools(&self.grant, self.signal.clone())).await
+    }
+
+    /// What the helper's model is told about each granted tool.
     ///
     /// # Errors
-    /// Returns the inspection's failure, or that the server no longer offers the tool.
-    pub async fn tool(&self, server_id: &str, tool_name: &str) -> Result<&ReadOnlySubagentMcpTool, String> {
-        let unavailable = || "Subagent MCP read tool is unavailable.".to_owned();
-        let (scope, built) =
-            self.servers.iter().find(|(scope, _)| scope.server_id == server_id).ok_or_else(unavailable)?;
-        let tools = built
-            .get_or_try_init(|| {
-                self.tools.build_child_mcp_read_tools(&self.grant, vec![scope.clone()], self.signal.clone())
-            })
-            .await?;
-        tools.iter().find(|tool| tool.label == tool_name).ok_or_else(unavailable)
+    /// Returns that a server did not answer, or that a granted tool is gone or changed.
+    pub async fn declarations(&self) -> Result<Vec<ChildMcpToolDeclaration>, String> {
+        let json = |schema: &aiden_json::Object| {
+            serde_json::from_str(&aiden_json::to_string(&aiden_json::Value::Object(schema.clone())))
+                .map_err(|error| error.to_string())
+        };
+        let built = self.built().await?;
+        let mut declarations = Vec::new();
+        for read in &built.reads {
+            declarations.push(ChildMcpToolDeclaration {
+                server_id: read.server_id().to_owned(),
+                tool_name: read.label.clone(),
+                name: read.name.clone(),
+                description: read.description.clone(),
+                parameters: json(&read.parameters)?,
+            });
+        }
+        for change in &built.mutations {
+            declarations.push(ChildMcpToolDeclaration {
+                server_id: change.server_id.clone(),
+                tool_name: change.tool_name.clone(),
+                name: change.name.clone(),
+                description: change.description.clone(),
+                parameters: json(&change.parameters)?,
+            });
+        }
+        Ok(declarations)
+    }
+
+    /// The live read tool.
+    ///
+    /// # Errors
+    /// Returns the look's failure, or that the helper has no such tool.
+    pub async fn read_tool(&self, server_id: &str, tool_name: &str) -> Result<&ReadOnlySubagentMcpTool, String> {
+        let mut reads = self.built().await?.reads.iter();
+        reads
+            .find(|tool| tool.server_id() == server_id && tool.label == tool_name)
+            .ok_or_else(|| "Subagent MCP read tool is unavailable.".to_owned())
     }
 }
 
@@ -222,15 +264,16 @@ mod tests {
             connection_fingerprint: seen.connection_fingerprint,
             tools: seen.tools,
         };
-        let (granted, access) = (authority(), Arc::clone(&host.access));
+        let (mut granted, access) = (authority(), Arc::clone(&host.access));
+        granted.capabilities.mcp = vec![scope];
         let live = granted.clone();
         let grant = ChildGrant::new(
             granted,
             Arc::new(move |_run_id: &str| access.load(Ordering::SeqCst).then(|| live.clone())),
             None,
         );
-        let children = ChildMcpReadTools::new(Arc::new(tools), grant, vec![scope], signal);
-        let tool = children.tool("calendar", "read_calendar").await.expect("the granted tool");
+        let children = ChildMcpTools::new(Arc::new(tools), grant, signal);
+        let tool = children.read_tool("calendar", "read_calendar").await.expect("the granted tool");
         let answer = tool.execute(&aiden_json::json!({}), None).await;
         (answer.map_err(|error| error.message), host.sent.load(Ordering::SeqCst))
     }

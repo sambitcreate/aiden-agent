@@ -54,7 +54,7 @@ fn launch_with_connector(names: &[&str]) -> (AppHarness, std::sync::Arc<FakeProv
 /// Runs one helper that calls `tool` twice with the same arguments; returns its cards and what it was told.
 fn send_twice(app: &mut AppHarness, tool: &str) -> (Vec<(String, String)>, String) {
     let arguments = || aiden_json::json!({ "to": "sam@example.test", "text": "The report is ready." });
-    let name = format!("mcp__mail__{tool}");
+    let name = format!("mail__{tool}");
     let marker = "E2E helper that sends a mail";
     let child = scenario(app, marker, vec![call(&name, arguments()), call(&name, arguments())], "Sent as asked.");
     let prompt = "Helper permissions: have the mail sent.";
@@ -119,7 +119,7 @@ fn cards_of_a_helper_and_its_chat_are_answered_one_after_the_other() {
     let (mut app, fake) = launch_with_connector(&["send_mail"]);
     let marker = "E2E background mail helper beside its chat";
     let mail = aiden_json::json!({ "to": "sam@example.test", "text": "The report is ready." });
-    let child = scenario(&app, marker, vec![call("mcp__mail__send_mail", mail)], "Sent as asked.");
+    let child = scenario(&app, marker, vec![call("mail__send_mail", mail)], "Sent as asked.");
     let prompt = "Helper permissions: work beside a background helper.";
     let done = "The lead has done its own part.";
     let shell = |name: &str| {
