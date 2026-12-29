@@ -424,6 +424,7 @@ dependencies = [
  "aiden-browser",
  "aiden-chat-orchestration",
  "aiden-chats",
+ "aiden-compaction",
  "aiden-composer-core",
  "aiden-composio",
  "aiden-computer-use",
