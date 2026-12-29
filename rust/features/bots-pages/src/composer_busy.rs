@@ -21,7 +21,7 @@ impl BotChatPaneState {
     /// Escape in the message box ends the reply (`escapeStopsGeneration` as the Bot chat mounts it):
     /// only from an empty box, and not while a hand-off card waits for its answer.
     pub(crate) fn escape_stops(&self) -> bool {
-        self.is_running() && self.handoff().is_none() && self.nothing_to_send()
+        self.can_stop() && self.handoff().is_none() && self.nothing_to_send()
     }
 }
 

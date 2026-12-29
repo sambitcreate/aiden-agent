@@ -6,8 +6,7 @@ use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex};
 use std::thread;
 
-use serde_json::{Value, json};
-
+use crate::capability_support::digest;
 use aiden_bots::capability::bindings::{
     BindBotCustomSelectionInput, assert_bound_bot_custom_selection_opaque_ids, assert_bound_bot_provider_model_current,
     bind_bot_custom_selection, create_bot_capability_opaque_id_mint, mint_legacy_bot_capability_opaque_id,
@@ -30,9 +29,10 @@ use aiden_bots::capability::store_core::{
 };
 use aiden_bots::capability_lease::BotCapabilityLeaseRegistry;
 use aiden_bots::runtime_inventory_lease::{BotRuntimeInventoryLeaseRegistry, BotRuntimeInventoryMutation};
+use serde_json::{Value, json};
 use tempfile::TempDir;
 
-use crate::capability_support::digest;
+mod revision;
 
 const FILE: &str = "bot-capabilities.json";
 const KEY: [u8; 32] = [9u8; 32];

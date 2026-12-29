@@ -1070,7 +1070,15 @@ pub(super) fn bot_tool_catalog(
     bot_id: &str,
     authority: &BotRuntimeEffectiveAuthority,
 ) -> Result<BotToolCatalog, String> {
-    let snapshot = ctx.catalog.runtime_snapshot(Some(bot_id), None, &[]).map_err(|error| error.to_string())?;
+    // With what the Bot holds, as its admission reads it (bot-runtime-authority-main.ts:80): any other view
+    // has its own revision, and that would end the turn as "access changed".
+    let binding = ctx.capability_store.get_bot_binding(bot_id).map_err(|error| error.to_string())?;
+    let retained: Vec<_> = std::iter::once(&authority.provider)
+        .chain(&authority.vision_provider)
+        .map(|model| (model.source_provider_id.clone(), model.source_model_id.clone()))
+        .collect();
+    let binding = binding.as_ref().map(std::slice::from_ref);
+    let snapshot = ctx.catalog.runtime_snapshot(Some(bot_id), binding, &retained)?;
     let mut connections = snapshot.resources.connections;
     for synthesized in synthesized_connection_resources(authority) {
         if !connections.iter().any(|connection| {
@@ -1339,6 +1347,7 @@ pub struct DesktopBotServices {
     clock: Arc<dyn Clock>,
     mcp_manager: Mutex<Arc<McpManager>>,
     mcp_metadata: Arc<Mutex<HashMap<String, Vec<McpAgentTool>>>>,
+    pub(super) connectors: super::connectors::BotRunConnectors,
     banner_hub: Arc<BannerHub>,
     window_focused: Arc<AtomicBool>,
     attention_hub: Arc<AttentionHub>,
@@ -2520,6 +2529,7 @@ impl DesktopBotServices {
             clock: Arc::clone(&ctx.clock),
             mcp_manager,
             mcp_metadata,
+            connectors: super::connectors::BotRunConnectors::default(),
             banner_hub,
             window_focused,
             attention_hub,
@@ -2665,6 +2675,7 @@ impl DesktopBotServices {
     /// The Bot's run is over: the watchdog stops watching it. Returns whether there was one.
     pub fn run_ended(&self, bot_id: &str) -> bool {
         let ended = locked(&self.active_runs).remove(bot_id);
+        self.connectors.run_ended(bot_id);
         self.run_watchdog.note_run_ended();
         ended.is_some()
     }
@@ -3821,11 +3832,13 @@ impl BotToolAssemblySources for DesktopBotToolSources {
 
         // 0. Real MCP/Composio connector tools: discovered from the configured servers the Bot's
         // authority grants and classified through the Bot rules facts.
-        if !authority.connections.is_empty() {
-            let manager = self.services.mcp_manager();
-            let scope: Vec<String> =
-                authority.connections.iter().map(|connection| connection.source_id.clone()).collect();
-            let built = manager.turn_tools_admitting(Some(&scope), None, false, false, None);
+        let manager = self.services.mcp_manager();
+        let scope: Vec<String> = authority.connections.iter().map(|connection| connection.source_id.clone()).collect();
+        let built = self.services.connectors.tools(&manager, bot_id, &scope).await?;
+        if authority.access_mode == "full" {
+            self.services.connectors.tell_left_out(&manager, &self.ctx, bot_id, &scope).await;
+        }
+        if !scope.is_empty() {
             locked(&self.services.mcp_metadata).insert(bot_id.to_owned(), built.metadata.clone());
             let live: BTreeMap<String, aiden_bots::mcp_inventory::BotMcpRemoteTool> = built
                 .metadata

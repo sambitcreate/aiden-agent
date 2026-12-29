@@ -1882,7 +1882,7 @@
     "rust": [
       "rust/crates/aiden-mcp/tests/parity/mcp_tool_discovery_core.rs"
     ],
-    "reason": "Implementation: aiden_mcp::discovery (deadlines, parallel settle, strict merge, deferred admission, recent-failure cache, built-tool memo, prewarmer, connection activity, bounded connect). Wired into live desktop and server turns via aiden_chat_orchestration::mcp::McpManager (ToolCatalog::mcp_tools, mcp:status, Settings → Connectors).",
+    "reason": "Implementation: aiden_mcp::discovery (deadlines, parallel settle, strict merge, deferred admission, recent-failure cache, built-tool memo, prewarmer, connection activity, bounded connect). Wired into live desktop and server turns via aiden_chat_orchestration::mcp::McpManager (ToolCatalog::mcp_tools, mcp:status, Settings → Connectors). The strict merge (McpManager::strict_tools) binds Bot turns, desktop routines with chosen connectors and the schedules of serve; through the app: tests/e2e/bot_live_chat/connectors.rs and tests/e2e/automation_runtime_contract.rs.",
     "portedAgainst": {
       "commit": "fef272760",
       "sha256": "16e5b3d65ce3d5ee2826758f1471dcdf405d80fc7676f9b6641c4706a0927db2"

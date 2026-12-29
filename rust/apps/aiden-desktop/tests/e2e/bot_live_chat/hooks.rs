@@ -301,6 +301,7 @@ fn a_routines_a_wake_ups_and_a_peers_turn_run_the_hooks() {
 fn a_bot_follows_the_persons_approval_mode_and_rules() {
     let mut app = launch(Options::default().empty());
     crate::mcp_turn::add_fixture_server(&app, &[]);
+    crate::mcp_turn::connect_as_a_save_does(&mut app, "mcp-fixture");
     create_bot(&app, BOT);
     open(&mut app, BOT);
     let echo = |text: &str| call("fixture__echo", json!({ "text": text }));

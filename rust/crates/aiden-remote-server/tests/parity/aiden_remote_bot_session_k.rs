@@ -8,6 +8,7 @@ use aiden_bot_runtime::bot_approval_tallies::BotApprovalAnswer;
 use aiden_bot_runtime::bot_approvals::{BotApprovalRequest, BotApprovalsOptions, create_bot_approvals};
 use aiden_bot_runtime::bot_input_entry::{BOT_PERSON_INPUT_KIND, BOT_ROUTINE_INPUT_KIND};
 use aiden_bot_runtime::error::BotSignal;
+use aiden_bot_runtime::live_projection::{BotLeftOutConnector, connectors_left_out_notice};
 use aiden_json::Value;
 use aiden_remote_host::error::HostResult;
 use aiden_remote_host::util::BoxFut;
@@ -1102,4 +1103,27 @@ async fn the_person_takes_back_a_queued_message_before_its_turn_it_never_runs_an
     assert_eq!(calls.lock().unwrap().len(), 3, "the replayed key did not call the runtime again");
     assert!(calls.lock().unwrap().iter().all(|c| c.ends_with(":true")), "withdraw is person-only");
     service.close().await;
+}
+
+/// rust-only: a phone that knows no such notice shows what the Bot went without as a message of the Bot.
+/// It is not taken for the answer that was cut off, and a routine that had nothing to say stays hidden.
+#[test]
+fn a_phone_is_told_what_the_bot_went_without_in_a_message_it_can_show() {
+    let left_out = |id| {
+        let away = |name: &str| BotLeftOutConnector { name: name.into(), reason: "It did not answer in time.".into() };
+        notice(id, connectors_left_out_notice(&[away("Mail"), away("Notes")]))
+    };
+    let shown = project_bot_session_entries(
+        &[user(1, "Any mail?"), left_out(2), notice(3, sjson!({ "notice": "interrupted" }))],
+        &HashMap::new(),
+    );
+    let [_, told] = &shown[..] else { panic!("{shown:?}") };
+    let text = "Mail was left out of this reply: It did not answer in time.\n\n\
+                Notes was left out of this reply: It did not answer in time.";
+    let id = told.get("id").cloned().expect("an id");
+    assert_eq!(told, &aiden_json::json!({ "type": "message", "id": id, "role": "assistant", "text": text }));
+
+    let routine = sjson!({ "id": 2, "kind": BOT_ROUTINE_INPUT_KIND, "model": [{ "role": "user", "content": [{ "type": "text", "text": "Check my inbox." }], "timestamp": 2 }] });
+    let silent = project_bot_session_entries(&[routine, left_out(3), assistant(4, "[SILENT]")], &HashMap::new());
+    assert!(silent.is_empty(), "{silent:?}");
 }

@@ -1801,7 +1801,7 @@ pub fn with_bot_capability_tombstones(
         return Err(CapabilityError::Message("Bot capability tombstones exceed the public catalog limits.".to_owned()));
     }
     resources.providers.sort_by(|a, b| a.option.id.cmp(&b.option.id));
-    resources.file_scopes.sort_by(|a, b| a.option.id.cmp(&b.option.id));
+    resources.file_scopes.sort_by(super::catalog_core::file_scope_order);
     resources.connections.sort_by(|a, b| a.option.id.cmp(&b.option.id));
     resources.skills.sort_by(|a, b| a.option.id.cmp(&b.option.id));
     resources.other_capabilities.sort_by(|a, b| a.option.id.cmp(&b.option.id));

@@ -9,6 +9,7 @@ mod full_turn_parity {
     mod provider_errors;
     mod release;
     mod sources;
+    mod stopped_sends;
     use std::collections::{HashMap, HashSet, VecDeque};
     use std::future::Future;
     use std::path::{Path, PathBuf};
@@ -399,8 +400,9 @@ mod full_turn_parity {
                                     }
                                 })
                                 .collect())
-                        }) as BoxFuture<Result<Vec<DurableTool>, String>>
-                    }) as Arc<dyn Fn() -> BoxFuture<Result<Vec<DurableTool>, String>> + Send + Sync>
+                        }) as BoxFuture<Result<Vec<DurableTool>, BotExecutionError>>
+                    })
+                        as Arc<dyn Fn() -> BoxFuture<Result<Vec<DurableTool>, BotExecutionError>> + Send + Sync>
                 });
             let blocked_cb = options.on_blocked.clone().map(|callback| {
                 Arc::new(

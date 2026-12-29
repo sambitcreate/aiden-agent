@@ -1,5 +1,6 @@
 //! Whose words an input is saved as.
 
+use aiden_bot_runtime::error::BotSignal;
 use std::sync::Arc;
 
 use aiden_bot_runtime::bot_execution::BotExecutionResumeStatus;
@@ -110,6 +111,7 @@ impl BotSessionExecution for Admits {
         _bot_id: &str,
         _input: &BotSendInput,
         _conversation: &DurableConversation,
+        _stop: BotSignal,
     ) -> BoxFuture<Result<BotExecutionAdmission, BotSessionFailure>> {
         Box::pin(async { Ok(BotExecutionAdmission { claim_id: "claim-1".to_owned(), model: faux_ref() }) })
     }

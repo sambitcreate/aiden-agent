@@ -316,7 +316,12 @@ fn routine_no_update_collapses_executor_turn_to_silent_and_clears_on_failure() {
         fn submission_for_request(&self, _bot_id: &str, _request_id: &str) -> Result<Option<String>, String> {
             Ok(None)
         }
-        fn send(&self, bot_id: &str, req: BotRoutineSendRequest) -> Result<BotRoutineSendResult, BotRoutineSendError> {
+        fn send(
+            &self,
+            bot_id: &str,
+            req: BotRoutineSendRequest,
+            _: &BotAbortSignal,
+        ) -> Result<BotRoutineSendResult, BotRoutineSendError> {
             self.sent_texts.lock().unwrap().push(req.text);
             self.tracker.mark(bot_id, &req.request_id);
             Ok(BotRoutineSendResult { submission_id: "sub-1".to_owned(), deduped: false })
