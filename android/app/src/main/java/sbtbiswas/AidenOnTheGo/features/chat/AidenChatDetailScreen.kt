@@ -5,7 +5,9 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
+import android.os.SystemClock
 import android.provider.OpenableColumns
+import androidx.annotation.StringRes
 import androidx.core.net.toUri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
@@ -30,9 +32,13 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.CallSplit
+import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material.icons.outlined.GraphicEq
 import androidx.compose.material3.*
@@ -49,7 +55,9 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
@@ -114,7 +122,9 @@ import sbtbiswas.AidenOnTheGo.ui.theme.exponentialVerticalScrim
 import sbtbiswas.AidenOnTheGo.ui.theme.tactilePress
 import java.io.File
 import kotlin.math.abs
+import kotlin.math.hypot
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import sbtbiswas.AidenOnTheGo.R
 import sbtbiswas.AidenOnTheGo.features.simulators.AidenSimulatorDeviceButton
@@ -148,7 +158,8 @@ fun AidenChatDetailScreen(
     catchUpRemaining: Int? = null,
     onCatchUpNext: (() -> Unit)? = null,
     onCatchUpExit: (() -> Unit)? = null,
-    onStartLiveVoice: (() -> Unit)? = null
+    onStartLiveVoice: (() -> Unit)? = null,
+    onOpenWorkspaceFiles: (() -> Unit)? = null
 ) {
     val palette = AidenTheme.palette
     val resources = LocalResources.current
@@ -946,7 +957,23 @@ fun AidenChatDetailScreen(
                             holdsAttachments = holdsAttachments,
                             onNext = onCatchUpNext
                         )
-                        if ((canWriteChat && chat != null) || liveVoiceInCatchUpMenu) {
+                        val latestForkableMessageId = remember(chat?.messages) {
+                            val msgs = chat?.messages.orEmpty()
+                            msgs.lastOrNull { AidenChatForkEligibility.canForkFrom(msgs, it.id) }?.id
+                        }
+                        val canForkFromSessionMenu = viewModel.canFork && !isForking && latestForkableMessageId != null
+                        val readAloudCandidateId = remember(chat?.messages, isStreaming, serverInfo) {
+                            if (isStreaming || serverInfo?.features?.contains("tts-v1") != true) null
+                            else chat?.messages?.lastOrNull()?.takeIf { it.isReadAloudEligible }?.id
+                        }
+                        val activeReadAloudId = readAloud.activeMessageId
+                        val canToggleReadAloudFromMenu = activeReadAloudId != null || readAloudCandidateId != null
+                        val hasSessionMenuItems = (canWriteChat && chat != null) ||
+                            canForkFromSessionMenu ||
+                            canToggleReadAloudFromMenu ||
+                            onOpenWorkspaceFiles != null ||
+                            liveVoiceInCatchUpMenu
+                        if (hasSessionMenuItems) {
                             Box {
                                 IconButton(onClick = { showChatMenu = true }) {
                                     Icon(
@@ -964,11 +991,66 @@ fun AidenChatDetailScreen(
                                     if (canWriteChat && chat != null) {
                                         DropdownMenuItem(
                                             text = { Text(stringResource(R.string.action_rename)) },
+                                            leadingIcon = {
+                                                Icon(Icons.Default.Edit, contentDescription = null)
+                                            },
                                             onClick = {
                                                 showChatMenu = false
                                                 showRenameDialog = true
                                             },
                                             enabled = canRenameChat
+                                        )
+                                    }
+                                    if (canForkFromSessionMenu) {
+                                        DropdownMenuItem(
+                                            text = { Text(stringResource(R.string.chat_menu_fork)) },
+                                            leadingIcon = {
+                                                Icon(Icons.AutoMirrored.Filled.CallSplit, contentDescription = null)
+                                            },
+                                            onClick = {
+                                                showChatMenu = false
+                                                viewModel.fork(latestForkableMessageId, AidenChatForkPosition.AFTER)
+                                            }
+                                        )
+                                    }
+                                    if (canToggleReadAloudFromMenu) {
+                                        val isReading = activeReadAloudId != null
+                                        DropdownMenuItem(
+                                            text = {
+                                                Text(
+                                                    stringResource(
+                                                        if (isReading) R.string.chat_menu_stop_reading
+                                                        else R.string.chat_menu_read_aloud
+                                                    )
+                                                )
+                                            },
+                                            leadingIcon = {
+                                                Icon(
+                                                    if (isReading) Icons.Default.Stop else Icons.AutoMirrored.Filled.VolumeUp,
+                                                    contentDescription = null
+                                                )
+                                            },
+                                            onClick = {
+                                                showChatMenu = false
+                                                if (isReading) {
+                                                    readAloud.stop()
+                                                } else if (readAloudCandidateId != null) {
+                                                    voiceInput.cancelDiscardingRecording()
+                                                    readAloud.toggle(readAloudCandidateId)
+                                                }
+                                            }
+                                        )
+                                    }
+                                    if (onOpenWorkspaceFiles != null) {
+                                        DropdownMenuItem(
+                                            text = { Text(stringResource(R.string.workspace_action_files)) },
+                                            leadingIcon = {
+                                                Icon(Icons.Default.Folder, contentDescription = null)
+                                            },
+                                            onClick = {
+                                                showChatMenu = false
+                                                onOpenWorkspaceFiles()
+                                            }
                                         )
                                     }
                                     if (liveVoiceInCatchUpMenu) {
@@ -1398,6 +1480,13 @@ fun AidenChatDetailScreen(
                 }
             }
         }
+        val onOpenProducedFile: ((AidenProducedFile) -> Unit)? = remember(isBotChat, chat?.workspaceId) {
+            if (isBotChat || chat?.workspaceId == null) null
+            else ({ file: AidenProducedFile ->
+                aidenProducedFileWorkspaceReference(file)?.let { workspaceFileReference = it }
+            })
+        }
+        val footerReveal = remember(chatId) { AidenMessageFooterReveal(clock = SystemClock::uptimeMillis) }
         val workspaceHtmlLoader: suspend (String) -> AidenWorkspaceFileDocument? = remember(coordinator, chat?.workspaceId) {
             val workspaceId = chat?.workspaceId
             { reference ->
@@ -1477,6 +1566,7 @@ fun AidenChatDetailScreen(
                     state = listState,
                     modifier = Modifier
                         .fillMaxSize()
+                        .aidenMessageTapToReveal(chatId) { footerReveal.tapTranscript() }
                         .aidenTranscriptFollow(follow)
                         .padding(horizontal = 16.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -1511,6 +1601,7 @@ fun AidenChatDetailScreen(
                                 palette = palette,
                                 onCopyMessage = onCopyMessage,
                                 onOpenMessageUrl = onOpenMessageUrl,
+                                onOpenProducedFile = onOpenProducedFile,
                                 liveStart = AidenTurnElapsed.liveStart(activityTimeline, rawMessages),
                                 isWaitingForNetwork = isWaitingForNetwork,
                                 pendingApprovalToolName = livePendingApproval?.toolName,
@@ -1544,12 +1635,20 @@ fun AidenChatDetailScreen(
                             actions.takeUnless { it.isEmpty }
                         }
 
+                        val onTapMessage = remember(footerReveal, message.id) {
+                            { footerReveal.tapMessage(message.id) }
+                        }
+                        val onTouchFooter = remember(footerReveal) {
+                            { footerReveal.touchFooter() }
+                        }
                         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         if (message.role == AidenChatRole.USER) {
                             UserMessageRow(
                                 message = message,
                                 position = pos,
-                                showFooter = isLastInCluster,
+                                footerRevealed = footerReveal.shows(message.id),
+                                onTapMessage = onTapMessage,
+                                onTouchFooter = onTouchFooter,
                                 palette = palette,
                                 loadAttachmentImage = loadAttachmentImage,
                                 onCopy = onCopyMessage,
@@ -1564,14 +1663,16 @@ fun AidenChatDetailScreen(
                                 serverInfo?.features?.contains("tts-v1") == true &&
                                 chat?.messages?.lastOrNull()?.id == message.id &&
                                 message.isReadAloudEligible
+                            val readAloudActive = readAloud.activeMessageId == message.id
                             // Remembered per message so settled rows stay skippable.
                             val onReadAloudMessage = remember(readAloud, voiceInput, message.id) {
                                 { voiceInput.cancelDiscardingRecording(); readAloud.toggle(message.id) }
                             }
                             AssistantMessageRow(
                                 message = message,
-                                position = pos,
-                                isLastInCluster = isLastInCluster,
+                                footerRevealed = footerReveal.shows(message.id, readingAloud = readAloudActive),
+                                onTapMessage = onTapMessage,
+                                onTouchFooter = onTouchFooter,
                                 isBotChat = isBotChat,
                                 palette = palette,
                                 loadAttachmentImage = loadAttachmentImage,
@@ -1580,7 +1681,7 @@ fun AidenChatDetailScreen(
                                 onSelectText = onSelectMessageText,
                                 onAskAbout = onAskAboutMessage,
                                 onReadAloud = if (readAloudEligible) onReadAloudMessage else null,
-                                readAloudActive = readAloud.activeMessageId == message.id,
+                                readAloudActive = readAloudActive,
                                 appControlsAvailable = viewModel.canReadAppControls,
                                 appControlsCanRespond = viewModel.canRespondAppControls,
                                 appControlsCache = viewModel.appControlsCache,
@@ -1590,6 +1691,7 @@ fun AidenChatDetailScreen(
                                 loadAppProposal = viewModel::loadAppProposal,
                                 respondAppProposal = viewModel::respondAppProposal,
                                 onOpenUrl = onOpenMessageUrl,
+                                onOpenProducedFile = onOpenProducedFile,
                                 forkActions = forkActions,
                                 isPinnedToStreamingEdge = isPinnedToStreamingEdge,
                                 imageArrivalRevealGenerationId = message.timeline?.generationId
@@ -1840,7 +1942,9 @@ private fun calculateClusterPosition(
 private fun UserMessageRow(
     message: AidenChatMessage,
     position: MessageClusterPosition,
-    showFooter: Boolean,
+    footerRevealed: Boolean,
+    onTapMessage: () -> Unit,
+    onTouchFooter: () -> Unit,
     palette: sbtbiswas.AidenOnTheGo.config.AidenPalette,
     loadAttachmentImage: suspend (AidenMessageAttachment) -> ByteArray?,
     onCopy: (String) -> Unit,
@@ -1850,6 +1954,7 @@ private fun UserMessageRow(
     onAskAbout: ((String) -> Unit)?,
     forkActions: AidenMessageForkActions? = null
 ) {
+    val reduceMotion = aidenReduceMotion()
     val shape = when (position) {
         MessageClusterPosition.SINGLE -> RoundedCornerShape(20.dp, 20.dp, 4.dp, 20.dp)
         MessageClusterPosition.FIRST -> RoundedCornerShape(20.dp, 20.dp, 6.dp, 20.dp)
@@ -1868,7 +1973,12 @@ private fun UserMessageRow(
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
         if (message.text.isNotEmpty() || fallbackAttachments.isNotEmpty()) {
-            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .aidenMessageTapToReveal(message.id, onTapMessage),
+                horizontalArrangement = Arrangement.End
+            ) {
                 AidenMessageActionContainer(
                     onCopy = { onCopy(message.text) },
                     onShare = { onShare(message.text) },
@@ -1925,12 +2035,18 @@ private fun UserMessageRow(
         if (message.isByVoice) {
             AidenVoiceInputLabel(palette = palette)
         }
-        if (showFooter) {
-            AidenMessageFooter(
-                message = message,
-                palette = palette,
-                onCopy = if (message.text.isNotEmpty()) ({ onCopy(message.text) }) else null
-            )
+        AnimatedVisibility(
+            visible = footerRevealed,
+            enter = aidenMessageFooterEnter(reduceMotion),
+            exit = aidenMessageFooterExit(reduceMotion)
+        ) {
+            Box(modifier = Modifier.aidenMessageTapToReveal(message.id, onTouchFooter)) {
+                AidenMessageFooter(
+                    message = message,
+                    palette = palette,
+                    onCopy = if (message.text.isNotEmpty()) ({ onCopy(message.text) }) else null
+                )
+            }
         }
     }
 }
@@ -1938,8 +2054,9 @@ private fun UserMessageRow(
 @Composable
 private fun AssistantMessageRow(
     message: AidenChatMessage,
-    position: MessageClusterPosition,
-    isLastInCluster: Boolean,
+    footerRevealed: Boolean,
+    onTapMessage: () -> Unit,
+    onTouchFooter: () -> Unit,
     isBotChat: Boolean,
     palette: sbtbiswas.AidenOnTheGo.config.AidenPalette,
     loadAttachmentImage: suspend (AidenMessageAttachment) -> ByteArray?,
@@ -1958,6 +2075,7 @@ private fun AssistantMessageRow(
     loadAppProposal: (suspend (AidenAppProposalRef) -> AidenAppProposalView)? = null,
     respondAppProposal: (suspend (AidenAppProposalRef, AidenAppProposalDecision) -> AidenAppProposalView)? = null,
     onOpenUrl: (String) -> Unit,
+    onOpenProducedFile: ((AidenProducedFile) -> Unit)? = null,
     forkActions: AidenMessageForkActions? = null,
     isPinnedToStreamingEdge: () -> Boolean = { false },
     /** Set while this message's generated image should play the one-shot arrival reveal. */
@@ -1973,6 +2091,7 @@ private fun AssistantMessageRow(
     /** Null without `git:write`: the card then offers Review alone. */
     onCommitChanges: (() -> Unit)? = null
 ) {
+    val reduceMotion = aidenReduceMotion()
     val projection = if (isBotChat) {
         AidenBotReplyProjection.resolve(message.text, message.timeline, isActive = false)
     } else null
@@ -2027,7 +2146,8 @@ private fun AssistantMessageRow(
                 onShare = { onShare(displayText) },
                 onSelectText = { onSelectText(displayText) },
                 onAskAbout = onAskAbout?.let { ask -> { ask(displayText) } },
-                forkActions = forkActions
+                forkActions = forkActions,
+                modifier = Modifier.aidenMessageTapToReveal(message.id, onTapMessage)
             ) {
                 AidenChronologicalTranscript(
                     rows = chronologicalRows,
@@ -2036,6 +2156,7 @@ private fun AssistantMessageRow(
                     stoppedStepIds = message.timeline?.userStoppedStepIds.orEmpty(),
                     onCopy = onCopy,
                     onOpenUrl = onOpenUrl,
+                    onOpenProducedFile = onOpenProducedFile,
                     renderVisual = renderVisual,
                     renderImages = renderImages,
                     fold = runFold
@@ -2059,7 +2180,8 @@ private fun AssistantMessageRow(
                     timeline = activity,
                     palette = palette,
                     isPinnedToStreamingEdge = isPinnedToStreamingEdge,
-                    loadHtml = loadWorkspaceHtml
+                    loadHtml = loadWorkspaceHtml,
+                    onOpenProducedFile = onOpenProducedFile
                 )
                 Spacer(modifier = Modifier.height(4.dp))
             }
@@ -2123,7 +2245,8 @@ private fun AssistantMessageRow(
                 onShare = { onShare(displayText) },
                 onSelectText = { onSelectText(displayText) },
                 onAskAbout = onAskAbout?.let { ask -> { ask(displayText) } },
-                forkActions = forkActions
+                forkActions = forkActions,
+                modifier = Modifier.aidenMessageTapToReveal(message.id, onTapMessage)
             ) {
                 Surface(
                     color = Color.Transparent,
@@ -2223,6 +2346,14 @@ private fun AssistantMessageRow(
                 }
             }
         }
+        if (message.role == AidenChatRole.ASSISTANT && message.outcome != null) {
+            Spacer(modifier = Modifier.height(8.dp))
+            AidenMessageOutcomeView(
+                outcome = message.outcome,
+                palette = palette,
+                modifier = Modifier.aidenMessageTapToReveal(message.id, onTapMessage)
+            )
+        }
         if (runChanges != null) {
             Spacer(modifier = Modifier.height(10.dp))
             AidenRunChangesCard(
@@ -2232,16 +2363,22 @@ private fun AssistantMessageRow(
                 onCommit = onCommitChanges
             )
         }
-        if (isLastInCluster || onReadAloud != null) {
-            AidenMessageFooter(
-                message = message,
-                palette = palette,
-                onCopy = if (displayText.isNotEmpty()) ({ onCopy(displayText) }) else null,
-                onReadAloud = onReadAloud,
-                readAloudActive = readAloudActive,
-                // The fold's line already says how long the run worked.
-                showsWorkedFor = runFold == null
-            )
+        AnimatedVisibility(
+            visible = footerRevealed,
+            enter = aidenMessageFooterEnter(reduceMotion),
+            exit = aidenMessageFooterExit(reduceMotion)
+        ) {
+            Box(modifier = Modifier.aidenMessageTapToReveal(message.id, onTouchFooter)) {
+                AidenMessageFooter(
+                    message = message,
+                    palette = palette,
+                    onCopy = if (displayText.isNotEmpty()) ({ onCopy(displayText) }) else null,
+                    onReadAloud = onReadAloud,
+                    readAloudActive = readAloudActive,
+                    // The fold's line already says how long the run worked.
+                    showsWorkedFor = runFold == null
+                )
+            }
         }
 
     }
@@ -2435,6 +2572,7 @@ internal fun ActiveStreamingCard(
     palette: sbtbiswas.AidenOnTheGo.config.AidenPalette,
     onCopyMessage: (String) -> Unit = {},
     onOpenMessageUrl: (String) -> Unit = {},
+    onOpenProducedFile: ((AidenProducedFile) -> Unit)? = null,
     liveStart: java.time.Instant? = null,
     isWaitingForNetwork: Boolean = false,
     pendingApprovalToolName: String? = null,
@@ -2485,6 +2623,7 @@ internal fun ActiveStreamingCard(
                     live = true,
                     onCopy = onCopyMessage,
                     onOpenUrl = onOpenMessageUrl,
+                    onOpenProducedFile = onOpenProducedFile,
                     renderImageSlot = { call ->
                         AidenImageGenerationPlaceholderList(imagePlaceholders.filter { it.id == call }, palette)
                     },
@@ -2538,7 +2677,9 @@ internal fun ActiveStreamingCard(
                     steps = fallbackToolSteps,
                     active = true,
                     palette = palette,
-                    stoppedStepIds = activityTimeline?.userStoppedStepIds.orEmpty()
+                    stoppedStepIds = activityTimeline?.userStoppedStepIds.orEmpty(),
+                    groupKey = activityTimeline?.generationId ?: "live_fallback",
+                    onOpenProducedFile = onOpenProducedFile
                 )
                 Spacer(modifier = Modifier.height(8.dp))
             } else if (showsLiveToolRows) {
@@ -2691,6 +2832,7 @@ private fun AidenChronologicalTranscript(
     live: Boolean = active,
     onCopy: (String) -> Unit,
     onOpenUrl: (String) -> Unit,
+    onOpenProducedFile: ((AidenProducedFile) -> Unit)? = null,
     renderVisual: @Composable (AidenChatVisual) -> Unit = {},
     // A settled message's images beneath their step; the live reply has none.
     renderImages: @Composable (List<AidenMessageAttachment>) -> Unit = {},
@@ -2737,7 +2879,9 @@ private fun AidenChronologicalTranscript(
                             steps = row.steps,
                             active = active,
                             palette = palette,
-                            stoppedStepIds = stoppedStepIds
+                            stoppedStepIds = stoppedStepIds,
+                            groupKey = row.id,
+                            onOpenProducedFile = onOpenProducedFile
                         )
                     }
                     AidenChronologicalRow.Kind.QUESTIONNAIRE -> {
@@ -2762,7 +2906,7 @@ private fun AidenChronologicalTranscript(
     }
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         if (fold == null) {
-            rows.forEach { renderRow(it) }
+            aidenGroupChronologicalRows(rows).forEach { renderRow(it) }
         } else {
             // Collapsed by default; the reader's choice survives the list recycling the row.
             var expanded by rememberSaveable(fold.id) { mutableStateOf(false) }
@@ -2777,33 +2921,509 @@ private fun AidenChronologicalTranscript(
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                     modifier = Modifier.padding(start = 8.dp)
                 ) {
-                    fold.folded.forEach { renderRow(it) }
+                    aidenGroupChronologicalRows(fold.folded).forEach { renderRow(it) }
                 }
             }
-            fold.rest.forEach { renderRow(it) }
+            aidenGroupChronologicalRows(fold.rest).forEach { renderRow(it) }
         }
     }
 }
 
-/** A run of tool calls, one activity line per step; running steps shimmer while [active]. */
+/** Pure formatter for failed/cancelled assistant message outcomes, matching iOS. */
+internal data class AidenMessageOutcomePresentation(
+    val title: String,
+    val detail: String?,
+    @param:StringRes val titleRes: Int,
+    @param:StringRes val detailRes: Int?,
+    val isFailure: Boolean
+) {
+    companion object {
+        fun from(outcome: AidenMessageOutcome): AidenMessageOutcomePresentation {
+            if (outcome.status != AidenMessageOutcomeStatus.FAILED) {
+                return AidenMessageOutcomePresentation(
+                    title = "Response cancelled",
+                    detail = null,
+                    titleRes = R.string.chat_outcome_cancelled_title,
+                    detailRes = null,
+                    isFailure = false
+                )
+            }
+            val (detail, detailRes) = when (outcome.category) {
+                "network" -> "Aiden could not reach the model provider." to R.string.chat_outcome_detail_network
+                "timeout" -> "The model provider took too long to respond." to R.string.chat_outcome_detail_timeout
+                "service_unavailable" -> "The model provider is temporarily unavailable." to R.string.chat_outcome_detail_service_unavailable
+                "rate_limit" -> "The model provider is receiving too many requests. Try again shortly." to R.string.chat_outcome_detail_rate_limit
+                "authentication" -> "The model provider rejected its credentials. Check Provider Settings in Aiden Agent on your computer." to R.string.chat_outcome_detail_authentication
+                "quota" -> "The model provider account has no available quota." to R.string.chat_outcome_detail_quota
+                "invalid_request" -> "The model provider could not accept this request. For a Bot, change its model in Edit Bot; for a Workspace chat, use the composer." to R.string.chat_outcome_detail_invalid_request
+                "context_window" -> "This conversation is too large for the selected model." to R.string.chat_outcome_detail_context_window
+                "output_limit" -> "The model reached its response limit before it could finish." to R.string.chat_outcome_detail_output_limit
+                "interrupted" -> "The response was interrupted before it could finish." to R.string.chat_outcome_detail_interrupted
+                "context_management" -> "Aiden could not prepare this conversation for the selected model." to R.string.chat_outcome_detail_context_management
+                else -> "The model provider could not complete this response." to R.string.chat_outcome_detail_fallback
+            }
+            return AidenMessageOutcomePresentation(
+                title = "Generation failed",
+                detail = detail,
+                titleRes = R.string.chat_outcome_failed_title,
+                detailRes = detailRes,
+                isFailure = true
+            )
+        }
+    }
+}
+
+/** Tinted outcome card rendered beneath failed or cancelled assistant replies. */
+@Composable
+internal fun AidenMessageOutcomeView(
+    outcome: AidenMessageOutcome,
+    palette: sbtbiswas.AidenOnTheGo.config.AidenPalette,
+    modifier: Modifier = Modifier
+) {
+    val presentation = remember(outcome) { AidenMessageOutcomePresentation.from(outcome) }
+    val background = if (presentation.isFailure) palette.danger.copy(alpha = 0.08f) else palette.raised
+    val iconTint = if (presentation.isFailure) palette.danger else palette.secondary
+    Surface(
+        color = background,
+        shape = RoundedCornerShape(12.dp),
+        modifier = modifier
+            .fillMaxWidth()
+            .semantics(mergeDescendants = true) {}
+    ) {
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(9.dp),
+            verticalAlignment = Alignment.Top,
+            modifier = Modifier.padding(10.dp)
+        ) {
+            Icon(
+                imageVector = if (presentation.isFailure) Icons.Default.Warning else Icons.Default.StopCircle,
+                contentDescription = null,
+                tint = iconTint,
+                modifier = Modifier.size(16.dp).padding(top = 1.dp)
+            )
+            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(
+                    text = stringResource(presentation.titleRes),
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    color = palette.foreground
+                )
+                presentation.detailRes?.let { detailRes ->
+                    Text(
+                        text = stringResource(detailRes),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = palette.secondary
+                    )
+                }
+            }
+        }
+    }
+}
+
+/**
+ * Tap-to-reveal coordinator for message footers: at most one message reveals its
+ * footer at a time, tapping it again or tapping empty transcript hides it, and a
+ * message actively being read aloud stays pinned open.
+ */
+internal class AidenMessageFooterReveal(
+    private val clock: () -> Long = { 0L }
+) {
+    var shownMessageId by mutableStateOf<String?>(null)
+        private set
+
+    private var touchClaimedAtMs: Long? = null
+
+    fun shows(messageId: String, readingAloud: Boolean = false): Boolean =
+        readingAloud || shownMessageId == messageId
+
+    fun tapMessage(messageId: String, nowMs: Long = clock()) {
+        touchClaimedAtMs = nowMs
+        shownMessageId = if (shownMessageId == messageId) null else messageId
+    }
+
+    fun touchFooter(nowMs: Long = clock()) {
+        touchClaimedAtMs = nowMs
+    }
+
+    fun tapTranscript(nowMs: Long = clock()) {
+        val claimed = touchClaimedAtMs
+        touchClaimedAtMs = null
+        if (claimed != null && abs(nowMs - claimed) <= SAME_TAP_MS) return
+        shownMessageId = null
+    }
+
+    companion object {
+        const val SAME_TAP_MS = 350L
+    }
+}
+
+private fun aidenMessageFooterEnter(reduceMotion: Boolean): EnterTransition =
+    if (reduceMotion) EnterTransition.None
+    else expandVertically(AidenMotion.spatial(false), expandFrom = Alignment.Top) +
+        fadeIn(AidenMotion.nonSpatial(false))
+
+private fun aidenMessageFooterExit(reduceMotion: Boolean): ExitTransition =
+    if (reduceMotion) ExitTransition.None
+    else shrinkVertically(AidenMotion.spatial(false), shrinkTowards = Alignment.Top) +
+        fadeOut(AidenMotion.nonSpatial(false))
+
+private fun Modifier.aidenMessageTapToReveal(key: Any, onTap: () -> Unit): Modifier =
+    pointerInput(key, onTap) {
+        val slop = viewConfiguration.touchSlop
+        val longPressMs = viewConfiguration.longPressTimeoutMillis
+        awaitPointerEventScope {
+            while (true) {
+                val first = awaitPointerEvent(PointerEventPass.Initial)
+                val down = first.changes.firstOrNull { it.pressed && !it.previousPressed } ?: continue
+                if (first.changes.count { it.pressed } != 1) continue
+                val downId = down.id
+                val startPos = down.position
+                val startTime = down.uptimeMillis
+                var cancelled = false
+                while (true) {
+                    val event = awaitPointerEvent(PointerEventPass.Initial)
+                    if (event.changes.count { it.pressed } > 1) {
+                        cancelled = true
+                    }
+                    val change = event.changes.firstOrNull { it.id == downId } ?: break
+                    val distance = hypot(
+                        (change.position.x - startPos.x).toDouble(),
+                        (change.position.y - startPos.y).toDouble()
+                    )
+                    if (distance > slop) {
+                        cancelled = true
+                    }
+                    if (!change.pressed) {
+                        if (!cancelled && (change.uptimeMillis - startTime) < longPressMs) {
+                            onTap()
+                        }
+                        break
+                    }
+                }
+            }
+        }
+    }
+
+/** Builds a safe `./relative` workspace link for any produced file, or null when ineligible. */
+internal fun aidenProducedFileWorkspaceReference(file: AidenProducedFile): String? {
+    val hex = "0123456789ABCDEF"
+    val encoded = buildString {
+        for (byte in file.relativePath.toByteArray(Charsets.UTF_8)) {
+            val value = byte.toInt() and 0xFF
+            val ch = value.toChar()
+            if (ch in 'a'..'z' || ch in 'A'..'Z' || ch in '0'..'9' || ch in "-._~/") {
+                append(ch)
+            } else {
+                append('%')
+                append(hex[value ushr 4])
+                append(hex[value and 0x0F])
+            }
+        }
+    }
+    val raw = "./$encoded"
+    return raw.takeIf { AidenWorkspaceFileLink.path(it) == file.relativePath }
+}
+
+/** Merges consecutive chronological tool rows (unless awaiting approval) into one collapsible run. */
+internal fun aidenGroupChronologicalRows(rows: List<AidenChronologicalRow>): List<AidenChronologicalRow> {
+    if (rows.size < 2) return rows
+    val result = ArrayList<AidenChronologicalRow>(rows.size)
+    var pendingToolRow: AidenChronologicalRow? = null
+    fun flush() {
+        pendingToolRow?.let { result.add(it) }
+        pendingToolRow = null
+    }
+    for (row in rows) {
+        val isGroupableTool = row.kind == AidenChronologicalRow.Kind.TOOL &&
+            row.steps.none { it.status == AidenAgentStepStatus.AWAITING_APPROVAL }
+        if (isGroupableTool) {
+            val existing = pendingToolRow
+            pendingToolRow = if (existing == null) row else existing.copy(steps = existing.steps + row.steps)
+        } else {
+            flush()
+            result.add(row)
+        }
+    }
+    flush()
+    return result
+}
+
+/** Pure summary metadata for a collapsible chronological tool step group. */
+internal data class AidenToolStepGroupSummary(
+    val summary: String,
+    val stepCount: Int,
+    val failureCount: Int,
+    val isRunning: Boolean,
+    val runningLine: String?,
+    val shouldCollapse: Boolean
+) {
+    val hasFailure: Boolean get() = failureCount > 0
+
+    companion object {
+        const val MINIMUM_COLLAPSE_STEPS = 2
+
+        fun from(
+            steps: List<AidenAgentStep>,
+            active: Boolean,
+            stoppedStepIds: Set<String> = emptySet()
+        ): AidenToolStepGroupSummary {
+            val isRunning = active && steps.any { it.isActive }
+            val summary = AidenAgentActivityPresentation.summary(
+                AidenGenerationTimeline(
+                    version = 3,
+                    generationId = "",
+                    status = if (isRunning) AidenGenerationTimelineStatus.RUNNING else AidenGenerationTimelineStatus.COMPLETED,
+                    startedAt = 0.0,
+                    steps = steps
+                )
+            )
+            val failureCount = steps.count { it.status == AidenAgentStepStatus.FAILED }
+            val runningStep = if (isRunning) {
+                steps.lastOrNull { it.isActive } ?: steps.lastOrNull()
+            } else null
+            val runningLine = runningStep?.let {
+                AidenAgentActivityPresentation.line(it, stoppedByUser = it.id in stoppedStepIds)
+            }
+            val shouldCollapse = steps.size >= MINIMUM_COLLAPSE_STEPS &&
+                steps.none { it.status == AidenAgentStepStatus.AWAITING_APPROVAL }
+            return AidenToolStepGroupSummary(
+                summary = summary,
+                stepCount = steps.size,
+                failureCount = failureCount,
+                isRunning = isRunning,
+                runningLine = runningLine,
+                shouldCollapse = shouldCollapse
+            )
+        }
+    }
+}
+
+/**
+ * A run of tool calls: collapses multi-step runs into a calm summary row (step count,
+ * failure badge if any, rotating chevron, running-step preview); expanded rows display
+ * clickable `File <op> · <name>` for any produced file plus monospace `+additions −deletions`.
+ */
 @Composable
 private fun AidenToolStepsCard(
     steps: List<AidenAgentStep>,
     active: Boolean,
     palette: sbtbiswas.AidenOnTheGo.config.AidenPalette,
-    stoppedStepIds: Set<String> = emptySet()
+    stoppedStepIds: Set<String> = emptySet(),
+    groupKey: String = steps.firstOrNull()?.id ?: "tool_steps",
+    onOpenProducedFile: ((AidenProducedFile) -> Unit)? = null
 ) {
-    Surface(color = palette.raised, shape = MaterialTheme.shapes.medium) {
-        Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
-            steps.forEach { step ->
-                key(step.id) {
-                    AidenActivityShimmerLabel(
-                        label = AidenAgentActivityPresentation.line(step, stoppedByUser = step.id in stoppedStepIds),
-                        active = active && step.isActive,
+    val reduceMotion = aidenReduceMotion()
+    val groupSummary = remember(steps, active, stoppedStepIds) {
+        AidenToolStepGroupSummary.from(steps, active, stoppedStepIds)
+    }
+    if (!groupSummary.shouldCollapse) {
+        Surface(color = palette.raised, shape = MaterialTheme.shapes.medium, modifier = Modifier.fillMaxWidth()) {
+            Column(
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+            ) {
+                steps.forEach { step ->
+                    key(step.id) {
+                        AidenToolStepRow(
+                            step = step,
+                            active = active,
+                            stoppedByUser = step.id in stoppedStepIds,
+                            palette = palette,
+                            onOpenProducedFile = onOpenProducedFile
+                        )
+                    }
+                }
+            }
+        }
+        return
+    }
+
+    var userExpanded by rememberSaveable(groupKey) { mutableStateOf<Boolean?>(null) }
+    val expanded = userExpanded ?: groupSummary.hasFailure
+    val chevronRotation by animateFloatAsState(
+        targetValue = if (expanded) 90f else 0f,
+        animationSpec = AidenMotion.spatial(reduceMotion),
+        label = "tool_steps_chevron"
+    )
+    val stateLabel = stringResource(if (expanded) R.string.state_expanded else R.string.state_collapsed)
+    val toggleHint = stringResource(if (expanded) R.string.chat_tool_steps_hide_hint else R.string.chat_tool_steps_show_hint)
+    val stepCountText = pluralStringResource(R.plurals.chat_tool_steps_count, groupSummary.stepCount, groupSummary.stepCount)
+
+    Column(verticalArrangement = Arrangement.spacedBy(4.dp), modifier = Modifier.fillMaxWidth()) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(min = 44.dp)
+                .clip(MaterialTheme.shapes.small)
+                .clickable(role = Role.Button, onClickLabel = toggleHint) {
+                    userExpanded = !expanded
+                }
+                .semantics(mergeDescendants = true) {
+                    stateDescription = stateLabel
+                }
+                .padding(horizontal = 4.dp, vertical = 4.dp)
+        ) {
+            Column(verticalArrangement = Arrangement.spacedBy(2.dp), modifier = Modifier.weight(1f)) {
+                AidenActivityShimmerLabel(
+                    label = groupSummary.summary,
+                    active = active && groupSummary.isRunning,
+                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                    color = palette.secondary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                if (!expanded && groupSummary.runningLine != null) {
+                    Text(
+                        text = groupSummary.runningLine,
                         style = MaterialTheme.typography.bodySmall,
-                        color = palette.secondary
+                        color = palette.secondary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
                 }
+            }
+            Text(
+                text = stepCountText,
+                style = MaterialTheme.typography.labelSmall,
+                color = palette.secondary,
+                maxLines = 1
+            )
+            if (groupSummary.failureCount > 0) {
+                Text(
+                    text = pluralStringResource(
+                        R.plurals.chat_tool_steps_failed,
+                        groupSummary.failureCount,
+                        groupSummary.failureCount
+                    ),
+                    style = MaterialTheme.typography.labelSmall,
+                    fontWeight = FontWeight.SemiBold,
+                    color = palette.dangerText,
+                    maxLines = 1
+                )
+            }
+            Icon(
+                imageVector = Icons.Default.ChevronRight,
+                contentDescription = null,
+                tint = palette.secondary,
+                modifier = Modifier
+                    .size(16.dp)
+                    .graphicsLayer { rotationZ = chevronRotation }
+            )
+        }
+        AnimatedVisibility(
+            visible = expanded,
+            enter = if (reduceMotion) EnterTransition.None else {
+                expandVertically(AidenMotion.spatial(false), expandFrom = Alignment.Top) +
+                    fadeIn(AidenMotion.nonSpatial(false))
+            },
+            exit = if (reduceMotion) ExitTransition.None else {
+                shrinkVertically(AidenMotion.spatial(false), shrinkTowards = Alignment.Top) +
+                    fadeOut(AidenMotion.nonSpatial(false))
+            }
+        ) {
+            Surface(color = palette.raised, shape = MaterialTheme.shapes.medium, modifier = Modifier.fillMaxWidth()) {
+                Column(
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+                ) {
+                    steps.forEach { step ->
+                        key(step.id) {
+                            AidenToolStepRow(
+                                step = step,
+                                active = active,
+                                stoppedByUser = step.id in stoppedStepIds,
+                                palette = palette,
+                                onOpenProducedFile = onOpenProducedFile
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun AidenToolStepRow(
+    step: AidenAgentStep,
+    active: Boolean,
+    stoppedByUser: Boolean,
+    palette: sbtbiswas.AidenOnTheGo.config.AidenPalette,
+    onOpenProducedFile: ((AidenProducedFile) -> Unit)?
+) {
+    val lineColor = when {
+        step.status == AidenAgentStepStatus.AWAITING_APPROVAL -> palette.warning
+        AidenAgentActivityPresentation.stepMark(step, stoppedByUser) == AidenAgentActivityPresentation.StepMark.ISSUE -> palette.dangerText
+        else -> palette.secondary
+    }
+    val producedFile = step.producedFile
+    val canOpenFile = producedFile != null &&
+        onOpenProducedFile != null &&
+        aidenProducedFileWorkspaceReference(producedFile) != null
+    val openFileHint = stringResource(R.string.chat_tool_file_open_hint)
+    val lineChanges = step.lineChanges?.takeIf { it.additions > 0 || it.deletions > 0 }
+
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .then(
+                if (canOpenFile) {
+                    Modifier
+                        .heightIn(min = 36.dp)
+                        .clip(MaterialTheme.shapes.extraSmall)
+                        .clickable(role = Role.Button, onClickLabel = openFileHint) {
+                            onOpenProducedFile(producedFile)
+                        }
+                } else Modifier
+            )
+    ) {
+        AidenActivityShimmerLabel(
+            label = AidenAgentActivityPresentation.line(step, stoppedByUser = stoppedByUser),
+            active = active && step.isActive,
+            style = MaterialTheme.typography.bodySmall,
+            color = lineColor,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f, fill = false)
+        )
+        if (producedFile != null) {
+            val fileName = producedFile.relativePath.substringAfterLast('/')
+            val fileCd = stringResource(R.string.chat_tool_file_cd, producedFile.operation, producedFile.relativePath)
+            Text(
+                text = stringResource(R.string.chat_timeline_file, producedFile.operation, fileName),
+                style = MaterialTheme.typography.labelSmall.copy(
+                    textDecoration = if (canOpenFile) TextDecoration.Underline else TextDecoration.None
+                ),
+                color = if (canOpenFile) palette.accentText else lineColor,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.semantics { contentDescription = fileCd }
+            )
+        }
+        if (lineChanges != null) {
+            Row(horizontalArrangement = Arrangement.spacedBy(3.dp)) {
+                Text(
+                    text = "+${lineChanges.additions}",
+                    style = MaterialTheme.typography.labelSmall.copy(
+                        fontFamily = FontFamily.Monospace,
+                        fontWeight = FontWeight.Medium
+                    ),
+                    color = palette.successText,
+                    maxLines = 1
+                )
+                Text(
+                    text = "−${lineChanges.deletions}",
+                    style = MaterialTheme.typography.labelSmall.copy(
+                        fontFamily = FontFamily.Monospace,
+                        fontWeight = FontWeight.Medium
+                    ),
+                    color = palette.dangerText,
+                    maxLines = 1
+                )
             }
         }
     }
@@ -2924,33 +3544,54 @@ private fun AidenActivityShimmerLabel(
     active: Boolean,
     style: TextStyle,
     color: Color,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    maxLines: Int = Int.MAX_VALUE,
+    overflow: TextOverflow = TextOverflow.Clip
 ) {
     val reduceMotion = aidenReduceMotion()
     if (active && !reduceMotion) {
+        val density = LocalDensity.current
+        val minBandPx = remember(density) { with(density) { 36.dp.toPx() } }
+        var textWidthPx by remember { mutableFloatStateOf(0f) }
         val transition = rememberInfiniteTransition(label = "ActivityLabelShimmer")
-        val offset by transition.animateFloat(
-            initialValue = -220f,
-            targetValue = 620f,
+        val cycle by transition.animateFloat(
+            initialValue = 0f,
+            targetValue = 1f,
             animationSpec = infiniteRepeatable(
                 animation = tween(durationMillis = 1_800, easing = LinearEasing),
                 repeatMode = RepeatMode.Restart
             ),
-            label = "ActivityLabelShimmerOffset"
+            label = "ActivityLabelShimmerCycle"
         )
-        Text(
-            text = label,
-            style = style.copy(
+        val shimmerStyle = if (textWidthPx > 0f) {
+            val bandWidth = maxOf(textWidthPx * 0.55f, minBandPx)
+            val startX = (textWidthPx + bandWidth) * cycle - bandWidth
+            style.copy(
                 brush = Brush.linearGradient(
                     colors = listOf(color, color.copy(alpha = 0.35f), color),
-                    start = Offset(offset, 0f),
-                    end = Offset(offset + 180f, 0f)
+                    start = Offset(startX, 0f),
+                    end = Offset(startX + bandWidth, 0f)
                 )
-            ),
-            modifier = modifier
+            )
+        } else {
+            style.copy(color = color)
+        }
+        Text(
+            text = label,
+            style = shimmerStyle,
+            maxLines = maxLines,
+            overflow = overflow,
+            modifier = modifier.onSizeChanged { textWidthPx = it.width.toFloat() }
         )
     } else {
-        Text(text = label, style = style, color = color, modifier = modifier)
+        Text(
+            text = label,
+            style = style,
+            color = color,
+            maxLines = maxLines,
+            overflow = overflow,
+            modifier = modifier
+        )
     }
 }
 
@@ -2959,7 +3600,8 @@ private fun AidenTimelineCollapsibleCard(
     timeline: AidenGenerationTimeline,
     palette: sbtbiswas.AidenOnTheGo.config.AidenPalette,
     isPinnedToStreamingEdge: () -> Boolean,
-    loadHtml: suspend (String) -> AidenWorkspaceFileDocument? = { null }
+    loadHtml: suspend (String) -> AidenWorkspaceFileDocument? = { null },
+    onOpenProducedFile: ((AidenProducedFile) -> Unit)? = null
 ) {
     var isExpanded by rememberSaveable { mutableStateOf(false) }
     val reduceMotion = aidenReduceMotion()
@@ -3072,9 +3714,23 @@ private fun AidenTimelineCollapsibleCard(
                                         modifier = Modifier.widthIn(max = 180.dp)
                                     )
                                 } else {
-                                    Text(stringResource(R.string.chat_timeline_file, file.operation, file.relativePath.substringAfterLast('/')),
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = palette.foreground, maxLines = 1)
+                                    val canOpen = onOpenProducedFile != null &&
+                                        aidenProducedFileWorkspaceReference(file) != null
+                                    val openHint = stringResource(R.string.chat_tool_file_open_hint)
+                                    Text(
+                                        text = stringResource(R.string.chat_timeline_file, file.operation, file.relativePath.substringAfterLast('/')),
+                                        style = MaterialTheme.typography.labelSmall.copy(
+                                            textDecoration = if (canOpen) TextDecoration.Underline else TextDecoration.None
+                                        ),
+                                        color = if (canOpen) palette.accentText else palette.foreground,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = if (canOpen) {
+                                            Modifier.clickable(role = Role.Button, onClickLabel = openHint) {
+                                                onOpenProducedFile(file)
+                                            }
+                                        } else Modifier
+                                    )
                                 }
                             }
                             step.lineChanges?.let { lines ->
@@ -3084,9 +3740,23 @@ private fun AidenTimelineCollapsibleCard(
                                     modifier = Modifier.padding(start = 4.dp)
                                 ) {
                                     Row(modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp)) {
-                                        Text("+${lines.additions}", style = MaterialTheme.typography.labelSmall, color = palette.successText)
+                                        Text(
+                                            "+${lines.additions}",
+                                            style = MaterialTheme.typography.labelSmall.copy(
+                                                fontFamily = FontFamily.Monospace,
+                                                fontWeight = FontWeight.Medium
+                                            ),
+                                            color = palette.successText
+                                        )
                                         Spacer(modifier = Modifier.width(3.dp))
-                                        Text("-${lines.deletions}", style = MaterialTheme.typography.labelSmall, color = palette.dangerText)
+                                        Text(
+                                            "−${lines.deletions}",
+                                            style = MaterialTheme.typography.labelSmall.copy(
+                                                fontFamily = FontFamily.Monospace,
+                                                fontWeight = FontWeight.Medium
+                                            ),
+                                            color = palette.dangerText
+                                        )
                                     }
                                 }
                             }

@@ -37,8 +37,10 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.SubcomposeLayout
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
@@ -260,7 +262,7 @@ fun AidenComposerView(
                         modifier = Modifier.padding(start = 10.dp, top = 6.dp, bottom = 6.dp, end = 4.dp)
                     ) {
                         Icon(
-                            imageVector = Icons.Default.AutoAwesome,
+                            imageVector = Icons.Default.Code,
                             contentDescription = null,
                             tint = palette.secondary,
                             modifier = Modifier.size(13.dp)
@@ -486,23 +488,20 @@ fun AidenComposerView(
                                     )
                                     Spacer(modifier = Modifier.width(6.dp))
                                 }
-                                // One label so a narrow picker shortens the name and
-                                // thinking level together, keeping the provider icon
-                                // and chevron visible.
-                                Text(
-                                    text = buildAnnotatedString {
-                                        append(selectedModel?.label ?: stringResource(R.string.model_picker_default))
-                                        if (selectedThinkingLevel != null) {
-                                            withStyle(SpanStyle(fontWeight = FontWeight.Normal, color = palette.secondary.copy(alpha = 0.8f))) {
-                                                append(" · ${selectedThinkingLevel.replaceFirstChar { it.uppercase() }}")
-                                            }
-                                        }
-                                    },
-                                    style = MaterialTheme.typography.labelMedium,
-                                    fontWeight = FontWeight.Medium,
-                                    color = palette.secondary,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
+                                // Drop " · Level" before ellipsizing the model name when narrow,
+                                // keeping the provider icon and chevron visible.
+                                val modelDisplayLabel = selectedModel?.label ?: stringResource(R.string.model_picker_default)
+                                val thinkingDisplayLabel = selectedThinkingLevel
+                                    ?.takeIf { selectedModel == null || !selectedModel.thinkingLevels.isNullOrEmpty() }
+                                    ?.let { level ->
+                                        selectedModel?.thinkingLabel(level)
+                                            ?: level.replaceFirstChar { it.uppercase() }
+                                    }
+                                AidenComposerModelChipText(
+                                    modelLabel = modelDisplayLabel,
+                                    levelLabel = thinkingDisplayLabel,
+                                    modelColor = palette.secondary,
+                                    levelColor = palette.secondary.copy(alpha = 0.8f),
                                     modifier = Modifier.weight(1f, fill = false)
                                 )
                                 Spacer(modifier = Modifier.width(4.dp))
@@ -734,6 +733,69 @@ fun AidenComposerView(
                 previewBitmap = null
             }
         )
+    }
+}
+
+@Composable
+private fun AidenComposerModelChipText(
+    modelLabel: String,
+    levelLabel: String?,
+    modelColor: Color,
+    levelColor: Color,
+    modifier: Modifier = Modifier
+) {
+    val style = MaterialTheme.typography.labelMedium
+    if (levelLabel == null) {
+        Text(
+            text = modelLabel,
+            style = style,
+            fontWeight = FontWeight.Medium,
+            color = modelColor,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = modifier
+        )
+        return
+    }
+    SubcomposeLayout(modifier = modifier) { constraints ->
+        val fullPlaceables = subcompose("full") {
+            Text(
+                text = buildAnnotatedString {
+                    append(modelLabel)
+                    withStyle(SpanStyle(fontWeight = FontWeight.Normal, color = levelColor)) {
+                        append(" · $levelLabel")
+                    }
+                },
+                style = style,
+                fontWeight = FontWeight.Medium,
+                color = modelColor,
+                maxLines = 1,
+                softWrap = false
+            )
+        }.map { it.measure(constraints.copy(minWidth = 0, maxWidth = Constraints.Infinity)) }
+        val fullWidth = fullPlaceables.maxOfOrNull { it.width } ?: 0
+        if (fullWidth <= constraints.maxWidth) {
+            val height = fullPlaceables.maxOfOrNull { it.height } ?: 0
+            layout(fullWidth.coerceIn(constraints.minWidth, constraints.maxWidth), height) {
+                fullPlaceables.forEach { it.placeRelative(0, 0) }
+            }
+        } else {
+            val modelPlaceables = subcompose("modelOnly") {
+                Text(
+                    text = modelLabel,
+                    style = style,
+                    fontWeight = FontWeight.Medium,
+                    color = modelColor,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }.map { it.measure(constraints.copy(minWidth = 0)) }
+            val width = modelPlaceables.maxOfOrNull { it.width } ?: 0
+            val height = modelPlaceables.maxOfOrNull { it.height } ?: 0
+            layout(width.coerceIn(constraints.minWidth, constraints.maxWidth), height) {
+                modelPlaceables.forEach { it.placeRelative(0, 0) }
+            }
+        }
     }
 }
 
@@ -992,7 +1054,7 @@ private fun AidenComposerSuggestionList(
                     when (suggestion) {
                         is AidenComposerSuggestion.Skill -> {
                             Icon(
-                                imageVector = Icons.Default.AutoAwesome,
+                                imageVector = Icons.Default.Code,
                                 contentDescription = null,
                                 tint = palette.secondary,
                                 modifier = Modifier.size(15.dp)
@@ -1177,6 +1239,13 @@ private fun AidenPendingAttachmentCard(
             failed = true
         }
     }
+    val reduceMotion = aidenReduceMotion()
+    var lastRingState by remember(attachment.id) { mutableStateOf<AidenAttachmentUploadState?>(null) }
+    if (AidenAttachmentProgressRingModel.isRingVisible(uploadState)) {
+        lastRingState = uploadState
+    }
+    val showScrim = uploadState is AidenAttachmentUploadState.Failed ||
+        AidenAttachmentProgressRingModel.isRingVisible(uploadState)
     val shape = RoundedCornerShape(AidenAttachmentCardMetrics.cornerRadius)
     val statusDescription = when (uploadState) {
         AidenAttachmentUploadState.Ready -> stringResource(R.string.composer_parity_attachment_ready)
@@ -1255,15 +1324,22 @@ private fun AidenPendingAttachmentCard(
                 }
             }
 
-            if (uploadState is AidenAttachmentUploadState.Failed || AidenAttachmentProgressRingModel.isRingVisible(uploadState)) {
+            AnimatedVisibility(
+                visible = showScrim,
+                enter = fadeIn(AidenMotion.nonSpatial(reduceMotion)),
+                exit = fadeOut(AidenMotion.nonSpatial(reduceMotion)),
+                modifier = Modifier.fillMaxSize()
+            ) {
                 Box(
                     contentAlignment = Alignment.Center,
                     modifier = Modifier
                         .fillMaxSize()
                         .background(Color.Black.copy(alpha = 0.45f))
                 ) {
-                    if (uploadState !is AidenAttachmentUploadState.Failed) {
-                        AidenAttachmentProgressRing(state = uploadState, tint = Color.White)
+                    val ringState = uploadState.takeIf { AidenAttachmentProgressRingModel.isRingVisible(it) }
+                        ?: lastRingState.takeIf { uploadState !is AidenAttachmentUploadState.Failed }
+                    if (ringState != null) {
+                        AidenAttachmentProgressRing(state = ringState, tint = Color.White)
                     }
                 }
             }

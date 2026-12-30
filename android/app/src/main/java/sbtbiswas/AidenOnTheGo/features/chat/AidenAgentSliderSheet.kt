@@ -59,6 +59,7 @@ import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -79,6 +80,8 @@ import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.CustomAccessibilityAction
@@ -481,6 +484,24 @@ fun AidenAgentSliderSheet(
 
 private data class AidenAgentSliderLevelChoice(val provider: AidenProvider, val model: AidenModel)
 
+/**
+ * Grow-only height tracker for the Agent Slider sheet: resets on width or font-scale
+ * changes (rotation, split-screen, dynamic text) and otherwise keeps the tallest height
+ * measured so stepping to a stop with a shorter subtitle never bounces the sheet under
+ * the finger.
+ */
+internal fun aidenAgentSliderMinContentHeight(
+    currentMinPx: Int,
+    measuredWidthPx: Int,
+    measuredHeightPx: Int,
+    fontScale: Float,
+    previousLayout: Pair<Int, Float>?
+): Pair<Int, Pair<Int, Float>> {
+    val layout = measuredWidthPx to fontScale
+    val nextMin = if (previousLayout != layout) measuredHeightPx else maxOf(currentMinPx, measuredHeightPx)
+    return nextMin to layout
+}
+
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun AidenAgentSliderSheetContent(
@@ -497,19 +518,41 @@ private fun AidenAgentSliderSheetContent(
 ) {
     val palette = AidenTheme.palette
     val reduceMotion = aidenReduceMotion()
+    val density = LocalDensity.current
+    var minContentHeightPx by remember { mutableIntStateOf(0) }
+    var measuredLayout by remember { mutableStateOf<Pair<Int, Float>?>(null) }
+    val minContentHeightDp = with(density) { minContentHeightPx.toDp() }
     val title = sliderState.currentStop?.label ?: strings.customLabel
     val subtitle = sliderState.currentStop?.detail ?: listOfNotNull(
         state.customModelLabel(strings),
         AidenAgentSliderResolver.effortLabel(state.selection?.thinkingLevel, strings)
     ).joinToString(strings.detailSeparator)
-    Column(
+    Box(
         modifier = modifier
             .fillMaxWidth()
+            .heightIn(min = minContentHeightDp)
             .testTag(AidenAgentSliderTestTags.Sheet)
             .verticalScroll(rememberScrollState())
-            .padding(horizontal = 20.dp)
-            .padding(bottom = 20.dp)
     ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .onSizeChanged { size ->
+                    if (size.width > 0 && size.height > 0) {
+                        val (nextMin, nextLayout) = aidenAgentSliderMinContentHeight(
+                            currentMinPx = minContentHeightPx,
+                            measuredWidthPx = size.width,
+                            measuredHeightPx = size.height,
+                            fontScale = density.fontScale,
+                            previousLayout = measuredLayout
+                        )
+                        minContentHeightPx = nextMin
+                        measuredLayout = nextLayout
+                    }
+                }
+                .padding(horizontal = 20.dp)
+                .padding(bottom = 20.dp)
+        ) {
         Row(
             verticalAlignment = Alignment.CenterVertically,
             modifier = Modifier.fillMaxWidth()
@@ -634,6 +677,7 @@ private fun AidenAgentSliderSheetContent(
             }
         }
         Spacer(Modifier.height(8.dp))
+        }
     }
 }
 
