@@ -192,6 +192,7 @@ export function BotPeerManagerDialog({
     },
     [baseline, draft],
   );
+  const refreshControls = controls.refresh;
   React.useEffect(() => {
     if (!settings) return;
     if (!baseline) {
@@ -210,9 +211,9 @@ export function BotPeerManagerDialog({
         setMessage("The computer confirmed the saved change.");
       }
     } catch {
-      controls.refresh();
+      refreshControls();
     }
-  }, [settings, baseline, botId, controls.refresh, acceptSettings]);
+  }, [settings, baseline, botId, refreshControls, acceptSettings]);
   const disabled = controls.busy || saved.length > 0 || Boolean(controls.pending.error);
   const dirty = draft !== null && baseline !== null && draft !== baseline.routingDescription;
   const guard = useDiscardChangesGuard({
@@ -583,15 +584,16 @@ export function BotPeerExchangeDialog({
   const saved = controls.pending.rows.filter(
     (row) => row.kind === "stop" && row.request.exchangeId === exchangeId,
   );
+  const refreshControls = controls.refresh;
   React.useEffect(() => {
     if (!view.data) return;
     try {
       if (settleBotPeerStop(botId, view.data))
         setMessage("The computer confirmed the saved Stop outcome.");
     } catch {
-      controls.refresh();
+      refreshControls();
     }
-  }, [view.data, botId, controls.refresh]);
+  }, [view.data, botId, refreshControls]);
   const stop = async (request: BotPeerStopMutation, retry = false) => {
     if (!controls.begin()) return;
     setError(null);

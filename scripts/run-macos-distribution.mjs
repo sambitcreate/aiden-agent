@@ -21,19 +21,108 @@ import {
 const modulePath = fileURLToPath(import.meta.url);
 const repositoryRoot = path.resolve(path.dirname(modulePath), "..");
 
-async function runCommand(command, args) {
+const ABORT_KILL_GRACE_MS = 5_000;
+
+function signalChildTree(child, signalName) {
+  if (!child.pid) return;
+  if (process.platform !== "win32") {
+    try {
+      process.kill(-child.pid, signalName);
+      return;
+    } catch {
+      // Fall back to direct child signaling if the process group already exited.
+    }
+  }
+  try {
+    child.kill(signalName);
+  } catch {
+    // Child already exited.
+  }
+}
+
+export async function runCommand(command, args, { signal } = {}) {
+  if (signal?.aborted) {
+    throw signal.reason ?? new Error(`${path.basename(command)} aborted.`);
+  }
   await new Promise((resolve, reject) => {
     const child = spawn(command, args, {
       cwd: repositoryRoot,
       env: process.env,
       stdio: "inherit",
+      detached: process.platform !== "win32",
     });
-    child.once("error", reject);
-    child.once("exit", (code, signal) => {
-      if (code === 0 && signal === null) resolve();
-      else reject(new Error(`${path.basename(command)} failed (${code ?? signal}).`));
+    let settled = false;
+    let killTimer = null;
+    const cleanup = () => {
+      if (killTimer !== null) {
+        clearTimeout(killTimer);
+        killTimer = null;
+      }
+      signal?.removeEventListener("abort", onAbort);
+    };
+    const onAbort = () => {
+      if (settled) return;
+      signalChildTree(child, "SIGTERM");
+      killTimer = setTimeout(() => {
+        if (!settled) signalChildTree(child, "SIGKILL");
+      }, ABORT_KILL_GRACE_MS);
+      killTimer.unref?.();
+    };
+    signal?.addEventListener("abort", onAbort, { once: true });
+    child.once("error", (error) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      reject(error);
+    });
+    child.once("exit", (code, exitSignal) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      if (code === 0 && exitSignal === null) resolve();
+      else if (signal?.aborted) {
+        reject(signal.reason ?? new Error(`${path.basename(command)} aborted.`));
+      } else {
+        reject(new Error(`${path.basename(command)} failed (${code ?? exitSignal}).`));
+      }
     });
   });
+}
+
+async function runJoinedParallel(factories) {
+  const controller = new AbortController();
+  let firstFailure = null;
+  const settled = await Promise.allSettled(
+    factories.map(async (factory) => {
+      try {
+        return await factory(controller.signal);
+      } catch (error) {
+        if (firstFailure === null) {
+          firstFailure = error;
+          controller.abort(error);
+        }
+        throw error;
+      }
+    }),
+  );
+  if (firstFailure !== null) {
+    const secondaryFailures = settled
+      .filter(
+        (result) =>
+          result.status === "rejected" &&
+          result.reason !== firstFailure &&
+          result.reason !== controller.signal.reason,
+      )
+      .map((result) => result.reason);
+    if (secondaryFailures.length > 0) {
+      throw new AggregateError(
+        [firstFailure, ...secondaryFailures],
+        firstFailure instanceof Error ? firstFailure.message : String(firstFailure),
+      );
+    }
+    throw firstFailure;
+  }
+  return settled.map((result) => result.value);
 }
 
 export async function discoverMacDistributionArchives(staging) {
@@ -129,7 +218,7 @@ async function verifyEmbeddedApp(appPath, expectedIdentity, source) {
   );
 }
 
-export async function verifyDmgContainsStagingApp(dmg, expectedIdentity) {
+export async function verifyDmgContainsStagingApp(dmg, expectedIdentity, { signal } = {}) {
   const temporary = await mkdtemp(path.join(os.tmpdir(), "aiden-verify-dmg-"));
   const canonicalTemporary = await realpath(temporary);
   const mount = path.join(canonicalTemporary, "mount");
@@ -137,16 +226,14 @@ export async function verifyDmgContainsStagingApp(dmg, expectedIdentity) {
   let failure = null;
   try {
     await mkdir(mount);
-    await runCommand("/usr/bin/hdiutil", ["verify", dmg]);
-    await runCommand("/usr/bin/hdiutil", [
-      "attach",
-      "-readonly",
-      "-nobrowse",
-      "-mountpoint",
-      mount,
-      dmg,
-    ]);
+    await runCommand("/usr/bin/hdiutil", ["verify", dmg], { signal });
+    await runCommand(
+      "/usr/bin/hdiutil",
+      ["attach", "-readonly", "-nobrowse", "-mountpoint", mount, dmg],
+      { signal },
+    );
     mounted = true;
+    if (signal?.aborted) throw signal.reason ?? new Error("DMG verification aborted.");
     await verifyEmbeddedApp(await exactArchiveApp(mount, "DMG"), expectedIdentity, "DMG");
   } catch (error) {
     failure = error;
@@ -189,13 +276,14 @@ export async function verifyDmgContainsStagingApp(dmg, expectedIdentity) {
   if (failure) throw failure;
 }
 
-export async function verifyZipContainsStagingApp(zip, expectedIdentity) {
+export async function verifyZipContainsStagingApp(zip, expectedIdentity, { signal } = {}) {
   const temporary = await mkdtemp(path.join(os.tmpdir(), "aiden-verify-zip-"));
   const canonicalTemporary = await realpath(temporary);
   const extracted = path.join(canonicalTemporary, "extracted");
   try {
     await mkdir(extracted);
-    await runCommand("/usr/bin/ditto", ["-x", "-k", zip, extracted]);
+    await runCommand("/usr/bin/ditto", ["-x", "-k", zip, extracted], { signal });
+    if (signal?.aborted) throw signal.reason ?? new Error("ZIP verification aborted.");
     await verifyEmbeddedApp(await exactArchiveApp(extracted, "ZIP"), expectedIdentity, "ZIP");
   } finally {
     await rm(canonicalTemporary, { recursive: true, force: true });
@@ -208,9 +296,9 @@ export async function verifyMacDistributionArchives(
   { verifyDmg = verifyDmgContainsStagingApp, verifyZip = verifyZipContainsStagingApp } = {},
 ) {
   const archives = await discoverMacDistributionArchives(staging);
-  await Promise.all([
-    verifyDmg(archives.dmg, expectedIdentity),
-    verifyZip(archives.zip, expectedIdentity),
+  await runJoinedParallel([
+    (signal) => verifyDmg(archives.dmg, expectedIdentity, { signal }),
+    (signal) => verifyZip(archives.zip, expectedIdentity, { signal }),
   ]);
   return archives;
 }
@@ -304,7 +392,7 @@ export const MAC_DISTRIBUTION_NPM_STEPS = Object.freeze([
 export async function buildMacDistribution(
   staging,
   {
-    npm = (script) => runCommand("/usr/bin/env", ["npm", "run", script]),
+    npm = (script, options) => runCommand("/usr/bin/env", ["npm", "run", script], options),
     run = runCommand,
     enableAutoUpdates = false,
     reuseBuild = false,
@@ -312,7 +400,9 @@ export async function buildMacDistribution(
   } = {},
 ) {
   await npm("release:preflight");
-  await Promise.all(MAC_DISTRIBUTION_VENDOR_STEPS.map((script) => npm(script)));
+  await runJoinedParallel(
+    MAC_DISTRIBUTION_VENDOR_STEPS.map((script) => (signal) => npm(script, { signal })),
+  );
   if (reuseBuild) {
     await assertReusedBuild();
     await npm("build:electron:production");

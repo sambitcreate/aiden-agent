@@ -23,8 +23,24 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' || github.event_name == 'merge_group' }}
 
 jobs:
+  # Hold StitchBot PRs at a manual-approval environment gate so autonomous bot
+  # PRs do not consume runner capacity during release windows. GitHub pauses at
+  # the environment boundary before provisioning any runner, and required checks
+  # stay pending rather than falsely passing or failing.
+  stitchbot-gate:
+    name: Approve StitchBot CI
+    if: ${{ github.event_name == 'pull_request' && (github.event.pull_request.user.login == 'google-labs-stitch[bot]' || startsWith(github.head_ref, 'stitch/')) }}
+    environment: stitchbot-ci
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: StitchBot CI approved
+        run: echo "StitchBot CI approved for ${{ github.head_ref }}"
+
   changes:
     name: Detect changed areas
+    needs: stitchbot-gate
+    if: ${{ always() && !cancelled() && (needs.stitchbot-gate.result == 'success' || needs.stitchbot-gate.result == 'skipped') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     outputs:
@@ -38,11 +54,13 @@ jobs:
       selection-artifact: ${{ steps.selection.outputs.artifact }}
       mac-e2e: ${{ steps.selection.outputs.mac_e2e }}
       mac-e2e-shards: ${{ steps.selection.outputs.mac_e2e_shards }}
+      linux-e2e-shards: ${{ steps.selection.outputs.linux_e2e_shards }}
     steps:
       - name: Check out source
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
           fetch-depth: 0
+          filter: blob:none
           persist-credentials: false
       - name: Use Node.js 22
         uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
@@ -86,6 +104,8 @@ jobs:
 
   policy:
     name: CI policy and test inventory
+    needs: stitchbot-gate
+    if: ${{ always() && !cancelled() && (needs.stitchbot-gate.result == 'success' || needs.stitchbot-gate.result == 'skipped') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
@@ -114,7 +134,8 @@ jobs:
 
   dependency-review:
     name: Dependency review
-    if: ${{ github.event_name == 'pull_request' }}
+    needs: stitchbot-gate
+    if: ${{ always() && !cancelled() && (needs.stitchbot-gate.result == 'success' || needs.stitchbot-gate.result == 'skipped') && github.event_name == 'pull_request' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
@@ -197,7 +218,7 @@ jobs:
     needs: changes
     outputs:
       artifact-name: ${{ steps.bundle.outputs.name }}
-    if: ${{ needs.changes.outputs.mac-e2e == 'true' }}
+    if: ${{ !failure() && !cancelled() && needs.changes.outputs.mac-e2e == 'true' }}
     runs-on: macos-26
     timeout-minutes: 20
     steps:
@@ -245,7 +266,7 @@ jobs:
     needs: changes
     outputs:
       artifact-name: ${{ steps.bundle.outputs.name }}
-    if: ${{ needs.changes.outputs.desktop == 'true' || needs.changes.outputs.linux == 'true' }}
+    if: ${{ !failure() && !cancelled() && (needs.changes.outputs.desktop == 'true' || needs.changes.outputs.linux == 'true') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     permissions:
@@ -293,7 +314,7 @@ jobs:
   e2e:
     name: Electron E2E (${{ matrix.shard }}/${{ strategy.job-total }})
     needs: [changes, build]
-    if: ${{ needs.changes.outputs.mac-e2e == 'true' }}
+    if: ${{ !failure() && !cancelled() && needs.changes.outputs.mac-e2e == 'true' }}
     runs-on: macos-26
     timeout-minutes: 20
     strategy:
@@ -337,7 +358,7 @@ jobs:
           node -e 'const fs=require("fs"); const s=JSON.parse(fs.readFileSync(process.argv[1],"utf8")); fs.appendFileSync(process.env.GITHUB_OUTPUT, `empty=${s.files.length===0}\n`);' "$RUNNER_TEMP/e2e-shard.json"
       - name: Restore Electron binary cache
         if: ${{ steps.plan.outputs.empty != 'true' }}
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
         with:
           path: ~/Library/Caches/electron
           key: electron-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('package-lock.json') }}
@@ -385,7 +406,7 @@ jobs:
   static:
     name: Desktop TypeScript and lint
     needs: changes
-    if: ${{ needs.changes.outputs.desktop == 'true' || needs.changes.outputs.cli == 'true' }}
+    if: ${{ !failure() && !cancelled() && (needs.changes.outputs.desktop == 'true' || needs.changes.outputs.cli == 'true' || needs.changes.outputs.linux == 'true') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
@@ -411,24 +432,117 @@ jobs:
       - name: Install CLI locked dependencies
         if: ${{ needs.changes.outputs.cli == 'true' }}
         run: npm --prefix packages/cli ci
+      - name: Restore TypeScript incremental cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: build/tsbuildinfo
+          key: tsbuildinfo-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('package-lock.json', 'tsconfig.json', 'scripts/tsconfig.json', 'tests/e2e/tsconfig.json') }}-${{ github.sha }}
+          restore-keys: |
+            tsbuildinfo-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('package-lock.json', 'tsconfig.json', 'scripts/tsconfig.json', 'tests/e2e/tsconfig.json') }}-
+            tsbuildinfo-${{ runner.os }}-${{ runner.arch }}-
+      - name: Restore ESLint cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: .eslintcache
+          key: eslint-cache-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('package-lock.json', 'eslint.config.js') }}-${{ github.sha }}
+          restore-keys: |
+            eslint-cache-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('package-lock.json', 'eslint.config.js') }}-
+            eslint-cache-${{ runner.os }}-${{ runner.arch }}-
+      - name: Restore Rust static-check cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            build/rust-static-check
+          key: rust-static-check-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('native/**/Cargo.lock', 'native/**/Cargo.toml', 'native/**/rust-toolchain.toml') }}
+          restore-keys: |
+            rust-static-check-${{ runner.os }}-${{ runner.arch }}-
       - name: Verify TypeScript
-        run: npm run type-check && npm run type-check:e2e
+        id: type-check
+        background: true
+        run: npm run type-check
+      - name: Verify E2E TypeScript
+        id: type-check-e2e
+        background: true
+        run: npm run type-check:e2e
       - name: Verify CLI TypeScript
+        id: type-check-cli
         if: ${{ needs.changes.outputs.cli == 'true' }}
+        background: true
         run: npm --prefix packages/cli run type-check
       - name: Verify Rust static checks
+        id: check-rust
+        background: true
         run: npm run check:rust
       - name: Verify lint
-        run: npm run lint
+        id: lint
+        background: true
+        run: npm run lint -- --cache --cache-location .eslintcache --cache-strategy content
       - name: Verify Aiden design rules
+        id: check-aiden-rules
+        background: true
         run: npm run check:aiden-rules
       - name: Verify frozen SQLite migrations
+        id: check-frozen-migrations
+        background: true
         run: npm run check:frozen-migrations
+      - name: Verify unused files, dependencies, and exports
+        id: check-knip
+        background: true
+        run: npm run check:knip
+      - name: Wait for static checks
+        wait-all:
+
+  wire-budget:
+    name: HTTP and SSE wire-transfer budget
+    needs: changes
+    if: ${{ !failure() && !cancelled() && needs.changes.outputs.desktop == 'true' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - name: Check out source
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - name: Use Node.js 22
+        uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+        with:
+          node-version: 22.23.4
+          cache: npm
+      - name: Restore Electron binary cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: ~/.cache/electron
+          key: electron-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('package-lock.json') }}
+      - name: Install locked dependencies
+        run: npm ci
+      - name: Measure HTTP and SSE wire-transfer budgets
+        env:
+          AIDEN_WIRE_BUDGET_REPORT: test-results/wire-budget/wire-budget-report.json
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+          EVENT_NAME: ${{ github.event_name }}
+        run: |
+          mkdir -p test-results/wire-budget
+          npm run test:wire-budget
+          node -e 'const fs=require("node:fs"); const pr=Number(process.env.PR_NUMBER); fs.writeFileSync("test-results/wire-budget/wire-budget-meta.json", JSON.stringify({ prNumber: Number.isInteger(pr) && pr > 0 ? pr : null, headSha: process.env.HEAD_SHA || "", eventName: process.env.EVENT_NAME || "" }, null, 2) + "\n");'
+      - name: Upload wire-budget report
+        if: ${{ !cancelled() && (github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: wire-budget-report-${{ github.run_id }}-${{ github.run_attempt }}
+          path: test-results/wire-budget
+          if-no-files-found: error
+          retention-days: 14
 
   verify:
     name: Desktop build and diagnostics
     needs: [changes, linux-build]
-    if: ${{ needs.changes.outputs.desktop == 'true' }}
+    if: ${{ !failure() && !cancelled() && needs.changes.outputs.desktop == 'true' }}
     runs-on: macos-26
     timeout-minutes: 20
     steps:
@@ -475,7 +589,7 @@ jobs:
   catalog:
     name: Model catalog contracts
     needs: changes
-    if: ${{ needs.changes.outputs.catalog == 'true' }}
+    if: ${{ !failure() && !cancelled() && needs.changes.outputs.catalog == 'true' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
@@ -502,22 +616,42 @@ jobs:
     name: Desktop tests (${{ matrix.lane }})
     needs: changes
     # Catalog refreshes run these too: the runtime takes model limits from it.
-    if: ${{ needs.changes.outputs.desktop == 'true' || needs.changes.outputs.catalog == 'true' }}
-    # macOS slots are the scarce runner, so pull requests keep only the macos
-    # lane there. Main runs every lane on macOS to catch what Ubuntu cannot see.
-    runs-on: ${{ github.event_name == 'pull_request' && matrix.runner || 'macos-26' }}
+    if: ${{ !failure() && !cancelled() && (needs.changes.outputs.desktop == 'true' || needs.changes.outputs.catalog == 'true') }}
+    # macOS slots are the scarce runner. validateRegistry() enforces zero
+    # Darwin-divergent unit tests outside the macos lane, so only macos runs on
+    # macos-26 (matching release.yml) while Linux-clean lanes stay on Ubuntu;
+    # unit-macos-nightly.yml runs all eight lanes on macos-26 daily.
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 25
     strategy:
       fail-fast: false
       matrix:
-        lane: [core-git, runtime-subagents, renderer-other, macos]
+        lane:
+          [
+            core-git,
+            runtime-subagents,
+            runtime-bots,
+            renderer-components,
+            renderer-ui,
+            renderer-other,
+            cli-unit,
+            macos,
+          ]
         include:
           - lane: core-git
             runner: ubuntu-24.04
             chromium: true
           - lane: runtime-subagents
             runner: ubuntu-24.04
+          - lane: runtime-bots
+            runner: ubuntu-24.04
+          - lane: renderer-components
+            runner: ubuntu-24.04
+          - lane: renderer-ui
+            runner: ubuntu-24.04
           - lane: renderer-other
+            runner: ubuntu-24.04
+          - lane: cli-unit
             runner: ubuntu-24.04
           - lane: macos
             runner: macos-26
@@ -575,7 +709,15 @@ jobs:
         run: npx playwright install --with-deps chromium
       - name: Install Playwright Chromium system dependencies
         if: ${{ matrix.chromium == true && runner.os == 'Linux' && steps.playwright-cache.outputs.cache-hit == 'true' }}
-        run: npx playwright install-deps chromium
+        shell: bash
+        run: |
+          set -euo pipefail
+          chrome_bin="$(find "$HOME/.cache/ms-playwright" -maxdepth 4 -type f \( -name chrome -o -name headless_shell \) 2>/dev/null | head -n 1 || true)"
+          if [[ -z "$chrome_bin" ]] || ldd "$chrome_bin" | grep -q '=> not found'; then
+            npx playwright install-deps chromium
+          else
+            echo "Playwright Chromium shared libraries already satisfied ($chrome_bin); skipping apt-get."
+          fi
       - name: Download test selection
         uses: actions/download-artifact@95815c38cf2ff2164869cbab79da8d1f422bc89e
         with:
@@ -585,12 +727,12 @@ jobs:
         env:
           AIDEN_SKIP_VIRTUALIZED_LAUNCH_CONSTRAINT_TESTS: "1"
           AIDEN_CI_TEST_SELECTION: ${{ runner.temp }}/ci-test-selection/ci-test-selection.json
-        run: node scripts/run-ci-tests.mjs --lane ${{ matrix.lane }} --summary
+        run: node scripts/run-ci-tests.mjs --lane ${{ matrix.lane }} --parallel --summary
 
   apple:
     name: Apple Foundation Models tests
     needs: changes
-    if: ${{ needs.changes.outputs.apple == 'true' }}
+    if: ${{ !failure() && !cancelled() && needs.changes.outputs.apple == 'true' }}
     runs-on: macos-26
     timeout-minutes: 15
     steps:
@@ -618,7 +760,7 @@ jobs:
   ios:
     name: iOS build and simulator tests
     needs: changes
-    if: ${{ needs.changes.outputs.ios == 'true' }}
+    if: ${{ !failure() && !cancelled() && needs.changes.outputs.ios == 'true' }}
     runs-on: macos-26
     timeout-minutes: 50
     env:
@@ -792,181 +934,20 @@ jobs:
           retention-days: 7
           if-no-files-found: warn
 
-  # Same simulator steps on the Xcode 27 image, to see early whether the app
-  # still builds and tests with the toolchain people's phones run. Policy checks
-  # run once, in the ios job.
-  ios-27:
-    name: iOS build and simulator tests (Xcode 27, non-blocking)
+  # Xcode 27 preview tests run in .github/workflows/ios-xcode27-nightly.yml on
+  # schedule, workflow_dispatch, and main iOS/protocol pushes so PRs do not
+  # compete for scarce hosted macOS runner slots.
+
+  android-verify:
+    name: Android verify and APK
     needs: changes
-    if: ${{ needs.changes.outputs.ios == 'true' }}
-    runs-on: xcode-27
-    timeout-minutes: 50
-    # The xcode-27 image is a preview, so a failure here reports without
-    # blocking the PR. Release builds stay on Xcode 26.6 in the ios job.
-    continue-on-error: true
-    env:
-      DEVELOPER_DIR: /Applications/Xcode_27.1.app/Contents/Developer
-    steps:
-      - name: Check out source
-        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
-        with:
-          persist-credentials: false
-      # Only the resolved Swift package checkouts are cached. Build products
-      # stay uncached because a fresh checkout invalidates them anyway.
-      - name: Restore Swift package checkouts
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
-        with:
-          path: ${{ runner.temp }}/AidenOnTheGoSourcePackages
-          key: ios-spm-xcode-27.1-${{ hashFiles('ios/AidenOnTheGo.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved') }}
-      - name: Compile Aiden On The Go tests for generic iOS hardware
-        shell: bash
-        run: |
-          set -euo pipefail
-          phase="ios / build (device)"
-          started=$SECONDS
-          status="failed"
-          echo "[phase] $phase: started"
-          trap 'echo "[phase] $phase: $((SECONDS - started))s ($status)"' EXIT
-          xcodebuild build-for-testing -quiet \
-            -project ios/AidenOnTheGo.xcodeproj \
-            -scheme AidenOnTheGo \
-            -configuration Debug \
-            -destination 'generic/platform=iOS' \
-            -derivedDataPath '${{ runner.temp }}/AidenOnTheGoDerivedData' \
-            -clonedSourcePackagesDirPath '${{ runner.temp }}/AidenOnTheGoSourcePackages' \
-            CODE_SIGNING_ALLOWED=NO
-          status="ok"
-      - name: Select the newest available iPhone simulator
-        id: simulator
-        shell: bash
-        run: |
-          set -euo pipefail
-          udid="$(xcrun simctl list devices available --json | python3 -c '
-          import json, re, sys
-          runtimes = json.load(sys.stdin)["devices"]
-          def version(key):
-              return [int(part) for part in re.findall(r"\d+", key.rsplit(".", 1)[-1])]
-          for key in sorted((k for k in runtimes if ".SimRuntime.iOS-" in k), key=version, reverse=True):
-              phones = [d for d in runtimes[key] if d["name"].startswith("iPhone")]
-              if phones:
-                  print(phones[0]["udid"])
-                  break
-          ')"
-          if [[ -z "$udid" ]]; then
-            echo "No available iPhone simulator on this runner." >&2
-            xcrun simctl list devices available >&2
-            exit 1
-          fi
-          echo "udid=$udid" >> "$GITHUB_OUTPUT"
-      - name: Build Aiden On The Go tests for the simulator
-        shell: bash
-        run: |
-          set -euo pipefail
-          phase="ios / build (simulator)"
-          started=$SECONDS
-          status="failed"
-          echo "[phase] $phase: started"
-          trap 'echo "[phase] $phase: $((SECONDS - started))s ($status)"' EXIT
-          xcodebuild build-for-testing -quiet \
-            -project ios/AidenOnTheGo.xcodeproj \
-            -scheme AidenOnTheGo \
-            -configuration Debug \
-            -destination 'platform=iOS Simulator,id=${{ steps.simulator.outputs.udid }}' \
-            -derivedDataPath '${{ runner.temp }}/AidenOnTheGoDerivedData' \
-            -clonedSourcePackagesDirPath '${{ runner.temp }}/AidenOnTheGoSourcePackages' \
-            CODE_SIGNING_ALLOWED=NO
-          status="ok"
-      # One simulator, no clones. On the 3-core, 7 GB hosted runner two clones
-      # took 6-9 minutes to boot, stalled whole test processes for minutes, and
-      # sometimes never launched, which hung the step until the job timed out.
-      # The suite's summed test time is below what the clones took end to end.
-      - name: Run Aiden On The Go XCTest on the simulator
-        shell: bash
-        run: |
-          set -euo pipefail
-          phase="ios / test (unit)"
-          started=$SECONDS
-          status="failed"
-          echo "[phase] $phase: started"
-          trap 'echo "[phase] $phase: $((SECONDS - started))s ($status)"' EXIT
-          xcodebuild test-without-building -quiet \
-            -project ios/AidenOnTheGo.xcodeproj \
-            -scheme AidenOnTheGo \
-            -configuration Debug \
-            -destination 'platform=iOS Simulator,id=${{ steps.simulator.outputs.udid }}' \
-            -derivedDataPath '${{ runner.temp }}/AidenOnTheGoDerivedData' \
-            -clonedSourcePackagesDirPath '${{ runner.temp }}/AidenOnTheGoSourcePackages' \
-            -resultBundlePath '${{ runner.temp }}/AidenOnTheGoSimulator.xcresult' \
-            -skip-testing:AidenOnTheGoUITests \
-            -parallel-testing-enabled NO \
-            CODE_SIGNING_ALLOWED=NO
-          status="ok"
-
-      # Cover the demo launch matrix, pairing, Agent Slider, and offline HTML previews.
-      - name: Run Aiden On The Go shell UI smoke tests on the simulator
-        shell: bash
-        run: |
-          set -euo pipefail
-          phase="ios / test (shell UI)"
-          started=$SECONDS
-          status="failed"
-          echo "[phase] $phase: started"
-          trap 'echo "[phase] $phase: $((SECONDS - started))s ($status)"' EXIT
-          xcodebuild test-without-building -quiet \
-            -project ios/AidenOnTheGo.xcodeproj \
-            -scheme AidenOnTheGo \
-            -configuration Debug \
-            -destination 'platform=iOS Simulator,id=${{ steps.simulator.outputs.udid }}' \
-            -derivedDataPath '${{ runner.temp }}/AidenOnTheGoDerivedData' \
-            -clonedSourcePackagesDirPath '${{ runner.temp }}/AidenOnTheGoSourcePackages' \
-            -resultBundlePath '${{ runner.temp }}/AidenOnTheGoShellUI.xcresult' \
-            -only-testing:AidenOnTheGoUITests/AidenShellUITests/testShellLaunchesForEveryScenario \
-            -only-testing:AidenOnTheGoUITests/AidenShellUITests/testUnpairedChatsOffersPairingAndExplainsInvalidManualInput \
-            -only-testing:AidenOnTheGoUITests/AidenSandboxedHTMLUITests \
-            -only-testing:AidenOnTheGoUITests/AidenWorkspaceHTMLUITests \
-            -only-testing:AidenOnTheGoUITests/AidenAgentSliderUITests \
-            CODE_SIGNING_ALLOWED=NO
-          status="ok"
-
-      - name: Print failed iOS simulator test messages
-        if: failure()
-        shell: bash
-        run: |
-          set -euo pipefail
-          # Parallel test runs print only test names; the failure messages
-          # live in the result bundles. A bundle is missing when its step never
-          # ran, so each one is optional.
-          for bundle in AidenOnTheGoSimulator AidenOnTheGoShellUI; do
-            path='${{ runner.temp }}'/"$bundle.xcresult"
-            [[ -d "$path" ]] || continue
-            xcrun xcresulttool get test-results summary --compact --path "$path" | python3 -c '
-          import json, sys
-          for failure in json.load(sys.stdin).get("testFailures", []):
-              print("::error title=" + failure.get("testName", "test") + "::" + failure.get("failureText", "").replace("\n", " "))
-          '
-          done
-
-      - name: Preserve failed iOS simulator test results
-        if: failure()
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
-        with:
-          name: ios-27-simulator-results-${{ github.run_id }}-${{ github.run_attempt }}
-          path: |
-            ${{ runner.temp }}/AidenOnTheGoSimulator.xcresult
-            ${{ runner.temp }}/AidenOnTheGoShellUI.xcresult
-          retention-days: 7
-          if-no-files-found: warn
-
-  android:
-    name: Android build and APK
-    needs: changes
-    if: ${{ needs.changes.outputs.android == 'true' }}
+    if: ${{ !failure() && !cancelled() && needs.changes.outputs.android == 'true' }}
     permissions:
       contents: read
       id-token: write
       attestations: write
     runs-on: ubuntu-24.04
-    timeout-minutes: 45
+    timeout-minutes: 30
     defaults:
       run:
         working-directory: android
@@ -988,35 +969,23 @@ jobs:
         with:
           packages: platform-tools
 
-      - name: Enable Android emulator acceleration
-        shell: bash
-        run: |
-          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' \
-            | sudo tee /etc/udev/rules.d/99-kvm4all.rules
-          sudo udevadm control --reload-rules
-          sudo udevadm trigger --name-match=kvm
-
-      - name: Restore Android 36 SDK and test image
+      - name: Restore Android 36 SDK
         id: android-sdk-cache
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
         with:
           path: |
             ${{ env.ANDROID_SDK_ROOT }}/platforms/android-36
             ${{ env.ANDROID_SDK_ROOT }}/build-tools/36.0.0
-            ${{ env.ANDROID_SDK_ROOT }}/emulator
-            ${{ env.ANDROID_SDK_ROOT }}/system-images/android-36/google_apis/x86_64
-          key: android-sdk-36-x86_64-v1-${{ hashFiles('android/app/build.gradle.kts', 'android/gradle/libs.versions.toml') }}
+          key: android-sdk-verify-36-v1-${{ hashFiles('android/app/build.gradle.kts', 'android/gradle/libs.versions.toml') }}
           restore-keys: |
-            android-sdk-36-x86_64-v1-
+            android-sdk-verify-36-v1-
 
-      - name: Install Android SDK and test image
+      - name: Install Android SDK
         if: ${{ steps.android-sdk-cache.outputs.cache-hit != 'true' }}
         run: >-
           sdkmanager
           "platforms;android-36"
           "build-tools;36.0.0"
-          "emulator"
-          "system-images;android-36;google_apis;x86_64"
 
       - name: Verify Android
         run: >-
@@ -1034,18 +1003,6 @@ jobs:
           :app:assembleRelease
           --build-cache
           --stacktrace
-
-      - name: Run Android Compose UI tests
-        uses: ReactiveCircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d
-        with:
-          api-level: 36
-          target: google_apis
-          arch: x86_64
-          profile: pixel_7_pro
-          working-directory: ./android
-          emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim -no-metrics
-          disable-animations: true
-          script: ./gradlew :app:connectedDebugAndroidTest --build-cache --stacktrace
 
       - name: Assemble installable debug APK
         if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
@@ -1075,11 +1032,92 @@ jobs:
             android/app/build/outputs/apk/debug/app-debug.apk.sha256
           if-no-files-found: error
           retention-days: 14
+          compression-level: 0
+
+  android-ui:
+    name: Android Compose UI (shard ${{ matrix.shard }})
+    needs: changes
+    if: ${{ !failure() && !cancelled() && needs.changes.outputs.android == 'true' }}
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [0, 1, 2]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: android
+    steps:
+      - name: Check out source
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+
+      - name: Use Java 21
+        uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3
+        with:
+          distribution: temurin
+          java-version: "21"
+          cache: gradle
+
+      - name: Set up Android SDK tools
+        uses: android-actions/setup-android@9fc6c4e9069bf8d3d10b2204b1fb8f6ef7065407
+        with:
+          packages: platform-tools
+
+      - name: Enable Android emulator acceleration
+        id: kvm_setup
+        background: true
+        shell: bash
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' \
+            | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+
+      - name: Restore Android 36 SDK and test image
+        id: android-sdk-cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: |
+            ${{ env.ANDROID_SDK_ROOT }}/platforms/android-36
+            ${{ env.ANDROID_SDK_ROOT }}/build-tools/36.0.0
+            ${{ env.ANDROID_SDK_ROOT }}/emulator
+            ${{ env.ANDROID_SDK_ROOT }}/system-images/android-36/google_apis/x86_64
+          key: android-sdk-36-x86_64-v1-${{ hashFiles('android/app/build.gradle.kts', 'android/gradle/libs.versions.toml') }}
+          restore-keys: |
+            android-sdk-36-x86_64-v1-
+
+      - name: Install Android SDK and test image
+        if: ${{ steps.android-sdk-cache.outputs.cache-hit != 'true' }}
+        run: >-
+          sdkmanager
+          "platforms;android-36"
+          "build-tools;36.0.0"
+          "emulator"
+          "system-images;android-36;google_apis;x86_64"
+
+      - name: Wait for Android emulator acceleration
+        wait: kvm_setup
+
+      - name: Run Android Compose UI tests
+        uses: ReactiveCircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d
+        with:
+          api-level: 36
+          target: google_apis
+          arch: x86_64
+          profile: pixel_7_pro
+          working-directory: ./android
+          emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim -no-metrics
+          disable-animations: true
+          script: ./gradlew :app:connectedDebugAndroidTest -Pandroid.testInstrumentationRunnerArguments.numShards=3 -Pandroid.testInstrumentationRunnerArguments.shardIndex=${{ matrix.shard }} --build-cache --stacktrace
 
   cli-linux:
     name: Headless CLI on Linux
     needs: changes
-    if: ${{ needs.changes.outputs.cli == 'true' }}
+    if: ${{ !failure() && !cancelled() && needs.changes.outputs.cli == 'true' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
@@ -1126,13 +1164,15 @@ jobs:
         build,
         linux-build,
         verify,
+        wire-budget,
         catalog,
         unit,
         e2e,
         linux-e2e,
         apple,
         ios,
-        android,
+        android-verify,
+        android-ui,
         cli-linux,
       ]
     runs-on: ubuntu-24.04
@@ -1155,7 +1195,7 @@ jobs:
 
   timings:
     name: CI timing report
-    needs: [required, linux-required, ios-27]
+    needs: [required, linux-required]
     if: ${{ always() && !cancelled() }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
@@ -1247,17 +1287,27 @@ jobs:
         if: ${{ needs.changes.outputs.linux == 'true' }}
         run: sudo apt-get update && sudo apt-get install --yes rpm xvfb pkg-config libsecret-1-dev libselinux1-dev gnome-keyring dbus-x11
 
-      - name: Restore Electron and electron-builder caches
+      - name: Restore Electron binary cache
         if: ${{ needs.changes.outputs.linux == 'true' }}
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
         with:
-          path: |
-            ~/.cache/electron
-            ~/.cache/electron-builder
-          key: electron-packaging-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('package-lock.json') }}
+          path: ~/.cache/electron
+          key: electron-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('package-lock.json') }}
+
+      - name: Resolve electron-builder toolset key
+        id: electron-builder-toolset
+        if: ${{ needs.changes.outputs.linux == 'true' }}
+        run: >-
+          node -e 'const fs=require("fs"); const p=JSON.parse(fs.readFileSync("package-lock.json","utf8")).packages||{}; const v=(n)=>p[`node_modules/${n}`]?.version||"unknown"; fs.appendFileSync(process.env.GITHUB_OUTPUT, `key=${v("electron-builder")}-${v("app-builder-lib")}-${v("builder-util")}\n`);'
+
+      - name: Restore electron-builder toolset cache
+        if: ${{ needs.changes.outputs.linux == 'true' }}
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: ~/.cache/electron-builder
+          key: electron-builder-toolset-${{ runner.os }}-${{ runner.arch }}-${{ steps.electron-builder-toolset.outputs.key }}
           restore-keys: |
-            electron-packaging-${{ runner.os }}-${{ runner.arch }}-
-            electron-${{ runner.os }}-${{ runner.arch }}-
+            electron-builder-toolset-${{ runner.os }}-${{ runner.arch }}-
 
       - name: Restore Cargo cache
         if: ${{ needs.changes.outputs.linux == 'true' }}
@@ -1275,10 +1325,6 @@ jobs:
       - name: Install locked dependencies
         if: ${{ needs.changes.outputs.linux == 'true' }}
         run: npm ci
-
-      - name: Verify TypeScript and lint
-        if: ${{ needs.changes.outputs.linux == 'true' }}
-        run: npm run type-check && npm run lint
 
       - name: Run Pi extension, Linux contract, and native helper tests
         if: ${{ needs.changes.outputs.linux == 'true' }}
@@ -1307,6 +1353,7 @@ jobs:
         env:
           # dist:linux is a distribution build and the checks below launch it.
           AIDEN_ANALYTICS: "0"
+          XZ_DEFAULTS: "-T0"
         run: |
           set -euo pipefail
           if [[ "${{ matrix.arch }}" == "x64" ]]; then
@@ -1372,6 +1419,7 @@ jobs:
             release/linux-distribution/rpm.sha256
           if-no-files-found: error
           retention-days: 1
+          compression-level: 0
           # Run-scoped, not attempt-scoped: re-running only linux-rpm must still
           # find the RPM from the linux attempt that built it, and a linux
           # re-run replaces it.
@@ -1401,6 +1449,7 @@ jobs:
             release/linux-distribution/deb.sha256
           if-no-files-found: error
           retention-days: 1
+          compression-level: 0
           # Run-scoped, not attempt-scoped: re-running only linux-arch must still
           # find the DEB from the linux attempt that built it, and a linux
           # re-run replaces it.
@@ -1441,9 +1490,9 @@ jobs:
   # changes select them too: on pull requests they carry the E2E specs that
   # macOS no longer runs there.
   linux-e2e:
-    name: Linux E2E (${{ matrix.shard }}/4)
+    name: Linux E2E (${{ matrix.shard }}/${{ strategy.job-total }})
     needs: [changes, linux-build]
-    if: ${{ needs.changes.outputs.desktop == 'true' || needs.changes.outputs.linux == 'true' }}
+    if: ${{ !failure() && !cancelled() && (needs.changes.outputs.desktop == 'true' || needs.changes.outputs.linux == 'true') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     permissions:
@@ -1451,7 +1500,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3, 4]
+        shard: ${{ fromJSON(needs.changes.outputs.linux-e2e-shards) }}
     steps:
       - name: Check out source
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
@@ -1482,34 +1531,42 @@ jobs:
       - name: List E2E shard
         id: plan
         env:
+          AIDEN_E2E_RUNNER: linux
           AIDEN_E2E_TIMINGS: test-results/e2e-spec-timings.json
           AIDEN_E2E_TIMINGS_PLATFORM: linux
           AIDEN_CI_TEST_SELECTION: ${{ runner.temp }}/ci-test-selection/ci-test-selection.json
         run: |
-          node scripts/ci-e2e-shards.mjs ${{ matrix.shard }}/4 --list > "$RUNNER_TEMP/e2e-shard.json"
+          node scripts/ci-e2e-shards.mjs ${{ matrix.shard }}/${{ strategy.job-total }} --list > "$RUNNER_TEMP/e2e-shard.json"
           node -e 'const fs=require("fs"); const s=JSON.parse(fs.readFileSync(process.argv[1],"utf8")); fs.appendFileSync(process.env.GITHUB_OUTPUT, `empty=${s.files.length===0}\n`);' "$RUNNER_TEMP/e2e-shard.json"
 
       - name: Install Linux test dependencies
+        id: linux-deps
         if: ${{ steps.plan.outputs.empty != 'true' }}
-        run: sudo apt-get update && sudo apt-get install --yes rpm xvfb pkg-config libsecret-1-dev libselinux1-dev gnome-keyring dbus-x11
+        background: true
+        run: sudo apt-get update -o Acquire::Languages=none -o Acquire::IndexTargets::deb::DEP-11::DefaultEnabled=false -o Acquire::IndexTargets::deb::CNF::DefaultEnabled=false && sudo apt-get install --yes xvfb gnome-keyring dbus-x11
 
       - name: Restore Electron binary cache
         if: ${{ steps.plan.outputs.empty != 'true' }}
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
         with:
           path: ~/.cache/electron
           key: electron-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('package-lock.json') }}
+
+      - name: Download Linux production build
+        id: download-build
+        if: ${{ steps.plan.outputs.empty != 'true' }}
+        background: true
+        uses: actions/download-artifact@95815c38cf2ff2164869cbab79da8d1f422bc89e
+        with:
+          name: ${{ needs.linux-build.outputs.artifact-name }}
+          path: ${{ runner.temp }}/linux-desktop-build
 
       - name: Install locked dependencies
         if: ${{ steps.plan.outputs.empty != 'true' }}
         run: npm ci
 
-      - name: Download Linux production build
-        if: ${{ steps.plan.outputs.empty != 'true' }}
-        uses: actions/download-artifact@95815c38cf2ff2164869cbab79da8d1f422bc89e
-        with:
-          name: ${{ needs.linux-build.outputs.artifact-name }}
-          path: ${{ runner.temp }}/linux-desktop-build
+      - name: Wait for Linux test dependencies and production build
+        wait: [linux-deps, download-build]
 
       - name: Restore Linux production build
         if: ${{ steps.plan.outputs.empty != 'true' }}
@@ -1518,6 +1575,7 @@ jobs:
       - name: Run deterministic Electron E2E gate
         if: ${{ steps.plan.outputs.empty != 'true' }}
         env:
+          AIDEN_E2E_RUNNER: linux
           AIDEN_E2E_TIMINGS: test-results/e2e-spec-timings.json
           AIDEN_E2E_TIMINGS_PLATFORM: linux
           AIDEN_CI_TEST_SELECTION: ${{ runner.temp }}/ci-test-selection/ci-test-selection.json
@@ -1537,7 +1595,7 @@ jobs:
           echo "previous core_pattern: $(cat /proc/sys/kernel/core_pattern)"
           sudo sysctl -w kernel.core_pattern=core
           ulimit -c 0
-          xvfb-run --auto-servernum node scripts/ci-e2e-shards.mjs ${{ matrix.shard }}/4
+          xvfb-run --auto-servernum node scripts/ci-e2e-shards.mjs ${{ matrix.shard }}/${{ strategy.job-total }}
 
       - name: Build sanitized E2E failure receipt
         if: ${{ failure() }}
@@ -1605,7 +1663,7 @@ jobs:
   linux-rpm:
     name: Linux x64 · Fedora RPM
     needs: [changes, linux]
-    if: ${{ needs.changes.outputs.linux == 'true' }}
+    if: ${{ !failure() && !cancelled() && needs.changes.outputs.linux == 'true' }}
     runs-on: ubuntu-24.04
     container: fedora:44@sha256:15da97ed9aa94dd3d92c3925eb89520f6c80e07ea7ee24cba848d1f8b6912b3e
     timeout-minutes: 60
@@ -1647,7 +1705,6 @@ jobs:
 
       - name: Verify Fedora Pi extensions, contracts, and native helpers
         run: |
-          npm run type-check
           npm run test:pi-extensions
           npm run test:linux-contracts
           npm run test:linux-native
@@ -1706,7 +1763,7 @@ jobs:
   linux-arch:
     name: Linux x64 · Arch Linux
     needs: [changes, linux]
-    if: ${{ needs.changes.outputs.linux == 'true' }}
+    if: ${{ !failure() && !cancelled() && needs.changes.outputs.linux == 'true' }}
     runs-on: ubuntu-24.04
     # Refresh this dated digest periodically when Arch Linux keyrings expire.
     container: archlinux:base-20261213.0.638843@sha256:41533ff3bb032b592d715e3b9cb77853bb2135778af096eb618cec6e80eac08c

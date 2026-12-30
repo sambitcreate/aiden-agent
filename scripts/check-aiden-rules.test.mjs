@@ -601,6 +601,32 @@ test("design mode sources skip only the unification rules; older rules and other
   ]);
 });
 
+test("remote-protocol-barrel-only allows re-exports and blocks new declarations in aiden-remote-protocol.ts", () => {
+  const validProblems = check({
+    "main/services/aiden-remote-protocol.ts": [
+      'export * from "./remote-protocol/core.js";',
+      'export { foo } from "./remote-protocol/chats.js";',
+      'export type { Bar } from "./remote-protocol/streams.js";',
+    ].join("\n"),
+  });
+  assert.deepEqual(validProblems, []);
+
+  const invalidProblems = check({
+    "main/services/aiden-remote-protocol.ts": [
+      'export * from "./remote-protocol/core.js";',
+      "export const EXTRA = 1;",
+      "export type ExtraType = string;",
+      "function helper() { return 1; }",
+    ].join("\n"),
+    "main/services/remote-protocol/core.ts": "export const ALLOWED = 1;\n",
+  });
+  assert.deepEqual(summary(invalidProblems), [
+    "main/services/aiden-remote-protocol.ts:2 remote-protocol-barrel-only",
+    "main/services/aiden-remote-protocol.ts:3 remote-protocol-barrel-only",
+    "main/services/aiden-remote-protocol.ts:4 remote-protocol-barrel-only",
+  ]);
+});
+
 test("stale-settings-path reports hardcoded Settings → strings in main and renderer, ignoring System Settings →, comments, tests, fixtures, and settings-section.ts", () => {
   const problems = check({
     "renderer/lib/provider-copy.ts": [

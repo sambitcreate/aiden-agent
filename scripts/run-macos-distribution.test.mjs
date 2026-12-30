@@ -13,6 +13,7 @@ import {
   buildMacDistribution,
   discoverMacDistributionArchives,
   distributionElectronBuilderArguments,
+  runCommand,
   runDistributionTransaction,
   verifyMacDistributionArchives,
   verifyMacUpdateMetadata,
@@ -488,4 +489,116 @@ test("assertReusedMacBuildPresent fails closed when any required prebuilt path i
   } finally {
     await rm(root, { recursive: true, force: true });
   }
+});
+
+test("archive verification aborts and settles the sibling verifier before transaction discard runs", async () => {
+  const staging = await mkdtemp(path.join(os.tmpdir(), "aiden-distribution-verify-settle-"));
+  const events = [];
+  try {
+    await Promise.all([
+      writeFile(path.join(staging, "Aiden Agent.dmg"), "fixture", "utf8"),
+      writeFile(path.join(staging, "Aiden Agent.zip"), "fixture", "utf8"),
+    ]);
+    await assert.rejects(
+      runDistributionTransaction({
+        prepare: async () => ({ staging, distribution: "/distribution" }),
+        build: async () => {},
+        verify: async () =>
+          verifyMacDistributionArchives(
+            staging,
+            { cdHash: "verified" },
+            {
+              verifyDmg: async () => {
+                events.push("dmg-fail");
+                throw new Error("DMG signature mismatch");
+              },
+              verifyZip: async (_file, _expected, { signal } = {}) => {
+                events.push("zip-start");
+                await new Promise((resolve) => {
+                  if (signal?.aborted) {
+                    events.push("zip-aborted");
+                    setTimeout(resolve, 40);
+                    return;
+                  }
+                  signal?.addEventListener(
+                    "abort",
+                    () => {
+                      events.push("zip-aborted");
+                      setTimeout(resolve, 40);
+                    },
+                    { once: true },
+                  );
+                });
+                events.push("zip-cleanup-done");
+              },
+            },
+          ),
+        promote: async () => events.push("promote"),
+        discard: async () => {
+          events.push("discard");
+          await rm(staging, { recursive: true, force: true });
+        },
+      }),
+      /DMG signature mismatch/u,
+    );
+    assert.ok(events.includes("zip-aborted"), "sibling verifier must receive abort signal");
+    assert.ok(
+      events.indexOf("zip-cleanup-done") >= 0 &&
+        events.indexOf("zip-cleanup-done") < events.indexOf("discard"),
+      `sibling verifier must finish cleanup before discard runs (${events.join(" -> ")})`,
+    );
+  } finally {
+    await rm(staging, { recursive: true, force: true });
+  }
+});
+
+test("vendor failure signals and awaits sibling vendor child processes before rejecting", async () => {
+  const events = [];
+  const startedAt = Date.now();
+  await assert.rejects(
+    buildMacDistribution("/stage", {
+      npm: async (script, options) => {
+        if (script === "release:preflight") {
+          events.push("preflight");
+          return;
+        }
+        if (script === "computer-use:vendor") {
+          events.push("child-start");
+          try {
+            await runCommand(process.execPath, ["-e", "setTimeout(() => {}, 30000)"], options);
+          } finally {
+            events.push("child-exited");
+          }
+          return;
+        }
+        if (script === "bot-computers:vendor") {
+          await new Promise((resolve) => setTimeout(resolve, 50));
+          events.push("lume-fail");
+          throw new Error("Lume checksum mismatch");
+        }
+        await new Promise((resolve) => {
+          if (options?.signal?.aborted) {
+            setTimeout(resolve, 20);
+            return;
+          }
+          options?.signal?.addEventListener("abort", () => setTimeout(resolve, 20), { once: true });
+        });
+        events.push(`${script}-settled`);
+      },
+      run: async () => events.push("electron-builder"),
+    }),
+    /Lume checksum mismatch/u,
+  );
+  const elapsedMs = Date.now() - startedAt;
+  assert.ok(
+    elapsedMs < 5_000,
+    `sibling child process should be terminated promptly on abort, took ${elapsedMs}ms`,
+  );
+  assert.ok(
+    events.includes("child-exited"),
+    `real sibling child process must exit before buildMacDistribution rejects (${events.join(" -> ")})`,
+  );
+  assert.ok(events.includes("terminal:vendor-settled"));
+  assert.ok(events.includes("generative-ui:vendor-settled"));
+  assert.equal(events.includes("electron-builder"), false);
 });

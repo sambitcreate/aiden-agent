@@ -11,10 +11,11 @@ export const REQUIRED_JOB_RULES = Object.freeze({
   changes: Object.freeze({ always: true }),
   policy: Object.freeze({ always: true }),
   "dependency-review": Object.freeze({ events: Object.freeze(["pull_request"]) }),
-  static: Object.freeze({ areas: Object.freeze(["desktop", "cli"]) }),
+  static: Object.freeze({ areas: Object.freeze(["desktop", "cli", "linux"]) }),
   build: Object.freeze({ areas: Object.freeze(["mac-e2e"]) }),
   "linux-build": Object.freeze({ areas: Object.freeze(["desktop", "linux"]) }),
   verify: Object.freeze({ areas: Object.freeze(["desktop"]) }),
+  "wire-budget": Object.freeze({ areas: Object.freeze(["desktop"]) }),
   catalog: Object.freeze({ areas: Object.freeze(["catalog"]) }),
   unit: Object.freeze({ areas: Object.freeze(["desktop", "catalog"]) }),
   // macOS E2E follows its own plan: every desktop run outside pull requests,
@@ -24,7 +25,8 @@ export const REQUIRED_JOB_RULES = Object.freeze({
   "linux-e2e": Object.freeze({ areas: Object.freeze(["desktop", "linux"]) }),
   apple: Object.freeze({ areas: Object.freeze(["apple"]) }),
   ios: Object.freeze({ areas: Object.freeze(["ios"]) }),
-  android: Object.freeze({ areas: Object.freeze(["android"]) }),
+  "android-verify": Object.freeze({ areas: Object.freeze(["android"]) }),
+  "android-ui": Object.freeze({ areas: Object.freeze(["android"]) }),
   "cli-linux": Object.freeze({ areas: Object.freeze(["cli"]) }),
 });
 

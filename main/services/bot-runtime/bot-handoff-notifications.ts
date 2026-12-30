@@ -10,9 +10,9 @@ import type { BotAccessRequests } from "./bot-access-requests.js";
 // dependencies (`bot-session-main.ts` wires them).
 
 import type { BotPendingHandoff } from "../../../renderer/shared/bot-handoffs.js";
+import { formatNotificationPayload } from "../notification-preview.js";
 import type { BotHandoffs } from "./bot-handoffs.js";
 
-const BODY_MAX_CHARS = 120;
 /** Wait ids already announced; old ones fall off so a long session stays bounded. */
 const REMEMBERED_WAIT_IDS = 256;
 
@@ -31,6 +31,8 @@ export interface BotHandoffNotifierDeps {
   botName(botId: string): string | undefined | Promise<string | undefined>;
   /** Open the Bot's chat (`/bots/<id>/chat`). */
   onClick(botId: string): void | Promise<void>;
+  /** Whether notification message previews are enabled (defaults to true). */
+  previewsEnabled?(): boolean | Promise<boolean>;
   /** Whether the card still waits; checked again after the name is read. */
   isPending?(botId: string, waitId: string): boolean;
   onError?(stage: "delivery" | "navigation", error: unknown): void;
@@ -41,16 +43,19 @@ export interface BotHandoffNotifier {
   opened(prompt: BotPendingHandoff | BotPendingAccessRequest): Promise<boolean>;
 }
 
-/** "Ada needs you to: <action>", on one line, at most 120 characters. */
-export function botHandoffNotificationBody(botName: string, action: string): string {
-  const body = `${botName} needs you to: ${action}`.replace(/\s+/gu, " ").trim();
-  const points = [...body];
-  return points.length > BODY_MAX_CHARS
-    ? `${points
-        .slice(0, BODY_MAX_CHARS - 1)
-        .join("")
-        .trimEnd()}…`
-    : body;
+/** "Ada needs you to: <action>" when previews are on, or "Needs your input" when off. */
+export function botHandoffNotificationBody(
+  botName: string,
+  action: string,
+  previewsEnabled = true,
+): string {
+  return formatNotificationPayload({
+    title: botName,
+    body: `${botName} needs you to: ${action}`,
+    category: "needs_input",
+    previewsEnabled,
+    titleFallback: "Your Bot",
+  }).body;
 }
 
 export function createBotHandoffNotifier(deps: BotHandoffNotifierDeps): BotHandoffNotifier {
@@ -76,14 +81,22 @@ export function createBotHandoffNotifier(deps: BotHandoffNotifierDeps): BotHando
         if (deps.isAppFocused()) return false;
         const name = (await deps.botName(prompt.botId))?.trim();
         if (!name) return false;
+        const previewsEnabled = deps.previewsEnabled
+          ? (await deps.previewsEnabled()) !== false
+          : true;
         if (deps.isPending && !deps.isPending(prompt.botId, prompt.waitId)) return false;
         if (deps.isAppFocused()) return false;
-        deps.show({
+        const action = "choices" in prompt ? `use ${prompt.label}` : prompt.action;
+        const payload = formatNotificationPayload({
           title: name,
-          body: botHandoffNotificationBody(
-            name,
-            "choices" in prompt ? `use ${prompt.label}` : prompt.action,
-          ),
+          body: `${name} needs you to: ${action}`,
+          category: "needs_input",
+          previewsEnabled,
+          titleFallback: "Your Bot",
+        });
+        deps.show({
+          title: payload.title,
+          body: payload.body,
           onClick: () => {
             // Capture both synchronous throws and asynchronous navigation failures.
             void Promise.resolve()

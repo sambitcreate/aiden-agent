@@ -42,7 +42,7 @@ export function parseWorkspacePathInput(
   if (!typed) return invalid("empty", "Enter a folder path.");
   if (typed.length > WORKSPACE_PATH_MAX_LENGTH)
     return invalid("too-long", "That path is too long.");
-  // eslint-disable-next-line no-control-regex
+  // eslint-disable-next-line no-control-regex -- reject control characters in workspace paths
   if (/[\u0000-\u001f\u007f]/u.test(typed)) {
     return invalid("invalid-characters", "That path contains characters Aiden can't use.");
   }

@@ -183,7 +183,7 @@ jobs:
       - name: Verify lint
         id: lint
         background: true
-        run: npm run lint -- --cache --cache-location .eslintcache
+        run: npm run lint -- --cache --cache-location .eslintcache --cache-strategy content
 
       - name: Verify diagnostics privacy and storage contracts
         id: diagnostics
@@ -252,7 +252,7 @@ jobs:
           retention-days: 1
           compression-level: 1
 
-  # Run the four unit-test lanes on separate runners (matching ci.yml) to avoid
+  # Run the eight unit-test lanes on separate runners (matching ci.yml) to avoid
   # 3-vCPU contention flakes on a single macOS VM.
   unit:
     name: Desktop release tests (${{ matrix.lane }})
@@ -269,7 +269,15 @@ jobs:
             chromium: true
           - lane: runtime-subagents
             runner: ubuntu-24.04
+          - lane: runtime-bots
+            runner: ubuntu-24.04
+          - lane: renderer-components
+            runner: ubuntu-24.04
+          - lane: renderer-ui
+            runner: ubuntu-24.04
           - lane: renderer-other
+            runner: ubuntu-24.04
+          - lane: cli-unit
             runner: ubuntu-24.04
           - lane: macos
             runner: macos-26
@@ -335,12 +343,20 @@ jobs:
 
       - name: Install Playwright Chromium system dependencies
         if: ${{ matrix.chromium == true && runner.os == 'Linux' }}
-        run: npx playwright install-deps chromium
+        shell: bash
+        run: |
+          set -euo pipefail
+          chrome_bin="$(find "$HOME/.cache/ms-playwright" -maxdepth 4 -type f \( -name chrome -o -name headless_shell \) 2>/dev/null | head -n 1 || true)"
+          if [[ -z "$chrome_bin" ]] || ldd "$chrome_bin" | grep -q '=> not found'; then
+            npx playwright install-deps chromium
+          else
+            echo "Playwright Chromium shared libraries already satisfied ($chrome_bin); skipping apt-get."
+          fi
 
       - name: Run assigned regression tests and prerequisites
         env:
           AIDEN_SKIP_VIRTUALIZED_LAUNCH_CONSTRAINT_TESTS: "1"
-        run: node scripts/run-ci-tests.mjs --lane ${{ matrix.lane }} --summary
+        run: node scripts/run-ci-tests.mjs --lane ${{ matrix.lane }} --parallel --summary
 
   apple:
     name: Apple native Swift tests
@@ -576,17 +592,27 @@ jobs:
           name: ${{ needs.macos-build.outputs.artifact-name }}
           path: ${{ runner.temp }}/release-desktop-build
 
-      - name: Restore Electron and electron-builder caches
+      - name: Restore Electron binary cache
         if: ${{ steps.version.outputs.publish == 'true' }}
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
         with:
-          path: |
-            ~/Library/Caches/electron
-            ~/Library/Caches/electron-builder
-          key: electron-release-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('package-lock.json') }}
+          path: ~/Library/Caches/electron
+          key: electron-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('package-lock.json') }}
+
+      - name: Resolve electron-builder toolset key
+        id: electron-builder-toolset
+        if: ${{ steps.version.outputs.publish == 'true' }}
+        run: >-
+          node -e 'const fs=require("fs"); const p=JSON.parse(fs.readFileSync("package-lock.json","utf8")).packages||{}; const v=(n)=>p[`node_modules/${n}`]?.version||"unknown"; fs.appendFileSync(process.env.GITHUB_OUTPUT, `key=${v("electron-builder")}-${v("app-builder-lib")}-${v("builder-util")}\n`);'
+
+      - name: Restore electron-builder toolset cache
+        if: ${{ steps.version.outputs.publish == 'true' }}
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: ~/Library/Caches/electron-builder
+          key: electron-builder-toolset-${{ runner.os }}-${{ runner.arch }}-${{ steps.electron-builder-toolset.outputs.key }}
           restore-keys: |
-            electron-release-${{ runner.os }}-${{ runner.arch }}-
-            electron-${{ runner.os }}-${{ runner.arch }}-
+            electron-builder-toolset-${{ runner.os }}-${{ runner.arch }}-
 
       - name: Restore Cargo cache
         if: ${{ steps.version.outputs.publish == 'true' }}
@@ -777,17 +803,27 @@ jobs:
           -o Acquire::IndexTargets::deb::CNF::DefaultEnabled=false
           && sudo apt-get install --yes rpm xvfb pkg-config libsecret-1-dev libselinux1-dev
 
-      - name: Restore Electron and electron-builder caches
+      - name: Restore Electron binary cache
         if: ${{ steps.version.outputs.publish == 'true' }}
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
         with:
-          path: |
-            ~/.cache/electron
-            ~/.cache/electron-builder
-          key: electron-packaging-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('package-lock.json') }}
+          path: ~/.cache/electron
+          key: electron-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('package-lock.json') }}
+
+      - name: Resolve electron-builder toolset key
+        id: electron-builder-toolset
+        if: ${{ steps.version.outputs.publish == 'true' }}
+        run: >-
+          node -e 'const fs=require("fs"); const p=JSON.parse(fs.readFileSync("package-lock.json","utf8")).packages||{}; const v=(n)=>p[`node_modules/${n}`]?.version||"unknown"; fs.appendFileSync(process.env.GITHUB_OUTPUT, `key=${v("electron-builder")}-${v("app-builder-lib")}-${v("builder-util")}\n`);'
+
+      - name: Restore electron-builder toolset cache
+        if: ${{ steps.version.outputs.publish == 'true' }}
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: ~/.cache/electron-builder
+          key: electron-builder-toolset-${{ runner.os }}-${{ runner.arch }}-${{ steps.electron-builder-toolset.outputs.key }}
           restore-keys: |
-            electron-packaging-${{ runner.os }}-${{ runner.arch }}-
-            electron-${{ runner.os }}-${{ runner.arch }}-
+            electron-builder-toolset-${{ runner.os }}-${{ runner.arch }}-
 
       - name: Restore Cargo cache
         if: ${{ steps.version.outputs.publish == 'true' }}

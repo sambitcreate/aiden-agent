@@ -1701,6 +1701,8 @@ export const MessageList = React.memo(function MessageList({
   const storeArtifactIdsKey = listLayout?.liveHtmlArtifactIdsKey ?? "";
   const storeImageIdsKey = listLayout?.liveImageArtifactIdsKey ?? "";
   const resolvedStreamingArtifacts = React.useMemo(() => {
+    void storeArtifactIdsKey;
+    void storeImageIdsKey;
     if (!usingLiveStore) return streamingArtifacts;
     const fromStore = liveTurnStore!.getSnapshot().streamingArtifacts;
     return fromStore.length > 0
@@ -1761,6 +1763,7 @@ export const MessageList = React.memo(function MessageList({
   );
   const storeUiIdsKey = listLayout?.liveUiVisualIdsKey ?? "";
   const resolvedStreamingUiVisuals = React.useMemo(() => {
+    void storeUiIdsKey;
     if (!usingLiveStore) return streamingUiVisuals;
     const fromStore = liveTurnStore!.getSnapshot().streamingUiVisuals;
     return fromStore.length > 0
@@ -2777,23 +2780,28 @@ function AgentActivityTransition({
   onRetryUsageLimit?: () => void;
 }) {
   const [current, setCurrent] = React.useState(activity);
+  const activityRef = React.useRef(activity);
+  React.useInsertionEffect(() => {
+    activityRef.current = activity;
+  }, [activity]);
   React.useEffect(() => {
+    const nextActivity = activityRef.current;
     if (
-      current?.phase === activity?.phase &&
-      current?.label === activity?.label &&
-      current?.canRetryNow === activity?.canRetryNow
+      current?.phase === nextActivity?.phase &&
+      current?.label === nextActivity?.label &&
+      current?.canRetryNow === nextActivity?.canRetryNow
     )
       return;
     const delay = activityPresentationDelay(
       current,
-      activity,
+      nextActivity,
       document.documentElement.dataset.reduceMotion === "true",
     );
     if (!delay) {
-      setCurrent(activity);
+      setCurrent(nextActivity);
       return;
     }
-    const timer = window.setTimeout(() => setCurrent(activity), delay);
+    const timer = window.setTimeout(() => setCurrent(nextActivity), delay);
     return () => window.clearTimeout(timer);
   }, [activity?.phase, activity?.label, activity?.mark, activity?.canRetryNow, current]);
 

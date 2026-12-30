@@ -256,3 +256,46 @@ test("an access card settled or focused while its name loads never notifies, and
     stop();
   }
 });
+
+test("when previewsEnabled is false, handoff and access request banners emit only the Bot name and fixed phrase", async () => {
+  const { notifier, shown, opened } = setup({
+    previewsEnabled: async () => false,
+  });
+  assert.equal(
+    await notifier.opened(card({ waitId: "w-priv-1", action: "Enter the 2FA code 491820" })),
+    true,
+  );
+  const requests = createBotAccessRequests();
+  const pendingAccess = requests.request(
+    accessRequestPrompt({ botId: "bot:ada", label: "Bank account" }),
+  );
+  const accessCard = requests.pending()[0]!;
+  assert.equal(await notifier.opened(accessCard), true);
+  await requests.answer("bot:ada", accessCard.waitId, "not_now", async () => {});
+  await pendingAccess;
+  assert.deepEqual(
+    shown.map(({ title, body }) => ({ title, body })),
+    [
+      { title: "Ada", body: "Needs your input" },
+      { title: "Ada", body: "Needs your input" },
+    ],
+  );
+  shown[0]!.onClick();
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual(opened, ["bot:ada"]);
+});
+
+test("when previewsEnabled is true, handoff actions strip Markdown and scrub secrets", async () => {
+  const { notifier, shown } = setup({ previewsEnabled: () => true });
+  await notifier.opened(
+    card({
+      waitId: "w-clean-1",
+      action: "**Approve** token `ghp_1234567890abcdef1234567890abcdef1234`",
+    }),
+  );
+  assert.equal(shown.length, 1);
+  assert.equal(shown[0]!.body.includes("**"), false);
+  assert.equal(shown[0]!.body.includes("`"), false);
+  assert.equal(shown[0]!.body.includes("ghp_1234567890abcdef1234567890abcdef1234"), false);
+  assert.ok(shown[0]!.body.includes("Ada needs you to: Approve token [REDACTED"));
+});

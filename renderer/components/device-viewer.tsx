@@ -318,11 +318,12 @@ export function DeviceViewer({
         onDuoUnavailable: () => onFrameUnavailableRef.current(),
       },
     );
+    const pressedKeys = pressedKeysRef.current;
     clientRef.current = client;
     client.start();
     return () => {
-      for (const code of pressedKeysRef.current) client.sendKey(code, "up");
-      pressedKeysRef.current.clear();
+      for (const code of pressedKeys) client.sendKey(code, "up");
+      pressedKeys.clear();
       client.stop();
       if (clientRef.current === client) clientRef.current = null;
       setInputConnected(false);
