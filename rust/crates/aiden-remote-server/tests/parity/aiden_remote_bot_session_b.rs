@@ -266,6 +266,8 @@ async fn a_stop_pressed_anywhere_reads_stopping_on_phones_until_the_run_ends_and
     let settled = stream.frames.len();
     let settled_seq = frame_seq(stream.frames.last().unwrap());
     intents.announce(BOT_ID, BotTurnIntent::Stopping);
+    // The Stop is read on a task of its own, and before the next run begins.
+    tokio::time::sleep(std::time::Duration::from_millis(5)).await;
     let fetched = service.session(BOT_ID, activity_options()).await.unwrap();
     assert_eq!(
         fetched.get("seq").and_then(Value::as_f64).map(|n| n as u64),
