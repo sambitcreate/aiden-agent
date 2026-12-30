@@ -24,7 +24,11 @@ import { isInlineVisualsMode, type InlineVisualsMode } from "../../shared/appear
 import type { LinuxTitleBarPreference, WindowChrome } from "../../shared/window-chrome";
 import { settingsApi } from "../../lib/ipc";
 import { errorMessage } from "../../lib/ipc-error";
-import { useSettingsSave } from "../../lib/use-settings-save";
+import {
+  combineSettingsSaveControllers,
+  useSettingsSave,
+  useSettingsSaveQueue,
+} from "../../lib/use-settings-save";
 import { useBots } from "../../lib/queries-bots";
 import { showsBotToolActivity } from "../../shared/bots";
 import { useAppCapabilities } from "../../lib/app-capabilities";
@@ -156,7 +160,11 @@ function ThemeModePicker({
   disabled?: boolean;
   onChange: (mode: AppearanceMode) => void;
 }) {
-  const options: Array<{ value: AppearanceMode; label: string; icon: React.ReactNode }> = [
+  const options: Array<{
+    value: AppearanceMode;
+    label: string;
+    icon: React.ReactNode;
+  }> = [
     { value: "system", label: "System", icon: <Monitor /> },
     { value: "light", label: "Light", icon: <Sun /> },
     { value: "dark", label: "Dark", icon: <Moon /> },
@@ -193,7 +201,10 @@ function ChatWidthPicker({
   value: ChatWidthPreference;
   onChange: (width: ChatWidthPreference) => void;
 }) {
-  const options = CHAT_WIDTH_OPTIONS.map((option) => ({ value: option.id, label: option.label }));
+  const options = CHAT_WIDTH_OPTIONS.map((option) => ({
+    value: option.id,
+    label: option.label,
+  }));
   return (
     <div
       className="appearance-width-picker"
@@ -362,7 +373,10 @@ export function AppearanceSettings() {
     readAppliedAppearanceScheme,
     () => "light" as const,
   );
-  const requestedModeRef = React.useRef<{ mode: AppearanceMode; revision: number } | null>(null);
+  const requestedModeRef = React.useRef<{
+    mode: AppearanceMode;
+    revision: number;
+  } | null>(null);
   const configRef = React.useRef(config);
   const nativeInfoRef = React.useRef<NativeThemeInfo | null>(null);
   const pendingSaveRef = React.useRef<{
@@ -645,14 +659,19 @@ export function AppearanceSettings() {
     ? (THEME_PRESETS.find((preset) => preset.id === selectedPreset)?.label ?? "Custom")
     : "Custom";
 
+  const linksSave = useSettingsSaveQueue();
+  const pageSave = React.useMemo(
+    () => combineSettingsSaveControllers([appearanceSave, linksSave]),
+    [appearanceSave, linksSave],
+  );
+
   return (
     <div className="appearance-page" aria-busy={!hydrated} inert={!hydrated ? true : undefined}>
       <SettingsSaveBanner
-        error={appearanceSave.error}
-        title="Appearance changes are not saved."
-        onRetry={appearanceSave.canRetry ? appearanceSave.retry : undefined}
-        onDismiss={appearanceSave.dismiss}
-        retrying={appearanceSave.saving}
+        save={pageSave}
+        title={
+          appearanceSave.error && !linksSave.error ? "Appearance changes are not saved." : undefined
+        }
       />
 
       <section className="appearance-theme-section" aria-labelledby="appearance-theme-title">
@@ -681,7 +700,7 @@ export function AppearanceSettings() {
           labels={WORK_DETAILS_LABELS}
           onChange={(workDetails) => update((current) => ({ ...current, workDetails }))}
         />
-        <LinksSettings embedded />
+        <LinksSettings embedded saveQueue={linksSave} />
         <ChatPreferenceField
           label="Send behavior while busy"
           hint={
@@ -784,7 +803,10 @@ export function AppearanceSettings() {
           <Switch
             checked={config.showComposerContextUsage}
             onCheckedChange={(checked) =>
-              update((current) => ({ ...current, showComposerContextUsage: checked }))
+              update((current) => ({
+                ...current,
+                showComposerContextUsage: checked,
+              }))
             }
             aria-label="Show context usage in composer"
           />
@@ -807,7 +829,10 @@ export function AppearanceSettings() {
             <Switch
               checked={usesSystemTitleBar(config.linuxTitleBar, windowChrome)}
               onCheckedChange={(checked) =>
-                update((current) => ({ ...current, linuxTitleBar: checked ? "system" : "aiden" }))
+                update((current) => ({
+                  ...current,
+                  linuxTitleBar: checked ? "system" : "aiden",
+                }))
               }
               aria-label="Use system title bar"
             />

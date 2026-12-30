@@ -15,6 +15,7 @@ import {
   lazyStream,
   type AssistantMessageEventStream,
 } from "@earendil-works/pi-ai";
+import { formatCompileCacheDirArg, getActiveCompileCacheDir } from "../../compile-cache.js";
 import { OPENAI_CODEX_PROVIDER_ID } from "../codex-provider.js";
 import { writeDevLog } from "../dev-log.js";
 import type { ResolvedModelRuntime } from "../model-runtime-core.js";
@@ -293,7 +294,12 @@ async function launchElectronInferenceProcess(
   // therefore authenticates the worker's IPC readiness frame, while the OS
   // identity below remains a separate compare-before-SIGKILL PID-reuse fence.
   const launchNonce = randomUUID();
-  const child = utilityProcess.fork(entry, [`--aiden-inference-owner=${launchNonce}`], {
+  const compileCacheDir = getActiveCompileCacheDir();
+  const workerArgs = [
+    `--aiden-inference-owner=${launchNonce}`,
+    ...(compileCacheDir ? [formatCompileCacheDirArg(compileCacheDir)] : []),
+  ];
+  const child = utilityProcess.fork(entry, workerArgs, {
     serviceName: "Aiden Subagent Inference",
     stdio: "pipe",
     env: {

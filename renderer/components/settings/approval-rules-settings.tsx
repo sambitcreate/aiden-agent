@@ -649,6 +649,9 @@ export function AddApprovalRuleDialog({
       description="Pick a tool, a connected app or a site, or describe what a Bot wants to do."
       confirmLabel="Add rule"
       confirmDisabled={!chosen}
+      confirmDisabledReason={
+        !chosen ? "Choose a tool, app, site, or description to add this rule." : undefined
+      }
       busy={busy}
       returnFocus={returnFocus}
       onConfirm={confirm}
