@@ -163,7 +163,7 @@ pub fn ask_user_question_countdown(ms_left: i64, p: &Pal, t: &Type) -> El {
             row().items_center().gap(6.0).child(icon(&lucide::CLOCK, 14.0).color(p.text3)).child(
                 text(format!("Aiden continues on its own in {}", format_remaining(ms_left)))
                     .a11y_hidden()
-                    .font(t.small)
+                    .font(t.small.features(aiden_ui::typo::TABULAR))
                     .color(p.text3),
             ),
         )

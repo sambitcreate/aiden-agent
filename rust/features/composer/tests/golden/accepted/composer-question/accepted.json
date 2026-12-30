@@ -1,12 +1,12 @@
 {
   "pictures": {
     "aiden-dark-14": {
-      "react": "3ff07a2b82c87cdb",
-      "reason": "Same layout, colours and words. Chromium rounds a text line's baseline up and Rune rounds it down, so labels sit up to one pixel higher and 12 px text half a pixel lower. The smoothing of the choices' circles, the card's corners and the buttons' corners differs by a pixel. The words Next and Skip start one pixel further left, because Rune places a line on whole device pixels and Chromium centres it on a fraction."
+      "react": "e25c6018cae8603a",
+      "reason": "Same places, colours and words, checked enlarged in both themes; the countdown line stands in the banner stack in both. Chromium rounds a text line's baseline up and Rune rounds it down: tab names, key hints and the choices' second lines sit up to one pixel higher, 12 px text (the countdown, the line under the question, Recommended) half a pixel lower. The clock of the countdown starts half a pixel further right and Next and Skip half a pixel further left, because Rune places them on whole device pixels and Chromium on a fraction; the box of the return key is half a pixel wider for the same reason. The smoothing of the choices' circles and check marks and of the corners of the card, the buttons and the focus ring differs by a pixel."
     },
     "aiden-light-14": {
-      "react": "af9b982a84e7c2b5",
-      "reason": "Same layout, colours and words. Chromium rounds a text line's baseline up and Rune rounds it down, so labels sit up to one pixel higher and 12 px text half a pixel lower. The smoothing of the choices' circles, the card's corners and the buttons' corners differs by a pixel. The words Next and Skip start one pixel further left, because Rune places a line on whole device pixels and Chromium centres it on a fraction."
+      "react": "fe628d5ca5bd968a",
+      "reason": "Same places, colours and words, checked enlarged in both themes; the countdown line stands in the banner stack in both. Chromium rounds a text line's baseline up and Rune rounds it down: tab names, key hints and the choices' second lines sit up to one pixel higher, 12 px text (the countdown, the line under the question, Recommended) half a pixel lower. The clock of the countdown starts half a pixel further right and Next and Skip half a pixel further left, because Rune places them on whole device pixels and Chromium on a fraction; the box of the return key is half a pixel wider for the same reason. The smoothing of the choices' circles and check marks and of the corners of the card, the buttons and the focus ring differs by a pixel."
     }
   }
 }
