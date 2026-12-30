@@ -493,7 +493,7 @@ fn permissions_section<S: 'static>(
     let note = if allowed {
         format!("{name} and other Bots can ask each other for help.")
     } else {
-        "Bot messaging is off for every Bot in Settings → Bots.".to_owned()
+        "Bot messaging is off for every Bot in Settings → Devices & Bots → Bots.".to_owned()
     };
     let approvals = format!("What {name} may do without asking, in Settings");
     let mut rows: Vec<El> = daily_check_ins.into_iter().collect();

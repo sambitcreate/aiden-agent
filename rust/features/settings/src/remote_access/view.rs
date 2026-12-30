@@ -1607,7 +1607,7 @@ pub fn page<H: SettingsHost + 'static>(host: &H, look: &Look) -> El {
             AlertFrame {
                 key: TAKEOVER_DIALOG_KEY,
                 title: "Take over Aiden’s mobile route?",
-                description: Some("The previous Aiden target did not answer two bounded health checks. Aiden will replace only /api/aiden/v1, preserve every other Serve handler, and leave Funnel unchanged. Local Network access is unaffected."),
+                description: Some("Previous target failed health checks. Replaces only /api/aiden/v1; other Serve handlers, Funnel, and LAN stay intact."),
                 layer: DialogLayer::Modal,
                 viewport,
             },
@@ -1710,7 +1710,9 @@ pub fn page<H: SettingsHost + 'static>(host: &H, look: &Look) -> El {
             AlertFrame {
                 key: REMOVE_ROOT_DIALOG_KEY,
                 title: "Remove this approved folder?",
-                description: Some("Paired devices will no longer be able to explore or add workspaces from this root. Existing Aiden workspaces are unchanged."),
+                description: Some(
+                    "Paired devices can no longer explore or add workspaces from this root. Existing workspaces stay.",
+                ),
                 layer: DialogLayer::Modal,
                 viewport,
             },

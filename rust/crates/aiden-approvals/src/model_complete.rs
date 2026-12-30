@@ -80,16 +80,10 @@ pub fn one_off(
     SimpleStreamOptions {
         api_key,
         temperature: Some(0.0),
-        sampling_params: None,
         max_tokens: Some(f64::from(request.max_tokens)),
         cache_retention: Some(CacheRetention::None),
-        session_id: None,
         headers,
-        metadata: None,
-        tool_choice: None,
-        reasoning: None,
-        thinking_budgets: None,
-        user_agent: None,
+        ..SimpleStreamOptions::default()
     }
 }
 

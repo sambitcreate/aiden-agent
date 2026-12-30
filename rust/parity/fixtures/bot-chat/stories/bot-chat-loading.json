@@ -1,0 +1,145 @@
+{
+ "about": "bot-chat/bot-chat-loading: main's Bot chat, state loading.",
+ "now": 1767225660000,
+ "channels": {
+  "bots:list": [
+   {
+    "id": "bot-planner",
+    "revision": "rev-1",
+    "name": "Planner",
+    "description": "Plans meals",
+    "instructions": "Plans meals.",
+    "avatar": {
+     "version": 1,
+     "shape": "wisp",
+     "color": "lilac"
+    },
+    "createdAt": 1,
+    "updatedAt": 1767225600000
+   },
+   {
+    "id": "bot-inbox",
+    "revision": "rev-1",
+    "name": "Inbox Helper",
+    "description": "Reads mail",
+    "instructions": "Reads mail.",
+    "avatar": {
+     "version": 1,
+     "shape": "wisp",
+     "color": "lilac"
+    },
+    "createdAt": 1,
+    "updatedAt": 1767225600000
+   }
+  ],
+  "bots:get": {
+   "$byArg": {
+    "bot-planner": {
+     "id": "bot-planner",
+     "revision": "rev-1",
+     "name": "Planner",
+     "description": "Plans meals",
+     "instructions": "Plans meals.",
+     "avatar": {
+      "version": 1,
+      "shape": "wisp",
+      "color": "lilac"
+     },
+     "createdAt": 1,
+     "updatedAt": 1767225600000
+    },
+    "bot-inbox": {
+     "id": "bot-inbox",
+     "revision": "rev-1",
+     "name": "Inbox Helper",
+     "description": "Reads mail",
+     "instructions": "Reads mail.",
+     "avatar": {
+      "version": 1,
+      "shape": "wisp",
+      "color": "lilac"
+     },
+     "createdAt": 1,
+     "updatedAt": 1767225600000
+    }
+   }
+  },
+  "bots:live:subscribe": {
+   "$pending": true
+  },
+  "bots:live:unsubscribe": null,
+  "bots:live:summary": {
+   "$byArg": {
+    "bot-planner": {
+     "botId": "bot-planner",
+     "preview": "Done. Breakfasts are at the end of the list.",
+     "updatedAt": 1767225600000,
+     "state": {
+      "kind": "idle"
+     },
+     "needsYou": false,
+     "lastReplyAt": 1767225600000
+    },
+    "bot-inbox": {
+     "botId": "bot-inbox",
+     "preview": null,
+     "updatedAt": null,
+     "state": {
+      "kind": "idle"
+     },
+     "needsYou": false,
+     "lastReplyAt": null
+    }
+   }
+  },
+  "bots:pendingApprovals": [],
+  "profile:get": {
+   "name": "E2E Local User"
+  },
+  "mcp:list": [],
+  "mcp:presets": [],
+  "bots:getCanonicalPhoto": null,
+  "bots:browser:workspace": null,
+  "bots:routines:list": [],
+  "botComputers:status": {
+   "setup": {
+    "kind": "not_set_up"
+   },
+   "settings": {
+    "maxRunning": 2,
+    "idleStopMinutes": 10,
+    "defaultComputerMode": "shared"
+   },
+   "diskUsedBytes": 0,
+   "vms": [],
+   "computers": [],
+   "requirements": {
+    "downloadBytes": 1,
+    "baseDiskBytes": 1,
+    "setupFreeBytes": 1,
+    "memoryPerComputerBytes": 1,
+    "baseVersion": "13",
+    "maxRunningLimit": 2
+   }
+  },
+  "providers:list": [
+   {
+    "id": "custom:lmstudio",
+    "kind": "openai",
+    "label": "LM Studio (local)",
+    "baseUrl": "http://127.0.0.1:1234/v1",
+    "deployment": "local",
+    "models": [
+     "aiden-e2e-vision"
+    ],
+    "defaultModel": "aiden-e2e-vision",
+    "needsKey": false,
+    "hasKey": false
+   }
+  ],
+  "providers:refreshIfStale": {
+   "providers": [],
+   "errors": []
+  }
+ }
+}

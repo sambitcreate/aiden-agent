@@ -64,6 +64,22 @@ impl Response {
         }
     }
 
+    /// The answer that the pinned Pi client was given in `case` of the recorded provider protocols
+    /// (`cloud-golden.json`): text events, or the binary messages of AWS.
+    pub fn recorded(case: &str) -> Self {
+        use base64::Engine as _;
+        let text = crate::repo_file("rust/parity/fixtures/provider-protocol/cloud-golden.json");
+        let fixture: serde_json::Value = serde_json::from_str(&text).unwrap_or_else(|error| panic!("{error}"));
+        let found = fixture["cases"].as_array().and_then(|cases| cases.iter().find(|one| one["name"] == case));
+        let chunks = found.and_then(|found| found["response"]["chunksBase64"].as_array());
+        let chunks = chunks.unwrap_or_else(|| panic!("no recorded answer {case}")).iter().map(|chunk| {
+            let chunk = base64::engine::general_purpose::STANDARD.decode(chunk.as_str().unwrap_or_default());
+            chunk.unwrap_or_else(|error| panic!("{case}: {error}"))
+        });
+        let kind = if case.starts_with("bedrock") { "application/vnd.amazon.eventstream" } else { "text/event-stream" };
+        Self { status: 200, headers: vec![("content-type".into(), kind.into())], chunks: chunks.collect() }
+    }
+
     /// Add a header.
     #[must_use]
     pub fn with_header(mut self, name: impl Into<String>, value: impl Into<String>) -> Self {

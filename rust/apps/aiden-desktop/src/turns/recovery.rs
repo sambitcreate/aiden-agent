@@ -18,7 +18,7 @@ use crate::app::{App, ToastKind};
 use crate::turns::post_turn::{DISPLAY_IMAGE_CLEANUP_LABEL, HTML_ARTIFACT_COMMIT_LABEL};
 
 /// `VISUAL_ARTIFACT_STAGING_UNAVAILABLE_MESSAGE` (`renderer/main/chat-pane.tsx`).
-pub const VISUAL_ARTIFACT_STAGING_UNAVAILABLE_MESSAGE: &str = "Visual artifact staging is unavailable. Open Settings → About → Diagnostics and choose Reveal to locate the staging file that needs repair.";
+pub const VISUAL_ARTIFACT_STAGING_UNAVAILABLE_MESSAGE: &str = "Visual artifact staging is unavailable. Open Settings → Storage & About → About → Diagnostics and choose Reveal to locate the staging file that needs repair.";
 /// Send refusal when a chat has an unpersisted image response.
 pub const IMAGE_RECOVERY_PENDING_SEND_MESSAGE: &str =
     "A previous visual artifact could not be recovered. Delete this chat to discard it before sending another message.";

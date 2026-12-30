@@ -1693,6 +1693,12 @@ impl BotSidebarState {
         self.create_open = false;
     }
 
+    /// Whether a menu or the delete question of the sidebar is open.
+    #[must_use]
+    pub const fn layer_open(&self) -> bool {
+        self.menu.is_some() || self.create_open || self.delete.is_some()
+    }
+
     /// Closes the open row menu.
     pub fn close_menu(&mut self) {
         if let Some(menu) = self.menu.take() {

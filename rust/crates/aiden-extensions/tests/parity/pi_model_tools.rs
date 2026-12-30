@@ -1107,7 +1107,7 @@ async fn each_operation_uses_its_own_registry() {
     let generate = tool(host.clone(), "generate_image");
     let chat_only = json!({ "provider": "openrouter", "model": "chat-only-image", "prompt": "A fox" });
     let refused = run(&generate, chat_only).await.unwrap_err();
-    assert!(refused.contains("Unknown image model") && refused.contains("Settings → Image Generation"));
+    assert!(refused.contains("Unknown image model") && refused.contains("Settings → Web & Media → Image Generation"));
     let fal = json!({ "provider": "fal", "model": "fal-ai/flux/schnell", "prompt": "A fox" });
     assert_eq!(run(&generate, fal).await.unwrap().is_error, None);
     assert_eq!((images.calls(), classifiers.calls()), (1, 0));
@@ -1126,11 +1126,11 @@ fn the_prompt_names_the_default_model_or_the_settings() {
         DefaultImageModel { provider: "fal".into(), id: "fal-ai/flux/schnell".into(), name: "FLUX schnell".into() };
     let with_default = model_operations_system_prompt(Some(&flux), true);
     assert!(with_default.contains("Default image model: fal/fal-ai/flux/schnell (FLUX schnell)"));
-    assert!(with_default.contains("Settings → Image Generation"));
+    assert!(with_default.contains("Settings → Web & Media → Image Generation"));
     assert!(with_default.contains("classify"));
     let without = model_operations_system_prompt(None, true);
     assert!(!without.contains("Default image model"));
-    assert!(without.contains("Add an image key in Settings → Image Generation."));
+    assert!(without.contains("Add an image key in Settings → Web & Media → Image Generation."));
     assert!(!model_operations_system_prompt(None, false).to_lowercase().contains("classif"));
 }
 
@@ -1171,7 +1171,7 @@ async fn a_missing_key_points_to_the_settings() {
     };
     let request = json!({ "provider": "replicate", "model": "black-forest-labs/flux-schnell", "prompt": "A fox" });
     let refused = run(&tool(host.clone(), "generate_image"), request).await.unwrap_err();
-    assert!(refused.contains("no image key. Add an image key in Settings → Image Generation."));
+    assert!(refused.contains("no image key. Add an image key in Settings → Web & Media → Image Generation."));
     assert_eq!(images.calls(), 0);
 
     let list = tool(host, "list_operation_models");
@@ -1179,7 +1179,7 @@ async fn a_missing_key_points_to_the_settings() {
         run(&list, json!({ "type": "image" })).await.unwrap().structured_content,
         Some(json!({
             "models": [], "truncated": false,
-            "imageSetup": "No image model is available. Add an image key in Settings → Image Generation.",
+            "imageSetup": "No image model is available. Add an image key in Settings → Web & Media → Image Generation.",
         }))
     );
     assert_eq!(

@@ -76,6 +76,13 @@ impl ProviderBook {
         auth.ok_or_else(|| format!("Provider is not configured: {provider_id}"))
     }
 
+    /// What a request to a built-in reads beside its key ([`AccountAuth::request_env`]).
+    ///
+    /// [`AccountAuth::request_env`]: crate::providers::account_auth::AccountAuth::request_env
+    pub(crate) fn request_env(&self, provider_id: &str) -> Result<aiden_pi_ai::provider_env::ProviderEnv, String> {
+        self.4.get().map_or_else(|| Ok(Default::default()), |accounts| accounts.request_env(provider_id))
+    }
+
     /// `assertBuiltinModelAvailable`, and Codex's own check (`model-runtime.ts:61-72`).
     pub(crate) fn assert_model_available(&self, provider_id: &str, model_id: &str) -> Result<(), String> {
         if provider_id == OPENAI_CODEX_PROVIDER_ID

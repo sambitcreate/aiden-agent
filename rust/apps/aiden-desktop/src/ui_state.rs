@@ -35,6 +35,13 @@ pub(crate) fn write_at(path: &std::path::Path, state: Object) -> Result<(), Stri
     write_json_atomic(path, &Value::Object(state), options).map_err(|error| error.to_string())
 }
 
+/// Whether the sidebar was closed, and its width (`SplitViewRoot`, `renderer/components/ui-split-view.tsx`).
+pub(crate) fn saved_split(saved: &Object) -> (bool, f32) {
+    use aiden_shell_core::split::{SIDEBAR_COLLAPSED_KEY, SIDEBAR_WIDTH_KEY, parse_saved_width};
+    let get = |key: &str| saved.get(key).and_then(Value::as_str);
+    (get(SIDEBAR_COLLAPSED_KEY) == Some("1"), parse_saved_width(get(SIDEBAR_WIDTH_KEY)))
+}
+
 /// Restores the sidebar preferences the shell persisted (`aiden-agent.sidebar.v1:*`); unknown
 /// spellings keep the defaults.
 pub fn restore_sidebar(shell: &mut aiden_shell::host::ShellUi, saved: &Object) {

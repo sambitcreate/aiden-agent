@@ -1815,7 +1815,10 @@ impl AcpHarnessRuntime {
     fn sign_in_error(&self) -> AcpHarnessError {
         AcpHarnessError::new(
             AcpHarnessErrorCode::Auth,
-            format!("Your {} sign-in expired. Sign in again in Settings → Providers.", self.definition.label()),
+            format!(
+                "Your {} sign-in expired. Sign in again in Settings → Models & Providers → Providers.",
+                self.definition.label()
+            ),
         )
     }
 

@@ -1461,8 +1461,8 @@ async fn kernel_owned_route_lock_blocks_concurrent_owners_and_releases_cleanly()
 /// ts: route lock cannot collide with a retained Aiden TCP listener on the same port
 #[tokio::test]
 async fn route_lock_cannot_collide_with_a_retained_aiden_tcp_listener_on_the_same_port() {
-    let port = free_port();
-    let listener = tokio::net::TcpListener::bind(("127.0.0.1", port)).await.unwrap();
+    let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+    let port = listener.local_addr().unwrap().port();
     with_route_lock(port, 1, 1, async { Ok(()) }).await.unwrap();
     drop(listener);
 }

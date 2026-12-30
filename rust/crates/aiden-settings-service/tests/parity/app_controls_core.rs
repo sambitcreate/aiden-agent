@@ -347,7 +347,7 @@ fn the_help_names_pages_that_exist_and_what_chat_can_change_now() {
         ("changing-settings", "1-click confirmation cards for MCP connectors, custom providers"),
         ("models", "custom provider proposal card"),
         ("voice", "Aiden can read replies aloud"),
-        ("bots", "Settings → Bots → Messaging"),
+        ("bots", "Settings → Devices & Bots → Bots → Messaging"),
     ] {
         assert!(text(topic).contains(said), "{topic}");
     }

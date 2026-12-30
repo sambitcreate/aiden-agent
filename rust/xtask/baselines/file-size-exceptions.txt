@@ -2,14 +2,14 @@
 # Format: <repo-relative-path> <max_lines>
 rust/apps/aiden-browser-engine/src/engine.rs 2315
 rust/apps/aiden-browser-engine/src/handlers.rs 1741
-rust/apps/aiden-desktop/src/app.rs 5053
+rust/apps/aiden-desktop/src/app.rs 5011
 rust/apps/aiden-desktop/src/bots/bubbles.rs 2049
 rust/apps/aiden-desktop/src/bots/handlers.rs 2145
 rust/apps/aiden-desktop/src/bots/remote.rs 3164
 rust/apps/aiden-desktop/src/bots/routine_events.rs 4829
 rust/apps/aiden-desktop/src/bots/runtime.rs 3094
 rust/apps/aiden-desktop/src/bots/tools.rs 6153
-rust/apps/aiden-desktop/src/bots/ui.rs 7604
+rust/apps/aiden-desktop/src/bots/ui.rs 7399
 rust/apps/aiden-desktop/src/design/ipc.rs 2869
 rust/apps/aiden-desktop/src/design/runtime.rs 3153
 rust/apps/aiden-desktop/src/devices.rs 4930
@@ -19,8 +19,8 @@ rust/apps/aiden-desktop/src/git_review_ui.rs 1536
 rust/apps/aiden-desktop/src/hosts/settings.rs 3003
 rust/apps/aiden-desktop/src/live.rs 2091
 rust/apps/aiden-desktop/src/peers.rs 2782
-rust/apps/aiden-desktop/src/providers/mod.rs 1591
-rust/apps/aiden-desktop/src/quick_chat/state.rs 1573
+rust/apps/aiden-desktop/src/providers/mod.rs 1551
+rust/apps/aiden-desktop/src/quick_chat/state.rs 1541
 rust/apps/aiden-desktop/src/remote_api.rs 2193
 rust/apps/aiden-desktop/src/remote_chat.rs 1619
 rust/apps/aiden-desktop/src/schedule_runtime.rs 2177
@@ -112,7 +112,7 @@ rust/crates/aiden-chat-orchestration/src/background_jobs.rs 1968
 rust/crates/aiden-chat-orchestration/src/generation/context.rs 1921
 rust/crates/aiden-chat-orchestration/src/listening_ports.rs 1603
 rust/crates/aiden-chat-orchestration/src/mcp.rs 2965
-rust/crates/aiden-chat-orchestration/src/service.rs 3646
+rust/crates/aiden-chat-orchestration/src/service.rs 3536
 rust/crates/aiden-chat-orchestration/tests/generation_service.rs 2455
 rust/crates/aiden-chat-orchestration/tests/parity/chat_orchestration_child_chats.rs 2055
 rust/crates/aiden-chat-orchestration/tests/parity/generation_context.rs 1820
@@ -258,9 +258,8 @@ rust/crates/aiden-worktrees/src/file_io.rs 1506
 rust/crates/aiden-worktrees/src/remover.rs 1923
 rust/crates/aiden-worktrees/tests/parity/managed_worktree_lifecycle.rs 1875
 rust/features/bot-bubbles/src/heads.rs 2020
-rust/features/bots-pages/src/chat_pane.rs 3696
-rust/features/bots-pages/src/chat_pane_view.rs 2886
-rust/features/bots-pages/src/remote_bot_chat_view.rs 3900
+rust/features/bots-pages/src/chat_pane.rs 3662
+rust/features/bots-pages/src/remote_bot_chat_view.rs 2140
 rust/features/bots-pages/tests/parity/bot_chat_pane.rs 4324
 rust/features/bots/src/bot_create_flow.rs 1900
 rust/features/bots/src/bot_sidebar.rs 3198

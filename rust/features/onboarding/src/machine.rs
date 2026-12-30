@@ -54,8 +54,7 @@ impl Step {
 /// Messages the machine shows (verbatim from `origin/main` `#1047`).
 pub mod copy {
     pub const GOOGLE_ACCESS_FAILED: &str = "Couldn’t save Google chat access.";
-    pub const NO_CHAT_MODEL: &str =
-        "This connection has no available chat model. Check model visibility and chat access in Settings → Providers.";
+    pub const NO_CHAT_MODEL: &str = "This connection has no available chat model. Check model visibility and chat access in Settings → Models & Providers → Providers.";
     pub const PROFILE_FAILED: &str = "Couldn't save your profile name.";
     pub const FINISH_FAILED: &str = "Aiden couldn't finish onboarding.";
     pub const USAGE_SAVE_FAILED: &str = "Aiden could not save the usage data setting.";
@@ -363,9 +362,9 @@ fn clear_inline_provider_state(ui: &mut crate::host::OnboardingUi) {
 
 /// Cancels any active inline built-in OAuth session cleanly.
 pub fn cancel_active_inline_auth<H: OnboardingHost>(host: &mut H) {
-    let active_oauth =
-        host.onboarding_ui().inline_auth.as_ref().filter(|a| a.method_type == "oauth").map(|a| a.provider_id.clone());
-    if let Some(pid) = active_oauth {
+    let active_session =
+        host.onboarding_ui().inline_auth.as_ref().filter(|a| !a.types_key()).map(|a| a.provider_id.clone());
+    if let Some(pid) = active_session {
         host.cancel_onboarding_builtin_auth(&pid);
     }
     let ui = host.onboarding_ui_mut();
@@ -525,7 +524,7 @@ pub fn start_builtin_auth<H: OnboardingHost>(
     let ui = host.onboarding_ui_mut();
     ui.attempt += 1;
     clear_provider_error(ui);
-    if method_type == "api_key" {
+    if crate::host::types_key(provider_id, method_type) {
         ui.inline_auth = Some(InlineBuiltinAuth {
             provider_id: provider_id.to_owned(),
             method_type: method_type.to_owned(),
@@ -548,7 +547,10 @@ pub fn start_builtin_auth<H: OnboardingHost>(
             method_type: method_type.to_owned(),
             method_label: method_label.to_owned(),
             input: rune::TextEdit::default(),
-            progress_message: Some(format!("Starting {label} sign-in…")),
+            progress_message: Some(match method_type {
+                "api_key" => format!("Setting up {label}…"),
+                _ => format!("Starting {label} sign-in…"),
+            }),
             starting: true,
             ..InlineBuiltinAuth::default()
         });
@@ -568,7 +570,7 @@ fn provider_label<H: OnboardingHost>(host: &H, provider_id: &str) -> String {
 pub fn submit_inline_auth_input<H: OnboardingHost>(host: &mut H) {
     let Some(auth) = host.onboarding_ui().inline_auth.as_ref().filter(|auth| auth.can_submit()) else { return };
     let (provider_id, value) = (auth.provider_id.clone(), auth.input.text.trim().to_owned());
-    if auth.method_type != "api_key" {
+    if !auth.types_key() {
         return respond_inline_auth(host, &value);
     }
     let ui = host.onboarding_ui_mut();
@@ -581,6 +583,8 @@ pub fn submit_inline_auth_input<H: OnboardingHost>(host: &mut H) {
     host.onboarding_ui_mut().pending_request = Some(PendingOnboardingRequest::BuiltinKey { request_id, provider_id });
 }
 
+const CONTINUING: &str = "Continuing sign-in…";
+
 /// `respondInlineAuth`: answers the sign-in's question with `value`.
 pub fn respond_inline_auth<H: OnboardingHost>(host: &mut H, value: &str) {
     let ui = host.onboarding_ui_mut();
@@ -589,7 +593,7 @@ pub fn respond_inline_auth<H: OnboardingHost>(host: &mut H, value: &str) {
     auth.prompt_message = None;
     auth.prompt_placeholder = None;
     auth.input = rune::TextEdit::default();
-    auth.progress_message = Some("Continuing sign-in…".to_owned());
+    auth.progress_message = Some(CONTINUING.to_owned());
     let provider_id = auth.provider_id.clone();
     // The app puts the question back when the answer did not reach the sign-in.
     host.respond_onboarding_builtin_auth(&provider_id, value);
@@ -599,7 +603,7 @@ pub fn respond_inline_auth<H: OnboardingHost>(host: &mut H, value: &str) {
 pub fn on_builtin_auth_event<H: OnboardingHost>(host: &mut H, event: InlineAuthEvent, tx: &mut Tx) {
     let ui = host.onboarding_ui_mut();
     let Some(auth) = ui.inline_auth.as_mut().filter(|auth| auth.provider_id == event.provider_id()) else { return };
-    auth.starting = false;
+    let waiting = std::mem::take(&mut auth.starting) || auth.progress_message.as_deref() == Some(CONTINUING);
     match event {
         InlineAuthEvent::Progress { message, .. } | InlineAuthEvent::Info { message, .. } => {
             auth.progress_message = Some(message);
@@ -628,7 +632,10 @@ pub fn on_builtin_auth_event<H: OnboardingHost>(host: &mut H, event: InlineAuthE
             auth.question = question;
             auth.prompt_message = Some(message);
             auth.prompt_placeholder = placeholder;
-            auth.progress_message = None;
+            // What to have ready for the questions of a set-up with a key stays beside them.
+            if waiting || auth.method_type != "api_key" {
+                auth.progress_message = None;
+            }
             tx.focus(focus, true);
             tx.scroll_into_view(in_view);
         }
@@ -671,7 +678,7 @@ pub fn on_builtin_auth_finished<H: OnboardingHost>(
             if let Some(auth) = &mut ui.inline_auth {
                 auth.starting = false;
                 auth.responding = false;
-                if auth.method_type == "oauth" {
+                if !auth.types_key() {
                     ui.inline_auth = None;
                 }
             }

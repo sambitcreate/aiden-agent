@@ -59,7 +59,7 @@ pub struct DesktopBrowser {
     /// Last chat id synced to Environment browser presentation.
     pub synced_chat_id: Option<String>,
     /// The open Bot's browser while its panel shows it (`crate::bots::browser_panel`).
-    pub bot_panel: Option<crate::bots::browser_panel::BotBrowserPanel>,
+    pub bot_panel: Option<crate::bots::side_panel::browser::BotBrowserPanel>,
     /// NOTE O-browser13: the last presentation intent this window recorded
     /// (`nextBrowserPresentationIntent()` / `presentationIntentRef`).
     pub presentation_intent: i64,

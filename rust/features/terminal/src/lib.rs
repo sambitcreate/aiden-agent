@@ -20,7 +20,8 @@ pub use view::{
     TERMINAL_FIND_BAR_KEY, TERMINAL_FIND_CLOSE_KEY, TERMINAL_FIND_COUNT_KEY, TERMINAL_FIND_INPUT_KEY,
     TERMINAL_FIND_NEXT_KEY, TERMINAL_FIND_PREV_KEY, TERMINAL_HEADER_KEY, TERMINAL_HEIGHT_STORAGE_KEY,
     TERMINAL_HIDE_KEY, TERMINAL_INPUT_KEY, TERMINAL_MOVE_PLACEMENT_KEY, TERMINAL_NEW_TAB_KEY, TERMINAL_OUTPUT_KEY,
-    TERMINAL_RESIZE_HANDLE_KEY, TERMINAL_SPLIT_H_KEY, TERMINAL_SPLIT_V_KEY, TerminalDrawerProps, TerminalFindProps,
-    TerminalHost, TerminalPaneExtras, TerminalPaneView, TerminalPlacement, TerminalSelectDrag, clamp_drawer_height,
-    context_menu_entries, max_drawer_height, terminal_drawer, terminal_drawer_with, terminal_overlay,
+    TERMINAL_PLACEMENT_STORAGE_KEY, TERMINAL_RESIZE_HANDLE_KEY, TERMINAL_SPLIT_H_KEY, TERMINAL_SPLIT_V_KEY,
+    TerminalDrawerProps, TerminalFindProps, TerminalHost, TerminalPaneExtras, TerminalPaneView, TerminalPlacement,
+    TerminalSelectDrag, clamp_drawer_height, context_menu_entries, max_drawer_height, terminal_drawer,
+    terminal_drawer_with, terminal_overlay,
 };

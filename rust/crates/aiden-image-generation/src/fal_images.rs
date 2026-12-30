@@ -138,7 +138,7 @@ impl FalImagesApi {
         state: &mut Submitted,
     ) -> Result<Vec<ImagesItem>, AdapterError> {
         if key.is_empty() {
-            return Err(AdapterError::new("Add a fal key in Settings → Image Generation."));
+            return Err(AdapterError::new("Add a fal key in Settings → Web & Media → Image Generation."));
         }
         let meta =
             (self.metadata)(&model.id).ok_or_else(|| AdapterError::new("This fal model isn't set up in Aiden."))?;

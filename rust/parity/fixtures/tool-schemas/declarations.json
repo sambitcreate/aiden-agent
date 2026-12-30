@@ -1,18 +1,13 @@
 {
   "generated": {
     "by": "rust/tools/ts-fixtures/tool-schemas/declarations.mjs",
-    "tsCommit": "fd52ad2a0",
+    "tsCommit": "c99113fb0",
     "node": "v22.23.4",
     "note": "Generated; do not edit. Regenerate with `cargo xtask parity fixtures tool-schemas`.",
     "parts": {
       "workspace": {
         "by": "rust/tools/ts-fixtures/tool-schemas/coding-tools.mjs",
         "tsCommit": "c99113fb0",
-        "node": "v22.23.4"
-      },
-      "prompt": {
-        "by": "rust/tools/ts-fixtures/tool-schemas/prompt-tools.mjs",
-        "tsCommit": "949c8031c",
         "node": "v22.23.4"
       }
     }
@@ -6145,7 +6140,7 @@
     "generate_image": {
       "full": {
         "label": "Generate image",
-        "description": "Send a prompt to an image-generation model and display its generated images. Uses the image key saved in Settings → Image Generation and may incur charges. Use list_operation_models to choose an image model. To edit or use reference images, list_image_references returns IDs of images attached to this chat; pass up to four as referenceImageIds. No URLs are accepted. When the user asks for a shape or orientation (square, wide, landscape, portrait, a phone wallpaper, a banner), pass aspectRatio as width:height; models that can't produce that shape use their default. To keep the image as a file (an asset a page uses, a hero or an icon), pass savePath, a path in the workspace folder such as design/assets/hero.png. Only a file at that exact path is replaced. An image of another type gets its own extension and further images get -2, -3; those are always new files, and one that would land on an existing file is not saved, so to replace hero.jpg or hero-2.png pass that path as savePath. With savePath, placeOnCanvas: true also puts the saved image on the design canvas while design mode is on.",
+        "description": "Send a prompt to an image-generation model and display its generated images. Uses the image key saved in Settings → Web & Media → Image Generation and may incur charges. Use list_operation_models to choose an image model. To edit or use reference images, list_image_references returns IDs of images attached to this chat; pass up to four as referenceImageIds. No URLs are accepted. When the user asks for a shape or orientation (square, wide, landscape, portrait, a phone wallpaper, a banner), pass aspectRatio as width:height; models that can't produce that shape use their default. To keep the image as a file (an asset a page uses, a hero or an icon), pass savePath, a path in the workspace folder such as design/assets/hero.png. Only a file at that exact path is replaced. An image of another type gets its own extension and further images get -2, -3; those are always new files, and one that would land on an existing file is not saved, so to replace hero.jpg or hero-2.png pass that path as savePath. With savePath, placeOnCanvas: true also puts the saved image on the design canvas while design mode is on.",
         "parameters": {
           "type": "object",
           "required": [
@@ -6228,7 +6223,7 @@
       },
       "minimal": {
         "label": "Generate image",
-        "description": "Send a prompt to an image-generation model and display its generated images. Uses the image key saved in Settings → Image Generation and may incur charges. Use list_operation_models to choose an image model. To edit or use reference images, list_image_references returns IDs of images attached to this chat; pass up to four as referenceImageIds. No URLs are accepted. When the user asks for a shape or orientation (square, wide, landscape, portrait, a phone wallpaper, a banner), pass aspectRatio as width:height; models that can't produce that shape use their default.",
+        "description": "Send a prompt to an image-generation model and display its generated images. Uses the image key saved in Settings → Web & Media → Image Generation and may incur charges. Use list_operation_models to choose an image model. To edit or use reference images, list_image_references returns IDs of images attached to this chat; pass up to four as referenceImageIds. No URLs are accepted. When the user asks for a shape or orientation (square, wide, landscape, portrait, a phone wallpaper, a banner), pass aspectRatio as width:height; models that can't produce that shape use their default.",
         "parameters": {
           "type": "object",
           "required": [
@@ -6613,7 +6608,7 @@
     "hooks": {
       "default": {
         "label": "Hooks",
-        "description": "Read and propose Aiden hooks: shell commands Aiden runs at lifecycle events of this chat (before or after a tool, when a prompt is sent, at session start, when a turn stops). Actions: \"list\" shows this chat's hooks and pending proposals; \"propose\" asks the owner to add, change (hookId) or delete (change \"delete\", hookId) a workspace or chat hook, and waits for their answer on their Mac; \"disable\" turns off a workspace or chat hook an agent proposed (hooks the owner added are turned off only in Settings → Hooks, and only the owner can turn one back on); \"test\" shows the last run, since only the owner can run a test from Settings → Hooks; \"logs\" shows recent runs. Agent hooks stop after at most 30 seconds. Global hooks and a repo's .aiden/hooks.json are managed in Settings → Hooks only. Load the aiden-hooks skill for the hook protocol.",
+        "description": "Read and propose Aiden hooks: shell commands Aiden runs at lifecycle events of this chat (before or after a tool, when a prompt is sent, at session start, when a turn stops). Actions: \"list\" shows this chat's hooks and pending proposals; \"propose\" asks the owner to add, change (hookId) or delete (change \"delete\", hookId) a workspace or chat hook, and waits for their answer on their Mac; \"disable\" turns off a workspace or chat hook an agent proposed (hooks the owner added are turned off only in Settings → Skills & Connectors → Hooks, and only the owner can turn one back on); \"test\" shows the last run, since only the owner can run a test from Settings → Skills & Connectors → Hooks; \"logs\" shows recent runs. Agent hooks stop after at most 30 seconds. Global hooks and a repo's .aiden/hooks.json are managed in Settings → Skills & Connectors → Hooks only. Load the aiden-hooks skill for the hook protocol.",
         "parameters": {
           "type": "object",
           "required": [
@@ -6683,7 +6678,7 @@
             "event": {
               "type": "string",
               "maxLength": 40,
-              "description": "propose: one of PreToolUse, PostToolUse, UserPromptSubmit, SessionStart, SessionEnd, Stop, SubagentStop, Notification, PreCompact, WorktreeSetup, RoutineRun, RoutineFailed. WorktreeSetup takes scope \"workspace\" only; RoutineRun and RoutineFailed run only for global and Bot hooks, which the owner adds in Settings → Hooks."
+              "description": "propose: one of PreToolUse, PostToolUse, UserPromptSubmit, SessionStart, SessionEnd, Stop, SubagentStop, Notification, PreCompact, WorktreeSetup, RoutineRun, RoutineFailed. WorktreeSetup takes scope \"workspace\" only; RoutineRun and RoutineFailed run only for global and Bot hooks, which the owner adds in Settings → Skills & Connectors → Hooks."
             },
             "matcher": {
               "type": "string",
@@ -6721,7 +6716,7 @@
             "name": {
               "type": "string",
               "maxLength": 80,
-              "description": "propose: a short name shown in Settings → Hooks."
+              "description": "propose: a short name shown in Settings → Skills & Connectors → Hooks."
             }
           },
           "additionalProperties": false
@@ -6808,7 +6803,7 @@
     "list_operation_models": {
       "full": {
         "label": "List image and classifier models",
-        "description": "List available image-generation models (enabled in Settings → Image Generation, with a key) and configured classifier models. Does not refresh catalogs, download models or reveal credentials.",
+        "description": "List available image-generation models (enabled in Settings → Web & Media → Image Generation, with a key) and configured classifier models. Does not refresh catalogs, download models or reveal credentials.",
         "parameters": {
           "type": "object",
           "properties": {
@@ -6830,7 +6825,7 @@
       },
       "minimal": {
         "label": "List image and classifier models",
-        "description": "List available image-generation models (enabled in Settings → Image Generation, with a key). Does not refresh catalogs, download models or reveal credentials.",
+        "description": "List available image-generation models (enabled in Settings → Web & Media → Image Generation, with a key). Does not refresh catalogs, download models or reveal credentials.",
         "parameters": {
           "type": "object",
           "properties": {

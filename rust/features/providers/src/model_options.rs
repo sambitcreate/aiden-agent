@@ -13,7 +13,8 @@ use aiden_ui::components::DISABLED_OPACITY;
 use aiden_ui::components::button::{Button, Size, Variant};
 use aiden_ui::components::controls::switch;
 use aiden_ui::components::field::{Focus, SelectSize, input, select_trigger};
-use aiden_ui::components::settings::{Chrome, FieldLayout, field, field_set};
+use aiden_ui::components::overlay::info_hint;
+use aiden_ui::components::settings::{Chrome, FieldLayout, field, field_set, field_with};
 use aiden_ui::{FocusExt, Pal, Type};
 use rune::{El, Key, TextEdit, col, el, row, text, text_input};
 
@@ -653,16 +654,27 @@ pub fn model_options_section<H: ProvidersHost + 'static>(e: &EditorUi, look: &Lo
         classifier_sw = classifier_sw.disabled(true).opacity(DISABLED_OPACITY);
     }
 
+    let classifier_hint = info_hint(
+        "provider-editor-classifier-hint",
+        (
+            "llama.cpp classification",
+            "Enable only for an existing llama-server. No models are downloaded or loaded by this option.",
+        ),
+        &e.open_hint,
+        |s: &mut H| &mut editor_access(s).open_hint,
+        &look.m,
+        p,
+        t,
+    );
     let classifier_set = field_set(
         "provider-editor-classifier-set",
         "",
         None,
-        vec![field(
+        vec![field_with(
             "provider-editor-classifier-field",
             "llama.cpp classification",
-            Some(
-                "Enable only for an existing llama-server. Saved models become available to the classifier tool with your approval. No models are downloaded or loaded by this option.",
-            ),
+            Some(classifier_hint),
+            Some("Makes saved models available to the classifier tool with your approval. Does not load models."),
             classifier_sw,
             FieldLayout::Split,
             Chrome::Default,

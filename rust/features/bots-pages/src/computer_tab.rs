@@ -746,6 +746,9 @@ fn screen_key(key: &Key, mods: Mods) -> Option<BotComputerInput> {
     Some(BotComputerInput::Key { code, ctrl: mods.ctrl, alt: mods.alt, shift: mods.shift })
 }
 
+/// How the key of the element that takes the person's input starts; the computer's name follows.
+pub const SCREEN_KEY_PREFIX: &str = "bot-computer-screen-";
+
 /// The person's clicks, drags, keys and wheel on the screen, for the computer.
 fn input_surface<S: 'static>(
     screen: El,
@@ -811,7 +814,7 @@ fn live_screen<S: 'static>(
     };
     let (width, height) = state.screen_size();
     let screen = el()
-        .key(format!("bot-computer-screen-{}", comp.vm_name))
+        .key(format!("{SCREEN_KEY_PREFIX}{}", comp.vm_name))
         .role("application")
         .role_description("computer screen")
         .label(screen_label)

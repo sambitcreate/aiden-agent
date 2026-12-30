@@ -115,7 +115,8 @@ fn rule_target(command: &str) -> ToolApprovalRuleTarget {
 }
 
 /// A Block rule's refusal, as `llm-client.ts` words it.
-const BLOCKED: &str = "A Block rule in Settings → Approvals stops this. Do not try it another way.";
+const BLOCKED: &str =
+    "A Block rule in Settings → Approvals & Automation → Approvals stops this. Do not try it another way.";
 
 /// Asks for `run_command` with the scoped offer, except `git push --force`, which a Block rule
 /// refuses; every other tool runs.

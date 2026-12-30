@@ -1,3 +1,5 @@
+//! port-of: main/services/chat-orchestration/child-chats.test.ts
+//!
 //! A started chat whose turn left work running: its lead hears of the end once that work is over.
 //! Real notices, deliveries and run registry; the jobs and the turns are fakes.
 

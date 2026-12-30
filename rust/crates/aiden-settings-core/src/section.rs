@@ -931,6 +931,24 @@ pub fn settings_tab_label(section: SettingsSection) -> &'static str {
     destination.tab_label.unwrap_or(destination.title)
 }
 
+/// `settingsPathLabel`: how a text names a settings place, such as
+/// `Settings → Models & Providers → Providers`. The tab is left out where the page has no other
+/// one or shares its name; `subpages` name what lies below it, blank ones skipped.
+///
+/// A fixed text may spell the result out: `tests/path_labels.rs` refuses any path in our sources
+/// this function does not give.
+#[must_use]
+pub fn settings_path_label(section: SettingsSection, subpages: &[&str]) -> String {
+    let page = page_for(section);
+    let tab_label = settings_tab_label(section);
+    let mut parts = vec!["Settings", page.title];
+    if (page.tabs.len() > 1 || is_settings_anchor(section)) && tab_label != page.title {
+        parts.push(tab_label);
+    }
+    parts.extend(subpages.iter().map(|subpage| subpage.trim()).filter(|subpage| !subpage.is_empty()));
+    parts.join(" → ")
+}
+
 /// The command palette title for `section`: `palette_title` when set, else `settings_tab_label`.
 #[must_use]
 pub fn settings_palette_title(section: SettingsSection) -> &'static str {

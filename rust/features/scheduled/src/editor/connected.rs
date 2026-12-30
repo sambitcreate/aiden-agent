@@ -38,7 +38,7 @@ pub(super) fn connector_fields<H: ScheduledViewHost>(
         "sched-editor-watch",
         "Watch",
         Some(
-            "Mail reads a mailbox through iMCP on a Mac. Calendar reads a calendar through Composio. Checks use only connections you already opened in Settings → Connectors and never sign in.",
+            "Mail reads a mailbox through iMCP on a Mac. Calendar reads a calendar through Composio. Checks use only connections you already opened in Settings → Skills & Connectors → Connectors and never sign in.",
         ),
         select_control::<H>(
             ed,
@@ -84,7 +84,7 @@ pub(super) fn connector_fields<H: ScheduledViewHost>(
         if choices.is_empty() {
             body = body.child(small(
                 format!(
-                    "No {} found. Open the connector in Settings → Connectors, then try again.",
+                    "No {} found. Open the connector in Settings → Skills & Connectors → Connectors, then try again.",
                     if email { "mailboxes" } else { "calendars" }
                 ),
                 p.text3,

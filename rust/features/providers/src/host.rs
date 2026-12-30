@@ -328,6 +328,8 @@ pub struct EditorUi {
     pub deployment: String,
     pub deployment_open: bool,
     pub llama_cpp_classifier_enabled: bool,
+    /// The open "About …" hint of Advanced.
+    pub open_hint: aiden_ui::info_hint::OpenHint,
     pub default_model: Option<String>,
     pub default_model_open: bool,
     /// The chosen icon file is being turned into artwork.

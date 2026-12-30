@@ -125,7 +125,7 @@ pub fn bot_chat_places_summary(view: Option<&BotChatPlacesView>) -> String {
         return "Workspaces where it may start chats".to_owned();
     };
     if !view.enabled {
-        return "Off for every Bot in Settings → Approvals → Advanced".to_owned();
+        return "Off for every Bot in Settings → Approvals & Automation → Approvals → Advanced".to_owned();
     }
     match view.places.len() {
         0 => "Nowhere yet".to_owned(),
@@ -193,7 +193,7 @@ pub fn bot_chat_places_dialog<S: 'static>(
         .gap(16.0)
         .child(text(about).font(t.small).color(p.text2).wrap());
     if state.view.as_ref().is_some_and(|view| !view.enabled) {
-        let off = "Chats can’t start other chats right now: it’s off in Settings → Approvals → Advanced.";
+        let off = "Chats can’t start other chats right now: it’s off in Settings → Approvals & Automation → Approvals → Advanced.";
         let off = text(off).font(t.small).color(p.text3).wrap();
         body = body.child(el().key("bot-chat-places-disabled-status").role("status").child(off));
     }

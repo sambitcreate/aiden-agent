@@ -1,3 +1,5 @@
+//! port-of: main/services/computer-use/computer-use-tool.test.ts
+//!
 //! rust-only: cases that main #1245 added to `main/services/computer-use/computer-use-tool.test.ts`; the
 //! TypeScript in this tree does not have them yet.
 //!

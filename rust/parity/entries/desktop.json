@@ -103,7 +103,8 @@
     "rust": [
       "rust/apps/aiden-desktop/tests/parity/chat_transition.rs",
       "rust/apps/aiden-desktop/tests/e2e/remote_window_question.rs",
-      "rust/apps/aiden-desktop/tests/e2e/chat_transition_v0_3.rs"
+      "rust/apps/aiden-desktop/tests/e2e/chat_transition_v0_3.rs",
+      "rust/apps/aiden-desktop/tests/e2e/computer_use/turn_one.rs"
     ],
     "reason": "all v0.1 chat-transition cases ported and passing against the real desktop App (switching, drafts, composer keying, Agent Slider stop model/effort, per-chat model picking, revisited live generation Stop/queue/steer); v0.3 cases in chat_transition_v0_3.rs: question countdown (docked above the questionnaire, ticking each second), recovered questions (per-chat sending, dismissal persisted in interrupted waits), and the desktop handoff cases driven through the real Quick Chat Expand path (R-misc3: Rune's Quick Chat shares the in-process turn runner, so React's claimHandoff pre-subscribe buffer has no IPC gap to cover; the tests assert the same outcomes: gap text kept, approval card shown, draft moved, settles on done, no stale live handle, nothing cancelled on departure). The recovered-answer in-flight state uses a test hold (TurnState::hold_recovered_answer_chats) because the Rune append is synchronous. Remote/side-question/Resume/image/subagent/race-guard/React-cache/failure-card-compaction cases keep their v0.2/v0.3/later exclusions. The four cases main #1245 added (a first turn or a Quick Chat handoff keeps its answer and approval card; leaving before a goal is set starts nothing) are ported ahead of this tree's TypeScript as rust-only tests in tests/e2e/computer_use/turn_one.rs.",
     "portedAgainst": {

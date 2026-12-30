@@ -1,3 +1,5 @@
+//! port-of: renderer/main/chat-transition.test.tsx
+//!
 //! rust-only: cases that main #1245 added to `renderer/main/chat-transition.test.tsx`; the
 //! TypeScript in this tree does not have them yet.
 //!

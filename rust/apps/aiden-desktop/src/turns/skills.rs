@@ -287,7 +287,7 @@ pub(crate) fn prepared_prompt_for_generation(
     prepared: &PreparedSkillInvocation,
 ) -> Result<String, String> {
     if !skills_enabled_from_settings(stores.settings.load().ok().as_ref()) {
-        return Err("Skills are disabled in Settings → Skills.".to_owned());
+        return Err("Skills are disabled in Settings → Skills & Connectors → Skills.".to_owned());
     }
     Ok(prepared.formatted_prompt.clone())
 }
@@ -372,7 +372,7 @@ mod tests {
         stores.patch_settings(patch).expect("settings saved");
         assert_eq!(
             prepared_prompt_for_generation(&stores, &prepared),
-            Err("Skills are disabled in Settings → Skills.".to_owned())
+            Err("Skills are disabled in Settings → Skills & Connectors → Skills.".to_owned())
         );
 
         let admission = ChatTurnAdmission::new(ChatTurnAdmissionOptions::default());

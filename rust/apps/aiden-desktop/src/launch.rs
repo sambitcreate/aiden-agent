@@ -1,6 +1,7 @@
 //! Launch: the environment is read once into an [`EnvSnapshot`], the profile resolved and
 //! bootstrapped, and the single-writer lease taken before any profile file is opened.
 
+pub(crate) mod electron_data;
 pub mod env_names;
 pub mod run;
 

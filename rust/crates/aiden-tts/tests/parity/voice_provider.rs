@@ -123,7 +123,7 @@ fn an_explicit_choice_always_wins() {
 fn setup_messages_point_to_settings_voice_and_speech() {
     assert_eq!(
         voice_setup_message(VoiceSetupReason::NoLocalModel),
-        "Download a voice model in Settings → Voice & Speech."
+        "Download a voice model in Settings → Voice & Speech → Voice."
     );
     assert!(voice_setup_message(VoiceSetupReason::LocalEngineUnavailable).contains("Restart Aiden"));
 }
@@ -158,6 +158,6 @@ fn the_automatic_caption_names_what_dictation_will_use() {
     );
     assert_eq!(
         voice_setup_message(VoiceSetupReason::NoProvider),
-        "Set up a voice provider in Settings → Voice & Speech."
+        "Set up a voice provider in Settings → Voice & Speech → Voice."
     );
 }

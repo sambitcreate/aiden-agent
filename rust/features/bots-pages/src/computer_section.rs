@@ -118,7 +118,7 @@ pub enum BotComputerWork {
 
 /// What the host says after a Bot moved off its own computer.
 pub fn left_behind_notice(computer_name: &str) -> String {
-    format!("{computer_name} stays in Settings → Computers until you delete it there.")
+    format!("{computer_name} stays in Settings → Devices & Bots → Bot computers until you delete it there.")
 }
 
 /// State driving the section.
@@ -373,8 +373,9 @@ fn question(state: &BotComputerSectionState, confirm: &BotComputerConfirm) -> Qu
                 switch.other_bot_names.join(", ")
             );
             if let Some(leaving) = &switch.leaving {
-                description
-                    .push_str(&format!(" {leaving} will stay in Settings → Computers until you delete it there."));
+                description.push_str(&format!(
+                    " {leaving} will stay in Settings → Devices & Bots → Bot computers until you delete it there."
+                ));
             }
             Question {
                 title: format!("Use {} for {bot}?", switch.target_name),
@@ -527,7 +528,7 @@ fn computer_row<S: 'static>(
         ));
     } else if can_select {
         about = about.child(line(
-            "Switching to another computer keeps this VM in Settings → Computers until you delete it there.".to_owned(),
+            "Switching to another computer keeps this VM in Settings → Devices & Bots → Bot computers until you delete it there.".to_owned(),
             p.text3,
         ));
     }

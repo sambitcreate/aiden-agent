@@ -857,41 +857,7 @@ pub fn sync_from_host<H: QuickChatHost>(host: &mut H) {
     }
 
     if !host.qc_state().model_touched && !providers.is_empty() {
-        // Resolve from saved provider/model if usable, else first usable provider/model.
-        let saved_pid = settings.last_provider_id.as_deref().unwrap_or("");
-        let saved_model = settings.last_model.as_deref().unwrap_or("");
-        let models = host.qc_models();
-        // `resolveVisibleModelSelection`: the saved new-chat model unless it is gone or hidden,
-        // else a usable provider's default or first visible model.
-        let visible = (!models.providers.is_empty()).then(|| {
-            let saved = aiden_provider_prefs::model_selection::ModelSelection::new(saved_pid, saved_model);
-            aiden_provider_prefs::model_selection::resolve_visible_model_selection(
-                &saved,
-                Some(&models.providers),
-                models.hidden.as_ref(),
-            )
-            .map(|r| {
-                let same = r.provider_id == saved_pid && r.model == saved_model;
-                (r.provider_id, r.model, if same { settings.last_thinking_level.clone() } else { None })
-            })
-        });
-        let resolved = if let Some(visible) = visible {
-            visible
-        } else {
-            providers
-                .iter()
-                .find(|p| p.id == saved_pid && p.is_usable() && p.models.iter().any(|m| m == saved_model))
-                .map(|p| (p.id.clone(), saved_model.to_owned(), settings.last_thinking_level.clone()))
-                .or_else(|| {
-                    providers
-                        .iter()
-                        .find(|p| p.is_usable())
-                        .and_then(|p| p.models.first().map(|m| (p.id.clone(), m.clone(), None)))
-                })
-        };
-        if let Some((provider_id, model, thinking_level)) = resolved {
-            host.qc_state_mut().selected_model = QuickChatSelection { provider_id, model, thinking_level };
-        }
+        super::model_choice::start_on_saved_model(host, &settings, &providers);
     }
 }
 
@@ -1223,10 +1189,12 @@ fn send_now<H: QuickChatHost>(host: &mut H) {
     if text.is_empty() && attachments.is_empty() {
         return;
     }
-    let selection = host.qc_state().selected_model.clone();
-    if selection.provider_id.is_empty() || selection.model.is_empty() {
+    if !super::model_choice::chosen_model_works(host) {
+        host.qc_state_mut().sending = false;
+        host.qc_toast("Choose a model before sending.");
         return;
     }
+    let selection = host.qc_state().selected_model.clone();
 
     host.qc_state_mut().sending = true;
     host.qc_state_mut().error = None;

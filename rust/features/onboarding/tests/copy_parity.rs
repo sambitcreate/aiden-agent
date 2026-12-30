@@ -35,9 +35,20 @@ fn assert_all_in_text(label: &str, src: &str, strings: &[&str]) {
 
 #[test]
 fn onboarding_copy_matches_the_react_flow() {
-    // v0.75.0 names the whole path (`settingsPathLabel("approvals")`,
-    // `949c8031c2:renderer/components/onboarding-flow.tsx:3127`, :3276).
-    let src = main_onboarding_source().replace("Settings → Approvals", "Settings → Approvals & Automation → Approvals");
+    // v0.75.0 names the whole path (`settingsPathLabel`, `949c8031c2:renderer/shared/settings-section.ts`;
+    // `renderer/components/onboarding-flow.tsx:3127`, :3276 and the lines of the other places).
+    let mut src = main_onboarding_source();
+    for (page, tab) in [
+        ("Providers", "Models & Providers → Providers"),
+        ("Agent Slider", "Models & Providers → Agent Slider"),
+        ("Context & Limits", "Models & Providers → Context & Limits"),
+        ("Image Generation", "Web & Media → Image Generation"),
+        ("Skills", "Skills & Connectors → Skills"),
+        ("Approvals", "Approvals & Automation → Approvals"),
+        ("About", "Storage & About → About"),
+    ] {
+        src = src.replace(&format!("Settings → {page}"), &format!("Settings → {tab}"));
+    }
 
     // Exact step ids from `#1047` `onboarding-flow.tsx`.
     assert_eq!(Step::Profile.id(), "profile");

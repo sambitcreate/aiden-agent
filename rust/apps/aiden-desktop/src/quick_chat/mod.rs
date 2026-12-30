@@ -1,6 +1,7 @@
 //! Floating Quick Chat surface, state machine, and desktop wiring.
 
 pub mod desktop_wiring;
+mod model_choice;
 pub mod state;
 pub mod view;
 pub mod window;

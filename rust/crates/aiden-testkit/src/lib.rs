@@ -9,6 +9,7 @@
 //! - [`net::FakeHttp`]: a loopback HTTP server on `127.0.0.1:0`.
 //! - [`git::Repo`]: a real `git` repository with a hardened, isolated environment.
 //! - [`repo_file`] / [`repo_path`]: read TS sources and shared fixtures in place.
+//! - [`electron_profile`]: the Local Storage a real Electron left in a profile.
 //! - [`pdf`]: small PDFs, plain, locked and without words.
 //! - [`platform::require`]: skip a test (one printed line) off its platform.
 //! - [`assert_published`]: a tool's declaration against the one main publishes.
@@ -16,6 +17,7 @@
 
 #![forbid(unsafe_code)]
 
+pub mod electron_profile;
 pub mod git;
 pub mod net;
 pub mod pdf;

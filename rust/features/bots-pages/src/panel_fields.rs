@@ -179,6 +179,11 @@ impl PanelSelect {
         self.open.as_deref() == Some(key)
     }
 
+    /// Whether any list of the panel is open.
+    pub const fn any_open(&self) -> bool {
+        self.open.is_some()
+    }
+
     pub fn close(&mut self) {
         *self = Self::default();
     }

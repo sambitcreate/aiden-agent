@@ -6,6 +6,7 @@
 //! status line wording. The Rune view lives in [`crate::chat_pane_view`].
 
 mod app_sends;
+mod questions;
 mod routines;
 
 use std::collections::{HashMap, HashSet};
@@ -792,6 +793,15 @@ pub struct BotChatAttachment {
     pub data: Option<String>,
 }
 
+/// Puts dictated words after what a message box holds, with one space between.
+pub(crate) fn append_dictated(draft: &mut String, transcript: &str) {
+    let words = transcript.trim();
+    if !words.is_empty() && !draft.is_empty() && !draft.ends_with(char::is_whitespace) {
+        draft.push(' ');
+    }
+    draft.push_str(words);
+}
+
 /// Voice dictation state on the Bot chat composer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum BotVoiceInputState {
@@ -886,6 +896,10 @@ pub enum BotChatPaneAction {
     },
     ToggleQuestionCustom,
     SubmitQuestion,
+    /// Goes on without an answer to the question on show.
+    SkipQuestion,
+    /// Closes the questions without any answer.
+    CloseQuestion,
     NeedsYouNext,
     NeedsYouPrevious,
     Reply {
@@ -958,6 +972,8 @@ pub enum BotChatPaneAction {
     OpenLimits,
     RetryUsageLimit,
     ScrollToBottom,
+    /// The person scrolled so far from the end that the way back shows, or came back to it.
+    ScrolledAway(bool),
     Reload,
     ToggleRecap {
         id: String,
@@ -1354,6 +1370,8 @@ pub struct BotChatPaneState {
     pub scroll_top: f32,
     pub scroll_follow: bool,
     pub scroll_user_intent: bool,
+    /// The conversation on screen is far from its end.
+    pub scrolled_away: bool,
     pub has_messages: bool,
     pub recap_open: HashMap<String, bool>,
 }
@@ -1471,6 +1489,7 @@ impl Default for BotChatPaneState {
             scroll_top: 0.0,
             scroll_follow: true,
             scroll_user_intent: false,
+            scrolled_away: false,
             has_messages: false,
             recap_open: HashMap::new(),
         }
@@ -2127,18 +2146,7 @@ impl BotChatPaneState {
     /// Inserts completed voice dictation text into the composer draft and returns to idle.
     pub fn on_voice_transcript(&mut self, transcript: &str) {
         self.voice_state = BotVoiceInputState::Idle;
-        let trimmed = transcript.trim();
-        if trimmed.is_empty() {
-            return;
-        }
-        if self.draft.is_empty() {
-            self.draft = trimmed.to_owned();
-        } else if self.draft.ends_with(char::is_whitespace) {
-            self.draft.push_str(trimmed);
-        } else {
-            self.draft.push(' ');
-            self.draft.push_str(trimmed);
-        }
+        append_dictated(&mut self.draft, transcript);
     }
 
     /// Stops voice dictation without inserting text.
@@ -2182,6 +2190,7 @@ impl BotChatPaneState {
     pub fn scroll_to_bottom(&mut self) {
         self.scroll_top = self.max_scroll_top();
         self.scroll_follow = true;
+        self.scrolled_away = false;
         self.scroll_user_intent = false;
     }
 
@@ -2910,12 +2919,9 @@ impl BotChatPaneState {
         let card_label = approval_card_label(&self.bot_name, first);
         let tool = aiden_approvals::card_model::tool_label(&first.tool_name);
         let live_status = format!("{} needs approval for {tool}", self.bot_name);
-        let always_option = first.always.as_ref().map(|_| {
-            (
-                bot_always_allow_label(&self.bot_name),
-                format!("{} won’t ask again for this. Undo in Settings → Approvals.", self.bot_name),
-            )
-        });
+        let bot = &self.bot_name;
+        let hint = "won’t ask again for this. Undo in Settings → Approvals & Automation → Approvals.";
+        let always_option = first.always.as_ref().map(|_| (bot_always_allow_label(bot), format!("{bot} {hint}")));
         let notes = match &first.always {
             Some(always) if always.count >= 3 => {
                 vec![format!("You’ve allowed this {} times in the last 2 weeks.", always.count)]
@@ -3333,28 +3339,11 @@ impl BotChatPaneState {
                 self.question_custom_open = !self.question_custom_open;
             }
             BotChatPaneAction::SubmitQuestion => {
-                let Some(question) = self.question().cloned() else { return effects };
-                if self.question_answering {
-                    return effects;
-                }
-                let Some(answer) = self.question_answer() else { return effects };
-                let mut answers = self.question_answers.clone();
-                answers.push(answer);
-                if self.question_index + 1 < question.questions.len() {
-                    self.question_answers = answers;
-                    self.question_index += 1;
-                    self.clear_question_choice();
-                    return effects;
-                }
-                self.question_answering = true;
-                let response =
-                    BotQuestionResponse { version: 1, prompt_id: question.wait_id.clone(), cancelled: false, answers };
-                effects.push(BotChatEffect::AnswerQuestion {
-                    bot_id: self.bot_id.clone(),
-                    wait_id: question.wait_id,
-                    response,
-                });
+                let answer = self.question_answer();
+                effects.extend(answer.and_then(|answer| self.answer_question(Some(answer))));
             }
+            BotChatPaneAction::SkipQuestion => effects.extend(self.answer_question(None)),
+            BotChatPaneAction::CloseQuestion => effects.extend(self.close_question()),
             BotChatPaneAction::NeedsYouNext => {
                 let ordered = self.slot_keys();
                 if !ordered.is_empty() {
@@ -3532,6 +3521,7 @@ impl BotChatPaneState {
             BotChatPaneAction::ScrollToBottom => {
                 self.scroll_to_bottom();
             }
+            BotChatPaneAction::ScrolledAway(away) => self.scrolled_away = away,
             BotChatPaneAction::ApprovalShortcut { wait_id, allow } => {
                 effects.extend(self.approval_shortcut(&wait_id, allow));
             }

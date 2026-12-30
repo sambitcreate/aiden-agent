@@ -1,4 +1,5 @@
-//! `aiden auth login <provider>` with an account (`packages/cli/src/auth.ts`), the model list it
+//! `aiden auth login <provider>` with an account, or with a key where that takes several questions
+//! (`packages/cli/src/auth.ts`), the model list it
 //! fetches then, and the refresh of the sign-in it stored. The sign-ins themselves are the desktop app's: [`aiden_providers::oauth`] and
 //! [`aiden_providers::codex_oauth`].
 
@@ -8,8 +9,9 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 
 use aiden_core::{EnvSnapshot, IdSource as _, RandomIds};
 use aiden_json::Value;
+use aiden_providers::api_key_login;
 use aiden_providers::auth_flow::{
-    AuthBackend, AuthFailure, AuthFlowDependencies, AuthInteraction, AuthPromptKind, LogoutBackend,
+    AuthBackend, AuthFailure, AuthFlowDependencies, AuthInteraction, AuthPromptKind, AuthType, LogoutBackend,
 };
 use aiden_providers::codex_auth_session::{CodexAuthDone, CodexAuthError, CodexAuthSession, CodexAuthSessionHandlers};
 use aiden_providers::codex_auth_view_state::{CodexAuthEvent, CodexAuthNotice, CodexAuthPrompt};
@@ -17,7 +19,7 @@ use aiden_providers::codex_oauth::CodexOAuth;
 use aiden_providers::http::{FetchError, FetchRequest, FetchResponse, HttpFetch};
 use aiden_providers::oauth::{ProviderOAuth, offers_login};
 use aiden_providers::pi_remote_catalog::Credential;
-use aiden_providers::provider_list::OPENAI_CODEX_PROVIDER_ID;
+use aiden_providers::provider_list::{OPENAI_CODEX_PROVIDER_ID, registered_builtin_provider};
 use aiden_providers::sign_ins::SignIns;
 
 use crate::daemon_turns::refresh_after_sign_in;
@@ -134,6 +136,7 @@ pub trait SignInTerminal: Send + Sync {
 
 struct Backend {
     provider_id: String,
+    auth_type: AuthType,
     sign_ins: ServerSignIns,
     store: CliProviderCredentials,
     runtime: tokio::runtime::Handle,
@@ -150,10 +153,17 @@ impl LogoutBackend for Backend {
 
 impl AuthBackend for Backend {
     fn authenticate(&self, interaction: &AuthInteraction) -> Result<Value, AuthFailure> {
-        self.sign_ins.login(&self.provider_id, interaction)
+        match self.auth_type {
+            AuthType::OAuth => self.sign_ins.login(&self.provider_id, interaction),
+            AuthType::ApiKey => {
+                let name = registered_builtin_provider(&self.provider_id).and_then(|provider| provider.api_key_name);
+                api_key_login::login(&self.provider_id, name.unwrap_or("API key"), interaction)
+            }
+        }
     }
     fn commit_credential(&self, credential: Value) -> Result<Option<String>, AuthFailure> {
-        if credential.get("type").and_then(Value::as_str) != Some("oauth") {
+        let expected = if self.auth_type == AuthType::OAuth { "oauth" } else { "api_key" };
+        if credential.get("type").and_then(Value::as_str) != Some(expected) {
             return Err(AuthFailure::new("The provider returned a different credential type."));
         }
         let credential = serde_json::from_str(&aiden_json::to_string(&credential))
@@ -190,13 +200,14 @@ impl CodexAuthSessionHandlers for Steps {
     }
 }
 
-/// Signs in to `provider_id` and stores the credential. Blocks until the person is done, so it runs
+/// Signs in to `provider_id`, with its account or with a key, and stores the credential. Blocks until the person is done, so it runs
 /// on a thread of its own; `runtime` only does the store's work.
 ///
 /// # Errors
-/// The provider has no account sign-in, or did not complete it.
-pub fn account_login(
+/// The provider has no such sign-in, or did not complete it.
+pub fn interactive_login(
     provider_id: &str,
+    auth_type: AuthType,
     sign_ins: ServerSignIns,
     store: CliProviderCredentials,
     runtime: tokio::runtime::Handle,
@@ -207,6 +218,7 @@ pub fn account_login(
         move |id, _| {
             Ok(Arc::new(Backend {
                 provider_id: id.to_owned(),
+                auth_type,
                 sign_ins: sign_ins.clone(),
                 store: store.clone(),
                 runtime: runtime.clone(),
@@ -218,7 +230,7 @@ pub fn account_login(
         },
     ));
     let (send, steps) = channel();
-    let session = flow.session(provider_id, RandomIds.uuid(), Arc::new(Steps(send.clone())))?;
+    let session = flow.session(provider_id, auth_type, RandomIds.uuid(), Arc::new(Steps(send.clone())))?;
     session.start(Box::new(move |started| {
         if let Err(message) = started {
             send.send(Step::Failed(message)).ok();

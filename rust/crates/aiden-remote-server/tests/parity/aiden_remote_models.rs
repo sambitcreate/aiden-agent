@@ -625,9 +625,36 @@ fn phones_never_see_agent_backed_providers_and_cannot_start_turns_on_them() {
         .filter_map(|p| p.get("id").and_then(Value::as_str))
         .collect();
     assert_eq!(provider_ids, vec!["provider-1"]);
-    assert_ne!(catalog.get("defaults").and_then(|d| d.get("providerId")).and_then(Value::as_str), Some("antigravity"));
+    // Main starts the phone on `provider-1` here (aiden-remote-models.ts:317-331), which nobody chose
+    // (ELECTRON-DEFECTS.md); this names no model, so the phone asks for one.
+    assert_eq!(catalog.get("defaults"), Some(&json!({"providerId": "antigravity"})));
     let refused = service.resolve(Some("antigravity"), Some("chat-model"), false).unwrap_err();
     assert!(refused.to_string().contains("runs only in chats you have open on this computer"));
+}
+
+/// Rust-only: a chosen provider that can't answer (removed, signed out, all its models hidden) leaves
+/// phones without a model for new chats. Main puts them on the first other provider
+/// (aiden-remote-models.ts:317-331), so a prompt could go where nobody sent it.
+#[test]
+fn a_chosen_provider_that_cannot_answer_moves_no_phone_to_another_provider() {
+    let own = |overrides: Value| {
+        let base = json!({"id": "own", "label": "Own", "models": ["own-model"], "modelMetadata": {}});
+        provider(merge(base, overrides))
+    };
+    let chosen = json!({"lastProviderId": "own", "lastModel": "own-model"});
+    let hidden = merge(chosen.clone(), json!({"hiddenModelsByProvider": {"own": ["own-model"]}}));
+    for (providers, settings) in [
+        (vec![provider(json!({}))], chosen.clone()),
+        (vec![provider(json!({})), own(json!({"hasKey": false}))], chosen.clone()),
+        (vec![provider(json!({})), own(json!({}))], hidden),
+    ] {
+        let service = service(providers, settings);
+        assert_eq!(service.list().unwrap().get("defaults"), Some(&json!({"providerId": "own"})));
+        assert!(invalid_request(service.resolve(None, None, false)));
+        assert_eq!(service.resolve(Some("provider-1"), Some("chat-model"), false).unwrap().model_id, "chat-model");
+    }
+    let works = service(vec![provider(json!({})), own(json!({}))], chosen);
+    assert_eq!(works.resolve(None, None, false).unwrap().provider_id, "own");
 }
 
 fn slider_stops() -> Value {

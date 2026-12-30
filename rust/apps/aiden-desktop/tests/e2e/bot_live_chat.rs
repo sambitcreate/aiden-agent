@@ -1,5 +1,6 @@
 //! A Bot chat end to end through the real runtime: nothing here injects a snapshot.
 
+mod approval_keys_under_layers;
 mod bot_settings;
 mod browser_actions;
 mod composer;
@@ -14,6 +15,7 @@ mod keyring;
 mod limits;
 mod limits_of_tools;
 mod long_chats;
+mod look;
 mod message_box;
 pub(crate) mod outside_content;
 mod own_routine;
@@ -28,7 +30,6 @@ mod settings_links;
 mod spent_once;
 mod tries_again;
 mod unknown_cost;
-mod unsupported_provider;
 
 pub(crate) use outside_content::saved_inputs;
 

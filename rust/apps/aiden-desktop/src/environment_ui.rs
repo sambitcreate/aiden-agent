@@ -1969,7 +1969,7 @@ fn environment_view(s: &App, active: EnvironmentTab, p: &Pal, t: &Type, reduced:
 fn context_tab_body(s: &App, p: &Pal, t: &Type) -> El {
     let pressure = s.composer_snap.context.clone().or_else(|| s.project_context_for_inspector());
     let details = pressure.map(|pressure| {
-        let sel = &s.providers.selection;
+        let sel = aiden_feature_models::ModelsHost::model_selection(s);
         let provider_id = (!sel.provider_id.is_empty()).then(|| sel.provider_id.clone());
         let model_id = (!sel.model.is_empty()).then(|| sel.model.clone());
         aiden_feature_composer::ChatContextDetails {
@@ -2386,7 +2386,7 @@ impl aiden_feature_settings::approvals::WorkspaceApprovalHost for App {
     }
 
     fn usable_model(&self) -> bool {
-        !self.providers.selection.model.is_empty()
+        self.any_usable_model()
     }
 
     /// `workspacesApi.update`'s approval fields: the workspace keeps following Settings until the

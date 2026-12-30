@@ -9,6 +9,7 @@
 #![forbid(unsafe_code)]
 
 pub mod anthropic_provider;
+pub mod api_key_login;
 pub mod artwork;
 pub mod auth_flow;
 pub mod bundled_catalog;

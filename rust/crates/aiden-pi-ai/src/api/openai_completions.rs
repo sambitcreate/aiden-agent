@@ -1251,7 +1251,7 @@ impl ProtocolStream for Parser {
         Ok(())
     }
 
-    fn failure_message(&self, failure: &RequestFailure) -> String {
+    fn failure_message(&mut self, failure: &RequestFailure) -> String {
         match failure {
             RequestFailure::Http { status, body } => format_openai_http_error(*status, body, None),
             RequestFailure::Connection(detail) => connection_error(detail),
@@ -1259,7 +1259,7 @@ impl ProtocolStream for Parser {
         }
     }
 
-    fn before_error(&mut self) {
+    fn before_error(&mut self, _aborted: bool) {
         for index in 0..self.output.content.len() {
             if matches!(self.output.content[index], Content::Thinking(_)) {
                 self.apply_replay_data(index);

@@ -1,3 +1,5 @@
+//! port-of: renderer/main/bots/bot-routines.test.tsx
+//!
 //! From `renderer/main/bots/{bot-status-line,bot-routines}.test.tsx` and `bot-transcript-rows.test.ts`
 //! (v0.75.0, #1204): a Bot's routines run beside its chat, and the chat says which run and what each did.
 

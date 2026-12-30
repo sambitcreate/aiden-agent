@@ -6,6 +6,7 @@
 //! them under a Back button. What the learning page, open work and the approved pairs are pages or
 //! a dialog for in Electron opens here the same way.
 
+pub(crate) mod browser;
 mod library;
 pub(crate) mod memory;
 mod overview;
@@ -172,6 +173,40 @@ pub(super) fn shown_view(app: &App) -> &str {
     if gone { "activity" } else { &ui.panel_tab }
 }
 
+/// Whether a dialog or a menu is open in what the panel shows now. A question left behind in another
+/// view is not on screen and does not count.
+pub(super) fn layer_open(app: &App) -> bool {
+    let bots = &app.bots_ui;
+    if !bots.panel_open || !chat_open(app) {
+        return false;
+    }
+    let id = shown_view(app);
+    let computer = &bots.computer_section;
+    let in_view = match id {
+        "activity" => bots.routine_editor.is_some(),
+        "settings" => {
+            bots.quiet_hours_open
+                || bots.advanced.tools.picking
+                || bots.model_picker.open
+                || computer.confirm.is_some()
+                || computer.picker_open
+        }
+        // The Bot's own page has the app's browser bar (`browser.rs`).
+        "browser" => app.bot_browser_workspace().is_some() && app.browser.ui.layer_open(),
+        "computer" => bots.computer_tab.computer.is_none() && (computer.confirm.is_some() || computer.picker_open),
+        "routines" => bots.routine_editor.is_some() || bots.connector_watches.confirm_remove_id.is_some(),
+        "memory" => bots.memory_page.edit_dialog.is_some() || bots.memory_page.confirm_forget_all,
+        "open_work" => bots.open_work_page.evidence.is_some(),
+        // The whole view is main's "Bot messaging" dialog (`bot-peers.tsx`).
+        "peers" => true,
+        _ => false,
+    };
+    in_view
+        || bots.panel_select.any_open()
+        || bots.routine_model_dialog.is_some()
+        || (primary(id).is_some() && bots.photo_ui.look_open)
+}
+
 /// The person asks for a view: the panel opens on it and the keyboard follows. Choosing Computer
 /// from another view starts a stopped computer (`handleSelectTab`).
 pub(super) fn open(app: &mut App, id: &str) {
@@ -221,6 +256,7 @@ fn show(app: &mut App, id: &str) {
     ui.panel_open = true;
     if ui.panel_tab != id {
         ui.side_panel.rename.cancel();
+        ui.panel_select.close();
         ui.panel_tab = id.to_owned();
     }
     // Only a tab the Bot or a sign-in opens from here on brings the Browser view back.

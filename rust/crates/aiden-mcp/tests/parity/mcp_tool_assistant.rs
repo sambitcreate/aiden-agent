@@ -36,7 +36,7 @@ fn assistant_mcp_inventory_exposes_only_bounded_enabled_identities() {
             "omittedInvalidIdentities": 1,
             "truncated": false,
             "status": "enabled_servers_invalid_identities_omitted",
-            "instruction": "One or more enabled MCP servers have identities that cannot be shown safely. Use only exact shown server ids and ask the user to repair the omitted server names or IDs in Settings → Connectors."
+            "instruction": "One or more enabled MCP servers have identities that cannot be shown safely. Use only exact shown server ids and ask the user to repair the omitted server names or IDs in Settings → Skills & Connectors → Connectors."
         })
     );
 }
@@ -52,7 +52,7 @@ fn assistant_mcp_inventory_gives_explicit_host_guidance_when_no_server_is_enable
             "omittedInvalidIdentities": 0,
             "truncated": false,
             "status": "no_enabled_servers",
-            "instruction": "No MCP server is enabled. Do not create or add external-service access. Tell the user to connect a server in Settings → Connectors."
+            "instruction": "No MCP server is enabled. Do not create or add external-service access. Tell the user to connect a server in Settings → Skills & Connectors → Connectors."
         })
     );
 }
@@ -89,7 +89,7 @@ fn assistant_mcp_inventory_never_reports_unsafe_enabled_identities_as_no_servers
             "omittedInvalidIdentities": 1,
             "truncated": false,
             "status": "enabled_servers_invalid_identities_omitted",
-            "instruction": "One or more enabled MCP servers have identities that cannot be shown safely. Use only exact shown server ids and ask the user to repair the omitted server names or IDs in Settings → Connectors."
+            "instruction": "One or more enabled MCP servers have identities that cannot be shown safely. Use only exact shown server ids and ask the user to repair the omitted server names or IDs in Settings → Skills & Connectors → Connectors."
         })
     );
 }

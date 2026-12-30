@@ -410,7 +410,7 @@ fn global_dictation_without_a_voice_provider_explains_the_setup() {
     assert_eq!(
         app.state().dictation_pill.stage,
         DictationPillStage::Error {
-            message: "Set up a voice provider in Settings → Voice & Speech.".to_owned(),
+            message: "Set up a voice provider in Settings → Voice & Speech → Voice.".to_owned(),
             retryable: false,
         }
     );
@@ -460,7 +460,7 @@ fn global_dictation_shortcut_registers_when_bound() {
     app.pump();
     assert!(
         matches!(app.state().route(), aiden_shell_core::route::Route::Settings { section: Some(s) } if s == "shortcut"),
-        "Manage shortcuts opens Settings → Keyboard shortcuts: {:?}",
+        "Manage shortcuts opens Settings → Preferences → Keyboard shortcuts: {:?}",
         app.state().route()
     );
 }
@@ -688,7 +688,7 @@ fn history_retry_without_a_voice_provider_explains_the_setup() {
     reveal(&mut app, "hist-retry-retry-2");
     app.click_key("hist-retry-retry-2");
     app.wait_until("the setup toast", |a| {
-        a.state().live_toasts().iter().any(|t| t.contains("Settings → Voice & Speech"))
+        a.state().live_toasts().iter().any(|t| t.contains("Settings → Voice & Speech → Voice"))
     });
     assert!(app.h.by_key("hist-retry-retry-2").is_some(), "the recording is still there to retry");
 }

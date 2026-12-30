@@ -12,6 +12,10 @@ use aiden_core::spawn_lock::SpawnLocked as _;
 use cbc::cipher::{BlockModeDecrypt, KeyIvInit, block_padding::Pkcs7};
 use sha2::{Digest, Sha256};
 
+mod electron;
+
+pub use electron::{PREVIOUS_AIDEN, electron_browser_source};
+
 /// One discovered external browser profile source (`BrowserImportSource`).
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct BrowserImportSource {

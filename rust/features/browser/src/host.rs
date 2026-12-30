@@ -285,6 +285,15 @@ impl Default for BrowserUiState {
 }
 
 impl BrowserUiState {
+    /// Whether a menu, a list, the settings or a note's editor is open over the page.
+    pub const fn layer_open(&self) -> bool {
+        self.more_menu_open
+            || self.profile_menu_open
+            || self.settings_open
+            || self.settings_select.is_some()
+            || self.annotation.is_some()
+    }
+
     /// React's BrowserSettings effects: the profile name follows the managed profile's id/name,
     /// and the default size fields follow the defaults viewport.
     pub fn sync_settings_fields(&mut self, state: &BrowserState) {

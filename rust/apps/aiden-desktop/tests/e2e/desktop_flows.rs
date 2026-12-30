@@ -196,9 +196,9 @@ fn e2e_draft_without_a_ready_provider_offers_connect_a_provider() {
         }
     });
     app.pump();
-    assert!(app.has_text("Connect a provider in Settings → Providers to start."));
+    assert!(app.has_text("Connect a provider in Settings → Models & Providers → Providers to start."));
     app.click_button("Connect a provider");
-    app.wait_until("Settings → Providers", |a| {
+    app.wait_until("Settings → Models & Providers → Providers", |a| {
         matches!(a.state().route(), aiden_shell_core::route::Route::Settings { section: Some(s) } if s == "providers")
     });
 }
@@ -210,7 +210,7 @@ fn e2e_draft_with_a_ready_provider_shows_the_headline_on_the_chat_column() {
     let mut app = launched();
     app.click_button("New Agent");
     app.wait_until("the draft", |a| a.state().open_chat_id().is_none());
-    assert!(!app.has_text("Connect a provider in Settings → Providers to start."));
+    assert!(!app.has_text("Connect a provider in Settings → Models & Providers → Providers to start."));
     assert!(app.button("Connect a provider").is_none());
     let rect = |key: &str| app.h.by_key(key).unwrap_or_else(|| panic!("{key} is laid out")).info.rect;
     let (column, composer, headline) =

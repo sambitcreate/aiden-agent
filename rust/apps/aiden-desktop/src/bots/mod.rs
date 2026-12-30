@@ -4,11 +4,12 @@
 
 mod access_answers;
 pub mod agent_tools;
+pub(crate) mod approval_keys;
 pub mod approved_folders;
 pub mod authority;
-pub mod browser_panel;
 pub mod bubble_feed;
 pub mod bubbles;
+mod chat_face;
 pub(crate) mod chat_sync;
 pub(crate) mod composer_sync;
 mod computer_handoff;
@@ -24,7 +25,6 @@ pub mod file_access;
 pub(crate) mod find;
 pub mod handlers;
 mod health;
-mod home;
 pub(crate) mod hooks;
 mod instructions;
 pub mod inventory_changes;

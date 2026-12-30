@@ -54,7 +54,7 @@ fn chat_column(s: &App, content: El, pane_width: f32) -> El {
 /// `CONNECT_PROVIDER_ACTION` (`provider-setup-copy.ts`).
 pub const CONNECT_PROVIDER_ACTION: &str = "Connect a provider";
 /// `PROVIDER_SETTINGS_LABEL` (`provider-setup-copy.ts`).
-pub const PROVIDER_SETTINGS_LABEL: &str = "Settings → Providers";
+pub const PROVIDER_SETTINGS_LABEL: &str = "Settings → Models & Providers → Providers";
 /// The draft's "Connect a provider" button key.
 pub const CONNECT_PROVIDER_KEY: &str = "connect-provider";
 
@@ -1178,6 +1178,7 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
     let (p, _, _) = kit(s);
     let mut root = col()
         .key("app")
+        .overlay_target(aiden_ui::components::overlay::INFO_HINTS)
         .focusable(true)
         .tab_index(-1)
         .w_full()

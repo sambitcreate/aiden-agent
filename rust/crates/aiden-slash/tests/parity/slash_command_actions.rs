@@ -177,7 +177,7 @@ fn slash_availability_combines_the_dispatcher_with_composer_specific_state() {
     ctx.inline_visuals_off = true;
     assert_eq!(
         slash_command_availability(command("visualize"), &ctx).reason.as_deref(),
-        Some("Inline visuals are off. Turn them on in Settings → Appearance.")
+        Some("Inline visuals are off. Turn them on in Settings → Preferences → Appearance.")
     );
 
     let mut ctx = base_context();

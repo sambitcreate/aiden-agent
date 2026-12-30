@@ -542,7 +542,7 @@ impl AidenHookDispatcher {
                         && let Some(err) = result.error.as_deref()
                     {
                         result.error = Some(format!(
-                            "{err} ({consecutive} failures in a row; it stays on because it blocks when it fails, so fix it or turn it off in Settings → Hooks)"
+                            "{err} ({consecutive} failures in a row; it stays on because it blocks when it fails, so fix it or turn it off in Settings → Skills & Connectors → Hooks)"
                         ));
                     }
                 }

@@ -297,7 +297,7 @@ fn only_messages_from_the_apps_own_frame_window_reach_the_host() {
 /// ts: a call Aiden's rules refuse tells the app only that; the rule shows in Aiden
 #[test]
 fn a_call_aidens_rules_refuse_tells_the_app_only_that_the_rule_shows_in_aiden() {
-    let notice = "A Block rule in Settings → Approvals stops this: wire money to Bob.";
+    let notice = "A Block rule in Settings → Approvals & Automation → Approvals stops this: wire money to Bob.";
     let mut h = live_app();
     initialize(&mut h);
     request(&mut h, 4, "tools/call", json!({ "name": "pay", "arguments": {} }));

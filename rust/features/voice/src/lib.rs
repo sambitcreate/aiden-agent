@@ -186,6 +186,7 @@ pub fn voice_speech_page_view<S: 'static>(
             &state.dictionary,
             move |s: &mut S| &mut access(s).dictionary,
             move |s, entries| cb_dict(s, VoiceSpeechPageAction::DictionaryChanged(entries)),
+            m,
             p,
             t,
         ));

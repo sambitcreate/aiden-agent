@@ -894,7 +894,8 @@
     "status": "ported",
     "rust": [
       "rust/features/settings/tests/parity/connector_checks.rs",
-      "rust/features/settings/tests/parity/mcp_settings.rs"
+      "rust/features/settings/tests/parity/mcp_settings.rs",
+      "rust/features/settings/tests/parity/mcp_settings/connector_page.rs"
     ],
     "portedAgainst": {
       "commit": "fef272760",

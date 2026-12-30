@@ -1133,12 +1133,15 @@ fn a_watched_connection_stays_open_until_its_watch_is_removed() {
 
     app.advance_clock(11 * 60_000);
     assert_eq!(mcp.close_idle_connections_now(), 0, "the watch keeps it open");
+    assert!(mcp.has_existing_connector(FIXTURE_ID), "the watch keeps it open");
     app.click_button("Remove watch Work invoices");
     app.click_key("cw-rm-confirm");
     app.wait_until("the watch is gone", |a| a.has_text("No connected-app watches"));
     app.wait_until("nothing holds it", kept_open(0));
     app.advance_clock(11 * 60_000);
-    assert_eq!(mcp.close_idle_connections_now(), 1, "nothing needs it any more");
+    // The app looks for idle connections every minute too, and may have closed it already.
+    mcp.close_idle_connections_now();
+    assert!(!mcp.has_existing_connector(FIXTURE_ID), "nothing needs it any more");
     drop(mounted);
 }
 

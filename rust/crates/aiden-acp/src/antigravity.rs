@@ -1040,7 +1040,7 @@ impl AntigravityService {
         if !matches!(self.installer.state(), AcpRuntimeState::Installed { .. }) {
             return Err(AcpHarnessError::new(
                 AcpHarnessErrorCode::Install,
-                format!("Install {ANTIGRAVITY_LABEL} in Settings → Providers before signing in."),
+                format!("Install {ANTIGRAVITY_LABEL} in Settings → Models & Providers → Providers before signing in."),
             ));
         }
         let cwd = self.scratch_dir();

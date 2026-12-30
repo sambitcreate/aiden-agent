@@ -389,7 +389,7 @@ pub fn composer_available(app: &App) -> bool {
 
 /// `visionSupported === false` for the composer's model (`modelInfo[model].vision`).
 pub fn text_only_model(app: &App) -> bool {
-    let selection = &app.providers.selection;
+    let selection = aiden_feature_models::ModelsHost::model_selection(app);
     app.providers
         .models_info
         .as_ref()

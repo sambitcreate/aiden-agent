@@ -29,8 +29,7 @@ const RETRY_AFTER_FAILURE_MS: i64 = 60_000;
 const RETRY_AFTER_DROP_MS: i64 = 60_000;
 const MAX_DELIVERY_ATTEMPTS: usize = 3;
 const SHUTDOWN_DRAIN_MS: u64 = 2_000;
-const OFF_MESSAGE: &str =
-    "Check-backs are off in Settings → Scheduled tasks. Do the work now, or tell the person what to look at later.";
+const OFF_MESSAGE: &str = "Check-backs are off in Settings → Approvals & Automation → Scheduled tasks. Do the work now, or tell the person what to look at later.";
 
 pub const CHECK_BACK_TOOL_DESCRIPTION: &str = concat!(
     "Promise to look at something again later in this chat, when you have told the person you will check back (a deploy, a long build, a reply you are waiting for). ",

@@ -112,17 +112,19 @@ impl SignIns {
         Arc::new(Self { flow: AuthFlowCoordinator::new(flow), window: Arc::default() })
     }
 
-    /// `createProviderAuthSession`: a session of `provider_id` whose notifications reach `handlers`.
+    /// `createProviderAuthSession`: a session of `provider_id`, with its account or with a key, whose
+    /// notifications reach `handlers`.
     ///
     /// # Errors
     /// The notifications cannot be listened to.
     pub fn session(
         self: &Arc<Self>,
         provider_id: &str,
+        auth_type: AuthType,
         flow: String,
         handlers: Arc<dyn CodexAuthSessionHandlers>,
     ) -> Result<CodexAuthSession, String> {
-        CodexAuthSession::for_provider(Arc::new(Api(Arc::clone(self))), handlers, flow, provider_id)
+        CodexAuthSession::for_provider(Arc::new(Api(Arc::clone(self), auth_type)), handlers, flow, provider_id)
     }
 
     /// `providers:logout`.
@@ -165,22 +167,24 @@ impl SignIns {
 }
 
 /// The coordinator as a session reaches it. None of these waits for the sign-in itself.
-struct Api(Arc<SignIns>);
+struct Api(Arc<SignIns>, AuthType);
 
-fn start_request(request: CodexAuthRequest) -> AuthStartRequest {
-    AuthStartRequest { flow_id: request.flow_id, provider_id: request.provider_id, auth_type: AuthType::OAuth }
+impl Api {
+    fn start_request(&self, request: CodexAuthRequest) -> AuthStartRequest {
+        AuthStartRequest { flow_id: request.flow_id, provider_id: request.provider_id, auth_type: self.1 }
+    }
 }
 
 impl CodexAuthSessionApi for Api {
     fn start(&self, request: CodexAuthRequest, answer: Answer<()>) {
         let owner = Arc::clone(&self.0.window) as Arc<dyn AuthOwner>;
-        answer(self.0.flow.start(owner, &start_request(request)).map_err(|error| error.0));
+        answer(self.0.flow.start(owner, &self.start_request(request)).map_err(|error| error.0));
     }
     fn respond(&self, request: AuthResponseRequest, answer: Answer<()>) {
         answer(self.0.flow.respond(self.0.window.as_ref(), &request).map_err(|error| error.0));
     }
     fn cancel(&self, request: CodexAuthRequest, answer: Answer<CancelOutcome>) {
-        answer(self.0.flow.cancel(self.0.window.as_ref(), &start_request(request)).map_err(|error| error.0));
+        answer(self.0.flow.cancel(self.0.window.as_ref(), &self.start_request(request)).map_err(|error| error.0));
     }
     fn subscribe(&self, channel: &'static str, handler: NotificationHandler) -> Result<RemoveListener, String> {
         let window = &self.0.window;
