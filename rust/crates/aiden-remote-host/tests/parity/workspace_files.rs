@@ -374,7 +374,7 @@ fn workspace_editor_uses_native_recovery_probe_to_clean_clear_saves_and_retain_o
 
 /// rust-only: v0.75.0: macOS native --check-open probe detects clear and open files, fails closed on symlinks and exit 11, and falls back on exit 12
 ///
-/// The exit codes are the helper's, which this port does not ask; how its own probe ends is in
+/// Here without the helper, as in a development build; the helper and its exit codes are in
 /// `workspace_files/recovery_use.rs`.
 #[test]
 #[cfg(target_os = "macos")]

@@ -3,7 +3,7 @@
 
 use std::io::ErrorKind;
 use std::os::unix::fs::MetadataExt as _;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Duration;
 
@@ -12,22 +12,57 @@ use super::RecoveryUse;
 /// How long the open-files probe may take (`timeout: 2_000`).
 const PROBE_LIMIT: Duration = Duration::from_secs(2);
 
-/// `recoveryUse` on this platform. It may take up to two seconds: never on a window's thread.
-///
-/// Main asks its helper `aiden-lease-flock --check-open` first. Here the answer comes from what main
-/// falls back to: the helper built from this tree does not know the question yet and would answer
-/// "cannot tell", which keeps every recovery copy.
+/// `recoveryUse` on this platform. It may take a few seconds: never on a window's thread.
 pub fn system_recovery_use(recovery_path: &Path) -> RecoveryUse {
+    let helper = std::env::current_exe().ok().and_then(|exe| installed_helper(&exe));
+    recovery_use(recovery_path, helper.as_deref(), Path::new("/proc"))
+}
+
+/// `desktopLeaseHelperPath`: the helper that came with the app at `exe`. Main also takes one from
+/// `build/native` in the current folder; here that could be a program of somebody's project.
+fn installed_helper(exe: &Path) -> Option<PathBuf> {
+    let folder = exe.parent()?;
+    let install = if folder.ends_with("Contents/MacOS") { folder.parent()? } else { folder };
+    Some(install.join("Helpers/aiden-lease-flock")).filter(|helper| helper.is_file())
+}
+
+/// `recoveryUse`: the helper answers for the file itself (on Linux by asking the kernel for a lease,
+/// so whatever other processes hide does not matter). Without one, or where it can't tell (a network
+/// disk), the open files of this user's processes are looked through.
+fn recovery_use(recovery_path: &Path, helper: Option<&Path>, proc_root: &Path) -> RecoveryUse {
     // Like the helper, no answer about a link or a folder.
     if !std::fs::symlink_metadata(recovery_path).is_ok_and(|metadata| metadata.is_file()) {
         return RecoveryUse::Unknown;
     }
+    if let Some(answer) = helper.and_then(|helper| helper_recovery_use(recovery_path, helper)) {
+        return answer;
+    }
     if cfg!(target_os = "linux") {
-        linux_recovery_use(recovery_path, Path::new("/proc"))
+        linux_recovery_use(recovery_path, proc_root)
     } else if cfg!(target_os = "macos") {
         lsof_recovery_use(recovery_path, Path::new("/usr/sbin/lsof"), PROBE_LIMIT)
     } else {
         RecoveryUse::Unknown
+    }
+}
+
+/// `nativeRecoveryUse`: `aiden-lease-flock --check-open` (`native/lease-flock/main.c`), or `None`
+/// where the fallback has to answer.
+fn helper_recovery_use(recovery_path: &Path, helper: &Path) -> Option<RecoveryUse> {
+    let mut command = Command::new(helper);
+    command.arg("--check-open").arg(recovery_path);
+    let output = match aiden_core::bounded_output(&mut command, PROBE_LIMIT, 64 * 1024) {
+        Ok(output) => output,
+        Err(error) if error.kind() == ErrorKind::NotFound => return None,
+        Err(_) => return Some(RecoveryUse::Unknown),
+    };
+    if output.success() {
+        return Some(RecoveryUse::Clear);
+    }
+    match output.status.and_then(|status| status.code()) {
+        Some(10) => Some(RecoveryUse::Open),
+        Some(12) => None,
+        _ => Some(RecoveryUse::Unknown),
     }
 }
 
@@ -52,6 +87,11 @@ fn lsof_recovery_use(recovery_path: &Path, lsof: &Path, limit: Duration) -> Reco
 
 /// `linuxRecoveryUse`: the descriptors of this user's processes. One that ended during the look held
 /// nothing; one of this user's that can't be read leaves the question open.
+///
+/// Unlike main, that does not count a process whose descriptors the kernel gave to root, as it does
+/// for programs that guard their memory. Every Linux login has one (`(sd-pam)`, often `ssh-agent`), so
+/// where this scan answers, as in `aiden serve`, no recovery copy would ever be deleted. Like the
+/// processes of other users, these are none of this user's to look into.
 pub fn linux_recovery_use(recovery_path: &Path, proc_root: &Path) -> RecoveryUse {
     let Ok(target) = std::fs::metadata(recovery_path) else { return RecoveryUse::Unknown };
     let Ok(entries) = std::fs::read_dir(proc_root) else { return RecoveryUse::Unknown };
@@ -78,7 +118,9 @@ pub fn linux_recovery_use(recovery_path: &Path, proc_root: &Path) -> RecoveryUse
         let descriptors = match descriptors {
             Ok(descriptors) => descriptors,
             Err(error) => {
-                unreadable(&error);
+                if !std::fs::metadata(process.join("fd")).is_ok_and(|folder| folder.uid() != user) {
+                    unreadable(&error);
+                }
                 continue;
             }
         };
@@ -130,6 +172,10 @@ mod tests {
         fs::create_dir(proc_root.join("8")).unwrap();
         assert_eq!(linux_recovery_use(&file, &proc_root), RecoveryUse::Clear, "a process that ended meanwhile");
 
+        fs::create_dir(proc_root.join("5")).unwrap();
+        symlink(roots_own(), proc_root.join("5/fd")).unwrap();
+        assert_eq!(linux_recovery_use(&file, &proc_root), RecoveryUse::Clear, "one that guards its memory");
+
         symlink(&file, own("4")).unwrap();
         assert_eq!(linux_recovery_use(&file, &proc_root), RecoveryUse::Open);
         fs::remove_file(own("4")).unwrap();
@@ -140,6 +186,93 @@ mod tests {
         assert_eq!(linux_recovery_use(&file, &proc_root), RecoveryUse::Unknown);
         fs::set_permissions(proc_root.join("8/fd"), fs::Permissions::from_mode(0o700)).unwrap();
         assert_eq!(linux_recovery_use(&file, &temp.path().join("no-proc")), RecoveryUse::Unknown);
+    }
+
+    /// The helper, built from its source as `scripts/build-lease-flock.mjs` does.
+    fn built_helper(folder: &Path) -> PathBuf {
+        let helper = folder.join("aiden-lease-flock");
+        let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../native/lease-flock/main.c");
+        let mut compiler = Command::new("cc");
+        compiler.args(["-std=c17", "-Wall", "-Wextra", "-Werror", "-o"]).arg(&helper).arg(source);
+        let built = aiden_core::bounded_output(&mut compiler, Duration::from_secs(60), 64 * 1024).unwrap();
+        assert!(built.success(), "{}", String::from_utf8_lossy(&built.stderr));
+        helper
+    }
+
+    /// ts: native --check-open probe detects clear files, open descriptors, and fails closed on symlinks
+    ///
+    /// In this `/proc` one of the user's own processes shows nothing: only the helper can answer.
+    #[test]
+    fn the_helper_answers_whatever_other_processes_hide() {
+        let (temp, proc_root, file) = made_up_proc();
+        let helper = built_helper(temp.path());
+        let hidden = proc_root.join("8/fd");
+        fs::create_dir_all(&hidden).unwrap();
+        fs::set_permissions(&hidden, fs::Permissions::from_mode(0o000)).unwrap();
+        let answer = |path: &Path| recovery_use(path, Some(&helper), &proc_root);
+
+        assert_eq!(answer(&file), RecoveryUse::Clear);
+        for write in [false, true] {
+            let held = fs::OpenOptions::new().read(true).write(write).open(&file).unwrap();
+            assert_eq!(answer(&file), RecoveryUse::Open, "open for writing: {write}");
+            drop(held);
+        }
+        assert_eq!(answer(&file), RecoveryUse::Clear);
+        assert_eq!(fs::read_to_string(&file).unwrap(), "original");
+
+        let (link, folder) = (temp.path().join("link"), temp.path().join("folder"));
+        symlink(&file, &link).unwrap();
+        fs::create_dir(&folder).unwrap();
+        for path in [&link, &folder] {
+            assert_eq!(answer(path), RecoveryUse::Unknown);
+            assert_eq!(helper_recovery_use(path, &helper), Some(RecoveryUse::Unknown), "the helper itself");
+        }
+        fs::set_permissions(&hidden, fs::Permissions::from_mode(0o700)).unwrap();
+    }
+
+    /// ts: recoveryUse falls back to linuxRecoveryUse on missing helper or exit code 12, and fails closed on exit code 11
+    #[test]
+    fn a_helper_that_cannot_tell_leaves_the_answer_to_the_scan() {
+        let (temp, proc_root, file) = made_up_proc();
+        let helper = |code: u8| {
+            let path = temp.path().join(format!("helper-exit-{code}.sh"));
+            aiden_core::spawn_lock::with_spawn_lock(|| {
+                fs::write(&path, format!("#!/bin/sh\nexit {code}\n")).unwrap();
+                fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+            });
+            path
+        };
+        let answer = |helper: Option<&Path>| recovery_use(&file, helper, &proc_root);
+        let (unsupported, missing) = (helper(12), temp.path().join("missing"));
+        let scanned = [None, Some(unsupported.as_path()), Some(missing.as_path())];
+        for helper in scanned {
+            assert_eq!(answer(helper), RecoveryUse::Clear, "{helper:?}");
+        }
+        assert_eq!(answer(Some(&helper(11))), RecoveryUse::Unknown);
+        assert_eq!(answer(Some(&helper(10))), RecoveryUse::Open);
+
+        // Held by this program, for lsof, and by the one in the made-up `/proc`.
+        let _held = fs::File::open(&file).unwrap();
+        symlink(&file, proc_root.join("7/fd/42")).unwrap();
+        for helper in scanned {
+            assert_eq!(answer(helper), RecoveryUse::Open, "{helper:?}");
+        }
+        assert_eq!(answer(Some(&helper(0))), RecoveryUse::Clear, "its answer counts");
+    }
+
+    #[test]
+    fn the_helper_is_the_one_installed_with_the_app() {
+        let temp = tempfile::tempdir().unwrap();
+        for (app, install) in
+            [("Aiden.app/Contents/MacOS/aiden-desktop", "Aiden.app/Contents"), ("opt/aiden-agent", "opt")]
+        {
+            let app = temp.path().join(app);
+            assert_eq!(installed_helper(&app), None);
+            let helper = temp.path().join(install).join("Helpers/aiden-lease-flock");
+            fs::create_dir_all(helper.parent().unwrap()).unwrap();
+            fs::write(&helper, "").unwrap();
+            assert_eq!(installed_helper(&app), Some(helper));
+        }
     }
 
     #[test]
