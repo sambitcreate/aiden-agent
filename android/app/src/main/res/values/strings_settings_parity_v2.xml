@@ -36,5 +36,4 @@
 
     <!-- Quick actions widget parity -->
     <string name="widget_ask_aiden">Ask Aiden</string>
-    <string name="widget_quick_camera">New chat with camera</string>
 </resources>

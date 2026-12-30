@@ -171,6 +171,16 @@ class AidenAppContainer(
                 settingsCache.retainOnly(installations.mapTo(HashSet()) { it.instanceId })
             }
         }
+        // Retry non-connected hosts whenever network connectivity returns.
+        scope.launch {
+            var wasAvailable = networkAvailability.isAvailable.value
+            networkAvailability.isAvailable.collect { available ->
+                if (available && !wasAvailable) {
+                    hostRegistry.onNetworkAvailable()
+                }
+                wasAvailable = available
+            }
+        }
         // Keep the unified Inbox fed from every paired computer's live connection.
         scope.launch {
             combine(hostRegistry.hostStates, machinePreferencesStore.snapshot) { hostStates, preferences ->
