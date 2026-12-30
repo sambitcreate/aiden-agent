@@ -56,7 +56,7 @@ Build the 7 native Linux ELF helpers for the target architecture (`x64` or `arm6
 - `aiden-global-shortcuts-portal` (installed to both `Helpers/aiden-global-shortcuts-portal` and `<install_root>/aiden-global-shortcuts-portal` for Rust `dictation.rs` sibling lookup)
 - `aiden-secret-service-authority`
 - `aiden-worktree-remover`
-- `aiden-lease-flock`
+- `aiden-lease-flock` (after each file save the app asks it whether another program still has the old file open)
 - `aiden-subagent-run-store`
 - `aiden-subagent-file-mutator`
 - `aiden-subagent-shell-runner`

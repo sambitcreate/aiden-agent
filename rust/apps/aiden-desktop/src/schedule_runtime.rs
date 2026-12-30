@@ -453,7 +453,7 @@ pub(crate) fn start(app: &mut App, handle: tokio::runtime::Handle) {
     {
         let deps = Arc::clone(&execution.deps);
         core.set_script_verifier(Some(Arc::new(move |task: &aiden_schedule::types::ScheduledTask| {
-            let folder = task_workspace_folder(&deps.stores, task)?;
+            let folder = ready_workspace_folder(&deps.stores, task.workspace_id.as_deref())?;
             aiden_schedule::script::assert_scheduled_script_binding(
                 task.script_binding.as_ref(),
                 Some(folder.as_deref()),
@@ -1421,12 +1421,13 @@ fn workspace_record(stores: &PortableConfigStores, id: &str) -> Option<aiden_jso
         .cloned()
 }
 
-/// TS `assertTaskWorkspaceReady`: the folder a task's workspace still has.
-pub(crate) fn task_workspace_folder(
+/// TS `assertTaskWorkspaceReady`: the folder the workspace of a task, or of its **Test check**, still
+/// has.
+pub(crate) fn ready_workspace_folder(
     stores: &PortableConfigStores,
-    task: &ScheduledTask,
+    workspace_id: Option<&str>,
 ) -> Result<Option<PathBuf>, String> {
-    let Some(id) = task.workspace_id.as_deref() else { return Ok(None) };
+    let Some(id) = workspace_id else { return Ok(None) };
     let record = workspace_record(stores, id).ok_or_else(|| "The task workspace no longer exists.".to_owned())?;
     if record.get("permission").and_then(aiden_json::Value::as_str) == Some("none") {
         return Err("The task workspace has No Access.".to_owned());
@@ -1675,7 +1676,7 @@ impl TaskRunChatDeliveryDeps for DeliveryDeps {
         if task.permission != ScheduledTaskPermission::Full {
             return Err("Script tasks require Full permission because scripts can change the system.".to_owned());
         }
-        let folder = task_workspace_folder(&self.stores, task)?;
+        let folder = ready_workspace_folder(&self.stores, task.workspace_id.as_deref())?;
         aiden_schedule::script::assert_scheduled_script_binding(
             task.script_binding.as_ref(),
             Some(folder.as_deref()),

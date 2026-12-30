@@ -20,7 +20,7 @@ use async_trait::async_trait;
 use super::codemode_tools::DesktopChecks;
 use super::mcp_push_driver::subscribe_open_connection;
 use crate::app::UiSender;
-use crate::schedule_runtime::{ScheduleUiEvent, send, task_workspace_folder};
+use crate::schedule_runtime::{ScheduleUiEvent, ready_workspace_folder, send};
 
 /// TS `recordInLandingChat`: a card in the chat the task's runs land in.
 pub(crate) async fn land_card(
@@ -219,7 +219,7 @@ impl aiden_schedule::triggers_runtime::TriggerRuntimeDeps for DesktopTriggerDeps
         if task.permission != ScheduledTaskPermission::Full {
             return Err("A script watch needs Full permission.".to_owned());
         }
-        let folder = task_workspace_folder(&self.checks.stores, task)?;
+        let folder = ready_workspace_folder(&self.checks.stores, task.workspace_id.as_deref())?;
         aiden_schedule::script::assert_scheduled_script_binding(
             task.script_binding.as_ref(),
             Some(folder.as_deref()),

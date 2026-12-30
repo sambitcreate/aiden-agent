@@ -74,6 +74,23 @@ fn finished_call(store: &EffectStore, run: &StartOperation, effect_id: &str) -> 
     owner(&call)
 }
 
+/// rust-only: a backup holds the journal for a moment, and the tool call is still written down.
+#[test]
+fn a_short_lock_of_another_program_only_delays_a_tool_call() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = &opened(dir.path(), 1_000);
+    let other = Connection::open(dir.path().join(EFFECTS_DB_FILE)).unwrap();
+    other.execute_batch("BEGIN IMMEDIATE").unwrap();
+    std::thread::scope(|scope| {
+        let (done, answer) = std::sync::mpsc::channel();
+        scope.spawn(move || done.send(store.start_operation(&run("operation", "chat")).map(|_| ())));
+        let early = answer.recv_timeout(std::time::Duration::from_millis(400));
+        assert!(early.is_err(), "it waits for the lock: {early:?}");
+        other.execute_batch("ROLLBACK").unwrap();
+        answer.recv().unwrap().unwrap();
+    });
+}
+
 fn old_operation(operation_id: &str, chat_id: &str, state: OperationState) -> Operation {
     Operation {
         version: 1,

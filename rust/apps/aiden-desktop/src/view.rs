@@ -1087,6 +1087,8 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
     cx.press_on_return();
     let sizes_count = s.window_state.zoom.lay_out(cx);
     use_pointer_cursors(cx, s.appearance.pointer_cursors);
+    let (p, t, _) = kit(s);
+    cx.help_look(aiden_ui::tooltip::help_look(&p, &t));
     let cx: &Cx<App> = cx;
     let dark = cx.system_dark();
     crate::kernel_features::observe_system(

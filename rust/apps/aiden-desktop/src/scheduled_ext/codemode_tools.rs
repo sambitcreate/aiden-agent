@@ -23,7 +23,7 @@ use aiden_tools::coding::{APPROVAL_TOOL_NAMES, CodingToolsOptions, build_coding_
 use aiden_tools::foreground::ReadScope;
 use async_trait::async_trait;
 
-use crate::schedule_runtime::{assert_mcp_bindings, task_workspace_folder};
+use crate::schedule_runtime::{assert_mcp_bindings, ready_workspace_folder};
 
 type Tools = Vec<Arc<dyn AgentTool>>;
 
@@ -96,7 +96,7 @@ impl DesktopChecks {
         let policy = scheduled_generation_tool_policy(task, || (self.web_ready)());
         let mut tools = Vec::new();
         if task.workspace_id.is_some() {
-            if let Some(folder) = task_workspace_folder(&self.stores, task)? {
+            if let Some(folder) = ready_workspace_folder(&self.stores, task.workspace_id.as_deref())? {
                 tools = workspace_tools(&folder);
             }
         } else if policy.allow_mcp_tools
@@ -134,15 +134,11 @@ impl DesktopChecks {
     }
 
     /// **Test check** (`testCodemode`): the unsaved code with the chosen folder's or connectors'
-    /// tools. [`aiden_schedule::application`] has checked the choice.
-    pub(crate) async fn test(
-        &self,
-        input: AppTestCodemodeInput,
-        folder: Option<&Path>,
-    ) -> Result<ScheduledTaskCodemodeTestResult, String> {
+    /// tools. [`aiden_schedule::application`] has checked the choice, and that the code needs it.
+    pub(crate) async fn test(&self, input: AppTestCodemodeInput) -> Result<ScheduledTaskCodemodeTestResult, String> {
         let ids = input.mcp_server_ids.unwrap_or_default();
-        let tools = match folder {
-            Some(folder) => workspace_tools(folder),
+        let tools = match ready_workspace_folder(&self.stores, input.workspace_id.as_deref())? {
+            Some(folder) => workspace_tools(&folder),
             None if ids.is_empty() => Vec::new(),
             None => mcp_tools(&self.mcp, ids, input.mcp_server_bindings).await?,
         };

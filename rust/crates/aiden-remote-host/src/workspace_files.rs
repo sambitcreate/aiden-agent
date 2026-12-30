@@ -24,6 +24,10 @@ use aiden_worktrees::file_io::{
 
 use crate::error::HostError;
 
+mod recovery_use;
+
+pub use recovery_use::{linux_recovery_use, system_recovery_use};
+
 /// `MAX_INDEX_ENTRIES`.
 pub const MAX_INDEX_ENTRIES: usize = 4_000;
 /// `MAX_INDEX_DEPTH`.
@@ -1182,67 +1186,6 @@ fn random_suffix() -> String {
         return "0000000000000000".to_owned();
     }
     crate::util::b64url(&bytes).chars().filter(|c| c.is_ascii_alphanumeric()).take(16).collect()
-}
-
-/// `recoveryUse` on this platform.
-pub fn system_recovery_use(recovery_path: &Path) -> RecoveryUse {
-    if cfg!(target_os = "linux") {
-        return linux_recovery_use(recovery_path, Path::new("/proc"));
-    }
-    if !cfg!(target_os = "macos") {
-        return RecoveryUse::Unknown;
-    }
-    let mut lsof = std::process::Command::new("/usr/sbin/lsof");
-    lsof.args(["-F", "p", "--"]).arg(recovery_path);
-    // One that does not answer says nothing about the folder: unknown.
-    match aiden_core::bounded_output(&mut lsof, std::time::Duration::from_secs(10), 1024 * 1024) {
-        Ok(output) => {
-            let stdout = String::from_utf8_lossy(&output.stdout);
-            if output.success() {
-                if stdout.lines().any(|line| line.starts_with('p') && line[1..].bytes().all(|b| b.is_ascii_digit())) {
-                    RecoveryUse::Open
-                } else {
-                    RecoveryUse::Clear
-                }
-            } else if output.status.and_then(|status| status.code()) == Some(1) && stdout.trim().is_empty() {
-                RecoveryUse::Clear
-            } else {
-                RecoveryUse::Unknown
-            }
-        }
-        Err(_) => RecoveryUse::Unknown,
-    }
-}
-
-/// `linuxRecoveryUse`.
-pub fn linux_recovery_use(recovery_path: &Path, proc_root: &Path) -> RecoveryUse {
-    let Ok(target) = std::fs::metadata(recovery_path) else { return RecoveryUse::Unknown };
-    let (target_device, target_inode, _) = unix_identity(&target);
-    let Ok(entries) = std::fs::read_dir(proc_root) else { return RecoveryUse::Unknown };
-    let mut complete = true;
-    for entry in entries.flatten() {
-        let name = entry.file_name();
-        if !name.to_string_lossy().bytes().all(|byte| byte.is_ascii_digit()) {
-            continue;
-        }
-        let process_path = entry.path();
-        let Ok(_process) = std::fs::metadata(&process_path) else { continue };
-        let Ok(descriptors) = std::fs::read_dir(process_path.join("fd")) else {
-            complete = false;
-            continue;
-        };
-        for descriptor in descriptors.flatten() {
-            if let Ok(metadata) = std::fs::metadata(descriptor.path()) {
-                let (device, inode, _) = unix_identity(&metadata);
-                if device == target_device && inode == target_inode {
-                    return RecoveryUse::Open;
-                }
-            } else {
-                complete = false;
-            }
-        }
-    }
-    if complete { RecoveryUse::Clear } else { RecoveryUse::Unknown }
 }
 
 /// `writeWorkspaceFileInstalling`: the version-checked install. Returns the saved document and
