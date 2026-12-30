@@ -12,8 +12,7 @@ use crate::PendingApproval;
 
 const WELL_RADIUS: f32 = RADII.composer - 16.0;
 
-pub const HOOK_PROPOSAL_APPROVAL_FOOTER: &str =
-    "Review this exact hook. Once saved, it runs on every matching event until you turn it off in Settings → Hooks.";
+pub const HOOK_PROPOSAL_APPROVAL_FOOTER: &str = "Review this exact hook. Once saved, it runs on every matching event until you turn it off in Settings → Skills & Connectors → Hooks.";
 
 const KNOWN_EVENTS: &[&str] = &[
     "PreToolUse",

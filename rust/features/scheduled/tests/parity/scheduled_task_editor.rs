@@ -301,7 +301,11 @@ fn a_selected_server_switched_off_for_the_model_is_shown_as_unavailable_with_tha
         rows,
         [
             ("gmail".to_owned(), true, None),
-            ("drive".to_owned(), false, Some("Off for the model in Settings → Connectors".to_owned())),
+            (
+                "drive".to_owned(),
+                false,
+                Some("Off for the model in Settings → Skills & Connectors → Connectors".to_owned())
+            ),
         ]
     );
 }

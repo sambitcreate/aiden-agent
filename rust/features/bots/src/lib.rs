@@ -58,6 +58,7 @@ pub mod plan_card;
 pub mod routine_proposal_card;
 pub mod settings_change_cards;
 pub mod shared_cards;
+mod sidebar_hint;
 pub mod sidebar_preferences;
 pub mod skill_proposal_card;
 pub mod sprite;

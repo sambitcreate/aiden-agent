@@ -332,7 +332,7 @@ impl ImageRunCoordinator {
                 missing.push(GraphIssue::on_node(
                     "model_unavailable",
                     &item.node_id,
-                    "This image model is not available. Choose another model, or add an image key in Settings → Image Generation.",
+                    "This image model is not available. Choose another model, or add an image key in Settings → Web & Media → Image Generation.",
                 ));
                 continue;
             };

@@ -4,6 +4,7 @@
 use aiden_icons::lucide;
 use aiden_ui::components::button::{Button, Size, Variant};
 use aiden_ui::components::overlay::{PopupMotion, popup_motion};
+use aiden_ui::components::shell::SCROLLBAR_GUTTER;
 use aiden_ui::{Motion, Pal, Type};
 use rune::{
     Align, El, FileDialogOptions, FileDialogResult, HasPopup, Key, KeyEvent, LiveRegion, ScrollSpec, Side, TextEdit,
@@ -491,7 +492,7 @@ fn clone_view<H: ComposerHost + 'static>(host: &H, m: &Motion, p: &Pal, t: &Type
         _ => None,
     };
 
-    let mut url_input = text_input(&picker.clone_url, t.regular)
+    let mut url_input = text_input(&picker.clone_url, t.button)
         .key(CLONE_URL_KEY)
         .role("textbox")
         .label("Git URL or owner/repo")
@@ -513,7 +514,7 @@ fn clone_view<H: ComposerHost + 'static>(host: &H, m: &Motion, p: &Pal, t: &Type
         url_input = url_input.described_by(CLONE_URL_ERROR_KEY).description(reason.to_owned()).invalid(true);
     }
 
-    let mut dest_input = text_input(&picker.clone_destination, t.regular)
+    let mut dest_input = text_input(&picker.clone_destination, t.button)
         .key(CLONE_DEST_KEY)
         .role("textbox")
         .label("Destination")
@@ -653,7 +654,7 @@ fn menu<H: ComposerHost + 'static>(host: &H, m: &Motion, p: &Pal, t: &Type) -> E
     let highlighted = picker.highlighted.min(choices.len().saturating_sub(1));
     let now = host.now_ms();
     // cmdk `Command.List` names its listbox "Suggestions".
-    let mut options = col().key("workspace-options").role("listbox").label("Suggestions").gap(1.0).padding(4.0);
+    let mut options = col().key("workspace-options").role("listbox").label("Suggestions").padding(4.0);
     let mut index = 0usize;
 
     let mut path_handled = false;
@@ -697,10 +698,13 @@ fn menu<H: ComposerHost + 'static>(host: &H, m: &Motion, p: &Pal, t: &Type) -> E
     }
 
     // cmdk `Command.Group heading=…`: a group named by its (hidden) heading around the rows.
-    let mut group = col().role("group").label(list.heading).gap(1.0);
+    let mut group = col().role("group").label(list.heading);
     if !path_handled {
         if !list.rows.is_empty() {
-            group = group.child(text(list.heading).font(t.mini).color(p.text3).px(10.0).py(4.0).a11y_hidden());
+            // `[cmdk-group-heading]`: `px-2 pt-2 pb-1 text-small-strong text-tertiary` (`ui-command.tsx`).
+            group = group.child(
+                text(list.heading).font(t.small_strong_plain).color(p.text3).px(8.0).pt(8.0).pb(4.0).a11y_hidden(),
+            );
         } else if !picker.query.text.trim().is_empty() {
             options = options.child(
                 text(format!("No workspace matches “{}”.", picker.query.text.trim()))
@@ -798,7 +802,12 @@ fn menu<H: ComposerHost + 'static>(host: &H, m: &Motion, p: &Pal, t: &Type) -> E
                 "Open folder…",
                 None,
                 open_folder_shortcut.map_or_else(el, |k| {
-                    text(k).key("open-folder-shortcut").font(t.small).color(p.text3).nowrap().a11y_hidden()
+                    text(k)
+                        .key("open-folder-shortcut")
+                        .font(t.code.lh(t.small.line_height))
+                        .color(p.text3)
+                        .nowrap()
+                        .a11y_hidden()
                 }),
             ),
         ),
@@ -845,7 +854,7 @@ fn menu<H: ComposerHost + 'static>(host: &H, m: &Motion, p: &Pal, t: &Type) -> E
         index += 1;
     }
 
-    let search_input = text_input(&picker.query, t.regular)
+    let search_input = text_input(&picker.query, t.button)
         .key(SEARCH_KEY)
         .role("combobox")
         .label("Search workspaces")
@@ -892,7 +901,8 @@ fn menu<H: ComposerHost + 'static>(host: &H, m: &Motion, p: &Pal, t: &Type) -> E
             .anchored(PICKER_TRIGGER_KEY.to_owned(), Side::Top, Align::Start, 8.0)
             .modal_tx(true, |h: &mut H, tx: &mut Tx| close_picker(h, tx))
             .child(search)
-            .child(options.max_h(320.0).min_h(0.0).scroll(ScrollSpec::default()).scroll_edge_fade(12.0)),
+            // `CommandList`: `max-h-80 overflow-y-auto p-1`, with the reserved scrollbar gutter.
+            .child(options.pr(4.0 + SCROLLBAR_GUTTER).max_h(320.0).min_h(0.0).scroll(ScrollSpec::default())),
         p.elevation.popover,
     );
     popup_motion(content, PopupMotion::Popover(Side::Top), m)

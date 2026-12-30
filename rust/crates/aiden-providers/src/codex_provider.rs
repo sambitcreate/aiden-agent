@@ -267,7 +267,7 @@ impl Default for CodexProviderOptions {
 
 const SIGN_IN_REQUIRED: CodexRuntimeError = CodexRuntimeError {
     code: CodexRuntimeErrorCode::SignInRequired,
-    message: "Sign in with ChatGPT in Settings → Providers to use Codex.",
+    message: "Sign in with ChatGPT in Settings → Models & Providers → Providers to use Codex.",
 };
 
 /// `CodexAuthAttempt`.
@@ -835,7 +835,7 @@ impl CodexProviderService {
                 self.update_local_attention(&attempt, true);
                 (
                     CodexRuntimeErrorCode::SignInNeedsAttention,
-                    "Your ChatGPT sign-in needs attention. Sign in again in Settings → Providers.",
+                    "Your ChatGPT sign-in needs attention. Sign in again in Settings → Models & Providers → Providers.",
                 )
             } else {
                 // A network failure or a deadline proves nothing: the last verdict stands.

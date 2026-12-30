@@ -303,10 +303,10 @@ fn auto_opens_guidance_with_badges_for_changed_and_invalid_files() {
 #[test]
 fn keeps_watchdog_authority_copy_and_digest_approval_visible_on_the_page() {
     let h = mount_with(json!({ "subagentWatchdog": { "enabled": true } }), Vec::new());
-    assert!(has_text(&h, "never approves or bypasses human tool approvals"));
+    assert!(has_text(&h, "without bypassing approvals"));
     assert_eq!(crate::texts(&h).iter().filter(|t| t.contains("Off by default")).count(), 2);
     assert!(has_text(&h, "Files stay ignored until you inspect and approve their exact SHA-256 digest"));
-    assert!(has_text(&h, "Every file requires digest-pinned approval before injection"));
+    assert!(has_text(&h, "Each file needs digest approval before use"));
 }
 
 /// rust-only: opens InfoHint tooltips for deterministic verification, second-model watchdog, fail-closed behavior, and digest approval
@@ -315,7 +315,7 @@ fn opens_info_hint_tooltips_for_every_watchdog_topic() {
     let mut h = mount_with(json!({ "subagentWatchdog": { "enabled": true } }), initial_guidance().items);
     for (topic, says) in [
         ("deterministic verification", "zero model calls"),
-        ("second-model watchdog", "human tool approvals"),
+        ("second-model watchdog", "workspace subagents only"),
         ("fail-closed behavior", "deterministic LSP"),
         ("WATCHDOG.md digest approval", "SHA-256 digest"),
     ] {

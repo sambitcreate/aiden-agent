@@ -2,6 +2,7 @@
 //! element on a live page through its bridge, pins that follow their frame or element, the comment
 //! box with its pen, and finding commented elements again after a page loads or updates.
 
+use aiden_ui::ShapeExt as _;
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, HashMap};
 use std::rc::Rc;
@@ -1142,7 +1143,7 @@ fn pin_el(
     let glyph = if state == DesignCommentState::Resolved {
         rune::icon(&lucide::CHECK, 14.0).color(ink)
     } else {
-        text(number.to_string()).font(ty.small_strong).color(ink)
+        text(number.to_string()).font(ty.button).color(ink)
     };
     let mut pin = el()
         .key(key.to_owned())
@@ -1445,7 +1446,7 @@ pub(crate) fn all_comments_popover<S: HasDesignCanvasShell>(
             .items_center()
             .justify_center()
             .a11y_hidden()
-            .child(text(number).font(ty.small_strong).color(pal.text2));
+            .child(text(number).font(ty.small_strong_plain).color(pal.text2));
         list = list.child(
             row()
                 .key(format!("all-comments-row-{id}"))
@@ -1456,7 +1457,7 @@ pub(crate) fn all_comments_popover<S: HasDesignCanvasShell>(
                 .gap(8.0)
                 .px(8.0)
                 .py(6.0)
-                .radius(RADII.control)
+                .button_shape()
                 .hover_fill(pal.list_hover)
                 .focusable(true)
                 .focus_default(pal)

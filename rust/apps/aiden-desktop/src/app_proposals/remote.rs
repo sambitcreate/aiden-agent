@@ -130,7 +130,7 @@ impl Panels {
     fn target(&self, authority: &CardAuthority, chat_id: &str, panel_id: &str) -> HostResult<Panel> {
         if !(authority.current)() || !self.host.remote_controls_enabled() {
             return Err(denied(
-                "Allow paired-device chat controls in Aiden Agent on your computer first, in Settings → Approvals → Controls in chat.",
+                "Allow paired-device chat controls in Aiden Agent on your computer first, in Settings → Approvals & Automation → Controls in chat.",
             ));
         }
         self.chat_panel(chat_id, panel_id)?

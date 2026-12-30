@@ -297,7 +297,7 @@ async fn a_missing_key_fails_without_a_request() {
     let fetch = fake_fetch(|_| empty(500));
     let result = generate(&fetch, SCHNELL, "x", &[], ImagesOptions::default()).await;
     assert_eq!(result.stop_reason, StopReason::Error);
-    assert!(message(&result).contains("Settings → Image Generation"));
+    assert!(message(&result).contains("Settings → Web & Media → Image Generation"));
     assert_eq!(fetch.count(), 0);
 }
 

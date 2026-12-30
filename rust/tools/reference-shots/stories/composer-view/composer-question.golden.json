@@ -14,6 +14,10 @@
       "selector": ":scope",
       "rune": "composer-view"
     },
+    "countdown": {
+      "selector": "[data-composer-banner-stack] > div",
+      "rune": "ask-user-question-countdown"
+    },
     "question": {
       "selector": ".ask-user-question-shell",
       "rune": "ask-user-question"

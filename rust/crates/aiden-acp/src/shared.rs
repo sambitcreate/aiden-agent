@@ -303,7 +303,7 @@ pub fn acp_harness_readiness_message(
         return Some(blocked);
     }
     if provider.needs_key && !provider.has_key {
-        return Some(format!("Sign in to {} in Settings → Providers to use it.", provider.label));
+        return Some(format!("Sign in to {} in Settings → Models & Providers → Providers to use it.", provider.label));
     }
     None
 }

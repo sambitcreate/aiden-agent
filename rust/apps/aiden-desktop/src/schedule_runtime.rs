@@ -685,7 +685,7 @@ impl aiden_schedule::connector_trigger::TaskConnectorPorts for DesktopConnectorP
                 }
                 // Not the connector layer's own message (no open connection, or a transport error).
                 Err(_) => unavailable_reasons
-                    .push("Mail sources are unavailable. Finish existing access in Settings → Connectors.".to_owned()),
+                    .push("Mail sources are unavailable. Finish existing access in Settings → Skills & Connectors → Connectors.".to_owned()),
             }
         }
         // TS `calendar.available()` is false until the Bot connector-watch transport is installed
@@ -696,9 +696,9 @@ impl aiden_schedule::connector_trigger::TaskConnectorPorts for DesktopConnectorP
         if mail.is_empty() && composio.is_empty() {
             unavailable_reasons.push(
                 if cfg!(target_os = "macos") {
-                    "Connect iMCP or Composio in Settings → Connectors first."
+                    "Connect iMCP or Composio in Settings → Skills & Connectors → Connectors first."
                 } else {
-                    "Connect Composio in Settings → Connectors first."
+                    "Connect Composio in Settings → Skills & Connectors → Connectors first."
                 }
                 .to_owned(),
             );
@@ -730,9 +730,9 @@ impl aiden_schedule::connector_trigger::TaskConnectorPorts for DesktopConnectorP
         if !cfg!(target_os = "macos") {
             return Err(fail("Mail checks run on a Mac only."));
         }
-        let mailboxes = self
-            .mailboxes(&binding.server_id)
-            .map_err(|_| fail("The connected app couldn't be read. Check it in Settings → Connectors."))?;
+        let mailboxes = self.mailboxes(&binding.server_id).map_err(|_| {
+            fail("The connected app couldn't be read. Check it in Settings → Skills & Connectors → Connectors.")
+        })?;
         if !mailboxes.iter().any(|(mailbox, account)| {
             Some(mailbox) == binding.mailbox.as_ref() && Some(account) == binding.account.as_ref()
         }) {
@@ -759,9 +759,9 @@ impl aiden_schedule::connector_trigger::TaskConnectorPorts for DesktopConnectorP
             if let Some(cursor) = &cursor {
                 arguments["cursor"] = json!(cursor);
             }
-            let value = self
-                .call(&binding.server_id, "mail_messages_search", Some(arguments))
-                .map_err(|_| fail("The connected app couldn't be read. Check it in Settings → Connectors."))?;
+            let value = self.call(&binding.server_id, "mail_messages_search", Some(arguments)).map_err(|_| {
+                fail("The connected app couldn't be read. Check it in Settings → Skills & Connectors → Connectors.")
+            })?;
             let rows = value
                 .get("itemListElement")
                 .and_then(Value::as_array)

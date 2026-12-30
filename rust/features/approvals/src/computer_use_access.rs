@@ -7,7 +7,7 @@ use aiden_icons::lucide;
 use aiden_json::Value;
 use aiden_shared::tool_approval_scope::ToolApprovalScope;
 use aiden_theme::generated::RADII;
-use aiden_ui::components::button::{Button, Size, Variant, control_shadows};
+use aiden_ui::components::button::{Button, Size, Variant, action_group};
 use aiden_ui::components::shell::SCROLLBAR_GUTTER;
 use aiden_ui::pal::{Pal, Tone, css_mix, to_shadow};
 use aiden_ui::{FocusExt, Motion, ShapeExt, Type};
@@ -356,6 +356,7 @@ pub fn computer_use_access_card<H: ApprovalsHost + 'static>(
             .size(Size::Large)
             .disabled(allow_disabled)
             .on_press(|h: &mut H, _| decide(h, Decision::Allow, Some(ToolApprovalScope::Chat)))
+            .flat()
             .build(p, t)
             .grow(1.0)
             .min_w(0.0)
@@ -366,36 +367,25 @@ pub fn computer_use_access_card<H: ApprovalsHost + 'static>(
 
         let open = state.ui.menu_open && !allow_disabled;
         let divider = p.fill_accent.foreground;
-        let mut group = row()
-            .key("approval-allow-group")
-            .grow(1.0)
-            .min_w(0.0)
-            .squircle(RADII.button)
-            .clip_rounded(aiden_ui::shape::squircle_radius(RADII.button))
-            .child(allow.flush());
-        for s in control_shadows(p) {
-            group = group.box_shadow(s);
-        }
-        group = group.child(
-            Button::<H>::new("approval-more", "More ways to allow")
-                .variant(Variant::Accent)
-                .size(Size::Large)
-                .icon(&lucide::CHEVRON_DOWN)
-                .icon_only()
-                .disabled(allow_disabled)
-                .expanded(open)
-                .on_press(|h: &mut H, _| {
-                    let ui = &mut h.approvals_mut().ui;
-                    ui.menu_open = !ui.menu_open;
-                    ui.menu_highlight = None;
-                })
-                .build(p, t)
-                .has_popup(rune::HasPopup::Menu)
-                .flush()
-                .w(40.0)
-                .border_sides([0.0, 0.0, 0.0, 1.0], divider.alpha(divider.a * 0.25)),
-        );
-        actions = actions.child(group);
+        let more = Button::<H>::new("approval-more", "More ways to allow")
+            .variant(Variant::Accent)
+            .size(Size::Large)
+            .icon(&lucide::CHEVRON_DOWN)
+            .icon_size(16.0)
+            .icon_only()
+            .flat()
+            .disabled(allow_disabled)
+            .expanded(open)
+            .on_press(|h: &mut H, _| {
+                let ui = &mut h.approvals_mut().ui;
+                ui.menu_open = !ui.menu_open;
+                ui.menu_highlight = None;
+            })
+            .build(p, t)
+            .has_popup(rune::HasPopup::Menu)
+            .w(40.0)
+            .border_sides([0.0, 0.0, 0.0, 1.0], divider.alpha(divider.a * 0.25));
+        actions = actions.child(action_group(p, "approval-allow-group", allow, more).grow(1.0).min_w(0.0));
     }
 
     card = card.child(actions);

@@ -198,6 +198,7 @@ fn page() -> aiden_rune_test::Harness<OpenHint> {
                 aiden_ui::components::overlay::info_hint(key, (key, body), s, |s: &mut OpenHint| s, &m, &p, &t)
             };
             rune::row()
+                .overlay_target(aiden_ui::components::overlay::INFO_HINTS)
                 .gap(40.0)
                 .padding(20.0)
                 .child(hint("first", "First body"))
@@ -255,4 +256,44 @@ fn reaching_a_hint_by_keyboard_opens_it_and_moving_on_closes_it() {
     h.press("Tab");
     assert_eq!(h.focused().as_deref(), Some("next"));
     assert!(h.by_key("second-tip").is_none());
+}
+
+const LONG: &str = "Safe controls permits reversible presentation changes. Enabling features still needs you.";
+
+/// rust-only: a hint in a short settings row is as wide as main's popover, lies over the rows below it, and stays while the pointer is on its text
+#[test]
+fn an_open_hint_is_wide_enough_to_read_and_lies_over_the_rows_below() {
+    let mut h = aiden_rune_test::Harness::mount(
+        OpenHint::default(),
+        |s: &OpenHint, _| {
+            let p = aiden_ui::Pal::fallback(aiden_theme::Scheme::Light);
+            let m = aiden_ui::Motion::new(true);
+            let t = aiden_ui::Type::at(14.0, 13.0);
+            let hint =
+                aiden_ui::components::overlay::info_hint("row", ("rows", LONG), s, |s: &mut OpenHint| s, &m, &p, &t);
+            let below = rune::el().key("below").role("button").focusable(true).w(400.0).h(120.0);
+            rune::col()
+                .overlay_target(aiden_ui::components::overlay::INFO_HINTS)
+                .padding(20.0)
+                .child(rune::col().w(400.0).h(30.0).child(rune::row().child(hint)))
+                .child(below.on_press(|s: &mut OpenHint| s.press("below")))
+        },
+        (600.0, 300.0),
+        false,
+    );
+    assert!(h.hover("row"));
+    h.advance(300.0);
+    let tip = h.by_key("row-tip").expect("the hint is open");
+    let [x, y, width, height] = tip.info.rect;
+    assert!((200.0..=256.0).contains(&width), "the text is {width} wide");
+    assert!(height < 90.0, "the text is {height} high");
+    // The pointer moves from the button onto the text and rests there.
+    h.hover_at(x + width / 2.0, y + height / 2.0);
+    h.advance(1_000.0);
+    assert!(h.by_key("row-tip").is_some(), "reading the text keeps it open");
+    h.click_at(x + width / 2.0, y + height - 4.0);
+    assert!(!h.state().is_open("below"), "the row below is not pressed through the text");
+    h.hover_at(590.0, 290.0);
+    h.advance(400.0);
+    assert!(h.by_key("row-tip").is_none());
 }

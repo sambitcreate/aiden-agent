@@ -2,6 +2,7 @@
 //! `DesignElementChips` (`design-element-chips.tsx`).
 
 use aiden_icons::lucide;
+use aiden_ui::ShapeExt as _;
 use aiden_ui::components::button::{Button, Size, Variant};
 use aiden_ui::pal::Tone;
 use aiden_ui::{Pal, Type};
@@ -109,7 +110,7 @@ pub(crate) fn design_comment_tray<H: ComposerHost + 'static>(host: &H, p: &Pal, 
                         .min_w(0.0)
                         .px(8.0)
                         .py(4.0)
-                        .radius(aiden_theme::generated::RADII.control)
+                        .button_shape()
                         .on_press(move |h: &mut H, _tx: &mut Tx| h.open_design_comment(&open_id))
                         .child(text(comment.label.clone()).font(t.small).color(p.text2).truncate())
                         .child(text(comment.note.clone()).font(t.regular).color(p.text).truncate()),

@@ -295,7 +295,7 @@ impl BotAllowList {
         BotApprovalHintContext {
             label: self.label(target, title).await,
             choice: clean(&bot_always_allow_label(&bot_name), "Always allow"),
-            place: Some("add a rule in Settings → Approvals".to_owned()),
+            place: Some("add a rule in Settings → Approvals & Automation → Approvals".to_owned()),
         }
     }
 

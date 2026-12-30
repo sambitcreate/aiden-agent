@@ -16,14 +16,17 @@ use rune::{El, Tx, col, icon, row, text};
 use crate::Look;
 use crate::appearance::{flush, retry, update};
 use crate::host::SettingsHost;
-use crate::widgets::settings_group;
+use crate::widgets::{info_hint, settings_group};
 
 /// Copy, verbatim from `experiments-settings.tsx`.
 pub mod copy {
     pub const CHAT: &str = "Chat";
     pub const CHAT_BUBBLES: &str = "Chat bubbles";
     pub const EXPERIMENTAL: &str = "Experimental";
-    pub const CHAT_BUBBLES_DESCRIPTION: &str = "Show one prompt and reply per magnetic card with a left scrubber rail, calm working bubble, opt-in Work Trace, and minimized outcome pills.";
+    pub const CHAT_BUBBLES_DESCRIPTION: &str =
+        "Show one prompt and reply per magnetic card instead of the classic chat stream.";
+    pub const CHAT_BUBBLES_HINT: &str =
+        "Includes a left scrubber rail, calm working bubble, opt-in Work Trace, and minimized outcome pills.";
     pub const RETRY: &str = "Retry";
     pub const SAVE_FAILED: &str = "Aiden could not save experiment settings.";
 }
@@ -31,6 +34,7 @@ pub mod copy {
 /// Element keys.
 pub const PAGE_KEY: &str = "experiments-page";
 pub const CHAT_BUBBLES_SWITCH_KEY: &str = "experiments-chat-bubbles";
+pub const CHAT_BUBBLES_HINT_KEY: &str = "experiments-chat-bubbles-hint";
 pub const BANNER_KEY: &str = "experiments-status";
 pub const RETRY_KEY: &str = "experiments-retry";
 
@@ -92,7 +96,8 @@ pub fn page<H: SettingsHost + 'static>(host: &H, look: &Look) -> El {
         .items_center()
         .gap(8.0)
         .child(text(copy::CHAT_BUBBLES).font(t.strong_plain).color(p.text))
-        .child(badge(copy::EXPERIMENTAL, BadgeColor::Gray, true, p, t));
+        .child(badge(copy::EXPERIMENTAL, BadgeColor::Gray, true, p, t))
+        .child(info_hint(host, CHAT_BUBBLES_HINT_KEY, "chat bubbles", copy::CHAT_BUBBLES_HINT, look));
 
     let copy_col = col()
         .min_w(0.0)

@@ -55,7 +55,7 @@ impl VoicePort for VoiceControls {
             "disabled" => {
                 Err("App control is turned off in Settings. Ask the user to change voice settings directly.".to_owned())
             }
-            _ => Err("App control policy is set to \"Ask\". Open Settings → Voice with aiden_open or let the user \
+            _ => Err("App control policy is set to \"Ask\". Open Settings → Voice & Speech → Voice with aiden_open or let the user \
                       trigger read-aloud directly."
                 .to_owned()),
         }

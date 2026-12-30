@@ -18,9 +18,9 @@ use aiden_ui::components::button::{Button, Size, Variant};
 use aiden_ui::components::field::{Focus, input};
 use aiden_ui::components::overlay::{
     AlertFrame, DialogActions, DialogLayer, DialogState, MenuEntry, MenuHandlers, MenuItem, alert_dialog,
-    dialog_footer, menu, menu_trigger,
+    dialog_footer, info_hint, menu, menu_trigger,
 };
-use aiden_ui::components::settings::{Chrome, FieldLayout, field, field_set, settings_disclosure};
+use aiden_ui::components::settings::{Chrome, FieldLayout, field, field_set, field_with, settings_disclosure};
 use aiden_ui::components::text::{BadgeColor, badge};
 use aiden_ui::pal::Tone;
 use aiden_ui::{Motion, Pal, Type};
@@ -33,6 +33,9 @@ use crate::host_diagnostics::{
     DEVICE_TOOL_LABEL_AGENT, DEVICE_TOOL_LABEL_HUB, device_host_updates, host_status_text, hosts_needing_attention,
     tool_version_summary,
 };
+
+/// The description of the SSH host dialog (`simulator-ssh-hosts.tsx:400`).
+pub const SSH_HOST_DIALOG_DESCRIPTION: &str = "Uses system ssh with BatchMode (key must be in ssh-agent or SSH config). Targets pointing to this Mac are skipped.";
 
 /// Display row for an SSH host in Settings → Simulators.
 #[derive(Debug, Clone)]
@@ -459,7 +462,7 @@ fn settings_confirm<H: DevicesHost>(host: &H, confirm: SettingsConfirm, look: &L
             Confirm {
                 key: "sim-confirm-remove",
                 title: "Remove simulator tools?",
-                description: "Simulator streaming, agent access, and sharing turn off. Aiden stops the helpers and deletes them with their screenshots. Your simulators and apps are not touched.",
+                description: "Turns off streaming, agent access, and sharing, and deletes helpers and screenshots. Simulators and apps stay.",
                 confirm_label: "Remove tools",
                 destructive: true,
             },
@@ -526,7 +529,7 @@ pub fn simulator_settings<H: DevicesHost>(host: &H, has_devices_capability: bool
         vec![look.field(
             "sim-settings-auto-float-field",
             "Auto-show floating device",
-            "When Aiden opens a simulator in a chat, show it in a small player over the chat. Turn this off to open it in its Environment tab instead.",
+            "Show chat simulators in a floating player. Turn off to open them in the Environment tab instead.",
             {
                 let on = ui.auto_show_floating;
                 tx_switch::<H>(
@@ -625,11 +628,24 @@ pub fn simulator_ssh_hosts_section_with_host<H: DevicesHost>(
         .icon(&lucide::PLUS)
         .disabled(blocked)
         .on_press(|h, _tx| open_editor(h, None));
-    let mut rows = vec![look.field(
+    let mut rows = vec![field_with(
         "ssh-hosts-intro",
         "Simulators on other Macs",
-        "Reach a Mac you can already SSH into. It needs Xcode, Node.js 22 or newer, and npm. Aiden uses your SSH keys and config, never stores passwords, and connects only when you ask.",
+        Some(info_hint(
+            "ssh-hosts-hint",
+            ("SSH hosts", "Requires Xcode, Node.js 22+, and npm on the remote Mac. Uses your SSH keys and config."),
+            &host.devices_ui().open_hint,
+            |h: &mut H| &mut h.devices_ui_mut().open_hint,
+            &Motion::new(look.reduced),
+            p,
+            t,
+        )),
+        Some("Reach a Mac over SSH. Aiden never stores passwords and connects only when you ask."),
         add.build(p, t),
+        FieldLayout::Trailing,
+        Chrome::Settings,
+        p,
+        t,
     )];
     let agent_access = state.is_some_and(|state| state.consent.agent_access);
     for entry in hosts {
@@ -695,7 +711,7 @@ pub fn ssh_host_editor_form<H: DevicesHost>(host: &H) -> El {
         let mut field = col()
             .w_full()
             .gap(4.0)
-            .child(text(label.to_owned()).font(t.small_strong).color(p.text))
+            .child(text(label.to_owned()).font(t.small_strong_plain).color(p.text))
             .child(input::<H>(key, label, edit, access, placeholder, flags, unfocused, p, t));
         if let Some(problem) = problem {
             field = field.child(note(problem, p, t).key(format!("{key}-error")).color(red));

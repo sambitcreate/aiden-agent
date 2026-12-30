@@ -2760,7 +2760,7 @@ pub fn remote_bot_chat_view_with_composer<S: 'static>(
             )));
         }
     }
-    root = root.child(transcript);
+    root = root.child(aiden_ui::components::shell::edge_faded(p, transcript));
 
     if let Some(activity) = state.status_activity() {
         let word = activity_word(&activity.phase, activity.app.as_deref(), state.activity_wording());
@@ -3589,8 +3589,10 @@ fn remote_access_card<S: 'static>(
         if state.access_menu_open {
             let cb_always = cb.clone();
             let always = answer("always");
-            let hint =
-                format!("{} can use this folder from now on. Remove it in Settings → Approvals.", state.bot_name);
+            let hint = format!(
+                "{} can use this folder from now on. Remove it in Settings → Approvals & Automation → Approvals.",
+                state.bot_name
+            );
             let item = col()
                 .key("rb-access-always")
                 .role("menuitem")

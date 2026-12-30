@@ -505,27 +505,35 @@ pub fn workbench_panel<S: 'static>(panel: WorkbenchPanel<S>, look: &WorkbenchLoo
         .role("complementary")
         .label(panel.label)
         .description_static(crate::focus_regions::AREA_HINT)
-        .w(if open { layout.width as f32 } else { 0.0 })
-        .child(divider)
-        .child(el().w(1.0).h_full().fill(p.separator))
-        .child(content);
-    surface = workbench_surface::<S>(surface, inline, open, panel.floating_above, p);
+        .w(if open { layout.width as f32 } else { 0.0 });
+    let body = row().child(divider).child(el().w(1.0).h_full().fill(p.separator)).child(content);
+    surface = workbench_surface::<S>(surface, body, inline, open, panel.floating_above, p);
     if panel.state == WorkbenchState::Open { surface } else { surface.opacity(0.0).inert().a11y_hidden() }
 }
 
 /// The surface of a panel: the content's full height beside it, or a sheet over it below the top bar
-/// that stays clear of the `floating_above` points under it.
-pub fn workbench_surface<S: 'static>(surface: El, inline: bool, open: bool, floating_above: f32, p: &Pal) -> El {
+/// that stays clear of the `floating_above` points under it. `surface` is the panel's own empty
+/// element and `body` the row in it.
+pub fn workbench_surface<S: 'static>(
+    surface: El,
+    body: El,
+    inline: bool,
+    open: bool,
+    floating_above: f32,
+    p: &Pal,
+) -> El {
+    let body = body.w_full().h_full().min_h(0.0);
     if inline {
-        return surface.fill(p.window_base).h_full();
+        return surface.child(body).fill(p.window_base).h_full();
     }
     // The sheet lies over the chat: a press on its blank space stays on it.
     let sheet = if open { surface.on_background_press(|_: &mut S| {}) } else { surface };
+    // The corners clip inside the surface: Rune clips an element's own shadow with it.
     let sheet = sheet
+        .child(body.clip_rounded(RADII.sheet))
         .fill(p.popover)
         .pin(None, Some(FLOATING_TOP), Some(FLOATING_EDGE), Some(floating_above + FLOATING_EDGE))
         .radius(RADII.sheet)
-        .clip_rounded(RADII.sheet)
         .paint_order(55);
     p.apply_shadows(sheet, p.elevation.dialog)
 }

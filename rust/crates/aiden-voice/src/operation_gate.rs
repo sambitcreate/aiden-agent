@@ -140,10 +140,10 @@ pub fn voice_error_message(raw_error: &str) -> String {
     let message = strip_error_prefix(strip_ipc_error_prefix(raw_error));
     let lower = message.to_lowercase();
     if lower.contains("set up openai") {
-        return "OpenAI needs an API key for voice input. Add it in Settings → Providers, then try again.".into();
+        return "OpenAI needs an API key for voice input. Add it in Settings → Models & Providers → Providers, then try again.".into();
     }
     if lower.contains("providers") || lower.contains("api key") || lower.contains("set up google gemini") {
-        return "Gemini needs an API key. Add it in Settings → Providers, then try again.".into();
+        return "Gemini needs an API key. Add it in Settings → Models & Providers → Providers, then try again.".into();
     }
     if lower.contains("timed out") || lower.contains("timeout") {
         return TRANSCRIPTION_TIMEOUT_MESSAGE.into();
@@ -166,7 +166,7 @@ pub fn voice_error_message(raw_error: &str) -> String {
         || lower.contains("isn’t downloaded")
         || lower.contains("download and select")
     {
-        return "On-device transcription isn’t ready. Download and select a model in Settings → Voice & Speech.".into();
+        return "On-device transcription isn’t ready. Download and select a model in Settings → Voice & Speech → Voice.".into();
     }
     if lower.contains("429") || lower.contains("rate limit") || lower.contains("quota") {
         return "The transcription service is busy or rate-limited. Try again shortly.".into();

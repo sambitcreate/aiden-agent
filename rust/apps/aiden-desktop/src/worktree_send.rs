@@ -33,7 +33,7 @@ use aiden_shell_core::drafts::git_memory::{
 use aiden_theme::generated::RADII;
 use aiden_ui::components::button::{Button, Size, Variant};
 use aiden_ui::pal::Tone;
-use aiden_ui::{Pal, Type};
+use aiden_ui::{Pal, ShapeExt as _, Type};
 use aiden_worktrees::{
     CreateFromBaseRequest, FileFirstMessageWorktreeLedger, FirstMessageWorktreeBaseSource,
     FirstMessageWorktreeDependencies, FirstMessageWorktreeInfo, FirstMessageWorktreeRecord,
@@ -1435,7 +1435,7 @@ fn branch_name_row(s: &App, branch_name: Option<&str>, disabled: bool, p: &Pal, 
         .items_center()
         .gap(8.0)
         .px(8.0)
-        .radius(RADII.control)
+        .button_shape()
         .child(rune::icon(&lucide::PENCIL_LINE, 16.0).color(p.text3).a11y_hidden())
         .child(text("Branch name").font(t.regular).color(p.text).a11y_hidden())
         .child(text(shown).font(t.small).color(p.text3).truncate().grow(1.0).min_w(0.0).align(rune::Align::End));
@@ -1667,18 +1667,13 @@ pub fn composer_branch_control(s: &App, branch: &str, managed_worktree: bool, p:
         trigger = trigger.aria_label(label.clone());
     }
     trigger = trigger.tint(ink);
-    let mut built = trigger.build(p, t).max_w(CHIP_MAX_W).min_w(0.0).shrink();
+    // `flex-1` up to the cap, the label in the middle of that room (git-branch-picker.tsx:334).
+    let mut built = trigger.build(p, t).max_w(CHIP_MAX_W).min_w(0.0).grow(1.0).shrink();
     if new_worktree {
         // `bg-accent-surface` on the New worktree chip.
-        built = el()
-            .radius(aiden_ui::components::button::BUTTON_CORNER)
-            .fill(accent.surface)
-            .max_w(CHIP_MAX_W)
-            .min_w(0.0)
-            .shrink()
-            .child(built);
+        built = row().button_shape().fill(accent.surface).max_w(CHIP_MAX_W).min_w(0.0).grow(1.0).shrink().child(built);
     }
-    let mut wrap = el().key("composer-branch-wrap").min_w(0.0).shrink().child(built);
+    let mut wrap = row().key("composer-branch-wrap").min_w(0.0).grow(1.0).shrink().child(built);
     if s.workspace_folder.branch_menu_open {
         let mut menu = col()
             .key(WORK_IN_MENU_KEY)
@@ -1778,7 +1773,7 @@ fn branch_list(s: &App, current: &str, branches: Option<&GitBranches>, p: &Pal, 
             .px(8.0)
             .radius(RADII.control)
             .child(rune::icon(&lucide::GIT_BRANCH, 16.0).color(p.text3).a11y_hidden())
-            .child(text(name.clone()).font(t.small_strong).color(p.text).truncate().grow(1.0).min_w(0.0));
+            .child(text(name.clone()).font(t.small_strong_plain).color(p.text).truncate().grow(1.0).min_w(0.0));
         if active {
             option = option.child(rune::icon(&lucide::CHECK, 16.0).color(p.accent_text).a11y_hidden());
         }

@@ -206,7 +206,7 @@ impl ReplicateImagesApi {
         state: &mut Submitted,
     ) -> Result<Vec<ImagesItem>, AdapterError> {
         if key.is_empty() {
-            return Err(AdapterError::new("Add a Replicate key in Settings → Image Generation."));
+            return Err(AdapterError::new("Add a Replicate key in Settings → Web & Media → Image Generation."));
         }
         let (owner, name) = model
             .id

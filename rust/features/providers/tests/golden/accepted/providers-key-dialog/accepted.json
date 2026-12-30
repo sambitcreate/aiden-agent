@@ -2,11 +2,11 @@
   "pictures": {
     "aiden-dark-14": {
       "react": "7c9bff2662c3514c",
-      "reason": "Same layout, colours and text; only the smoothing of icons, field and dialog corners differs by a pixel. The text cursor is drawn; the capture hides it."
+      "reason": "Same layout, colours and words. Chromium rounds a text line's baseline up and Rune rounds it down, so labels sit up to one pixel higher and 12 px text half a pixel lower. The smoothing of icons, field and dialog corners differs by a pixel. The text cursor is drawn; the capture hides it."
     },
     "aiden-light-14": {
       "react": "8c993e2191c97925",
-      "reason": "Same layout, colours and text; only the smoothing of icons, field and dialog corners differs by a pixel. The text cursor is drawn; the capture hides it."
+      "reason": "Same layout, colours and words. Chromium rounds a text line's baseline up and Rune rounds it down, so labels sit up to one pixel higher and 12 px text half a pixel lower. The smoothing of icons, field and dialog corners differs by a pixel. The text cursor is drawn; the capture hides it."
     }
   }
 }

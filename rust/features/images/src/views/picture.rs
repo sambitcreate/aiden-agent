@@ -4,6 +4,7 @@
 use aiden_icons::lucide;
 use aiden_theme::generated::RADII;
 use aiden_ui::Pal;
+use aiden_ui::ShapeExt as _;
 use rune::{Cursor, El, SurfaceFit, Tx, el, icon};
 
 use crate::host::{Ctx, ImagesHost, Look, Picture, on};
@@ -58,7 +59,7 @@ impl Thumb<'_> {
             .label(self.label)
             .w_full()
             .aspect_ratio(1.0)
-            .radius(RADII.control)
+            .button_shape()
             .fill(p.control)
             .cursor(Cursor::Default)
             .focusable(true)

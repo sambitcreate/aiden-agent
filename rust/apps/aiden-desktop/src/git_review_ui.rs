@@ -6,6 +6,7 @@
 //! authoritative snapshot, a commit needs it again, and a push needs the reviewed head and
 //! remote identity. No UI path runs a raw Git command.
 
+use aiden_ui::ShapeExt as _;
 use std::path::PathBuf;
 use std::sync::mpsc;
 
@@ -1294,7 +1295,7 @@ fn pushed_body(s: &App, pushed: &PushedState, p: &Pal, t: &Type) -> El {
                 .gap(8.0)
                 .px(8.0)
                 .py(6.0)
-                .radius(RADII.control)
+                .button_shape()
                 .hover_fill(p.list_hover)
                 .focus_fill(p.list_selection)
                 .on_press(move |s: &mut App| drop(crate::links::open_external(s, &url)))

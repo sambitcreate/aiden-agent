@@ -12,6 +12,7 @@ use aiden_composer_core::text::clipped_unicode;
 use aiden_icons::lucide;
 use aiden_slash::core::quote_submitted_command;
 use aiden_ui::components::overlay::{PopupMotion, popup_motion};
+use aiden_ui::components::shell::SCROLLBAR_GUTTER;
 use aiden_ui::{Motion, Pal, Type};
 use rune::{Align, El, LiveRegion, ScrollSpec, Side, Tx, col, el, icon, row, text};
 
@@ -259,6 +260,9 @@ pub fn history_popover<H: ComposerHost + 'static>(host: &H, m: &Motion, p: &Pal,
     history_list_popover(&list, Rc::new(|h: &mut H, id: &str, tx: &mut Tx| pick_history_entry(h, id, tx)), m, p, t)
 }
 
+/// `0.35rem`: how far the list fades out at its top and bottom.
+const LIST_EDGE_FADE: f32 = 5.6;
+
 /// What [`history_list_popover`] shows, and where.
 #[derive(Debug, Clone, Copy)]
 pub struct HistoryList<'a> {
@@ -302,8 +306,11 @@ pub fn history_list_popover<S: 'static>(
         .label("Message history")
         .w_full()
         .padding(6.0)
+        .pr(6.0 + SCROLLBAR_GUTTER)
         .max_h(240.0)
-        .scroll(ScrollSpec::default());
+        .scroll(ScrollSpec::default())
+        // `mask-image: linear-gradient(… 0.35rem …)`.
+        .clip_fade_linear(0.0, LIST_EDGE_FADE, 0.0, LIST_EDGE_FADE);
     for (idx, entry) in entries.iter().enumerate() {
         let on = active_idx == Some(idx);
         let (entry_id, pick) = (entry.id.clone(), Rc::clone(&on_pick));
@@ -339,13 +346,13 @@ pub fn history_list_popover<S: 'static>(
 
     let mut panel = col()
         .key(HISTORY_KEY)
-        .clip_rounded(aiden_theme::generated::RADII.dialog)
         .radius(aiden_theme::generated::RADII.dialog)
-        .fill(p.popover.alpha(p.popover.a * 0.98))
+        .fill(p.popover)
         .anchored_fit(anchor.to_owned(), Side::Top, Align::Center, 8.0)
         // Keeps focus (and the caret) in the message box when pressing the list or reply footer.
-        .preserve_focus_on_press(true)
-        .child(list);
+        .preserve_focus_on_press(true);
+    // The corners clip inside the surface: Rune clips an element's own shadow with it.
+    let mut body = col().w_full().min_h(0.0).shrink().clip_rounded(aiden_theme::generated::RADII.dialog).child(list);
 
     if let Some((idx, active)) = active_idx.zip(active_entry) {
         let status = reply_status_label(active.reply_status);
@@ -383,7 +390,7 @@ pub fn history_list_popover<S: 'static>(
             reply_box =
                 reply_box.child(text(preview.to_owned()).font(t.small).color(p.text2).wrap().max_lines(3).mt(4.0));
         }
-        panel = panel.child(reply_box);
+        body = body.child(reply_box);
         // Announces selection identity, prompt and status, never the streaming reply text.
         let announcement =
             format!("Message {} of {count}: {}. {status}.", idx + 1, clipped_unicode(&active.prompt_preview, 100));
@@ -395,5 +402,5 @@ pub fn history_list_popover<S: 'static>(
     if width > 0.0 {
         panel = panel.w(width);
     }
-    popup_motion(shadows(panel, p.elevation.popover), PopupMotion::Popover(Side::Top), m)
+    popup_motion(shadows(panel.child(body), p.elevation.popover), PopupMotion::Popover(Side::Top), m)
 }

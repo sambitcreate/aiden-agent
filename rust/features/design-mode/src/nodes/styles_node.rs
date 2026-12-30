@@ -22,7 +22,7 @@ use aiden_ui::components::DISABLED_OPACITY;
 use aiden_ui::components::button::{Button, Size, Variant};
 use aiden_ui::pal::Tone;
 use aiden_ui::space;
-use aiden_ui::{Pal, Type};
+use aiden_ui::{Pal, ShapeExt as _, Type};
 use rune::{El, Family, Key, KeyEvent, ScrollSpec, TextStyle, Tx, col, el, row, text};
 
 use crate::nodes::shared::{
@@ -1074,7 +1074,7 @@ fn styles_item_el<S: 'static>(
         .gap(space::S2)
         .px(space::S2)
         .py(space::S1_5)
-        .radius(RADII.button)
+        .button_shape()
         .hover_fill(p.list_hover)
         .on_focus_change(move |host: &mut S, focused: bool, _| {
             if focused && let Some(s) = (hooks.state_mut)(host, &lid_focus) {
@@ -1095,7 +1095,7 @@ fn section_el(key_prefix: &str, title: &str, body: El, p: &Pal, t: &Type) -> El 
         .label(title.to_owned())
         .w_full()
         .gap(space::S2)
-        .child(text(title.to_owned()).role("heading").level(3).font(t.small_strong).color(p.text2))
+        .child(text(title.to_owned()).role("heading").level(3).font(t.small_strong_plain).color(p.text2))
         .child(body)
 }
 
@@ -1359,7 +1359,7 @@ fn component_ref_row_view<S: 'static>(
                     .press_on_return()
                     .px(space::S3)
                     .py(space::S1)
-                    .radius(RADII.button)
+                    .button_shape()
                     .fill(p.control.alpha(p.control.a * 0.5))
                     .hover_fill(p.control)
                     .on_focus_change(move |host: &mut S, focused: bool, _| {
@@ -1532,7 +1532,7 @@ fn guidance_section_view(state: &StylesFrameState, model: &StylesModel, p: &Pal,
                 .padding(space::S3)
                 .radius(RADII.button)
                 .fill(p.well)
-                .child(text("Overview").role("heading").level(4).font(t.small_strong).color(p.text2))
+                .child(text("Overview").role("heading").level(4).font(t.small_strong_plain).color(p.text2))
                 .child(prose_view(&model.prose.overview, p, t)),
         );
     }
@@ -1544,7 +1544,7 @@ fn guidance_section_view(state: &StylesFrameState, model: &StylesModel, p: &Pal,
                 .padding(space::S3)
                 .radius(RADII.button)
                 .fill(p.well)
-                .child(text("Do's and Don'ts").role("heading").level(4).font(t.small_strong).color(p.text2))
+                .child(text("Do's and Don'ts").role("heading").level(4).font(t.small_strong_plain).color(p.text2))
                 .child(prose_view(&model.prose.dos_and_donts, p, t)),
         );
     }

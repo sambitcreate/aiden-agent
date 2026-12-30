@@ -10,15 +10,14 @@
 //! the write lands and the photo cache is invalidated. Async writes return `None` from the host
 //! and settle through [`complete_set_photo`] / [`complete_remove_photo`].
 
-use std::collections::BTreeMap;
-use std::rc::Rc;
-
-use aiden_theme::generated::RADII;
 use aiden_ui::FocusExt;
+use aiden_ui::ShapeExt as _;
 use aiden_ui::components::button::{Button, Size, Variant};
 use aiden_ui::components::overlay::popover;
 use rune::{El, Tx, col, el, row};
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+use std::rc::Rc;
 
 use crate::Look;
 use crate::bot_avatar::{BotAvatarProps, BotAvatarSize, PhotoLoading, bot_avatar};
@@ -612,7 +611,7 @@ pub fn bot_profile_photo_panel<H: BotProfilePhotoHost + 'static>(host: &H, look:
         .label(trigger_label)
         .focusable(true)
         .expanded(ui.look_open)
-        .radius(RADII.button)
+        .button_shape()
         .focus_default(p)
         .child(avatar)
         .on_press(|host: &mut H| {

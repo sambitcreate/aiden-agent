@@ -54,8 +54,7 @@ impl Step {
 /// Messages the machine shows (verbatim from `origin/main` `#1047`).
 pub mod copy {
     pub const GOOGLE_ACCESS_FAILED: &str = "Couldn’t save Google chat access.";
-    pub const NO_CHAT_MODEL: &str =
-        "This connection has no available chat model. Check model visibility and chat access in Settings → Providers.";
+    pub const NO_CHAT_MODEL: &str = "This connection has no available chat model. Check model visibility and chat access in Settings → Models & Providers → Providers.";
     pub const PROFILE_FAILED: &str = "Couldn't save your profile name.";
     pub const FINISH_FAILED: &str = "Aiden couldn't finish onboarding.";
     pub const USAGE_SAVE_FAILED: &str = "Aiden could not save the usage data setting.";

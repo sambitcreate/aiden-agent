@@ -30,8 +30,9 @@ pub struct Type {
     pub large_strong: TextStyle,
     pub regular: TextStyle,
     pub strong: TextStyle,
-    /// `Button` labels: `text-strong` size at the inherited weight (400). The `text-strong`
-    /// utility sets no weight; only `<Text variant="strong">` adds `font-medium`.
+    /// Text in native controls (`<button>`, `<input>`, `<textarea>`): `font: inherit`
+    /// (`styles.css:673`) is unlayered, so their own `text-*` classes do nothing and they take the
+    /// page's font: the UI size, line height 1.5, weight 400.
     pub button: TextStyle,
     pub semibold: TextStyle,
     /// `text-strong` as a bare utility (Field labels): the size and line height of `strong` at
@@ -65,7 +66,7 @@ impl Type {
             large_strong: style(s.large_strong, weight::MEDIUM),
             regular: style(s.regular, weight::REGULAR),
             strong: style(s.strong, weight::MEDIUM),
-            button: style(s.strong, weight::REGULAR),
+            button: style(s.regular, weight::REGULAR).lh(ui_font_size * 1.5),
             semibold: style(s.strong, weight::SEMIBOLD),
             strong_plain: style(s.strong, weight::REGULAR),
             large_plain: style(s.large_strong, weight::REGULAR),
@@ -124,12 +125,18 @@ pub fn ui_family(stack: &str) -> Family {
     }
 }
 
-/// `--font-code-family` as a Rune family. `ui-monospace` is the platform monospaced font.
+/// The families behind `Family::Sans` and `Family::Mono` in every window (`AppSpec::families`).
+/// Rune's own mono slot is SF Mono; the default `--font-code-family` draws in Menlo on macOS, see
+/// [`code_family`], and inline code can only name the slot.
+pub const FONT_SLOTS: (&str, &str) =
+    if cfg!(target_os = "macos") { ("Inter", "Menlo, Monaco, Consolas") } else { ("Inter", "ui-monospace") };
+
+/// `--font-code-family` as a Rune family.
 pub fn code_family(stack: &str) -> Family {
     if stack == CODE_FONT_STACKS[0] {
-        // Chromium does not implement `ui-monospace`; the CSS stack falls through to
-        // SFMono-Regular, then Menlo on this Mac.
-        Family::Named("SFMono-Regular, Menlo, Monaco, Consolas")
+        // Chromium implements neither `ui-monospace` nor macOS's hidden SF Mono, so Electron draws
+        // this stack in Menlo. Rune would find SF Mono by the name `SFMono-Regular`.
+        Family::Named("Menlo, Monaco, Consolas")
     } else if stack == CODE_FONT_STACKS[1] {
         Family::Named("Menlo, Monaco, Courier New")
     } else if stack == CODE_FONT_STACKS[2] {

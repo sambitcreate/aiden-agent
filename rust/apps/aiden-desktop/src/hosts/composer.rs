@@ -322,7 +322,7 @@ impl ComposerHost for App {
         if items.is_empty() {
             return None;
         }
-        let mut r = rune::row().items_center().gap(4.0);
+        let mut r = rune::row().items_center().gap(2.0).min_w(0.0).grow(1.0).shrink();
         for item in items {
             r = r.child(item);
         }
@@ -689,7 +689,7 @@ impl ComposerHost for App {
             1 => items.pop(),
             _ => {
                 // NOTE S-final3: shrinks like the strip inside it, so the chips truncate.
-                let mut strip = rune::row().items_center().gap(2.0).min_w(0.0).shrink();
+                let mut strip = rune::row().items_center().gap(2.0).min_w(0.0).grow(1.0).shrink();
                 for item in items {
                     strip = strip.child(item);
                 }

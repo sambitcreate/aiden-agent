@@ -33,6 +33,7 @@ pub use aiden_shared::search_fold::{fold_for_search, matches_search};
 use crate::Look;
 use crate::bot_avatar::{BotAvatarProps, BotAvatarSize, bot_avatar};
 use crate::shared_cards::popup_menu;
+use crate::sidebar_hint::shortcut_hint;
 use crate::sidebar_preferences::{
     BotSidebarPreferences, BotSidebarPreferencesStore, SidebarPreferencesStorage, is_bot_unread,
 };
@@ -2468,13 +2469,9 @@ fn local_row<S: 'static>(
         }
         content = content.child(line_row);
     }
-    if let Some(shortcut) = &shortcut
-        && s.shortcuts_shown
-    {
-        content = content
-            .child(text(shortcut.clone()).key(format!("row-hint-{bot_id}")).font(t.mini).color(p.text3).a11y_hidden());
-    }
     button = button.child(content);
+    let hint = shortcut.as_ref().filter(|_| s.shortcuts_shown);
+    let hint = hint.map(|keys| shortcut_hint(p, t, &bot_id, keys, pinned));
 
     let menu_bot_id = bot_id.clone();
     let mut more = Button::<S>::new(more_key(&bot_id), format!("More for {}", row.bot.name))
@@ -2510,6 +2507,7 @@ fn local_row<S: 'static>(
             .hover_fill(row_hover)
             .child(button)
             .child(more)
+            .children(hint)
     } else {
         rune::row()
             .key(format!("row-item-{bot_id}"))
@@ -2523,6 +2521,7 @@ fn local_row<S: 'static>(
             .hover_fill(row_hover)
             .child(button)
             .child(more)
+            .children(hint)
     }
 }
 
@@ -2761,7 +2760,7 @@ fn remote_row<S: 'static>(
         .gap(8.0)
         .px(8.0)
         .py(4.0)
-        .radius(RADII.control)
+        .button_shape()
         .fill(row_button_style(p, current))
         .hover_fill(if current { p.list_selection } else { p.list_hover })
         .no_focus_ring()
@@ -3072,7 +3071,7 @@ fn footer_view<S: 'static>(m: BotSidebarMount<S>, s: &BotSidebarState, p: &Pal, 
         .items_center()
         .gap(6.0)
         .px(4.0)
-        .radius(RADII.control)
+        .button_shape()
         .fill(aiden_ui::pal::CLEAR)
         .hover_fill(p.list_hover)
         .focusable(true)
@@ -3135,6 +3134,8 @@ pub fn bot_sidebar_view_in<S: 'static>(m: BotSidebarMount<S>, s: &BotSidebarStat
     if let Some(remote) = remote_section(m, s, p, t) {
         nav = nav.child(remote);
     }
+    // The sidebar's viewport has main's `.scroll-edge-mask` (`ui-split-view.tsx:497`).
+    let nav = aiden_ui::components::shell::edge_faded(p, nav);
     let mut root = col()
         .key("bot-sidebar")
         .data(BotSidebarMarker {

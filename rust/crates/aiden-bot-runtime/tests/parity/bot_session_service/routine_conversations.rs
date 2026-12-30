@@ -1,3 +1,5 @@
+//! port-of: main/services/bot-runtime/bot-session-service.test.ts
+//!
 //! A routine runs in a conversation of its own (#1204, main/services/bot-runtime/bot-session-service.ts and
 //! harness-host.ts of v0.75.0). Titles of main that the TypeScript in this tree does not have yet carry
 //! `rust-only`.

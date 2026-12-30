@@ -4,6 +4,7 @@
 
 use aiden_github::chat_pr_service::{ChatPullRequestCandidatesResult, ChatPullRequestLinkResult};
 use aiden_github::chat_pull_requests::{ChatPullRequestAvailability, ChatPullRequestCreateCandidate};
+use aiden_ui::ShapeExt as _;
 use aiden_ui::components::DISABLED_OPACITY;
 use aiden_ui::components::field::{Focus, input_submitting};
 use aiden_ui::components::overlay::{
@@ -322,7 +323,7 @@ pub(super) fn pending_row(app: &App, pending: &ChatPullRequestPendingCreate, p: 
                 .items_center()
                 .gap(6.0)
                 .child(icon(&lucide::CIRCLE_ALERT, 14.0).color(warning.ink).a11y_hidden())
-                .child(text("PR creation needs review").font(t.small_strong).color(warning.ink)),
+                .child(text("PR creation needs review").font(t.small_strong_plain).color(warning.ink)),
         )
         .child(
             text(format!("{} \u{b7} {} \u{2192} {}", intent.title, intent.head_branch, intent.base_branch))
@@ -387,7 +388,7 @@ fn candidate_row(
         .gap(8.0)
         .px(8.0)
         .py(6.0)
-        .radius(RADII.control)
+        .button_shape()
         .child(icon(&lucide::GIT_PULL_REQUEST, 14.0).color(p.status(Tone::Green).ink).a11y_hidden())
         .child(text(title).font(t.small).color(p.text).truncate().min_w(0.0).grow(1.0))
         .child(text(hint).font(t.mini).color(p.text3));
@@ -519,7 +520,7 @@ fn link_dialog(app: &App) -> El {
         col()
             .w_full()
             .gap(6.0)
-            .child(text("Open pull requests").font(t.small_strong).color(p.text2))
+            .child(text("Open pull requests").font(t.small_strong_plain).color(p.text2))
             .child(candidate_list(app, &p, &t)),
     );
     let footer = dialog_footer(
@@ -628,7 +629,12 @@ fn candidate_list(app: &App, p: &Pal, t: &Type) -> El {
                     col()
                         .min_w(0.0)
                         .grow(1.0)
-                        .child(text(format!("#{}{title}", view.number)).font(t.small_strong).color(p.text).truncate())
+                        .child(
+                            text(format!("#{}{title}", view.number))
+                                .font(t.small_strong_plain)
+                                .color(p.text)
+                                .truncate(),
+                        )
                         .child(
                             text(format!(
                                 "{} \u{b7} {} \u{2192} {}",

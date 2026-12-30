@@ -720,7 +720,7 @@ fn set_up_reason<H: SliderSettingsHost>(host: &H) -> Option<&'static str> {
     if host.model_catalog().is_none() {
         Some("Loading your models…")
     } else if model_entries(host).1.is_empty() {
-        Some("Connect a provider in Settings → Providers first.")
+        Some("Connect a provider in Settings → Models & Providers → Providers first.")
     } else {
         None
     }
@@ -1410,11 +1410,11 @@ fn chooser_popover<H: SliderSettingsHost + 'static>(
         .w(316.0_f32.min(vw - 24.0))
         .radius(RADII.popover)
         .fill(p.popover)
-        .clip_rounded(RADII.popover)
         .anchored(model_key(stop_id), Side::Bottom, Align::Start, 6.0)
         .raise()
         .modal_tx(true, |s: &mut H, tx: &mut Tx| close_chooser(s, tx))
-        .child(panel);
+        // The corners clip inside the surface: Rune clips an element's own shadow with it.
+        .child(col().w_full().clip_rounded(RADII.popover).child(panel));
     for s in Pal::shadows(p.elevation.popover) {
         content = content.box_shadow(s);
     }

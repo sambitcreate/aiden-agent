@@ -39,7 +39,7 @@ fn at_least_one_second_view(samples: &[f32]) -> std::borrow::Cow<'_, [f32]> {
 
 /// User-facing error when a model's files are missing from disk.
 #[derive(Clone, Debug, Error, PartialEq, Eq)]
-#[error("The selected voice model isn't downloaded. Download it in Settings → Voice & Speech.")]
+#[error("The selected voice model isn't downloaded. Download it in Settings → Voice & Speech → Voice.")]
 pub struct ModelMissingError;
 
 /// Engine-level errors.

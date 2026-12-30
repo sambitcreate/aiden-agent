@@ -10,13 +10,14 @@ use aiden_mcp::server::{McpServer, parse_mcp_oauth_metadata_url};
 use aiden_ui::components::button::{Button, Size, Variant};
 use aiden_ui::components::controls::switch;
 use aiden_ui::components::field::{Focus, SelectSize, input, select_trigger};
-use aiden_ui::components::overlay::{MenuEntry, MenuHandlers, MenuItem, menu};
+use aiden_ui::components::overlay::{MenuEntry, MenuHandlers, MenuItem, info_hint, menu};
 use aiden_ui::components::settings::FieldLayout;
+use aiden_ui::info_hint::OpenHint;
 use aiden_ui::pal::Tone;
 use rune::{El, TextEdit, Tx, col, el, row, text};
 
 use crate::Look;
-use crate::widgets::field;
+use crate::widgets::{field, field_with_hint};
 
 /// `COMPOSIO_SERVICE_TOOL_NAME` (`renderer/shared/composio-service.ts`).
 pub const COMPOSIO_SERVICE_TOOL_NAME: &str = "composio";
@@ -182,6 +183,7 @@ pub fn mcp_oauth_metadata_field<S: 'static>(
     focused: bool,
     access: fn(&mut S) -> &mut TextEdit,
     set_focus: fn(&mut S, bool),
+    (open_hint, hint_slot): (&OpenHint, fn(&mut S) -> &mut OpenHint),
     look: &Look,
 ) -> El {
     let error = mcp_oauth_metadata_field_error(&edit.text);
@@ -203,12 +205,23 @@ pub fn mcp_oauth_metadata_field<S: 'static>(
                 .child(text(err).font(look.t.small).color(look.p.status(Tone::Red).ink).wrap()),
         );
     }
-    field(
+    let hint = info_hint(
+        &format!("{key}-hint"),
+        (
+            "authorization metadata URL",
+            "Use the address from your server administrator when automatic discovery fails. Changing it requires signing in again.",
+        ),
+        open_hint,
+        hint_slot,
+        &look.m,
+        &look.p,
+        &look.t,
+    );
+    field_with_hint(
         &format!("{key}-field"),
         "Authorization metadata URL",
-        Some(
-            "Optional. Use the metadata address provided by your server administrator when automatic sign-in discovery fails. Changing it requires signing in again.",
-        ),
+        Some("Optional metadata URL when automatic sign-in discovery fails."),
+        Some(hint),
         inner,
         FieldLayout::Vertical,
         look,
@@ -351,7 +364,7 @@ pub fn mcp_provider_auth_fields<S: 'static>(
         column = column.child(field(
             "mcp-provider-auth-consent-field",
             "Key sharing",
-            Some("Only attended workspace chats in Aiden Agent can use this connection. Imported settings can’t approve it; each device needs your approval."),
+            Some("Only attended workspace chats can use this connection. Each device needs your approval; imports can’t approve it."),
             consent_body,
             FieldLayout::Vertical,
             look,
@@ -391,7 +404,7 @@ pub fn provider_connector_key_sharing<S: 'static>(
         &format!("provider-connector-key-sharing-field-{}", provider.id),
         "Let custom connectors use this key",
         Some(
-            "Off by default. Each custom connector still needs your approval in Settings → Connectors on this device.",
+            "Off by default. Each custom connector still needs your approval in Settings → Skills & Connectors → Connectors on this device.",
         ),
         sw,
         FieldLayout::Trailing,

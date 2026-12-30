@@ -692,7 +692,12 @@ pub(super) fn panel_section(key: &str, title: &str, first: bool, body: El, p: &P
     }
     section
         .child(
-            text(title.to_owned()).role("heading").level(3).label(title.to_owned()).font(t.small_strong).color(p.text2),
+            text(title.to_owned())
+                .role("heading")
+                .level(3)
+                .label(title.to_owned())
+                .font(t.small_strong_plain)
+                .color(p.text2),
         )
         .child(body)
 }
@@ -978,7 +983,7 @@ fn build_properties_tab<S: 'static>(
             .items_center()
             .gap(8.0)
             .py(8.0)
-            .child(text(item_name.clone()).font(t.strong).color(p.text).grow(1.0).min_w(0.0).truncate());
+            .child(text(item_name.clone()).font(t.strong_plain).color(p.text).grow(1.0).min_w(0.0).truncate());
         if item_name.to_lowercase() != kind_name.to_lowercase() {
             header = header.child(text(kind_name).font(t.small).color(p.text2));
         }
@@ -1217,7 +1222,7 @@ fn build_layer_item<S: 'static>(
         .min_w(0.0)
         .px(4.0)
         .py(4.0)
-        .radius(RADII.control)
+        .button_shape()
         .focus_default(p)
         .help("Double-click to rename. Drag, or ⌥↑ and ⌥↓, to bring forward or send back.")
         .on_press(move |s: &mut S, tx: &mut Tx| {

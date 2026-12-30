@@ -26,7 +26,7 @@ pub fn selected_mcp_servers(
         }
         if !mcp_server_offers_tools(Some(server.exposure)) {
             return Err(format!(
-                "MCP server \"{}\" is off for the model. Turn it on in Settings → Connectors or edit this task.",
+                "MCP server \"{}\" is off for the model. Turn it on in Settings → Skills & Connectors → Connectors or edit this task.",
                 server.name
             ));
         }

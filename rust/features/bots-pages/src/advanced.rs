@@ -422,7 +422,12 @@ fn bot_advanced_view_impl<S: 'static>(
                     .checked(msg_on)
                     .disabled(true),
             )
-            .child(text("Bot messaging is off for every Bot in Settings → Bots.").font(t.small).color(p.text3).wrap());
+            .child(
+                text("Bot messaging is off for every Bot in Settings → Devices & Bots → Bots.")
+                    .font(t.small)
+                    .color(p.text3)
+                    .wrap(),
+            );
     }
 
     // 8. Instructions

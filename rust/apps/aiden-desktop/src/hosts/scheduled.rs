@@ -136,7 +136,17 @@ pub(crate) fn open_scheduled_view(app: &mut App) {
 pub(crate) fn scheduled_view_look(app: &App, p: aiden_ui::Pal, t: aiden_ui::Type) -> ScheduledLook {
     // The app's own Reduce Motion setting counts, not only the system's.
     let (_, _, motion) = crate::hosts::kit(app);
-    ScheduledLook::new(p, t).with_motion(motion).with_viewport(app.viewport())
+    let (left, right) = page_header_pads(app);
+    ScheduledLook::new(p, t).with_motion(motion).with_viewport(app.viewport()).with_header_pads(left, right)
+}
+
+/// Where a page's own header starts and ends as the window's top bar (`ScrollArea title`): after
+/// the collapsed sidebar's buttons and before the window's.
+fn page_header_pads(app: &App) -> (f32, f32) {
+    use aiden_shell::host::ShellUiAccess as _;
+    let ui = app.ui();
+    let right = aiden_shell::look::window_controls_inset(ui.window_chrome, ui.window_full_screen);
+    (ui.collapsed_header_inset().unwrap_or(16.0) + 12.0, 16.0 + right)
 }
 
 /// Settings → Storage page view registered in `hosts/settings.rs`.

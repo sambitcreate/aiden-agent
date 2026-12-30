@@ -4,6 +4,7 @@
 //! panel is closed and the transcript card has scrolled out of view. Uses only `aiden-theme` and
 //! `aiden-ui` tokens, shadows, radii, and controls.
 
+use aiden_ui::ShapeExt as _;
 use std::collections::{BTreeMap, BTreeSet};
 
 use aiden_subagents::wire::{SubagentExecutionModeV2, SubagentRunSnapshot};
@@ -411,7 +412,7 @@ pub fn subagent_composer_pill<H: SubagentComposerPillHost>(host: &H, p: &Pal, t:
             .gap(8.0)
             .px(10.0)
             .py(6.0)
-            .child(text("Subagents").font(t.small_strong).color(p.text))
+            .child(text("Subagents").font(t.small_strong_plain).color(p.text))
             .child(el().grow(1.0).min_w(0.0).child(text(subagent_group_summary(&states)).font(t.small).color(p.text3)))
             .child(
                 Button::new("subagent-tray-show-in-chat", "Show in chat")
@@ -492,7 +493,7 @@ pub fn subagent_composer_pill<H: SubagentComposerPillHost>(host: &H, p: &Pal, t:
                 .gap(10.0)
                 .px(10.0)
                 .py(6.0)
-                .radius(RADII.control)
+                .button_shape()
                 .hover_fill(p.list_hover)
                 .on_press(move |h: &mut H| {
                     h.pill_ui_mut().toggle_run(&toggle_id);

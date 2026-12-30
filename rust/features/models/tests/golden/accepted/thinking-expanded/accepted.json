@@ -2,11 +2,11 @@
   "pictures": {
     "aiden-dark-14": {
       "react": "dc4de892b10d5860",
-      "reason": "Same layout, colours and text; only the smoothing of the control's rounded edge differs by a pixel."
+      "reason": "Same layout, colours and words. Chromium rounds a text line's baseline up and Rune rounds it down, so labels sit up to one pixel higher and 12 px text half a pixel lower. The smoothing of the control's rounded edge differs by a pixel."
     },
     "aiden-light-14": {
       "react": "9c461e27d65fa20b",
-      "reason": "Same layout, colours and text; only the smoothing of the control's rounded edge differs by a pixel."
+      "reason": "Same layout, colours and words. Chromium rounds a text line's baseline up and Rune rounds it down, so labels sit up to one pixel higher and 12 px text half a pixel lower. The smoothing of the control's rounded edge differs by a pixel."
     }
   }
 }

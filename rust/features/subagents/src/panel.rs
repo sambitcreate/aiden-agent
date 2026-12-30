@@ -1,6 +1,7 @@
 //! `SubagentsPanel` + `SubagentRoster` (`renderer/components/subagents-panel.tsx`,
 //! `renderer/components/subagent-roster.tsx`).
 
+use aiden_ui::ShapeExt as _;
 use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 
@@ -776,7 +777,7 @@ fn roster_node<H: SubagentsPanelHost>(
         .gap(8.0)
         .px(8.0)
         .py(8.0)
-        .radius(RADII.control)
+        .button_shape()
         .fill(if selected { p.list_selection } else { rune::Color::TRANSPARENT })
         .hover_fill(p.list_hover)
         .focus_fill(p.list_selection)
@@ -997,7 +998,7 @@ fn workflow_lane<H: SubagentsPanelHost>(
                 .gap(8.0)
                 .px(8.0)
                 .py(6.0)
-                .radius(RADII.control)
+                .button_shape()
                 .hover_fill(p.list_hover)
                 .focus_fill(p.list_selection)
                 .on_press(move |host: &mut H| host.subagents_toggle_lane(&lane_key, expanded))
@@ -1046,7 +1047,7 @@ fn workflow_lane<H: SubagentsPanelHost>(
                 .gap(8.0)
                 .px(8.0)
                 .py(6.0)
-                .radius(RADII.control)
+                .button_shape()
                 .fill(if is_selected { p.list_selection } else { rune::Color::TRANSPARENT })
                 .hover_fill(p.list_hover)
                 .focus_fill(p.list_selection)

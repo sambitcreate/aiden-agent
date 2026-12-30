@@ -649,8 +649,11 @@ pub fn assistant_live_hud<S: 'static>(
         .label("Aiden Live conversation")
         .w((viewport_w - 32.0).clamp(0.0, 352.0))
         .radius(16.0)
+        .fill(p.popover);
+    // The corners clip inside the surface: Rune clips an element's own shadow with it.
+    let mut body = col()
+        .w_full()
         .clip_rounded(16.0)
-        .fill(p.popover)
         .child(header)
         .child(el().w_full().h(1.0).fill(p.separator))
         .child(transcript(&live.captions, follow, p, t));
@@ -658,12 +661,12 @@ pub fn assistant_live_hud<S: 'static>(
         hud = hud.box_shadow(to_shadow(shadow));
     }
     if let Some(error) = &live.error {
-        hud = hud.child(
+        body = body.child(
             row()
                 .px(12.0)
                 .pb(12.0)
                 .child(callout(error.clone(), None, Some(Tone::Red), p, t).key("live-hud-error").w_full()),
         );
     }
-    hud
+    hud.child(body)
 }

@@ -1,5 +1,6 @@
-//! Bot provider error summaries (origin/main #1127, `bot-error-summary.test.ts`). That file is not on
-//! this branch yet, so main's titles are not `/// ts:` lines.
+//! port-of: main/services/bot-runtime/bot-error-summary.test.ts
+//!
+//! Bot provider error summaries, as in Electron v0.75.0.
 
 use aiden_bot_runtime::bot_execution::error_summary::{
     BotProviderErrorCategory, BotProviderErrorSettingsSection, classify_bot_provider_error,
@@ -39,7 +40,7 @@ fn unbilled(message: &AssistantMessage) -> bool {
     classify_bot_provider_error(message).unbilled_pre_execution
 }
 
-/// main: formatBotProviderError unwraps HTTP-prefixed JSON and nested error messages cleanly
+/// ts: formatBotProviderError unwraps HTTP-prefixed JSON and nested error messages cleanly
 #[test]
 fn format_unwraps_http_prefixed_json_and_nested_error_messages() {
     let cases = [
@@ -61,7 +62,7 @@ fn format_unwraps_http_prefixed_json_and_nested_error_messages() {
     assert!(long.ends_with('…'));
 }
 
-/// main: formatBotProviderError scrubs unmasked secret tokens while keeping masked suffixes
+/// ts: formatBotProviderError scrubs unmasked secret tokens while keeping masked suffixes
 #[test]
 fn format_scrubs_unmasked_secret_tokens_while_keeping_masked_suffixes() {
     assert_eq!(
@@ -74,7 +75,7 @@ fn format_scrubs_unmasked_secret_tokens_while_keeping_masked_suffixes() {
     );
 }
 
-/// main: formatBotProviderError masks PEM keys, URL credentials, JWTs, and registered opaque secrets
+/// ts: formatBotProviderError masks PEM keys, URL credentials, JWTs, and registered opaque secrets
 #[test]
 fn format_masks_pem_keys_url_credentials_jwts_and_registered_secrets() {
     const GROUP: &str = "test:bot-error-summary-opaque";
@@ -98,7 +99,7 @@ fn format_masks_pem_keys_url_credentials_jwts_and_registered_secrets() {
     assert!(url.contains("[redacted]"));
 }
 
-/// main: classifyBotProviderError distinguishes definite unbilled rejections from ambiguous failures
+/// ts: classifyBotProviderError distinguishes definite unbilled rejections from ambiguous failures
 #[test]
 fn classify_distinguishes_definite_unbilled_rejections_from_ambiguous_failures() {
     use BotProviderErrorCategory as C;
@@ -114,16 +115,11 @@ fn classify_distinguishes_definite_unbilled_rejections_from_ambiguous_failures()
         ("ETIMEDOUT", C::Timeout, false),
         ("fetch failed", C::Network, false),
         ("something odd", C::Unknown, false),
-        // An external agent's crash carries the cause from its error output (v0.75).
-        ("The agent stopped unexpectedly (code 1). Error: connect ECONNREFUSED 127.0.0.1:3128", C::Network, false),
-        ("The agent stopped unexpectedly (code 1). Error: request timed out", C::Timeout, false),
     ];
     for (error, category, free) in cases {
         let found = classify_bot_provider_error(&failure(error));
         assert_eq!((found.category, found.unbilled_pre_execution), (category, free), "{error}");
     }
-    let expired = failure("The agent stopped unexpectedly (code 1). Error: 401 Unauthorized: token expired");
-    assert_eq!(classify_bot_provider_error(&expired).category, C::Authentication);
     assert_eq!(C::Authentication.settings_section(), Some(BotProviderErrorSettingsSection::Providers));
     assert_eq!(C::ModelUnavailable.settings_section(), Some(BotProviderErrorSettingsSection::Model));
     assert_eq!(C::ServiceUnavailable.settings_section(), None);
@@ -142,8 +138,21 @@ fn classify_distinguishes_definite_unbilled_rejections_from_ambiguous_failures()
     assert!(!unbilled(&used));
 }
 
-/// main: botExecutionAccountableResponse settles fresh pre-execution rejections at $0 but keeps
-/// deferred polls uncertain
+/// ts: classifyBotProviderError categorizes enriched ACP process_exit crash messages
+#[test]
+fn classify_categorizes_the_crash_messages_of_external_agents() {
+    use BotProviderErrorCategory as C;
+    let category = |cause: &str| {
+        let message = format!("The agent stopped unexpectedly (code 1). Error: {cause}");
+        let found = classify_bot_provider_error(&failure(&message));
+        (found.category, found.unbilled_pre_execution)
+    };
+    assert_eq!(category("connect ECONNREFUSED 127.0.0.1:3128"), (C::Network, false));
+    assert_eq!(category("401 Unauthorized: token expired").0, C::Authentication);
+    assert_eq!(category("request timed out"), (C::Timeout, false));
+}
+
+/// ts: botExecutionAccountableResponse settles fresh pre-execution rejections at $0 but keeps deferred polls uncertain
 #[test]
 fn accountable_response_settles_fresh_rejections_at_zero_but_keeps_deferred_polls_uncertain() {
     let cost = |message: &AssistantMessage, origin| {
@@ -158,8 +167,7 @@ fn accountable_response_settles_fresh_rejections_at_zero_but_keeps_deferred_poll
     assert_eq!(cost(&nonsense, BotResponseOrigin::Fresh), Some(0.0));
 }
 
-/// main: composeBotBlockedMessage preserves baseMessage alone and includes formatted provider error
-/// within 280 chars
+/// ts: composeBotBlockedMessage preserves baseMessage alone and includes formatted provider error within 280 chars
 #[test]
 fn compose_keeps_the_pause_message_and_leads_with_the_provider_error() {
     let base = SPENDING_UNKNOWN_RESUME_MESSAGE;

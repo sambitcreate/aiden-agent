@@ -73,7 +73,10 @@ fn the_shipped_sherpa_library_makes_the_onnx_families_ready_and_a_missing_model_
     match error {
         ProcessClientError::WorkerFailure { code, message } => {
             assert_eq!(code, "model-missing");
-            assert_eq!(message, "The selected voice model isn't downloaded. Download it in Settings → Voice & Speech.");
+            assert_eq!(
+                message,
+                "The selected voice model isn't downloaded. Download it in Settings → Voice & Speech → Voice."
+            );
         }
         other => panic!("expected a worker failure, got {other:?}"),
     }
@@ -92,7 +95,10 @@ fn the_shipped_library_makes_the_gguf_engine_ready_and_a_missing_model_is_model_
     match error {
         ProcessClientError::WorkerFailure { code, message } => {
             assert_eq!(code, "model-missing");
-            assert_eq!(message, "The selected voice model isn't downloaded. Download it in Settings → Voice & Speech.");
+            assert_eq!(
+                message,
+                "The selected voice model isn't downloaded. Download it in Settings → Voice & Speech → Voice."
+            );
         }
         other => panic!("expected a worker failure, got {other:?}"),
     }
@@ -241,7 +247,7 @@ fn an_engine_that_cannot_start_gives_restart_advice_and_logs_the_loaders_words()
     let error = host.transcribe(&request("parakeet-v3", dir.path()), vec![0; 1_600]).unwrap_err();
     assert_eq!(
         error.to_string(),
-        "On-device voice couldn't start. Restart Aiden, or choose a cloud provider in Settings → Voice & Speech."
+        "On-device voice couldn't start. Restart Aiden, or choose a cloud provider in Settings → Voice & Speech → Voice."
     );
     assert_eq!(*reasons.lock().unwrap(), ["dlopen(libsherpa) image not found"]);
 }

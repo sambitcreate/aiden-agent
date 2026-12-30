@@ -519,7 +519,8 @@ fn only_the_opted_in_saved_api_key_may_reach_a_custom_connector_sign_in_and_subs
         "the ChatGPT subscription never qualifies"
     );
     assert!(
-        refusal(resolve_mcp_provider_shared_key("groq", &source, true)).contains("Settings → Providers"),
+        refusal(resolve_mcp_provider_shared_key("groq", &source, true))
+            .contains("Settings → Models & Providers → Providers"),
         "an API key still needs the provider's opt-in"
     );
     assert_eq!(
@@ -540,7 +541,10 @@ fn an_opt_in_covers_only_the_key_it_was_given_a_replaced_key_a_sign_in_or_a_logo
     );
     assert_eq!(resolve_mcp_provider_shared_key("openai", &source, true).unwrap().key, "sk-first");
     source.set("openai", Some(McpProviderStoredCredential::ApiKey(Some("sk-replaced".to_owned()))));
-    assert!(refusal(resolve_mcp_provider_shared_key("openai", &source, true)).contains("Settings → Providers"));
+    assert!(
+        refusal(resolve_mcp_provider_shared_key("openai", &source, true))
+            .contains("Settings → Models & Providers → Providers")
+    );
     source.set("openai", Some(McpProviderStoredCredential::OAuth));
     assert!(refusal(resolve_mcp_provider_shared_key("openai", &source, true)).contains("never shared"));
     source.set("openai", None);

@@ -2,11 +2,11 @@
   "pictures": {
     "aiden-dark-14": {
       "react": "6b0f03b6cc60c7b1",
-      "reason": "Same layout, colours and text; only the smoothing of the dialog's corners, the provider mark and icons differs by a pixel."
+      "reason": "Same layout, colours and words. Chromium rounds a text line's baseline up and Rune rounds it down, so labels sit up to one pixel higher and 12 px text half a pixel lower. The smoothing of the dialog's corners, the provider mark and icons differs by a pixel."
     },
     "aiden-light-14": {
       "react": "0d3af55d6b68e524",
-      "reason": "Same layout, colours and text; only the smoothing of the dialog's corners, the provider mark and icons differs by a pixel."
+      "reason": "Same layout, colours and words. Chromium rounds a text line's baseline up and Rune rounds it down, so labels sit up to one pixel higher and 12 px text half a pixel lower. The smoothing of the dialog's corners, the provider mark and icons differs by a pixel."
     }
   }
 }

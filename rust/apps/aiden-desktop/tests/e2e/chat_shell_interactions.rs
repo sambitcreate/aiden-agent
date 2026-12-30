@@ -598,8 +598,10 @@ fn composer_footer_controls_share_one_row_and_collapse_instead_of_wrapping() {
     let ws = active_workspace_id(&app);
     set_workspace_permission(&mut app, &ws, "full");
 
+    // The widths are the composer's own (chat-shell-interactions.spec.ts:738); a narrow window adds
+    // the column's 16 px on each side and the scrollbar's gutter.
     for width in [900.0, 600.0, 520.0, 420.0] {
-        app.resize((width, 800.0));
+        app.resize((width + 32.0 + aiden_ui::components::shell::SCROLLBAR_GUTTER, 800.0));
         app.h.settle();
         app.pump();
         let attach = app.button("Attach files or images").unwrap();
@@ -614,12 +616,9 @@ fn composer_footer_controls_share_one_row_and_collapse_instead_of_wrapping() {
         assert!(perm.info.rect[0] + perm.info.rect[2] <= model.info.rect[0] + 0.5);
         assert!(model.info.rect[0] + model.info.rect[2] <= send.info.rect[0] + 0.5);
         if width <= 520.0 {
-            assert!(
-                perm.info.rect[2] < 48.0,
-                "approvals chip collapses label at {width}px (shell_width={}, rect={:?})",
-                app.state().composer.shell_width,
-                perm.info.rect
-            );
+            let (chip, shell) = (perm.info.rect, app.state().composer.shell_width);
+            assert!(chip[2] < 48.0, "approvals chip collapses label at {width}px (shell_width={shell}, rect={chip:?})");
+            assert!((shell - width).abs() <= 1.0, "the composer is {shell}px, not {width}px");
         } else {
             assert!(perm.info.rect[2] > 60.0, "approvals chip keeps label at {width}px");
         }
@@ -1040,7 +1039,7 @@ fn command_slash_lists_every_key_and_menu_bar_reflects_state() {
     });
     app.wait_until("shortcuts dialog from menu", |a| a.role("dialog", "Keyboard shortcuts").is_some());
     app.click_button("Change keys…");
-    app.wait_until("Settings → Keyboard shortcuts opens", |a| {
+    app.wait_until("Settings → Preferences → Keyboard shortcuts opens", |a| {
         a.role("heading", "Preferences").is_some()
             && a.has_state("tab", "Keyboard shortcuts", "selected")
             && a.role("heading", "Built-in keys").is_some()

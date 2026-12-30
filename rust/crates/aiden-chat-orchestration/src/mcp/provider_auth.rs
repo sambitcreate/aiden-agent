@@ -195,7 +195,7 @@ impl ProviderAuthHeader {
     pub fn token(&self) -> Result<String, String> {
         self.current()?;
         if self.service.grant(&self.server.id)?.as_deref() != Some(self.binding.as_str()) {
-            return Err("Approve this provider credential in Settings → Connectors on this device before connecting."
+            return Err("Approve this provider credential in Settings → Skills & Connectors → Connectors on this device before connecting."
                 .to_owned());
         }
         let provider_id = self.server.auth_provider.as_deref().unwrap_or_default();
@@ -204,7 +204,7 @@ impl ProviderAuthHeader {
             Err(ProviderTokenRefusal::Refused(message)) => return Err(message),
             Err(ProviderTokenRefusal::Unavailable) => {
                 return Err(
-                    "The selected provider credential could not be read. Check it in Settings → Providers.".to_owned()
+                    "The selected provider credential could not be read. Check it in Settings → Models & Providers → Providers.".to_owned()
                 );
             }
         };

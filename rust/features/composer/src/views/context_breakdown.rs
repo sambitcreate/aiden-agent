@@ -10,6 +10,7 @@ use aiden_composer_core::context_pressure::{
 use aiden_theme::Scheme;
 use aiden_theme::generated::RADII;
 use aiden_theme::statics::Cascade;
+use aiden_ui::ShapeExt as _;
 use aiden_ui::pal::{CLEAR, Tone, to_color};
 use aiden_ui::{Pal, Type};
 use rune::{Color, El, col, el, icon, row, text};
@@ -595,7 +596,7 @@ pub fn context_breakdown_view<H: 'static>(
             .mt(6.0)
             .px(6.0)
             .py(6.0)
-            .radius(RADII.control)
+            .button_shape()
             .child(
                 icon(
                     if deferred_open {

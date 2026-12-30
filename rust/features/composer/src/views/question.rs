@@ -175,6 +175,11 @@ fn well(p: &Pal) -> El {
 
 /// `.ask-user-question-key`: one key of the shortcut footnote.
 fn key_cap(k: &str, p: &Pal, t: &Type) -> El {
+    let mut font = t.mini.lh(t.mini.size);
+    if cfg!(target_os = "macos") && k == "↵" {
+        // The system font has no ↵. Chromium takes Lucida Grande's; Rune's own choice is a tiny one.
+        font.family = rune::Family::Named("Lucida Grande");
+    }
     el().min_w(18.4)
         .h(16.8)
         .px(4.0)
@@ -182,7 +187,7 @@ fn key_cap(k: &str, p: &Pal, t: &Type) -> El {
         .justify_center()
         .radius(4.8)
         .fill(p.control)
-        .child(text(k.to_owned()).font(t.mini.lh(t.mini.size)).color(p.text2).nowrap())
+        .child(text(k.to_owned()).font(font).color(p.text2).nowrap())
 }
 
 /// The questionnaire (`AskUserQuestionComposer`): the card, then its shortcut footnote.
@@ -400,7 +405,7 @@ pub fn ask_user_question_composer_within<H: ComposerHost + 'static>(
             .fill(p.input)
             .child(icon(&lucide::PENCIL, 16.0).color(p.text2).mb(8.0))
             .child(
-                text_input(&draft, t.regular)
+                text_input(&draft, t.button)
                     .key(CUSTOM_INPUT_KEY)
                     .label(format!("Custom answer for {}", question.question))
                     .placeholder("Tell Aiden what to do instead", p.text2)

@@ -149,7 +149,7 @@ fn the_allow_menu_offers_the_remembered_scopes_and_sends_the_one_picked() {
         menu_items(&h),
         [
             "Allow in this chatWon't ask again for this exact command until Aiden quits.",
-            "Allow in this workspaceWon't ask again for this exact command here. Undo in Settings → Approvals.",
+            "Allow in this workspaceWon't ask again for this exact command here. Undo in Settings → Approvals & Automation → Approvals.",
         ]
     );
     h.click("approval-remember-always");
@@ -225,7 +225,7 @@ fn a_remembered_file_approval_says_it_covers_any_later_change_to_that_file() {
         menu_items(&h),
         [
             "Allow in this chatWon't ask again for any edit to forecast.ts until Aiden quits.",
-            "Allow in this workspaceWon't ask again for any edit to forecast.ts here. Undo in Settings → Approvals.",
+            "Allow in this workspaceWon't ask again for any edit to forecast.ts here. Undo in Settings → Approvals & Automation → Approvals.",
         ]
     );
 }

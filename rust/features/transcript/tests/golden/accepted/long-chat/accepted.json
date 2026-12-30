@@ -1,0 +1,33 @@
+{
+  "tree": {
+    "react_only": [
+      [
+        "button",
+        "Copy message",
+        10
+      ]
+    ],
+    "reason": "main's list keeps ten more messages above the window in the page, with their Copy buttons; the Rust list builds only the rows in and near the window. A person sees the same rows, and scrolling builds the others."
+  },
+  "rects": {
+    "stack": {
+      "rune": [
+        34.0,
+        -8680.0,
+        832.0,
+        9580.0
+      ],
+      "reason": "The list builds only the rows in and near the window, so its stack starts there; main's spacer element is as high as the whole chat."
+    }
+  },
+  "pictures": {
+    "aiden-dark-14": {
+      "react": "6e26cd0dcaf6dcf8",
+      "reason": "Same layout, colours and words. Chromium rounds a text line's baseline up and Rune rounds it down, so labels sit up to one pixel higher and 12 px text half a pixel lower. The last answer sits one pixel lower and the first two to three pixels lower: a reply's line is 22.75 px high and Rune rounds each to whole device pixels, so eleven rows add up to a little less."
+    },
+    "aiden-light-14": {
+      "react": "443448cbeecb542b",
+      "reason": "Same layout, colours and words. Chromium rounds a text line's baseline up and Rune rounds it down, so labels sit up to one pixel higher and 12 px text half a pixel lower. The last answer sits one pixel lower and the first two to three pixels lower: a reply's line is 22.75 px high and Rune rounds each to whole device pixels, so eleven rows add up to a little less."
+    }
+  }
+}

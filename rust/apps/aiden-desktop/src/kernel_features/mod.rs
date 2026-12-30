@@ -268,7 +268,8 @@ pub(crate) fn set_text_renderer_pref(s: &mut App, pref: aiden_ui::platform::Text
 /// Pure helper resolving whether `Tx::set_font_smoothing` should be invoked for `effective_pref`.
 ///
 /// Returns `None` when the target mode is already applied, and while nothing was applied and the
-/// saved look asks for nothing but the platform's own mode (zero default behavior change). Only
+/// saved look asks for nothing but the mode every window launches with
+/// (`aiden_ui::platform::launch_font_smoothing`). Only
 /// `appearance.fontSmoothing: false` on macOS asks for more
 /// (`renderer/styles.css` `:root[data-font-smoothing="false"]`).
 pub(crate) fn next_font_smoothing_push(

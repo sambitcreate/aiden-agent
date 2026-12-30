@@ -635,7 +635,7 @@ pub fn file_frame_view_titled<S: 'static>(
         Some(NodeTitleRow::title(
             title_row.title,
             title_row.pressable,
-            el().min_w(0.0).child(text(title.clone()).font(t.strong).color(p.text).truncate()),
+            el().min_w(0.0).child(text(title.clone()).font(t.strong_plain).color(p.text).truncate()),
         )),
         Some(status_row),
         title_row.actions,

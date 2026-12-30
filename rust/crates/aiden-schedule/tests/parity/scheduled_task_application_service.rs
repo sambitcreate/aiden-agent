@@ -524,7 +524,7 @@ async fn a_schedule_neither_lists_nor_saves_a_server_it_may_not_use() {
         ("off", "MCP server \"off app\" is disabled."),
         (
             "hidden",
-            "MCP server \"hidden app\" is off for the model. Turn it on in Settings → Connectors or edit this task.",
+            "MCP server \"hidden app\" is off for the model. Turn it on in Settings → Skills & Connectors → Connectors or edit this task.",
         ),
         ("gone", "The approved MCP server \"gone\" no longer exists."),
     ] {

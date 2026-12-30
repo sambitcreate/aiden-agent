@@ -1,6 +1,7 @@
 //! Environment → Files (`FilesPanel`, `files-panel.tsx`): the tree with its search and index states
 //! (`FilesTreePane`) beside the editor. A narrow panel shows one of the two at a time.
 
+use aiden_ui::ShapeExt as _;
 use std::borrow::Cow;
 
 use aiden_icons::lucide;
@@ -299,7 +300,7 @@ fn file_row(s: &App, index: usize) -> El {
         .gap(4.0)
         .pr(6.0)
         .pl(4.0 + indent as f32 * 12.0)
-        .radius(RADII.control)
+        .button_shape()
         .child(el().size(16.0, 16.0).items_center().justify_center().a11y_hidden().children(chevron))
         .child(icon(glyph, 14.0).color(p.text3).a11y_hidden())
         .child(

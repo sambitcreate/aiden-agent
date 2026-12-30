@@ -909,7 +909,7 @@ pub fn suggest_subagent_refinement(
     }
     let Some(runtime) = runtime else {
         return Err(
-            "No connected non-ACP model is available to suggest a refinement. Connect a provider in Settings → Providers."
+            "No connected non-ACP model is available to suggest a refinement. Connect a provider in Settings → Models & Providers → Providers."
                 .to_owned(),
         );
     };

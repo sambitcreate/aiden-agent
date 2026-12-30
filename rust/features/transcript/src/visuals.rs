@@ -763,7 +763,7 @@ pub fn html_visual_expanded_overlay<H: TranscriptHost + 'static>(
     let export = export_button::<H>(&item, &format!("html-artifact-expanded-export-{media_id}"), theme);
     let focused = html_frame_state(host, &media_id).is_some_and(|s| s.guest_focused);
     let inset = (viewport.0 * 0.03).clamp(12.0, 40.0);
-    let mut section = col()
+    let section = col()
         .key(format!("html-artifact-{media_id}-dialog"))
         .role("dialog")
         .label(title.clone())
@@ -771,12 +771,13 @@ pub fn html_visual_expanded_overlay<H: TranscriptHost + 'static>(
         .absolute(inset, inset)
         .size((viewport.0 - 2.0 * inset).max(0.0), (viewport.1 - 2.0 * inset).max(0.0))
         .radius(RADII.dialog)
-        .clip_rounded(RADII.dialog)
         .fill(p.popover)
         .modal_tx(true, move |h: &mut H, tx: &mut Tx| {
             h.transcript_ui_mut().visual_expanded_html = None;
             tx.focus(&expand_key, false);
-        })
+        });
+    // The corners clip inside the surface: Rune clips an element's own shadow with it.
+    let body = col()
         .child(
             row()
                 .w_full()
@@ -808,14 +809,13 @@ pub fn html_visual_expanded_overlay<H: TranscriptHost + 'static>(
             focused,
             p,
         ));
-    for shadow in aiden_ui::components::overlay::DialogLayer::Modal.elevation(p) {
-        section = section.box_shadow(aiden_ui::pal::to_shadow(shadow));
-    }
+    let shadows = aiden_ui::components::overlay::DialogLayer::Modal.elevation(p);
+    let section = shadows.iter().fold(section, |el, shadow| el.box_shadow(aiden_ui::pal::to_shadow(shadow)));
     Some(
         el().key(format!("html-artifact-{media_id}-top-layer"))
             .absolute(0.0, 0.0)
             .size(viewport.0, viewport.1)
-            .child(section),
+            .child(section.child(body.w_full().h_full().clip_rounded(RADII.dialog))),
     )
 }
 
@@ -1279,7 +1279,7 @@ impl RenderCtx<'_> {
                 let title = read_str(node, "title", scope);
                 let mut c = col().key(key).w_full().min_w(0.0).gap(S2).radius(RADII.card).fill(fill).padding(S3);
                 if !title.is_empty() {
-                    c = c.child(text(title).font(t.small_strong).color(p.text).selectable(true));
+                    c = c.child(text(title).font(t.small_strong_plain).color(p.text).selectable(true));
                 }
                 c.children(kids(scope))
             }
@@ -1563,7 +1563,7 @@ impl RenderCtx<'_> {
                     c = c.role("alert");
                 }
                 if !title.is_empty() {
-                    c = c.child(text(title).font(t.small_strong).color(ink).selectable(true));
+                    c = c.child(text(title).font(t.small_strong_plain).color(ink).selectable(true));
                 }
                 c.child(col().w_full().min_w(0.0).gap(S1).children(kids(scope)))
             }

@@ -248,7 +248,7 @@ fn value_with_swatch(value: &str, swatch_key: &str, p: &Pal, t: &Type) -> El {
 }
 
 fn group_section(key: &str, title: &str, level: u32, items: Vec<El>, p: &Pal, t: &Type) -> El {
-    let heading_style = if level == 3 { t.small_strong } else { t.small };
+    let heading_style = if level == 3 { t.small_strong_plain } else { t.small };
     let heading_color = if level == 3 { p.text2 } else { p.text3 };
     let mut list = col().role("list").w_full().radius(RADII.card).fill(p.well);
     for item in items {
@@ -416,7 +416,7 @@ pub fn design_consistency_panel_view<S: 'static>(
                     .role("heading")
                     .level(3)
                     .label("Off scale")
-                    .font(t.small_strong)
+                    .font(t.small_strong_plain)
                     .color(p.text2)
                     .px(4.0),
             );

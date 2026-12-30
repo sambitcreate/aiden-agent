@@ -251,7 +251,7 @@ pub fn onboarding_features() -> Vec<GalleryFeature> {
             group: FeatureGroupId::Extend,
             title: "Agent Slider",
             description: t(
-                "Slide between the models and reasoning efforts you choose, right in the composer, and follow thinking as it streams. Set its 3 to 7 stops, configured custom models included, in Settings → Agent Slider. Live catalog checks happen only when you choose provider setup or Update model catalogs; ordinary browsing stays offline.",
+                "Slide between the models and reasoning efforts you choose, right in the composer, and follow thinking as it streams. Set its 3 to 7 stops, configured custom models included, in Settings → Models & Providers → Agent Slider. Live catalog checks happen only when you choose provider setup or Update model catalogs; ordinary browsing stays offline.",
             ),
             size: FeatureArtSize::Tall,
             tint: "sky",
@@ -281,7 +281,7 @@ pub fn onboarding_features() -> Vec<GalleryFeature> {
             group: FeatureGroupId::Extend,
             title: "Reusable Skills",
             description: t(
-                "Use your local skill folders and enabled installed Claude Code plugin skills. Skills can allow automatic use, explicit attachment with $, or both. Turn all skills off anytime in Settings → Skills.",
+                "Use your local skill folders and enabled installed Claude Code plugin skills. Skills can allow automatic use, explicit attachment with $, or both. Turn all skills off anytime in Settings → Skills & Connectors → Skills.",
             ),
             size: FeatureArtSize::Wide,
             tint: "plum",
@@ -730,14 +730,11 @@ fn gallery_tile(feature: &GalleryFeature, platform: Platform, width: f32, column
         .w(w)
         .min_h(min_h)
         .radius(RADII.card)
-        .clip_rounded(RADII.card)
         .fill(fill)
         .hover_fill(hover_fill)
         .hover_group()
-        .padding(12.0)
-        .gap(6.0)
-        .child(art_layer)
-        .child(reveal);
+        // The corners clip inside the surface: Rune clips an element's own shadow with it.
+        .child(col().w_full().grow(1.0).clip_rounded(RADII.card).padding(12.0).gap(6.0).child(art_layer).child(reveal));
     for s in p.elevation.control {
         tile = tile.box_shadow(to_shadow(s));
     }

@@ -12,7 +12,7 @@ mod chooser;
 
 use aiden_feature_onboarding::ProvidersState;
 use aiden_feature_onboarding::fake::FakeOnboardingHost;
-use aiden_feature_onboarding::view::BACK_KEY;
+use aiden_feature_onboarding::view::{BACK_KEY, NAME_KEY};
 use aiden_rune_test::Harness;
 use aiden_rune_test::golden::{StoryManifest, assert_story};
 use chooser::ChooserHost;
@@ -69,6 +69,11 @@ fn each(story: &str, prepare: impl Fn(&mut FakeOnboardingHost) + Copy) {
             prepare(&mut host);
             let mut h = Harness::mount_golden(host, view, window.viewport, dark);
             h.settle();
+            if story == "onboarding-profile" {
+                // The story types the name, so its field has the focus.
+                h.focus(NAME_KEY);
+                h.settle();
+            }
             snap(&mut h, story, &window.variant(dark));
             assert_story(&mut h, SHARD, story, &window.variant(dark), false);
         }

@@ -289,7 +289,7 @@ fn the_voice_tool_never_turns_the_cloud_or_the_microphone_on() {
     for name in ["dictationEnabled", "aidenLiveEnabled"] {
         let mut ask = json!({ "action": "set_dictation_prefs" });
         ask.as_object_mut().unwrap().insert(name, true.into());
-        refused(&tool, ask, "Settings → Voice");
+        refused(&tool, ask, "Settings → Voice & Speech → Voice");
     }
     refused(&tool, tts(json!({ "model": "bad-model" })), "Unknown TTS model");
     refused(&tool, tts(json!({})), "at least one TTS preference");

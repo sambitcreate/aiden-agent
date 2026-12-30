@@ -20,7 +20,7 @@ use aiden_icons::lucide;
 use aiden_shared::tool_approval_preview::{FileOperation, PreviewLineType, ToolApprovalPreview};
 use aiden_shared::tool_approval_scope::ToolApprovalScope;
 use aiden_theme::generated::RADII;
-use aiden_ui::components::button::{Button, Size, Variant, control_shadows, look};
+use aiden_ui::components::button::{Button, Size, Variant, action_group, look};
 use aiden_ui::components::shell::SCROLLBAR_GUTTER;
 use aiden_ui::components::text::{BadgeColor, badge};
 use aiden_ui::pal::{Tone, css_mix, to_shadow};
@@ -77,7 +77,9 @@ pub fn remember_scope_hint(scope: ToolApprovalScope, pending: &PendingApproval) 
             };
             format!("Won't ask again before {reach} in this workspace. Remove it in Workspace settings.")
         }
-        ToolApprovalScope::Always => format!("Won't ask again for {target} here. Undo in Settings → Approvals."),
+        ToolApprovalScope::Always => {
+            format!("Won't ask again for {target} here. Undo in Settings → Approvals & Automation → Approvals.")
+        }
         _ => format!("Won't ask again for {target} until Aiden quits."),
     }
 }
@@ -799,7 +801,8 @@ fn command_well<H: ApprovalsHost + 'static>(
     let mut tools = row().items_center().gap(2.0);
     if explanation.is_some() {
         tools = tools.child(
-            // `iconOnly size="small" className="text-tertiary"` around a `size-3.5` glyph.
+            // `iconOnly size="small" className="text-tertiary"` around a `size-3.5` glyph;
+            // `styles.css:677` gives every button the button corners.
             Button::<H>::new("approval-flip", flip_label)
                 .variant(Variant::Transparent)
                 .size(Size::Small)
@@ -821,10 +824,19 @@ fn command_well<H: ApprovalsHost + 'static>(
             Button::<H>::new("approval-copy", "Copy command")
                 .variant(Variant::Transparent)
                 .size(Size::Small)
-                .icon(&lucide::COPY)
-                .icon_only()
+                // `inlineActionButtonClassName` (`copy-button.tsx:14`): `px-1.5 py-1 rounded-pill
+                // text-tertiary` around a `size-3.5` glyph;
+                // `styles.css:677` gives every button the button corners.
+                .content(icon(&lucide::COPY, 14.0).color(p.text3))
                 .on_press(move |h: &mut H, tx| h.copy_text(&command, tx))
-                .build(p, t),
+                .build(p, t)
+                .size(26.0, 22.0)
+                .min_h(22.0)
+                .px(0.0)
+                .py(0.0)
+                .button_shape()
+                .hover_fill(p.list_hover)
+                .press_fill(p.list_selection),
         );
     }
     let mut well = col().w_full().child(
@@ -994,15 +1006,12 @@ fn actions<H: ApprovalsHost + 'static>(
             "Allow once"
         };
         let joined = !scopes.is_empty();
-        let mut allow = Button::<H>::new("approval-allow", allow_label)
+        let button = Button::<H>::new("approval-allow", allow_label)
             .variant(Variant::Accent)
             .size(Size::Large)
             .disabled(disabled)
-            .on_press(|h: &mut H, _| decide(h, Decision::Allow, None))
-            .build(p, t)
-            .grow(1.0)
-            .min_w(0.0)
-            .label(allow_label);
+            .on_press(|h: &mut H, _| decide(h, Decision::Allow, None));
+        let mut allow = if joined { button.flat() } else { button }.build(p, t).grow(1.0).min_w(0.0).label(allow_label);
         if keys {
             allow = allow.shortcut_hint(approval_aria_key_shortcut(ApprovalShortcut::Allow, platform));
         }
@@ -1010,44 +1019,32 @@ fn actions<H: ApprovalsHost + 'static>(
             allow =
                 allow.child(shortcut_hint(ApprovalShortcut::Allow, platform, look(p, Variant::Accent, false).ink, t));
         }
-        let mut group = row().key("approval-allow-group").grow(1.0).min_w(0.0);
         if !joined {
-            out = out.child(group.child(allow));
+            out = out.child(row().key("approval-allow-group").grow(1.0).min_w(0.0).child(allow));
             return out;
-        }
-        // `squircle-action-group squircle-control shadow-control`: one squircle with the
-        // control elevation; the buttons inside are square-cornered and carry no shadow of their
-        // own (their negative-spread shadows stay under the group's clip), and the chevron is
-        // split off by `border-l border-fill-accent-foreground/25`.
-        group = group
-            .squircle(RADII.button)
-            .clip_rounded(aiden_ui::shape::squircle_radius(RADII.button))
-            .child(allow.flush());
-        for s in control_shadows(p) {
-            group = group.box_shadow(s);
         }
         let open = state.ui.menu_open && !disabled;
         let divider = p.fill_accent.foreground;
-        group = group.child(
-            Button::<H>::new("approval-more", "More ways to allow")
-                .variant(Variant::Accent)
-                .size(Size::Large)
-                .icon(&lucide::CHEVRON_DOWN)
-                .icon_only()
-                .disabled(disabled)
-                .expanded(open)
-                .on_press(|h: &mut H, _| {
-                    let ui = &mut h.approvals_mut().ui;
-                    ui.menu_open = !ui.menu_open;
-                    ui.menu_highlight = None;
-                })
-                .build(p, t)
-                .has_popup(rune::HasPopup::Menu)
-                .flush()
-                .w(40.0)
-                .border_sides([0.0, 0.0, 0.0, 1.0], divider.alpha(divider.a * 0.25)),
-        );
-        out = out.child(group);
+        // The chevron is split off by `border-l border-fill-accent-foreground/25`.
+        let more = Button::<H>::new("approval-more", "More ways to allow")
+            .variant(Variant::Accent)
+            .size(Size::Large)
+            .icon(&lucide::CHEVRON_DOWN)
+            .icon_size(16.0)
+            .icon_only()
+            .flat()
+            .disabled(disabled)
+            .expanded(open)
+            .on_press(|h: &mut H, _| {
+                let ui = &mut h.approvals_mut().ui;
+                ui.menu_open = !ui.menu_open;
+                ui.menu_highlight = None;
+            })
+            .build(p, t)
+            .has_popup(rune::HasPopup::Menu)
+            .w(40.0)
+            .border_sides([0.0, 0.0, 0.0, 1.0], divider.alpha(divider.a * 0.25));
+        out = out.child(action_group(p, "approval-allow-group", allow, more).grow(1.0).min_w(0.0));
     }
     out
 }

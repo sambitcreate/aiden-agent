@@ -191,6 +191,12 @@ Tailwind spacing is fixed px and does not scale with `s`.
 | Settings page description | `text-small` size, lh 1.5, margin-top 6 | | `styles.css:1262-1267` |
 | Code | `codeFontSize` (10–18, default 12), mono stack | | `styles.css:576-579` |
 
+The weights are those of `<Text>`. The classes `text-small-strong`, `text-strong` and
+`text-large-strong` alone set only size and line height, so a label with one of them and no `font-*`
+class is 400: `small_strong_plain`, `strong_plain`, `large_plain` in `aiden_ui::Type`. Text inside a
+raw `<button>`, `<input>` or `<textarea>` takes neither: `font: inherit` is unlayered
+(`styles.css:673`), so it is `s / s·1.5` at 400 (`Type::button`).
+
 Families: UI stacks and code stacks exactly as `appearance.ts:893-903`. Features `liga 1, calt 1,
 kern 1`; `tabular-nums` (`'tnum' 1`) on counters, timers, sizes. `fontSmoothing: true` ⇒ Chromium
 `-webkit-font-smoothing: antialiased` ⇒ Rune `FontSmoothing::Off`; `false` ⇒ subpixel ⇒

@@ -66,7 +66,7 @@ fn shows_the_host_and_full_url_and_remembers_by_default() {
     assert!(text.contains("https://docs.example.com/guide?x=1"), "{text}");
     let _remember = h.by_role("checkbox", "Remember my choice").expect("remember checkbox");
     assert!(h.state().remember);
-    assert!(text.contains("You can change this in Settings → Appearance."), "{text}");
+    assert!(text.contains("You can change this in Settings → Preferences → Appearance."), "{text}");
     let btn = h.by_role("button", "Open in Aiden browser").expect("Open in Aiden browser");
     h.click_node(&btn);
     assert_eq!(h.state().choices, vec![LinkOpenChoice { target: LinkOpenTarget::Browser, remember: true }]);

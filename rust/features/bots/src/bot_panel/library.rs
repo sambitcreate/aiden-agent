@@ -4,6 +4,7 @@
 use aiden_icons::{Icon, lucide};
 use aiden_shared::text_match::{MatchRange, match_segments};
 use aiden_theme::generated::RADII;
+use aiden_ui::ShapeExt as _;
 use aiden_ui::components::button::{Button, Size, Variant};
 use aiden_ui::components::field::{Focus, ListSearch};
 use aiden_ui::components::skeleton::pulsing;
@@ -430,7 +431,7 @@ fn filters<S: 'static>(current: BotLibraryFilter, access: fn(&mut S) -> &mut Bot
                 .focusable(true)
                 .px(12.0)
                 .py(4.0)
-                .radius(RADII.control)
+                .button_shape()
                 .fill(if selected { p.text } else { p.control })
                 .hover_fill(if selected { p.text.alpha(p.text.a * 0.9) } else { p.control_hover })
                 .hover_group_pointer()

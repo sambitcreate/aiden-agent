@@ -274,7 +274,7 @@ fn the_final_step_is_a_complete_grouped_bento_gallery_with_hover_descriptions() 
 
     for phrase in [
         "Use Command-K or / for app commands, and $ to attach a reusable skill.",
-        "Use your local skill folders and enabled installed Claude Code plugin skills. Skills can allow automatic use, explicit attachment with $, or both. Turn all skills off anytime in Settings → Skills.",
+        "Use your local skill folders and enabled installed Claude Code plugin skills. Skills can allow automatic use, explicit attachment with $, or both. Turn all skills off anytime in Settings → Skills & Connectors → Skills.",
         "Start a chat in any folder, clone a repository, use a scratch space, or just chat with no workspace while Aiden keeps a private folder for files and Git. Chats stay grouped with isolated worktrees in one workspace outline.",
         "Search the live web when needed—on by default with anonymous Exa, with a reviewed provider zoo in Settings.",
         "reopen it with sanitized local history",

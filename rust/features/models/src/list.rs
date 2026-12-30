@@ -668,7 +668,7 @@ pub fn model_list<H: ModelsHost + 'static>(
             .key(format!("{}-recent", props.key))
             .role("group")
             .label("Recent")
-            .child(text("Recent").font(t.small_strong).color(p.text3).px(8.0).pt(8.0).pb(4.0));
+            .child(text("Recent").font(t.small_strong_plain).color(p.text3).px(8.0).pt(8.0).pb(4.0));
         for r in &model.recent {
             group = group.child(model_row(r, &cx, props, p, t));
         }

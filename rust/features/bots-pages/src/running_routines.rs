@@ -2,6 +2,7 @@
 //! run now (`BotActiveRoutinesLine` in `renderer/main/bots/bot-status-line.tsx`) and what each did
 //! (the `routine_report` card of `renderer/main/bots/bot-chat-pane.tsx`).
 
+use aiden_ui::ShapeExt as _;
 use std::rc::Rc;
 
 use aiden_icons::lucide;
@@ -75,7 +76,7 @@ fn stop<S: 'static>(
         .font(TextStyle { weight: 500.0, ..t.small })
         .color(p.text)
         .px(2.0)
-        .radius(RADII.sm)
+        .button_shape()
         .focusable(!stopping);
     if stopping {
         return stop.opacity(DISABLED_OPACITY).disabled(true);

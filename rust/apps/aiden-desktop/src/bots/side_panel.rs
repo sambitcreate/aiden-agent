@@ -654,16 +654,9 @@ fn view(s: &App, layout: PanelLayout, p: &Pal, t: &Type) -> El {
         }),
         el().w(6.0).h_full(),
     );
-    let surface = row()
-        .key(PANEL_KEY)
-        .role("complementary")
-        .label("Bot panel")
-        .w(layout.width)
-        .min_h(0.0)
-        .child(divider)
-        .child(el().w(1.0).h_full().fill(p.separator))
-        .child(panel_body);
+    let surface = row().key(PANEL_KEY).role("complementary").label("Bot panel").w(layout.width).min_h(0.0);
+    let body = row().child(divider).child(el().w(1.0).h_full().fill(p.separator)).child(panel_body);
     // Too narrow to sit beside the chat, the panel floats over it (`WorkbenchPanel`).
-    let surface = aiden_shell::workbench::workbench_surface::<App>(surface, layout.inline, true, 0.0, p);
+    let surface = aiden_shell::workbench::workbench_surface::<App>(surface, body, layout.inline, true, 0.0, p);
     if layout.inline { surface.pin(None, Some(0.0), Some(0.0), Some(0.0)).paint_order(30) } else { surface }
 }

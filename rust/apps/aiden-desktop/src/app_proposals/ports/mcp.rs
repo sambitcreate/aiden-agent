@@ -82,7 +82,7 @@ impl McpManagePort for McpPort {
         if server.transport == McpTransport::Stdio && !run_hooks_async(self.host.mcp.approvals().is_approved(&server)) {
             return Ok(json!({
                 "ok": false,
-                "error": "This local stdio server has not been launch-approved yet. Ask the person to approve its command in Settings > Connectors; no card can do that.",
+                "error": "This local stdio server has not been launch-approved yet. Ask the person to approve its command in Settings → Skills & Connectors → Connectors; no card can do that.",
             }));
         }
         let status = self.host.mcp.status(&server.id);

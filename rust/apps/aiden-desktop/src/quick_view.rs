@@ -2,6 +2,7 @@
 //! `renderer/lib/quick-view-layout.ts`, `renderer/lib/reorder-draft.ts`, and
 //! `renderer/components/environment-panel.tsx`).
 
+use aiden_ui::ShapeExt as _;
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
@@ -621,7 +622,7 @@ pub fn cards(s: &App, cx: &Cx<App>) -> El {
             .items_center()
             .gap(4.0)
             .px(10.0)
-            .radius(RADII.control)
+            .button_shape()
             .fill(CLEAR)
             .hover_fill(p.list_hover)
             .focus_fill(p.list_hover)
@@ -761,7 +762,7 @@ pub fn cards(s: &App, cx: &Cx<App>) -> El {
             .h(28.0)
             .items_center()
             .justify_center()
-            .radius(RADII.control)
+            .button_shape()
             .fill(if held { p.list_selection } else { CLEAR })
             .hover_fill(p.list_hover)
             .focus_fill(p.list_hover)
@@ -1078,6 +1079,7 @@ fn overview_grid() -> El {
 /// opacity with no pointer events while disabled.
 fn overview_row(key: &'static str, label: String, disabled: bool, p: &aiden_ui::Pal) -> El {
     let mut r = overview_grid()
+        .button_shape()
         .key(key)
         .role("button")
         .label(label)
@@ -1152,7 +1154,7 @@ fn card_body(s: &App, id: QuickViewSectionId, ws_name: &str) -> Option<El> {
                     .items_center()
                     .gap(10.0)
                     .px(10.0)
-                    .radius(RADII.control)
+                    .button_shape()
                     .key(QV_ROW_FILES_KEY)
                     .role("button")
                     .label(format!("Browse files in {ws_name}"))

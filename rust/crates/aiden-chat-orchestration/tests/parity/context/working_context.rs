@@ -1,3 +1,5 @@
+//! port-of: main/services/generation-context.test.ts
+//!
 //! What a turn does with the smaller context a chat uses of a model (v0.75.0,
 //! main/services/generation-context.test.ts and pi-compaction-core.test.ts).
 

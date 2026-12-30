@@ -1,0 +1,21 @@
+{
+  "tree": {
+    "rust_only": [
+      [
+        "group",
+        "ts"
+      ],
+      [
+        "group",
+        "rust"
+      ]
+    ],
+    "reason": "A code block is a group named after its language here, so a screen reader says whose Copy code button it is on; main leaves the block without a role."
+  },
+  "pictures": {
+    "aiden-dark-14": {
+      "react": "320c4363ea1a3121",
+      "reason": "Same layout, colours and words. Chromium rounds a text line's baseline up and Rune rounds it down, so labels sit up to one pixel higher and 12 px text half a pixel lower. The code block's language line is half a pixel lower here. A reply's line is 22.75 px high; Rune rounds each to whole device pixels, so rows further down sit up to half a pixel away."
+    }
+  }
+}

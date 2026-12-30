@@ -757,7 +757,7 @@ fn an_unpersisted_image_response_blocks_sends_copies_and_the_composer_until_dele
             .composer_snap
             .readiness_message
             .as_deref()
-            .is_some_and(|m| m.contains("Settings → About → Diagnostics and choose Reveal")),
+            .is_some_and(|m| m.contains("Settings → Storage & About → About → Diagnostics and choose Reveal")),
         "expected Diagnostics Reveal message, got {:?}",
         app.state().composer_snap.readiness_message
     );
@@ -777,14 +777,14 @@ fn an_unpersisted_image_response_blocks_sends_copies_and_the_composer_until_dele
             .lock()
             .unwrap()
             .as_deref()
-            .is_some_and(|e| e.contains("Settings → About → Diagnostics and choose Reveal"))
+            .is_some_and(|e| e.contains("Settings → Storage & About → About → Diagnostics and choose Reveal"))
     );
     assert!(
         copy_unavail
             .lock()
             .unwrap()
             .as_deref()
-            .is_some_and(|e| e.contains("Settings → About → Diagnostics and choose Reveal"))
+            .is_some_and(|e| e.contains("Settings → Storage & About → About → Diagnostics and choose Reveal"))
     );
 
     // Deleting the chat discards the staged image artifact and returns to a ready draft.

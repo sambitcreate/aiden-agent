@@ -3,7 +3,7 @@
 
 use aiden_markdown::MarkdownTheme;
 use aiden_transcript_core::reasoning::{ReasoningDisclosurePhase, latest_reasoning_line};
-use aiden_ui::Motion;
+use aiden_ui::{Motion, ShapeExt as _};
 use rune::{El, LiveRegion, col, icon, row, text};
 
 use crate::host::TranscriptHost;
@@ -113,7 +113,7 @@ pub fn view_with_find_and_sticky<H: TranscriptHost + 'static>(
         props.label,
         m.shimmer,
         props.paused,
-        t.small_strong,
+        t.small_strong_plain,
         p,
         find,
     );
@@ -143,7 +143,7 @@ pub fn view_with_find_and_sticky<H: TranscriptHost + 'static>(
         .items_center()
         .gap(10.0)
         .px(12.0)
-        .radius(aiden_theme::generated::RADII.card)
+        .button_shape()
         .sticky_top(sticky_inset)
         .fill(well_base)
         .hover_fill(aiden_ui::pal::opaque_over(p.list_hover, well_base))

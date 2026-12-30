@@ -14,6 +14,7 @@ use aiden_shared::command_output::{
     apply_command_output_frame, apply_command_output_snapshot, empty_command_output_label,
     initial_command_output_view_state,
 };
+use aiden_ui::ShapeExt as _;
 use rune::{El, ScrollSpec, col, icon, row, text};
 
 use crate::activity_feed::CommandRef;
@@ -121,7 +122,7 @@ pub(crate) fn toggle<H: TranscriptHost + 'static>(
         .label(if open { HIDE_COMMAND_OUTPUT } else { SHOW_COMMAND_OUTPUT })
         .mt(2.0)
         .padding(2.0)
-        .radius(aiden_theme::generated::RADII.control)
+        .button_shape()
         .hover_fill(p.list_hover)
         .hover_group_pointer()
         .items_center()

@@ -2,19 +2,19 @@
   "pictures": {
     "aiden-dark-14-1280x800": {
       "react": "4bd1c782ea5a8716",
-      "reason": "Same layout, colours and text; only the smoothing of status pills, icons and row corners differs by a pixel. The running mark shows its resting shape; the capture resets endless animations, which flattens it to a line."
+      "reason": "Same layout, colours and words. Chromium rounds a text line's baseline up and Rune rounds it down, so labels sit up to one pixel higher and 12 px text half a pixel lower. The smoothing of status pills, their icons and row corners differs by a pixel. The running mark shows its resting shape; the capture resets endless animations, which flattens it to a line. The sidebar's tint is one to three shades (of 255) off: main paints its 78% sidebar colour twice, the app once over the system's sidebar material, which a picture taken off screen cannot show."
     },
     "aiden-dark-14-600x800": {
       "react": "efecc474b4775683",
-      "reason": "Same layout, colours and text; only the smoothing of status pills, icons and row corners differs by a pixel. The running mark shows its resting shape; the capture resets endless animations, which flattens it to a line."
+      "reason": "Same layout, colours and words. Chromium rounds a text line's baseline up and Rune rounds it down, so labels sit up to one pixel higher and 12 px text half a pixel lower. The smoothing of status pills, their icons and row corners differs by a pixel. The running mark shows its resting shape; the capture resets endless animations, which flattens it to a line. The sidebar's tint is one to three shades (of 255) off: main paints its 78% sidebar colour twice, the app once over the system's sidebar material, which a picture taken off screen cannot show."
     },
     "aiden-light-14-1280x800": {
       "react": "98dd5ac6509da2e5",
-      "reason": "Same layout, colours and text; only the smoothing of status pills, icons and row corners differs by a pixel. The running mark shows its resting shape; the capture resets endless animations, which flattens it to a line."
+      "reason": "Same layout, colours and words. Chromium rounds a text line's baseline up and Rune rounds it down, so labels sit up to one pixel higher and 12 px text half a pixel lower. The smoothing of status pills, their icons and row corners differs by a pixel. The running mark shows its resting shape; the capture resets endless animations, which flattens it to a line. The sidebar's tint is one to three shades (of 255) off: main paints its 78% sidebar colour twice, the app once over the system's sidebar material, which a picture taken off screen cannot show."
     },
     "aiden-light-14-600x800": {
       "react": "077c8dd6787d09dc",
-      "reason": "Same layout, colours and text; only the smoothing of status pills, icons and row corners differs by a pixel. The running mark shows its resting shape; the capture resets endless animations, which flattens it to a line."
+      "reason": "Same layout, colours and words. Chromium rounds a text line's baseline up and Rune rounds it down, so labels sit up to one pixel higher and 12 px text half a pixel lower. The smoothing of status pills, their icons and row corners differs by a pixel. The running mark shows its resting shape; the capture resets endless animations, which flattens it to a line. The sidebar's tint is one to three shades (of 255) off: main paints its 78% sidebar colour twice, the app once over the system's sidebar material, which a picture taken off screen cannot show."
     }
   }
 }

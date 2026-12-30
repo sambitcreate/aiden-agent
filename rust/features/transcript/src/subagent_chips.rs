@@ -13,6 +13,7 @@ use aiden_transcript_core::subagent_view::{
     subagent_activity_mark, subagent_group_count_label, subagent_group_shared_role, subagent_role_label,
     subagent_run_progress_label, subagent_snapshot_elapsed_ms, subagent_status_counts,
 };
+use aiden_ui::ShapeExt as _;
 use aiden_ui::activity_mark::{self, ActivityMark as UiMark, MarkProps};
 use aiden_ui::components::button::{Button, Size, Variant};
 use aiden_ui::components::text::{BadgeColor, badge};
@@ -109,13 +110,12 @@ pub fn subagent_mark_stack(
         stack = stack.child(disc);
     }
     if extra > 0 {
-        let mut badge_el = el()
-            .size(20.0, 20.0)
-            .radius(999.0)
-            .fill(p.control)
-            .items_center()
-            .justify_center()
-            .child(text(format!("+{extra}")).font(t.mini).color(p.text2).nowrap());
+        let mut badge_el = el().size(20.0, 20.0).radius(999.0).fill(p.control).items_center().justify_center().child(
+            text(format!("+{extra}"))
+                .font(rune::TextStyle { weight: aiden_ui::typo::weight::MEDIUM, ..t.mini })
+                .color(p.text2)
+                .nowrap(),
+        );
         if !shown.is_empty() {
             badge_el = badge_el.ml(-6.0);
         }
@@ -235,7 +235,7 @@ pub fn view<H: TranscriptHost + 'static>(host: &H, props: SubagentChipsProps<'_>
         .py(4.0)
         .pr(10.0)
         .pl(4.0)
-        .radius(RADII.control)
+        .button_shape()
         .hover_fill(p.list_hover)
         .focus_fill(p.list_selection)
         .on_press(move |h: &mut H| {
@@ -273,7 +273,7 @@ pub fn view<H: TranscriptHost + 'static>(host: &H, props: SubagentChipsProps<'_>
             col()
                 .grow(1.0)
                 .min_w(0.0)
-                .child(text(group_headline).font(t.small_strong).color(p.text).nowrap())
+                .child(text(group_headline).font(t.small_strong_plain).color(p.text).nowrap())
                 .child(summary_row),
         );
 
@@ -367,7 +367,7 @@ fn run_row<H: TranscriptHost + 'static>(
         .gap(10.0)
         .px(8.0)
         .py(4.0)
-        .radius(RADII.control)
+        .button_shape()
         .hover_fill(p.list_hover)
         .focus_fill(p.list_selection)
         .on_press(move |h: &mut H, tx: &mut Tx| {

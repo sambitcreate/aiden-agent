@@ -16,7 +16,7 @@ use rune::{El, Tx, col, row};
 
 use crate::Look;
 use crate::host::{OpenSelect, SettingsHost};
-use crate::widgets::field;
+use crate::widgets::{field, field_with_hint, info_hint};
 
 /// Element keys for the Quick Chat settings card.
 pub const GROUP_KEY: &str = "quick-chat-settings";
@@ -31,7 +31,8 @@ pub mod copy {
     pub const DEFAULT_MODE_FALLBACK_DESC: &str =
         "Where new floating Quick Chats start. Temporary chats stay out of your sidebar until you save or attach them.";
     pub const KEEP_OPEN_LABEL: &str = "Keep mini-modal open when clicking outside";
-    pub const KEEP_OPEN_DESC: &str = "Once you send a message in Quick Chat, keep the floating conversation pinned on screen while you switch to other apps. Press Escape or the close button to hide it.";
+    pub const KEEP_OPEN_DESC: &str = "Keep Quick Chat pinned on screen after sending a message while switching apps.";
+    pub const KEEP_OPEN_HINT: &str = "Press Escape or the close button to hide the pinned conversation.";
     pub const MODE_SAVE_ERROR: &str = "Couldn’t change the default Quick Chat mode.";
     pub const KEEP_OPEN_SAVE_ERROR: &str = "Couldn’t change whether Quick Chat stays open when clicking outside.";
 
@@ -190,10 +191,11 @@ pub fn section<H: SettingsHost + 'static>(host: &H, look: &Look) -> El {
         p,
     );
     let blur_switch = if loading { blur_switch.disabled(true) } else { blur_switch };
-    let blur_row = field(
+    let blur_row = field_with_hint(
         &format!("{KEEP_OPEN_KEY}-row"),
         copy::KEEP_OPEN_LABEL,
         Some(copy::KEEP_OPEN_DESC),
+        Some(info_hint(host, &format!("{KEEP_OPEN_KEY}-hint"), "Quick Chat pinning", copy::KEEP_OPEN_HINT, look)),
         blur_switch,
         FieldLayout::Trailing,
         look,

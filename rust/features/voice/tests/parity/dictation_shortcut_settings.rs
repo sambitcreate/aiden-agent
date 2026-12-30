@@ -347,7 +347,7 @@ fn capture_options_folds_silence_and_sounds_behind_a_live_summary_while_cleanup_
     assert!(!crate::fold_open(&h, "dictation-capture-options-fold"));
     let cleanup = h.by_role("switch", "Clean up transcript").expect("Clean up transcript");
     assert!(!cleanup.info.path.contains("dictation-capture-options-fold"));
-    assert!(has_text(&h, "That sends the transcript to the model"));
+    assert!(has_text(&h, "Sends the transcript to your chat model first"));
 
     assert!(h.click("dictation-capture-options-fold"));
     h.settle();

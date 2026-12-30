@@ -718,6 +718,10 @@ fn the_scheduled_view_creates_pauses_resumes_and_deletes_a_task_through_its_cont
     // React opens /scheduled from the sidebar's Scheduled entry.
     app.click_button("Scheduled");
     app.wait_until("the Scheduled view", |a| a.has_text("Scheduled tasks") && a.button("Create with Aiden").is_some());
+    // Its own title and buttons are the window's header, not a second one under a chat's
+    // (`scheduled-tasks-view.tsx:767`).
+    assert!(app.h.by_key(aiden_shell::top_bar::TITLE_KEY).is_none(), "no chat title above the page's own");
+    assert_eq!(app.h.by_key("scheduled-toolbar").expect("the page's header").info.rect[1], 0.0);
 
     // "More ways to create a scheduled task" → "Set up with controls" opens the editor.
     app.click_button("More ways to create a scheduled task");

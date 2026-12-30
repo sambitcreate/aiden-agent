@@ -1,0 +1,12 @@
+{
+  "pictures": {
+    "aiden-dark-14": {
+      "react": "14aea2745882cc1d",
+      "reason": "Same layout, colours and words. Chromium rounds a text line's baseline up and Rune rounds it down, so labels sit up to one pixel higher and 12 px text half a pixel lower. The smoothing of the palette's icons, the selected row's corners and the palette's edge differs by a pixel. The text cursor is drawn; the capture hides it. Where a description is cut, the letters before the three dots sit up to a pixel apart, because Chromium shapes the cut text again."
+    },
+    "aiden-light-14": {
+      "react": "b8ef106a6271d884",
+      "reason": "Same layout, colours and words. Chromium rounds a text line's baseline up and Rune rounds it down, so labels sit up to one pixel higher and 12 px text half a pixel lower. The smoothing of the palette's icons, the selected row's corners and the palette's edge differs by a pixel. The text cursor is drawn; the capture hides it. Where a description is cut, the letters before the three dots sit up to a pixel apart, because Chromium shapes the cut text again."
+    }
+  }
+}

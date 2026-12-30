@@ -764,8 +764,8 @@ fn a_stale_aiden_route_is_taken_over_only_after_an_explicit_bounded_review() {
     h.click(view::TAILSCALE_ACTION_KEY);
     assert!(h.by_key(view::TAKEOVER_DIALOG_KEY).is_some());
     assert!(has_text(&h, "Take over Aiden’s mobile route?"));
-    assert!(has_text(&h, "replace only /api/aiden/v1"));
-    assert!(has_text(&h, "preserve every other Serve handler"));
+    assert!(has_text(&h, "Replaces only /api/aiden/v1"));
+    assert!(has_text(&h, "other Serve handlers, Funnel, and LAN stay intact"));
     assert!(h.state().takeover_calls.is_empty());
 
     h.click(&format!("{}-confirm", view::TAKEOVER_DIALOG_KEY));
@@ -941,7 +941,7 @@ fn approved_folders_are_added_and_removed_through_main_without_touching_workspac
     h.click("remote-remove-root-root-1");
     assert!(h.by_key(view::REMOVE_ROOT_DIALOG_KEY).is_some());
     assert!(has_text(&h, "Remove this approved folder?"));
-    assert!(has_text(&h, "Existing Aiden workspaces are unchanged"));
+    assert!(has_text(&h, "Existing workspaces stay"));
     h.click(&format!("{}-confirm", view::REMOVE_ROOT_DIALOG_KEY));
     assert_eq!(h.state().remove_root_calls, vec!["root-1"]);
     assert!(!has_text(&h, "/Users/sam/Projects"));

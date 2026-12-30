@@ -6,9 +6,9 @@ use aiden_markdown::MarkdownTheme;
 use aiden_protocol::ChatMessage;
 use aiden_shared::turn_checkpoints::RecordedTurnCheckpoint;
 use aiden_theme::generated::{MOTION, RADII};
-use aiden_ui::FocusExt as _;
 use aiden_ui::components::button::{Button, Size};
 use aiden_ui::pal::{CLEAR, Tone};
+use aiden_ui::{FocusExt as _, ShapeExt as _};
 use rune::{El, LiveRegion, Tx, col, el, icon, row, text};
 
 use crate::chat_find_bar::{FindPaint, painted};
@@ -78,6 +78,7 @@ struct Action<'a> {
     ink: rune::Color,
     fill: rune::Color,
     disabled: bool,
+    medium: bool,
 }
 
 impl Action<'_> {
@@ -97,13 +98,17 @@ impl Action<'_> {
             .gap(4.0)
             .px(6.0)
             .py(2.0)
-            .radius(RADII.menu)
+            .button_shape()
             .fill(self.fill)
             .color(self.ink);
         if let Some(glyph) = self.glyph {
             b = b.child(icon(glyph, 12.0).color(self.ink).a11y_hidden());
         }
-        b = b.child(text(self.label.to_owned()).font(theme.ty.mini).color(self.ink).nowrap().a11y_hidden());
+        let mut font = theme.ty.mini;
+        if self.medium {
+            font.weight = aiden_ui::typo::weight::MEDIUM;
+        }
+        b = b.child(text(self.label.to_owned()).font(font).color(self.ink).nowrap().a11y_hidden());
         if let Some(more) = more {
             b = b.child(more);
         }
@@ -163,6 +168,7 @@ pub(crate) fn turn_footer<H: TranscriptHost + 'static>(
                 ink: p.text2,
                 fill: CLEAR,
                 disabled: false,
+                medium: false,
             }
             .build::<H>(None, theme, move |h, tx| {
                 h.transcript_ui_mut().set_rollback_step(&turn, RollbackStep::Confirming);
@@ -231,6 +237,7 @@ fn changes_button<H: TranscriptHost + 'static>(
         ink: p.text2,
         fill: CLEAR,
         disabled: false,
+        medium: false,
     }
     .build::<H>(lines, theme, move |h, tx| h.open_turn_diff(&turn, tx))
     .label(spoken)
@@ -277,6 +284,7 @@ fn confirm<H: TranscriptHost + 'static>(key: &str, turn_id: &str, running: bool,
                 ink: red.ink,
                 fill: red.surface,
                 disabled: running,
+                medium: true,
             }
             .build::<H>(None, theme, move |h, tx| h.rollback_turn(&confirmed, tx)),
         )
@@ -289,6 +297,7 @@ fn confirm<H: TranscriptHost + 'static>(key: &str, turn_id: &str, running: bool,
                 ink: p.text2,
                 fill: CLEAR,
                 disabled: running,
+                medium: false,
             }
             .build::<H>(None, theme, move |h, tx| {
                 h.transcript_ui_mut().set_rollback_step(&cancelled, RollbackStep::Idle);

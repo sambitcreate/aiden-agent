@@ -27,11 +27,11 @@ use aiden_tools::seam::ReplayPolicy;
 use async_trait::async_trait;
 
 /// `IMAGE_GENERATION_SETUP_HINT`.
-pub const IMAGE_GENERATION_SETUP_HINT: &str = "Add an image key in Settings → Image Generation.";
+pub const IMAGE_GENERATION_SETUP_HINT: &str = "Add an image key in Settings → Web & Media → Image Generation.";
 
 /// `IMAGE_GENERATION_UNAVAILABLE_PROMPT`: the system prompt of a folderless chat whose image
 /// generation is not set up (it gets no image tools).
-pub const IMAGE_GENERATION_UNAVAILABLE_PROMPT: &str = "Image generation isn't set up. If the user asks for an image, tell them to add an image key in Settings → Image Generation.";
+pub const IMAGE_GENERATION_UNAVAILABLE_PROMPT: &str = "Image generation isn't set up. If the user asks for an image, tell them to add an image key in Settings → Web & Media → Image Generation.";
 
 const MAX_LISTED: usize = 100;
 const MAX_REFERENCE_PIXELS: u64 = 40_000_000;
@@ -84,7 +84,7 @@ pub fn model_operations_system_prompt(default_model: Option<&DefaultImageModel>,
         ),
     };
     format!(
-        "{tools} {model} Image-generation keys and models are managed in Settings → Image Generation, separately from chat providers."
+        "{tools} {model} Image-generation keys and models are managed in Settings → Web & Media → Image Generation, separately from chat providers."
     )
 }
 
@@ -948,9 +948,9 @@ fn text_schema(max_length: u32) -> Value {
 
 fn list_tool_text(classifiers: bool) -> (String, Value) {
     let what = if classifiers {
-        "List available image-generation models (enabled in Settings → Image Generation, with a key) and configured classifier models."
+        "List available image-generation models (enabled in Settings → Web & Media → Image Generation, with a key) and configured classifier models."
     } else {
-        "List available image-generation models (enabled in Settings → Image Generation, with a key)."
+        "List available image-generation models (enabled in Settings → Web & Media → Image Generation, with a key)."
     };
     let kind = if classifiers {
         json!({ "anyOf": [{ "type": "string", "const": "image" }, { "type": "string", "const": "classifier" }] })
@@ -964,7 +964,7 @@ fn list_tool_text(classifiers: bool) -> (String, Value) {
 }
 
 fn generate_tool_text(saves: bool, places: bool) -> (String, Value) {
-    let mut description = "Send a prompt to an image-generation model and display its generated images. Uses the image key saved in Settings → Image Generation and may incur charges. Use list_operation_models to choose an image model. To edit or use reference images, list_image_references returns IDs of images attached to this chat; pass up to four as referenceImageIds. No URLs are accepted. When the user asks for a shape or orientation (square, wide, landscape, portrait, a phone wallpaper, a banner), pass aspectRatio as width:height; models that can't produce that shape use their default.".to_owned();
+    let mut description = "Send a prompt to an image-generation model and display its generated images. Uses the image key saved in Settings → Web & Media → Image Generation and may incur charges. Use list_operation_models to choose an image model. To edit or use reference images, list_image_references returns IDs of images attached to this chat; pass up to four as referenceImageIds. No URLs are accepted. When the user asks for a shape or orientation (square, wide, landscape, portrait, a phone wallpaper, a banner), pass aspectRatio as width:height; models that can't produce that shape use their default.".to_owned();
     let ratios: Vec<Value> =
         IMAGE_ASPECT_RATIOS.iter().map(|ratio| json!({ "type": "string", "const": *ratio })).collect();
     let mut properties = Object::new();

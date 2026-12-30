@@ -1,6 +1,7 @@
 //! The "Bot routines" list under the scheduled tasks (`renderer/components/scheduled-tasks-view.tsx`).
 
 use aiden_theme::generated::RADII;
+use aiden_ui::ShapeExt as _;
 use aiden_ui::components::button::{Button, Size, Variant};
 use aiden_ui::components::controls::switch;
 use aiden_ui::components::text::{BadgeColor, badge};
@@ -77,7 +78,7 @@ pub fn bot_routines_section<H: ScheduledViewHost>(
                         .min_w(0.0)
                         .items_center()
                         .gap(8.0)
-                        .radius(RADII.control)
+                        .button_shape()
                         .focus_fill(p.list_selection)
                         .child(text(item.name.clone()).font(t.strong).color(p.text).truncate().min_w(0.0))
                         .child(badge(item.bot_name.clone(), BadgeColor::Gray, false, p, t))

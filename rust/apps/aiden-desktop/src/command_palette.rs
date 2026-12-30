@@ -799,7 +799,10 @@ fn items_for_inner(
                             format!("{} models", provider.label),
                             PaletteAction::OpenProvidersSettings,
                         );
-                        item.secondary = Some("Configure in Settings → Providers".to_owned());
+                        item.secondary = Some(format!(
+                            "Configure in {}",
+                            section::settings_path_label(SettingsSection::Providers, &[])
+                        ));
                         item.icon_tag = Some(provider_icon_tag(&provider.id, has_artwork));
                         let mut keywords: Vec<&str> = provider.models.iter().map(String::as_str).collect();
                         keywords.push("unavailable setup provider");
