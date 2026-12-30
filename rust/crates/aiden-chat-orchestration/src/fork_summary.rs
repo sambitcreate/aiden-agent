@@ -288,7 +288,7 @@ fn visible_entries(visible: &[Value], model: &Model) -> Vec<SessionEntry> {
     let mut entries = Vec::with_capacity(messages.len());
     let mut parent: Option<String> = None;
     for message in &messages {
-        let value = chat_message_to_pi_message(message, &model, false, None, &StandardGrabbedElements);
+        let value = chat_message_to_pi_message(message, &model, false, false, None, &StandardGrabbedElements);
         let Ok(pi) = aiden_json::from_value::<AgentMessage>(value) else { continue };
         let id = format!("fork-summary-visible-{}", message.id);
         entries.push(SessionEntry {
@@ -667,7 +667,7 @@ impl SummaryRuntimePort for RuntimeTransport {
 #[async_trait]
 impl ForkSummaryDeps for StoreForkSummaryDeps {
     fn get_chat(&self, chat_id: &str) -> Option<Object> {
-        self.chats.get(chat_id).ok().flatten()
+        self.chats.get_with_all_files(chat_id).ok().flatten()
     }
 
     fn update_fork_summary(

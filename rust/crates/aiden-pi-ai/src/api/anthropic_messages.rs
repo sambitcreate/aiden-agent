@@ -137,9 +137,10 @@ fn cache_control(model: &Model, retention: CacheRetention) -> Option<Value> {
     Some(Value::Object(cc))
 }
 
-fn image_block(image: &ImageContent) -> Value {
+/// An image or a PDF of a message, or an image of a tool result.
+fn file_block(kind: &str, image: &ImageContent) -> Value {
     obj([
-        ("type", Value::from("image")),
+        ("type", Value::from(kind)),
         (
             "source",
             obj([
@@ -149,6 +150,11 @@ fn image_block(image: &ImageContent) -> Value {
             ]),
         ),
     ])
+}
+
+/// `transformNativePdfPayload`: a PDF of a message is a `document`.
+fn message_file_block(image: &ImageContent) -> Value {
+    file_block(if image.is_pdf() { "document" } else { "image" }, image)
 }
 
 fn text_block(text: &str) -> Value {
@@ -171,7 +177,7 @@ fn convert_content_blocks(content: &[Content]) -> Value {
         .iter()
         .filter_map(|b| match b {
             Content::Text(t) => Some(text_block(&t.text)),
-            Content::Image(i) => Some(image_block(i)),
+            Content::Image(i) => Some(file_block("image", i)),
             _ => None,
         })
         .collect();
@@ -300,7 +306,7 @@ fn convert_messages(
                         .filter_map(|b| match b {
                             Content::Text(t) if t.text.trim().is_empty() => None,
                             Content::Text(t) => Some(text_block(&t.text)),
-                            Content::Image(img) => Some(image_block(img)),
+                            Content::Image(img) => Some(message_file_block(img)),
                             _ => None,
                         })
                         .collect();
@@ -387,7 +393,7 @@ fn convert_messages(
                             results.push(convert_tool_result(tool, &content));
                             error_images.push(text_block(&caption));
                             error_images.extend(images.iter().filter_map(|b| match b {
-                                Content::Image(img) => Some(image_block(img)),
+                                Content::Image(img) => Some(message_file_block(img)),
                                 _ => None,
                             }));
                         }
@@ -412,7 +418,10 @@ fn convert_messages(
                 Some(Value::Array(blocks)) => {
                     if let Some(Value::Object(block)) = blocks.last_mut() {
                         let kind = block.get("type").and_then(Value::as_str).unwrap_or("");
-                        if matches!(kind, "text" | "image" | "tool_result" | "tool_addition" | "tool_removal") {
+                        if matches!(
+                            kind,
+                            "text" | "image" | "document" | "tool_result" | "tool_addition" | "tool_removal"
+                        ) {
                             block.insert("cache_control", cc.clone());
                         }
                     }

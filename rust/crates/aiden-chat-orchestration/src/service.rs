@@ -1836,6 +1836,7 @@ impl GenerationService {
             provider_id: Some(model.provider.clone()),
             model_id: Some(model.id.clone()),
             supports_images: Some(model.accepts_images()),
+            supports_pdf: model.accepts_pdfs(),
             retains_system_updates: model_retains_system_updates(&model),
             prompt_sections,
             compaction_reserve_tokens: compaction_input_reserve_tokens,
@@ -2080,7 +2081,6 @@ impl GenerationService {
             harness.set_declared_tools(first_tools);
         }
         *lock(&codemode_harness_slot) = Some(harness.downgrade());
-        let accepts_images = model.accepts_images();
         let show_local =
             lock(&self.0.show_local_model_reasoning).clone().map_or(deps.show_local_model_reasoning, |probe| probe());
         let expose = should_expose_reasoning(deployment, show_local);
@@ -2183,13 +2183,14 @@ impl GenerationService {
         let input = if params.attachments.is_empty() && grabbed_elements.is_empty() {
             AgentMessage::user_text(String::from(params.content), now)
         } else {
-            // `userMessage(...)`: image attachments ride as image parts when the model reads
-            // images; text files, unavailable images and grabbed browser elements fold into the
-            // text part.
+            // `userMessage(...)` as the journal keeps it: pictures and PDFs stay files, and each
+            // request has them as its model reads them. Text files, unavailable files and grabbed
+            // browser elements fold into the text part.
             let message = aiden_generation_core::messages::draft_user_pi_message(
                 &params.content,
                 Some(&params.attachments),
-                accepts_images,
+                true,
+                true,
                 (!grabbed_elements.is_empty()).then_some(grabbed_elements.as_slice()),
                 now,
                 &aiden_generation_core::messages::StandardGrabbedElements,

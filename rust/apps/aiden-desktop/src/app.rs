@@ -3417,9 +3417,10 @@ impl App {
         self.sync();
     }
 
-    /// The stored messages of `chat_id` as raw JSON (empty when the chat is not stored yet).
+    /// The stored messages of `chat_id` as raw JSON with their pictures and PDFs (empty when the chat is
+    /// not stored yet).
     pub(crate) fn read_chat_messages(&self, chat_id: &str) -> Result<Vec<Value>, String> {
-        let chat = match self.services.chats.get(chat_id) {
+        let chat = match self.services.chats.get_with_all_files(chat_id) {
             Ok(chat) => chat,
             // A profile with no `chats/` yet holds no chat: that is a draft, not a failure.
             Err(aiden_chats::store::ChatStoreError::Io(e)) if e.kind() == std::io::ErrorKind::NotFound => None,

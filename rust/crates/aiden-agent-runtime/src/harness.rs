@@ -52,6 +52,7 @@ use crate::harness_contributions::{
     snapshot_extension,
 };
 use crate::media::limits::classify_media_rejection;
+use crate::media::projection::{message_contents, read_pdfs_ahead};
 use crate::media::{media_turns, newest_images_never_went_through};
 use crate::ports::{
     CompactionFailure, CompactionPort, ProviderHookStream, ProviderPayloadCallback, ProviderPayloadContext,
@@ -2900,6 +2901,13 @@ impl RuntimeHarness {
         durability.compaction.begin_prompt();
         if self.cancelled() {
             return self.finish(OutcomeKind::AppCancelled, None, false, attempts).await;
+        }
+        // Every request projects the PDFs of the whole transcript, so their texts are read once here.
+        if lock(&self.0.context_projection_options).as_ref().is_some_and(|options| !options.supports_pdf) {
+            let live = self.live_messages();
+            if managed(signal, read_pdfs_ahead(message_contents(&live))).await.is_none() {
+                return self.finish(OutcomeKind::AppCancelled, None, false, attempts).await;
+            }
         }
         let proj_opts_opt = lock(&self.0.context_projection_options).clone();
         if let Some(proj_opts) = proj_opts_opt {

@@ -18,6 +18,8 @@ mod work;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD;
 use sha2::{Digest as _, Sha256};
 
 pub use encryption::{PdfEncryption, pdf_encryption};
@@ -139,6 +141,34 @@ pub fn pdf_text(bytes: &[u8]) -> Arc<PdfText> {
     let extra = cache.len().saturating_sub(MAX_CACHED_TEXTS);
     cache.drain(..extra);
     text
+}
+
+/// [`pdf_text`] of a file as a message carries it.
+fn text_of_base64(base64: &str) -> Arc<PdfText> {
+    match STANDARD.decode(base64) {
+        Ok(bytes) => pdf_text(&bytes),
+        Err(_) => Arc::new(PdfText::Failed("Not a valid PDF file.".to_owned())),
+    }
+}
+
+/// `warmPdfTextCacheFromBase64`: reads the texts of these files now, so that a request built from
+/// them doesn't have to. It blocks as [`pdf_text`] does.
+pub fn read_pdf_texts_ahead<'a>(files: impl IntoIterator<Item = &'a str>) {
+    for file in files {
+        text_of_base64(file);
+    }
+}
+
+/// How many characters of text to count for a PDF of `size` bytes that nobody read yet.
+#[must_use]
+pub fn priced_text_chars(size: f64) -> usize {
+    if size > 0.0 { (size as usize).min(MAX_PDF_TEXT_CHARS) } else { MAX_PDF_TEXT_CHARS }
+}
+
+/// `extractPdfTextFromBase64ForPrompt`: what a model without PDF input reads in place of this file.
+#[must_use]
+pub fn attached_pdf_text(base64: &str, name: &str) -> String {
+    pdf_text_for_prompt(name, &text_of_base64(base64))
 }
 
 /// `formatExtractedPdfForPrompt`: what a model without PDF input reads in place of the file.

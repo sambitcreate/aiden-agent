@@ -1650,7 +1650,10 @@ fn desktop_context_pressure(deps: &DesktopRemoteDeps) -> ContextPressureSource {
         let now = clock.now_ms();
         Box::pin(async move {
             let compaction = crate::turns::context_lifecycle::turn_compaction_preferences(&stores);
-            chat_context_pressure(&chats, &sessions, &providers, &compaction, &chat_id, selection, now)
+            // It reads the journal, and with it the text of PDFs for a model that takes none.
+            let read =
+                move || chat_context_pressure(&chats, &sessions, &providers, &compaction, &chat_id, selection, now);
+            tokio::task::spawn_blocking(read).await.ok().flatten()
         })
     });
     ContextPressureSource { project }
@@ -1697,6 +1700,8 @@ fn chat_context_pressure(
         context_window: model.context_window,
         provider_id: Some(provider_id),
         model_id: Some(model_id),
+        supports_images: Some(model.accepts_images()),
+        supports_pdf: model.accepts_pdfs(),
         retains_system_updates: aiden_chat_orchestration::generation::model_retains_system_updates(&model),
         compaction_reserve_tokens: compaction.input_reserve_tokens(&model),
         ..aiden_chat_orchestration::generation::GenerationContextOptions::default()

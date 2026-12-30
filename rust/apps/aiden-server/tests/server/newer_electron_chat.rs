@@ -61,6 +61,7 @@ async fn a_phone_reads_continues_and_forks_it_and_the_chat_file_keeps_everything
     assert_eq!(on_disk(CHAT)[..2], before[..]);
     let asked: String = served.provider.requests().iter().map(|request| aiden_json::to_string(&request.body)).collect();
     assert!(asked.contains("What does it say?"));
+    assert!(asked.contains(r#"[PDF attachment notice: \"report.pdf\" contains no selectable text"#));
     assert!(!asked.contains(&STANDARD.encode(PDF)) && !asked.contains(CANARY) && !asked.contains("refs/aiden"));
 
     let read = ok(&get(client, &format!("/chats/{CHAT}"), &credential).await, 200, "chat");

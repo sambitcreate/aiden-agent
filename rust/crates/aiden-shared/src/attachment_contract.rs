@@ -20,9 +20,12 @@ pub fn is_canonical_raster_image_mime_type(value: &str) -> bool {
     CANONICAL_RASTER_IMAGE_MIME_TYPES.contains(&value)
 }
 
+/// The type of a PDF, as an attachment and as a part of a message to a model.
+pub const PDF_MIME_TYPE: &str = "application/pdf";
+
 /// `isCanonicalDocumentMimeType`.
 pub fn is_canonical_document_mime_type(value: &str) -> bool {
-    value == "application/pdf"
+    value == PDF_MIME_TYPE
 }
 
 /// `attachmentSlotsRemaining`. A count that is not a safe integer (NaN) leaves no slots.

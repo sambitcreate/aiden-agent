@@ -46,6 +46,13 @@ pub struct ImageContent {
     pub mime_type: String,
 }
 
+impl ImageContent {
+    /// Whether this part is an attached PDF: a journal keeps one as an image part, as main does.
+    pub fn is_pdf(&self) -> bool {
+        self.mime_type == aiden_shared::attachment_contract::PDF_MIME_TYPE
+    }
+}
+
 /// `ToolCall`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -406,7 +413,28 @@ impl Model {
     pub fn accepts_images(&self) -> bool {
         self.input.iter().any(|i| i == "image")
     }
+
+    /// `runtimeSupportsPdf(model)`: the model and its API both take the PDF file itself. The file
+    /// travels as an image part, so a model without images gets the text.
+    pub fn accepts_pdfs(&self) -> bool {
+        self.api_takes_pdfs() && self.accepts_images() && self.input.iter().any(|i| i == "pdf")
+    }
+
+    /// Whether its API has a form for a PDF file.
+    pub fn api_takes_pdfs(&self) -> bool {
+        NATIVE_PDF_APIS.contains(&self.api.as_str())
+    }
 }
+
+/// `NATIVE_PDF_APIS`: the APIs that take a PDF file.
+const NATIVE_PDF_APIS: [&str; 6] = [
+    "anthropic-messages",
+    "google-generative-ai",
+    "google-vertex",
+    "openai-responses",
+    "openai-codex-responses",
+    "azure-openai-responses",
+];
 
 /// `CacheRetention`.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]

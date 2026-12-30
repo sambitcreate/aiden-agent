@@ -15,6 +15,8 @@ use aiden_approvals::js_date::parse_js_date;
 use aiden_chat_orchestration::parse::append::{ParsedAttachment, ParsedAttachmentKind, parse_attachments};
 use aiden_chats::export::write_aiden_chat_export;
 use aiden_chats::message_fields::safe_stored_attachments;
+use aiden_shared::attachment_contract::PDF_MIME_TYPE;
+use aiden_shared::pdf_names::{pdf_name, remember_pdf_name};
 use serde_json::{Map, Value, json};
 
 use super::super::{aj_to_sj, iso_utc, now_ms, sj_to_aj};
@@ -66,11 +68,14 @@ fn assistant_attachments(manager: &SessionManager) -> HashMap<&str, Vec<Value>> 
 fn image_attachment(part: &Value) -> Option<Value> {
     let data = text(part, "data").filter(|_| text(part, "type") == Some("image"))?;
     let characters = data.trim_end_matches('=').len();
+    let mime_type = part.get("mimeType");
+    let is_pdf = mime_type.and_then(Value::as_str) == Some(PDF_MIME_TYPE);
+    let (kind, name) = if is_pdf { ("document", pdf_name(data)) } else { ("image", "Image".to_owned()) };
     Some(json!({
         "id": uuid::Uuid::new_v4().to_string(),
-        "kind": "image",
-        "name": "Image",
-        "mimeType": part.get("mimeType"),
+        "kind": kind,
+        "name": name,
+        "mimeType": mime_type,
         "data": data,
         "size": characters * 3 / 4,
     }))
@@ -318,10 +323,10 @@ fn from_exported_message(message: &Value) -> Result<Imported, String> {
         return Ok((message, attachments));
     }
     parts.extend(attachments.iter().map(|attachment| match text(attachment, "data") {
-        // Models are not sent PDFs yet; as in a chat, the message names the one it came with.
-        Some(_) if text(attachment, "kind") == Some("document") => {
-            let name = text(attachment, "name").unwrap_or_default();
-            json!({ "type": "text", "text": format!("[Document unavailable: {name}]") })
+        // A PDF is a part like a picture; the session keeps no name for either.
+        Some(data) if text(attachment, "kind") == Some("document") => {
+            remember_pdf_name(data, text(attachment, "name").unwrap_or_default());
+            json!({ "type": "image", "data": data, "mimeType": PDF_MIME_TYPE })
         }
         Some(data) => json!({ "type": "image", "data": data, "mimeType": attachment.get("mimeType") }),
         None => {

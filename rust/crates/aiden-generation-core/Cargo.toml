@@ -9,6 +9,7 @@ description = "Agent contracts shared by agent, remote and apps (`GenerationEven
 [dependencies]
 aiden-core.workspace = true
 aiden-json.workspace = true
+aiden-pdf.workspace = true
 aiden-protocol.workspace = true
 aiden-shared.workspace = true
 serde.workspace = true

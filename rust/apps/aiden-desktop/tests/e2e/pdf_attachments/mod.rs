@@ -1,7 +1,8 @@
 //! Rust-only: PDFs in a message (v0.75.0, #1202), from the file to the saved message and back.
 
+mod requests;
+
 use std::path::{Path, PathBuf};
-use std::sync::atomic::Ordering;
 
 use aiden_desktop::quick_chat::view::INPUT_KEY;
 use aiden_e2e::{AppHarness, Options};
@@ -12,15 +13,12 @@ use aiden_shell_core::route::Route;
 use aiden_testkit::pdf::{locked_pdf, pdf};
 use base64::Engine as _;
 
-/// The app with the switch of the feature on.
 fn launch() -> AppHarness {
-    let mut app = launch_as_shipped();
-    app.h.update(|s, _| s.quick_chat_bridge.pdf_attachments.store(true, Ordering::Relaxed));
-    app
+    launch_with(Options::default())
 }
 
-fn launch_as_shipped() -> AppHarness {
-    let mut app = AppHarness::launch(Options::default().with_workspace("PDFs"));
+fn launch_with(options: Options) -> AppHarness {
+    let mut app = AppHarness::launch(options.with_workspace("PDFs"));
     app.resize((1280.0, 900.0));
     app.finish_lm_studio_onboarding();
     app
@@ -96,7 +94,8 @@ fn pdfs_are_picked_dropped_and_pasted_and_the_chip_says_how_the_model_reads_them
 
     let size = app.state().composer.attachments[0].size;
     for (vision, kinds, reads) in [
-        (Some(true), &["text", "image", "pdf"][..], "Native PDF"),
+        // The server of this profile has the Completions API, which takes no PDF.
+        (Some(true), &["text", "image", "pdf"][..], "Text only"),
         (Some(false), &["text"][..], "Text only"),
         (Some(true), &["text", "image"][..], "Text only"),
         (None, &["text", "pdf"][..], "Text only"),
@@ -113,6 +112,28 @@ fn pdfs_are_picked_dropped_and_pasted_and_the_chip_says_how_the_model_reads_them
 
     app.click_button("Remove notes");
     assert_eq!(attached(&app), [document("report.pdf"), document("copied.pdf")]);
+}
+
+/// What the context meter says, in percent.
+fn context_used(app: &AppHarness) -> u32 {
+    let meter = app.starting_with("button", "Context usage, ").expect("the context meter");
+    let said = meter.name().expect("its name").trim_start_matches("Context usage, ").to_owned();
+    said.split(' ').next().and_then(|percent| percent.parse().ok()).expect("a number")
+}
+
+/// The meter knows a PDF before it is sent: a model that reads text gets at most 100,000 characters.
+#[test]
+fn the_context_meter_counts_an_attached_pdf() {
+    let mut app = launch();
+    app.send("Hello");
+    app.wait_until("the first reply", |a| saved(a, "Hello").is_some() && a.button("Stop generating").is_none());
+    app.wait_until("the meter", |a| a.starting_with("button", "Context usage, ").is_some());
+    let before = context_used(&app);
+    let mut long = pdf(&["The plan"]);
+    long.resize(200_000, b' ');
+    let long = write(&app, "long.pdf", long);
+    drop_on_composer(&mut app, vec![long]);
+    app.wait_until("the meter counts the PDF", |a| context_used(a) >= before + 10);
 }
 
 #[test]
@@ -223,17 +244,4 @@ fn quick_chat_takes_a_pdf_too() {
     let files = &app.quick_chat.state().state.attachments;
     let kinds: Vec<_> = files.iter().map(|file| (file.kind.as_str(), file.data.is_some())).collect();
     assert_eq!(kinds, [("document", true)]);
-}
-
-/// Until models are sent PDFs, no window takes one.
-#[test]
-fn the_switch_is_off_in_the_app_as_shipped() {
-    let mut app = launch_as_shipped();
-    let report = write(&app, "report.pdf", pdf(&["The plan"]));
-    drop_on_composer(&mut app, vec![report.clone()]);
-    assert_eq!(attached(&app), []);
-    assert!(app.has_text("report.pdf isn't a supported text or image file."));
-    open_quick_chat(&mut app);
-    pick_in_quick_chat(&mut app, &report);
-    assert!(app.quick_chat.state().state.attachments.is_empty());
 }
