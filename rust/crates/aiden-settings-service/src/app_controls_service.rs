@@ -722,7 +722,7 @@ pub fn authorize_operation(
             .as_str()
             .is_some_and(|value| state.new_chat_models.as_ref().is_some_and(|models| models.selectable.contains(value)))
     {
-        "That model is not available for new chats. Check Settings → Providers."
+        "That model is not available for new chats. Check Settings → Models & Providers → Providers."
     } else {
         return Ok(());
     };

@@ -158,7 +158,7 @@ fn assert_refused(result: Result<ToolResult, ToolError>, target: &str) {
     let error = result.err().unwrap_or_else(|| panic!("{target} was written"));
     assert!(
         error.message.contains("cannot change hook or agent settings files")
-            && error.message.contains("Settings → Hooks"),
+            && error.message.contains("Settings → Skills & Connectors → Hooks"),
         "{target}: {}",
         error.message
     );

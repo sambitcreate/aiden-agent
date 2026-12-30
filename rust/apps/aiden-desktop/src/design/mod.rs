@@ -1053,6 +1053,37 @@ mod tests {
         design.shutdown();
     }
 
+    /// rust-only: Aiden's request for a chat whose canvas is not open yet was thrown away with the canvas of the
+    /// chat before it.
+    #[test]
+    fn a_request_for_a_chat_waits_until_its_canvas_opens() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let rt = test_runtime();
+        let design = DesktopDesignRuntime::new(&tmp.path().join("user-data"), rt.handle().clone());
+        let mut pane = loaded_pane(&design, tmp.path());
+        let request = |chat: &str, focus_id| {
+            design.emit_notification(DesignRuntimeNotification::FocusRequested(
+                aiden_design_canvas::canvas_tools::handlers::FocusRequest {
+                    chat_id: chat.to_owned(),
+                    page_id: "page-1".to_owned(),
+                    frame_ids: vec!["n1".to_owned()],
+                    focus_id: Some(focus_id),
+                    own: None,
+                },
+            ));
+        };
+        request("chat-next", 7);
+        let _ = pane.poll_events(None);
+        assert!(pane.shell.pending_focus.is_none(), "it is not for the chat on screen");
+        pane.open_for_chat("chat-next", Some("ws-pane"), Some(tmp.path()));
+        assert_eq!(pane.shell.pending_focus.as_ref().and_then(|req| req.focus_id), Some(7));
+
+        // The canvas of the same chat is built again: what it still waited for goes along.
+        pane.open_for_chat("chat-next", Some("ws-pane"), Some(tmp.path()));
+        assert_eq!(pane.shell.pending_focus.as_ref().and_then(|req| req.focus_id), Some(7));
+        design.shutdown();
+    }
+
     #[test]
     fn the_open_canvas_view_reaches_the_turns_of_its_own_chat_only() {
         let tmp = tempfile::tempdir().expect("tempdir");

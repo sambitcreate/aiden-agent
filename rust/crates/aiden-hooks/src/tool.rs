@@ -354,8 +354,8 @@ impl HooksTool {
         let description = [
             "Read and propose Aiden hooks: shell commands Aiden runs at lifecycle events of this chat (before or after a tool, when a prompt is sent, at session start, when a turn stops).".to_owned(),
             format!("Actions: \"list\" shows this chat's hooks and pending proposals; \"propose\" asks the owner to add, change (hookId) or delete (change \"delete\", hookId) a workspace or chat hook, and waits for their answer on their {noun};"),
-            "\"disable\" turns off a workspace or chat hook an agent proposed (hooks the owner added are turned off only in Settings → Hooks, and only the owner can turn one back on); \"test\" shows the last run, since only the owner can run a test from Settings → Hooks; \"logs\" shows recent runs.".to_owned(),
-            format!("Agent hooks stop after at most {} seconds. Global hooks and a repo's .aiden/hooks.json are managed in Settings → Hooks only. Load the aiden-hooks skill for the hook protocol.", MAX_AGENT_HOOK_TIMEOUT_SECONDS as u32),
+            "\"disable\" turns off a workspace or chat hook an agent proposed (hooks the owner added are turned off only in Settings → Skills & Connectors → Hooks, and only the owner can turn one back on); \"test\" shows the last run, since only the owner can run a test from Settings → Skills & Connectors → Hooks; \"logs\" shows recent runs.".to_owned(),
+            format!("Agent hooks stop after at most {} seconds. Global hooks and a repo's .aiden/hooks.json are managed in Settings → Skills & Connectors → Hooks only. Load the aiden-hooks skill for the hook protocol.", MAX_AGENT_HOOK_TIMEOUT_SECONDS as u32),
         ]
         .join(" ");
         let events_str = HOOK_EVENTS.iter().map(|e| e.as_str()).collect::<Vec<_>>().join(", ");
@@ -382,7 +382,7 @@ impl HooksTool {
                     "type": "string",
                     "maxLength": 40,
                     "description": format!(
-                        "propose: one of {events_str}. WorktreeSetup takes scope \"workspace\" only; RoutineRun and RoutineFailed run only for global and Bot hooks, which the owner adds in Settings → Hooks."
+                        "propose: one of {events_str}. WorktreeSetup takes scope \"workspace\" only; RoutineRun and RoutineFailed run only for global and Bot hooks, which the owner adds in Settings → Skills & Connectors → Hooks."
                     )
                 },
                 "matcher": {
@@ -415,7 +415,7 @@ impl HooksTool {
                     "maxItems": 32,
                     "description": "propose: extra environment variable names the command may read. Names only, never values."
                 },
-                "name": { "type": "string", "maxLength": 80, "description": "propose: a short name shown in Settings → Hooks." }
+                "name": { "type": "string", "maxLength": 80, "description": "propose: a short name shown in Settings → Skills & Connectors → Hooks." }
             }
         });
         Self { deps, scopes, own_scope_keys, all_scope_keys, description, parameters }
@@ -457,11 +457,13 @@ impl HooksTool {
     async fn find_own(&self, service: &HookService, hook_id: &str, verb: &str) -> Result<HookListing, ToolFailure> {
         let listing = self.find_visible(service, hook_id).await?;
         if matches!(listing.scope, HookScope::Global) {
-            return Err(Self::fail(format!("Global hooks can only be {verb} by the owner in Settings → Hooks.")));
+            return Err(Self::fail(format!(
+                "Global hooks can only be {verb} by the owner in Settings → Skills & Connectors → Hooks."
+            )));
         }
         if listing.source == HookSource::WorkspaceFile {
             return Err(Self::fail(format!(
-                "Hooks in the repo's .aiden/hooks.json can't be {verb} from a chat. The owner manages them in Settings → Hooks, or the file can be edited."
+                "Hooks in the repo's .aiden/hooks.json can't be {verb} from a chat. The owner manages them in Settings → Skills & Connectors → Hooks, or the file can be edited."
             )));
         }
         if !self.own_scope_keys.contains(&hook_scope_key(&listing.scope)) {
@@ -482,7 +484,7 @@ impl HooksTool {
             }
             Some("chat") => Ok(HookScope::Chat { chat_id: self.deps.chat_id.clone() }),
             _ => Err(Self::fail(
-                "Say which scope: \"workspace\" (every chat in this folder) or \"chat\" (this chat only). Global hooks are added in Settings → Hooks.",
+                "Say which scope: \"workspace\" (every chat in this folder) or \"chat\" (this chat only). Global hooks are added in Settings → Skills & Connectors → Hooks.",
             )),
         }
     }
@@ -597,7 +599,7 @@ impl AgentTool for HooksTool {
                     ));
                 } else if listed.paused {
                     notes.push(
-                        "The owner paused all hooks in Settings → Hooks, so none run until they resume them."
+                        "The owner paused all hooks in Settings → Skills & Connectors → Hooks, so none run until they resume them."
                             .to_owned(),
                     );
                 }
@@ -607,7 +609,7 @@ impl AgentTool for HooksTool {
                 for file in &listed.workspace_files {
                     if !file.problems.is_empty() {
                         notes.push(format!(
-                            "The repo's .aiden/hooks.json has {} problem(s); the owner sees them in Settings → Hooks.",
+                            "The repo's .aiden/hooks.json has {} problem(s); the owner sees them in Settings → Skills & Connectors → Hooks.",
                             file.problems.len()
                         ));
                     }
@@ -634,7 +636,7 @@ impl AgentTool for HooksTool {
                 let listing = self.find_own(&service, &hook_id, "turned off").await?;
                 if listing.source != HookSource::Agent {
                     return Err(Self::fail(format!(
-                        "Hook {hook_id} was added by the owner, so only they can turn it off. Ask them to switch it off in Settings → Hooks."
+                        "Hook {hook_id} was added by the owner, so only they can turn it off. Ask them to switch it off in Settings → Skills & Connectors → Hooks."
                     )));
                 }
                 if matches!(listing.status, HookStatus::Disabled | HookStatus::DisabledAfterFailures) {
@@ -642,7 +644,7 @@ impl AgentTool for HooksTool {
                 }
                 service.set_enabled(&hook_id, false).await.map_err(Self::fail)?;
                 Ok(Self::text_result(format!(
-                    "Turned off hook {hook_id}. Only the owner can turn it back on, from Settings → Hooks or by approving a new proposal."
+                    "Turned off hook {hook_id}. Only the owner can turn it back on, from Settings → Skills & Connectors → Hooks or by approving a new proposal."
                 )))
             }
             "test" => {
@@ -651,7 +653,7 @@ impl AgentTool for HooksTool {
                 let _ = self.find_visible(&service, &hook_id).await?;
                 let runs = Self::recent_runs(&service, &hook_id);
                 let lead = format!(
-                    "You can't run a hook. Ask the owner to press Test on hook {hook_id} in Settings → Hooks; it runs against a sample event and shows the result there."
+                    "You can't run a hook. Ask the owner to press Test on hook {hook_id} in Settings → Skills & Connectors → Hooks; it runs against a sample event and shows the result there."
                 );
                 if let Some(last) = runs.first() {
                     Ok(Self::text_result(format!(
@@ -725,7 +727,7 @@ impl AgentTool for HooksTool {
                     }
                     let ListingEvent::Known(ex_event) = ex.event else {
                         return Err(Self::fail(format!(
-                            "Hook {hook_id} uses an event Aiden does not support; the owner manages it in Settings → Hooks."
+                            "Hook {hook_id} uses an event Aiden does not support; the owner manages it in Settings → Skills & Connectors → Hooks."
                         )));
                     };
                     let input = if change == "delete" {
@@ -824,7 +826,7 @@ impl AgentTool for HooksTool {
                                 local_computer_noun()
                             )
                         } else if state.paused {
-                            " All hooks are paused in Settings → Hooks, so it won't run until the owner resumes them."
+                            " All hooks are paused in Settings → Skills & Connectors → Hooks, so it won't run until the owner resumes them."
                                 .to_owned()
                         } else {
                             String::new()

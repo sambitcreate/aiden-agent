@@ -138,6 +138,8 @@ pub struct DevicesUiState {
     pub maintenance: HostMaintenanceUi,
     pub updates: Vec<ToolUpdateNotice>,
     pub ssh_editor: SshHostEditorUi,
+    /// The open "About …" hint of Settings.
+    pub open_hint: aiden_ui::info_hint::OpenHint,
     /// Local device waiting for the Erase confirmation dialog.
     pub erase_confirm: Option<(String, String)>,
     /// Open device waiting for the Shut down confirmation dialog.

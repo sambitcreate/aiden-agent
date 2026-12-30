@@ -2913,7 +2913,10 @@ impl BotChatPaneState {
         let always_option = first.always.as_ref().map(|_| {
             (
                 bot_always_allow_label(&self.bot_name),
-                format!("{} won’t ask again for this. Undo in Settings → Approvals.", self.bot_name),
+                format!(
+                    "{} won’t ask again for this. Undo in Settings → Approvals & Automation → Approvals.",
+                    self.bot_name
+                ),
             )
         });
         let notes = match &first.always {

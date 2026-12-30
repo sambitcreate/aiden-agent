@@ -9,11 +9,12 @@ use aiden_ui::components::button::{Button, Size, Variant};
 use aiden_ui::components::controls::switch;
 use aiden_ui::components::field::{Focus, SelectSize, input, select_trigger};
 use aiden_ui::components::overlay::{
-    AlertFrame, DialogActions, DialogLayer, MenuEntry, MenuHandlers, MenuItem, alert_dialog, dialog_footer, menu,
+    AlertFrame, DialogActions, DialogLayer, MenuEntry, MenuHandlers, MenuItem, alert_dialog, dialog_footer, info_hint,
+    menu,
 };
 use aiden_ui::components::save_banner::{SaveBanner, settings_save_banner};
 use aiden_ui::components::settings::{
-    Chrome, FieldLayout, field, field_rows, field_set, opened_by_itself, settings_disclosure,
+    Chrome, FieldLayout, field, field_rows, field_set, field_with, opened_by_itself, settings_disclosure,
 };
 use aiden_ui::pal::Tone;
 use aiden_ui::shape::ShapeExt;
@@ -523,10 +524,23 @@ pub fn page<H: ScheduledSettingsHost>(host: &H, look: &ScheduledLook) -> El {
             t,
         ));
     }
-    away.push(field(
+    let check_backs_hint = info_hint(
+        "sched-check-backs-hint",
+        (
+            "chat check-backs",
+            "Aiden can look again later (such as checking a deploy in 20 minutes) and post its note in the chat.",
+        ),
+        &st.open_hint,
+        |h: &mut H| &mut h.scheduled_settings_state_mut().open_hint,
+        &look.m,
+        p,
+        t,
+    );
+    away.push(field_with(
         "sched-check-backs-row",
         "Let chats check back later",
-        Some("Aiden can promise to look again later in a chat, such as checking a deploy in 20 minutes, and posts its note there at that time. Turning this off cancels every pending check-back."),
+        Some(check_backs_hint),
+        Some("Allow chats to schedule follow-up checks. Turning this off cancels pending check-backs."),
         trailing_switch::<H>(
             "sched-check-backs",
             "Let chats check back later",

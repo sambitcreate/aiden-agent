@@ -1,3 +1,5 @@
+//! port-of: packages/cli/tests/daemon-turns.test.mjs
+//!
 //! What a workspace chat is offered: four coding tools with Full access and all seven with Ask, and
 //! the rest once the model loads it (main's #1246). Titles after "v0.75:" are those of
 //! `packages/cli/tests/daemon-turns.test.mjs` there; the file on this branch is older.

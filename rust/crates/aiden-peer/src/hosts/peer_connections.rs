@@ -73,7 +73,7 @@ pub fn peer_connection_recovery(host: &PeerHostView, failure: Option<PeerConnect
             format!("Aiden couldn't resolve the other computer's address. {route_help}")
         }
         Some(PeerConnectionFailure::Refused) => {
-            "The other computer refused the connection. Open Aiden there and turn on Control this device in Settings → Connections. Check its firewall allows Aiden.".to_owned()
+            "The other computer refused the connection. Open Aiden there and turn on Control this device in Settings → Connections → Control this device. Check its firewall allows Aiden.".to_owned()
         }
         Some(PeerConnectionFailure::Timeout) => {
             format!("The other computer didn't respond in time. {route_help}")
@@ -266,7 +266,7 @@ pub fn peer_pairing_outcome_copy(outcome: &PeerPairingFailure) -> Option<PeerPai
         PeerPairingFailure::Closed => Some(PeerPairingOutcomeCopy {
             title: "Requests are off".to_owned(),
             message:
-                "Turn on Accept connection requests in Settings → Connections on the other device, or use a setup code."
+                "Turn on Accept connection requests in Settings → Connections → Control this device on the other device, or use a setup code."
                     .to_owned(),
         }),
         PeerPairingFailure::Unsupported => Some(PeerPairingOutcomeCopy {

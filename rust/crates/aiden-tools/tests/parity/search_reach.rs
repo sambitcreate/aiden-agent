@@ -1,3 +1,5 @@
+//! port-of: main/services/coding-tools.test.ts
+//!
 //! Search reach and line ranges (origin/main #1244), for the parent and the subagent tools.
 //! The titles are the ones in main's `main/services/coding-tools.test.ts`; that file is older on
 //! this branch, so they are not `/// ts:` lines yet.

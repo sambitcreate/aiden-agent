@@ -257,7 +257,7 @@ impl SettingsHost for App {
         crate::dock_badge::set_dock_badge_preference(self, enabled);
     }
     fn usable_model(&self) -> Option<bool> {
-        Some(!self.providers.selection.model.is_empty())
+        Some(self.any_usable_model())
     }
     fn app_info(&self) -> AppInfoState {
         AppInfoState::Ready(AppInfo {

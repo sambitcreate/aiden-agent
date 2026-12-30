@@ -291,16 +291,16 @@ impl AcpRuntimeInstaller {
         let asset = self.asset.as_ref().ok_or_else(|| {
             AcpHarnessError::new(
                 AcpHarnessErrorCode::Install,
-                "The runtime is not installed. Install it in Settings → Providers.",
+                "The runtime is not installed. Install it in Settings → Models & Providers → Providers.",
             )
         })?;
         let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         let matches = inner.active.as_ref().is_some_and(|a| a.sha256 == asset.sha256);
         if inner.removing || !matches {
             let msg = if inner.active.is_some() && !inner.removing {
-                "This version of Aiden needs a newer runtime. Update it in Settings → Providers."
+                "This version of Aiden needs a newer runtime. Update it in Settings → Models & Providers → Providers."
             } else {
-                "The runtime is not installed. Install it in Settings → Providers."
+                "The runtime is not installed. Install it in Settings → Models & Providers → Providers."
             };
             return Err(AcpHarnessError::new(AcpHarnessErrorCode::Install, msg));
         }

@@ -1,3 +1,5 @@
+//! port-of: main/services/aiden-remote-bot-session.test.ts
+//!
 //! Live text in steps, and a phone that reads too slowly (v0.75.0, #1198).
 
 use std::future::Future;

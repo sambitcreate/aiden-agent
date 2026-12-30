@@ -1751,7 +1751,8 @@ fn build_propose_goal_tool(chat_id: String, chats: Arc<aiden_chats::ChatStore>) 
 }
 
 /// What the model hears when a Block rule in Settings → Approvals stops a call (`llm-client.ts`).
-pub const BLOCK_RULE_REASON: &str = "A Block rule in Settings → Approvals stops this. Do not try it another way.";
+pub const BLOCK_RULE_REASON: &str =
+    "A Block rule in Settings → Approvals & Automation → Approvals stops this. Do not try it another way.";
 
 /// Evaluates one tool call through the 9-step approval gate (`workspace_tool_approval`).
 ///

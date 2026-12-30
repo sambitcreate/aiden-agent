@@ -261,7 +261,7 @@ fn the_picker_switches_computers_and_the_section_shows_the_queue() {
     );
     assert_eq!(
         left_behind_notice("Research Linux"),
-        "Research Linux stays in Settings → Computers until you delete it there."
+        "Research Linux stays in Settings → Devices & Bots → Bot computers until you delete it there."
     );
 }
 

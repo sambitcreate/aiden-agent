@@ -927,7 +927,7 @@ impl HookDispatcherSource for ServiceSource {
                     active.push(ActiveHook::guard_refusal(
                         def,
                         format!(
-                            "{name} changed or is missing, so its tools are blocked until you approve it again or remove it in Settings → Hooks"
+                            "{name} changed or is missing, so its tools are blocked until you approve it again or remove it in Settings → Skills & Connectors → Hooks"
                         ),
                     ));
                 }

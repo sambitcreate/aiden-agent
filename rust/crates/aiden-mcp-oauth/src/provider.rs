@@ -202,7 +202,9 @@ pub struct McpOAuthSignInRequiredError;
 
 impl std::fmt::Display for McpOAuthSignInRequiredError {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter.write_str("This MCP server needs sign-in. Open Settings → Connectors and click Authorize.")
+        formatter.write_str(
+            "This MCP server needs sign-in. Open Settings → Skills & Connectors → Connectors and click Authorize.",
+        )
     }
 }
 
@@ -633,7 +635,7 @@ impl McpOAuthProvider {
             && aiden_mcp::secrets::is_mcp_field_secret_marker(secret)
         {
             return Err(
-                "The saved OAuth client secret for this MCP server is missing on this device. Enter it again in Settings → Connectors."
+                "The saved OAuth client secret for this MCP server is missing on this device. Enter it again in Settings → Skills & Connectors → Connectors."
                     .to_owned(),
             );
         }

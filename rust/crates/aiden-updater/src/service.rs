@@ -575,7 +575,7 @@ impl AppUpdateService {
                 (self.inner.deps.show_dialog)(UpdaterDialog {
                     title: title.to_owned(),
                     message: format!(
-                        "{body} Check your internet connection and try again from Settings \u{2192} About."
+                        "{body} Check your internet connection and try again from Settings \u{2192} Storage & About \u{2192} About."
                     ),
                 });
             }

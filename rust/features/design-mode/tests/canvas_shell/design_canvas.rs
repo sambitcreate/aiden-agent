@@ -168,7 +168,7 @@ pub(super) fn doc_with_frames(frames: Vec<DesignFrame>) -> DesignCanvas {
     doc
 }
 
-fn doc_with_pages_and_frames(pages: Vec<(&str, &str)>, frames: Vec<DesignFrame>) -> DesignCanvas {
+pub(super) fn doc_with_pages_and_frames(pages: Vec<(&str, &str)>, frames: Vec<DesignFrame>) -> DesignCanvas {
     let mut doc = empty_design_canvas();
     doc.pages =
         pages.into_iter().map(|(id, name)| DesignPage { id: id.into(), name: name.into(), named_for: None }).collect();
@@ -228,7 +228,7 @@ pub(super) fn toasts_of<S: HasDesignCanvasShell>(h: &Harness<S>) -> Vec<aiden_ui
     sh.toasts.live_ids().into_iter().filter_map(|id| sh.toasts.stack().spec(id).cloned()).collect()
 }
 
-fn emit_doc_update(host: &mut ShellTestHost, next: DesignCanvas, revision: u64) {
+pub(super) fn emit_doc_update(host: &mut ShellTestHost, next: DesignCanvas, revision: u64) {
     let mut stored = next;
     stored.revision = revision;
     host.ipc.borrow_mut().stored = stored;
@@ -320,7 +320,7 @@ fn shift_cmd_key(code: &str) -> CanvasKeyEvent {
     CanvasKeyEvent { shift_key: true, meta_key: true, ..key_ev(code) }
 }
 
-fn tick<S: HasDesignCanvasShell>(h: &mut Harness<S>, ms: u64) {
+pub(super) fn tick<S: HasDesignCanvasShell>(h: &mut Harness<S>, ms: u64) {
     h.update(|s, _| s.shell_mut().tick(ms));
 }
 

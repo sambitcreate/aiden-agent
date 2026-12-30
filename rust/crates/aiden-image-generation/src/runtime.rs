@@ -1055,7 +1055,7 @@ impl ImageModels for ImageGenerationRuntime {
         // Dispatch the registered model, never a caller-built one, so a disabled or forged model
         // (or a foreign base address) cannot reach a provider.
         let Some(registered) = self.get_model(&model.provider, &model.id) else {
-            let message = "This image model is turned off or unavailable in Settings → Image Generation.";
+            let message = "This image model is turned off or unavailable in Settings → Web & Media → Image Generation.";
             return AssistantImages::failed(model, now, message, false);
         };
         let result = self

@@ -7,9 +7,12 @@
 
 use std::cell::RefCell;
 use std::rc::Rc;
+use std::time::Duration;
 
 use aiden_theme::generated::{RADII, Z};
-use rune::{Align, El, HasPopup, Icon, Key, KeyEvent, ScrollSpec, Side, Transition, Tx, col, el, icon, row, text};
+use rune::{
+    Align, El, HasPopup, Icon, Key, KeyEvent, OverlayTarget, ScrollSpec, Side, Transition, Tx, col, el, icon, row, text,
+};
 
 use crate::components::button::{Button, Variant as ButtonVariant};
 use crate::focus::FocusExt;
@@ -1327,6 +1330,10 @@ pub fn tooltip(key: &str, anchor: &str, content: &str, p: &Pal, t: &Type) -> El 
     popup_motion(tip, PopupMotion::None, &Motion::new(true))
 }
 
+/// The layer over the whole window that open hints are drawn in (main's `PopoverPrimitive.Portal`):
+/// a row neither narrows a hint's text nor covers it. The app's root view declares it.
+pub const INFO_HINTS: OverlayTarget = OverlayTarget::new("info-hints");
+
 /// `InfoHint` trigger: a 24² circle (`size-6`, WCAG 2.2 AA SC 2.5.8) with the Info glyph (14),
 /// named “About <topic>”; hover and open draw `bg-control` with primary ink.
 pub fn info_hint_trigger(key: &str, topic: &str, open: bool, p: &Pal) -> El {
@@ -1407,7 +1414,7 @@ pub fn info_hint<S: 'static>(
         .on_key(move |s: &mut S, ev, _tx: &mut Tx| {
             ev.key == Key::Escape && escape.0(s).is_open(&escape.1) && escape.0(s).close()
         });
-    let delay = |ms: f64| std::time::Duration::from_millis(ms as u64);
+    let delay = |ms: f64| Duration::from_millis(ms as u64);
     let mut wrap = row()
         .key(format!("{key}-hint"))
         .items_center()
@@ -1415,7 +1422,12 @@ pub fn info_hint<S: 'static>(
         .hover_delays(delay(OPEN_DELAY_MS), delay(CLOSE_DELAY_MS))
         .child(trigger);
     if shown {
-        wrap = wrap.child(info_hint_content(&tip, key, body, m, p, t));
+        let text = info_hint_content(&tip, key, body, m, p, t)
+            // A press on the text is not one on the row beneath it.
+            .on_press(|_: &mut S| {})
+            .on_hover_change(on(OpenHint::hover_text))
+            .hover_delays(Duration::ZERO, delay(CLOSE_DELAY_MS));
+        wrap = wrap.portal(INFO_HINTS, text);
     }
     wrap
 }

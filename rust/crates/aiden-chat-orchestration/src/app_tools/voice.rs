@@ -150,7 +150,7 @@ fn run(call: &Call<'_>, limits: VoiceLimits, port: &dyn VoicePort) -> Outcome {
         Some("stop_speaking") => Ok(answer(&port.stop_speaking()?)),
         Some("set_tts_prefs") => {
             if call.flag("enabled") == Some(true) {
-                return Err("Enabling cloud Text-to-Speech requires explicit user confirmation. Open Settings → Voice with aiden_open instead.".to_owned());
+                return Err("Enabling cloud Text-to-Speech requires explicit user confirmation. Open Settings → Voice & Speech → Text to Speech with aiden_open instead.".to_owned());
             }
             if let Some(model) = call.text("model").filter(|model| !limits.models.contains(model)) {
                 return Err(format!("Unknown TTS model \"{model}\". Supported models: {}.", limits.models.join(", ")));
@@ -163,7 +163,7 @@ fn run(call: &Call<'_>, limits: VoiceLimits, port: &dyn VoicePort) -> Outcome {
         Some("set_dictation_prefs") => {
             let on = ["dictationEnabled", "aidenLiveEnabled"];
             if on.iter().any(|name| call.flag(name) == Some(true)) {
-                return Err("Enabling microphone dictation or Aiden Live requires explicit user confirmation. Open Settings → Voice with aiden_open instead.".to_owned());
+                return Err("Enabling microphone dictation or Aiden Live requires explicit user confirmation. Open Settings → Voice & Speech → Voice with aiden_open instead.".to_owned());
             }
             let names =
                 ["dictationEnabled", "dictationCleanup", "dictationSounds", "dictationSilenceStop", "aidenLiveEnabled"];

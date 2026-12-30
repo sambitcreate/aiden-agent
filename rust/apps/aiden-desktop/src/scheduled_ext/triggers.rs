@@ -90,7 +90,7 @@ impl aiden_schedule::triggers_runtime::TriggerRuntimeDeps for DesktopTriggerDeps
         }
         let (summary, text) = if after_failures {
             let what = if matches!(&task.trigger, Some(ScheduledTaskTrigger::Connector { .. })) {
-                "Check the connected app in Settings → Connectors"
+                "Check the connected app in Settings → Skills & Connectors → Connectors"
             } else {
                 "Check the address or script"
             };

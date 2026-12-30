@@ -396,7 +396,11 @@ pub(super) fn edit_form<H: ScheduledViewHost>(host: &H, ed: &ScheduledEditorStat
         let mcp_body = if st.mcp_unavailable {
             red_callout("Connectors could not be loaded. Retry from Settings before granting connector access.", look)
         } else if choices.visible_mcp_servers.is_empty() {
-            small("No connectors are enabled. Connect one in Settings → Connectors.", p.text3, look)
+            small(
+                "No connectors are enabled. Connect one in Settings → Skills & Connectors → Connectors.",
+                p.text3,
+                look,
+            )
         } else {
             let mut list = col()
                 .key("sched-editor-mcp-list")

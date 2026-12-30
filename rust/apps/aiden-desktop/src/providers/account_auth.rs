@@ -8,22 +8,23 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use aiden_acp::antigravity::ANTIGRAVITY_PROVIDER_ID;
 use aiden_json::Value;
 use aiden_pi_ai::Model;
-use aiden_pi_ai::catalog::{is_reachable, model_not_supported, without_transport};
+use aiden_pi_ai::catalog::{is_reachable, model_not_supported};
 use aiden_pi_ai::catalog_generated::BuiltinProvider;
+use aiden_pi_ai::provider_env::{ProviderEnv, has_provider_env};
 use aiden_providers::pi_auth::EncryptedPiCredentials;
 use aiden_providers::pi_catalog_refresh::{CredentialStore as _, PiModelsRegistry};
 use aiden_providers::pi_registry_hydration::PiCatalogRefresher;
 use aiden_providers::pi_remote_catalog::{AuthContext, CancelToken, Credential};
 use aiden_providers::provider_list::{OPENAI_CODEX_PROVIDER_ID, registered_builtin_provider};
 use aiden_providers::runtime::AuthResult;
+use aiden_secrets::stored_secrets::remember_stored_secrets;
 
-/// The built-in provider `provider_id`, when it can be set up.
+/// The built-in provider `provider_id`.
 ///
 /// # Errors
-/// There is none, or this app cannot talk to it.
+/// There is none.
 pub(super) fn offered_provider(provider_id: &str) -> Result<&'static BuiltinProvider, String> {
-    let provider = registered_builtin_provider(provider_id).ok_or("This Pi provider is no longer available.")?;
-    without_transport(provider_id).map_or(Ok(provider), Err)
+    registered_builtin_provider(provider_id).ok_or_else(|| "This Pi provider is no longer available.".to_owned())
 }
 
 /// Resolves the stored account sign-ins of the built-in providers.
@@ -82,6 +83,24 @@ impl AccountAuth {
         self.credentials.read(provider_id).map_err(|error| unreadable(provider_id, &error.message))
     }
 
+    /// `provider-env.js`: the settings a request to `provider_id` reads beside its key, such as an AWS
+    /// profile or a Cloudflare account. The stored credential's own come before the environment's.
+    ///
+    /// # Errors
+    /// The stored credential cannot be read.
+    pub fn request_env(&self, provider_id: &str) -> Result<ProviderEnv, String> {
+        if !has_provider_env(provider_id) {
+            return Ok(ProviderEnv::default());
+        }
+        let stored = if self.stored(provider_id)? { self.credential(provider_id)? } else { None };
+        let own = stored.as_ref().and_then(|credential| credential.get("env")).and_then(Value::as_object);
+        let env = ProviderEnv::of(provider_id, own, &|name| self.context.env(name));
+        for (name, secret) in env.environment_secrets() {
+            remember_stored_secrets(std::path::Path::new("environment"), name, secret, [secret]);
+        }
+        Ok(env)
+    }
+
     /// `assertBuiltinModelAvailable`: refuses a model that a built-in provider does not offer this
     /// account, or any model of one that is not set up. Codex and Antigravity check their own.
     ///
@@ -89,9 +108,6 @@ impl AccountAuth {
     /// The model may not be used, or the credential store cannot be read.
     pub fn assert_model_available(&self, provider_id: &str, model_id: &str) -> Result<(), String> {
         let Some(provider) = registered_builtin_provider(provider_id) else { return Ok(()) };
-        if let Some(message) = without_transport(provider_id) {
-            return Err(message);
-        }
         if [OPENAI_CODEX_PROVIDER_ID, ANTIGRAVITY_PROVIDER_ID].contains(&provider_id) {
             return Ok(());
         }

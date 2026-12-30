@@ -112,6 +112,39 @@ async fn settle() {
     }
 }
 
+/// `aiden serve` ends the replies and then its connections, with nothing in between: the end of a
+/// reply that was published before the stop is still delivered, however the two arrive together.
+#[tokio::test]
+async fn the_end_of_a_reply_published_right_before_the_server_stops_is_delivered() {
+    let app = fixture();
+    for turn in 0..40 {
+        let stream = format!("stream-{turn}");
+        let owner = app.service.create("device-1", &stream, &format!("chat-{turn}"), &format!("turn-{turn}")).unwrap();
+        let cursor = app.service.open_events("device-1", &stream, 0, false).unwrap();
+        let (mut body, finished, shutdown) = open_cursor(&app, cursor);
+        assert!(next(&mut body).await.is_some(), "the client watches the running reply");
+        settle().await;
+
+        send(&owner, "chat:error", json!({ "message": "Generation cancelled.", "cancelled": true }));
+        shutdown.cancel();
+
+        let heard = read_all(&mut body).await;
+        assert!(heard.last().is_some_and(|frame| frame.contains("event: cancelled")), "turn {turn}: {heard:?}");
+        assert!(!body.was_aborted(), "turn {turn}");
+        settle().await;
+        assert!(finished.load(Ordering::SeqCst), "turn {turn}: a clean end");
+    }
+
+    // A reply that goes on when the server stops is cut off, not waited for.
+    let _owner = app.service.create("device-1", "running", "chat-running", "turn-running").unwrap();
+    let cursor = app.service.open_events("device-1", "running", 0, false).unwrap();
+    let (mut body, finished, shutdown) = open_cursor(&app, cursor);
+    assert!(next(&mut body).await.is_some());
+    shutdown.cancel();
+    assert!(read_all(&mut body).await.is_empty());
+    assert!(body.was_aborted() && !finished.load(Ordering::SeqCst));
+}
+
 fn drain(cursor: &mut EventCursor) -> (Vec<String>, bool) {
     let mut frames = Vec::new();
     loop {

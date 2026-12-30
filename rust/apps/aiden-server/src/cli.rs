@@ -24,7 +24,10 @@ use std::time::Duration;
 use aiden_core::spawn_lock::SpawnLocked as _;
 use aiden_core::{EnvSnapshot, Platform, RandomIds, SystemClock};
 use aiden_json::Value;
+use aiden_pi_ai::types::API_MISTRAL_CONVERSATIONS;
 use aiden_profile::{HostProbe, LeaseError, LockOwner, ProfileLease, RealHost, RuntimeProfileInput};
+use aiden_provider_prefs::helpers::asks_more_than_a_key;
+use aiden_providers::auth_flow::AuthType;
 use aiden_providers::discovery::{DiscoveryProvider, ModelDiscovery};
 use aiden_providers::http::UreqFetch;
 use aiden_providers::onboarding::validate_onboarding_provider_credential;
@@ -44,7 +47,7 @@ use crate::daemon_turns::{
 };
 use crate::guard::{ProfileSnapshot, SINGLETON_POLL, disallowed_writes, watch_singleton};
 use crate::host::{Host, HostOptions, log_line};
-use crate::provider_sign_in::{ServerSignIns, SignInTerminal, account_login, offers_account_login};
+use crate::provider_sign_in::{ServerSignIns, SignInTerminal, interactive_login, offers_account_login};
 use crate::reachability::{
     RemoteCheckDependencies, prepare_tailscale_pairing, remote_check_exit_code, stdout_terminal_columns,
 };
@@ -648,11 +651,6 @@ async fn run_auth_command(agent_dir: &Path, rest: &[String], env: &EnvSnapshot) 
             if registered.is_none() && builtin.is_none() {
                 return Err("Provider not found.".to_owned());
             }
-            if registered.is_none()
-                && let Some(message) = aiden_pi_ai::catalog::without_transport(provider)
-            {
-                return Err(message);
-            }
             match method {
                 "oauth" => {
                     if !offers_account_login(provider) {
@@ -667,7 +665,23 @@ async fn run_auth_command(agent_dir: &Path, rest: &[String], env: &EnvSnapshot) 
                     let sign_ins = ServerSignIns::new(agent_dir, env);
                     let (provider, runtime) = (provider.clone(), tokio::runtime::Handle::current());
                     tokio::task::spawn_blocking(move || {
-                        account_login(&provider, sign_ins, store, runtime, Arc::new(StdioTerminal))
+                        interactive_login(&provider, AuthType::OAuth, sign_ins, store, runtime, Arc::new(StdioTerminal))
+                    })
+                    .await
+                    .map_err(|e| e.to_string())?
+                }
+                "api_key" if asks_more_than_a_key(provider) => {
+                    let sign_ins = ServerSignIns::new(agent_dir, env);
+                    let (provider, runtime) = (provider.clone(), tokio::runtime::Handle::current());
+                    tokio::task::spawn_blocking(move || {
+                        interactive_login(
+                            &provider,
+                            AuthType::ApiKey,
+                            sign_ins,
+                            store,
+                            runtime,
+                            Arc::new(StdioTerminal),
+                        )
                     })
                     .await
                     .map_err(|e| e.to_string())?
@@ -682,10 +696,17 @@ async fn run_auth_command(agent_dir: &Path, rest: &[String], env: &EnvSnapshot) 
                         return Err("This provider has no installed chat models.".to_owned());
                     };
                     let kind = if first.api == "anthropic-messages" { "anthropic" } else { "openai" };
-                    let discovery_provider = DiscoveryProvider::new(provider, kind, &first.base_url);
+                    // Mistral lists its models beside its own chat address. Azure's address is this person's
+                    // and lists every model there is, not the ones they deployed.
+                    let address = match first.api.as_str() {
+                        API_MISTRAL_CONVERSATIONS => format!("{}/v1", first.base_url.trim_end_matches('/')),
+                        _ => first.base_url.clone(),
+                    };
+                    let checked = provider != "azure";
+                    let discovery_provider = DiscoveryProvider::new(provider, kind, &address);
                     let installed_model_ids: Vec<String> = models.iter().map(|m| m.id.clone()).collect();
                     let key_for_check = key.clone();
-                    tokio::task::spawn_blocking(move || {
+                    let check = move || {
                         let discovery = ModelDiscovery::new(Arc::new(UreqFetch), Arc::new(SystemClock::new()));
                         validate_onboarding_provider_credential(
                             &discovery,
@@ -695,9 +716,10 @@ async fn run_auth_command(agent_dir: &Path, rest: &[String], env: &EnvSnapshot) 
                             &|| true,
                             &|_| Ok(()),
                         )
-                    })
-                    .await
-                    .map_err(|e| e.to_string())??;
+                    };
+                    if checked {
+                        tokio::task::spawn_blocking(check).await.map_err(|e| e.to_string())??;
+                    }
                     store
                         .modify(provider, move |_| Ok(Some(serde_json::json!({ "type": "api_key", "key": key }))))
                         .await?;

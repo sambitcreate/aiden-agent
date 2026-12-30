@@ -34,7 +34,7 @@ pub const AGENT_SLIDER_SETTINGS_SECTION: &str = "agentSlider";
 pub const BUSY_REASON: &str = "You can change the agent after this response finishes";
 /// The trigger's message with no chat models.
 pub const UNAVAILABLE_MESSAGE: &str =
-    "No chat models are available. Open Settings → Providers to discover models for a connection.";
+    "No chat models are available. Open Settings → Models & Providers → Providers to discover models for a connection.";
 
 /// Element keys.
 pub const TRIGGER_KEY: &str = "composer-model-trigger";

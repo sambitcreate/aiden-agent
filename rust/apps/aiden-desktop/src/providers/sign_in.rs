@@ -30,9 +30,11 @@ pub(super) struct BuiltinAccounts {
     pub(super) ids: Arc<dyn IdSource>,
 }
 
-/// `providerRegistry.authBackend(providerId, "oauth")`.
+/// `providerRegistry.authBackend(providerId, authType)`.
 struct BuiltinBackend {
     provider_id: String,
+    /// What the provider calls its key, for a set-up with one. `None` signs in to its account.
+    key_name: Option<&'static str>,
     accounts: BuiltinAccounts,
 }
 
@@ -49,7 +51,10 @@ impl LogoutBackend for BuiltinBackend {
 
 impl AuthBackend for BuiltinBackend {
     fn authenticate(&self, interaction: &AuthInteraction) -> Result<Value, AuthFailure> {
-        self.accounts.oauth.login(&self.provider_id, interaction)
+        match self.key_name {
+            Some(name) => aiden_providers::api_key_login::login(&self.provider_id, name, interaction),
+            None => self.accounts.oauth.login(&self.provider_id, interaction),
+        }
     }
     fn commit_credential(&self, credential: Value) -> Result<Option<String>, AuthFailure> {
         let Value::Object(credential) = credential else {
@@ -89,11 +94,16 @@ pub(super) fn account_sign_ins(
             }
             let provider = aiden_providers::provider_list::registered_builtin_provider(id)
                 .ok_or_else(|| AuthFailure::new("This Pi provider is no longer available."))?;
-            if auth_type != AuthType::OAuth || !aiden_providers::oauth::offers_login(id) {
-                let method = if auth_type == AuthType::OAuth { "OAuth" } else { "API-key" };
-                return Err(AuthFailure::new(format!("{} does not offer interactive {method} setup.", provider.name)));
-            }
-            Ok(Arc::new(BuiltinBackend { provider_id: id.to_owned(), accounts: accounts.clone() })
+            let refused = |method: &str| {
+                Err(AuthFailure::new(format!("{} does not offer interactive {method} setup.", provider.name)))
+            };
+            let key_name = match auth_type {
+                AuthType::OAuth if aiden_providers::oauth::offers_login(id) => None,
+                AuthType::OAuth => return refused("OAuth"),
+                AuthType::ApiKey if provider.api_key_login => provider.api_key_name,
+                AuthType::ApiKey => return refused("API-key"),
+            };
+            Ok(Arc::new(BuiltinBackend { provider_id: id.to_owned(), key_name, accounts: accounts.clone() })
                 as Arc<dyn AuthBackend>)
         },
         move |url| open_external(url),
@@ -107,7 +117,7 @@ pub(super) fn account_sign_ins(
             diagnostic.error_code.as_deref().unwrap_or_default()
         );
     });
-    flow.connected = Arc::new(|id, _| super::analytics::report_builtin_signed_in(id));
+    flow.connected = Arc::new(super::analytics::report_builtin_signed_in);
     SignIns::new(flow)
 }
 

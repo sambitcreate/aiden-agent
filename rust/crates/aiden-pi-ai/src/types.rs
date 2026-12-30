@@ -6,6 +6,8 @@
 use aiden_json::{Object, Value};
 use serde::{Deserialize, Serialize};
 
+use crate::provider_env::ProviderEnv;
+
 /// `KnownApi` values this crate streams.
 pub const API_ANTHROPIC_MESSAGES: &str = "anthropic-messages";
 pub const API_GOOGLE_GENERATIVE_AI: &str = "google-generative-ai";
@@ -13,6 +15,10 @@ pub const API_OPENAI_COMPLETIONS: &str = "openai-completions";
 pub const API_OPENAI_RESPONSES: &str = "openai-responses";
 pub const API_OPENAI_CODEX_RESPONSES: &str = "openai-codex-responses";
 pub const API_PI_MESSAGES: &str = "pi-messages";
+pub const API_AZURE_OPENAI_RESPONSES: &str = "azure-openai-responses";
+pub const API_GOOGLE_VERTEX: &str = "google-vertex";
+pub const API_BEDROCK_CONVERSE_STREAM: &str = "bedrock-converse-stream";
+pub const API_MISTRAL_CONVERSATIONS: &str = "mistral-conversations";
 pub const API_FAUX: &str = "faux";
 
 /// `ThinkingLevel` / `ModelThinkingLevel` in pi's order.
@@ -474,6 +480,8 @@ pub struct SimpleStreamOptions {
     pub thinking_budgets: Option<ThinkingBudgets>,
     /// The `User-Agent` product string; pi sends `pi/<version> (<platform>; <runtime>; <arch>)`.
     pub user_agent: Option<String>,
+    /// `env`: the provider's other settings, from its credential and the environment.
+    pub env: ProviderEnv,
 }
 
 impl std::fmt::Debug for SimpleStreamOptions {
@@ -493,6 +501,7 @@ impl std::fmt::Debug for SimpleStreamOptions {
             .field("reasoning", &self.reasoning)
             .field("thinking_budgets", &self.thinking_budgets)
             .field("user_agent", &self.user_agent)
+            .field("env", &self.env)
             .finish()
     }
 }

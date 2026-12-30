@@ -73,7 +73,9 @@ impl TransportFactory {
         // without a stored sign-in is not contacted and never opens a browser from a turn.
         if resolved.oauth && self.cli.is_none() {
             let Some(oauth) = self.oauth.clone() else {
-                return Err(McpError::io("Authorize this server in Settings → Connectors before connecting."));
+                return Err(McpError::io(
+                    "Authorize this server in Settings → Skills & Connectors → Connectors before connecting.",
+                ));
             };
             if !oauth.sign_in_state(resolved).authorized {
                 self.status_registry.background_sign_in_required(&resolved.id, false);
@@ -96,7 +98,7 @@ impl TransportFactory {
             // connection, re-resolved on every request; a refusal is final (no browser, no retry).
             let Some(service) = self.provider_auth.clone() else {
                 return Err(McpError::io(
-                    "Approve this provider credential in Settings → Connectors before connecting.",
+                    "Approve this provider credential in Settings → Skills & Connectors → Connectors before connecting.",
                 ));
             };
             let header = provider_auth::ProviderAuthHeader::new(service, resolved, is_current).map_err(McpError::io)?;

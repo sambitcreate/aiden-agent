@@ -171,7 +171,9 @@
     "milestone": "v0.1",
     "status": "ported",
     "rust": [
-      "rust/crates/aiden-chat-orchestration/tests/parity/generation_context.rs"
+      "rust/crates/aiden-chat-orchestration/tests/parity/generation_context.rs",
+      "rust/crates/aiden-chat-orchestration/tests/parity/context/working_context.rs",
+      "rust/crates/aiden-chat-orchestration/tests/parity/generation_context/compacted.rs"
     ],
     "portedAgainst": {
       "commit": "9e47da2a0",

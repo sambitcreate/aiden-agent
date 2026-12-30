@@ -190,7 +190,7 @@ impl ImageGenerationPort for RegistryPort {
             Ok(model) => model.filter(|model| !is_auto_router(&model.id)),
             Err(_) if request.signal.aborted() => return Err(stopped_before_sending()),
             Err(_) => {
-                let message = "Image models could not be loaded. Check Settings → Image Generation.";
+                let message = "Image models could not be loaded. Check Settings → Web & Media → Image Generation.";
                 return Err(failure(UnknownModel, message, None));
             }
         };
@@ -296,7 +296,11 @@ impl PreparedImageRequest for Prepared {
             } else if denied.load(Ordering::SeqCst) {
                 failure(RequestLimit, "This run already used every request it was approved for.", None)
             } else {
-                failure(UnknownModel, "This image model is unavailable. Check Settings → Image Generation.", None)
+                failure(
+                    UnknownModel,
+                    "This image model is unavailable. Check Settings → Web & Media → Image Generation.",
+                    None,
+                )
             });
         }
         let completed = result.stop_reason == StopReason::Stop;

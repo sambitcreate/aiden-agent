@@ -2,7 +2,8 @@
 
 use std::path::Path;
 
-use aiden_e2e::{AppHarness, Options, ScriptedCall, ToolScenario};
+use aiden_e2e::{AppHarness, Options, ScriptedCall, ToolScenario, ToolScenarioHandle};
+use aiden_fake_provider::StreamedReplyController;
 use aiden_feature_composer::{SUBAGENT_PILL_KEY, SUBAGENT_PILL_TRIGGER_KEY};
 use aiden_feature_transcript::list::SCROLL_KEY;
 use aiden_json::{Object, Value};
@@ -76,9 +77,8 @@ fn pill_text(app: &AppHarness) -> String {
         .join(" ")
 }
 
-/// ts: one subagent indicator at a time: the card while it is on screen, the pill once it scrolls away
-#[test]
-fn one_subagent_indicator_at_a_time_the_card_while_it_is_on_screen_the_pill_once_it_scrolls_away() {
+/// A long earlier answer, then two scouts at work whose card is on screen. The test holds their replies.
+fn two_scouts_at_work() -> (AppHarness, StreamedReplyController, StreamedReplyController, ToolScenarioHandle) {
     let mut app = AppHarness::launch(Options::default().with_workspace("Aiden E2E workspace"));
     app.finish_lm_studio_onboarding();
 
@@ -116,6 +116,13 @@ fn one_subagent_indicator_at_a_time_the_card_while_it_is_on_screen_the_pill_once
     app.send_with_button(prompt);
 
     app.wait_until("card header visible", |a| a.starting_with("button", "Kicked off 2 scouts.").is_some());
+    (app, alpha, beta, scenario)
+}
+
+/// ts: one subagent indicator at a time: the card while it is on screen, the pill once it scrolls away
+#[test]
+fn one_subagent_indicator_at_a_time_the_card_while_it_is_on_screen_the_pill_once_it_scrolls_away() {
+    let (mut app, alpha, beta, scenario) = two_scouts_at_work();
     snap(&mut app, "subagent-pill-card.png");
 
     // The card is the only indicator while it is on screen: no launch row, pill or toolbar count.
@@ -166,4 +173,29 @@ fn one_subagent_indicator_at_a_time_the_card_while_it_is_on_screen_the_pill_once
     app.wait_until("earliest paragraph in view", |a| text_in_viewport(a, "Paragraph 1 of the earlier note."));
     app.pump();
     assert!(app.h.by_key(SUBAGENT_PILL_KEY).is_none(), "seen finished batch must not bring up a stale pill");
+}
+
+/// rust-only: a batch that ended behind the open tray was seen once the tray closed over its card, so no
+/// finished pill comes when the card scrolls away (`subagentBatchSettled && subagentCardOnScreen && !trayOpen`
+/// in `chat-pane.tsx`, looked at whenever one of the three changes)
+#[test]
+fn a_batch_that_ended_behind_the_open_tray_leaves_no_pill() {
+    let (mut app, alpha, beta, _scenario) = two_scouts_at_work();
+    app.wait_until("no pill while the card is on screen", |a| a.h.by_key(SUBAGENT_PILL_KEY).is_none());
+    app.press("mod+shift+s");
+    app.wait_until("the tray", |a| a.role("dialog", "Subagents").is_some());
+    alpha.push("The notes are fine.");
+    alpha.finish(false);
+    beta.push("The tests are fine.");
+    beta.finish(false);
+    app.wait_until("the scouts ended", |a| a.starting_with("button", "Ran 2 scouts.").is_some());
+    app.wait_until("the final reply", |a| a.has_text_containing("Both scouts reported back."));
+    app.press("Escape");
+    app.wait_until("the tray closed", |a| a.role("dialog", "Subagents").is_none());
+    assert!(subagent_card_in_viewport(&app));
+    scroll_transcript_to_top(&mut app, "Paragraph 1 of the earlier note.");
+    for _ in 0..20 {
+        app.pump();
+    }
+    assert!(app.h.by_key(SUBAGENT_PILL_KEY).is_none(), "a seen batch leaves no pill");
 }

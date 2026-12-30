@@ -2,8 +2,10 @@
 
 use aiden_icons::lucide;
 use aiden_ui::components::button::{Button, Size, Variant};
-use aiden_ui::components::settings::{Chrome, FieldLayout, field};
-use aiden_ui::{Pal, Type};
+use aiden_ui::components::overlay::info_hint;
+use aiden_ui::components::settings::{Chrome, FieldLayout, field_with};
+use aiden_ui::info_hint::OpenHint;
+use aiden_ui::{Motion, Pal, Type};
 use aiden_voice::dictionary::{DictationDictionaryEdit, DictationDictionaryEntry, add_dictation_dictionary_entry};
 use rune::{El, TextEdit, col, el, icon, row, text, text_input};
 
@@ -29,6 +31,8 @@ pub struct DictationDictionaryState {
     pub heard_focused: bool,
     /// Whether "Replace with" holds focus.
     pub replacement_focused: bool,
+    /// The open "About …" hint.
+    pub open_hint: OpenHint,
 }
 
 impl DictationDictionaryState {
@@ -110,6 +114,7 @@ pub fn dictation_dictionary_view<S: 'static>(
     state: &DictationDictionaryState,
     access: impl Fn(&mut S) -> &mut DictationDictionaryState + Copy + 'static,
     on_save: impl Fn(&mut S, Vec<DictationDictionaryEntry>) + Clone + 'static,
+    m: &Motion,
     p: &Pal,
     t: &Type,
 ) -> El {
@@ -224,12 +229,23 @@ pub fn dictation_dictionary_view<S: 'static>(
         body = body.child(list);
     }
 
-    field(
+    let hint = info_hint(
+        "dictation-dictionary-hint",
+        (
+            "replacements",
+            "Matches whole words and ignores case. Leave “Replace with” empty to keep the spelling you type.",
+        ),
+        &state.open_hint,
+        move |s: &mut S| &mut access(s).open_hint,
+        m,
+        p,
+        t,
+    );
+    field_with(
         "dictation-dictionary",
         "Replacements",
-        Some(
-            "Rewrites words dictation gets wrong in every transcript, matching whole words and ignoring case. Leave “Replace with” empty to keep the spelling you type.",
-        ),
+        Some(hint),
+        Some("Rewrites words dictation gets wrong in every transcript."),
         body,
         FieldLayout::Vertical,
         Chrome::Settings,

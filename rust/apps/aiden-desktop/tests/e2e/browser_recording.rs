@@ -23,23 +23,20 @@ fn bundled_browser_engine() -> std::path::PathBuf {
 fn spawn_page_server() -> u16 {
     let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind loopback");
     let port = listener.local_addr().expect("addr").port();
-    std::thread::spawn(move || {
+    crate::page_server::serve_each(listener, move |mut stream| {
         use std::io::{Read, Write};
-        for stream in listener.incoming() {
-            let Ok(mut stream) = stream else { break };
-            let mut buf = [0u8; 2048];
-            drop(stream.read(&mut buf));
-            let body = "<!doctype html><title>Recording fixture</title><body style='margin:0'>\
+        let mut buf = [0u8; 2048];
+        drop(stream.read(&mut buf));
+        let body = "<!doctype html><title>Recording fixture</title><body style='margin:0'>\
                 <div id='box' style='width:80px;height:80px;background:red'></div><script>let x = 0; \
                 setInterval(() => { x = (x + 12) % 400; box.style.marginLeft = x + 'px'; }, 40);</script></body>";
-            drop(stream.write_all(
+        drop(stream.write_all(
                 format!(
                     "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
                     body.len()
                 )
                 .as_bytes(),
             ));
-        }
     });
     port
 }

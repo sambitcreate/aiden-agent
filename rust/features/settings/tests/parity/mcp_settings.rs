@@ -773,18 +773,20 @@ fn oauth_metadata_field_labels_optional_setup_and_exposes_invalid_addresses_acce
     assert!(mcp_oauth_metadata_field_error("file:///tmp/metadata").is_some());
     assert!(mcp_oauth_metadata_field_error("http://remote.test/metadata").is_some());
 
-    struct FieldHost {
-        edit: TextEdit,
-        look: Look,
-    }
-    let h = Harness::mount(
-        FieldHost { edit: TextEdit::new("http://remote.test/metadata"), look: Look::fallback(false) },
+    struct FieldHost(TextEdit, aiden_ui::info_hint::OpenHint, Look);
+    let edit = TextEdit::new("http://remote.test/metadata");
+    let mut h = Harness::mount(
+        FieldHost(edit, Default::default(), Look::fallback(false)),
         |s: &FieldHost, _cx: &mut Cx<FieldHost>| {
-            mcp_oauth_metadata_field("meta", &s.edit, false, |st: &mut FieldHost| &mut st.edit, |_, _| {}, &s.look)
+            let hint = (&s.1, (|st| &mut st.1) as fn(&mut FieldHost) -> &mut aiden_ui::info_hint::OpenHint);
+            mcp_oauth_metadata_field("meta", &s.0, false, |st: &mut FieldHost| &mut st.0, |_, _| {}, hint, &s.2)
         },
         (600.0, 200.0),
         false,
     );
+    assert!(!has_text(&h, "requires signing in again"));
+    let hint = h.by_role("button", "About authorization metadata URL").expect("info button").key().to_owned();
+    assert!(h.click(&hint));
     assert!(has_text(&h, "requires signing in again"));
     assert!(!h.all_by_role("alert").is_empty());
 }
@@ -830,8 +832,7 @@ fn provider_key_consent_identifies_the_exact_endpoint_and_separates_saving_from_
     assert!(has_text(&h, "https://tools.test/mcp?tenant=one"));
     assert!(has_text(&h, "Allow the key"));
     assert!(has_text(&h, "Saving the server does not grant access"));
-    assert!(has_text(&h, "each device needs your approval"));
-    assert!(has_text(&h, "Only attended workspace chats in Aiden Agent"));
+    assert!(has_text(&h, "Only attended workspace chats can use this connection. Each device needs your approval"));
 
     h.update(|s, _| {
         s.approved = true;

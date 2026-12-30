@@ -98,8 +98,7 @@ fn a_recording_the_engine_could_not_hear_is_an_error_and_never_empty_text() {
     assert_eq!(out.status.code(), Some(1), "{stderr}");
     assert!(out.stdout.is_empty(), "{stderr}");
     // main's local-speech-process-core.ts:44-51: advice for the person, the loader's words for the log.
-    let advice =
-        "On-device voice couldn't start. Restart Aiden, or choose a cloud provider in Settings → Voice & Speech.";
+    let advice = "On-device voice couldn't start. Restart Aiden, or choose a cloud provider in Settings → Voice & Speech → Voice.";
     let reason = "[local-speech] engine unavailable: On-device engine failed to load";
     assert!(stderr.contains(advice) && stderr.contains(reason), "{stderr}");
 

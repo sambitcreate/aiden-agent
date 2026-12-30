@@ -455,7 +455,7 @@ pub fn resolve_approved_custom_subagent_for_launch(
             let Some(def) = m.definition.filter(|_| m.status == DiscoveredSubagentStatus::Approved) else {
                 let cap = if label == "project" { "Project" } else { "User" };
                 return Err(format!(
-                    "{cap} custom agent \"{agent_name}\" is {}. Approve it in Settings → Subagents before running it.",
+                    "{cap} custom agent \"{agent_name}\" is {}. Approve it in Settings → Subagents → Agents before running it.",
                     m.status.as_str()
                 ));
             };
@@ -497,7 +497,7 @@ fn verify_custom_agent_on_disk_before_use(
     });
     if verdict != DigestTrustVerdict::Approved {
         return Err(format!(
-            "Custom agent \"{}\" is {}. Approve it in Settings → Subagents.",
+            "Custom agent \"{}\" is {}. Approve it in Settings → Subagents → Agents.",
             def.name,
             verdict.as_str()
         ));

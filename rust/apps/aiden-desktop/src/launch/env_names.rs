@@ -44,12 +44,13 @@ pub const MODULE_ENV_NAMES: &[&[&str]] = &[
     &["LC_TIME"],
 ];
 
-/// [`super::ENV_NAMES`] and [`MODULE_ENV_NAMES`] with Pi's provider keys, each name once.
+/// [`super::ENV_NAMES`] and [`MODULE_ENV_NAMES`] with Pi's provider keys and settings, each name once.
 pub fn all() -> BTreeSet<&'static str> {
     super::ENV_NAMES
         .into_iter()
         .chain(MODULE_ENV_NAMES.iter().copied().flatten().copied())
         .chain(aiden_pi_ai::env_api_keys::api_key_env_names())
+        .chain(aiden_pi_ai::provider_env::provider_env_names())
         .collect()
 }
 
@@ -132,5 +133,8 @@ mod tests {
         let key = env(&[("OPENROUTER_API_KEY", "key")]);
         let lookup = |name: &str| key.get(name).map(str::to_owned);
         assert_eq!(aiden_pi_ai::env_api_keys::env_api_key("openrouter", &lookup).as_deref(), Some("key"));
+        let aws = env(&[("AWS_ACCESS_KEY_ID", "id"), ("AWS_SECRET_ACCESS_KEY", "secret")]);
+        let lookup = |name: &str| aws.get(name).map(str::to_owned);
+        assert!(aiden_pi_ai::env_api_keys::ambient_sign_in("amazon-bedrock", &lookup, &|_| false).is_some());
     }
 }

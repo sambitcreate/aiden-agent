@@ -242,9 +242,7 @@ pub fn watchdog_page<H: SettingsHost + 'static>(host: &H, look: &Look) -> El {
     let mut wd_rows = vec![field(
         "watchdog-enable",
         "Enable second-model watchdog",
-        Some(
-            "Off by default. Runs a bounded tool-free review of subagent edits in an isolated process (30 s cap, up to 4 reviews per run), for workspace subagents only. It never approves or bypasses human tool approvals.",
-        ),
+        Some("Off by default. Runs a bounded review of workspace subagent edits without bypassing approvals."),
         switch(
             "watchdog-enable-switch",
             "Enable second-model watchdog",
@@ -435,7 +433,7 @@ pub fn watchdog_page<H: SettingsHost + 'static>(host: &H, look: &Look) -> El {
         wd_rows.push(field_with_hint(
             "watchdog-fail-closed",
             "Fail closed if watchdog is unavailable",
-            Some("Off by default. When off, provider outages fall back to deterministic LSP and acceptance checks with an unavailable badge. Turn on to reject subagent acceptance until the watchdog responds."),
+            Some("Off by default. Reject subagent acceptance until the watchdog responds instead of falling back."),
             Some(fail_closed_hint),
             switch(
                 "watchdog-fail-closed-switch",
@@ -466,7 +464,7 @@ pub fn watchdog_page<H: SettingsHost + 'static>(host: &H, look: &Look) -> El {
         host,
         "watchdog-second-model-hint",
         "second-model watchdog",
-        "Runs a tool-free review for workspace subagents only, never Bots or nested subagents. It never approves or bypasses human tool approvals.",
+        "Isolated tool-free review (30 s cap, up to 4 per run) for workspace subagents only, never Bots or nested subagents.",
         look,
     );
     page = page.child(settings_group(
@@ -484,7 +482,10 @@ pub fn watchdog_page<H: SettingsHost + 'static>(host: &H, look: &Look) -> El {
     let guidance_body = if guidance.items.is_empty() {
         col().w_full().child(empty_state(
             "No workspace WATCHDOG.md files found",
-            Some("Add .aiden/WATCHDOG.md in a workspace to define project-specific watchdog rules. Every file requires digest-pinned approval before injection.".to_owned()),
+            Some(
+                "Add .aiden/WATCHDOG.md in a workspace for project rules. Each file needs digest approval before use."
+                    .to_owned(),
+            ),
             None,
             false,
             p,
@@ -593,7 +594,9 @@ pub fn watchdog_page<H: SettingsHost + 'static>(host: &H, look: &Look) -> El {
             DialogFrame {
                 key: "watchdog-approve-dialog",
                 title: &wd_title,
-                description: Some("Approving pins this file's exact SHA-256 digest in your profile trust store. Any edit on disk invalidates approval until you review it again."),
+                description: Some(
+                    "Pins this file's SHA-256 digest in your trust store. Any edit on disk requires a fresh review.",
+                ),
                 size: DialogSize::Default,
                 layer: DialogLayer::Modal,
                 viewport: host_viewport(host),

@@ -329,7 +329,7 @@ records it in the status file.
   above its attribute. Playwright ports go in `tests/e2e/main.rs`, goldens in
   `tests/golden/main.rs`, opt-in suites in `tests/manual/main.rs`. Selection is by binary.
 - The ledger (`parity/tests.json` plus `parity/entries/<shard>.json`) lists every TS test file
-  of the baseline: 2,025 entries (v0.1: 287 rows, v0.2: 130; master plan Status). `cargo xtask parity
+  of the baseline and the newer ones ported from v0.75.0: 2,059 entries (master plan Status). `cargo xtask parity
   check` validates it against the schema, the TS tree and the Rust `port-of`/`ts:` markers;
   `parity verify --junit` checks a run; `parity report` summarizes.
 - Byte goldens generated from TS live in `parity/fixtures/<shard>/`, written by

@@ -650,10 +650,10 @@ impl ComposerHost for App {
                 if self.approvals.pending.is_some() || self.approvals.answered.is_some() {
                     Some(aiden_feature_approvals::view_with(self, p, t))
                 } else if self.computer_use_pending_continue_open() {
-                    let blocked = self.providers.selection.model.is_empty().then_some(crate::app::CHOOSE_MODEL);
+                    let blocked = self.model_readiness_message();
                     Some(aiden_feature_approvals::computer_use_continue_callout(
                         self,
-                        blocked,
+                        blocked.as_deref(),
                         false,
                         |app: &mut App| app.continue_computer_use_chat(),
                         |app: &mut App| app.dismiss_computer_use_continue(),
@@ -725,7 +725,7 @@ impl ComposerHost for App {
     }
 
     fn approvals_usable_model(&self) -> bool {
-        !self.providers.selection.model.is_empty()
+        self.any_usable_model()
     }
 
     fn approvals_saving(&self) -> bool {

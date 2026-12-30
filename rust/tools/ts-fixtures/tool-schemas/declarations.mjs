@@ -6,13 +6,17 @@
 // the golden keeps one variant, `default`. Tools whose declaration follows named switches are built
 // for each of them. Nothing is executed: no network, no files outside a new temp folder.
 //
+// Run `coding-tools.mjs` with the same arguments after it: that one writes the variants of the
+// reading and writing tools into the file this one makes anew. This one also writes the image and
+// classifier tools of three hosts to `crates/aiden-extensions/tests/fixtures/`.
+//
 // `--ts-root <checkout> --ts-commit <sha>` reads another checkout, such as one of `main`.
 
-import { mkdirSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { tsRoot } from "../lib/preflight.mjs";
+import { repoRoot, tsRoot } from "../lib/preflight.mjs";
 import { writeFixture } from "../lib/fixture.mjs";
 
 const script = fileURLToPath(import.meta.url);
@@ -339,4 +343,32 @@ for (const variants of Object.values(declared)) {
 const tools = Object.fromEntries(Object.entries(declared).sort(([left], [right]) => (left < right ? -1 : 1)));
 console.log(writeFixture("tool-schemas", "declarations.json", script, { tools }));
 console.log(writeFixture("tool-schemas", "bot-file-tools.json", script, botFiles));
+
+// Only which ports a host has changes these declarations; none of them is called.
+const { createPiModelTools } = await load("pi-model-tools.ts");
+const unused = () => undefined;
+const min = { imageModels: {} };
+const save = { ...min, saveImage: unused };
+const full = {
+  ...save,
+  classifierModels: {},
+  placeImages: unused,
+  listImages: unused,
+  resolveImage: unused,
+  resolveImages: unused,
+};
+const hosts = Object.entries({ min, full, save }).map(([host, ports]) => [
+  host,
+  createPiModelTools(ports).map(({ name, label, description, codemode, replay, parameters }) => ({
+    name,
+    label,
+    description,
+    codemode,
+    replay,
+    parameters,
+  })),
+]);
+const modelTools = "rust/crates/aiden-extensions/tests/fixtures/model_tools_declarations.json";
+writeFileSync(join(repoRoot, modelTools), `${JSON.stringify(Object.fromEntries(hosts), null, 1)}\n`);
+console.log(modelTools);
 process.exit(0);
