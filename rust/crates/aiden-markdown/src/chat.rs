@@ -15,8 +15,8 @@ use std::rc::Rc;
 use aiden_ui::Type;
 use aiden_ui::components::button::{Button, Size, Variant};
 use rune::{El, Tx, col, el, row, text};
-use rune_kit::Markdown;
 use rune_kit::syntax::{Highlighter, Paint};
+use rune_kit::{InlineDecorations, Markdown};
 
 use crate::code_block::{self, CodeAction, CodeBlockModel, SvgDrawing};
 use crate::highlight::{highlight_fence_packed, highlight_grammar_packed, resolve_highlight_language_for_path};
@@ -224,6 +224,14 @@ impl<S: 'static> ChatMarkdown<S> {
             });
         if self.streaming && !theme.reduced_motion {
             md = md.reveal(REVEAL_WORD_FADE);
+        }
+        if theme.searched {
+            // A closure that captures and has no key keeps the kit from reusing any block.
+            let searched = theme.searched;
+            md = md.on_inline_text(move |_, _| {
+                std::hint::black_box(searched);
+                InlineDecorations::new()
+            });
         }
         let key = format!("{}{part}", self.key);
         let previewable = !self.restricted;

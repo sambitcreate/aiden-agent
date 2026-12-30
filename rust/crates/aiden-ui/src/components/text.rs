@@ -170,23 +170,31 @@ pub fn status(s: impl Into<String>, error: bool, p: &Pal, t: &Type) -> El {
 /// A toned callout's text takes the tone's status ink (`text-status-{tone}`, nested red labels
 /// included), never an edge.
 pub fn callout(title: impl Into<String>, body: Option<String>, tone: Option<Tone>, p: &Pal, t: &Type) -> El {
-    let (fill, title_ink, body_ink) = match tone {
-        Some(tone) => (p.status(tone).surface, p.status(tone).ink, p.status(tone).ink),
-        None => (p.well, p.text, p.text2),
-    };
-    let mut c = col()
-        .radius(RADII.card)
-        .fill(fill)
-        .padding(12.0)
-        .gap(4.0)
-        .child(text(title.into()).font(t.strong).color(title_ink));
+    let mut c = callout_box(tone, p);
     if tone == Some(Tone::Red) {
         c = c.role("alert");
     }
-    if let Some(b) = body {
-        c = c.child(text(b).font(t.small).color(body_ink));
-    }
-    c
+    let Some(body) = body else {
+        // A plain message (`<Callout>{message}</Callout>`) reads as body text in the tone's ink.
+        let ink = tone.map_or(p.text, |tone| p.status(tone).ink);
+        return c.child(text(title.into()).font(t.regular).color(ink).min_w(0.0).wrap());
+    };
+    // `<Text variant="small-strong">` over `<Text variant="small" color="secondary">`; a red
+    // callout tints both.
+    let (title_ink, body_ink) =
+        if tone == Some(Tone::Red) { (p.status(Tone::Red).ink, p.status(Tone::Red).ink) } else { (p.text, p.text2) };
+    c.child(text(title.into()).font(t.small_strong).color(title_ink).min_w(0.0).wrap())
+        .child(text(body).font(t.small).color(body_ink).min_w(0.0).wrap())
+}
+
+/// The box of a [`callout`] around other content: `rounded-card p-3 gap-1` on the tone's surface.
+pub fn callout_box(tone: Option<Tone>, p: &Pal) -> El {
+    col().min_w(0.0).radius(RADII.card).fill(tone.map_or(p.well, |tone| p.status(tone).surface)).padding(12.0).gap(4.0)
+}
+
+/// A [`callout`] that only notes something: `<Text variant="small">` in the body's ink.
+pub fn callout_note(note: impl Into<String>, tone: Option<Tone>, p: &Pal, t: &Type) -> El {
+    callout_box(tone, p).child(text(note.into()).font(t.small).color(p.text).min_w(0.0).wrap())
 }
 
 /// `EmptyState`: centred, px 24 py 40 (inline py 24).

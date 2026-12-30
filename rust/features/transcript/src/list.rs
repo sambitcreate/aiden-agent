@@ -971,7 +971,7 @@ fn refresh_find_matches_with_fp<H: TranscriptHost + 'static>(
         find.update_matches(Vec::new(), 0, reveal, tx);
         return;
     }
-    let theme = host.markdown_theme();
+    let theme = host.markdown_theme().searched(true);
     let mut rows = Vec::new();
     let mut total = 0usize;
     let limit = aiden_transcript_core::chat_find::CHAT_FIND_MATCH_LIMIT;
@@ -1171,6 +1171,10 @@ const OVERLAY_PAINT_ORDER: i16 = 2;
 pub const FOOTER_KEY: &str = "transcript-footer";
 /// The column's own block padding (`py-6`), inside the room kept for the chrome.
 pub const STACK_PADDING_Y: f32 = 24.0;
+/// The space between the stack's rows (`gap-5`).
+const STACK_GAP: f32 = 20.0;
+/// `<MessageList compact>` (`gap-4 p-4`): its rows, and its padding on every side.
+const COMPACT_SPACE: f32 = 16.0;
 /// The jump button's layer, which floats over the scrollport like the footer.
 pub const JUMP_LAYER_KEY: &str = "transcript-jump-layer";
 /// The chat column the jump button centres on (`.aiden-dock-inset.chat-content-column`).
@@ -1189,7 +1193,7 @@ pub fn view_with_chrome<H: TranscriptHost + 'static>(host: &H, cx: &Cx<H>, chrom
     let ui = host.transcript_ui();
     // This pass's subagent cards register themselves as they draw (see `sync_with_tx`).
     ui.drawn_subagent_cards.borrow_mut().clear();
-    let theme = host.markdown_theme();
+    let theme = host.markdown_theme().searched(ui.find.open);
     let insets = host.chrome_insets();
     let live_tl = resolved_live_timeline(host);
     // The plan is reused while its inputs hold; `plan_version` moves only when an existing
@@ -1205,14 +1209,16 @@ pub fn view_with_chrome<H: TranscriptHost + 'static>(host: &H, cx: &Cx<H>, chrom
     let size = cx.layout_size(TRANSCRIPT_KEY);
     let gutter = insets.scrollbar_gutter.max(0.0);
     let (width, max_width) = (size.map_or(1024.0, |s| s[0]), host.chat_max_width());
-    let inset = column_gutter_for(width - gutter, max_width);
+    let compact = host.compact();
+    let inset = if compact { COMPACT_SPACE } else { column_gutter_for(width - gutter, max_width) };
+    let (stack_gap, stack_py) = if compact { (COMPACT_SPACE, COMPACT_SPACE) } else { (STACK_GAP, STACK_PADDING_Y) };
     // Rows are built by index for the mounted window only; both closures read this commit's
     // plan, so a row's key and its content always come from the same slot.
     let (keys, built) = (plan.clone(), plan.clone());
     let rows = col()
         .key(ROWS_KEY)
         .w_full()
-        .gap(20.0)
+        .gap(stack_gap)
         .growth(GrowthSpec::default())
         // A row takes its new height at once, as in React: a followed chat stays at its true end
         // and a fold's scroll restore lands. A row's contents keep their own motion.
@@ -1261,9 +1267,9 @@ pub fn view_with_chrome<H: TranscriptHost + 'static>(host: &H, cx: &Cx<H>, chrom
         // `.chat-content-column` is border-box (Tailwind preflight): the gutter sits inside the
         // configured cap, so at Default (`52rem`) the text column is 832 - 2 * gutter wide.
         .px(inset)
-        .pt(STACK_PADDING_Y + padding.top)
-        .pb(STACK_PADDING_Y + padding.bottom)
-        .gap(20.0);
+        .pt(stack_py + padding.top)
+        .pb(stack_py + padding.bottom)
+        .gap(stack_gap);
     if let Some(max_w) = max_width {
         stack = stack.max_w(max_w);
     }
@@ -1281,7 +1287,7 @@ pub fn view_with_chrome<H: TranscriptHost + 'static>(host: &H, cx: &Cx<H>, chrom
                 .key(EMPTY_STATE_SLOT_KEY)
                 .w_full()
                 .grow(1.0)
-                .mt(-STACK_PADDING_Y)
+                .mt(-stack_py)
                 .items_center()
                 .child(crate::chat_find_bar::painted(find.as_ref(), empty)),
         );
@@ -1443,17 +1449,10 @@ pub fn view_with_chrome<H: TranscriptHost + 'static>(host: &H, cx: &Cx<H>, chrom
         root = root.child(menu.paint_order(OVERLAY_PAINT_ORDER));
     }
     let bounds = size.map_or((width, 800.0), |s| (s[0], s[1]));
-    if let Some(lightbox) = crate::attachments::image_lightbox_overlay(host, &theme, bounds) {
-        root = root.child(lightbox.paint_order(OVERLAY_PAINT_ORDER));
-    }
-    if let Some(expanded) = crate::visuals::html_visual_expanded_overlay(host, &theme, bounds) {
-        root = root.child(expanded.paint_order(OVERLAY_PAINT_ORDER));
-    }
-    if let Some(expanded) = crate::mcp_app_view::expanded_overlay(host, &theme, bounds) {
-        root = root.child(expanded.paint_order(OVERLAY_PAINT_ORDER));
-    }
-    if let Some(prompt) = crate::link_open::link_open_overlay(host, &theme, bounds) {
-        root = root.child(prompt.paint_order(OVERLAY_PAINT_ORDER));
+    if !host.draws_window_dialogs() {
+        for dialog in window_dialogs(host, &theme, bounds) {
+            root = root.child(dialog.paint_order(OVERLAY_PAINT_ORDER));
+        }
     }
     // The menu opens where the link was right-clicked (`clientX`/`clientY`), mapped from window
     // points into this root; a menu opened without a pointer keeps the top-left inset. The anchor
@@ -1481,6 +1480,21 @@ pub fn view_with_chrome<H: TranscriptHost + 'static>(host: &H, cx: &Cx<H>, chrom
         root = root.child(ctx_menu.paint_order(OVERLAY_PAINT_ORDER));
     }
     root
+}
+
+/// What the transcript opens over the whole window: a picture, a visual or a connector app at full
+/// size, and "Open this link?". A host whose transcript is one pane of its window draws them over
+/// all of it ([`TranscriptHost::draws_window_dialogs`]); in any other the transcript does.
+pub fn window_dialogs<H: TranscriptHost + 'static>(host: &H, theme: &MarkdownTheme, window: (f32, f32)) -> Vec<El> {
+    [
+        crate::attachments::image_lightbox_overlay(host, theme, window),
+        crate::visuals::html_visual_expanded_overlay(host, theme, window),
+        crate::mcp_app_view::expanded_overlay(host, theme, window),
+        crate::link_open::link_open_overlay(host, theme, window),
+    ]
+    .into_iter()
+    .flatten()
+    .collect()
 }
 
 /// `resolveVisibleAgentActivity` over the live presentation rows: the activity line steps aside

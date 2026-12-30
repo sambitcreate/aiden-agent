@@ -61,6 +61,8 @@ pub struct MarkdownTheme {
     pub syntax: SyntaxColors,
     /// Aiden's folded Reduce Motion: no streaming word fade.
     pub reduced_motion: bool,
+    /// Find is open on what is drawn: see [`MarkdownTheme::searched`].
+    pub searched: bool,
 }
 
 /// `text-[calc(var(--font-ui-size)+1px)]`.
@@ -112,7 +114,16 @@ impl MarkdownTheme {
             ty: Type::of(applied),
             syntax: SyntaxColors::from_cascade(Cascade::applied(applied.scheme, &applied.tokens)),
             reduced_motion,
+            searched: false,
         }
+    }
+
+    /// For a page whose matches are marked with `El::highlight_texts` after it is built. That
+    /// never looks into a block the kit kept from an earlier frame, so while Find is open every
+    /// block is built again.
+    #[must_use]
+    pub fn searched(self, on: bool) -> Self {
+        Self { searched: on, ..self }
     }
 
     /// The static fallbacks of a scheme at the default 14/12 type scale.
@@ -122,6 +133,7 @@ impl MarkdownTheme {
             ty: Type::at(14.0, 12.0),
             syntax: SyntaxColors::from_cascade(Cascade::fallback(scheme)),
             reduced_motion: false,
+            searched: false,
         }
     }
 
