@@ -826,7 +826,7 @@ impl App {
             }
             unresolved.replace(
                 "Open Aiden's developer log to locate",
-                "Open Settings → About → Diagnostics and choose Reveal to locate",
+                "Open Settings → Storage & About → About → Diagnostics and choose Reveal to locate",
             )
         });
         RendererChatMutations::new(RendererChatMutationDeps {

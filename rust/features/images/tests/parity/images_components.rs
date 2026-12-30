@@ -174,7 +174,7 @@ fn the_output_mini_gallery_shows_at_most_four_granted_images_and_a_hint_when_emp
 #[test]
 fn the_model_picker_points_to_image_generation_settings_when_no_image_model_is_configured() {
     let h = editor(Fake::new());
-    assert!(text_in(&h, &node_key("g")).contains("Add an image key in Settings → Image Generation."));
+    assert!(text_in(&h, &node_key("g")).contains("Add an image key in Settings → Web & Media → Image Generation."));
     assert!(h.by_key(&model_key("g")).is_none(), "there is nothing to pick");
     assert!(buttons(&h, &node_key("g")).contains(&"Open Image Generation".to_owned()));
 }

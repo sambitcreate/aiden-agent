@@ -720,7 +720,7 @@ fn set_up_reason<H: SliderSettingsHost>(host: &H) -> Option<&'static str> {
     if host.model_catalog().is_none() {
         Some("Loading your models…")
     } else if model_entries(host).1.is_empty() {
-        Some("Connect a provider in Settings → Providers first.")
+        Some("Connect a provider in Settings → Models & Providers → Providers first.")
     } else {
         None
     }

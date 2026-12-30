@@ -151,10 +151,10 @@ pub fn resolve_voice_provider(input: &VoiceProviderInputs) -> VoiceProviderResol
 #[must_use]
 pub const fn voice_setup_message(reason: VoiceSetupReason) -> &'static str {
     match reason {
-        VoiceSetupReason::NoLocalModel => "Download a voice model in Settings → Voice & Speech.",
-        VoiceSetupReason::NoProvider => "Set up a voice provider in Settings → Voice & Speech.",
+        VoiceSetupReason::NoLocalModel => "Download a voice model in Settings → Voice & Speech → Voice.",
+        VoiceSetupReason::NoProvider => "Set up a voice provider in Settings → Voice & Speech → Voice.",
         VoiceSetupReason::LocalEngineUnavailable => {
-            "On-device voice couldn't start. Restart Aiden, or choose a cloud provider in Settings → Voice & Speech."
+            "On-device voice couldn't start. Restart Aiden, or choose a cloud provider in Settings → Voice & Speech → Voice."
         }
     }
 }

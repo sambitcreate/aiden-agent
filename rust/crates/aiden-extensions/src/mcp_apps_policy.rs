@@ -123,7 +123,9 @@ pub fn mcp_app_tool_verdict(input: &McpAppToolVerdictInput<'_>) -> McpAppToolVer
             McpAppBotRuled::Block => {
                 let suffix = bot.label.as_deref().map_or(String::new(), |l| format!(": {l}"));
                 return McpAppToolVerdict::Block {
-                    reason: format!("A Block rule in Settings → Approvals stops this{suffix}."),
+                    reason: format!(
+                        "A Block rule in Settings → Approvals & Automation → Approvals stops this{suffix}."
+                    ),
                 };
             }
             McpAppBotRuled::HandOff => {
@@ -158,7 +160,9 @@ pub fn mcp_app_tool_verdict(input: &McpAppToolVerdictInput<'_>) -> McpAppToolVer
     match gate.decision {
         WorkspaceToolApproval::Block { reason } => McpAppToolVerdict::Block {
             reason: match reason {
-                WorkspaceBlockReason::Rule => "A Block rule in Settings → Approvals stops this.".to_owned(),
+                WorkspaceBlockReason::Rule => {
+                    "A Block rule in Settings → Approvals & Automation → Approvals stops this.".to_owned()
+                }
                 WorkspaceBlockReason::Hook => "A hook or this workspace's access stops this.".to_owned(),
             },
         },
@@ -438,7 +442,9 @@ mod tests {
                 args: &json!({}),
                 facts: &rule_facts,
             }),
-            McpAppToolVerdict::Block { reason: "A Block rule in Settings → Approvals stops this.".to_owned() }
+            McpAppToolVerdict::Block {
+                reason: "A Block rule in Settings → Approvals & Automation → Approvals stops this.".to_owned()
+            }
         );
 
         let mut bot_facts = base_facts();

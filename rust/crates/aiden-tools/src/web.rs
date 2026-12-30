@@ -196,7 +196,9 @@ fn execute(
     let fields = input.get("fields");
     let wants_extract = mode.and_then(Value::as_str) == Some("extract") || (mode.is_none() && fields.is_some());
     if wants_extract && extract.is_none() {
-        return Err(ToolError::new("Extract mode is off. Turn it on in Settings → Web Search → Web pages."));
+        return Err(ToolError::new(
+            "Extract mode is off. Turn it on in Settings → Web & Media → Web Search → Web pages.",
+        ));
     }
     if mode.and_then(Value::as_str) == Some("read") && fields.is_some() {
         return Err(ToolError::new("fields work only with mode \"extract\"."));

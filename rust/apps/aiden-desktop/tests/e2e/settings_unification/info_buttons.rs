@@ -25,6 +25,8 @@ fn reads_the_rest(app: &mut AppHarness, topic: &str, short: &str, rest: &str) {
     app.h.focus(&key);
     app.press("Enter");
     app.wait_until(&format!("the text of {name}"), |a| tip(a).is_some_and(|t| t.contains(rest)));
+    let [_, _, width, _] = app.h.all_by_role("tooltip")[0].info.rect;
+    assert!(width > 150.0, "{topic}: the text is only {width} wide");
     app.press("Escape");
     app.wait_until(&format!("{name} to close"), |a| !a.has_text_containing(rest));
 }

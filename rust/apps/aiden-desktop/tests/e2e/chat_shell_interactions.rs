@@ -1040,7 +1040,7 @@ fn command_slash_lists_every_key_and_menu_bar_reflects_state() {
     });
     app.wait_until("shortcuts dialog from menu", |a| a.role("dialog", "Keyboard shortcuts").is_some());
     app.click_button("Change keys…");
-    app.wait_until("Settings → Keyboard shortcuts opens", |a| {
+    app.wait_until("Settings → Preferences → Keyboard shortcuts opens", |a| {
         a.role("heading", "Preferences").is_some()
             && a.has_state("tab", "Keyboard shortcuts", "selected")
             && a.role("heading", "Built-in keys").is_some()

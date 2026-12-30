@@ -16,7 +16,7 @@ pub const SWITCH_TO_AUTO_TEXT: &str = "Or let a model approve routine actions li
 /// The button.
 pub const SWITCH_TO_AUTO_ACTION: &str = "Switch to Auto";
 /// The toast once the mode is saved: switching answers nothing.
-pub const SWITCHED_TO_AUTO: &str = "Auto is on. This card still needs your answer; from now on a model checks routine actions like it. Change it in Settings → Approvals.";
+pub const SWITCHED_TO_AUTO: &str = "Auto is on. This card still needs your answer; from now on a model checks routine actions like it. Change it in Settings → Approvals & Automation → Approvals.";
 /// The toast when the mode could not be saved.
 pub const SWITCH_TO_AUTO_FAILED: &str = "Couldn’t switch to Auto.";
 

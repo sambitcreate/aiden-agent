@@ -77,7 +77,9 @@ pub fn remember_scope_hint(scope: ToolApprovalScope, pending: &PendingApproval) 
             };
             format!("Won't ask again before {reach} in this workspace. Remove it in Workspace settings.")
         }
-        ToolApprovalScope::Always => format!("Won't ask again for {target} here. Undo in Settings → Approvals."),
+        ToolApprovalScope::Always => {
+            format!("Won't ask again for {target} here. Undo in Settings → Approvals & Automation → Approvals.")
+        }
         _ => format!("Won't ask again for {target} until Aiden quits."),
     }
 }

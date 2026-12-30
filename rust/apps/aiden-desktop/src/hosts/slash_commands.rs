@@ -114,7 +114,7 @@ pub(super) fn session_blocked_reason(app: &App) -> Option<&'static str> {
     let images = crate::turns::recovery::image_recovery_state(app, chat_id);
     if images.unavailable {
         Some(
-            "Open Settings → About → Diagnostics and choose Reveal to locate the image staging file that needs repair.",
+            "Open Settings → Storage & About → About → Diagnostics and choose Reveal to locate the image staging file that needs repair.",
         )
     } else if images.pending {
         Some("Delete this chat to discard the unrecovered visual artifact before copying.")

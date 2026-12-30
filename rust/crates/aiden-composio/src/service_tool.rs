@@ -256,7 +256,7 @@ impl ComposioServiceAgentTool {
             || composio_service_requires_review(&self.server.hidden_tools)
             || tools.is_empty()
         {
-            return Err("Allow Composio as one service in Settings \u{2192} Connectors before using it.".into());
+            return Err("Allow Composio as one service in Settings \u{2192} Skills & Connectors \u{2192} Connectors before using it.".into());
         }
         match request {
             ParsedCall::Describe => {

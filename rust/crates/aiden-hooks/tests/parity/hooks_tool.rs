@@ -452,7 +452,7 @@ async fn owner_added_hook_cannot_be_disabled_from_chat() {
             call(&tool, json!({ "action": "disable", "hookId": id }))
                 .await
                 .expect_err("e")
-                .contains("Settings → Hooks")
+                .contains("Settings → Skills & Connectors → Hooks")
         );
     }
 }
@@ -487,7 +487,7 @@ async fn approved_agent_edit_of_owners_hook_stays_owners() {
         call(&tool, json!({ "action": "disable", "hookId": guard.id }))
             .await
             .expect_err("e")
-            .contains("Settings → Hooks")
+            .contains("Settings → Skills & Connectors → Hooks")
     );
     let hook = f
         .service
@@ -525,7 +525,7 @@ async fn test_never_runs_hook_and_logs_are_fenced_and_bounded() {
     let tool = f.tool(vec![], false);
 
     let untested = call(&tool, json!({ "action": "test", "hookId": saved.id })).await.expect("ok");
-    assert!(untested.contains("Settings → Hooks"));
+    assert!(untested.contains("Settings → Skills & Connectors → Hooks"));
     assert!(untested.contains("has not run yet"));
     assert_eq!(f.runs.load(Ordering::SeqCst), 0);
 

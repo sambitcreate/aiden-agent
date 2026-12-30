@@ -490,7 +490,7 @@ pub fn workspace_approval_fields<H: WorkspaceApprovalHost + 'static>(host: &H, l
     let mut choices: Vec<(String, String, String)> = vec![(
         "global".to_owned(),
         format!("Use Settings ({})", global_mode.label()),
-        format!("Follows Settings → Approvals. {}", approval_mode_help(global_mode, computer)),
+        format!("Follows Settings → Approvals & Automation → Approvals. {}", approval_mode_help(global_mode, computer)),
     )];
     for offered in APPROVAL_MODES {
         if offered == ApprovalMode::Auto && !host.usable_model() && policy.mode != ApprovalMode::Auto {

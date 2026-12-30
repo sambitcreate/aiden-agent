@@ -54,9 +54,9 @@ pub struct RecordingTranscription {
 }
 
 const LOCAL_MODEL_MISSING: &str =
-    "The selected voice model isn't downloaded. Download it in Settings → Voice & Speech.";
-const OPENAI_SETUP: &str = "Set up OpenAI in Settings → Providers to use voice input.";
-const GEMINI_SETUP: &str = "Set up Google Gemini in Settings → Providers to use voice input.";
+    "The selected voice model isn't downloaded. Download it in Settings → Voice & Speech → Voice.";
+const OPENAI_SETUP: &str = "Set up OpenAI in Settings → Models & Providers → Providers to use voice input.";
+const GEMINI_SETUP: &str = "Set up Google Gemini in Settings → Models & Providers → Providers to use voice input.";
 
 struct CoreClock {
     clock: SystemClock,

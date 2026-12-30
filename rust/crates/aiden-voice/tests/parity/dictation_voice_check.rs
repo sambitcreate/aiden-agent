@@ -48,7 +48,7 @@ fn needs_setup_maps_to_setup_message() {
     let mut check = subject(vec![Ok(VoiceProviderResolution::NeedsSetup { reason: VoiceSetupReason::NoLocalModel })]);
     assert_eq!(
         check.resolve_voice().unwrap(),
-        VoiceResolutionCheck::NeedsSetup("Download a voice model in Settings → Voice & Speech.".into())
+        VoiceResolutionCheck::NeedsSetup("Download a voice model in Settings → Voice & Speech → Voice.".into())
     );
 }
 

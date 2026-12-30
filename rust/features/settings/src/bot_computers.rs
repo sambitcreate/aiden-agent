@@ -24,8 +24,8 @@ use aiden_ui::components::button::{Button, Size, Variant};
 use aiden_ui::components::controls::progress;
 use aiden_ui::components::field::{Focus, SelectSize, input_submitting, select_trigger};
 use aiden_ui::components::overlay::{
-    AlertFrame, DialogActions, DialogFrame, DialogLayer, DialogSize, DialogState, MenuEntry, MenuHandlers, MenuItem,
-    alert_dialog, dialog, dialog_footer, info_hint_content, info_hint_trigger, menu,
+    AlertFrame, DialogActions, DialogFrame, DialogLayer, DialogSize, DialogState, INFO_HINTS, MenuEntry, MenuHandlers,
+    MenuItem, alert_dialog, dialog, dialog_footer, info_hint_content, info_hint_trigger, menu,
 };
 use aiden_ui::components::settings::FieldLayout;
 use aiden_ui::components::text::{BadgeColor, badge, callout};
@@ -857,14 +857,17 @@ fn running_group<H: SettingsHost + 'static>(host: &H, status: &BotComputersStatu
     let mut group =
         col().w_full().child(crate::folds::PageFold::BotComputersRunning.view(host, &summary, false, rows, look));
     if hint_open {
-        group = group.child(info_hint_content(
-            "bot-computers-running-limit-hint-tip",
-            RUNNING_LIMIT_HINT_KEY,
-            "At the limit, the computer used longest ago stops, or the next Bot waits its turn.",
-            &look.m,
-            p,
-            t,
-        ));
+        group = group.portal(
+            INFO_HINTS,
+            info_hint_content(
+                "bot-computers-running-limit-hint-tip",
+                RUNNING_LIMIT_HINT_KEY,
+                "At the limit, the computer used longest ago stops, or the next Bot waits its turn.",
+                &look.m,
+                p,
+                t,
+            ),
+        );
     }
     group
 }

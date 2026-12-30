@@ -76,7 +76,9 @@ fn a_workspace_follows_the_global_mode_until_customized() {
     set_global_mode(&mut app, Some("never"));
 
     assert!(
-        app.has_text_containing("Follows Settings → Approvals. Runs commands on your Mac, changes files"),
+        app.has_text_containing(
+            "Follows Settings → Approvals & Automation → Approvals. Runs commands on your Mac, changes files"
+        ),
         "the field follows the global Never ask mode"
     );
     assert!(
@@ -129,7 +131,9 @@ fn on_linux_a_workspace_on_never_ask_names_the_computer_it_runs_commands_on() {
     let mut app = launch("ask", Platform::Linux);
     set_global_mode(&mut app, Some("never"));
     assert!(
-        app.has_text_containing("Follows Settings → Approvals. Runs commands on your computer, changes files"),
+        app.has_text_containing(
+            "Follows Settings → Approvals & Automation → Approvals. Runs commands on your computer, changes files"
+        ),
         "Linux names the computer, not a Mac"
     );
     assert!(!app.has_text("Mac"), "no Mac wording on Linux");

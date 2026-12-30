@@ -295,7 +295,7 @@ impl AppControlHost for DesktopAppControlHost {
         if operation.control.starts_with("appearance.") {
             if self.appearance_pending.load(Ordering::Relaxed) {
                 return Err(
-                    "Settings → Appearance has changes that are still being saved. Try again in a moment, or change it there."
+                    "Settings → Preferences → Appearance has changes that are still being saved. Try again in a moment, or change it there."
                         .to_owned(),
                 );
             }

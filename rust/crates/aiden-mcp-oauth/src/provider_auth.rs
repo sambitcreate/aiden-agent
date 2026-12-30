@@ -168,7 +168,7 @@ pub fn resolve_mcp_provider_shared_key(
         let shared = source.shared_fingerprint(provider_id).map_err(McpProviderKeyRefusedError::new)?;
         if shared.as_deref() != Some(fingerprint.as_str()) {
             return Err(McpProviderKeyRefusedError::new(
-                "Turn on “Let custom connectors use this key” for this provider in Settings → Providers first.",
+                "Turn on “Let custom connectors use this key” for this provider in Settings → Models & Providers → Providers first.",
             ));
         }
     }
@@ -303,7 +303,7 @@ impl McpProviderAuthenticatedFetch {
             let grant = ports.read_grant()?;
             if grant.as_deref() != Some(self.binding.as_str()) {
                 return Err(
-                    "Approve this provider credential in Settings → Connectors on this device before connecting."
+                    "Approve this provider credential in Settings → Skills & Connectors → Connectors on this device before connecting."
                         .to_owned(),
                 );
             }
@@ -315,7 +315,7 @@ impl McpProviderAuthenticatedFetch {
             Err(ProviderTokenError::Refused(refusal)) => return Err(refusal.message),
             Err(ProviderTokenError::Unavailable) => {
                 return Err(
-                    "The selected provider credential could not be read. Check it in Settings → Providers.".to_owned()
+                    "The selected provider credential could not be read. Check it in Settings → Models & Providers → Providers.".to_owned()
                 );
             }
         };

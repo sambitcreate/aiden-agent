@@ -322,7 +322,10 @@ pub fn resolve_model_runtime_with(
     let stored_api_key = if provider.needs_key { (dependencies.get_api_key)(&provider)? } else { None };
     let api_key = resolve_runtime_api_key(provider.needs_key, stored_api_key.as_deref());
     if provider.needs_key && api_key.is_none() {
-        return Err(format!("No API key set for {}. Add one in Settings → Providers.", provider.label));
+        return Err(format!(
+            "No API key set for {}. Add one in Settings → Models & Providers → Providers.",
+            provider.label
+        ));
     }
     let limits = (dependencies.resolve_runtime_limits)(&provider, model_id)?;
     let mut model = build_model(&CatalogProvider::from(&provider), model_id, &limits);

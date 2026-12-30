@@ -112,7 +112,7 @@ fn a_skill_switched_off_in_workspace_settings_is_gone_from_the_next_message() {
     assert!(app.role("tab", "Connectors").is_some(), "Connectors tab");
     assert!(app.has_state("tab", "Connectors", "selected"), "ArrowDown selects Connectors tab");
     assert!(
-        app.has_text("No connectors yet. Add one in Settings \u{2192} Connectors."),
+        app.has_text("No connectors yet. Add one in Settings \u{2192} Skills & Connectors \u{2192} Connectors."),
         "empty connectors callout is visible"
     );
 

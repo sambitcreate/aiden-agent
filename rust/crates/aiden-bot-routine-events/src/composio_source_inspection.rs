@@ -125,12 +125,12 @@ async fn inspect(
 ) -> HostResult<String> {
     if !is_composio_service_server(&server) {
         return Err(BotConnectorWatchError::unavailable(
-            "Restore the catalog Composio connection in Settings → Connectors.",
+            "Restore the catalog Composio connection in Settings → Skills & Connectors → Connectors.",
         ));
     }
     if !(ports.has_existing_connector)(&server.id) {
         return Err(BotConnectorWatchError::unavailable(
-            "Connect Composio in Settings → Connectors, then find sources again.",
+            "Connect Composio in Settings → Skills & Connectors → Connectors, then find sources again.",
         ));
     }
     foreground().await?;

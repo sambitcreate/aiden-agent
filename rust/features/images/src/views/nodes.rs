@@ -245,7 +245,7 @@ fn model_picker<H: ImagesHost>(h: &H, editor: &Editor, node_id: &str, model: Opt
         return col()
             .w_full()
             .gap(8.0)
-            .child(secondary("Add an image key in Settings → Image Generation.", &p, &t).wrap())
+            .child(secondary("Add an image key in Settings → Web & Media → Image Generation.", &p, &t).wrap())
             .child(settings.finish(h));
     }
     let chosen = model.and_then(|m| editor.models.iter().find(|o| o.provider == m.provider && o.model == m.id));

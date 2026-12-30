@@ -362,7 +362,7 @@ fn with_nothing_set_up_automatic_points_at_fixes_on_this_page() {
         ..Default::default()
     });
     assert!(has_text(&h, "No voice provider yet. Download an on-device model below or add an OpenAI or Gemini key."));
-    assert!(!has_text(&h, "in Settings → Voice & Speech"));
+    assert!(!has_text(&h, "in Settings → Voice & Speech → Voice"));
 }
 
 /// ts: a provider change that fails to save tells the user

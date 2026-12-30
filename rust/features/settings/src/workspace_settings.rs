@@ -137,7 +137,7 @@ pub fn connector_row_view(enabled: bool, exposure: Option<&str>, off_here: bool)
         return ConnectorRowView {
             on: false,
             locked_by_settings: true,
-            note: "Off for the model in Settings → Connectors",
+            note: "Off for the model in Settings → Skills & Connectors → Connectors",
             tone: ConnectorRowTone::Muted,
         };
     }
@@ -946,8 +946,15 @@ fn connectors_tab<H: WorkspaceSettingsHost>(host: &H, look: &Look) -> El {
         );
 
     if rows_all.is_empty() {
-        content =
-            content.child(callout("No connectors yet. Add one in Settings → Connectors.", None, None, p, t)).child(
+        content = content
+            .child(callout(
+                "No connectors yet. Add one in Settings → Skills & Connectors → Connectors.",
+                None,
+                None,
+                p,
+                t,
+            ))
+            .child(
                 row().mt(8.0).child(
                     Button::<H>::new("workspace-settings-open-connectors-empty", "Open Connectors")
                         .variant(Variant::Filled)

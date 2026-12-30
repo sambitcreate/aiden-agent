@@ -50,7 +50,10 @@ fn settings_wins_over_the_workspace_switch_for_a_connector_that_is_off_there() {
             (disabled_in_settings.on, disabled_in_settings.locked_by_settings, disabled_in_settings.note),
             (hidden_in_settings.on, hidden_in_settings.locked_by_settings, hidden_in_settings.note),
         ],
-        [(false, true, "Off in Settings"), (false, true, "Off for the model in Settings → Connectors"),]
+        [
+            (false, true, "Off in Settings"),
+            (false, true, "Off for the model in Settings → Skills & Connectors → Connectors"),
+        ]
     );
     let off_here = connector_row_view(true, None, true);
     assert!(!off_here.on);

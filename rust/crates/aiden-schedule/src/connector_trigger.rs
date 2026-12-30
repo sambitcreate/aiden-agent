@@ -36,7 +36,8 @@ pub const CONNECTOR_PREVIEW_ITEMS: usize = 8;
 /// One background read's bound (`READ_TIMEOUT_MS`).
 pub const READ_TIMEOUT_MS: u64 = 15_000;
 /// What a read that failed outside the connector layer shows (it may carry raw provider text).
-pub const CONNECTOR_READ_FAILED: &str = "The connected app couldn't be read. Check it in Settings → Connectors.";
+pub const CONNECTOR_READ_FAILED: &str =
+    "The connected app couldn't be read. Check it in Settings → Skills & Connectors → Connectors.";
 
 /// A task's saved source is invalid (`TaskConnectorChoiceError`).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -620,13 +621,13 @@ pub fn task_connector_authority(
 ) -> ConnectorAuthority {
     let Some(server) = server else {
         return ConnectorAuthority::Paused(
-            "This task's connected app was removed or turned off. Turn it back on in Settings → Connectors, then find its source again."
+            "This task's connected app was removed or turned off. Turn it back on in Settings → Skills & Connectors → Connectors, then find its source again."
                 .into(),
         );
     };
     if !server.server.enabled || !server.offers_tools() {
         return ConnectorAuthority::Paused(
-            "This task's connected app was removed or turned off. Turn it back on in Settings → Connectors, then find its source again."
+            "This task's connected app was removed or turned off. Turn it back on in Settings → Skills & Connectors → Connectors, then find its source again."
                 .into(),
         );
     }

@@ -82,7 +82,7 @@ fn validate_mcp_selection(
         }
         if server.hidden {
             return Err(format!(
-                "MCP server \"{name}\" is off for the model. Turn it on in Settings → Connectors or edit this task."
+                "MCP server \"{name}\" is off for the model. Turn it on in Settings → Skills & Connectors → Connectors or edit this task."
             ));
         }
         let allowed = &server.allowed_workspace_ids;

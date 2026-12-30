@@ -884,7 +884,7 @@ pub fn production_with_connector_client(
         Box::pin(async move {
             if !existing_connector(&server.id) {
                 return Err(BotConnectorWatchError::unavailable(
-                    "Connect this connector in Settings → Connectors first. Watches never open a new approval session.",
+                    "Connect this connector in Settings → Skills & Connectors → Connectors first. Watches never open a new approval session.",
                 ));
             }
             let expected = server_connection_snapshot(&server);
@@ -948,7 +948,7 @@ impl DesktopConnectorEnvironment {
     fn trusted_mail_server(&self, server_id: String) -> HostResult<McpServer> {
         let Some(server) = (self.configured_servers)().into_iter().find(|candidate| candidate.id == server_id) else {
             return Err(BotConnectorWatchError::unavailable(
-                "This connector changed or is off. Review it in Settings → Connectors.",
+                "This connector changed or is off. Review it in Settings → Skills & Connectors → Connectors.",
             ));
         };
         if !server.enabled
@@ -957,17 +957,17 @@ impl DesktopConnectorEnvironment {
             || server.auth_provider.is_some()
         {
             return Err(BotConnectorWatchError::unavailable(
-                "This connector changed or is off. Review it in Settings → Connectors.",
+                "This connector changed or is off. Review it in Settings → Skills & Connectors → Connectors.",
             ));
         }
         if self.validate_presets && assert_mcp_preset_server(&server, &McpPresetHost::current()).is_err() {
             return Err(BotConnectorWatchError::unavailable(
-                "This connector launch configuration changed. Restore the trusted iMCP preset in Settings → Connectors.",
+                "This connector launch configuration changed. Restore the trusted iMCP preset in Settings → Skills & Connectors → Connectors.",
             ));
         }
         if !(self.existing_connector)(&server.id) {
             return Err(BotConnectorWatchError::unavailable(
-                "Connect iMCP in Settings → Connectors first. Watches never open a new approval session.",
+                "Connect iMCP in Settings → Skills & Connectors → Connectors first. Watches never open a new approval session.",
             ));
         }
         Ok(server)
@@ -976,12 +976,12 @@ impl DesktopConnectorEnvironment {
     fn trusted_calendar_server(&self, server_id: &str) -> HostResult<McpServer> {
         let Some(server) = (self.configured_servers)().into_iter().find(|candidate| candidate.id == server_id) else {
             return Err(BotConnectorWatchError::unavailable(
-                "Review the saved Composio connection in Settings → Connectors.",
+                "Review the saved Composio connection in Settings → Skills & Connectors → Connectors.",
             ));
         };
         if !server.enabled || !mcp_server_offers_tools(Some(server.exposure)) || !server.hidden_tools.is_empty() {
             return Err(BotConnectorWatchError::unavailable(
-                "Review the saved Composio connection in Settings → Connectors.",
+                "Review the saved Composio connection in Settings → Skills & Connectors → Connectors.",
             ));
         }
         if self.validate_presets && !aiden_composio::service_tool::is_composio_service_server(&server) {
@@ -2372,8 +2372,10 @@ impl DesktopBotEventRoutinesHost {
                         }
                         assert_active().await?;
                         if mail_servers.is_empty() && composio_servers.is_empty() {
-                            unavailable_reasons
-                                .push("Connect and allow an app in Settings → Connectors first.".to_owned());
+                            unavailable_reasons.push(
+                                "Connect and allow an app in Settings → Skills & Connectors → Connectors first."
+                                    .to_owned(),
+                            );
                         }
                         if !calendar_available {
                             unavailable_reasons.push(

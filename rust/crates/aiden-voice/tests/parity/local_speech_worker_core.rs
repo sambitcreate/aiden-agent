@@ -224,7 +224,7 @@ fn missing_model_files_reply_with_a_model_missing_failure() {
     let (engine, st) = FakeWorkerEngine::new();
     st.lock().unwrap().transcribe_error = Some(WorkerEngineError::new(
         "model-missing",
-        "The selected voice model isn't downloaded. Download it in Settings → Voice & Speech.",
+        "The selected voice model isn't downloaded. Download it in Settings → Voice & Speech → Voice.",
     ));
     let reply = LocalSpeechMessageHandler::new(engine).handle(transcribe_req(parakeet()));
     assert_eq!(failure_code(&reply), Some("model-missing"));

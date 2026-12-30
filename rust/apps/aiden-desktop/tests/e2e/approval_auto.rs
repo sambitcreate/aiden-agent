@@ -262,7 +262,11 @@ fn a_block_rule_refuses_the_site_before_the_judge_and_an_ask_rule_asks_for_a_too
     assert_eq!(pages.paths(), ["/today"]);
     assert!(judge_requests(&app).is_empty(), "a Block is decided before any judge");
     let (_, result) = handle.state().results.last().cloned().expect("the model heard the Block");
-    assert!(aiden_json::to_string(&result).contains("A Block rule in Settings → Approvals stops this."), "{result:?}");
+    assert!(
+        aiden_json::to_string(&result)
+            .contains("A Block rule in Settings → Approvals & Automation → Approvals stops this."),
+        "{result:?}"
+    );
 
     // An Ask rule on web_fetch shows a card even for the person's own site.
     add_rule(&app, ApprovalRuleTarget::Tool { tool: "web_fetch".to_owned() }, ApprovalRuleDecision::Ask);

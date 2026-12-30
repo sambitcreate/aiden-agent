@@ -486,7 +486,10 @@ fn a_workspace_follows_the_global_mode_until_customized_with_all_mode_descriptio
     assert!(h.by_role("radiogroup", "Approvals in this workspace").is_some());
     assert_eq!(checked_in(&h, WORKSPACE_APPROVALS_KEY).as_deref(), Some("Use Settings (Never ask)"));
     assert_eq!(radios_in(&h, WORKSPACE_APPROVALS_KEY), ["Use Settings (Never ask)", "Auto", "Ask", "Never ask"]);
-    assert!(has_text(&h, "Follows Settings → Approvals. Runs commands on your Mac, changes files"));
+    assert!(has_text(
+        &h,
+        "Follows Settings → Approvals & Automation → Approvals. Runs commands on your Mac, changes files"
+    ));
     assert!(has_text(&h, "A model approves routine actions and asks you about the rest."));
     assert!(has_text(&h, "Asks before sending, spending or changing anything."));
 

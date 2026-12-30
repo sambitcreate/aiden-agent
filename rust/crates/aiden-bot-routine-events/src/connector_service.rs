@@ -1393,7 +1393,7 @@ impl BotConnectorWatchService {
                     skipped: false,
                 },
                 ConnectorWatchErrorKind::Other => BotWatchCheck::failed(
-                    "The connector could not be read. Check its existing access in Settings → Connectors.",
+                    "The connector could not be read. Check its existing access in Settings → Skills & Connectors → Connectors.",
                 ),
             },
         }
@@ -1438,7 +1438,10 @@ impl BotConnectorWatchService {
         let Some(private) = private else { return Err("This connector watch is unavailable.".to_owned()) };
         match self.authorize_source(&routine.bot_id, &private.binding, None).await {
             Ok(grant) => Ok(RunGrant::new(grant.signal.clone(), move || grant.release())),
-            Err(_) => Err("This connector's access changed. Review it in Settings → Connectors.".to_owned()),
+            Err(_) => {
+                Err("This connector's access changed. Review it in Settings → Skills & Connectors → Connectors."
+                    .to_owned())
+            }
         }
     }
 
