@@ -9433,3 +9433,229 @@ test("slow Remote SSE subscriber exceeding maxPendingBytes disconnects cleanly s
     await service.close();
   }
 });
+
+function makePngBase64(index: number, rawBytes: number): string {
+  const buf = Buffer.alloc(rawBytes);
+  buf[0] = 0x89;
+  buf[1] = 0x50;
+  buf[2] = 0x4e;
+  buf[3] = 0x47;
+  buf[4] = 0x0d;
+  buf[5] = 0x0a;
+  buf[6] = 0x1a;
+  buf[7] = 0x0a;
+  buf.writeUInt32BE(index, 8);
+  for (let offset = 16; offset < rawBytes; offset += 64) {
+    buf.writeUInt32BE((index * 2_654_435_761 + offset) >>> 0, offset);
+  }
+  return buf.toString("base64");
+}
+
+interface InspectableSharedImageProjector {
+  sharedImageBytesCache: Map<string, { bytes: Buffer; mimeType: string } | null>;
+  sharedImageBytesCacheBytes: number;
+}
+
+async function openProjectorOf(
+  service: AidenRemoteBotSessionService,
+  botId: string,
+): Promise<InspectableSharedImageProjector> {
+  const projectors = (
+    service as unknown as {
+      projectors: Map<string, Promise<InspectableSharedImageProjector>>;
+    }
+  ).projectors;
+  const pending = projectors.get(botId);
+  assert.ok(pending, `expected open projector for ${botId}`);
+  return await pending;
+}
+
+test("sharedImage does not negative-cache missing entryIds across 50,000 probes and bounds invalid-format entries", async () => {
+  const notAPng = Buffer.from("not a valid png payload").toString("base64");
+  const validImage = sharedImage(1, "valid.png");
+  const invalidEntries: RawEntry[] = [
+    sharedImage(2, "bad-magic.png", notAPng),
+    sharedImage(3, "bad-mime.gif", PNG_BASE64, "image/gif"),
+    {
+      id: 4,
+      kind: "aiden.bot-shared-image",
+      data: {
+        id: "img-4",
+        name: "bad-size.png",
+        mimeType: "image/png",
+        size: 999,
+        data: PNG_BASE64,
+      },
+    },
+  ];
+  // Add 37 more invalid-format shared images (40 invalid total) to verify negative entries stay bounded by the entry cap.
+  for (let id = 5; id <= 41; id += 1) {
+    invalidEntries.push(sharedImage(id, `bad-${id}.png`, notAPng));
+  }
+
+  const driven = drivenConversation([validImage, ...invalidEntries]);
+  const fake = fakeRuntime({ kind: "idle" });
+  const service = sessionService({
+    ...fake.runtime,
+    conversation: async () => driven.conversation as never,
+  });
+
+  try {
+    await service.session(BOT_ID, { images: true });
+    const projector = await openProjectorOf(service, BOT_ID);
+
+    const firstValid = await service.sharedImage(BOT_ID, "entry_1");
+    assert.deepEqual(firstValid.bytes, Buffer.from(PNG_BASE64, "base64"));
+    assert.equal(projector.sharedImageBytesCache.size, 1);
+    assert.equal(projector.sharedImageBytesCacheBytes, firstValid.bytes.byteLength);
+
+    // 50,000 missing entryId probes must not allocate any cache entries or evict cached valid images.
+    for (let probe = 0; probe < 50_000; probe += 1) {
+      let rejected = false;
+      try {
+        await service.sharedImage(BOT_ID, `entry_missing_${probe}`);
+      } catch (error) {
+        rejected = true;
+        assert.equal((error as { code?: string }).code, "not_found");
+      }
+      assert.equal(rejected, true);
+    }
+
+    assert.equal(
+      projector.sharedImageBytesCache.size,
+      1,
+      "50,000 missing entryId probes must grow sharedImageBytesCache by 0 entries",
+    );
+    assert.equal(projector.sharedImageBytesCacheBytes, firstValid.bytes.byteLength);
+    const secondValid = await service.sharedImage(BOT_ID, "entry_1");
+    assert.equal(
+      secondValid.bytes,
+      firstValid.bytes,
+      "cached valid image survives missing-id probes without re-decoding",
+    );
+
+    // Invalid-format entries present in the conversation reject cleanly and stay capped at 32 entries.
+    for (let id = 2; id <= 41; id += 1) {
+      await assert.rejects(service.sharedImage(BOT_ID, `entry_${id}`), { code: "not_found" });
+    }
+    assert.ok(
+      projector.sharedImageBytesCache.size <= 32,
+      `expected invalid-format negative cache to stay <= 32 entries, got ${projector.sharedImageBytesCache.size}`,
+    );
+    assert.equal(
+      projector.sharedImageBytesCacheBytes,
+      0,
+      "only null invalid-format entries remain so tracked Buffer bytes drop to 0",
+    );
+    // Repeated reads of a cached invalid-format entry still reject with not_found.
+    await assert.rejects(service.sharedImage(BOT_ID, "entry_41"), { code: "not_found" });
+  } finally {
+    await service.close();
+  }
+});
+
+test("sharedImage bounds decoded Buffer cache to 16 MiB and 32 entries with LRU recency, clean re-decode, and view-refresh reset", async () => {
+  const SIX_MIB = 6 * 1_024 * 1_024;
+  const SIXTEEN_MIB = 16 * 1_024 * 1_024;
+  const largeEntries: RawEntry[] = [];
+  for (let id = 1; id <= 40; id += 1) {
+    largeEntries.push(sharedImage(id, `large-${id}.png`, makePngBase64(id, SIX_MIB)));
+  }
+
+  const driven = drivenConversation(largeEntries);
+  const fake = fakeRuntime({ kind: "idle" });
+  const service = sessionService({
+    ...fake.runtime,
+    conversation: async () => driven.conversation as never,
+  });
+
+  try {
+    await service.session(BOT_ID, { images: true });
+    const projector = await openProjectorOf(service, BOT_ID);
+
+    // Prime two 6 MiB images (12 MiB <= 16 MiB).
+    const first1 = await service.sharedImage(BOT_ID, "entry_1");
+    const first2 = await service.sharedImage(BOT_ID, "entry_2");
+    assert.equal(first1.bytes.byteLength, SIX_MIB);
+    assert.equal(first2.bytes.byteLength, SIX_MIB);
+    assert.equal(projector.sharedImageBytesCache.size, 2);
+    assert.equal(projector.sharedImageBytesCacheBytes, 2 * SIX_MIB);
+
+    // Hit entry_1 to refresh its LRU recency before loading entry_3 (12 + 6 > 16 MiB -> evicts entry_2).
+    const hit1BeforeEviction = await service.sharedImage(BOT_ID, "entry_1");
+    assert.equal(hit1BeforeEviction.bytes, first1.bytes);
+
+    const first3 = await service.sharedImage(BOT_ID, "entry_3");
+    assert.equal(first3.bytes.byteLength, SIX_MIB);
+    assert.equal(projector.sharedImageBytesCache.size, 2);
+    assert.equal(projector.sharedImageBytesCacheBytes, 2 * SIX_MIB);
+
+    const hit1AfterEviction = await service.sharedImage(BOT_ID, "entry_1");
+    assert.equal(
+      hit1AfterEviction.bytes,
+      first1.bytes,
+      "LRU hit on entry_1 keeps it cached while evicting older entry_2",
+    );
+
+    // Evicted entry_2 re-decodes cleanly with identical bytes.
+    const reRead2 = await service.sharedImage(BOT_ID, "entry_2");
+    assert.notEqual(reRead2.bytes, first2.bytes, "evicted image re-decodes into a fresh Buffer");
+    assert.equal(Buffer.compare(reRead2.bytes, first2.bytes), 0);
+
+    // Sweep all 40 x 6 MiB = 240 MiB shared images and verify strict <= 16 MiB retention throughout.
+    for (let id = 1; id <= 40; id += 1) {
+      const read = await service.sharedImage(BOT_ID, `entry_${id}`);
+      assert.equal(read.mimeType, "image/png");
+      assert.equal(read.bytes.byteLength, SIX_MIB);
+      assert.equal(read.bytes.readUInt32BE(8), id);
+      assert.ok(
+        projector.sharedImageBytesCacheBytes <= SIXTEEN_MIB,
+        `cached bytes exceeded 16 MiB at image ${id}: ${projector.sharedImageBytesCacheBytes}`,
+      );
+    }
+
+    let retainedBytes = 0;
+    for (const cached of projector.sharedImageBytesCache.values()) {
+      if (cached) retainedBytes += cached.bytes.byteLength;
+    }
+    assert.equal(retainedBytes, projector.sharedImageBytesCacheBytes);
+    assert.equal(projector.sharedImageBytesCache.size, 2);
+    assert.equal(retainedBytes, 2 * SIX_MIB);
+
+    // Replacing view.entries via a head-marker reset clears both the cache map and tracked byte count.
+    const smallEntries: RawEntry[] = [
+      { id: 100, kind: "pi.reset", head: 101 } as unknown as RawEntry,
+    ];
+    for (let id = 101; id <= 140; id += 1) {
+      smallEntries.push(sharedImage(id, `small-${id}.png`, makePngBase64(id, 1_024)));
+    }
+    await driven.emit(smallEntries);
+    assert.equal(projector.sharedImageBytesCache.size, 0);
+    assert.equal(projector.sharedImageBytesCacheBytes, 0);
+    await assert.rejects(service.sharedImage(BOT_ID, "entry_1"), { code: "not_found" });
+
+    // Reading 40 small images enforces the 32-entry cap cleanly.
+    const firstSmall = await service.sharedImage(BOT_ID, "entry_101");
+    for (let id = 102; id <= 140; id += 1) {
+      const read = await service.sharedImage(BOT_ID, `entry_${id}`);
+      assert.equal(read.bytes.byteLength, 1_024);
+      assert.equal(read.bytes.readUInt32BE(8), id);
+    }
+    assert.equal(projector.sharedImageBytesCache.size, 32);
+    assert.equal(projector.sharedImageBytesCacheBytes, 32 * 1_024);
+
+    // Evicted entry_101 re-decodes cleanly and keeps cache bounded at 32 entries.
+    const reReadSmall = await service.sharedImage(BOT_ID, "entry_101");
+    assert.notEqual(reReadSmall.bytes, firstSmall.bytes);
+    assert.equal(Buffer.compare(reReadSmall.bytes, firstSmall.bytes), 0);
+    assert.equal(projector.sharedImageBytesCache.size, 32);
+    assert.equal(projector.sharedImageBytesCacheBytes, 32 * 1_024);
+
+    // Closing the service clears cached Buffers and resets tracked bytes to 0.
+    await service.close();
+    assert.equal(projector.sharedImageBytesCache.size, 0);
+    assert.equal(projector.sharedImageBytesCacheBytes, 0);
+  } finally {
+    await service.close();
+  }
+});
