@@ -31,11 +31,13 @@ import {
   toast,
 } from "../ui";
 import { InfoHint } from "../ui-info-hint";
+import { SettingsSaveBanner } from "./settings-save-banner";
 import { ApprovalCodeWell } from "../approval-code-well";
 import { settingsApi } from "../../lib/ipc";
 import { subagentWatchdogApi } from "../../lib/ipc-subagents";
 import { isUsable } from "../../lib/model-picker-data";
 import { queryKeys, useProviders, useSettings } from "../../lib/queries";
+import { useSettingsSaveQueue } from "../../lib/use-settings-save";
 import { isAcpHarnessProvider } from "../../shared/acp-harness";
 import type { GenerationThinkingLevel } from "../../shared/generation-thinking";
 import type {
@@ -66,7 +68,10 @@ const EFFORT_OPTIONS: ReadonlyArray<{ value: string; label: string }> = [
 
 const STATUS_BADGE: Record<
   SubagentWatchdogGuidanceItem["status"],
-  { readonly label: string; readonly color: "green" | "warning" | "red" | "gray" }
+  {
+    readonly label: string;
+    readonly color: "green" | "warning" | "red" | "gray";
+  }
 > = {
   approved: { label: "Approved", color: "green" },
   "waiting-for-approval": { label: "Needs approval", color: "warning" },
@@ -159,9 +164,14 @@ export function SubagentWatchdogSettings(): React.ReactElement {
   );
   const settingsUnavailable = settings.isError;
 
-  const [saving, setSaving] = React.useState(false);
-  const controlsDisabled = saving || settingsUnavailable;
-  const [saveError, setSaveError] = React.useState<string | null>(null);
+  const saveQueue = useSettingsSaveQueue();
+  const confirmedRef = React.useRef<SubagentWatchdogSettingsConfig>(current);
+  React.useEffect(() => {
+    if (!saveQueue.saving) {
+      confirmedRef.current = current;
+    }
+  }, [current, saveQueue.saving]);
+  const [toolCountError, setToolCountError] = React.useState<string | null>(null);
   const [toolCountDraft, setToolCountDraft] = React.useState<string>(
     String(current.midRunEveryToolCalls ?? DEFAULT_MID_RUN_EVERY_TOOL_CALLS),
   );
@@ -189,41 +199,82 @@ export function SubagentWatchdogSettings(): React.ReactElement {
   }, [providers.data]);
 
   const commit = React.useCallback(
-    async (nextDraft: SubagentWatchdogSettingsConfig, summary: string, allowUndo = true) => {
-      const previousSettings = queryClient.getQueryData<AppSettings>(queryKeys.settings);
-      const previousWatchdog = previousSettings?.subagentWatchdog;
-      const payload = normalizeForSave(nextDraft);
-      setSaving(true);
-      setSaveError(null);
-      try {
-        const saved = await settingsApi.setSubagentWatchdog(payload);
-        queryClient.setQueryData(queryKeys.settings, saved);
-        if (allowUndo) {
-          toast.success(summary, {
-            action: {
-              label: "Undo",
-              onClick: () => {
-                void settingsApi
-                  .setSubagentWatchdog(normalizeForSave(previousWatchdog))
-                  .then((restored) => {
-                    queryClient.setQueryData(queryKeys.settings, restored);
-                  })
-                  .catch((error: unknown) => {
-                    toast.error(errorMessage(error, "Could not undo watchdog settings change."));
-                  });
-              },
-            },
+    (
+      field: keyof SubagentWatchdogSettingsConfig,
+      updater: (latest: SubagentWatchdogSettingsConfig) => SubagentWatchdogSettingsConfig,
+      summary: string,
+      failure: string,
+      allowUndo = true,
+    ) => {
+      const beforeValue = (queryClient.getQueryData<AppSettings>(queryKeys.settings)
+        ?.subagentWatchdog ?? confirmedRef.current)[field];
+      const applyToCache = (
+        fn: (latest: SubagentWatchdogSettingsConfig) => SubagentWatchdogSettingsConfig,
+      ) => {
+        queryClient.setQueryData<AppSettings>(queryKeys.settings, (existing) => {
+          const base = existing?.subagentWatchdog ?? {};
+          const payload = normalizeForSave(fn(base));
+          const copy = { ...(existing ?? {}) } as AppSettings;
+          if (payload === null) delete copy.subagentWatchdog;
+          else copy.subagentWatchdog = payload;
+          return copy;
+        });
+      };
+
+      void saveQueue.enqueue({
+        key: field,
+        failure,
+        optimistic: () => {
+          applyToCache(updater);
+        },
+        write: async () => {
+          const next = updater(confirmedRef.current);
+          const payload = normalizeForSave(next);
+          return settingsApi.setSubagentWatchdog(payload);
+        },
+        onSuccess: (saved) => {
+          confirmedRef.current = saved.subagentWatchdog ?? {};
+          applyToCache((latest) => {
+            const next = { ...latest };
+            const savedVal = saved.subagentWatchdog?.[field];
+            if (savedVal === undefined) delete next[field];
+            else (next as Record<string, unknown>)[field] = savedVal;
+            return next;
           });
-        }
-      } catch (error) {
-        const message = errorMessage(error, "Could not save watchdog settings.");
-        setSaveError(message);
-        toast.error(message);
-      } finally {
-        setSaving(false);
-      }
+          if (allowUndo) {
+            toast.success(summary, {
+              action: {
+                label: "Undo",
+                onClick: () => {
+                  commit(
+                    field,
+                    (latest) => {
+                      const reverted = { ...latest };
+                      if (beforeValue === undefined) delete reverted[field];
+                      else (reverted as Record<string, unknown>)[field] = beforeValue;
+                      return reverted;
+                    },
+                    "Reverted watchdog settings.",
+                    "Could not undo watchdog settings change.",
+                    false,
+                  );
+                },
+              },
+            });
+          }
+        },
+        onRollback: () => {
+          applyToCache((latest) => {
+            const restored = { ...latest };
+            const confirmedVal = confirmedRef.current[field];
+            if (confirmedVal === undefined) delete restored[field];
+            else (restored as Record<string, unknown>)[field] = confirmedVal;
+            return restored;
+          });
+        },
+      });
     },
-    [queryClient],
+    [queryClient, saveQueue],
   );
 
   const handleApprove = React.useCallback(
@@ -288,7 +339,13 @@ export function SubagentWatchdogSettings(): React.ReactElement {
       else if (item.status === "changed") changed += 1;
       else if (item.status === "invalid") invalid += 1;
     }
-    return { approved, waiting, changed, invalid, attention: waiting + changed + invalid };
+    return {
+      approved,
+      waiting,
+      changed,
+      invalid,
+      attention: waiting + changed + invalid,
+    };
   }, [guidanceItems]);
 
   const guidanceSummary = React.useMemo(() => {
@@ -335,21 +392,25 @@ export function SubagentWatchdogSettings(): React.ReactElement {
     const parsed = Number.parseInt(toolCountDraft.trim(), 10);
     if (!Number.isSafeInteger(parsed) || parsed < 1 || parsed > 64) {
       setToolCountDraft(String(current.midRunEveryToolCalls ?? DEFAULT_MID_RUN_EVERY_TOOL_CALLS));
-      setSaveError("Mid-run tool-call interval must be a whole number from 1 to 64.");
+      setToolCountError("Mid-run tool-call interval must be a whole number from 1 to 64.");
       return;
     }
+    setToolCountError(null);
     if (parsed === (current.midRunEveryToolCalls ?? DEFAULT_MID_RUN_EVERY_TOOL_CALLS)) {
-      setSaveError(null);
       return;
     }
-    void commit(
-      { ...current, midRunEveryToolCalls: parsed },
+    commit(
+      "midRunEveryToolCalls",
+      (latest) => ({ ...latest, midRunEveryToolCalls: parsed }),
       `Watchdog mid-run cadence updated to every ${parsed} committed tool calls.`,
+      "Could not save mid-run tool-call interval.",
     );
   };
 
   return (
-    <div aria-busy={saving}>
+    <div aria-busy={saveQueue.saving}>
+      <SettingsSaveBanner save={saveQueue} />
+
       {settings.isError ? (
         <Callout
           color="red"
@@ -370,12 +431,6 @@ export function SubagentWatchdogSettings(): React.ReactElement {
           >
             Retry
           </Button>
-        </Callout>
-      ) : null}
-
-      {saveError ? (
-        <Callout color="red" className="mb-7">
-          {saveError}
         </Callout>
       ) : null}
 
@@ -409,11 +464,13 @@ export function SubagentWatchdogSettings(): React.ReactElement {
           <Switch
             aria-label="Workspace LSP pre-pass"
             checked={lspPrepassEnabled}
-            disabled={controlsDisabled}
+            disabled={settingsUnavailable}
             onCheckedChange={(checked) => {
-              void commit(
-                { ...current, lspPrepass: checked },
+              commit(
+                "lspPrepass",
+                (latest) => ({ ...latest, lspPrepass: checked }),
                 checked ? "Workspace LSP pre-pass enabled." : "Workspace LSP pre-pass disabled.",
+                "Could not save Workspace LSP pre-pass.",
               );
             }}
           />
@@ -436,11 +493,13 @@ export function SubagentWatchdogSettings(): React.ReactElement {
           <Switch
             aria-label="Enable second-model watchdog"
             checked={watchdogEnabled}
-            disabled={controlsDisabled}
+            disabled={settingsUnavailable}
             onCheckedChange={(checked) => {
-              void commit(
-                { ...current, enabled: checked },
+              commit(
+                "enabled",
+                (latest) => ({ ...latest, enabled: checked }),
                 checked ? "Subagent watchdog enabled." : "Subagent watchdog disabled.",
+                "Could not save second-model watchdog.",
               );
             }}
           />
@@ -454,12 +513,19 @@ export function SubagentWatchdogSettings(): React.ReactElement {
             >
               <Select
                 value={current.model ?? MODEL_INHERIT}
-                disabled={controlsDisabled}
+                disabled={settingsUnavailable}
                 onValueChange={(value) => {
-                  const next = { ...current };
-                  if (value === MODEL_INHERIT) delete next.model;
-                  else next.model = value;
-                  void commit(next, "Watchdog model updated.");
+                  commit(
+                    "model",
+                    (latest) => {
+                      const next = { ...latest };
+                      if (value === MODEL_INHERIT) delete next.model;
+                      else next.model = value;
+                      return next;
+                    },
+                    "Watchdog model updated.",
+                    "Could not save watchdog model.",
+                  );
                 }}
               >
                 <SelectTrigger size="small" aria-label="Watchdog model" className="w-60 max-w-full">
@@ -486,12 +552,19 @@ export function SubagentWatchdogSettings(): React.ReactElement {
             >
               <Select
                 value={current.effort ?? EFFORT_INHERIT}
-                disabled={controlsDisabled}
+                disabled={settingsUnavailable}
                 onValueChange={(value) => {
-                  const next = { ...current };
-                  if (value === EFFORT_INHERIT) delete next.effort;
-                  else next.effort = value as GenerationThinkingLevel;
-                  void commit(next, "Watchdog effort updated.");
+                  commit(
+                    "effort",
+                    (latest) => {
+                      const next = { ...latest };
+                      if (value === EFFORT_INHERIT) delete next.effort;
+                      else next.effort = value as GenerationThinkingLevel;
+                      return next;
+                    },
+                    "Watchdog effort updated.",
+                    "Could not save watchdog reasoning effort.",
+                  );
                 }}
               >
                 <SelectTrigger
@@ -520,15 +593,17 @@ export function SubagentWatchdogSettings(): React.ReactElement {
                 orientation="vertical"
                 aria-label="Review cadence"
                 value={cadence}
-                disabled={controlsDisabled}
+                disabled={settingsUnavailable}
                 onValueChange={(value) => {
                   const nextCadence: SubagentWatchdogCadence =
                     value === "mid_run" ? "mid_run" : "boundary";
-                  void commit(
-                    { ...current, cadence: nextCadence },
+                  commit(
+                    "cadence",
+                    (latest) => ({ ...latest, cadence: nextCadence }),
                     nextCadence === "mid_run"
                       ? "Watchdog cadence set to mid-run and completion."
                       : "Watchdog cadence set to completion boundary only.",
+                    "Could not save review cadence.",
                   );
                 }}
                 className="gap-1.5"
@@ -559,23 +634,34 @@ export function SubagentWatchdogSettings(): React.ReactElement {
                 label="Mid-run interval (committed tool calls)"
                 description="Check after every N committed file writes or shell calls (1–64, default 8)."
               >
-                <Input
-                  aria-label="Mid-run interval"
-                  type="number"
-                  min={1}
-                  max={64}
-                  value={toolCountDraft}
-                  disabled={controlsDisabled}
-                  onChange={(event) => setToolCountDraft(event.target.value)}
-                  onBlur={commitToolCount}
-                  onKeyDown={(event) => {
-                    if (event.key === "Enter") {
-                      event.preventDefault();
-                      commitToolCount();
-                    }
-                  }}
-                  className="w-24 tabular-nums"
-                />
+                <div className="flex flex-col items-end gap-1">
+                  <Input
+                    aria-label="Mid-run interval"
+                    type="number"
+                    min={1}
+                    max={64}
+                    value={toolCountDraft}
+                    disabled={settingsUnavailable}
+                    aria-invalid={toolCountError ? true : undefined}
+                    onChange={(event) => {
+                      setToolCountDraft(event.target.value);
+                      if (toolCountError) setToolCountError(null);
+                    }}
+                    onBlur={commitToolCount}
+                    onKeyDown={(event) => {
+                      if (event.key === "Enter") {
+                        event.preventDefault();
+                        commitToolCount();
+                      }
+                    }}
+                    className="w-24 tabular-nums"
+                  />
+                  {toolCountError ? (
+                    <Text variant="small" color="status-red">
+                      {toolCountError}
+                    </Text>
+                  ) : null}
+                </div>
               </Field>
             ) : null}
 
@@ -592,13 +678,15 @@ export function SubagentWatchdogSettings(): React.ReactElement {
               <Switch
                 aria-label="Fail closed if watchdog is unavailable"
                 checked={failClosedOnError}
-                disabled={controlsDisabled}
+                disabled={settingsUnavailable}
                 onCheckedChange={(checked) => {
-                  void commit(
-                    { ...current, failClosedOnError: checked },
+                  commit(
+                    "failClosedOnError",
+                    (latest) => ({ ...latest, failClosedOnError: checked }),
                     checked
                       ? "Watchdog will fail closed on provider outages."
                       : "Watchdog will fall back to deterministic checks on provider outages.",
+                    "Could not save fail-closed setting.",
                   );
                 }}
               />
