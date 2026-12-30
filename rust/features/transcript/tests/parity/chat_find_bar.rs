@@ -387,7 +387,9 @@ fn find_searches_rich_link_sr_only_context_and_the_empty_chat() {
     let mut empty_host = FakeHost::new("chat-empty", Vec::new());
     empty_host.reduced = true;
     empty_host.empty_state = Some(std::rc::Rc::new(|| {
-        col().child(text("Start a conversation")).child(text("Connect a provider in Settings → Providers to start."))
+        col()
+            .child(text("Start a conversation"))
+            .child(text("Connect a provider in Settings → Models & Providers → Providers to start."))
     }));
     sync(&mut empty_host);
     let mut h = mount(empty_host);

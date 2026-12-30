@@ -93,15 +93,15 @@ fn already_expired_deadline_does_not_await_stuck_cancellation_request() {
 fn voice_errors_hide_electron_wrappers_and_provide_actionable_setup_copy() {
     assert_eq!(
         voice_error_message(
-            "Error invoking remote method 'voice:streamStart': Error: Set up Google Gemini in Settings → Providers to use voice input."
+            "Error invoking remote method 'voice:streamStart': Error: Set up Google Gemini in Settings → Models & Providers → Providers to use voice input."
         ),
-        "Gemini needs an API key. Add it in Settings → Providers, then try again."
+        "Gemini needs an API key. Add it in Settings → Models & Providers → Providers, then try again."
     );
     assert_eq!(
         voice_error_message(
-            "Error invoking remote method 'voice:transcribe': Error: Set up OpenAI in Settings → Providers to use voice input."
+            "Error invoking remote method 'voice:transcribe': Error: Set up OpenAI in Settings → Models & Providers → Providers to use voice input."
         ),
-        "OpenAI needs an API key for voice input. Add it in Settings → Providers, then try again."
+        "OpenAI needs an API key for voice input. Add it in Settings → Models & Providers → Providers, then try again."
     );
     assert_eq!(
         voice_error_message("Gemini Live transcription timed out while finalizing."),
@@ -117,8 +117,9 @@ fn on_device_worker_that_crashed_twice_asks_for_retry_not_model_download() {
     );
     assert!(!message.contains("Download"), "got: {message}");
     assert!(message.contains("couldn’t finish") || message.contains("couldn't finish"), "got: {message}");
-    let download_msg =
-        voice_error_message("The selected voice model isn't downloaded. Download it in Settings → Voice & Speech.");
+    let download_msg = voice_error_message(
+        "The selected voice model isn't downloaded. Download it in Settings → Voice & Speech → Voice.",
+    );
     assert!(download_msg.contains("Download"), "got: {download_msg}");
 }
 
@@ -133,7 +134,7 @@ fn committed_live_text_survives_empty_or_failed_final_handshake() {
 #[test]
 fn on_device_engine_that_cant_start_advises_restart_not_model_download() {
     let message = voice_error_message(
-        "Error invoking remote method 'voice:transcribeLocal': Error: On-device voice couldn't start. Restart Aiden, or choose a cloud provider in Settings → Voice & Speech.",
+        "Error invoking remote method 'voice:transcribeLocal': Error: On-device voice couldn't start. Restart Aiden, or choose a cloud provider in Settings → Voice & Speech → Voice.",
     );
     assert!(message.contains("couldn't start") || message.contains("couldn’t start"), "got: {message}");
     assert!(message.contains("Restart Aiden"), "got: {message}");

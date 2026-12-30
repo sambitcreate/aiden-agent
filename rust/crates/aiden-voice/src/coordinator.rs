@@ -106,7 +106,7 @@ pub struct VoiceUsedEvent {
 
 /// Message shown when checking the voice setup throws.
 pub const VOICE_CHECK_FAILED_MESSAGE: &str =
-    "Aiden couldn't check your voice setup. Open Settings → Voice & Speech and try again.";
+    "Aiden couldn't check your voice setup. Open Settings → Voice & Speech → Voice and try again.";
 /// Pill auto-hide delay after a pasted result (ms).
 pub const RESULT_HIDE_DELAY_MS: u64 = 1_200;
 const ERROR_HIDE_MIN_MS: u64 = 4_000;

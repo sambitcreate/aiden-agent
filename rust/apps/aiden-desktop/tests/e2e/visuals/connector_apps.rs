@@ -285,7 +285,9 @@ fn a_connectors_app_runs_in_its_chat_under_the_chats_rules() {
     let refused = board.ask(&mut app, "tools/call", change);
     let told = refused["error"]["message"].as_str().unwrap_or_default().to_owned();
     assert!(!told.contains("Approvals"), "{told}");
-    app.wait_until("Aiden's notice", |a| a.has_text_containing("A Block rule in Settings → Approvals stops this."));
+    app.wait_until("Aiden's notice", |a| {
+        a.has_text_containing("A Block rule in Settings → Approvals & Automation → Approvals stops this.")
+    });
     assert_eq!(calls_in(&log), ["show_board", "list_cards", "move_card"]);
 
     // What the app says it shows reaches the model with the next message; its message waits for Send.

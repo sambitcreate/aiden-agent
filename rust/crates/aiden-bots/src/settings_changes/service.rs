@@ -241,7 +241,7 @@ impl BotSettingsChangeService {
             return Ok(None);
         }
         Ok(Some(if models.is_empty() {
-            "No other models are connected on this device. The person adds providers in Settings → Providers."
+            "No other models are connected on this device. The person adds providers in Settings → Models & Providers → Providers."
                 .to_owned()
         } else {
             let choices: Vec<String> = models

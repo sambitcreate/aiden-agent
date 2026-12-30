@@ -22,7 +22,7 @@ mod re {
 }
 
 /// Why `/visualize` cannot run while inline visuals are turned off.
-pub const INLINE_VISUALS_OFF: &str = "Inline visuals are off. Turn them on in Settings → Appearance.";
+pub const INLINE_VISUALS_OFF: &str = "Inline visuals are off. Turn them on in Settings → Preferences → Appearance.";
 
 /// Composer and shell state used to decide whether a slash command is available right now.
 pub struct SlashCommandActionContext<'a> {

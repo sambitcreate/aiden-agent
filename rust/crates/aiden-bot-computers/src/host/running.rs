@@ -656,7 +656,7 @@ impl BotComputerHostService {
             true => Ok(()),
             false => Err(error(
                 BotComputerErrorCode::NotSetUp,
-                "Bot computers now run Linux. Set up Bot computers in Settings → Bots → Computers to continue.",
+                "Bot computers now run Linux. Set up Bot computers in Settings → Devices & Bots → Bot computers to continue.",
             )),
         };
         needs_base(state)?;

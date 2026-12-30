@@ -301,8 +301,7 @@ pub type BotAsyncStringList = Arc<dyn Fn() -> BoxFuture<Result<Vec<String>, Stri
 const RULES_UNREADABLE: &str = "This Bot's rules couldn't be read, so this action didn't run. Tell the person.";
 const ROUTINE_NEEDS_PERSON: &str = "This step needs the person's OK, and nobody is here to give it during a routine, so it didn't run. Tell them in your reply.";
 const PEER_NEEDS_PERSON: &str = "Peer work cannot obtain fresh person approval for this action.";
-const PAGE_RULE_BLOCK: &str =
-    "A Block rule in Settings → Approvals stops this. Don't try it another way; tell the person if it matters.";
+const PAGE_RULE_BLOCK: &str = "A Block rule in Settings → Approvals & Automation → Approvals stops this. Don't try it another way; tell the person if it matters.";
 const BOT_EXECUTION_ID_MEMO: &str = "aiden.execution.id";
 const TAINTED_RUNS_KEPT: usize = 500;
 const JUDGED_RULE_CLASSES: [&str; 4] = ["communicate", "delete", "publish", "install"];

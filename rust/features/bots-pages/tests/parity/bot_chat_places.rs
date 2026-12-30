@@ -223,7 +223,7 @@ fn while_chats_cant_start_other_chats_the_dialog_says_where_to_turn_it_on() {
         },
         view,
     );
-    assert!(all_text(&h).contains("Settings → Approvals → Advanced"));
+    assert!(all_text(&h).contains("Settings → Approvals & Automation → Approvals → Advanced"));
 }
 
 /// ts: the Permissions row sums up the list

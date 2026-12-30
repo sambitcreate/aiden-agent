@@ -26,8 +26,7 @@ use crate::util::{AbortSignal, BoxFuture, utf16_len};
 
 pub const REQUIRED: [&str; 2] = ["mail_mailboxes_list", "mail_messages_search"];
 const OPERATION_TIMEOUT: Duration = Duration::from_secs(15);
-const UNVERIFIED: &str =
-    "This iMCP version does not provide the verified read-only Mail tools. Review its setup in Settings → Connectors.";
+const UNVERIFIED: &str = "This iMCP version does not provide the verified read-only Mail tools. Review its setup in Settings → Skills & Connectors → Connectors.";
 const INCOMPLETE: &str = "The Mail mailbox list was incomplete.";
 
 fn fail<T>(message: &str) -> HostResult<T> {

@@ -167,7 +167,9 @@ pub fn access_remember_options(bot_name: &str, request: &BotPendingAccessRequest
         vec![RememberOption {
             key: "always".to_owned(),
             label: "Always for this folder".to_owned(),
-            hint: format!("{bot_name} can use this folder from now on. Remove it in Settings → Approvals."),
+            hint: format!(
+                "{bot_name} can use this folder from now on. Remove it in Settings → Approvals & Automation → Approvals."
+            ),
         }]
     } else {
         Vec::new()

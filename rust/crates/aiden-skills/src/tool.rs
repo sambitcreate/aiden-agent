@@ -154,7 +154,7 @@ impl AgentTool for SkillTool {
         _updates: ToolUpdates,
     ) -> Result<AgentToolResult, ToolFailure> {
         if !self.gate.is_enabled().await {
-            return Err(ToolFailure("Skills are disabled in Settings → Skills.".to_owned()));
+            return Err(ToolFailure("Skills are disabled in Settings → Skills & Connectors → Skills.".to_owned()));
         }
         let requested = arguments.get("name").and_then(Value::as_str).unwrap_or("");
         let skill = find_skill_by_name(&self.skills, requested, RegisteredSkill::name, |skill| skill.tool_key.as_str());

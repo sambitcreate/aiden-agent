@@ -203,9 +203,7 @@ pub fn live_chat_access_field<S: 'static>(
     field(
         "live-chat-access-row",
         "Let Live use the open chat",
-        Some(
-            "Live can read the chat on screen, send to it, stop it, open other chats and start new ones. Messages it sends show “By voice”.",
-        ),
+        Some("Live can read, send to, stop, open, and start chats. Messages it sends show “By voice”."),
         live_switch("live-chat-access-switch", "Let Live use the open chat", checked, disabled, on_change, p),
         FieldLayout::Trailing,
         Chrome::Settings,
@@ -313,7 +311,7 @@ pub fn live_app_control_field<S: 'static>(
         "aiden-live-app-control-row",
         LIVE_APP_CONTROL_LABEL,
         Some(
-            "Live can open pages, press buttons and fill in fields in this window. It asks you before deleting or signing out, and never answers approvals or touches keys.",
+            "Live can use this window, asks before deleting or signing out, and never answers approvals or touches keys.",
         ),
         attach_guard(toggle, LiveGuard::You),
         FieldLayout::Trailing,

@@ -24,8 +24,8 @@ use aiden_ui::components::button::{Button, Size, Variant};
 use aiden_ui::components::controls::progress;
 use aiden_ui::components::field::{Focus, SelectSize, input_submitting, select_trigger};
 use aiden_ui::components::overlay::{
-    AlertFrame, DialogActions, DialogFrame, DialogLayer, DialogSize, DialogState, MenuEntry, MenuHandlers, MenuItem,
-    alert_dialog, dialog, dialog_footer, info_hint_content, info_hint_trigger, menu,
+    AlertFrame, DialogActions, DialogFrame, DialogLayer, DialogSize, DialogState, INFO_HINTS, MenuEntry, MenuHandlers,
+    MenuItem, alert_dialog, dialog, dialog_footer, info_hint_content, info_hint_trigger, menu,
 };
 use aiden_ui::components::settings::FieldLayout;
 use aiden_ui::components::text::{BadgeColor, badge, callout};
@@ -35,7 +35,7 @@ use rune::{El, LiveRegion, TextEdit, Tx, col, el, row, text};
 
 use crate::Look;
 use crate::host::SettingsHost;
-use crate::widgets::{field, field_with_hint, settings_group};
+use crate::widgets::{field, field_with_hint, info_hint, settings_group};
 
 /// Element keys for the Bot computers settings page.
 pub const PAGE_KEY: &str = "bot-computers-settings-page";
@@ -815,12 +815,17 @@ fn running_group<H: SettingsHost + 'static>(host: &H, status: &BotComputersStatu
     });
     let memory = bot_computer_memory_label(status.requirements.memory_per_computer_bytes);
     let rows = vec![
-        field(
+        field_with_hint(
             "bot-computers-default-mode-field",
             "Default for new Bots",
-            Some(
-                "Bots on a shared computer take turns automatically and share one Linux desktop, user (aiden-bot), and Chromium sign-ins, with separate working folders (~/bots/<dir>) beside ~/Shared.",
-            ),
+            Some("Shared Bots take turns on one Linux desktop with separate working folders."),
+            Some(info_hint(
+                host,
+                "bot-computers-shared-hint",
+                "shared Bot computers",
+                "Shared computers use one Linux desktop, user (aiden-bot), and Chromium sign-ins, with separate ~/bots/<dir> folders beside ~/Shared.",
+                look,
+            )),
             mode_select,
             FieldLayout::Split,
             look,
@@ -852,14 +857,17 @@ fn running_group<H: SettingsHost + 'static>(host: &H, status: &BotComputersStatu
     let mut group =
         col().w_full().child(crate::folds::PageFold::BotComputersRunning.view(host, &summary, false, rows, look));
     if hint_open {
-        group = group.child(info_hint_content(
-            "bot-computers-running-limit-hint-tip",
-            RUNNING_LIMIT_HINT_KEY,
-            "At the limit, the computer used longest ago stops, or the next Bot waits its turn.",
-            &look.m,
-            p,
-            t,
-        ));
+        group = group.portal(
+            INFO_HINTS,
+            info_hint_content(
+                "bot-computers-running-limit-hint-tip",
+                RUNNING_LIMIT_HINT_KEY,
+                "At the limit, the computer used longest ago stops, or the next Bot waits its turn.",
+                &look.m,
+                p,
+                t,
+            ),
+        );
     }
     group
 }
@@ -1114,9 +1122,9 @@ fn dialogs<H: SettingsHost + 'static>(
     if page.confirm_remove.open {
         // There is no way back while Set up is off, so say so.
         let description = if set_up_off(status) {
-            "Aiden stops and deletes every Bot's computer, the base computer, the Linux download and the keys it uses to reach them. Files in each Bot's Computer folder stay. This version of Aiden can't set up new ones yet."
+            "Deletes all Bot computers, the base computer, Linux download, and keys. Bot Computer folders stay. This version of Aiden can't set up new ones yet."
         } else {
-            "Aiden stops and deletes every Bot's computer, the base computer, the Linux download and the keys it uses to reach them. Files in each Bot's Computer folder stay. To use Bot computers again, choose Set up and download Debian Linux again."
+            "Deletes all Bot computers, the base computer, Linux download, and keys. Bot Computer folders stay; Set up redownloads."
         };
         let ask = Confirm {
             key: REMOVE_DIALOG_KEY,

@@ -9,7 +9,9 @@ use aiden_ui::components::field::{Focus, ListSearch, SelectSize, input, select_t
 use aiden_ui::components::overlay::{
     DialogActions, DialogFrame, DialogLayer, DialogSize, DialogState, dialog, dialog_footer,
 };
-use aiden_ui::components::settings::{Chrome, FieldLayout, field, field_row_button_tx, field_set, settings_card_fill};
+use aiden_ui::components::settings::{
+    Chrome, FieldLayout, field, field_row_button_tx, field_set, field_with, settings_card_fill,
+};
 use aiden_ui::components::settings_subpage::{
     SettingsSubpage, SubpageBack, enter_settings_subpage, leave_settings_subpage,
 };
@@ -29,6 +31,7 @@ use crate::web_search::model::{
     provider_needs_api_key, provider_needs_endpoint, provider_needs_zone, provider_status, route_status_label,
 };
 use crate::web_search::web_page::web_page_settings;
+use crate::widgets::info_hint;
 use crate::{Look, SettingsHost};
 
 pub const WEB_SEARCH_PAGE_KEY: &str = "settings-web-search-page";
@@ -714,12 +717,17 @@ fn routing_options_section<H: SettingsHost + 'static>(host: &H, snapshot: &WebSe
         t,
     );
 
-    let mut rows = vec![field(
+    let mut rows = vec![field_with(
         "web-search-policy-field",
         "Choose a routing policy",
-        Some(
-            "Automatic follows your ordered route and may continue only for the disclosed fallback categories. Fixed uses exactly one provider and never falls back.",
-        ),
+        Some(info_hint(
+            host,
+            "web-search-policy-hint",
+            "routing policy",
+            "Automatic continues only for disclosed fallback categories. Fixed uses one provider and never falls back.",
+            look,
+        )),
+        Some("Choose whether searches fall back through your route or use one fixed provider."),
         policy_radios,
         FieldLayout::Vertical,
         Chrome::Settings,
@@ -961,10 +969,11 @@ fn routing_options_section<H: SettingsHost + 'static>(host: &H, snapshot: &WebSe
                 )
                 .child(fallback_badges);
 
-            rows.push(field(
+            rows.push(field_with(
                 "web-search-route-field",
                 "Ordered automatic route",
-                Some("Aiden never fans out. Each destination receives the query only if it is listed here and the previous failure is eligible for fallback."),
+                Some(info_hint(host, "web-search-route-hint", "ordered automatic route", "Aiden never fans out. Each destination runs only after an eligible failure from the one before it.", look)),
+Some("Destinations are tried in order on eligible fallback failures."),
                 col().w_full().gap(12.0).child(list).child(add_block).child(fallback_box),
                 FieldLayout::Vertical,
                 Chrome::Settings,
@@ -2134,10 +2143,17 @@ fn provider_setup_dialog<H: SettingsHost + 'static>(
             );
         }
 
-        body = body.child(field(
+        body = body.child(field_with(
             "ws-dialog-existing-auth-field",
             "Saved OpenAI account",
-            Some("Approval is provider-scoped and separate from route selection. It reads local encrypted state only; it does not send a request."),
+            Some(info_hint(
+                host,
+                "ws-dialog-existing-auth-hint",
+                "saved OpenAI account",
+                "Reads local encrypted state only; never sends a request when checking.",
+                look,
+            )),
+            Some("Approval is provider-scoped and separate from route selection."),
             auth_box,
             FieldLayout::Vertical,
             Chrome::Default,
@@ -2198,10 +2214,17 @@ fn provider_setup_dialog<H: SettingsHost + 'static>(
             p,
             t,
         );
-        body = body.child(field(
+        body = body.child(field_with(
             "ws-dialog-zone-field",
             "SERP zone",
-            Some("The zone is non-secret provider configuration. Keep billing and quota implications in mind before adding this destination to an automatic route."),
+            Some(info_hint(
+                host,
+                "ws-dialog-zone-hint",
+                "SERP zone",
+                "Non-secret provider configuration stored locally.",
+                look,
+            )),
+            Some("Check billing and quota limits before adding this zone to an automatic route."),
             zone_input,
             FieldLayout::Vertical,
             Chrome::Default,

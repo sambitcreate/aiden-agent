@@ -2000,7 +2000,7 @@ impl DeviceService {
                     entry.state = DeviceHostState {
                         status: DeviceHostStatus::NeedsConsent,
                         detail: Some(format!(
-                            "Install the simulator helpers on {label} in Settings → Simulator to use its simulators."
+                            "Install the simulator helpers on {label} in Settings → Devices & Bots → Simulator to use its simulators."
                         )),
                     };
                 }
@@ -2794,7 +2794,7 @@ impl DeviceService {
             })
             .map_err(|e| match e {
                 HostPortError::ToolsMissing(_) => format!(
-                    "Agent tools are not installed on {}. Ask the user to install them in Settings → Simulator.",
+                    "Agent tools are not installed on {}. Ask the user to install them in Settings → Devices & Bots → Simulator.",
                     self.ssh
                         .iter()
                         .find(|s| s.config.id == host_id)

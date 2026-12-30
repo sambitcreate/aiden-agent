@@ -324,7 +324,10 @@ fn missing_model_files_fail_with_model_missing_error() {
     let mut engine = SpeechEngine::with_real_fs(Box::new(FakeSherpaBackend { state: Arc::clone(&st) }));
     let err = engine.load(v3, dir.path().to_str().unwrap(), None).unwrap_err();
     assert_eq!(err, SpeechEngineError::ModelMissing(ModelMissingError));
-    assert_eq!(err.to_string(), "The selected voice model isn't downloaded. Download it in Settings → Voice & Speech.");
+    assert_eq!(
+        err.to_string(),
+        "The selected voice model isn't downloaded. Download it in Settings → Voice & Speech → Voice."
+    );
     assert_eq!(st.lock().unwrap().created.len(), 0);
 
     fs::write(dir.path().join(v3.files[0].1), b"").unwrap();

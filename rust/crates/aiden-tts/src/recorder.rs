@@ -141,7 +141,7 @@ pub fn transcribe_pcm16<A: VoiceTranscriptionApi + 'static>(
     }
     let Some(local_model) = options.local_model.as_deref() else {
         return Err(TranscribeError::Other(
-            "Download and select an on-device model in Settings → Voice & Speech.".to_owned(),
+            "Download and select an on-device model in Settings → Voice & Speech → Voice.".to_owned(),
         ));
     };
     let start_ms = clock.now_ms();
@@ -385,7 +385,7 @@ pub fn transcribe_blob<A: VoiceTranscriptionApi + 'static>(
         VoiceProviderChoice::Local => {
             let Some(local_model) = options.local_model.as_deref() else {
                 return Err(TranscribeError::Other(
-                    "Download and select an on-device model in Settings → Voice & Speech.".to_owned(),
+                    "Download and select an on-device model in Settings → Voice & Speech → Voice.".to_owned(),
                 ));
             };
             let samples = converter.blob_to_mono_16k(blob).map_err(TranscribeError::Other)?;

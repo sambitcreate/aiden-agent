@@ -335,7 +335,7 @@ pub fn resolve_mcp_field_secrets(
     if binding.is_none() && record.is_some_and(|record| !record.bindings.is_empty()) {
         let name = if server.name.is_empty() { &server.id } else { &server.name };
         return Err(format!(
-            "The address or command of “{name}” changed outside Aiden, so its saved header and environment values were not sent. Enter them again in Settings → Connectors."
+            "The address or command of “{name}” changed outside Aiden, so its saved header and environment values were not sent. Enter them again in Settings → Skills & Connectors → Connectors."
         ));
     }
     let values = mcp_field_secret_field_values(server, record);
@@ -354,7 +354,7 @@ pub fn resolve_mcp_field_secrets(
             let Some(stored) = values.get(&field_key(kind, &name)) else {
                 let server_name = if server.name.is_empty() { &server.id } else { &server.name };
                 return Err(format!(
-                    "The saved value for {} of “{server_name}” is missing on this device. Enter it again in Settings → Connectors.",
+                    "The saved value for {} of “{server_name}” is missing on this device. Enter it again in Settings → Skills & Connectors → Connectors.",
                     field_label(kind, &name)
                 ));
             };

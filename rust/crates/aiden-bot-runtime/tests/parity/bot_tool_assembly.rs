@@ -5558,7 +5558,7 @@ mod full_assembly {
         assert_eq!(outcome.sent, 0);
         assert_eq!(outcome.read, 0);
         for text in &outcome.results {
-            assert_contains(text, "Block rule in Settings → Approvals");
+            assert_contains(text, "Block rule in Settings → Approvals & Automation → Approvals");
         }
     }
 

@@ -3,7 +3,10 @@
 
 use aiden_ui::components::button::{Button, Size, Variant};
 use aiden_ui::components::controls::switch;
-use aiden_ui::components::settings::{Chrome, DisclosureOpenState, FieldLayout, field, field_set, settings_disclosure};
+use aiden_ui::components::overlay::info_hint;
+use aiden_ui::components::settings::{
+    Chrome, DisclosureOpenState, FieldLayout, field, field_set, field_with, settings_disclosure,
+};
 use aiden_ui::components::text::{BadgeColor, badge, callout};
 use aiden_ui::pal::Tone;
 use aiden_ui::{Motion, Pal, Type};
@@ -141,6 +144,8 @@ pub struct DictationShortcutState {
     pub open_select: OpenSelect,
     /// Disclosure fold for "Capture options" (`#1136`).
     pub capture_fold: DisclosureOpenState,
+    /// The open "About …" hint.
+    pub open_hint: aiden_ui::info_hint::OpenHint,
 }
 
 impl Default for DictationShortcutState {
@@ -161,6 +166,7 @@ impl Default for DictationShortcutState {
             behavior_busy: false,
             open_select: OpenSelect::default(),
             capture_fold: DisclosureOpenState::default(),
+            open_hint: aiden_ui::info_hint::OpenHint::default(),
         }
     }
 }
@@ -408,7 +414,7 @@ fn accessibility_row<S: 'static>(
             "accessibility-field",
             "Accessibility access",
             Some(
-                "Lets Aiden paste dictated text into the focused text field. This access is local and is not shared with the transcription provider.",
+                "Lets Aiden paste dictated text into the focused field. Stays local and is not shared with providers.",
             ),
             row()
                 .gap(8.0)
@@ -648,13 +654,15 @@ pub fn dictation_shortcut_view<S: 'static>(
 
     let switch_row = |key: &str,
                       label: &'static str,
+                      hint: Option<El>,
                       description: &str,
                       checked: bool,
                       patch: fn(bool) -> DictationShortcutPatch| {
         let cb = on_patch.clone();
-        field(
+        field_with(
             key,
             label,
+            hint,
             Some(description),
             switch(&format!("switch-{key}"), label, checked, move |s: &mut S| cb(s, patch(!checked)), p),
             FieldLayout::Trailing,
@@ -663,11 +671,24 @@ pub fn dictation_shortcut_view<S: 'static>(
             t,
         )
     };
+    let cleanup_hint = info_hint(
+        "dictation-cleanup-hint",
+        (
+            "transcript cleanup",
+            "Polishes punctuation and filler words before pasting. Original words stay if cleanup fails.",
+        ),
+        &state.open_hint,
+        move |s: &mut S| &mut access(s).open_hint,
+        m,
+        p,
+        t,
+    );
     // Clean up transcript stays visible in Dictation shortcut (sends text to model, #1136).
     rows.push(switch_row(
         "cleanup",
         "Clean up transcript",
-        "Optionally polish punctuation and filler words with your current chat model before pasting. That sends the transcript to the model. The original words stay if cleanup fails.",
+        Some(cleanup_hint),
+        "Sends the transcript to your chat model first to polish punctuation and filler words.",
         state.cleanup,
         DictationShortcutPatch::Cleanup,
     ));
@@ -676,6 +697,7 @@ pub fn dictation_shortcut_view<S: 'static>(
         switch_row(
             "silence-stop",
             "Stop after silence",
+            None,
             if caps.dictation_hold_to_talk {
                 "Applies to every shortcut behavior. Release or press the shortcut again to stop manually."
             } else {
@@ -687,6 +709,7 @@ pub fn dictation_shortcut_view<S: 'static>(
         switch_row(
             "sounds",
             "Play sounds",
+            None,
             "Short start, stop, and done cues from the dictation pill. Off by default.",
             state.sounds,
             DictationShortcutPatch::Sounds,

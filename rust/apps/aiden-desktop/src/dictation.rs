@@ -3572,10 +3572,11 @@ impl DictationHistoryRetryDeps for HistoryRetryDeps {
     }
 }
 
-const OPENAI_KEY_MISSING: &str = "Set up OpenAI in Settings → Providers to use voice input.";
-const GEMINI_KEY_MISSING: &str = "Set up Google Gemini in Settings → Providers to use voice input.";
+const OPENAI_KEY_MISSING: &str = "Set up OpenAI in Settings → Models & Providers → Providers to use voice input.";
+const GEMINI_KEY_MISSING: &str =
+    "Set up Google Gemini in Settings → Models & Providers → Providers to use voice input.";
 const LOCAL_MODEL_MISSING: &str =
-    "The selected voice model isn't downloaded. Download it in Settings → Voice & Speech.";
+    "The selected voice model isn't downloaded. Download it in Settings → Voice & Speech → Voice.";
 
 /// History's Retry (`dictation:historyRetry`): transcribes the saved recording again with the
 /// current voice settings, applies the dictionary, copies the text and updates the entry. The

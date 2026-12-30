@@ -1265,7 +1265,7 @@ impl ToolApprovalRuleBook {
             }
             if draft.rules.len() >= MAX_PERSISTED_TOOL_APPROVAL_RULES {
                 return Err(RulesError::Message(format!(
-                    "Aiden keeps at most {MAX_PERSISTED_TOOL_APPROVAL_RULES} always-allow rules. Remove some in Settings → Approvals."
+                    "Aiden keeps at most {MAX_PERSISTED_TOOL_APPROVAL_RULES} always-allow rules. Remove some in Settings → Approvals & Automation → Approvals."
                 )));
             }
             draft.rules.push(ToolApprovalRuleRecord {

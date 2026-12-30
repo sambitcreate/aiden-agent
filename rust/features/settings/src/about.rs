@@ -59,7 +59,7 @@ pub mod copy {
     pub const DELETE: &str = "Delete…";
     pub const DELETING: &str = "Deleting…";
     pub const DELETE_DIALOG_TITLE: &str = "Delete local diagnostic data?";
-    pub const DELETE_DIALOG_DESCRIPTION: &str = "This permanently removes Aiden’s bounded local journals, health aggregates, and crash dumps. It does not delete chats, settings, credentials, projects, or downloaded models.";
+    pub const DELETE_DIALOG_DESCRIPTION: &str = "Removes local journals, health aggregates, and crash dumps. It does not delete chats, settings, credentials, or models.";
     pub const DELETE_CONFIRM: &str = "Delete diagnostic data";
     pub const DIAGNOSTICS_CHECKING: &str = "Checking the bounded, device-local diagnostic journal…";
     pub const INSPECT_FAILED: &str =
@@ -74,7 +74,7 @@ pub mod copy {
     pub const CRASH_CAPTURE_ENABLE: &str = "Enable…";
     pub const CRASH_CAPTURE_ACTIVE: &str = "Active until restart";
     pub const CRASH_DIALOG_TITLE: &str = "Enable local crash capture?";
-    pub const CRASH_DIALOG_DESCRIPTION: &str = "Crash memory may contain sensitive content. Dumps stay on this device, are never uploaded automatically, retain at most three files for seven days, and capture turns off when Aiden restarts.";
+    pub const CRASH_DIALOG_DESCRIPTION: &str = "May contain sensitive data. Dumps stay local (3 max, 7 days), are never uploaded automatically, and stop on restart.";
     pub const CRASH_DIALOG_CONFIRM: &str = "Enable until restart";
     pub const CRASH_DIALOG_ENABLING: &str = "Enabling…";
     pub const TOAST_CRASH_ENABLED: &str = "Diagnostic mode is active until Aiden restarts.";

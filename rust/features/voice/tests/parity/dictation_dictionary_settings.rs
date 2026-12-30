@@ -23,6 +23,7 @@ fn view(s: &Host, _: &mut Cx<Host>) -> El {
             h.saved.push(entries.clone());
             h.state.finish_save(entries, true);
         },
+        &crate::motion(),
         &p,
         &t,
     )

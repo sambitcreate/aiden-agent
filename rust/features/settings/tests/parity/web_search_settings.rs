@@ -823,6 +823,46 @@ fn self_hosted_setup_saves_only_the_non_secret_endpoint_through_provider_setting
     let _ = DIALOG_ENDPOINT_INPUT_KEY;
 }
 
+/// rust-only: the key and SERP zone fields keep their second sentence behind an info button (#1180)
+#[test]
+fn the_key_and_serp_zone_fields_keep_the_rest_behind_an_info_button() {
+    for (id, label, topic, short, rest) in [
+        (
+            "tavily",
+            "Tavily",
+            "API key rotation",
+            "Stored encrypted on this device and never shown again.",
+            "Aiden cools it down and tries the next one.",
+        ),
+        (
+            "brightdata",
+            "Bright Data",
+            "SERP zone",
+            "Check billing and quota limits before adding this zone to an automatic route.",
+            "Non-secret provider configuration stored locally.",
+        ),
+    ] {
+        let mut host = WebSearchTestHost::new();
+        host.providers.push(provider(
+            id,
+            label,
+            if id == "tavily" { CredentialKind::ApiKey } else { CredentialKind::ApiKeyAndZone },
+            CostClass::Paid,
+            ConfigurationStatus::NeedsSetup,
+            false,
+        ));
+        let mut h = mount(host);
+        open_provider_setup(&mut h, id, label);
+        assert!(has_text(&h, short), "{topic}");
+        assert!(!has_text(&h, rest), "{topic}");
+        let hint = h.by_role("button", &format!("About {topic}")).unwrap_or_else(|| panic!("About {topic}"));
+        let key = hint.key().to_owned();
+        h.focus(&key);
+        h.press("Enter");
+        assert!(has_text(&h, rest), "{topic}");
+    }
+}
+
 /// ts: OpenAI saved-account reuse is an explicit, separate, redacted consent path
 #[test]
 fn openai_saved_account_reuse_is_an_explicit_separate_redacted_consent_path() {
@@ -850,7 +890,12 @@ fn openai_saved_account_reuse_is_an_explicit_separate_redacted_consent_path() {
     assert!(h.by_key("ws-dialog-approve-existing").is_some());
     assert!(h.by_key(DIALOG_KEY_INPUT_KEY).is_none());
     assert!(has_text(&h, "OpenAI API quota and billing"));
-    assert!(has_text(&h, "does not send a request"));
+    let hint = h.by_role("button", "About saved OpenAI account").expect("info button").key().to_owned();
+    h.focus(&hint);
+    h.press("Enter");
+    assert!(has_text(&h, "never sends a request"));
+    h.press("Escape");
+    assert!(!has_text(&h, "never sends a request"));
     assert!(h.by_key(EXISTING_AUTH_MODEL_SELECT_KEY).is_some());
     assert!(has_text(&h, "GPT Search Test"));
 

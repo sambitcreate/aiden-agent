@@ -222,7 +222,7 @@ impl Parts {
         let installed = self.manager().is_model_installed(model_id);
         let Some(spec) = speech_model(model_id).filter(|_| installed) else {
             return Err(HostError::msg(
-                "The selected voice model isn't downloaded. Download it in Settings → Voice & Speech.",
+                "The selected voice model isn't downloaded. Download it in Settings → Voice & Speech → Voice.",
             ));
         };
         let settings = self.settings();

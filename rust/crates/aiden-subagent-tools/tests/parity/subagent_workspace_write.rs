@@ -487,7 +487,7 @@ async fn implementer_full_cannot_write_hook_or_agent_settings_files_but_still_wr
     let refusal = |reason: &str| {
         reason
             .find("cannot change hook or agent settings files")
-            .is_some_and(|at| reason[at..].contains("Settings → Hooks"))
+            .is_some_and(|at| reason[at..].contains("Settings → Skills & Connectors → Hooks"))
     };
     let attempts = [
         ("write_file", json!({ "path": ".claude/settings.json", "content": "{}\n" })),

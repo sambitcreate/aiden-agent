@@ -1238,6 +1238,7 @@ fn custom_editor_dialog<H: SettingsHost + 'static>(host: &H, editor: &McpEditorS
                             ed.focused_field = on.then(|| "oauth_metadata".to_owned());
                         }
                     },
+                    (&host.settings_ui().open_hint, |h: &mut H| &mut h.settings_ui_mut().open_hint),
                     look,
                 ))
                 .child(field(

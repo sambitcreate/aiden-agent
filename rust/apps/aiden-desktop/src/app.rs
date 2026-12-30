@@ -52,7 +52,7 @@ use crate::turns::limits::Limits;
 use crate::turns::tools::WorkspaceTools;
 
 /// `modelReadinessMessage` when no usable chat model is chosen (chat-pane.tsx).
-pub const CHOOSE_MODEL: &str = "Choose a chat model, or add one in Settings → Providers.";
+pub const CHOOSE_MODEL: &str = "Choose a chat model, or add one in Settings → Models & Providers → Providers.";
 
 /// The renderer document id the window's generations are owned by.
 pub const DOCUMENT_ID: &str = "main-window";

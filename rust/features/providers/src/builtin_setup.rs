@@ -436,7 +436,7 @@ pub(crate) fn builtin_view<H: ProvidersHost + 'static>(
             &format!("provider-connector-key-sharing-field-{}", d.provider.id),
             "Let custom connectors use this key",
             Some(
-                "Off by default. Each custom connector still needs your approval in Settings → Connectors on this device.",
+                "Off by default. Each custom connector still needs your approval in Settings → Skills & Connectors → Connectors on this device.",
             ),
             sw,
             FieldLayout::Trailing,
