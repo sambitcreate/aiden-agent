@@ -226,8 +226,7 @@ fn cannot_answer(model: &aiden_pi_ai::Model) -> Option<String> {
     }
 }
 
-/// Rust-only: nobody is offered a model that this app cannot send to, whatever the bundled lists
-/// name, and a provider that has none left is not offered at all.
+/// Rust-only: nobody is offered a model that this app cannot send to, whatever the bundled lists name.
 #[test]
 fn every_offered_model_of_the_bundled_lists_has_a_transport() {
     let offered = builtin_provider_records(&|_| true);
@@ -244,14 +243,14 @@ fn every_offered_model_of_the_bundled_lists_has_a_transport() {
     assert!(unreachable.is_empty(), "offered without a transport: {unreachable:#?}");
     assert!(pinned_models("openai-codex").iter().all(|model| cannot_answer(model).is_none()));
 
-    // Nothing that works is hidden, and only Concentrate reads its models from the account.
+    // Nothing that works is hidden, and every provider is there to set up or sign out, as in main's list.
+    // Concentrate reads its models from the account, and TypeSafe only has models that sort text.
     for id in builtin_provider_ids().into_iter().filter(|id| *id != "openai-codex") {
         let working = pinned_models(id).into_iter().filter(|model| cannot_answer(model).is_none());
         let working: Vec<String> = working.map(|model| model.id).collect();
         let record = offered.iter().find(|record| record.id == id);
-        assert_eq!(record.map_or(&[][..], |record| &record.models), working, "{id}");
-        assert_eq!(record.is_some(), !working.is_empty(), "{id}");
+        assert_eq!(record.map(|record| &record.models), Some(&working), "{id}");
     }
     let empty: Vec<&str> = offered.iter().filter(|one| one.models.is_empty()).map(|one| one.id.as_str()).collect();
-    assert_eq!(empty, ["concentrate"]);
+    assert_eq!(empty, ["typesafe", "concentrate"]);
 }

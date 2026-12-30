@@ -34,6 +34,9 @@ const CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
 /// Callback invoked with each HTTP response's status code and lowercased headers.
 pub type ResponseObserver = dyn Fn(u16, Vec<(String, String)>) + Send + Sync;
 
+/// Another address for a request: tests answer every provider on this computer.
+pub type Route = dyn Fn(&str) -> String + Send + Sync;
+
 /// What `streamSimple` needs from the host: a clock for timestamps and, for tests, the faux
 /// provider.
 #[derive(Clone)]
@@ -41,6 +44,7 @@ pub struct Client {
     clock: Arc<dyn Clock>,
     faux: Option<FauxProvider>,
     on_response: Option<Arc<ResponseObserver>>,
+    route: Option<Arc<Route>>,
 }
 
 impl std::fmt::Debug for Client {
@@ -52,7 +56,7 @@ impl std::fmt::Debug for Client {
 impl Client {
     /// A client stamping messages with `clock`.
     pub fn new(clock: Arc<dyn Clock>) -> Self {
-        Self { clock, faux: None, on_response: None }
+        Self { clock, faux: None, on_response: None, route: None }
     }
 
     /// `Date.now()`.
@@ -70,6 +74,30 @@ impl Client {
     pub fn with_response_observer(mut self, observer: Arc<ResponseObserver>) -> Self {
         self.on_response = Some(observer);
         self
+    }
+
+    /// Sends each request to what `route` makes of its address, whichever way that address was found.
+    pub fn with_route(mut self, route: Arc<Route>) -> Self {
+        self.route = Some(route);
+        self
+    }
+
+    /// Sends `request`; its answer arrives in the stream.
+    fn start(&self, mut request: HttpRequest, mut parser: Box<dyn ProtocolStream>, abort: AbortHandle) -> EventStream {
+        if let Some(route) = &self.route {
+            request.url = route(&request.url);
+        }
+        let (sender, receiver) = mpsc::channel();
+        let worker_abort = abort.clone();
+        let on_response = self.on_response.clone();
+        std::thread::spawn(move || {
+            let mut sink = |event: AssistantMessageEvent| {
+                // The consumer may have dropped the stream; nothing is left to tell.
+                sender.send(event).ok();
+            };
+            run_observed(&request, parser.as_mut(), &worker_abort, on_response.as_deref(), &mut sink);
+        });
+        EventStream::new(receiver, abort)
     }
 
     /// [`Self::with_response_observer`] beside the observer there already is.
@@ -224,19 +252,8 @@ pub fn stream_simple_with_payload(
     if on_payload.is_none() || model.api == API_FAUX {
         return stream_simple(client, model, context, options, abort);
     }
-    let now = client.now_ms();
-    let (sender, receiver) = mpsc::channel();
-    let (request, mut parser) = prepare_with_payload(model, context, options, now, on_payload)?;
-    let worker_abort = abort.clone();
-    let on_response = client.on_response.clone();
-    std::thread::spawn(move || {
-        let mut sink = |event: AssistantMessageEvent| {
-            // The consumer may have dropped the stream; nothing is left to tell.
-            sender.send(event).ok();
-        };
-        run_observed(&request, parser.as_mut(), &worker_abort, on_response.as_deref(), &mut sink);
-    });
-    Ok(EventStream::new(receiver, abort))
+    let (request, parser) = prepare_with_payload(model, context, options, client.now_ms(), on_payload)?;
+    Ok(client.start(request, parser, abort))
 }
 
 /// `streamSimple`. `Err` is what pi throws synchronously (a missing API key, an unknown API).
@@ -248,8 +265,8 @@ pub fn stream_simple(
     abort: AbortHandle,
 ) -> Result<EventStream, String> {
     let now = client.now_ms();
-    let (sender, receiver) = mpsc::channel();
     if model.api == API_FAUX {
+        let (sender, receiver) = mpsc::channel();
         let Some(faux) = client.faux.clone() else {
             return Err(format!("No API provider registered for api: {API_FAUX}"));
         };
@@ -264,17 +281,8 @@ pub fn stream_simple(
         });
         return Ok(EventStream::new(receiver, abort));
     }
-    let (request, mut parser) = prepare(model, context, options, now)?;
-    let worker_abort = abort.clone();
-    let on_response = client.on_response.clone();
-    std::thread::spawn(move || {
-        let mut sink = |event: AssistantMessageEvent| {
-            // The consumer may have dropped the stream; nothing is left to tell.
-            sender.send(event).ok();
-        };
-        run_observed(&request, parser.as_mut(), &worker_abort, on_response.as_deref(), &mut sink);
-    });
-    Ok(EventStream::new(receiver, abort))
+    let (request, parser) = prepare(model, context, options, now)?;
+    Ok(client.start(request, parser, abort))
 }
 
 fn send(request: &HttpRequest) -> Result<ureq::http::Response<ureq::Body>, RequestFailure> {

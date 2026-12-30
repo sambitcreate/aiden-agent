@@ -501,8 +501,12 @@ impl PiRuntime {
         keys: KeySource,
         redirect: Option<OriginRedirect>,
     ) -> Self {
+        let mut client = Client::new(clock);
+        if let Some(redirect) = redirect.clone() {
+            client = client.with_route(Arc::new(move |url| redirect.apply(url)));
+        }
         Self {
-            client: Client::new(clock),
+            client,
             providers,
             keys,
             redirect,

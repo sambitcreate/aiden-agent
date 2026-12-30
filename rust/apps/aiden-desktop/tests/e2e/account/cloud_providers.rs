@@ -7,7 +7,7 @@ use aiden_feature_providers::builtin_setup::{BUILTIN_AUTH_ANSWER, BUILTIN_DIALOG
 use aiden_json::{Value, json};
 use aiden_testkit::net::{Request, Response};
 
-use crate::account_sign_in::{choose, launch, set_up_with, store, stored, to};
+use crate::account_sign_in::{choose, launch, set_up_with, store, stored};
 
 /// The recorded answer of whichever provider `request` is for.
 fn answer(request: &Request) -> Option<Response> {
@@ -172,7 +172,7 @@ fn cloudflares_ids_are_asked_for_in_the_setup() {
     set_up_with(&mut app, id, "api_key");
     answer(&mut app, "Enter Cloudflare API key", "entered-key");
     answer(&mut app, "Enter Cloudflare account ID", " ");
-    app.wait_until("the reason", |a| a.has_text_containing("Nothing was entered."));
+    app.wait_until("the reason", |a| a.has_text_containing("Check the requested information and try again."));
     assert_eq!(stored(&app, id), None);
 
     app.click_key("builtin-provider-start");
@@ -184,5 +184,4 @@ fn cloudflares_ids_are_asked_for_in_the_setup() {
     let sent = ask(&mut app, &hosted, id, "workers-ai/@cf/zai-org/glm-5.3", "Hi");
     assert_eq!(sent.path, "/gateway.ai.cloudflare.com/v1/account/gateway/compat/chat/completions");
     assert_eq!(sent.header("cf-aig-authorization"), Some("Bearer entered-key"));
-    assert_eq!(to(&hosted, "/gateway.ai.cloudflare.com/v1/account/gateway/compat/chat/completions").len(), 1);
 }

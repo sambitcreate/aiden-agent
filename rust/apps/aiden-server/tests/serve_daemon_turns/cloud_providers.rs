@@ -69,28 +69,28 @@ async fn auth_login_asks_each_cloud_provider_for_what_it_needs() {
     let cases: [(&str, &[&str], serde_json::Value, &[&str]); 8] = [
         (
             "amazon-bedrock",
-            &["bearer-token", "token"],
+            &["option-1", "token"],
             serde_json::json!({ "type": "api_key", "key": "token" }),
             &["token"],
         ),
         (
             "amazon-bedrock",
-            &["aws-profile", "work"],
+            &["option-2", "work"],
             serde_json::json!({ "type": "api_key", "env": { "AWS_PROFILE": "work" } }),
             &[],
         ),
-        ("amazon-bedrock", &["credential-chain", ""], serde_json::json!({ "type": "api_key" }), &[]),
-        ("google-vertex", &["api-key", "key"], serde_json::json!({ "type": "api_key", "key": "key" }), &["API key"]),
+        ("amazon-bedrock", &["option-3", ""], serde_json::json!({ "type": "api_key" }), &[]),
+        ("google-vertex", &["option-1", "key"], serde_json::json!({ "type": "api_key", "key": "key" }), &["API key"]),
         (
             "google-vertex",
-            &["adc", "project", "europe-west4"],
+            &["option-2", "project", "europe-west4"],
             serde_json::json!({ "type": "api_key",
                 "env": { "GOOGLE_CLOUD_PROJECT": "project", "GOOGLE_CLOUD_LOCATION": "europe-west4" } }),
             &[],
         ),
         (
             "google-vertex",
-            &["service-account", "project", "global", "/keys/aiden.json"],
+            &["option-3", "project", "global", "/keys/aiden.json"],
             serde_json::json!({ "type": "api_key", "env": { "GOOGLE_CLOUD_PROJECT": "project",
                 "GOOGLE_CLOUD_LOCATION": "global", "GOOGLE_APPLICATION_CREDENTIALS": "/keys/aiden.json" } }),
             &[],
@@ -123,7 +123,7 @@ async fn auth_login_asks_each_cloud_provider_for_what_it_needs() {
     // A question left open ends the login, and what was stored before stays.
     let before = stored(dir.path(), "cloudflare-ai-gateway").await;
     let (answer, _) = login(dir.path(), "cloudflare-ai-gateway", &["key", " "]).await;
-    assert!(answer.unwrap_err().contains("Nothing was entered."));
+    assert!(answer.unwrap_err().contains("Check the requested information and try again."));
     assert_eq!(stored(dir.path(), "cloudflare-ai-gateway").await, before);
 }
 
@@ -254,7 +254,7 @@ async fn a_turn_uses_the_profile_and_the_account_that_were_entered() {
     );
     let (model, glm) = ("us.anthropic.claude-opus-5-5", "@cf/zai-org/glm-5.3");
     assert!(!models_on_the_phone(&f.dir, &env).contains(glm), "an account without a key is no sign-in");
-    login(&f.dir, "amazon-bedrock", &["aws-profile", "work"]).await.0.unwrap();
+    login(&f.dir, "amazon-bedrock", &["option-2", "work"]).await.0.unwrap();
     login(&f.dir, "cloudflare-workers-ai", &["entered-key", "entered-account"]).await.0.unwrap();
     assert!(models_on_the_phone(&f.dir, &env).contains(glm));
 
@@ -265,7 +265,7 @@ async fn a_turn_uses_the_profile_and_the_account_that_were_entered() {
     assert_eq!(sent.headers["authorization"], "Bearer entered-key");
 
     // A profile that is not there: the reason, and no secret.
-    login(&f.dir, "amazon-bedrock", &["aws-profile", "gone"]).await.0.unwrap();
+    login(&f.dir, "amazon-bedrock", &["option-2", "gone"]).await.0.unwrap();
     let count = f.server.request_count();
     let told = turn(&f, &f.daemon, "gone", "amazon-bedrock", model).await;
     assert!(told.contains("gone") && !told.contains("secret"), "{told}");
