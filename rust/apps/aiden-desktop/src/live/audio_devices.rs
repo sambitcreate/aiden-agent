@@ -8,8 +8,7 @@ use std::any::Any;
 use std::sync::mpsc::{Sender, channel};
 use std::sync::{Arc, Mutex};
 
-pub use aiden_feature_live::settings::LiveAudioDevice;
-use aiden_feature_live::settings::LiveAudioDevices;
+pub use aiden_feature_live::settings::{LiveAudioDevice, LiveAudioDevices};
 use aiden_json::{Object, Value};
 use aiden_live::assistant_live_controller::AssistantLiveError;
 use aiden_settings_core::SettingsSection;
@@ -18,6 +17,7 @@ use aiden_voice::sounds::{
     DeviceStorage, MediaCaptureError, capture_live_microphone, read_live_audio_devices, route_live_audio_output,
 };
 
+use super::voice_unit::{CallSlot, VOICE_RATE, VoiceCall};
 use super::{cues, locked};
 use crate::app::{App, WakeSlot};
 
@@ -46,7 +46,15 @@ pub trait LiveAudioHost: Send + Sync {
     fn open_microphone(&self, config: rune::AudioInputConfig) -> Result<rune::AudioInputStream, rune::AudioInputError>;
     /// Opens the speaker `spec` names, or the system's.
     fn open_output(&self, spec: rune::AudioOutputSpec) -> Result<rune::AudioOutput, String>;
+    /// The ids of the microphone and speaker the system uses now; empty when it has none.
+    fn system_devices(&self) -> LiveAudioDevices;
+    /// Opens the system's microphone and speaker as one unit that takes what the speaker plays out
+    /// of what the microphone hears. Nothing records or plays before it is started.
+    fn open_voice(&self, spec: rune::VoiceSpec) -> Result<OpenVoice, rune::VoiceError>;
 }
+
+/// An open echo-cancelled unit, its microphone and its speaker.
+pub type OpenVoice = (rune::Voice, rune::VoiceMic, rune::VoiceSpeaker);
 
 struct SystemAudio;
 
@@ -79,6 +87,19 @@ impl LiveAudioHost for SystemAudio {
 
     fn open_output(&self, spec: rune::AudioOutputSpec) -> Result<rune::AudioOutput, String> {
         rune::AudioOutput::open(spec).map_err(|error| error.to_string())
+    }
+
+    fn system_devices(&self) -> LiveAudioDevices {
+        let input = rune::list_audio_input_devices().into_iter().find(|device| device.is_default);
+        let output = rune::list_audio_output_devices().into_iter().find(|device| device.is_default);
+        LiveAudioDevices {
+            input: input.map(|device| device.id).unwrap_or_default(),
+            output: output.map(|device| device.id).unwrap_or_default(),
+        }
+    }
+
+    fn open_voice(&self, spec: rune::VoiceSpec) -> Result<OpenVoice, rune::VoiceError> {
+        rune::Voice::open(spec)
     }
 }
 
@@ -113,6 +134,16 @@ pub(super) struct LiveAudio {
     chosen: Mutex<LiveAudioDevices>,
     /// The choice as the running session found it; a change waits for the next one.
     session: Mutex<LiveAudioDevices>,
+    /// The session's echo-cancelled unit, once its microphone runs through one.
+    voice: Arc<CallSlot>,
+}
+
+/// An open microphone of a session.
+pub(super) enum LiveInput {
+    /// The microphone alone.
+    Stream(rune::AudioInputStream),
+    /// The microphone of an echo-cancelled unit, which the session also speaks through.
+    Voice(Arc<VoiceCall>),
 }
 
 impl LiveAudio {
@@ -121,6 +152,7 @@ impl LiveAudio {
             host: Mutex::new(Arc::new(SystemAudio)),
             session: Mutex::new(chosen.clone()),
             chosen: Mutex::new(chosen),
+            voice: Arc::default(),
         })
     }
 
@@ -141,6 +173,7 @@ impl LiveAudio {
         let chosen = locked(&self.chosen).clone();
         let output = chosen.output.clone();
         *locked(&self.session) = chosen;
+        *locked(&self.voice) = None;
         output
     }
 
@@ -149,24 +182,39 @@ impl LiveAudio {
         locked(&self.session).output.clone()
     }
 
-    /// Opens the session's microphone (`captureLiveMicrophone`).
-    pub(super) fn open_microphone(
-        &self,
-        config: rune::AudioInputConfig,
-    ) -> Result<rune::AudioInputStream, AssistantLiveError> {
-        let input = locked(&self.session).input.clone();
+    /// The unit the session's speech goes through, if any.
+    pub(super) fn voice(&self) -> Arc<CallSlot> {
+        Arc::clone(&self.voice)
+    }
+
+    /// Opens the session's microphone (`captureLiveMicrophone`), with its speaker where echo can be
+    /// cancelled.
+    pub(super) fn open_microphone(&self, config: rune::AudioInputConfig) -> Result<LiveInput, AssistantLiveError> {
+        let devices = locked(&self.session).clone();
         let host = self.host();
-        capture_live_microphone(&input, |wanted| {
+        let opened = capture_live_microphone(&devices.input, |wanted| {
+            if wanted.echo_cancellation {
+                match open_voice(&host, devices.clone()) {
+                    Ok(call) => return Ok(LiveInput::Voice(call)),
+                    Err(reason) => {
+                        eprintln!("aiden: Live runs without echo cancellation and can hear itself: {reason}");
+                    }
+                }
+            }
             let config = match wanted.exact_device_id {
                 Some(id) => config.device_id(id),
                 None => config,
             };
-            host.open_microphone(config).map_err(|error| {
+            host.open_microphone(config).map(LiveInput::Stream).map_err(|error| {
                 eprintln!("aiden: Live's microphone could not be opened: {error}");
                 MediaCaptureError { name: dom_error_name(&error).to_owned(), message: error.to_string() }
             })
-        })
-        .map_err(|error| match error {
+        });
+        *locked(&self.voice) = match &opened {
+            Ok(LiveInput::Voice(call)) => Some(Arc::clone(call)),
+            _ => None,
+        };
+        opened.map_err(|error| match error {
             Ok(unavailable) => AssistantLiveError::Device(unavailable.0),
             Err(other) => AssistantLiveError::Message(other.message),
         })
@@ -195,6 +243,25 @@ impl LiveAudio {
         .map_err(|error| AssistantLiveError::Device(error.0))?;
         opened.ok_or_else(|| AssistantLiveError::Message("The speaker was not opened.".to_owned()))
     }
+}
+
+/// Opens the echo-cancelled unit for `devices`. It has no way to name a device, so a chosen one has
+/// to be the system's.
+fn open_voice(host: &Arc<dyn LiveAudioHost>, devices: LiveAudioDevices) -> Result<Arc<VoiceCall>, String> {
+    let systems = Arc::clone(host);
+    let may_use_devices = move || {
+        if devices.input == DEFAULT && devices.output == DEFAULT {
+            return true;
+        }
+        let system = systems.system_devices();
+        let usable = |chosen: &str, system: &str| chosen == DEFAULT || chosen == system;
+        usable(&devices.input, &system.input) && usable(&devices.output, &system.output)
+    };
+    if !may_use_devices() {
+        return Err("a device chosen for Live is not the one the system uses".to_owned());
+    }
+    let unit = host.open_voice(rune::VoiceSpec::new(VOICE_RATE, 1)).map_err(|error| error.to_string())?;
+    VoiceCall::start(unit, Box::new(may_use_devices))
 }
 
 enum Command {
@@ -341,6 +408,8 @@ mod tests {
 
         let spec = || rune::AudioOutputSpec::new(rune::SampleFormat::I16, 24_000, 1);
         let audio = LiveAudio::new(LiveAudioDevices::default());
+        let system_devices = SystemAudio.system_devices();
+        assert_eq!((system_devices.input.as_str(), system_devices.output.as_str()), ("mic-uid", "speaker-uid"));
         let chosen = audio.open_output(spec(), "second-uid").unwrap();
         assert_eq!(chosen.device_id().as_deref(), Some("second-uid"));
         assert_eq!(audio.open_output(spec(), "default").unwrap().device_id(), None);
@@ -352,6 +421,7 @@ mod tests {
             ..Default::default()
         });
         let config = rune::AudioInputConfig::new(16_000, 1);
-        assert_eq!(gone.open_microphone(config).unwrap_err(), AssistantLiveError::Device(MIC_UNAVAILABLE.to_owned()));
+        let refused = gone.open_microphone(config).err();
+        assert_eq!(refused, Some(AssistantLiveError::Device(MIC_UNAVAILABLE.to_owned())));
     }
 }
