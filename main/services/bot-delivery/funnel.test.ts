@@ -1,7 +1,7 @@
 import { DEFAULT_BOT_INTERRUPTIONS } from "../../../renderer/shared/bots.js";
 import { countedToday, createBotDeliveryGate } from "./gate.js";
 import assert from "node:assert/strict";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, rename, rm, symlink, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
@@ -11,7 +11,14 @@ import {
   type BotDeliveryGate,
   type BotDeliveryInput,
 } from "./funnel.js";
-import { BotDeliveryHistoryFullError, createBotDeliveryLog, type BotDeliveryRow } from "./log.js";
+import {
+  BOT_DELIVERIES_DUE_MAX,
+  BOT_DELIVERIES_FILE,
+  BotDeliveryHistoryFullError,
+  createBotDeliveryLog,
+  type BotDeliveryRow,
+} from "./log.js";
+import { botSessionDirectory } from "../bot-routine-notes.js";
 import type { ScheduledTask } from "../types.js";
 import { createBotNotificationFeed } from "../bot-routine-notifications.js";
 import { temporaryDirectory } from "../../shared/temp-dir-test-support.js";
@@ -1198,4 +1205,318 @@ test("push fan-out still fires when desktop focus suppresses the local Mac banne
   assert.equal(outcome, "suppressed");
   assert.deepEqual(macCalls, [], "Mac banner is suppressed while Bot chat is focused");
   assert.deepEqual(pushCalls, ["focused-1"], "mobile push still fires while desktop is focused");
+});
+
+test("external disk edits and removals invalidate the stat-stamped delivery cache immediately, and caller mutations never corrupt cached rows", async (t) => {
+  const profile = await temporaryDirectory(t, "aiden-delivery-cache-");
+  const log = createBotDeliveryLog({ profileDir: () => profile, now: () => NOW });
+  const botId = "bot:scout";
+  const filePath = path.join(botSessionDirectory(profile, botId), BOT_DELIVERIES_FILE);
+
+  const { row } = await log.append({
+    botId,
+    class: "peer_result",
+    dedupeKey: "peer:1",
+    requestId: "root-1",
+    peerRootIds: ["root-1"],
+    title: "Original title",
+    body: "Original body",
+    status: "succeeded",
+    createdAt: NOW,
+    deliverAfter: NOW,
+    sentAt: NOW,
+  });
+
+  // Mutating returned rows from append/list/find/due must not mutate cached state.
+  row.title = "Mutated append";
+  row.peerRootIds?.push("mutated-append");
+
+  const listed = await log.list(botId);
+  assert.equal(listed[0]?.title, "Original title");
+  assert.deepEqual(listed[0]?.peerRootIds, ["root-1"]);
+  listed[0]!.title = "Mutated list";
+  listed[0]!.peerRootIds?.push("mutated-list");
+
+  const found = await log.find(botId, "peer:1");
+  assert.equal(found?.title, "Original title");
+  assert.deepEqual(found?.peerRootIds, ["root-1"]);
+  found!.title = "Mutated find";
+
+  const dueRows = await log.due(undefined, NOW);
+  assert.equal(dueRows[0]?.title, "Original title");
+  dueRows[0]!.title = "Mutated due";
+
+  assert.equal((await log.list(botId))[0]?.title, "Original title");
+
+  // External atomic replace with identical byte length (changes inode / ctimeNs).
+  const editedA: BotDeliveryRow[] = [
+    {
+      id: row.id,
+      botId,
+      class: "peer_result",
+      dedupeKey: "peer:1",
+      requestId: "root-1",
+      peerRootIds: ["root-1"],
+      title: "Externally ed!",
+      body: "Original body",
+      status: "succeeded",
+      createdAt: NOW,
+      deliverAfter: NOW,
+      sentAt: NOW,
+    },
+  ];
+  const staged = `${filePath}.external`;
+  await writeFile(staged, JSON.stringify(editedA), "utf8");
+  await rename(staged, filePath);
+
+  assert.equal((await log.find(botId, "peer:1"))?.title, "Externally ed!");
+  assert.equal((await log.due(undefined, NOW))[0]?.title, "Externally ed!");
+
+  // External in-place overwrite with different length.
+  const editedB: BotDeliveryRow[] = [
+    {
+      ...editedA[0]!,
+      title: "Second external edit with longer title",
+    },
+  ];
+  await writeFile(filePath, JSON.stringify(editedB), "utf8");
+  assert.equal((await log.list(botId))[0]?.title, "Second external edit with longer title");
+
+  // External deletion (ENOENT) immediately evicts cache.
+  await rm(filePath);
+  assert.deepEqual(await log.list(botId), []);
+  assert.equal(await log.find(botId, "peer:1"), undefined);
+  assert.deepEqual(await log.due(undefined, NOW), []);
+});
+
+test("forgetBot evicts cached rows immediately and never serves stale deliveries", async (t) => {
+  const profile = await temporaryDirectory(t, "aiden-delivery-forget-cache-");
+  const log = createBotDeliveryLog({ profileDir: () => profile, now: () => NOW });
+
+  await log.append({
+    botId: "bot:scout",
+    class: "routine_result",
+    dedupeKey: "routine:1",
+    title: "Warm cached row",
+    body: "Body",
+    status: "succeeded",
+    createdAt: NOW,
+    deliverAfter: NOW,
+    sentAt: NOW,
+  });
+  // Warm the in-memory cache via list + due.
+  assert.equal((await log.list("bot:scout")).length, 1);
+  assert.equal((await log.due(undefined, NOW)).length, 1);
+
+  await log.forgetBot("bot:scout");
+
+  assert.deepEqual(await log.list("bot:scout"), []);
+  assert.equal(await log.find("bot:scout", "routine:1"), undefined);
+  assert.deepEqual(await log.due(undefined, NOW), []);
+});
+
+test("botIds excludes symlinked directories, dot-prefixed entries, and regular files", async (t) => {
+  const profile = await temporaryDirectory(t, "aiden-delivery-botids-");
+  const botsRoot = path.join(profile, "bots");
+  const outsideTarget = path.join(profile, "outside-target");
+  await mkdir(botsRoot, { recursive: true, mode: 0o700 });
+  await mkdir(outsideTarget, { recursive: true, mode: 0o700 });
+  await mkdir(path.join(botsRoot, "bot~3areal"), { recursive: true, mode: 0o700 });
+  await mkdir(path.join(botsRoot, ".staging-dir"), { recursive: true, mode: 0o700 });
+  await writeFile(path.join(botsRoot, "bot~3afile"), "not a directory", "utf8");
+  await symlink(outsideTarget, path.join(botsRoot, "bot~3asymlink"), "dir");
+
+  const log = createBotDeliveryLog({ profileDir: () => profile, now: () => NOW });
+  assert.deepEqual(await log.botIds(), ["bot:real"]);
+});
+
+test("flushBot settles covered peer rows only when their covering digest was sent", async (t) => {
+  const profile = await temporaryDirectory(t, "aiden-delivery-covered-by-");
+  const log = createBotDeliveryLog({ profileDir: () => profile, now: () => NOW });
+  const botId = "bot:scout";
+  const settledRoots: string[] = [];
+
+  await log.append({
+    botId,
+    class: "digest",
+    dedupeKey: "digest:sent",
+    title: "Sent digest",
+    body: "Updates",
+    status: "info",
+    createdAt: NOW,
+    deliverAfter: NOW,
+    sentAt: NOW,
+  });
+  const { row: unsentDigest } = await log.append({
+    botId,
+    class: "digest",
+    dedupeKey: "digest:unsent",
+    title: "Unsent digest",
+    body: "Updates",
+    status: "info",
+    createdAt: NOW,
+    deliverAfter: NOW,
+  });
+
+  // Multiple rows covered by sent, unsent, and missing digests, plus an uncovered sent row.
+  for (let i = 0; i < 12; i++) {
+    const mode = i % 4;
+    await log.append({
+      botId,
+      class: "peer_result",
+      dedupeKey: `peer:${i}`,
+      requestId: `root-${i}`,
+      peerRootIds: [`root-${i}`],
+      title: `Peer ${i}`,
+      body: "Body",
+      status: "succeeded",
+      createdAt: NOW - i * 1_000,
+      deliverAfter: NOW - i * 1_000,
+      sentAt: NOW,
+      ...(mode === 0
+        ? { coveredBy: "digest:sent" }
+        : mode === 1
+          ? { coveredBy: "digest:unsent" }
+          : mode === 2
+            ? { coveredBy: "digest:missing" }
+            : {}),
+    });
+  }
+
+  let failUnsentDigest = true;
+  const funnel = createBotDeliveryFunnel({
+    log,
+    gate: ALWAYS_NOW_GATE,
+    now: () => NOW,
+    peerPublication: async () => ({ assertCurrent: async () => {} }),
+    peerSettled: async (_bot, root) => {
+      settledRoots.push(root);
+    },
+    mac: async (input) => {
+      if (input.dedupeKey === "digest:unsent" && failUnsentDigest) {
+        throw new Error("Digest still failing");
+      }
+    },
+  });
+
+  await funnel.flush(NOW);
+  // mode 0 (0,4,8: covered by sent digest) and mode 3 (3,7,11: uncovered sent) settle.
+  // mode 1 (1,5,9: covered by unsent digest) and mode 2 (2,6,10: missing digest) stay unsettled.
+  assert.deepEqual([...new Set(settledRoots)].sort(), [
+    "root-0",
+    "root-11",
+    "root-3",
+    "root-4",
+    "root-7",
+    "root-8",
+  ]);
+
+  // Once the unsent digest goes out, mode 1 settles on the next flush while mode 2 stays unsettled.
+  failUnsentDigest = false;
+  await funnel.flush(NOW);
+  await funnel.flush(NOW);
+  assert.equal((await log.find(botId, unsentDigest.dedupeKey))?.sentAt, NOW);
+  assert.deepEqual([...new Set(settledRoots)].sort(), [
+    "root-0",
+    "root-1",
+    "root-11",
+    "root-3",
+    "root-4",
+    "root-5",
+    "root-7",
+    "root-8",
+    "root-9",
+  ]);
+});
+
+test("due and flush handle 100 bots x 200 rows deterministically with bounded concurrency and per-bot serialization", async (t) => {
+  const profile = await temporaryDirectory(t, "aiden-delivery-scale-100x200-");
+  const botCount = 100;
+  const rowsPerBot = 200;
+  const heldBots = new Set<string>();
+
+  for (let b = 0; b < botCount; b++) {
+    const botId = `bot:00000000-0000-4000-8000-${String(b).padStart(12, "0")}`;
+    const botDir = botSessionDirectory(profile, botId);
+    await mkdir(botDir, { recursive: true, mode: 0o700 });
+    const rows: BotDeliveryRow[] = [];
+    for (let r = 0; r < rowsPerBot; r++) {
+      // Deliberately create createdAt ties across bots to exercise deterministic ID tie-breaking.
+      const createdAt = NOW - (rowsPerBot - r) * 60_000;
+      const isHeld = b < 20 && r === rowsPerBot - 1;
+      if (isHeld) heldBots.add(botId);
+      rows.push({
+        id: `row-${String(b).padStart(3, "0")}-${String(r).padStart(3, "0")}`,
+        botId,
+        class: "routine_result",
+        dedupeKey: `routine:r1:${r}`,
+        title: `Digest ${b}-${r}`,
+        body: `Body ${b}-${r}`,
+        status: "succeeded",
+        createdAt,
+        deliverAfter: isHeld ? createdAt + 30_000 : createdAt,
+        ...(isHeld ? {} : { sentAt: createdAt + 100 }),
+      });
+    }
+    await writeFile(path.join(botDir, BOT_DELIVERIES_FILE), JSON.stringify(rows), "utf8");
+  }
+
+  const log = createBotDeliveryLog({ profileDir: () => profile, now: () => NOW });
+  const coldDue = await log.due(NOW - HOUR, NOW);
+  const warmDue = await log.due(NOW - HOUR, NOW);
+
+  assert.equal(coldDue.length, BOT_DELIVERIES_DUE_MAX);
+  assert.deepEqual(
+    warmDue.map((row) => row.id),
+    coldDue.map((row) => row.id),
+    "warm cached due() matches cold due() identically",
+  );
+
+  // Verify strict descending createdAt and ascending ID tie-break ordering.
+  for (let i = 1; i < warmDue.length; i++) {
+    const prev = warmDue[i - 1]!;
+    const curr = warmDue[i]!;
+    assert.ok(
+      prev.createdAt > curr.createdAt ||
+        (prev.createdAt === curr.createdAt && prev.id.localeCompare(curr.id) <= 0),
+    );
+  }
+
+  // Verify flush() processes held rows concurrently across bots while respecting per-bot serialization.
+  let inFlight = 0;
+  let maxInFlight = 0;
+  const activePerBot = new Map<string, number>();
+  const flushedBots = new Set<string>();
+  const funnel = createBotDeliveryFunnel({
+    log,
+    gate: ALWAYS_NOW_GATE,
+    now: () => NOW,
+    mac: async (input) => {
+      const botActive = (activePerBot.get(input.botId) ?? 0) + 1;
+      activePerBot.set(input.botId, botActive);
+      assert.equal(botActive, 1, `concurrent mac send on same bot ${input.botId}`);
+      inFlight += 1;
+      maxInFlight = Math.max(maxInFlight, inFlight);
+      await new Promise((resolve) => setTimeout(resolve, 15));
+      inFlight -= 1;
+      activePerBot.set(input.botId, botActive - 1);
+      flushedBots.add(input.botId);
+    },
+  });
+
+  // Also issue a concurrent deliver() for one of the held bots to prove per-bot lane serialization.
+  const contendedBot = [...heldBots][0]!;
+  await Promise.all([
+    funnel.flush(NOW),
+    funnel.deliver(
+      routineResult({
+        botId: contendedBot,
+        dedupeKey: "routine:concurrent-extra",
+      }),
+    ),
+  ]);
+
+  assert.equal(flushedBots.size, heldBots.size, "every held bot flushed");
+  assert.ok(maxInFlight > 1, `expected parallel bot flush, observed maxInFlight=${maxInFlight}`);
+  assert.ok(maxInFlight <= 16, `expected bounded concurrency <= 16, observed ${maxInFlight}`);
 });

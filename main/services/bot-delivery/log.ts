@@ -10,16 +10,22 @@
 // stays for the record but never reaches a person.
 
 import { randomUUID } from "node:crypto";
-import { promises as fs } from "node:fs";
+import { promises as fs, type BigIntStats } from "node:fs";
+import type { FileHandle } from "node:fs/promises";
 import path from "node:path";
 import { botSessionDirectory, createKeyedSerial } from "../bot-routine-notes.js";
 import { botIdFromDirectoryName } from "../bot-runtime/harness-host.js";
-import { writeJsonAtomic } from "../durable-fs.js";
+import { writeFileAtomic } from "../durable-fs.js";
+import { mapWithConcurrency } from "../../shared/concurrency.js";
 import { isRecord } from "../../shared/guards.js";
 
 export const BOT_DELIVERIES_FILE = "deliveries.json";
 /** Newest rows kept per Bot; older rows fall off as new ones arrive. */
 export const BOT_DELIVERIES_MAX = 200;
+/** Bounded parallel fan-out across per-Bot delivery files. */
+const BOT_DELIVERY_SCAN_CONCURRENCY = 16;
+/** Hard ceiling on cached Bots in memory (also pruned to active Bots on sweeps). */
+const BOT_DELIVERY_CACHE_MAX_BOTS = 512;
 export class BotDeliveryHistoryFullError extends Error {
   constructor() {
     super(
@@ -132,6 +138,11 @@ export interface BotDeliveryLog {
   forgetBot(botId: string): Promise<void>;
   /** Every row this Bot kept, newest first. */
   list(botId: string): Promise<BotDeliveryRow[]>;
+  /**
+   * Non-mutating read of this Bot's cached rows, newest first. Callers MUST NOT
+   * mutate returned rows or arrays; prefer `list()` unless reading in a hot loop.
+   */
+  listReadonly?(botId: string): Promise<readonly BotDeliveryRow[]>;
   /** Bots that have a delivery log. */
   botIds(): Promise<string[]>;
   /** These rows went out inside one digest, sent at `at`. */
@@ -259,6 +270,46 @@ export function deliveryVisibleAt(row: BotDeliveryRow): number | undefined {
   return undefined;
 }
 
+interface DeliveryFileStamp {
+  dev: bigint;
+  ino: bigint;
+  size: bigint;
+  mtimeNs: bigint;
+  ctimeNs: bigint;
+}
+
+interface DeliveryCacheEntry {
+  filePath: string;
+  stamp: DeliveryFileStamp;
+  rows: readonly BotDeliveryRow[];
+}
+
+function stampOf(stat: BigIntStats): DeliveryFileStamp {
+  return {
+    dev: stat.dev,
+    ino: stat.ino,
+    size: stat.size,
+    mtimeNs: stat.mtimeNs,
+    ctimeNs: stat.ctimeNs,
+  };
+}
+
+function sameStamp(left: DeliveryFileStamp, right: BigIntStats): boolean {
+  return (
+    left.dev === right.dev &&
+    left.ino === right.ino &&
+    left.size === right.size &&
+    left.mtimeNs === right.mtimeNs &&
+    left.ctimeNs === right.ctimeNs
+  );
+}
+
+function cloneRow(row: BotDeliveryRow): BotDeliveryRow {
+  return row.peerRootIds ? { ...row, peerRootIds: [...row.peerRootIds] } : { ...row };
+}
+
+const compareDeliveryId = new Intl.Collator().compare;
+
 export function createBotDeliveryLog(options: {
   profileDir(): string;
   now?(): number;
@@ -267,16 +318,66 @@ export function createBotDeliveryLog(options: {
   const serial = createKeyedSerial();
   /** Deleted Bots: a delivery still in flight must not bring their file back. */
   const forgotten = new Set<string>();
+  /** Per-Bot `stat`-validated cache so phone polls and flushes skip disk reads when unchanged. */
+  const cache = new Map<string, DeliveryCacheEntry>();
+  /** Monotonic mutation counter so unserialized reads cannot overwrite a newer save or forget. */
+  let mutationGeneration = 0;
   const fileOf = (botId: string) =>
     path.join(botSessionDirectory(options.profileDir(), botId), BOT_DELIVERIES_FILE);
 
-  async function load(botId: string): Promise<BotDeliveryRow[]> {
+  function setCached(botId: string, entry: DeliveryCacheEntry): void {
+    if (cache.has(botId)) {
+      cache.delete(botId);
+    } else if (cache.size >= BOT_DELIVERY_CACHE_MAX_BOTS) {
+      const oldest = cache.keys().next().value;
+      if (oldest !== undefined) cache.delete(oldest);
+    }
+    cache.set(botId, entry);
+  }
+
+  async function loadReadonly(botId: string): Promise<readonly BotDeliveryRow[]> {
+    const filePath = fileOf(botId);
+    const cached = cache.get(botId);
+    if (cached && cached.filePath === filePath) {
+      try {
+        const stat = await fs.stat(filePath, { bigint: true });
+        if (sameStamp(cached.stamp, stat)) return cached.rows;
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === "ENOENT") {
+          cache.delete(botId);
+          return [];
+        }
+        throw error;
+      }
+    }
+    const readGen = mutationGeneration;
+    let handle: FileHandle;
     try {
-      return parseFile(await fs.readFile(fileOf(botId), "utf8"), botId);
+      handle = await fs.open(filePath, "r");
     } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === "ENOENT") return [];
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") {
+        cache.delete(botId);
+        return [];
+      }
       throw error;
     }
+    let stat: BigIntStats;
+    let text: string;
+    try {
+      stat = await handle.stat({ bigint: true });
+      text = await handle.readFile("utf8");
+    } finally {
+      await handle.close();
+    }
+    const rows = parseFile(text, botId);
+    if (mutationGeneration === readGen && !forgotten.has(botId)) {
+      setCached(botId, { filePath, stamp: stampOf(stat), rows });
+    }
+    return rows;
+  }
+
+  async function load(botId: string): Promise<BotDeliveryRow[]> {
+    return (await loadReadonly(botId)).map(cloneRow);
   }
 
   async function save(
@@ -285,13 +386,32 @@ export function createBotDeliveryLog(options: {
     publication?: { assertCurrent(): Promise<void> },
   ): Promise<void> {
     await publication?.assertCurrent();
-    await writeJsonAtomic(fileOf(botId), rows, {
-      mode: 0o600,
-      mkdirMode: 0o700,
-      beforePublish: async () => {
-        await publication?.assertCurrent();
-      },
-    });
+    const target = fileOf(botId);
+    const serialized = JSON.stringify(rows);
+    mutationGeneration += 1;
+    try {
+      await writeFileAtomic(target, serialized, {
+        mode: 0o600,
+        mkdirMode: 0o700,
+        beforePublish: async () => {
+          await publication?.assertCurrent();
+        },
+      });
+    } catch (error) {
+      cache.delete(botId);
+      throw error;
+    }
+    mutationGeneration += 1;
+    try {
+      const stat = await fs.stat(target, { bigint: true });
+      setCached(botId, {
+        filePath: target,
+        stamp: stampOf(stat),
+        rows: parseFile(serialized, botId),
+      });
+    } catch {
+      cache.delete(botId);
+    }
   }
 
   return {
@@ -337,28 +457,51 @@ export function createBotDeliveryLog(options: {
           next.splice(index, 1);
         }
         await save(input.botId, next, publication);
-        return { row, created: true };
+        return { row: cloneRow(row), created: true };
       });
     },
 
     async find(botId, dedupeKey) {
-      return (await load(botId)).find((row) => row.dedupeKey === dedupeKey);
+      const found = (await loadReadonly(botId)).find((row) => row.dedupeKey === dedupeKey);
+      return found ? cloneRow(found) : undefined;
     },
 
     async due(since, at) {
-      const due: BotDeliveryRow[] = [];
-      for (const botId of await botIds()) {
-        for (const row of await serial(botId, () => load(botId))) {
+      const ids = await botIds();
+      if (cache.size > 0) {
+        const active = new Set(ids);
+        for (const cachedBotId of cache.keys()) {
+          if (!active.has(cachedBotId)) cache.delete(cachedBotId);
+        }
+      }
+      const perBot = await mapWithConcurrency(ids, BOT_DELIVERY_SCAN_CONCURRENCY, async (botId) => {
+        const rows = await serial(botId, () => loadReadonly(botId));
+        const matched: BotDeliveryRow[] = [];
+        for (const row of rows) {
           // A suppressed row is kept for the record, never for a person.
           if (row.suppressed === true) continue;
           const visibleAt = deliveryVisibleAt(row);
           if (visibleAt === undefined || visibleAt > at) continue;
           if (since !== undefined && visibleAt <= since) continue;
-          due.push(row);
+          matched.push(row);
         }
+        return matched;
+      });
+      const due: BotDeliveryRow[] = [];
+      for (const rows of perBot) {
+        for (const row of rows) due.push(row);
       }
-      due.sort((a, b) => b.createdAt - a.createdAt || a.id.localeCompare(b.id));
-      return due.slice(0, BOT_DELIVERIES_DUE_MAX);
+      if (due.length > BOT_DELIVERIES_DUE_MAX) {
+        // Primary key is numeric `createdAt`; filter out rows strictly older
+        // than the K-th timestamp before running locale collation on ties.
+        due.sort((a, b) => b.createdAt - a.createdAt);
+        const cutoff = due[BOT_DELIVERIES_DUE_MAX - 1]!.createdAt;
+        let end = BOT_DELIVERIES_DUE_MAX;
+        while (end < due.length && due[end]!.createdAt >= cutoff) end += 1;
+        due.length = end;
+      }
+      due.sort((a, b) => b.createdAt - a.createdAt || compareDeliveryId(a.id, b.id));
+      return due.slice(0, BOT_DELIVERIES_DUE_MAX).map(cloneRow);
     },
 
     releaseHeld(botId, ids, at, suppressed, publication) {
@@ -422,16 +565,16 @@ export function createBotDeliveryLog(options: {
             (row.class === "peer_result" && row.requestId ? [row.requestId] : []),
           targetRoots = roots(target);
         if (!targetRoots.length) return;
+        const sentDigestKeys = new Set<string>();
+        for (const row of rows) {
+          if (row.sentAt !== undefined) sentDigestKeys.add(row.dedupeKey);
+        }
         const complete = (row: BotDeliveryRow) =>
           row.peerSettledAt !== undefined ||
           row.quiet === true ||
           row.bannerSuppressed === true ||
           row.suppressed === true ||
-          (row.sentAt !== undefined &&
-            (!row.coveredBy ||
-              rows.some(
-                (digest) => digest.dedupeKey === row.coveredBy && digest.sentAt !== undefined,
-              )));
+          (row.sentAt !== undefined && (!row.coveredBy || sentDigestKeys.has(row.coveredBy)));
         const settled = targetRoots.filter((root) =>
             rows.filter((row) => roots(row).includes(root)).every(complete),
           ),
@@ -459,12 +602,18 @@ export function createBotDeliveryLog(options: {
 
     forgetBot(botId) {
       forgotten.add(botId);
+      mutationGeneration += 1;
+      cache.delete(botId);
       return serial(botId, async () => {
+        mutationGeneration += 1;
+        cache.delete(botId);
         await fs.rm(fileOf(botId), { force: true });
+        cache.delete(botId);
       });
     },
 
     list: (botId) => load(botId),
+    listReadonly: (botId) => loadReadonly(botId),
     botIds,
     markCovered(botId, ids, digestId, at, publication) {
       return serial(botId, async () => {
@@ -490,21 +639,45 @@ export function createBotDeliveryLog(options: {
 
   async function botIds(): Promise<string[]> {
     const root = path.join(options.profileDir(), "bots");
-    let names: string[];
-    try {
-      names = await fs.readdir(root);
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === "ENOENT") return [];
+    const entries = await fs.readdir(root, { withFileTypes: true }).catch((error: unknown) => {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
       throw error;
-    }
+    });
+    if (!entries) return [];
     const ids: string[] = [];
-    for (const name of names) {
+    const unknownType: Array<{ name: string; botId: string }> = [];
+    for (const entry of entries) {
+      const name = entry.name;
       // Locks and staging names contain a dot; only Bot directories count.
       if (name.startsWith(".")) continue;
-      const stat = await fs.lstat(path.join(root, name)).catch(() => null);
-      if (!stat?.isDirectory()) continue;
       const botId = botIdFromDirectoryName(name);
-      if (botId !== null) ids.push(botId);
+      if (botId === null) continue;
+      if (entry.isDirectory()) {
+        ids.push(botId);
+      } else if (
+        !entry.isSymbolicLink() &&
+        !entry.isFile() &&
+        !entry.isFIFO() &&
+        !entry.isSocket() &&
+        !entry.isBlockDevice() &&
+        !entry.isCharacterDevice()
+      ) {
+        // Fallback for filesystems where readdir returns DT_UNKNOWN.
+        unknownType.push({ name, botId });
+      }
+    }
+    if (unknownType.length > 0) {
+      const resolved = await mapWithConcurrency(
+        unknownType,
+        BOT_DELIVERY_SCAN_CONCURRENCY,
+        async (entry) => {
+          const stat = await fs.lstat(path.join(root, entry.name)).catch(() => null);
+          return stat?.isDirectory() ? entry.botId : null;
+        },
+      );
+      for (const botId of resolved) {
+        if (botId !== null) ids.push(botId);
+      }
     }
     return ids;
   }

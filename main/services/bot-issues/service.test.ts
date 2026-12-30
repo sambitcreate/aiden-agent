@@ -15,6 +15,7 @@ import {
   BOT_ISSUE_REMIND_AFTER_MS,
   createBotIssueService,
   resolveDeletedRoutineIssues,
+  runBotIssueReminderSweep,
   type BotIssueResumeResult,
   type BotIssueService,
 } from "./service.js";
@@ -1342,3 +1343,137 @@ for (const kind of ["dismiss_access", "allow_folder"] as const) {
     }
   });
 }
+
+test("remindAndCheckPending reports remaining unreminded asks in a single store read", async () => {
+  const profile = tempProfile();
+  const baseStore = createBotIssueStore({ profileDir: () => profile });
+  const readCounts = new Map<string, number>();
+  const countingStore = {
+    async read(botId: string) {
+      readCounts.set(botId, (readCounts.get(botId) ?? 0) + 1);
+      return baseStore.read(botId);
+    },
+    change: baseStore.change.bind(baseStore),
+    forgetBot: baseStore.forgetBot.bind(baseStore),
+  };
+  let now = 1_000_000;
+  const deliveries: BotDeliveryInput[] = [];
+  const makeService = (store: typeof baseStore) =>
+    createBotIssueService({
+      store,
+      appendEntry: async () => {},
+      funnel: {
+        deliver: async (input) => {
+          deliveries.push(input);
+          return "sent";
+        },
+      },
+      actions: {
+        resumeRoutine: async () => "resumed",
+        stopRun: async () => {},
+        snoozeStall: () => {},
+        openSettings: () => {},
+      },
+      now: () => now,
+    });
+  // Raise through baseStore so raise()'s background status-repair read does not
+  // mix into the reminder sweep's read count.
+  const writer = makeService(baseStore);
+  const service = makeService(countingStore);
+
+  // 1. Bot with no issues -> 1 read, no pending.
+  assert.deepEqual(await service.remindAndCheckPending("bot:empty"), {
+    sent: 0,
+    hasPending: false,
+  });
+  assert.equal(readCounts.get("bot:empty"), 1);
+
+  // 2. Bot with only a quiet heads-up -> 1 read, no pending.
+  await writer.raise({ ...ISSUE, botId: "bot:quiet", quiet: true });
+  readCounts.clear();
+  assert.deepEqual(await service.remindAndCheckPending("bot:quiet"), {
+    sent: 0,
+    hasPending: false,
+  });
+  assert.equal(readCounts.get("bot:quiet"), 1);
+
+  // 3. Bot with a fresh open ask (< 4h) -> 1 read, hasPending: true.
+  await writer.raise({ ...ISSUE, botId: "bot:fresh" });
+  readCounts.clear();
+  assert.deepEqual(await service.remindAndCheckPending("bot:fresh"), {
+    sent: 0,
+    hasPending: true,
+  });
+  assert.equal(readCounts.get("bot:fresh"), 1);
+
+  // 4. Bot with one due ask (>= 4h) and one fresh ask (< 4h) -> reminds due ask, still hasPending: true.
+  await writer.raise({ ...ISSUE, botId: "bot:mixed", dedupeKey: "routine:old:failed" });
+  now += BOT_ISSUE_REMIND_AFTER_MS;
+  await writer.raise({ ...ISSUE, botId: "bot:mixed", dedupeKey: "routine:new:failed" });
+  readCounts.clear();
+  assert.deepEqual(await service.remindAndCheckPending("bot:mixed"), {
+    sent: 1,
+    hasPending: true,
+  });
+  assert.equal(readCounts.get("bot:mixed"), 1, "only one store.read during remindAndCheckPending");
+
+  // 5. After the fresh ask also reaches 4h and is reminded, hasPending becomes false.
+  now += BOT_ISSUE_REMIND_AFTER_MS;
+  readCounts.clear();
+  assert.deepEqual(await service.remindAndCheckPending("bot:mixed"), {
+    sent: 1,
+    hasPending: false,
+  });
+  assert.equal(readCounts.get("bot:mixed"), 1);
+  assert.equal(
+    deliveries.filter((d) => d.botId === "bot:mixed" && d.dedupeKey.startsWith("issue-reminder:"))
+      .length,
+    2,
+  );
+});
+
+test("runBotIssueReminderSweep scans Bots with bounded concurrency, one read per Bot, and isolates errors", async () => {
+  const botIds = Array.from({ length: 24 }, (_, i) => `bot:sweep-${i}`);
+  let inFlight = 0;
+  let maxInFlight = 0;
+  const callsPerBot = new Map<string, number>();
+  const errors: string[] = [];
+
+  const hasPendingNoErrors = await runBotIssueReminderSweep({
+    botIds,
+    concurrency: 4,
+    remindBot: async (botId) => {
+      callsPerBot.set(botId, (callsPerBot.get(botId) ?? 0) + 1);
+      inFlight += 1;
+      maxInFlight = Math.max(maxInFlight, inFlight);
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      inFlight -= 1;
+      return { sent: 0, hasPending: false };
+    },
+  });
+
+  assert.equal(hasPendingNoErrors, false);
+  assert.ok(maxInFlight > 1, `expected parallel sweep, got maxInFlight=${maxInFlight}`);
+  assert.ok(maxInFlight <= 4, `expected concurrency cap <= 4, got maxInFlight=${maxInFlight}`);
+  for (const botId of botIds) {
+    assert.equal(callsPerBot.get(botId), 1, `${botId} scanned once`);
+  }
+
+  // A per-Bot error keeps the sweep armed (returns true) without aborting other Bots.
+  const visited = new Set<string>();
+  const hasPendingOnError = await runBotIssueReminderSweep({
+    botIds: ["bot:ok-1", "bot:boom", "bot:ok-2"],
+    concurrency: 2,
+    remindBot: async (botId) => {
+      visited.add(botId);
+      if (botId === "bot:boom") throw new Error("disk error");
+      return { sent: 0, hasPending: false };
+    },
+    onError: (botId) => {
+      errors.push(botId);
+    },
+  });
+  assert.equal(hasPendingOnError, true);
+  assert.deepEqual(errors, ["bot:boom"]);
+  assert.deepEqual([...visited].sort(), ["bot:boom", "bot:ok-1", "bot:ok-2"]);
+});

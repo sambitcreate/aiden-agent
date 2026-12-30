@@ -16,6 +16,7 @@ import {
   createBotIssueService,
   isBotIssueHeadsUp,
   resolveDeletedRoutineIssues,
+  runBotIssueReminderSweep,
   type BotIssueService,
 } from "./service.js";
 import { createBotIssueStore } from "./store.js";
@@ -154,25 +155,14 @@ function disarmReminderInterval(): void {
 
 async function runReminderSweep(): Promise<boolean> {
   const { botStore } = await import("../bot-store.js");
-  let hasPending = false;
-  for (const bot of await botStore.list()) {
-    try {
-      await botIssues.remind(bot.id);
-      const issues = await store.read(bot.id);
-      if (
-        issues.some(
-          (issue) =>
-            issue.resolvedAt === undefined && !isBotIssueHeadsUp(issue) && issue.reminded !== true,
-        )
-      ) {
-        hasPending = true;
-      }
-    } catch (error) {
-      hasPending = true;
-      logger.warn("bots", `Bot ${bot.id} reminder could not be sent.`, error);
-    }
-  }
-  return hasPending;
+  const bots = await botStore.list();
+  return runBotIssueReminderSweep({
+    botIds: bots.map((bot) => bot.id),
+    remindBot: (botId) => botIssues.remindAndCheckPending(botId),
+    onError: (botId, error) => {
+      logger.warn("bots", `Bot ${botId} reminder could not be sent.`, error);
+    },
+  });
 }
 
 function sweep(): void {

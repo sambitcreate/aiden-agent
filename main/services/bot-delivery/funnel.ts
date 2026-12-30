@@ -12,6 +12,7 @@
 
 import { createHash } from "node:crypto";
 import { createKeyedSerial } from "../bot-routine-notes.js";
+import { mapWithConcurrency } from "../../shared/concurrency.js";
 import type { ScheduledTask } from "../types.js";
 import { BOT_DELIVERY_COUNTED_CLASSES } from "./gate.js";
 import {
@@ -20,6 +21,8 @@ import {
   type BotDeliveryLog,
   type BotDeliveryRow,
 } from "./log.js";
+
+const BOT_FLUSH_CONCURRENCY = 16;
 
 export interface BotDeliveryInput {
   botId: string;
@@ -73,6 +76,8 @@ export function awayDigestBody(count: number): string {
   return `While you were away: ${count} update${count === 1 ? "" : "s"}.`;
 }
 
+const EMPTY_ROOTS: readonly string[] = [];
+
 export function createBotDeliveryFunnel(deps: {
   log: BotDeliveryLog;
   gate: BotDeliveryGate;
@@ -95,8 +100,11 @@ export function createBotDeliveryFunnel(deps: {
   /** Whether that Bot's chat is open in a focused window while the person is at the Mac. */
   inFront?(botId: string): boolean;
 }): BotDeliveryFunnel {
-  function rowRoots(row: Pick<BotDeliveryRow, "class" | "requestId" | "peerRootIds">): string[] {
-    return row.peerRootIds ?? (row.class === "peer_result" && row.requestId ? [row.requestId] : []);
+  function rowRoots(
+    row: Pick<BotDeliveryRow, "class" | "requestId" | "peerRootIds">,
+  ): readonly string[] {
+    if (row.peerRootIds) return row.peerRootIds;
+    return row.class === "peer_result" && row.requestId ? [row.requestId] : EMPTY_ROOTS;
   }
   function rootsPublication(
     botId: string,
@@ -268,48 +276,57 @@ export function createBotDeliveryFunnel(deps: {
   const serial = createKeyedSerial();
 
   async function flushBot(botId: string, at: number): Promise<number | undefined> {
-    const retained = await deps.log.list(botId),
-      rows: BotDeliveryRow[] = [];
+    const retained = await (deps.log.listReadonly
+      ? deps.log.listReadonly(botId)
+      : deps.log.list(botId));
+    let sentDigestKeys: Set<string> | undefined;
+    const isCoveredDigestSent = (coveredBy: string): boolean => {
+      if (sentDigestKeys === undefined) {
+        sentDigestKeys = new Set<string>();
+        for (const candidate of retained) {
+          if (candidate.sentAt !== undefined) sentDigestKeys.add(candidate.dedupeKey);
+        }
+      }
+      return sentDigestKeys.has(coveredBy);
+    };
     // Reconcile durable stamps before filtering delivery authority: one digest
     // may have settled/pruned its first root before a crash left another owed.
     // This bookkeeping grants no send or execution authority.
-    for (const row of retained)
+    for (const row of retained) {
+      if (row.bannerSuppressed === true && row.sentAt === undefined) {
+        await deps.log.markSent(row.botId, row.id, at).catch(() => undefined);
+      }
+      if (row.peerSettledAt !== undefined || rowRoots(row).length === 0) continue;
       if (
         row.suppressed === true ||
         row.quiet === true ||
         row.bannerSuppressed === true ||
-        (row.sentAt !== undefined &&
-          (!row.coveredBy ||
-            retained.some(
-              (digest) => digest.dedupeKey === row.coveredBy && digest.sentAt !== undefined,
-            )))
+        (row.sentAt !== undefined && (!row.coveredBy || isCoveredDigestSent(row.coveredBy)))
       ) {
-        if (row.bannerSuppressed === true && row.sentAt === undefined) {
-          await deps.log.markSent(row.botId, row.id, at).catch(() => undefined);
-        }
         await settled(row);
       }
-    for (const row of retained) {
-      try {
-        await rootsPublication(botId, rowRoots(row))?.assertCurrent();
-        rows.push(row);
-      } catch {
-        /* Retired peer rows never become a new owner notification or digest. */
-      }
     }
-    const held = rows.filter(
-      (row) =>
-        row.quiet !== true &&
-        row.suppressed !== true &&
-        row.sentAt === undefined &&
-        row.deliverAfter > row.createdAt,
-    );
-    let due = held.filter((row) => row.deliverAfter <= at);
-    const later = held.filter((row) => row.deliverAfter > at).map((row) => row.deliverAfter);
-    // A digest that didn't go out last time is still owed.
-    const digests = rows.filter(
-      (row) => row.class === "digest" && row.sentAt === undefined && row.suppressed !== true,
-    );
+    let due: BotDeliveryRow[] = [];
+    const later: number[] = [];
+    const digests: BotDeliveryRow[] = [];
+    for (const row of retained) {
+      const publication = rootsPublication(botId, rowRoots(row));
+      if (publication) {
+        try {
+          await publication.assertCurrent();
+        } catch {
+          /* Retired peer rows never become a new owner notification or digest. */
+          continue;
+        }
+      }
+      if (row.suppressed === true || row.sentAt !== undefined) continue;
+      if (row.quiet !== true && row.deliverAfter > row.createdAt) {
+        if (row.deliverAfter <= at) due.push(row);
+        else later.push(row.deliverAfter);
+      }
+      // A digest that didn't go out last time is still owed.
+      if (row.class === "digest") digests.push(row);
+    }
     const quietUntil =
       due.length || digests.length ? await deps.gate.quietUntil?.(botId, at) : undefined;
     for (const row of digests) {
@@ -386,9 +403,12 @@ export function createBotDeliveryFunnel(deps: {
 
   return {
     async flush(at) {
+      const botIds = await deps.log.botIds();
+      const nextTimes = await mapWithConcurrency(botIds, BOT_FLUSH_CONCURRENCY, (botId) =>
+        serial(botId, () => flushBot(botId, at)).catch(() => undefined),
+      );
       let next: number | undefined;
-      for (const botId of await deps.log.botIds()) {
-        const botNext = await serial(botId, () => flushBot(botId, at)).catch(() => undefined);
+      for (const botNext of nextTimes) {
         if (botNext !== undefined) next = next === undefined ? botNext : Math.min(next, botNext);
       }
       return next;

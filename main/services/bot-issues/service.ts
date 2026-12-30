@@ -27,6 +27,7 @@ import {
   type BotIssueResolution,
   type BotIssueStatusEntryData,
 } from "../../../renderer/shared/bot-issues.js";
+import { mapWithConcurrency } from "../../shared/concurrency.js";
 import type { BotDeliveryFunnel } from "../bot-delivery/funnel.js";
 import type { BotIssueStore, StoredBotIssue } from "./store.js";
 import { BotAccessRequestStaleError } from "../bot-runtime/bot-access-requests.js";
@@ -39,6 +40,14 @@ export type BotIssueResumeResult = "resumed" | "missing";
 
 /** How long an ask waits on the person before its one reminder. */
 export const BOT_ISSUE_REMIND_AFTER_MS = 4 * 60 * 60_000;
+
+/** Bounded parallel fan-out across Bots during a periodic reminder sweep. */
+const BOT_ISSUE_REMINDER_SWEEP_CONCURRENCY = 16;
+
+export interface BotIssueRemindResult {
+  sent: number;
+  hasPending: boolean;
+}
 
 /** The reminder's title: the ask's own title, marked as a reminder. */
 export function botIssueReminderTitle(title: string): string {
@@ -63,6 +72,11 @@ export interface BotIssueService {
    * {@link BOT_ISSUE_REMIND_AFTER_MS} after it was raised; returns how many went out.
    */
   remind(botId: string): Promise<number>;
+  /**
+   * Sends due reminders for this Bot in a single store read and reports whether
+   * any open, non-heads-up ask still awaits a future reminder.
+   */
+  remindAndCheckPending(botId: string): Promise<BotIssueRemindResult>;
   /** A Bot's issues changed (raise, settle); the sidebar re-reads that Bot. */
   onChange(listener: (botId: string) => void): () => void;
   forgetBot(botId: string): Promise<void>;
@@ -640,36 +654,10 @@ export function createBotIssueService(dependencies: BotIssueServiceDependencies)
     },
 
     async remind(botId) {
-      const due = dependencies.now() - BOT_ISSUE_REMIND_AFTER_MS;
-      let sent = 0;
-      for (const candidate of await dependencies.store.read(botId)) {
-        if (!remindable(candidate, due)) continue;
-        // Re-check in the same serialized lane a settlement writes through, as
-        // late as possible, so an ask answered first is not reminded.
-        const issue = await dependencies.store.change(botId, (issues) => {
-          const row = issues.find((stored) => stored.id === candidate.id);
-          return { issues, result: row && remindable(row, due) ? row : undefined };
-        });
-        if (!issue) continue;
-        // `reminded` is written only after the delivery log took the reminder.
-        // A crash in between sends it again on the next sweep, and the funnel
-        // dedupes on the key, so it reaches the person once.
-        await dependencies.funnel.deliver({
-          botId,
-          class: "issue",
-          ...(issue.kind === "access_needed"
-            ? { requiredCapability: "bot:access-requests" as const }
-            : {}),
-          dedupeKey: `issue-reminder:${issue.id}`,
-          title: botIssueReminderTitle(issue.title),
-          body: issue.body,
-          status: "info",
-        });
-        await remember(botId, issue.id, { reminded: true });
-        sent += 1;
-      }
-      return sent;
+      return (await remindAndCheckPending(botId)).sent;
     },
+
+    remindAndCheckPending,
 
     onChange(listener) {
       listeners.add(listener);
@@ -680,6 +668,70 @@ export function createBotIssueService(dependencies: BotIssueServiceDependencies)
       return dependencies.store.forgetBot(botId);
     },
   };
+
+  async function remindAndCheckPending(botId: string): Promise<BotIssueRemindResult> {
+    const due = dependencies.now() - BOT_ISSUE_REMIND_AFTER_MS;
+    let sent = 0;
+    let hasPending = false;
+    for (const candidate of await dependencies.store.read(botId)) {
+      if (!isOpen(candidate) || isHeadsUp(candidate) || candidate.reminded === true) continue;
+      if (!remindable(candidate, due)) {
+        hasPending = true;
+        continue;
+      }
+      // Re-check in the same serialized lane a settlement writes through, as
+      // late as possible, so an ask answered first is not reminded.
+      const issue = await dependencies.store.change(botId, (issues) => {
+        const row = issues.find((stored) => stored.id === candidate.id);
+        return { issues, result: row && remindable(row, due) ? row : undefined };
+      });
+      if (!issue) continue;
+      // `reminded` is written only after the delivery log took the reminder.
+      // A crash in between sends it again on the next sweep, and the funnel
+      // dedupes on the key, so it reaches the person once.
+      await dependencies.funnel.deliver({
+        botId,
+        class: "issue",
+        ...(issue.kind === "access_needed"
+          ? { requiredCapability: "bot:access-requests" as const }
+          : {}),
+        dedupeKey: `issue-reminder:${issue.id}`,
+        title: botIssueReminderTitle(issue.title),
+        body: issue.body,
+        status: "info",
+      });
+      await remember(botId, issue.id, { reminded: true });
+      sent += 1;
+    }
+    return { sent, hasPending };
+  }
+}
+
+/**
+ * Sweep reminders across all Bots with bounded concurrency and one store read
+ * per Bot (no duplicate follow-up read). Returns true if any Bot still has an
+ * unreminded open ask or encountered an error during the sweep.
+ */
+export async function runBotIssueReminderSweep(dependencies: {
+  botIds: readonly string[];
+  remindBot(botId: string): Promise<BotIssueRemindResult>;
+  onError?(botId: string, error: unknown): void;
+  concurrency?: number;
+}): Promise<boolean> {
+  const outcomes = await mapWithConcurrency(
+    dependencies.botIds,
+    dependencies.concurrency ?? BOT_ISSUE_REMINDER_SWEEP_CONCURRENCY,
+    async (botId) => {
+      try {
+        const { hasPending } = await dependencies.remindBot(botId);
+        return hasPending;
+      } catch (error) {
+        dependencies.onError?.(botId, error);
+        return true;
+      }
+    },
+  );
+  return outcomes.some(Boolean);
 }
 
 /**
