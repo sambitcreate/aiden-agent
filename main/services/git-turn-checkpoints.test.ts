@@ -1,11 +1,13 @@
 import assert from "node:assert/strict";
-import { execFile } from "node:child_process";
+import { execFile, execFileSync } from "node:child_process";
+import { randomUUID } from "node:crypto";
 import * as fs from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
 import { promisify } from "node:util";
 import test from "node:test";
 import {
+  gitCaptureManagedWorktreeSnapshot,
   gitCaptureTurnCheckpoint,
   gitDiffTurnCheckpoints,
   gitPruneTurnCheckpoints,
@@ -427,4 +429,365 @@ test("listChatTurnCheckpoints omits pruned refs and enforces workspace binding",
     "ws-other",
   );
   assert.deepEqual(wrongWorkspace.checkpoints, []);
+});
+
+async function expectedReadTreeBaselineOid(cwd: string): Promise<string> {
+  const tempDir = await fs.mkdtemp(path.join(os.tmpdir(), "aiden-ckpt-baseline-"));
+  const tempIndex = path.join(tempDir, "index");
+  const env = { ...GIT_ENV, GIT_INDEX_FILE: tempIndex };
+  try {
+    let head = "";
+    try {
+      const { stdout } = await execFileAsync("git", ["rev-parse", "--verify", "HEAD"], {
+        cwd,
+        env,
+      });
+      head = stdout.trim();
+    } catch {
+      head = "";
+    }
+    if (head) {
+      await execFileAsync("git", ["read-tree", head], { cwd, env });
+    } else {
+      await execFileAsync("git", ["read-tree", "--empty"], { cwd, env });
+    }
+    await execFileAsync("git", ["add", "-A", "--", "."], { cwd, env });
+    const { stdout } = await execFileAsync("git", ["write-tree"], { cwd, env });
+    return stdout.trim();
+  } finally {
+    await fs.rm(tempDir, { recursive: true, force: true });
+  }
+}
+
+function seedCheckpointRefs(cwd: string, refs: readonly string[], targetOid: string): void {
+  const input = refs.map((ref) => `update ${ref}\u0000${targetOid}\u0000\u0000`).join("");
+  execFileSync("git", ["update-ref", "--stdin", "-z"], {
+    cwd,
+    env: GIT_ENV,
+    input,
+    stdio: ["pipe", "pipe", "pipe"],
+  });
+}
+
+test("pruneTurnCheckpoints handles 0 refs, 1 ref, 120 batched refs, and idempotent re-prunes", async (t) => {
+  const repo = await initTempRepo();
+  t.after(() => repo.cleanup());
+  const head = await git(repo.dir, ["rev-parse", "HEAD"]);
+
+  // 0 refs
+  const empty = await gitPruneTurnCheckpoints(repo.dir, "chat-empty", { removeAll: true });
+  assert.equal(empty.deletedRefs, 0);
+
+  // 1 ref
+  const singleRef = turnCheckpointRef("chat-one", "turn-1", "pre");
+  seedCheckpointRefs(repo.dir, [singleRef], head);
+  const one = await gitPruneTurnCheckpoints(repo.dir, "chat-one", { removeAll: true });
+  assert.equal(one.deletedRefs, 1);
+  assert.equal(
+    await git(repo.dir, [
+      "for-each-ref",
+      "--format=%(refname)",
+      turnCheckpointChatRefPrefix("chat-one"),
+    ]),
+    "",
+  );
+
+  // 120 refs (batched via git update-ref --stdin -z)
+  const manyRefs = Array.from({ length: 120 }, (_, i) =>
+    turnCheckpointRef(
+      "chat-many",
+      `turn-${String(i).padStart(4, "0")}`,
+      i % 2 === 0 ? "pre" : "post",
+    ),
+  );
+  seedCheckpointRefs(repo.dir, manyRefs, head);
+  const many = await gitPruneTurnCheckpoints(repo.dir, "chat-many", { removeAll: true });
+  assert.equal(many.deletedRefs, 120);
+  assert.equal(
+    await git(repo.dir, [
+      "for-each-ref",
+      "--format=%(refname)",
+      turnCheckpointChatRefPrefix("chat-many"),
+    ]),
+    "",
+  );
+
+  // Idempotent when refs were already deleted concurrently
+  const alreadyGone = await gitPruneTurnCheckpoints(repo.dir, "chat-many", { removeAll: true });
+  assert.equal(alreadyGone.deletedRefs, 0);
+});
+
+test("pruneTurnCheckpoints falls back to per-ref deletion when a single ref in a batch is locked", async (t) => {
+  const repo = await initTempRepo();
+  t.after(() => repo.cleanup());
+  const head = await git(repo.dir, ["rev-parse", "HEAD"]);
+
+  const refs = Array.from({ length: 6 }, (_, i) =>
+    turnCheckpointRef("chat-locked", `turn-${i}`, "pre"),
+  );
+  seedCheckpointRefs(repo.dir, refs, head);
+
+  // Lock one loose ref so the batched transaction aborts, forcing per-ref fallback.
+  const lockedRef = refs[2]!;
+  const lockPath = path.join(repo.dir, ".git", `${lockedRef}.lock`);
+  await fs.writeFile(lockPath, "", "utf8");
+  t.after(() => fs.rm(lockPath, { force: true }));
+
+  const pruned = await gitPruneTurnCheckpoints(repo.dir, "chat-locked", { removeAll: true });
+  assert.equal(pruned.deletedRefs, 5);
+
+  const remaining = (
+    await git(repo.dir, [
+      "for-each-ref",
+      "--format=%(refname)",
+      turnCheckpointChatRefPrefix("chat-locked"),
+    ])
+  )
+    .split("\n")
+    .filter(Boolean);
+  assert.deepEqual(remaining, [lockedRef]);
+});
+
+test("captureTurnCheckpoint matches clean read-tree HEAD bit-for-bit across dirty, staged, renamed, deleted, and ignored-index states", async (t) => {
+  const repo = await initTempRepo();
+  t.after(() => repo.cleanup());
+
+  await fs.writeFile(path.join(repo.dir, "keep.txt"), "keep v1\n", "utf8");
+  await fs.writeFile(path.join(repo.dir, "delete-me.txt"), "gone soon\n", "utf8");
+  await fs.writeFile(path.join(repo.dir, "rename-me.txt"), "rename payload\n", "utf8");
+  await fs.writeFile(path.join(repo.dir, "tracked-ignored.log"), "tracked before ignore\n", "utf8");
+  await git(repo.dir, ["add", "."]);
+  await git(repo.dir, ["commit", "-m", "Add baseline files"]);
+
+  // 1. Mixed dirty + staged + renamed + deleted + untracked (non-ignored fast path)
+  await fs.writeFile(path.join(repo.dir, "keep.txt"), "keep staged\n", "utf8");
+  await git(repo.dir, ["add", "keep.txt"]);
+  await fs.writeFile(path.join(repo.dir, "keep.txt"), "keep worktree v2\n", "utf8");
+  await fs.writeFile(path.join(repo.dir, "staged-new.txt"), "staged new\n", "utf8");
+  await git(repo.dir, ["add", "staged-new.txt"]);
+  await fs.rm(path.join(repo.dir, "delete-me.txt"));
+  await git(repo.dir, ["mv", "rename-me.txt", "renamed.txt"]);
+  await fs.writeFile(path.join(repo.dir, "untracked.txt"), "untracked\n", "utf8");
+  await fs.writeFile(path.join(repo.dir, "ignored.log"), "must stay ignored\n", "utf8");
+
+  const indexBefore = await fs.readFile(path.join(repo.dir, ".git", "index"));
+  const expectedMixed = await expectedReadTreeBaselineOid(repo.dir);
+  const capturedMixed = await gitCaptureTurnCheckpoint(repo.dir, "chat-eq", "turn-mixed", "pre");
+  assert.equal(capturedMixed.tree, expectedMixed);
+  assert.deepEqual(await fs.readFile(path.join(repo.dir, ".git", "index")), indexBefore);
+
+  // 2. Force-added gitignored file in real index must fall back and match read-tree HEAD (excluded)
+  await git(repo.dir, ["add", "-f", "ignored.log"]);
+  const expectedForceIgnored = await expectedReadTreeBaselineOid(repo.dir);
+  const capturedForceIgnored = await gitCaptureTurnCheckpoint(
+    repo.dir,
+    "chat-eq",
+    "turn-force-ignored",
+    "pre",
+  );
+  assert.equal(capturedForceIgnored.tree, expectedForceIgnored);
+  await git(repo.dir, ["rm", "--cached", "ignored.log"]);
+
+  // 3. Tracked file newly ignored and unstaged via `git rm --cached` (still on disk)
+  await fs.appendFile(path.join(repo.dir, ".gitignore"), "tracked-ignored.log\n", "utf8");
+  await git(repo.dir, ["rm", "--cached", "tracked-ignored.log"]);
+  const expectedTrackedIgnored = await expectedReadTreeBaselineOid(repo.dir);
+  const capturedTrackedIgnored = await gitCaptureTurnCheckpoint(
+    repo.dir,
+    "chat-eq",
+    "turn-tracked-ignored",
+    "pre",
+  );
+  assert.equal(capturedTrackedIgnored.tree, expectedTrackedIgnored);
+});
+
+test("captureTurnCheckpoint falls back cleanly on assume-unchanged, skip-worktree, intent-to-add, v4, split-index, and sparse-checkout", async (t) => {
+  const repo = await initTempRepo();
+  t.after(() => repo.cleanup());
+
+  await fs.mkdir(path.join(repo.dir, "sub"), { recursive: true });
+  await fs.writeFile(path.join(repo.dir, "sub", "nested.txt"), "nested v1\n", "utf8");
+  await git(repo.dir, ["add", "."]);
+  await git(repo.dir, ["commit", "-m", "Add nested file"]);
+
+  // assume-unchanged modified on disk
+  await git(repo.dir, ["update-index", "--assume-unchanged", "README.md"]);
+  await fs.writeFile(
+    path.join(repo.dir, "README.md"),
+    "# modified while assume-unchanged\n",
+    "utf8",
+  );
+  await fs.writeFile(path.join(repo.dir, "dirty-trigger.txt"), "trigger dirty\n", "utf8");
+  assert.equal(
+    (await gitCaptureTurnCheckpoint(repo.dir, "chat-flags", "turn-au", "pre")).tree,
+    await expectedReadTreeBaselineOid(repo.dir),
+  );
+  await git(repo.dir, ["update-index", "--no-assume-unchanged", "README.md"]);
+
+  // skip-worktree modified on disk
+  await git(repo.dir, ["update-index", "--skip-worktree", "README.md"]);
+  await fs.writeFile(path.join(repo.dir, "README.md"), "# modified while skip-worktree\n", "utf8");
+  assert.equal(
+    (await gitCaptureTurnCheckpoint(repo.dir, "chat-flags", "turn-sw", "pre")).tree,
+    await expectedReadTreeBaselineOid(repo.dir),
+  );
+  await git(repo.dir, ["update-index", "--no-skip-worktree", "README.md"]);
+
+  // intent-to-add
+  await fs.writeFile(path.join(repo.dir, "intent.txt"), "intent content\n", "utf8");
+  await git(repo.dir, ["add", "-N", "intent.txt"]);
+  assert.equal(
+    (await gitCaptureTurnCheckpoint(repo.dir, "chat-flags", "turn-ita", "pre")).tree,
+    await expectedReadTreeBaselineOid(repo.dir),
+  );
+  await git(repo.dir, ["reset", "HEAD", "--", "intent.txt"]);
+
+  // index version 4 (valid fast path)
+  await git(repo.dir, ["update-index", "--index-version=4"]);
+  await fs.writeFile(path.join(repo.dir, "README.md"), "# modified on v4 index\n", "utf8");
+  assert.equal(
+    (await gitCaptureTurnCheckpoint(repo.dir, "chat-flags", "turn-v4", "pre")).tree,
+    await expectedReadTreeBaselineOid(repo.dir),
+  );
+
+  // split-index fallback
+  await git(repo.dir, ["update-index", "--split-index"]);
+  await fs.writeFile(path.join(repo.dir, "README.md"), "# modified on split index\n", "utf8");
+  assert.equal(
+    (await gitCaptureTurnCheckpoint(repo.dir, "chat-flags", "turn-split", "pre")).tree,
+    await expectedReadTreeBaselineOid(repo.dir),
+  );
+  await git(repo.dir, ["update-index", "--no-split-index"]);
+
+  // sparse-checkout fallback
+  await git(repo.dir, ["sparse-checkout", "init", "--cone"]);
+  await fs.writeFile(path.join(repo.dir, "README.md"), "# modified on sparse checkout\n", "utf8");
+  assert.equal(
+    (await gitCaptureTurnCheckpoint(repo.dir, "chat-flags", "turn-sparse", "pre")).tree,
+    await expectedReadTreeBaselineOid(repo.dir),
+  );
+  await git(repo.dir, ["sparse-checkout", "disable"]);
+});
+
+test("captureTurnCheckpoint handles conflicted/unmerged index, unborn HEAD, linked worktrees, and symlinked/corrupt indexes safely", async (t) => {
+  // 1. Conflicted/unmerged index fallback
+  const conflictRepo = await initTempRepo();
+  t.after(() => conflictRepo.cleanup());
+  await git(conflictRepo.dir, ["checkout", "-b", "branch-a"]);
+  await fs.writeFile(path.join(conflictRepo.dir, "README.md"), "branch-a version\n", "utf8");
+  await git(conflictRepo.dir, ["commit", "-am", "branch-a"]);
+  await git(conflictRepo.dir, ["checkout", "main"]);
+  await fs.writeFile(path.join(conflictRepo.dir, "README.md"), "main version\n", "utf8");
+  await git(conflictRepo.dir, ["commit", "-am", "main"]);
+  await assert.rejects(() => git(conflictRepo.dir, ["merge", "branch-a"]));
+
+  const conflictIndexBefore = await fs.readFile(path.join(conflictRepo.dir, ".git", "index"));
+  const conflictCapture = await gitCaptureTurnCheckpoint(
+    conflictRepo.dir,
+    "chat-conflict",
+    "turn-1",
+    "pre",
+  );
+  assert.equal(conflictCapture.tree, await expectedReadTreeBaselineOid(conflictRepo.dir));
+  assert.deepEqual(
+    await fs.readFile(path.join(conflictRepo.dir, ".git", "index")),
+    conflictIndexBefore,
+  );
+
+  // 2. Unborn HEAD repo fallback
+  const unbornDir = await fs.mkdtemp(path.join(os.tmpdir(), "aiden-turn-ckpt-unborn-"));
+  t.after(() => fs.rm(unbornDir, { recursive: true, force: true }));
+  await git(unbornDir, ["init", "-b", "main"]);
+  await fs.writeFile(path.join(unbornDir, "first.txt"), "unborn file\n", "utf8");
+  const unbornCapture = await gitCaptureTurnCheckpoint(unbornDir, "chat-unborn", "turn-1", "pre");
+  assert.equal(unbornCapture.usedCleanHeadFastPath, false);
+  assert.equal(unbornCapture.head, undefined);
+  assert.equal(unbornCapture.tree, await expectedReadTreeBaselineOid(unbornDir));
+
+  // 3. Linked worktree resolves its own per-worktree index without touching main index
+  const wtBase = await initTempRepo();
+  t.after(() => wtBase.cleanup());
+  const wtParent = await fs.mkdtemp(path.join(os.tmpdir(), "aiden-turn-ckpt-wt-"));
+  t.after(() => fs.rm(wtParent, { recursive: true, force: true }));
+  const linkedPath = path.join(wtParent, "linked");
+  await git(wtBase.dir, ["worktree", "add", "-b", "wt-branch", linkedPath]);
+  await fs.writeFile(path.join(linkedPath, "README.md"), "# Linked worktree edit\n", "utf8");
+  await fs.writeFile(path.join(linkedPath, "wt-new.txt"), "linked new\n", "utf8");
+  const mainIndexBefore = await fs.readFile(path.join(wtBase.dir, ".git", "index"));
+  const linkedIndexPath = path.resolve(
+    linkedPath,
+    await git(linkedPath, ["rev-parse", "--git-path", "index"]),
+  );
+  const linkedIndexBefore = await fs.readFile(linkedIndexPath);
+  const wtCapture = await gitCaptureTurnCheckpoint(linkedPath, "chat-wt", "turn-1", "pre");
+  assert.equal(wtCapture.tree, await expectedReadTreeBaselineOid(linkedPath));
+  assert.deepEqual(await fs.readFile(path.join(wtBase.dir, ".git", "index")), mainIndexBefore);
+  assert.deepEqual(await fs.readFile(linkedIndexPath), linkedIndexBefore);
+
+  // 4. Symlinked .git/index safety (refuses symlink and falls back cleanly)
+  const symRepo = await initTempRepo();
+  t.after(() => symRepo.cleanup());
+  await fs.writeFile(path.join(symRepo.dir, "README.md"), "# Symlink index test\n", "utf8");
+  const realIdx = path.join(symRepo.dir, ".git", "index");
+  const movedIdx = path.join(symRepo.dir, ".git", "index-target");
+  await fs.rename(realIdx, movedIdx);
+  await fs.symlink(movedIdx, realIdx);
+  const targetBefore = await fs.readFile(movedIdx);
+  const symCapture = await gitCaptureTurnCheckpoint(symRepo.dir, "chat-sym", "turn-1", "pre");
+  assert.equal(symCapture.tree, await expectedReadTreeBaselineOid(symRepo.dir));
+  assert.deepEqual(await fs.readFile(movedIdx), targetBefore);
+  assert.equal((await fs.lstat(realIdx)).isSymbolicLink(), true);
+
+  // 5. Corrupt .git/index falls back cleanly in captureWorktreeTreeOid
+  const corruptRepo = await initTempRepo();
+  t.after(() => corruptRepo.cleanup());
+  await fs.writeFile(path.join(corruptRepo.dir, "README.md"), "# Corrupt index fallback\n", "utf8");
+  await fs.writeFile(path.join(corruptRepo.dir, ".git", "index"), "NOT_A_VALID_GIT_INDEX", "utf8");
+  const corruptSnapshot = await gitCaptureManagedWorktreeSnapshot(
+    corruptRepo.dir,
+    corruptRepo.dir,
+    randomUUID(),
+  );
+  assert.equal(corruptSnapshot.tree, await expectedReadTreeBaselineOid(corruptRepo.dir));
+});
+
+test("captureTurnCheckpoint preserves exact tree OID and real index on a 5,000-file repository", async (t) => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), "aiden-turn-ckpt-5k-"));
+  t.after(() => fs.rm(dir, { recursive: true, force: true }));
+  await git(dir, ["init", "-b", "main"]);
+
+  const fileCount = 5_000;
+  const dirCount = Math.ceil(fileCount / 250);
+  for (let d = 0; d < dirCount; d += 1) {
+    await fs.mkdir(path.join(dir, `pkg-${String(d).padStart(2, "0")}`), { recursive: true });
+  }
+  const batch = 250;
+  for (let start = 0; start < fileCount; start += batch) {
+    const end = Math.min(fileCount, start + batch);
+    await Promise.all(
+      Array.from({ length: end - start }, (_, offset) => {
+        const i = start + offset;
+        const folder = `pkg-${String(Math.floor(i / 250)).padStart(2, "0")}`;
+        return fs.writeFile(
+          path.join(dir, folder, `f-${String(i).padStart(4, "0")}.ts`),
+          `export const id = ${i};\n`,
+          "utf8",
+        );
+      }),
+    );
+  }
+  await git(dir, ["add", "-A"]);
+  await git(dir, ["commit", "-m", "Seed 5k files"]);
+  await git(dir, ["status", "--porcelain"]);
+
+  // Dirty one file and add one untracked file
+  await fs.writeFile(path.join(dir, "pkg-00", "f-0000.ts"), "export const id = -1;\n", "utf8");
+  await fs.writeFile(path.join(dir, "added.ts"), "export const added = true;\n", "utf8");
+
+  const indexBefore = await fs.readFile(path.join(dir, ".git", "index"));
+  const expected = await expectedReadTreeBaselineOid(dir);
+  const captured = await gitCaptureTurnCheckpoint(dir, "chat-5k", "turn-1", "pre");
+  assert.equal(captured.usedCleanHeadFastPath, false);
+  assert.equal(captured.tree, expected);
+  assert.deepEqual(await fs.readFile(path.join(dir, ".git", "index")), indexBefore);
 });

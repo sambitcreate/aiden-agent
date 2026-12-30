@@ -99,6 +99,8 @@ const GIT_ROUTING_ENV = [
 ] as const;
 const NO_FOLLOW_READ_FLAGS =
   fsConstants.O_RDONLY | (fsConstants.O_NOFOLLOW ?? 0) | (fsConstants.O_NONBLOCK ?? 0);
+const MAX_SEED_INDEX_BYTES = 64 * 1024 * 1024;
+const TURN_CHECKPOINT_PRUNE_BATCH_SIZE = 500;
 
 export type GitErrorCode =
   | "aborted"
@@ -1270,6 +1272,71 @@ async function sha256BoundedNoFollowFile(
   } finally {
     await handle?.close().catch(() => undefined);
   }
+}
+
+/**
+ * Verify that `buf` is an intact SHA-1 Git index (v2/v3/v4) with no unmerged
+ * conflict stages, `assume-unchanged`, `skip-worktree`, `intent-to-add`, or
+ * mandatory extensions (`link` split-index, `sdir` sparse-directory index, etc.)
+ * that could make a copied temporary index diverge from `git read-tree HEAD`.
+ */
+function isSafeReusableSha1GitIndex(buf: Buffer): boolean {
+  if (buf.length < 32) return false;
+  if (buf[0] !== 0x44 || buf[1] !== 0x49 || buf[2] !== 0x52 || buf[3] !== 0x43) {
+    return false;
+  }
+  const version = buf.readUInt32BE(4);
+  if (version !== 2 && version !== 3 && version !== 4) return false;
+  const count = buf.readUInt32BE(8);
+  const endLimit = buf.length - 20;
+  const expectedChecksum = createHash("sha1").update(buf.subarray(0, endLimit)).digest();
+  if (!expectedChecksum.equals(buf.subarray(endLimit))) return false;
+
+  let offset = 12;
+  for (let i = 0; i < count; i += 1) {
+    if (offset + 62 > endLimit) return false;
+    const entryStart = offset;
+    const flags = buf.readUInt16BE(offset + 60);
+    // Reject unmerged conflict stages (bits 12-13) and assume-unchanged (bit 15).
+    if ((flags & 0xb000) !== 0) return false;
+    offset += 62;
+    if ((flags & 0x4000) !== 0) {
+      if (version < 3 || offset + 2 > endLimit) return false;
+      const extFlags = buf.readUInt16BE(offset);
+      // Reject skip-worktree (0x4000) and intent-to-add (0x2000).
+      if ((extFlags & 0x6000) !== 0) return false;
+      offset += 2;
+    }
+    if (version === 4) {
+      while (offset < endLimit && (buf[offset]! & 0x80) !== 0) {
+        offset += 1;
+      }
+      if (offset >= endLimit) return false;
+      offset += 1;
+      const nul = buf.indexOf(0, offset);
+      if (nul < 0 || nul >= endLimit) return false;
+      offset = nul + 1;
+    } else {
+      const nul = buf.indexOf(0, offset);
+      if (nul < 0 || nul >= endLimit) return false;
+      const entryLen = nul - entryStart + 1;
+      offset = entryStart + Math.ceil(entryLen / 8) * 8;
+    }
+    if (offset > endLimit) return false;
+  }
+
+  while (offset < endLimit) {
+    if (offset + 8 > endLimit) return false;
+    const sig0 = buf[offset]!;
+    // Mandatory Git index extensions begin with a lowercase ASCII letter
+    // (including `link` for split-index and `sdir` for sparse-directory index).
+    if (sig0 >= 0x61 && sig0 <= 0x7a) return false;
+    const extSize = buf.readUInt32BE(offset + 4);
+    offset += 8 + extSize;
+    if (offset > endLimit) return false;
+  }
+
+  return offset === endLimit;
 }
 
 /**
@@ -7031,8 +7098,134 @@ export class GitService {
   }
 
   /**
-   * Rebuild a checkout's complete non-ignored tree through an isolated index so
-   * snapshot verification never reads or writes the worktree's real index.
+   * Attempt to seed an isolated temporary index file with a read-only copy of
+   * the worktree's real Git index so `git add -A -- .` reuses Git's stat cache
+   * instead of re-hashing every tracked file in the repository. Returns `false`
+   * (causing a clean fallback to `git read-tree HEAD`) whenever the real index
+   * is missing, symlinked, split, sparse, unmerged, corrupt, unborn, or differs
+   * from `HEAD` in ways that could change ignore/submodule semantics.
+   */
+  private async trySeedTempIndexFromWorktree(
+    cwd: string,
+    indexPath: string,
+    signal?: AbortSignal,
+  ): Promise<boolean> {
+    try {
+      const [pathsResult, diffResult] = await Promise.all([
+        this.run(cwd, ["rev-parse", "--git-path", "index", "--git-path", "info/sparse-checkout"], {
+          allowExitCodes: [128],
+          signal,
+        }),
+        this.run(cwd, ["diff-index", "--cached", "--diff-filter=ADTU", "--raw", "-z", "HEAD"], {
+          allowExitCodes: [1, 128],
+          signal,
+        }),
+      ]);
+      if (pathsResult.exitCode !== 0 || diffResult.exitCode !== 0) {
+        return false;
+      }
+      const rawPaths = pathsResult.stdout.replace(/\r?\n$/u, "").split(/\r?\n/u);
+      if (rawPaths.length !== 2 || !rawPaths[0] || !rawPaths[1]) {
+        return false;
+      }
+      const realIndexPath = path.resolve(cwd, rawPaths[0]);
+      const sparseCheckoutPath = path.resolve(cwd, rawPaths[1]);
+
+      const hasSparseCheckout = await fs.lstat(sparseCheckoutPath).then(
+        () => true,
+        () => false,
+      );
+      if (hasSparseCheckout) return false;
+
+      const candidatePaths: string[] = [];
+      if (diffResult.stdout.length > 0) {
+        const rawTokens = diffResult.stdout.split("\u0000");
+        if (
+          rawTokens.length < 3 ||
+          rawTokens[rawTokens.length - 1] !== "" ||
+          rawTokens.length % 2 !== 1
+        ) {
+          return false;
+        }
+        for (let i = 0; i + 1 < rawTokens.length - 1; i += 2) {
+          const meta = rawTokens[i]!;
+          const filePath = rawTokens[i + 1]!;
+          if (!meta.startsWith(":") || !filePath) return false;
+          const parts = meta.slice(1).split(" ");
+          if (parts.length < 5) return false;
+          const [oldMode, newMode, , , status] = parts;
+          if (status !== "A" && status !== "D") return false;
+          if (oldMode === "160000" || newMode === "160000") return false;
+          candidatePaths.push(filePath);
+        }
+      }
+
+      if (candidatePaths.length > 0) {
+        const ignoreCheck = await this.run(cwd, ["check-ignore", "--no-index", "--stdin", "-z"], {
+          stdin: `${candidatePaths.join("\u0000")}\u0000`,
+          allowExitCodes: [0, 1],
+          signal,
+        });
+        // Exit code 1 means none of the staged A/D paths are gitignored.
+        if (ignoreCheck.exitCode !== 1) return false;
+      }
+
+      const lstat = await fs.lstat(realIndexPath);
+      if (!lstat.isFile()) return false;
+
+      let handle: fs.FileHandle | undefined;
+      let buffer: Buffer;
+      let atime: Date;
+      let mtimeMs: number;
+      try {
+        handle = await fs.open(realIndexPath, NO_FOLLOW_READ_FLAGS);
+        const stat = await handle.stat();
+        if (!stat.isFile() || stat.size < 32 || stat.size > MAX_SEED_INDEX_BYTES) {
+          return false;
+        }
+        buffer = Buffer.allocUnsafe(stat.size);
+        let totalRead = 0;
+        while (totalRead < stat.size) {
+          const { bytesRead } = await handle.read(
+            buffer,
+            totalRead,
+            stat.size - totalRead,
+            totalRead,
+          );
+          if (bytesRead === 0) return false;
+          totalRead += bytesRead;
+        }
+        const trailingProbe = Buffer.allocUnsafe(1);
+        const { bytesRead: trailing } = await handle.read(trailingProbe, 0, 1, totalRead);
+        if (trailing !== 0) return false;
+        atime = stat.atime;
+        mtimeMs = stat.mtimeMs;
+      } finally {
+        await handle?.close().catch(() => undefined);
+      }
+
+      if (!isSafeReusableSha1GitIndex(buffer)) return false;
+
+      await fs.writeFile(indexPath, buffer, { mode: 0o600 });
+      // Preserve a mtime <= the real index's mtime so Git's racy-git check
+      // re-hashes any file modified within the same timestamp quantum.
+      const conservativeMtime = new Date(Math.max(0, Math.floor(mtimeMs) - 1));
+      await fs.utimes(indexPath, atime, conservativeMtime);
+      return true;
+    } catch (error) {
+      await fs.unlink(indexPath).catch(() => undefined);
+      if (signal?.aborted || (error instanceof GitServiceError && error.code === "aborted")) {
+        throw error;
+      }
+      return false;
+    }
+  }
+
+  /**
+   * Rebuild a checkout's complete non-ignored tree through an isolated index
+   * without mutating the worktree's real index. When explicit `gitDir` or
+   * `workTree` overrides are supplied (quarantined snapshot verification),
+   * always rebuild from `HEAD` without reading the worktree's real index.
    */
   private async captureWorktreeTreeOid(
     cwd: string,
@@ -7043,12 +7236,46 @@ export class GitService {
       signal?: AbortSignal;
     },
   ): Promise<string> {
+    if (!options.gitDir && !options.workTree) {
+      const seeded = await this.trySeedTempIndexFromWorktree(
+        cwd,
+        options.indexPath,
+        options.signal,
+      );
+      if (seeded) {
+        try {
+          await this.run(cwd, ["add", "-A", "--", "."], {
+            gitIndexFile: options.indexPath,
+            mutation: true,
+            signal: options.signal,
+          });
+          const tree = await this.run(cwd, ["write-tree"], {
+            gitIndexFile: options.indexPath,
+            signal: options.signal,
+          });
+          const oid = tree.stdout.trim();
+          if (GIT_OBJECT_ID.test(oid)) {
+            return oid;
+          }
+        } catch (error) {
+          if (
+            options.signal?.aborted ||
+            (error instanceof GitServiceError && error.code === "aborted")
+          ) {
+            throw error;
+          }
+          // Fall through to clean read-tree HEAD rebuild below.
+        }
+        await fs.unlink(options.indexPath).catch(() => undefined);
+      }
+    }
+
     const prefix = [
       ...(options.gitDir ? [`--git-dir=${options.gitDir}`] : []),
       ...(options.workTree ? [`--work-tree=${options.workTree}`] : []),
     ];
     const head = await this.run(cwd, [...prefix, "rev-parse", "--verify", "HEAD"], {
-      allowExitCodes: [1],
+      allowExitCodes: [1, 128],
       signal: options.signal,
     });
     if (head.exitCode === 0) {
@@ -9150,7 +9377,7 @@ export class GitService {
     const repo = this.requireRepository(await this.repository(cwd));
     return this.enqueueMutation(repo.commonDir, async () => {
       const headResult = await this.run(repo.topLevel, ["rev-parse", "--verify", "HEAD"], {
-        allowExitCodes: [1],
+        allowExitCodes: [1, 128],
         signal,
       });
       const head = headResult.exitCode === 0 ? headResult.stdout.trim() : "";
@@ -9648,14 +9875,64 @@ export class GitService {
         }
       }
 
+      if (refsToDelete.length === 0) return { deletedRefs: 0 };
+
+      const deleteIndividually = async (batch: readonly string[]): Promise<number> => {
+        let count = 0;
+        for (const ref of batch) {
+          const del = await this.run(repo.cwd, ["update-ref", "-d", ref], {
+            allowExitCodes: [0, 1],
+            mutation: true,
+            signal,
+          });
+          if (del.exitCode === 0) count += 1;
+        }
+        return count;
+      };
+
+      if (refsToDelete.length === 1) {
+        return { deletedRefs: await deleteIndividually(refsToDelete) };
+      }
+
       let deletedRefs = 0;
-      for (const ref of refsToDelete) {
-        const del = await this.run(repo.cwd, ["update-ref", "-d", ref], {
-          allowExitCodes: [0, 1],
-          mutation: true,
-          signal,
-        });
-        if (del.exitCode === 0) deletedRefs += 1;
+      for (let start = 0; start < refsToDelete.length; start += TURN_CHECKPOINT_PRUNE_BATCH_SIZE) {
+        const batch = refsToDelete.slice(start, start + TURN_CHECKPOINT_PRUNE_BATCH_SIZE);
+        const canBatch =
+          batch.length > 1 &&
+          batch.every(
+            (ref) =>
+              ref.length > 0 &&
+              !ref.includes("\u0000") &&
+              !ref.includes("\n") &&
+              !ref.includes("\r"),
+          );
+        if (!canBatch) {
+          deletedRefs += await deleteIndividually(batch);
+          continue;
+        }
+        const stdin = batch.map((ref) => `delete ${ref}\u0000\u0000`).join("");
+        let batchSucceeded = false;
+        try {
+          const del = await this.run(repo.cwd, ["update-ref", "--stdin", "-z"], {
+            stdin,
+            allowExitCodes: [0, 1, 128],
+            mutation: true,
+            signal,
+          });
+          batchSucceeded = del.exitCode === 0;
+        } catch (error) {
+          if (signal?.aborted || (error instanceof GitServiceError && error.code === "aborted")) {
+            throw error;
+          }
+          batchSucceeded = false;
+        }
+        if (batchSucceeded) {
+          deletedRefs += batch.length;
+        } else {
+          // Fall back to per-ref deletion so a single locked or invalid ref
+          // never prevents deleting the remaining refs in this chunk.
+          deletedRefs += await deleteIndividually(batch);
+        }
       }
       return { deletedRefs };
     });
