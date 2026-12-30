@@ -27,5 +27,7 @@ mod context_pressure_feed;
 mod copy_parity;
 mod dismiss_key;
 mod expired_cache_return;
+mod review_comments;
+mod text_quotes;
 mod todo;
 mod turn_thinking_level;

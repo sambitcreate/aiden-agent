@@ -69,8 +69,8 @@ pub(crate) fn submits_slash_command(h: &dyn ComposerHost) -> bool {
     submitted_command(h).is_some()
 }
 
-/// Whether the draft holds more than its command: words after it, attachments, grabbed elements or
-/// a skill (`payloadAfterToken`). A command that starts another chat or page would lose them.
+/// Whether the draft holds more than its command: words after it, attachments, grabbed elements,
+/// review comments or a skill (`payloadAfterToken`). A command that starts another chat or page would lose them.
 pub fn payload_after_command(h: &dyn ComposerHost) -> bool {
     let Some(session) = slash_session(h).or_else(|| submitted_command(h).map(|(_, session)| session)) else {
         return false;
@@ -79,10 +79,13 @@ pub fn payload_after_command(h: &dyn ComposerHost) -> bool {
     !consume_slash_token(&state.edit.text, &session).trim().is_empty() || has_attachments_or_skill(h)
 }
 
-/// `hasAttachmentsOrSelectedSkill`.
+/// `hasAttachmentsOrSelectedSkill`: a quote does not count, as it stays for the next message.
 pub fn has_attachments_or_skill(h: &dyn ComposerHost) -> bool {
     let state = h.composer();
-    !state.attachments.is_empty() || !state.grabbed_elements.is_empty() || state.skill_selection.selected.is_some()
+    !state.attachments.is_empty()
+        || !state.grabbed_elements.is_empty()
+        || !state.chips.review_comments.is_empty()
+        || state.skill_selection.selected.is_some()
 }
 
 /// The palette's session for the current draft, unless Esc dismissed its token, prompt history
@@ -467,14 +470,17 @@ fn run_goal(h: &mut dyn ComposerHost, objective: &str) -> CommandRun {
 }
 
 /// `/btw <question>` (`submitComposerInstruction("btw")`): a side question carries no attachments,
-/// grabbed elements or skill.
+/// grabbed elements, review comments or skill.
 fn ask_side_question(h: &mut dyn ComposerHost, question: &str, tx: &mut Tx) {
     if question.is_empty() {
         h.toast("Add a question after /btw, then send.", None);
         return;
     }
     if has_attachments_or_skill(h) {
-        h.toast("Remove attachments, browser elements, and the selected skill before asking a side question.", None);
+        h.toast(
+            "Remove attachments, review comments, browser elements, and the selected skill before asking a side question.",
+            None,
+        );
         return;
     }
     clear_command(h);

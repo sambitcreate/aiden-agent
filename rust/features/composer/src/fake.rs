@@ -688,12 +688,7 @@ impl ComposerHost for FakeComposerHost {
         if !paused && !self.snap.is_generating && !self.snap.queued.is_empty() {
             let next = self.snap.queued.remove(0);
             self.sent.push((
-                SubmittedDraft {
-                    text: next.text,
-                    attachments: next.attachments,
-                    skill: None,
-                    grabbed_elements: Vec::new(),
-                },
+                SubmittedDraft { attachments: next.attachments, ..SubmittedDraft::text_only(next.text) },
                 SendMode::Send,
             ));
         }
@@ -726,12 +721,7 @@ impl ComposerHost for FakeComposerHost {
         if let Some(pos) = self.snap.queued.iter().position(|m| m.id == id) {
             let item = self.snap.queued.remove(pos);
             self.sent.push((
-                SubmittedDraft {
-                    text: item.text,
-                    attachments: item.attachments,
-                    skill: None,
-                    grabbed_elements: Vec::new(),
-                },
+                SubmittedDraft { attachments: item.attachments, ..SubmittedDraft::text_only(item.text) },
                 SendMode::Steer,
             ));
         }

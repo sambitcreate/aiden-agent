@@ -85,6 +85,7 @@ pub fn step_history_up(h: &mut dyn ComposerHost, tx: &mut Tx) -> bool {
         if !state.edit.text.trim().is_empty()
             || !state.attachments.is_empty()
             || !state.grabbed_elements.is_empty()
+            || !state.chips.is_empty()
             || !state.mentions.is_empty()
             || state.skill_selection.selected.is_some()
             || super::shell::has_active_design_comments(h)

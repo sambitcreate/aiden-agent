@@ -18,6 +18,8 @@ pub mod design;
 pub mod fake;
 pub mod format;
 pub mod grab;
+pub mod quotes;
+pub mod review_comments;
 mod state;
 mod views;
 pub mod workspace_menu;
@@ -59,6 +61,7 @@ pub use views::btw_card::{
     BtwCardStatus, BtwCardView, BtwLiveView, btw_card, btw_slash_blocked_reason, reduce_btw_view,
 };
 pub use views::callbacks::{open_picker, present_question, request_attach, submit};
+pub use views::chip_popover::{CHIP_POPOVER_CLOSE_DELAY_MS, CHIP_POPOVER_OPEN_DELAY_MS, ChipPopover};
 pub use views::commands::{has_attachments_or_skill, payload_after_command};
 pub use views::context_breakdown::{
     CONTEXT_TILE_COUNT, ContextBreakdownLayout, ContextBreakdownState, ContextSegment, ContextTile,
@@ -99,6 +102,8 @@ pub use views::question::{
     CUSTOM_INPUT_KEY, QUESTION_KEY, ask_user_question_composer, ask_user_question_composer_within, focus_answers,
     option_key,
 };
+pub use views::quote_chips::{QUOTE_CHIPS_KEY, quote_chip_key};
+pub use views::review_comment_chips::{REVIEW_COMMENT_CHIPS_KEY, review_comment_chip_key};
 pub use views::shell::slash_palette_view;
 pub use views::shell::{
     COMPOSER_INPUT_KEY, COMPOSER_KEY, DetachedSubmission, STAGED_TEXT_NOTICE, accept_attachments,
@@ -327,6 +332,26 @@ pub struct SubmittedDraft {
     /// Grabbed browser elements sent with this message (`options.grabbedElements`); their linked
     /// `grab-thumb_<id>` thumbnails travel in `attachments`.
     pub grabbed_elements: Vec<aiden_shared::browser_element_grab::GrabbedElementContextV1>,
+    /// The text without the review comments and quotes it carries: what goes back into the message
+    /// box when the message is not sent.
+    pub words: String,
+    /// The review comments and quotes written into [`Self::text`].
+    pub chips: aiden_composer_core::draft_store::DraftChips,
+}
+
+impl SubmittedDraft {
+    /// A message of nothing but text.
+    pub fn text_only(text: impl Into<String>) -> Self {
+        let text = text.into();
+        Self {
+            words: text.clone(),
+            text,
+            attachments: Vec::new(),
+            skill: None,
+            grabbed_elements: Vec::new(),
+            chips: aiden_composer_core::draft_store::DraftChips::default(),
+        }
+    }
 }
 
 /// The command a message was typed with. Only the composer reads commands: text that reaches a host

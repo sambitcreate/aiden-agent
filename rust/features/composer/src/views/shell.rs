@@ -2,13 +2,17 @@
 //! chips, the slash palette, status lines, the footer (attach, context meter, thinking and model
 //! slots, Send / Queue / Steer / Stop, D9) and the docked rows above it.
 
-use aiden_composer_core::draft_store::{DraftDelivery, merge_restored_guidance, merge_staged_composer_text};
+use aiden_composer_core::draft_store::{
+    DraftChips, DraftDelivery, guidance_without_quotes, merge_restored_guidance, merge_staged_composer_text,
+};
 use aiden_composer_core::mentions::message_with_mentions;
 use aiden_composer_core::placeholder::{PlaceholderInput, composer_placeholder};
 use aiden_composer_core::queue::{
     can_steer_queued_message, committed_run_input_notice, late_steer_queued_notice, steer_rejection_message,
 };
+use aiden_composer_core::review_comments::append_review_comments_to_prompt;
 use aiden_composer_core::submission::BusySendMode;
+use aiden_composer_core::text_quotes::format_text_quotes_for_prompt;
 use aiden_icons::lucide;
 use aiden_protocol::chat_message_contract::MAX_CHAT_MESSAGE_CONTENT_BYTES;
 use aiden_shared::text_match::{byte_range, title_ranges};
@@ -180,7 +184,11 @@ pub fn deliver_draft(h: &mut dyn ComposerHost, delivery: DraftDelivery) {
     close_history_for_external_update(h);
     let current = h.composer().edit.text.clone();
     let (text, notice) = match delivery {
-        DraftDelivery::Guidance(guidance) => (merge_restored_guidance(&current, &guidance), None),
+        DraftDelivery::Guidance(guidance) => {
+            let (words, chips) = guidance_without_quotes(&guidance);
+            h.composer_mut().chips.give_back(&chips);
+            (merge_restored_guidance(&current, &words), None)
+        }
         DraftDelivery::Staged { text, options } => (
             merge_staged_composer_text(&current, &text, options.once),
             match options.notice {
@@ -188,7 +196,8 @@ pub fn deliver_draft(h: &mut dyn ComposerHost, delivery: DraftDelivery) {
                 Some(notice) => notice,
             },
         ),
-        DraftDelivery::Restored { text, attachments, grabbed_elements } => {
+        DraftDelivery::Restored { text, attachments, grabbed_elements, chips } => {
+            h.composer_mut().chips.give_back(&chips);
             let _ = accept_attachments(h, &attachments, true);
             // `restoreUnsentMessage`: its grabbed elements come back as chips, merged with any
             // grabbed since (`mergeFailedSendGrabbedElements`).
@@ -333,6 +342,8 @@ pub struct DetachedSubmission {
     /// It ran as a command, so it was the person's own text.
     pub was_command: bool,
     pub current_text: String,
+    /// The review comments and quotes that went with it.
+    pub chips: DraftChips,
 }
 
 impl DetachedSubmission {
@@ -356,6 +367,7 @@ impl DetachedSubmission {
                 let restored = aiden_slash::core::failed_send_draft(&self.submitted_text, &self.current_text);
                 drafts.save_text(&self.chat_id, &restored, 0.0);
                 drafts.flush(&self.chat_id);
+                drafts.give_back_chips(&self.chat_id, &self.chips);
             }
         }
     }
@@ -378,6 +390,7 @@ pub fn detach_pending_send(h: &mut dyn ComposerHost) -> Option<DetachedSubmissio
             submitted_text: prepared.raw_text.clone(),
             was_command: prepared.command.is_some(),
             current_text: current_text.clone(),
+            chips: prepared.draft.chips.clone(),
         };
         state.detached_comment_saves.push_back(prepared);
         return Some(pending_send.map_or(detached, |pending| detached_from(pending, current_text)));
@@ -391,6 +404,7 @@ fn detached_from(pending: crate::state::PendingSend, current_text: String) -> De
         submitted_text: pending.raw_text,
         was_command: pending.was_command,
         current_text,
+        chips: pending.draft.chips,
     }
 }
 
@@ -466,6 +480,7 @@ pub fn settle_send(h: &mut dyn ComposerHost, result: Result<(), String>, tx: &mu
                     &pending.draft.grabbed_elements,
                     &state.grabbed_elements,
                 );
+                state.chips.give_back(&pending.draft.chips);
                 state.skill_selection = selected_skill_composer_reducer(
                     &state.skill_selection,
                     SelectedSkillComposerAction::SendFailed {
@@ -678,6 +693,8 @@ fn finish_prepared_send(
         state.grabbed_elements.clear();
         state.grabbed_chip_open = None;
         state.grabbed_chip_pinned = false;
+        state.chips.remove_sent(&submitted.chips);
+        state.chip_popover.close();
         state.history_palette_suppress = None;
         state.client_send_blocked_reason = None;
         state.send_error = None;
@@ -720,6 +737,9 @@ pub fn settle_steer_outcome<H: ComposerHost, E: Into<String>>(
     }
 }
 
+/// `blockSend("Message text exceeds the 1 MB limit.")`.
+const TEXT_TOO_LONG: &str = "Message text exceeds the 1 MB limit.";
+
 /// Sends, queues or steers the draft (D9). Empty drafts, a stopping reply and a not-ready
 /// chat send nothing.
 pub fn submit(h: &mut dyn ComposerHost, tx: &mut Tx) {
@@ -750,6 +770,7 @@ pub(super) fn submit_with_alternate(
     let attachments = state.attachments.clone();
     let mentions = state.mentions.clone();
     let grabbed_elements = state.grabbed_elements.clone();
+    let chips = state.chips.clone();
     let selected_skill = state.skill_selection.selected.clone();
     let submitted_skill_revision = state.skill_selection.revision;
     let has_design_comments = has_active_design_comments(h);
@@ -760,6 +781,7 @@ pub(super) fn submit_with_alternate(
             && attachments.is_empty()
             && mentions.is_empty()
             && grabbed_elements.is_empty()
+            && chips.is_empty()
             && !has_design_comments
             && !has_design_chips)
     {
@@ -770,14 +792,25 @@ pub(super) fn submit_with_alternate(
         h.composer_mut().client_send_blocked_reason = Some(COMMAND_NEEDS_PERSON.to_owned());
         return;
     }
+    // A command reads what the person typed, never a quote. It sends no review comments or quotes, so
+    // they stay for the next message; Electron loses them.
+    let chips = if submitted.is_some() { DraftChips::default() } else { chips };
     let mut send_command = None;
-    let mut final_text = if mentions.is_empty() { text.clone() } else { message_with_mentions(text.trim(), &mentions) };
+    let mut words = if mentions.is_empty() && chips.is_empty() {
+        text.clone()
+    } else {
+        message_with_mentions(aiden_composer_core::text::trim(&text), &mentions)
+    };
+    if format_text_quotes_for_prompt(&chips.quotes, &words).len() > MAX_CHAT_MESSAGE_CONTENT_BYTES {
+        h.composer_mut().client_send_blocked_reason = Some(TEXT_TOO_LONG.to_owned());
+        return;
+    }
     if let Some((command, session)) = submitted {
         match run_command(h, &command, &session, tx) {
             CommandRun::Settled => return,
-            CommandRun::Send(sent_as, words) => {
+            CommandRun::Send(sent_as, argument) => {
                 send_command = Some(sent_as);
-                final_text = message_with_mentions(&words, &mentions);
+                words = message_with_mentions(&argument, &mentions);
             }
         }
     }
@@ -793,15 +826,15 @@ pub(super) fn submit_with_alternate(
         }
     }
     let snap = h.snapshot();
-    if final_text.len() > MAX_CHAT_MESSAGE_CONTENT_BYTES {
-        h.composer_mut().client_send_blocked_reason = Some("Message text exceeds the 1 MB limit.".to_owned());
-        return;
-    }
     let mode = if snap.is_generating {
         if snap.stopping {
             return;
         }
-        let text_only = attachments.is_empty() && grabbed_elements.is_empty() && selected_skill.is_none();
+        // The running reply takes quotes as text, but no review comments.
+        let text_only = attachments.is_empty()
+            && grabbed_elements.is_empty()
+            && chips.review_comments.is_empty()
+            && selected_skill.is_none();
         // `effectiveBusySendMode(busyChoice ?? busyDefault, steerEligible)`.
         let effective = if snap.busy_mode == BusySendMode::Steer && snap.steer_available && text_only {
             BusySendMode::Steer
@@ -816,7 +849,7 @@ pub(super) fn submit_with_alternate(
         };
         if mode == BusySendMode::Steer && !text_only {
             h.composer_mut().client_send_blocked_reason = Some(
-                "Steer accepts text only. Remove attachments, browser elements, and the selected skill first."
+                "Steer accepts text only. Remove attachments, review comments, browser elements, and the selected skill first."
                     .to_owned(),
             );
             return;
@@ -843,7 +876,7 @@ pub(super) fn submit_with_alternate(
     };
     let draft_attachments = attachments.clone();
     let mut send_attachments = attachments;
-    let mut send_text = final_text;
+    let mut send_text = format_text_quotes_for_prompt(&chips.quotes, &words);
     if let Some(tray) = &tray_comments {
         let seq = {
             let st = h.composer_mut();
@@ -884,6 +917,13 @@ pub(super) fn submit_with_alternate(
             send_text = empty_design_chips_sentence(&peeked.chips).to_owned();
         }
     }
+    if !chips.review_comments.is_empty() {
+        send_text = append_review_comments_to_prompt(&send_text, &chips.review_comments);
+        if send_text.len() > MAX_CHAT_MESSAGE_CONTENT_BYTES {
+            h.composer_mut().client_send_blocked_reason = Some(TEXT_TOO_LONG.to_owned());
+            return;
+        }
+    }
     if tray_comments.is_none()
         && peeked_chips.is_none()
         && send_text.trim().is_empty()
@@ -896,8 +936,14 @@ pub(super) fn submit_with_alternate(
         if mentions.is_empty() { text.clone() } else { message_with_mentions(text.trim(), &mentions) };
     let peeked_chip_ids: Vec<String> =
         peeked_chips.as_ref().map(|p| p.chips.iter().map(|c| c.id().to_owned()).collect()).unwrap_or_default();
-    let submitted =
-        SubmittedDraft { text: send_text, attachments: send_attachments, skill: selected_skill, grabbed_elements };
+    let submitted = SubmittedDraft {
+        text: send_text,
+        attachments: send_attachments,
+        skill: selected_skill,
+        grabbed_elements,
+        words,
+        chips,
+    };
     let save_id = {
         let state = h.composer_mut();
         state.design_comment_save_seq = state.design_comment_save_seq.wrapping_add(1).max(1);
@@ -1043,7 +1089,8 @@ fn shell_keys(h: &mut dyn ComposerHost, ev: &KeyEvent, tx: &mut Tx) -> bool {
 
     if ev.key == Key::Backspace && plain && !composing {
         let st = h.composer();
-        // Backspace at the very start takes the last chip, whole (mentions first, then grabbed elements).
+        // Backspace at the very start takes the last chip, whole (mentions first, then grabbed
+        // elements, review comments and quotes).
         if st.edit.focus == 0 && st.edit.anchor == 0 && !st.mentions.is_empty() {
             if let Some(removed) = h.composer_mut().mentions.pop() {
                 announce_mention(h, format!("Removed {}.", removed.path));
@@ -1053,6 +1100,17 @@ fn shell_keys(h: &mut dyn ComposerHost, ev: &KeyEvent, tx: &mut Tx) -> bool {
         if st.edit.focus == 0 && st.edit.anchor == 0 && !st.grabbed_elements.is_empty() && !st.sending {
             if let Some(last) = st.grabbed_elements.last().map(|e| e.id.clone()) {
                 crate::grab::remove_grabbed_element(h.composer_mut(), &last);
+            }
+            return true;
+        }
+        if st.edit.focus == 0 && st.edit.anchor == 0 && !st.chips.is_empty() && !st.sending {
+            let comment = st.chips.review_comments.last().map(|comment| comment.id.clone());
+            let quote = st.chips.quotes.last().map(|quote| quote.id.clone());
+            let state = h.composer_mut();
+            if let Some(id) = comment {
+                crate::review_comments::remove_review_comment(state, &id);
+            } else if let Some(id) = quote {
+                crate::quotes::remove_quote(state, &id);
             }
             return true;
         }
@@ -1081,6 +1139,7 @@ fn shell_keys(h: &mut dyn ComposerHost, ev: &KeyEvent, tx: &mut Tx) -> bool {
             && st.attachments.is_empty()
             && st.mentions.is_empty()
             && st.grabbed_elements.is_empty()
+            && st.chips.is_empty()
             && !has_active_design_comments(h)
             && !has_active_design_element_chips(h);
         if snap.is_generating && !snap.stopping && draft_empty {
@@ -1939,7 +1998,11 @@ fn busy_menu_row_key(mode: BusySendMode) -> String {
 
 /// Whether Steer can be chosen (`steerEligible`: the host steers and nothing is attached).
 fn steer_eligible(h: &dyn ComposerHost) -> bool {
-    h.snapshot().steer_available && h.composer().attachments.is_empty() && h.composer().grabbed_elements.is_empty()
+    let state = h.composer();
+    h.snapshot().steer_available
+        && state.attachments.is_empty()
+        && state.grabbed_elements.is_empty()
+        && state.chips.review_comments.is_empty()
 }
 
 /// Whether the label sends (`canSend` and not settling a Stop).
@@ -1950,6 +2013,7 @@ fn busy_can_submit(h: &dyn ComposerHost) -> bool {
         || !state.attachments.is_empty()
         || !state.mentions.is_empty()
         || !state.grabbed_elements.is_empty()
+        || !state.chips.is_empty()
         || has_active_design_comments(h)
         || has_active_design_element_chips(h);
     has_draft && !snap.stopping && !state.sending && !comment_send_pending_for_open_chat(h)
@@ -2251,6 +2315,7 @@ fn send_controls<H: ComposerHost + 'static>(host: &H, m: &Motion, p: &Pal, t: &T
         || !state.attachments.is_empty()
         || !state.mentions.is_empty()
         || !state.grabbed_elements.is_empty()
+        || !state.chips.is_empty()
         || has_active_design_comments(host)
         || has_active_design_element_chips(host);
     let mut out = row().items_center().gap(6.0);
@@ -2521,7 +2586,7 @@ pub fn composer<H: ComposerHost + 'static>(host: &H, m: &Motion, p: &Pal, t: &Ty
                 .build(p, t),
         );
         // `<span className="sr-only" role="status" aria-live="polite">{attachmentStatus}</span>`:
-        // what a browser element grab added, updated or removed.
+        // what a browser element grab, a review comment or a quote changed in the message.
         leading = leading.child(sr_only(
             text(state.grabbed_status.clone().unwrap_or_default())
                 .key("composer-attachment-status")
@@ -2616,7 +2681,13 @@ pub fn composer<H: ComposerHost + 'static>(host: &H, m: &Motion, p: &Pal, t: &Ty
         let said = text(state.mention_announcement.clone()).role("status").live_region(rune::LiveRegion::Polite);
         shell = shell.child(super::sr_only(said).key("composer-mention-announcement"));
     }
+    if let Some(chips) = super::quote_chips::quote_chips(host, m, p, t) {
+        shell = shell.child(chips);
+    }
     if let Some(chips) = super::grabbed_chips::grabbed_chips(host, p, t) {
+        shell = shell.child(chips);
+    }
+    if let Some(chips) = super::review_comment_chips::review_comment_chips(host, m, p, t) {
         shell = shell.child(chips);
     }
     if let Some(chips) = super::design::design_element_chips(host, p, t) {

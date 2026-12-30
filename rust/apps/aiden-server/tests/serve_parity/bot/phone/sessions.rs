@@ -402,6 +402,40 @@ async fn a_watching_phone_sees_each_turn_begin_be_written_and_end() {
     host.close().await;
 }
 
+/// v0.75.0 (#1198): a fast model writes a word every few milliseconds. The phone gets the text in steps of
+/// 40 ms, every step the whole text so far, no number left out, and the answer behind its last words.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_fast_reply_reaches_a_phone_in_steps_without_a_gap() {
+    let tmp = temp_dir();
+    let host = Host::open(tmp.path()).await;
+    let phone = Phone::pair(&host).await;
+    let mut events = phone.events(&host.path("session/events"), None).await;
+    let first = next(&mut events).await;
+
+    let words: Vec<String> = (0..200).map(|index| format!("w{index} ")).collect();
+    let whole = words.concat();
+    host.script([Reply::Words(words)]);
+    let began = std::time::Instant::now();
+    let sent = host.say("Tell me a lot.");
+    let ended = |event: &Event| event.kind() == "state" && event.body["payload"]["state"] == "idle";
+    let seen = read_until(&mut events, ended).await;
+    let took = began.elapsed().as_millis();
+    assert_eq!(sent.await.unwrap().unwrap()["reply"], whole);
+
+    let seqs: Vec<u64> = [&first].into_iter().chain(&seen).map(|event| event.body["seq"].as_u64().unwrap()).collect();
+    assert_eq!(seqs, (seqs[0]..=seqs[0] + seen.len() as u64).collect::<Vec<_>>());
+    // The finished answer takes the text's place, and then the text is cleared.
+    let written = |event: &Event| event.body["payload"]["text"].as_str().filter(|text| !text.is_empty()).map(str::len);
+    let steps: Vec<usize> = seen.iter().filter_map(written).collect();
+    assert!(steps.len() > 2, "the text is seen while it is written: {steps:?}");
+    assert!((steps.len() as u128) <= took / 40 + 2, "{} steps in {took} ms", steps.len());
+    assert!(steps.is_sorted() && steps.iter().all(|step| *step <= whole.len()), "{steps:?}");
+    let last_step = seen.iter().rposition(|event| written(event).is_some());
+    assert!(last_step < seen.iter().position(|event| event.answer() == Some(&whole)), "nothing after the answer");
+    phone.remote.stop().await;
+    host.close().await;
+}
+
 /// The Bots in the sidebar of a paired computer: their last reply, Needs you, a failed turn and a pause
 /// (`listBots` and `botSignals`, packages/cli/src/remote.ts:535-541, and parity.test.mjs:7976-8110).
 /// Before, the feed named no Bot

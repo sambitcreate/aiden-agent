@@ -344,6 +344,16 @@ fn edit_in_fork_seeds_and_cancelled_worktree_restore_repopulate_grabbed_chips_an
     app.click_button("New chat in Aiden E2E workspace");
     app.pump();
     deliver_grab(&mut app, capture("el-worktree", "<Footer />", "footer", "Footer"));
+    app.h.update(|s, tx| {
+        use aiden_composer_core::{review_comments::ReviewComment, text_quotes};
+        use aiden_desktop::composer::chips::{Recipient, add_quote, add_review_comment};
+        let draft = s.composer_chat_id();
+        let comment = ReviewComment::on_file("rc", "footer.css", "footer {}", 1, 1, "Make it stick");
+        assert!(add_review_comment(s, Recipient::Chat(&draft), comment, tx));
+        let source = text_quotes::QuoteSource::File { path: "docs/footer.md".to_owned() };
+        let quote = text_quotes::TextQuoteInput { source, text: "The footer stays in view.".to_owned() };
+        assert!(add_quote(s, Recipient::Chat(&draft), quote, tx));
+    });
     click_node(&mut app, "the main branch button", |a| bar_button(a, "main"));
     click_node(&mut app, "the New worktree radio", |a| radio_in(a, "Work in", "New worktree"));
     {
@@ -360,8 +370,11 @@ fn edit_in_fork_seeds_and_cancelled_worktree_restore_repopulate_grabbed_chips_an
     app.send("Keep footer sticky");
     app.wait_until("the failure card", |a| a.h.by_key(aiden_desktop::worktree_send::SEND_FAILURE_KEY).is_some());
     assert!(chip_ids(&app).is_empty(), "the chip went with the send");
+    assert!(app.state().composer.chips.is_empty(), "the comment and the quote went with it");
     app.click_button("Cancel");
     assert_eq!(app.state().composer.edit.text, "Keep footer sticky");
     assert!(chip_ids(&app).contains(&"el-worktree".to_owned()));
+    let chips = &app.state().composer.chips;
+    assert_eq!((chips.review_comments.len(), chips.quotes.len()), (1, 1));
     assert!(app.state().composer.attachments.iter().any(|a| a.id == thumb_id("el-worktree")));
 }

@@ -795,8 +795,7 @@ fn run(app: &mut App, command: ChatCommand) -> Option<Box<dyn FnOnce()>> {
 /// The composer's own Send or Queue. What the person had typed stays in the message box.
 fn send(app: &mut App, chat_id: &str, text: &str, mode: SendMode) -> Result<(), String> {
     let typed = app.composer.edit.clone();
-    let draft =
-        SubmittedDraft { text: text.to_owned(), attachments: Vec::new(), skill: None, grabbed_elements: Vec::new() };
+    let draft = SubmittedDraft::text_only(text);
     app.turns.next_input_source = Some("voice".to_owned());
     let res = ComposerHost::send(app, draft, mode);
     app.turns.next_input_source = None;
