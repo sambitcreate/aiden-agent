@@ -307,7 +307,10 @@ export function createBotToolSources(deps: BotToolSourceDeps): BotToolSourcesMai
    * the Bot is deleted, or the app quits.
    */
   async function computerUseGranted(botId: string): Promise<boolean> {
-    const chat = await chatStore.get(await deps.canonicalChatId(botId));
+    const computerUseAllowed = await chatStore.readWithImageReferencesReadOnly(
+      await deps.canonicalChatId(botId),
+      (chat) => chat?.computerUseAllowed === true,
+    );
     const settings = await configStore.getSettings();
     if (!computerUseSupported() || settings.computerUseEnabled !== true) return false;
     // The person's Mac: a grant covers it, or the mode does (Never ask).
@@ -319,7 +322,7 @@ export function createBotToolSources(deps: BotToolSourceDeps): BotToolSourcesMai
           mac: true,
           macClass: "computer-use",
           consequential: true,
-          granted: settings.computerUseAlwaysAllow === true || chat?.computerUseAllowed === true,
+          granted: settings.computerUseAlwaysAllow === true || computerUseAllowed,
         },
       ).outcome === "allow"
     );

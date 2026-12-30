@@ -51,8 +51,11 @@ import type {
 } from "./bot-lifecycle-journal-core.js";
 import { BotMutationGate } from "./bot-mutation-gate.js";
 import { BotRuntimeInventoryLeaseInvalidError } from "./bot-runtime-inventory-lease.js";
+import { createChatImageStore } from "./chat-image-store.js";
+import { createChatStore } from "./chat-store-core.js";
 import type { Chat } from "./types.js";
 import {
+  BotPersistentChatDeletionError,
   createBotApplicationService,
   type BotApplicationDependencies,
 } from "./bot-application-service.js";
@@ -4040,5 +4043,105 @@ test("sealed initialize skips catalog snapshotForRuntime unless custom canonical
     snapshotCalls,
     1,
     "sealed initialize lazily snapshots runtime catalog when repairing drifted custom chat policy",
+  );
+});
+
+test("Bot application service metadata and canonical-chat operations do not hydrate stored images from disk", async (t) => {
+  const chatsDir = await fs.mkdtemp(path.join(os.tmpdir(), "aiden-bot-app-img-"));
+  t.after(() => fs.rm(chatsDir, { recursive: true, force: true }));
+
+  const baseImages = createChatImageStore(async () => chatsDir);
+  let imageReads = 0;
+  const countingImages: typeof baseImages = {
+    ...baseImages,
+    async read(sha256, size) {
+      imageReads += 1;
+      return baseImages.read(sha256, size);
+    },
+  };
+  const realChatStore = createChatStore(async () => chatsDir, undefined, {
+    images: countingImages,
+  });
+
+  const app = fixture();
+  const service = createBotApplicationService({
+    ...app.deps,
+    chatStore: realChatStore,
+  });
+  await service.initialize();
+
+  const created = await service.createBot({
+    audienceId: "device:a",
+    bot: {
+      name: "Image Heavy Bot",
+      instructions: "Help.",
+      avatar: { version: 1, shape: "wisp", color: "lilac" },
+    },
+  });
+  const chat = await service.createChat({ audienceId: "device:a", botId: created.id });
+  for (let i = 0; i < 4; i += 1) {
+    const raw = Buffer.alloc(1024, i + 20);
+    raw.set([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a], 0);
+    await realChatStore.appendMessage(chat.id, {
+      role: "user",
+      content: `Screenshot ${i}`,
+      attachments: [
+        {
+          id: `app-img-${i}`,
+          name: `app-${i}.png`,
+          kind: "image",
+          mimeType: "image/png",
+          size: raw.byteLength,
+          data: raw.toString("base64"),
+        },
+      ],
+    });
+  }
+
+  // Control: chatStore.get() hydrates every stored image from disk.
+  imageReads = 0;
+  assert.ok(await realChatStore.get(chat.id));
+  assert.equal(imageReads, 4);
+
+  // Hot-path BotApplicationService operations must avoid reading stored image files.
+  imageReads = 0;
+  const canonical = await service.getCanonicalChat(created.id);
+  assert.equal(canonical?.id, chat.id);
+  assert.equal(canonical?.messages.length, 4);
+  assert.equal(canonical?.messages[0]?.attachments?.[0]?.data, undefined);
+  assert.ok(canonical?.messages[0]?.attachments?.[0]?.sha256);
+
+  const catalog = await service.capabilityCatalog("device:a", created.id);
+  assert.ok(catalog.providers.length > 0);
+  const selected = await service.modelSelection("device:a", created.id);
+  assert.ok(selected);
+  assert.equal(
+    await service.authorizeRetainedChat({
+      audienceId: "device:a",
+      botId: created.id,
+      chatId: chat.id,
+      access: "read",
+    }),
+    true,
+  );
+  assert.equal(
+    await service.authorizeRetainedChat({
+      audienceId: "device:a",
+      botId: created.id,
+      chatId: chat.id,
+      access: "write",
+    }),
+    true,
+  );
+  const copied = await service.copyChat({ botId: created.id, sourceChatId: chat.id });
+  assert.equal(copied.id, chat.id);
+  await assert.rejects(
+    service.deleteChat({ botId: created.id, chatId: chat.id }),
+    BotPersistentChatDeletionError,
+  );
+  assert.equal(
+    imageReads,
+    0,
+    "BotApplicationService operations must not hydrate stored images from disk",
   );
 });

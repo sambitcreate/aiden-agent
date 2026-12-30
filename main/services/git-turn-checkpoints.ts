@@ -30,11 +30,39 @@ import type { Chat } from "./types.js";
 
 export interface TurnCheckpointChatStore {
   get(chatId: string): Promise<Chat | null>;
+  getWithImageReferences?(chatId: string): Promise<Chat | null>;
+  readWithImageReferencesReadOnly?<T>(
+    chatId: string,
+    project: (chat: Chat | null) => T,
+  ): Promise<T>;
   markTurnCheckpointRolledBack(
     chatId: string,
     turnId: string,
     rolledBackAt: number,
   ): Promise<Chat | null>;
+}
+
+type TurnCheckpointReadStore = Pick<TurnCheckpointChatStore, "get"> &
+  Partial<
+    Pick<TurnCheckpointChatStore, "getWithImageReferences" | "readWithImageReferencesReadOnly">
+  >;
+
+/**
+ * Project checkpoint metadata from a chat without hydrating stored images from
+ * disk or cloning cached chats. Falls back cleanly for minimal test doubles.
+ */
+async function projectTurnCheckpointChat<T>(
+  chatStore: TurnCheckpointReadStore,
+  chatId: string,
+  project: (chat: Chat | null) => T,
+): Promise<T> {
+  if (chatStore.readWithImageReferencesReadOnly) {
+    return chatStore.readWithImageReferencesReadOnly(chatId, project);
+  }
+  const chat = chatStore.getWithImageReferences
+    ? await chatStore.getWithImageReferences(chatId)
+    : await chatStore.get(chatId);
+  return project(chat);
 }
 
 /**
@@ -143,33 +171,36 @@ export async function capturePostTurnCheckpointAndPrune(
 export async function listChatTurnCheckpoints(
   folderPath: string,
   chatId: string,
-  chatStore: Pick<TurnCheckpointChatStore, "get">,
+  chatStore: TurnCheckpointReadStore,
   workspaceId?: string,
 ): Promise<GitTurnCheckpointsResult> {
   const info = await gitInfo(folderPath);
   if (!info.isRepo) {
     return { isRepo: false, chatId, checkpoints: [] };
   }
-  const chat = await chatStore.get(chatId);
-  if (!chat || (workspaceId && chat.workspaceId !== workspaceId)) {
+  const persisted = await projectTurnCheckpointChat(chatStore, chatId, (chat) => {
+    if (!chat || (workspaceId && chat.workspaceId !== workspaceId)) {
+      return null;
+    }
+    const entries: GitTurnCheckpointListItem[] = [];
+    for (const message of chat.messages) {
+      if (message.role === "assistant" && message.turnCheckpoint) {
+        entries.push({
+          messageId: message.id,
+          createdAt: message.createdAt,
+          checkpoint: { ...message.turnCheckpoint },
+        });
+      }
+    }
+    return entries;
+  });
+  if (!persisted) {
     return { isRepo: true, chatId, checkpoints: [] };
   }
   const existingRefs = await gitListTurnCheckpointRefs(folderPath, chatId);
-  const checkpoints: GitTurnCheckpointListItem[] = [];
-  for (const message of chat.messages) {
-    if (
-      message.role === "assistant" &&
-      message.turnCheckpoint &&
-      existingRefs.has(message.turnCheckpoint.preRef) &&
-      existingRefs.has(message.turnCheckpoint.postRef)
-    ) {
-      checkpoints.push({
-        messageId: message.id,
-        createdAt: message.createdAt,
-        checkpoint: message.turnCheckpoint,
-      });
-    }
-  }
+  const checkpoints = persisted.filter(
+    ({ checkpoint }) => existingRefs.has(checkpoint.preRef) && existingRefs.has(checkpoint.postRef),
+  );
   return { isRepo: true, chatId, checkpoints };
 }
 
@@ -177,17 +208,24 @@ export async function listChatTurnCheckpoints(
 export async function queryTurnCheckpointDiff(
   folderPath: string,
   input: GitTurnDiffInput,
-  chatStore: Pick<TurnCheckpointChatStore, "get">,
+  chatStore: TurnCheckpointReadStore,
   signal?: AbortSignal,
   workspaceId?: string,
 ): Promise<GitTurnDiffResult> {
-  const chat = await chatStore.get(input.chatId);
-  if (workspaceId && chat && chat.workspaceId !== workspaceId) {
+  const found = await projectTurnCheckpointChat(chatStore, input.chatId, (chat) => {
+    if (!chat) return null;
+    const match = chat.messages.find(
+      (message) => message.role === "assistant" && message.turnCheckpoint?.turnId === input.turnId,
+    )?.turnCheckpoint;
+    return {
+      workspaceId: chat.workspaceId,
+      checkpoint: match ? { ...match } : undefined,
+    };
+  });
+  if (workspaceId && found && found.workspaceId !== workspaceId) {
     throw new Error("This chat does not belong to the selected workspace.");
   }
-  const checkpoint = chat?.messages.find(
-    (message) => message.role === "assistant" && message.turnCheckpoint?.turnId === input.turnId,
-  )?.turnCheckpoint;
+  const checkpoint = found?.checkpoint;
   if (!checkpoint) {
     throw new Error("No Git checkpoint was recorded for this turn.");
   }
@@ -239,8 +277,17 @@ export async function rollbackChatTurnCheckpoint(
     };
   }
 
-  const chat = await deps.chatStore.get(input.chatId);
-  if (chat && chat.workspaceId !== targetWorkspace.id) {
+  const found = await projectTurnCheckpointChat(deps.chatStore, input.chatId, (chat) => {
+    if (!chat) return null;
+    const match = chat.messages.find(
+      (message) => message.role === "assistant" && message.turnCheckpoint?.turnId === input.turnId,
+    )?.turnCheckpoint;
+    return {
+      workspaceId: chat.workspaceId,
+      checkpoint: match ? { ...match } : undefined,
+    };
+  });
+  if (found && found.workspaceId !== targetWorkspace.id) {
     const blocked = {
       allowed: false,
       reason: "unverifiable_isolation" as const,
@@ -257,9 +304,7 @@ export async function rollbackChatTurnCheckpoint(
     };
   }
 
-  const checkpoint = chat?.messages.find(
-    (message) => message.role === "assistant" && message.turnCheckpoint?.turnId === input.turnId,
-  )?.turnCheckpoint;
+  const checkpoint = found?.checkpoint;
   if (!checkpoint) {
     return {
       ok: false,
