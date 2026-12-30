@@ -440,8 +440,8 @@ fn footer_controls_share_one_row_and_collapse_instead_of_wrapping() {
 
 /// 5j: `composer selector menus use opaque theme surfaces on hover and keyboard focus`
 /// (chat-shell-interactions.spec.ts): the approvals radiogroup opened by hover and by keyboard
-/// focus draws the opaque popover surface, as does the busy mode menu. The slash palette, `@`
-/// picker and history tray stay `bg-popover/98` with a backdrop blur, as in React.
+/// focus draws the opaque popover surface, as do the busy mode menu, the slash palette, the `@`
+/// picker and the history tray (`bg-popover`, composer-slash-palette.tsx:210).
 #[test]
 fn selector_menus_use_opaque_theme_surfaces() {
     let mut host = FakeComposerHost::new().with_workspaces(vec![WorkspaceEntry::new("ws", "Repo", 1_000)], Some("ws"));
@@ -468,10 +468,6 @@ fn selector_menus_use_opaque_theme_surfaces() {
         let fill = h.by_key(key).unwrap_or_else(|| panic!("{key} is open")).info.fill;
         assert!(fill.a >= 0.999, "{key} must be opaque, got {fill:?}");
     };
-    let translucent = |h: &aiden_rune_test::Harness<FakeComposerHost>, key: &str| {
-        let fill = h.by_key(key).unwrap_or_else(|| panic!("{key} is open")).info.fill;
-        assert!((fill.a - 0.98).abs() < 0.005, "{key} is bg-popover/98, got {fill:?}");
-    };
 
     // Approvals, opened by click.
     assert!(h.click(APPROVALS_TRIGGER_KEY));
@@ -496,20 +492,20 @@ fn selector_menus_use_opaque_theme_surfaces() {
     h.press("Escape");
     h.settle();
 
-    // History tray, slash palette and `@` picker: `bg-popover/98 backdrop-blur-xl`.
+    // History tray, slash palette and `@` picker.
     h.focus(COMPOSER_INPUT_KEY);
     h.press("ArrowUp");
     h.settle();
-    translucent(&h, HISTORY_KEY);
+    opaque(&h, HISTORY_KEY);
     h.press("Escape");
     h.type_text("/co");
     h.settle();
-    translucent(&h, "slash-palette-overlay");
+    opaque(&h, "slash-palette-overlay");
     h.update(|s, _| s.state.edit = rune::TextEdit::new(""));
     h.focus(COMPOSER_INPUT_KEY);
     h.type_text("@ma");
     h.settle();
-    translucent(&h, MENTION_PICKER_KEY);
+    opaque(&h, MENTION_PICKER_KEY);
 }
 
 /// 5k: `@` in a workspace picks a file into one chip that Backspace removes whole.

@@ -598,8 +598,10 @@ fn composer_footer_controls_share_one_row_and_collapse_instead_of_wrapping() {
     let ws = active_workspace_id(&app);
     set_workspace_permission(&mut app, &ws, "full");
 
+    // The widths are the composer's own (chat-shell-interactions.spec.ts:738); a narrow window adds
+    // the column's 16 px on each side and the scrollbar's gutter.
     for width in [900.0, 600.0, 520.0, 420.0] {
-        app.resize((width, 800.0));
+        app.resize((width + 32.0 + aiden_ui::components::shell::SCROLLBAR_GUTTER, 800.0));
         app.h.settle();
         app.pump();
         let attach = app.button("Attach files or images").unwrap();
@@ -620,6 +622,8 @@ fn composer_footer_controls_share_one_row_and_collapse_instead_of_wrapping() {
                 app.state().composer.shell_width,
                 perm.info.rect
             );
+            let shell_width = app.state().composer.shell_width;
+            assert!((shell_width - width).abs() <= 1.0, "the composer is {shell_width}px, not {width}px");
         } else {
             assert!(perm.info.rect[2] > 60.0, "approvals chip keeps label at {width}px");
         }

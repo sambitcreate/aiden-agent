@@ -630,6 +630,8 @@ pub(crate) fn step_heading(step: Step, title: &str, body: Option<&str>, look: &L
             .focusable(true)
             .tab_index(-1)
             .no_focus_ring()
+            // Every step opens on its title (onboarding-flow.tsx:1163), the first one too.
+            .autofocus()
             .font(t.heading2)
             .color(p.text),
     );

@@ -48,8 +48,8 @@ struct TreeDifference {
     /// `[role, name]` of each extra row.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     rust_only: Vec<(String, String)>,
-    /// `[role, name, count]`: how many rows like one that both apps show only React's page holds,
-    /// such as those of messages scrolled out of the window, which the Rust list does not build.
+    /// `[role, name, count]`: how many rows of that name only React's page holds, such as those of
+    /// messages scrolled out of the window, which the Rust list does not build.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     react_only: Vec<(String, String, usize)>,
     reason: String,
@@ -97,8 +97,8 @@ impl Accepted {
     }
 
     /// `tree` without the rows React does not have (each must be there once, and not in React's),
-    /// and with the rows only React's page holds (exactly as many as written, next to one that
-    /// both have).
+    /// and with the rows only React's page holds (exactly as many as written, where
+    /// React has the first).
     pub(super) fn tree(&self, tree: serde_json::Value, react: &[TreeNode]) -> Result<serde_json::Value, String> {
         let Some(difference) = &self.record.tree else { return Ok(tree) };
         if difference.reason.trim().is_empty() {
@@ -119,14 +119,24 @@ impl Accepted {
             let is = |row: &serde_json::Value| row["role"] == **role && row["name"] == **name;
             let ours = rows.iter().filter(|row| is(row)).count();
             let theirs = react.iter().filter(|node| node.role == *role && node.name == *name).count();
-            let Some(first) = rows.iter().position(is).filter(|_| *count > 0 && theirs == ours + count) else {
+            if *count == 0 || theirs != ours + count {
                 return Err(format!(
                     "{role} {name:?} is {theirs} times in React's tree and {ours} times in the Rust tree, \
                      not {count} apart"
                 ));
-            };
+            }
+            // Where React has the first of them: behind the rows that come before it there.
+            let named = react.iter().filter(|node| !node.name.is_empty());
+            let mut before = named.take_while(|node| !(node.role == *role && node.name == *name)).peekable();
+            let mut at = 0;
+            while let (Some(next), Some(row)) = (before.peek(), rows.get(at)) {
+                if row["role"] == *next.role && row["name"] == *next.name {
+                    before.next();
+                }
+                at += 1;
+            }
             let row = serde_json::json!({ "role": role, "name": name });
-            rows.splice(first..first, std::iter::repeat_n(row, *count));
+            rows.splice(at..at, std::iter::repeat_n(row, *count));
         }
         Ok(serde_json::Value::Array(rows))
     }
@@ -325,16 +335,28 @@ mod tests {
     }
 
     #[test]
-    fn only_the_written_number_of_unbuilt_rows_joins_the_tree() {
-        let close = serde_json::json!({"role": "button", "name": "Close"});
-        let tree = serde_json::json!([close]);
-        let react = vec![TreeNode { role: "button".into(), name: "Close".into(), states: vec![] }; 3];
-        let accept = |name: &str, count: usize| {
-            with(serde_json::json!({"tree": {"react_only": [["button", name, count]], "reason": "scrolled out"}}))
-        };
-        assert_eq!(accept("Close", 2).tree(tree.clone(), &react).unwrap(), serde_json::json!([close, close, close]));
-        for (name, count) in [("Close", 1), ("Close", 3), ("Close", 0), ("Open", 1)] {
-            assert!(accept(name, count).tree(tree.clone(), &react).unwrap_err().contains("apart"), "{name} {count}");
+    fn only_the_written_number_of_react_rows_joins_the_tree_in_reacts_order() {
+        let row = |role: &str, name: &str| serde_json::json!({"role": role, "name": name});
+        let node = |role: &str, name: &str| TreeNode { role: role.into(), name: name.into(), states: vec![] };
+        let (close, title) = (row("button", "Close"), row("heading", "Chat"));
+        let tree = serde_json::json!([title, row("generic", ""), close]);
+        let react = [
+            node("heading", "Chat"),
+            node("generic", ""),
+            node("button", "Close"),
+            node("button", "Close"),
+            node("button", "2 percent"),
+        ];
+        let accept =
+            |rows: serde_json::Value| with(serde_json::json!({"tree": {"react_only": rows, "reason": "named"}}));
+        let joined = accept(serde_json::json!([["button", "Close", 1], ["button", "2 percent", 1]]));
+        assert_eq!(
+            joined.tree(tree.clone(), &react).unwrap(),
+            serde_json::json!([title, close, row("generic", ""), close, row("button", "2 percent")])
+        );
+        for (name, count) in [("Close", 0), ("Close", 2), ("2 percent", 2), ("Open", 1)] {
+            let accepted = accept(serde_json::json!([["button", name, count]]));
+            assert!(accepted.tree(tree.clone(), &react).unwrap_err().contains("apart"), "{name} {count}");
         }
     }
 

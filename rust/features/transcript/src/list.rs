@@ -1269,8 +1269,9 @@ pub fn view_with_chrome<H: TranscriptHost + 'static>(host: &H, cx: &Cx<H>, chrom
     }
     let empty_state = if plan.rows.is_empty() { host.empty_state_slot() } else { None };
     if let Some(empty) = empty_state {
-        // `flex min-h-full items-center justify-center` inside `[data-scroll-content]`: the
-        // stack fills the scrollport so the empty state centres between the toolbar and footer.
+        // The stack fills the scrollport. `flex min-h-full items-center justify-center` inside
+        // `[data-scroll-content]` centres sideways only: that parent has just a minimum height,
+        // of which CSS takes no percentage, so the empty state starts at the top.
         if let Some([_, h]) = size {
             stack = stack.min_h(h);
         }
@@ -1280,8 +1281,8 @@ pub fn view_with_chrome<H: TranscriptHost + 'static>(host: &H, cx: &Cx<H>, chrom
                 .key(EMPTY_STATE_SLOT_KEY)
                 .w_full()
                 .grow(1.0)
+                .mt(-STACK_PADDING_Y)
                 .items_center()
-                .justify_center()
                 .child(crate::chat_find_bar::painted(find.as_ref(), empty)),
         );
     } else {

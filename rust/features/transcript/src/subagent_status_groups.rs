@@ -7,7 +7,6 @@ use std::collections::{BTreeMap, BTreeSet};
 use aiden_composer_core::context_pressure::format_context_token_count;
 use aiden_markdown::MarkdownTheme;
 use aiden_subagents::wire::SubagentRunSnapshot;
-use aiden_theme::generated::RADII;
 use aiden_transcript_core::subagent_view::{
     SubagentRunStatusGroupId, SubagentRunView, SubagentViewState, group_subagent_runs_by_status, snapshot_fields,
     subagent_role_label, subagent_stoppable_snapshot,

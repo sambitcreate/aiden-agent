@@ -33,7 +33,7 @@ use aiden_shell_core::drafts::git_memory::{
 use aiden_theme::generated::RADII;
 use aiden_ui::components::button::{Button, Size, Variant};
 use aiden_ui::pal::Tone;
-use aiden_ui::{Pal, Type};
+use aiden_ui::{Pal, ShapeExt as _, Type};
 use aiden_worktrees::{
     CreateFromBaseRequest, FileFirstMessageWorktreeLedger, FirstMessageWorktreeBaseSource,
     FirstMessageWorktreeDependencies, FirstMessageWorktreeInfo, FirstMessageWorktreeRecord,
@@ -1667,18 +1667,13 @@ pub fn composer_branch_control(s: &App, branch: &str, managed_worktree: bool, p:
         trigger = trigger.aria_label(label.clone());
     }
     trigger = trigger.tint(ink);
-    let mut built = trigger.build(p, t).max_w(CHIP_MAX_W).min_w(0.0).shrink();
+    // `flex-1` up to the cap, the label in the middle of that room (git-branch-picker.tsx:334).
+    let mut built = trigger.build(p, t).max_w(CHIP_MAX_W).min_w(0.0).grow(1.0).shrink();
     if new_worktree {
         // `bg-accent-surface` on the New worktree chip.
-        built = el()
-            .radius(aiden_ui::components::button::BUTTON_CORNER)
-            .fill(accent.surface)
-            .max_w(CHIP_MAX_W)
-            .min_w(0.0)
-            .shrink()
-            .child(built);
+        built = row().button_shape().fill(accent.surface).max_w(CHIP_MAX_W).min_w(0.0).grow(1.0).shrink().child(built);
     }
-    let mut wrap = el().key("composer-branch-wrap").min_w(0.0).shrink().child(built);
+    let mut wrap = row().key("composer-branch-wrap").min_w(0.0).grow(1.0).shrink().child(built);
     if s.workspace_folder.branch_menu_open {
         let mut menu = col()
             .key(WORK_IN_MENU_KEY)

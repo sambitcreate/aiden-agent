@@ -290,6 +290,18 @@ pub fn assert_pixels(actual: &crate::Snap, reference_dir: &Path, text_mask: Opti
     assert!(report.passes(), "pixel golden differs from {}: {report:?}", path.display());
 }
 
+/// [`assert_tree`] for a whole-window scene, with the tree rows its `accepted.json` names.
+pub fn assert_scene_tree(actual: serde_json::Value, scene: &str, reference_dir: &Path, expected: &serde_json::Value) {
+    let react = read_reference(reference_dir, "tree.json").and_then(|text| serde_json::from_str(&text).ok());
+    let tree = match react {
+        Some(react) => story_accepted(scene)
+            .tree(actual, &flatten_reference(&react))
+            .unwrap_or_else(|e| panic!("accessibility tree for {scene}: {e}")),
+        None => actual,
+    };
+    assert_tree(&tree, reference_dir, expected);
+}
+
 /// [`assert_pixels`] for a whole-window scene with [`assert_story`]'s two additions: the crate's
 /// own captures ([`story_reference_dir`]) and its reviewed pictures (`accepted.rs`).
 pub fn assert_scene_pixels(actual: &crate::Snap, shard: &str, scene: &str, variant: &str, mask: &[bool]) {

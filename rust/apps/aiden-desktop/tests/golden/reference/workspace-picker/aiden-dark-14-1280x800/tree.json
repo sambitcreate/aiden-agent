@@ -1,0 +1,161 @@
+{
+  "role": "dialog",
+  "name": "Choose a workspace",
+  "states": [],
+  "children": [
+    {
+      "role": "generic",
+      "name": "",
+      "states": [],
+      "children": [
+        {
+          "role": "LabelText",
+          "name": "",
+          "states": [],
+          "children": [
+            {
+              "role": "StaticText",
+              "name": "Search workspaces",
+              "states": [],
+              "children": []
+            }
+          ]
+        },
+        {
+          "role": "combobox",
+          "name": "Search workspaces",
+          "states": [
+            "expanded",
+            "focused"
+          ],
+          "children": [
+            {
+              "role": "generic",
+              "name": "",
+              "states": [],
+              "children": []
+            }
+          ]
+        },
+        {
+          "role": "listbox",
+          "name": "Suggestions",
+          "states": [],
+          "children": [
+            {
+              "role": "group",
+              "name": "Recent",
+              "states": [],
+              "children": [
+                {
+                  "role": "option",
+                  "name": "Aiden E2E workspace Current workspace",
+                  "states": [
+                    "selected"
+                  ],
+                  "children": [
+                    {
+                      "role": "StaticText",
+                      "name": "Aiden E2E workspace",
+                      "states": [],
+                      "children": []
+                    },
+                    {
+                      "role": "image",
+                      "name": "Current workspace",
+                      "states": [],
+                      "children": []
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "role": "separator",
+              "name": "",
+              "states": [],
+              "children": []
+            },
+            {
+              "role": "option",
+              "name": "Open folder… ⌘⇧O",
+              "states": [],
+              "children": [
+                {
+                  "role": "StaticText",
+                  "name": "Open folder…",
+                  "states": [],
+                  "children": []
+                },
+                {
+                  "role": "generic",
+                  "name": "",
+                  "states": [],
+                  "children": [
+                    {
+                      "role": "StaticText",
+                      "name": "⌘⇧O",
+                      "states": [],
+                      "children": []
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "role": "option",
+              "name": "Clone repository…",
+              "states": [],
+              "children": [
+                {
+                  "role": "StaticText",
+                  "name": "Clone repository…",
+                  "states": [],
+                  "children": []
+                }
+              ]
+            },
+            {
+              "role": "option",
+              "name": "Scratch chat Uses a new folder in ~/aiden",
+              "states": [],
+              "children": [
+                {
+                  "role": "StaticText",
+                  "name": "Scratch chat",
+                  "states": [],
+                  "children": []
+                },
+                {
+                  "role": "StaticText",
+                  "name": "Uses a new folder in ~/aiden",
+                  "states": [],
+                  "children": []
+                }
+              ]
+            },
+            {
+              "role": "option",
+              "name": "No workspace Just chat, with your global settings",
+              "states": [],
+              "children": [
+                {
+                  "role": "StaticText",
+                  "name": "No workspace",
+                  "states": [],
+                  "children": []
+                },
+                {
+                  "role": "StaticText",
+                  "name": "Just chat, with your global settings",
+                  "states": [],
+                  "children": []
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

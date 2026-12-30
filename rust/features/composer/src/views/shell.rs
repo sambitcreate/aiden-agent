@@ -2778,12 +2778,14 @@ pub fn composer<H: ComposerHost + 'static>(host: &H, m: &Motion, p: &Pal, t: &Ty
 /// composer sits in the same keyed column with or without them, as in React, where the blocks
 /// are siblings above it: a block docking mid-gesture (the agent's todo panel lands when the
 /// running reply reports it) must not remount the composer, which would cancel a held press
-/// and move focus out of it.
+/// and move focus out of it. Every page gives this dock main's `pt-3`, which in main lies under
+/// the blocks and not above them, so blocks reach over it.
 fn dock(docked: Vec<El>, composer: El, lead: f32) -> El {
+    let above = if docked.is_empty() || lead <= 0.0 { 0.0 } else { -12.0 };
     let composer = if docked.is_empty() { composer } else { composer.mt(lead) };
     // Only the approval card gives up room (`ScrollAreaFooterStack`); the composer keeps its own,
     // and `justify_end()` lets any remaining overflow leave through the top so input & Send stay in view.
-    let mut out = col().key("composer-docked").w_full().shrink().min_h(0.0).justify_end();
+    let mut out = col().key("composer-docked").w_full().shrink().min_h(0.0).mt(above).justify_end();
     for block in docked {
         out = out.child(block);
     }
@@ -2849,6 +2851,9 @@ fn context_bar<H: ComposerHost + 'static>(host: &H, m: &Motion, p: &Pal, t: &Typ
             .transition(rune::Transition::offset(0.0, 8.0).combined(rune::Transition::opacity()))
             .transition_motion(motion, motion)
             .child({
+                // A draft's setup bar is `min-h-8 pb-2 pt-1`, a started chat's shorter summary
+                // `min-h-7 pb-1.5 pt-0.5` (composer.tsx:3978).
+                let (min_h, top, bottom) = if summary.is_some() { (28.0, 2.0, 6.0) } else { (32.0, 4.0, 8.0) };
                 let mut content = row()
                     .key("composer-context-content")
                     .mx(12.0)
@@ -2864,9 +2869,9 @@ fn context_bar<H: ComposerHost + 'static>(host: &H, m: &Motion, p: &Pal, t: &Typ
                         p.window_base,
                     ))
                     .px(6.0)
-                    .min_h(32.0)
-                    .pt(4.0)
-                    .pb(8.0);
+                    .min_h(min_h)
+                    .pt(top)
+                    .pb(bottom);
                 if let Some(remote) = remote {
                     content = content.child(remote);
                 } else if full {
@@ -2907,6 +2912,8 @@ pub fn view<H: ComposerHost + 'static>(host: &H, cx: &Cx<H>) -> El {
             workspace,
             &snap.workspaces,
             Some(|host: &mut H, tx: &mut Tx| open_picker(host, tx)),
+            // The page's own text: `line-height: 1.5` at the regular step.
+            rune::TextStyle { line_height: 21.0, ..t.regular },
             &p,
             &t,
         )));
