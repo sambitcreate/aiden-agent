@@ -968,3 +968,74 @@ test(
     assert.equal(await recoveryUse(file, { helperPath: fallbackHelper }), "clear");
   },
 );
+
+test("workspace listing preserves exact numeric, directory-first, Unicode, and mixed-case sort parity", async (t) => {
+  const root = await workspace(t);
+  const dirs = [
+    "pkg-10/sub-2",
+    "pkg-10/sub-10",
+    "pkg-2/sub-1",
+    "pkg-2/sub-2",
+    "Alpha-dir",
+    "alpha-dir",
+    "z-dir",
+    "café-dir",
+  ];
+  for (const dir of dirs) {
+    await fs.mkdir(path.join(root, dir), { recursive: true });
+  }
+  const files = [
+    "a-root.txt",
+    "file-1.txt",
+    "file-2.txt",
+    "file-10.txt",
+    "file-20.txt",
+    "Alpha.txt",
+    "alpha.txt",
+    "Beta.txt",
+    "beta.txt",
+    "cafe.txt",
+    "café.txt",
+    "α-2.txt",
+    "α-10.txt",
+    "pkg-2/a-file.txt",
+    "pkg-2/file-2.txt",
+    "pkg-2/file-10.txt",
+    "pkg-2/sub-1/item-10.txt",
+    "pkg-2/sub-1/item-2.txt",
+    "pkg-2/sub-2/item-1.txt",
+    "pkg-10/sub-2/item-1.txt",
+    "pkg-10/sub-10/item-1.txt",
+    "z-dir/leaf.txt",
+    "café-dir/note-2.txt",
+    "café-dir/note-10.txt",
+  ];
+  await Promise.all(files.map((rel) => fs.writeFile(path.join(root, rel), `${rel}\n`, "utf8")));
+
+  const index = await listWorkspaceFiles(root);
+  const actualPaths = index.entries.map((entry) => entry.path);
+
+  // Reference sort using uncached localeCompare + prefix lookup for exact parity.
+  const byPath = new Map(index.entries.map((entry) => [entry.path, entry] as const));
+  const expectedPaths = actualPaths.slice().sort((leftPath, rightPath) => {
+    const leftParts = leftPath.split("/");
+    const rightParts = rightPath.split("/");
+    const sharedLength = Math.min(leftParts.length, rightParts.length);
+    for (let i = 0; i < sharedLength; i += 1) {
+      if (leftParts[i] === rightParts[i]) continue;
+      const leftDir = byPath.get(leftParts.slice(0, i + 1).join("/"))?.kind === "directory";
+      const rightDir = byPath.get(rightParts.slice(0, i + 1).join("/"))?.kind === "directory";
+      if (leftDir !== rightDir) return leftDir ? -1 : 1;
+      return leftParts[i]!.localeCompare(rightParts[i]!, undefined, { numeric: true });
+    }
+    return leftParts.length - rightParts.length;
+  });
+
+  assert.deepEqual(actualPaths, expectedPaths);
+  // Directories sort ahead of root files even when alphabetically later.
+  assert.ok(actualPaths.indexOf("z-dir") < actualPaths.indexOf("a-root.txt"));
+  // Numeric ordering beats lexicographic ordering.
+  assert.ok(actualPaths.indexOf("pkg-2") < actualPaths.indexOf("pkg-10"));
+  assert.ok(actualPaths.indexOf("file-2.txt") < actualPaths.indexOf("file-10.txt"));
+  assert.ok(actualPaths.indexOf("α-2.txt") < actualPaths.indexOf("α-10.txt"));
+});
