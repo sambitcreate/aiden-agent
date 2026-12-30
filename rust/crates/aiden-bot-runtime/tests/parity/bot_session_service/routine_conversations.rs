@@ -4,10 +4,12 @@
 
 use std::path::{Path, PathBuf};
 
+use aiden_bot_runtime::bot_linked_work::LinkedWorkEvidenceKind;
 use aiden_bot_runtime::bot_session_service::{BotActiveRoutine, BotStopOutcome};
 use aiden_bot_runtime::harness_host::{
     BOT_ROUTINES_DIR, BotHarnessHost, BotHarnessHostCreateResult, BotHarnessHostOptions, create_bot_harness_host,
 };
+use aiden_bots::open_work::stop::{BotLinkedInput, BotLinkedWorkInspection, BotLinkedWorkStopOutcome};
 use pretty_assertions::assert_eq;
 use rusqlite::Connection;
 
@@ -172,6 +174,79 @@ async fn a_run_is_refused_when_its_origin_names_another_routine() {
     assert_eq!(refused.message, "The routine harness target does not match origin.");
     assert_eq!(refused.reason, Some(BotSessionErrorReason::AccessChanged));
     assert_eq!(faux.calls(), 0);
+    assert!(!routine_dir(profile.path(), BOT, "r-1").exists());
+    service.shutdown().await.unwrap();
+}
+
+/// rust-only: open work a routine filed is about the routine's run. Every conversation counts its own
+/// inputs, and main looks the number up in the chat (bot-open-work/service-main.ts:23-34 of v0.75.0), where
+/// it is another message: Stop ended the person's turn, and the evidence was the person's.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn work_of_a_routine_is_never_taken_for_the_chats_message_with_the_same_number() {
+    let profile = tempfile::tempdir().unwrap();
+    let hold = CountingTool::new("hold", ToolReplay::Unsafe, ToolRun::UntilAborted);
+    let routine_hold = CountingTool::new("routine_hold", ToolReplay::Unsafe, ToolRun::UntilAborted);
+    let faux = Script::new(vec![
+        call_tool("hold", "hold"),
+        call_tool("routine_hold", "hold"),
+        say("Two builds failed."),
+        say("Hello again."),
+        say("The old run is done."),
+    ]);
+    let service = Setup::new(&faux).tools(vec![hold.tool.clone(), routine_hold.tool.clone()]).open(profile.path());
+    let evidence = async |submission_id: &str, request_id: Option<&str>, kind: LinkedWorkEvidenceKind| {
+        let input = BotLinkedInput { submission_id, request_id };
+        service.read_linked_work_evidence(BOT, input, kind).await.unwrap().map(|found| found.text)
+    };
+    let (source, result) = (LinkedWorkEvidenceKind::Source, LinkedWorkEvidenceKind::Result);
+
+    let chat = service.send(BOT, input("Hi main!", "desk-1")).await.unwrap().submission_id;
+    wait_for("the chat's tool", async || hold.executions().len() == 1).await;
+    let run = service.send(BOT, routine_input("r-1", "Check the builds.", "routine:r-1:1")).await.unwrap();
+    let run = run.submission_id;
+    wait_for("the routine's tool", async || routine_hold.executions().len() == 1).await;
+    assert_eq!(run, chat, "both are the first of their conversation");
+
+    let first = BotLinkedInput { submission_id: &run, request_id: Some("routine:r-1:1") };
+    assert!(matches!(
+        service.inspect_linked_work(BOT, first).await.unwrap(),
+        BotLinkedWorkInspection::Running { input_submission_ids, .. } if input_submission_ids == [run.clone()]
+    ));
+    assert_eq!(evidence(&run, Some("routine:r-1:1"), source).await.as_deref(), Some("Check the builds."));
+    assert_eq!(evidence(&chat, None, source).await.as_deref(), Some("Hi main!"));
+
+    // Stop ends the routine's run and leaves the person's turn alone.
+    assert_eq!(service.stop_linked_work(BOT, first).await.unwrap(), BotLinkedWorkStopOutcome::Stopped);
+    assert_eq!(
+        service.inspect_linked_work(BOT, first).await.unwrap(),
+        BotLinkedWorkInspection::Terminal { result_entry_id: None, stopped: true }
+    );
+    assert_eq!(service.state(BOT).await.unwrap(), BotSessionState::Running { submission_id: chat.clone() });
+    service.stop(BOT).await.unwrap();
+
+    // The answer behind the work is the routine's.
+    let (one, main) = (SessionSlot::of(BOT, Some("r-1")), SessionSlot::main(BOT));
+    let run = service.send(BOT, routine_input("r-1", "Check the builds.", "routine:r-1:2")).await.unwrap();
+    assert_eq!(reply_in(&service, &one, &run.submission_id).await, completed("Two builds failed."));
+    let chat = service.send(BOT, input("Hi again!", "desk-2")).await.unwrap();
+    assert_eq!(reply(&service, BOT, &chat.submission_id).await, completed("Hello again."));
+    assert_eq!(run.submission_id, chat.submission_id);
+    let answer = evidence(&run.submission_id, Some("routine:r-1:2"), result).await;
+    assert_eq!(answer.as_deref(), Some("Two builds failed."));
+
+    // A run an older version left in the chat is found there, and makes no conversation for the question.
+    let old = service.send(BOT, input("Check the mail.", "routine:r-old:1")).await.unwrap();
+    assert_eq!(reply_in(&service, &main, &old.submission_id).await, completed("The old run is done."));
+    let answer = evidence(&old.submission_id, Some("routine:r-old:1"), result).await;
+    assert_eq!(answer.as_deref(), Some("The old run is done."));
+    assert!(!routine_dir(profile.path(), BOT, "r-old").exists());
+
+    // A deleted routine's work is gone: not another message, and no new conversation.
+    service.destroy_routine(&one).await.unwrap();
+    let gone = BotLinkedInput { submission_id: &run.submission_id, request_id: Some("routine:r-1:2") };
+    assert_eq!(service.inspect_linked_work(BOT, gone).await.unwrap(), BotLinkedWorkInspection::Missing);
+    assert_eq!(service.stop_linked_work(BOT, gone).await.unwrap(), BotLinkedWorkStopOutcome::NotRunning);
+    assert_eq!(evidence(&run.submission_id, Some("routine:r-1:2"), source).await, None);
     assert!(!routine_dir(profile.path(), BOT, "r-1").exists());
     service.shutdown().await.unwrap();
 }

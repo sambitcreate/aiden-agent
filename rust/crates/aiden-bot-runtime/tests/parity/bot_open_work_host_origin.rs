@@ -13,7 +13,9 @@ use aiden_bots::open_work::host_origin::{
 };
 use aiden_bots::open_work::provenance::{BotRoutineInputOrigin as WorkOrigin, BotToolCallEntry, BotToolCallSubmission};
 use aiden_bots::open_work::service::{BotOpenWorkService, BotOpenWorkServiceOptions};
-use aiden_bots::open_work::stop::{BotLinkedWorkExecutionPort, BotLinkedWorkInspection, BotLinkedWorkStopOutcome};
+use aiden_bots::open_work::stop::{
+    BotLinkedInput, BotLinkedWorkExecutionPort, BotLinkedWorkInspection, BotLinkedWorkStopOutcome,
+};
 use aiden_bots::open_work::store::{BotOpenWorkStore, BotOpenWorkStoreOptions};
 use aiden_bots::open_work::tool::{BotOpenWorkCallContext, BotOpenWorkTool, BotOpenWorkToolArgs, BotOpenWorkToolPorts};
 use aiden_bots::open_work::types::BotOpenWorkSource;
@@ -41,10 +43,10 @@ impl RoutineOriginLookupPorts for StubLookup {
 
 struct MissingExecution;
 impl BotLinkedWorkExecutionPort for MissingExecution {
-    fn inspect(&self, _: &str, _: &str) -> Result<BotLinkedWorkInspection, String> {
+    fn inspect(&self, _: &str, _: BotLinkedInput<'_>) -> Result<BotLinkedWorkInspection, String> {
         Ok(BotLinkedWorkInspection::Missing)
     }
-    fn stop(&self, _: &str, _: &str, _: Option<&str>) -> Result<BotLinkedWorkStopOutcome, String> {
+    fn stop(&self, _: &str, _: BotLinkedInput<'_>, _: Option<&str>) -> Result<BotLinkedWorkStopOutcome, String> {
         Ok(BotLinkedWorkStopOutcome::NotRunning)
     }
 }

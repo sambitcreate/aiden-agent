@@ -393,25 +393,27 @@ impl BotPeerRuntimePort for SimRuntime {
     fn evidence(
         &self,
         _bot_id: &str,
-        submission_id: &str,
+        input: aiden_bots::open_work::stop::BotLinkedInput<'_>,
         kind: &str,
         publication: Option<&BotPeerPublication>,
     ) -> Result<Option<BotPeerRuntimeEvidence>, String> {
         if let Some(p) = publication {
             p.assert_current()?;
         }
+        let from_a_task = input.request_id.is_some_and(|request| !request.starts_with("peer:"));
+        assert_eq!(from_a_task, kind == "source", "the task's own request says which conversation it is in");
         let g = self.st.lock().unwrap();
         let text = if kind == "source" {
             "Verify the release using B".to_owned()
         } else {
             g.records
                 .values()
-                .find(|r| r.submission_id == submission_id)
+                .find(|r| r.submission_id == input.submission_id)
                 .and_then(|r| r.text.clone())
                 .unwrap_or_else(|| "Verified release evidence".into())
         };
         Ok(Some(BotPeerRuntimeEvidence {
-            submission_id: submission_id.into(),
+            submission_id: input.submission_id.into(),
             entry_id: "entry-1".into(),
             text,
             truncated: false,

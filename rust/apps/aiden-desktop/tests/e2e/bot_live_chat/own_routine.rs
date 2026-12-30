@@ -20,6 +20,7 @@ use super::pause_and_stop::{on_app, running};
 const BOT: &str = "bot-owl";
 const PROMPT: &str = "Review the overnight updates.";
 const ANSWER: &str = "Two builds failed overnight.";
+const WORK: &str = "Look at the two builds";
 const QUESTION: &str = "Remember that I count spoons.";
 
 /// The text of each routine report in the Bot's chat, the oldest first.
@@ -76,7 +77,8 @@ fn a_routine_runs_beside_the_chat_and_its_conversation_goes_with_it() {
     });
     let routine = routine.expect("create the routine").id;
 
-    let scenario = ToolScenario { prompt: PROMPT.to_owned(), calls: Vec::new(), final_text: ANSWER.to_owned() };
+    let work = call("open_work", aiden_json::json!({ "action": "add", "title": WORK }));
+    let scenario = ToolScenario { prompt: PROMPT.to_owned(), calls: vec![work], final_text: ANSWER.to_owned() };
     app.provider.enqueue_tool_scenario(scenario).expect("script the routine's answer");
 
     // The chat's turn waits for the person.
@@ -94,6 +96,15 @@ fn a_routine_runs_beside_the_chat_and_its_conversation_goes_with_it() {
     assert!(!asked(&app).contains(QUESTION), "the routine reads its own conversation");
     app.click_button("Allow once");
     app.wait_until("the reply", |a| a.has_text_containing("Noted.") && !running(a, BOT));
+
+    // The work it filed belongs to its own run, not to the chat's message with the same number.
+    let work = &app.state().services.bots.runtime.open_work;
+    let filed = work.snapshot(BOT).expect("the open work").items.into_iter().find(|item| item.title == WORK);
+    let filed = filed.expect("the routine's work");
+    assert_eq!((filed.execution.state.as_str(), filed.execution.can_stop), ("idle", false), "{filed:?}");
+    let read = |kind: &str| work.evidence(BOT, &filed.id, kind).expect("the evidence").expect("still there").text;
+    assert!(read("source").contains(PROMPT), "{}", read("source"));
+    assert_eq!(read("result"), ANSWER);
 
     let mut app = app.relaunch();
     app.wait_until("the Bots", |a| {

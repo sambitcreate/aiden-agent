@@ -18,7 +18,7 @@ use aiden_bot_runtime::durable_harness::{
     ToolReplay,
 };
 use aiden_bot_runtime::error::BotSignal;
-use aiden_bots::open_work::stop::{BotLinkedWorkInspection, BotLinkedWorkStopOutcome};
+use aiden_bots::open_work::stop::{BotLinkedInput, BotLinkedWorkInspection, BotLinkedWorkStopOutcome};
 use aiden_pi_ai::types::AssistantMessage;
 use serde_json::json;
 use tokio::sync::Semaphore;
@@ -301,7 +301,7 @@ async fn continued_queued_requests_still_pass_the_bot_spending_gate_before_any_p
     wait_until(|| models.calls() == 1).await;
     let b = service.send("bot:one", send("B", "person-B")).await.unwrap();
     refuse.store(true, Ordering::SeqCst);
-    let stopped = service.stop_linked_work("bot:one", &a.submission_id).await.unwrap();
+    let stopped = service.stop_linked_work("bot:one", BotLinkedInput::in_chat(&a.submission_id)).await.unwrap();
     assert_eq!(stopped, BotLinkedWorkStopOutcome::Stopped);
     let root = service.conversation("bot:one").await.unwrap();
     let b: u64 = b.submission_id.parse().unwrap();

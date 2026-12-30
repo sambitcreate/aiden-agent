@@ -74,7 +74,7 @@ impl BotOpenWorkService {
                 }
                 continue;
             }
-            let Some(sub_id) = item.source.submission_id().map(str::to_owned) else {
+            let Some(input) = item.source.linked_input() else {
                 item.execution = BotOpenWorkExecution {
                     state: "idle".to_owned(),
                     can_stop: false,
@@ -82,7 +82,8 @@ impl BotOpenWorkService {
                 };
                 continue;
             };
-            match self.execution.inspect(bot_id, &sub_id) {
+            let sub_id = input.submission_id.to_owned();
+            match self.execution.inspect(bot_id, input) {
                 Ok(state) => {
                     let stopping =
                         item.last_stop.as_ref().is_some_and(|s| s.state == "requested" || s.state == "uncertain");
@@ -200,8 +201,8 @@ impl BotOpenWorkService {
                             _ => ("uncertain", Some("host_unavailable".to_owned())),
                         }
                     }
-                    other => match other.submission_id() {
-                        Some(sub_id) => match self.execution.stop(bot_id, sub_id, Some(command.mutation_id())) {
+                    other => match other.linked_input() {
+                        Some(input) => match self.execution.stop(bot_id, input, Some(command.mutation_id())) {
                             Ok(BotLinkedWorkStopOutcome::MixedInputs) => ("blocked", Some("mixed_inputs".to_owned())),
                             Ok(outcome) => (outcome.as_str(), None),
                             Err(_) => ("uncertain", Some("host_unavailable".to_owned())),
@@ -292,8 +293,8 @@ impl BotOpenWorkService {
                 Some(p) => p.evidence(bot_id, exchange_id, kind)?,
                 None => None,
             },
-            other => match other.submission_id() {
-                Some(sub_id) => self.execution.evidence(bot_id, sub_id, kind)?,
+            other => match other.linked_input() {
+                Some(input) => self.execution.evidence(bot_id, input, kind)?,
                 None => None,
             },
         };

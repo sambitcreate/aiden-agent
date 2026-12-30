@@ -5,7 +5,9 @@ use std::sync::Arc;
 use aiden_bots::open_work::prompt::render_bot_open_work;
 use aiden_bots::open_work::provenance::{BotRoutineInputOrigin, BotToolCallEntry, BotToolCallSubmission};
 use aiden_bots::open_work::service::{BotOpenWorkService, BotOpenWorkServiceOptions};
-use aiden_bots::open_work::stop::{BotLinkedWorkExecutionPort, BotLinkedWorkInspection, BotLinkedWorkStopOutcome};
+use aiden_bots::open_work::stop::{
+    BotLinkedInput, BotLinkedWorkExecutionPort, BotLinkedWorkInspection, BotLinkedWorkStopOutcome,
+};
 use aiden_bots::open_work::store::{BotOpenWorkStore, BotOpenWorkStoreOptions};
 use aiden_bots::open_work::tool::{BotOpenWorkCallContext, BotOpenWorkTool, BotOpenWorkToolArgs, BotOpenWorkToolPorts};
 use aiden_bots::open_work::types::BotOpenWorkSource;
@@ -13,10 +15,10 @@ use tempfile::tempdir;
 
 struct UnusedExecution;
 impl BotLinkedWorkExecutionPort for UnusedExecution {
-    fn inspect(&self, _: &str, _: &str) -> Result<BotLinkedWorkInspection, String> {
+    fn inspect(&self, _: &str, _: BotLinkedInput<'_>) -> Result<BotLinkedWorkInspection, String> {
         Err("tool must not reopen host".into())
     }
-    fn stop(&self, _: &str, _: &str, _: Option<&str>) -> Result<BotLinkedWorkStopOutcome, String> {
+    fn stop(&self, _: &str, _: BotLinkedInput<'_>, _: Option<&str>) -> Result<BotLinkedWorkStopOutcome, String> {
         Err("tool must not stop".into())
     }
 }

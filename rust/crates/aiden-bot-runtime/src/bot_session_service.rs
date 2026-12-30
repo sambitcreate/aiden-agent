@@ -19,7 +19,6 @@ use aiden_bots::file_tool_router::{
     set_bot_file_tool_temporary_private_roots,
 };
 use aiden_bots::messages::shared::is_bot_message_request_id;
-use aiden_bots::open_work::stop::{BotLinkedWorkEvidence, BotLinkedWorkInspection};
 use aiden_bots::pause_store::{BotPauseOrigin, BotPauseRecord, BotPauseStore, BotPauseStoreOptions};
 use aiden_bots::peers::authority::BotPeerInputOrigin;
 use aiden_bots::suggest_connection::{
@@ -35,9 +34,7 @@ use tokio::sync::{Mutex as AsyncMutex, OwnedMutexGuard};
 
 use crate::bot_execution::BotExecutionResumeStatus;
 use crate::bot_input_entry::{BotMessageInputMetadata, IssuedBotRoutineInputOrigin};
-use crate::bot_linked_work::{
-    LinkedWorkEvidenceKind, inspect_linked_bot_work, parse_submission_id, read_linked_bot_work_evidence,
-};
+use crate::bot_linked_work::parse_submission_id;
 use crate::bot_pause_steps::{BotPauseStep, run_bot_pause_steps};
 use crate::bot_resume_operations::{
     BotResumeOperationOptions, BotResumeOperationOutcome, consume_bot_resume_operation,
@@ -57,6 +54,7 @@ use crate::harness_host::{
 use crate::tools::{BotToolCall, BotToolCandidate, BotToolReplay};
 
 mod input_origin;
+mod linked_work;
 mod opening;
 mod peer_work;
 mod resuming;
@@ -1623,27 +1621,6 @@ impl BotSessionService {
             BotReplyOutcome::Interrupted { settled: false } => Err("interrupted".to_owned()),
             _ => Ok(()),
         }
-    }
-
-    /// Where one accepted input stands. Never resumes anything.
-    pub async fn inspect_linked_work(
-        &self,
-        bot_id: &str,
-        submission_id: &str,
-    ) -> Result<BotLinkedWorkInspection, String> {
-        let conversation = self.conversation(bot_id).await?;
-        inspect_linked_bot_work(&conversation, submission_id).map_err(|e| e.to_string())
-    }
-
-    /// The original input or final answer of one accepted input.
-    pub async fn read_linked_work_evidence(
-        &self,
-        bot_id: &str,
-        submission_id: &str,
-        kind: LinkedWorkEvidenceKind,
-    ) -> Result<Option<BotLinkedWorkEvidence>, String> {
-        let conversation = self.conversation(bot_id).await?;
-        read_linked_bot_work_evidence(&conversation, submission_id, kind).map_err(|e| e.to_string())
     }
 
     /// Withdraw one waiting message before its turn starts. With `person_only`, a routine's input, the

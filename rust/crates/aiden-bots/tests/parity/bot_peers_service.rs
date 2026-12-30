@@ -187,7 +187,7 @@ impl BotPeerRuntimePort for NeverRuntime {
     fn evidence(
         &self,
         _: &str,
-        _: &str,
+        _: aiden_bots::open_work::stop::BotLinkedInput<'_>,
         _: &str,
         _: Option<&BotPeerPublication>,
     ) -> Result<Option<BotPeerRuntimeEvidence>, String> {
