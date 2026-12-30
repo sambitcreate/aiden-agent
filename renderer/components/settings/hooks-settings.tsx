@@ -29,6 +29,11 @@ import {
 } from "../ui";
 import { hooksApi } from "../../lib/ipc-settings";
 import { errorMessage } from "../../lib/ipc-error";
+import {
+  useSettingsSaveQueue,
+  type SettingsSaveBannerController,
+} from "../../lib/use-settings-save";
+import { SettingsSaveBanner } from "./settings-save-banner";
 import { BotPageSkeleton } from "../../main/bots/bot-page-shell";
 import { HookScriptCoverage } from "../hook-script-coverage";
 import { cn } from "../../lib/ui-utils";
@@ -126,7 +131,10 @@ function formatWhen(timestamp: number): string {
   const date = new Date(timestamp);
   return Number.isNaN(date.getTime())
     ? ""
-    : date.toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" });
+    : date.toLocaleString(undefined, {
+        dateStyle: "medium",
+        timeStyle: "short",
+      });
 }
 
 const RUN_RESULT_LABEL: Record<
@@ -660,8 +668,11 @@ function ProposalCard({
           <>
             <Text variant="small" color="secondary">
               {proposal.action === "delete" ? "Stops running" : "Runs"} on{" "}
-              {eventAndMatcher({ ...definition, configuredEvent: definition.event })},{" "}
-              {proposalWhere(definition.scope, workspaces)}
+              {eventAndMatcher({
+                ...definition,
+                configuredEvent: definition.event,
+              })}
+              , {proposalWhere(definition.scope, workspaces)}
             </Text>
             <CommandBlock command={definition.handler.command} />
           </>
@@ -763,7 +774,10 @@ function AddHookSheet({
     if (!ready || parsedTimeout === null) return;
     const workspace = workspaces.find(
       (entry) =>
-        hookScopeKey({ kind: "workspace", workspaceRoot: entry.workspaceRoot }) === scopeKey,
+        hookScopeKey({
+          kind: "workspace",
+          workspaceRoot: entry.workspaceRoot,
+        }) === scopeKey,
     );
     // A workspace that left the list while the sheet was open never turns into a global hook.
     if (scopeKey !== "global" && !workspace) {
@@ -1022,11 +1036,17 @@ function WhatHooksSeeSheet({ onOpenChange }: { onOpenChange: (open: boolean) => 
 export function HooksSettings() {
   const queryClient = useQueryClient();
   const { platform } = useAppCapabilities();
-  const overview = useQuery({ queryKey: HOOKS_QUERY_KEY, queryFn: hooksApi.list });
+  const overview = useQuery({
+    queryKey: HOOKS_QUERY_KEY,
+    queryFn: hooksApi.list,
+  });
   const [pausedOverride, setPausedOverride] = React.useState<boolean | null>(null);
+  const pausedSeqRef = React.useRef(0);
   const [enabledOverrides, setEnabledOverrides] = React.useState<ReadonlyMap<string, boolean>>(
     new Map(),
   );
+  const enabledSeqRef = React.useRef(new Map<string, number>());
+  const saveQueue = useSettingsSaveQueue();
   const [busy, setBusy] = React.useState<ReadonlySet<string>>(new Set());
   const [detailId, setDetailId] = React.useState<string | null>(null);
   const [adding, setAdding] = React.useState(false);
@@ -1039,7 +1059,9 @@ export function HooksSettings() {
         // A run adds only to that hook's run log; re-reading the overview would
         // re-read every workspace's hooks file and re-hash its scripts.
         if (change.reason === "run" && change.hookId) {
-          void queryClient.invalidateQueries({ queryKey: runLogKey(change.hookId) });
+          void queryClient.invalidateQueries({
+            queryKey: runLogKey(change.hookId),
+          });
           return;
         }
         void queryClient.invalidateQueries({ queryKey: ["hooks"] });
@@ -1062,37 +1084,62 @@ export function HooksSettings() {
   };
 
   // Instant: the switch moves at once and rolls back if main refuses.
-  const setPaused = async (paused: boolean) => {
-    setPausedOverride(paused);
-    try {
-      await hooksApi.setPaused(paused);
-      queryClient.setQueryData<HooksOverview>(HOOKS_QUERY_KEY, (current) =>
-        current ? { ...current, paused } : current,
-      );
-      await refresh();
-    } catch {
-      toast.error("Couldn’t change Pause all hooks.");
-    } finally {
-      setPausedOverride(null);
-    }
+  const setPaused = (paused: boolean) => {
+    const seq = ++pausedSeqRef.current;
+    void saveQueue.enqueue({
+      key: "paused",
+      failure: "Couldn’t change Pause all hooks.",
+      optimistic: () => setPausedOverride(paused),
+      write: async () => {
+        await hooksApi.setPaused(paused);
+        queryClient.setQueryData<HooksOverview>(HOOKS_QUERY_KEY, (current) =>
+          current ? { ...current, paused } : current,
+        );
+        if (pausedSeqRef.current === seq) {
+          setPausedOverride(null);
+        }
+        await refresh();
+      },
+      onRollback: () => setPausedOverride(null),
+    });
   };
 
-  const setEnabled = async (listing: HookListing, enabled: boolean) => {
-    setEnabledOverrides((current) => new Map(current).set(listing.id, enabled));
-    try {
-      if (!(await hooksApi.setEnabled(listing.id, enabled))) throw new Error("Hook not found.");
-      await refresh();
-    } catch {
-      toast.error(
-        enabled ? `Couldn’t turn on ${listing.name}.` : `Couldn’t turn off ${listing.name}.`,
-      );
-    } finally {
-      setEnabledOverrides((current) => {
-        const next = new Map(current);
-        next.delete(listing.id);
-        return next;
-      });
-    }
+  const setEnabled = (listing: HookListing, enabled: boolean) => {
+    const seq = (enabledSeqRef.current.get(listing.id) ?? 0) + 1;
+    enabledSeqRef.current.set(listing.id, seq);
+    void saveQueue.enqueue({
+      key: `hook:${listing.id}`,
+      failure: enabled ? `Couldn’t turn on ${listing.name}.` : `Couldn’t turn off ${listing.name}.`,
+      optimistic: () => setEnabledOverrides((current) => new Map(current).set(listing.id, enabled)),
+      write: async () => {
+        if (!(await hooksApi.setEnabled(listing.id, enabled))) throw new Error("Hook not found.");
+        queryClient.setQueryData<HooksOverview>(HOOKS_QUERY_KEY, (current) =>
+          current
+            ? {
+                ...current,
+                hooks: current.hooks.map((entry) =>
+                  entry.id === listing.id ? { ...entry, enabled } : entry,
+                ),
+              }
+            : current,
+        );
+        if (enabledSeqRef.current.get(listing.id) === seq) {
+          setEnabledOverrides((current) => {
+            const next = new Map(current);
+            next.delete(listing.id);
+            return next;
+          });
+        }
+        await refresh();
+      },
+      onRollback: () => {
+        setEnabledOverrides((current) => {
+          const next = new Map(current);
+          next.delete(listing.id);
+          return next;
+        });
+      },
+    });
   };
 
   const approve = (listing: HookListing) =>
@@ -1111,7 +1158,10 @@ export function HooksSettings() {
       // Instant: the card leaves at once and comes back if main refuses.
       queryClient.setQueryData<HooksOverview>(HOOKS_QUERY_KEY, (current) =>
         current
-          ? { ...current, proposals: current.proposals.filter((entry) => entry.id !== proposal.id) }
+          ? {
+              ...current,
+              proposals: current.proposals.filter((entry) => entry.id !== proposal.id),
+            }
           : current,
       );
       try {
@@ -1142,10 +1192,11 @@ export function HooksSettings() {
       }
       paused={pausedOverride ?? data?.paused ?? false}
       pausePending={pausedOverride !== null}
+      saveBanner={saveQueue}
       busy={busy}
       enabledOf={enabledOf}
-      onSetPaused={(paused) => void setPaused(paused)}
-      onSetEnabled={(listing, enabled) => void setEnabled(listing, enabled)}
+      onSetPaused={setPaused}
+      onSetEnabled={setEnabled}
       onApprove={setConfirmApprove}
       onOpen={(listing) => setDetailId(listing.id)}
       onAdd={() => setAdding(true)}
@@ -1222,6 +1273,7 @@ export interface HooksSettingsViewProps {
   error: string | null;
   paused: boolean;
   pausePending: boolean;
+  saveBanner?: SettingsSaveBannerController;
   /** Hook or proposal ids with a request in flight. */
   busy: ReadonlySet<string>;
   enabledOf: (listing: HookListing) => boolean;
@@ -1256,6 +1308,7 @@ export function HooksSettingsView({
   error,
   paused,
   pausePending,
+  saveBanner,
   busy,
   enabledOf,
   onSetPaused,
@@ -1294,6 +1347,7 @@ export function HooksSettingsView({
   return (
     <>
       {heading}
+      {saveBanner ? <SettingsSaveBanner save={saveBanner} /> : null}
       {overview.disabledByEnvironment ? (
         <Callout color="warning" role="status" className="mb-7">
           AIDEN_HOOKS=0 is set for this launch, so no hook runs. Quit Aiden and open it without that
@@ -1313,7 +1367,8 @@ export function HooksSettingsView({
           <Switch
             aria-label="Pause all hooks"
             checked={paused}
-            disabled={pausePending || !overview.available}
+            disabled={!overview.available}
+            aria-busy={pausePending || saveBanner?.saving || undefined}
             onCheckedChange={onSetPaused}
           />
         </Field>

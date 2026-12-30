@@ -22,7 +22,6 @@ import {
   ShieldCheck,
   Trash2,
   TriangleAlert,
-  X,
 } from "lucide-react";
 import {
   Badge,
@@ -55,7 +54,9 @@ import { ProviderIcon } from "../provider-icon";
 import { SETTINGS_DESCRIPTIONS } from "../../shared/settings-descriptions";
 import { webSearchApi } from "../../lib/ipc-settings";
 import { errorMessage } from "../../lib/ipc-error";
+import { useSettingsSaveQueue } from "../../lib/use-settings-save";
 import { queryKeys } from "../../lib/queries";
+import { SettingsSaveBanner } from "./settings-save-banner";
 import { useWebSearch } from "../../lib/queries-settings";
 import type {
   BoundedNonSecretProviderConfig,
@@ -1152,8 +1153,7 @@ export function WebSearchSettings() {
   const [editingProvider, setEditingProvider] = React.useState<WebSearchProvider | null>(null);
   const setupTriggerRef = React.useRef<HTMLButtonElement | null>(null);
   const browseProvidersTriggerRef = React.useRef<HTMLButtonElement | null>(null);
-  const [mutation, setMutation] = React.useState<string | null>(null);
-  const [error, setError] = React.useState<string | null>(null);
+  const saveQueue = useSettingsSaveQueue();
   const [notice, setNotice] = React.useState<string | null>(null);
 
   const snapshot = webSearch.data;
@@ -1165,33 +1165,32 @@ export function WebSearchSettings() {
   );
 
   const performMutation = React.useCallback(
-    async (
+    (
       name: string,
       action: () => Promise<WebSearchRendererSnapshot>,
       success?: string,
-    ): Promise<WebSearchRendererSnapshot | undefined> => {
+      failure = "Couldn’t save Web Search settings.",
+    ) => {
       const focusTarget =
         typeof document !== "undefined" && document.activeElement instanceof HTMLElement
           ? document.activeElement
           : null;
-      setMutation(name);
-      setError(null);
       setNotice(null);
-      try {
-        const next = await action();
-        applySnapshot(next);
-        if (success) setNotice(success);
-        return next;
-      } catch (caught) {
-        setError(errorMessage(caught, "Couldn’t save Web Search settings."));
-        if (name === "selection" || name === "route") setRoutingExpanded(true);
-        if (focusTarget?.isConnected) requestAnimationFrame(() => focusTarget.focus());
-        return undefined;
-      } finally {
-        setMutation(null);
-      }
+      void saveQueue.enqueue({
+        key: name,
+        failure,
+        write: async () => {
+          const next = await action();
+          applySnapshot(next);
+          if (success) setNotice(success);
+        },
+        onRollback: () => {
+          if (name === "selection" || name === "route") setRoutingExpanded(true);
+          if (focusTarget?.isConnected) requestAnimationFrame(() => focusTarget.focus());
+        },
+      });
     },
-    [applySnapshot],
+    [applySnapshot, saveQueue],
   );
 
   if (webSearch.isPending && !snapshot) return <SettingsSkeleton />;
@@ -1345,8 +1344,7 @@ export function WebSearchSettings() {
   };
 
   const setEnabled = (enabled: boolean) => {
-    if (mutation) return;
-    void performMutation(
+    performMutation(
       "enabled",
       () => webSearchApi.setEnabled(enabled),
       enabled
@@ -1356,7 +1354,6 @@ export function WebSearchSettings() {
   };
 
   const setAutomatic = () => {
-    if (mutation) return;
     const route =
       currentSelection.mode === "automatic"
         ? currentSelection.route
@@ -1376,7 +1373,7 @@ export function WebSearchSettings() {
                 : [];
             })();
     if (route.length === 0) return;
-    void performMutation(
+    performMutation(
       "selection",
       () =>
         webSearchApi.setSelection({
@@ -1392,11 +1389,10 @@ export function WebSearchSettings() {
   };
 
   const setFixedProvider = (providerId: WebSearchProviderId) => {
-    if (mutation) return;
     const provider = shippedProviders.find((candidate) => candidate.id === providerId);
     if (!provider) return;
     const existing = routeEntryFor(snapshot, providerId);
-    void performMutation(
+    performMutation(
       "selection",
       () =>
         webSearchApi.setSelection({
@@ -1409,7 +1405,6 @@ export function WebSearchSettings() {
   };
 
   const addToRoute = (provider: WebSearchProvider, requestedMode?: CredentialMode) => {
-    if (mutation) return;
     const route = activeRoute.some((entry) => entry.providerId === provider.id)
       ? activeRoute
       : [
@@ -1419,7 +1414,7 @@ export function WebSearchSettings() {
             credentialMode: requestedMode ?? defaultCredentialMode(provider),
           },
         ];
-    void performMutation(
+    performMutation(
       "route",
       () => webSearchApi.setAutomaticRoute([...route]),
       `${provider.label} added to the automatic route.`,
@@ -1427,25 +1422,23 @@ export function WebSearchSettings() {
   };
 
   const moveRouteEntry = (index: number, direction: -1 | 1) => {
-    if (mutation) return;
     if (currentSelection.mode !== "automatic") return;
     const nextIndex = index + direction;
     if (index < 0 || nextIndex < 0 || nextIndex >= activeRoute.length) return;
     const route = [...activeRoute];
     const [entry] = route.splice(index, 1);
     route.splice(nextIndex, 0, entry);
-    void performMutation("route", () => webSearchApi.setAutomaticRoute(route));
+    performMutation("route", () => webSearchApi.setAutomaticRoute(route));
   };
 
   const removeRouteEntry = (index: number) => {
-    if (mutation) return;
     if (currentSelection.mode !== "automatic" || activeRoute.length <= 1) return;
     const provider = snapshot.providers.find(
       (candidate) =>
         candidate.id === activeRoute[index]?.providerId && candidate.releaseState === "shipped",
     );
     const route = activeRoute.filter((_entry, entryIndex) => entryIndex !== index);
-    void performMutation(
+    performMutation(
       "route",
       () => webSearchApi.setAutomaticRoute(route),
       `${provider?.label ?? "Provider"} removed from the automatic route.`,
@@ -1480,6 +1473,7 @@ export function WebSearchSettings() {
           description="Review connection, cost, and privacy details. Configuration never sends a search or changes the active route by itself."
           className="pb-8"
         >
+          <SettingsSaveBanner save={saveQueue} dismissLabel="Dismiss Web Search error" />
           <ProviderCard
             provider={browserProvider}
             route={activeRoute}
@@ -1487,7 +1481,7 @@ export function WebSearchSettings() {
             onConfigure={openSetup}
             onAddToRoute={addToRoute}
             onUseForSearch={(provider) => setFixedProvider(provider.id)}
-            disabled={Boolean(mutation)}
+            disabled={false}
           />
           <Callout>
             <Text variant="small-strong">Setup is request-free</Text>
@@ -1634,7 +1628,8 @@ export function WebSearchSettings() {
   }
 
   return (
-    <div>
+    <div aria-busy={saveQueue.saving || undefined}>
+      <SettingsSaveBanner save={saveQueue} dismissLabel="Dismiss Web Search error" />
       <header className="mb-5 flex items-start justify-between gap-4 px-1">
         <div className="min-w-0">
           <Text as="h2" variant="heading2">
@@ -1657,7 +1652,7 @@ export function WebSearchSettings() {
           <Switch
             checked={snapshot.settings.enabled}
             onCheckedChange={setEnabled}
-            disabled={Boolean(mutation)}
+            aria-busy={saveQueue.saving || undefined}
             aria-label="Allow Web Search"
             aria-describedby="web-search-master-description"
           />
@@ -1739,7 +1734,7 @@ export function WebSearchSettings() {
                   </Text>
                 </Button>
               </CollapsibleTrigger>
-              {mutation ? (
+              {saveQueue.saving ? (
                 <Text role="status" aria-live="polite" variant="small" color="tertiary">
                   Saving…
                 </Text>
@@ -1748,26 +1743,6 @@ export function WebSearchSettings() {
           </div>
         </section>
 
-        {error ? (
-          <Callout color="red" role="alert" aria-live="assertive" className="mb-7">
-            <div className="flex items-start gap-2">
-              <TriangleAlert className="mt-0.5 size-4 shrink-0 text-status-red" />
-              <Text variant="small" color="status-red">
-                {error}
-              </Text>
-              <Button
-                variant="transparent"
-                iconOnly
-                size="small"
-                className="ml-auto size-7"
-                aria-label="Dismiss Web Search error"
-                onClick={() => setError(null)}
-              >
-                <X className="size-3.5" />
-              </Button>
-            </div>
-          </Callout>
-        ) : null}
         {notice ? (
           <Text
             role="status"
@@ -1795,7 +1770,6 @@ export function WebSearchSettings() {
             >
               <RadioGroup
                 value={currentSelection.mode}
-                disabled={Boolean(mutation)}
                 onValueChange={(value) => {
                   if (value === "automatic") {
                     setAutomatic();
@@ -1856,7 +1830,7 @@ export function WebSearchSettings() {
                       )}
                       onMove={moveRouteEntry}
                       onRemove={removeRouteEntry}
-                      disabled={Boolean(mutation)}
+                      disabled={false}
                     />
                   ))}
                 </ol>
@@ -1869,7 +1843,7 @@ export function WebSearchSettings() {
                       );
                       if (provider) addToRoute(provider);
                     }}
-                    disabled={routeProviderOptions.length === 0 || Boolean(mutation)}
+                    disabled={routeProviderOptions.length === 0}
                   >
                     <SelectTrigger
                       size="small"
@@ -1919,7 +1893,6 @@ export function WebSearchSettings() {
                   onValueChange={(providerId) =>
                     setFixedProvider(providerId as WebSearchProviderId)
                   }
-                  disabled={Boolean(mutation)}
                 >
                   <SelectTrigger size="small" aria-label="Fixed Web Search provider">
                     <SelectValue>{fixedProvider?.label ?? "Unavailable provider"}</SelectValue>
