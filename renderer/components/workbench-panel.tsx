@@ -167,7 +167,7 @@ export function WorkbenchTabStrip<T extends WorkbenchTab>({
         style={fadeMask ? { maskImage: fadeMask, WebkitMaskImage: fadeMask } : undefined}
         data-fade-start={fade.start || undefined}
         data-fade-end={fade.end || undefined}
-        className="no-drag flex min-w-0 flex-1 gap-1 overflow-x-auto py-1"
+        className="no-drag -mx-1 flex min-w-0 flex-1 gap-1 overflow-x-auto p-1"
         role="tablist"
         aria-label={tabListLabel}
       >

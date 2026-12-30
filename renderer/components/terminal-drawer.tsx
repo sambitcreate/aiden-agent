@@ -582,7 +582,7 @@ export function TerminalDrawer() {
       >
         <header className="drag-region flex h-11 shrink-0 items-center gap-2 border-b border-separator px-3">
           <div
-            className="no-drag flex min-w-0 flex-1 items-center gap-1.5 overflow-x-auto py-1"
+            className="no-drag -mx-1 flex min-w-0 flex-1 items-center gap-1.5 overflow-x-auto p-1"
             aria-label="Terminal tabs"
           >
             {sessions.map((session, index) => {

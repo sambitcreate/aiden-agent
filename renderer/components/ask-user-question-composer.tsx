@@ -195,7 +195,7 @@ export function AskUserQuestionComposer({
           <div
             role="tablist"
             aria-label="Questions"
-            className="flex min-w-0 flex-1 gap-1 overflow-x-auto"
+            className="-m-1 flex min-w-0 flex-1 gap-1 overflow-x-auto p-1"
           >
             {prompt.questions.map((item, index) => (
               <Button
@@ -258,7 +258,7 @@ export function AskUserQuestionComposer({
           role="tabpanel"
           id={`question-panel-${prompt.promptId}`}
           aria-labelledby={`question-tab-${prompt.promptId}-${activeIndex}`}
-          className="min-h-0 min-w-0 overflow-y-auto overscroll-contain px-1.5"
+          className="-mb-1 min-h-0 min-w-0 overflow-y-auto overscroll-contain px-1.5 pb-1"
         >
           <h2
             id={`ask-user-question-title-${prompt.promptId}`}

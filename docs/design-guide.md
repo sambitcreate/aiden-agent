@@ -289,6 +289,13 @@ global keyboard focus rule sets `outline-offset: var(--keyboard-focus-offset, 2p
 adjust inset or outset rings by setting `--keyboard-focus-offset` (for example
 `[--keyboard-focus-offset:-2px]` on full-width card rows like `FieldRowButton`
 or `3px` on swatches) rather than raw `outline-offset` or stacked `focus-visible:ring-2`.
+A ring draws 4px outside its control (2px offset plus 2px width), and any box that
+scrolls or clips (`overflow-x-auto`, `overflow-y-auto`, `overflow-hidden`) cuts off
+whatever reaches past its padding edge. So a scrolling strip or list whose controls
+can sit at its edge keeps 4px of padding on those sides, cancelled by a matching
+negative margin so the layout does not move (`-mx-1 p-1` on the Environment and
+terminal tab strips, `-mt-1 pt-1` on the sidebar list); where that can't fit, inset
+the ring with `[--keyboard-focus-offset:-2px]`.
 Rings are for keyboard navigation only: after a click, `renderer/lib/input-modality.ts`
 marks `<html data-input-modality="pointer">` and every ring is hidden until the
 next navigation key, so style rings with `:focus-visible` and never on `:focus`
@@ -593,7 +600,10 @@ bounds and saving: `onResize` gets the size while a pointer drags and
   `onToggleCollapse` when the panel can collapse; that callback puts focus
   somewhere visible, since the divider hides with the panel.
 - Draw the focused line with `focus-visible:before:bg-focus-ring`, the neutral
-  focus token; the global separator outline stays.
+  focus token, thickened to 2px. That line is the divider's focus mark: the
+  hook marks the element `data-resize-divider`, which turns the global ring
+  off, because a ring around a full-length divider is always cut off at its
+  panel's edges.
 - Two-dimensional handles (the floating browser's edges and corners, the
   browser viewport's) and the device mini player's edges are not dividers and
   keep their own code.
