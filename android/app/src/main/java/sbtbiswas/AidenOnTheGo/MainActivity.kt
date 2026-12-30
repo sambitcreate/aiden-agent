@@ -165,6 +165,7 @@ class MainActivity : ComponentActivity() {
             val pushDrawerState = rememberAidenPushDrawerState()
             val navigationV3Snapshot by navigationV3Store.snapshot.collectAsStateWithLifecycle()
             var currentReduceMotion by remember { mutableStateOf(false) }
+            var drawerCreateChatInFlight by remember { mutableStateOf(false) }
             fun closeDrawer() {
                 shellScope.launch { pushDrawerState.close(currentReduceMotion) }
             }
@@ -709,7 +710,7 @@ class MainActivity : ComponentActivity() {
                     AidenPushDrawerContainer(
                         state = pushDrawerState,
                         pushesContent = adaptiveLayout.layoutClass == AidenAdaptiveLayoutClass.COMPACT,
-                        gesturesEnabled = pushDrawerState.isOpen || shellVisible,
+                        gesturesEnabled = pushDrawerState.isRevealed || shellVisible,
                         onOpenStart = { keyboardController?.hide() },
                         drawerContent = {
                             AidenDrawerContent(
@@ -768,44 +769,71 @@ class MainActivity : ComponentActivity() {
                                 },
                                 onShowAllChats = {
                                     closeDrawer()
-                                    selectChatsSegment(AidenChatsSegment.HOME)
+                                    selectChatsSegment(AidenChatsSegment.ALL)
                                     if (!shellVisible) {
                                         navigator.navigate(AidenNavigationStack.Root)
                                     }
                                 },
                                 onNewChat = {
                                     closeDrawer()
+                                    if (drawerCreateChatInFlight) return@AidenDrawerContent
                                     val targetId = activeInstallationId
-                                        ?: hostStates.firstOrNull { it.isOnline }?.instanceId
+                                        ?: hostStates.firstOrNull { it.isOnline && !it.isRevoked }?.instanceId
                                         ?: installations.firstOrNull()?.id
+                                    val installation = installations.firstOrNull { it.id == targetId }
                                     val host = hostStates.firstOrNull { it.instanceId == targetId }
-                                    val client = targetId?.let { hostRegistry.connection(it)?.client }
-                                        ?: coordinator.client.value
-                                    val archived = targetId?.let {
-                                        coordinator.archiveStore.workspaceIDsByInstance.value[it].orEmpty()
-                                    }.orEmpty()
-                                    val workspace = host?.workspaces?.let { list ->
-                                        val savedId = targetId?.let(navigationStore::selectedWorkspaceId)
+                                    if (targetId == null || installation == null) {
+                                        coordinator.presentError("Pair a computer in Aiden first.")
+                                        return@AidenDrawerContent
+                                    }
+                                    val hostName = aidenShellMachineDisplayName(installation, machinePreferences)
+                                    if (host == null || !host.isOnline || host.isRevoked) {
+                                        coordinator.presentError("Connect to $hostName before starting a chat.")
+                                        return@AidenDrawerContent
+                                    }
+                                    if (!installation.hasNegotiatedAccess(AidenRemoteCapability.CHAT_WRITE)) {
+                                        coordinator.presentError("Approve chat access on $hostName to start a new chat.")
+                                        return@AidenDrawerContent
+                                    }
+                                    val client = hostRegistry.connection(targetId)?.client
+                                        ?: coordinator.client.value?.takeIf { coordinator.activeInstanceId == targetId }
+                                    if (client == null) {
+                                        coordinator.presentError("Connect to $hostName before starting a chat.")
+                                        return@AidenDrawerContent
+                                    }
+                                    val archived = coordinator.archiveStore.workspaceIDsByInstance.value[targetId].orEmpty()
+                                    val workspace = host.workspaces.let { list ->
+                                        val savedId = navigationStore.selectedWorkspaceId(targetId)
                                         list.firstOrNull { it.id == savedId && it.id !in archived }
                                             ?: AidenNoWorkspace.home(list)?.takeIf { it.id !in archived }
                                             ?: AidenNoWorkspace.unarchived(list, archived).firstOrNull()
                                     }
-                                    if (targetId != null && client != null && workspace != null) {
-                                        shellScope.launch {
-                                            try {
-                                                val chat = client.createChat(workspace.id, noWorkspace = workspace.noWorkspace)
-                                                activateHost(targetId)
-                                                navigationStore.setSelectedWorkspaceId(targetId, chat.workspaceId)
-                                                hostRegistry.refresh(targetId)
-                                                navigator.openFromShell(AidenScreen.ChatDetail(chat.id))
-                                            } catch (cancelled: CancellationException) {
-                                                throw cancelled
-                                            } catch (_: Exception) {
-                                                selectShellArea(AidenAppTabV3.CHATS)
+                                    if (workspace == null) {
+                                        coordinator.presentError("No available workspace on $hostName.")
+                                        return@AidenDrawerContent
+                                    }
+                                    val expectedPairing = installation.pairing
+                                    drawerCreateChatInFlight = true
+                                    shellScope.launch {
+                                        try {
+                                            val chat = client.createChat(workspace.id, noWorkspace = workspace.noWorkspace)
+                                            if (installationStore.installations.value.none { it.pairing == expectedPairing }) {
+                                                return@launch
                                             }
+                                            activateHost(targetId)
+                                            navigationStore.setSelectedWorkspaceId(targetId, chat.workspaceId)
+                                            hostRegistry.refresh(targetId)
+                                            navigator.openFromShell(AidenScreen.ChatDetail(chat.id))
+                                        } catch (cancelled: CancellationException) {
+                                            throw cancelled
+                                        } catch (error: Exception) {
+                                            coordinator.presentError(
+                                                error.message?.takeIf { it.isNotBlank() }
+                                                    ?: "Aiden couldn't create a chat on $hostName."
+                                            )
+                                        } finally {
+                                            drawerCreateChatInFlight = false
                                         }
-                                    } else {
-                                        selectShellArea(AidenAppTabV3.CHATS)
                                     }
                                 },
                                 onOpenComputersSheet = {
