@@ -1,16 +1,14 @@
 package sbtbiswas.AidenOnTheGo.features.shell
 
-import androidx.compose.foundation.background
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
@@ -34,7 +32,6 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
@@ -47,11 +44,10 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import sbtbiswas.AidenOnTheGo.R
 import sbtbiswas.AidenOnTheGo.features.shared.AidenStillBottomSheet
-import sbtbiswas.AidenOnTheGo.features.shared.activitymarks.AidenActivityMark
-import sbtbiswas.AidenOnTheGo.features.shared.activitymarks.AidenActivityMarkKind
 import sbtbiswas.AidenOnTheGo.models.AidenHomeActiveRunItem
 import sbtbiswas.AidenOnTheGo.models.AidenHomeMachineSummary
 import sbtbiswas.AidenOnTheGo.ui.theme.AidenTheme
+import sbtbiswas.AidenOnTheGo.ui.theme.AidenWorkingIndicator
 import sbtbiswas.AidenOnTheGo.ui.theme.LocalAidenHaptics
 import sbtbiswas.AidenOnTheGo.ui.theme.aidenReduceMotion
 import sbtbiswas.AidenOnTheGo.ui.theme.tactilePress
@@ -68,7 +64,7 @@ data class AidenRunningCopy(
     val close: String = "Close"
 )
 
-/** What the running accessory shows: the count, the oldest run's title, and how many more wait. */
+/** What the running accessory shows: the oldest run's title, how many more wait, and its tap target. */
 data class AidenRunningSummary(
     val runs: List<AidenHomeActiveRunItem> = emptyList(),
     val primary: AidenHomeActiveRunItem? = null,
@@ -77,7 +73,11 @@ data class AidenRunningSummary(
     val othersCount: Int = 0,
     val title: String? = null,
     val accessibilityLabel: String = ""
-)
+) {
+    /** Single active run opens directly (matching iOS `AidenRunningSummary.tap`); multiple runs open the sheet. */
+    val opensDirectly: Boolean
+        get() = count == 1 && primary != null
+}
 
 /** Runs shown only while their computer is connected, so an offline machine's stale run never shows. */
 fun aidenConnectedActiveRuns(
@@ -131,9 +131,12 @@ fun rememberAidenRunningCopy(): AidenRunningCopy = AidenRunningCopy(
 )
 
 /**
- * Compact floating active-runs pill: a live activity mark, "1 running" / "2 running",
- * and the oldest run's title. Tapping opens [AidenRunningChatsSheet] with every active run
- * across paired computers. Hidden when nothing runs.
+ * Sleek full-width running accessory capsule matching iOS `AidenRunningAccessory`:
+ * `AidenWorkingIndicator(16dp)` on the left, the single-line oldest run title in the center, and
+ * tabular `+N` on the right when additional runs are active.
+ *
+ * Tapping with a single active run opens that run directly; tapping with multiple runs opens
+ * [AidenRunningChatsSheet]. Hidden when nothing runs.
  */
 @Composable
 fun AidenRunningAccessory(
@@ -146,20 +149,30 @@ fun AidenRunningAccessory(
     val haptics = LocalAidenHaptics.current
     val copy = rememberAidenRunningCopy()
     val summary = remember(runs, copy) { aidenRunningSummary(runs, copy) }
+    val title = summary.title ?: return
     val interaction = remember { MutableInteractionSource() }
     var showsSheet by rememberSaveable { mutableStateOf(false) }
 
     Surface(
         onClick = {
             haptics.selection()
-            showsSheet = true
+            val single = summary.primary
+            if (summary.opensDirectly && single != null) {
+                onOpenRun(single)
+            } else {
+                showsSheet = true
+            }
         },
         shape = CircleShape,
-        color = palette.raised,
+        color = palette.raised.copy(alpha = 0.94f),
+        contentColor = palette.foreground,
+        border = BorderStroke(0.75.dp, palette.foreground.copy(alpha = 0.08f)),
+        shadowElevation = 4.dp,
         interactionSource = interaction,
         modifier = modifier
-            .heightIn(min = 48.dp)
-            .tactilePress(interaction, targetScale = 0.97f)
+            .fillMaxWidth()
+            .heightIn(min = 46.dp)
+            .tactilePress(interaction, targetScale = 0.985f)
             .semantics {
                 role = Role.Button
                 contentDescription = summary.accessibilityLabel
@@ -167,45 +180,26 @@ fun AidenRunningAccessory(
     ) {
         Row(
             modifier = Modifier
+                .fillMaxWidth()
                 .clearAndSetSemantics {}
-                .padding(horizontal = 14.dp, vertical = 6.dp),
+                .padding(horizontal = 16.dp, vertical = 10.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            AidenActivityMark(
-                mark = AidenActivityMarkKind.QUAD_SHUFFLE,
-                size = 18.dp,
-                active = true,
-                color = palette.accent
-            )
+            AidenWorkingIndicator(size = 16.dp)
             Text(
-                text = summary.countLabel,
-                style = MaterialTheme.typography.labelLarge,
-                fontWeight = FontWeight.SemiBold,
+                text = title,
+                style = MaterialTheme.typography.bodyMedium,
+                fontWeight = FontWeight.Medium,
                 color = palette.foreground,
-                maxLines = 1
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f)
             )
-            val title = summary.title
-            if (!title.isNullOrBlank()) {
-                Box(
-                    modifier = Modifier
-                        .size(3.dp)
-                        .clip(CircleShape)
-                        .background(palette.secondary.copy(alpha = 0.6f))
-                )
-                Text(
-                    text = title,
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = palette.secondary,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.widthIn(max = 150.dp)
-                )
-            }
             if (summary.othersCount > 0) {
                 Text(
                     text = "+${summary.othersCount}",
-                    style = MaterialTheme.typography.labelMedium,
+                    style = MaterialTheme.typography.labelLarge.copy(fontFeatureSettings = "tnum"),
                     fontWeight = FontWeight.SemiBold,
                     color = palette.foreground,
                     maxLines = 1
@@ -365,12 +359,7 @@ private fun AidenRunningChatRow(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            AidenActivityMark(
-                mark = AidenActivityMarkKind.QUAD_SHUFFLE,
-                size = 18.dp,
-                active = true,
-                color = palette.accent
-            )
+            AidenWorkingIndicator(size = 16.dp)
             Column(
                 modifier = Modifier.weight(1f),
                 verticalArrangement = Arrangement.spacedBy(2.dp)

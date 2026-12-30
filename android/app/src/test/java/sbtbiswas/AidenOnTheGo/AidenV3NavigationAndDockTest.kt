@@ -14,7 +14,10 @@ import sbtbiswas.AidenOnTheGo.config.AidenThemeCatalog
 import sbtbiswas.AidenOnTheGo.config.AidenThemePresetID
 import sbtbiswas.AidenOnTheGo.features.shared.AidenMachineFinish
 import sbtbiswas.AidenOnTheGo.features.shared.AidenMachineKind
+import sbtbiswas.AidenOnTheGo.features.shell.AidenDockScrubbing
 import sbtbiswas.AidenOnTheGo.features.shell.aidenDockSupportsRecents
+import sbtbiswas.AidenOnTheGo.features.shell.aidenDrawerSecondaryInk
+import sbtbiswas.AidenOnTheGo.features.shell.aidenRunningSummary
 import sbtbiswas.AidenOnTheGo.models.AidenAppNavigationV3Snapshot
 import sbtbiswas.AidenOnTheGo.models.AidenAppNavigationV3Store
 import sbtbiswas.AidenOnTheGo.models.AidenAppRouteV3
@@ -25,6 +28,7 @@ import sbtbiswas.AidenOnTheGo.models.AidenDrawerGeometry
 import sbtbiswas.AidenOnTheGo.models.AidenDrawerMachineItem
 import sbtbiswas.AidenOnTheGo.models.AidenDrawerMachines
 import sbtbiswas.AidenOnTheGo.models.AidenDrawerStateV3
+import sbtbiswas.AidenOnTheGo.models.AidenHomeActiveRunItem
 import sbtbiswas.AidenOnTheGo.models.AidenInstallation
 import sbtbiswas.AidenOnTheGo.models.AidenRouteKindV3
 import sbtbiswas.AidenOnTheGo.persistence.AidenProductArea
@@ -574,45 +578,100 @@ class AidenV3NavigationAndDockTest {
 
 
     @Test
+    fun dockScrubbingTracksSlotsRubberBandsAndRespectsReduceMotion() {
+        // 3 equal slots across a 264px track: centers at 44, 132, 220 (LTR).
+        assertEquals(44f, AidenDockScrubbing.slotCenterX(AidenAppTabV3.CHATS, 264f, isRtl = false), 0.01f)
+        assertEquals(132f, AidenDockScrubbing.slotCenterX(AidenAppTabV3.BOTS, 264f, isRtl = false), 0.01f)
+        assertEquals(220f, AidenDockScrubbing.slotCenterX(AidenAppTabV3.WORKSPACES, 264f, isRtl = false), 0.01f)
+        // INBOX maps to CHATS bar slot.
+        assertEquals(44f, AidenDockScrubbing.slotCenterX(AidenAppTabV3.INBOX, 264f, isRtl = false), 0.01f)
+        // RTL mirrors outer slots cleanly.
+        assertEquals(220f, AidenDockScrubbing.slotCenterX(AidenAppTabV3.CHATS, 264f, isRtl = true), 0.01f)
+        assertEquals(132f, AidenDockScrubbing.slotCenterX(AidenAppTabV3.BOTS, 264f, isRtl = true), 0.01f)
+        assertEquals(44f, AidenDockScrubbing.slotCenterX(AidenAppTabV3.WORKSPACES, 264f, isRtl = true), 0.01f)
+        assertEquals(0f, AidenDockScrubbing.slotCenterX(AidenAppTabV3.CHATS, 0f), 0.01f)
+
+        val centers = mapOf(
+            AidenAppTabV3.CHATS to 44f,
+            AidenAppTabV3.BOTS to 132f,
+            AidenAppTabV3.WORKSPACES to 220f
+        )
+        assertEquals(AidenAppTabV3.CHATS, AidenDockScrubbing.tabAtX(10f, centers))
+        assertEquals(AidenAppTabV3.CHATS, AidenDockScrubbing.tabAtX(87f, centers))
+        assertEquals(AidenAppTabV3.BOTS, AidenDockScrubbing.tabAtX(89f, centers))
+        assertEquals(AidenAppTabV3.WORKSPACES, AidenDockScrubbing.tabAtX(260f, centers))
+        assertNull(AidenDockScrubbing.tabAtX(100f, emptyMap()))
+
+        // Rubber-band clamping keeps interior exact and damps overshoot by 25%.
+        assertEquals(132f, AidenDockScrubbing.clampedCenterX(132f, 44f, 220f), 0.01f)
+        assertEquals(34f, AidenDockScrubbing.clampedCenterX(4f, 44f, 220f), 0.01f)
+        assertEquals(230f, AidenDockScrubbing.clampedCenterX(260f, 44f, 220f), 0.01f)
+
+        // Loupe dimensions expand with lift & velocity, and stay fixed under Reduce Motion.
+        assertEquals(66f, AidenDockScrubbing.lensWidthDp(66f, lift = 0f, velocityDpPerSec = 0f, reduceMotion = false), 0.01f)
+        assertEquals(72f, AidenDockScrubbing.lensWidthDp(66f, lift = 1f, velocityDpPerSec = 0f, reduceMotion = false), 0.01f)
+        assertEquals(90f, AidenDockScrubbing.lensWidthDp(66f, lift = 1f, velocityDpPerSec = 5000f, reduceMotion = false), 0.01f)
+        assertEquals(66f, AidenDockScrubbing.lensWidthDp(66f, lift = 1f, velocityDpPerSec = 5000f, reduceMotion = true), 0.01f)
+
+        assertEquals(41f, AidenDockScrubbing.lensHeightDp(41f, lift = 0f, reduceMotion = false), 0.01f)
+        assertEquals(46f, AidenDockScrubbing.lensHeightDp(41f, lift = 1f, reduceMotion = false), 0.01f)
+        assertEquals(41f, AidenDockScrubbing.lensHeightDp(41f, lift = 1f, reduceMotion = true), 0.01f)
+
+        // Post-scrub tap suppression window prevents double-fire right after finger lift.
+        assertFalse(AidenDockScrubbing.shouldSuppressTap(nowMillis = 1000L, lastScrubEndedMillis = 0L))
+        assertTrue(AidenDockScrubbing.shouldSuppressTap(nowMillis = 1100L, lastScrubEndedMillis = 1000L))
+        assertFalse(AidenDockScrubbing.shouldSuppressTap(nowMillis = 1400L, lastScrubEndedMillis = 1000L))
+    }
+
+    @Test
+    fun runningAccessorySummaryOpensSingleRunDirectlyAndSheetForMultiple() {
+        val run1 = AidenHomeActiveRunItem("studio", "Studio", "chat-1", "Refactor dock", "Working", false)
+        val run2 = AidenHomeActiveRunItem("studio", "Studio", "chat-2", "Fix tests", "Working", false)
+
+        assertFalse(aidenRunningSummary(emptyList()).opensDirectly)
+        assertTrue(aidenRunningSummary(listOf(run1)).opensDirectly)
+        assertFalse(aidenRunningSummary(listOf(run1, run2)).opensDirectly)
+    }
+
+    @Test
     fun dockAndDrawerInkKeepsWcagAaContrastOnEveryPreset() {
         for (preset in AidenThemePresetID.entries.filterNot { it.isDynamic }) {
             for (dark in listOf(false, true)) {
                 val palette = AidenThemeCatalog.palette(preset, dark)
-                // Dock capsule: 92% raised over the canvas.
-                val frostedRaised = AidenPalette.mixColor(palette.canvas, palette.raised, 0.92f)
+                // Borderless dock resting pill sits directly over canvas (9% foreground mix).
+                val restingDockPill = AidenPalette.mixColor(palette.canvas, palette.foreground, 0.09f)
                 assertTrue(
-                    "$preset dark=$dark dock selected label",
-                    AidenPalette.contrastRatio(palette.foreground, frostedRaised) >= 4.5f
+                    "$preset dark=$dark borderless dock active icon on pill",
+                    AidenPalette.contrastRatio(palette.foreground, restingDockPill) >= 4.5f
                 )
                 assertTrue(
-                    "$preset dark=$dark dock resting label",
-                    AidenPalette.contrastRatio(palette.secondary, frostedRaised) >= 4.5f
+                    "$preset dark=$dark borderless dock inactive icon on canvas",
+                    AidenPalette.contrastRatio(palette.secondary, palette.canvas) >= 4.5f
                 )
-                // Selected tab pill still keeps foreground contrast over the frosted fill.
-                val selectedPill = AidenPalette.mixColor(frostedRaised, palette.foreground, 0.09f)
+                // Lifted loupe + running accessory capsule: 94% raised over canvas.
+                val runningCapsule = AidenPalette.mixColor(palette.canvas, palette.raised, 0.94f)
                 assertTrue(
-                    "$preset dark=$dark dock active pill label",
-                    AidenPalette.contrastRatio(palette.foreground, selectedPill) >= 4.5f
+                    "$preset dark=$dark running accessory title contrast",
+                    AidenPalette.contrastRatio(palette.foreground, runningCapsule) >= 4.5f
                 )
-                // Drawer rows sit on the sidebar (and a tonal search field) with palette ink.
+                // Drawer rows sit on sidebar with palette ink.
                 assertTrue(
                     "$preset dark=$dark drawer label",
                     AidenPalette.contrastRatio(palette.foreground, palette.sidebar) >= 4.5f
                 )
-                val searchHigh = if (dark) {
-                    val lightness = ((4.5f * kotlin.math.ln(4f + 1f)) + 2f) / 100f
-                    AidenPalette.mixColor(palette.raised, androidx.compose.ui.graphics.Color.White, lightness)
-                } else {
-                    AidenPalette.mixColor(palette.sidebar, palette.foreground, 0.045f)
-                }
                 assertTrue(
-                    "$preset dark=$dark drawer search placeholder",
-                    AidenPalette.contrastRatio(palette.foreground, searchHigh) >= 4.5f
+                    "$preset dark=$dark drawer secondary row",
+                    AidenPalette.contrastRatio(aidenDrawerSecondaryInk(palette), palette.sidebar) >= 4.5f
                 )
-                val activeRunPill = AidenPalette.mixColor(palette.sidebar, palette.accent, 0.12f)
+                // Drawer floating bottom bar: solid accent compose pill + paired Search/Settings capsule.
                 assertTrue(
-                    "$preset dark=$dark drawer active-runs text",
-                    AidenPalette.contrastRatio(palette.foreground, activeRunPill) >= 4.5f
+                    "$preset dark=$dark drawer compose pill contrast",
+                    AidenPalette.contrastRatio(palette.accentFill.content, palette.accentFill.fill) >= 4.5f
+                )
+                val drawerCapsule = AidenPalette.mixColor(palette.sidebar, palette.raised, 0.94f)
+                assertTrue(
+                    "$preset dark=$dark drawer paired capsule icon contrast",
+                    AidenPalette.contrastRatio(palette.foreground, drawerCapsule) >= 4.5f
                 )
                 // Icons are non-text graphics: WCAG AA asks 3:1.
                 assertTrue(

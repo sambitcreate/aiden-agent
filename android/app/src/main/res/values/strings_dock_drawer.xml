@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
-<resources xmlns:tools="http://schemas.android.com/tools">
-    <!-- Floating glass bottom dock and dock recents (features/shell/AidenDock.kt) -->
+<resources>
+    <!-- Borderless loupe dock and dock recents (features/shell/AidenDock.kt) -->
     <string name="dock_tab_chats">Chats</string>
     <string name="dock_tab_bots">Bots</string>
     <string name="dock_tab_workspaces">Workspaces</string>
@@ -25,17 +25,23 @@
     <string name="dock_recents_new_chat">New chat</string>
     <string name="dock_recents_close_cd">Close recents</string>
 
-    <!-- Slide-out navigation drawer (features/shell/AidenDrawerSheet.kt) -->
-    <string name="drawer_search_placeholder" tools:ignore="TypographyEllipsis">Search chats, Bots, workspaces...</string>
-    <string name="drawer_search_cd">Search chats, Bots, workspaces</string>
-    <string name="drawer_nav_scheduled">Scheduled Tasks</string>
+    <!-- Push-aside navigation drawer (features/shell/AidenDrawerReveal.kt & AidenDrawerSheet.kt) -->
+    <string name="drawer_close_cd">Close menu</string>
+    <string name="drawer_search_cd">Search chats and Bots</string>
+    <string name="drawer_nav_scheduled">Scheduled</string>
+    <string name="drawer_nav_scheduled_cd">Scheduled tasks</string>
     <string name="drawer_nav_usage">Usage</string>
     <string name="drawer_section_computers">Computers</string>
-    <string name="drawer_section_preferences">Preferences</string>
+    <string name="drawer_section_recents">Recents</string>
+    <string name="drawer_show_all_chats">Show all chats</string>
+    <string name="drawer_no_chats_yet">No chats yet</string>
+    <string name="drawer_bar_new">New</string>
+    <string name="drawer_bar_new_cd">New chat</string>
+    <string name="drawer_bar_add">Add</string>
     <string name="drawer_add_computer">Add computer</string>
-    <string name="drawer_manage_computers">Manage computers</string>
     <string name="drawer_machine_online">Online</string>
     <string name="drawer_machine_offline">Offline</string>
+    <string name="drawer_machine_offline_detail">offline</string>
     <string name="drawer_machine_keep_awake_cd">Keep Awake on</string>
     <plurals name="drawer_machine_active_runs">
         <item quantity="one">%1$d active run</item>
@@ -46,5 +52,4 @@
         <item quantity="other">%1$d need you</item>
     </plurals>
     <string name="drawer_settings">Settings</string>
-    <string name="drawer_appearance">Appearance</string>
 </resources>
