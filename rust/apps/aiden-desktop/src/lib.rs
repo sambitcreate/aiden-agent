@@ -48,7 +48,6 @@ pub mod dictation_linux;
 // NOTE R-voice2: dictation cues (`renderer/lib/dictation-sounds.ts`).
 pub mod dictation_sounds;
 pub mod dock_badge;
-mod electron_data;
 pub mod environment_ui;
 pub mod follow_through;
 pub mod follow_through_chips;

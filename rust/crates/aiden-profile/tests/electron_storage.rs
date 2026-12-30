@@ -9,14 +9,14 @@ use aiden_testkit::electron_profile::ElectronProfile;
 const LOG: &str = "Local Storage/leveldb/000004.log";
 const TABLE: &str = "Local Storage/leveldb/000003.ldb";
 
-fn storage(user_data: &Path) -> ElectronLocalStorage {
-    ElectronLocalStorage::read(user_data).expect("readable").expect("a storage")
+fn storage(user_data: &Path) -> Option<ElectronLocalStorage> {
+    ElectronLocalStorage::read(user_data).ok()?
 }
 
-fn change(user_data: &Path, name: &str, change: impl FnOnce(&mut Vec<u8>)) {
-    let mut bytes = std::fs::read(user_data.join(name)).unwrap();
+fn change(user_data: &Path, name: &str, change: impl FnOnce(&mut Vec<u8>)) -> std::io::Result<()> {
+    let mut bytes = std::fs::read(user_data.join(name))?;
     change(&mut bytes);
-    std::fs::write(user_data.join(name), bytes).unwrap();
+    std::fs::write(user_data.join(name), bytes)
 }
 
 /// The recording has a table, writes over it and deletions in the log, Latin-1 and UTF-16 text,
@@ -26,7 +26,7 @@ fn every_entry_reads_as_electron_read_it_and_no_file_changes() {
     let root = TempRoot::new();
     let electron = ElectronProfile::recorded();
     electron.write_to(root.path());
-    let storage = storage(root.path());
+    let storage = storage(root.path()).unwrap();
     let read: Vec<(&str, &str)> = storage.with_prefix("").collect();
     let recorded: Vec<(&str, &str)> =
         electron.local_storage.iter().map(|(key, value)| (key.as_str(), value.as_str().unwrap())).collect();
@@ -49,8 +49,8 @@ fn a_profile_electron_never_used_has_no_storage() {
 fn a_log_cut_off_in_its_last_write_keeps_the_earlier_ones() {
     let root = TempRoot::new();
     ElectronProfile::recorded().write_to(root.path());
-    change(root.path(), LOG, |log| log.truncate(log.len() - 100));
-    let storage = storage(root.path());
+    change(root.path(), LOG, |log| log.truncate(log.len() - 100)).unwrap();
+    let storage = storage(root.path()).unwrap();
     assert_eq!(storage.get("aiden-agent.preferredEditorId"), Some("vscode"), "from the launch before");
     assert!(storage.get("aiden:composer-draft:chat-long").is_some(), "from the table");
     assert_eq!(storage.get("aiden-agent.sidebar-width"), Some("300"), "the last launch's 322 was cut off");
@@ -62,7 +62,7 @@ fn damaged_tables_and_unknown_manifests_are_refused() {
     for (name, at) in [(TABLE, 200), ("Local Storage/leveldb/CURRENT", 3)] {
         let root = TempRoot::new();
         ElectronProfile::recorded().write_to(root.path());
-        change(root.path(), name, |bytes| bytes[at] ^= 0xff);
+        change(root.path(), name, |bytes| bytes[at] ^= 0xff).unwrap();
         let error = ElectronLocalStorage::read(root.path()).unwrap_err().to_string();
         assert!(error.contains("is damaged"), "{name}: {error}");
     }

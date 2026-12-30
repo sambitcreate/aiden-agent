@@ -477,7 +477,7 @@ for the full crate map):
 | D9 | Busy send modes Queue and Steer both ship (agent-core ports steering). |
 | D10 | Unported providers, settings pages, sidebar rows and commands are hidden through the existing capability filters (`HostCapabilities`, `HostIntegrations`, `SettingsCapabilities.ported`), never shown disabled or stubbed. |
 | D11 | The Rust app never writes Pi journals in v0.1. Electron's `syncChatMessagesToPiSession` re-syncs visible messages when it reopens a chat. Rust run journals and compaction summaries persist in a Rust-owned `rust-runs/` folder in userData. **Amended 2026-12-22 (owner decision, shared profile with Electron):** the tool-effect journal is no longer Rust-owned. Both apps use main's `pi-runtime-effects-v1.sqlite` and the verification and workflow evidence files at the profile root; an earlier `rust-runs/pi-runtime-effects.json` is imported once, then removed. The Pi journals stay in `rust-runs/`, so the "this tool call was interrupted" note lands in the journal of the app that recovered it, and the other app does not repeat it. |
-| D12 | Renderer `localStorage` preferences (sidebar width, drafts, model choice) live in a Rust-owned `rust-ui-state.json` in userData. No LevelDB import in v0.1. |
+| D12 | Renderer `localStorage` preferences (sidebar width, drafts, model choice) live in a Rust-owned `rust-ui-state.json` in userData. The first start reads Electron's Local Storage once, read only, for unsent messages and the view choices listed in [the cutover guide](../electron-cutover.md). |
 | D13 | The ledger is one index plus per-package shards (section 7.2) so packages never edit the same file. |
 | D14 | Per-area TOML parity manifests proposed in agent.md and storage.md are replaced by the single ledger. |
 | D15 | `aiden-server` is a new headless binary. It does not replace `packages/cli` in v0.1; `aiden serve` parity is v0.6. |
@@ -918,7 +918,7 @@ packaging and signing.
 
 Each must also appear in the relevant ledger `excludedCases` or spec:
 
-- Renderer `localStorage` preferences start from defaults the first time (D12).
+- Renderer `localStorage` preferences that the first start does not take over from Electron start from defaults (D12).
 - Pi journals are not written (D11).
 - Providers whose API is not ported are hidden in the chooser (D10).
 - Schedules due while only the Rust app runs do not run; Electron catches up on next launch.

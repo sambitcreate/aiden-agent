@@ -1363,7 +1363,7 @@ impl App {
         crate::step_recaps::install();
         // Tests have no devices but the ones they bring.
         let in_test = env.redirect.is_some();
-        crate::electron_data::take_over_view_choices(&paths, || {
+        crate::launch::electron_data::take_over_view_choices(&paths, || {
             if in_test { Vec::new() } else { crate::live::system_audio_devices() }
         });
         let services = Services::new(&paths, &env);

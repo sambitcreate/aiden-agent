@@ -24,10 +24,11 @@ impl ElectronProfile {
     /// When the recording is not what the script writes.
     #[must_use]
     pub fn recorded() -> Self {
-        let recording: Value = serde_json::from_str(RECORDING).expect("the recording is JSON");
-        let map = |key: &str| recording[key].as_object().cloned().expect("an object");
+        let recording: Value = done("the recording", serde_json::from_str(RECORDING));
+        let map = |key: &str| recording[key].as_object().cloned().unwrap_or_else(|| panic!("no {key} was recorded"));
         let bytes = |value: &Value| {
-            base64::engine::general_purpose::STANDARD.decode(value.as_str().expect("base64")).expect("base64")
+            let encoded = value.as_str().unwrap_or_default();
+            done("a recorded file", base64::engine::general_purpose::STANDARD.decode(encoded))
         };
         Self {
             local_storage: map("localStorage"),
@@ -42,8 +43,8 @@ impl ElectronProfile {
     pub fn write_to(&self, user_data: &Path) {
         for (name, bytes) in &self.files {
             let path = user_data.join(name);
-            std::fs::create_dir_all(path.parent().expect("a folder")).expect("the folder");
-            std::fs::write(&path, bytes).expect("the file");
+            done(name.display(), std::fs::create_dir_all(path.parent().unwrap_or(user_data)));
+            done(name.display(), std::fs::write(&path, bytes));
         }
     }
 
@@ -53,10 +54,14 @@ impl ElectronProfile {
     /// When something was.
     pub fn assert_untouched(&self, user_data: &Path) {
         for (name, bytes) in &self.files {
-            assert!(std::fs::read(user_data.join(name)).expect("the file") == *bytes, "{} changed", name.display());
+            assert!(done(name.display(), std::fs::read(user_data.join(name))) == *bytes, "{} changed", name.display());
         }
         let leveldb = Path::new("Local Storage").join("leveldb");
-        let found = std::fs::read_dir(user_data.join(&leveldb)).expect("the folder").count();
+        let found = done(leveldb.display(), std::fs::read_dir(user_data.join(&leveldb))).count();
         assert_eq!(found, self.files.iter().filter(|(name, _)| name.starts_with(&leveldb)).count(), "files were added");
     }
+}
+
+fn done<T, E: std::fmt::Display>(what: impl std::fmt::Display, result: Result<T, E>) -> T {
+    result.unwrap_or_else(|error| panic!("{what}: {error}"))
 }

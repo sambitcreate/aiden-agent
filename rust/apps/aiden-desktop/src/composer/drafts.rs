@@ -6,7 +6,8 @@
 //! when they leave the chat, clear the box or quit. It lives in [`DRAFTS_FILE`], a file of its own
 //! that only this account can read and only this module writes: other parts of the app write
 //! `rust-ui-state.json` whole, and one of them could put back words from before a save. The writes
-//! run on a [worker](Writer), one at a time.
+//! run on a [worker](Writer), one at a time. Until that file exists, the words come from the Electron
+//! app ([`crate::launch::electron_data`]).
 //!
 //! Attachments, skills, review comments, quotes and grabbed page elements stay in memory only, as in Electron. A new chat's
 //! words come back too, as the sidebar's draft row: Electron keeps them on disk but gives every
@@ -370,8 +371,8 @@ fn workspaces_were_read(s: &App) -> bool {
 /// workspace that is gone are dropped, and leave this app's file with the next save.
 pub(crate) fn restore(s: &mut App) {
     let path = s.paths.user_data.join(DRAFTS_FILE);
-    if crate::electron_data::never_written(&path) {
-        let typed = crate::electron_data::unsent_messages(&s.paths.user_data);
+    if crate::launch::electron_data::never_written(&path) {
+        let typed = crate::launch::electron_data::unsent_messages(&s.paths.user_data);
         // Nothing is on disk here yet, so the first look at the boxes saves them.
         put_back(s, &typed.into_iter().map(|(id, text)| (id, Saved { text, workspace: None })).collect());
         return;

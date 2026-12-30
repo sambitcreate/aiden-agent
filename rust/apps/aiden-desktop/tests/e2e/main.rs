@@ -432,6 +432,7 @@ mod subagent_nested_delegation;
 mod subagent_outbound_approval;
 mod subagent_turn_audience;
 mod subagent_usage_limits;
+#[path = "shared_databases/switch_from_electron.rs"]
 mod switch_from_electron;
 mod switch_to_auto;
 mod terminal_close_request;

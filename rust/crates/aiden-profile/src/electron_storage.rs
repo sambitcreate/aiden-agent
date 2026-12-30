@@ -57,8 +57,7 @@ impl ElectronLocalStorage {
 fn decode(bytes: &[u8]) -> Option<String> {
     match bytes.split_first()? {
         (0, utf16) => {
-            let units: Vec<u16> =
-                utf16.chunks_exact(2).filter_map(|pair| Some(u16::from_le_bytes(pair.try_into().ok()?))).collect();
+            let units: Vec<u16> = utf16.as_chunks().0.iter().map(|pair| u16::from_le_bytes(*pair)).collect();
             Some(String::from_utf16_lossy(&units))
         }
         (1, latin1) => Some(latin1.iter().copied().map(char::from).collect()),

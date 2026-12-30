@@ -192,7 +192,8 @@ fn read_table(table: &[u8], newest: &mut Newest) -> Option<()> {
     let footer = table.get(table.len().checked_sub(TABLE_FOOTER)?..)?;
     let mut footer = Bytes(footer.strip_suffix(&TABLE_MAGIC)?);
     // The filters' place, which only a lookup needs.
-    (footer.varint()?, footer.varint()?);
+    footer.varint()?;
+    footer.varint()?;
     let index = table_block(table, &mut footer)?;
     for (_, place) in block_entries(&index)? {
         let block = table_block(table, &mut Bytes(&place))?;
