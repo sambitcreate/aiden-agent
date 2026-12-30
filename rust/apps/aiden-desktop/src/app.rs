@@ -4480,6 +4480,7 @@ pub fn poll(s: &mut App, _now: f64, tx: &mut rune::Tx) -> bool {
         changed = true;
     }
     changed |= crate::browser_servers::poll(s);
+    changed |= aiden_feature_transcript::selection_quote::poll(s);
     changed |= crate::design::layout::poll(s, tx);
     {
         // The canvas counts as on screen only while the open chat is in design mode and its pane shows.
