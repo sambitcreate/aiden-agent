@@ -154,6 +154,14 @@ internal sealed interface AidenShellV3Content {
     data object Workspaces : AidenShellV3Content
 }
 
+/** Top-level tab groups that each own their own header so crossfades never stack two headers. */
+private enum class AidenShellV3DeckGroup {
+    UNPAIRED_HOME,
+    CHATS,
+    BOTS,
+    WORKSPACES
+}
+
 /** Normalized v3 shell destination: an Inbox tab is the Chats tab's Inbox sub-mode. */
 internal data class AidenShellV3Destination(
     val tab: AidenAppTabV3,
@@ -1138,12 +1146,48 @@ fun AidenAppShellV3Screen(
     val nonHomeBottomPadding = with(density) {
         (nonHomeBottomChromePx - navBarBottomPx).coerceAtLeast(0).toDp()
     }
-    BackHandler(enabled = content == AidenShellV3Content.AllChats) {
+    BackHandler(
+        enabled = !useExternalNavigationChrome &&
+            !pushDrawerState.isRevealed &&
+            content == AidenShellV3Content.AllChats
+    ) {
         onChatsSegmentChange(AidenChatsSegment.HOME)
     }
-    val showsSharedChatsHeader = content == AidenShellV3Content.Home ||
-        content == AidenShellV3Content.Inbox ||
-        content == AidenShellV3Content.AllChats
+    val deckGroup = when (content) {
+        AidenShellV3Content.UnpairedHome -> AidenShellV3DeckGroup.UNPAIRED_HOME
+        AidenShellV3Content.Home,
+        AidenShellV3Content.Inbox,
+        AidenShellV3Content.AllChats -> AidenShellV3DeckGroup.CHATS
+        AidenShellV3Content.Bots -> AidenShellV3DeckGroup.BOTS
+        AidenShellV3Content.Workspaces -> AidenShellV3DeckGroup.WORKSPACES
+    }
+    var lastChatsContent by remember { mutableStateOf<AidenShellV3Content>(AidenShellV3Content.Home) }
+    var lastChatsSegment by remember { mutableStateOf(destination.chatsSegment) }
+    if (deckGroup == AidenShellV3DeckGroup.CHATS) {
+        lastChatsContent = content
+        lastChatsSegment = destination.chatsSegment
+    }
+
+    fun tabDeckTransform(): ContentTransform = if (reduceMotion) {
+        ContentTransform(EnterTransition.None, ExitTransition.None, sizeTransform = null)
+    } else {
+        ContentTransform(
+            targetContentEnter = fadeIn(
+                tween(
+                    durationMillis = AidenMotion.TabCrossfadeDurationMillis,
+                    easing = FastOutSlowInEasing
+                )
+            ),
+            initialContentExit = fadeOut(
+                tween(
+                    durationMillis = 10,
+                    delayMillis = AidenMotion.TabCrossfadeDurationMillis
+                )
+            ),
+            targetContentZIndex = 1f,
+            sizeTransform = null
+        )
+    }
 
     @Composable
     fun ShellBody(bodyModifier: Modifier = Modifier) {
@@ -1152,236 +1196,251 @@ fun AidenAppShellV3Screen(
                 .fillMaxSize()
                 .background(palette.canvas)
         ) {
-            Column(
+            AnimatedContent(
+                targetState = deckGroup,
+                transitionSpec = { tabDeckTransform() },
+                label = "shell_v3_deck_group",
                 modifier = Modifier
                     .fillMaxSize()
                     .windowInsetsPadding(WindowInsets.navigationBars.union(WindowInsets.ime))
-            ) {
-                if (showsSharedChatsHeader) {
-                    AidenShellV3ChatsHeader(
-                        selectedSegment = destination.chatsSegment,
-                        needsYouCount = inboxState.needsYouCount,
-                        hasComputers = installations.isNotEmpty(),
-                        onSelectSegment = onChatsSegmentChange,
-                        onOpenDrawer = ::openDrawer,
-                        onCompose = {
-                            if (installations.isEmpty()) onPairDesktop() else startChat(prompt = null)
+            ) { shownGroup ->
+                when (shownGroup) {
+                    AidenShellV3DeckGroup.UNPAIRED_HOME -> {
+                        tabStateHolder.SaveableStateProvider(AidenShellV3Content.UnpairedHome.toString()) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .background(palette.canvas)
+                            ) {
+                                AidenHomeScreen(
+                                    state = AidenHomeScreenState(now = now),
+                                    actions = AidenHomeActions(
+                                        onOpenDrawer = ::openDrawer,
+                                        onOpenSettings = onOpenSettings,
+                                        onAddComputer = onPairDesktop
+                                    ),
+                                    applyBottomSystemInsets = false,
+                                    bottomExtraClearance = dockClearance,
+                                    modifier = Modifier.fillMaxSize()
+                                )
+                            }
                         }
-                    )
-                }
-                AnimatedContent(
-                    targetState = content,
-                    transitionSpec = {
-                        if (reduceMotion) {
-                            ContentTransform(EnterTransition.None, ExitTransition.None, sizeTransform = null)
-                        } else {
-                            ContentTransform(
-                                targetContentEnter = fadeIn(
-                                    tween(
-                                        durationMillis = AidenMotion.TabCrossfadeDurationMillis,
-                                        easing = FastOutSlowInEasing
-                                    )
-                                ),
-                                initialContentExit = fadeOut(
-                                    tween(
-                                        durationMillis = 10,
-                                        delayMillis = AidenMotion.TabCrossfadeDurationMillis
-                                    )
-                                ),
-                                targetContentZIndex = 1f,
-                                sizeTransform = null
-                            )
-                        }
-                    },
-                    label = "shell_v3_tab_deck",
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .weight(1f)
-                ) { shownContent ->
-                    tabStateHolder.SaveableStateProvider(shownContent.toString()) {
+                    }
+                    AidenShellV3DeckGroup.CHATS -> {
                         Column(
                             modifier = Modifier
                                 .fillMaxSize()
                                 .background(palette.canvas)
                         ) {
-                            when (shownContent) {
-                                AidenShellV3Content.UnpairedHome -> {
-                                    AidenHomeScreen(
-                                        state = AidenHomeScreenState(now = now),
-                                        actions = AidenHomeActions(
-                                            onOpenDrawer = ::openDrawer,
-                                            onOpenSettings = onOpenSettings,
-                                            onAddComputer = onPairDesktop
-                                        ),
-                                        applyBottomSystemInsets = false,
-                                        bottomExtraClearance = dockClearance,
-                                        modifier = Modifier.fillMaxSize()
-                                    )
+                            AidenShellV3ChatsHeader(
+                                selectedSegment = lastChatsSegment,
+                                needsYouCount = inboxState.needsYouCount,
+                                hasComputers = installations.isNotEmpty(),
+                                onSelectSegment = onChatsSegmentChange,
+                                onOpenDrawer = ::openDrawer,
+                                onCompose = {
+                                    if (installations.isEmpty()) onPairDesktop() else startChat(prompt = null)
                                 }
-                                AidenShellV3Content.Home -> {
-                                    AidenHomeScreen(
-                                        state = homeState,
-                                        actions = homeActions,
-                                        coordinator = coordinator,
-                                        showTopBar = false,
-                                        applyBottomSystemInsets = false,
-                                        showBottomRunsAccessory = !isHomeComposerFocused,
-                                        liveVoiceAvailable = activeLiveVoiceOffered && liveVoiceStarter != null,
-                                        onStartLiveVoice = liveVoiceStarter?.let { starter ->
-                                            { starter(activeInstallationId, null, null) }
-                                        },
-                                        onComposerFocusedChange = { isHomeComposerFocused = it },
-                                        bottomExtraClearance = dockClearance,
-                                        modifier = Modifier.fillMaxSize()
-                                    )
-                                }
-                                AidenShellV3Content.Inbox -> {
-                                    AidenInboxTabScreen(
-                                        store = unifiedInboxStore,
-                                        onOpenEntry = { entry -> openInboxEntry(entry) },
-                                        modifier = Modifier.fillMaxSize(),
-                                        onOpenMachines = onOpenMachines,
-                                        onAddComputer = onPairDesktop,
-                                        onCatchUp = { startCatchUpAndOpen() },
-                                        onSelectMachine = unifiedInboxStore::selectMachine,
-                                        isRefreshing = refreshInFlight,
-                                        onRefresh = { refreshHosts() },
-                                        bottomContentPadding = nonHomeBottomPadding,
-                                        includeRunningInAll = !showsFloatingRuns
-                                    )
-                                }
-                                AidenShellV3Content.AllChats -> {
-                                    AidenChatsTabScreen(
-                                        hosts = chatHosts,
-                                        onOpenChat = { hostId, summary ->
-                                            val workspaceName = registryStates
-                                                .firstOrNull { it.instanceId == hostId.instanceId }
-                                                ?.workspaces
-                                                ?.firstOrNull { it.id == summary.workspaceId }
-                                                ?.let { AidenNoWorkspace.label(it) }
-                                            val recent = aidenShellRecentItemForChat(
-                                                instanceId = hostId.instanceId,
-                                                deviceId = hostId.deviceId,
-                                                machineName = machineNameFor(hostId.instanceId),
-                                                chatId = summary.id,
-                                                title = summary.title,
-                                                workspaceName = workspaceName
-                                            )
-                                            openConversationTarget(
-                                                AidenShellConversationTarget.Chat(hostId.instanceId, summary.id),
-                                                recent
-                                            )
-                                        },
-                                        onNewChat = { startChat(prompt = null) },
-                                        onAddComputer = onPairDesktop,
-                                        modifier = Modifier.fillMaxSize(),
-                                        onRefresh = { refreshHosts() },
-                                        isRefreshing = refreshInFlight,
-                                        initialSegment = AidenChatsSegment.ALL,
-                                        showSegmentRow = false,
-                                        onSegmentChange = onChatsSegmentChange,
-                                        contentWindowInsets = WindowInsets(0, 0, 0, 0),
-                                        bottomContentPadding = nonHomeBottomPadding,
-                                        showComposeButton = false,
-                                        onRenameChat = { hostId, summary, title ->
-                                            val client = hostRegistry?.connection(hostId.instanceId)?.client
-                                            if (client == null) {
-                                                coordinator.presentError(resources.getString(R.string.shell_v3_rename_failed))
-                                            } else {
-                                                try {
-                                                    client.renameChat(summary.id, summary.revision, title)
-                                                    hostRegistry.refresh(hostId.instanceId)
-                                                } catch (cancelled: CancellationException) {
-                                                    throw cancelled
-                                                } catch (_: Exception) {
-                                                    coordinator.presentError(resources.getString(R.string.shell_v3_rename_failed))
-                                                }
+                            )
+                            AnimatedContent(
+                                targetState = lastChatsContent,
+                                transitionSpec = { tabDeckTransform() },
+                                label = "shell_v3_chats_deck",
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .weight(1f)
+                            ) { shownChats ->
+                                tabStateHolder.SaveableStateProvider(shownChats.toString()) {
+                                    Column(
+                                        modifier = Modifier
+                                            .fillMaxSize()
+                                            .background(palette.canvas)
+                                    ) {
+                                        when (shownChats) {
+                                            AidenShellV3Content.Home -> {
+                                                AidenHomeScreen(
+                                                    state = homeState,
+                                                    actions = homeActions,
+                                                    coordinator = coordinator,
+                                                    showTopBar = false,
+                                                    applyBottomSystemInsets = false,
+                                                    showBottomRunsAccessory = !isHomeComposerFocused,
+                                                    liveVoiceAvailable = activeLiveVoiceOffered && liveVoiceStarter != null,
+                                                    onStartLiveVoice = liveVoiceStarter?.let { starter ->
+                                                        { starter(activeInstallationId, null, null) }
+                                                    },
+                                                    onComposerFocusedChange = { isHomeComposerFocused = it },
+                                                    bottomExtraClearance = dockClearance,
+                                                    modifier = Modifier.fillMaxSize()
+                                                )
                                             }
-                                        },
-                                        onArchiveChat = { hostId, summary ->
-                                            coordinator.archiveStore.archive(summary.workspaceId, hostId.instanceId)
+                                            AidenShellV3Content.Inbox -> {
+                                                AidenInboxTabScreen(
+                                                    store = unifiedInboxStore,
+                                                    onOpenEntry = { entry -> openInboxEntry(entry) },
+                                                    modifier = Modifier.fillMaxSize(),
+                                                    onOpenMachines = onOpenMachines,
+                                                    onAddComputer = onPairDesktop,
+                                                    onCatchUp = { startCatchUpAndOpen() },
+                                                    onSelectMachine = unifiedInboxStore::selectMachine,
+                                                    isRefreshing = refreshInFlight,
+                                                    onRefresh = { refreshHosts() },
+                                                    bottomContentPadding = nonHomeBottomPadding,
+                                                    includeRunningInAll = !showsFloatingRuns
+                                                )
+                                            }
+                                            AidenShellV3Content.AllChats -> {
+                                                AidenChatsTabScreen(
+                                                    hosts = chatHosts,
+                                                    onOpenChat = { hostId, summary ->
+                                                        val workspaceName = registryStates
+                                                            .firstOrNull { it.instanceId == hostId.instanceId }
+                                                            ?.workspaces
+                                                            ?.firstOrNull { it.id == summary.workspaceId }
+                                                            ?.let { AidenNoWorkspace.label(it) }
+                                                        val recent = aidenShellRecentItemForChat(
+                                                            instanceId = hostId.instanceId,
+                                                            deviceId = hostId.deviceId,
+                                                            machineName = machineNameFor(hostId.instanceId),
+                                                            chatId = summary.id,
+                                                            title = summary.title,
+                                                            workspaceName = workspaceName
+                                                        )
+                                                        openConversationTarget(
+                                                            AidenShellConversationTarget.Chat(hostId.instanceId, summary.id),
+                                                            recent
+                                                        )
+                                                    },
+                                                    onNewChat = { startChat(prompt = null) },
+                                                    onAddComputer = onPairDesktop,
+                                                    modifier = Modifier.fillMaxSize(),
+                                                    onRefresh = { refreshHosts() },
+                                                    isRefreshing = refreshInFlight,
+                                                    initialSegment = AidenChatsSegment.ALL,
+                                                    showSegmentRow = false,
+                                                    onSegmentChange = onChatsSegmentChange,
+                                                    contentWindowInsets = WindowInsets(0, 0, 0, 0),
+                                                    bottomContentPadding = nonHomeBottomPadding,
+                                                    showComposeButton = false,
+                                                    onRenameChat = { hostId, summary, title ->
+                                                        val client = hostRegistry?.connection(hostId.instanceId)?.client
+                                                        if (client == null) {
+                                                            coordinator.presentError(resources.getString(R.string.shell_v3_rename_failed))
+                                                        } else {
+                                                            try {
+                                                                client.renameChat(summary.id, summary.revision, title)
+                                                                hostRegistry.refresh(hostId.instanceId)
+                                                            } catch (cancelled: CancellationException) {
+                                                                throw cancelled
+                                                            } catch (_: Exception) {
+                                                                coordinator.presentError(resources.getString(R.string.shell_v3_rename_failed))
+                                                            }
+                                                        }
+                                                    },
+                                                    onArchiveChat = { hostId, summary ->
+                                                        coordinator.archiveStore.archive(summary.workspaceId, hostId.instanceId)
+                                                    }
+                                                )
+                                            }
+                                            else -> Unit
                                         }
-                                    )
+                                    }
                                 }
-                                AidenShellV3Content.Bots -> {
-                                    AidenBotsTabScreen(
-                                        machines = botMachines,
-                                        onOpenBot = { hostId, bot ->
-                                            val recent = aidenShellRecentItemForBot(
-                                                instanceId = hostId.instanceId,
-                                                deviceId = hostId.deviceId,
-                                                machineName = machineNameFor(hostId.instanceId),
-                                                botId = bot.id,
-                                                title = bot.name
-                                            )
-                                            openConversationTarget(
-                                                AidenShellConversationTarget.Bot(hostId.instanceId, bot.id),
-                                                recent
-                                            )
-                                        },
-                                        onOpenBotProfile = { hostId, bot ->
-                                            switchActiveHost(hostId.instanceId)
-                                            onNavigateToBotProfile(bot.id)
-                                        },
-                                        onNewBot = { openBotEditorOnActiveComputer() },
-                                        onAddComputer = onPairDesktop,
-                                        modifier = Modifier.fillMaxSize(),
-                                        onOpenBotMemory = { hostId, bot ->
-                                            switchActiveHost(hostId.instanceId)
-                                            onNavigateToBotMemory(bot.id)
-                                        },
-                                        onOpenBotAdvanced = { hostId, bot ->
-                                            switchActiveHost(hostId.instanceId)
-                                            onNavigateToBotProfile(bot.id)
-                                        },
-                                        onDeleteBot = { hostId, bot ->
-                                            pendingBotDelete = hostId to bot
-                                        },
-                                        onRefresh = { refreshHosts() },
-                                        isRefreshing = refreshInFlight,
-                                        coordinator = coordinator,
-                                        contentWindowInsets = WindowInsets(0, 0, 0, 0),
-                                        onOpenDrawer = ::openDrawer,
-                                        showTopBar = true,
-                                        bottomContentPadding = nonHomeBottomPadding
-                                    )
-                                }
-                                AidenShellV3Content.Workspaces -> {
-                                    AidenWorkspacesTabScreen(
-                                        machines = workspaceMachines,
-                                        onOpenWorkspace = { hostId, workspace ->
-                                            switchActiveHost(hostId.instanceId)
-                                            navigationStore.setSelectedWorkspaceId(hostId.instanceId, workspace.id)
-                                            onNavigateToWorkspace(workspace.id)
-                                        },
-                                        onOpenFiles = { hostId, workspace ->
-                                            switchActiveHost(hostId.instanceId)
-                                            onNavigateToWorkspaceFiles(workspace.id)
-                                        },
-                                        onOpenGit = { hostId, workspace ->
-                                            switchActiveHost(hostId.instanceId)
-                                            onNavigateToWorkspaceGit(workspace.id)
-                                        },
-                                        onOpenArtifacts = { hostId, workspace ->
-                                            switchActiveHost(hostId.instanceId)
-                                            onNavigateToWorkspaceArtifacts(workspace.id)
-                                        },
-                                        onNewChat = { startChat(prompt = null) },
-                                        onNewWorktree = {
-                                            coordinator.presentError(
-                                                resources.getString(R.string.shell_v3_worktree_unavailable)
-                                            )
-                                        },
-                                        onAddComputer = onPairDesktop,
-                                        modifier = Modifier.fillMaxSize(),
-                                        onRefresh = { refreshHosts() },
-                                        isRefreshing = refreshInFlight,
-                                        contentWindowInsets = WindowInsets(0, 0, 0, 0),
-                                        onOpenDrawer = ::openDrawer,
-                                        showTopBar = true,
-                                        bottomContentPadding = nonHomeBottomPadding
-                                    )
-                                }
+                            }
+                        }
+                    }
+                    AidenShellV3DeckGroup.BOTS -> {
+                        tabStateHolder.SaveableStateProvider(AidenShellV3Content.Bots.toString()) {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .background(palette.canvas)
+                            ) {
+                                AidenBotsTabScreen(
+                                    machines = botMachines,
+                                    onOpenBot = { hostId, bot ->
+                                        val recent = aidenShellRecentItemForBot(
+                                            instanceId = hostId.instanceId,
+                                            deviceId = hostId.deviceId,
+                                            machineName = machineNameFor(hostId.instanceId),
+                                            botId = bot.id,
+                                            title = bot.name
+                                        )
+                                        openConversationTarget(
+                                            AidenShellConversationTarget.Bot(hostId.instanceId, bot.id),
+                                            recent
+                                        )
+                                    },
+                                    onOpenBotProfile = { hostId, bot ->
+                                        switchActiveHost(hostId.instanceId)
+                                        onNavigateToBotProfile(bot.id)
+                                    },
+                                    onNewBot = { openBotEditorOnActiveComputer() },
+                                    onAddComputer = onPairDesktop,
+                                    modifier = Modifier.fillMaxSize(),
+                                    onOpenBotMemory = { hostId, bot ->
+                                        switchActiveHost(hostId.instanceId)
+                                        onNavigateToBotMemory(bot.id)
+                                    },
+                                    onOpenBotAdvanced = { hostId, bot ->
+                                        switchActiveHost(hostId.instanceId)
+                                        onNavigateToBotProfile(bot.id)
+                                    },
+                                    onDeleteBot = { hostId, bot ->
+                                        pendingBotDelete = hostId to bot
+                                    },
+                                    onRefresh = { refreshHosts() },
+                                    isRefreshing = refreshInFlight,
+                                    coordinator = coordinator,
+                                    contentWindowInsets = WindowInsets(0, 0, 0, 0),
+                                    onOpenDrawer = ::openDrawer,
+                                    showTopBar = true,
+                                    bottomContentPadding = nonHomeBottomPadding
+                                )
+                            }
+                        }
+                    }
+                    AidenShellV3DeckGroup.WORKSPACES -> {
+                        tabStateHolder.SaveableStateProvider(AidenShellV3Content.Workspaces.toString()) {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .background(palette.canvas)
+                            ) {
+                                AidenWorkspacesTabScreen(
+                                    machines = workspaceMachines,
+                                    onOpenWorkspace = { hostId, workspace ->
+                                        switchActiveHost(hostId.instanceId)
+                                        navigationStore.setSelectedWorkspaceId(hostId.instanceId, workspace.id)
+                                        onNavigateToWorkspace(workspace.id)
+                                    },
+                                    onOpenFiles = { hostId, workspace ->
+                                        switchActiveHost(hostId.instanceId)
+                                        onNavigateToWorkspaceFiles(workspace.id)
+                                    },
+                                    onOpenGit = { hostId, workspace ->
+                                        switchActiveHost(hostId.instanceId)
+                                        onNavigateToWorkspaceGit(workspace.id)
+                                    },
+                                    onOpenArtifacts = { hostId, workspace ->
+                                        switchActiveHost(hostId.instanceId)
+                                        onNavigateToWorkspaceArtifacts(workspace.id)
+                                    },
+                                    onNewChat = { startChat(prompt = null) },
+                                    onNewWorktree = {
+                                        coordinator.presentError(
+                                            resources.getString(R.string.shell_v3_worktree_unavailable)
+                                        )
+                                    },
+                                    onAddComputer = onPairDesktop,
+                                    modifier = Modifier.fillMaxSize(),
+                                    onRefresh = { refreshHosts() },
+                                    isRefreshing = refreshInFlight,
+                                    contentWindowInsets = WindowInsets(0, 0, 0, 0),
+                                    onOpenDrawer = ::openDrawer,
+                                    showTopBar = true,
+                                    bottomContentPadding = nonHomeBottomPadding
+                                )
                             }
                         }
                     }

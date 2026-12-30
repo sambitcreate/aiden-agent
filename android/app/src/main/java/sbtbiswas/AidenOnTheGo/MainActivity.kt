@@ -4,6 +4,7 @@ import android.content.Intent
 import android.content.pm.ApplicationInfo
 import android.os.Bundle
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.layout.Row
@@ -706,6 +707,15 @@ class MainActivity : ComponentActivity() {
                             },
                             dismissButton = { TextButton(onClick = { newChatConsent.invalidate() }) { Text("Cancel") } }
                         )
+                    }
+                    BackHandler(
+                        enabled = shellVisible &&
+                            !navigator.stack.canPop &&
+                            !pushDrawerState.isRevealed &&
+                            shellTab == AidenAppTabV3.CHATS &&
+                            shellChatsSegment == AidenChatsSegment.ALL
+                    ) {
+                        selectChatsSegment(AidenChatsSegment.HOME)
                     }
                     AidenPushDrawerContainer(
                         state = pushDrawerState,

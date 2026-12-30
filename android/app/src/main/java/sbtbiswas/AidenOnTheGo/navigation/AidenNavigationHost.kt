@@ -3,8 +3,6 @@ package sbtbiswas.AidenOnTheGo.navigation
 import androidx.activity.BackEventCompat
 import androidx.activity.compose.PredictiveBackHandler
 import androidx.compose.animation.AnimatedContent
-import androidx.compose.animation.AnimatedContentTransitionScope
-import androidx.compose.animation.AnimatedContentTransitionScope.SlideDirection
 import androidx.compose.animation.ContentTransform
 import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.ExitTransition
@@ -17,6 +15,10 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
@@ -44,6 +46,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
@@ -53,6 +56,7 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.LayoutDirection
@@ -286,6 +290,8 @@ fun AidenNavigationHost(
         }
     }
 
+    val layoutDirection = LocalLayoutDirection.current
+
     sceneTransition.AnimatedContent(
         modifier = modifier.background(AidenTheme.palette.canvas),
         contentKey = { it.key },
@@ -294,8 +300,8 @@ fun AidenNavigationHost(
             val style = aidenSceneTransitionStyle(initialState, targetState, isBack)
             when {
                 reduceMotion -> ContentTransform(EnterTransition.None, ExitTransition.None, sizeTransform = null)
-                gesture.inProgress && !gesture.inDetailPane -> predictiveBackTransform(style)
-                else -> aidenScreenContentTransform(style = style, forward = !isBack)
+                gesture.inProgress && !gesture.inDetailPane -> predictiveBackTransform(style, layoutDirection)
+                else -> aidenScreenContentTransform(style = style, forward = !isBack, layoutDirection = layoutDirection)
             }
         }
     ) { shown ->
@@ -344,10 +350,14 @@ fun AidenNavigationHost(
                             val isPaneBack = navigator.isNavigatingBack || (gesture.inProgress && gesture.inDetailPane)
                             when {
                                 reduceMotion -> ContentTransform(EnterTransition.None, ExitTransition.None, sizeTransform = null)
-                                gesture.inProgress && gesture.inDetailPane -> predictiveBackTransform(AidenScreenTransitionStyle.PUSH)
+                                gesture.inProgress && gesture.inDetailPane -> predictiveBackTransform(
+                                    AidenScreenTransitionStyle.PUSH,
+                                    layoutDirection
+                                )
                                 else -> aidenScreenContentTransform(
                                     style = AidenScreenTransitionStyle.PUSH,
-                                    forward = !isPaneBack
+                                    forward = !isPaneBack,
+                                    layoutDirection = layoutDirection
                                 )
                             }
                         }
@@ -432,7 +442,15 @@ private fun AidenDetailPlaceholder() {
     }
 }
 
-/** Animates (or, with [snap], jumps) to [target] unless already settled there. */
+/**
+ * Animates (or, with [snap], jumps) to [target] unless already settled there.
+ *
+ * When starting a brand-new transition (`currentState != target && targetState != target`),
+ * stages [target] at `fraction = 0f` and waits one Choreographer frame so initial
+ * composition, measurement, and layout of heavier screens (such as chat transcripts or
+ * the product shell) finish before the animation clock starts ticking — preventing a
+ * first-frame layout spike from consuming the entire transition duration in one jump.
+ */
 private suspend fun <S> SeekableTransitionState<S>.settleTo(
     target: S,
     snap: Boolean,
@@ -441,6 +459,10 @@ private suspend fun <S> SeekableTransitionState<S>.settleTo(
     if (snap) {
         snapTo(target)
     } else {
+        if (currentState != target && targetState != target) {
+            seekTo(0f, target)
+            withFrameNanos {}
+        }
         animateTo(target, tween(durationMillis, easing = AidenMotion.SmoothEasing))
     }
 }
@@ -494,35 +516,53 @@ fun predictiveBackSeekFraction(progress: Float): Float = progress.coerceIn(0f, 1
  * Child animations run linearly in transition time so `SeekableTransitionState` applies
  * [AidenMotion.SmoothEasing] smoothly to the whole transition and predictive back can
  * scrub linearly with the finger. Neither screen fades through blank canvas.
+ *
+ * Uses [slideInHorizontally]/[slideOutHorizontally]/[slideInVertically]/[slideOutVertically]
+ * directly on each screen's own measured bounds instead of `slideIntoContainer`/
+ * `slideOutOfContainer`, because `slideOutOfContainer` reads `targetSizeMap[targetState]`
+ * which can still be `IntSize.Zero` on frame 0 of a pop (producing a 0px slide), and
+ * pairs `PUSH` with an imperceptible opaque alpha animation (`0.999f`) so
+ * `SeekableTransitionState` sees a non-zero `totalDurationNanos` immediately after
+ * composition.
  */
-private fun <S> AnimatedContentTransitionScope<S>.aidenScreenContentTransform(
+private fun aidenScreenContentTransform(
     style: AidenScreenTransitionStyle,
-    forward: Boolean
+    forward: Boolean,
+    layoutDirection: LayoutDirection
 ): ContentTransform {
     val durationMillis = aidenTransitionDurationMillis(style)
+    val dir = if (layoutDirection == LayoutDirection.Rtl) -1 else 1
     return when (style) {
         AidenScreenTransitionStyle.PUSH -> if (forward) {
             ContentTransform(
-                targetContentEnter = slideIntoContainer(
-                    towards = SlideDirection.Start,
+                targetContentEnter = slideInHorizontally(
                     animationSpec = tween(durationMillis, easing = LinearEasing)
+                ) { fullWidth -> dir * fullWidth } + fadeIn(
+                    animationSpec = tween(durationMillis, easing = LinearEasing),
+                    initialAlpha = 0.999f
                 ),
-                initialContentExit = slideOutOfContainer(
-                    towards = SlideDirection.Start,
+                initialContentExit = slideOutHorizontally(
                     animationSpec = tween(durationMillis, easing = LinearEasing)
-                ) { (it * PushParallaxFraction).roundToInt() },
+                ) { fullWidth -> -dir * (fullWidth * PushParallaxFraction).roundToInt() } + fadeOut(
+                    animationSpec = tween(durationMillis, easing = LinearEasing),
+                    targetAlpha = 0.999f
+                ),
                 targetContentZIndex = 1f,
                 sizeTransform = null
             )
         } else {
             ContentTransform(
-                targetContentEnter = slideIntoContainer(
-                    towards = SlideDirection.End,
+                targetContentEnter = slideInHorizontally(
                     animationSpec = tween(durationMillis, easing = LinearEasing)
-                ) { (it * PushParallaxFraction).roundToInt() },
-                initialContentExit = slideOutOfContainer(
-                    towards = SlideDirection.End,
+                ) { fullWidth -> -dir * (fullWidth * PushParallaxFraction).roundToInt() } + fadeIn(
+                    animationSpec = tween(durationMillis, easing = LinearEasing),
+                    initialAlpha = 0.999f
+                ),
+                initialContentExit = slideOutHorizontally(
                     animationSpec = tween(durationMillis, easing = LinearEasing)
+                ) { fullWidth -> dir * fullWidth } + fadeOut(
+                    animationSpec = tween(durationMillis, easing = LinearEasing),
+                    targetAlpha = 0.999f
                 ),
                 targetContentZIndex = -1f,
                 sizeTransform = null
@@ -531,10 +571,9 @@ private fun <S> AnimatedContentTransitionScope<S>.aidenScreenContentTransform(
 
         AidenScreenTransitionStyle.MODAL_COVER -> if (forward) {
             ContentTransform(
-                targetContentEnter = slideIntoContainer(
-                    towards = SlideDirection.Up,
+                targetContentEnter = slideInVertically(
                     animationSpec = tween(durationMillis, easing = LinearEasing)
-                ),
+                ) { fullHeight -> fullHeight },
                 initialContentExit = scaleOut(
                     animationSpec = tween(durationMillis, easing = LinearEasing),
                     targetScale = ModalUnderlyingScale
@@ -548,10 +587,9 @@ private fun <S> AnimatedContentTransitionScope<S>.aidenScreenContentTransform(
                     animationSpec = tween(durationMillis, easing = LinearEasing),
                     initialScale = ModalUnderlyingScale
                 ),
-                initialContentExit = slideOutOfContainer(
-                    towards = SlideDirection.Down,
+                initialContentExit = slideOutVertically(
                     animationSpec = tween(durationMillis, easing = LinearEasing)
-                ),
+                ) { fullHeight -> fullHeight },
                 targetContentZIndex = -1f,
                 sizeTransform = null
             )
@@ -561,10 +599,9 @@ private fun <S> AnimatedContentTransitionScope<S>.aidenScreenContentTransform(
             val fadeMillis = (durationMillis * 0.65f).roundToInt()
             if (forward) {
                 ContentTransform(
-                    targetContentEnter = slideIntoContainer(
-                        towards = SlideDirection.Start,
+                    targetContentEnter = slideInHorizontally(
                         animationSpec = tween(durationMillis, easing = LinearEasing)
-                    ) { (it * SearchOverlaySlideFraction).roundToInt() } + fadeIn(
+                    ) { fullWidth -> dir * (fullWidth * SearchOverlaySlideFraction).roundToInt() } + fadeIn(
                         tween(fadeMillis, easing = LinearEasing)
                     ),
                     initialContentExit = fadeOut(
@@ -580,10 +617,9 @@ private fun <S> AnimatedContentTransitionScope<S>.aidenScreenContentTransform(
                         tween(durationMillis, easing = LinearEasing),
                         initialAlpha = 0.96f
                     ),
-                    initialContentExit = slideOutOfContainer(
-                        towards = SlideDirection.End,
+                    initialContentExit = slideOutHorizontally(
                         animationSpec = tween(durationMillis, easing = LinearEasing)
-                    ) { (it * SearchOverlaySlideFraction).roundToInt() } + fadeOut(
+                    ) { fullWidth -> dir * (fullWidth * SearchOverlaySlideFraction).roundToInt() } + fadeOut(
                         tween(fadeMillis, easing = LinearEasing)
                     ),
                     targetContentZIndex = -1f,
@@ -600,22 +636,23 @@ private fun <S> AnimatedContentTransitionScope<S>.aidenScreenContentTransform(
  * modal cover), while the departing card shrinks/shifts via [predictiveBackDepth] and
  * slides cleanly off upon release.
  */
-private fun <S> AnimatedContentTransitionScope<S>.predictiveBackTransform(
-    style: AidenScreenTransitionStyle
+private fun predictiveBackTransform(
+    style: AidenScreenTransitionStyle,
+    layoutDirection: LayoutDirection
 ): ContentTransform {
     val durationMillis = aidenTransitionDurationMillis(style)
     val scrubbedMillis = (durationMillis * PredictiveBackSeekLimit).roundToInt()
     val releaseMillis = (durationMillis - scrubbedMillis).coerceAtLeast(1)
+    val dir = if (layoutDirection == LayoutDirection.Rtl) -1 else 1
     return when (style) {
         AidenScreenTransitionStyle.MODAL_COVER -> ContentTransform(
             targetContentEnter = scaleIn(
                 animationSpec = tween(durationMillis, easing = LinearEasing),
                 initialScale = ModalUnderlyingScale
             ),
-            initialContentExit = slideOutOfContainer(
-                towards = SlideDirection.Down,
+            initialContentExit = slideOutVertically(
                 animationSpec = tween(releaseMillis, delayMillis = scrubbedMillis, easing = LinearEasing)
-            ),
+            ) { fullHeight -> fullHeight },
             targetContentZIndex = -1f,
             sizeTransform = null
         )
@@ -625,10 +662,9 @@ private fun <S> AnimatedContentTransitionScope<S>.predictiveBackTransform(
                 tween(durationMillis, easing = LinearEasing),
                 initialAlpha = 0.96f
             ),
-            initialContentExit = slideOutOfContainer(
-                towards = SlideDirection.End,
+            initialContentExit = slideOutHorizontally(
                 animationSpec = tween(releaseMillis, delayMillis = scrubbedMillis, easing = LinearEasing)
-            ) { (it * SearchOverlaySlideFraction).roundToInt() } + fadeOut(
+            ) { fullWidth -> dir * (fullWidth * SearchOverlaySlideFraction).roundToInt() } + fadeOut(
                 tween(releaseMillis, delayMillis = scrubbedMillis, easing = LinearEasing)
             ),
             targetContentZIndex = -1f,
@@ -636,13 +672,17 @@ private fun <S> AnimatedContentTransitionScope<S>.predictiveBackTransform(
         )
 
         AidenScreenTransitionStyle.PUSH -> ContentTransform(
-            targetContentEnter = slideIntoContainer(
-                towards = SlideDirection.End,
+            targetContentEnter = slideInHorizontally(
                 animationSpec = tween(durationMillis, easing = LinearEasing)
-            ) { (it * PredictiveBackParallaxFraction).roundToInt() },
-            initialContentExit = slideOutOfContainer(
-                towards = SlideDirection.End,
+            ) { fullWidth -> -dir * (fullWidth * PredictiveBackParallaxFraction).roundToInt() } + fadeIn(
+                animationSpec = tween(durationMillis, easing = LinearEasing),
+                initialAlpha = 0.999f
+            ),
+            initialContentExit = slideOutHorizontally(
                 animationSpec = tween(releaseMillis, delayMillis = scrubbedMillis, easing = LinearEasing)
+            ) { fullWidth -> dir * fullWidth } + fadeOut(
+                animationSpec = tween(releaseMillis, delayMillis = scrubbedMillis, easing = LinearEasing),
+                targetAlpha = 0.999f
             ),
             // The previous screen is revealed underneath the one being pulled away.
             targetContentZIndex = -1f,
