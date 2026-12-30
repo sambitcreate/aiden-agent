@@ -18,6 +18,7 @@ use rune::{El, Tx};
 
 use crate::app::App;
 use crate::composer::chips;
+use crate::turns::rollback::TurnPlace;
 
 mod open;
 pub(crate) use open::OpenedTranscripts;
@@ -491,14 +492,14 @@ impl TranscriptActions for App {
     fn open_review_focus(&mut self, focus_path: Option<&str>, highlight_paths: &[String], tx: &mut Tx) {
         self.git_review_focus(focus_path, highlight_paths, tx);
     }
-    fn open_turn_diff(&mut self, turn_id: &str, _tx: &mut Tx) {
-        self.open_turn_diff_of_open_chat(turn_id);
+    fn open_turn_diff(&mut self, turn_id: &str, tx: &mut Tx) {
+        self.git_review_turn(turn_id, tx);
     }
     fn rollback_turn(&mut self, turn_id: &str, _tx: &mut Tx) {
-        self.rollback_turn_of_open_chat(turn_id);
+        self.rollback_turn_of_open_chat(turn_id, TurnPlace::Reply);
     }
     fn copy_reverse_patch(&mut self, turn_id: &str, _tx: &mut Tx) {
-        self.copy_reverse_patch_of_open_chat(turn_id);
+        self.copy_reverse_patch_of_open_chat(turn_id, TurnPlace::Reply);
     }
     fn open_artifacts(&mut self, tx: &mut Tx) {
         self.open_environment_tab(crate::environment_ui::EnvironmentTab::Artifacts, tx);
@@ -816,9 +817,10 @@ impl App {
         // already built; a key change (model, folder, permission, connectors) rebuilds them.
         let mcp_server_ids = ambient_mcp_server_ids(&self.services.mcp.configured_servers(), ws_record);
         let key = format!(
-            "{}:{}:{}:{}:{}:{}",
+            "{}:{}:{}:{}:{}:{}:{}",
             model.context_window,
             model.accepts_images(),
+            model.accepts_pdfs(),
             workspace_id.unwrap_or_default(),
             folder_path.as_deref().unwrap_or_default(),
             permission_key(permission),
@@ -859,6 +861,8 @@ impl App {
                     .collect(),
                 provider_id: Some(provider_id.to_owned()),
                 model_id: Some(model_id.to_owned()),
+                supports_images: Some(model.accepts_images()),
+                supports_pdf: model.accepts_pdfs(),
                 retains_system_updates: aiden_chat_orchestration::generation::model_retains_system_updates(&model),
                 ..aiden_chat_orchestration::generation::GenerationContextOptions::default()
             };
@@ -891,14 +895,16 @@ impl App {
         } else {
             None
         };
-        let draft = with_draft.then_some(self.composer.edit.text.as_str()).filter(|s| !s.trim().is_empty());
+        let draft_files = if with_draft { self.composer.attachments.as_slice() } else { &[] };
+        let draft_text = if with_draft { self.composer.edit.text.as_str() } else { "" };
+        let draft = pressure::draft_key(draft_text, draft_files);
         let saved_source = self.active_opened_source(chat_id);
         let compacted = self.compacted_history(chat_id);
         let pressure = if let Some(saved) = saved_source.as_ref()
             && let Some(hit) = self.priced_context_fast(
                 saved,
                 streaming,
-                draft,
+                draft.as_deref(),
                 compacted.as_ref().map(|(context, _)| Arc::downgrade(context)).as_ref(),
                 &options,
                 now_ms as f64,
@@ -906,7 +912,16 @@ impl App {
             hit
         } else {
             let (mut messages, unread) = match &compacted {
-                Some((context, unread)) => (context.as_ref().clone(), *unread),
+                Some((context, unread)) => {
+                    let context = context.as_ref().clone();
+                    // Their text is not read on the window's thread.
+                    let context = if options.supports_pdf {
+                        context
+                    } else {
+                        aiden_agent_runtime::media::projection::estimate_pdfs(context)
+                    };
+                    (context, *unread)
+                }
                 None => (Vec::with_capacity(self.transcript.messages.len() + 2), self.transcript.messages.as_slice()),
             };
             for m in unread {
@@ -918,11 +933,12 @@ impl App {
                     aiden_protocol::ChatRole::Assistant => "assistant",
                     aiden_protocol::ChatRole::System => continue,
                 };
-                if let Some(msg) =
-                    aiden_chat_orchestration::history::seed_message(role, m.content.as_str(), m.created_at)
-                {
-                    messages.push(msg);
-                }
+                messages.extend(match m.attachments.as_deref() {
+                    Some(files) if role == "user" && !files.is_empty() => {
+                        pressure::person_message(&m.content, files, &options, m.created_at)
+                    }
+                    _ => aiden_chat_orchestration::history::seed_message(role, m.content.as_str(), m.created_at),
+                });
             }
             if let Some(streaming) = streaming
                 && let Some(msg) =
@@ -930,15 +946,14 @@ impl App {
             {
                 messages.push(msg);
             }
-            if let Some(draft) = draft
-                && let Some(msg) = aiden_chat_orchestration::history::seed_message("user", draft, now_ms as f64)
-            {
-                messages.push(msg);
+            if draft.is_some() {
+                let text = aiden_json::JsString::from(draft_text);
+                messages.extend(pressure::person_message(&text, draft_files, &options, now_ms as f64));
             }
             let fast_key = saved_source.map(|saved| pressure::FastPricedKey {
                 saved,
                 streaming: streaming.map(str::to_owned),
-                draft: draft.map(str::to_owned),
+                draft,
                 compacted: compacted.as_ref().map(|(context, _)| Arc::downgrade(context)),
             });
             self.priced_context_with_key(messages, options, now_ms as f64, fast_key)

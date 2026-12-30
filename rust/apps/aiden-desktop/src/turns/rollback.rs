@@ -1,5 +1,5 @@
-//! Rollback of a turn from the chat (`rollbackChatTurnCheckpoint`, `git:rollbackTurn`), and the two
-//! things that change no file: what the turn changed, and the patch that takes it back.
+//! Rollback of a turn from the chat or Review (`rollbackChatTurnCheckpoint`, `git:rollbackTurn`), and
+//! what changes no file: the recorded turns, what each changed, and the patch that takes it back.
 //!
 //! A rollback overwrites files, so every check of `checkpoint_restore_safety` runs twice: first in
 //! main's order, then again under the lock that every change Aiden makes to the repository takes,
@@ -16,7 +16,9 @@ use aiden_chats::deletion::ChatDeletionGate;
 use aiden_config::PortableConfigStores;
 use aiden_core::Clock;
 use aiden_feature_transcript::turn_checkpoint::RollbackStep;
-use aiden_git::{CancelToken, GitService, RestoreTurnCheckpoint, TurnDiff, TurnDiffInput};
+use aiden_git::{
+    CancelToken, FileDiff, GitError, GitErrorCode, GitService, RestoreTurnCheckpoint, TurnDiff, TurnDiffInput,
+};
 use aiden_json::{Object, Value};
 use aiden_shared::turn_checkpoints::{MAX_TURN_DIFF_BYTES, RecordedTurnCheckpoint, recorded_checkpoint};
 use rune::Tx;
@@ -24,6 +26,7 @@ use rune::Tx;
 use crate::app::App;
 use crate::environment_ui::branches::usable_folder;
 use crate::environment_ui::operations::WorkspaceOperations;
+use crate::git_review_ui::review_turn;
 use crate::subagents_core::DesktopSubagentCore;
 use crate::turns::goal_engine::GoalLinks;
 
@@ -33,6 +36,15 @@ const FAILED: &str = "Aiden could not roll back this turn.";
 /// The window starts no reply in a chat whose files are being put back.
 pub(crate) const ROLLING_BACK: &str = "Aiden is restoring files for this chat. Try again in a moment.";
 const NOT_SAVED: &str = "The files are back as they were before this turn, but Aiden could not save that in this chat.";
+
+/// Where an action on a turn was pressed; its answer shows there.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum TurnPlace {
+    /// Under the reply.
+    Reply,
+    /// Review's Turn tab.
+    Review,
+}
 
 /// How a rollback ended without an error.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -100,7 +112,8 @@ impl Rollback {
     fn in_workspace<T>(
         &self,
         workspace_id: &str,
-        work: impl FnOnce(&Asked, &CancelToken) -> Result<T, String>,
+        cancel: &CancelToken,
+        work: impl FnOnce(&Asked) -> Result<T, String>,
     ) -> Result<T, String> {
         let (asked, admission) = self.workspaces.admit(workspace_id, || {
             let folder = usable_folder(&self.stores, workspace_id)?;
@@ -108,18 +121,18 @@ impl Rollback {
             let workspace = workspace.as_ref().and_then(Value::as_object).cloned();
             Ok(Asked { workspace: workspace.ok_or("This workspace no longer exists.")?, folder })
         })?;
-        let cancel = CancelToken::new();
         let stopped = cancel.clone();
         admission.on_abort(move || stopped.cancel());
         if admission.aborted() {
             cancel.cancel();
         }
-        work(&asked, &cancel)
+        work(&asked)
     }
 
     /// `rollbackChatTurnCheckpoint`.
     pub(crate) fn run(&self, workspace_id: &str, chat_id: &str, turn_id: &str) -> Result<RollbackEnd, String> {
-        self.in_workspace(workspace_id, |asked, cancel| {
+        let cancel = &CancelToken::new();
+        self.in_workspace(workspace_id, cancel, |asked| {
             // The chat starts no reply through this gate and stays in its workspace until the end.
             let Some(_held) = self.moves.try_begin(chat_id, false) else {
                 return Err("This chat is changing workspaces. Try again in a moment.".to_owned());
@@ -167,18 +180,52 @@ impl Rollback {
         })
     }
 
-    /// `queryTurnCheckpointDiff`.
-    fn diff(&self, workspace_id: &str, chat_id: &str, turn_id: &str, reverse: bool) -> Result<TurnDiff, String> {
-        self.in_workspace(workspace_id, |asked, cancel| {
+    /// `queryTurnCheckpoints`: the turns that can still be compared, oldest first; none outside a
+    /// repository.
+    pub(crate) fn turns(
+        &self,
+        workspace_id: &str,
+        chat_id: &str,
+        cancel: &CancelToken,
+    ) -> Result<Option<Vec<RecordedTurnCheckpoint>>, String> {
+        self.in_workspace(workspace_id, cancel, |asked| {
+            let chat = self.chat(chat_id)?.map(Value::Object);
+            let listed = self
+                .git
+                .list_chat_turn_checkpoints(&asked.folder, chat_id, chat.as_ref(), Some(workspace_id), Some(cancel))
+                .map_err(|error| error.message)?;
+            let turns = listed.checkpoints.iter().filter_map(|item| item.checkpoint.as_object());
+            Ok(listed.is_repo.then(|| turns.filter_map(RecordedTurnCheckpoint::parse).collect()))
+        })
+    }
+
+    /// `queryTurnCheckpointDiff`: of the whole turn, or of one file. `reverse` takes it back.
+    pub(crate) fn diff(
+        &self,
+        [workspace_id, chat_id, turn_id]: [&str; 3],
+        path: Option<&str>,
+        reverse: bool,
+        cancel: &CancelToken,
+    ) -> Result<TurnDiff, String> {
+        self.in_workspace(workspace_id, cancel, |asked| {
             let chat = self.chat(chat_id)?.ok_or(NO_CHECKPOINT)?;
             if chat.get("workspaceId").and_then(Value::as_str) != Some(workspace_id) {
                 return Err(NOT_IN_WORKSPACE.to_owned());
             }
             let RecordedTurnCheckpoint { pre_ref, post_ref, pre_head, post_head, .. } =
                 recorded_checkpoint(&chat, turn_id).ok_or(NO_CHECKPOINT)?;
-            let input = TurnDiffInput { pre_ref, post_ref, pre_head, post_head, reverse, ..TurnDiffInput::default() };
+            let path = path.map(str::to_owned);
+            let input = TurnDiffInput { pre_ref, post_ref, pre_head, post_head, path, reverse, max_bytes: None };
             self.git.diff_turn_checkpoints(&asked.folder, &input, Some(cancel)).map_err(|error| error.message)
         })
+    }
+
+    /// What the turn changed in `path`, for Review's diff.
+    pub(crate) fn file_diff(&self, turn: [&str; 3], path: &str, cancel: &CancelToken) -> Result<FileDiff, GitError> {
+        let TurnDiff { patch, binary, truncated, .. } = self
+            .diff(turn, Some(path), false, cancel)
+            .map_err(|message| GitError::new(GitErrorCode::CommandFailed, message))?;
+        Ok(FileDiff { path: path.to_owned(), patch, binary, truncated })
     }
 }
 
@@ -210,14 +257,33 @@ impl App {
         Some((meta.get("workspaceId")?.as_str()?.to_owned(), chat_id))
     }
 
-    /// Says `message` under the turn, or as a toast once another chat is open.
-    fn note_turn_checkpoint(&mut self, chat_id: &str, turn_id: &str, message: String) {
-        if self.open_chat_id() == Some(chat_id) {
-            self.transcript_ui.set_turn_checkpoint_note(turn_id, Some(message));
-        } else {
-            self.toast_error_now(&message, None);
+    /// Says `message` where the action was pressed, or as a toast once that place is gone.
+    fn note_turn_checkpoint(&mut self, place: TurnPlace, chat_id: &str, turn_id: &str, message: String) {
+        match place {
+            TurnPlace::Reply if self.open_chat_id() == Some(chat_id) => {
+                self.transcript_ui.set_turn_checkpoint_note(turn_id, Some(message));
+            }
+            TurnPlace::Review if review_turn::shows(self, chat_id, turn_id) => {
+                review_turn::set_note(self, Some(message));
+            }
+            TurnPlace::Reply | TurnPlace::Review => self.toast_error_now(&message, None),
         }
         self.sync();
+    }
+
+    /// Shows where the rollback of `turn_id` stands. `false` when its place is gone.
+    fn show_rollback_step(&mut self, place: TurnPlace, chat_id: &str, turn_id: &str, step: RollbackStep) -> bool {
+        match place {
+            TurnPlace::Reply if self.open_chat_id() == Some(chat_id) => {
+                self.transcript_ui.set_rollback_step(turn_id, step);
+                true
+            }
+            TurnPlace::Review if review_turn::shows(self, chat_id, turn_id) => {
+                review_turn::set_step(self, step);
+                true
+            }
+            TurnPlace::Reply | TurnPlace::Review => false,
+        }
     }
 
     /// Whether files of `chat_id` are being put back now.
@@ -226,28 +292,34 @@ impl App {
     }
 
     /// Puts the files of `turn_id` back; the person confirmed it.
-    pub(crate) fn rollback_turn_of_open_chat(&mut self, turn_id: &str) {
+    pub(crate) fn rollback_turn_of_open_chat(&mut self, turn_id: &str, place: TurnPlace) {
         let Some((workspace_id, chat_id)) = self.turn_owner() else { return };
         if !self.turns.rolling_back.insert(chat_id.clone()) {
             return;
         }
         let (rollback, turn_id) = (Rollback::of(self), turn_id.to_owned());
-        self.transcript_ui.set_rollback_step(&turn_id, RollbackStep::RollingBack);
+        self.show_rollback_step(place, &chat_id, &turn_id, RollbackStep::RollingBack);
         let started = {
             let (workspace_id, chat_id, turn_id) = (workspace_id.clone(), chat_id.clone(), turn_id.clone());
             let work = {
                 let (workspace_id, chat_id, turn_id) = (workspace_id.clone(), chat_id.clone(), turn_id.clone());
                 move || rollback.run(&workspace_id, &chat_id, &turn_id)
             };
-            self.run_apart(work, move |s, end| s.rollback_ended(&workspace_id, &chat_id, &turn_id, end))
+            self.run_apart(work, move |s, end| s.rollback_ended(&workspace_id, [&chat_id, &turn_id], place, end))
         };
         if let Err(error) = started {
-            self.rollback_ended(&workspace_id, &chat_id, &turn_id, Err(error));
+            self.rollback_ended(&workspace_id, [&chat_id, &turn_id], place, Err(error));
         }
         self.sync();
     }
 
-    fn rollback_ended(&mut self, workspace_id: &str, chat_id: &str, turn_id: &str, end: Result<RollbackEnd, String>) {
+    fn rollback_ended(
+        &mut self,
+        workspace_id: &str,
+        [chat_id, turn_id]: [&str; 2],
+        place: TurnPlace,
+        end: Result<RollbackEnd, String>,
+    ) {
         self.turns.rolling_back.remove(chat_id);
         let step = match end {
             Ok(RollbackEnd::RolledBack) => RollbackStep::Done,
@@ -259,61 +331,60 @@ impl App {
         if !matches!(step, RollbackStep::Blocked(_)) {
             self.workspace_files_touched(workspace_id);
             self.git_changed(workspace_id);
+            review_turn::turns_changed(self);
+        }
+        if step == RollbackStep::Done {
+            // Whatever either place said about this turn before no longer holds.
+            for place in [TurnPlace::Reply, TurnPlace::Review] {
+                self.show_rollback_step(place, chat_id, turn_id, RollbackStep::Done);
+            }
+        } else if !self.show_rollback_step(place, chat_id, turn_id, step.clone())
+            && let RollbackStep::Blocked(message) | RollbackStep::Failed(message) = step
+        {
+            self.toast_error_now(&message, None);
         }
         if self.open_chat_id() == Some(chat_id) {
-            self.transcript_ui.set_rollback_step(turn_id, step);
             self.reload_transcript();
-        } else if let RollbackStep::Blocked(message) | RollbackStep::Failed(message) = step {
-            self.toast_error_now(&message, None);
         }
         self.reload_chats();
         self.sync();
     }
 
-    /// Shows what `turn_id` changed: Review with the files of the turn marked.
-    pub(crate) fn open_turn_diff_of_open_chat(&mut self, turn_id: &str) {
-        self.read_turn_diff(turn_id, false, |s, _, _, diff| {
-            let paths: Vec<String> = diff?.files.into_iter().map(|file| file.path).collect();
-            s.after_window_task(move |s, tx| s.git_review_focus(paths.first().map(String::as_str), &paths, tx));
-            Ok(())
-        });
-    }
-
     /// Copies the patch that takes `turn_id` back, whole or not at all.
-    pub(crate) fn copy_reverse_patch_of_open_chat(&mut self, turn_id: &str) {
-        self.read_turn_diff(turn_id, true, |s, chat_id, turn_id, diff| {
-            let patch = whole_patch(diff?)?;
-            s.after_window_task(move |_, tx: &mut Tx| tx.copy(patch));
-            if s.open_chat_id() == Some(chat_id) {
-                let now = s.now() as f64;
-                s.transcript_ui.reverse_patch_copied(turn_id, now);
-            }
-            Ok(())
-        });
-    }
-
-    fn read_turn_diff(
-        &mut self,
-        turn_id: &str,
-        reverse: bool,
-        done: impl FnOnce(&mut Self, &str, &str, Result<TurnDiff, String>) -> Result<(), String> + Send + 'static,
-    ) {
+    pub(crate) fn copy_reverse_patch_of_open_chat(&mut self, turn_id: &str, place: TurnPlace) {
         let Some((workspace_id, chat_id)) = self.turn_owner() else { return };
-        self.transcript_ui.set_turn_checkpoint_note(turn_id, None);
+        match place {
+            TurnPlace::Reply => self.transcript_ui.set_turn_checkpoint_note(turn_id, None),
+            TurnPlace::Review => review_turn::set_note(self, None),
+        }
         let (reader, turn) = (Rollback::of(self), turn_id.to_owned());
         let work = {
             let (chat_id, turn) = (chat_id.clone(), turn.clone());
-            move || reader.diff(&workspace_id, &chat_id, &turn, reverse)
+            move || {
+                let diff = reader.diff([&workspace_id, &chat_id, &turn], None, true, &CancelToken::new())?;
+                whole_patch(diff)
+            }
         };
         let asked = chat_id.clone();
-        let started = self.run_apart(work, move |s, diff| {
-            if let Err(message) = done(s, &asked, &turn, diff) {
-                s.note_turn_checkpoint(&asked, &turn, message);
-            }
-            s.sync();
+        let started = self.run_apart(work, move |s, patch| match patch {
+            Ok(patch) => s.reverse_patch_read(place, &asked, &turn, patch),
+            Err(message) => s.note_turn_checkpoint(place, &asked, &turn, message),
         });
         if let Err(message) = started {
-            self.note_turn_checkpoint(&chat_id, turn_id, message);
+            self.note_turn_checkpoint(place, &chat_id, turn_id, message);
         }
+    }
+
+    fn reverse_patch_read(&mut self, place: TurnPlace, chat_id: &str, turn_id: &str, patch: String) {
+        self.after_window_task(move |_, tx: &mut Tx| tx.copy(patch));
+        match place {
+            TurnPlace::Reply if self.open_chat_id() == Some(chat_id) => {
+                let now = self.now() as f64;
+                self.transcript_ui.reverse_patch_copied(turn_id, now);
+            }
+            TurnPlace::Review if review_turn::shows(self, chat_id, turn_id) => review_turn::patch_copied(self),
+            TurnPlace::Reply | TurnPlace::Review => {}
+        }
+        self.sync();
     }
 }

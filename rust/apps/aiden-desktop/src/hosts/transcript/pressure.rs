@@ -9,8 +9,10 @@ use aiden_agent_core::AgentMessage;
 use aiden_chat_orchestration::generation::{
     ChatContextPressure, GenerationContextOptions, project_chat_context_pressure, resolve_media_limits,
 };
-use aiden_json::Object;
+use aiden_generation_core::messages::{StandardGrabbedElements, attachments_for_pricing, draft_user_pi_message};
+use aiden_json::{JsString, Object};
 use aiden_kernel::Slot;
+use aiden_protocol::Attachment;
 
 use crate::app::App;
 
@@ -21,9 +23,34 @@ const KEPT: usize = 4;
 pub(super) struct FastPricedKey {
     pub(super) saved: Weak<Object>,
     pub(super) streaming: Option<String>,
+    /// The draft's text and the ids of its files ([`draft_key`]).
     pub(super) draft: Option<String>,
     /// The shortened context it was priced from.
     pub(super) compacted: Option<Weak<Vec<AgentMessage>>>,
+}
+
+/// What tells one draft from another: its text and its files.
+pub(super) fn draft_key(text: &str, files: &[Attachment]) -> Option<String> {
+    let mut key = text.to_owned();
+    for file in files {
+        key.push('\0');
+        key.push_str(&file.id);
+    }
+    (!key.trim().is_empty()).then_some(key)
+}
+
+/// One message of the person at what a request with it costs (`draftUserPiMessage`).
+pub(super) fn person_message(
+    text: &JsString,
+    files: &[Attachment],
+    options: &GenerationContextOptions,
+    at: f64,
+) -> Option<AgentMessage> {
+    let files = attachments_for_pricing(files, options.supports_pdf);
+    let images = options.supports_images != Some(false);
+    let message =
+        draft_user_pi_message(text, Some(&files), images, options.supports_pdf, None, at, &StandardGrabbedElements);
+    AgentMessage::from_json(&message)
 }
 
 struct Priced {
@@ -55,6 +82,7 @@ fn same_options(a: &GenerationContextOptions, b: &GenerationContextOptions) -> b
         provider_id,
         model_id,
         supports_images,
+        supports_pdf,
         retains_system_updates,
         prompt_sections,
         deferred_tools,
@@ -70,6 +98,7 @@ fn same_options(a: &GenerationContextOptions, b: &GenerationContextOptions) -> b
         && *provider_id == b.provider_id
         && *model_id == b.model_id
         && *supports_images == b.supports_images
+        && *supports_pdf == b.supports_pdf
         && *retains_system_updates == b.retains_system_updates
         && *system_prompt == b.system_prompt
         && *prompt_sections == b.prompt_sections

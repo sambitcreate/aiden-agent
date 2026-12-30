@@ -40,6 +40,7 @@ use crate::remote_bot_session::{
 use crate::remote_bot_session_follower::{
     RemoteBotFollowerRequest, RemoteBotOlderOutcome, RemoteBotSessionFollower, RemoteBotStream, RemoteCallError,
 };
+use crate::running_routines::routine_report_card;
 use crate::transcript_rows::{BotChatActivityLevel, BotTranscriptRow, BotTranscriptRowOptions, bot_transcript_rows};
 use crate::turns::{BotNoticeKind, BotPeerDirection, BotPeerMessageKind, BotTranscriptEntry};
 
@@ -216,14 +217,11 @@ pub fn remote_bot_shown_reply_at(entries: &[BotTranscriptEntry], feed_last_reply
     {
         return Some(feed);
     }
-    for entry in entries.iter().rev() {
-        if let BotTranscriptEntry::Assistant { text, at: Some(at), .. } = entry
-            && !text.trim().is_empty()
-        {
-            return Some(*at);
-        }
-    }
-    None
+    entries.iter().rev().find_map(|entry| match entry {
+        BotTranscriptEntry::Assistant { text, at, .. } if !text.trim().is_empty() => *at,
+        BotTranscriptEntry::RoutineReport { report, .. } if !report.text.trim().is_empty() => report.at,
+        _ => None,
+    })
 }
 
 /// One optimistic send echo on a remote chat.
@@ -2735,6 +2733,9 @@ pub fn remote_bot_chat_view_with_composer<S: 'static>(
                     BotNoticeKind::Interrupted => BOT_INTERRUPTED_TEXT,
                 };
                 transcript = transcript.child(styled(line.to_owned(), t.small, p.text3).key(format!("rb-notice-{id}")));
+            }
+            BotTranscriptRow::RoutineReport { id, report } => {
+                transcript = transcript.child(routine_report_card(id, report, Vec::new(), p, t));
             }
             // A paired host sends none of this Mac's own kinds (recaps, files, suggestions).
             _ => {}

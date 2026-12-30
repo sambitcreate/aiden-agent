@@ -116,9 +116,10 @@ fn surface_binding_fixture_freezes_canonical_bot_sharing_and_isolated_ordinary_c
 fn golden_image_context_remains_model_neutral_and_projects_only_at_request_time() {
     let decoded = decode_legacy_pi_session(&contents("uncompacted.jsonl")).unwrap();
     let context = build_legacy_pi_context_state(&decoded).unwrap();
-    let with_images = aiden_agent_runtime::harness_context::project_messages_for_model(&context.messages, true);
+    let with_images =
+        aiden_agent_runtime::media::projection::project_messages_for_model(&context.messages, true, false);
     assert!(aiden_json::to_string(&aiden_json::to_value(&with_images).unwrap()).contains("\"type\":\"image\""));
-    let text_only = aiden_agent_runtime::harness_context::project_messages_for_model(&context.messages, false);
+    let text_only = aiden_agent_runtime::media::projection::project_messages_for_model(&context.messages, false, false);
     let text = aiden_json::to_string(&aiden_json::to_value(&text_only).unwrap());
     assert!(!text.contains("\"type\":\"image\""), "{text}");
     assert!(text.contains("retained in Aiden's private journal"), "{text}");

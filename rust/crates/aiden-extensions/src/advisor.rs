@@ -10,6 +10,7 @@ use std::time::Duration;
 
 use aiden_agent_core::{AgentMessage, AgentTool, AgentToolResult, CancelSignal, ToolFailure, ToolUpdates};
 use aiden_agent_runtime::harness_context::{GenerationContextOptions, compact_generation_context};
+use aiden_agent_runtime::media::projection::{message_contents, pdf_as_text, read_pdfs_ahead};
 use aiden_agent_runtime::ports::RuntimeExtension;
 use aiden_agent_runtime::side_call_prefix::{
     SideCallContinuationOptions, SideCallContinuationRequestOptions, SideCallPrefix, side_call_continuation,
@@ -588,6 +589,10 @@ fn sanitize_blocks(parts: &[Content], images: &mut ImageBudget, supports_images:
         match part {
             Content::Text(t) => {
                 sanitized.push(Content::Text(TextContent { text: redact_advisor_text(&t.text), text_signature: None }));
+            }
+            // The reviewer reads a PDF as its text, redacted like the rest: no key leaves inside a file.
+            Content::Image(pdf) if pdf.is_pdf() => {
+                sanitized.push(Content::text(redact_advisor_text(&pdf_as_text(pdf))));
             }
             Content::Image(img) => {
                 let allowed = supports_images
@@ -1753,6 +1758,7 @@ impl AgentTool for AdvisorTool {
         };
         if !continued || outcome.as_ref().is_some_and(|o| o.state == AdvisorAttemptState::Failed) {
             let live_messages = (self.input.get_live_messages)(tool_call_id);
+            read_pdfs_ahead(message_contents(&live_messages)).await;
             let projection = project_advisor_context(ProjectAdvisorContextInput {
                 live_messages: &live_messages,
                 inflight_tool_call_id: tool_call_id,

@@ -1127,3 +1127,42 @@ fn a_phone_is_told_what_the_bot_went_without_in_a_message_it_can_show() {
     let silent = project_bot_session_entries(&[routine, left_out(3), assistant(4, "[SILENT]")], &HashMap::new());
     assert!(silent.is_empty(), "{silent:?}");
 }
+
+/// rust-only: Electron v0.75.0 sends phones nothing of a routine's report (#1204). Here it is a message of the
+/// Bot in fields every app reads; it is no answer that was cut off, and a silent reply does not hide it.
+#[test]
+fn a_phone_reads_a_routines_report_as_a_message_of_the_bot() {
+    let report = |id: u64, unverified: &[&str]| {
+        notice(
+            id,
+            sjson!({
+                "notice": "routine_report", "routineId": "r-1", "routineName": "Morning brief", "runId": "run-1",
+                "text": "All checks passed.", "unverifiedTools": unverified, "at": 1_700_000_000_000_i64,
+            }),
+        )
+    };
+    let said = "Morning brief: All checks passed.";
+    let shown = project_bot_session_entries(
+        &[
+            user(1, "Any mail?"),
+            assistant(2, "Let me look"),
+            report(3, &["gmail_send"]),
+            notice(4, sjson!({ "notice": "interrupted" })),
+        ],
+        &HashMap::new(),
+    );
+    let [_, cut_off, told] = &shown[..] else { panic!("{shown:?}") };
+    assert_eq!(cut_off.get("interrupted"), Some(&true.into()), "{cut_off:?}");
+    let id = told.get("id").cloned().expect("an id");
+    let text = format!("{said}\n\nUnverified claim: gmail_send failed during this run.");
+    let message = aiden_json::json!({
+        "type": "message", "id": id, "role": "assistant", "text": text, "createdAt": "2023-11-14T22:13:20.000Z",
+        "label": "Morning brief",
+    });
+    assert_eq!(told, &message);
+
+    let routine = sjson!({ "id": 2, "kind": BOT_ROUTINE_INPUT_KIND, "model": [{ "role": "user", "content": [{ "type": "text", "text": "Check my inbox." }], "timestamp": 2 }] });
+    let quiet = project_bot_session_entries(&[routine, report(3, &[]), assistant(4, "[SILENT]")], &HashMap::new());
+    let texts: Vec<_> = quiet.iter().map(|entry| entry.get("text").and_then(|text| text.as_str())).collect();
+    assert_eq!(texts, [Some(said)]);
+}

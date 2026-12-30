@@ -7,6 +7,7 @@ use aiden_chats::store::AppendMeta;
 use aiden_core::EnvSnapshot;
 use aiden_json::{Value, json};
 use aiden_server::daemon_turns::{atomic_json, create_daemon_chat, shared_cli_mcp_manager};
+use base64::Engine as _;
 
 use super::support::{
     BeginTurnOpts, DaemonFixture, FixtureOptions, answer, assistant_messages, begin_turn, call_tool, call_tools,
@@ -59,6 +60,35 @@ async fn the_files_of_a_message_reach_the_model() {
     assert!(sent.contains("(shot.png). Use inspect_image to analyze it."), "a text model hears of the image: {sent}");
     assert!(sent.contains("NOTES_TEXT") && !sent.contains(PIXEL), "{sent}");
     f.daemon.stop().await;
+}
+
+/// rust-only: #1202: a PDF goes to the model as a file or as its text, in its own turn and in later ones
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_pdf_reaches_the_model_as_a_file_or_as_its_text() {
+    let file = aiden_testkit::pdf::pdf(&["The plan"]);
+    let data = base64::engine::general_purpose::STANDARD.encode(&file);
+    let stored = json!({ "attachments": [{
+        "id": "plan", "name": "plan.pdf", "kind": "document", "mimeType": "application/pdf",
+        "size": file.len() as f64, "data": data,
+    }] });
+    for anthropic in [false, true] {
+        let model_patch = Some(json!({ "input": ["text", "image", "pdf"] }));
+        let f = DaemonFixture::new(FixtureOptions { anthropic, model_patch, ..FixtureOptions::default() }).await;
+        let first = BeginTurnOpts { text: "Read it.".to_owned(), stored: stored.clone(), ..Default::default() };
+        turn(&f, "plan", first).await;
+        turn(&f, "plan", BeginTurnOpts { text: "And?".to_owned(), create: false, ..Default::default() }).await;
+        let requests = f.server.request_bodies();
+        for request in [requests.first().unwrap(), requests.last().unwrap()] {
+            let sent = aiden_json::to_string(request);
+            assert!(sent.contains("Read it."), "{sent}");
+            let file = format!(r#""media_type":"application/pdf","data":"{data}""#);
+            assert_eq!(sent.contains(&file), anthropic, "{sent}");
+            let text = r"Attached PDF (extracted text): plan.pdf\n```\n--- Page 1 ---\nThe plan";
+            assert_eq!(sent.contains(text), !anthropic, "{sent}");
+        }
+        assert!(aiden_json::to_string(requests.last().unwrap()).contains("And?"));
+        f.daemon.stop().await;
+    }
 }
 
 /// rust-only: #1231: a copied chat keeps the files of its earlier messages

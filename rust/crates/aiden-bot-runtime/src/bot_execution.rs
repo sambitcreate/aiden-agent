@@ -2116,6 +2116,7 @@ impl ExecutionInner {
         if let Some(before) = &env.runtime.before_dispatch {
             before(dispatch_id.clone()).await.map_err(OpError::Blocked)?;
         }
+        let stopped = StoppedRequest { env, dispatch_id: &dispatch_id, answered: false };
         (env.runtime.revalidate)().await.map_err(OpError::Blocked)?;
         if let Some(started) = &env.runtime.started {
             started().await.map_err(OpError::Blocked)?;
@@ -2152,6 +2153,7 @@ impl ExecutionInner {
         if env.task_signal.aborted() {
             return Err(OpError::fatal("aborted"));
         }
+        stopped.answered();
         let outcome = self
             .remember_response(env, &dispatch_id, &op_key, &fingerprint, &memo_scope, dispatch_generation, message)
             .await?;
@@ -4000,6 +4002,56 @@ async fn settle_dispatch(
     after(dispatch_id.to_owned(), message.clone(), origin)
         .await
         .map_err(|error| OpError::Blocked(error.caused_by(message)))
+}
+
+/// A request that its turn may leave behind: Stop drops the whole operation. A provider that costs nothing is
+/// settled then; the cost of any other stays for the person to review, as in main. (Main settles neither, so
+/// after a Stop on a model of this computer the Bot asks for a review of a charge that can't exist.) A turn that
+/// closing cut short goes on with its request at the next open, so that one is left alone.
+struct StoppedRequest<'a> {
+    env: &'a OpEnv,
+    dispatch_id: &'a str,
+    answered: bool,
+}
+
+impl StoppedRequest<'_> {
+    fn answered(mut self) {
+        self.answered = true;
+    }
+}
+
+impl Drop for StoppedRequest<'_> {
+    fn drop(&mut self) {
+        let signal = &self.env.task_signal;
+        if self.answered || !signal.aborted() || signal.reason().as_deref() == Some(HARNESS_CLOSING) {
+            return;
+        }
+        let Some(after) = &self.env.runtime.after_dispatch else { return };
+        let nothing = AssistantMessage {
+            content: vec![],
+            api: String::new(),
+            provider: self.env.runtime.provider.clone(),
+            model: self.env.runtime.model_id.clone(),
+            response_model: None,
+            response_id: None,
+            provider_thinking_level: None,
+            thinking_level: None,
+            diagnostics: None,
+            usage: Usage::default(),
+            stop_reason: StopReason::Aborted,
+            deferred: None,
+            error_message: None,
+            raw_stop_reason: None,
+            end_turn: None,
+            timestamp: 0.0,
+            duration_ms: None,
+        };
+        let settled = after(self.dispatch_id.to_owned(), nothing, BotResponseOrigin::Fresh);
+        if let Ok(runtime) = tokio::runtime::Handle::try_current() {
+            // An unknown cost is refused, and its request stays pending.
+            runtime.spawn(async move { drop(settled.await) });
+        }
+    }
 }
 
 fn cost_unknown_after(message: &AssistantMessage) -> OpError {

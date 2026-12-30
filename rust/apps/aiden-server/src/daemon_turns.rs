@@ -145,7 +145,7 @@ use spilled_output::{TurnSpills, remove_leftovers, temporary_folder};
 pub use summary::{CachedSessionPrefix, CompactionInput, WrittenSummary, compact_without_memory_facts};
 use system_prompt::{chat_prompt, offer_for_access};
 use thinking::turn_thinking_level;
-use turn_prompt::{Intake, copied_prompt, turn_prompt};
+use turn_prompt::{Intake, copied_prompt, project_pdfs, remember_pdf_names, turn_prompt};
 pub use usage::{record_usages, usage_summary, usage_summary_for_range};
 use visuals::TurnVisuals;
 pub use visuals::VisualDrawing;
@@ -4816,9 +4816,10 @@ impl DaemonChats {
         }
         let chat = self
             .chat_store
-            .get(&params.chat_id)
+            .get_with_all_files(&params.chat_id)
             .map_err(|e| e.to_string())?
             .ok_or_else(|| "The chat is unavailable.".to_owned())?;
+        remember_pdf_names(&chat);
         let is_bot_chat = chat.get("botId").and_then(Value::as_str).is_some();
         let bot_runtime = if is_bot_chat {
             let bots = lock(&self.bots).clone().filter(|_| params.bot_audience_id.is_some());
@@ -5247,6 +5248,7 @@ impl DaemonChats {
         };
         let mut next = vec![Message::User(user_msg.clone())];
         next.extend(hook_context.iter().flat_map(|context| convert_to_llm(std::slice::from_ref(context))));
+        project_pdfs(&mut next, &model).await;
         // A chat that grew under a larger model, or a long paste, may not fit the first request.
         if self.compact_turn(&compaction, &next).await? {
             messages.truncate(1);
@@ -5280,6 +5282,8 @@ impl DaemonChats {
         loop {
             assert_authority().await?;
 
+            // Whatever the journal gave last, this model gets its PDFs in the form it reads.
+            project_pdfs(&mut messages, &model).await;
             let req_context = Context { system_prompt: None, messages: messages.clone(), tools: None };
             let req_options = SimpleStreamOptions {
                 api_key: api_key.clone(),

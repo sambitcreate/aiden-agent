@@ -122,7 +122,7 @@ impl ContextLifecyclePorts for Ports {
         self.settings().get("skillsEnabled") != Some(&Value::Bool(false))
     }
     async fn get_chat(&self, chat_id: &str) -> Result<Option<Object>, String> {
-        self.deps.chats.get(chat_id).map_err(|error| error.to_string())
+        self.deps.chats.get_with_all_files(chat_id).map_err(|error| error.to_string())
     }
     async fn chats_by_bot(&self, bot_id: &str) -> Result<Vec<Object>, String> {
         let chats = self.deps.chats.list(None).map_err(|error| error.to_string())?;

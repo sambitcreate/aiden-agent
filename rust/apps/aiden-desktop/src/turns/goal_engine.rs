@@ -340,7 +340,8 @@ impl GoalLoopDeps for LoopDeps {
             why: aiden_goals::GoalReviewUnusableWhy::Failed,
             via: aiden_goals::GoalReviewPath::Isolated,
         };
-        let Some(chat) = self.0.chat(&goal.chat_id) else { return Ok(unusable) };
+        // With its PDFs: the reviewer reads their text.
+        let Ok(Some(chat)) = self.0.chats.get_with_all_files(&goal.chat_id) else { return Ok(unusable) };
         let text = |key: &str| chat.get(key).and_then(Value::as_str).filter(|s| !s.is_empty()).map(str::to_owned);
         let (Some(provider_id), Some(model_id)) = (text("providerId"), text("model")) else { return Ok(unusable) };
         let Some(pi) = lock(&self.0.links.pi).clone() else { return Ok(unusable) };
@@ -520,6 +521,24 @@ impl ReviewDeps {
     }
 }
 
+/// `chat.messages.map(chatMessageToPiMessage)`.
+fn review_messages(
+    messages: &[Value],
+    model: &aiden_generation_core::messages::PiModelRef,
+    supports_images: bool,
+) -> Vec<AgentMessage> {
+    use aiden_generation_core::messages::{StandardGrabbedElements, chat_message_to_pi_message};
+    messages
+        .iter()
+        .filter_map(|raw| {
+            let message = aiden_json::from_value_ref::<aiden_protocol::ChatMessage>(raw).ok()?;
+            let pi =
+                chat_message_to_pi_message(&message, model, supports_images, false, None, &StandardGrabbedElements);
+            serde_json::from_str::<AgentMessage>(&aiden_json::to_string(&pi)).ok()
+        })
+        .collect()
+}
+
 #[async_trait]
 impl GoalReviewerDeps for ReviewDeps {
     fn model(&self) -> &ReviewModelInfo {
@@ -540,29 +559,18 @@ impl GoalReviewerDeps for ReviewDeps {
         Ok(None)
     }
 
-    /// `chat.messages.map(chatMessageToPiMessage)`.
+    /// `chat.messages.map(chatMessageToPiMessage)`. The reviewer gets a PDF as its text, which can
+    /// take a while to read.
     async fn messages(&self) -> Result<Vec<AgentMessage>, String> {
-        use aiden_generation_core::messages::{PiModelRef, StandardGrabbedElements, chat_message_to_pi_message};
-        let model = PiModelRef {
+        let model = aiden_generation_core::messages::PiModelRef {
             id: self.model.id.clone(),
             api: self.model.api.clone(),
             provider: self.model.provider.clone(),
         };
-        let mut out = Vec::new();
-        for raw in &self.messages {
-            let Ok(message) = aiden_json::from_value_ref::<aiden_protocol::ChatMessage>(raw) else { continue };
-            let pi = chat_message_to_pi_message(
-                &message,
-                &model,
-                self.model.supports_images,
-                None,
-                &StandardGrabbedElements,
-            );
-            if let Ok(agent) = serde_json::from_str::<AgentMessage>(&aiden_json::to_string(&pi)) {
-                out.push(agent);
-            }
-        }
-        Ok(out)
+        let (messages, supports_images) = (self.messages.clone(), self.model.supports_images);
+        tokio::task::spawn_blocking(move || review_messages(&messages, &model, supports_images))
+            .await
+            .map_err(|error| error.to_string())
     }
 
     async fn spending_refusal(&self) -> Option<String> {
@@ -1386,7 +1394,7 @@ impl App {
             model: params.model.clone(),
             thinking_level: params.thinking_level.clone(),
             content: JsString::from(prompt_text.as_str()),
-            attachments: Vec::new(),
+            attachments: super::saved_attachments(prompt),
             turn_id: Some(options.turn_id.clone()),
             visible_message_id: Some(prompt_message_id),
             extra,

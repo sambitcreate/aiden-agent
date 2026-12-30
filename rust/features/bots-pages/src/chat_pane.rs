@@ -6,6 +6,7 @@
 //! status line wording. The Rune view lives in [`crate::chat_pane_view`].
 
 mod app_sends;
+mod routines;
 
 use std::collections::{HashMap, HashSet};
 
@@ -24,6 +25,7 @@ use crate::remote_bot_session::{BotPendingAccessRequest, BotPlanView, RemoteBotH
 use crate::transcript_rows::{BotChatActivityLevel, BotQueuedMessage, BotTranscriptRowOptions, bot_transcript_rows};
 use crate::turns::BotTranscriptEntry;
 
+pub use self::routines::BotActiveRoutine;
 pub use crate::chat_pane_view::{
     BotChatPaneViewHooks, BotSharedImageRef, bot_chat_pane_view, bot_chat_pane_view_with_hooks, bot_panel_handoff,
 };
@@ -274,6 +276,8 @@ pub struct BotLiveSnapshot {
     pub plan: Option<BotPlanView>,
     pub activity: Option<BotLiveActivity>,
     pub queued: Vec<BotQueuedMessage>,
+    /// Routines that run now, each in its own conversation.
+    pub active_routines: Vec<BotActiveRoutine>,
 }
 
 impl BotLiveSnapshot {
@@ -291,6 +295,7 @@ impl BotLiveSnapshot {
             plan: None,
             activity: None,
             queued: Vec::new(),
+            active_routines: Vec::new(),
         }
     }
 }
@@ -307,6 +312,7 @@ pub enum BotLiveEventKind {
     Plan(Option<BotPlanView>),
     Activity(Option<BotLiveActivity>),
     Queued(Vec<BotQueuedMessage>),
+    ActiveRoutines(Vec<BotActiveRoutine>),
     Snapshot(Box<BotLiveSnapshot>),
 }
 
@@ -361,6 +367,7 @@ pub fn apply_bot_live_event(snapshot: &BotLiveSnapshot, event: &BotLiveEvent) ->
         BotLiveEventKind::Plan(p) => out.plan = p.clone(),
         BotLiveEventKind::Activity(a) => out.activity = a.clone(),
         BotLiveEventKind::Queued(q) => out.queued = q.clone(),
+        BotLiveEventKind::ActiveRoutines(active) => out.active_routines = active.clone(),
     }
     Some(out)
 }
@@ -829,6 +836,8 @@ pub enum BotCard {
     WakeUp { wake_up_id: String },
     /// `run_now` (`routines.runNow`).
     SkippedRoutine { routine_id: String },
+    /// `stop` (`routines.stop`), for a routine that runs now.
+    RunningRoutine { routine_id: String },
     /// A "Needs you" issue; its action goes out as [`BotChatEffect::AnswerIssue`].
     Issue { issue_id: String },
 }
@@ -927,6 +936,7 @@ pub enum BotChatPaneAction {
     },
     TogglePanel,
     OpenMemory,
+    OpenRoutines,
     OpenBotSettings,
     UnpauseBot,
     AllowMore,
@@ -1666,32 +1676,6 @@ impl BotChatPaneState {
             && (!matches!(&state, BotSessionState::Interrupted { submission_id, .. } if *submission_id == hidden))
         {
             self.hidden_interrupted_submission = None;
-        }
-    }
-
-    /// The Bot's newest person-facing reply time (`botLastReplyAt`).
-    pub fn bot_last_reply_at(&self) -> Option<i64> {
-        for entry in self.entries().iter().rev() {
-            if let BotTranscriptEntry::Assistant { text, at: Some(at), .. } = entry
-                && !text.trim().is_empty()
-            {
-                return Some(*at);
-            }
-        }
-        None
-    }
-
-    pub fn last_turn_end(&self) -> Option<&'static str> {
-        match self.entries().last() {
-            Some(BotTranscriptEntry::FailedTurn { .. }) => Some("failed"),
-            Some(BotTranscriptEntry::Assistant { stop_reason: Some(reason), .. }) if reason == "aborted" => {
-                Some("stopped")
-            }
-            Some(BotTranscriptEntry::ToolResult {
-                status: crate::activity_steps::BotToolResultStatus::Stopped,
-                ..
-            }) => Some("stopped"),
-            _ => None,
         }
     }
 
@@ -3098,11 +3082,22 @@ impl BotChatPaneState {
     pub fn on_card_result(&mut self, card: &BotCard, result: Result<String, String>) {
         self.cards_busy.remove(card);
         match result {
+            // The live view says when it is over; the routine may run again after that.
+            Ok(_) if matches!(card, BotCard::RunningRoutine { .. }) => {}
             Ok(status) => {
                 self.card_receipts.insert(card.clone(), status);
             }
             Err(err) => self.toast_error(err),
         }
+    }
+
+    /// Notes that the answer to a card goes out. False while an earlier one is on its way.
+    pub fn send_card(&mut self, card: BotCard, decision: &str) -> bool {
+        let free = !self.cards_busy.contains_key(&card);
+        if free {
+            self.cards_busy.insert(card, decision.to_owned());
+        }
+        free
     }
 
     /// The decision a card is sending, if any.
@@ -3485,9 +3480,10 @@ impl BotChatPaneState {
             BotChatPaneAction::TogglePanel => {
                 self.panel_open = !self.panel_open;
             }
-            BotChatPaneAction::OpenMemory => {
+            BotChatPaneAction::OpenMemory | BotChatPaneAction::OpenRoutines => {
+                let tab = if matches!(action, BotChatPaneAction::OpenMemory) { "memory" } else { "routines" };
                 effects.push(BotChatEffect::OpenBotPanel {
-                    tab: "memory".to_owned(),
+                    tab: tab.to_owned(),
                     bot_id: self.bot_id.clone(),
                     path: None,
                 });
@@ -3515,10 +3511,9 @@ impl BotChatPaneState {
                 effects.push(BotChatEffect::AnswerIssue { bot_id: self.bot_id.clone(), issue_id, action });
             }
             BotChatPaneAction::AnswerCard { card, decision } => {
-                if self.cards_busy.contains_key(&card) {
+                if !self.send_card(card.clone(), &decision) {
                     return effects;
                 }
-                self.cards_busy.insert(card.clone(), decision.clone());
                 effects.push(BotChatEffect::AnswerCard { bot_id: self.bot_id.clone(), card, decision });
             }
             BotChatPaneAction::EditHeldInstructions { change_id, instructions } => {

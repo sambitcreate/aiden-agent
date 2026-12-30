@@ -124,7 +124,7 @@ impl ServiceInner {
     }
 
     /// The routine runs of `bot_id` that go on now, the oldest first.
-    fn active_routines(&self, bot_id: &str) -> Vec<BotActiveRoutine> {
+    pub(super) fn active_routines(&self, bot_id: &str) -> Vec<BotActiveRoutine> {
         let active = lock(&self.active_routines);
         let mut runs: Vec<_> =
             active.iter().filter(|(slot, _)| slot.bot_id() == bot_id).map(|(_, run)| run.clone()).collect();
@@ -134,6 +134,8 @@ impl ServiceInner {
 
     fn tell_active_routines(&self, bot_id: &str) {
         if let Some(on_active_routines) = &self.hooks.on_active_routines {
+            // One at a time, so what is told last is what is true.
+            let _telling = lock(&self.telling_routines);
             on_active_routines(bot_id, &self.active_routines(bot_id));
         }
     }
@@ -296,7 +298,11 @@ impl BotSessionService {
             notice["unverifiedTools"] = json!(report.unverified_tools);
         }
         notice["at"] = json!(report.at);
-        self.append_entry(bot_id, BOT_NOTICE_ENTRY_KIND, Some(notice), None).await.map(drop)
+        let written = self.append_entry(bot_id, BOT_NOTICE_ENTRY_KIND, Some(notice), None).await?;
+        if let (true, Some(on_routine_report)) = (written, &self.inner.hooks.on_routine_report) {
+            on_routine_report(bot_id);
+        }
+        Ok(())
     }
 
     /// Stop one turn of a routine, and nothing else.
@@ -306,6 +312,22 @@ impl BotSessionService {
         submission_id: &str,
     ) -> Result<BotStopOutcome, BotSessionFailure> {
         self.stop_target::<fn()>(slot, BotStopTarget::SubmissionOnly(submission_id), None).await
+    }
+
+    /// Stop what a routine does now, as a person's Stop does, and say what its conversation does then
+    /// (`stopRoutine`). One that does not run is no longer listed as running.
+    pub async fn stop_routine(&self, bot_id: &str, routine_id: &str) -> Result<BotSessionState, BotSessionFailure> {
+        let slot = SessionSlot::of(bot_id, Some(routine_id));
+        if !self.inner.host.has_session(&slot).map_err(BotSessionFailure::plain)? {
+            self.inner.routine_ended(&slot, None);
+            return Ok(BotSessionState::Idle);
+        }
+        self.stop_target::<fn()>(&slot, BotStopTarget::Current, None).await?;
+        let state = self.routine_state_in(&slot).await.map_err(BotSessionFailure::plain)?;
+        if !matches!(state, BotSessionState::Running { .. }) {
+            self.inner.routine_ended(&slot, None);
+        }
+        Ok(state)
     }
 
     /// Stop a deleted routine and remove its conversation. A run of it that comes late is refused.

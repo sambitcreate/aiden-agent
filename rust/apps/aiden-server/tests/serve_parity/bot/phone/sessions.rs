@@ -479,6 +479,24 @@ async fn a_paired_computer_sees_the_bots_of_the_server() {
     let _ = host.allow_next().await;
     let _ = sent.await.unwrap().unwrap();
     let _ = row(&|row| row["preview"] == "Booked." && row["needsYou"].is_null()).await;
+    // A routine's report counts as a reply, at once and without a turn in the chat (v0.75.0, #1204).
+    let scheduler = host.scheduler();
+    host.script_routine([Reply::Say("All sorted.")]);
+    assert_eq!(scheduler.run_now(TASK, None).await.unwrap().output, "All sorted.");
+    let _ = row(&|row| {
+        row["preview"].as_str().is_some_and(|preview| preview.ends_with(": All sorted."))
+            && row["lastReplyAt"].is_string()
+            && row["lastReplyAt"] != first["lastReplyAt"]
+    })
+    .await;
+    let session = mac.get(&format!("/bots/{}/session", host.bot_id)).await;
+    let report = session["entries"].as_array().unwrap().iter().find(|entry| entry["label"].is_string());
+    let report = report.unwrap_or_else(|| panic!("{session}"));
+    let text = format!("{}: All sorted.", report["label"].as_str().unwrap());
+    assert_eq!(
+        (&report["type"], &report["role"], &report["text"]),
+        (&json!("message"), &json!("assistant"), &json!(text))
+    );
     host.script([Reply::Hold]);
     let held = host.say("Work.");
     let _ = row(&|row| row["sessionState"] == "running" && row["preview"] == "Work.").await;

@@ -40,7 +40,7 @@ pub use review_diff::{PARSED_DIFF_CAPACITY, REVIEW_DIFF_MODE_KEY, REVIEW_DIFF_VI
 #[path = "git_review_panel/mod.rs"]
 mod panel;
 pub use panel::{ReviewPanel, review_tab_body};
-pub(crate) use panel::{branches_changed, visible as review_visible};
+pub(crate) use panel::{branches_changed, turn as review_turn, visible as review_visible};
 
 pub const REVIEW_LIST_KEY: &str = "git-review-list";
 pub const REVIEW_REFRESH_KEY: &str = "git-review-refresh";
@@ -81,6 +81,14 @@ pub const PUSH_REMOTE_KEY: &str = "git-push-remote";
 pub const COMPARE_TARGET_KEY: &str = "git-compare-target";
 /// Compare's Refresh.
 pub const COMPARE_REFRESH_KEY: &str = "git-compare-refresh";
+/// The Turn tab's picker.
+pub const TURN_SELECT_KEY: &str = "git-review-turn-select";
+/// The Turn tab's Copy reverse patch.
+pub const TURN_COPY_KEY: &str = "git-review-turn-copy";
+/// The Turn tab's Rollback turn, and the two buttons that take its place.
+pub const TURN_ROLLBACK_KEY: &str = "git-review-turn-rollback";
+pub const TURN_CONFIRM_KEY: &str = "git-review-turn-confirm";
+pub const TURN_CANCEL_KEY: &str = "git-review-turn-cancel";
 /// The reply filter's Open file.
 pub const REVIEW_FILTER_OPEN_KEY: &str = "git-review-reply-filter-open";
 

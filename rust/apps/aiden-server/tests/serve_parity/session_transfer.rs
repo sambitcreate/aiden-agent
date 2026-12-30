@@ -123,9 +123,9 @@ fn an_import_reads_a_pi_journal_and_writes_one_pi_can_read() {
     assert_eq!(staged.map_or(0, Iterator::count), 0);
 }
 
-/// A chat with a PDF, as the desktop app exports it, comes over with the file's name.
+/// A chat with a PDF, as the desktop app exports it, keeps the file: its journal is the desktop's.
 #[test]
-fn an_import_names_the_pdf_of_a_message() {
+fn an_import_keeps_the_pdf_of_a_message_and_an_export_has_it_again() {
     use base64::Engine as _;
 
     let cli = Cli::new();
@@ -135,11 +135,15 @@ fn an_import_names_the_pdf_of_a_message() {
         "data": base64::engine::general_purpose::STANDARD.encode(&bytes),
     });
     let message = json!({ "role": "user", "content": "Read this", "createdAt": 1, "attachments": [pdf] });
+    let data = message["attachments"][0]["data"].clone();
     let chat = json!({ "schema": "aiden.chat.export", "version": 1, "chat": { "messages": [message] } });
     cli.write("project/chat.json", &chat);
     let imported = cli.json(&["import", cli.project().join("chat.json").to_str().unwrap()]);
     let journal = fs::read_to_string(imported["path"].as_str().unwrap()).unwrap();
-    assert!(journal.contains("Read this") && journal.contains("[Document unavailable: plan.pdf]"), "{journal}");
+    let message = journal.lines().find(|line| line.contains("Read this")).expect("the message");
+    let message: Value = serde_json::from_str(message).unwrap();
+    let file = json!({ "type": "image", "data": data, "mimeType": "application/pdf" });
+    assert_eq!(message["message"]["content"][1], file, "{journal}");
 }
 
 #[test]

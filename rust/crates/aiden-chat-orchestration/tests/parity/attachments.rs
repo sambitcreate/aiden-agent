@@ -1,6 +1,7 @@
 //! port-of: main/services/attachments.test.ts
 
 mod pdf;
+mod pdf_models;
 
 use std::fs;
 use std::io::Write as _;

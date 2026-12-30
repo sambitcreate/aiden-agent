@@ -5,7 +5,6 @@
 //! drop, and are read once, within the room the message has left.
 
 use std::path::PathBuf;
-use std::sync::atomic::Ordering;
 
 use aiden_chat_orchestration::attachment_ingestion::{
     AttachmentIngestionLease, ClipboardImage, MAX_IMAGE_BYTES, PdfIntake, PickedAttachmentReadOptions,
@@ -17,7 +16,6 @@ use aiden_protocol::{Attachment, AttachmentKind};
 use aiden_shared::attachment_contract::{
     InlineAttachment, MAX_ATTACHMENT_INLINE_BYTES, attachment_inline_bytes_remaining, attachment_slots_remaining,
 };
-use base64::Engine as _;
 use rune::Tx;
 
 use crate::app::App;
@@ -59,11 +57,6 @@ impl AttachmentRoom {
     pub(crate) fn is_empty(self) -> bool {
         self.slots == 0 || self.bytes == 0
     }
-}
-
-/// What an ordinary chat does with a PDF, in either window.
-pub(crate) fn pdf_intake(bridge: &QuickChatBridge) -> PdfIntake {
-    if bridge.pdf_attachments.load(Ordering::Relaxed) { PdfIntake::Accepted } else { PdfIntake::Unsupported }
 }
 
 /// One admitted read: `runOwnedAttachmentIngestion` for a picker, from before its dialog opens.
@@ -129,7 +122,7 @@ pub(crate) fn admit_quick_chat_pick(
         slots: attachment_slots_remaining(attachments.len() as f64),
         bytes: MAX_ATTACHMENT_INLINE_BYTES.saturating_sub(used),
         images: true,
-        pdfs: pdf_intake(bridge),
+        pdfs: PdfIntake::Accepted,
     };
     if room.is_empty() {
         return Err("Attachment limit reached for this message.".to_owned());
@@ -177,8 +170,7 @@ pub(crate) fn skipped_copy(count: usize, what: &str, noun: &str) -> String {
 
 impl App {
     fn attachment_room(&self) -> AttachmentRoom {
-        let pdfs = pdf_intake(&self.quick_chat_bridge);
-        AttachmentRoom::beside(&self.composer.attachments, !self.composer_snap.text_only_model, pdfs)
+        AttachmentRoom::beside(&self.composer.attachments, !self.composer_snap.text_only_model, PdfIntake::Accepted)
     }
 
     /// `pdfSupported`: whether the composer's model reads PDFs itself. `None` when that is not
@@ -187,7 +179,13 @@ impl App {
         let selection = &self.providers.selection;
         let model = self.providers.models_info.as_ref()?.get(&selection.provider_id)?.get(&selection.model)?;
         let reads = model.input_modalities.iter().flatten().any(|modality| modality == "pdf");
-        Some(model.vision == Some(true) && reads)
+        // Main asks the catalog alone, and also calls a PDF native over an API that gets its text
+        // (ELECTRON-DEFECTS.md).
+        let api_takes_it = || {
+            let resolved = self.services.providers.resolve_now(&selection.provider_id, &selection.model);
+            resolved.is_none_or(|(model, _)| model.api_takes_pdfs())
+        };
+        Some(model.vision == Some(true) && reads && api_takes_it())
     }
 
     /// Reads the text of attached PDFs ahead for a model that can't read them itself, so a send
@@ -202,11 +200,7 @@ impl App {
             return;
         }
         std::thread::spawn(move || {
-            for pdf in pdfs {
-                if let Ok(bytes) = base64::engine::general_purpose::STANDARD.decode(pdf) {
-                    let _kept = aiden_pdf::pdf_text(&bytes);
-                }
-            }
+            aiden_pdf::read_pdf_texts_ahead(pdfs.iter().map(String::as_str));
         });
     }
 

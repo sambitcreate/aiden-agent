@@ -1,7 +1,7 @@
 //! port-of: main/services/mcp-tool-result.test.ts
 
 use aiden_agent_core::{AgentMessage, AgentToolResultMessage};
-use aiden_chat_orchestration::generation::context::project_messages_for_model;
+use aiden_chat_orchestration::generation::project_messages_for_model;
 use aiden_json::Value;
 use aiden_mcp::result::MAX_MCP_TOOL_DESCRIPTION_CHARS;
 use aiden_mcp::result::mcp_agent_tool_presentation;
@@ -99,8 +99,8 @@ async fn mcp_images_are_validated_bounded_and_projected_out_for_text_only_models
         duration_ms: None,
         timestamp: 1.0,
     })];
-    assert_eq!(project_messages_for_model(&messages, true)[0], messages[0]);
-    let projected = &project_messages_for_model(&messages, false)[0];
+    assert_eq!(project_messages_for_model(&messages, true, false)[0], messages[0]);
+    let projected = &project_messages_for_model(&messages, false, false)[0];
     match projected {
         AgentMessage::ToolResult(result) => {
             assert!(result.content.iter().all(|part| matches!(part, aiden_pi_ai::Content::Text(_))));

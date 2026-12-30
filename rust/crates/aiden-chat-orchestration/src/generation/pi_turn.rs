@@ -43,7 +43,7 @@ pub(crate) fn prior_visible_messages(
     chat_id: &str,
     visible_message_id: Option<&str>,
 ) -> Vec<ChatMessage> {
-    let Ok(Some(chat)) = store.get(chat_id) else { return Vec::new() };
+    let Ok(Some(chat)) = store.get_with_all_files(chat_id) else { return Vec::new() };
     let messages = chat.get("messages").and_then(Value::as_array).cloned().unwrap_or_default();
     let cut = visible_message_id
         .and_then(|id| messages.iter().position(|message| message.get("id").and_then(Value::as_str) == Some(id)))
@@ -53,7 +53,7 @@ pub(crate) fn prior_visible_messages(
 
 /// Every saved visible message of `chat_id`, oldest first.
 fn saved_messages(store: &ChatStore, chat_id: &str) -> Vec<ChatMessage> {
-    let Ok(Some(chat)) = store.get(chat_id) else { return Vec::new() };
+    let Ok(Some(chat)) = store.get_with_all_files(chat_id) else { return Vec::new() };
     chat_messages(&chat)
 }
 
@@ -72,6 +72,7 @@ pub(crate) async fn sync_prompt_history(
     messages: &[ChatMessage],
     model: &PiModelRef,
 ) -> Result<(), String> {
+    aiden_generation_core::messages::remember_pdf_names(messages);
     adopt_unmarked_prefix(session, messages).await?;
     sync_chat_messages_to_pi_session(session, messages, model, &BTreeMap::new(), &BTreeMap::new(), &BTreeMap::new())
         .await

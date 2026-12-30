@@ -247,10 +247,17 @@ pub(super) fn session_hooks(deps: SessionHookDeps) -> BotSessionServiceHooks {
         on_active_routines: Some({
             let deps = Arc::clone(&deps);
             Arc::new(move |bot_id, active| {
+                if let Some(live) = deps.live.get() {
+                    live.set_active_routines(bot_id, active);
+                }
                 if let Some((ctx, services)) = deps.services.get() {
                     services.routines_changed(bot_id, active, &ctx.sessions);
                 }
             })
+        }),
+        on_routine_report: Some({
+            let deps = Arc::clone(&deps);
+            Arc::new(move |bot_id| deps.changes.notify(bot_id))
         }),
         on_resumed: Some({
             let deps = Arc::clone(&deps);
