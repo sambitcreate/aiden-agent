@@ -501,11 +501,14 @@ export class ChildChats {
         link.runId,
         { mode, text: input.text },
         key,
-        (_chatId, action) => action(),
+        (_chatId, action) => {
+          this.assertNotTakenOver(link.childChatId, link.title, "send");
+          return action();
+        },
       );
       if (admitted.status === "admitted") {
         await this.dependencies.links.update(link.childChatId, (draft) => {
-          draft.leadSentAt = this.now();
+          if (!personTookOver(draft)) draft.leadSentAt = this.now();
         });
         return {
           chatId: link.childChatId,
@@ -700,6 +703,8 @@ export class ChildChats {
       let stoppedTurn = false;
       let stoppedWork = false;
       let currentRunId = targetHold?.runId ?? link.runId;
+      const cancelledRemoteRuns = new Set<string>();
+      const cancelledHostRuns = new Set<string>();
 
       for (let pass = 0; pass < MAX_STOP_TEARDOWN_PASSES; pass += 1) {
         this.assertNotTakenOver(chatId, link.title, "stop");
@@ -713,7 +718,7 @@ export class ChildChats {
 
         const remoteRunsToCancel = new Set<string>();
         for (const runId of runsToMarkTold) {
-          if (this.live(services, audience, runId)) {
+          if (!cancelledRemoteRuns.has(runId) && this.live(services, audience, runId)) {
             remoteRunsToCancel.add(runId);
           }
         }
@@ -721,21 +726,29 @@ export class ChildChats {
           const classification = await services.chats.classify(link.childChatId);
           this.assertNotTakenOver(chatId, link.title, "stop");
           for (const runId of remoteRunsToCancel) {
-            await services.chats.runMutation(audience, link.childChatId, classification, () =>
-              Promise.resolve(services.streams.cancel(audience, runId, `agent-chat-stop:${runId}`)),
-            );
+            await services.chats.runMutation(audience, link.childChatId, classification, () => {
+              this.assertNotTakenOver(chatId, link.title, "stop");
+              return Promise.resolve(
+                services.streams.cancel(audience, runId, `agent-chat-stop:${runId}`),
+              );
+            });
+            cancelledRemoteRuns.add(runId);
             stoppedTurn = true;
           }
         }
 
+        const activeHostRunId = activeHostRun?.runId;
         if (workLedger) {
           this.assertNotTakenOver(chatId, link.title, "stop");
           if (
             await workLedger.stopChatWork(chatId, {
-              activeRunId: activeHostRun?.runId ?? currentRunId,
+              activeRunId: activeHostRunId ?? currentRunId,
             })
           ) {
             stoppedWork = true;
+            if (activeHostRunId) {
+              cancelledHostRuns.add(activeHostRunId);
+            }
           }
         }
 
@@ -746,11 +759,24 @@ export class ChildChats {
         const postLink = this.dependencies.links.get(chatId);
         const remainingHostRun = workLedger?.activeRunForChat(chatId);
         const remainingHoldRunId = this.held.get(chatId)?.runId;
-        const stillLiveRemote =
-          (remainingHoldRunId !== undefined && this.live(services, audience, remainingHoldRunId)) ||
-          (postLink?.runId !== undefined && this.live(services, audience, postLink.runId)) ||
-          (remainingHostRun !== undefined && this.live(services, audience, remainingHostRun.runId));
-        if (!remainingHostRun && !stillLiveRemote) break;
+        // A cancelled stream transitions through "reconciling" (and its host run
+        // unwinds asynchronously) before reaching "cancelled". Only loop when an
+        // uncancelled turn is still active (e.g. a new wake-up started mid-teardown).
+        const hasUncancelledRemote =
+          (remainingHoldRunId !== undefined &&
+            !cancelledRemoteRuns.has(remainingHoldRunId) &&
+            this.live(services, audience, remainingHoldRunId)) ||
+          (postLink?.runId !== undefined &&
+            !cancelledRemoteRuns.has(postLink.runId) &&
+            this.live(services, audience, postLink.runId)) ||
+          (remainingHostRun !== undefined &&
+            !cancelledRemoteRuns.has(remainingHostRun.runId) &&
+            this.live(services, audience, remainingHostRun.runId));
+        const hasUncancelledHostRun =
+          remainingHostRun !== undefined &&
+          !cancelledRemoteRuns.has(remainingHostRun.runId) &&
+          !cancelledHostRuns.has(remainingHostRun.runId);
+        if (!hasUncancelledHostRun && !hasUncancelledRemote) break;
         if (pass + 1 >= MAX_STOP_TEARDOWN_PASSES) {
           throw new Error("Could not stop the started chat because a new turn kept starting.");
         }
@@ -872,14 +898,43 @@ export class ChildChats {
           audience,
           link.childChatId,
           classification,
-          () => services.chats.startTurn(audience, link.childChatId, key, { text }),
+          () => {
+            this.assertNotTakenOver(link.childChatId, link.title, "send");
+            return services.chats.startTurn(audience, link.childChatId, key, { text });
+          },
         );
+        const postAdmissionLink = this.dependencies.links.get(link.childChatId);
+        if (postAdmissionLink && personTookOver(postAdmissionLink)) {
+          // A person took over while startTurn admission was in flight: preserve
+          // their ownership, hold release, and takeover marker, and idempotently
+          // cancel only the newly admitted lead-owned stream.
+          await Promise.resolve(
+            services.streams.cancel(
+              audience,
+              turn.streamId,
+              `agent-chat-takeover-cleanup:${turn.streamId}`,
+            ),
+          ).catch(() => undefined);
+          this.assertNotTakenOver(link.childChatId, link.title, "send");
+        }
         this.clearHold(link.childChatId);
         this.core.track(audience, turn.streamId);
         await this.dependencies.links.update(link.childChatId, (draft) => {
+          if (personTookOver(draft)) return;
           draft.runId = turn.streamId;
           draft.leadSentAt = this.now();
         });
+        const updatedLink = this.dependencies.links.get(link.childChatId);
+        if (updatedLink && personTookOver(updatedLink)) {
+          await Promise.resolve(
+            services.streams.cancel(
+              audience,
+              turn.streamId,
+              `agent-chat-takeover-cleanup:${turn.streamId}`,
+            ),
+          ).catch(() => undefined);
+          this.assertNotTakenOver(link.childChatId, link.title, "send");
+        }
         this.follow(services, link, turn.streamId);
         this.dependencies.onChanged?.(link.leadChatId);
         return turn.streamId;

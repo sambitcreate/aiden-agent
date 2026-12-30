@@ -97,9 +97,15 @@ export class ChildChatCompletions {
       const link = this.deps.links.get(event.chatId);
       if (!link || link.leadChatId !== event.leadChatId || link.runId !== event.runId) return;
       if (link.delivered?.includes(event.runId)) return;
+      let alreadyDelivered = false;
       await this.deps.links.update(event.chatId, (draft) => {
+        if (draft.delivered?.includes(event.runId)) {
+          alreadyDelivered = true;
+          return;
+        }
         draft.owed = { runId: event.runId, end: event.end, at: this.deps.now() };
       });
+      if (alreadyDelivered) return;
       if (link.leadBotId !== undefined && !this.deps.toBot) return;
       const group = this.groups.get(event.leadChatId);
       if (group) {

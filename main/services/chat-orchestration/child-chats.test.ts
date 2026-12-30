@@ -28,10 +28,12 @@ import { BackgroundSubagentNotices } from "../subagents/background-subagent-noti
 import { createChildChatWorkLedger } from "./child-chat-work-ledger.js";
 import {
   ChildChats,
+  personTookOver,
   startedChatRunTrust,
   type ChildChatRunEnded,
   type ChildChatServices,
 } from "./child-chats.js";
+import { ChildChatCompletions } from "./completion-delivery.js";
 import { workspaceToolApproval } from "../approval-gate/workspace-tool-approval.js";
 import { createChildChatsTool } from "./child-chats-tool.js";
 import { createSubmitResultTool } from "./submit-result-tool.js";
@@ -2992,4 +2994,259 @@ test("work ledger short-circuits active in-memory subagents without touching per
   activeInMemory = false;
   await assert.rejects(ledger.hasBlockingWork("chat-1"), /disk store unavailable/u);
   assert.equal(diskListCalls, 1);
+});
+
+test("Stop all with an asynchronously reconciling stream emits only the prior finished chat's notice", async () => {
+  const clock = { now: 1_000 };
+  const env = setupWithWorkLedger(clock);
+  const postedNotices: Array<{ chatId: string; title: string }> = [];
+  const scheduled = new Map<number, () => void>();
+  let nextTimer = 1;
+  const completions = new ChildChatCompletions({
+    links: env.links,
+    post: async (post) => {
+      postedNotices.push({ chatId: post.chatId, title: post.notice.title });
+      return { kind: "recorded", messageId: `msg-${postedNotices.length}`, reason: "not-waking" };
+    },
+    lastReply: async (chatId) => {
+      const messages = env.remote.chats.get(chatId)?.messages ?? [];
+      return [...messages].reverse().find((message) => message.role === "assistant")?.text;
+    },
+    setTimer: (run) => {
+      const id = nextTimer++;
+      scheduled.set(id, run);
+      return id;
+    },
+    clearTimer: (handle) => {
+      scheduled.delete(handle as number);
+    },
+    now: () => clock.now,
+  });
+
+  const childChats = new ChildChats({
+    services: async () => env.remote.services,
+    links: env.links,
+    workLedger: env.workLedger,
+    lead: async () => ({ workspaceId: "ws-1", title: "Release lead", ceiling: LEAD_CEILING }),
+    answerIn: async () => "Aiden on Studio",
+    onRunEnded: (event) => {
+      env.ended.push(event);
+      void completions.runEnded(event);
+    },
+    now: () => clock.now,
+  });
+
+  const [testsChat, docsChat] = (await childChats.start(LEAD, "call-stop-all-reconciling", [
+    { title: "Run tests", task: "Run the tests" },
+    { title: "Write notes", task: "Write the release notes" },
+  ])) as Array<{ chatId: string; runId: string }>;
+
+  // Mirror production: both turns are also registered in hostRunRegistry under their streamId.
+  env.hostRuns.begin({ runId: testsChat!.runId, chatId: testsChat!.chatId, origin: "remote" });
+  env.hostRuns.begin({ runId: docsChat!.runId, chatId: docsChat!.chatId, origin: "remote" });
+
+  // First chat finishes and produces the 1 expected completion notice.
+  env.remote.finish(testsChat!.runId, "All 12 tests pass.", "done");
+  env.finishHostRun(testsChat!.runId, undefined, "done");
+  await flushMicrotasks();
+  for (const [id, run] of [...scheduled]) {
+    scheduled.delete(id);
+    run();
+  }
+  await flushMicrotasks();
+  assert.equal(postedNotices.length, 1, "first chat produces 1 notice");
+
+  // Second chat is waiting for approval; like real AidenRemoteStreamService.cancel(),
+  // cancellation transitions the stream to "reconciling" and unwinds asynchronously.
+  env.remote.setState(docsChat!.runId, "waiting_for_approval");
+  env.remote.services.streams.cancel = ((_audience: string, runId: string) => {
+    env.remote.cancels.push(runId);
+    env.remote.setState(runId, "reconciling");
+    return Promise.resolve({ state: "reconciling" });
+  }) as unknown as ChildChatServices["streams"]["cancel"];
+  const origStopChatWork = env.workLedger.stopChatWork.bind(env.workLedger);
+  env.workLedger.stopChatWork = async (chatId, opts) => {
+    // Host run stays active in hostRunRegistry while the async cancel unwinds.
+    if (chatId === docsChat!.chatId) return false;
+    return origStopChatWork(chatId, opts);
+  };
+
+  // Stop all must succeed, mark the waiting chat told, and emit no 2nd notice once unwinding ends.
+  const stopped = await childChats.stopAll(LEAD);
+  assert.deepEqual(stopped, [docsChat!.chatId]);
+  assert.ok(
+    env.links.get(docsChat!.chatId)?.delivered?.includes(docsChat!.runId),
+    "waiting chat run must be marked told when Stop all initiates cancellation",
+  );
+
+  // Asynchronous cancellation finishes after Stop all returned.
+  env.remote.finish(docsChat!.runId, "", "cancelled");
+  env.finishHostRun(docsChat!.runId, undefined, "cancelled");
+  await flushMicrotasks();
+  for (const [id, run] of [...scheduled]) {
+    scheduled.delete(id);
+    run();
+  }
+  await flushMicrotasks();
+  assert.equal(
+    postedNotices.length,
+    1,
+    "Stop all must not emit a second notice after the 10-second grouping window",
+  );
+});
+
+test("stop refuses without cancelling the stream if the person takes over while runMutation is awaiting", async () => {
+  const clock = { now: 1_000 };
+  const env = setupWithWorkLedger(clock);
+  const [started] = (await env.childChats.start(LEAD, "call-stop-runmutation-race", [
+    { title: "Docs", task: "Update docs" },
+  ])) as Array<{ chatId: string; runId: string }>;
+  const { chatId } = started!;
+
+  let releaseMutation!: () => void;
+  const mutationEntered = new Promise<void>((resolve) => {
+    const origRunMutation = env.remote.services.chats.runMutation;
+    env.remote.services.chats.runMutation = async (audience, targetChatId, classification, run) => {
+      resolve();
+      await new Promise<void>((done) => {
+        releaseMutation = done;
+      });
+      return origRunMutation(audience, targetChatId, classification, run);
+    };
+  });
+
+  const stopPromise = env.childChats.stop(LEAD, chatId);
+  await mutationEntered;
+
+  // Person takes over after classify() and line-722 check, while runMutation is still awaiting.
+  clock.now = 5_000;
+  await env.links.update(chatId, (draft) => {
+    draft.tookOverAt = clock.now;
+  });
+  env.childChats.personTookOver(chatId);
+  releaseMutation();
+
+  await assert.rejects(
+    stopPromise,
+    /The person has written in “Docs” since your last message, so it is theirs now and only they can stop it/u,
+  );
+  assert.deepEqual(
+    env.remote.cancels,
+    [],
+    "streams.cancel must not run after takeover occurred during runMutation",
+  );
+});
+
+test("startTurn fences takeover during runMutation and post-admission without reclaiming ownership", async () => {
+  const clock = { now: 1_000 };
+  const env = setupWithWorkLedger(clock);
+  const [preChat, postChat] = (await env.childChats.start(LEAD, "call-startturn-takeover-race", [
+    { title: "Pre-admission takeover", task: "a" },
+    { title: "Post-admission takeover", task: "b" },
+  ])) as Array<{ chatId: string; runId: string }>;
+
+  // Finish both initial turns so send() goes through startTurn(); keep postChat held by a subagent.
+  env.remote.finish(preChat!.runId, "First done.");
+  env.addSubagent(postChat!.chatId, "sub-post-tk", "running");
+  env.remote.finish(postChat!.runId, "Subagent running.");
+  await flushMicrotasks();
+  env.ended.length = 0;
+
+  // Case A: Person takes over while runMutation is awaiting before startTurn executes.
+  let startTurnCalls = 0;
+  const origRunMutation = env.remote.services.chats.runMutation;
+  const origStartTurn = env.remote.services.chats.startTurn;
+  let releasePreMutation!: () => void;
+  const preMutationEntered = new Promise<void>((resolve) => {
+    env.remote.services.chats.runMutation = async (audience, targetChatId, classification, run) => {
+      if (targetChatId === preChat!.chatId) {
+        resolve();
+        await new Promise<void>((done) => {
+          releasePreMutation = done;
+        });
+      }
+      return origRunMutation(audience, targetChatId, classification, run);
+    };
+  });
+  env.remote.services.chats.startTurn = async (audience, targetChatId, key, input) => {
+    startTurnCalls += 1;
+    return origStartTurn(audience, targetChatId, key, input);
+  };
+
+  const preSend = env.childChats.send(LEAD, "send-pre-tk", {
+    chatId: preChat!.chatId,
+    text: "follow up",
+    mode: "auto",
+  });
+  await preMutationEntered;
+  clock.now = 5_000;
+  await env.links.update(preChat!.chatId, (draft) => {
+    draft.tookOverAt = clock.now;
+  });
+  env.childChats.personTookOver(preChat!.chatId);
+  releasePreMutation();
+
+  await assert.rejects(
+    preSend,
+    /The person has written in “Pre-admission takeover” since your last message/u,
+  );
+  assert.equal(startTurnCalls, 0, "startTurn must not execute after takeover during runMutation");
+  assert.equal(personTookOver(env.links.get(preChat!.chatId)!), true);
+
+  // Case B: Person takes over while startTurn admission is in flight and admission succeeds.
+  env.remote.services.chats.runMutation = origRunMutation;
+  let releaseAdmit!: () => void;
+  let admittedStreamId = "";
+  const admitEntered = new Promise<void>((resolve) => {
+    env.remote.services.chats.startTurn = async (audience, targetChatId, key, input) => {
+      const turn = await origStartTurn(audience, targetChatId, key, input);
+      admittedStreamId = turn.streamId;
+      resolve();
+      await new Promise<void>((done) => {
+        releaseAdmit = done;
+      });
+      return turn;
+    };
+  });
+
+  const postSend = env.childChats.send(LEAD, "send-post-tk", {
+    chatId: postChat!.chatId,
+    text: "follow up after takeover",
+    mode: "auto",
+  });
+  await admitEntered;
+  clock.now = 8_000;
+  await env.links.update(postChat!.chatId, (draft) => {
+    draft.tookOverAt = clock.now;
+  });
+  // Keep clock advancing so if leadSentAt were wrongly written it would exceed tookOverAt.
+  clock.now = 9_000;
+  releaseAdmit();
+
+  await assert.rejects(
+    postSend,
+    /The person has written in “Post-admission takeover” since your last message/u,
+  );
+  await flushMicrotasks();
+
+  const postLink = env.links.get(postChat!.chatId)!;
+  assert.equal(
+    personTookOver(postLink),
+    true,
+    "post-admission takeover must keep personTookOver true (leadSentAt must not be written)",
+  );
+  assert.equal(
+    postLink.runId,
+    postChat!.runId,
+    "newly admitted lead run must not overwrite link.runId after takeover",
+  );
+  assert.ok(
+    env.remote.cancels.includes(admittedStreamId),
+    "already-admitted lead-owned run must be cancelled during takeover cleanup",
+  );
+  assert.deepEqual(
+    env.ended,
+    [{ leadChatId: LEAD, chatId: postChat!.chatId, runId: postChat!.runId, end: "done" }],
+    "prior held run surfaces cleanly on resumeSettlement after takeover",
+  );
 });
