@@ -977,7 +977,7 @@
       "commit": "c72afd766",
       "sha256": "7750df075db1f3a3498fdbd86dcc8df3b16d694bd1d4bbbf057cf65db293b7e0"
     },
-    "reason": "DS-sched: all 9 cases ported. Reached by app code twice: the Remote /scheduled-tasks port (remote_schedules.rs::desktop_schedules_port) and the desktop window's schedule:* handlers (apps/aiden-desktop/src/scheduled_handlers.rs over SchedulerHandle.app, created at launch)."
+    "reason": "DS-sched: all 9 cases ported; the three testCodemode cases of v0.75.0 too (the one with real tools in rust/apps/aiden-desktop/tests/e2e/scheduled/checks.rs). Reached by app code twice: the Remote /scheduled-tasks port (remote_schedules.rs::desktop_schedules_port) and the desktop window's schedule:* handlers (apps/aiden-desktop/src/scheduled_handlers.rs over SchedulerHandle.app, created at launch)."
   },
   {
     "ts": "main/services/scheduled-task-triggers.test.ts",

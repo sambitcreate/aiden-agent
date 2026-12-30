@@ -5,7 +5,7 @@
 
 use aiden_e2e::{AppHarness, Options, ScriptedCall, ToolScenario};
 use aiden_feature_scheduled::ScheduledViewHost as _;
-use aiden_feature_scheduled::editor::CodemodeTarget;
+use aiden_feature_scheduled::editor::{CodemodeTarget, CodemodeTest};
 use aiden_schedule::trigger::ScheduledTaskCodemodePrecheck;
 use aiden_schedule::types::ScheduledTaskPermission;
 use serde_json::{Value, json};
@@ -176,35 +176,103 @@ fn a_push_event_from_a_connected_mcp_server_starts_its_task() {
     assert!(asked(&app, "the note changed") > 0);
 }
 
+/// Presses **Test check** on a pre-check that runs `code` in `workspace`, or with `connectors`.
+fn test_check(
+    app: &mut AppHarness,
+    code: &str,
+    workspace: Option<&str>,
+    connectors: &[&str],
+    permission: ScheduledTaskPermission,
+) -> CodemodeTest {
+    let (code, workspace) = (code.to_owned(), workspace.map(str::to_owned));
+    let connectors: Vec<String> = connectors.iter().map(|id| (*id).to_owned()).collect();
+    app.h.update(move |s, _| {
+        s.scheduled_open_new();
+        let editor = s.scheduled_view_state_mut().editor.as_mut().expect("the editor");
+        editor.draft.workspace_id = workspace;
+        editor.draft.mcp_server_ids = (!connectors.is_empty()).then_some(connectors);
+        editor.draft.permission = Some(permission);
+        editor.precheck_code = rune::TextEdit::new(&code);
+        editor.draft.precheck = Some(Some(ScheduledTaskCodemodePrecheck { code, args: None }));
+        aiden_feature_scheduled::editor::run_codemode_test(s, CodemodeTarget::Precheck);
+    });
+    let test =
+        |a: &AppHarness| a.state().scheduled_view_state().editor.as_ref().expect("the editor").precheck_test.clone();
+    app.wait_until("the dry run", |a| test(a).running.is_none());
+    test(app)
+}
+
+fn workspace_id(app: &AppHarness) -> String {
+    let local = app.state().services.stores.local.load().expect("local settings");
+    let workspace = local.get("workspaces").and_then(aiden_json::Value::as_array).expect("workspaces")[0].clone();
+    workspace.get("id").and_then(aiden_json::Value::as_str).expect("its id").to_owned()
+}
+
 /// **Test check** in the editor is a dry run with the task's own tools (`schedule:testCodemode`).
 #[test]
 fn test_check_reads_the_workspace_and_saves_nothing() {
     let mut app = AppHarness::launch(Options::default().with_workspace("Test check E2E"));
     app.finish_lm_studio_onboarding();
     std::fs::write(app.workspace_dir().join("signal.txt"), "ALERT").unwrap();
-    let workspace = app.state().services.stores.local.load().expect("local settings");
-    let workspace = workspace.get("workspaces").and_then(aiden_json::Value::as_array).expect("workspaces")[0].clone();
-    let workspace = workspace.get("id").and_then(aiden_json::Value::as_str).expect("its id").to_owned();
+    let workspace = workspace_id(&app);
     let code =
         "const r = await tools.read_file({ path: 'signal.txt' }); return { wake: { prompt: r.content[0].text } };";
-    let permission = ScheduledTaskPermission::ReadOnly;
-    app.h.update(|s, _| {
-        s.scheduled_open_new();
-        let editor = s.scheduled_view_state_mut().editor.as_mut().expect("the editor");
-        editor.draft.workspace_id = Some(workspace);
-        editor.draft.permission = Some(permission);
-        editor.precheck_code = rune::TextEdit::new(code);
-        editor.draft.precheck = Some(Some(ScheduledTaskCodemodePrecheck { code: code.to_owned(), args: None }));
-        aiden_feature_scheduled::editor::run_codemode_test(s, CodemodeTarget::Precheck);
-    });
-    let test =
-        |a: &AppHarness| a.state().scheduled_view_state().editor.as_ref().expect("the editor").precheck_test.clone();
-    app.wait_until("the dry run", |a| test(a).running.is_none());
-    let tested = test(&app).result;
+    let tested = test_check(&mut app, code, Some(&workspace), &[], ScheduledTaskPermission::ReadOnly).result;
     let tested = tested.expect("the dry run");
     assert!(tested.ok && tested.would_wake, "{tested:?}");
     assert!(tested.wake_prompt.unwrap_or_default().contains("ALERT"));
     assert!(!app.paths().user_data.join("scheduled-task-triggers.json").exists());
+}
+
+/// rust-only: v0.75.0: testCodemode enforces workspace readiness, filters approval/forbidden tools, and dispatches via default executor
+///
+/// `FORBIDDEN_SCHEDULED_CODEMODE_TOOLS`, `APPROVAL_TOOL_NAMES`: nobody attends a check, so not even
+/// a Full one is offered a tool that asks first.
+#[test]
+fn test_check_never_offers_a_tool_that_writes_or_runs_commands() {
+    let mut app = AppHarness::launch(Options::default().with_workspace("Test check tools E2E"));
+    app.finish_lm_studio_onboarding();
+    let workspace = workspace_id(&app);
+    let (missing, forbidden) = ("unavailable", "not allowed");
+    for (tool, call, answer) in [
+        ("write_file", "{ path: 'made.txt', content: 'x' }", missing),
+        ("edit_file", "{ path: 'made.txt', edits: [] }", missing),
+        ("run_command", "{ command: 'touch made.txt' }", missing),
+        ("subagent", "{ task: 'touch made.txt' }", forbidden),
+        ("schedule_task", "{ action: 'list' }", forbidden),
+    ] {
+        let code = format!("await tools.{tool}({call}); return null;");
+        let test = test_check(&mut app, &code, Some(&workspace), &[], ScheduledTaskPermission::Full);
+        let result = test.result.unwrap_or_else(|| panic!("{tool}: {:?}", test.error));
+        assert!(!result.ok && !result.would_wake, "{tool}: {result:?}");
+        assert!(result.error.as_deref().unwrap_or_default().contains(answer), "{tool}: {result:?}");
+        assert!(result.tool_calls.is_empty(), "{tool}: {result:?}");
+    }
+    assert!(!app.workspace_dir().join("made.txt").exists());
+}
+
+/// A check that calls no tools needs neither its project nor its connectors; one that does says
+/// which of them is missing (`assembleScheduledCodemodeTools`).
+#[test]
+fn test_check_asks_only_for_what_its_script_uses() {
+    let mut app = AppHarness::launch(Options::default().with_workspace("Test check needs E2E"));
+    app.finish_lm_studio_onboarding();
+    let workspace = workspace_id(&app);
+    let folder = app.workspace_dir();
+    std::fs::rename(folder, folder.with_file_name("moved-away")).unwrap();
+    let (none, reads) = ("return { state: { seen: 1 } };", "await tools.read_file({ path: 'a.txt' }); return null;");
+    let (read_only, full) = (ScheduledTaskPermission::ReadOnly, ScheduledTaskPermission::Full);
+    for (project, connectors, permission) in
+        [(Some(&*workspace), &[][..], read_only), (None, &["gone"][..], full), (None, &["gone"][..], read_only)]
+    {
+        let test = test_check(&mut app, none, project, connectors, permission);
+        assert!(test.result.as_ref().is_some_and(|result| result.ok), "{:?} {:?}", test.result, test.error);
+    }
+
+    let missing = test_check(&mut app, reads, Some(&workspace), &[], read_only).error.expect("a refusal");
+    assert!(missing.contains("folder is missing"), "{missing}");
+    let gone = test_check(&mut app, reads, None, &["gone"], full).error.expect("a refusal");
+    assert!(gone.contains("no longer exists"), "{gone}");
 }
 
 /// The computer slept through a task's time (its clock moved, its timers did not): once it is back

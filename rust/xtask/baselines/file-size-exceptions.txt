@@ -193,7 +193,6 @@ rust/crates/aiden-providers/tests/parity/pi_remote_catalog.rs 2922
 rust/crates/aiden-remote-host/src/host_runs.rs 2621
 rust/crates/aiden-remote-host/src/streams/service.rs 2533
 rust/crates/aiden-remote-host/src/visuals.rs 1523
-rust/crates/aiden-remote-host/src/workspace_files.rs 1539
 rust/crates/aiden-remote-host/src/workspace_intake.rs 1731
 rust/crates/aiden-remote-host/tests/parity/aiden_remote_chat_progress_agents.rs 2008
 rust/crates/aiden-remote-host/tests/parity/aiden_remote_durable_operation.rs 1530
