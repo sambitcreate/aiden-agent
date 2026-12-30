@@ -176,9 +176,19 @@ pub struct ScheduledSettingsPageState {
     /// The open select (`Default task mode` / `Default permission`).
     pub open_select: Option<&'static str>,
     pub menu_highlight: Option<usize>,
+    /// The New task defaults card.
+    pub defaults_fold: aiden_ui::components::settings::DisclosureOpenState,
 }
 
 impl ScheduledSettingsPageState {
+    /// The page closes: its banner, its empty-timezone line, its Remove question and its fold end.
+    pub fn leave(&mut self) {
+        self.save_error = None;
+        self.timezone_empty = false;
+        self.removing_task_id = None;
+        self.defaults_fold.reset();
+    }
+
     /// Shows the saved settings. A saved default timezone that changed replaces what the field holds.
     pub fn show_settings(&mut self, saved: ScheduledTaskSettings) {
         if saved.default_timezone != self.settings.default_timezone {
@@ -224,6 +234,7 @@ impl Default for ScheduledSettingsPageState {
             tasks_error: false,
             open_select: None,
             menu_highlight: None,
+            defaults_fold: aiden_ui::components::settings::DisclosureOpenState::default(),
         }
     }
 }

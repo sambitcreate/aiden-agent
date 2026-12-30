@@ -4,9 +4,9 @@ use aiden_feature_scheduled::host::{
     KeepAwakeStatusView, ScheduledLook, ScheduledSaveError, ScheduledSettingChange, ScheduledSettingsHost,
     ScheduledSettingsPageState,
 };
-use aiden_feature_scheduled::settings_page::{TIMEZONE_KEY, keep_awake_status_line, page};
+use aiden_feature_scheduled::settings_page::{NEW_TASK_DEFAULTS_KEY, TIMEZONE_KEY, keep_awake_status_line, page};
 use aiden_rune_test::Harness;
-use aiden_schedule::types::{ScheduledTaskMode, ScheduledTaskPermission};
+use aiden_schedule::types::{ScheduledTaskMode, ScheduledTaskPermission, ScheduledTaskSettings};
 use aiden_ui::{Pal, Type};
 
 struct MockSettingsHost {
@@ -155,11 +155,65 @@ fn a_host_that_cant_keep_itself_awake_shows_no_keep_awake_row() {
 
 /// Types `zone` into Default timezone and leaves the field.
 fn set_timezone(h: &mut Harness<MockSettingsHost>, zone: &str) {
+    if h.by_key(TIMEZONE_KEY).is_none() {
+        assert!(h.click(NEW_TASK_DEFAULTS_KEY));
+        h.settle();
+    }
     h.focus(TIMEZONE_KEY);
     h.settle();
     h.update(|s, _| s.state.timezone_edit = rune::TextEdit::new(zone.to_owned()));
     h.press("Enter");
     h.settle();
+}
+
+/// The saved settings arrive changed.
+fn set_defaults(h: &mut Harness<MockSettingsHost>, change: impl FnOnce(&mut ScheduledTaskSettings)) {
+    h.update(|s, _| {
+        let mut saved = s.state.settings.clone();
+        change(&mut saved);
+        s.state.show_settings(saved);
+    });
+    h.settle();
+}
+
+/// main: New task defaults folds with a live summary, preserves half-filled timezone, and opens
+/// automatically on Full permission (scheduled-tasks-settings.test.tsx:98)
+#[test]
+fn new_task_defaults_folds_with_a_live_summary_preserves_half_filled_timezone_and_opens_on_full_permission() {
+    let says = |h: &Harness<MockSettingsHost>, summary: &str, open: bool| {
+        let name = format!("New task defaults {summary}");
+        assert!(h.by_role("button", &name).is_some(), "the card says {summary}");
+        assert_eq!(h.by_key(TIMEZONE_KEY).is_some(), open, "{summary}");
+    };
+    let mut h = mount(KeepAwakeStatusView::default());
+    set_defaults(&mut h, |saved| saved.default_timezone = "UTC".to_owned());
+    says(&h, "Ask Aiden · Read-only · UTC", false);
+
+    assert!(h.click(NEW_TASK_DEFAULTS_KEY));
+    h.settle();
+    h.update(|s, _| s.state.timezone_edit = rune::TextEdit::new("America/Los"));
+    for open in [false, true] {
+        assert!(h.click(NEW_TASK_DEFAULTS_KEY));
+        h.settle();
+        says(&h, "Ask Aiden · Read-only · America/Los", open);
+    }
+    assert_eq!(h.state().state.timezone_edit.text, "America/Los");
+
+    // A task that may change things, or connectors that did not load, open it by themselves.
+    let mut h = mount(KeepAwakeStatusView::default());
+    set_defaults(&mut h, |saved| {
+        saved.default_mode = ScheduledTaskMode::Script;
+        saved.default_permission = ScheduledTaskPermission::Full;
+        saved.default_timezone = "America/New_York".to_owned();
+    });
+    says(&h, "Run script · Full · America/New_York", true);
+    set_defaults(&mut h, |saved| saved.default_permission = ScheduledTaskPermission::ReadOnly);
+    says(&h, "Run script · Read-only · America/New_York", true);
+
+    let mut h = mount(KeepAwakeStatusView::default());
+    h.update(|s, _| s.state.mcp_unavailable = true);
+    set_defaults(&mut h, |saved| saved.default_timezone = String::new());
+    says(&h, "Ask Aiden · Read-only", true);
 }
 
 /// rust-only: clearing Default timezone shows inline validation feedback and valid changes save cleanly

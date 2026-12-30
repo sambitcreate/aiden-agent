@@ -72,6 +72,12 @@ use settings_row as r;
 const PROVIDERS_ADVANCED: &str = "providers-advanced";
 const LIMITS_BUDGETS: &str = "limits-budgets";
 const SUBAGENTS_ADVANCED: &str = "subagent-models-advanced";
+const SCHEDULED_DEFAULTS: &str = "scheduled-new-task-defaults";
+const CHAT_DETAILS: &str = "appearance-chat-details";
+const QUICK_CHAT: &str = "quick-chat-settings";
+const WINDOW: &str = "appearance-window";
+const BOT_COMPUTERS_RUNNING: &str = "bot-computers-running-group";
+const DIAGNOSTICS: &str = "about-diagnostics";
 const REMOTE_COMPUTER: &str = "remote-computer-disclosure";
 const REMOTE_CONNECTION: &str = "remote-connection-disclosure";
 const REMOTE_WORKSPACE: &str = "remote-workspace-disclosure";
@@ -174,12 +180,12 @@ pub static SETTINGS_ROWS: &[SettingsRow] = &[
     r(S::AppControls, "app-controls-remote-row", "Paired-device chat controls", "Controls in chat", "Let paired devices use app controls in chats.", &["phone", "remote"]),
     // Scheduled tasks
     r(S::ScheduledTasks, "sched-enable-row", "Enable scheduled tasks", "Background execution", "Pause or resume every automatic task without deleting its schedule.", &["cron", "recurring", "automation", "pause"]),
-    r(S::ScheduledTasks, "sched-mode-row", "Default task mode", "Defaults", "Used when Aiden creates a new task.", &["new task", "script", "ask aiden"]),
-    r(S::ScheduledTasks, "sched-permission-row", "Default permission", "Defaults", "Read-only can inspect context. Full can edit files and run commands without asking.", &["read-only", "full", "access"]),
-    r(S::ScheduledTasks, "sched-default-mcp-row", "Default connector access", "Defaults", "Preselect every currently enabled connector for new Full Ask Aiden tasks.", &["mcp", "connectors"]),
-    r(S::ScheduledTasks, "sched-notify-row", "Notifications", "Defaults", "Notify after non-silent task runs.", &["notify", "alert"]),
-    r(S::ScheduledTasks, "sched-timezone-row", "Default timezone", "Defaults", "An IANA timezone such as America/New_York.", &["time zone", "utc", "clock"]),
-    r(S::ScheduledTasks, "sched-scripts-row", "Script folders", "Background execution", "Workspace scripts take precedence over global scripts with the same file name.", &[".aiden/scripts", "shell"]),
+    r(S::ScheduledTasks, "sched-mode-row", "Default task mode", "New task defaults", "Used when Aiden creates a new task.", &["new task", "script", "ask aiden"]).under(SCHEDULED_DEFAULTS),
+    r(S::ScheduledTasks, "sched-permission-row", "Default permission", "New task defaults", "Read-only can inspect context. Full can edit files and run commands without asking.", &["read-only", "full", "access"]).under(SCHEDULED_DEFAULTS),
+    r(S::ScheduledTasks, "sched-default-mcp-row", "Default connector access", "New task defaults", "Preselect every currently enabled connector for new Full Ask Aiden tasks.", &["mcp", "connectors"]).under(SCHEDULED_DEFAULTS),
+    r(S::ScheduledTasks, "sched-notify-row", "Notifications", "New task defaults", "Notify after non-silent task runs.", &["notify", "alert"]).under(SCHEDULED_DEFAULTS),
+    r(S::ScheduledTasks, "sched-timezone-row", "Default timezone", "New task defaults", "An IANA timezone such as America/New_York.", &["time zone", "utc", "clock"]).under(SCHEDULED_DEFAULTS),
+    r(S::ScheduledTasks, "sched-scripts-row", "Script folders", "New task defaults", "Workspace scripts take precedence over global scripts with the same file name.", &[".aiden/scripts", "shell"]).under(SCHEDULED_DEFAULTS),
     r(S::ScheduledTasks, "sched-keep-awake-row", "Keep this computer awake while Aiden works", "While you're away", "Stops idle sleep while a chat answers or a build, test or check runs.", &["sleep", "caffeinate", "lid"]),
     r(S::ScheduledTasks, "sched-check-backs-row", "Let chats check back later", "While you're away", "Aiden can promise to look again later in a chat and post its note there.", &["check-back", "come back later", "remind"]),
     // Devices & Bots (Computer Use, Bot computers)
@@ -188,8 +194,8 @@ pub static SETTINGS_ROWS: &[SettingsRow] = &[
     r(S::ComputerUse, "computer-use-always-allow-field", "Always allow in every chat", "Computer Use", "Skip the once-per-chat permission prompt.", &["stop asking me", "permission"]).or("computer-use-enable-field"),
     r(S::ComputerUse, "computer-use-reset-grants-field", "Reset chat permissions", "Computer Use", "Every chat asks again before Aiden uses your computer.", &["revoke", "permission"]).or("computer-use-enable-field"),
     r(S::BotComputers, "bot-computers-base-field", "Base computer", "Setup", "Every Bot computer starts as a copy of this base.", &["virtual machine", "vm", "sandbox", "set up", "download"]),
-    r(S::BotComputers, "bot-computers-max-running-field", "Computers running at once", "Running", "How many Bot computers may run at the same time.", &["virtual machine", "vm", "sandbox", "memory", "limit"]).or("bot-computers-base-field"),
-    r(S::BotComputers, "bot-computers-idle-stop-field", "Stop when idle", "Running", "An unused computer stops after this long, and starts again when its Bot needs it.", &["virtual machine", "vm", "sandbox", "timeout"]).or("bot-computers-base-field"),
+    r(S::BotComputers, "bot-computers-max-running-field", "Computers running at once", "Running", "How many Bot computers may run at the same time.", &["virtual machine", "vm", "sandbox", "memory", "limit"]).under(BOT_COMPUTERS_RUNNING).or("bot-computers-base-field"),
+    r(S::BotComputers, "bot-computers-idle-stop-field", "Stop when idle", "Running", "An unused computer stops after this long, and starts again when its Bot needs it.", &["virtual machine", "vm", "sandbox", "timeout"]).under(BOT_COMPUTERS_RUNNING).or("bot-computers-base-field"),
     r(S::BotComputers, "bot-computers-disk-field", "Disk used", "Storage", "How much space Bot computers take.", &["virtual machine", "vm", "sandbox", "disk space"]).or("bot-computers-base-field"),
     r(S::BotComputers, "bot-computers-remove-field", "Remove everything", "Storage", "Delete the base computer and every Bot computer.", &["virtual machine", "vm", "sandbox", "delete", "uninstall"]).or("bot-computers-base-field"),
     // Bots (Devices & Bots → Bots tab)
@@ -264,18 +270,18 @@ pub static SETTINGS_ROWS: &[SettingsRow] = &[
     r(S::Appearance, "appearance-mode", "Theme mode", "Theme", "Use the light or dark look, or follow the system.", &["dark mode", "light mode", "system", "night"]),
     r(S::Appearance, "appearance-theme", "Themes", "Theme", "Pick the colors Aiden uses.", &["color", "palette", "slate", "berry", "moss", "paper", "midnight", "monochrome", "custom"]),
     r(S::Appearance, "appearance-work-details-row", "Work details", "Chat", "Choose how much tool activity to show.", &["verbose", "thinking", "compact", "tools"]),
-    r(S::Appearance, "appearance-collapse-row", "When to collapse work details", "Chat", "Choose when to automatically collapse work previews.", &["compact", "fold", "expand"]),
-    r(S::Appearance, "appearance-tool-activity-row", "Show tool activity", "Chat", "In Bot chats, show the steps a Bot takes while it works.", &["bot steps"]),
+    r(S::Appearance, "appearance-collapse-row", "When to collapse work details", "Chat details", "Choose when to automatically collapse work previews.", &["compact", "fold", "expand"]).under(CHAT_DETAILS),
+    r(S::Appearance, "appearance-tool-activity-row", "Show tool activity", "Chat details", "In Bot chats, show the steps a Bot takes while it works.", &["bot steps"]).under(CHAT_DETAILS),
     r(S::Appearance, "appearance-browser-link-opening-row", "Open chat links in", "Chat", "Choose where links you click open.", &["browser", "external", "system browser", "url"]),
     r(S::Appearance, "appearance-busy-send-row", "Send behavior while busy", "Chat", "What Enter does while a response runs.", &["queue", "steer", "enter key"]),
-    r(S::Appearance, "appearance-context-usage-row", "Show context usage in composer", "Chat", "Show the token meter beside your message.", &["tokens", "context window", "meter"]),
+    r(S::Appearance, "appearance-context-usage-row", "Show context usage in composer", "Chat details", "Show the token meter beside your message.", &["tokens", "context window", "meter"]).under(CHAT_DETAILS),
     r(S::Appearance, "appearance-inline-visuals-row", "Inline visuals", "Chat", "Let Aiden draw charts, diagrams, and interactive explainers in the chat.", &["charts", "diagrams", "genui"]),
-    r(S::Appearance, "quick-chat-default-mode-row", "Default chat mode", "Quick Chat", "Where new floating Quick Chats start.", &["temporary", "mini window"]),
-    r(S::Appearance, "quick-chat-keep-open-on-blur-row", "Keep mini-modal open when clicking outside", "Quick Chat", "Keep the floating conversation pinned while you switch to other apps.", &["pin", "floating", "always on top"]),
+    r(S::Appearance, "quick-chat-default-mode-row", "Default chat mode", "Quick Chat", "Where new floating Quick Chats start.", &["temporary", "mini window"]).under(QUICK_CHAT),
+    r(S::Appearance, "quick-chat-keep-open-on-blur-row", "Keep mini-modal open when clicking outside", "Quick Chat", "Keep the floating conversation pinned while you switch to other apps.", &["pin", "floating", "always on top"]).under(QUICK_CHAT),
     r(S::Appearance, "appearance-chat-width-section", "Chat width", "Chat width", "How wide messages and the composer can grow.", &["narrow", "wide", "full", "layout", "column"]),
     r(S::Appearance, "appearance-sidebar-section", "Sidebar", "Sidebar", "Choose how the sidebar lists chats.", &["by workspace", "recent only", "inbox", "organize"]),
     r(S::Appearance, "appearance-sidebar-badge-row", "Show Needs you count", "Sidebar", "Show how many chats need you on the app icon.", &["dock badge", "notification", "inbox"]).or("appearance-sidebar-section"),
-    r(S::Appearance, "appearance-system-title-bar-row", "Use system title bar", "Window", "Show your desktop's own title bar and menu bar instead of Aiden's window buttons.", &["decorations", "frame", "gnome", "kde"]).only(Platform::Linux),
+    r(S::Appearance, "appearance-system-title-bar-row", "Use system title bar", "Window", "Show your desktop's own title bar and menu bar instead of Aiden's window buttons.", &["decorations", "frame", "gnome", "kde"]).under(WINDOW).only(Platform::Linux),
     // Experiments
     r(S::Experiments, "experiments-chat-bubbles-field", "Chat bubbles", "Experiments", "Try the experimental turn-card deck layout in chats.", &["experimental", "beta", "cards", "turn deck", "bubbles"]),
     // Storage
@@ -291,8 +297,8 @@ pub static SETTINGS_ROWS: &[SettingsRow] = &[
     r(S::About, "about-onboarding", "Onboarding", "Application", "Reopen setup without deleting anything.", &["welcome", "first run", "setup"]),
     r(S::About, "about-usage-data-field", "Share anonymous usage and crash data", "Usage data", "Send app launches, daily use and crash reports with a random install ID.", &["analytics", "telemetry", "privacy", "tracking"]),
     r(S::About, "about-usage-whats-sent", "What\u{2019}s sent", "Usage data", "See exactly what usage data contains.", &["analytics", "telemetry", "privacy"]),
-    r(S::About, "about-diagnostics-evidence", "Local evidence", "Diagnostics", "Reveal or export the diagnostic journal kept on this device.", &["logs", "export", "support"]),
-    r(S::About, "about-diagnostics-crash-capture", "Crash capture", "Diagnostics", "Keep local memory dumps until Aiden restarts.", &["crash dump", "debug"]),
+    r(S::About, "about-diagnostics-evidence", "Local evidence", "Diagnostics", "Reveal or export the diagnostic journal kept on this device.", &["logs", "export", "support"]).under(DIAGNOSTICS),
+    r(S::About, "about-diagnostics-crash-capture", "Crash capture", "Diagnostics", "Keep local memory dumps until Aiden restarts.", &["crash dump", "debug"]).under(DIAGNOSTICS),
     r(S::About, "about-diagnostics-delete-field", "Delete diagnostic data", "Diagnostics", "Remove journals, aggregates, and crash dumps only.", &["logs", "clear"]),
     r(S::About, "about-reset-field", "Reset profile, providers and preferences", "Reset", "Remove this profile\u{2019}s setup, keys and sign-ins, then restart. Chats and projects stay.", &["factory reset", "start over", "erase"]),
 ];

@@ -451,6 +451,8 @@ fn scheduled_settings_turn_on_default_mcp_access_together_with_full_permission()
     };
     let mut h = Harness::mount(SettingsHost { state, patches: Vec::new() }, settings_view, (900.0, 1600.0), false);
     h.settle();
+    assert!(h.click(aiden_feature_scheduled::settings_page::NEW_TASK_DEFAULTS_KEY));
+    h.settle();
     let name = "Enable connector access for new scheduled tasks";
     assert!(!is_disabled(&h, "switch", name));
     assert!(!is_checked(&h, "switch", name));
