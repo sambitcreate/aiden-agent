@@ -407,6 +407,16 @@ impl ComposerState {
         self.typed.is_typed(&self.edit)
     }
 
+    /// Whether the draft holds something its text does not show (the message box's `data-message-draft`).
+    #[must_use]
+    pub fn has_staged_items(&self) -> bool {
+        !self.attachments.is_empty()
+            || !self.grabbed_elements.is_empty()
+            || !self.chips.is_empty()
+            || !self.mentions.is_empty()
+            || self.skill_selection.selected.is_some()
+    }
+
     /// Ends dictation with `text`, the draft with the spoken words in it. Speech starts no command,
     /// but it may finish one: the draft is still the person's when its first word is one they typed.
     pub fn finish_dictation(&mut self, text: &str) {

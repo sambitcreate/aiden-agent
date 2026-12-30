@@ -3,6 +3,7 @@
 //! The Files and Review tabs and the transcript hand over comments and quotes with the functions
 //! these tests call.
 
+mod approval_keys;
 mod quotes;
 mod review_comments;
 
