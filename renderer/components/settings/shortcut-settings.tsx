@@ -104,6 +104,7 @@ function ShortcutRow({
             <Button
               size="small"
               variant="transparent"
+              aria-label={`Reset shortcut for ${command.title}`}
               onClick={() => void onApply({ commandId: command.id, reset: true })}
             >
               <RotateCcw className="size-3.5" />

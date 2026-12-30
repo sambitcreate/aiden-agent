@@ -765,7 +765,7 @@ test("removing a device asks first and moves it to previous connections", async 
   assert.ok(absent(screen.queryByRole("button", { name: "Connect a device" })));
   assert.ok(absent(screen.queryByText("Phone setup")));
 
-  fireEvent.click(within(row).getByRole("button", { name: "Remove access" }));
+  fireEvent.click(within(row).getByRole("button", { name: "Remove access for Sam's iPhone" }));
   const review = await screen.findByRole("alertdialog", { name: "Remove this device’s access?" });
   assert.match(review.textContent ?? "", /“Sam's iPhone” will immediately lose Remote Access/u);
   fireEvent.click(within(review).getByRole("button", { name: "Remove access" }));
@@ -775,7 +775,9 @@ test("removing a device asks first and moves it to previous connections", async 
       [["device-1"]],
     ),
   );
-  await waitFor(() => assert.ok(absent(screen.queryByRole("button", { name: "Remove access" }))));
+  await waitFor(() =>
+    assert.ok(absent(screen.queryByRole("button", { name: "Remove access for Sam's iPhone" }))),
+  );
   // Removing the last live device restores Phone setup instead of hiding it permanently.
   assert.ok(await screen.findByText("Phone setup"));
   assert.ok(await screen.findByRole("button", { name: "Connect a device" }));

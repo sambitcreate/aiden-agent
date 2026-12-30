@@ -461,6 +461,7 @@ function ProviderCard({
           variant="transparent"
           size="small"
           disabled={disabled}
+          aria-label={`${provider.configurationStatus === "configured" ? "Manage" : "Configure"} ${provider.label}`}
           onClick={(event) => onConfigure(provider, event.currentTarget)}
         >
           {provider.configurationStatus === "configured" ? "Manage" : "Configure"}
@@ -471,12 +472,23 @@ function ProviderCard({
             size="small"
             disabled={isFixed || disabled}
             aria-pressed={isFixed}
+            aria-label={
+              isFixed
+                ? `${provider.label} is the fixed provider`
+                : `Use ${provider.label} for search`
+            }
             onClick={() => onUseForSearch(provider)}
           >
             {isFixed ? "Fixed provider" : "Use for search"}
           </Button>
         ) : inRoute ? (
-          <Button variant="muted" size="small" disabled aria-pressed="true">
+          <Button
+            variant="muted"
+            size="small"
+            disabled
+            aria-pressed="true"
+            aria-label={`${provider.label} is in route`}
+          >
             <Check className="size-4" />
             In route
           </Button>
@@ -485,6 +497,7 @@ function ProviderCard({
             variant="filled"
             size="small"
             disabled={disabled}
+            aria-label={`Add ${provider.label} to route`}
             onClick={() => onAddToRoute(provider)}
           >
             <Plus className="size-4" />

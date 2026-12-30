@@ -53,6 +53,7 @@ export function BrowserSettings({
   const [importMessage, setImportMessage] = React.useState("");
   const [defaultWidth, setDefaultWidth] = React.useState(String(state.defaults.viewport.width));
   const [defaultHeight, setDefaultHeight] = React.useState(String(state.defaults.viewport.height));
+  const defaultSizeErrorId = React.useId();
   const profile =
     state.profiles.find((candidate) => candidate.id === profileId) ?? state.profiles[0];
   React.useEffect(() => {
@@ -159,55 +160,70 @@ export function BrowserSettings({
             </Select>
           </div>
           {state.defaults.viewport.mode === "responsive" ? (
-            <form
-              className="browser-setting-row"
-              onSubmit={(event) => {
-                event.preventDefault();
-                saveDefaultSize();
-              }}
-            >
-              <span>Dimensions</span>
-              <div className="browser-default-dimensions">
-                <Input
-                  type="number"
-                  min={240}
-                  max={3840}
-                  aria-label="Default viewport width"
-                  aria-invalid={!defaultSizeValid}
-                  value={defaultWidth}
-                  onChange={(event) => setDefaultWidth(event.target.value)}
-                  onBlur={saveDefaultSize}
-                />
-                <span>×</span>
-                <Input
-                  type="number"
-                  min={240}
-                  max={3840}
-                  aria-label="Default viewport height"
-                  aria-invalid={!defaultSizeValid}
-                  value={defaultHeight}
-                  onChange={(event) => setDefaultHeight(event.target.value)}
-                  onBlur={saveDefaultSize}
-                />
-                <Button
-                  size="small"
-                  variant="transparent"
-                  iconOnly
-                  aria-label="Rotate default viewport"
-                  onClick={() =>
-                    updateDefaults({
-                      viewport: {
-                        ...state.defaults.viewport,
-                        width: state.defaults.viewport.height,
-                        height: state.defaults.viewport.width,
-                      },
-                    })
-                  }
+            <>
+              <form
+                className="browser-setting-row"
+                onSubmit={(event) => {
+                  event.preventDefault();
+                  saveDefaultSize();
+                }}
+              >
+                <span>Dimensions</span>
+                <div className="browser-default-dimensions">
+                  <Input
+                    type="number"
+                    min={240}
+                    max={3840}
+                    aria-label="Default viewport width"
+                    aria-invalid={!defaultSizeValid}
+                    aria-describedby={!defaultSizeValid ? defaultSizeErrorId : undefined}
+                    value={defaultWidth}
+                    onChange={(event) => setDefaultWidth(event.target.value)}
+                    onBlur={saveDefaultSize}
+                  />
+                  <span>×</span>
+                  <Input
+                    type="number"
+                    min={240}
+                    max={3840}
+                    aria-label="Default viewport height"
+                    aria-invalid={!defaultSizeValid}
+                    aria-describedby={!defaultSizeValid ? defaultSizeErrorId : undefined}
+                    value={defaultHeight}
+                    onChange={(event) => setDefaultHeight(event.target.value)}
+                    onBlur={saveDefaultSize}
+                  />
+                  <Button
+                    size="small"
+                    variant="transparent"
+                    iconOnly
+                    aria-label="Rotate default viewport"
+                    onClick={() =>
+                      updateDefaults({
+                        viewport: {
+                          ...state.defaults.viewport,
+                          width: state.defaults.viewport.height,
+                          height: state.defaults.viewport.width,
+                        },
+                      })
+                    }
+                  >
+                    <RotateCw />
+                  </Button>
+                </div>
+              </form>
+              {!defaultSizeValid ? (
+                <Text
+                  as="p"
+                  id={defaultSizeErrorId}
+                  variant="small"
+                  color="status-red"
+                  role="alert"
                 >
-                  <RotateCw />
-                </Button>
-              </div>
-            </form>
+                  Enter a width and height between 240 and 3840 pixels.
+                </Text>
+              ) : null}
+            </>
           ) : null}
           <div className="browser-setting-row">
             <span>Appearance</span>

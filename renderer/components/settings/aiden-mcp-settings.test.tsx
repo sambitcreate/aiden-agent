@@ -319,12 +319,13 @@ test("a failed add keeps the sheet open with the reason", async () => {
   mount();
   fireEvent.click(await screen.findByRole("button", { name: "Add app" }));
   const addDialog = await screen.findByRole("dialog", { name: "Add an app" });
-  fireEvent.change(within(addDialog).getByRole("textbox"), { target: { value: "Codex" } });
+  const nameInput = within(addDialog).getByRole("textbox");
+  fireEvent.change(nameInput, { target: { value: "Codex" } });
   fireEvent.click(within(addDialog).getByRole("button", { name: "Add app" }));
-  assert.equal(
-    (await within(addDialog).findByRole("alert")).textContent,
-    "You can connect at most 16 apps.",
-  );
+  const alert = await within(addDialog).findByRole("alert");
+  assert.equal(alert.textContent, "You can connect at most 16 apps.");
+  assert.equal(nameInput.getAttribute("aria-invalid"), "true");
+  assert.equal(nameInput.getAttribute("aria-describedby"), alert.id);
   assert.ok(absent(screen.queryByRole("dialog", { name: /^Connect/u })));
 });
 
@@ -339,7 +340,10 @@ test("a name counts characters as Aiden does, so 80 emoji fit and 81 do not", as
   const name = within(addDialog).getByRole("textbox");
   fireEvent.change(name, { target: { value: "🤖".repeat(81) } });
   assert.equal(add.disabled, true, "81 characters are too many");
-  assert.match(within(addDialog).getByRole("alert").textContent ?? "", /up to 80 characters/u);
+  const alert = within(addDialog).getByRole("alert");
+  assert.match(alert.textContent ?? "", /up to 80 characters/u);
+  assert.equal(name.getAttribute("aria-invalid"), "true");
+  assert.equal(name.getAttribute("aria-describedby"), alert.id);
   fireEvent.change(name, { target: { value: "🤖".repeat(80) } });
   assert.equal(add.disabled, false, "80 emoji are 160 UTF-16 units but 80 characters");
   fireEvent.click(add);

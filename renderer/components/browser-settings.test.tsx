@@ -88,3 +88,37 @@ test("Live may not grant browser access: the access controls and their portaled 
   );
   assert.equal(guardOf(allow), "you");
 });
+
+test("invalid default viewport dimensions render an alert linked to both width and height inputs", async () => {
+  const responsiveState: BrowserState = {
+    ...state,
+    defaults: {
+      ...state.defaults,
+      viewport: { mode: "responsive", width: 1280, height: 720 },
+    },
+  };
+  render(
+    <AppCapabilitiesProvider capabilities={DISABLED_APP_CAPABILITIES}>
+      <BrowserSettings
+        state={responsiveState}
+        open
+        onOpenChange={() => undefined}
+        run={async () => null}
+      />
+    </AppCapabilitiesProvider>,
+  );
+  const dialog = await screen.findByRole("dialog", { name: "Browser settings" });
+  const width = within(dialog).getByLabelText("Default viewport width");
+  const height = within(dialog).getByLabelText("Default viewport height");
+
+  fireEvent.change(width, { target: { value: "100" } });
+  const alert = within(dialog).getByRole("alert");
+  assert.match(alert.textContent ?? "", /between 240 and 3840 pixels/u);
+  assert.equal(width.getAttribute("aria-invalid"), "true");
+  assert.equal(width.getAttribute("aria-describedby"), alert.id);
+  assert.equal(height.getAttribute("aria-describedby"), alert.id);
+
+  fireEvent.change(width, { target: { value: "1280" } });
+  assert.equal(width.getAttribute("aria-invalid"), "false");
+  assert.equal(within(dialog).queryByRole("alert"), null);
+});

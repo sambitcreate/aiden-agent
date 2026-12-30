@@ -508,7 +508,7 @@ export function SubagentAgentDetailSheet({
               </div>
             ) : null}
 
-            {memory?.entries.map((entry) => {
+            {memory?.entries.map((entry, index) => {
               const isEditing = editingEntryId === entry.id;
               return (
                 <div key={entry.id} className="flex flex-col gap-2 px-4 py-3">
@@ -552,6 +552,7 @@ export function SubagentAgentDetailSheet({
                           size="small"
                           variant="transparent"
                           disabled={memoryBusy}
+                          aria-label={`Edit memory note ${index + 1}`}
                           onClick={() => {
                             setEditingEntryId(entry.id);
                             setEditingEntryText(entry.text);
@@ -563,6 +564,7 @@ export function SubagentAgentDetailSheet({
                           size="small"
                           variant="transparent"
                           disabled={memoryBusy}
+                          aria-label={`Delete memory note ${index + 1}`}
                           onClick={() => void handleDeleteEntry(entry)}
                         >
                           Delete
@@ -722,6 +724,7 @@ export function SubagentAgentDetailSheet({
                             size="small"
                             variant="transparent"
                             disabled={refinementBusy}
+                            aria-label={`Rollback to ${rev.summary}`}
                             onClick={() => void handleRollback(rev.revisionId)}
                           >
                             Rollback

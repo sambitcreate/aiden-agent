@@ -158,7 +158,7 @@ test("each row shows its command and status, grouped by where it applies", async
     assert.equal(toggle.hasAttribute("disabled"), true, `${name} is approved, not switched on`);
   }
   // Only hooks that wait for the owner offer approval.
-  assert.equal(screen.getAllByRole("button", { name: /^(Approve|Re-approve)$/u }).length, 2);
+  assert.equal(screen.getAllByRole("button", { name: /^(Approve|Re-approve) /u }).length, 2);
 });
 
 test("a refused command's direction and control characters show as escapes, not reordered text", async () => {
@@ -183,7 +183,7 @@ test("approving a repo hook confirms the command, then sends the digest that was
   const { callsTo } = mount(overview({ hooks: HOOKS }), {
     "hooks:approveDigest": () => ({ ok: true, value: { ...HOOKS[1], status: "active" } }),
   });
-  fireEvent.click(await screen.findByRole("button", { name: "Approve" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Approve Lint on edit" }));
   const confirm = await screen.findByRole("alertdialog");
   within(confirm).getByText("npm run lint --silent");
   assert.deepEqual(
@@ -235,7 +235,7 @@ test("the approval confirmation shows how the hook runs and what its approval ca
   });
   mount(overview({ hooks: [background, guard] }));
 
-  fireEvent.click(await screen.findByRole("button", { name: "Approve" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Approve Notify" }));
   let confirm = await screen.findByRole("alertdialog");
   assert.equal(detail(confirm, "Timeout"), "300 seconds");
   assert.match(detail(confirm, "In the background") ?? "", /^Yes/u);
@@ -258,7 +258,7 @@ test("the approval confirmation shows how the hook runs and what its approval ca
   fireEvent.click(within(confirm).getByRole("button", { name: "Cancel" }));
   await waitFor(() => assert.equal(screen.queryByRole("alertdialog"), null));
 
-  fireEvent.click(screen.getByRole("button", { name: "Re-approve" }));
+  fireEvent.click(screen.getByRole("button", { name: "Re-approve Strict guard" }));
   confirm = await screen.findByRole("alertdialog");
   assert.equal(detail(confirm, "Timeout"), "30 seconds");
   assert.equal(detail(confirm, "In the background"), "No");
@@ -474,8 +474,8 @@ test("an agent proposal shows exactly what will run, and its edit as a before an
     "fields that don't change are left out",
   );
 
-  fireEvent.click(within(created).getByRole("button", { name: "Approve" }));
-  fireEvent.click(within(edited).getByRole("button", { name: "Reject" }));
+  fireEvent.click(within(created).getByRole("button", { name: "Approve Format on edit" }));
+  fireEvent.click(within(edited).getByRole("button", { name: "Reject Guard shell" }));
   await waitFor(() => assert.deepEqual(callsTo("hooks:approveProposal"), [["hp_aaaaaaaaaaaa"]]));
   await waitFor(() => assert.deepEqual(callsTo("hooks:rejectProposal"), [["hp_bbbbbbbbbbbb"]]));
 });
@@ -491,9 +491,21 @@ test("Add hook saves a global PreToolUse hook with its tools, timeout and Block 
     target: { value: "  ./guard.sh  " },
   });
   fireEvent.change(within(sheet).getByLabelText("Tools"), { target: { value: "Bash" } });
-  fireEvent.change(within(sheet).getByLabelText("Timeout"), { target: { value: "500" } });
+  const timeout = within(sheet).getByLabelText("Timeout");
+  fireEvent.change(timeout, { target: { value: "500" } });
   assert.equal(add.hasAttribute("disabled"), true, "a timeout over 120 seconds is refused");
-  fireEvent.change(within(sheet).getByLabelText("Timeout"), { target: { value: "15" } });
+  assert.equal(timeout.getAttribute("aria-invalid"), "true");
+  const timeoutAlert = within(sheet).getByRole("alert");
+  assert.match(timeoutAlert.textContent ?? "", /whole number from 1 to 120/u);
+  const timeoutDescribedBy = (timeout.getAttribute("aria-describedby") ?? "").split(/\s+/u);
+  assert.equal(timeoutDescribedBy[0], timeoutAlert.id);
+  assert.ok(
+    timeoutDescribedBy.some((id) =>
+      (document.getElementById(id)?.textContent ?? "").includes("Seconds, up to 120."),
+    ),
+  );
+  fireEvent.change(timeout, { target: { value: "15" } });
+  assert.equal(timeout.getAttribute("aria-invalid"), null);
   fireEvent.click(within(sheet).getByRole("switch", { name: "Block if the hook fails" }));
   fireEvent.click(add);
   await waitFor(() =>

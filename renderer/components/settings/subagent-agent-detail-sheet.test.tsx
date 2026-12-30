@@ -180,7 +180,9 @@ test("opens Agent detail sheet with MemoryCardIcon, adds/edits/deletes/clears me
     assert.ok(calls.some((c) => c.channel === "subagents:refinements:apply"));
   });
 
-  const rollbackBtn = await screen.findByRole("button", { name: "Rollback" });
+  const rollbackBtn = await screen.findByRole("button", {
+    name: /^Rollback to /u,
+  });
   fireEvent.click(rollbackBtn);
   await waitFor(() => {
     assert.ok(calls.some((c) => c.channel === "subagents:refinements:rollback"));
