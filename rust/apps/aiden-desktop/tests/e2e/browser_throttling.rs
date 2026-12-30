@@ -17,6 +17,7 @@ use aiden_desktop::browser_pip::PipSession;
 use aiden_desktop::browser_tool_port::DesktopBrowserToolPort;
 use aiden_e2e::{AppHarness, Options};
 
+mod low_memory;
 mod residency;
 
 fn bundled_browser_engine() -> std::path::PathBuf {
