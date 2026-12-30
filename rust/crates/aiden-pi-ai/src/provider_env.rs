@@ -7,7 +7,7 @@
 
 use std::collections::BTreeMap;
 
-use aiden_json::{Object, Value};
+use aiden_json::Object;
 
 /// What each provider reads, for an app that captures named variables only
 /// (`ambientProviderEnv` in `subagent-inference-process.ts`, plus what the AWS SDK itself reads).
@@ -128,10 +128,16 @@ impl ProviderEnv {
         self.ambient.get(name).and_then(|value| text(value))
     }
 
-    /// `credential.env` again.
-    pub fn credential_env(&self) -> Option<Object> {
-        let values = self.credential.iter().map(|(name, value)| (name.clone(), Value::from(value.as_str())));
-        (!self.credential.is_empty()).then(|| values.collect())
+    /// The keys and tokens among the environment's settings, with their names: what a log or an error
+    /// may never show.
+    pub fn environment_secrets(&self) -> impl Iterator<Item = (&str, &str)> {
+        const SECRETS: [&str; 4] = [
+            "AWS_BEARER_TOKEN_BEDROCK",
+            "AWS_SECRET_ACCESS_KEY",
+            "AWS_SESSION_TOKEN",
+            "AWS_CONTAINER_AUTHORIZATION_TOKEN",
+        ];
+        SECRETS.into_iter().filter_map(|name| Some((name, self.from_environment(name)?)))
     }
 }
 

@@ -47,7 +47,6 @@ impl Aws {
                     status: 200,
                     headers: Vec::new(),
                     chunks: vec![body.clone()],
-                    ..Response::text(200, "")
                 };
             }
             services(request)
