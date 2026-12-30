@@ -5,6 +5,8 @@
 
 #[path = "live_voice/audio_devices.rs"]
 mod audio_devices;
+#[path = "live_voice/echo.rs"]
+mod echo;
 
 use std::sync::Arc;
 use std::sync::Mutex;
