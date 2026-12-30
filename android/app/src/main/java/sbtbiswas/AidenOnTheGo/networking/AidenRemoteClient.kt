@@ -42,12 +42,10 @@ import sbtbiswas.AidenOnTheGo.diagnostics.AidenDiagnosticCode
 import sbtbiswas.AidenOnTheGo.diagnostics.AidenDiagnosticEvent
 import sbtbiswas.AidenOnTheGo.diagnostics.AidenDiagnosticOutcome
 import sbtbiswas.AidenOnTheGo.diagnostics.AidenDiagnostics
-import java.io.BufferedReader
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.IOException
 import java.io.InputStream
-import java.io.InputStreamReader
 import java.security.MessageDigest
 import java.security.SecureRandom
 import java.security.cert.CertificateException
@@ -3226,9 +3224,19 @@ class AidenRemoteClient(
         AidenScheduledTaskValidation.tasks(resp.tasks)
     }
 
-    suspend fun scheduledTask(id: String): AidenScheduledTask = executeRequest(
-        "/scheduled-tasks/$id"
-    ) { bytes -> decodeScheduledTask(bytes) }
+    private fun isValidScheduledTaskId(id: String): Boolean =
+        SCHEDULED_TASK_ID.matches(id) && id != "." && id != ".."
+
+    suspend fun scheduledTask(id: String): AidenScheduledTask {
+        if (!isValidScheduledTaskId(id)) throw AidenRemoteClientException.InvalidResponse()
+        return executeRequest(
+            "/scheduled-tasks/$id"
+        ) { bytes ->
+            val task = decodeScheduledTask(bytes)
+            if (task.id != id) throw AidenRemoteClientException.InvalidResponse()
+            task
+        }
+    }
 
     suspend fun createScheduledTask(
         mutation: AidenScheduledTaskMutation,
@@ -3246,7 +3254,7 @@ class AidenRemoteClient(
         revision: String,
         mutation: AidenScheduledTaskMutation
     ): AidenScheduledTask {
-        if (!SCHEDULED_TASK_ID.matches(id)) throw AidenRemoteClientException.InvalidResponse()
+        if (!isValidScheduledTaskId(id)) throw AidenRemoteClientException.InvalidResponse()
         validateRevisionHeader(revision)
         return executeRequest(
             "/scheduled-tasks/$id",
@@ -4229,13 +4237,15 @@ internal class AidenRawAttachmentUpload private constructor(
  * pending partial frame.
  */
 internal object AidenInboxHintStream {
+    internal const val MAX_FRAME_BYTES = 160 * 1_024
+
     private fun wireType(event: AidenInboxHintEvent): String = when (event) {
         AidenInboxHintEvent.Ready -> "ready"
         is AidenInboxHintEvent.Hint -> "hint"
     }
 
     fun decodeFrame(rawBytes: ByteArray, eventName: String?): AidenInboxHintEvent {
-        if (rawBytes.size > AidenRemoteProtocol.MAX_SSE_FRAME_BYTES) {
+        if (rawBytes.size > MAX_FRAME_BYTES) {
             throw AidenRemoteContractException.PayloadTooLarge
         }
         val event = AidenSeamlessSyncWire.inboxHintEvent(rawBytes)
@@ -4246,7 +4256,7 @@ internal object AidenInboxHintStream {
     }
 
     fun parse(inputStream: InputStream): Flow<AidenInboxHintEvent> = flow {
-        val reader = BufferedReader(InputStreamReader(inputStream, Charsets.UTF_8))
+        val reader = BoundedInboxSseLineReader(inputStream, MAX_FRAME_BYTES)
         var eventName: String? = null
         val dataLines = mutableListOf<String>()
         var frameBytes = 0
@@ -4260,7 +4270,7 @@ internal object AidenInboxHintStream {
         while (true) {
             val line = reader.readLine() ?: break
             frameBytes += line.toByteArray(Charsets.UTF_8).size + 1
-            if (frameBytes > AidenRemoteProtocol.MAX_SSE_FRAME_BYTES) {
+            if (frameBytes > MAX_FRAME_BYTES) {
                 throw AidenSSEParserException.FrameTooLarge
             }
             if (line.isEmpty()) {
@@ -4297,6 +4307,60 @@ internal object AidenInboxHintStream {
         }
         // EOF is not a frame delimiter: discard any pending partial frame.
     }
+}
+
+/**
+ * Reads UTF-8 lines from an SSE body without buffering more than [maxLineBytes] for one line,
+ * so a host that omits newlines cannot grow memory without bound.
+ */
+private class BoundedInboxSseLineReader(
+    private val input: InputStream,
+    private val maxLineBytes: Int
+) {
+    private val readBuffer = ByteArray(8 * 1_024)
+    private var readStart = 0
+    private var readEnd = 0
+    private var skipLeadingLf = false
+    private val lineBytes = ByteArrayOutputStream(1_024)
+
+    fun readLine(): String? {
+        lineBytes.reset()
+        var sawAny = false
+        while (true) {
+            if (readStart >= readEnd) {
+                val count = input.read(readBuffer)
+                if (count < 0) {
+                    if (!sawAny) return null
+                    return decodeLine()
+                }
+                if (count == 0) continue
+                readStart = 0
+                readEnd = count
+            }
+            while (readStart < readEnd) {
+                val byte = readBuffer[readStart++]
+                if (byte == '\n'.code.toByte()) {
+                    if (skipLeadingLf) {
+                        skipLeadingLf = false
+                        continue
+                    }
+                    return decodeLine()
+                }
+                sawAny = true
+                if (byte == '\r'.code.toByte()) {
+                    skipLeadingLf = true
+                    return decodeLine()
+                }
+                skipLeadingLf = false
+                if (lineBytes.size() >= maxLineBytes) {
+                    throw AidenSSEParserException.FrameTooLarge
+                }
+                lineBytes.write(byte.toInt())
+            }
+        }
+    }
+
+    private fun decodeLine(): String = String(lineBytes.toByteArray(), Charsets.UTF_8)
 }
 
 /**

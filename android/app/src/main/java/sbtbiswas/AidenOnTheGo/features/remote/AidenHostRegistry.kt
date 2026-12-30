@@ -5,12 +5,14 @@ import androidx.annotation.StringRes
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -19,6 +21,7 @@ import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.joinAll
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.supervisorScope
+import kotlin.coroutines.coroutineContext
 import okhttp3.OkHttpClient
 import sbtbiswas.AidenOnTheGo.R
 import sbtbiswas.AidenOnTheGo.models.AidenBotSessionState
@@ -122,7 +125,8 @@ class AidenHostConnection internal constructor(
     connectionDispatcher: CoroutineDispatcher,
     initialForeground: Boolean,
     private val onChange: () -> Unit,
-    readSnapshotCache: AidenReadSnapshotCache? = null
+    readSnapshotCache: AidenReadSnapshotCache? = null,
+    private val pollRoleProvider: () -> AidenInboxPollRole = { AidenInboxPollRole.FOCUSED }
 ) {
     val instanceId: String = installation.id
 
@@ -158,6 +162,9 @@ class AidenHostConnection internal constructor(
     private val _workspaces = MutableStateFlow<List<AidenWorkspace>>(emptyList())
     val workspaces: StateFlow<List<AidenWorkspace>> = _workspaces.asStateFlow()
 
+    private val _hasLoadedWorkspaces = MutableStateFlow(false)
+    internal val hasLoadedWorkspaces: StateFlow<Boolean> = _hasLoadedWorkspaces.asStateFlow()
+
     private val _chats = MutableStateFlow<List<AidenChatSummary>>(emptyList())
     val chats: StateFlow<List<AidenChatSummary>> = _chats.asStateFlow()
 
@@ -180,7 +187,12 @@ class AidenHostConnection internal constructor(
 
     private val refreshLock = Any()
     private var refreshJob: Job? = null
+    private var pendingRefresh: Boolean = false
     private val attemptCounter = AtomicInteger(0)
+
+    private val pollLock = Any()
+    private var pollJob: Job? = null
+    private val consecutiveRefreshFailures = AtomicInteger(0)
 
     @Volatile
     private var activeAttempt: Int = 0
@@ -237,6 +249,9 @@ class AidenHostConnection internal constructor(
         connectionScope.launch {
             keepAwakeController.state.collect { onChange() }
         }
+        if (foreground) {
+            ensurePollLoop()
+        }
     }
 
     /**
@@ -250,9 +265,11 @@ class AidenHostConnection internal constructor(
         val latest = latestInstallation() ?: return
         installation = latest
         val attempt = beginAttempt()
-        _connectionState.value = AidenConnectionState.CONNECTING
-        _connectionIssue.value = null
-        onChange()
+        if (_connectionState.value != AidenConnectionState.CONNECTED) {
+            _connectionState.value = AidenConnectionState.CONNECTING
+            _connectionIssue.value = null
+            onChange()
+        }
 
         val credential = installationStore.getCredential(latest)
         if (credential.isNullOrEmpty()) {
@@ -260,6 +277,7 @@ class AidenHostConnection internal constructor(
             clientValue = null
             _connectionState.value = AidenConnectionState.NEEDS_PAIRING
             _connectionIssue.value = AidenConnectionIssue.classify(AidenRemoteClientException.MissingCredential)
+            stopPollLoop()
             applyHintLifecycle()
             onChange()
             return
@@ -327,6 +345,7 @@ class AidenHostConnection internal constructor(
                 }
                 latestInstallation()?.let { if (it.pairing == pairing) installation = it }
 
+                consecutiveRefreshFailures.set(0)
                 _serverInfo.value = server
                 _connectionState.value = AidenConnectionState.CONNECTED
                 _connectionIssue.value = null
@@ -383,6 +402,7 @@ class AidenHostConnection internal constructor(
                     synchronized(hintReadyLock) { expectInitialHintReady = true }
                 }
                 applyHintLifecycle()
+                ensurePollLoop()
                 onChange()
                 loadKeepAwakeIfSupported(negotiated, activeClient)
                 onChange()
@@ -394,15 +414,23 @@ class AidenHostConnection internal constructor(
         }
     }
 
-    /** Pauses this host's hint stream on background and reopens it on foreground when live. */
+    /**
+     * Pauses this host's hint stream and poll loop on background; on foreground, reopens the
+     * hint stream, restarts the poll loop, and triggers a refresh if the host is not connected.
+     */
     fun onForegroundChanged(foreground: Boolean) {
         if (closed) return
         this.foreground = foreground
         if (!foreground) {
+            stopPollLoop()
             inboxHintController.pause()
             return
         }
         applyHintLifecycle()
+        if (shouldRefreshWhenNotConnected()) {
+            launchRefresh(queueIfRunning = false)
+        }
+        ensurePollLoop()
     }
 
     /** Adopts a saved record for the same pairing (a renamed host or refreshed capability store). */
@@ -413,11 +441,136 @@ class AidenHostConnection internal constructor(
         onChange()
     }
 
-    internal fun launchRefresh(): Job = synchronized(refreshLock) {
-        refreshJob?.cancel()
-        val job = connectionScope.launch { refresh() }
-        refreshJob = job
-        job
+    internal fun shouldRefreshWhenNotConnected(): Boolean =
+        !closed &&
+            !_isRevoked.value &&
+            _connectionState.value != AidenConnectionState.CONNECTED &&
+            _connectionState.value != AidenConnectionState.NEEDS_PAIRING
+
+    internal fun onNetworkAvailable(): Job {
+        if (!shouldRefreshWhenNotConnected()) return Job().apply { complete() }
+        consecutiveRefreshFailures.set(0)
+        return launchRefresh(queueIfRunning = true)
+    }
+
+    internal fun launchRefresh(queueIfRunning: Boolean = true): Job {
+        var toStart: Job? = null
+        val active = synchronized(refreshLock) {
+            if (closed || _isRevoked.value) return Job().apply { complete() }
+            val current = refreshJob
+            if (current != null && current.isActive) {
+                if (queueIfRunning) pendingRefresh = true
+                return current
+            }
+            pendingRefresh = false
+            val job = connectionScope.launch(start = CoroutineStart.LAZY) {
+                runRefreshQueue()
+            }
+            refreshJob = job
+            toStart = job
+            job
+        }
+        toStart?.start()
+        return active
+    }
+
+    private suspend fun runRefreshQueue() {
+        val self = coroutineContext[Job]
+        try {
+            while (true) {
+                refresh()
+                val runAgain = synchronized(refreshLock) {
+                    if (pendingRefresh && !closed && !_isRevoked.value) {
+                        pendingRefresh = false
+                        true
+                    } else {
+                        if (refreshJob === self) {
+                            refreshJob = null
+                        }
+                        false
+                    }
+                }
+                if (!runAgain) break
+            }
+        } finally {
+            synchronized(refreshLock) {
+                if (refreshJob === self) {
+                    refreshJob = null
+                    pendingRefresh = false
+                }
+            }
+        }
+    }
+
+    private fun ensurePollLoop() {
+        var toStart: Job? = null
+        synchronized(pollLock) {
+            if (closed || !foreground || _isRevoked.value ||
+                _connectionState.value == AidenConnectionState.NEEDS_PAIRING
+            ) {
+                pollJob?.cancel()
+                pollJob = null
+                return
+            }
+            if (pollJob?.isActive == true) return
+            val job = connectionScope.launch(start = CoroutineStart.LAZY) {
+                runPollLoop()
+            }
+            pollJob = job
+            toStart = job
+        }
+        toStart?.start()
+    }
+
+    private fun restartPollLoopIfForeground() {
+        var toStart: Job? = null
+        synchronized(pollLock) {
+            pollJob?.cancel()
+            pollJob = null
+            if (closed || !foreground || _isRevoked.value ||
+                _connectionState.value == AidenConnectionState.NEEDS_PAIRING
+            ) {
+                return
+            }
+            val job = connectionScope.launch(start = CoroutineStart.LAZY) {
+                runPollLoop()
+            }
+            pollJob = job
+            toStart = job
+        }
+        toStart?.start()
+    }
+
+    private fun stopPollLoop() {
+        synchronized(pollLock) {
+            pollJob?.cancel()
+            pollJob = null
+        }
+    }
+
+    private suspend fun runPollLoop() {
+        val self = coroutineContext[Job]
+        try {
+            while (!closed && foreground && !_isRevoked.value &&
+                _connectionState.value != AidenConnectionState.NEEDS_PAIRING
+            ) {
+                val failures = maxOf(consecutiveRefreshFailures.get(), inboxHintController.hintStreamFailures.value)
+                val delayMs = inboxHintController.pollDelayMillis(pollRoleProvider(), failures)
+                delay(delayMs)
+                if (closed || !foreground || _isRevoked.value ||
+                    _connectionState.value == AidenConnectionState.NEEDS_PAIRING
+                ) {
+                    break
+                }
+                launchRefresh(queueIfRunning = false).join()
+            }
+        } finally {
+            synchronized(pollLock) {
+                if (pollJob === self) {
+                    pollJob = null
+                }
+            }
+        }
     }
 
     internal fun summary(): AidenHostSummaryState {
@@ -456,9 +609,11 @@ class AidenHostConnection internal constructor(
         synchronized(refreshLock) {
             if (closed) return
             closed = true
+            pendingRefresh = false
             refreshJob?.cancel()
             refreshJob = null
         }
+        stopPollLoop()
         keepAwakeController.close()
         inboxHintController.unpair()
         connectionScope.cancel()
@@ -481,6 +636,7 @@ class AidenHostConnection internal constructor(
                 false
             }
         }
+        restartPollLoopIfForeground()
         if (!initial) launchRefresh()
     }
 
@@ -588,9 +744,11 @@ class AidenHostConnection internal constructor(
             revoke(attempt)
             return
         }
+        consecutiveRefreshFailures.incrementAndGet()
         _connectionIssue.value = AidenConnectionIssue.classify(error)
         _connectionState.value = AidenConnectionState.OFFLINE
         applyHintLifecycle()
+        restartPollLoopIfForeground()
         onChange()
     }
 
@@ -601,6 +759,7 @@ class AidenHostConnection internal constructor(
         clientValue = null
         _connectionState.value = AidenConnectionState.NEEDS_PAIRING
         _connectionIssue.value = AidenConnectionIssue.classify(AidenRemoteClientException.MissingCredential)
+        stopPollLoop()
         inboxHintController.unpair()
         onChange()
     }
@@ -616,6 +775,7 @@ class AidenHostConnection internal constructor(
     }
 
     private fun setWorkspaces(list: List<AidenWorkspace>) {
+        _hasLoadedWorkspaces.value = true
         _workspaces.value = list
         onChange()
     }
@@ -725,7 +885,8 @@ class AidenHostRegistry(
                         connectionDispatcher = connectionDispatcher,
                         initialForeground = foreground,
                         onChange = ::refreshSummaries,
-                        readSnapshotCache = readSnapshotCache
+                        readSnapshotCache = readSnapshotCache,
+                        pollRoleProvider = { pollRole(installation.id) }
                     )
                 } else {
                     existing.adopt(installation)
@@ -757,11 +918,27 @@ class AidenHostRegistry(
         return connection.launchRefresh()
     }
 
-    /** Pauses every host's hint stream when the app leaves the foreground and reopens them on return. */
+    /**
+     * Pauses every host's hint stream and poll loop when the app leaves the foreground;
+     * on return, reopens hint streams, restarts foreground polling, and refreshes non-connected hosts.
+     */
     fun onForegroundChanged(foreground: Boolean) {
         if (closed) return
         this.foreground = foreground
         _connections.value.values.forEach { it.onForegroundChanged(foreground) }
+    }
+
+    /** Retries every paired computer that is not currently connected when network returns. */
+    fun onNetworkAvailable(): Job {
+        if (closed) return completedJob()
+        sync()
+        val jobs = _connections.value.values
+            .filter { it.shouldRefreshWhenNotConnected() }
+            .map { it.onNetworkAvailable() }
+        if (jobs.isEmpty()) return completedJob()
+        return registryScope.launch {
+            jobs.joinAll()
+        }
     }
 
     /** Stops every connection and hint stream, closes clients, and ends the registry's scope. */
@@ -796,6 +973,13 @@ class AidenHostRegistry(
     private fun sortedConnections(connections: Map<String, AidenHostConnection>): List<AidenHostConnection> =
         connections.values.sortedWith(
             compareBy<AidenHostConnection> { it.installation.createdAt }.thenBy { it.instanceId }
+        )
+
+    private fun pollRole(instanceId: String): AidenInboxPollRole =
+        AidenInboxPollPolicy.role(
+            isInboxVisible = true,
+            isFocusedMachine = installationStore.activeInstallationId.value == instanceId,
+            machineCount = _connections.value.size
         )
 
     private fun completedJob(): Job = Job().apply { complete() }

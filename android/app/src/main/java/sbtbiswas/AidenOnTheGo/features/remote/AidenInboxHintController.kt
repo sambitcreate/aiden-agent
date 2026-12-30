@@ -14,6 +14,7 @@ import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlin.coroutines.coroutineContext
 import sbtbiswas.AidenOnTheGo.protocol.AidenInboxHintDomain
 import sbtbiswas.AidenOnTheGo.protocol.AidenInboxHintEvent
 import sbtbiswas.AidenOnTheGo.protocol.AidenRemoteClientException
@@ -254,14 +255,14 @@ class AidenInboxHintController(
 
     private fun beginLocked(instanceId: String): Job {
         cancelJobsLocked()
-        generation++
+        val nextGeneration = ++generation
         _activeInstanceId.value = instanceId
         _isForeground.value = true
         _isHintStreamConnected.value = false
         _hintStreamFailures.value = 0
         _isHintStreamRefused.value = false
         pendingDomains.clear()
-        val next = scope.launch(start = CoroutineStart.LAZY) { loop(instanceId, generation) }
+        val next = scope.launch(start = CoroutineStart.LAZY) { loop(instanceId, nextGeneration) }
         loopJob = next
         return next
     }
@@ -357,6 +358,10 @@ class AidenInboxHintController(
     private suspend fun flush(gen: Long) {
         delay(coalesceMillis)
         val batch: Set<AidenInboxHintDomain> = synchronized(lock) {
+            val currentJob = coroutineContext[Job]
+            if (coalesceJob === currentJob) {
+                coalesceJob = null
+            }
             if (gen != generation || pendingDomains.isEmpty()) return
             val snapshot = LinkedHashSet(pendingDomains)
             pendingDomains.clear()

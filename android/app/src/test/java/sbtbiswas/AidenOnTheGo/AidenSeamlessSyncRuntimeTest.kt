@@ -363,6 +363,65 @@ class AidenSeamlessSyncRuntimeTest {
         runCurrent()
     }
 
+    @Test
+    fun inboxHintControllerDoesNotStrandHintsArrivingDuringEmissionAndCapturesGenerationEagerly() = runTest {
+        val shared = MutableSharedFlow<AidenInboxHintEvent>(extraBufferCapacity = 16)
+        val callbackBatches = mutableListOf<Set<AidenInboxHintDomain>>()
+        var injectedDuringEmission = false
+        val controller = AidenInboxHintController(
+            scope = backgroundScope,
+            source = AidenInboxEventsSource { _ -> shared },
+            jitter = { 0.0 },
+            coalesceMillis = 100L,
+            onInvalidated = { batch ->
+                callbackBatches += batch
+                if (!injectedDuringEmission) {
+                    injectedDuringEmission = true
+                    shared.tryEmit(AidenInboxHintEvent.Hint(listOf(AidenInboxHintDomain.BOTS)))
+                }
+            }
+        )
+        controller.start("mac-a")
+        runCurrent()
+        shared.tryEmit(AidenInboxHintEvent.Ready)
+        runCurrent()
+
+        shared.tryEmit(AidenInboxHintEvent.Hint(listOf(AidenInboxHintDomain.CHATS)))
+        advanceTimeBy(101L)
+        runCurrent()
+        assertEquals(listOf(setOf(AidenInboxHintDomain.CHATS)), callbackBatches)
+
+        // The hint emitted synchronously during flush must have scheduled a fresh coalesce job
+        // rather than being stranded waiting for another hint.
+        advanceTimeBy(101L)
+        runCurrent()
+        assertEquals(
+            listOf(setOf(AidenInboxHintDomain.CHATS), setOf(AidenInboxHintDomain.BOTS)),
+            callbackBatches
+        )
+        controller.stop()
+        runCurrent()
+
+        // Capturing generation eagerly prevents a lazily-started superseded stream from opening
+        // under a newer generation if stop/start runs before the coroutine dispatches.
+        val opened = mutableListOf<String>()
+        val switched = AidenInboxHintController(
+            scope = backgroundScope,
+            source = AidenInboxEventsSource { id ->
+                opened += id
+                emptyFlow()
+            },
+            jitter = { 0.0 },
+            coalesceMillis = 50L
+        )
+        switched.start("mac-stale")
+        switched.switchHost("mac-current")
+        runCurrent()
+        assertEquals(listOf("mac-current"), opened)
+        switched.stop()
+        runCurrent()
+    }
+
     // --- Pending prompt loader ---
 
     @Test

@@ -1175,6 +1175,86 @@ class AidenUnifiedInboxAndCatchUpTest {
         assertEquals(listOf("studio_done"), doneSections.single().entries.map { it.id })
     }
 
+    @Test
+    fun pendingLocalMutationsSurviveOtherHostRefreshesAndClearOnConfirmContradictOrExpiry() = runTest {
+        var clock = now
+        val doneChat = chat("chat_done", updatedAt = ago(10), unread = false, revision = "rev_done_1")
+        val snoozeChat = chat("chat_snooze", updatedAt = ago(9), unread = false, revision = "rev_snooze_1")
+        val readChat = chat("chat_read", updatedAt = ago(8), unread = true, revision = "rev_read_1")
+        val deleteChat = chat("chat_delete", updatedAt = ago(7), unread = false, revision = "rev_delete_1")
+        val studioBase = host(
+            instanceId = "mac-studio",
+            machineName = "Studio Mac",
+            chats = listOf(doneChat, snoozeChat, readChat, deleteChat)
+        ).copy(supportsReadState = true, supportsTriage = true)
+        val laptopBase = host(
+            instanceId = "macbook",
+            machineName = "MacBook Pro",
+            chats = listOf(chat("laptop_chat", updatedAt = ago(2), unread = true))
+        ).copy(supportsReadState = true, supportsTriage = true)
+
+        val store = AidenUnifiedInboxStore(scope = backgroundScope, now = { clock })
+        store.setHosts(listOf(studioBase, laptopBase))
+        store.setSegment(AidenInboxSegment.RECENT)
+
+        val doneEntry = store.state.value.recent.first { it.id == "chat_done" }
+        val snoozeEntry = store.state.value.recent.first { it.id == "chat_snooze" }
+        val readEntry = store.state.value.recent.first { it.id == "chat_read" }
+        val deleteEntry = store.state.value.recent.first { it.id == "chat_delete" }
+
+        assertNotNull(store.toggleDone(doneEntry))
+        assertNotNull(store.snooze(snoozeEntry, clock.plus(Duration.ofHours(2))))
+        assertTrue(store.markRead(readEntry))
+        assertTrue(store.deleteChat(deleteEntry))
+
+        // Another host updates and passes Studio's stale pre-action snapshot into setHosts():
+        // none of the pending local actions should flicker back.
+        val laptopUpdated = laptopBase.copy(
+            chats = laptopBase.chats + chat("laptop_new", updatedAt = ago(1), unread = true)
+        )
+        store.setHosts(listOf(studioBase, laptopUpdated))
+        assertTrue("Done row stays in Done", store.state.value.done.any { it.id == "chat_done" })
+        assertTrue("Done row stays out of Recent", store.state.value.recent.none { it.id == "chat_done" })
+        assertTrue("Snoozed row stays hidden from Recent", store.state.value.recent.none { it.id == "chat_snooze" })
+        assertFalse(
+            "Marked-read row stays read",
+            store.state.value.recent.first { it.id == "chat_read" }.chatSummary!!.unread
+        )
+        assertTrue(
+            "Deleted row stays absent",
+            store.state.value.hosts.first { it.instanceId == "mac-studio" }.chats.none { it.id == "chat_delete" }
+        )
+
+        // When Studio returns a newer server revision contradicting a pending mutation, server wins.
+        val contradictedStudio = studioBase.copy(
+            chats = listOf(
+                doneChat.copy(revision = "rev_done_2", doneAt = null),
+                snoozeChat.copy(snoozedUntil = clock.plus(Duration.ofHours(2)), triageRevision = 1),
+                readChat.copy(unread = true, revision = "rev_read_2"),
+                deleteChat
+            )
+        )
+        store.setHosts(listOf(contradictedStudio, laptopUpdated))
+        assertTrue("Newer server revision overrides pending Done", store.state.value.recent.any { it.id == "chat_done" })
+        assertTrue("Confirmed Snooze stays hidden", store.state.value.recent.none { it.id == "chat_snooze" })
+        assertTrue(
+            "Newer server revision overrides pending Mark read",
+            store.state.value.recent.first { it.id == "chat_read" }.chatSummary!!.unread
+        )
+        assertTrue(
+            "Unconfirmed Delete still holds before expiry",
+            store.state.value.hosts.first { it.instanceId == "mac-studio" }.chats.none { it.id == "chat_delete" }
+        )
+
+        // Advancing past the pending-mutation TTL expires unconfirmed local mutations so server truth shows.
+        clock = clock.plus(AidenUnifiedInboxStore.DEFAULT_PENDING_MUTATION_TTL).plusSeconds(1)
+        store.setHosts(listOf(contradictedStudio, laptopUpdated))
+        assertTrue(
+            "Expired unconfirmed Delete restores server row",
+            store.state.value.hosts.first { it.instanceId == "mac-studio" }.chats.any { it.id == "chat_delete" }
+        )
+    }
+
     private class PromptMachine(private val copy: AidenInboxPromptCopy) {
         data class ApprovalAnswer(
             val key: AidenPendingPromptKey,

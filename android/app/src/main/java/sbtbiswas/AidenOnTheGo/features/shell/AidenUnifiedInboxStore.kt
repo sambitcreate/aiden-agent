@@ -37,6 +37,7 @@ import sbtbiswas.AidenOnTheGo.models.AidenUnifiedInboxSection
 import sbtbiswas.AidenOnTheGo.models.AidenUnifiedInboxSnapshot
 import sbtbiswas.AidenOnTheGo.networking.AidenRemoteClient
 import sbtbiswas.AidenOnTheGo.protocol.AidenRemoteClientException
+import java.time.Duration
 import java.time.Instant
 import java.util.UUID
 
@@ -134,6 +135,7 @@ class AidenUnifiedInboxStore(
     private var catchUpEnding: AidenCatchUpEnding? = null
     private var isLoading: Boolean = false
     private var activeNotice: AidenUnifiedInboxNotice? = null
+    private val pendingMutations = LinkedHashMap<PendingChatKey, PendingChatMutations>()
 
     private val _state = MutableStateFlow(AidenUnifiedInboxState())
     val state: StateFlow<AidenUnifiedInboxState> = _state.asStateFlow()
@@ -156,7 +158,7 @@ class AidenUnifiedInboxStore(
 
     @Synchronized
     fun setHosts(hosts: List<AidenUnifiedInboxHostInput>) {
-        _hosts.value = hosts.toList()
+        _hosts.value = reconcilePendingMutations(hosts, now())
         if (hosts.isNotEmpty()) isLoading = false
         settleCatchUpHost()
         syncPrompts()
@@ -215,10 +217,22 @@ class AidenUnifiedInboxStore(
     @Synchronized
     fun markRead(entry: AidenUnifiedInboxEntry): Boolean {
         if (entry.isBot || !entry.offer.markRead) return false
+        val at = now()
         val updated = updateHostChat(entry.instanceId, entry.deviceId, entry.id) { before ->
             before.copy(unread = false).withoutHostPlacement()
         } ?: return false
-        if (!updated.first.unread) return false
+        val before = updated.first
+        if (!before.unread) return false
+        val key = PendingChatKey(entry.instanceId, entry.deviceId, entry.id)
+        val existing = pendingMutations[key]
+        pendingMutations[key] = (existing ?: PendingChatMutations()).copy(
+            markRead = PendingMarkRead(
+                expiresAt = at.plus(DEFAULT_PENDING_MUTATION_TTL),
+                baseRevision = before.revision,
+                baseLastAssistantAt = before.lastAssistantAt,
+                baseLastAssistantMessageId = before.lastAssistantMessageId
+            )
+        )
         syncPrompts()
         publishState()
         return true
@@ -258,11 +272,18 @@ class AidenUnifiedInboxStore(
         }
         if (hostIndex < 0) return false
         val host = currentHosts[hostIndex]
+        val deletedChat = host.chats.firstOrNull { it.id == entry.id } ?: return false
         val remainingChats = host.chats.filterNot { it.id == entry.id }
-        if (remainingChats.size == host.chats.size) return false
         val nextHosts = currentHosts.toMutableList()
         nextHosts[hostIndex] = host.copy(chats = remainingChats)
         _hosts.value = nextHosts
+        val key = PendingChatKey(entry.instanceId, entry.deviceId, entry.id)
+        pendingMutations[key] = PendingChatMutations(
+            deleted = PendingDelete(
+                expiresAt = now().plus(DEFAULT_PENDING_MUTATION_TTL),
+                baseRevision = deletedChat.revision
+            )
+        )
         if (activeNotice?.instanceId == entry.instanceId &&
             activeNotice?.deviceId == entry.deviceId &&
             activeNotice?.chatId == entry.id
@@ -294,6 +315,20 @@ class AidenUnifiedInboxStore(
             activeNotice = null
         }
         if (restored != null) {
+            val latest = restored.first
+            val key = PendingChatKey(current.instanceId, current.deviceId, current.chatId)
+            val existing = pendingMutations[key]
+            val guardedRevision = maxOf(latest.triageRevision ?: 0, changed.revision)
+            pendingMutations[key] = (existing ?: PendingChatMutations()).copy(
+                triage = PendingTriage(
+                    change = undoChange,
+                    appliedAt = at,
+                    alsoMarkRead = false,
+                    expiresAt = at.plus(DEFAULT_PENDING_MUTATION_TTL),
+                    baseRevision = latest.revision,
+                    baseTriageRevision = guardedRevision
+                )
+            )
             syncPrompts()
         }
         publishState()
@@ -321,8 +356,10 @@ class AidenUnifiedInboxStore(
         change: AidenChatTriageChange
     ): AidenUnifiedInboxNotice? {
         val at = now()
+        var appliedAlsoMarkRead = false
         val updated = updateHostChat(entry.instanceId, entry.deviceId, entry.id) { before ->
             val alsoMarkRead = change.hidesRow && AidenInbox.alsoMarksRead(before, isOpen = false)
+            appliedAlsoMarkRead = alsoMarkRead
             AidenInbox.applyingOptimisticTriage(
                 change = change,
                 summary = before,
@@ -331,6 +368,18 @@ class AidenUnifiedInboxStore(
             )
         } ?: return null
         val before = updated.first
+        val key = PendingChatKey(entry.instanceId, entry.deviceId, before.id)
+        val existing = pendingMutations[key]
+        pendingMutations[key] = (existing ?: PendingChatMutations()).copy(
+            triage = PendingTriage(
+                change = change,
+                appliedAt = at,
+                alsoMarkRead = appliedAlsoMarkRead,
+                expiresAt = at.plus(DEFAULT_PENDING_MUTATION_TTL),
+                baseRevision = before.revision,
+                baseTriageRevision = before.triageRevision
+            )
+        )
         val undo = AidenInbox.undo(change, before, at)
         val revision = (before.triageRevision ?: 0) + 1
         val inboxNotice = AidenInboxNotice.Changed(
@@ -351,6 +400,175 @@ class AidenUnifiedInboxStore(
         syncPrompts()
         publishState()
         return notice
+    }
+
+    private fun reconcilePendingMutations(
+        incomingHosts: List<AidenUnifiedInboxHostInput>,
+        at: Instant
+    ): List<AidenUnifiedInboxHostInput> {
+        if (pendingMutations.isEmpty()) return incomingHosts.toList()
+        val liveHostKeys = incomingHosts.mapTo(HashSet(incomingHosts.size)) { it.instanceId to it.deviceId }
+        pendingMutations.keys.removeAll { (it.instanceId to it.deviceId) !in liveHostKeys }
+        if (pendingMutations.isEmpty()) return incomingHosts.toList()
+
+        return incomingHosts.map { host ->
+            val hostKeys = pendingMutations.keys.filter {
+                it.instanceId == host.instanceId && it.deviceId == host.deviceId
+            }
+            if (hostKeys.isEmpty()) return@map host
+
+            val incomingIds = host.chats.mapTo(HashSet(host.chats.size)) { it.id }
+            for (key in hostKeys) {
+                if (key.chatId !in incomingIds) {
+                    if (host.isOnline) {
+                        pendingMutations.remove(key)
+                    } else {
+                        val pending = pendingMutations[key]
+                        if (pending != null) {
+                            val next = pending.pruningExpired(at)
+                            if (next.isEmpty) pendingMutations.remove(key) else pendingMutations[key] = next
+                        }
+                    }
+                }
+            }
+
+            var changed = false
+            val reconciledChats = ArrayList<AidenChatSummary>(host.chats.size)
+            for (chat in host.chats) {
+                val key = PendingChatKey(host.instanceId, host.deviceId, chat.id)
+                val pending = pendingMutations[key]
+                if (pending == null) {
+                    reconciledChats.add(chat)
+                    continue
+                }
+                val deleted = pending.deleted
+                if (deleted != null) {
+                    val expired = !at.isBefore(deleted.expiresAt)
+                    val contradicted = chat.revision != deleted.baseRevision
+                    if (expired || contradicted) {
+                        pendingMutations.remove(key)
+                        reconciledChats.add(chat)
+                    } else {
+                        changed = true
+                    }
+                    continue
+                }
+
+                var updatedChat = chat
+                var nextMarkRead = pending.markRead
+                if (nextMarkRead != null) {
+                    val expired = !at.isBefore(nextMarkRead.expiresAt)
+                    val confirmed = !chat.unread
+                    val contradicted = chat.revision != nextMarkRead.baseRevision ||
+                        chat.lastAssistantAt != nextMarkRead.baseLastAssistantAt ||
+                        chat.lastAssistantMessageId != nextMarkRead.baseLastAssistantMessageId
+                    if (expired || confirmed || contradicted) {
+                        nextMarkRead = null
+                    } else {
+                        updatedChat = updatedChat.copy(unread = false).withoutHostPlacement()
+                        changed = true
+                    }
+                }
+
+                var nextTriage = pending.triage
+                if (nextTriage != null) {
+                    val expired = !at.isBefore(nextTriage.expiresAt)
+                    val confirmed = isTriageConfirmed(nextTriage, chat, at)
+                    val serverTriageRev = chat.triageRevision
+                    val baseTriageRev = nextTriage.baseTriageRevision ?: 0
+                    val contradicted = chat.revision != nextTriage.baseRevision ||
+                        (serverTriageRev != null && serverTriageRev > baseTriageRev) ||
+                        chat.displayRowState != AidenChatRowState.IDLE
+                    if (expired || confirmed || contradicted) {
+                        nextTriage = null
+                    } else {
+                        updatedChat = AidenInbox.applyingOptimisticTriage(
+                            change = nextTriage.change,
+                            summary = updatedChat,
+                            now = nextTriage.appliedAt,
+                            alsoMarkRead = nextTriage.alsoMarkRead
+                        )
+                        changed = true
+                    }
+                }
+
+                val remaining = PendingChatMutations(markRead = nextMarkRead, triage = nextTriage)
+                if (remaining.isEmpty) {
+                    pendingMutations.remove(key)
+                } else {
+                    pendingMutations[key] = remaining
+                }
+                reconciledChats.add(updatedChat)
+            }
+            if (changed) host.copy(chats = reconciledChats) else host
+        }
+    }
+
+    private fun isTriageConfirmed(
+        pending: PendingTriage,
+        incoming: AidenChatSummary,
+        at: Instant
+    ): Boolean {
+        val signals = AidenInbox.Signals.of(incoming, isOpen = false)
+        val change = pending.change
+        change.pinned?.let { pinned ->
+            if ((incoming.pinnedAt != null) != pinned) return false
+        }
+        change.done?.let { done ->
+            if (AidenInbox.holdsDone(signals) != done) return false
+        }
+        when (change.snooze) {
+            is AidenChatTriageChange.Snooze.Until -> {
+                if (!AidenInbox.holdsSnooze(incoming.snoozedUntil, at)) return false
+            }
+            AidenChatTriageChange.Snooze.Wake -> {
+                if (AidenInbox.holdsSnooze(incoming.snoozedUntil, at)) return false
+            }
+            null -> Unit
+        }
+        if (pending.alsoMarkRead && incoming.unread) return false
+        return true
+    }
+
+    private data class PendingChatKey(
+        val instanceId: String,
+        val deviceId: String,
+        val chatId: String
+    )
+
+    private data class PendingMarkRead(
+        val expiresAt: Instant,
+        val baseRevision: String,
+        val baseLastAssistantAt: Instant?,
+        val baseLastAssistantMessageId: String?
+    )
+
+    private data class PendingTriage(
+        val change: AidenChatTriageChange,
+        val appliedAt: Instant,
+        val alsoMarkRead: Boolean,
+        val expiresAt: Instant,
+        val baseRevision: String,
+        val baseTriageRevision: Int?
+    )
+
+    private data class PendingDelete(
+        val expiresAt: Instant,
+        val baseRevision: String
+    )
+
+    private data class PendingChatMutations(
+        val markRead: PendingMarkRead? = null,
+        val triage: PendingTriage? = null,
+        val deleted: PendingDelete? = null
+    ) {
+        val isEmpty: Boolean get() = markRead == null && triage == null && deleted == null
+
+        fun pruningExpired(at: Instant): PendingChatMutations = PendingChatMutations(
+            markRead = markRead?.takeIf { at.isBefore(it.expiresAt) },
+            triage = triage?.takeIf { at.isBefore(it.expiresAt) },
+            deleted = deleted?.takeIf { at.isBefore(it.expiresAt) }
+        )
     }
 
     private fun updateHostChat(
@@ -694,8 +912,10 @@ class AidenUnifiedInboxStore(
         copy = inboxPromptCopy
     )
 
-    private companion object {
-        val AIDEN_NO_PROMPT_ACCESS = AidenInboxPromptAccess(
+    companion object {
+        val DEFAULT_PENDING_MUTATION_TTL: Duration = Duration.ofSeconds(30)
+
+        private val AIDEN_NO_PROMPT_ACCESS = AidenInboxPromptAccess(
             canObserve = false,
             canRespondToApprovals = false,
             canWriteSchedules = false,

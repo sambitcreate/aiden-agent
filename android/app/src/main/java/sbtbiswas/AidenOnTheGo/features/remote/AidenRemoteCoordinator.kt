@@ -719,6 +719,8 @@ class AidenRemoteCoordinator(
                 it.client != null
         }
         var needsRefresh = false
+        var needsWorkspaceRefresh = false
+        var workspaceRefreshGeneration = 0L
         synchronized(clientStateLock) {
             cancelDetachedWork { it != null && it == target.pairing }
             botCache.activate(target.instanceId, target.deviceId)
@@ -729,10 +731,19 @@ class AidenRemoteCoordinator(
                 adoptedHostConnection = connection
                 _client.value = adoptedClient
                 _serverInfo.value = connection.serverInfo.value
-                _workspaces.value = connection.workspaces.value
+                val adoptedWorkspaces = connection.workspaces.value
+                val workspacesLoaded = connection.hasLoadedWorkspaces.value
+                if (adoptedWorkspaces.isNotEmpty() || workspacesLoaded) {
+                    _workspaces.value = adoptedWorkspaces
+                    _hasCompletedWorkspaceRefresh.value = connection.serverInfo.value != null
+                } else {
+                    _workspaces.value = cachedWorkspaces(target.instanceId)
+                    _hasCompletedWorkspaceRefresh.value = false
+                    needsWorkspaceRefresh = true
+                    workspaceRefreshGeneration = activationGeneration
+                }
                 _connectionIssue.value = connection.connectionIssue.value
                 _connectionState.value = connection.connectionState.value
-                _hasCompletedWorkspaceRefresh.value = connection.serverInfo.value != null
             } else if (wasActive && clientOwner?.first == target.pairing && _client.value != null) {
                 // Already active with a live or in-flight client for the exact same pairing;
                 // keep it intact so switching to the active host without a connected registry
@@ -758,17 +769,18 @@ class AidenRemoteCoordinator(
         installationStore.setActiveInstallation(instanceId)
         if (needsRefresh) {
             refreshClient()
+        } else if (needsWorkspaceRefresh) {
+            refreshWorkspaces(workspaceRefreshGeneration)
         }
         refreshIntentCatalog()
     }
 
     fun refreshClient() {
         synchronized(clientStateLock) {
-            activationGeneration += 1
-            val generation = activationGeneration
             val installation = installationStore.activeInstallation
             cancelDetachedWork { it != null && it == installation?.pairing }
             if (installation == null) {
+                activationGeneration += 1
                 adoptedHostConnection = null
                 clientOwner = null
                 _client.value = null
@@ -781,6 +793,7 @@ class AidenRemoteCoordinator(
 
             val credential = installationStore.getCredential(installation)
             if (credential == null) {
+                activationGeneration += 1
                 adoptedHostConnection = null
                 clientOwner = null
                 _client.value = null
@@ -807,6 +820,9 @@ class AidenRemoteCoordinator(
                 botCache.activate(installation.instanceId, installation.deviceId)
                 return
             }
+
+            activationGeneration += 1
+            val generation = activationGeneration
 
             adoptedHostConnection = null
             val httpClient = httpClientProvider?.invoke(installation) ?: pinnedHttpClient(installation)

@@ -4,15 +4,24 @@ import kotlin.coroutines.CoroutineContext
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.joinAll
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.advanceTimeBy
+import kotlinx.coroutines.test.runCurrent
+import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
+import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
+import okhttp3.Protocol
+import okhttp3.Response
+import okhttp3.ResponseBody.Companion.toResponseBody
 import okhttp3.mockwebserver.Dispatcher
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
@@ -42,9 +51,11 @@ import sbtbiswas.AidenOnTheGo.models.AidenServerHost
 import sbtbiswas.AidenOnTheGo.persistence.AidenInstallationStore
 import sbtbiswas.AidenOnTheGo.protocol.AidenRemoteCapability
 import java.io.File
+import java.io.IOException
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 
 class AidenHostRegistryTest {
@@ -1043,8 +1054,8 @@ class AidenHostRegistryTest {
         addMac(store, server, "mac-a", "device-a", "Studio A", capabilitiesWithHints)
         val registry = testRegistry(store)
         try {
-            registry.onForegroundChanged(true)
             withTimeout(15_000) { registry.refreshAll().join() }
+            registry.onForegroundChanged(true)
             val connection = registry.connection("mac-a")!!
             awaitUntil { connection.inboxHintController.isHintStreamConnected.value }
             assertEquals(1, serverRequestCount(requests))
@@ -1093,8 +1104,8 @@ class AidenHostRegistryTest {
         addMac(store, server, "mac-a", "device-a", "Studio A", capabilitiesWithHints)
         val registry = testRegistry(store)
         try {
-            registry.onForegroundChanged(true)
             withTimeout(15_000) { registry.refreshAll().join() }
+            registry.onForegroundChanged(true)
             val connection = registry.connection("mac-a")!!
             awaitUntil { connection.inboxHintController.isHintStreamConnected.value }
             awaitUntil(10_000) { serverRequestCount(requests) >= 2 }
@@ -1273,6 +1284,354 @@ class AidenHostRegistryTest {
             assertNotNull(coordinator.client.value)
         } finally {
             scope.coroutineContext[kotlinx.coroutines.Job]?.cancel()
+            serverA.shutdown()
+            serverB.shutdown()
+        }
+    }
+
+    @Test
+    fun connectedHostStaysConnectedSilentlyDuringRevalidation() = runBlocking {
+        val serverCalls = AtomicInteger(0)
+        val secondServerEntered = CountDownLatch(1)
+        val releaseSecondServer = CountDownLatch(1)
+        val server = MockWebServer()
+        server.dispatcher = macDispatcher(
+            instanceId = "mac-a",
+            name = "Studio A",
+            workspaceId = "ws-a",
+            workspaceName = "Workspace A",
+            botPrefix = "bot-a",
+            custom = { route, _ ->
+                if (route.endsWith("/server") && serverCalls.incrementAndGet() == 2) {
+                    secondServerEntered.countDown()
+                    releaseSecondServer.await(5, TimeUnit.SECONDS)
+                }
+                null
+            }
+        )
+        server.start()
+        val store = AidenInstallationStore(tempFolder.root, InMemoryAidenSecureStore())
+        addMac(store, server, "mac-a", "device-a", "Studio A")
+        val registry = testRegistry(store)
+        val observedStates = CopyOnWriteArrayList<AidenConnectionState>()
+        try {
+            withTimeout(15_000) { registry.refreshAll().join() }
+            val connection = registry.connection("mac-a")!!
+            assertEquals(AidenConnectionState.CONNECTED, connection.connectionState.value)
+
+            val collector = launch(Dispatchers.Default) {
+                connection.connectionState.collect { observedStates.add(it) }
+            }
+            try {
+                val revalidateJob = registry.refresh("mac-a")
+                assertTrue(secondServerEntered.await(5, TimeUnit.SECONDS))
+                assertEquals(
+                    "Already-connected host must stay CONNECTED mid-refresh",
+                    AidenConnectionState.CONNECTED,
+                    connection.connectionState.value
+                )
+                assertTrue(registry.hostStates.value.single { it.instanceId == "mac-a" }.isOnline)
+                releaseSecondServer.countDown()
+                withTimeout(15_000) { revalidateJob.join() }
+                assertEquals(AidenConnectionState.CONNECTED, connection.connectionState.value)
+                assertFalse(
+                    "CONNECTED host must never transition to CONNECTING during silent refresh: $observedStates",
+                    AidenConnectionState.CONNECTING in observedStates
+                )
+            } finally {
+                collector.cancel()
+            }
+        } finally {
+            releaseSecondServer.countDown()
+            registry.close()
+            server.shutdown()
+        }
+    }
+
+    @Test
+    fun inFlightRefreshIsNotCancelledByHintsAndCoalescesTrailingRefresh() = runBlocking {
+        val workspaceCallCount = AtomicInteger(0)
+        val secondWorkspaceEntered = CountDownLatch(1)
+        val releaseSecondWorkspace = CountDownLatch(1)
+        val requests = CopyOnWriteArrayList<String>()
+        val server = MockWebServer()
+        server.dispatcher = macDispatcher(
+            instanceId = "mac-a",
+            name = "Studio A",
+            workspaceId = "ws-a",
+            workspaceName = "Workspace A",
+            botPrefix = "bot-a",
+            requestLog = requests,
+            custom = { route, _ ->
+                if (route.endsWith("/workspaces")) {
+                    val call = workspaceCallCount.incrementAndGet()
+                    if (call == 2) {
+                        secondWorkspaceEntered.countDown()
+                        releaseSecondWorkspace.await(5, TimeUnit.SECONDS)
+                        return@macDispatcher jsonResponse(workspacesJson("ws-a-2", "Workspace 2"))
+                    }
+                    if (call >= 3) {
+                        return@macDispatcher jsonResponse(workspacesJson("ws-a-3", "Workspace 3"))
+                    }
+                }
+                null
+            }
+        )
+        server.start()
+        val store = AidenInstallationStore(tempFolder.root, InMemoryAidenSecureStore())
+        addMac(store, server, "mac-a", "device-a", "Studio A")
+        val registry = testRegistry(store)
+        try {
+            withTimeout(15_000) { registry.refreshAll().join() }
+            val connection = registry.connection("mac-a")!!
+            assertEquals("ws-a", connection.workspaces.value.single().id)
+
+            val inFlight = registry.refresh("mac-a")
+            assertTrue(secondWorkspaceEntered.await(5, TimeUnit.SECONDS))
+
+            // Five rapid bursts while the refresh is running must not cancel it and must coalesce
+            // into a single trailing refresh.
+            val burstJobs = List(5) { registry.refresh("mac-a") }
+            assertFalse("In-flight refresh must stay alive instead of cancelling", inFlight.isCancelled)
+            releaseSecondWorkspace.countDown()
+
+            withTimeout(15_000) {
+                inFlight.join()
+                burstJobs.joinAll()
+            }
+            assertEquals("ws-a-3", connection.workspaces.value.single().id)
+            assertEquals(
+                "Expected 1 initial + 1 in-flight + 1 coalesced trailing /server read",
+                3,
+                serverRequestCount(requests)
+            )
+        } finally {
+            releaseSecondWorkspace.countDown()
+            registry.close()
+            server.shutdown()
+        }
+    }
+
+    @Test
+    fun foregroundReturnAndNetworkAvailableRecoverOfflineHosts() = runBlocking {
+        val failHostA = AtomicBoolean(true)
+        val serverA = MockWebServer()
+        val serverB = MockWebServer()
+        val requestsB = CopyOnWriteArrayList<String>()
+        serverA.dispatcher = macDispatcher(
+            instanceId = "mac-a",
+            name = "Studio A",
+            workspaceId = "ws-a",
+            workspaceName = "Workspace A",
+            botPrefix = "bot-a",
+            custom = { _, _ ->
+                if (failHostA.get()) MockResponse().setSocketPolicy(SocketPolicy.DISCONNECT_AT_START) else null
+            }
+        )
+        serverB.dispatcher = macDispatcher(
+            instanceId = "mac-b",
+            name = "Laptop B",
+            workspaceId = "ws-b",
+            workspaceName = "Workspace B",
+            botPrefix = "bot-b",
+            requestLog = requestsB
+        )
+        serverA.start()
+        serverB.start()
+        val store = AidenInstallationStore(tempFolder.root, InMemoryAidenSecureStore())
+        addMac(store, serverA, "mac-a", "device-a", "Studio A")
+        addMac(store, serverB, "mac-b", "device-b", "Laptop B")
+        val registry = testRegistry(store)
+        try {
+            withTimeout(15_000) { registry.refreshAll().join() }
+            val connectionA = registry.connection("mac-a")!!
+            val connectionB = registry.connection("mac-b")!!
+            assertEquals(AidenConnectionState.OFFLINE, connectionA.connectionState.value)
+            assertEquals(AidenConnectionState.CONNECTED, connectionB.connectionState.value)
+            assertEquals(1, serverRequestCount(requestsB))
+
+            // Returning to foreground recovers offline host A without requiring refreshAll().
+            failHostA.set(false)
+            registry.onForegroundChanged(true)
+            awaitUntil(10_000) { connectionA.connectionState.value == AidenConnectionState.CONNECTED }
+            assertEquals("ws-a", connectionA.workspaces.value.single().id)
+            assertEquals("Already-connected host B should not be refreshed on foreground", 1, serverRequestCount(requestsB))
+
+            // Drop host A offline again, then recover through onNetworkAvailable().
+            failHostA.set(true)
+            withTimeout(10_000) { registry.refresh("mac-a").join() }
+            assertEquals(AidenConnectionState.OFFLINE, connectionA.connectionState.value)
+
+            failHostA.set(false)
+            withTimeout(10_000) { registry.onNetworkAvailable().join() }
+            assertEquals(AidenConnectionState.CONNECTED, connectionA.connectionState.value)
+            assertEquals("ws-a", connectionA.workspaces.value.single().id)
+            assertEquals("Already-connected host B should not be refreshed on network regain", 1, serverRequestCount(requestsB))
+        } finally {
+            registry.close()
+            serverA.shutdown()
+            serverB.shutdown()
+        }
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun foregroundPollLoopRecoversOfflineHostAndPollsHostWithoutInboxEvents() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val failServer = AtomicBoolean(true)
+        val serverCalls = AtomicInteger(0)
+        val jsonType = "application/json".toMediaType()
+        val fastClient = OkHttpClient.Builder()
+            .retryOnConnectionFailure(false)
+            .addInterceptor { chain ->
+                val request = chain.request()
+                val path = request.url.encodedPath
+                if (failServer.get()) throw IOException("host unreachable")
+                val body = when {
+                    path.endsWith("/server") -> {
+                        serverCalls.incrementAndGet()
+                        serverJson("mac-a", "Studio A", baseCapabilities)
+                    }
+                    path.endsWith("/workspaces") -> workspacesJson("ws-a", "Workspace A")
+                    path.endsWith("/chat-summaries") -> chatSummariesJson("ws-a", "bot-a")
+                    path.endsWith("/bots") -> botsJson("bot-a")
+                    else -> """{"error":{"code":"not_found","message":"Not found","requestId":"req_404","retryable":false}}"""
+                }
+                Response.Builder()
+                    .request(request)
+                    .protocol(Protocol.HTTP_1_1)
+                    .code(if (path.endsWith("/server") || path.endsWith("/workspaces") || path.endsWith("/chat-summaries") || path.endsWith("/bots")) 200 else 404)
+                    .message("OK")
+                    .body(body.toResponseBody(jsonType))
+                    .build()
+            }
+            .build()
+
+        val store = AidenInstallationStore(tempFolder.root, InMemoryAidenSecureStore())
+        store.addInstallation(
+            AidenPairingExchange(
+                instanceId = "mac-a",
+                deviceId = "device-a",
+                endpoint = "https://studio-a.aiden.test/api/aiden/v1",
+                serverSpkiSha256 = "sha256/test-mac-a",
+                credential = "secret-mac-a",
+                capabilities = baseCapabilities,
+                displayName = "Studio A"
+            ),
+            trust = null
+        )
+        val registry = AidenHostRegistry(
+            installationStore = store,
+            scope = backgroundScope,
+            httpClientProvider = { fastClient },
+            connectionDispatcher = dispatcher
+        )
+        suspend fun drainAsync(timeoutMs: Long = 3_000, condition: () -> Boolean) {
+            val deadline = System.currentTimeMillis() + timeoutMs
+            while (!condition()) {
+                runCurrent()
+                if (condition()) return
+                if (System.currentTimeMillis() > deadline) throw AssertionError("Timed out draining virtual work")
+                Thread.sleep(5)
+            }
+        }
+        try {
+            val initial = registry.refreshAll()
+            drainAsync { initial.isCompleted }
+            val connection = registry.connection("mac-a")!!
+            assertEquals(AidenConnectionState.OFFLINE, connection.connectionState.value)
+
+            // Foregrounding starts the poll loop (and tries an immediate recovery while still failing).
+            registry.onForegroundChanged(true)
+            runCurrent()
+            drainAsync { connection.connectionState.value == AidenConnectionState.OFFLINE }
+
+            // Host comes back online: the foreground poll loop retries after failure backoff without manual action.
+            failServer.set(false)
+            advanceTimeBy(75_000L)
+            drainAsync { connection.connectionState.value == AidenConnectionState.CONNECTED }
+            val countAfterRecovery = serverCalls.get()
+            assertTrue("Expected recovery /server read", countAfterRecovery >= 1)
+
+            // Without inbox:events, the foreground poll loop keeps polling at the focused 15s (+<=20% jitter) cadence.
+            advanceTimeBy(19_000L)
+            drainAsync { serverCalls.get() > countAfterRecovery }
+            val countAfterPoll = serverCalls.get()
+            assertTrue("Expected periodic poll for host without inbox:events", countAfterPoll > countAfterRecovery)
+
+            // Backgrounding stops the poll loop completely.
+            registry.onForegroundChanged(false)
+            runCurrent()
+            advanceTimeBy(600_000L)
+            runCurrent()
+            Thread.sleep(30)
+            runCurrent()
+            assertEquals("Backgrounded host must not poll", countAfterPoll, serverCalls.get())
+        } finally {
+            registry.close()
+        }
+    }
+
+    @Test
+    fun switchActiveInstallationTriggersWorkspaceRefreshWhenAdoptedConnectionHasNotLoadedWorkspaces() = runBlocking {
+        val workspaceCallCount = AtomicInteger(0)
+        val firstWorkspaceEntered = CountDownLatch(1)
+        val releaseFirstWorkspace = CountDownLatch(1)
+        val serverA = MockWebServer()
+        val serverB = MockWebServer()
+        serverA.dispatcher = macDispatcher("mac-a", "Studio A", "ws-a", "Workspace A", "bot-a")
+        serverB.dispatcher = macDispatcher(
+            instanceId = "mac-b",
+            name = "Laptop B",
+            workspaceId = "ws-b",
+            workspaceName = "Workspace B",
+            botPrefix = "bot-b",
+            custom = { route, _ ->
+                if (route.endsWith("/workspaces") && workspaceCallCount.incrementAndGet() == 1) {
+                    firstWorkspaceEntered.countDown()
+                    releaseFirstWorkspace.await(5, TimeUnit.SECONDS)
+                }
+                null
+            }
+        )
+        serverA.start()
+        serverB.start()
+        val store = AidenInstallationStore(tempFolder.root, InMemoryAidenSecureStore())
+        val first = addMac(store, serverA, "mac-a", "device-a", "Studio A")
+        val second = addMac(store, serverB, "mac-b", "device-b", "Laptop B")
+        store.setActiveInstallation(first.id)
+        val coordinatorScope = CoroutineScope(Dispatchers.Default + SupervisorJob())
+        val coordinator = AidenRemoteCoordinator(
+            installationStore = store,
+            storageDir = tempFolder.newFolder("coordinator-adopt-empty-ws"),
+            scope = coordinatorScope,
+            httpClientProvider = { OkHttpClient.Builder().retryOnConnectionFailure(false).build() }
+        )
+        val registry = testRegistry(store)
+        try {
+            val hostBRefresh = registry.refresh("mac-b")
+            val connectionB = registry.connection("mac-b")!!
+            assertTrue(firstWorkspaceEntered.await(5, TimeUnit.SECONDS))
+            awaitUntil {
+                connectionB.connectionState.value == AidenConnectionState.CONNECTED &&
+                    connectionB.serverInfo.value != null
+            }
+            assertTrue("Workspaces should still be empty before initial load finishes", connectionB.workspaces.value.isEmpty())
+
+            // Adopting connectionB while CONNECTED with unloaded workspaces must trigger refreshWorkspaces().
+            coordinator.switchActiveInstallation(second.id, connectionB)
+            assertEquals(AidenConnectionState.CONNECTED, coordinator.connectionState.value)
+            awaitUntil(10_000) {
+                coordinator.workspaces.value.map { it.id } == listOf("ws-b") &&
+                    coordinator.hasCompletedWorkspaceRefresh.value
+            }
+
+            releaseFirstWorkspace.countDown()
+            withTimeout(15_000) { hostBRefresh.join() }
+        } finally {
+            releaseFirstWorkspace.countDown()
+            coordinatorScope.coroutineContext[kotlinx.coroutines.Job]?.cancel()
+            registry.close()
             serverA.shutdown()
             serverB.shutdown()
         }
