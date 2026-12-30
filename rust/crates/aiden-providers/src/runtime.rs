@@ -18,7 +18,7 @@ use aiden_pi_ai::transport::{Client, PayloadFn, stream_simple_with_payload};
 use aiden_pi_ai::{AbortHandle, AssistantMessage, Context, EventStream, Model, SimpleStreamOptions};
 use aiden_provider_prefs::types::Provider;
 
-use crate::catalog::{CatalogProvider, RuntimeModelLimits, conservative_runtime_limits};
+use crate::catalog::{CatalogProvider, RuntimeModelLimits};
 use crate::generation_runtime::{
     build_model, resolve_runtime_api_key, resolve_runtime_headers, with_opencode_session_attribution,
     without_message_threads,
@@ -212,16 +212,6 @@ pub fn with_prompt_cache_breakpoints(
     })
 }
 
-fn catalog_of(provider: &Provider) -> CatalogProvider {
-    CatalogProvider {
-        id: provider.id.clone(),
-        kind: Some(provider.kind.clone()),
-        base_url: provider.base_url.clone(),
-        model_metadata: provider.model_metadata.clone(),
-        deployment: provider.deployment.clone(),
-    }
-}
-
 fn codex_runtime_provider() -> Provider {
     Provider {
         id: crate::generation_runtime::OPENAI_CODEX_PROVIDER_ID.to_owned(),
@@ -335,7 +325,7 @@ pub fn resolve_model_runtime_with(
         return Err(format!("No API key set for {}. Add one in Settings → Providers.", provider.label));
     }
     let limits = (dependencies.resolve_runtime_limits)(&provider, model_id)?;
-    let mut model = build_model(&catalog_of(&provider), model_id, &limits);
+    let mut model = build_model(&CatalogProvider::from(&provider), model_id, &limits);
     with_opencode_session_attribution(&mut model, conversation_id);
     without_message_threads(&mut model);
     let headers = resolve_runtime_headers(&provider.kind, provider.needs_key);
@@ -518,16 +508,12 @@ pub fn with_pinned_bot_provider_auth(
     ResolvedModelRuntime { models, streams: stream, ..runtime }
 }
 
-/// `CONSERVATIVE_RUNTIME_LIMITS` for callers that need the fallback.
-pub fn conservative_limits() -> RuntimeModelLimits {
-    conservative_runtime_limits()
-}
-
 #[cfg(test)]
 mod tests {
     use std::sync::mpsc;
 
     use super::*;
+    use crate::catalog::conservative_runtime_limits;
 
     fn ended() -> EventStream {
         let (_, receiver) = mpsc::channel();

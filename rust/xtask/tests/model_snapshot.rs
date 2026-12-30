@@ -61,7 +61,11 @@ fn release_and_runtime_models_dev_validators_accept_the_same_payload_corpus() {
                         "name": "Example",
                         "attachment": true,
                         "modalities": { "input": ["text", "image"], "output": ["text"] },
-                        "limit": { "context": 128_000, "output": 16_000 },
+                        "limit": { "context": 128_000, "input": 100_000, "output": 16_000 },
+                        "cost": { "input": 2, "output": 10, "cache_read": 0.1, "cache_write": 2.5, "tiers": [
+                            { "input": 4, "output": 15, "cache_read": 0.2, "cache_write": 5,
+                              "tier": { "type": "context", "size": 64_000 } },
+                        ] },
                     },
                 },
             },
@@ -79,6 +83,22 @@ fn release_and_runtime_models_dev_validators_accept_the_same_payload_corpus() {
         json!({}),
         json!([]),
     ];
+    let bad = [
+        json!({ "limit": { "context": 128_000, "input": -1 } }),
+        json!({ "limit": { "context": 128_000, "input": "100k" } }),
+        json!({ "cost": { "tiers": "invalid" } }),
+        json!({ "cost": { "tiers": [null] } }),
+        json!({ "cost": { "tiers": [{ "input": 2, "tier": { "type": "", "size": 272_000 } }] } }),
+        json!({ "cost": { "tiers": [{ "input": 2, "tier": { "type": "context", "size": "272k" } }] } }),
+        json!({ "cost": { "tiers": [{ "input": 2, "tier": { "type": "context", "size": -1 } }] } }),
+        json!({ "cost": { "tiers": [{ "input": 2, "tier": { "type": "context" } }] } }),
+        json!({ "cost": { "tiers": [{ "output": -2, "tier": { "type": "context", "size": 272_000 } }] } }),
+    ];
+    for mut model in bad {
+        model["name"] = json!("Example");
+        let payload = json!({ "openai": { "models": { "example": model } } });
+        assert!(validate_models_dev_snapshot(&payload).is_err() && !runtime_accepts(&payload), "{payload}");
+    }
     for payload in &corpus {
         let release = validate_models_dev_snapshot(payload).is_ok();
         let runtime = runtime_accepts(payload);

@@ -220,14 +220,21 @@ pub fn registered_builtin_provider_ids() -> Vec<&'static str> {
 /// Replace a built-in record's models with the ones its catalog currently serves
 /// (`provider.getModels()`), as far as this app can send to them: a dynamic catalog ships no pinned
 /// models.
-pub fn with_registry_models(mut record: Provider, models: &[aiden_pi_ai::types::Model]) -> Provider {
+pub fn with_registry_models(record: Provider, models: &[aiden_pi_ai::types::Model]) -> Provider {
     if models.is_empty() {
         return record;
     }
-    let models = || models.iter().filter(|model| is_reachable(model));
-    record.models = models().map(|model| model.id.clone()).collect();
+    let reachable: Vec<_> = models.iter().filter(|model| is_reachable(model)).cloned().collect();
+    with_listed_models(record, &reachable)
+}
+
+/// The model fields of `builtinProviderRecord`: every one of `models`, with what its record says of
+/// it. An agent harness lists its models with this: no HTTP transport serves them, so
+/// [`with_registry_models`] would leave them out.
+pub fn with_listed_models(mut record: Provider, models: &[aiden_pi_ai::types::Model]) -> Provider {
+    record.models = models.iter().map(|model| model.id.clone()).collect();
     record.model_metadata =
-        Some(models().map(|model| (model.id.clone(), pi_provider_model_metadata(&record.id, model))).collect());
+        Some(models.iter().map(|model| (model.id.clone(), pi_provider_model_metadata(&record.id, model))).collect());
     record.default_model = pi_default_model_for(&record.id, &record.models);
     record
 }
