@@ -3581,12 +3581,9 @@ impl App {
         self.approvals = restored;
     }
 
-    /// New chat (`chat.new`): the draft on `/`, in `workspace_id` when given.
-    pub fn new_chat(&mut self, workspace_id: Option<&str>) {
-        if self.turns.append_reconciliation_required {
-            return;
-        }
-        // A draft with unsent text or an in-flight first send is never reused as empty.
+    /// Before another draft opens: whether the one open now holds something, which it then keeps
+    /// (`setChatDraftHasContent`), with its workspace.
+    pub(crate) fn keep_draft(&mut self) -> bool {
         let on_draft = matches!(self.route(), Route::Home);
         // The draft's own text: from a page such as Profile the composer still holds it, and
         // beside an open chat it is the one put aside.
@@ -3598,26 +3595,35 @@ impl App {
                 .is_some_and(|(edit, attachments)| !edit.text.trim().is_empty() || !attachments.is_empty())
                 || crate::composer::chips::kept_for(self, &self.draft_id)
         };
-        let sending_draft = self.turns.test_seams.pending_post_append.iter().any(|p| p.chat_id == self.draft_id);
         if on_draft || typed {
-            // `setChatDraftHasContent`: a draft left with something in it keeps its record.
             self.shell_cores.drafts.set_has_content(&self.draft_id, typed);
         }
-        if typed || (on_draft && sending_draft) {
-            if typed {
-                let workspace = self.composer_snap.active_workspace_id.clone().unwrap_or_default();
-                if on_draft {
-                    self.draft_workspaces.insert(self.draft_id.clone(), workspace);
-                } else {
-                    self.draft_workspaces.entry(self.draft_id.clone()).or_insert(workspace);
-                }
+        if typed {
+            let workspace = self.composer_snap.active_workspace_id.clone().unwrap_or_default();
+            if on_draft {
+                self.draft_workspaces.insert(self.draft_id.clone(), workspace);
+            } else {
+                self.draft_workspaces.entry(self.draft_id.clone()).or_insert(workspace);
             }
+        }
+        typed
+    }
+
+    /// New chat (`chat.new`): the draft on `/`, in `workspace_id` when given.
+    pub fn new_chat(&mut self, workspace_id: Option<&str>) {
+        if self.turns.append_reconciliation_required {
+            return;
+        }
+        // A draft with unsent text or an in-flight first send is never reused as empty.
+        let on_draft = matches!(self.route(), Route::Home);
+        let typed = self.keep_draft();
+        let sending_draft = self.turns.test_seams.pending_post_append.iter().any(|p| p.chat_id == self.draft_id);
+        let elsewhere = workspace_id.is_some_and(|ws| self.composer_snap.active_workspace_id.as_deref() != Some(ws));
+        if typed || (on_draft && sending_draft) {
             self.draft_id = aiden_subagents::new_ids::new_safe_uuid(self.env.ids.as_ref());
-        } else if on_draft
-            && let Some(ws) = workspace_id
-            && self.composer_snap.active_workspace_id.as_deref() != Some(ws)
-        {
-            // TS `findReusableChatDraft(workspaceId)` reuses an empty draft only in the same workspace.
+        } else if (on_draft && elsewhere) || (!sending_draft && self.draft_is_temporary(&self.draft_id)) {
+            // TS `findReusableChatDraft(workspaceId)`: never a Temporary draft, and an empty one only in the
+            // same workspace.
             let old =
                 std::mem::replace(&mut self.draft_id, aiden_subagents::new_ids::new_safe_uuid(self.env.ids.as_ref()));
             self.draft_workspaces.remove(&old);

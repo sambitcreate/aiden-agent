@@ -152,6 +152,8 @@ pub enum QuickChatMainCommand {
     },
     ExpandToMain {
         request: QuickChatExpandRequest,
+        /// The effort picked with the draft's model.
+        thinking_level: Option<String>,
     },
     ReloadChats,
     ReloadWorkspaces,
@@ -1211,23 +1213,9 @@ pub fn sync_main_bridge(s: &mut App) {
                 }
             }
             QuickChatMainCommand::LoadPicture { src } => s.load_transcript_image(&src),
-            QuickChatMainCommand::ExpandToMain { request } => match request {
-                QuickChatExpandRequest::Draft { workspace_id, text, .. } => {
-                    s.navigate(Route::Home);
-                    if !workspace_id.is_empty() && workspace_id != "default" {
-                        s.composer_snap.active_workspace_id = Some(workspace_id);
-                    }
-                    s.composer.edit = rune::TextEdit::new(&text);
-                    s.sync();
-                }
-                QuickChatExpandRequest::Chat { chat_id, draft_text, .. } => {
-                    s.navigate(Route::Chat { chat_id });
-                    if let Some(draft) = draft_text {
-                        s.composer.edit = rune::TextEdit::new(&draft);
-                    }
-                    s.sync();
-                }
-            },
+            QuickChatMainCommand::ExpandToMain { request, thinking_level } => {
+                super::handoff::take_over(s, request, thinking_level);
+            }
             QuickChatMainCommand::ReloadChats => {
                 s.reload_chats();
                 s.sync();

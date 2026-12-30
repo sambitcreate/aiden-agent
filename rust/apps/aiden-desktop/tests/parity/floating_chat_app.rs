@@ -48,6 +48,7 @@ struct FakeQuickChatHost {
     calls: Vec<Call>,
     fail_first_create: bool,
     create_attempts: usize,
+    toasts: Vec<String>,
     reject_start: Option<String>,
     fail_first_expand: bool,
     expand_attempts: usize,
@@ -95,6 +96,7 @@ impl FakeQuickChatHost {
             calls: Vec::new(),
             fail_first_create: false,
             create_attempts: 0,
+            toasts: Vec::new(),
             reject_start: None,
             fail_first_expand: false,
             expand_attempts: 0,
@@ -153,6 +155,12 @@ impl QuickChatHost for FakeQuickChatHost {
             folder_path: "/tmp/nows-ephemeral-1".to_owned(),
             no_workspace: true,
         })
+    }
+    fn qc_new_chat_id(&self) -> String {
+        format!("new-chat-{}", self.create_attempts + 1)
+    }
+    fn qc_toast_error(&mut self, message: &str) {
+        self.toasts.push(message.to_owned());
     }
     fn qc_create_with_first_message(&mut self, req: CreateFirstMessageReq) -> Result<QuickChatChat, String> {
         self.create_attempts += 1;
@@ -482,6 +490,7 @@ fn create_with_first_message_failure_rolls_back_to_state_1_and_retrying_send_suc
     assert!(h.click(SEND_BTN_KEY));
     assert!(h.by_key(STAGE_STARTER_KEY).is_some());
     assert_eq!(h.state().state.input.text, "Retry this prompt");
+    assert_eq!(h.state().toasts, ["Disk full"], "`toast.error(message)`");
 
     assert!(h.click(SEND_BTN_KEY));
     assert!(h.by_key(MINI_MODAL_KEY).is_some());

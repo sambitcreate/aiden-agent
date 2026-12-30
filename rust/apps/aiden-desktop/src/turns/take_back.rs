@@ -86,6 +86,11 @@ pub(super) fn tick(app: &mut App, tx: &mut rune::Tx) {
 }
 
 impl App {
+    /// Focuses the message box at the next [`tick`].
+    pub(crate) fn focus_composer_soon(&mut self) {
+        self.turns.take_back.focus_composer = true;
+    }
+
     /// Remembers the message `chat_id`'s live turn answers, so an early Stop can take it back.
     pub(crate) fn record_submitted_prompt(&mut self, chat_id: &str, skill: Option<SelectedSkillInvocation>) {
         self.turns.take_back.restored_source = None;

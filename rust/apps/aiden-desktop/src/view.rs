@@ -260,6 +260,10 @@ fn draft_page(s: &App, cx: &Cx<App>) -> El {
     };
     // NOTE O-peers4: the machine picker lives in the composer's workspace bar (chat-pane
     // `machinePicker`), drawn by `ComposerHost::context_bar_extra`.
+    let temporary = s.draft_is_temporary(&s.draft_id).then(|| {
+        let (p, t, _) = kit(s);
+        temporary_bar(&p, &t)
+    });
     // The scroll area keeps its scrollbar's room (`scrollbar-gutter: stable`), as a chat's does.
     col()
         .key("chat-body")
@@ -268,6 +272,7 @@ fn draft_page(s: &App, cx: &Cx<App>) -> El {
         .h_full()
         .min_h(0.0)
         .pr(aiden_ui::components::shell::SCROLLBAR_GUTTER)
+        .children(temporary)
         .child(conv_slot)
         .child(composer_dock(s, cx))
 }
@@ -423,25 +428,18 @@ fn ephemeral_chat_bar(s: &App) -> Option<El> {
         })
         .build(&p, &t)
         .label("Attach to workspace");
-    Some(
-        row()
-            .key("main-chat-ephemeral-banner")
-            .w_full()
-            .items_center()
-            .justify_center()
-            .gap(8.0)
-            .py(6.0)
-            .px(12.0)
-            .child(
-                el().key("main-chat-ephemeral-badge")
-                    .radius(aiden_theme::generated::RADII.button)
-                    .fill(p.status[3].surface)
-                    .px(10.0)
-                    .py(3.0)
-                    .child(text("Temporary").font(t.small_strong).color(p.status[3].ink)),
-            )
-            .child(save_btn)
-            .child(attach_btn),
+    Some(temporary_bar(&p, &t).child(save_btn).child(attach_btn))
+}
+
+/// The bar that says a chat is Temporary.
+fn temporary_bar(p: &aiden_ui::Pal, t: &aiden_ui::Type) -> El {
+    row().key("main-chat-ephemeral-banner").w_full().items_center().justify_center().gap(8.0).py(6.0).px(12.0).child(
+        el().key("main-chat-ephemeral-badge")
+            .radius(aiden_theme::generated::RADII.button)
+            .fill(p.status[3].surface)
+            .px(10.0)
+            .py(3.0)
+            .child(text("Temporary").font(t.small_strong).color(p.status[3].ink)),
     )
 }
 

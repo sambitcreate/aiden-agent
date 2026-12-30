@@ -23,6 +23,7 @@ use aiden_composer_core::draft_store::DraftTimer;
 use aiden_feature_voice::composer_dictation::ComposerDictationPhase;
 use aiden_json::{Object, Value};
 use aiden_kernel::{Feature, KernelBuilder, KernelError, Phase, Slot, Stage, TeardownWork};
+use aiden_shell_core::drafts::CreateDraftOptions;
 use rune::Tx;
 
 use crate::app::App;
@@ -40,6 +41,10 @@ struct Saved {
     text: String,
     /// A new chat has no record of its own yet: this is the workspace it was started in.
     workspace: Option<String>,
+    /// The workspace is a hidden No workspace one, which a launch removes while no chat uses it.
+    no_workspace: bool,
+    /// It is sent as a Temporary chat.
+    temporary: bool,
 }
 
 type Drafts = BTreeMap<String, Saved>;
@@ -234,7 +239,10 @@ fn unsent(s: &App) -> Drafts {
         .filter(|(id, text)| !id.is_empty() && !text.is_empty() && !s.is_chat_deleted(id))
         .chain(other_words(s))
         .map(|(id, text)| {
-            let saved = Saved { text: text.to_owned(), workspace: draft_workspace(s, &id) };
+            let workspace = draft_workspace(s, &id);
+            let no_workspace = s.workspaces.iter().any(|w| w.no_workspace && Some(&w.id) == workspace.as_ref());
+            let temporary = s.draft_is_temporary(&id);
+            let saved = Saved { text: text.to_owned(), workspace, no_workspace, temporary };
             (id.into_owned(), saved)
         })
         .collect()
@@ -339,11 +347,17 @@ pub(crate) fn save_on_quit(s: &mut App) -> Option<TeardownWork> {
 
 fn to_json(drafts: &Drafts) -> Object {
     let mut out = Object::new();
-    for (id, Saved { text, workspace }) in drafts {
+    for (id, Saved { text, workspace, no_workspace, temporary }) in drafts {
         let mut draft = Object::new();
         draft.insert("text".to_owned(), Value::from(text.as_str()));
         if let Some(workspace) = workspace {
             draft.insert("workspaceId".to_owned(), Value::from(workspace.as_str()));
+        }
+        if *no_workspace {
+            draft.insert("noWorkspace".to_owned(), Value::Bool(true));
+        }
+        if *temporary {
+            draft.insert("temporary".to_owned(), Value::Bool(true));
         }
         out.insert(id.clone(), Value::Object(draft));
     }
@@ -354,6 +368,8 @@ fn from_json(drafts: &Object) -> Drafts {
     let saved = |draft: &Value| Saved {
         text: draft.get("text").and_then(Value::as_str).unwrap_or_default().to_owned(),
         workspace: draft.get("workspaceId").and_then(Value::as_str).map(str::to_owned),
+        no_workspace: draft.get("noWorkspace").and_then(Value::as_bool) == Some(true),
+        temporary: draft.get("temporary").and_then(Value::as_bool) == Some(true),
     };
     drafts.iter().map(|(id, draft)| (id.clone(), saved(draft))).collect()
 }
@@ -374,7 +390,7 @@ pub(crate) fn restore(s: &mut App) {
     if crate::launch::electron_data::never_written(&path) {
         let typed = crate::launch::electron_data::unsent_messages(&s.paths.user_data);
         // Nothing is on disk here yet, so the first look at the boxes saves them.
-        put_back(s, &typed.into_iter().map(|(id, text)| (id, Saved { text, workspace: None })).collect());
+        put_back(s, &typed.into_iter().map(|(id, text)| (id, Saved { text, ..Saved::default() })).collect());
         return;
     }
     let Ok(saved) = aiden_fs::read_regular_utf8_file(&path) else { return };
@@ -392,7 +408,7 @@ pub(crate) fn restore(s: &mut App) {
 /// Gives each chat that is still there its words.
 fn put_back(s: &mut App, saved: &Drafts) {
     let workspaces_were_read = workspaces_were_read(s);
-    for (id, Saved { text, workspace }) in saved {
+    for (id, Saved { text, workspace, no_workspace, temporary }) in saved {
         if let Some(bot_id) = id.strip_prefix(message_boxes::BOT_DRAFT) {
             // Bots that can't be read now say nothing about which of them are gone.
             if !text.is_empty() && !matches!(s.services.bots.runtime.bot_store.get(bot_id), Ok(None)) {
@@ -403,16 +419,30 @@ fn put_back(s: &mut App, saved: &Drafts) {
         // A chat on another computer has no record here: its words go when it is deleted or its
         // computer is forgotten.
         let has_chat = is_remote_owner(id) || !matches!(s.services.chats.get_meta(id), Ok(None));
-        let workspace = workspace.as_ref().filter(|_| !has_chat);
-        let kept = has_chat
-            || workspace.is_some_and(|workspace| {
-                !workspaces_were_read || s.workspaces.iter().any(|known| known.id == *workspace)
-            });
+        let known = |s: &App, workspace: &str| s.workspaces.iter().any(|known| known.id == workspace);
+        let mut workspace = workspace.clone().filter(|_| !has_chat);
+        if let Some(gone) = workspace.as_mut()
+            && *no_workspace
+            && !text.is_empty()
+            && workspaces_were_read
+            && !known(s, gone)
+            && let Ok(home) = crate::workspaces::no_workspace_home_or_new(s)
+        {
+            *gone = home;
+        }
+        let kept = has_chat || workspace.as_ref().is_some_and(|workspace| !workspaces_were_read || known(s, workspace));
         if text.is_empty() || !kept {
             continue;
         }
         if let Some(workspace) = workspace {
             s.draft_workspaces.insert(id.clone(), workspace.clone());
+            if *temporary {
+                let options =
+                    CreateDraftOptions { id: Some(id.clone()), ephemeral: true, ..CreateDraftOptions::default() };
+                if s.shell_cores.drafts.create(&workspace, options).is_ok() {
+                    s.shell_cores.drafts.set_has_content(id, true);
+                }
+            }
         }
         let mut edit = rune::TextEdit::new(text);
         edit.set_caret(text.len());
@@ -441,6 +471,29 @@ impl App {
         if chat_id == self.composer_owner {
             self.composer_drafts.insert(chat_id.to_owned(), (rune::TextEdit::new(text), attachments));
         }
+    }
+
+    /// `restoreUnsentMessage`: words and files that were not sent go to `chat_id`'s message box,
+    /// below what stands there, or to its draft while another chat is open.
+    pub(crate) fn restore_unsent(&mut self, chat_id: &str, text: &str, attachments: Vec<aiden_protocol::Attachment>) {
+        if text.trim().is_empty() && attachments.is_empty() {
+            return;
+        }
+        if self.composer_owner == chat_id {
+            let delivery = aiden_composer_core::draft_store::DraftDelivery::Restored {
+                text: text.to_owned(),
+                attachments,
+                grabbed_elements: None,
+                chips: Default::default(),
+            };
+            crate::turns::queue::deliver_draft(self, delivery);
+            return;
+        }
+        let (edit, files) = self.composer_drafts.entry(chat_id.to_owned()).or_default();
+        let text = aiden_composer_core::draft_store::merge_restored_guidance(&edit.text, &[text.to_owned()]);
+        *edit = rune::TextEdit::new(&text);
+        edit.set_caret(text.len());
+        files.extend(attachments);
     }
 
     /// `<Composer key={chatId}>`: each chat keeps its own unsent text and attachments, so a

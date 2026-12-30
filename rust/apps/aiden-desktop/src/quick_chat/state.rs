@@ -3,14 +3,14 @@
 
 use aiden_chats::application::{AttachFileAction, InspectAttachFilesResult};
 use aiden_feature_models::ModelsUi;
-use aiden_json::{Value, json};
+use aiden_json::Value;
 use aiden_provider_prefs::agent_slider_view::{AgentSliderSettings, AgentSliderStop};
 use aiden_provider_prefs::model_picker_data::InfoByProvider;
 use aiden_provider_prefs::model_preferences::ModelPreferences;
 use aiden_provider_prefs::types::Provider;
 use aiden_shell_core::quick_chat::{
-    HandoffQueuedMessage, QuickChatDefaultPersistence, QuickChatExpandRequest, QuickChatExpandResult,
-    QuickChatHandoffCompletePayload, QuickChatWindowMode,
+    QuickChatDefaultPersistence, QuickChatExpandRequest, QuickChatExpandResult, QuickChatHandoffCompletePayload,
+    QuickChatWindowMode,
 };
 use aiden_ui::{Motion, Pal, Type};
 use rune::TextEdit;
@@ -18,6 +18,7 @@ use rune::TextEdit;
 use crate::attach_workspace::AttachableWorkspace;
 
 mod models;
+pub use super::handoff::{expand_request_to_json, handle_expand};
 pub use models::{
     choose_list_model, close_model_popover, model_popover_open_changed, models_busy, models_selection,
     reassign_models_stop, save_models_slider, seed_models_slider,
@@ -329,7 +330,8 @@ pub struct FloatingChatState {
     pub promoting: bool,
     pub expanding: bool,
     pub starter_popover_active: bool,
-    pub next_draft_seq: u64,
+    /// Files hang over the message box (`dragActive`).
+    pub drag_active: bool,
     pub next_stream_seq: u64,
     pub suppress_blur_until_ms: i64,
 }
@@ -370,7 +372,7 @@ impl Default for FloatingChatState {
             promoting: false,
             expanding: false,
             starter_popover_active: false,
-            next_draft_seq: 0,
+            drag_active: false,
             next_stream_seq: 0,
             suppress_blur_until_ms: 0,
         }
@@ -475,6 +477,8 @@ pub trait QuickChatHost: 'static {
     fn qc_suppress_blur(&mut self, ms: u64);
     fn qc_expand_to_main(&mut self, req: QuickChatExpandRequest) -> QuickChatExpandResult;
     fn qc_create_no_workspace(&mut self) -> Result<QuickChatWorkspace, String>;
+    /// `newChatUuid`: the id of a new chat.
+    fn qc_new_chat_id(&self) -> String;
     fn qc_create_with_first_message(&mut self, req: CreateFirstMessageReq) -> Result<QuickChatChat, String>;
     fn qc_append_message(
         &mut self,
@@ -515,6 +519,10 @@ pub trait QuickChatHost: 'static {
     /// `chats:approve`: send a decision for the active approval card to the turn's gate.
     fn qc_decide_approval(&mut self, _reply: &aiden_feature_approvals::ApprovalReply) {}
     fn qc_pick_attachments(&mut self) -> Vec<QuickChatAttachment>;
+    /// `attachments:readDroppedFiles`: adds `paths` to the message.
+    fn qc_read_files(&mut self, _paths: &[std::path::PathBuf]) {}
+    /// `attachments:readClipboardImages`: adds a pasted picture to the message.
+    fn qc_paste_image(&mut self, _png: &[u8]) {}
     /// Open the platform file picker and add what the person picks to `qc_state().attachments`
     /// when it answers (`attachments:pickAndRead`). Returns `false` when the host has no
     /// asynchronous picker, so [`handle_pick_attachments`] uses `qc_pick_attachments` instead.
@@ -883,7 +891,9 @@ pub fn on_quick_chat_opened<H: QuickChatHost>(host: &mut H) {
 /// Handle `quickChat:hidden` notification.
 pub fn on_quick_chat_hidden<H: QuickChatHost>(host: &mut H) {
     dismiss_starter_popovers(host, false);
-    host.qc_state_mut().visible = false;
+    let st = host.qc_state_mut();
+    st.visible = false;
+    st.drag_active = false;
 }
 
 /// Handle `quickChat:handoff-complete` notification: resets to State 1 WITHOUT cancelling.
@@ -1134,25 +1144,16 @@ fn send_now<H: QuickChatHost>(host: &mut H) {
             let (workspace_id, ephemeral) = match target_mode {
                 QuickChatTargetMode::Ephemeral => match host.qc_create_no_workspace() {
                     Ok(ws) => (ws.id, true),
-                    Err(err) => {
-                        host.qc_state_mut().sending = false;
-                        host.qc_state_mut().error = Some(err);
-                        return;
-                    }
+                    Err(err) => return refuse_first_message(host, &err),
                 },
                 QuickChatTargetMode::NoWorkspace => match host.qc_create_no_workspace() {
                     Ok(ws) => (ws.id, false),
-                    Err(err) => {
-                        host.qc_state_mut().sending = false;
-                        host.qc_state_mut().error = Some(err);
-                        return;
-                    }
+                    Err(err) => return refuse_first_message(host, &err),
                 },
                 QuickChatTargetMode::Workspace { workspace_id } => (workspace_id, false),
             };
 
-            host.qc_state_mut().next_draft_seq += 1;
-            let draft_id = format!("qc-chat-{}", host.qc_state().next_draft_seq);
+            let draft_id = host.qc_new_chat_id();
 
             // Morph to modal mode before persisting (rolls back on error).
             let prev_stage = host.qc_state().stage;
@@ -1185,12 +1186,10 @@ fn send_now<H: QuickChatHost>(host: &mut H) {
                     let st = host.qc_state_mut();
                     st.stage = prev_stage;
                     st.window_mode = QuickChatWindowMode::Starter;
-                    st.sending = false;
-                    st.error = Some(err);
                     st.input = TextEdit::new(&raw_text);
                     st.attachments = attachments;
                     host.qc_set_mode(QuickChatWindowMode::Starter);
-                    return;
+                    return refuse_first_message(host, &err);
                 }
             }
         }
@@ -1211,6 +1210,12 @@ fn send_now<H: QuickChatHost>(host: &mut H) {
     };
 
     start_turn_stream(host, &active_chat, selection);
+}
+
+/// The first message could not be saved: the starter bar has no room for the reason, a toast has.
+fn refuse_first_message<H: QuickChatHost>(host: &mut H, reason: &str) {
+    host.qc_state_mut().sending = false;
+    host.qc_toast_error(if reason.trim().is_empty() { "Could not send message." } else { reason });
 }
 
 /// `startTurnStream`: start generation for the chat's latest user message.
@@ -1281,60 +1286,6 @@ pub fn handle_stop<H: QuickChatHost>(host: &mut H) {
     }
     if let Some(stream_id) = host.qc_state().active_stream_id.clone() {
         host.qc_cancel_generation(&stream_id);
-    }
-}
-
-/// Handle Expand button in State 1 (draft) or State 2 (chat).
-pub fn handle_expand<H: QuickChatHost>(host: &mut H) {
-    if host.qc_state().expanding || host.qc_state().sending {
-        return;
-    }
-    host.qc_state_mut().expanding = true;
-    let request = match host.qc_state().chat.clone() {
-        Some(chat) => {
-            let draft_text = {
-                let t = host.qc_state().input.text.clone();
-                if t.is_empty() { None } else { Some(t) }
-            };
-            let draft_attachments = {
-                let atts: Vec<Value> = host.qc_state().attachments.iter().map(QuickChatAttachment::to_value).collect();
-                if atts.is_empty() { None } else { Some(atts) }
-            };
-            let queued_messages = {
-                let q: Vec<HandoffQueuedMessage> = host
-                    .qc_state()
-                    .queued_messages
-                    .iter()
-                    .map(|m| HandoffQueuedMessage {
-                        content: m.content.clone(),
-                        attachments: m.attachments.iter().map(QuickChatAttachment::to_value).collect(),
-                    })
-                    .collect();
-                if q.is_empty() { None } else { Some(q) }
-            };
-            QuickChatExpandRequest::Chat { chat_id: chat.id, draft_text, draft_attachments, queued_messages }
-        }
-        None => {
-            let target_mode = host.qc_state().target_mode.clone();
-            let (workspace_id, ephemeral) = match target_mode {
-                QuickChatTargetMode::Ephemeral => ("default".to_owned(), true),
-                QuickChatTargetMode::NoWorkspace => ("default".to_owned(), false),
-                QuickChatTargetMode::Workspace { workspace_id } => (workspace_id, false),
-            };
-            let sel = host.qc_state().selected_model.clone();
-            QuickChatExpandRequest::Draft {
-                workspace_id,
-                text: host.qc_state().input.text.clone(),
-                attachments: host.qc_state().attachments.iter().map(QuickChatAttachment::to_value).collect(),
-                provider_id: (!sel.provider_id.is_empty()).then_some(sel.provider_id),
-                model: (!sel.model.is_empty()).then_some(sel.model),
-                ephemeral,
-            }
-        }
-    };
-    let result = host.qc_expand_to_main(request);
-    if !result.ok {
-        host.qc_state_mut().expanding = false;
     }
 }
 
@@ -1465,53 +1416,5 @@ pub fn handle_pick_attachments<H: QuickChatHost>(host: &mut H, tx: &mut rune::Tx
     let picked = host.qc_pick_attachments();
     if !picked.is_empty() {
         host.qc_state_mut().attachments.extend(picked);
-    }
-}
-
-/// Helper to build a JSON representation of `QuickChatExpandRequest` for handler core / logging.
-#[must_use]
-pub fn expand_request_to_json(req: &QuickChatExpandRequest) -> Value {
-    match req {
-        QuickChatExpandRequest::Draft { workspace_id, text, attachments, provider_id, model, ephemeral } => {
-            let mut obj = aiden_json::Object::new();
-            obj.insert("kind", "draft".into());
-            obj.insert("workspaceId", workspace_id.clone().into());
-            obj.insert("text", text.clone().into());
-            obj.insert("attachments", Value::Array(attachments.clone()));
-            if let Some(p) = provider_id {
-                obj.insert("providerId", p.clone().into());
-            }
-            if let Some(m) = model {
-                obj.insert("model", m.clone().into());
-            }
-            if *ephemeral {
-                obj.insert("ephemeral", true.into());
-            }
-            Value::Object(obj)
-        }
-        QuickChatExpandRequest::Chat { chat_id, draft_text, draft_attachments, queued_messages } => {
-            let mut obj = aiden_json::Object::new();
-            obj.insert("kind", "chat".into());
-            obj.insert("chatId", chat_id.clone().into());
-            if let Some(t) = draft_text {
-                obj.insert("draftText", t.clone().into());
-            }
-            if let Some(a) = draft_attachments {
-                obj.insert("draftAttachments", Value::Array(a.clone()));
-            }
-            if let Some(q) = queued_messages {
-                let arr: Vec<Value> = q
-                    .iter()
-                    .map(|item| {
-                        json!({
-                            "content": item.content,
-                            "attachments": item.attachments,
-                        })
-                    })
-                    .collect();
-                obj.insert("queuedMessages", Value::Array(arr));
-            }
-            Value::Object(obj)
-        }
     }
 }

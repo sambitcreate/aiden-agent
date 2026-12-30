@@ -2,6 +2,7 @@
 //! services through the bridge.
 
 use super::{MAX_BLUR_SUPPRESS_MS, QuickChatMainCommand, QuickChatWindow};
+use crate::attachment_intake;
 use crate::quick_chat::desktop_wiring::chat_from_store_object;
 use crate::quick_chat::state::{
     CreateFirstMessageReq, FloatingChatState, FolderUse, PendingModelSaveOutcome, PendingSliderSaveOutcome,
@@ -19,6 +20,7 @@ use aiden_shell_core::quick_chat::{
 use aiden_shell_core::quick_chat_handlers::{
     QuickChatEventSender, QuickChatHandlerCore, QuickChatHandlerHooks, QuickChatWindowControlPort,
 };
+use aiden_ui::toast::ToastKind;
 use aiden_ui::{Motion, Pal, Type};
 use rune::Tx;
 use std::sync::{Arc, Mutex, PoisonError};
@@ -67,7 +69,7 @@ impl QuickChatHost for QuickChatWindow {
     fn qc_expand_to_main(&mut self, req: QuickChatExpandRequest) -> QuickChatExpandResult {
         // `app:navigate` answers "blocked" (root-view.tsx): the chat stays here, with its text.
         if let Some(reason) = self.bridge.snapshot().main_held {
-            self.push_toast(aiden_ui::toast::ToastKind::Info, &reason);
+            self.push_toast(ToastKind::Info, &reason);
             return QuickChatExpandResult { ok: false };
         }
         let tickets = self.bridge.tickets();
@@ -95,15 +97,19 @@ impl QuickChatHost for QuickChatWindow {
             }
         }
 
+        let could_not = match &req {
+            QuickChatExpandRequest::Draft { .. } => "Could not open Aiden's main window.",
+            QuickChatExpandRequest::Chat { .. } => "Could not expand chat into Aiden's main window.",
+        };
         let core =
             QuickChatHandlerCore::new(Arc::new(WindowPort), Arc::clone(&tickets), Arc::new(WindowHooks { nav: nav_c }));
         let payload = expand_request_to_json(&req);
-        let Ok(res) = core.expand_to_main(QuickChatEventSender::QuickChat, &payload) else {
+        let taken = core.expand_to_main(QuickChatEventSender::QuickChat, &payload);
+        if !taken.is_ok_and(|res| res.ok) {
+            self.qc_toast_error(could_not);
             return QuickChatExpandResult { ok: false };
-        };
-        if !res.ok {
-            return res;
         }
+        let thinking_level = self.state.selected_model.thinking_level.clone();
 
         let handoff_payload = match &req {
             QuickChatExpandRequest::Draft { .. } => QuickChatHandoffCompletePayload::Draft,
@@ -114,7 +120,7 @@ impl QuickChatHost for QuickChatWindow {
         };
         on_handoff_complete(self, handoff_payload);
         self.hide_window(None);
-        self.bridge.send_to_main(QuickChatMainCommand::ExpandToMain { request: req }, true);
+        self.bridge.send_to_main(QuickChatMainCommand::ExpandToMain { request: req, thinking_level }, true);
         QuickChatExpandResult { ok: true }
     }
 
@@ -126,6 +132,14 @@ impl QuickChatHost for QuickChatWindow {
         let name = saved.get("name").and_then(Value::as_str).unwrap_or(crate::workspaces::NO_WORKSPACE_NAME).to_owned();
         let fp = saved.get("folderPath").and_then(Value::as_str).unwrap_or_default().to_owned();
         Ok(QuickChatWorkspace { id: saved_id, name, folder_path: fp, no_workspace: true })
+    }
+
+    fn qc_new_chat_id(&self) -> String {
+        match self.bridge.runtime() {
+            Some(rt) => rt.chats.new_chat_id(),
+            // The chat that asks for it is refused: "Aiden is still starting."
+            None => String::new(),
+        }
     }
 
     fn qc_create_with_first_message(&mut self, req: CreateFirstMessageReq) -> Result<QuickChatChat, String> {
@@ -364,15 +378,15 @@ impl QuickChatHost for QuickChatWindow {
     }
 
     fn qc_toast_error(&mut self, message: &str) {
-        self.push_toast(aiden_ui::toast::ToastKind::Error, message);
+        self.push_toast(ToastKind::Error, message);
     }
 
     fn qc_toast(&mut self, message: &str) {
-        self.push_toast(aiden_ui::toast::ToastKind::Normal, message);
+        self.push_toast(ToastKind::Normal, message);
     }
 
     fn qc_toast_success(&mut self, message: &str) {
-        self.push_toast(aiden_ui::toast::ToastKind::Success, message);
+        self.push_toast(ToastKind::Success, message);
     }
 
     fn qc_platform(&self) -> aiden_core::Platform {
@@ -398,28 +412,58 @@ impl QuickChatHost for QuickChatWindow {
     }
 
     fn qc_open_attachment_picker(&mut self, tx: &mut Tx) -> bool {
-        let pick = match crate::attachment_intake::admit_quick_chat_pick(&self.bridge, &self.state.attachments) {
-            Ok(pick) => pick,
-            Err(error) => {
-                self.push_toast(aiden_ui::toast::ToastKind::Error, &error);
-                return true;
-            }
-        };
+        let Some(pick) = self.admit_files() else { return true };
         tx.open_files(
             rune::FileDialogOptions { title: "Attach files".to_owned(), ..rune::FileDialogOptions::default() },
             move |qc: &mut QuickChatWindow, result: rune::FileDialogFilesResult, _tx: &mut Tx| {
                 let Ok(Some(paths)) = result else { return };
-                match crate::attachment_intake::read_quick_chat_pick(&pick, &paths) {
-                    Ok((attachments, notice)) => {
-                        qc.state.attachments.extend(attachments);
-                        if let Some(notice) = notice {
-                            qc.push_toast(aiden_ui::toast::ToastKind::Normal, &notice);
-                        }
-                    }
-                    Err(error) => qc.push_toast(aiden_ui::toast::ToastKind::Error, &error),
-                }
+                qc.take_files(attachment_intake::read_quick_chat_pick(&pick, &paths));
             },
         );
         true
+    }
+
+    fn qc_read_files(&mut self, paths: &[std::path::PathBuf]) {
+        if let Some(pick) = self.admit_files() {
+            self.take_files(attachment_intake::read_quick_chat_pick(&pick, paths));
+        }
+    }
+
+    fn qc_paste_image(&mut self, png: &[u8]) {
+        if let Some(room) = self.room_for_files() {
+            let read = attachment_intake::read_quick_chat_image(&self.bridge, png, room);
+            self.take_files(read.map(|image| (image, None)));
+        }
+    }
+}
+
+impl QuickChatWindow {
+    /// What the message still has room for; says so when it is full.
+    fn room_for_files(&mut self) -> Option<attachment_intake::AttachmentRoom> {
+        let room = attachment_intake::quick_chat_room(&self.state.attachments);
+        if room.is_none() {
+            self.push_toast(ToastKind::Info, attachment_intake::QUICK_CHAT_FULL);
+        }
+        room
+    }
+
+    fn admit_files(&mut self) -> Option<attachment_intake::AdmittedPick> {
+        self.room_for_files()?;
+        attachment_intake::admit_quick_chat_pick(&self.bridge, &self.state.attachments)
+            .map_err(|error| self.push_toast(ToastKind::Error, &error))
+            .ok()
+    }
+
+    /// Adds what was read to the message, or says why nothing was.
+    fn take_files(&mut self, read: Result<(Vec<QuickChatAttachment>, Option<String>), String>) {
+        match read {
+            Ok((attachments, notice)) => {
+                self.state.attachments.extend(attachments);
+                if let Some(notice) = notice {
+                    self.push_toast(ToastKind::Normal, &notice);
+                }
+            }
+            Err(error) => self.push_toast(ToastKind::Error, &error),
+        }
     }
 }

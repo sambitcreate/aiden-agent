@@ -34,6 +34,8 @@ pub const STARTER_CARD_KEY: &str = "quick-chat-composer-starter";
 pub const STAGE_MODAL_KEY: &str = "quick-chat-stage-modal";
 pub const MINI_MODAL_KEY: &str = "quick-chat-mini-modal";
 pub const INPUT_KEY: &str = "quick-chat-input";
+/// The composer while files hang over it.
+pub const DRAG_TINT_KEY: &str = "quick-chat-drag-tint";
 pub const TARGET_CHIP_KEY: &str = "quick-chat-target-chip";
 pub const TARGET_POPOVER_KEY: &str = "quick-chat-target-popover";
 pub const SEND_BTN_KEY: &str = "quick-chat-send-btn";
@@ -479,7 +481,12 @@ fn floating_composer<H: QuickChatHost + ModelsHost>(host: &H, is_starter: bool, 
         .w_full()
         .fill(p.popover)
         .padding(10.0)
-        .gap(8.0);
+        .gap(8.0)
+        .on_drop_hover(|s: &mut H, over: bool, _tx: &mut Tx| s.qc_state_mut().drag_active = over)
+        .on_drop_files(|s: &mut H, paths: &[std::path::PathBuf], _tx: &mut Tx| {
+            s.qc_state_mut().drag_active = false;
+            s.qc_read_files(paths);
+        });
     // `shadow-dialog` for the starter, `shadow-composer` inside the window's card.
     let mut shell = if is_starter {
         card_frame(card, compact, |card| card.squircle(RADII.composer), p)
@@ -533,6 +540,18 @@ fn floating_composer<H: QuickChatHost + ModelsHost>(host: &H, is_starter: bool, 
     if st.input_focused {
         input = input.autofocus();
     }
+    let input = input.on_input_paste(|s: &mut H, clip, _tx: &mut Tx| {
+        if clip.files().is_empty() && clip.image().is_none() {
+            return false;
+        }
+        if !clip.files().is_empty() {
+            s.qc_read_files(clip.files());
+        }
+        if let Some(image) = clip.image() {
+            s.qc_paste_image(image.png());
+        }
+        clip.text().is_empty()
+    });
     let input = input.on_key_preview(|s: &mut H, ev: &rune::KeyEvent, tx: &mut Tx| {
         if ev.key == Key::Enter && !ev.mods.shift {
             handle_send(s);
@@ -563,7 +582,14 @@ fn floating_composer<H: QuickChatHost + ModelsHost>(host: &H, is_starter: bool, 
     if compact {
         input_row = input_row.min_h(0.0).grow(1.0);
     }
-    shell.child(input_row).child(composer_toolbar(host, is_starter, p, t, m))
+    let shell = shell.child(input_row).child(composer_toolbar(host, is_starter, p, t, m));
+    if !st.drag_active {
+        return shell;
+    }
+    // `bg-list-hover` while files hang over the card. It is a tint: in main it takes the place of
+    // the card's colour, here it lies on it, so the card does not turn see-through.
+    let tint = el().key(DRAG_TINT_KEY).a11y_hidden().absolute(0.0, 0.0).w_full().h_full().fill(p.list_hover);
+    shell.child(if compact { tint } else { tint.squircle(RADII.composer) })
 }
 
 /// The bottom row: [+] [target chip (starter only)] ... [model trigger] [mic] [send or stop].

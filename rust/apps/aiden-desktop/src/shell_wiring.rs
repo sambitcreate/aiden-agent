@@ -902,11 +902,18 @@ impl App {
         self.shell_cores.drafts.get(id).map_or(ChatDraftGitMode::Checkout, |d| d.git_mode)
     }
 
+    /// Whether draft `id` becomes a Temporary chat, as Quick Chat handed it over.
+    pub fn draft_is_temporary(&self, id: &str) -> bool {
+        self.shell_cores.drafts.get(id).is_some_and(|draft| draft.chat.ephemeral)
+    }
+
     /// Marks draft `id` committed/sent in `ChatDrafts` when its first message starts a chat.
     pub(crate) fn commit_draft_send(&mut self, id: &str) {
         if self.shell_cores.drafts.begin_send(id).is_ok() {
             self.shell_cores.drafts.finish_send(id, true);
         }
+        // Its row goes with it: the sidebar has no chat that takes a Temporary one's place.
+        self.draft_workspaces.remove(id);
     }
 
     /// Registers an additional `BroadcastReceiver` (e.g. an auxiliary window or test observer).

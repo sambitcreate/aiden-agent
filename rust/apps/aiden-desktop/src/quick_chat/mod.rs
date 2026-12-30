@@ -2,6 +2,7 @@
 
 mod conversation;
 pub mod desktop_wiring;
+mod handoff;
 mod model_choice;
 mod question;
 pub mod state;
