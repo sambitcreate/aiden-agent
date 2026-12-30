@@ -545,7 +545,7 @@
       "rust/features/composer/tests/parity/quotes.rs",
       "rust/apps/aiden-desktop/tests/e2e/composer_chips/quotes.rs"
     ],
-    "reason": "ported from main at 949c8031c2 (v0.75.0); this checkout does not have the TS file yet. The composer cases run in the feature crate, the chat switch in the app (composer::chips::add_quote). Two cases are not the composer's and are not ported here: the Files tab's Preview (package V75-REVIEW-AND-FILES) and the toolbar over selected text (package V75-TRANSCRIPT-QUOTES).",
+    "reason": "ported from main at 949c8031c2 (v0.75.0); this checkout does not have the TS file yet. The composer cases run in the feature crate, the chat switch in the app (composer::chips::add_quote). The Files tab's Preview and its Quote button run in the app (e2e environment_tools/file_previews.rs); the toolbar over chat text is package V75-TRANSCRIPT-QUOTES.",
     "portedAgainst": {
       "commit": "949c8031c2",
       "sha256": "c6936b982038eb544d313706e19fee8d0f5b3ff439df272c9e5fd15fb29ec8d6"

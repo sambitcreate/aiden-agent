@@ -198,12 +198,13 @@ impl Colours {
 pub(super) fn code(ui: &EnvironmentUi, syntax: SyntaxColors, p: &Pal, t: &Type) -> El {
     let (font, ink, wrap) = (super::editor::code_font(t), p.text, ui.files.wrap);
     let colours = ui.files.code_preview.colours.borrow();
-    let lines = col().key("environment-file-preview-lines").w_full().growth(GrowthSpec::default()).virtual_rows(
-        colours.starts.len().div_ceil(BLOCK_LINES).max(1),
-        BLOCK_LINES as f32 * font.line_height,
-        |_: &App, index| format!("environment-file-preview-block-{index}").into(),
-        move |s: &App, index| block(&s.environment_ui, index, &syntax, font, wrap).color(ink),
-    );
+    let lines =
+        col().key("environment-file-preview-lines").w_full().growth(GrowthSpec::default()).whole_rows().virtual_rows(
+            colours.starts.len().div_ceil(BLOCK_LINES).max(1),
+            BLOCK_LINES as f32 * font.line_height,
+            |_: &App, index| format!("environment-file-preview-block-{index}").into(),
+            move |s: &App, index| block(&s.environment_ui, index, &syntax, font, wrap).color(ink),
+        );
     let body = col().w_full().padding(super::editor::TEXT_PAD).selection_group(true);
     if wrap {
         return body.child(lines);
@@ -250,7 +251,7 @@ mod tests {
         assert!(!colours.block(0, &syntax()).1.is_empty());
         assert!(colours.pending);
         assert!(read_all(&mut colours) > 20, "the rest takes many steps");
-        let (tail, spans, _) = colours.block(20_000 / BLOCK_LINES, &syntax());
+        let (tail, spans, _) = colours.block(20_000 / BLOCK_LINES - 1, &syntax());
         assert!(tail.contains("line_19999") && !spans.is_empty());
     }
 

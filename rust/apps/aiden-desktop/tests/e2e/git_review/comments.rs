@@ -62,7 +62,7 @@ fn tinted(app: &AppHarness) -> usize {
     app.h.elements().into_iter().filter(|e| !e.exiting && is_tint(e.key.clone())).count()
 }
 
-/// ts: supports single-line click, shift-click range selection, and delivers review comment to composer
+/// ts: ReviewPanel supports single-line click, shift-click range selection, and delivers review comment to composer
 #[test]
 fn clicked_and_shift_clicked_lines_reach_the_model_with_their_comment() {
     let (mut app, chat) = reviewed_header();
@@ -157,7 +157,7 @@ fn a_comment_without_a_message_box_stays_open_until_it_is_cancelled() {
     assert_eq!(label(&app), None);
 }
 
-/// rust-only: a changed C header is read in its own language, and a binary change has no lines
+/// ts: ReviewPanel disables line selection for binary diffs
 #[test]
 fn a_header_has_colours_and_a_binary_change_has_no_lines_to_comment_on() {
     let (mut app, _) = reviewed_header();

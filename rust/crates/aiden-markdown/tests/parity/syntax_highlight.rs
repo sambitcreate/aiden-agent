@@ -24,7 +24,7 @@ fn common_fence_labels_resolve_to_a_supported_grammar() {
     assert_eq!(resolve_highlight_language(Some("python")), Some("python"));
 }
 
-/// ts: common fence labels and file paths resolve to supported grammars
+/// rust-only: v0.75.0 "common fence labels and file paths resolve to supported grammars"
 #[test]
 fn common_fence_labels_and_file_paths_resolve_to_supported_grammars() {
     assert_eq!(GRAMMARS.len(), 39);

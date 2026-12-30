@@ -200,7 +200,7 @@ pub(super) fn gutter(ui: &EnvironmentUi, path: &str, p: &Pal, t: &Type) -> El {
     let (font, p, path) = (super::editor::code_font(t), *p, path.to_owned());
     // Only the numbers on screen are built: the last one holds the column's width for all.
     let widest = text(count.to_string()).font(font).nowrap().px(8.0).h(0.0).opacity(0.0).a11y_hidden();
-    let numbers = col().key("environment-file-lines").w_full().growth(GrowthSpec::default()).virtual_rows(
+    let numbers = col().key("environment-file-lines").w_full().growth(GrowthSpec::default()).whole_rows().virtual_rows(
         count,
         font.line_height,
         |_: &App, index| format!("environment-file-line-{}", index + 1).into(),

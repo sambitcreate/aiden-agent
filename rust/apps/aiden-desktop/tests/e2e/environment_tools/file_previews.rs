@@ -53,7 +53,7 @@ fn quote_of(path: &str, text: &str) -> String {
     format!("<quoted-excerpts>\n<quote source=\"file\" path=\"{path}\">\n{text}\n</quote>\n</quoted-excerpts>")
 }
 
-/// ts: FilesPanel toggles read-only syntax-highlighted preview without losing editable textarea state
+/// rust-only: v0.75.0 "FilesPanel toggles read-only syntax-highlighted preview without losing editable textarea state"
 #[test]
 fn the_coloured_preview_shows_the_draft_and_gives_the_editor_back() {
     let mut app = opened(&[("main.h", "int a = 1;\n"), ("b.zzz", "let b = 1;\n")], "main.h");
@@ -108,8 +108,8 @@ fn a_file_at_the_size_limit_is_drawn_a_screen_at_a_time() {
     assert!((1..10).contains(&blocks()), "{} blocks", blocks());
 }
 
-/// ts: Preview/Edit switch
-/// ts: a selection made before the button was ready
+/// rust-only: v0.75.0 composer-quotes.test.tsx, the Files cases: the Preview/Edit switch, and a selection made before
+/// the button was ready (SelectionQuoteToolbar)
 #[test]
 fn an_unsaved_markdown_file_is_read_and_quoted() {
     let mut app = opened(&[("notes.md", NOTES), ("other.md", "# Other\n"), ("a.ts", "let a = 1;\n")], "notes.md");
