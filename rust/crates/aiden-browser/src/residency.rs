@@ -6,6 +6,10 @@
 //! `Hibernated` (after [`HIBERNATE_AFTER`]: its page is closed; the tab keeps its address, title
 //! and place, and opens the address again when it is next wanted).
 //!
+//! The last step comes sooner when this computer is short of memory
+//! ([`HIBERNATE_AFTER_LOW_MEMORY`]) and for idle tabs beyond the [`MAX_IDLE_PAGES`] used last
+//! ([`HIBERNATE_AFTER_CROWDED`]).
+//!
 //! This is the decision alone: time and facts in, the next step out. The browser service gathers
 //! the facts and carries the steps out (`engine/tab_residency.rs`). Freezing loses nothing, so only
 //! work in progress stops it. Closing a page can lose something, so anything that might matter
@@ -19,6 +23,42 @@ pub const DROP_SNAPSHOT_AFTER: Duration = Duration::from_secs(60);
 pub const FREEZE_AFTER: Duration = Duration::from_secs(120);
 /// How long a tab with nothing going on keeps its page.
 pub const HIBERNATE_AFTER: Duration = Duration::from_secs(15 * 60);
+/// The same while this computer is short of memory.
+pub const HIBERNATE_AFTER_LOW_MEMORY: Duration = Duration::from_secs(5 * 60);
+/// How many tabs with nothing going on keep their page at the same time: the ones used last.
+pub const MAX_IDLE_PAGES: usize = 3;
+/// How long the others keep theirs.
+pub const HIBERNATE_AFTER_CROWDED: Duration = Duration::from_secs(120);
+
+/// How much room there is for the page of a tab with nothing going on.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum PageRoom {
+    /// It may stay for a while.
+    #[default]
+    Enough,
+    /// This computer is short of memory.
+    LowMemory,
+    /// [`MAX_IDLE_PAGES`] other tabs were used after it.
+    Crowded,
+}
+
+impl PageRoom {
+    /// How long the page may stay.
+    pub fn hibernate_after(self) -> Duration {
+        match self {
+            Self::Enough => HIBERNATE_AFTER,
+            Self::LowMemory => HIBERNATE_AFTER_LOW_MEMORY,
+            Self::Crowded => HIBERNATE_AFTER_CROWDED,
+        }
+    }
+}
+
+/// Of the tabs with nothing going on, each with the time since when, those for which there is no
+/// room: all but the [`MAX_IDLE_PAGES`] used last.
+pub fn crowded_out(mut idle: Vec<(String, Duration)>) -> Vec<String> {
+    idle.sort_by(|(a, a_since), (b, b_since)| b_since.cmp(a_since).then_with(|| a.cmp(b)));
+    idle.into_iter().skip(MAX_IDLE_PAGES).map(|(tab, _)| tab).collect()
+}
 
 /// Something that keeps a tab where it is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -55,6 +95,8 @@ pub enum ResidencyBlocker {
     TypedText,
     /// There is no address to come back to.
     NoAddress,
+    /// A local file's preview.
+    LocalPreview,
     /// The engine did not say, or named something this version does not know.
     Unknown,
 }
@@ -62,7 +104,10 @@ pub enum ResidencyBlocker {
 impl ResidencyBlocker {
     /// Whether it also keeps the page running. The rest only keep it open.
     pub fn stops_freezing(self) -> bool {
-        !matches!(self, Self::Private | Self::BotTab | Self::TypedText | Self::NoAddress | Self::Unknown)
+        !matches!(
+            self,
+            Self::Private | Self::BotTab | Self::TypedText | Self::NoAddress | Self::LocalPreview | Self::Unknown
+        )
     }
 
     /// A reason the engine gave for refusing a step.
@@ -130,10 +175,26 @@ impl TabResidency {
         matches!(self, Self::Hibernated { .. })
     }
 
+    /// Since when nothing has been going on in the tab, if it is not shown and has a page. One that
+    /// was shown until now starts at `now`.
+    pub fn idle_since(self, now: Duration) -> Option<Duration> {
+        match self {
+            Self::Active => Some(now),
+            Self::Hidden { idle_since, .. } | Self::Frozen { idle_since } => Some(idle_since),
+            Self::Hibernated { .. } => None,
+        }
+    }
+
     /// The next step for the tab at `now`, moving along where no engine is needed. `Freeze`,
     /// `Hibernate` and `Wake` are proposals: the state follows with [`Self::done`] or
     /// [`Self::refused`] once the engine answered.
-    pub fn step(&mut self, now: Duration, awake: bool, blockers: &[ResidencyBlocker]) -> Option<ResidencyStep> {
+    pub fn step(
+        &mut self,
+        now: Duration,
+        awake: bool,
+        blockers: &[ResidencyBlocker],
+        room: PageRoom,
+    ) -> Option<ResidencyStep> {
         let busy = blockers.iter().any(|blocker| blocker.stops_freezing());
         match self {
             Self::Hibernated { failed } => {
@@ -169,8 +230,9 @@ impl TabResidency {
                 *self = Self::Hidden { since: now, idle_since: now, painted: false };
                 Some(ResidencyStep::Thaw)
             }
-            Self::Frozen { idle_since } => (blockers.is_empty() && now.saturating_sub(*idle_since) >= HIBERNATE_AFTER)
-                .then_some(ResidencyStep::Hibernate),
+            Self::Frozen { idle_since } => (blockers.is_empty()
+                && now.saturating_sub(*idle_since) >= room.hibernate_after())
+            .then_some(ResidencyStep::Hibernate),
         }
     }
 
@@ -194,13 +256,13 @@ impl TabResidency {
     }
 
     /// How long until [`Self::step`] may have something to say, if nothing else changes.
-    pub fn next_step_in(self, now: Duration) -> Option<Duration> {
+    pub fn next_step_in(self, now: Duration, room: PageRoom) -> Option<Duration> {
         let left = |since: Duration, after: Duration| (since + after).saturating_sub(now);
         match self {
             Self::Active | Self::Hibernated { .. } => None,
             Self::Hidden { since, painted: true, .. } => Some(left(since, DROP_SNAPSHOT_AFTER)),
             Self::Hidden { idle_since, .. } => Some(left(idle_since, FREEZE_AFTER)),
-            Self::Frozen { idle_since } => Some(left(idle_since, HIBERNATE_AFTER)),
+            Self::Frozen { idle_since } => Some(left(idle_since, room.hibernate_after())),
         }
     }
 }
@@ -255,7 +317,7 @@ mod tests {
 
     use super::*;
 
-    const ALL: [ResidencyBlocker; 17] = [
+    const ALL: [ResidencyBlocker; 18] = [
         ResidencyBlocker::Loading,
         ResidencyBlocker::Audio,
         ResidencyBlocker::SignIn,
@@ -272,6 +334,7 @@ mod tests {
         ResidencyBlocker::BotTab,
         ResidencyBlocker::TypedText,
         ResidencyBlocker::NoAddress,
+        ResidencyBlocker::LocalPreview,
         ResidencyBlocker::Unknown,
     ];
 
@@ -279,11 +342,12 @@ mod tests {
     struct Tab {
         clock: FakeClock,
         state: TabResidency,
+        room: PageRoom,
     }
 
     impl Tab {
         fn hidden() -> Self {
-            let mut tab = Self { clock: FakeClock::new(0), state: TabResidency::Active };
+            let mut tab = Self { clock: FakeClock::new(0), state: TabResidency::Active, room: PageRoom::Enough };
             assert_eq!(tab.look(false, &[]), None);
             tab
         }
@@ -296,7 +360,7 @@ mod tests {
         }
 
         fn look(&mut self, awake: bool, blockers: &[ResidencyBlocker]) -> Option<ResidencyStep> {
-            let step = self.state.step(self.clock.monotonic(), awake, blockers);
+            let step = self.state.step(self.clock.monotonic(), awake, blockers, self.room);
             if let Some(step) = step {
                 self.state.done(step);
             }
@@ -329,6 +393,55 @@ mod tests {
         assert_eq!(tab.after(24 * 60 * 60, &[]), Some(ResidencyStep::DropSnapshot));
         assert_eq!(tab.look(false, &[]), Some(ResidencyStep::Freeze));
         assert_eq!(tab.look(false, &[]), Some(ResidencyStep::Hibernate));
+    }
+
+    /// main: main/services/browser/idle-lifecycle.test.ts:141 (v0.75.0) "checks host memory lazily
+    /// for 5-15m idle tabs and accelerates unload to 5 minutes when low"
+    #[test]
+    fn a_page_goes_sooner_when_there_is_less_room() {
+        for (room, seconds) in [(PageRoom::Enough, 15 * 60), (PageRoom::LowMemory, 5 * 60)] {
+            let mut tab = Tab::frozen();
+            tab.room = room;
+            assert_eq!(tab.after(seconds - 121, &[]), None, "{room:?}");
+            assert_eq!(tab.after(1, &[]), Some(ResidencyStep::Hibernate), "{room:?}");
+        }
+        // The one that goes for lack of room had its two minutes when it froze.
+        let mut tab = Tab::frozen();
+        assert_eq!(tab.look(false, &[]), None);
+        tab.room = PageRoom::Crowded;
+        assert_eq!(tab.state.next_step_in(tab.clock.monotonic(), tab.room), Some(Duration::ZERO));
+        assert_eq!(tab.look(false, &[]), Some(ResidencyStep::Hibernate));
+
+        let mut tab = Tab::hidden();
+        tab.room = PageRoom::Crowded;
+        assert_eq!(tab.after(119, &[]), Some(ResidencyStep::DropSnapshot));
+        assert_eq!(tab.look(false, &[]), None);
+        assert_eq!(tab.after(1, &[]), Some(ResidencyStep::Freeze));
+    }
+
+    #[test]
+    fn little_room_closes_nothing_that_is_kept_for_a_reason() {
+        for blocker in ALL {
+            for room in [PageRoom::LowMemory, PageRoom::Crowded] {
+                let mut tab = Tab::hidden();
+                tab.room = room;
+                for _ in 0..60 {
+                    assert_ne!(tab.after(60, &[blocker]), Some(ResidencyStep::Hibernate), "{blocker:?} {room:?}");
+                }
+            }
+        }
+    }
+
+    /// main: main/services/browser/idle-lifecycle.test.ts:161 (v0.75.0) "enforces global 3-tab awake
+    /// LRU cap after the 2-minute grace period"
+    #[test]
+    fn the_three_idle_tabs_used_last_keep_their_pages() {
+        let idle = |tabs: &[(&str, u64)]| {
+            crowded_out(tabs.iter().map(|(tab, since)| ((*tab).to_owned(), Duration::from_secs(*since))).collect())
+        };
+        assert_eq!(idle(&[("a", 9), ("b", 1), ("c", 5)]), Vec::<String>::new());
+        assert_eq!(idle(&[("a", 9), ("b", 1), ("c", 5), ("d", 7), ("e", 3)]), ["e", "b"]);
+        assert_eq!(idle(&[("d", 1), ("c", 1), ("b", 1), ("a", 1)]), ["d"], "always the same one");
     }
 
     #[test]
@@ -395,14 +508,14 @@ mod tests {
         tab.after(60, &[]);
         tab.clock.advance(60_000);
         let now = tab.clock.monotonic();
-        assert_eq!(tab.state.step(now, false, &[]), Some(ResidencyStep::Freeze));
+        assert_eq!(tab.state.step(now, false, &[], PageRoom::Enough), Some(ResidencyStep::Freeze));
         tab.state.refused(ResidencyStep::Freeze, now);
         assert_eq!(tab.after(119, &[]), None);
         assert_eq!(tab.after(1, &[]), Some(ResidencyStep::Freeze));
 
         tab.clock.advance(15 * 60_000);
         let now = tab.clock.monotonic();
-        assert_eq!(tab.state.step(now, false, &[]), Some(ResidencyStep::Hibernate));
+        assert_eq!(tab.state.step(now, false, &[], PageRoom::Enough), Some(ResidencyStep::Hibernate));
         tab.state.refused(ResidencyStep::Hibernate, now);
         assert_eq!(tab.after(15 * 60 - 1, &[]), None);
         assert!(matches!(tab.state, TabResidency::Frozen { .. }));
@@ -413,23 +526,23 @@ mod tests {
     fn a_page_that_does_not_come_back_waits_until_it_is_shown_again() {
         let mut state = TabResidency::Hibernated { failed: false };
         let now = Duration::from_secs(1);
-        assert_eq!(state.step(now, true, &[]), Some(ResidencyStep::Wake));
+        assert_eq!(state.step(now, true, &[], PageRoom::Enough), Some(ResidencyStep::Wake));
         state.refused(ResidencyStep::Wake, now);
-        assert_eq!(state.step(now, true, &[]), None);
-        assert_eq!(state.step(now, false, &[]), None);
-        assert_eq!(state.step(now, true, &[]), Some(ResidencyStep::Wake));
+        assert_eq!(state.step(now, true, &[], PageRoom::Enough), None);
+        assert_eq!(state.step(now, false, &[], PageRoom::Enough), None);
+        assert_eq!(state.step(now, true, &[], PageRoom::Enough), Some(ResidencyStep::Wake));
     }
 
     #[test]
     fn the_next_step_is_due_when_the_state_says_so() {
         let mut tab = Tab::hidden();
         for step in [ResidencyStep::DropSnapshot, ResidencyStep::Freeze, ResidencyStep::Hibernate] {
-            let wait = tab.state.next_step_in(tab.clock.monotonic()).unwrap();
+            let wait = tab.state.next_step_in(tab.clock.monotonic(), tab.room).unwrap();
             assert_eq!(tab.after(wait.as_secs() - 1, &[]), None);
             assert_eq!(tab.after(1, &[]), Some(step));
         }
-        assert_eq!(tab.state.next_step_in(tab.clock.monotonic()), None);
-        assert_eq!(TabResidency::Active.next_step_in(Duration::ZERO), None);
+        assert_eq!(tab.state.next_step_in(tab.clock.monotonic(), tab.room), None);
+        assert_eq!(TabResidency::Active.next_step_in(Duration::ZERO, PageRoom::Enough), None);
     }
 
     #[test]

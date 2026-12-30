@@ -107,11 +107,10 @@ impl DesktopArtifacts {
 }
 
 impl App {
-    /// `workspaces:artifacts:list` for a workspace whose pages changed, unless another one is open.
+    /// Reads the list again after a page's own work changed it.
     fn reload_artifacts_of(&mut self, workspace_id: &str) {
         if self.composer_snap.active_workspace_id.as_deref() == Some(workspace_id) {
-            let pages = self.services.artifacts.list_sync(workspace_id);
-            self.artifacts_tab.apply_list_result(workspace_id, pages);
+            self.read_artifacts(workspace_id);
             artifacts_panel_sync(self);
         }
     }

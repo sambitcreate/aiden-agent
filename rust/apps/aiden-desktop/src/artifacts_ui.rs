@@ -491,41 +491,38 @@ pub fn active_artifacts_workspace(app: &App) -> Option<ArtifactsWorkspace> {
     })
 }
 
-/// Syncs `app.artifacts_tab` with the active chat/workspace and drains artifact change events.
+/// Syncs `app.artifacts_tab` with the active chat/workspace and the Environment panel, and drains
+/// artifact change events. The list is read only while the tab is in the panel's strip.
 pub fn sync_artifacts(app: &mut App) {
     let active_chat = app.open_chat_id().map(str::to_owned);
     let active_ws = app.composer_snap.active_workspace_id.clone();
-    app.artifacts_tab.set_active_chat(active_chat.clone(), active_ws.clone());
     // Sync keep_visual_chat_id on transcript snapshot for settled local workspace chats.
     let can_keep = active_chat.as_deref().filter(|id| !id.is_empty()).is_some() && active_ws.is_some();
-    let next_keep = if can_keep { active_chat } else { None };
+    let next_keep = if can_keep { active_chat.clone() } else { None };
     if app.transcript.keep_visual_chat_id != next_keep {
         app.transcript.keep_visual_chat_id = next_keep;
         app.bump_transcript_find_rev();
     }
 
-    if let Some(ws_id) = active_ws.as_deref()
-        && app.artifacts_tab.artifacts.workspace_id.as_deref() != Some(ws_id)
-    {
-        let res = app.services.artifacts.list_sync(ws_id);
-        app.artifacts_tab.apply_list_result(ws_id, res);
-    }
-
-    follow_the_panel(app);
-    let events = app.services.artifacts.take_events();
-    for ev in events {
-        let views = app.services.artifacts.list_sync(&ev.workspace_id).unwrap_or_default();
-        let was_open = app.artifacts_tab.tools_open && app.artifacts_tab.active_tab == "artifacts";
-        app.artifacts_tab.on_changed(&ev, views);
-        if !was_open && app.artifacts_tab.tools_open && app.artifacts_tab.active_tab == "artifacts" {
-            app.environment_ui.tools_open = true;
-            app.environment_ui.select_tab(EnvironmentTab::Artifacts);
-        } else if !app.artifacts_tab.open_tabs.iter().any(|t| t == "artifacts") {
-            app.environment_ui.open_tabs.retain(|t| *t != EnvironmentTab::Artifacts);
-            if app.environment_ui.active_tab == EnvironmentTab::Artifacts {
-                app.environment_ui.active_tab =
-                    app.environment_ui.open_tabs.first().copied().unwrap_or(EnvironmentTab::NewTab);
+    // Until launch is done, the chat and its tabs may still be replaced.
+    if app.ready {
+        let panel = &app.environment_ui;
+        app.artifacts_tab.follow_panel(
+            panel.tools_open,
+            panel.open_tabs.contains(&EnvironmentTab::Artifacts),
+            panel.active_tab == EnvironmentTab::Artifacts,
+        );
+        app.artifacts_tab.set_active_chat(active_chat, active_ws);
+        for event in app.services.artifacts.take_events() {
+            let was_shown = app.artifacts_active();
+            app.artifacts_tab.on_changed(&event);
+            if !was_shown && app.artifacts_tab.tools_open && app.artifacts_tab.active_tab == "artifacts" {
+                app.environment_ui.tools_open = true;
+                app.environment_ui.select_tab(EnvironmentTab::Artifacts);
             }
+        }
+        if let Some(workspace) = app.artifacts_tab.list_to_read().map(str::to_owned) {
+            app.read_artifacts(&workspace);
         }
     }
 
@@ -533,20 +530,19 @@ pub fn sync_artifacts(app: &mut App) {
     artifacts_panel_sync(app);
 }
 
-/// Tells the tab's controller what the person opened or closed in the Environment panel, which decides
-/// what a change does to the tab (`environment-panel.tsx` keeps both in one state).
-fn follow_the_panel(app: &mut App) {
-    let (panel, tab) = (&app.environment_ui, &mut app.artifacts_tab);
-    let open = panel.open_tabs.contains(&EnvironmentTab::Artifacts);
-    let known = tab.open_tabs.iter().any(|name| name == "artifacts");
-    if open && !known {
-        tab.open_artifacts_tab();
-    } else if known && !open {
-        tab.open_tabs.clear();
+impl App {
+    /// `workspaces:artifacts:list` for `workspace_id` while its Artifacts tab is open. A list without
+    /// pages may close the tab.
+    fn read_artifacts(&mut self, workspace_id: &str) {
+        if !self.artifacts_tab.is_open() || self.artifacts_tab.active_workspace_id.as_deref() != Some(workspace_id) {
+            return;
+        }
+        let pages = self.services.artifacts.list_sync(workspace_id);
+        self.artifacts_tab.apply_list_result(workspace_id, pages);
+        if !self.artifacts_tab.is_open() {
+            self.close_environment_tab(EnvironmentTab::Artifacts);
+        }
     }
-    tab.tools_open = panel.tools_open;
-    let active = open && panel.active_tab == EnvironmentTab::Artifacts;
-    tab.active_tab = if active { "artifacts" } else { "" }.to_owned();
 }
 
 /// Renders the Artifacts tab body inside the Environment panel (`EnvironmentTab::Artifacts`).
@@ -615,8 +611,7 @@ impl ArtifactsPanelHost for App {
 
     fn artifacts_reload(&mut self, _tx: &mut Tx) {
         if let Some(ws_id) = self.composer_snap.active_workspace_id.clone() {
-            let res = self.services.artifacts.list_sync(&ws_id);
-            self.artifacts_tab.apply_list_result(&ws_id, res);
+            self.read_artifacts(&ws_id);
             artifacts_panel_sync(self);
         }
     }
@@ -631,15 +626,13 @@ impl ArtifactsPanelHost for App {
 
     fn artifacts_rename(&mut self, workspace_id: &str, artifact_id: &str, title: &str) -> Result<(), String> {
         self.services.artifacts.rename_sync(workspace_id, artifact_id, title)?;
-        let res = self.services.artifacts.list_sync(workspace_id);
-        self.artifacts_tab.apply_list_result(workspace_id, res);
+        self.read_artifacts(workspace_id);
         Ok(())
     }
 
     fn artifacts_delete(&mut self, workspace_id: &str, artifact_id: &str) {
         drop(self.services.artifacts.delete_sync(workspace_id, artifact_id));
-        let res = self.services.artifacts.list_sync(workspace_id);
-        self.artifacts_tab.apply_list_result(workspace_id, res);
+        self.read_artifacts(workspace_id);
         artifacts_panel_sync(self);
     }
 
@@ -653,8 +646,7 @@ impl ArtifactsPanelHost for App {
 
     fn artifacts_restore(&mut self, workspace_id: &str, artifact_id: &str, revision: u64) -> Result<bool, String> {
         self.services.artifacts.restore_sync(workspace_id, artifact_id, revision)?;
-        let res = self.services.artifacts.list_sync(workspace_id);
-        self.artifacts_tab.apply_list_result(workspace_id, res);
+        self.read_artifacts(workspace_id);
         artifacts_panel_sync(self);
         Ok(true)
     }
@@ -753,8 +745,7 @@ impl ArtifactsPanelHost for App {
     /// `Imported “<title>”`.
     fn artifacts_import_confirm(&mut self, workspace_id: &str, token: &str) -> Result<Option<String>, String> {
         let artifact = self.services.artifacts.import_confirm_sync(workspace_id, token)?;
-        let res = self.services.artifacts.list_sync(workspace_id);
-        self.artifacts_tab.apply_list_result(workspace_id, res);
+        self.read_artifacts(workspace_id);
         self.toast_now(
             aiden_ui::toast::ToastKind::Success,
             &format!("Imported \u{201c}{}\u{201d}", artifact.visual.title),

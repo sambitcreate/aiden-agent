@@ -1,3 +1,4 @@
+use super::list_mcp_events::until_stopped;
 use super::*;
 
 /// rust-only: a failed turn's error is kept with the run, goes into the card of a task paused after
@@ -20,4 +21,27 @@ fn a_failed_turns_error_is_recorded_without_its_credentials() {
     assert_eq!((refused.error.as_deref(), refused.result), (Some("password=[redacted]"), ScheduledRunResult::Blocked));
     let plain = ended("The model reached its output limit.");
     assert_eq!(plain.error.as_deref(), Some("The model reached its output limit."));
+}
+
+/// main v0.75's "createListMcpEventsTool queries 6 connected servers with bounded concurrency 4 …, and
+/// stops on abort" (mcp-push-events.test.ts:407), its last part: four silent servers end with the Stop,
+/// and the other two are never asked.
+#[tokio::test]
+async fn a_stopped_listing_ends_at_once_and_asks_no_further_server() {
+    let signal = aiden_approvals::coordinator::AbortSignal::new();
+    let asked = std::cell::RefCell::new(Vec::new());
+    let listing = aiden_schedule::server_requests::ask_servers(0..6, async |server| {
+        asked.borrow_mut().push(server);
+        if asked.borrow().len() == 4 {
+            signal.abort();
+        }
+        std::future::pending::<()>().await;
+    });
+    assert!(until_stopped(Some(&signal), listing).await.is_none());
+    assert_eq!((asked.into_inner(), signal.listener_count()), (vec![0, 1, 2, 3], 0));
+
+    assert_eq!(until_stopped(Some(&signal), std::future::ready(1)).await, None, "stopped before it began");
+    let live = aiden_approvals::coordinator::AbortSignal::new();
+    assert_eq!(until_stopped(Some(&live), std::future::ready(1)).await, Some(1));
+    assert_eq!((until_stopped(None, std::future::ready(2)).await, live.listener_count()), (Some(2), 0));
 }

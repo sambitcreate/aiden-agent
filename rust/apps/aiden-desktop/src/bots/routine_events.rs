@@ -128,6 +128,7 @@ use aiden_remote_server::bots::session::{NotificationOptions, RoutineNotificatio
 use aiden_remote_server::bots::webhooks::{
     BotRoutineWebhook, BotRoutineWebhookCall, TaskTriggerAdmission, TaskTriggerDelivery, TaskTriggerWebhook,
 };
+use aiden_schedule::server_requests::ask_servers;
 use aiden_schedule::triggers_runtime::ScheduledTaskTriggers;
 use async_trait::async_trait;
 
@@ -2306,57 +2307,57 @@ impl DesktopBotEventRoutinesHost {
                             .filter(|server| server.enabled && mcp_server_offers_tools(Some(server.exposure)))
                             .cloned()
                             .collect();
+                        let calendar_available = calendar.available();
+                        // Mail first, then Composio, whatever server answers first.
+                        let sources = mail_servers
+                            .iter()
+                            .map(|server| (server, true))
+                            .chain(composio_servers.iter().map(|server| (server, false)));
+                        let answers = ask_servers(sources, |(server, is_mail)| {
+                            let (signal, assert_active) = (signal.clone(), assert_active.clone());
+                            let (bot_id, mail, calendar, inspector) = (&bot_id, &mail, &calendar, &inspector);
+                            async move {
+                                assert_active().await?;
+                                let found: Result<Vec<BotConnectorWatchBinding>, _> = if is_mail {
+                                    let found =
+                                        mail.discover(bot_id, &server.id, signal.clone(), assert_active.clone()).await;
+                                    found.map(|found| found.into_iter().map(BotConnectorWatchBinding::from).collect())
+                                } else if calendar_available {
+                                    let found = calendar
+                                        .discover(bot_id, &server.id, signal.clone(), assert_active.clone())
+                                        .await;
+                                    found.map(|found| found.into_iter().map(BotConnectorWatchBinding::from).collect())
+                                } else {
+                                    let inspected = inspector
+                                        .inspect(bot_id, server.clone(), signal.clone(), assert_active.clone())
+                                        .await;
+                                    // What the inspection says is why there is no source yet.
+                                    inspected.and_then(|reason| Err(BotConnectorWatchError::unavailable(reason)))
+                                };
+                                if found.is_err() && signal.is_aborted() {
+                                    return found.map(Ok);
+                                }
+                                if is_mail {
+                                    assert_active().await?;
+                                }
+                                Ok(found)
+                            }
+                        })
+                        .await;
                         let mut bindings: Vec<BotConnectorWatchBinding> = Vec::new();
                         let mut unavailable_reasons: Vec<String> = Vec::new();
-                        for server in &mail_servers {
-                            assert_active().await?;
-                            match mail.discover(&bot_id, &server.id, signal.clone(), assert_active.clone()).await {
-                                Ok(found) => bindings.extend(found.into_iter().map(BotConnectorWatchBinding::from)),
-                                Err(error) => {
-                                    if signal.is_aborted() {
-                                        return Err(error);
-                                    }
-                                    unavailable_reasons.push(error.message);
-                                }
-                            }
-                            assert_active().await?;
-                        }
-                        for server in &composio_servers {
-                            assert_active().await?;
-                            if calendar.available() {
-                                match calendar
-                                    .discover(&bot_id, &server.id, signal.clone(), assert_active.clone())
-                                    .await
-                                {
-                                    Ok(found) => bindings.extend(found.into_iter().map(BotConnectorWatchBinding::from)),
-                                    Err(error) => {
-                                        if signal.is_aborted() {
-                                            return Err(error);
-                                        }
-                                        unavailable_reasons.push(error.message);
-                                    }
-                                }
-                            } else {
-                                match inspector
-                                    .inspect(&bot_id, server.clone(), signal.clone(), assert_active.clone())
-                                    .await
-                                {
-                                    Ok(message) => unavailable_reasons.push(message),
-                                    Err(error) => {
-                                        if signal.is_aborted() {
-                                            return Err(error);
-                                        }
-                                        unavailable_reasons.push(error.message);
-                                    }
-                                }
+                        for answer in answers {
+                            match answer? {
+                                Ok(found) => bindings.extend(found),
+                                Err(error) => unavailable_reasons.push(error.message),
                             }
                         }
-                        if !mail_servers.is_empty() || !composio_servers.is_empty() {
-                        } else {
+                        assert_active().await?;
+                        if mail_servers.is_empty() && composio_servers.is_empty() {
                             unavailable_reasons
                                 .push("Connect and allow an app in Settings → Connectors first.".to_owned());
                         }
-                        if !calendar.available() {
+                        if !calendar_available {
                             unavailable_reasons.push(
                                 "Calendar watches await verified Composio account routing, schemas and read-response acceptance."
                                     .to_owned(),
@@ -3433,6 +3434,8 @@ impl RoutineNotificationsPort for DesktopRoutineNotificationsPort {
 
 #[cfg(test)]
 mod tests {
+    mod connector_discovery;
+
     use aiden_bot_runtime::bot_session_service::BotSendResult;
 
     use super::*;
@@ -4560,20 +4563,40 @@ mod tests {
         fingerprint: &str,
         metadata: &[BotMcpRemoteTool],
     ) -> Arc<BotCapabilityStore> {
-        let grant = imcp_source_connection(server_id, fingerprint, metadata).expect("mail grant");
-        let tools: Vec<serde_json::Value> = grant
-            .tools
-            .iter()
-            .map(|tool| {
-                serde_json::json!({
-                    "name": tool.name,
-                    "inputSchemaFingerprint": tool.input_schema_fingerprint,
-                    "outputSchemaFingerprint": tool.output_schema_fingerprint,
-                    "effect": tool.effect,
-                    "effectFingerprint": tool.effect_fingerprint
+        full_capability_store_for(dir, bot_id, &[server_id], fingerprint, metadata)
+    }
+
+    fn full_capability_store_for(
+        dir: &Path,
+        bot_id: &str,
+        server_ids: &[&str],
+        fingerprint: &str,
+        metadata: &[BotMcpRemoteTool],
+    ) -> Arc<BotCapabilityStore> {
+        let connection = |server_id: &&str| {
+            let grant = imcp_source_connection(server_id, fingerprint, metadata).expect("mail grant");
+            let tools: Vec<serde_json::Value> = grant
+                .tools
+                .iter()
+                .map(|tool| {
+                    serde_json::json!({
+                        "name": tool.name,
+                        "inputSchemaFingerprint": tool.input_schema_fingerprint,
+                        "outputSchemaFingerprint": tool.output_schema_fingerprint,
+                        "effect": tool.effect,
+                        "effectFingerprint": tool.effect_fingerprint
+                    })
                 })
+                .collect();
+            serde_json::json!({
+                "sourceId": server_id,
+                "label": "Mail",
+                "available": true,
+                "connectionFingerprint": fingerprint,
+                "tools": tools
             })
-            .collect();
+        };
+        let connections: Vec<serde_json::Value> = server_ids.iter().map(connection).collect();
         let inventory = serde_json::json!({
             "providers": [{
                 "sourceId": "unavailable-default",
@@ -4592,13 +4615,7 @@ mod tests {
                 { "sourceId": "home", "label": "Home", "kind": "bot_home", "available": true, "scopeFingerprint": "e".repeat(64) }
             ],
             "shell": { "available": false, "shellFingerprint": "f".repeat(64) },
-            "connections": [{
-                "sourceId": server_id,
-                "label": "Mail",
-                "available": true,
-                "connectionFingerprint": fingerprint,
-                "tools": tools
-            }],
+            "connections": connections,
             "skills": [],
             "otherCapabilities": [{
                 "kind": "schedules",

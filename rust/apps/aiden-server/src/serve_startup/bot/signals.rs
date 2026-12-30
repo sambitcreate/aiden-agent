@@ -70,6 +70,8 @@ impl CliBotSignals {
                 connect_card_status: None,
                 schedule: None,
                 max_pending: None,
+                max_pending_bytes: None,
+                coalesce_window_ms: None,
                 classify_retry_ms: None,
                 new_epoch: None,
             });

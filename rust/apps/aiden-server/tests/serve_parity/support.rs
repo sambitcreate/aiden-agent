@@ -130,6 +130,8 @@ pub enum ServedBody {
     Gated(String, Arc<tokio::sync::Notify>, String),
     /// The first part, and then the connection breaks.
     Broken(String),
+    /// One part after the other, this long apart.
+    Paced(Vec<String>, std::time::Duration),
 }
 
 impl From<String> for ServedBody {
@@ -140,16 +142,23 @@ impl From<String> for ServedBody {
 
 impl ServedBody {
     fn stream(self) -> impl futures_util::Stream<Item = std::io::Result<Frame<Bytes>>> {
-        let (first, rest, breaks) = match self {
-            Self::Whole(whole) => (whole, None, false),
-            Self::Gated(first, told, rest) => (first, Some((told, rest)), false),
-            Self::Broken(first) => (first, None, true),
+        let (first, rest, breaks, paced) = match self {
+            Self::Whole(whole) => (whole, None, false, None),
+            Self::Gated(first, told, rest) => (first, Some((told, rest)), false, None),
+            Self::Broken(first) => (first, None, true, None),
+            Self::Paced(parts, apart) => (String::new(), None, false, Some((parts, apart))),
         };
+        let paced = futures_util::stream::iter(paced)
+            .flat_map(|(parts, apart)| futures_util::stream::iter(parts).map(move |part| (part, apart)))
+            .then(|(part, apart)| async move {
+                tokio::time::sleep(apart).await;
+                part
+            });
         let rest = futures_util::stream::iter(rest).then(|(told, rest)| async move {
             told.notified().await;
             rest
         });
-        let parts = futures_util::stream::once(std::future::ready(first)).chain(rest);
+        let parts = futures_util::stream::once(std::future::ready(first)).chain(rest).chain(paced);
         let end = futures_util::stream::iter(breaks.then_some(())).then(|()| async {
             // The first part leaves before the connection breaks.
             tokio::time::sleep(std::time::Duration::from_millis(100)).await;
