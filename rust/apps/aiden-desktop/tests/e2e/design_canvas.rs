@@ -3,6 +3,7 @@
 //! Drives the real desktop app (`AppHarness`): the canvas tools run through the real runtime and
 //! the saved canvas is read back from `design-canvases/`.
 
+use aiden_chats::application::SetDesignModeOptions;
 use aiden_e2e::AppHarness;
 use aiden_json::Value;
 use aiden_rune_test::Node;
@@ -332,6 +333,25 @@ fn double_click_item(app: &mut AppHarness, name: &str) {
     app.h.click_node(&node);
     app.h.click_node(&node);
     app.pump();
+}
+
+/// Opening design mode gives the chat its page on a thread of its own, while the window still
+/// writes down that design mode is on. The entry asks the saved chat, as main does: asked while the
+/// window has not caught up, it used to refuse for good, and the chat got no page and no frames.
+#[test]
+fn the_chat_gets_its_page_before_the_window_knows_that_design_mode_is_on() {
+    let mut app = launched();
+    choose_workspace(&mut app, WORKSPACE_NAME);
+    send_first_message(&mut app, "Design the Northwind landing page");
+    let chat = app.state().open_chat_id().expect("an open chat").to_owned();
+    let known = |a: &AppHarness| a.state().services.design.is_chat_design_mode_on(&chat);
+    assert!(!known(&app));
+
+    // The window is held between the save and its own note: the entry runs in full there.
+    let options = SetDesignModeOptions { await_entry: true, ..SetDesignModeOptions::default() };
+    app.state().chat_application().set_design_mode(&chat, true, &options).expect("design mode on");
+    let doc = canvas_doc(&app).expect("the canvas is saved");
+    assert_eq!(chat_pages(&doc).iter().map(|(id, _)| id).collect::<Vec<_>>(), [&chat]);
 }
 
 /// The system can end Aiden without the window asking first. The canvas saves a little after each
