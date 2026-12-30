@@ -1,6 +1,6 @@
 {
   "name": "aiden-agent",
-  "version": "0.74.1",
+  "version": "0.75.0",
   "private": true,
   "description": "A desktop AI workspace agent for local and hosted models",
   "keywords": [
@@ -264,7 +264,11 @@
     "test:ci": "node scripts/run-ci-tests.mjs",
     "test:ci:core-git": "node scripts/run-ci-tests.mjs --lane core-git",
     "test:ci:runtime-subagents": "node scripts/run-ci-tests.mjs --lane runtime-subagents",
+    "test:ci:runtime-bots": "node scripts/run-ci-tests.mjs --lane runtime-bots",
+    "test:ci:renderer-components": "node scripts/run-ci-tests.mjs --lane renderer-components",
+    "test:ci:renderer-ui": "node scripts/run-ci-tests.mjs --lane renderer-ui",
     "test:ci:renderer-other": "node scripts/run-ci-tests.mjs --lane renderer-other",
+    "test:ci:cli-unit": "node scripts/run-ci-tests.mjs --lane cli-unit",
     "test:ci:preserved": "node scripts/run-ci-tests.mjs --preserved",
     "test:ci:registry": "node --test scripts/ci-test-registry.test.mjs",
     "audit:deps": "node scripts/audit-deps.mjs",
@@ -326,7 +330,7 @@
     "mdast-util-to-string": "4.0.0",
     "minimatch": "9.0.9",
     "node-pty": "^1.1.0",
-    "parse5": "7.3.0",
+    "parse5": "8.1.1",
     "postcss": "8.5.25",
     "postcss-value-parser": "4.2.0",
     "posthog-node": "5.56.1",
@@ -404,6 +408,8 @@
       "openai": "7.19.0"
     },
     "katex": "$katex",
+    "parse5": "$parse5",
+    "axios": "1.23.0",
     "body-parser": "2.4.0",
     "tinypool": "2.1.2",
     "posthog-node@5.56.1": {

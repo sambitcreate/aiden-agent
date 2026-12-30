@@ -208,26 +208,50 @@ export function selectedSpecs(discovered, selection) {
   return discovered.filter((file) => present.has(file) && wanted.includes(file));
 }
 
-// On a pull request the macOS shard runs only its planned macOS-only specs.
-// A missing or malformed plan falls back to the ordinary selection.
+// On a pull request the macOS shard runs only its planned macOS-only specs;
+// on Linux every shard runs the exact planned hosted runnable specs from
+// selection.linuxE2E so full and related runs share one canonical spec list
+// with changes shard planning. A missing or malformed plan falls back to the
+// ordinary selection (unless strict mode is enabled on a running Linux plan).
 export function specsForRunner(discovered, selection, runner) {
   const specs = selectedSpecs(discovered, selection);
-  const plan = selection?.macE2E;
-  if (
-    runner !== "macos" ||
-    plan?.scope !== "macos" ||
-    !Array.isArray(plan.specs) ||
-    plan.specs.length === 0
-  )
-    return specs;
-  const present = new Set(discovered);
-  if (plan.specs.some((file) => !present.has(file))) return specs;
-  return discovered.filter((file) => plan.specs.includes(file));
+  if (runner === "macos") {
+    const plan = selection?.macE2E;
+    if (plan?.scope !== "macos" || !Array.isArray(plan.specs) || plan.specs.length === 0) {
+      return specs;
+    }
+    const present = new Set(discovered);
+    if (plan.specs.some((file) => !present.has(file))) return specs;
+    const planned = new Set(plan.specs);
+    return discovered.filter((file) => planned.has(file));
+  }
+  if (runner === "linux") {
+    const plan = selection?.linuxE2E;
+    if (
+      !plan ||
+      !LINUX_PLANNED_WEIGHT_SCOPES.has(plan.scope) ||
+      !Array.isArray(plan.specs) ||
+      plan.specs.length === 0
+    ) {
+      return specs;
+    }
+    const present = new Set(discovered);
+    if (plan.specs.some((file) => !present.has(file))) return specs;
+    const planned = new Set(plan.specs);
+    return discovered.filter((file) => planned.has(file));
+  }
+  return specs;
 }
 
-function isValidPlannedWeights(specs, plan) {
-  if (!plan || plan.scope !== "macos" || !Array.isArray(plan.specs) || plan.specs.length === 0)
+function isValidPlannedWeights(specs, plan, allowedScopes) {
+  if (
+    !plan ||
+    !allowedScopes.has(plan.scope) ||
+    !Array.isArray(plan.specs) ||
+    plan.specs.length === 0
+  ) {
     return false;
+  }
   if (!plan.weights || typeof plan.weights !== "object" || Array.isArray(plan.weights))
     return false;
   if (specs.length !== plan.specs.length) return false;
@@ -237,13 +261,39 @@ function isValidPlannedWeights(specs, plan) {
   );
 }
 
-// Keep pull-request macOS shard assignment on the exact effective Darwin
-// weights that sized the macOS matrix in the changes job, even if the timing
-// cache changes or fails to restore between jobs.
-export function recordedWeightsForRunner(specs, selection, runner, fallbackRecorded = {}) {
-  if (runner !== "macos" || !isValidPlannedWeights(specs, selection?.macE2E))
-    return fallbackRecorded;
-  return Object.fromEntries(specs.map((file) => [file, selection.macE2E.weights[file]]));
+const MACOS_PLANNED_WEIGHT_SCOPES = new Set(["macos"]);
+const LINUX_PLANNED_WEIGHT_SCOPES = new Set(["all", "related"]);
+
+// Keep dynamic E2E shard assignment on the exact effective platform weights
+// that sized the matrix in the changes job, even if the timing cache changes
+// or fails to restore between jobs.
+export function recordedWeightsForRunner(
+  specs,
+  selection,
+  runner,
+  fallbackRecorded = {},
+  { strict = false } = {},
+) {
+  if (
+    runner === "macos" &&
+    isValidPlannedWeights(specs, selection?.macE2E, MACOS_PLANNED_WEIGHT_SCOPES)
+  ) {
+    return Object.fromEntries(specs.map((file) => [file, selection.macE2E.weights[file]]));
+  }
+  if (runner === "linux") {
+    if (isValidPlannedWeights(specs, selection?.linuxE2E, LINUX_PLANNED_WEIGHT_SCOPES)) {
+      return Object.fromEntries(specs.map((file) => [file, selection.linuxE2E.weights[file]]));
+    }
+    if (strict && selection?.linuxE2E?.run === true) {
+      const plannedCount = Array.isArray(selection.linuxE2E.specs)
+        ? selection.linuxE2E.specs.length
+        : 0;
+      throw new Error(
+        `Linux E2E shard plan/weights mismatch: planned ${plannedCount} specs, resolved ${specs.length} specs`,
+      );
+    }
+  }
+  return fallbackRecorded;
 }
 
 export function readTestSelection(filePath = process.env.AIDEN_CI_TEST_SELECTION) {
@@ -269,7 +319,9 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
   const runner = process.env.AIDEN_E2E_RUNNER;
   const specs = specsForRunner(discoverSpecs(), selection, runner);
   const { shard, args, empty } = shardArguments(specs, process.argv[2], {
-    recorded: recordedWeightsForRunner(specs, selection, runner, loadRecordedWeights()),
+    recorded: recordedWeightsForRunner(specs, selection, runner, loadRecordedWeights(), {
+      strict: runner === "linux" && selection?.linuxE2E?.run === true,
+    }),
     allowEmpty:
       selection?.e2e?.mode === "related" ||
       (runner === "macos" && selection?.macE2E?.scope === "macos"),
