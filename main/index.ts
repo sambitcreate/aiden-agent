@@ -39,7 +39,7 @@ import {
   type LazyIpcGroup,
 } from "./handlers/lazy-ipc.js";
 import { createLazyModule } from "./lazy-module.js";
-import { peekLoadedSubsystem } from "./loaded-subsystems.js";
+import { peekLoadedSubsystem, registerSubsystemStartupHook } from "./loaded-subsystems.js";
 import {
   commitProcessShutdownAfter,
   isShutdownCommitted,
@@ -197,6 +197,7 @@ import { generativeUiArtifactStore } from "./services/generative-ui-artifact-sto
 import { registerGenerativeUiProtocol } from "./services/generative-ui-protocol.js";
 import { registerChatAttachmentProtocol } from "./services/chat-attachment-protocol.js";
 import {
+  createLazyVisualSnapshotQueue,
   disposeVisualSnapshots,
   installVisualSnapshotQueue,
 } from "./services/visual-snapshot-service.js";
@@ -248,9 +249,16 @@ import {
 } from "./application-lifecycle-core.js";
 import { isAuxiliaryWindow } from "./windows/auxiliary-windows.js";
 import { hostPlatformCapabilities } from "./services/host-platform-capabilities.js";
-import { reconcileChatScopedStores } from "./services/startup-chat-reconciliation.js";
 import {
+  reconcileChatScopedStores,
+  type ChatScopedStore,
+} from "./services/startup-chat-reconciliation.js";
+import {
+  hasPendingMcpCredentialCleanupFile,
   hasPendingWorktreeDeletionJournals,
+  hasPersistedBotBubblesFile,
+  hasPersistedScheduleState,
+  hasPiCompactionSessionState,
   hasSubagentStartupState,
   isEmptyChatMigrationCompleted,
 } from "./services/startup-fast-path-checks.js";
@@ -2985,11 +2993,94 @@ if (!ownsSingleInstanceLock) {
   nativeTheme.on("updated", () => {
     if (lastMainWindowAppearance) applyMainWindowAppearance(lastMainWindowAppearance);
   });
+  let botBubblesStartPromise: Promise<void> | null = null;
+  const ensureBotBubblesStarted = (): Promise<void> => {
+    if (!hostPlatformCapabilities().bots || shutdownHasBegun()) return Promise.resolve();
+    botBubblesStartPromise ??= botBubblesModule
+      .load()
+      .then(({ startBotBubbles }) => {
+        if (shutdownHasBegun()) return;
+        startBotBubbles({
+          current: () => (mainWindow && !mainWindow.isDestroyed() ? mainWindow : null),
+          reveal: async () => {
+            await createMainWindow();
+            if (!(await waitForRendererReady())) return null;
+            const window = mainWindow;
+            if (!window || window.isDestroyed()) return null;
+            showAndFocus(window);
+            return window;
+          },
+          openExternal: openExternalUrl,
+        });
+      })
+      .catch((error: unknown) => {
+        botBubblesStartPromise = null;
+        throw error;
+      });
+    return botBubblesStartPromise;
+  };
+
+  let schedulesStartPromise: Promise<void> | null = null;
+  const ensureSchedulesStarted = (): Promise<void> => {
+    if (shutdownHasBegun()) return Promise.resolve();
+    schedulesStartPromise ??= (async () => {
+      const [{ scheduleService }, { startScheduledTaskTriggers }, { createScheduleResumeWake }] =
+        await Promise.all([
+          scheduleModule.load(),
+          scheduledTaskTriggersModule.load(),
+          import("./services/schedule-resume-wake.js"),
+        ]);
+      if (shutdownHasBegun()) return;
+      // Pause timer arming across OS sleep, hold catch-up while the screen is
+      // locked, and wait for connectivity before reconciling due tasks on wake or unlock.
+      scheduleService.setCatchUpDeferPolicy(() => powerMonitor.getSystemIdleState(1) === "locked");
+      const resumeWake = createScheduleResumeWake({
+        isOnline: () => net.isOnline(),
+        onReady: () => {
+          if (!shutdownHasBegun()) scheduleService.resume();
+        },
+      });
+      const onSuspend = () => {
+        if (shutdownHasBegun()) return;
+        resumeWake.suspend();
+        scheduleService.suspend();
+      };
+      const onResumeOrUnlock = () => {
+        if (!shutdownHasBegun()) resumeWake.resume();
+      };
+      powerMonitor.on("suspend", onSuspend);
+      powerMonitor.on("resume", onResumeOrUnlock);
+      powerMonitor.on("unlock-screen", onResumeOrUnlock);
+      disposeScheduleResumeWake = () => {
+        resumeWake.dispose();
+        powerMonitor.removeListener("suspend", onSuspend);
+        powerMonitor.removeListener("resume", onResumeOrUnlock);
+        powerMonitor.removeListener("unlock-screen", onResumeOrUnlock);
+      };
+      if (!shutdownHasBegun()) await scheduleService.start();
+      // Chat tasks that run when something happens; never hold keep-awake.
+      if (!shutdownHasBegun()) {
+        await startScheduledTaskTriggers();
+      }
+    })().catch((error: unknown) => {
+      disposeScheduleResumeWake?.();
+      disposeScheduleResumeWake = undefined;
+      schedulesStartPromise = null;
+      throw error;
+    });
+    return schedulesStartPromise;
+  };
+
+  registerSubsystemStartupHook("botBubblesWindow", ensureBotBubblesStarted);
+  registerSubsystemStartupHook("scheduleService", ensureSchedulesStarted);
+
   const lazyHandlerGroups = registerHandlers(
     (event) => !!mainWindow && !mainWindow.isDestroyed() && event.sender === mainWindow.webContents,
     {
       navigateMainWindow: (path) => navigateMainWindowAndWait(path),
       loadTerminal: () => terminalModule.load(),
+      ensureBotBubblesStarted,
+      ensureSchedulesStarted,
     },
   );
   registerTerminalServiceLoader(() => terminalModule.load());
@@ -3611,13 +3702,8 @@ if (!ownsSingleInstanceLock) {
           savedFollowThroughGoals,
           startFollowThrough,
         },
-        { piCompactionSessionStore },
         { connectDesignAppJobs, designAppRecoveryDone },
-      ] = await Promise.all([
-        followThroughModule.load(),
-        piCompactionSessionStoreModule.load(),
-        designAppJobsBridgeModule.load(),
-      ]);
+      ] = await Promise.all([followThroughModule.load(), designAppJobsBridgeModule.load()]);
       // Design mode's live apps run as background jobs; connect once follow-through loads.
       connectDesignAppJobs({
         jobs: backgroundJobs,
@@ -3653,7 +3739,10 @@ if (!ownsSingleInstanceLock) {
               await generativeUiArtifactStore.deleteChat(chatId);
             }
             await piRuntimeEffectStore.deleteChat(chatId);
-            await piCompactionSessionStore.deleteChat(chatId);
+            if (await hasPiCompactionSessionState(userDataPath)) {
+              const { piCompactionSessionStore } = await piCompactionSessionStoreModule.load();
+              await piCompactionSessionStore.deleteChat(chatId);
+            }
             // The chat's comments and view leave its workspace's canvas before the
             // remove, and its claim and artifact frames after it; the canvas stays.
             const [{ recoverDeletedChatCanvas }, { forgetChatInboxState }] = await Promise.all([
@@ -3766,6 +3855,7 @@ if (!ownsSingleInstanceLock) {
             error,
           ),
       });
+      let startupHasBotState = false;
       if (hostPlatformCapabilities().bots && !isShutdownCommitted()) {
         const [hasPersistedBots, chats] = await Promise.all([
           hasPersistedBotState(runtimeProfile.userDataPath),
@@ -3773,6 +3863,7 @@ if (!ownsSingleInstanceLock) {
         ]);
         const hasBotStateOrChats =
           hasPersistedBots || chats.some((chat) => chat.botId !== undefined);
+        startupHasBotState = hasBotStateOrChats;
         if (hasBotStateOrChats && !isShutdownCommitted()) {
           const [
             { installElectronConnectorWatchTransport },
@@ -3825,10 +3916,12 @@ if (!ownsSingleInstanceLock) {
         );
       }
       try {
-        await reconcileChatScopedStores(chatStore, [
-          piRuntimeEffectStore,
-          piCompactionSessionStore,
-        ]);
+        const chatScopedStores: ChatScopedStore[] = [piRuntimeEffectStore];
+        if (await hasPiCompactionSessionState(userDataPath)) {
+          const { piCompactionSessionStore } = await piCompactionSessionStoreModule.load();
+          chatScopedStores.push(piCompactionSessionStore);
+        }
+        await reconcileChatScopedStores(chatStore, chatScopedStores);
       } catch (error) {
         logger.warn(
           "chat",
@@ -3919,10 +4012,15 @@ if (!ownsSingleInstanceLock) {
       const settings = await configStore.getSettings();
       const [
         { reconcilePendingProviderCredentialRotation },
-        { reconcilePendingMcpCredentialCleanup, cleanupRetiredMcpServerCredentials },
+        hasPendingMcpCleanup,
+        hasRetiredMcpServers,
       ] = await Promise.all([
         providerCredentialRotationModule.load(),
-        mcpCredentialCleanupModule.load(),
+        hasPendingMcpCredentialCleanupFile(userDataPath),
+        configStore
+          .retiredMcpServerIds()
+          .then((ids) => ids.length > 0)
+          .catch(() => true),
       ]);
       // Provider rotation and the MCP steps use separate queues and disjoint
       // credential ids, so they run together; the two MCP steps stay in order.
@@ -3938,22 +4036,30 @@ if (!ownsSingleInstanceLock) {
             );
           }
         })(),
-        (async () => {
-          try {
-            await reconcilePendingMcpCredentialCleanup();
-          } catch (error) {
-            logger.error(
-              "mcp",
-              "Could not reconcile an interrupted MCP credential cleanup.",
-              error,
-            );
-          }
-          try {
-            await cleanupRetiredMcpServerCredentials();
-          } catch (error) {
-            logger.error("mcp", "Could not remove credentials of retired SSE MCP servers.", error);
-          }
-        })(),
+        hasPendingMcpCleanup || hasRetiredMcpServers
+          ? (async () => {
+              const { reconcilePendingMcpCredentialCleanup, cleanupRetiredMcpServerCredentials } =
+                await mcpCredentialCleanupModule.load();
+              try {
+                await reconcilePendingMcpCredentialCleanup();
+              } catch (error) {
+                logger.error(
+                  "mcp",
+                  "Could not reconcile an interrupted MCP credential cleanup.",
+                  error,
+                );
+              }
+              try {
+                await cleanupRetiredMcpServerCredentials();
+              } catch (error) {
+                logger.error(
+                  "mcp",
+                  "Could not remove credentials of retired SSE MCP servers.",
+                  error,
+                );
+              }
+            })()
+          : Promise.resolve(),
       ]);
       let configuredMcpServers = await configStore.listMcpServers();
       if (configuredMcpServers.some(hasPlaintextMcpFields)) {
@@ -4162,38 +4268,40 @@ if (!ownsSingleInstanceLock) {
 
       openProcessStartupIpcAdmission();
       startupIpcAdmitted = true;
+      // Phones and other clients that cannot draw a visual get its snapshot.
+      // Installed as a lightweight lazy proxy so `visual-snapshot-main` (and `parse5`)
+      // only load when a visual snapshot or preview is actually requested.
+      if (!shutdownHasBegun()) {
+        installVisualSnapshotQueue(
+          createLazyVisualSnapshotQueue(
+            async () => {
+              if (shutdownHasBegun()) return null;
+              const { createMainVisualSnapshotQueue } = await visualSnapshotMainModule.load();
+              if (shutdownHasBegun()) return null;
+              return createMainVisualSnapshotQueue({
+                htmlFor: (chatId, mediaId) => generativeUiArtifactStore.htmlFor(chatId, mediaId),
+                addVisualSnapshots: (chatId, messageId, snapshots) =>
+                  chatStore.addVisualSnapshots(chatId, messageId, snapshots),
+              });
+            },
+            (error) =>
+              logger.warn("visuals", "Visual snapshot capture could not be initialized.", error),
+          ),
+        );
+      }
       void Promise.allSettled([
         shutdownHasBegun() ? Promise.resolve() : restoreDockIconPreference(appearance.dockIcon),
-        // Phones and other clients that cannot draw a visual get its snapshot.
-        shutdownHasBegun()
-          ? Promise.resolve()
-          : visualSnapshotMainModule.load().then(({ createMainVisualSnapshotQueue }) => {
-              if (shutdownHasBegun()) return;
-              installVisualSnapshotQueue(
-                createMainVisualSnapshotQueue({
-                  htmlFor: (chatId, mediaId) => generativeUiArtifactStore.htmlFor(chatId, mediaId),
-                  addVisualSnapshots: (chatId, messageId, snapshots) =>
-                    chatStore.addVisualSnapshots(chatId, messageId, snapshots),
-                }),
-              );
-            }),
         // Bot bubbles: the saved heads come back on the same side and height.
+        // Skip loading the overlay module on zero-bot profiles with no persisted bubbles file.
         hostPlatformCapabilities().bots && !shutdownHasBegun()
-          ? botBubblesModule.load().then(({ startBotBubbles }) => {
-              if (shutdownHasBegun()) return;
-              startBotBubbles({
-                current: () => (mainWindow && !mainWindow.isDestroyed() ? mainWindow : null),
-                reveal: async () => {
-                  await createMainWindow();
-                  if (!(await waitForRendererReady())) return null;
-                  const window = mainWindow;
-                  if (!window || window.isDestroyed()) return null;
-                  showAndFocus(window);
-                  return window;
-                },
-                openExternal: openExternalUrl,
-              });
-            })
+          ? (startupHasBotState
+              ? Promise.resolve(true)
+              : hasPersistedBotBubblesFile(userDataPath)
+            ).then((shouldStartBubbles) =>
+              shouldStartBubbles && !shutdownHasBegun()
+                ? ensureBotBubblesStarted()
+                : Promise.resolve(),
+            )
           : Promise.resolve(),
         // Watches runs, jobs and checks to keep the computer awake while Aiden works.
         shutdownHasBegun()
@@ -4238,45 +4346,8 @@ if (!ownsSingleInstanceLock) {
         return;
       }
       try {
-        const [{ scheduleService }, { startScheduledTaskTriggers }, { createScheduleResumeWake }] =
-          await Promise.all([
-            scheduleModule.load(),
-            scheduledTaskTriggersModule.load(),
-            import("./services/schedule-resume-wake.js"),
-          ]);
-        if (shutdownHasBegun()) return;
-        // Pause timer arming across OS sleep, hold catch-up while the screen is
-        // locked, and wait for connectivity before reconciling due tasks on wake or unlock.
-        scheduleService.setCatchUpDeferPolicy(
-          () => powerMonitor.getSystemIdleState(1) === "locked",
-        );
-        const resumeWake = createScheduleResumeWake({
-          isOnline: () => net.isOnline(),
-          onReady: () => {
-            if (!shutdownHasBegun()) scheduleService.resume();
-          },
-        });
-        const onSuspend = () => {
-          if (shutdownHasBegun()) return;
-          resumeWake.suspend();
-          scheduleService.suspend();
-        };
-        const onResumeOrUnlock = () => {
-          if (!shutdownHasBegun()) resumeWake.resume();
-        };
-        powerMonitor.on("suspend", onSuspend);
-        powerMonitor.on("resume", onResumeOrUnlock);
-        powerMonitor.on("unlock-screen", onResumeOrUnlock);
-        disposeScheduleResumeWake = () => {
-          resumeWake.dispose();
-          powerMonitor.removeListener("suspend", onSuspend);
-          powerMonitor.removeListener("resume", onResumeOrUnlock);
-          powerMonitor.removeListener("unlock-screen", onResumeOrUnlock);
-        };
-        if (!shutdownHasBegun()) await scheduleService.start();
-        // Chat tasks that run when something happens; never hold keep-awake.
-        if (!shutdownHasBegun()) {
-          await startScheduledTaskTriggers();
+        if (!shutdownHasBegun() && (await hasPersistedScheduleState(userDataPath))) {
+          await ensureSchedulesStarted();
         }
       } catch (error) {
         logger.error(

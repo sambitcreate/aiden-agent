@@ -13,18 +13,22 @@ import type {
   SubagentAgentsListResponse,
 } from "../../../renderer/shared/subagent-agents.js";
 import { addProtectedAgentConfigRoots } from "../protected-agent-config-paths.js";
-import {
-  approveCustomSubagentOnDisk,
-  discoverSubagentAgents,
-  listApprovedCustomSubagentsForWorkspace,
-  normalizeRelativeAgentPath,
-  resolveApprovedCustomSubagentForLaunch,
-  type ApprovedCustomAgentInventoryItem,
-  type CustomSubagentEntry,
-  type ResolvedApprovedCustomSubagent,
+import type {
+  ApprovedCustomAgentInventoryItem,
+  CustomSubagentEntry,
+  ResolvedApprovedCustomSubagent,
 } from "./agent-discovery.js";
 import { SUBAGENT_AGENTS_TRUST_FILENAME, SubagentAgentTrustStore } from "./agent-trust-store.js";
 import { subagentCustomAgentsEnabled } from "./feature-flag.js";
+
+let agentDiscoveryPromise: Promise<typeof import("./agent-discovery.js")> | null = null;
+function loadAgentDiscovery(): Promise<typeof import("./agent-discovery.js")> {
+  agentDiscoveryPromise ??= import("./agent-discovery.js").catch((error: unknown) => {
+    agentDiscoveryPromise = null;
+    throw error;
+  });
+  return agentDiscoveryPromise;
+}
 
 export interface SubagentAgentsWorkspaceRef {
   readonly id: string;
@@ -123,7 +127,10 @@ export function createSubagentAgentsService(
   const list = async (): Promise<SubagentAgentsListResponse> => {
     await ensureLoaded();
     const enabled = isEnabled();
-    const workspaces = input.listWorkspaces ? await input.listWorkspaces() : [];
+    const [workspaces, { discoverSubagentAgents }] = await Promise.all([
+      input.listWorkspaces ? input.listWorkspaces() : Promise.resolve([]),
+      loadAgentDiscovery(),
+    ]);
     const inventory = await discoverSubagentAgents({
       homeDir: input.homeDir(),
       workspaces: workspaces
@@ -183,6 +190,7 @@ export function createSubagentAgentsService(
       if (!isEnabled()) return [];
       await ensureLoaded();
       if (trustStore.hasReadError) return [];
+      const { listApprovedCustomSubagentsForWorkspace } = await loadAgentDiscovery();
       return listApprovedCustomSubagentsForWorkspace({
         homeDir: input.homeDir(),
         workspaceRoot,
@@ -204,6 +212,7 @@ export function createSubagentAgentsService(
             "Custom agent trust store could not be loaded; refusing custom agent launch.",
         );
       }
+      const { resolveApprovedCustomSubagentForLaunch } = await loadAgentDiscovery();
       return resolveApprovedCustomSubagentForLaunch({
         agentName,
         homeDir: input.homeDir(),
@@ -228,6 +237,7 @@ export function createSubagentAgentsService(
         }
         workspaceRoot = ws.folderPath;
       }
+      const { approveCustomSubagentOnDisk } = await loadAgentDiscovery();
       await approveCustomSubagentOnDisk({
         source: request.source,
         homeDir: input.homeDir(),
@@ -260,6 +270,7 @@ export function createSubagentAgentsService(
         const userDir = path.join(input.homeDir(), ".aiden", "agents");
         canonicalRoot = await fs.realpath(userDir).catch(() => path.resolve(userDir));
       }
+      const { normalizeRelativeAgentPath } = await loadAgentDiscovery();
       const normalizedRelative = normalizeRelativeAgentPath(request.relativePath);
       if (!normalizedRelative) {
         throw new Error("Invalid custom agent relative path.");

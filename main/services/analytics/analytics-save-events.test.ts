@@ -28,6 +28,7 @@ async function load<T>(relativeEntry: string, ports: Record<string, unknown>): P
     write: false,
     platform: "node",
     format: "cjs",
+    supported: { "dynamic-import": false },
     plugins: [
       {
         name: "service-ports",

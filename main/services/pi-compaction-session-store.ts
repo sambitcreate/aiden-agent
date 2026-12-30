@@ -4,7 +4,7 @@ import { constants as fsConstants } from "node:fs";
 import fsPromises, { chmod, lstat, readFile, readdir, rename, unlink } from "node:fs/promises";
 import path from "node:path";
 import { type AgentMessage } from "@earendil-works/pi-agent-core";
-import { cleanupSessionResources, type Api, type Model } from "@earendil-works/pi-ai";
+import type { Api, Model } from "@earendil-works/pi-ai";
 import { ensureUserDataDir } from "./data-store.js";
 import { writeFileAtomic } from "./durable-fs.js";
 import { mapWithConcurrency } from "../shared/concurrency.js";
@@ -40,7 +40,28 @@ import type { ChatMessage } from "./types.js";
 import type { ChatForkSummaryV1 } from "../../renderer/shared/chat-copy-contract.js";
 import { CANVAS_STATUS_SECTION } from "../../renderer/shared/design-canvas/canvas-summary.js";
 import { DESIGN_PAGE_INSPECT_SECTION } from "./design-canvas/inspect-note.js";
-import { ON_DEMAND_DECLARED_ENTRY, onDemandDeclaredOfBranch } from "./on-demand-tools.js";
+
+// Mirrors `ON_DEMAND_DECLARED_ENTRY` / `onDemandDeclaredOfBranch` in `on-demand-tools.ts`
+// without statically pulling `typebox` into the compaction session store chunk.
+const ON_DEMAND_DECLARED_ENTRY = "aiden.on-demand-declared.v1";
+
+function onDemandDeclaredOfBranch(
+  branch: readonly {
+    readonly type: string;
+    readonly customType?: string;
+    readonly data?: unknown;
+  }[],
+): string[] {
+  for (let index = branch.length - 1; index >= 0; index--) {
+    const entry = branch[index]!;
+    if (entry.type !== "custom" || entry.customType !== ON_DEMAND_DECLARED_ENTRY) continue;
+    const names = (entry.data as { names?: unknown } | undefined)?.names;
+    return Array.isArray(names)
+      ? names.filter((name): name is string => typeof name === "string").slice(0, 200)
+      : [];
+  }
+  return [];
+}
 
 export const AIDEN_CHAT_MESSAGE_MARKER = "aiden.chat-message.v1";
 export const AIDEN_PI_TRANSACTION = "aiden.pi-transaction.v1";
@@ -2732,6 +2753,7 @@ export class PiCompactionSessionStore {
       this.dirIndex = undefined;
       this.persistedDirCacheSignature = undefined;
     }
+    const { cleanupSessionResources } = await import("@earendil-works/pi-ai");
     cleanupSessionResources(chatId);
     this.sessions.delete(chatId);
     if (quarantine && this.quarantined.get(chatId) === quarantine) this.quarantined.delete(chatId);

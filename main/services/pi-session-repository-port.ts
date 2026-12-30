@@ -1,13 +1,10 @@
-import {
-  MemorySessionRepo,
+import type {
+  JsonlSessionMetadata,
   JsonlSessionRepo,
-  TODO_CONTEXT,
-  value,
-  type JsonlSessionMetadata,
-  type JsonValue,
-  type Session,
+  JsonValue,
+  MemorySessionRepo,
+  Session,
 } from "./pi-legacy-harness.js";
-import { NodeExecutionEnv } from "./pi-legacy-harness.js";
 import fsPromises, { lstat, readdir, unlink } from "node:fs/promises";
 import { constants as fsConstants } from "node:fs";
 import path from "node:path";
@@ -16,11 +13,25 @@ import { parseOldPiV4Header, upgradeOldPiV4File } from "./pi-session-v4-upgrade.
 import { decodeUtf8, readRegularFile } from "./regular-file-read.js";
 import { mapWithConcurrency } from "../shared/concurrency.js";
 import { isRecord } from "../shared/guards.js";
-import {
-  createPiSessionPort,
-  type PiPersistentSessionMetadata,
-  type PiSessionPort,
-} from "./pi-session-port.js";
+import type { PiPersistentSessionMetadata, PiSessionPort } from "./pi-session-port.js";
+
+let piLegacyHarnessPromise: Promise<typeof import("./pi-legacy-harness.js")> | null = null;
+function loadPiLegacyHarness(): Promise<typeof import("./pi-legacy-harness.js")> {
+  piLegacyHarnessPromise ??= import("./pi-legacy-harness.js").catch((error: unknown) => {
+    piLegacyHarnessPromise = null;
+    throw error;
+  });
+  return piLegacyHarnessPromise;
+}
+
+let piSessionPortPromise: Promise<typeof import("./pi-session-port.js")> | null = null;
+function loadPiSessionPort(): Promise<typeof import("./pi-session-port.js")> {
+  piSessionPortPromise ??= import("./pi-session-port.js").catch((error: unknown) => {
+    piSessionPortPromise = null;
+    throw error;
+  });
+  return piSessionPortPromise;
+}
 
 export interface PiSessionRepositoryPort {
   list(): Promise<PiPersistentSessionMetadata[]>;
@@ -33,7 +44,8 @@ export interface PiSessionRepositoryPort {
   delete(metadata: PiPersistentSessionMetadata): Promise<void>;
 }
 
-const AIDEN_METADATA = value<Record<string, JsonValue>>("aiden", "session-metadata");
+const AIDEN_METADATA_NAMESPACE = "aiden";
+const AIDEN_METADATA_KEY = "session-metadata";
 const AIDEN_SESSION_METADATA_KIND = "aiden-chat-compaction-v1";
 const METADATA_SCAN_BYTES = 65_536;
 const REPO_LIST_CONCURRENCY = 12;
@@ -116,8 +128,8 @@ function metadataFromLines(lines: readonly string[]): {
         typeof candidate === "object" &&
         candidate.kind === "value" &&
         candidate.op === "set" &&
-        candidate.namespace === AIDEN_METADATA.namespace &&
-        candidate.key === AIDEN_METADATA.key &&
+        candidate.namespace === AIDEN_METADATA_NAMESPACE &&
+        candidate.key === AIDEN_METADATA_KEY &&
         candidate.value &&
         typeof candidate.value === "object" &&
         !Array.isArray(candidate.value)
@@ -331,7 +343,13 @@ export async function inspectPiSessionFile(
 }
 
 class CurrentPiSessionRepositoryPort implements PiSessionRepositoryPort {
-  readonly #repository: JsonlSessionRepo;
+  #repositoryPromise: Promise<{
+    repository: JsonlSessionRepo;
+    harness: typeof import("./pi-legacy-harness.js");
+    aidenMetadata: ReturnType<
+      typeof import("./pi-legacy-harness.js").value<Record<string, JsonValue>>
+    >;
+  }> | null = null;
   readonly #activeMetadata = new Map<string, PiPersistentSessionMetadata>();
   readonly #activeSessions = new Map<string, Session<JsonlSessionMetadata>>();
   readonly #listCache = new Map<
@@ -343,10 +361,26 @@ class CurrentPiSessionRepositoryPort implements PiSessionRepositoryPort {
 
   constructor(root: string) {
     this.#root = root;
-    this.#repository = new JsonlSessionRepo({
-      fileSystem: new NodeExecutionEnv({ cwd: root }),
-      sessionsRoot: root,
-    });
+  }
+
+  #ensureRepository() {
+    this.#repositoryPromise ??= loadPiLegacyHarness()
+      .then((harness) => ({
+        repository: new harness.JsonlSessionRepo({
+          fileSystem: new harness.NodeExecutionEnv({ cwd: this.#root }),
+          sessionsRoot: this.#root,
+        }),
+        harness,
+        aidenMetadata: harness.value<Record<string, JsonValue>>(
+          AIDEN_METADATA_NAMESPACE,
+          AIDEN_METADATA_KEY,
+        ),
+      }))
+      .catch((error: unknown) => {
+        this.#repositoryPromise = null;
+        throw error;
+      });
+    return this.#repositoryPromise;
   }
 
   async list(): Promise<PiPersistentSessionMetadata[]> {
@@ -408,11 +442,15 @@ class CurrentPiSessionRepositoryPort implements PiSessionRepositoryPort {
   ): Promise<PiSessionPort<PiPersistentSessionMetadata>> {
     this.#listCache.delete(metadata.path);
     if (metadata.storageVersion === 0) await upgradeOldPiV4File(metadata.path);
+    const [{ repository, harness, aidenMetadata }, { createPiSessionPort }] = await Promise.all([
+      this.#ensureRepository(),
+      loadPiSessionPort(),
+    ]);
     const nativeMetadata = { ...metadata, storageVersion: 1 } as JsonlSessionMetadata;
-    const session = await this.#repository.open(nativeMetadata, TODO_CONTEXT);
-    const storedMetadata = (await session.getValue(AIDEN_METADATA, TODO_CONTEXT))?.value;
+    const session = await repository.open(nativeMetadata, harness.TODO_CONTEXT);
+    const storedMetadata = (await session.getValue(aidenMetadata, harness.TODO_CONTEXT))?.value;
     if (!isDeepStrictEqual(storedMetadata, metadata.metadata)) {
-      await session.close(TODO_CONTEXT);
+      await session.close(harness.TODO_CONTEXT);
       throw new Error("The Pi journal changed immutable session metadata.");
     }
     const promotedMetadata = { ...metadata, storageVersion: 1 };
@@ -431,24 +469,30 @@ class CurrentPiSessionRepositoryPort implements PiSessionRepositoryPort {
       throw new Error(`Session already exists: ${options.id}`);
     this.#pendingCreates.add(options.id);
     let session: Session<JsonlSessionMetadata>;
+    let createPiSessionPort: typeof import("./pi-session-port.js").createPiSessionPort;
     try {
+      const [{ repository, harness, aidenMetadata }, sessionPortModule] = await Promise.all([
+        this.#ensureRepository(),
+        loadPiSessionPort(),
+      ]);
+      createPiSessionPort = sessionPortModule.createPiSessionPort;
       try {
-        session = await this.#repository.create({ ...options }, TODO_CONTEXT);
+        session = await repository.create({ ...options }, harness.TODO_CONTEXT);
       } catch (error) {
         // An earlier create may have stopped after Pi claimed the id but
         // before Aiden recorded ownership (a crash, or a failed rollback
         // delete). Reclaim only that exact empty, unowned file, then retry.
         if (!(await this.#reclaimUnownedCreate(options.id, options.cwd))) throw error;
-        session = await this.#repository.create({ ...options }, TODO_CONTEXT);
+        session = await repository.create({ ...options }, harness.TODO_CONTEXT);
       }
       try {
-        await session.setValue(AIDEN_METADATA, custom, TODO_CONTEXT);
+        await session.setValue(aidenMetadata, custom, harness.TODO_CONTEXT);
       } catch (error) {
         // create() has already published the file and claimed the session id.
         // Release both before the caller retries this chat. If the delete
         // itself fails, the next create() reclaims the orphan above.
-        await session.close(TODO_CONTEXT).catch(() => undefined);
-        await this.#repository.delete(session.metadata, TODO_CONTEXT).catch(() => undefined);
+        await session.close(harness.TODO_CONTEXT).catch(() => undefined);
+        await repository.delete(session.metadata, harness.TODO_CONTEXT).catch(() => undefined);
         throw error;
       }
     } finally {
@@ -472,8 +516,9 @@ class CurrentPiSessionRepositoryPort implements PiSessionRepositoryPort {
   async #reclaimUnownedCreate(id: string, cwd: string): Promise<boolean> {
     if ([...this.#activeSessions.values()].some((session) => session.metadata.id === id))
       return false;
+    const { repository, harness } = await this.#ensureRepository();
     let reclaimed = false;
-    for (const candidate of await this.#repository.list({ cwd }, TODO_CONTEXT)) {
+    for (const candidate of await repository.list({ cwd }, harness.TODO_CONTEXT)) {
       if (candidate.id !== id || candidate.storageVersion !== 1) continue;
       let bytes: Buffer;
       try {
@@ -502,7 +547,7 @@ class CurrentPiSessionRepositoryPort implements PiSessionRepositoryPort {
         lines.slice(1).some((line) => line.trim())
       )
         continue;
-      await this.#repository.delete(candidate, TODO_CONTEXT);
+      await repository.delete(candidate, harness.TODO_CONTEXT);
       reclaimed = true;
     }
     return reclaimed;
@@ -521,11 +566,13 @@ class CurrentPiSessionRepositoryPort implements PiSessionRepositoryPort {
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
     }
-    await this.#activeSessions.get(metadata.path)?.close(TODO_CONTEXT);
-    if (this.#activeSessions.has(metadata.path) || metadata.storageVersion !== 0) {
-      await this.#repository.delete(
+    const activeSession = this.#activeSessions.get(metadata.path);
+    if (activeSession || metadata.storageVersion !== 0) {
+      const { repository, harness } = await this.#ensureRepository();
+      await activeSession?.close(harness.TODO_CONTEXT);
+      await repository.delete(
         { ...metadata, storageVersion: 1 } as JsonlSessionMetadata,
-        TODO_CONTEXT,
+        harness.TODO_CONTEXT,
       );
     } else {
       await unlink(metadata.path);
@@ -543,13 +590,21 @@ export function createCurrentPiSessionRepository(root: string): PiSessionReposit
 
 /** Isolated child-session factory; Pi repository churn stops at this module. */
 export async function createInMemoryPiSession(id: string): Promise<PiSessionPort> {
-  return createPiSessionPort(await new MemorySessionRepo().create({ id }, TODO_CONTEXT));
+  const [harness, { createPiSessionPort }] = await Promise.all([
+    loadPiLegacyHarness(),
+    loadPiSessionPort(),
+  ]);
+  return createPiSessionPort(
+    await new harness.MemorySessionRepo().create({ id }, harness.TODO_CONTEXT),
+  );
 }
 
 /** Narrow compatibility fixture for callers that need to wrap a native Pi session. */
 export class InMemorySessionRepo {
-  readonly #repo = new MemorySessionRepo();
-  create(options: { id: string }) {
-    return this.#repo.create(options, TODO_CONTEXT);
+  #repo: MemorySessionRepo | null = null;
+  async create(options: { id: string }) {
+    const harness = await loadPiLegacyHarness();
+    this.#repo ??= new harness.MemorySessionRepo();
+    return this.#repo.create(options, harness.TODO_CONTEXT);
   }
 }
