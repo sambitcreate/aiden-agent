@@ -12,6 +12,7 @@ import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -19,7 +20,9 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.indication
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -56,6 +59,7 @@ import androidx.compose.material3.RadioButton
 import androidx.compose.material3.RadioButtonDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
+import androidx.compose.material3.ripple
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -234,13 +238,14 @@ private fun AidenAgentSliderPillContent(
     val palette = AidenTheme.palette
     val haptics = LocalAidenHaptics.current
     val interaction = remember { MutableInteractionSource() }
+    val focused by interaction.collectIsFocusedAsState()
     val labelText = stringResource(R.string.agent_slider_title)
     val opens = stringResource(R.string.agent_slider_opens)
+    val pillShape = CircleShape
     Box(
+        contentAlignment = Alignment.CenterStart,
         modifier = modifier
-            .heightIn(min = AidenUi.MinimumTouchTarget)
-            .clip(MaterialTheme.shapes.extraLarge)
-            .background(palette.raised)
+            .heightIn(min = AidenComposerMetrics.TouchTarget)
             .clickable(
                 interactionSource = interaction,
                 indication = null,
@@ -251,7 +256,6 @@ private fun AidenAgentSliderPillContent(
                     onClick()
                 }
             )
-            .tactilePress(interaction)
             .testTag(AidenAgentSliderTestTags.ComposerPill)
             .semantics {
                 contentDescription = labelText
@@ -261,8 +265,16 @@ private fun AidenAgentSliderPillContent(
         Row(
             verticalAlignment = Alignment.CenterVertically,
             modifier = Modifier
-                .heightIn(min = AidenUi.MinimumTouchTarget)
-                .padding(horizontal = 8.dp, vertical = 4.dp)
+                .heightIn(min = AidenComposerMetrics.ChipVisualHeight)
+                .tactilePress(interaction)
+                .clip(pillShape)
+                .background(palette.foreground.copy(alpha = 0.06f))
+                .indication(interaction, ripple(bounded = true))
+                .then(
+                    if (focused) Modifier.border(BorderStroke(2.dp, palette.focusRing), pillShape)
+                    else Modifier
+                )
+                .padding(start = 10.dp, end = 8.dp, top = 6.dp, bottom = 6.dp)
                 .clearAndSetSemantics {}
         ) {
             if (providerId != null) {
@@ -271,7 +283,7 @@ private fun AidenAgentSliderPillContent(
                     providerLabel = providerLabel.orEmpty(),
                     modelId = modelId,
                     artwork = artwork,
-                    size = 18.dp,
+                    size = 16.dp,
                     modifier = Modifier.clearAndSetSemantics {}
                 )
                 Spacer(Modifier.width(6.dp))
@@ -284,12 +296,12 @@ private fun AidenAgentSliderPillContent(
                 maxLines = 1,
                 modifier = Modifier.weight(1f, fill = false)
             )
-            Spacer(Modifier.width(4.dp))
+            Spacer(Modifier.width(2.dp))
             Icon(
                 imageVector = Icons.Default.KeyboardArrowDown,
                 contentDescription = null,
                 tint = palette.secondary,
-                modifier = Modifier.size(16.dp)
+                modifier = Modifier.size(15.dp)
             )
         }
     }

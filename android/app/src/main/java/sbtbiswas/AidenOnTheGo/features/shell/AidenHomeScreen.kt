@@ -1810,7 +1810,7 @@ private fun AidenHomeQuickComposer(
                 Box(
                     contentAlignment = Alignment.Center,
                     modifier = Modifier
-                        .size(48.dp)
+                        .size(44.dp)
                         .clip(CircleShape)
                         .tactilePress(voiceInteraction, targetScale = 0.92f)
                         .then(if (voiceFocused) Modifier.border(2.dp, palette.focusRing, CircleShape) else Modifier)
@@ -1829,7 +1829,7 @@ private fun AidenHomeQuickComposer(
                         imageVector = Icons.Outlined.Mic,
                         contentDescription = null,
                         tint = palette.foreground,
-                        modifier = Modifier.size(22.dp)
+                        modifier = Modifier.size(20.dp)
                     )
                 }
                 val primaryEnabled = actionMode != AidenHomePrimaryActionMode.DISABLED_SEND
@@ -1850,7 +1850,7 @@ private fun AidenHomeQuickComposer(
                 Box(
                     contentAlignment = Alignment.Center,
                     modifier = Modifier
-                        .size(48.dp)
+                        .size(44.dp)
                         .clip(CircleShape)
                         .tactilePress(primaryInteraction, targetScale = 0.92f)
                         .then(if (primaryFocused) Modifier.border(2.dp, palette.focusRing, CircleShape) else Modifier)
@@ -1881,7 +1881,7 @@ private fun AidenHomeQuickComposer(
                     Box(
                         contentAlignment = Alignment.Center,
                         modifier = Modifier
-                            .size(40.dp)
+                            .size(36.dp)
                             .clip(CircleShape)
                             .background(primaryFill)
                     ) {
@@ -1907,19 +1907,19 @@ private fun AidenHomeQuickComposer(
                                     imageVector = Icons.Default.GraphicEq,
                                     contentDescription = null,
                                     tint = palette.accentFill.content,
-                                    modifier = Modifier.size(20.dp)
+                                    modifier = Modifier.size(18.dp)
                                 )
                                 AidenHomePrimaryActionMode.SEND -> Icon(
                                     imageVector = Icons.Rounded.ArrowUpward,
                                     contentDescription = null,
                                     tint = palette.accentFill.content,
-                                    modifier = Modifier.size(20.dp)
+                                    modifier = Modifier.size(18.dp)
                                 )
                                 AidenHomePrimaryActionMode.DISABLED_SEND -> Icon(
                                     imageVector = Icons.Rounded.ArrowUpward,
                                     contentDescription = null,
                                     tint = palette.secondary.copy(alpha = 0.55f),
-                                    modifier = Modifier.size(20.dp)
+                                    modifier = Modifier.size(18.dp)
                                 )
                             }
                         }

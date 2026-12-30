@@ -2070,7 +2070,7 @@ private fun AidenBotSessionComposer(
                 AidenComposerMorphingAction(
                     state = aidenComposerVoiceActionState(isVoiceListening),
                     containerColor = if (isVoiceListening) MaterialTheme.colorScheme.primaryContainer
-                    else MaterialTheme.colorScheme.surfaceContainer,
+                    else Color.Transparent,
                     onClick = onToggleVoice,
                     enabled = if (isVoiceListening) true else enabled && canStartVoice && !isVoiceBusy,
                     modifier = Modifier.testTag(AidenBotSessionTags.VOICE_BUTTON)
@@ -2080,7 +2080,7 @@ private fun AidenBotSessionComposer(
                             imageVector = Icons.Default.GraphicEq,
                             contentDescription = stringResource(R.string.bot_voice_stop),
                             tint = palette.accent,
-                            modifier = Modifier.size(20.dp)
+                            modifier = Modifier.size(18.dp)
                         )
                         isVoiceListening -> {
                             val stopLabel = stringResource(R.string.bot_voice_stop)
@@ -2088,7 +2088,7 @@ private fun AidenBotSessionComposer(
                                 audioLevel = voiceAudioLevel,
                                 palette = palette,
                                 modifier = Modifier
-                                    .size(24.dp, 16.dp)
+                                    .size(22.dp, 16.dp)
                                     .semantics { contentDescription = stopLabel }
                             )
                         }
@@ -2099,7 +2099,7 @@ private fun AidenBotSessionComposer(
                             )
                             CircularProgressIndicator(
                                 modifier = Modifier
-                                    .size(20.dp)
+                                    .size(18.dp)
                                     .semantics { contentDescription = busyLabel },
                                 color = palette.accent,
                                 strokeWidth = 2.dp
@@ -2113,7 +2113,7 @@ private fun AidenBotSessionComposer(
                         )
                     }
                 }
-                Spacer(Modifier.width(4.dp))
+                Spacer(Modifier.width(2.dp))
             }
             if (busy) {
                 // While the Bot works: Steer joins the reply, Queue sends after it (desktop and iOS
@@ -2126,14 +2126,19 @@ private fun AidenBotSessionComposer(
                     onPickMode = onPickBusyMode
                 )
             } else {
-                FilledIconButton(
+                AidenComposerMorphingAction(
+                    state = if (canSend) sbtbiswas.AidenOnTheGo.features.chat.AidenComposerActionState.READY
+                    else sbtbiswas.AidenOnTheGo.features.chat.AidenComposerActionState.IDLE,
+                    containerColor = if (canSend) palette.accentFill.fill else palette.foreground.copy(alpha = 0.08f),
                     onClick = onSend,
-                    enabled = canSend,
-                    shape = AidenShape.Button,
-                    colors = aidenFilledIconButtonColors(),
-                    modifier = Modifier.size(AidenUi.MinimumTouchTarget)
+                    enabled = canSend
                 ) {
-                    Icon(Icons.AutoMirrored.Filled.Send, contentDescription = stringResource(R.string.bot_session_send))
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Filled.Send,
+                        contentDescription = stringResource(R.string.bot_session_send),
+                        tint = if (canSend) palette.accentFill.content else palette.secondary.copy(alpha = 0.45f),
+                        modifier = Modifier.size(18.dp)
+                    )
                 }
             }
         }

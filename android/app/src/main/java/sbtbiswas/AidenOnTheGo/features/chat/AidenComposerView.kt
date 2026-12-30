@@ -7,13 +7,18 @@ import android.net.Uri
 import androidx.compose.animation.*
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.indication
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsFocusedAsState
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
@@ -24,6 +29,7 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
+import androidx.compose.material.icons.outlined.Mic
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -181,7 +187,7 @@ fun AidenComposerView(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 10.dp, vertical = 8.dp)
+                .padding(start = 8.dp, end = 8.dp, top = 10.dp, bottom = 4.dp)
         ) {
             // 0. The bar while attachments go to the Mac, with a Stop.
             AidenComposerReveal(value = uploadProgress) { progress ->
@@ -309,8 +315,9 @@ fun AidenComposerView(
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 4.dp, vertical = 4.dp),
-                contentAlignment = Alignment.CenterStart
+                    .heightIn(min = AidenComposerMetrics.FieldMinHeight)
+                    .padding(horizontal = 8.dp, vertical = 4.dp),
+                contentAlignment = Alignment.TopStart
             ) {
                 if (draft.isEmpty() && !isVoiceListening) {
                     Text(
@@ -339,33 +346,45 @@ fun AidenComposerView(
                     maxLines = 6,
                     modifier = Modifier
                         .fillMaxWidth()
+                        .heightIn(min = 34.dp)
                         .onFocusChanged { isFieldFocused = it.isFocused }
                 )
             }
 
-            // 3. Bottom Controls Row
+            // 3. Bottom Controls Row — full 44dp hit targets with crisp inset visual controls
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(top = 6.dp)
+                modifier = Modifier.fillMaxWidth()
             ) {
                 // iOS parity: tap offers images, camera and files; touch and hold opens the quick photo strip.
                 val attachEnabled = !isReadOnly && !isStreaming && pendingAttachments.size < 10
                 Box {
                     val attachInteraction = remember { MutableInteractionSource() }
+                    val attachFocused by attachInteraction.collectIsFocusedAsState()
+                    val attachPressed by attachInteraction.collectIsPressedAsState()
+                    val attachRotation by animateFloatAsState(
+                        targetValue = if (showAttachmentMenu) 45f else 0f,
+                        animationSpec = AidenMotion.spatial(reduceMotion),
+                        label = "composer_attach_rotation"
+                    )
+                    val attachFill by animateColorAsState(
+                        targetValue = if (attachPressed || showAttachmentMenu || showQuickPhotos) {
+                            palette.foreground.copy(alpha = 0.08f)
+                        } else {
+                            Color.Transparent
+                        },
+                        animationSpec = AidenMotion.nonSpatial(reduceMotion),
+                        label = "composer_attach_fill"
+                    )
                     val attachLabel = stringResource(R.string.chat_composer_add_attachment)
                     val quickPhotoHint = stringResource(R.string.composer_parity_add_attachment_hint)
                     Box(
                         contentAlignment = Alignment.Center,
                         modifier = Modifier
-                            .size(AidenUi.MinimumTouchTarget)
-                            .tactilePress(attachInteraction)
-                            .clip(CircleShape)
-                            .background(MaterialTheme.colorScheme.surfaceContainer)
+                            .size(AidenComposerMetrics.TouchTarget)
                             .combinedClickable(
                                 interactionSource = attachInteraction,
-                                indication = ripple(),
+                                indication = null,
                                 enabled = attachEnabled,
                                 role = Role.Button,
                                 onLongClickLabel = quickPhotoHint,
@@ -381,12 +400,28 @@ fun AidenComposerView(
                             )
                             .semantics { contentDescription = attachLabel }
                     ) {
-                        Icon(
-                            imageVector = Icons.Default.Add,
-                            contentDescription = null,
-                            tint = if (attachEnabled) palette.foreground else palette.secondary.copy(alpha = 0.4f),
-                            modifier = Modifier.size(20.dp)
-                        )
+                        Box(
+                            contentAlignment = Alignment.Center,
+                            modifier = Modifier
+                                .size(AidenComposerMetrics.ActionVisualSize)
+                                .tactilePress(attachInteraction)
+                                .clip(CircleShape)
+                                .background(attachFill)
+                                .indication(attachInteraction, ripple(bounded = true))
+                                .then(
+                                    if (attachFocused) Modifier.border(BorderStroke(2.dp, palette.focusRing), CircleShape)
+                                    else Modifier
+                                )
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Add,
+                                contentDescription = null,
+                                tint = if (attachEnabled) palette.foreground else palette.secondary.copy(alpha = 0.4f),
+                                modifier = Modifier
+                                    .size(20.dp)
+                                    .graphicsLayer { rotationZ = attachRotation }
+                            )
+                        }
                     }
 
                     DropdownMenu(
@@ -441,7 +476,7 @@ fun AidenComposerView(
                     }
                 }
 
-                Spacer(modifier = Modifier.width(8.dp))
+                Spacer(modifier = Modifier.width(2.dp))
 
                 // Inline Agent Slider slot or Model & Thinking Selector Pill.
                 // Both take the flexible space and shorten first, so the mic,
@@ -451,7 +486,7 @@ fun AidenComposerView(
                         contentAlignment = Alignment.CenterStart,
                         modifier = Modifier
                             .weight(1f)
-                            .padding(end = 8.dp)
+                            .padding(end = 4.dp)
                     ) {
                         modelSlot()
                     }
@@ -460,22 +495,37 @@ fun AidenComposerView(
                         contentAlignment = Alignment.CenterStart,
                         modifier = Modifier
                             .weight(1f)
-                            .padding(end = 8.dp)
+                            .padding(end = 4.dp)
                     ) {
                         val pickerInteraction = remember { MutableInteractionSource() }
-                        Surface(
-                            onClick = { showModelMenu = true },
-                            color = MaterialTheme.colorScheme.surfaceContainer,
-                            shape = MaterialTheme.shapes.extraLarge,
-                            interactionSource = pickerInteraction,
+                        val pickerFocused by pickerInteraction.collectIsFocusedAsState()
+                        val pickerShape = CircleShape
+                        Box(
+                            contentAlignment = Alignment.CenterStart,
                             modifier = Modifier
-                                .heightIn(min = AidenUi.MinimumTouchTarget)
-                                .tactilePress(pickerInteraction)
+                                .heightIn(min = AidenComposerMetrics.TouchTarget)
+                                .widthIn(min = AidenUi.MinimumTouchTarget)
+                                .clickable(
+                                    interactionSource = pickerInteraction,
+                                    indication = null,
+                                    role = Role.Button,
+                                    onClick = { showModelMenu = true }
+                                )
                                 .semantics { role = Role.Button }
                         ) {
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
-                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                                modifier = Modifier
+                                    .heightIn(min = AidenComposerMetrics.ChipVisualHeight)
+                                    .tactilePress(pickerInteraction)
+                                    .clip(pickerShape)
+                                    .background(palette.foreground.copy(alpha = 0.06f))
+                                    .indication(pickerInteraction, ripple(bounded = true))
+                                    .then(
+                                        if (pickerFocused) Modifier.border(BorderStroke(2.dp, palette.focusRing), pickerShape)
+                                        else Modifier
+                                    )
+                                    .padding(start = 10.dp, end = 8.dp, top = 6.dp, bottom = 6.dp)
                             ) {
                                 if (selectedProvider != null) {
                                     AidenProviderIcon(
@@ -483,7 +533,7 @@ fun AidenComposerView(
                                         providerLabel = selectedProvider.label,
                                         modelId = selectedModel?.id,
                                         artwork = selectedProvider.artwork,
-                                        size = 18.dp,
+                                        size = 16.dp,
                                         modifier = Modifier.clearAndSetSemantics {}
                                     )
                                     Spacer(modifier = Modifier.width(6.dp))
@@ -504,12 +554,12 @@ fun AidenComposerView(
                                     levelColor = palette.secondary.copy(alpha = 0.8f),
                                     modifier = Modifier.weight(1f, fill = false)
                                 )
-                                Spacer(modifier = Modifier.width(4.dp))
+                                Spacer(modifier = Modifier.width(2.dp))
                                 Icon(
                                     imageVector = Icons.Default.KeyboardArrowDown,
                                     contentDescription = stringResource(R.string.model_picker_select),
                                     tint = palette.secondary,
-                                    modifier = Modifier.size(16.dp)
+                                    modifier = Modifier.size(15.dp)
                                 )
                             }
                         }
@@ -585,7 +635,7 @@ fun AidenComposerView(
                         onHoldingChanged = { isHoldingToTalk = it }
                     )
 
-                    Spacer(modifier = Modifier.width(8.dp))
+                    Spacer(modifier = Modifier.width(2.dp))
                 }
 
                 // Busy composer: negotiated servers get one Queue/Steer split
@@ -605,18 +655,18 @@ fun AidenComposerView(
                             if (canSubmitNow) onSubmitRunInput(mode)
                         }
                     )
-                    Spacer(modifier = Modifier.width(8.dp))
+                    Spacer(modifier = Modifier.width(4.dp))
                     AidenComposerMorphingAction(
                         state = AidenComposerActionState.BUSY,
-                        containerColor = palette.dangerFill.fill,
+                        containerColor = palette.danger.copy(alpha = 0.15f),
                         onClick = onStop,
                         enabled = canStop && !isReadOnly
                     ) {
                         Icon(
                             imageVector = Icons.Default.Stop,
                             contentDescription = stringResource(R.string.chat_composer_stop_generation),
-                            tint = palette.dangerFill.content,
-                            modifier = Modifier.size(18.dp)
+                            tint = palette.dangerText,
+                            modifier = Modifier.size(16.dp)
                         )
                     }
                 } else {
@@ -625,9 +675,9 @@ fun AidenComposerView(
                     AidenComposerMorphingAction(
                         state = aidenComposerSendActionState(isStreaming, canSend),
                         containerColor = when {
-                            isStreaming -> palette.dangerFill.fill
+                            isStreaming -> palette.danger.copy(alpha = 0.15f)
                             canSend -> palette.accentFill.fill
-                            else -> palette.canvas.copy(alpha = 0.6f)
+                            else -> palette.foreground.copy(alpha = 0.08f)
                         },
                         onClick = {
                             if (isStreaming) {
@@ -654,15 +704,15 @@ fun AidenComposerView(
                                 Icon(
                                     imageVector = Icons.Default.Stop,
                                     contentDescription = stringResource(R.string.chat_composer_stop_generation),
-                                    tint = palette.dangerFill.content,
-                                    modifier = Modifier.size(18.dp)
+                                    tint = palette.dangerText,
+                                    modifier = Modifier.size(16.dp)
                                 )
                             } else {
                                 Icon(
                                     imageVector = Icons.Default.ArrowUpward,
                                     contentDescription = stringResource(R.string.chat_composer_send),
-                                    tint = if (canSend) palette.accentFill.content else palette.secondary.copy(alpha = 0.4f),
-                                    modifier = Modifier.size(20.dp)
+                                    tint = if (canSend) palette.accentFill.content else palette.secondary.copy(alpha = 0.45f),
+                                    modifier = Modifier.size(18.dp)
                                 )
                             }
                         }
@@ -852,7 +902,8 @@ internal fun AidenRunInputSplitButton(
     val currentActionLabel = stringResource(current.actionLabel)
     val chooseActionLabel = stringResource(R.string.chat_composer_choose_action)
     var showMenu by remember { mutableStateOf(false) }
-    val height = AidenUi.MinimumTouchTarget
+    val touchHeight = AidenComposerMetrics.TouchTarget
+    val visualHeight = AidenComposerMetrics.RunInputVisualHeight
     val primaryAlpha by animateFloatAsState(
         targetValue = if (canSubmit) 1f else 0.6f,
         animationSpec = AidenMotion.nonSpatial(reduceMotion),
@@ -864,16 +915,16 @@ internal fun AidenRunInputSplitButton(
         label = "run_input_chevron"
     )
     val trailingInner by animateDpAsState(
-        targetValue = if (showMenu) height / 2 else AidenShape.SplitInner,
+        targetValue = if (showMenu) visualHeight / 2 else AidenShape.SplitInner,
         animationSpec = AidenMotion.spatial(reduceMotion),
         label = "run_input_trailing_inner"
     )
     val trailingOuter by animateDpAsState(
-        targetValue = if (showMenu) height / 2 else AidenShape.SplitOuter,
+        targetValue = if (showMenu) visualHeight / 2 else visualHeight / 2,
         animationSpec = AidenMotion.spatial(reduceMotion),
         label = "run_input_trailing_outer"
     )
-    val primaryShape = aidenGroupItemShape(0, 2, AidenShape.SplitOuter, AidenShape.SplitInner, AidenGroupOrientation.HORIZONTAL)
+    val primaryShape = aidenGroupItemShape(0, 2, visualHeight / 2, AidenShape.SplitInner, AidenGroupOrientation.HORIZONTAL)
     val trailingShape = RoundedCornerShape(
         topStart = trailingInner,
         bottomStart = trailingInner,
@@ -883,23 +934,20 @@ internal fun AidenRunInputSplitButton(
     val primaryInteraction = remember { MutableInteractionSource() }
     val menuInteraction = remember { MutableInteractionSource() }
 
-    // At least a touch target tall, and taller when large text needs it: the label never clips.
+    // Full 44dp hit targets matching iOS, with crisp 34dp M3 Expressive split segments inset inside.
     Row(
+        verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(AidenShape.GroupGap),
-        modifier = Modifier.height(IntrinsicSize.Min).heightIn(min = height)
+        modifier = Modifier.height(IntrinsicSize.Min).heightIn(min = touchHeight)
     ) {
-        Surface(
-            shape = primaryShape,
-            color = palette.accentFill.fill,
+        Box(
+            contentAlignment = Alignment.Center,
             modifier = Modifier
                 .fillMaxHeight()
-                .widthIn(min = AidenUi.MinimumTouchTarget)
-                .graphicsLayer { alpha = primaryAlpha }
-                .tactilePress(primaryInteraction)
-                .clip(primaryShape)
+                .widthIn(min = touchHeight)
                 .combinedClickable(
                     interactionSource = primaryInteraction,
-                    indication = ripple(),
+                    indication = null,
                     enabled = canChooseMode,
                     role = Role.Button,
                     onLongClickLabel = chooseActionLabel,
@@ -913,7 +961,14 @@ internal fun AidenRunInputSplitButton(
         ) {
             Box(
                 contentAlignment = Alignment.Center,
-                modifier = Modifier.padding(start = 16.dp, end = 12.dp)
+                modifier = Modifier
+                    .heightIn(min = visualHeight)
+                    .graphicsLayer { alpha = primaryAlpha }
+                    .tactilePress(primaryInteraction)
+                    .clip(primaryShape)
+                    .background(palette.accentFill.fill)
+                    .indication(primaryInteraction, ripple(bounded = true))
+                    .padding(start = 13.dp, end = 10.dp, top = 6.dp, bottom = 6.dp)
             ) {
                 AnimatedContent(
                     targetState = current.label,
@@ -934,7 +989,7 @@ internal fun AidenRunInputSplitButton(
                 ) { label ->
                     Text(
                         text = stringResource(label),
-                        style = MaterialTheme.typography.labelLarge,
+                        style = MaterialTheme.typography.labelMedium,
                         fontWeight = FontWeight.SemiBold,
                         color = palette.accentFill.content,
                         maxLines = 1,
@@ -945,28 +1000,38 @@ internal fun AidenRunInputSplitButton(
             }
         }
         Box {
-            Surface(
-                onClick = { showMenu = !showMenu },
-                enabled = canChooseMode,
-                shape = trailingShape,
-                color = palette.accentFill.fill,
-                interactionSource = menuInteraction,
+            Box(
+                contentAlignment = Alignment.Center,
                 modifier = Modifier
                     .fillMaxHeight()
-                    .width(height)
-                    .tactilePress(menuInteraction)
+                    .width(touchHeight)
+                    .clickable(
+                        interactionSource = menuInteraction,
+                        indication = null,
+                        enabled = canChooseMode,
+                        role = Role.Button,
+                        onClick = { showMenu = !showMenu }
+                    )
                     .semantics {
                         role = Role.Button
                         contentDescription = chooseActionLabel
                     }
             ) {
-                Box(contentAlignment = Alignment.Center) {
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier
+                        .size(width = visualHeight, height = visualHeight)
+                        .tactilePress(menuInteraction)
+                        .clip(trailingShape)
+                        .background(palette.accentFill.fill)
+                        .indication(menuInteraction, ripple(bounded = true))
+                ) {
                     Icon(
                         imageVector = Icons.Default.KeyboardArrowDown,
                         contentDescription = null,
                         tint = palette.accentFill.content,
                         modifier = Modifier
-                            .size(18.dp)
+                            .size(16.dp)
                             .graphicsLayer { rotationZ = chevronRotation }
                     )
                 }
@@ -1499,13 +1564,17 @@ private fun AidenHoldToTalkMicButton(
     val corner by animateDpAsState(
         targetValue = aidenComposerActionCornerRadius(
             aidenComposerVoiceActionState(isListening),
-            AidenUi.MinimumTouchTarget
+            AidenComposerMetrics.ActionVisualSize
         ),
         animationSpec = AidenMotion.spatial(reduceMotion),
         label = "composer_mic_corner"
     )
     val fill by animateColorAsState(
-        targetValue = if (isListening) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainer,
+        targetValue = when {
+            isListening -> MaterialTheme.colorScheme.primaryContainer
+            isPressed -> palette.foreground.copy(alpha = 0.08f)
+            else -> Color.Transparent
+        },
         animationSpec = AidenMotion.nonSpatial(reduceMotion),
         label = "composer_mic_fill"
     )
@@ -1523,13 +1592,7 @@ private fun AidenHoldToTalkMicButton(
     Box(
         contentAlignment = Alignment.Center,
         modifier = Modifier
-            .size(AidenUi.MinimumTouchTarget)
-            .graphicsLayer {
-                scaleX = scale
-                scaleY = scale
-            }
-            .clip(RoundedCornerShape(corner))
-            .background(fill)
+            .size(AidenComposerMetrics.TouchTarget)
             .pointerInput(Unit) {
                 awaitEachGesture {
                     val down = awaitFirstDown(requireUnconsumed = false)
@@ -1631,22 +1694,34 @@ private fun AidenHoldToTalkMicButton(
                 }
             }
     ) {
-        if (isListening) {
-            // The separate level meter already shows the live voice; the mic button
-            // keeps a single crisp stop glyph instead of a competing waveform.
-            Icon(
-                imageVector = Icons.Default.Stop,
-                contentDescription = null,
-                tint = palette.accent,
-                modifier = Modifier.size(18.dp)
-            )
-        } else {
-            Icon(
-                imageVector = Icons.Default.Mic,
-                contentDescription = null,
-                tint = palette.secondary,
-                modifier = Modifier.size(20.dp)
-            )
+        Box(
+            contentAlignment = Alignment.Center,
+            modifier = Modifier
+                .size(AidenComposerMetrics.ActionVisualSize)
+                .graphicsLayer {
+                    scaleX = scale
+                    scaleY = scale
+                }
+                .clip(RoundedCornerShape(corner))
+                .background(fill)
+        ) {
+            if (isListening) {
+                // The separate level meter already shows the live voice; the mic button
+                // keeps a single crisp stop glyph instead of a competing waveform.
+                Icon(
+                    imageVector = Icons.Default.Stop,
+                    contentDescription = null,
+                    tint = palette.accent,
+                    modifier = Modifier.size(16.dp)
+                )
+            } else {
+                Icon(
+                    imageVector = Icons.Outlined.Mic,
+                    contentDescription = null,
+                    tint = if (enabled) palette.secondary else palette.secondary.copy(alpha = 0.4f),
+                    modifier = Modifier.size(20.dp)
+                )
+            }
         }
     }
 }
