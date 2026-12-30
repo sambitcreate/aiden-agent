@@ -3,6 +3,7 @@
 
 use std::collections::BTreeSet;
 
+use aiden_composer_core::text_quotes::extract_leading_text_quotes;
 use aiden_markdown::{ChatMarkdown, MarkdownEvent, MarkdownTheme};
 use aiden_protocol::{ChatMessage, ChatRole};
 use aiden_shared::assistant_turn_stats::{TurnFooterKind, parse_assistant_turn_stats_v1, turn_footer_items};
@@ -33,6 +34,17 @@ pub struct ForkOffer {
     pub busy_reason: Option<String>,
     /// True when the fork leaves later messages in the source chat to summarize (`forkSummaryRows`).
     pub can_summarize: bool,
+}
+
+impl ForkOffer {
+    /// What the message's context menu forks.
+    pub(crate) fn menu_target(&self) -> crate::ui::ForkMenuTarget {
+        crate::ui::ForkMenuTarget {
+            message_id: self.message_id.clone(),
+            position: self.position,
+            can_summarize: self.can_summarize,
+        }
+    }
 }
 
 /// A trigger's hover card or tooltip under the transcript's hover-surface scope: hovering or
@@ -110,8 +122,7 @@ pub fn fork_button<H: TranscriptHost + 'static>(key: &str, offer: &ForkOffer, th
     let message_id = offer.message_id.clone();
     let position = offer.position;
     let busy = offer.busy_reason.is_some();
-    let can_summarize = offer.can_summarize;
-    let menu_message_id = offer.message_id.clone();
+    let fork = offer.menu_target();
     let menu_anchor = key.to_owned();
     let mut button = aiden_markdown::code_block::inline_action_button::<H>(
         key.to_owned(),
@@ -135,10 +146,10 @@ pub fn fork_button<H: TranscriptHost + 'static>(key: &str, offer: &ForkOffer, th
             && !ev.mods.alt
         {
             // From the keyboard the menu opens under the action itself.
+            // Tab let go of any selected text on its way here.
             h.transcript_ui_mut().fork_context_menu = Some(crate::ui::ForkContextMenu {
-                message_id: menu_message_id.clone(),
-                position,
-                can_summarize,
+                selected: None,
+                fork: Some(fork.clone()),
                 anchor_key: menu_anchor.clone(),
                 x: 0.0,
                 y: 0.0,
@@ -158,7 +169,7 @@ pub fn fork_button<H: TranscriptHost + 'static>(key: &str, offer: &ForkOffer, th
     let tip = offer
         .busy_reason
         .clone()
-        .unwrap_or_else(|| if can_summarize { format!("{label} (⇧F10 for more)") } else { label.to_owned() });
+        .unwrap_or_else(|| if offer.can_summarize { format!("{label} (⇧F10 for more)") } else { label.to_owned() });
     button.help(tip)
 }
 
@@ -435,7 +446,7 @@ fn user_text<H: TranscriptHost + 'static>(key: &str, content: &str, theme: &Mark
     })
 }
 
-/// One sent prompt: skill chip, attachments, the folding bubble, voice and lead-chat marks,
+/// One sent prompt: skill chip, quotes, attachments, the folding bubble, voice and lead-chat marks,
 /// and Edit in fork.
 pub fn user_message<H: TranscriptHost + 'static>(
     host: &H,
@@ -465,7 +476,8 @@ pub fn user_message_with_find<H: TranscriptHost + 'static>(
     let p = &theme.pal;
     let t = &theme.ty;
     let ui = host.transcript_ui();
-    let content = message.content.as_str();
+    // The model text's leading block of quotes shows as cards; everything else is what was typed.
+    let (quotes, content) = extract_leading_text_quotes(message.content.as_str());
     let mut stack = col()
         .key(format!("{key}-user"))
         .max_w(USER_BUBBLE_MAX_W)
@@ -495,6 +507,9 @@ pub fn user_message_with_find<H: TranscriptHost + 'static>(
                 )
                 .child(text(capitalize(skill.source)).font(t.mini).color(p.text3).a11y_hidden()),
         ));
+    }
+    if let Some(cards) = crate::quote_cards::quote_cards(host, key, &quotes, theme) {
+        stack = stack.child(painted(cards));
     }
     if let Some(chips) = crate::grabbed_chip::user_chips(host, key, message, theme) {
         stack = stack.child(painted(chips));

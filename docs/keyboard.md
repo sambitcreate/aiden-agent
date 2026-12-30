@@ -247,6 +247,10 @@ appears on hover or focus and is reachable with `Tab`. A chat's menu has
 Rename, Rename with Apple (where available) and Delete; `/delete` and ⌘K →
 Delete chat… ask the same question for the open chat.
 
+In the Rust app, `⇧F10` with text selected in a finished message opens that
+message's menu with **Copy** and **Quote**. `Esc` hides the **Quote** button
+beside the selected text until the selection changes.
+
 ## Create Images library
 
 On the Images home, **All Images** lists every generated image by day. The
