@@ -99,14 +99,6 @@ impl AttachmentOperation {
     }
 }
 
-fn inline(attachment: &Attachment) -> InlineAttachment<'_> {
-    if attachment.kind == AttachmentKind::Image {
-        InlineAttachment::Image { size: attachment.size }
-    } else {
-        InlineAttachment::Text { text: attachment.text.as_ref().map(|t| t.as_str()) }
-    }
-}
-
 /// `acceptComposerAttachments`: recheck capacity when a read completes.
 pub fn accept_composer_attachments(
     current: &[Attachment],
@@ -114,7 +106,7 @@ pub fn accept_composer_attachments(
     include_images: bool,
 ) -> Vec<Attachment> {
     let mut remaining_slots = attachment_slots_remaining(current.len() as f64);
-    let inline_current: Vec<InlineAttachment<'_>> = current.iter().map(inline).collect();
+    let inline_current: Vec<InlineAttachment<'_>> = current.iter().map(InlineAttachment::from).collect();
     let mut remaining_bytes = attachment_inline_bytes_remaining(&inline_current) as f64;
     let mut ids: Vec<&str> = current.iter().map(|a| a.id.as_str()).collect();
     let mut accepted = Vec::new();
@@ -125,11 +117,7 @@ pub fn accept_composer_attachments(
         if ids.contains(&attachment.id.as_str()) || (!include_images && attachment.kind == AttachmentKind::Image) {
             continue;
         }
-        let bytes = if attachment.kind == AttachmentKind::Image {
-            attachment.size
-        } else {
-            attachment.text.as_ref().map_or(0, |t| t.as_str().len()) as f64
-        };
+        let bytes = InlineAttachment::from(attachment).bytes();
         if !is_safe_integer(bytes) || bytes < 0.0 || bytes > remaining_bytes {
             continue;
         }

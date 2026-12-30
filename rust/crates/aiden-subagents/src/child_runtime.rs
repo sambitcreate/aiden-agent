@@ -474,6 +474,11 @@ impl SubagentRuntimeRegistry {
         !self.matching(|c| c.scope.workspace_id == workspace_id).is_empty()
     }
 
+    /// The workspace of every child, one that still cleans up included.
+    pub fn child_workspaces(&self) -> Vec<String> {
+        self.matching(|_| true).iter().map(|child| child.scope.workspace_id.clone()).collect()
+    }
+
     /// Cancels foreground children of `generation_id` ONLY; background children survive.
     pub async fn abort_generation(&self, generation_id: &str) -> usize {
         self.abort_generation_now(generation_id)

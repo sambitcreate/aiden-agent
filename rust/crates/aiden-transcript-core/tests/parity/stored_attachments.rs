@@ -1,7 +1,7 @@
 //! port-of: renderer/lib/stored-attachments.test.tsx
 
 use aiden_json::{Value, json};
-use aiden_protocol::Attachment;
+use aiden_protocol::{Attachment, AttachmentKind};
 use aiden_transcript_core::stored_attachments::{
     ImageSource, attachments_with_bytes, inline_image_source, recorded_pixel_size,
 };
@@ -73,13 +73,23 @@ fn reusing_stored_images_loads_their_bytes_and_leaves_out_any_that_can_no_longer
     );
 }
 
-/// rust-only: a PDF from the Electron app stays with its message; the composer cannot take it yet.
+/// rust-only: a PDF comes back like an image (`renderer/lib/stored-attachments.ts:20` of v0.75.0).
 #[test]
-fn reusing_attachments_leaves_out_a_pdf() {
+fn reusing_attachments_brings_a_pdf_back_with_its_bytes() {
     let pdf = attachment(
         json!({ "id": "pdf", "name": "report.pdf", "mimeType": "application/pdf", "kind": "document", "size": 9, "sha256": sha() }),
     );
     let photo = stored("photo", json!({ "data": PNG }));
-    let ready = attachments_with_bytes("chat-1", &[pdf, photo], |_, _| Err("not read"));
-    assert_eq!(ready.iter().map(|a| a.id.as_str()).collect::<Vec<_>>(), ["photo"]);
+    let both = [pdf, photo];
+    let ready = attachments_with_bytes("chat-1", &both, |_, _| Ok::<_, ()>("JVBERi0xLjQ=".to_owned()));
+    let kinds: Vec<_> = ready.iter().map(|a| (a.id.as_str(), a.kind, a.data.as_deref(), &a.sha256)).collect();
+    assert_eq!(
+        kinds,
+        [
+            ("pdf", AttachmentKind::Document, Some("JVBERi0xLjQ="), &None),
+            ("photo", AttachmentKind::Image, Some(PNG), &None)
+        ]
+    );
+    let gone = attachments_with_bytes("chat-1", &both, |_, _| Err("not read"));
+    assert_eq!(gone.iter().map(|a| a.id.as_str()).collect::<Vec<_>>(), ["photo"]);
 }

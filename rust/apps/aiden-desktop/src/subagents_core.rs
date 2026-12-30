@@ -579,6 +579,25 @@ impl DesktopSubagentCore {
         })?
     }
 
+    /// `listActiveSubagentRuns`: the workspace of every helper that has not ended, in the background
+    /// or in a reply. A run history that cannot be read is an error, never "no helpers".
+    pub fn running_helper_workspaces(&self) -> Result<Vec<String>, String> {
+        let mut workspaces = self.runtime_registry.child_workspaces();
+        if let Some(store) = self.run_store.as_ref().map(Arc::clone)
+            && store.v2_store().is_some()
+        {
+            let init = Arc::clone(&self.init);
+            let runs = self.block_on(async move {
+                ensure_store_initialized(&store, &init).await?;
+                let Some(runs) = store.v2_store() else { return Ok(Vec::new()) };
+                runs.background_list().await.map_err(|error| error.to_string())
+            })??;
+            let active = runs.into_iter().filter(|run| run.snapshot.state.is_active());
+            workspaces.extend(active.map(|run| run.snapshot.workspace_id));
+        }
+        Ok(workspaces)
+    }
+
     /// Returns `true` once per newly opened chat (the caller then restores its history).
     fn claim_restore(&self, chat_id: Option<&str>) -> bool {
         let Ok(mut last) = self.restored_chat.lock() else { return false };

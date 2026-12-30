@@ -611,6 +611,7 @@ dependencies = [
  "aiden-mcp",
  "aiden-mcp-oauth",
  "aiden-memory",
+ "aiden-pdf",
  "aiden-pi-ai",
  "aiden-protocol",
  "aiden-provider-prefs",
@@ -954,6 +955,7 @@ dependencies = [
  "aiden-mcp-oauth",
  "aiden-mcp-server",
  "aiden-memory",
+ "aiden-pdf",
  "aiden-peer",
  "aiden-pi-ai",
  "aiden-profile",
@@ -2001,6 +2003,20 @@ dependencies = [
  "rustls-native-certs",
  "ureq",
  "webpki-root-certs",
+]
+
+[[package]]
+name = "aiden-pdf"
+version = "0.1.0"
+dependencies = [
+ "aes",
+ "aiden-core",
+ "aiden-testkit",
+ "cbc",
+ "flate2",
+ "memchr",
+ "pretty_assertions",
+ "sha2",
 ]
 
 [[package]]

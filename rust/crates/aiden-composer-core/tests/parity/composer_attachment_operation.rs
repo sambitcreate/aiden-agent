@@ -2,7 +2,7 @@
 
 use aiden_composer_core::attach::{AttachmentOperation, accept_composer_attachments};
 use aiden_json::json;
-use aiden_protocol::Attachment;
+use aiden_protocol::{Attachment, AttachmentKind};
 use aiden_shared::attachment_contract::MAX_ATTACHMENT_INLINE_BYTES;
 
 fn text(id: &str, value: &str) -> Attachment {
@@ -49,6 +49,16 @@ fn pending_completion_checks_bytes_restored_by_a_failed_send() {
         accept_composer_attachments(&[image("full", MAX_ATTACHMENT_INLINE_BYTES)], &[text("more", "context")], true)
             .is_empty()
     );
+}
+
+/// A PDF counts by its size and needs no model that sees (`attachmentInlineBytes`,
+/// renderer/lib/composer-attachment-operation.ts:50 of v0.75.0).
+#[test]
+fn pdfs_count_by_size_and_join_a_text_only_model() {
+    let pdf = |id: &str| Attachment { kind: AttachmentKind::Document, ..image(id, EIGHT_MB) };
+    let accepted = accept_composer_attachments(&[], &[pdf("one"), pdf("two"), pdf("three")], false);
+    assert_eq!(ids(&accepted), ["one", "two"]);
+    assert!(accept_composer_attachments(&accepted, &[text("more", "context")], false).is_empty());
 }
 
 /// ts: commit uses latest model support and deduplicates retained identities

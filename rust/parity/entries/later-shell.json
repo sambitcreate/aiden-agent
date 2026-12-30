@@ -360,9 +360,10 @@
     "milestone": "v0.7",
     "status": "ts-ahead",
     "rust": [
-      "rust/apps/aiden-desktop/tests/e2e/git_review/comments.rs"
+      "rust/apps/aiden-desktop/tests/e2e/git_review/comments.rs",
+      "rust/features/transcript/tests/parity/turn_footer.rs"
     ],
-    "reason": "ported from main at 949c8031c2 (v0.75.0); this checkout does not have the TS file yet. Line comments, binary changes and the colours of a file by its name run through the app; the pieces a long diff is drawn in and the kept diffs are rune-kit's DiffView and git_review.rs. The three cases about a turn (turn mode, TurnFooter, reviewRequest) belong to the packages V75-CHECKPOINTS-TURN-TAB and V75-CHECKPOINTS-ROLLBACK.",
+    "reason": "ported from main at 949c8031c2 (v0.75.0); this checkout does not have the TS file yet. Line comments, binary changes and the colours of a file by its name run through the app; the pieces a long diff is drawn in and the kept diffs are rune-kit's DiffView and git_review.rs. The TurnFooter case is in turn_footer.rs. The two cases about the panel (turn mode, reviewRequest) belong to V75-CHECKPOINTS-TURN-TAB.",
     "portedAgainst": {
       "commit": "949c8031c2",
       "sha256": "8d1ff9e0237a218e0b6d6bac6e10981a87204fe964eac15354d14b240552514f"

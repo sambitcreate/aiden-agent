@@ -1529,7 +1529,7 @@ impl PromptSource for Prompt {
         turn: &aiden_chat_orchestration::service::AssistantModeTurn<'_>,
     ) -> Option<(String, Option<Object>)> {
         use aiden_chat_orchestration::prompt::{
-            ChatPromptAssemblyInput, assemble_chat_prompt, create_memory_extension,
+            ChatPromptAssemblyInput, assemble_chat_prompt, create_memory_extension, saves_memory, with_memory_guidance,
         };
         let inputs = self.turn_inputs(chat_id, None);
         let base_prompt = self.assistant_base_prompt(turn, &inputs)?;
@@ -1538,6 +1538,7 @@ impl PromptSource for Prompt {
             .memory
             .as_ref()
             .and_then(|(port, scope)| create_memory_extension(Arc::clone(port), scope).ok())
+            .map(|memory| with_memory_guidance(memory, saves_memory(turn.tools.iter().map(|tool| tool.name()))))
             .into_iter()
             .collect();
         let assembly = assemble_chat_prompt(&ChatPromptAssemblyInput {
@@ -1626,6 +1627,7 @@ impl PromptSource for Prompt {
         chat_id: &str,
         model: &Model,
         memory: Option<&dyn MemoryFactsPort>,
+        tools: &[Arc<dyn aiden_agent_core::AgentTool>],
         branch: &[aiden_agent_runtime::SessionEntry],
         prompt: bool,
     ) -> Option<aiden_chat_orchestration::prompt::PromptHeadPlan> {
@@ -1639,6 +1641,7 @@ impl PromptSource for Prompt {
                 no_workspace: inputs.no_workspace,
                 tools: inputs.tools,
                 memory: inputs.memory,
+                saves_memory: aiden_chat_orchestration::prompt::saves_memory(tools.iter().map(|tool| tool.name())),
                 extra_extensions: Vec::new(),
                 model_options: PromptModelOptions::saved(self.models.as_ref(), model),
                 allow_on_demand_tools: true,

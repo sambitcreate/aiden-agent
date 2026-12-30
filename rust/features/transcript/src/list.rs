@@ -701,7 +701,7 @@ fn reply_view<H: TranscriptHost + 'static>(
             theme,
             find,
         ));
-    } else if let Some(footer) = footer.and_then(|(k, m)| bubble::turn_footer_with_find(&k, m, theme, find)) {
+    } else if let Some(footer) = footer.and_then(|(k, m)| bubble::turn_footer_with_find(host, &k, m, theme, find)) {
         out.push(footer);
     }
     out

@@ -150,7 +150,7 @@ fn the_clean_up_leaves_a_pdf_until_its_last_chat_is_gone() {
 fn an_export_carries_the_pdf_inline_and_no_checkpoint() {
     let dir = Scratch::new("aiden-newer-chat-");
     let chats = install(dir.path(), &electron_chat());
-    let chat = chats.get_for_export(CHAT).unwrap().unwrap();
+    let chat = chats.get_with_all_files(CHAT).unwrap().unwrap();
     let exported = project_aiden_chat_export(&chat).unwrap();
     let exported = messages(exported.get("chat").unwrap().as_object().unwrap());
     let picture = |id: &str, data: &str| json!({ "id": id, "name": format!("{id}.png"), "mimeType": "image/png", "kind": "image", "size": 70, "data": data });
@@ -161,7 +161,7 @@ fn an_export_carries_the_pdf_inline_and_no_checkpoint() {
 
     // A PDF whose file is gone is left out, as a picture is.
     fs::remove_dir_all(dir.join(CHAT_IMAGES_DIRECTORY).join(&image_sha256(PDF)[..2])).unwrap();
-    let exported = project_aiden_chat_export(&chats.get_for_export(CHAT).unwrap().unwrap()).unwrap();
+    let exported = project_aiden_chat_export(&chats.get_with_all_files(CHAT).unwrap().unwrap()).unwrap();
     let exported = messages(exported.get("chat").unwrap().as_object().unwrap());
     assert_eq!(exported[0].get("attachments").unwrap().as_array().unwrap().len(), 2);
 }
@@ -231,7 +231,7 @@ fn nothing_a_later_version_wrote_leaves_the_store() {
     silent("get", &chats.get(CHAT).unwrap().unwrap());
     silent("references", &chats.get_with_image_references(CHAT).unwrap().unwrap());
     silent("shared", &chats.get_shared(CHAT).unwrap().unwrap());
-    silent("export", &chats.get_for_export(CHAT).unwrap().unwrap());
+    silent("export", &chats.get_with_all_files(CHAT).unwrap().unwrap());
     let appended =
         chats.append_message(CHAT, &json!({ "role": "user", "content": "Go on" }), AppendMeta::default()).unwrap();
     silent("append", &appended);

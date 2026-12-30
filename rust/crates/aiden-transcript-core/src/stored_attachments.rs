@@ -51,10 +51,10 @@ pub fn recorded_pixel_size(attachment: &Attachment) -> Option<(f64, f64)> {
     }
 }
 
-/// `attachmentsWithBytes`: every image with its bytes filled in, ready for the composer, in the
-/// exact shape a renderer append sends (`id`, `name`, `mimeType`, `kind`, `size`, `data`). An
-/// image whose bytes can no longer be read is left out, and so is a PDF. `load(chat_id, attachment_id)` returns
-/// the base64 bytes.
+/// `attachmentsWithBytes`: every image and PDF with its bytes filled in, ready for the composer,
+/// in the exact shape a renderer append sends (`id`, `name`, `mimeType`, `kind`, `size`, `data`).
+/// One whose bytes can no longer be read is left out. `load(chat_id, attachment_id)` returns the
+/// base64 bytes.
 pub fn attachments_with_bytes<E>(
     chat_id: &str,
     attachments: &[Attachment],
@@ -63,12 +63,8 @@ pub fn attachments_with_bytes<E>(
     attachments
         .iter()
         .filter_map(|attachment| {
-            match attachment.kind {
-                AttachmentKind::Text => return Some(attachment.clone()),
-                // This app cannot attach a PDF to a new message yet, and the composer would refuse
-                // the whole prompt; it stays with the message it came with.
-                AttachmentKind::Document => return None,
-                AttachmentKind::Image => {}
+            if attachment.kind == AttachmentKind::Text {
+                return Some(attachment.clone());
             }
             let data = match attachment.data.as_deref().filter(|d| !d.is_empty()) {
                 Some(data) => data.to_owned(),

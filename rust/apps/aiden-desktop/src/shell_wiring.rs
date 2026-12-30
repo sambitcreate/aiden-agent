@@ -200,6 +200,9 @@ impl ChatDraftHost for AppDraftHost {
     fn clear_design_element_chips(&self, _id: &str) {}
 }
 
+/// A step that needs the window's own [`rune::Tx`].
+pub(crate) type AfterWindowTask = Box<dyn FnOnce(&mut App, &mut rune::Tx)>;
+
 /// Every wired shell/composer/transcript core owned by [`App`].
 pub struct ShellCores {
     pub lifecycle_check: LifecycleCheck,
@@ -217,6 +220,8 @@ pub struct ShellCores {
     pub native_full_screen_seen: bool,
     /// Window changes a chat asked for, for the next event to carry out.
     pub(crate) window_asks: Vec<aiden_shell::window_controls::WindowAction>,
+    /// What a window task left for the window itself, such as text for the clipboard.
+    pub(crate) after_window_task: Vec<AfterWindowTask>,
     /// A window task opened a new chat: its message box takes focus.
     pub(crate) focus_composer_asked: bool,
     pub app_navigation: AidenAppNavigation,
@@ -377,6 +382,7 @@ impl ShellCores {
             native_maximized_seen: false,
             native_full_screen_seen: false,
             window_asks: Vec::new(),
+            after_window_task: Vec::new(),
             focus_composer_asked: false,
             app_navigation: AidenAppNavigation::new(),
             readiness: RendererReadinessGate::new(),

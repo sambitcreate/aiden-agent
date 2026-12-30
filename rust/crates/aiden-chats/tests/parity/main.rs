@@ -26,6 +26,7 @@ mod chat_triage;
 mod chat_ui_visual_state;
 mod chat_visibility;
 mod chat_workspace_mutation_gate;
+mod checkpoint_restore_safety;
 mod data_store_resilience;
 mod display_image_artifact_store;
 mod empty_chat_migration;

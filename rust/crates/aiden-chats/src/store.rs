@@ -61,6 +61,7 @@ mod file_stamp;
 mod index_coalescer;
 mod shared_reads;
 mod titles;
+mod turn_checkpoints;
 use attachment_files::has_stored_file;
 pub use file_stamp::FileStamp;
 pub use titles::{TakeBackOptions, next_fork_title};

@@ -86,7 +86,7 @@ pub use harness_contributions::{
     RuntimeContributionSnapshot, RuntimeResourceSnapshot, SkillResource, apply_custom_model_tool_policy,
     apply_provider_request_patch, compose_entry_projectors, compose_system_prompt, extension_contribution,
     is_private_provider_header, public_provider_response_headers, resolve_extension_contribution_snapshot,
-    resolve_runtime_contribution_snapshot, snapshot_extension, snapshot_tool,
+    resolve_runtime_contribution_snapshot, snapshot_extension, snapshot_tool, without_system_prompt,
 };
 pub use ports::{
     CompactionCheck, CompactionFailure, CompactionPort, CompletionRequest, ContinuationRequest, ModelRuntimePort,

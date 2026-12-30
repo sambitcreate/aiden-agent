@@ -289,7 +289,7 @@ pub fn build_system_prompt_with_sections(
         .map(|b| format!(" It is a git repository on branch `{b}`."))
         .unwrap_or_default();
     let no_ws = if no_workspace {
-        "This chat has no project: the folder is a private one Aiden made for this chat alone, so use it freely for downloads, clones and scratch files. "
+        " This chat has no project: the folder is a private one Aiden made for this chat alone, so use it freely for downloads, clones and scratch files."
     } else {
         ""
     };
@@ -321,8 +321,10 @@ pub fn build_system_prompt_with_sections(
         String::new()
     };
 
+    // What is the same in every workspace comes first, so chats in different folders share the longest
+    // cached start; the folder, its branch and its skills follow.
     let system_prompt = format!(
-        "{base}\n\nYou are working inside the folder: {folder_path}.{git} {no_ws}{capability}{workflow}{perm_text}{follow_through}{delegation}{skills_suffix}{browser_suffix}{device_suffix}{computer_use_suffix}"
+        "{base}\n\n{capability}{workflow}{perm_text}{follow_through}{delegation}{browser_suffix}{device_suffix}{computer_use_suffix}\n\nYou are working inside the folder: {folder_path}.{git}{no_ws}{skills_suffix}"
     );
     ChatSystemPromptWithSections { system_prompt, skills_section }
 }

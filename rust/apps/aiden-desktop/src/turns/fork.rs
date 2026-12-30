@@ -1,11 +1,13 @@
 //! Chat fork, Edit in fork, and Duplicate chat (`main/services/chat-fork-service.ts`).
 
+use aiden_chat_orchestration::attachment_ingestion::PdfIntake;
+use aiden_chats::fork::{ChatForkError, ChatForkErrorCode, WorkspaceAssignment, WorkspaceHold};
 use aiden_json::Value;
+use aiden_protocol::AttachmentKind;
 use aiden_transcript_core::effects::ForkPosition;
 
-use aiden_chats::fork::{ChatForkError, ChatForkErrorCode, WorkspaceAssignment, WorkspaceHold};
-
 use crate::app::App;
+use crate::attachment_intake::pdf_intake;
 
 /// Forks or duplicates `source_chat_id`.
 ///
@@ -57,10 +59,10 @@ fn fork_chat(
     if app.turns.live.contains_key(source_chat_id) {
         return Err("Finish the current response or approval before copying this chat.".to_owned());
     }
-    let source = app
-        .services
-        .chats
-        .get(source_chat_id)
+    let chats = &app.services.chats;
+    // Edit in fork gives the prompt's own files back.
+    let edits = matches!(fork_at, Some((_, ForkPosition::Before)));
+    let source = if edits { chats.get_with_all_files(source_chat_id) } else { chats.get(source_chat_id) }
         .map_err(|e| e.to_string())?
         .ok_or_else(|| "The chat is no longer available.".to_owned())?;
     let source_workspace_id = source
@@ -86,6 +88,9 @@ fn fork_chat(
         let prompt_text = messages[pos].get("content").and_then(Value::as_str).unwrap_or_default().to_owned();
         // `prefill = { text, attachments: attachmentsWithBytes(...), grabbedElements }`.
         (prefill_attachments, prefill_grabbed) = fork_prefill(source_chat_id, &messages[pos]);
+        if pdf_intake(&app.quick_chat_bridge) != PdfIntake::Accepted {
+            prefill_attachments.retain(|attachment| attachment.kind != AttachmentKind::Document);
+        }
         let earlier_prompt = messages[..pos].iter().any(|m| m.get("role").and_then(Value::as_str) == Some("user"));
         if !earlier_prompt && summary.is_some() {
             return Err("The first prompt has nothing before it to fork with a summary.".to_owned());
@@ -285,7 +290,7 @@ pub(crate) fn finish_copy(app: &mut App, copy: crate::turns::recovery::PendingCo
 }
 
 /// NOTE O-browser5a: Edit in fork's prompt attachments with their bytes (`attachmentsWithBytes`;
-/// the source chat was read with its image bytes, so an image without them is left out) and its
+/// the source chat was read with its files, so an image or a PDF without its bytes is left out) and its
 /// grabbed browser elements (`structuredClone(message.grabbedElements)`).
 fn fork_prefill(
     chat_id: &str,

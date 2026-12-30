@@ -6,6 +6,7 @@ use aiden_chat_orchestration::parse::{
     parse_chat_copy_request, parse_chat_only_request,
 };
 use aiden_json::{Object, Value, json};
+use aiden_protocol::AttachmentKind;
 
 fn copy(kind: ChatCopyKind) -> ParsedChatCopyRequest {
     ParsedChatCopyRequest { chat_id: "chat-1".to_owned(), kind }
@@ -105,18 +106,21 @@ fn context_pressure_requests_accept_a_bounded_optional_draft() {
         "modelId": "gpt-5",
         "attachments": [
             { "id": "a1", "name": "notes.txt", "kind": "text", "mimeType": "text/plain", "textLength": 120 },
-            { "id": "a2", "name": "shot.png", "kind": "image", "mimeType": "image/png" }
+            { "id": "a2", "name": "shot.png", "kind": "image", "mimeType": "image/png" },
+            { "id": "a3", "name": "book.pdf", "kind": "document", "mimeType": "application/pdf", "textLength": 9 }
         ]
     }));
     assert_eq!((live.provider_id.as_deref(), live.model_id.as_deref()), (Some("openai"), Some("gpt-5")));
     let attachments: Vec<_> =
-        live.attachments.unwrap().into_iter().map(|a| (a.id, a.name, a.image, a.mime_type, a.text_length)).collect();
+        live.attachments.unwrap().into_iter().map(|a| (a.id, a.name, a.kind, a.mime_type, a.text_length)).collect();
     let own = str::to_owned;
     assert_eq!(
         attachments,
         [
-            (own("a1"), own("notes.txt"), false, own("text/plain"), Some(120)),
-            (own("a2"), own("shot.png"), true, own("image/png"), None),
+            (own("a1"), own("notes.txt"), AttachmentKind::Text, own("text/plain"), Some(120)),
+            (own("a2"), own("shot.png"), AttachmentKind::Image, own("image/png"), None),
+            // main/handlers/chat-session-params.ts:163 (v0.75.0) takes PDFs too.
+            (own("a3"), own("book.pdf"), AttachmentKind::Document, own("application/pdf"), Some(9)),
         ]
     );
     refused(json!({ "chatId": "chat-1", "attachments": "no" }));

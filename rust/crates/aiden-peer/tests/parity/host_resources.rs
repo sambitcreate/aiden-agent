@@ -201,6 +201,11 @@ fn attachments_the_host_would_refuse_are_explained_before_anything_is_uploaded()
         remote_attachment_uploads(&[img_att("big.png", "image/png", "x", (MAX_INLINE_IMAGE_BYTES as usize) + 1)])
             .is_err()
     );
+    let pdf = Attachment { kind: AttachmentKind::Document, ..img_att("plan.pdf", "application/pdf", "JVBERi0=", 5) };
+    assert_eq!(
+        remote_attachment_uploads(&[pdf]).unwrap_err().0,
+        "plan.pdf can't be sent to another computer. It takes photos and text files."
+    );
     let eleven: Vec<_> = (0..11).map(|_| text_att("notes.md", "text/markdown", "# Notes")).collect();
     assert!(remote_attachment_uploads(&eleven).is_err());
 }
