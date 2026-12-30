@@ -236,6 +236,10 @@ fn a_stopped_turn_does_not_wait_for_a_server_that_is_still_connecting() {
         assert_eq!(turned.recv_timeout(Duration::from_secs(5)), Ok(0), "late {late}: the turn waits on");
 
         fake.release();
+        // Finished with nobody waiting for it any more.
+        while !mcp.has_existing_connector(SERVER_ID) {
+            std::thread::yield_now();
+        }
         assert_eq!(names(&mcp.turn_tools(None, None, false).tools), vec!["remote__lookup".to_owned()]);
         assert_eq!(fake.initializes(), 1, "the next turn uses the attempt the stopped one began");
         mcp.disconnect(SERVER_ID);

@@ -48,6 +48,8 @@ const SETTLE_SCRIPT: &str = "new Promise((resolve) => {
 const HEIGHT_SCRIPT: &str = "Math.ceil(Math.max(document.documentElement ? document.documentElement.scrollHeight : 0, document.body ? document.body.scrollHeight : 0))";
 /// The most of a page drawn at once, in CSS pixels; a longer page is drawn in pieces.
 const TILE_HEIGHT: i64 = 2000;
+/// The most pictures taken of one piece ([`drawn_picture`]).
+const MAX_SHOTS: usize = 6;
 /// The element the canvas draws its frames in.
 const PANE_KEY: &str = "design-canvas-pane";
 
@@ -200,8 +202,15 @@ impl ExportPage {
         self.lay_out(width, (top + shown).min(DESIGN_EXPORT_MAX_HEIGHT), shown)?;
         let clip = json!({ "x": 0, "y": top, "width": width, "height": shown, "scale": zoom });
         let ask = json!({ "format": "jpeg", "quality": 80, "clip": clip, "fromSurface": true });
-        let shot = self.cdp("Page.captureScreenshot", ask)?;
-        Ok(shot.get("data").and_then(Value::as_str).ok_or("The page could not be drawn.")?.to_owned())
+        self.shoot(&ask)
+    }
+
+    /// A picture of the page (base64) as `ask` says.
+    fn shoot(&self, ask: &Value) -> Result<String, String> {
+        drawn_picture(|| {
+            let shot = self.cdp("Page.captureScreenshot", ask.clone())?;
+            Ok(shot.get("data").and_then(Value::as_str).ok_or("The page could not be drawn.")?.to_owned())
+        })
     }
 
     /// Draws at one device pixel to a CSS pixel from now on.
@@ -224,9 +233,8 @@ impl ExportPage {
             let shown = TILE_HEIGHT.min(height - top);
             self.lay_out(width, height, shown)?;
             let clip = json!({ "x": 0, "y": top, "width": width, "height": shown, "scale": 1 });
-            let shot =
-                self.cdp("Page.captureScreenshot", json!({ "format": "png", "clip": clip, "fromSurface": true }))?;
-            let tile = image::load_from_memory(&base64_field(&shot)?).map_err(|e| e.to_string())?.to_rgba8();
+            let shot = self.shoot(&json!({ "format": "png", "clip": clip, "fromSurface": true }))?;
+            let tile = image::load_from_memory(&base64_bytes(&shot)?).map_err(|e| e.to_string())?.to_rgba8();
             if tile.dimensions() != (device(width)?, device(shown)?) {
                 return Err("The page could not be drawn at its size.".to_owned());
             }
@@ -237,8 +245,25 @@ impl ExportPage {
     }
 }
 
+/// The first picture after the view moved can have white rows where the page was not drawn yet, so a picture counts
+/// once the next one is the same. A page that never stands still gives its last one.
+fn drawn_picture(mut take: impl FnMut() -> Result<String, String>) -> Result<String, String> {
+    let mut last = take()?;
+    for _ in 1..MAX_SHOTS {
+        let next = take()?;
+        if next == last {
+            break;
+        }
+        last = next;
+    }
+    Ok(last)
+}
+
 fn base64_field(reply: &Value) -> Result<Vec<u8>, String> {
-    let data = reply.get("data").and_then(Value::as_str).ok_or("The page could not be drawn.")?;
+    base64_bytes(reply.get("data").and_then(Value::as_str).ok_or("The page could not be drawn.")?)
+}
+
+fn base64_bytes(data: &str) -> Result<Vec<u8>, String> {
     base64::engine::general_purpose::STANDARD.decode(data).map_err(|e| e.to_string())
 }
 
@@ -579,4 +604,25 @@ pub fn capture_canvas(
         return Err("The area is not on the canvas.".to_owned());
     }
     capture_image(&image::imageops::crop_imm(&pixels, x, y, w, h).to_image())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// rust-only: a tall export had a white band when its piece was taken before the page had drawn it
+    #[test]
+    fn a_piece_taken_before_the_page_drew_it_is_taken_again() {
+        let mut shots = ["half white", "whole", "whole", "never asked for"].into_iter();
+        assert_eq!(drawn_picture(|| Ok(shots.next().expect("a shot").to_owned())).as_deref(), Ok("whole"));
+        assert_eq!(shots.next(), Some("never asked for"));
+
+        let mut frame = 0;
+        let moving = drawn_picture(|| {
+            frame += 1;
+            Ok(format!("frame {frame}"))
+        });
+        assert_eq!(moving, Ok(format!("frame {MAX_SHOTS}")), "an animation still ends");
+        assert_eq!(drawn_picture(|| Err("closed".to_owned())), Err("closed".to_owned()));
+    }
 }

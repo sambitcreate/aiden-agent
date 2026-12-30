@@ -26,34 +26,30 @@ type SeenHeaders = Arc<Mutex<Vec<Vec<(String, String)>>>>;
 fn spawn_identity_server(seen: SeenHeaders) -> u16 {
     let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind loopback");
     let port = listener.local_addr().expect("addr").port();
-    std::thread::spawn(move || {
+    crate::page_server::serve_each(listener, move |mut stream| {
         use std::io::{Read, Write};
-        for stream in listener.incoming() {
-            let Ok(mut stream) = stream else { break };
-            drop(stream.set_nonblocking(false));
-            let mut buf = vec![0u8; 16_384];
-            let n = stream.read(&mut buf).unwrap_or(0);
-            let request = String::from_utf8_lossy(&buf[..n]).into_owned();
-            let mut lines = request.split("\r\n");
-            let path = lines.next().and_then(|l| l.split(' ').nth(1)).unwrap_or("").to_owned();
-            // /favicon.ico is fetched by the browser chrome, not by the guest page.
-            if path == "/" || path == "/pixel" {
-                let headers = lines
-                    .take_while(|l| !l.is_empty())
-                    .filter_map(|l| l.split_once(':'))
-                    .map(|(k, v)| (k.trim().to_ascii_lowercase(), v.trim().to_owned()))
-                    .collect();
-                seen.lock().unwrap_or_else(std::sync::PoisonError::into_inner).push(headers);
-            }
-            let body = "<!doctype html><title>Identity fixture</title><img src=\"/pixel\">";
-            drop(stream.write_all(
+        let mut buf = vec![0u8; 16_384];
+        let n = stream.read(&mut buf).unwrap_or(0);
+        let request = String::from_utf8_lossy(&buf[..n]).into_owned();
+        let mut lines = request.split("\r\n");
+        let path = lines.next().and_then(|l| l.split(' ').nth(1)).unwrap_or("").to_owned();
+        // /favicon.ico is fetched by the browser chrome, not by the guest page.
+        if path == "/" || path == "/pixel" {
+            let headers = lines
+                .take_while(|l| !l.is_empty())
+                .filter_map(|l| l.split_once(':'))
+                .map(|(k, v)| (k.trim().to_ascii_lowercase(), v.trim().to_owned()))
+                .collect();
+            seen.lock().unwrap_or_else(std::sync::PoisonError::into_inner).push(headers);
+        }
+        let body = "<!doctype html><title>Identity fixture</title><img src=\"/pixel\">";
+        drop(stream.write_all(
                 format!(
                     "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
                     body.len()
                 )
                 .as_bytes(),
             ));
-        }
     });
     port
 }

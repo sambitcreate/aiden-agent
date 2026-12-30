@@ -7,6 +7,7 @@ use super::*;
 use aiden_desktop::terminal::{TERMINAL_INPUT_KEY, TERMINAL_NEW_TAB_KEY};
 use aiden_desktop::view::COMPOSER_INPUT_KEY;
 
+use crate::design_live_styles::helpers::poll_until;
 use crate::terminal::hosting::{
     app_executable, helper_pid, hide_helper, is_running, open_terminal, run, shells, signal,
 };
@@ -41,7 +42,8 @@ fn a_terminal_is_open_again_after_an_update_restarts_aiden() {
 
     let mut app = app.relaunch();
     assert!(is_running(shell), "it waits for the next app");
-    app.wait_until("the terminal back", |a| shells(a) == [shell]);
+    // The app asks the helper, another program, which answers in its own time.
+    poll_until(&mut app, 30, "the terminal back", |a| shells(a) == [shell]);
     assert!(app.state().terminal.is_open(), "the drawer opens with it");
     app.wait_until("its screen", |a| terminal_output_text(a).contains("42-before"));
     run(&mut app, "echo kept-$kept", "kept-yes");
