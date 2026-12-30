@@ -853,10 +853,11 @@ mod tests {
         h.focus(crate::chat_find_bar::CHAT_FIND_INPUT_KEY);
         h.type_text("release");
         h.settle();
-        assert_eq!(marks(&h), ["release", "Release"], "the prompt's and the reply's matches are painted");
+        // `findChatMatches` (`renderer/lib/chat-find.ts:58`) walks every message's text.
+        assert_eq!(marks(&h), ["release", "Release"], "the prompt's match and the reply's are painted");
         h.type_text(" notes");
         h.settle();
-        assert_eq!(marks(&h), ["release notes", "Release notes"], "a longer query repaints the rows");
+        assert_eq!(marks(&h), ["release notes", "Release notes"], "a longer query repaints the row");
         h.update(|s, tx| s.ui.find.close(tx));
         h.settle();
         assert!(marks(&h).is_empty(), "closing Find clears every row's paint");

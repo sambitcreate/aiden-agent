@@ -2,9 +2,10 @@
 
 use std::rc::Rc;
 
+use aiden_ui::components::bot_cards::{popup_menu, popup_menu_row, popup_menu_separator};
 use aiden_ui::components::button::{Button, Size, Variant};
 use aiden_ui::{Pal, Type};
-use rune::{El, Key, Tx, col, el, row, text};
+use rune::{Align, El, Key, Side, TextStyle, Tx, col, row, text};
 use serde::{Deserialize, Serialize};
 
 /// Keyboard callback for the header's ••• menu, with access to Rune's focus operations.
@@ -181,16 +182,25 @@ pub fn bot_menu_item_key(state: &BotChatHeaderState, action_index: usize) -> Str
 /// Renders `BotChatNamePill` (`bot-chat-header.tsx`).
 pub fn bot_chat_name_pill<S: 'static>(
     bot_name: &str,
+    face: Option<El>,
     on_open_profile: impl Fn(&mut S, &mut Tx) + 'static,
     p: &Pal,
     t: &Type,
 ) -> El {
+    let name = text(bot_name.to_owned()).font(TextStyle { weight: 500.0, ..t.strong }).color(p.text);
+    let (left, right) = (if face.is_some() { 2.0 } else { 8.0 }, 8.0);
+    let content = row().min_w(0.0).items_center().gap(6.0).children(face).child(name.min_w(0.0).truncate());
     Button::new("bot-chat-name-pill", bot_name)
         .aria_label(format!("{bot_name} settings"))
         .size(Size::Medium)
         .variant(Variant::Bar)
+        .content(content)
         .on_press(on_open_profile)
         .build(p, t)
+        .max_w_full()
+        .min_w(0.0)
+        .pl(left)
+        .pr(right)
 }
 
 /// Renders `BotChatActions` (bubble button + ••• menu) (`bot-chat-header.tsx`).
@@ -258,42 +268,39 @@ pub fn bot_chat_actions<S: 'static>(
     if state.menu_open {
         let items = bot_header_menu_items(&state.bot_id, state.pinned, state.paused, &state.bubbles);
         let cb_menu_key = on_key;
-        let mut menu =
-            col().key("bot-more-menu").role("menu").label(format!("More for {}", state.bot_name)).gap(2.0).on_key(
-                move |s: &mut S, ev: &rune::KeyEvent, tx: &mut Tx| {
-                    cb_menu_key(s, ev.key.clone(), tx);
-                    if matches!(ev.key, Key::Escape | Key::Enter) {
-                        tx.return_focus("bot-more-trigger", false);
-                    }
-                    true
-                },
-            );
+        let mut menu = col().key("bot-more-menu").role("menu").label(format!("More for {}", state.bot_name)).on_key(
+            move |s: &mut S, ev: &rune::KeyEvent, tx: &mut Tx| {
+                cb_menu_key(s, ev.key.clone(), tx);
+                if matches!(ev.key, Key::Escape | Key::Enter) {
+                    tx.return_focus("bot-more-trigger", false);
+                }
+                true
+            },
+        );
 
         let mut action_idx = 0usize;
         for (i, item) in items.into_iter().enumerate() {
             match item {
                 BotHeaderMenuItem::Separator => {
-                    menu = menu.child(el().key(format!("bot-menu-sep-{i}")).role("separator"));
+                    menu = menu.child(popup_menu_separator(p).key(format!("bot-menu-sep-{i}")));
                 }
-                BotHeaderMenuItem::Action { label, action, .. } => {
+                BotHeaderMenuItem::Action { label, action, destructive } => {
                     let cb = on_action.clone();
                     let active = action_idx == state.active_index;
                     action_idx += 1;
-                    menu = menu.child(
-                        el().key(format!("bot-menu-item-{i}"))
-                            .role("menuitem")
-                            .label(label.to_owned())
-                            .focusable(true)
-                            .focus_selected(active)
-                            .on_press(move |s: &mut S, tx: &mut Tx| {
-                                cb(s, action);
-                                tx.return_focus("bot-more-trigger", false);
-                            })
-                            .child(text(label.to_owned()).font(t.small).color(p.text)),
-                    );
+                    let chosen = move |s: &mut S, tx: &mut Tx| {
+                        cb(s, action);
+                        tx.return_focus("bot-more-trigger", false);
+                    };
+                    let key = format!("bot-menu-item-{i}");
+                    menu =
+                        menu.child(popup_menu_row(key, label, None, destructive, p, t, chosen).focus_selected(active));
                 }
             }
         }
+        let menu = popup_menu(menu, "bot-more-trigger", Side::Bottom, Align::End, p, move |s: &mut S| {
+            on_toggle_menu(s, false);
+        });
         bar = bar.child(menu);
     }
 

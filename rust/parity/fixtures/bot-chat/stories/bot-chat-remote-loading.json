@@ -1,0 +1,122 @@
+{
+ "about": "bot-chat/bot-chat-remote-loading: main's chat with a paired computer's Bot, state loading.",
+ "now": 1767225660000,
+ "channels": {
+  "profile:get": {
+   "name": "E2E Local User"
+  },
+  "mcp:list": [],
+  "mcp:presets": [],
+  "botComputers:status": {
+   "setup": {
+    "kind": "not_set_up"
+   },
+   "settings": {
+    "maxRunning": 2,
+    "idleStopMinutes": 10,
+    "defaultComputerMode": "shared"
+   },
+   "diskUsedBytes": 0,
+   "vms": [],
+   "computers": [],
+   "requirements": {
+    "downloadBytes": 1,
+    "baseDiskBytes": 1,
+    "setupFreeBytes": 1,
+    "memoryPerComputerBytes": 1,
+    "baseVersion": "13",
+    "maxRunningLimit": 2
+   }
+  },
+  "providers:list": [
+   {
+    "id": "custom:lmstudio",
+    "kind": "openai",
+    "label": "LM Studio (local)",
+    "baseUrl": "http://127.0.0.1:1234/v1",
+    "deployment": "local",
+    "models": [
+     "aiden-e2e-vision"
+    ],
+    "defaultModel": "aiden-e2e-vision",
+    "needsKey": false,
+    "hasKey": false
+   }
+  ],
+  "providers:refreshIfStale": {
+   "providers": [],
+   "errors": []
+  },
+  "bots:list": [],
+  "remote:peersList": [
+   {
+    "id": "host-studio",
+    "name": "Studio",
+    "enabled": true,
+    "state": "connected",
+    "features": [
+     "bot-durable-session-v1",
+     "bot-activity-v1",
+     "bot-attachments-v1",
+     "bot-connection-requests-v1"
+    ],
+    "capabilities": [
+     "bot:read",
+     "bot:write",
+     "chat:read",
+     "chat:write",
+     "bot:handoffs",
+     "bot:activity",
+     "bot:images",
+     "approval:respond",
+     "bot:cards",
+     "bot:access-requests",
+     "bot:plans"
+    ]
+   }
+  ],
+  "remote:peerHostStatuses": [
+   {
+    "hostId": "host-studio",
+    "generation": 1,
+    "state": {
+     "kind": "connected",
+     "since": 1
+    },
+    "feed": "live",
+    "stale": false
+   }
+  ],
+  "remote:peerHostFeed": {
+   "hostId": "host-studio",
+   "epoch": "feed-1",
+   "sequence": 1,
+   "stale": false,
+   "summaries": [],
+   "workspaces": [],
+   "bots": [
+    {
+     "id": "bot-planner",
+     "name": "Planner",
+     "avatar": {
+      "kind": "semantic",
+      "semantic": {
+       "version": 2,
+       "shape": "sprite",
+       "color": "violet"
+      }
+     }
+    }
+   ],
+   "runs": []
+  },
+  "remote:peerBotSessionSubscribe": {
+   "$pending": true
+  },
+  "remote:peerBotSessionUnsubscribe": true,
+  "bots:getCanonicalPhoto": null,
+  "remote:peerCall": {
+   "$pending": true
+  }
+ }
+}

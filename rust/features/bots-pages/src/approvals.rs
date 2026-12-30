@@ -186,7 +186,7 @@ pub struct BotApprovalCardSlotProps {
     /// Live-status announcement: `"{requester} needs approval for {tool}"`.
     pub live_status: String,
     /// Always-allow option `(label, hint)` when `prompt.always` is present:
-    /// `("Always allow for {requester}", "{requester} won’t ask again for this. Undo in Settings → Approvals.")`.
+    /// `("Always allow for {requester}", "{requester} won’t ask again for this. Undo in Settings → Approvals & Automation → Approvals.")`.
     pub always_option: Option<(String, String)>,
     /// Repeat-count notes (e.g. `"You’ve allowed this N times in the last 2 weeks."` when count >= 3).
     pub notes: Vec<String>,

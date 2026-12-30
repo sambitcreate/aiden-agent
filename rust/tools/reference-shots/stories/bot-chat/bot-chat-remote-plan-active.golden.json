@@ -1,0 +1,22 @@
+{
+  "comment": "Main's chat with a paired computer's Bot (renderer/main/remote-bot-chat-view.tsx), compared by eye with the pictures of rust/apps/aiden-desktop/src/bots/ui/tests/paired_bot_look.rs.",
+  "story": "bot-chat-remote-plan-active",
+  "path": "/host/host-studio/bots/bot-planner/chat",
+  "rune": {
+    "story": "bot-chat-remote-plan-active",
+    "test": "rust/apps/aiden-desktop/src/bots/ui/tests/paired_bot_look.rs"
+  },
+  "sizes": [
+    "1280x900"
+  ],
+  "desktopHost": true,
+  "case": {
+    "selector": "#root"
+  },
+  "rects": {
+    "case": {
+      "selector": ":scope",
+      "rune": "case"
+    }
+  }
+}

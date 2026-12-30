@@ -17,6 +17,7 @@
 //   case         { selector } the captured element (default `[data-reference-story]`), and
 //                optional `tree` (selector whose subtree is `tree.json`, default the case)
 //   steps        what the capture does before the shot (see `runStep`)
+//   desktopHost  true answers `app:getInfo` as the real macOS app (always so in the desktop shard)
 //   expect       { alert: true } when the story is an error state that shows an alert
 //   rects        { key: { selector, rune, scope? } } rects relative to the case; `scope:
 //                "document"` looks the selector up in the whole document (portaled popovers)
@@ -217,7 +218,7 @@ async function captureStory({ browser, origin, contract, shard, manifest, varian
         storageKey: contract.storageKey,
         appearance: appearanceSeed(variant),
         // Earlier milestones' desktop references were captured with the shared stub.
-        desktopHost: shard === "desktop" && milestone === "v1.0",
+        desktopHost: (shard === "desktop" || manifest.desktopHost === true) && milestone === "v1.0",
       }),
     );
     await page.addInitScript(installV01Hidden, { ...hiddenOptionsForMilestone(milestone), shard });

@@ -20,6 +20,13 @@ pub struct BotSpendingState {
     open: bool,
 }
 
+impl BotSpendingState {
+    /// Whether the list of limits is open.
+    pub(super) const fn menu_open(&self) -> bool {
+        self.open
+    }
+}
+
 fn choice_of(limit: Option<Option<f64>>) -> BotSpendingLimitChoice {
     match limit {
         None => BotSpendingLimitChoice::Default,

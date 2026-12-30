@@ -701,6 +701,9 @@ pub fn attachment_thumbnail(app: &App, attachment: &Attachment) -> Option<rune::
     if attachment.kind != aiden_protocol::AttachmentKind::Image {
         return None;
     }
+    if let Some(data) = attachment.data.as_deref() {
+        return thumbnail(app, &attachment.id, data);
+    }
     let mut cache = app.queue.attachment_thumbnails.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     if let Some(cached) = cache.get(&attachment.id) {
         return cached.clone();
@@ -711,5 +714,18 @@ pub fn attachment_thumbnail(app: &App, attachment: &Attachment) -> Option<rune::
         attachment,
     );
     cache.insert(attachment.id.clone(), decoded.clone());
+    decoded
+}
+
+/// The picture in `data` (base64), decoded once and kept under `key`.
+pub(crate) fn thumbnail(app: &App, key: &str, data: &str) -> Option<rune::Image> {
+    use base64::Engine as _;
+    let mut cache = app.queue.attachment_thumbnails.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    if let Some(cached) = cache.get(key) {
+        return cached.clone();
+    }
+    let bytes = base64::engine::general_purpose::STANDARD.decode(data).ok();
+    let decoded = bytes.map(|bytes| app.shell_cores.image_cache.load(bytes));
+    cache.insert(key.to_owned(), decoded.clone());
     decoded
 }

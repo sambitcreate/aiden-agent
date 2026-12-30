@@ -15,7 +15,7 @@ use aiden_ui::shape::ShapeExt;
 use aiden_ui::{Pal, Type};
 use rune::{Align, El, Tx, col, icon, row, text};
 
-use crate::remote_chat_view::RemoteChatApproveFn;
+use super::RemoteChatApproveFn;
 
 /// `.approval-well`: `calc(var(--radius-composer) - 16px)`.
 const WELL_RADIUS: f32 = RADII.composer - 16.0;

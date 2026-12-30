@@ -17,10 +17,10 @@ use aiden_ui::{Pal, Type};
 use rune::{El, Tx, col, icon, row, text};
 
 use crate::host_recovery::host_recovery_notice;
-use crate::remote_chat_prompts::{
-    interactive_approval_card, interactive_question_card, read_only_approval_card, read_only_question_card,
-};
 use crate::sidebar_remote::remote_host_chip;
+
+mod prompts;
+use prompts::{interactive_approval_card, interactive_question_card, read_only_approval_card, read_only_question_card};
 
 pub const REMOTE_CHAT_VIEW_KEY: &str = "remote-chat-view";
 pub const REMOTE_CHAT_HEADER_KEY: &str = "remote-chat-header";

@@ -293,70 +293,79 @@ fn files_pasted_and_dropped_reach_a_paired_macs_bot() {
     assert!(active.state.attachments.is_empty(), "the box is empty after the send");
 }
 
+/// The paired Bot waits for an answer to one tool call.
+fn asks(h: &mut Harness<App>, seq: u64, wait_id: &str) {
+    use aiden_feature_bots_pages::remote_bot_session::{RemoteBotApproval, RemoteBotEventKind};
+    let approval = RemoteBotApproval {
+        wait_id: wait_id.to_owned(),
+        tool_call_id: wait_id.to_owned(),
+        tool_name: "shell".to_owned(),
+        summary: format!("Run {wait_id}"),
+        can_allow: true,
+    };
+    h.update(|s, tx| {
+        let event = RemoteBotSessionEvent {
+            bot_id: "bot-remote-1".to_owned(),
+            epoch: "epoch-1".to_owned(),
+            seq,
+            kind: RemoteBotEventKind::Approval(Some(approval)),
+        };
+        remote_bot_lock(&s.bots_ui.remote_bot_transport.inbox).push(RemoteBotIncoming::StreamEvent {
+            host_id: "host-studio".to_owned(),
+            bot_id: "bot-remote-1".to_owned(),
+            event,
+        });
+        poll_remote_bot(s, tx);
+        crate::app::poll(s, 0.0, tx);
+    });
+    h.settle();
+}
+
+/// ⌘↩ (`allow`) or ⌘⌫ as a window host delivers it.
+fn answer_key(h: &mut Harness<App>, allow: bool, repeat: bool) {
+    // The app under test runs as on a Mac (`base_app`).
+    let mods = rune::Mods { cmd: true, logo: true, ..rune::Mods::default() };
+    let (code, key) = if allow {
+        (rune::PhysicalKeyCode::Enter, rune::Key::Enter)
+    } else {
+        (rune::PhysicalKeyCode::Backspace, rune::Key::Backspace)
+    };
+    let consumed_mods = rune::Mods::default();
+    let input = rune::PhysicalInput::Key { key: code, mods, pressed: true, repeat, text: None, consumed_mods };
+    h.rt.physical_key_input(input, rune::KeyEvent { key, mods }, None);
+    h.settle();
+}
+
+/// The answers sent to the paired computer: which approval, and what was said.
+fn answers(h: &Harness<App>) -> Vec<(String, String)> {
+    let effects = &h.state().bots_ui.remote_bot_transport.recorded_effects;
+    let sent = effects.iter().filter_map(|effect| match effect {
+        RemoteBotChatEffect::RespondApproval { resource_id, body, .. } => {
+            Some((resource_id.clone(), body["decision"].as_str().unwrap_or_default().to_owned()))
+        }
+        _ => None,
+    });
+    sent.collect()
+}
+
+fn said(wait_id: &str, decision: &str) -> (String, String) {
+    (wait_id.to_owned(), decision.to_owned())
+}
+
 /// rust-only (`approvalShortcutForKey` refuses a repeat, renderer/lib/approval-shortcuts.ts:24): a held
 /// ⌘↩ allows the approval it was pressed on, never the paired Bot's next one.
 #[test]
 fn a_held_key_answers_only_the_paired_card_it_was_pressed_on() {
-    use aiden_feature_bots_pages::remote_bot_session::{RemoteBotApproval, RemoteBotEventKind};
     let (_dir, mut h) = opened("running");
-    let asks = |h: &mut Harness<App>, seq: u64, wait_id: &str| {
-        let approval = RemoteBotApproval {
-            wait_id: wait_id.to_owned(),
-            tool_call_id: wait_id.to_owned(),
-            tool_name: "shell".to_owned(),
-            summary: format!("Run {wait_id}"),
-            can_allow: true,
-        };
-        h.update(|s, tx| {
-            let event = RemoteBotSessionEvent {
-                bot_id: "bot-remote-1".to_owned(),
-                epoch: "epoch-1".to_owned(),
-                seq,
-                kind: RemoteBotEventKind::Approval(Some(approval)),
-            };
-            remote_bot_lock(&s.bots_ui.remote_bot_transport.inbox).push(RemoteBotIncoming::StreamEvent {
-                host_id: "host-studio".to_owned(),
-                bot_id: "bot-remote-1".to_owned(),
-                event,
-            });
-            poll_remote_bot(s, tx);
-            crate::app::poll(s, 0.0, tx);
-        });
-        h.settle();
-    };
-    let allow = |h: &mut Harness<App>, repeat: bool| {
-        let mac = cfg!(target_os = "macos");
-        let mods = rune::Mods { cmd: true, logo: mac, ctrl: !mac, ..rune::Mods::default() };
-        let input = rune::PhysicalInput::Key {
-            key: rune::PhysicalKeyCode::Enter,
-            mods,
-            pressed: true,
-            repeat,
-            text: None,
-            consumed_mods: rune::Mods::default(),
-        };
-        h.rt.physical_key_input(input, rune::KeyEvent { key: rune::Key::Enter, mods }, None);
-        h.settle();
-    };
-    let answered = |h: &Harness<App>| -> Vec<String> {
-        let effects = &h.state().bots_ui.remote_bot_transport.recorded_effects;
-        effects
-            .iter()
-            .filter_map(|effect| match effect {
-                RemoteBotChatEffect::RespondApproval { resource_id, .. } => Some(resource_id.clone()),
-                _ => None,
-            })
-            .collect()
-    };
     asks(&mut h, 2, "wait-1");
     h.focus(crate::bots::composer_sync::REMOTE_BOX);
-    allow(&mut h, false);
-    assert_eq!(answered(&h), ["wait-1"]);
+    answer_key(&mut h, true, false);
+    assert_eq!(answers(&h), [said("wait-1", "allow")]);
     asks(&mut h, 3, "wait-2");
     assert!(h.by_key("rb-approval-card").is_some(), "the next approval is on show");
-    allow(&mut h, true);
-    allow(&mut h, true);
-    assert_eq!(answered(&h), ["wait-1"], "the held key did not allow the next one");
+    answer_key(&mut h, true, true);
+    answer_key(&mut h, true, true);
+    assert_eq!(answers(&h), [said("wait-1", "allow")], "the held key did not allow the next one");
 
     // A press that was made on the first card does nothing to the second.
     for action in [
@@ -365,7 +374,42 @@ fn a_held_key_answers_only_the_paired_card_it_was_pressed_on() {
     ] {
         h.update(|s, _| handle_remote_bot_action(s, "host-studio", "bot-remote-1", action));
     }
-    assert_eq!(answered(&h), ["wait-1"]);
-    allow(&mut h, false);
-    assert_eq!(answered(&h), ["wait-1", "wait-2"], "a new press answers it");
+    assert_eq!(answers(&h), [said("wait-1", "allow")]);
+    answer_key(&mut h, true, false);
+    assert_eq!(answers(&h), [said("wait-1", "allow"), said("wait-2", "allow")], "a new press answers it");
+}
+
+/// rust-only (`approvalShortcutTargetIsFree`, renderer/lib/approval-shortcuts.ts:67-79): the two keys
+/// answer a paired Bot from anywhere on its page, but not from the find field or with words in the box.
+#[test]
+fn the_approval_keys_answer_a_paired_bot_from_the_whole_page() {
+    let (_dir, mut h) = opened("running");
+    asks(&mut h, 2, "wait-1");
+    h.focus("rb-voice");
+    let away = h.focused().expect("a button has the keyboard");
+    assert!(away.contains("rb-voice"), "{away}");
+    answer_key(&mut h, false, false);
+    assert_eq!(answers(&h), [said("wait-1", "deny")]);
+
+    asks(&mut h, 3, "wait-2");
+    h.press("mod+f");
+    h.settle();
+    h.type_text("ask");
+    answer_key(&mut h, true, false);
+    answer_key(&mut h, false, false);
+    assert_eq!(answers(&h).len(), 1, "the find field has the keys");
+    h.press("Escape");
+    h.settle();
+
+    h.focus(crate::bots::composer_sync::REMOTE_BOX);
+    h.type_text("Hm");
+    h.focus("rb-voice");
+    answer_key(&mut h, true, false);
+    assert_eq!(answers(&h).len(), 1, "the message box holds words");
+    h.focus(crate::bots::composer_sync::REMOTE_BOX);
+    h.press("Backspace");
+    h.press("Backspace");
+    h.focus("rb-voice");
+    answer_key(&mut h, true, false);
+    assert_eq!(answers(&h), [said("wait-1", "deny"), said("wait-2", "allow")]);
 }

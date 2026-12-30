@@ -6,7 +6,8 @@ use rune::El;
 use crate::chat_pane::{BotChatPaneEdits, BotPaneText};
 use crate::composer_extras::BotComposerExtras;
 use crate::remote_bot_chat_view::{
-    RemoteBotChatAction, RemoteBotChatViewHooks, RemoteBotChatViewState, remote_bot_chat_view_with_composer,
+    RemoteBotChatAction, RemoteBotChatHooks, RemoteBotChatViewHooks, RemoteBotChatViewState,
+    remote_bot_chat_view_with_composer,
 };
 
 type Cb<S> = crate::ActionCallback<S, RemoteBotChatAction>;
@@ -39,7 +40,7 @@ pub fn remote_bot_chat_view_with_hooks<S: 'static>(
     state: &RemoteBotChatViewState,
     edits: &BotChatPaneEdits,
     edits_access: fn(&mut S) -> &mut BotChatPaneEdits,
-    hooks: &RemoteBotChatViewHooks,
+    hooks: &RemoteBotChatHooks<'_>,
     on_action: Cb<S>,
     on_text: crate::ActionCallback<S, BotPaneText>,
     p: &Pal,
