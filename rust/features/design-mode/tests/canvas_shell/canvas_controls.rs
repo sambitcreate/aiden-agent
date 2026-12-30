@@ -8,7 +8,10 @@ use aiden_feature_design_mode::canvas_core::canvas_focus_requests::CanvasFocusRe
 use aiden_feature_design_mode::canvas_shell::ipc::DesignCanvasSaveReply;
 use aiden_feature_design_mode::panels::item_properties::DesignItemEdit;
 
-use super::design_canvas::{default_backend, doc_with_frames, file_frame, mount_canvas, note_frame, toasts_of};
+use super::design_canvas::{
+    default_backend, doc_with_frames, doc_with_pages_and_frames, emit_doc_update, file_frame, mount_canvas, note_frame,
+    tick, toasts_of,
+};
 use super::support::ScriptedSaveReply;
 
 #[test]
@@ -162,4 +165,33 @@ fn a_focus_without_ids_fits_the_whole_page_but_never_past_its_own_size() {
     assert!((state.viewport.zoom - 1.0).abs() < 1e-9, "{}", state.viewport.zoom);
     let left = state.viewport.x + 4_000.0;
     assert!(left >= 0.0 && left < state.view_size.0, "the note is on screen: {left}");
+}
+
+/// rust-only: Aiden places a page's first frame and asks to show the page; the request came before the canvas
+/// had read the frame, and was gone when it had.
+#[test]
+fn a_request_to_show_the_page_waits_for_its_first_frame() {
+    let doc = doc_with_pages_and_frames(vec![("p1", "Home")], Vec::new());
+    let mut h = mount_canvas(doc, false, default_backend(), BTreeMap::new());
+    h.update(|s, _| {
+        s.set_view_size((700.0, 900.0));
+        s.receive_focus(CanvasFocusRequest {
+            ids: Vec::new(),
+            page_id: Some("p1".into()),
+            focus_id: Some(1),
+            own: false,
+            select: false,
+            keep_focus: false,
+            at: 0,
+        });
+    });
+    let mut note = note_frame("n1", "Directions", "hi", 5_000.0, 0.0);
+    note.page_id = "p1".into();
+    let read = doc_with_pages_and_frames(vec![("p1", "Home")], vec![note.clone()]);
+    h.update(|s, _| emit_doc_update(s, read, 2));
+    tick(&mut h, 16);
+
+    let view = h.state().viewport;
+    let left = note.x * view.zoom + view.x;
+    assert!(left >= 0.0 && left + note.w * view.zoom <= 700.0, "the note is in view: {view:?}");
 }

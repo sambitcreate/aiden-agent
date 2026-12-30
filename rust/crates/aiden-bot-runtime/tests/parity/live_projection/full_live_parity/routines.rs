@@ -1,3 +1,5 @@
+//! port-of: main/services/bot-runtime/live-projection.test.ts
+//!
 //! The routines that run beside a chat, and what each did (v0.75.0, #1204).
 
 use aiden_bot_runtime::bot_session_service::{BOT_NOTICE_ENTRY_KIND, BotActiveRoutine};

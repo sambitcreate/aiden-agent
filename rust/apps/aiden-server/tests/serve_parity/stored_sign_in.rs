@@ -5,14 +5,16 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use aiden_server::serve_parity::credentials::InsightCredentials;
-use aiden_server::serve_parity::mcp_and_oauth::{CliMcpPool, mcp_credential_id, mcp_oauth_binding_for_server};
+use aiden_server::serve_parity::mcp_and_oauth::{
+    CliMcpPool, McpLoginOptions, mcp_credential_id, mcp_login, mcp_oauth_binding_for_server,
+};
 use aiden_server::serve_parity::sha256_hex;
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt as _, AsyncReadExt as _, BufReader};
 
 use super::cli_data_safety::Cli;
-use super::mcp_and_oauth::follow_oauth_authorize;
-use super::support::{FakeOAuthOptions, FakeOAuthServer, LoopbackServer, real_aiden_command};
+use super::mcp_and_oauth::{follow_oauth_authorize, random_loopback};
+use super::support::{FakeOAuthOptions, FakeOAuthServer, LoopbackServer, real_aiden_command, temp_dir};
 
 fn entry(id: &str, url: &str) -> Value {
     json!({ "id": id, "name": "Remote", "transport": "http", "url": url, "enabled": true, "oauth": true })
@@ -262,5 +264,42 @@ async fn a_sign_out_while_the_tokens_are_renewed_stays_signed_out() {
     assert!(error.contains("aiden mcp login remote"), "{error}");
     assert_eq!(oauth.seen().refresh_count, 1);
     assert_eq!(InsightCredentials::new(&cli.agent()).list().await.unwrap(), Vec::<String>::new());
+    oauth.stop();
+}
+
+/// rust-only: a browser opens connections it may never use. One of them, open before the redirect, does not
+/// hold up the sign-in
+#[tokio::test]
+async fn a_connection_the_browser_never_uses_does_not_hold_up_a_sign_in() {
+    let tmp = temp_dir();
+    let oauth = FakeOAuthServer::start(FakeOAuthOptions {
+        issue_secret: false,
+        require_secret: false,
+        ..FakeOAuthOptions::default()
+    })
+    .await;
+    let server = json!({
+        "id": "spare",
+        "name": "Spare",
+        "transport": "http",
+        "url": oauth.mcp_url(),
+        "enabled": true,
+        "oauth": { "enabled": true }
+    });
+    let spare = Arc::new(std::sync::Mutex::new(None));
+    let held = Arc::clone(&spare);
+    let options = McpLoginOptions {
+        open_browser: Some(Arc::new(move |auth_url| {
+            let auth = url::Url::parse(&auth_url).unwrap();
+            let redirect = auth.query_pairs().find(|(name, _)| name == "redirect_uri").unwrap().1.into_owned();
+            let port = url::Url::parse(&redirect).unwrap().port().unwrap();
+            *held.lock().unwrap() = Some(std::net::TcpStream::connect(("127.0.0.1", port)).unwrap());
+            tokio::spawn(follow_oauth_authorize(auth_url));
+        })),
+        loopback: Some(random_loopback()),
+    };
+    let signed_in = tokio::time::timeout(Duration::from_secs(20), mcp_login(tmp.path(), &server, options)).await;
+    assert!(spare.lock().unwrap().is_some(), "the spare connection was open all along");
+    signed_in.expect("the sign-in ends").expect("signed in");
     oauth.stop();
 }

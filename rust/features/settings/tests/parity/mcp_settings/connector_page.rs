@@ -1,3 +1,5 @@
+//! port-of: renderer/components/settings/mcp-settings.test.tsx
+//!
 //! A saved connector's own page: its Advanced card, and how it takes the place of the whole page.
 
 use super::*;

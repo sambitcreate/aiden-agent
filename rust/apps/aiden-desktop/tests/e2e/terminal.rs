@@ -365,9 +365,13 @@ fn a_program_shows_in_its_tab_once_the_window_is_the_active_one() {
     let program = |app: &AppHarness| app.state().terminal.panes[0].foreground_command();
     app.h.rt.window_focus(false);
     app.pump();
-    app.type_text("sleep 60");
+    // Typing is worth one reading, also in the background, so the program starts only after that one.
+    let go = app.workspace_dir().join("go");
+    app.type_text(&format!("while [ ! -e '{}' ]; do :; done; sleep 60", go.display()));
     app.press("Enter");
     let three_readings = 3 * aiden_terminal::FOREGROUND_POLL_MS + 500;
+    assert!(!app.try_wait_until(three_readings, &|app| program(app).is_some()), "only the shell runs");
+    std::fs::write(&go, "").expect("start the program");
     assert!(!app.try_wait_until(three_readings, &|app| program(app).is_some()), "the tab is not read");
     app.h.rt.window_focus(true);
     app.wait_until("the tab's program", |app| program(app).as_deref() == Some("sleep"));

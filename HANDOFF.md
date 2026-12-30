@@ -1,39 +1,55 @@
 # Aiden Rust/Rune port: project handoff
 
-Written 2026-12-24, 00:22 UTC. All work was stopped at 00:16 UTC on 2026-12-24. Nothing is running.
+Written 2026-12-24. Brought up to date on 2026-12-30: sections 1, 2, 3, 6 and 8 say what is true now. Sections 4 and 5 are the state of 2026-12-24 and are kept as history.
 
 ## 1. Read this first
 
-1. **The code does not build right now.** Work stopped in the middle of edits. The desktop app, the server and one test file have compile errors (section 4).
-2. **The code is on GitHub, in one work-in-progress commit.** Check out `claude/aiden-rust-rune-port-9800d4`. There is no pull request (section 3).
-3. **The `.orch/` folder is not on GitHub.** It holds the reports, reviews, logs and draft patches this document refers to. Ask the owner for a copy.
-4. **Do not run the Rust app on a real Aiden profile.** It shares its data with the Electron app, and several features are half connected. Use `--profile-dir` with a throwaway folder.
-5. **There is a known security hole in the unfinished Bots work.** A web page can get a Bot to create an active routine without approval (section 5, Proactive Bots).
+1. **The code builds, and the port matches Electron v0.75.0** (tag `v0.75.0`, `c99113fb02`; Pi 1.10.0, Remote API revision 77). All 64 work packages for v0.74.1 and all 28 for v0.75.0 are in the integration branch, the security fixes among them.
+2. **Still open:** four packages that compare every screen with Electron's (V75-BOT-CHAT-LOOK, V75-BOT-PANEL-LOOK, V75-LOOK-WORKBENCH, V75-LOOK-REST) and one about tests that fail under load (V75-REPEATED-FAILURES). After them come the steps in section 6.
+3. **The current code is only on the owner's Mac.** The branch on GitHub stops at 2026-12-24. There is no pull request (section 3).
+4. **The `.orch/` folder is not on GitHub.** It holds the reports, reviews, logs and decisions this document refers to. Ask the owner for a copy.
+5. **Do not run the Rust app on a real Aiden profile yet.** It shares its data with the Electron app, and no real, packaged build has been tried (`docs/electron-cutover.md`, sections 6 and 7). Use `--profile-dir` with a throwaway folder.
+
+Last complete test run, 2026-12-30, on `f10c064579` (with Pi 1.10.0):
+
+| Suite | Pass | Fail |
+|---|---|---|
+| `aiden-server` | 917 | 0 |
+| Desktop library | 551 | 0 |
+| Desktop parity | 285 | 0 |
+| Desktop end to end | 1,871 | 2 |
+
+The two failures are `browser_private_session` (`private_tabs_share_one_session`; the fault was in the test's page server) and `design_canvas` (`the_design_canvas_keeps_notes_and_pages`). Both belong to V75-REPEATED-FAILURES. Two packages were merged after this run.
 
 ## 2. Where everything is
 
 | Item | Location |
 |---|---|
-| **Worktree (all current work)** | `/Users/sambitbiswas/projects/aiden-agent/.claude/worktrees/proactive-aiden-plan-f98bae` |
+| **Worktree (all current work)** | `/Users/sambitbiswas/projects/aiden-agent/.claude/worktrees/aiden-rust-rune-handoff-6ad7ea` |
+| Worktrees of the packages in progress | `.claude/worktrees/lane-N` in it, branches `claude/rust-port-lane-N` |
 | Main checkout it belongs to | `/Users/sambitbiswas/projects/aiden-agent` (on another branch; do not work there) |
-| Branch | `claude/aiden-rust-rune-port-9800d4` (pushed to GitHub) |
-| Last commit | The tip of the branch, a work-in-progress commit. Its parent, `29ecc21cda`, is the last commit that passed the static checks |
+| Branch | `claude/aiden-rust-rune-handoff-6ad7ea` (local, not pushed) |
+| Older branch on GitHub | `claude/aiden-rust-rune-port-9800d4`, the state of 2026-12-24 |
+| Last commit | `git log -1` in that worktree. `.orch/status.md` says what each merge brought |
 | GitHub repository (private) | `https://github.com/sambitcreate/aiden-agent` |
 | Version of `main` being matched | The tag `v0.75.0`, `c99113fb02`, since 2026-12-30 (Pi 1.10.0, Remote API revision 77). When this document was written it was `f50cd3847e` (v0.74) |
-| Common ancestor with `main` | `bdb4b26c6e` (v0.72.0). The branch is 43 commits ahead of `f50cd3847e` and 1,066 behind it |
+| Common ancestor with `main` | `bdb4b26c6e` (v0.72.0). `main`'s TypeScript was not merged since; the port reads newer versions with `git show` |
 
 Paths below are relative to the worktree.
 
 | Folder or file | What it holds |
 |---|---|
-| `rust/` | The port: 4 apps, 88 entries in `crates/`, 20 in `features/`, the `xtask` checks and the parity ledger |
+| `rust/` | The port: 4 apps, 89 entries in `crates/`, 20 in `features/`, the `xtask` checks and the parity ledger |
 | `main/`, `renderer/`, `packages/cli/` | The original Electron app and CLI, kept as the reference |
 | `ios/`, `android/` | Phone apps that talk to the desktop and server |
 | `docs/plans/rust-rune-port-plan.md` | Master plan: architecture, decisions, milestones, known deviations |
 | `docs/electron-cutover.md` | How to move users from Electron to Rust, with a go/no-go list |
 | `rust/README.md`, `rust/ARCHITECTURE.md`, `rust/PACKAGING.md`, `rust/PERFORMANCE.md` | Setup, structure, signing and performance targets |
 | `.orch/` | Working notes, reports, reviews and logs. **Ignored by git, so copy it separately** |
-| `.orch/reports/main-parity/SUMMARY.md` | The backlog, with owner decisions at the end |
+| `.orch/DECISIONS.md` | Every decision of the owner and the coordinator, numbered, newest at the bottom |
+| `.orch/V075-PLAN.md` | The packages for v0.75.0 |
+| `.orch/LATER.md` | Small faults and differences that were logged and not fixed |
+| `.orch/reports/main-parity/SUMMARY.md` | The backlog of 2026-12-24, with owner decisions at the end |
 | `.orch/reports/impl/` | One `IMPL-*.md` report per work package |
 | `.orch/reports/impl/review/` | One `REV-*.md` report per review |
 | `.orch/status.md` | Full work log, newest at the bottom |
@@ -42,8 +58,8 @@ Paths below are relative to the worktree.
 
 ## 3. How the work is stored
 
-- **On GitHub:** everything in the source tree. The last commit holds all the unfinished P0 and P1 work: about 1,790 changed files, 470 new and 83 deleted. It does not compile (section 4).
-- **Only on the owner's Mac:** `.orch/` (about 340 MB, mostly logs). `rust/target/` is build output and can be left behind.
+- **On GitHub:** the source tree of 2026-12-24, as one work-in-progress commit that does not compile.
+- **Only on the owner's Mac:** everything since then (the branch in section 2), and `.orch/`.
 
 **If you work in the original worktree on that Mac:** `rust/` is hidden by a line in the main checkout's `.git/info/exclude`, so new Rust files do not show in `git status`. Do not run a plain `git add -f rust/`, which would also stage about 59 GB of build output. Use this from the worktree root:
 
@@ -56,7 +72,9 @@ A fresh clone does not have this problem.
 
 The commits were searched for common key formats before the push. Only made-up test values were found. This was a pattern search, not a full audit.
 
-## 4. State of the build
+## 4. State of the build on 2026-12-24 (history)
+
+None of this is true any more: everything compiles, and the current results are in section 1.
 
 This comes from one check of the whole workspace after all work stopped: `cargo check --workspace --all-targets --keep-going`. The log is `.orch/logs/HANDOFF-check.log`.
 
@@ -92,7 +110,9 @@ Fixes were written for many of the non-leak failures, but none was confirmed by 
 
 The 7 screenshot failures were judged to be real differences from `main`'s newer screens, not rendering errors. No reference image was approved or edited.
 
-## 5. What is done and what is not
+## 5. What was done and what was not on 2026-12-24 (history)
+
+The packages listed here were taken up again and merged between 2026-12-24 and 2026-12-29; `.orch/DECISIONS.md` and the reports in `.orch/reports/impl/` say how. The list was not checked again row by row. What is open now is in sections 1 and 6.
 
 ### Finished
 
@@ -158,22 +178,14 @@ The draft scripts edit files by matching exact text. Read them before running; s
 - **Performance caches:** B-39, PERF-52.
 - **Smaller rows with no confirmed owner:** check B-32, B-33, B-43, UI-28 to UI-30, UI-33 to UI-39 and the P2 list in `SUMMARY.md` against the code.
 
-## 6. Suggested order of work
+## 6. What is left
 
-1. Clone the branch and get a copy of `.orch/` (section 3).
-2. Get the code compiling. Finish the schedules connection, or put the old schedules code back and keep the new version aside.
-3. Keep prechecks, script watches and connector push triggers switched off until they work from end to end. Otherwise, tasks saved by Electron look active and do the wrong thing.
-4. Close the Bot approval bypass and the stuck routines.
-5. Find the open-files leak, then rerun the full desktop suite.
-6. Finish the nine packages in "Code written, not finished", with new reviews where noted.
-7. Connect the held-back packages one or two at a time, checking the build after each.
-8. Merge current `main`. Expect wide conflicts, since `main` was reformatted. Then:
-   - remove the two temporary ledger exclusions
-   - move the Remote API revision from 73 to 76 together with iOS, Android and the fixtures
-   - update the docs that still describe Pi 1.6.0
-9. Capture new reference screenshots from `main` on macOS and Linux, then make that check required in CI.
-10. Build and test iOS and Android. Neither was built in this phase.
-11. Follow `docs/electron-cutover.md` for signed builds, both-app testing and release.
+1. Finish and merge the four look packages and V75-REPEATED-FAILURES (section 1).
+2. Go through what was set aside: `.orch/LATER.md` and the gaps of the reports.
+3. Run the complete test suites once more on the final code.
+4. Merge current `main` into the branch. Expect wide conflicts, since `main` was reformatted. The `ts-ahead` rows of the parity ledger then become `ported`, and the new cases of older test files need their titles (`docs/plans/rust-rune-port/tests.md`, section 3.5.3).
+5. Make the comparison with Electron's screens required in CI, on macOS and Linux.
+6. Follow `docs/electron-cutover.md` for signed builds, both-app testing and release. These steps need the owner.
 
 ## 7. Owner decisions already made
 
@@ -183,7 +195,8 @@ The draft scripts edit files by matching exact text. Read them before running; s
 | Telegram | Removed, matching `main` |
 | Terminals after a restart | Build a Rust helper that follows `main`'s design. Never attach to an unknown background process |
 | Interrupted tool actions | Use `main`'s `pi-runtime-effects-v1.sqlite` format |
-| Reference screenshots | Move to `main`'s v0.74 screens |
+| Version to match | v0.75.0 (2026-12-29). Before that it was v0.74.1 |
+| Reference screenshots | `main`'s v0.75.0 screens |
 | Windows | Out of scope for v1.0 |
 | Interactive command-line app | Dropped. `aiden serve` and `aiden run` stay |
 | Bot computers | Linux virtual machines only. "Set up" stays off until a real setup has been tested |
@@ -218,7 +231,7 @@ cargo run --locked -p aiden-xtask -- parity check --strict --milestone v0.7
 
 From the worktree root, `npm run test:ci-policy` and `npm run verify:static` check the repository rules.
 
-**Disk:** `rust/target/` is 59 GB, and the Mac had 47 GB free at the stop. Old `.o` files in `rust/target/debug/deps` pile up quickly. `.orch/bin/capped-cargo` deletes old ones, limits parallel builds to four and refuses to start below 15 GB free.
+**Where the packages build:** on the owner's Mac Studio, through `.orch/bin/capped-cargo` and `.orch/bin/bg-cargo`. They copy the worktree there, run and send the output back. `.orch/LANES.md` has the rules.
 
 ## 9. Project rules to keep
 

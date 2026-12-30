@@ -60,7 +60,7 @@ mod tests {
 
     use super::*;
 
-    /// The sum is of main's own text at 949c8031c2 on a Mac, evaluated from `hooks-skill.ts`.
+    /// The sum is of main's own text at v0.75.0 (c99113fb02) on a Mac, evaluated from `hooks-skill.ts`.
     #[test]
     fn the_skill_is_mains_text() {
         let on_a_mac = AIDEN_HOOKS_SKILL_INSTRUCTIONS

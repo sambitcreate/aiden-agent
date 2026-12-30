@@ -669,9 +669,6 @@ for arg in sys.argv[1:]:
     if arg.startswith("--user-data-dir="):
         profile = arg.split("=", 1)[1]
 mode = oct(os.stat(profile).st_mode & 0o777)
-with open({info_file:?}, "w") as f:
-    f.write(f"{{profile}}\n{{mode}}\n")
-
 buf = bytearray()
 def read_msg():
     while True:
@@ -697,6 +694,8 @@ while True:
     elif method == "Target.attachToTarget":
         send_res(msg_id, {{"sessionId": "s1"}})
     elif method == "Page.getFrameTree":
+        with open({info_file:?}, "w") as f:
+            f.write(f"{{profile}}\n{{mode}}\n")
         send_res(msg_id, {{"frameTree": {{"frame": {{"id": "f1"}}}}}})
         # Stop reading fd 3 now: the next command (`Page.setDocumentContent`) carries 512 KiB
         # and will block inside `write_all` unless the watchdog kills us.
@@ -713,21 +712,28 @@ while True:
     // 512 KiB exceeds the macOS/Linux pipe buffer so `Page.setDocumentContent`'s `write_all` blocks.
     let huge_page = format!("<!doctype html><p>{}</p>", "x".repeat(512 * 1024));
     let clock = SystemClock::new();
-    let started = clock.monotonic();
-    let result = render_server_visual_image(&RenderServerVisualOptions {
-        browser_path: fake_browser.to_string_lossy().into_owned(),
-        host_page: huge_page,
-        width: 720,
-        timeout_ms: Some(400),
-        platform: Some("linux".to_owned()),
-        cancel: None,
-    });
-    let elapsed = clock.monotonic() - started;
-    assert!(result.is_none());
-    assert!(
-        elapsed < std::time::Duration::from_secs(3),
-        "watchdog must kill browser blocked on pipe write promptly; took {elapsed:?}"
-    );
+    // A browser that was stopped before it came to the page says nothing of a blocked write: the next one
+    // gets longer.
+    for limit in [400, 1_600, 6_400] {
+        let started = clock.monotonic();
+        let result = render_server_visual_image(&RenderServerVisualOptions {
+            browser_path: fake_browser.to_string_lossy().into_owned(),
+            host_page: huge_page.clone(),
+            width: 720,
+            timeout_ms: Some(limit),
+            platform: Some("linux".to_owned()),
+            cancel: None,
+        });
+        let elapsed = clock.monotonic() - started;
+        assert!(result.is_none());
+        assert!(
+            elapsed < std::time::Duration::from_millis(limit) + std::time::Duration::from_secs(3),
+            "watchdog must kill browser blocked on pipe write promptly; took {elapsed:?}"
+        );
+        if info_file.exists() {
+            break;
+        }
+    }
 
     let recorded = std::fs::read_to_string(&info_file).unwrap();
     let mut lines = recorded.lines();

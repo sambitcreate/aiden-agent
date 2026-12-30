@@ -63,7 +63,7 @@ pub fn write_json_arg(dir: &Path, name: &str, value: &Value) -> String {
     p.to_string_lossy().to_string()
 }
 
-fn random_loopback() -> McpOAuthLoopback {
+pub fn random_loopback() -> McpOAuthLoopback {
     McpOAuthLoopback { port: 0, redirect_uri: "http://127.0.0.1/callback".to_owned(), timeout_ms: 10_000 }
 }
 

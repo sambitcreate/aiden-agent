@@ -127,6 +127,7 @@ mod notice_delivery_wake;
 mod onboarding_lmstudio;
 mod open_files;
 mod owed_turn_approval;
+mod page_server;
 mod pdf_attachments;
 mod peer_project_clone;
 mod peer_project_clone_stop;

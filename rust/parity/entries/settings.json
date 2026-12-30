@@ -162,7 +162,8 @@
     "milestone": "v0.1",
     "status": "ported",
     "rust": [
-      "rust/features/settings/tests/parity/settings_page.rs"
+      "rust/features/settings/tests/parity/settings_page.rs",
+      "rust/apps/aiden-desktop/tests/e2e/settings_unification/subpages.rs"
     ],
     "portedAgainst": {
       "commit": "bdb4b26c6",
