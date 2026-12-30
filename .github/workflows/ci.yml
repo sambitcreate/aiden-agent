@@ -943,7 +943,7 @@ jobs:
   ios-ui:
     name: iOS UI tests (${{ matrix.shard }}/${{ strategy.job-total }})
     needs: [changes, ios]
-    if: ${{ !failure() && !cancelled() && needs.changes.outputs.ios == 'true' }}
+    if: ${{ !failure() && !cancelled() && needs.changes.result == 'success' && needs.ios.result == 'success' && needs.changes.outputs.ios == 'true' }}
     runs-on: macos-26
     timeout-minutes: 30
     strategy:

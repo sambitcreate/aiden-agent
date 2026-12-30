@@ -174,9 +174,13 @@ test("CI assigns platform work conservatively and exposes one complete required 
         .map((area) => `needs.changes.outputs.${area} == 'true'`)
         .join(" || ");
       const wrappedCondition = rule.areas.length > 1 ? `(${condition})` : condition;
+      const upstreamGuards =
+        name === "ios-ui"
+          ? "needs.changes.result == 'success' && needs.ios.result == 'success' && "
+          : "";
       assert.equal(
         jobs[name].if,
-        `\${{ !failure() && !cancelled() && ${wrappedCondition} }}`,
+        `\${{ !failure() && !cancelled() && ${upstreamGuards}${wrappedCondition} }}`,
         name,
       );
     } else if (rule.events) {
@@ -1681,9 +1685,12 @@ test("desktop E2E and unit work are sharded with independent Apple and iOS check
   assert.equal(jobs["ios-ui"].env.DEVELOPER_DIR, "/Applications/Xcode_26.6.app/Contents/Developer");
   assert.equal(jobs["ios-ui"]["continue-on-error"], undefined, "jobs.ios-ui must stay blocking");
   assert.deepEqual(jobs["ios-ui"].needs, ["changes", "ios"]);
+  // Explicit status-check functions disable GitHub's implicit success() check,
+  // so ios-ui must require both changes and ios to succeed before downloading
+  // the simulator test bundle artifact.
   assert.equal(
     jobs["ios-ui"].if,
-    "${{ !failure() && !cancelled() && needs.changes.outputs.ios == 'true' }}",
+    "${{ !failure() && !cancelled() && needs.changes.result == 'success' && needs.ios.result == 'success' && needs.changes.outputs.ios == 'true' }}",
   );
   assert.equal(jobs["ios-ui"].strategy["fail-fast"], false);
   assert.deepEqual(jobs["ios-ui"].strategy.matrix.shard, [1, 2, 3, 4]);
