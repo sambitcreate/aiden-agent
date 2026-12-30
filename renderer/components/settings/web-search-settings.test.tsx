@@ -586,7 +586,9 @@ test("the automatic route is an ordered list that reorders by button and Alt+Arr
     { providerId: "brave", credentialMode: "api-key" },
   ]);
 
-  const fallbackButton = screen.getByRole("button", { name: "Fallback conditions" });
+  const fallbackButton = screen.getByRole("button", {
+    name: "Fallback conditions",
+  });
   assert.equal(fallbackButton.getAttribute("aria-expanded"), "false");
   assert.equal(fallbackButton.querySelector("svg")?.getAttribute("aria-hidden"), "true");
   assert.equal(screen.queryByText(/Temporary provider error/u), null);
@@ -657,13 +659,14 @@ test("a failed route save shows a dismissible alert and keeps the routing editor
   });
 
   fireEvent.click(within(list).getByRole("button", { name: "Move Brave Search up" }));
-  const alert = await screen.findByText("Route store is read-only.");
-  assert.ok(alert.closest("[role=alert]"));
+  const alert = await screen.findByRole("alert");
+  assert.match(alert.textContent ?? "", /Route store is read-only\./u);
+  assert.ok(within(alert).getByRole("button", { name: "Retry" }));
   assert.ok(screen.getByRole("list", { name: "Ordered automatic Web Search route" }));
   assert.match(within(list).getAllByRole("listitem")[0]!.textContent ?? "", /Exa/u);
 
   fireEvent.click(screen.getByRole("button", { name: "Dismiss Web Search error" }));
-  assert.equal(screen.queryByText("Route store is read-only."), null);
+  assert.equal(screen.queryByRole("alert"), null);
 });
 
 test("the add-to-route menu labels each provider's cost and appends the choice", async () => {
@@ -1100,9 +1103,14 @@ test("Browse providers and provider detail hide parent tabs, render one h1, rest
   assert.equal(document.activeElement, browserHeading);
 
   // Level 2: Provider detail
-  fireEvent.change(screen.getByRole("searchbox"), { target: { value: "duck" } });
+  fireEvent.change(screen.getByRole("searchbox"), {
+    target: { value: "duck" },
+  });
   fireEvent.click(screen.getByText("DuckDuckGo").closest("button")!);
-  const detailHeading = await screen.findByRole("heading", { level: 1, name: "DuckDuckGo" });
+  const detailHeading = await screen.findByRole("heading", {
+    level: 1,
+    name: "DuckDuckGo",
+  });
   assert.equal(screen.getAllByRole("heading", { level: 1 }).length, 1);
   assert.equal(screen.queryByRole("tablist"), null);
   assert.equal(document.activeElement, detailHeading);

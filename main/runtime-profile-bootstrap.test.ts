@@ -8,9 +8,19 @@ test("runtime identity is configured before the main module can take its lock", 
   const main = readFileSync(new URL("./index.ts", import.meta.url), "utf8");
   const graphicsFlags = bootstrap.indexOf("applyLinuxGraphicsFlags()");
   const configure = bootstrap.indexOf("configureRuntimeProfile()");
+  const enableCache = bootstrap.indexOf("enableAidenCompileCache(");
+  const ipcAdmission = bootstrap.indexOf("installProcessStartupIpcAdmission(ipcMain)");
   const loadMain = bootstrap.indexOf('await import("./index.js")');
+  const flushCache = bootstrap.indexOf("flushAidenCompileCache()");
 
-  assert.ok(graphicsFlags >= 0 && configure > graphicsFlags && loadMain > configure);
+  assert.ok(
+    graphicsFlags >= 0 &&
+      configure > graphicsFlags &&
+      enableCache > configure &&
+      ipcAdmission > enableCache &&
+      loadMain > ipcAdmission &&
+      flushCache > loadMain,
+  );
   assert.match(main, /app\.requestSingleInstanceLock\(\)/u);
   assert.doesNotMatch(main, /app\.setName\(/u);
 });

@@ -20,6 +20,7 @@
         "main/handlers/chat.parse.test.ts",
         "main/handlers/chats.append.contract.test.ts",
         "main/handlers/chats.test.ts",
+        "main/compile-cache.test.ts",
         "main/trusted-ipc-core.test.ts",
         "main/handlers/bot-ipc-coverage.test.ts",
         "main/handlers/ipc-contract.test.ts",

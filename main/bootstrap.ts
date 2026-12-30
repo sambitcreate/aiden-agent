@@ -10,6 +10,7 @@ import { installProcessStartupIpcAdmission } from "./services/startup-ipc-admiss
 import { applyLinuxGraphicsFlags } from "./linux-graphics-flags.js";
 import { applyLinuxPasswordStore } from "./linux-password-store.js";
 import { desktopVersionRequested } from "./desktop-cli-core.js";
+import { enableAidenCompileCache, flushAidenCompileCache } from "./compile-cache.js";
 import { configureRuntimeProfile } from "./runtime-profile.js";
 import { parseCaptureAcceptanceLaunch } from "./services/gemini-live/display-capture-acceptance-core.js";
 import {
@@ -24,6 +25,7 @@ if (desktopVersionRequested(process.argv, process.defaultApp === true)) {
   applyLinuxGraphicsFlags();
   applyLinuxPasswordStore(app.commandLine);
   const runtimeProfile = configureRuntimeProfile();
+  enableAidenCompileCache({ userDataPath: runtimeProfile.userDataPath });
   const productionDiagnosticsDisabled =
     runtimeProfile.id === "production" && process.env.AIDEN_DISABLE_PRODUCTION_DIAGNOSTICS === "1";
   initSubagentRuntimeDiagnostics(path.join(runtimeProfile.logsPath, SUBAGENT_RUNTIME_LOG_FILENAME));
@@ -63,6 +65,7 @@ if (desktopVersionRequested(process.argv, process.defaultApp === true)) {
       // install before any module in the app graph registers a handler.
       installProcessStartupIpcAdmission(ipcMain);
       await import("./index.js");
+      flushAidenCompileCache();
     }
   } catch (error) {
     const projected = projectDiagnosticError(error);
