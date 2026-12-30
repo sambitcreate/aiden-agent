@@ -109,6 +109,8 @@ pub struct FakeHost {
     pub place_design_artifact_reply: Option<Result<crate::host::PlaceDesignArtifactResult, String>>,
     /// Recorded `designControls.set(enabled, source)` calls `(chat_id, enabled, source)`.
     pub design_mode_changes: Vec<(String, bool, crate::host::DesignModeSource)>,
+    /// PDFs the full view asked to save.
+    pub saved_documents: Vec<String>,
     /// Link opener effects recorded by `TranscriptActions::link_opener_effect`.
     pub link_effects: Vec<aiden_browser::link_opener::LinkOpenerEffect>,
     /// When set, `OpenInBrowser` fails with this reason and falls back to the system browser.
@@ -342,6 +344,9 @@ impl TranscriptActions for FakeHost {
     fn open_review_focus(&mut self, focus_path: Option<&str>, highlight_paths: &[String], _tx: &mut Tx) {
         self.review_focus_requests.push((focus_path.map(str::to_owned), highlight_paths.to_vec()));
     }
+    fn save_document(&mut self, attachment: &Attachment, _tx: &mut Tx) {
+        self.saved_documents.push(attachment.name.to_string());
+    }
     #[expect(clippy::only_used_in_recursion, reason = "the fake replays fallback effects through itself like the app")]
     fn link_opener_effect(&mut self, effect: aiden_browser::link_opener::LinkOpenerEffect, tx: &mut Tx) {
         match &effect {
@@ -515,6 +520,9 @@ macro_rules! delegate_transcript_host {
             }
             fn retry_usage_limit(&mut self, tx: &mut rune::Tx) {
                 $crate::host::TranscriptActions::retry_usage_limit(&mut self.$field, tx)
+            }
+            fn save_document(&mut self, attachment: &aiden_protocol::Attachment, tx: &mut rune::Tx) {
+                $crate::host::TranscriptActions::save_document(&mut self.$field, attachment, tx)
             }
             fn link_opener_effect(&mut self, effect: aiden_browser::link_opener::LinkOpenerEffect, tx: &mut rune::Tx) {
                 $crate::host::TranscriptActions::link_opener_effect(&mut self.$field, effect, tx)

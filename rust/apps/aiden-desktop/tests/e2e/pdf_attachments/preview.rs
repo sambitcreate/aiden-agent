@@ -4,7 +4,7 @@
 use std::sync::Arc;
 
 use aiden_browser::engine::{BrowserEngine, SidecarBrowserEngine};
-use aiden_testkit::pdf::pdf;
+use aiden_testkit::pdf::{PdfWriter, pdf};
 use serde_json::json;
 
 use super::*;
@@ -117,4 +117,70 @@ fn a_pdf_that_cannot_be_shown_says_why() {
     std::fs::remove_dir_all(kept).expect("remove the kept files");
     app.click_button("Open report.pdf preview");
     app.wait_until("the reason", |a| a.has_text("Could not show this PDF. Its file is no longer on this computer."));
+}
+
+/// The file leaves the chat again: a new one in Downloads each time, which "Show in Finder" reveals.
+#[test]
+fn a_pdf_open_in_the_dialog_is_saved_to_downloads() {
+    let mut app = launch();
+    let bytes = pdf(&["The plan"]);
+    let report = write(&app, "report.pdf", bytes.clone());
+    drop_on_composer(&mut app, vec![report]);
+    app.wait_until("the file", |a| attached(a).len() == 1);
+    app.send("Read this");
+    app.wait_until("the reply", |a| saved(a, "Read this").is_some() && a.button("Stop generating").is_none());
+
+    // Saving needs no engine, and the tests' own is one that isn't installed.
+    app.click_button("Open report.pdf preview");
+    app.wait_until("the dialog", |a| a.role("dialog", "report.pdf").is_some());
+    let downloads = app.paths().home.join("Downloads");
+    let says = |app: &AppHarness, words: &str| app.state().live_toasts().iter().any(|toast| toast.contains(words));
+    for name in ["report.pdf", "report (1).pdf"] {
+        app.click_button("Save to Downloads");
+        app.wait_until("the file in Downloads", |a| downloads.join(name).is_file() && says(a, "Saved to Downloads"));
+        assert_eq!(std::fs::read(downloads.join(name)).expect("the saved file"), bytes);
+    }
+    assert!(app.button("Copy").is_none(), "a PDF is no picture");
+
+    // Nothing is left to save once the kept file is gone.
+    std::fs::remove_dir_all(app.paths().user_data.join("chats").join("images")).expect("remove the kept files");
+    app.click_button("Save to Downloads");
+    app.wait_until("the reason", |a| says(a, "Its file is no longer on this computer."));
+    assert_eq!(std::fs::read_dir(&downloads).expect("Downloads").count(), 2);
+}
+
+/// A PDF of one page that is one link.
+fn linking(url: &str) -> Vec<u8> {
+    let mut pdf = PdfWriter::default();
+    pdf.object("<< /Type /Catalog /Pages 2 0 R >>");
+    pdf.object("<< /Type /Pages /Kids [3 0 R] /Count 1 >>");
+    pdf.object("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Annots [4 0 R] >>");
+    pdf.object(format!(
+        "<< /Type /Annot /Subtype /Link /Border [0 0 0] /Rect [0 0 612 792] /A << /S /URI /URI ({url}) >> >>"
+    ));
+    pdf.finish()
+}
+
+#[test]
+fn a_link_in_a_pdf_shows_its_address_and_opens_in_the_browser_once_the_person_agrees() {
+    let mut app = launch();
+    install_engine(&mut app);
+    let report = write(&app, "report.pdf", linking("https://example.org/terms"));
+    drop_on_composer(&mut app, vec![report]);
+    app.wait_until("the file", |a| attached(a).len() == 1);
+    app.send("Read this");
+    app.wait_until("the reply", |a| saved(a, "Read this").is_some() && a.button("Stop generating").is_none());
+    app.click_button("Open report.pdf preview");
+    app.wait_until("the PDF is drawn", |a| painted(a).is_some());
+
+    let page = app.role("dialog", "report.pdf").expect("the dialog").center();
+    app.h.click_at(page.0, page.1);
+    app.wait_until("the question", |a| a.role("dialog", "Open this link?").is_some());
+    assert!(app.has_text("https://example.org/terms"));
+    assert_eq!(app.opener.requests(), Vec::new());
+    picture(&mut app, "link");
+    app.click_button("Open in system browser");
+    app.wait_until("the browser", |a| !a.opener.requests().is_empty());
+    assert_eq!(app.opener.requests(), [aiden_core::OpenRequest::Url("https://example.org/terms".to_owned())]);
+    assert!(app.role("dialog", "report.pdf").is_some(), "the PDF is still open");
 }

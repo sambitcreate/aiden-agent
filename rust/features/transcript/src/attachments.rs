@@ -575,7 +575,8 @@ pub fn image_lightbox_overlay<H: TranscriptHost + 'static>(
             .label(exp.name.clone())
             .grow(1.0)
             .min_w(0.0)
-            .h(max_h)
+            // Save stands under it.
+            .h((max_h - Size::Small.metrics().0 - 12.0).max(0.0))
             .clip_rounded(aiden_theme::generated::RADII.card)
             .fill(theme.pal.background)
             .children(host.document_surface(attachment)),
@@ -698,6 +699,18 @@ pub fn image_lightbox_overlay<H: TranscriptHost + 'static>(
                         })
                         .build(&theme.pal, &theme.ty),
                 ),
+        );
+    }
+    if let FullViewBody::Document(attachment) = &exp.body {
+        let attachment = Rc::clone(attachment);
+        body = body.child(
+            Button::<H>::new(format!("{IMAGE_FULL_VIEW_KEY}-save"), "Save to Downloads")
+                .variant(Variant::Filled)
+                .size(Size::Small)
+                .icon(&aiden_icons::lucide::DOWNLOAD)
+                .reduced(theme.reduced_motion)
+                .on_press(move |h: &mut H, tx| h.save_document(&attachment, tx))
+                .build(&theme.pal, &theme.ty),
         );
     }
     Some(dialog::<H>(
@@ -920,6 +933,10 @@ mod tests {
         assert!(h.by_role("dialog", "report.pdf").is_some());
         assert!(has_text(&h, "the pages of report.pdf") && has_text(&h, "1 of 2 · 2 KB"));
         assert!(h.by_role("button", "Copy").is_none(), "Copy is for images");
+        let save = h.by_role("button", "Save to Downloads").expect("a way out of the chat");
+        h.click_node(&save);
+        h.settle();
+        assert_eq!(h.state().saved_documents, ["report.pdf"]);
 
         let next = h.by_role("button", "Next file").expect("a way on with the pointer");
         h.click_node(&next);
