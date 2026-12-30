@@ -334,7 +334,9 @@ async function openProviderSetup(label: string) {
   assert.ok(row, `provider row for ${label}`);
   fireEvent.click(row);
   await screen.findByRole("heading", { level: 1, name: label });
-  fireEvent.click(screen.getByRole("button", { name: /^(Configure|Manage)$/u }));
+  fireEvent.click(
+    screen.getByRole("button", { name: new RegExp(`^(Configure|Manage) ${label}$`, "u") }),
+  );
   return screen.findByRole("dialog", { name: `Set up ${label}` });
 }
 
@@ -783,14 +785,14 @@ test("a provider's detail page links privacy and terms safely and adds it to the
     assert.match(link.getAttribute("rel") ?? "", /noreferrer/u);
   }
 
-  fireEvent.click(screen.getByRole("button", { name: "Add to route" }));
+  fireEvent.click(screen.getByRole("button", { name: "Add DuckDuckGo to route" }));
   await waitFor(() => assert.equal(server.callsTo("webSearch:setAutomaticRoute").length, 1));
   const route = server.callsTo("webSearch:setAutomaticRoute")[0]!.args[0] as WebSearchRouteEntry[];
   assert.deepEqual(route[route.length - 1], {
     providerId: "duckduckgo",
     credentialMode: "anonymous",
   });
-  await screen.findByRole("button", { name: "In route" });
+  await screen.findByRole("button", { name: "DuckDuckGo is in route" });
 
   fireEvent.click(screen.getByRole("button", { name: "All providers" }));
   await screen.findByRole("heading", { name: "Browse providers" });

@@ -11,6 +11,11 @@ import {
   type AppearanceConfig,
   type AppearanceMode,
 } from "../../shared/appearance";
+import {
+  applyKeybindingMutation,
+  effectiveBindings,
+  prettyAccelerator,
+} from "../../shared/keybindings";
 import { TooltipProvider } from "../ui";
 import { AppearanceSettings } from "./appearance-settings";
 import { SettingsAnchorContext } from "./settings-page";
@@ -523,6 +528,49 @@ test("opening the experiments anchor glides the Chat bubbles row into view, or j
     restore();
     port.remove();
   }
+});
+
+test("Send behavior while busy shows the active submit and alternate busy-send shortcuts", async () => {
+  let overrides = applyKeybindingMutation(undefined, {
+    commandId: "composer.submitAlternate",
+    binding: "Command+Shift+Return",
+  });
+  overrides = applyKeybindingMutation(overrides, {
+    commandId: "composer.submit",
+    binding: "Command+Return",
+  });
+  installBotTestIpc({
+    "settings:getAppearanceState": () => ({
+      appearance: { ...createDefaultAppearanceConfig(), mode: "system" },
+      pending: false,
+    }),
+    "settings:previewAppearance": (appearance: unknown) => appearance,
+    "settings:set": (patch: unknown) => patch,
+    "bots:list": () => [],
+    "shortcut:get": () => ({ overrides, effective: effectiveBindings(overrides), global: [] }),
+  });
+  const api = window.aidenAPI as unknown as Record<string, unknown>;
+  api.nativeTheme = {
+    getInfo: async () => ({ themeSource: "system", shouldUseDarkColors: false }),
+    onChanged: () => () => undefined,
+    setThemeSource: async () => undefined,
+  };
+  render(
+    <TooltipProvider>
+      <QueryClientProvider client={createBotTestQueryClient()}>
+        <AppearanceSettings />
+      </QueryClientProvider>
+    </TooltipProvider>,
+  );
+
+  const submitLabel = prettyAccelerator("Command+Return");
+  const alternateLabel = prettyAccelerator("Command+Shift+Return");
+  await screen.findByText(
+    `${submitLabel} and the Send button use this default while a response runs.`,
+  );
+  const infoTrigger = screen.getByRole("button", { name: "About send behavior while busy" });
+  fireEvent.click(infoTrigger);
+  await screen.findByText(`${alternateLabel} uses the other action. Steer accepts text only.`);
 });
 
 test("embedded LinksSettings failures route into AppearanceSettings sticky SettingsSaveBanner with Retry and Dismiss", async () => {

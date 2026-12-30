@@ -120,6 +120,7 @@ function AddAppDialog({
   onOpenChange: (open: boolean) => void;
   onAdded: (issued: { credential: string; app: AidenMcpAppView }) => void;
 }) {
+  const errorId = React.useId();
   const [name, setName] = React.useState("");
   const [access, setAccess] = React.useState<AidenMcpAccess>("read");
   const [saving, setSaving] = React.useState(false);
@@ -171,6 +172,7 @@ function AddAppDialog({
             autoFocus
             placeholder="Claude Code"
             aria-invalid={failure !== null || tooLong || undefined}
+            aria-describedby={failure !== null || tooLong ? errorId : undefined}
             onChange={(event) => {
               setName(event.target.value);
               setFailure(null);
@@ -200,11 +202,11 @@ function AddAppDialog({
           </RadioGroup>
         </div>
         {tooLong ? (
-          <Text as="p" variant="small" color="status-red" role="alert">
+          <Text as="p" id={errorId} variant="small" color="status-red" role="alert">
             Give the app a name of up to {MAX_APP_NAME_LENGTH} characters.
           </Text>
         ) : failure ? (
-          <Text as="p" variant="small" color="status-red" role="alert">
+          <Text as="p" id={errorId} variant="small" color="status-red" role="alert">
             {failure}
           </Text>
         ) : null}

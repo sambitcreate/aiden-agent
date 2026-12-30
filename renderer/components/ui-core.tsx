@@ -93,6 +93,7 @@ interface FieldControlContextValue {
   controlId: string;
   labelId?: string;
   descriptionId?: string;
+  errorId?: string;
   singleControlKey?: string;
   nativeLabelControlKey?: string;
   registerControl: (key: string, id: string | undefined, labelledExplicitly: boolean) => () => void;
@@ -100,30 +101,32 @@ interface FieldControlContextValue {
 
 const FieldControlContext = React.createContext<FieldControlContextValue | null>(null);
 
-function mergeDescribedBy(
-  explicit: string | undefined,
-  fallback: string | undefined,
-): string | undefined {
-  if (!fallback) return explicit;
-  if (!explicit) return fallback;
-  const tokens = explicit.trim().split(/\s+/u).filter(Boolean);
-  if (tokens.includes(fallback)) return explicit;
-  return [...tokens, fallback].join(" ");
+function mergeDescribedBy(...values: Array<string | undefined>): string | undefined {
+  const tokens: string[] = [];
+  for (const value of values) {
+    if (!value) continue;
+    for (const token of value.trim().split(/\s+/u)) {
+      if (token && !tokens.includes(token)) tokens.push(token);
+    }
+  }
+  return tokens.length > 0 ? tokens.join(" ") : undefined;
 }
 
 /**
  * Connects a single labelable form control (`Input`, `Textarea`, `SelectTrigger`, `Switch`)
- * to its enclosing `Field` label and description unless the caller provides explicit overrides.
+ * to its enclosing `Field` label, description, and error unless the caller provides explicit overrides.
  */
 export function useFieldControl(props: {
   id?: string;
   "aria-label"?: string;
   "aria-labelledby"?: string;
   "aria-describedby"?: string;
+  "aria-invalid"?: React.AriaAttributes["aria-invalid"];
 }): {
   id?: string;
   "aria-labelledby"?: string;
   "aria-describedby"?: string;
+  "aria-invalid"?: React.AriaAttributes["aria-invalid"];
 } {
   const field = React.useContext(FieldControlContext);
   const controlKey = React.useId();
@@ -141,6 +144,7 @@ export function useFieldControl(props: {
       id: props.id,
       "aria-labelledby": props["aria-labelledby"],
       "aria-describedby": props["aria-describedby"],
+      "aria-invalid": props["aria-invalid"],
     };
   }
 
@@ -154,11 +158,13 @@ export function useFieldControl(props: {
     "aria-labelledby":
       props["aria-labelledby"] ??
       (!hasExplicitLabel && !namedByNativeLabel && !hasExplicitId ? field.labelId : undefined),
-    // Single-control rows describe the control; group rows describe the group once.
+    // Single-control rows describe the control (error first, then description); group rows describe the group once.
     "aria-describedby": mergeDescribedBy(
-      props["aria-describedby"],
+      isSingleControl ? field.errorId : undefined,
       isSingleControl ? field.descriptionId : undefined,
+      props["aria-describedby"],
     ),
+    "aria-invalid": props["aria-invalid"] ?? (isSingleControl && field.errorId ? true : undefined),
   };
 }
 
@@ -169,6 +175,7 @@ export function Input({
   "aria-label": ariaLabel,
   "aria-labelledby": ariaLabelledBy,
   "aria-describedby": ariaDescribedBy,
+  "aria-invalid": ariaInvalid,
   ...props
 }: React.InputHTMLAttributes<HTMLInputElement> & { ref?: React.Ref<HTMLInputElement> }) {
   const fieldProps = useFieldControl({
@@ -176,6 +183,7 @@ export function Input({
     "aria-label": ariaLabel,
     "aria-labelledby": ariaLabelledBy,
     "aria-describedby": ariaDescribedBy,
+    "aria-invalid": ariaInvalid,
   });
   return (
     <input
@@ -189,6 +197,7 @@ export function Input({
       aria-label={ariaLabel}
       aria-labelledby={fieldProps["aria-labelledby"]}
       aria-describedby={fieldProps["aria-describedby"]}
+      aria-invalid={fieldProps["aria-invalid"]}
     />
   );
 }
@@ -206,6 +215,7 @@ export function Textarea({
   "aria-label": ariaLabel,
   "aria-labelledby": ariaLabelledBy,
   "aria-describedby": ariaDescribedBy,
+  "aria-invalid": ariaInvalid,
   ...props
 }: TextareaProps) {
   const fieldProps = useFieldControl({
@@ -213,6 +223,7 @@ export function Textarea({
     "aria-label": ariaLabel,
     "aria-labelledby": ariaLabelledBy,
     "aria-describedby": ariaDescribedBy,
+    "aria-invalid": ariaInvalid,
   });
   return (
     <textarea
@@ -227,6 +238,7 @@ export function Textarea({
       aria-label={ariaLabel}
       aria-labelledby={fieldProps["aria-labelledby"]}
       aria-describedby={fieldProps["aria-describedby"]}
+      aria-invalid={fieldProps["aria-invalid"]}
     />
   );
 }
@@ -528,6 +540,7 @@ export function Field({
   label,
   hint,
   description,
+  error,
   orientation = "horizontal",
   className,
   children,
@@ -536,12 +549,15 @@ export function Field({
   /** An `InfoHint` beside the label, kept out of the row's accessible name. */
   hint?: React.ReactNode;
   description?: React.ReactNode;
+  /** Validation error rendered with `role="alert"` and linked to the field control or group. */
+  error?: React.ReactNode;
   orientation?: "horizontal" | "vertical";
   className?: string;
 }>) {
   const controlId = React.useId();
   const labelId = React.useId();
   const descriptionId = React.useId();
+  const errorId = React.useId();
   const [registeredControls, setRegisteredControls] = React.useState<RegisteredFieldControl[]>([]);
 
   const registerControl = React.useCallback(
@@ -569,11 +585,13 @@ export function Field({
       : undefined;
   const hasLabel = Boolean(label);
   const hasDescription = Boolean(description);
+  const hasError = Boolean(error);
   const fieldContext = React.useMemo<FieldControlContextValue>(
     () => ({
       controlId,
       labelId: hasLabel ? labelId : undefined,
       descriptionId: hasDescription ? descriptionId : undefined,
+      errorId: hasError ? errorId : undefined,
       singleControlKey: singleControl?.key,
       nativeLabelControlKey: nativeLabelControl?.key,
       registerControl,
@@ -584,18 +602,23 @@ export function Field({
       labelId,
       hasDescription,
       descriptionId,
+      hasError,
+      errorId,
       singleControl?.key,
       nativeLabelControl?.key,
       registerControl,
     ],
   );
+  const groupDescribedBy = !singleControl
+    ? mergeDescribedBy(hasError ? errorId : undefined, hasDescription ? descriptionId : undefined)
+    : undefined;
 
   return (
     <FieldControlContext.Provider value={fieldContext}>
       <div
         role={label ? "group" : undefined}
         aria-labelledby={label ? labelId : undefined}
-        aria-describedby={description && !singleControl ? descriptionId : undefined}
+        aria-describedby={groupDescribedBy}
         className={cn(
           "settings-field relative p-4 after:absolute after:inset-x-4 after:bottom-0 after:h-px after:bg-separator last:after:hidden",
           orientation === "horizontal"
@@ -631,7 +654,21 @@ export function Field({
             ) : null}
           </div>
         ) : null}
-        <div className="settings-field-control min-w-0">{children}</div>
+        <div className="settings-field-control min-w-0">
+          {children}
+          {hasError ? (
+            <Text
+              as="p"
+              id={errorId}
+              variant="small"
+              color="status-red"
+              role="alert"
+              className="mt-1.5"
+            >
+              {error}
+            </Text>
+          ) : null}
+        </div>
       </div>
     </FieldControlContext.Provider>
   );

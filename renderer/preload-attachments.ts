@@ -40,6 +40,7 @@ export interface AttachmentPreloadBridge {
     images: readonly PreloadClipboardImage[],
     remainingSlots: number,
     remainingInlineBytes: number,
+    includeImages?: boolean,
   ): Promise<Attachment[]>;
 }
 
@@ -95,8 +96,11 @@ export function createAttachmentPreloadBridge(
       );
     },
 
-    readClipboardImages: async (images, remainingSlots, remainingInlineBytes) => {
+    readClipboardImages: async (images, remainingSlots, remainingInlineBytes, includeImages) => {
       validateRemainingLimits(remainingSlots, remainingInlineBytes);
+      if (includeImages !== undefined && typeof includeImages !== "boolean") {
+        throw invalidClipboardPayload();
+      }
       if (
         !Array.isArray(images) ||
         images.length === 0 ||
@@ -123,11 +127,20 @@ export function createAttachmentPreloadBridge(
         }
         return { mimeType: entry.mimeType, bytes: entry.bytes };
       });
+      if (includeImages === undefined) {
+        return dependencies.invoke<Attachment[]>(
+          NATIVE_INVOKE_CHANNELS.attachmentClipboardRead,
+          parsed,
+          remainingSlots,
+          remainingInlineBytes,
+        );
+      }
       return dependencies.invoke<Attachment[]>(
         NATIVE_INVOKE_CHANNELS.attachmentClipboardRead,
         parsed,
         remainingSlots,
         remainingInlineBytes,
+        includeImages,
       );
     },
   };

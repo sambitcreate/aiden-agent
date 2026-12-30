@@ -13,6 +13,7 @@ import {
   listWorkspaceDirectory,
   readWorkspaceFile,
   recoveryUse,
+  resolveWorkspaceFileForReveal,
   WorkspaceFileError,
   writeWorkspaceFile,
   writeWorkspaceFileInstalling,
@@ -968,3 +969,27 @@ test(
     assert.equal(await recoveryUse(file, { helperPath: fallbackHelper }), "clear");
   },
 );
+
+test("resolveWorkspaceFileForReveal confines paths to regular files inside the workspace root", async (t) => {
+  const root = await workspace(t);
+  const outside = await workspace(t);
+  await fs.mkdir(path.join(root, "src"));
+  const insideFile = path.join(root, "src", "index.ts");
+  await fs.writeFile(insideFile, "export {};\n");
+  const outsideFile = path.join(outside, "secret.txt");
+  await fs.writeFile(outsideFile, "secret\n");
+  await fs.symlink(outsideFile, path.join(root, "escape.txt"));
+
+  assert.equal(
+    await resolveWorkspaceFileForReveal(root, "src/index.ts"),
+    await fs.realpath(insideFile),
+  );
+  await assert.rejects(
+    resolveWorkspaceFileForReveal(root, "../secret.txt"),
+    /outside the workspace/,
+  );
+  await assert.rejects(resolveWorkspaceFileForReveal(root, outsideFile), /inside the workspace/);
+  await assert.rejects(resolveWorkspaceFileForReveal(root, "escape.txt"), /outside the workspace/);
+  await assert.rejects(resolveWorkspaceFileForReveal(root, "src"), /is not a file/);
+  await assert.rejects(resolveWorkspaceFileForReveal(root, "missing.ts"));
+});

@@ -193,7 +193,13 @@ function HookRow({
     >
       <span className="flex items-center justify-end gap-2">
         {hookNeedsApproval(listing) ? (
-          <Button size="small" variant="accent" disabled={busy} onClick={onApprove}>
+          <Button
+            size="small"
+            variant="accent"
+            disabled={busy}
+            aria-label={`${listing.status === "changed" ? "Re-approve" : "Approve"} ${listing.name}`}
+            onClick={onApprove}
+          >
             {listing.status === "changed" ? "Re-approve" : "Approve"}
           </Button>
         ) : null}
@@ -690,13 +696,20 @@ function ProposalCard({
           <Text variant="small" color="tertiary" className="mr-auto">
             Expires {formatWhen(proposal.expiresAt)}
           </Text>
-          <Button size="small" variant="filled" disabled={busy} onClick={onReject}>
+          <Button
+            size="small"
+            variant="filled"
+            disabled={busy}
+            aria-label={`Reject ${definition.name}`}
+            onClick={onReject}
+          >
             Reject
           </Button>
           <Button
             size="small"
             variant={proposal.action === "delete" ? "destructive" : "accent"}
             disabled={busy}
+            aria-label={`${proposal.action === "delete" ? "Approve delete for" : "Approve"} ${definition.name}`}
             onClick={onApprove}
           >
             {proposal.action === "delete" ? "Approve delete" : "Approve"}
@@ -714,21 +727,35 @@ function FormRow({
   label,
   htmlFor,
   hint,
+  error,
   children,
 }: {
   label: string;
   htmlFor?: string;
   hint?: React.ReactNode;
-  children: React.ReactNode;
+  error?: React.ReactNode;
+  children:
+    | React.ReactNode
+    | ((ids: { hintId?: string; errorId?: string; describedBy?: string }) => React.ReactNode);
 }) {
+  const generatedHintId = React.useId();
+  const generatedErrorId = React.useId();
+  const hintId = hint ? generatedHintId : undefined;
+  const errorId = error ? generatedErrorId : undefined;
+  const describedBy = [errorId, hintId].filter(Boolean).join(" ") || undefined;
   return (
     <div className="flex flex-col gap-1.5">
       <Label htmlFor={htmlFor} className="text-small-strong">
         {label}
       </Label>
-      {children}
+      {typeof children === "function" ? children({ hintId, errorId, describedBy }) : children}
+      {error ? (
+        <Text as="p" id={errorId} variant="small" color="status-red" role="alert">
+          {error}
+        </Text>
+      ) : null}
       {hint ? (
-        <Text variant="small" color="secondary">
+        <Text id={hintId} variant="small" color="secondary">
           {hint}
         </Text>
       ) : null}
@@ -763,7 +790,6 @@ function AddHookSheet({
   const timeoutInvalid = parsedTimeout === null;
   const commandMissing = command.trim() === "";
   const ready = !commandMissing && !timeoutInvalid;
-  const timeoutErrorId = `${ids}-timeout-error`;
   const confirmDisabledReason = timeoutInvalid
     ? "Fix the timeout value to add this hook."
     : commandMissing
@@ -924,25 +950,24 @@ function AddHookSheet({
           <FormRow
             label="Timeout"
             htmlFor={`${ids}-timeout`}
-            hint={
-              timeoutInvalid ? (
-                <Text as="span" id={timeoutErrorId} variant="small" color="status-red" role="alert">
-                  Enter a whole number between 1 and {HOOK_MAX_TIMEOUT_SECONDS} seconds.
-                </Text>
-              ) : (
-                `Seconds, up to ${HOOK_MAX_TIMEOUT_SECONDS}.`
-              )
+            hint={`Seconds, up to ${HOOK_MAX_TIMEOUT_SECONDS}.`}
+            error={
+              timeoutInvalid
+                ? `Enter a whole number from 1 to ${HOOK_MAX_TIMEOUT_SECONDS}.`
+                : undefined
             }
           >
-            <Input
-              id={`${ids}-timeout`}
-              value={timeout}
-              inputMode="numeric"
-              placeholder={String(HOOK_DEFAULT_TIMEOUT_SECONDS)}
-              aria-invalid={timeoutInvalid || undefined}
-              aria-describedby={timeoutInvalid ? timeoutErrorId : undefined}
-              onChange={(change) => setTimeoutField(change.target.value)}
-            />
+            {({ describedBy }) => (
+              <Input
+                id={`${ids}-timeout`}
+                value={timeout}
+                inputMode="numeric"
+                placeholder={String(HOOK_DEFAULT_TIMEOUT_SECONDS)}
+                aria-invalid={timeoutInvalid || undefined}
+                aria-describedby={describedBy}
+                onChange={(change) => setTimeoutField(change.target.value)}
+              />
+            )}
           </FormRow>
         </div>
         {event === "PreToolUse" ? (

@@ -136,11 +136,23 @@ function WatchdogGuidanceRow({
       <div className="flex items-center gap-2">
         <Badge color={badge.color}>{badge.label}</Badge>
         {item.status === "approved" ? (
-          <Button size="small" variant="transparent" disabled={busy} onClick={() => onRevoke(item)}>
+          <Button
+            size="small"
+            variant="transparent"
+            disabled={busy}
+            aria-label={`Revoke ${item.relativePath} for ${item.workspaceName}`}
+            onClick={() => onRevoke(item)}
+          >
             Revoke
           </Button>
         ) : item.status !== "invalid" && item.digest ? (
-          <Button size="small" variant="filled" disabled={busy} onClick={() => onReview(item)}>
+          <Button
+            size="small"
+            variant="filled"
+            disabled={busy}
+            aria-label={`${item.status === "changed" ? "Review update for" : "Inspect & approve"} ${item.relativePath} for ${item.workspaceName}`}
+            onClick={() => onReview(item)}
+          >
             {item.status === "changed" ? "Review update" : "Inspect & approve"}
           </Button>
         ) : null}
