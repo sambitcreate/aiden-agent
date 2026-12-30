@@ -6,6 +6,12 @@ import * as React from "react";
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { ChatRow, type ChatRowMenu } from "./chat-row.js";
 import { SelectionBar } from "./selection-bar.js";
+import {
+  SIDEBAR_CHAT_ROW_STRIDE_PX,
+  VirtualizedSidebarChatList,
+  computeSidebarVirtualWindow,
+  useSidebarVirtualHomeEnd,
+} from "./virtualized-chat-list.js";
 import { TooltipProvider } from "../ui.js";
 import { useRovingRows } from "../../lib/roving-rows.js";
 import { useRowSelection } from "../../lib/use-row-selection.js";
@@ -212,4 +218,206 @@ test("a delete that fails part way stops there, says how many went, and keeps th
   rerender(view());
   assert.deepEqual(selectedTitles(), ["Charlie", "Delta"]);
   assert.equal(screen.getByRole("status").textContent, "2 selected");
+});
+
+function makeManyChats(count: number): Chat[] {
+  return Array.from({ length: count }, (_, index) => ({
+    id: `chat-${index}`,
+    title: `Thread ${index}`,
+  }));
+}
+
+function VirtualizedChatListHarness({
+  chats,
+  current,
+  onBulkDelete = () => {},
+}: {
+  chats: Chat[];
+  current?: string;
+  onBulkDelete?: (ids: readonly string[]) => void;
+}) {
+  const rovingRef = React.useRef<HTMLDivElement>(null);
+  const scrollRef = React.useRef<HTMLDivElement>(null);
+  useRovingRows(rovingRef);
+  useSidebarVirtualHomeEnd(rovingRef);
+  const selectableIds = React.useMemo(() => chats.map((chat) => chat.id), [chats]);
+  const selection = useRowSelection(rovingRef, {
+    enabled: true,
+    platform: "darwin",
+    selectableIds,
+    activeId: current,
+  });
+  return (
+    <TooltipProvider>
+      <div ref={rovingRef}>
+        <div ref={scrollRef} data-sidebar-scroll="" style={{ height: 760, overflowY: "auto" }}>
+          <VirtualizedSidebarChatList
+            items={chats}
+            getItemKey={(chat) => chat.id}
+            activeKey={current ?? null}
+            scrollContainerRef={scrollRef}
+            renderItem={(chat) => (
+              <ChatRow
+                key={chat.id}
+                title={chat.title}
+                status={{ state: "idle", unread: false }}
+                selected={chat.id === current}
+                menu={menu}
+                selectId={chat.id}
+                inSelection={selection.has(chat.id)}
+                onOpen={() => {}}
+              />
+            )}
+          />
+        </div>
+        {selection.ids.length >= 2 ? (
+          <SelectionBar
+            count={selection.ids.length}
+            onDelete={() => onBulkDelete(selection.ids)}
+            onClear={selection.clear}
+          />
+        ) : null}
+      </div>
+    </TooltipProvider>
+  );
+}
+
+test("computeSidebarVirtualWindow bounds visible slices and mounts zero rows for off-screen lists", () => {
+  assert.deepEqual(
+    computeSidebarVirtualWindow({
+      itemCount: 0,
+      scrollTop: 0,
+      viewportHeight: 760,
+      listOffsetTop: 0,
+    }),
+    { startIndex: 0, endIndex: 0, topPaddingPx: 0, bottomPaddingPx: 0, totalHeightPx: 0 },
+  );
+
+  // 2,000 items at scrollTop 0 -> 20 visible + 8 overscan = 28 mounted rows.
+  const top = computeSidebarVirtualWindow({
+    itemCount: 2000,
+    scrollTop: 0,
+    viewportHeight: 760,
+    listOffsetTop: 0,
+    overscan: 8,
+  });
+  assert.equal(top.startIndex, 0);
+  assert.equal(top.endIndex, 28);
+  assert.equal(top.topPaddingPx, 0);
+  assert.equal(top.bottomPaddingPx, (2000 - 28) * SIDEBAR_CHAT_ROW_STRIDE_PX);
+
+  // List positioned far below viewport mounts zero rows while preserving total height.
+  const below = computeSidebarVirtualWindow({
+    itemCount: 500,
+    scrollTop: 0,
+    viewportHeight: 760,
+    listOffsetTop: 5000,
+    overscan: 8,
+  });
+  assert.equal(below.startIndex, 0);
+  assert.equal(below.endIndex, 0);
+  assert.ok(below.totalHeightPx > 18_000);
+
+  // List positioned far above current scrollTop also mounts zero rows.
+  const above = computeSidebarVirtualWindow({
+    itemCount: 50,
+    scrollTop: 10_000,
+    viewportHeight: 760,
+    listOffsetTop: 0,
+    overscan: 8,
+  });
+  assert.equal(above.startIndex, 0);
+  assert.equal(above.endIndex, 0);
+});
+
+test("virtualized sidebar chat lists keep DOM node counts bounded for 500 and 2,000 chats and scroll smoothly", () => {
+  for (const count of [500, 2000]) {
+    const chats = makeManyChats(count);
+    const { container } = render(<VirtualizedChatListHarness chats={chats} current="chat-0" />);
+
+    const renderedRows = container.querySelectorAll("[data-roving-row]").length;
+    const totalDomNodes = container.querySelectorAll("*").length;
+    assert.ok(
+      renderedRows >= 20 && renderedRows <= 40,
+      `expected ~28 rendered rows for N=${count}, got ${renderedRows}`,
+    );
+    assert.ok(
+      totalDomNodes < 450,
+      `expected bounded DOM nodes (<450) for N=${count}, got ${totalDomNodes}`,
+    );
+    assert.ok(screen.getByRole("button", { name: "Thread 0" }));
+    assert.equal(screen.queryByRole("button", { name: `Thread ${count - 1}` }), null);
+
+    // Scroll to the middle of the list and confirm the window shifts cleanly.
+    const scrollEl = container.querySelector<HTMLElement>("[data-sidebar-scroll]")!;
+    const targetIndex = Math.floor(count / 2);
+    act(() => {
+      scrollEl.scrollTop = targetIndex * SIDEBAR_CHAT_ROW_STRIDE_PX;
+      fireEvent.scroll(scrollEl);
+    });
+    assert.ok(screen.getByRole("button", { name: `Thread ${targetIndex}` }));
+    assert.equal(screen.queryByRole("button", { name: "Thread 0" }), null);
+    const scrolledRows = container.querySelectorAll("[data-roving-row]").length;
+    assert.ok(
+      scrolledRows >= 20 && scrolledRows <= 45,
+      `expected bounded rows after scroll for N=${count}, got ${scrolledRows}`,
+    );
+    cleanup();
+  }
+});
+
+test("virtualized sidebar list preserves ArrowDown/ArrowUp, End/Home, and cross-scroll Shift-range selection", async () => {
+  const chats = makeManyChats(500);
+  let deletedIds: readonly string[] = [];
+  const { container, rerender } = render(
+    <VirtualizedChatListHarness
+      chats={chats}
+      current="chat-0"
+      onBulkDelete={(ids) => {
+        deletedIds = ids;
+      }}
+    />,
+  );
+
+  // Roving keyboard nav moves down and End/Home jump across the full 500-item list.
+  const firstRow = row("Thread 0");
+  act(() => firstRow.focus());
+  fireEvent.keyDown(document.activeElement!, { key: "ArrowDown" });
+  assert.equal(focused(), "Thread 1");
+
+  act(() => {
+    fireEvent.keyDown(document.activeElement!, { key: "End" });
+  });
+  assert.equal(focused(), "Thread 499");
+
+  act(() => {
+    fireEvent.keyDown(document.activeElement!, { key: "Home" });
+  });
+  assert.equal(focused(), "Thread 0");
+
+  // Multi-select chat-0, scroll far down (unmounting off-screen rows while keeping the focused anchor pinned until focus moves), and Shift-click chat-200.
+  pointerClick(row("Thread 0"), { metaKey: true });
+  const scrollEl = container.querySelector<HTMLElement>("[data-sidebar-scroll]")!;
+  act(() => {
+    scrollEl.scrollTop = 200 * SIDEBAR_CHAT_ROW_STRIDE_PX;
+    fireEvent.scroll(scrollEl);
+  });
+  assert.equal(screen.queryByRole("button", { name: "Thread 1" }), null);
+  pointerClick(row("Thread 200"), { shiftKey: true });
+  assert.equal(screen.queryByRole("button", { name: "Thread 0" }), null);
+  assert.equal(screen.getByRole("status").textContent, "201 selected");
+
+  fireEvent.click(screen.getByRole("button", { name: "Delete" }));
+  assert.equal(deletedIds.length, 201);
+  assert.equal(deletedIds[0], "chat-0");
+  assert.equal(deletedIds[200], "chat-200");
+
+  // Removing a selected chat from the canonical list still prunes it from the selection.
+  rerender(
+    <VirtualizedChatListHarness
+      chats={chats.filter((chat) => chat.id !== "chat-100")}
+      current="chat-0"
+    />,
+  );
+  assert.equal(screen.getByRole("status").textContent, "200 selected");
 });

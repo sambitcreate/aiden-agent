@@ -149,6 +149,11 @@ import { useRemoteBots } from "../main/remote-bots";
 import { useRovingRows } from "../lib/roving-rows";
 import { useRowSelection } from "../lib/use-row-selection";
 import { SelectionBar } from "./sidebar/selection-bar";
+import {
+  SIDEBAR_CHAT_ROW_STRIDE_PX,
+  VirtualizedSidebarChatList,
+  useSidebarVirtualHomeEnd,
+} from "./sidebar/virtualized-chat-list";
 import { useBotRows } from "../main/bots/bot-sidebar-rows";
 
 let botSidebarModulePromise: Promise<typeof import("../main/bots/bot-sidebar")> | null = null;
@@ -1548,17 +1553,7 @@ function WorkspaceChatSidebar({
       search,
     ],
   );
-  // The chat list takes one Tab stop; arrow keys move between its rows. The
-  // region spans the Inbox's Working shelf, which sits below the scrolling list.
-  const rovingRef = React.useRef<HTMLDivElement>(null);
-  useRovingRows(rovingRef);
-  // This Mac's chat rows can be selected together outside the Inbox, which has its own triage.
-  const rowSelection = useRowSelection(rovingRef, {
-    enabled: !inboxActive,
-    platform: capabilities.platform,
-  });
-  const [inboxShelfHost, setInboxShelfHost] = React.useState<HTMLDivElement | null>(null);
-  // Jump shortcuts and previous/next cover this Mac's chats only.
+  // Jump shortcuts, previous/next, and multi-select range order cover this Mac's chats in canonical view order.
   const shortcutGroups = React.useMemo(
     () =>
       displayedSidebarChats(organized, shownView, displayOptions).map((section) => ({
@@ -1576,6 +1571,23 @@ function WorkspaceChatSidebar({
     () => shortcutGroups.flatMap((group) => group.chats),
     [shortcutGroups],
   );
+  const orderedChatIds = React.useMemo(() => orderedChats.map((chat) => chat.id), [orderedChats]);
+  // The chat list takes one Tab stop; arrow keys move between its rows. The
+  // region spans the Inbox's Working shelf, which sits below the scrolling list.
+  const rovingRef = React.useRef<HTMLDivElement>(null);
+  useRovingRows(rovingRef);
+  useSidebarVirtualHomeEnd(rovingRef);
+  // This Mac's chat rows can be selected together outside the Inbox, which has its own triage.
+  const rowSelection = useRowSelection(rovingRef, {
+    enabled: !inboxActive,
+    platform: capabilities.platform,
+    selectableIds: orderedChatIds,
+    activeId: activeChatId,
+  });
+  const [inboxShelfHost, setInboxShelfHost] = React.useState<HTMLDivElement | null>(null);
+  const activeSidebarRowKey = activeRemoteChat
+    ? projectOrderKey(activeRemoteChat.hostId, activeRemoteChat.chatId)
+    : (activeChatId ?? null);
   const chatNavigationTargets = React.useMemo(
     () => sidebarChatNavigationTargets(orderedChats, activeChatId),
     [activeChatId, orderedChats],
@@ -2378,6 +2390,8 @@ function WorkspaceChatSidebar({
     );
   };
 
+  const getSidebarRowKey = React.useCallback((summary: SidebarRow) => summary.key, []);
+
   const renderSidebarChat = (summary: SidebarRow, indented = false, liveContext = false) =>
     isRemoteSidebarChat(summary)
       ? renderRemoteChatRow(summary, indented)
@@ -2390,6 +2404,7 @@ function WorkspaceChatSidebar({
     primary,
     visibleChats,
     remainingChatCount,
+    estimatedOffsetTop,
     dropProps,
     dragProps,
     dropIndicator,
@@ -2399,6 +2414,7 @@ function WorkspaceChatSidebar({
     primary: RemoteSidebarProject;
     visibleChats: SidebarRow[];
     remainingChatCount: number;
+    estimatedOffsetTop: number;
     dropProps: React.HTMLAttributes<HTMLDivElement>;
     dragProps: React.HTMLAttributes<HTMLDivElement>;
     dropIndicator: React.ReactNode;
@@ -2467,7 +2483,13 @@ function WorkspaceChatSidebar({
           </div>
         }
       >
-        {visibleChats.map((summary) => renderSidebarChat(summary, true))}
+        <VirtualizedSidebarChatList
+          items={visibleChats}
+          getItemKey={getSidebarRowKey}
+          activeKey={activeSidebarRowKey}
+          estimatedOffsetTop={estimatedOffsetTop}
+          renderItem={(summary) => renderSidebarChat(summary, true)}
+        />
         {group.chats.length === 0 ? (
           <SidebarListItem
             data-roving-item
@@ -2540,7 +2562,13 @@ function WorkspaceChatSidebar({
           </div>
           {drafts.map((draft) => renderDraftRow(draft, false))}
           {group ? (
-            group.chats.map((summary) => renderSidebarChat(summary))
+            <VirtualizedSidebarChatList
+              items={group.chats}
+              getItemKey={getSidebarRowKey}
+              activeKey={activeSidebarRowKey}
+              estimatedOffsetTop={drafts.length * SIDEBAR_CHAT_ROW_STRIDE_PX}
+              renderItem={(summary) => renderSidebarChat(summary)}
+            />
           ) : drafts.length === 0 ? (
             <EmptyState
               placement="inline"
@@ -2771,286 +2799,330 @@ function WorkspaceChatSidebar({
                   }
                 />
               ) : (
-                organized.projectGroups.map((group) => {
-                  const projectKey = group.project.key;
-                  const primary = group.project.primary;
-                  const visibleChats = visibleProjectChats(group, displayOptions);
-                  const remainingChatCount = group.chats.length - visibleChats.length;
-                  const dropPlacement =
-                    projectDropTarget?.key === projectKey ? projectDropTarget.placement : null;
-                  const dropProps = {
-                    "data-project-drop": dropPlacement ?? undefined,
-                    onDragOver:
-                      manualReorderEnabled && draggedProjectKey && draggedProjectKey !== projectKey
-                        ? (event: React.DragEvent<HTMLDivElement>) => {
-                            event.preventDefault();
-                            event.dataTransfer.dropEffect = "move";
-                            const bounds = event.currentTarget.getBoundingClientRect();
-                            const placement =
-                              event.clientY < bounds.top + bounds.height / 2 ? "before" : "after";
-                            if (dropPlacement !== placement) {
-                              setProjectDropTarget({ key: projectKey, placement });
+                (() => {
+                  let estimatedGroupOffsetTop = 0;
+                  const headerHeightEstimate = 40;
+                  return organized.projectGroups.map((group) => {
+                    const projectKey = group.project.key;
+                    const primary = group.project.primary;
+                    const visibleChats = visibleProjectChats(group, displayOptions);
+                    const remainingChatCount = group.chats.length - visibleChats.length;
+                    const dropPlacement =
+                      projectDropTarget?.key === projectKey ? projectDropTarget.placement : null;
+                    const dropProps = {
+                      "data-project-drop": dropPlacement ?? undefined,
+                      onDragOver:
+                        manualReorderEnabled &&
+                        draggedProjectKey &&
+                        draggedProjectKey !== projectKey
+                          ? (event: React.DragEvent<HTMLDivElement>) => {
+                              event.preventDefault();
+                              event.dataTransfer.dropEffect = "move";
+                              const bounds = event.currentTarget.getBoundingClientRect();
+                              const placement =
+                                event.clientY < bounds.top + bounds.height / 2 ? "before" : "after";
+                              if (dropPlacement !== placement) {
+                                setProjectDropTarget({ key: projectKey, placement });
+                              }
                             }
+                          : undefined,
+                      onDrop:
+                        manualReorderEnabled && draggedProjectKey
+                          ? (event: React.DragEvent<HTMLDivElement>) => {
+                              event.preventDefault();
+                              if (dropPlacement && draggedProjectKey !== projectKey) {
+                                commitProjectOrder(
+                                  moveProjectKeyTo(
+                                    organized.projectOrder,
+                                    draggedProjectKey,
+                                    projectKey,
+                                    dropPlacement,
+                                  ),
+                                );
+                              }
+                              endProjectDrag();
+                            }
+                          : undefined,
+                    };
+                    const dragProps = {
+                      draggable: manualReorderEnabled || undefined,
+                      onDragStart: manualReorderEnabled
+                        ? (event: React.DragEvent<HTMLDivElement>) => {
+                            event.dataTransfer.effectAllowed = "move";
+                            event.dataTransfer.setData("text/plain", group.project.name);
+                            setDraggedProjectKey(projectKey);
                           }
                         : undefined,
-                    onDrop:
-                      manualReorderEnabled && draggedProjectKey
-                        ? (event: React.DragEvent<HTMLDivElement>) => {
-                            event.preventDefault();
-                            if (dropPlacement && draggedProjectKey !== projectKey) {
-                              commitProjectOrder(
-                                moveProjectKeyTo(
-                                  organized.projectOrder,
-                                  draggedProjectKey,
-                                  projectKey,
-                                  dropPlacement,
-                                ),
-                              );
-                            }
-                            endProjectDrag();
-                          }
-                        : undefined,
-                  };
-                  const dragProps = {
-                    draggable: manualReorderEnabled || undefined,
-                    onDragStart: manualReorderEnabled
-                      ? (event: React.DragEvent<HTMLDivElement>) => {
-                          event.dataTransfer.effectAllowed = "move";
-                          event.dataTransfer.setData("text/plain", group.project.name);
-                          setDraggedProjectKey(projectKey);
-                        }
-                      : undefined,
-                    onDragEnd: manualReorderEnabled ? endProjectDrag : undefined,
-                  };
-                  const dropIndicator = dropPlacement ? (
-                    <div
-                      aria-hidden="true"
-                      className={`pointer-events-none absolute inset-x-2 z-10 h-0.5 rounded-pill bg-accent ${
-                        dropPlacement === "before" ? "-top-px" : "-bottom-px"
-                      }`}
-                    />
-                  ) : null;
-                  const moveItems =
-                    projectSort === "manual" ? (
-                      <>
-                        <DropdownMenuSeparator />
-                        <DropdownMenuItem
-                          disabled={
-                            searching || !canMoveProjectKey(organized.projectOrder, projectKey, -1)
-                          }
-                          onSelect={() =>
-                            commitProjectOrder(
-                              moveProjectKey(organized.projectOrder, projectKey, -1),
-                            )
-                          }
-                        >
-                          Move up
-                        </DropdownMenuItem>
-                        <DropdownMenuItem
-                          disabled={
-                            searching || !canMoveProjectKey(organized.projectOrder, projectKey, 1)
-                          }
-                          onSelect={() =>
-                            commitProjectOrder(
-                              moveProjectKey(organized.projectOrder, projectKey, 1),
-                            )
-                          }
-                        >
-                          Move down
-                        </DropdownMenuItem>
-                      </>
+                      onDragEnd: manualReorderEnabled ? endProjectDrag : undefined,
+                    };
+                    const dropIndicator = dropPlacement ? (
+                      <div
+                        aria-hidden="true"
+                        className={`pointer-events-none absolute inset-x-2 z-10 h-0.5 rounded-pill bg-accent ${
+                          dropPlacement === "before" ? "-top-px" : "-bottom-px"
+                        }`}
+                      />
                     ) : null;
-                  if (isRemoteSidebarProject(primary)) {
-                    return renderRemoteProjectGroup({
-                      group,
-                      primary,
-                      visibleChats,
-                      remainingChatCount,
-                      dropProps,
-                      dragProps,
-                      dropIndicator,
-                      moveItems,
-                    });
-                  }
-                  const workspace = primary.workspace;
-                  const chatsGroup = isNoWorkspace(workspace);
-                  const groupName = chatsGroup
-                    ? NO_WORKSPACE_GROUP_LABEL
-                    : (workspaceNameMap.get(workspace.id) ??
-                      workspaceDisplayName(workspace, workspaces));
-                  const secondaryLabel = chatsGroup
-                    ? undefined
-                    : workspaceSecondaryLabel(workspace, pathPreferences);
-                  const explicitlyExpanded = expandedWorkspaceIds.has(workspace.id);
-                  const expanded = searching || explicitlyExpanded;
-                  return (
-                    <RowGroup
-                      key={projectKey}
-                      {...dropProps}
-                      dropIndicator={dropIndicator}
-                      dragProps={dragProps}
-                      expanded={expanded}
-                      icon={chatsGroup ? <MessageCircle /> : <Folder />}
-                      accessibleName={workspaceAccessibleName(
-                        workspace,
-                        pathPreferences,
-                        workspaces,
-                      )}
-                      onToggle={() => toggleWorkspace(workspace.id)}
-                      title={
-                        <span className="flex min-w-0 flex-col">
-                          <span className="truncate">{groupName}</span>
-                          {!chatsGroup &&
-                          workspace.folderPath &&
-                          pathPreferences.showWorkspacePaths ? (
-                            <span className="flex min-w-0 items-center gap-1 text-small text-tertiary">
-                              {workspace.managedWorktree?.branch ? (
-                                <span className="max-w-[45%] truncate">
-                                  {workspace.managedWorktree.branch} ·
-                                </span>
-                              ) : null}
-                              <WorkspacePathLabel
-                                path={workspace.folderPath}
-                                format={pathPreferences.workspacePathFormat}
-                              />
-                            </span>
-                          ) : secondaryLabel ? (
-                            <span className="truncate text-small text-tertiary">
-                              {secondaryLabel}
-                            </span>
-                          ) : null}
-                          <MachineBadges
-                            labels={projectEntryMachineLabels(group.project, capabilities.platform)}
-                          />
-                        </span>
-                      }
-                      actions={
+                    const moveItems =
+                      projectSort === "manual" ? (
                         <>
-                          <Button
-                            variant="transparent"
-                            size="small"
-                            iconOnly
-                            aria-label={
-                              chatsGroup
-                                ? "New chat without a workspace"
-                                : `New chat in ${groupName}`
+                          <DropdownMenuSeparator />
+                          <DropdownMenuItem
+                            disabled={
+                              searching ||
+                              !canMoveProjectKey(organized.projectOrder, projectKey, -1)
                             }
+                            onSelect={() =>
+                              commitProjectOrder(
+                                moveProjectKey(organized.projectOrder, projectKey, -1),
+                              )
+                            }
+                          >
+                            Move up
+                          </DropdownMenuItem>
+                          <DropdownMenuItem
+                            disabled={
+                              searching || !canMoveProjectKey(organized.projectOrder, projectKey, 1)
+                            }
+                            onSelect={() =>
+                              commitProjectOrder(
+                                moveProjectKey(organized.projectOrder, projectKey, 1),
+                              )
+                            }
+                          >
+                            Move down
+                          </DropdownMenuItem>
+                        </>
+                      ) : null;
+                    if (isRemoteSidebarProject(primary)) {
+                      const remoteExpanded = searching || expandedRemoteKeys.has(projectKey);
+                      const remoteChatOffsetTop = estimatedGroupOffsetTop + headerHeightEstimate;
+                      const remoteExtraRows =
+                        (group.chats.length === 0 ? 1 : 0) + (remainingChatCount > 0 ? 1 : 0);
+                      estimatedGroupOffsetTop +=
+                        headerHeightEstimate +
+                        (remoteExpanded
+                          ? (visibleChats.length + remoteExtraRows) * SIDEBAR_CHAT_ROW_STRIDE_PX
+                          : 0);
+                      return renderRemoteProjectGroup({
+                        group,
+                        primary,
+                        visibleChats,
+                        remainingChatCount,
+                        estimatedOffsetTop: remoteChatOffsetTop,
+                        dropProps,
+                        dragProps,
+                        dropIndicator,
+                        moveItems,
+                      });
+                    }
+                    const workspace = primary.workspace;
+                    const chatsGroup = isNoWorkspace(workspace);
+                    const groupName = chatsGroup
+                      ? NO_WORKSPACE_GROUP_LABEL
+                      : (workspaceNameMap.get(workspace.id) ??
+                        workspaceDisplayName(workspace, workspaces));
+                    const secondaryLabel = chatsGroup
+                      ? undefined
+                      : workspaceSecondaryLabel(workspace, pathPreferences);
+                    const explicitlyExpanded = expandedWorkspaceIds.has(workspace.id);
+                    const expanded = searching || explicitlyExpanded;
+                    const drafts = draftsByWorkspace.get(workspace.id);
+                    const draftCount = drafts?.length ?? 0;
+                    const localChatOffsetTop =
+                      estimatedGroupOffsetTop +
+                      headerHeightEstimate +
+                      draftCount * SIDEBAR_CHAT_ROW_STRIDE_PX;
+                    const localExtraRows =
+                      (group.chats.length === 0 && draftCount === 0 ? 1 : 0) +
+                      (remainingChatCount > 0 ? 1 : 0);
+                    estimatedGroupOffsetTop +=
+                      headerHeightEstimate +
+                      (expanded
+                        ? (draftCount + visibleChats.length + localExtraRows) *
+                          SIDEBAR_CHAT_ROW_STRIDE_PX
+                        : 0);
+                    return (
+                      <RowGroup
+                        key={projectKey}
+                        {...dropProps}
+                        dropIndicator={dropIndicator}
+                        dragProps={dragProps}
+                        expanded={expanded}
+                        icon={chatsGroup ? <MessageCircle /> : <Folder />}
+                        accessibleName={workspaceAccessibleName(
+                          workspace,
+                          pathPreferences,
+                          workspaces,
+                        )}
+                        onToggle={() => toggleWorkspace(workspace.id)}
+                        title={
+                          <span className="flex min-w-0 flex-col">
+                            <span className="truncate">{groupName}</span>
+                            {!chatsGroup &&
+                            workspace.folderPath &&
+                            pathPreferences.showWorkspacePaths ? (
+                              <span className="flex min-w-0 items-center gap-1 text-small text-tertiary">
+                                {workspace.managedWorktree?.branch ? (
+                                  <span className="max-w-[45%] truncate">
+                                    {workspace.managedWorktree.branch} ·
+                                  </span>
+                                ) : null}
+                                <WorkspacePathLabel
+                                  path={workspace.folderPath}
+                                  format={pathPreferences.workspacePathFormat}
+                                />
+                              </span>
+                            ) : secondaryLabel ? (
+                              <span className="truncate text-small text-tertiary">
+                                {secondaryLabel}
+                              </span>
+                            ) : null}
+                            <MachineBadges
+                              labels={projectEntryMachineLabels(
+                                group.project,
+                                capabilities.platform,
+                              )}
+                            />
+                          </span>
+                        }
+                        actions={
+                          <>
+                            <Button
+                              variant="transparent"
+                              size="small"
+                              iconOnly
+                              aria-label={
+                                chatsGroup
+                                  ? "New chat without a workspace"
+                                  : `New chat in ${groupName}`
+                              }
+                              disabled={
+                                Boolean(settingsBlockedReason) || appendReconciliationRequired
+                              }
+                              className="size-7 shrink-0 text-tertiary opacity-0 group-hover/workspace:opacity-100 group-focus-within/workspace:opacity-100 focus-visible:opacity-100"
+                              onClick={() => void newAgentInWorkspace(workspace.id)}
+                            >
+                              <Plus />
+                            </Button>
+                            <div className="group/workspace-actions relative size-7 shrink-0">
+                              <SidebarOverflowMenu
+                                ariaLabel={`Actions for ${workspaceAccessibleName(workspace, pathPreferences, workspaces)}`}
+                                triggerClassName="workspace-overflow-trigger pointer-events-none absolute inset-0 size-7 text-tertiary opacity-0 group-hover/workspace:pointer-events-auto group-hover/workspace:opacity-100 focus-visible:pointer-events-auto focus-visible:opacity-100 data-[state=open]:pointer-events-auto data-[state=open]:opacity-100"
+                                contentClassName="w-64"
+                              >
+                                {() => (
+                                  <>
+                                    <DropdownMenuItem
+                                      disabled={
+                                        Boolean(settingsBlockedReason) ||
+                                        appendReconciliationRequired
+                                      }
+                                      onSelect={() => void newAgentInWorkspace(workspace.id)}
+                                    >
+                                      New chat
+                                    </DropdownMenuItem>
+                                    {workspaceHasOwnSettings(workspace) ? (
+                                      <DropdownMenuItem
+                                        onSelect={() => openWorkspaceSettings(workspace.id)}
+                                      >
+                                        Workspace settings…
+                                      </DropdownMenuItem>
+                                    ) : null}
+                                    <DropdownMenuItem
+                                      disabled={workspaceSwitchBlocked || group.chats.length === 0}
+                                      title={
+                                        group.chats.length === 0
+                                          ? "Choose New chat to start this workspace."
+                                          : undefined
+                                      }
+                                      onSelect={() => openSidebarChat(latestProjectChat(group))}
+                                    >
+                                      Open latest chat
+                                    </DropdownMenuItem>
+                                    {!chatsGroup && workspace.folderPath ? (
+                                      <DropdownMenuItem
+                                        onSelect={() => void revealWorkspace(workspace)}
+                                      >
+                                        Show in file manager
+                                      </DropdownMenuItem>
+                                    ) : null}
+                                    {moveItems}
+                                    {/* The Chats group is a view over hidden folders: nothing to remove. */}
+                                    {!chatsGroup && workspaces.length > 1 ? (
+                                      <DropdownMenuSeparator />
+                                    ) : null}
+                                    {workspaces.length > 1 && workspace.managedWorktree ? (
+                                      <DropdownMenuItem
+                                        disabled={workspaceActionBlocked}
+                                        icon="trash"
+                                        color="red"
+                                        onSelect={() =>
+                                          modalsRef.current?.openDeleteWorktree(workspace)
+                                        }
+                                      >
+                                        Delete worktree…
+                                      </DropdownMenuItem>
+                                    ) : null}
+                                    {!chatsGroup &&
+                                    workspaces.length > 1 &&
+                                    !workspace.managedWorktree ? (
+                                      <DropdownMenuItem
+                                        disabled={workspaceActionBlocked}
+                                        icon="trash"
+                                        color="red"
+                                        onSelect={() =>
+                                          modalsRef.current?.openRemoveWorkspace(workspace)
+                                        }
+                                      >
+                                        Remove “{workspace.name}”
+                                      </DropdownMenuItem>
+                                    ) : null}
+                                  </>
+                                )}
+                              </SidebarOverflowMenu>
+                            </div>
+                          </>
+                        }
+                      >
+                        {drafts?.map((draft) => renderDraftRow(draft))}
+                        <VirtualizedSidebarChatList
+                          items={visibleChats}
+                          getItemKey={getSidebarRowKey}
+                          activeKey={activeSidebarRowKey}
+                          estimatedOffsetTop={localChatOffsetTop}
+                          renderItem={(summary) =>
+                            renderSidebarChat(summary, true, explicitlyExpanded)
+                          }
+                        />
+                        {group.chats.length === 0 && draftCount === 0 ? (
+                          <SidebarListItem
+                            data-roving-item
+                            className="pl-9 text-secondary"
+                            icon={<SquarePen />}
+                            title="New chat"
                             disabled={
                               Boolean(settingsBlockedReason) || appendReconciliationRequired
                             }
-                            className="size-7 shrink-0 text-tertiary opacity-0 group-hover/workspace:opacity-100 group-focus-within/workspace:opacity-100 focus-visible:opacity-100"
                             onClick={() => void newAgentInWorkspace(workspace.id)}
-                          >
-                            <Plus />
-                          </Button>
-                          <div className="group/workspace-actions relative size-7 shrink-0">
-                            <SidebarOverflowMenu
-                              ariaLabel={`Actions for ${workspaceAccessibleName(workspace, pathPreferences, workspaces)}`}
-                              triggerClassName="workspace-overflow-trigger pointer-events-none absolute inset-0 size-7 text-tertiary opacity-0 group-hover/workspace:pointer-events-auto group-hover/workspace:opacity-100 focus-visible:pointer-events-auto focus-visible:opacity-100 data-[state=open]:pointer-events-auto data-[state=open]:opacity-100"
-                              contentClassName="w-64"
-                            >
-                              {() => (
-                                <>
-                                  <DropdownMenuItem
-                                    disabled={
-                                      Boolean(settingsBlockedReason) || appendReconciliationRequired
-                                    }
-                                    onSelect={() => void newAgentInWorkspace(workspace.id)}
-                                  >
-                                    New chat
-                                  </DropdownMenuItem>
-                                  {workspaceHasOwnSettings(workspace) ? (
-                                    <DropdownMenuItem
-                                      onSelect={() => openWorkspaceSettings(workspace.id)}
-                                    >
-                                      Workspace settings…
-                                    </DropdownMenuItem>
-                                  ) : null}
-                                  <DropdownMenuItem
-                                    disabled={workspaceSwitchBlocked || group.chats.length === 0}
-                                    title={
-                                      group.chats.length === 0
-                                        ? "Choose New chat to start this workspace."
-                                        : undefined
-                                    }
-                                    onSelect={() => openSidebarChat(latestProjectChat(group))}
-                                  >
-                                    Open latest chat
-                                  </DropdownMenuItem>
-                                  {!chatsGroup && workspace.folderPath ? (
-                                    <DropdownMenuItem
-                                      onSelect={() => void revealWorkspace(workspace)}
-                                    >
-                                      Show in file manager
-                                    </DropdownMenuItem>
-                                  ) : null}
-                                  {moveItems}
-                                  {/* The Chats group is a view over hidden folders: nothing to remove. */}
-                                  {!chatsGroup && workspaces.length > 1 ? (
-                                    <DropdownMenuSeparator />
-                                  ) : null}
-                                  {workspaces.length > 1 && workspace.managedWorktree ? (
-                                    <DropdownMenuItem
-                                      disabled={workspaceActionBlocked}
-                                      icon="trash"
-                                      color="red"
-                                      onSelect={() =>
-                                        modalsRef.current?.openDeleteWorktree(workspace)
-                                      }
-                                    >
-                                      Delete worktree…
-                                    </DropdownMenuItem>
-                                  ) : null}
-                                  {!chatsGroup &&
-                                  workspaces.length > 1 &&
-                                  !workspace.managedWorktree ? (
-                                    <DropdownMenuItem
-                                      disabled={workspaceActionBlocked}
-                                      icon="trash"
-                                      color="red"
-                                      onSelect={() =>
-                                        modalsRef.current?.openRemoveWorkspace(workspace)
-                                      }
-                                    >
-                                      Remove “{workspace.name}”
-                                    </DropdownMenuItem>
-                                  ) : null}
-                                </>
-                              )}
-                            </SidebarOverflowMenu>
-                          </div>
-                        </>
-                      }
-                    >
-                      {draftsByWorkspace.get(workspace.id)?.map((draft) => renderDraftRow(draft))}
-                      {visibleChats.map((summary) =>
-                        renderSidebarChat(summary, true, explicitlyExpanded),
-                      )}
-                      {group.chats.length === 0 && !draftsByWorkspace.has(workspace.id) ? (
-                        <SidebarListItem
-                          data-roving-item
-                          className="pl-9 text-secondary"
-                          icon={<SquarePen />}
-                          title="New chat"
-                          disabled={Boolean(settingsBlockedReason) || appendReconciliationRequired}
-                          onClick={() => void newAgentInWorkspace(workspace.id)}
-                        />
-                      ) : null}
-                      {remainingChatCount > 0 ? (
-                        <SidebarListItem
-                          data-roving-item
-                          className="pl-9 text-secondary"
-                          title={`Show ${remainingChatCount} more`}
-                          onClick={() =>
-                            setFullyRevealedWorkspaceIds((current) =>
-                              new Set(current).add(workspace.id),
-                            )
-                          }
-                        />
-                      ) : null}
-                    </RowGroup>
-                  );
-                })
+                          />
+                        ) : null}
+                        {remainingChatCount > 0 ? (
+                          <SidebarListItem
+                            data-roving-item
+                            className="pl-9 text-secondary"
+                            title={`Show ${remainingChatCount} more`}
+                            onClick={() =>
+                              setFullyRevealedWorkspaceIds((current) =>
+                                new Set(current).add(workspace.id),
+                              )
+                            }
+                          />
+                        ) : null}
+                      </RowGroup>
+                    );
+                  });
+                })()
               )}
             </SidebarListGroup>
           ) : chats.isLoading ? (
@@ -3117,24 +3189,39 @@ function WorkspaceChatSidebar({
               />
             </SidebarListGroup>
           ) : (
-            organized.chatSections.map((group, index) => (
-              <SidebarListGroup
-                key={group.id}
-                title={
-                  index === 0 ? (
-                    <SectionHeader
-                      label={group.label}
-                      accessory={machineFilterChip}
-                      actions={sidebarOrganizationMenu}
+            (() => {
+              let estimatedSectionOffsetTop = 0;
+              return organized.chatSections.map((group, index) => {
+                const headerEstimate = index === 0 ? 28 : 48;
+                const listOffsetTop = estimatedSectionOffsetTop + headerEstimate;
+                estimatedSectionOffsetTop =
+                  listOffsetTop + group.chats.length * SIDEBAR_CHAT_ROW_STRIDE_PX;
+                return (
+                  <SidebarListGroup
+                    key={group.id}
+                    title={
+                      index === 0 ? (
+                        <SectionHeader
+                          label={group.label}
+                          accessory={machineFilterChip}
+                          actions={sidebarOrganizationMenu}
+                        />
+                      ) : (
+                        <SectionHeader label={group.label} />
+                      )
+                    }
+                  >
+                    <VirtualizedSidebarChatList
+                      items={group.chats}
+                      getItemKey={getSidebarRowKey}
+                      activeKey={activeSidebarRowKey}
+                      estimatedOffsetTop={listOffsetTop}
+                      renderItem={(summary) => renderSidebarChat(summary)}
                     />
-                  ) : (
-                    <SectionHeader label={group.label} />
-                  )
-                }
-              >
-                {group.chats.map((summary) => renderSidebarChat(summary))}
-              </SidebarListGroup>
-            ))
+                  </SidebarListGroup>
+                );
+              });
+            })()
           )}
         </SidebarList>
       </Sidebar>

@@ -385,6 +385,36 @@ function SidebarToggle({ children }: { children?: React.ReactNode }) {
 
 export const SplitView = Object.assign(SplitViewRoot, { SidebarToggle });
 
+export interface SidebarScrollStore {
+  getViewport: () => HTMLDivElement | null;
+  subscribe: (listener: () => void) => () => void;
+  notify: () => void;
+}
+
+const SidebarScrollContext = React.createContext<SidebarScrollStore | null>(null);
+
+export function useSidebarScrollStore(): SidebarScrollStore | null {
+  return React.useContext(SidebarScrollContext);
+}
+
+function createSidebarScrollStore(
+  viewportRef: React.RefObject<HTMLDivElement | null>,
+): SidebarScrollStore {
+  const listeners = new Set<() => void>();
+  return {
+    getViewport: () => viewportRef.current,
+    subscribe: (listener) => {
+      listeners.add(listener);
+      return () => {
+        listeners.delete(listener);
+      };
+    },
+    notify: () => {
+      for (const listener of listeners) listener();
+    },
+  };
+}
+
 export function Sidebar({
   searchable,
   searchPlaceholder,
@@ -409,6 +439,7 @@ export function Sidebar({
 }>) {
   const split = React.useContext(SplitContext);
   const viewport = React.useRef<HTMLDivElement>(null);
+  const [scrollStore] = React.useState(() => createSidebarScrollStore(viewport));
   const [atTop, setAtTop] = React.useState(true);
   const [atBottom, setAtBottom] = React.useState(true);
   const updateScrollEdges = React.useCallback((element = viewport.current) => {
@@ -420,7 +451,10 @@ export function Sidebar({
   React.useLayoutEffect(() => {
     const element = viewport.current;
     if (!element) return;
-    const onResize = () => updateScrollEdges(element);
+    const onResize = () => {
+      updateScrollEdges(element);
+      scrollStore.notify();
+    };
     onResize();
     const stopViewport = observeResize(element, onResize);
     const childSubscriptions = new Map<Element, () => void>();
@@ -454,7 +488,7 @@ export function Sidebar({
       childSubscriptions.clear();
       mutationObserver.disconnect();
     };
-  }, [updateScrollEdges]);
+  }, [scrollStore, updateScrollEdges]);
 
   return (
     <div
@@ -489,18 +523,24 @@ export function Sidebar({
           </label>
         </div>
       ) : null}
-      <div ref={listRegionRef} className="flex min-h-0 flex-1 flex-col">
-        <div
-          ref={viewport}
-          data-scroll-top={atTop}
-          data-scroll-bottom={atBottom}
-          className="scroll-edge-mask dimmable -mt-1 min-h-0 flex-1 overflow-y-auto pt-1"
-          onScroll={(event) => updateScrollEdges(event.currentTarget)}
-        >
-          {children}
+      <SidebarScrollContext.Provider value={scrollStore}>
+        <div ref={listRegionRef} className="flex min-h-0 flex-1 flex-col">
+          <div
+            ref={viewport}
+            data-sidebar-scroll=""
+            data-scroll-top={atTop}
+            data-scroll-bottom={atBottom}
+            className="scroll-edge-mask dimmable -mt-1 min-h-0 flex-1 overflow-y-auto pt-1"
+            onScroll={(event) => {
+              updateScrollEdges(event.currentTarget);
+              scrollStore.notify();
+            }}
+          >
+            {children}
+          </div>
+          {belowList}
         </div>
-        {belowList}
-      </div>
+      </SidebarScrollContext.Provider>
       {footer}
     </div>
   );

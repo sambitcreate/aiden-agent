@@ -3,7 +3,7 @@ import "../../main/bots/test-dom";
 import assert from "node:assert/strict";
 import test, { afterEach } from "node:test";
 import { renderToStaticMarkup } from "react-dom/server";
-import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { ChatRow, type ChatRowInbox, type ChatRowMenu, type ChatRowProps } from "./chat-row.js";
 import { TooltipProvider } from "../ui.js";
 import { fromLeadLabel, startedByChatLabel, startedByLabel } from "../../lib/chat-lineage.js";
@@ -683,4 +683,64 @@ test("ChatRow React.memo skips re-renders when equivalent status/props are passe
   assert.ok(menuCalls > callsAfterOpen);
   const rowEl = container.querySelector<HTMLElement>("[data-roving-row]")!;
   assert.equal(rowEl.classList.contains("sidebar-chat-row-contained"), false);
+});
+
+test("lazy context menu mounts zero menu triggers while idle, opens on Shift+F10 and right-click, and restores focus on Escape", async () => {
+  const chosen: string[] = [];
+  let menuCalls = 0;
+  const actionMenu: ChatRowMenu = (Item, Separator) => {
+    menuCalls += 1;
+    return (
+      <>
+        <Item onSelect={() => void chosen.push("rename")}>Rename</Item>
+        <Separator />
+        <Item onSelect={() => void chosen.push("delete")}>Delete</Item>
+      </>
+    );
+  };
+
+  const { container } = render(
+    <TooltipProvider>
+      <ChatRow
+        title="Deploy release"
+        status={{ state: "idle", unread: false }}
+        menu={actionMenu}
+        onOpen={() => {}}
+      />
+    </TooltipProvider>,
+  );
+
+  // While idle, no Radix ContextMenu trigger/portal is mounted and menu() is not called.
+  assert.equal(menuCalls, 0);
+  assert.equal(container.querySelector("[data-slot='popover-content']"), null);
+
+  const rowButton = screen.getByRole("button", { name: /^Deploy release$/u });
+  rowButton.focus();
+  assert.equal(document.activeElement === rowButton, true, "row button should receive focus");
+
+  // Shift+F10 opens the lazy context menu and runs its action identically to right-click.
+  fireEvent.keyDown(rowButton, { key: "F10", shiftKey: true });
+  const firstMenu = await screen.findByRole("menu");
+  fireEvent.click(within(firstMenu).getByRole("menuitem", { name: "Rename" }));
+  assert.deepEqual(chosen, ["rename"]);
+
+  // A subsequent right-click reopens the lazy context menu at the new event and runs Delete.
+  fireEvent.contextMenu(rowButton, { clientX: 40, clientY: 80 });
+  const secondMenu = await screen.findByRole("menu");
+  fireEvent.click(within(secondMenu).getByRole("menuitem", { name: "Delete" }));
+  assert.deepEqual(chosen, ["rename", "delete"]);
+
+  // Opening via ContextMenu key and dismissing with Escape returns focus to the row button.
+  rowButton.focus();
+  fireEvent.keyDown(rowButton, { key: "ContextMenu" });
+  const thirdMenu = await screen.findByRole("menu");
+  fireEvent.keyDown(thirdMenu, { key: "Escape" });
+  assert.equal(screen.queryByRole("menu"), null);
+  await waitFor(() => {
+    assert.equal(
+      document.activeElement === rowButton,
+      true,
+      `expected focus on row button after Escape, got ${document.activeElement?.tagName}:${document.activeElement?.textContent}`,
+    );
+  });
 });

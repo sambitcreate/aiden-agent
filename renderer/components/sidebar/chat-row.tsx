@@ -27,6 +27,7 @@ import {
   DropdownMenuSub,
   DropdownMenuSubContent,
   DropdownMenuSubTrigger,
+  focusMovedAway,
   SidebarListItem,
 } from "../ui";
 import { ChatRowStatus } from "../chat-row-status";
@@ -162,11 +163,103 @@ export interface ChatRowProps {
 const OVERFLOW_TRIGGER_CLASS =
   "pointer-events-none absolute right-1.5 top-1/2 size-7 -translate-y-1/2 text-tertiary opacity-0 transition-opacity duration-(--motion-duration) ease-standard group-hover/chat-row:pointer-events-auto group-hover/chat-row:opacity-100 group-focus-within/chat-row:pointer-events-auto group-focus-within/chat-row:opacity-100 focus-visible:pointer-events-auto focus-visible:opacity-100 data-[state=open]:pointer-events-auto data-[state=open]:opacity-100 motion-reduce:transition-none";
 
+interface PendingContextMenu {
+  clientX: number;
+  clientY: number;
+  opener: HTMLElement | null;
+  nonce: number;
+}
+
+/**
+ * Mounts Radix `<ContextMenu>` only once a row is actually right-clicked or
+ * opened via Shift+F10 / ContextMenu key, keeping idle rows free of per-row
+ * Radix providers, portals, and layer subscriptions (matching
+ * `DelegatedForkContextMenu` and `SidebarOverflowMenu`).
+ */
+function LazyChatRowContextMenu({
+  request,
+  menu,
+  onOpenChange,
+}: {
+  request: PendingContextMenu;
+  menu: ChatRowMenu;
+  onOpenChange: (open: boolean) => void;
+}) {
+  const [open, setOpen] = React.useState(false);
+  const triggerRef = React.useRef<HTMLSpanElement | null>(null);
+  const openerRef = React.useRef<HTMLElement | null>(null);
+
+  React.useLayoutEffect(() => {
+    openerRef.current = request.opener;
+    const trigger = triggerRef.current;
+    if (!trigger) return;
+    trigger.dispatchEvent(
+      new MouseEvent("contextmenu", {
+        bubbles: true,
+        cancelable: true,
+        clientX: request.clientX,
+        clientY: request.clientY,
+      }),
+    );
+  }, [request.clientX, request.clientY, request.nonce, request.opener]);
+
+  const handleOpenChange = React.useCallback(
+    (nextOpen: boolean) => {
+      setOpen(nextOpen);
+      onOpenChange(nextOpen);
+    },
+    [onOpenChange],
+  );
+
+  return (
+    <ContextMenu onOpenChange={handleOpenChange}>
+      <ContextMenuTrigger asChild>
+        <span
+          ref={triggerRef}
+          aria-hidden="true"
+          className="pointer-events-none fixed size-0 overflow-hidden"
+        />
+      </ContextMenuTrigger>
+      <ContextMenuContent
+        onCloseAutoFocus={(event) => {
+          if (event.defaultPrevented) return;
+          if (focusMovedAway(event)) {
+            event.preventDefault();
+            return;
+          }
+          const opener = openerRef.current;
+          if (opener?.isConnected) {
+            event.preventDefault();
+            opener.focus();
+          }
+        }}
+      >
+        {open ? menu(ContextMenuItem, ContextMenuSeparator, CONTEXT_SUB) : null}
+      </ContextMenuContent>
+    </ContextMenu>
+  );
+}
+
 function useRowMenuState(onMenuOpen?: () => void) {
   const [contextMenuOpen, setContextMenuOpen] = React.useState(false);
   const [overflowMenuOpen, setOverflowMenuOpen] = React.useState(false);
+  const [contextMenuRequest, setContextMenuRequest] = React.useState<PendingContextMenu | null>(
+    null,
+  );
+  const contextMenuNonceRef = React.useRef(0);
   const onMenuOpenRef = React.useRef(onMenuOpen);
   onMenuOpenRef.current = onMenuOpen;
+
+  const handleContextMenu = React.useCallback((event: React.MouseEvent<HTMLElement>) => {
+    event.preventDefault();
+    contextMenuNonceRef.current += 1;
+    setContextMenuRequest({
+      clientX: event.clientX,
+      clientY: event.clientY,
+      opener: event.currentTarget,
+      nonce: contextMenuNonceRef.current,
+    });
+  }, []);
 
   const handleContextMenuOpenChange = React.useCallback((open: boolean) => {
     setContextMenuOpen(open);
@@ -181,6 +274,8 @@ function useRowMenuState(onMenuOpen?: () => void) {
   return {
     contextMenuOpen,
     overflowMenuOpen,
+    contextMenuRequest,
+    handleContextMenu,
     handleContextMenuOpenChange,
     handleOverflowMenuOpenChange,
   };
@@ -280,6 +375,8 @@ function ChatRowInner({
   const {
     contextMenuOpen,
     overflowMenuOpen,
+    contextMenuRequest,
+    handleContextMenu,
     handleContextMenuOpenChange,
     handleOverflowMenuOpenChange,
   } = useRowMenuState(onMenuOpen);
@@ -297,8 +394,9 @@ function ChatRowInner({
         shortcutsRevealed={shortcutsRevealed}
         ariaKeyShortcuts={ariaKeyShortcuts}
         menu={menu}
-        contextMenuOpen={contextMenuOpen}
         overflowMenuOpen={overflowMenuOpen}
+        contextMenuRequest={contextMenuRequest}
+        onContextMenu={handleContextMenu}
         onContextMenuOpenChange={handleContextMenuOpenChange}
         onOverflowMenuOpenChange={handleOverflowMenuOpenChange}
         onOpen={onOpen}
@@ -382,6 +480,8 @@ function ChatRowInner({
       selected={selected}
       onPointerEnter={onPointerEnter}
       onFocus={onFocus}
+      onContextMenu={menu ? handleContextMenu : undefined}
+      onKeyDown={menu ? openContextMenuFromKeyboard : undefined}
       onClick={onOpen}
     />
   );
@@ -394,18 +494,14 @@ function ChatRowInner({
       data-menu-open={overflowMenuOpen ? "true" : undefined}
       className={cn("group/chat-row relative", contained && "sidebar-chat-row-contained")}
     >
-      {menu ? (
-        <ContextMenu onOpenChange={handleContextMenuOpenChange}>
-          <ContextMenuTrigger asChild onKeyDown={openContextMenuFromKeyboard}>
-            {item}
-          </ContextMenuTrigger>
-          <ContextMenuContent>
-            {contextMenuOpen ? menu(ContextMenuItem, ContextMenuSeparator, CONTEXT_SUB) : null}
-          </ContextMenuContent>
-        </ContextMenu>
-      ) : (
-        item
-      )}
+      {item}
+      {menu && contextMenuRequest ? (
+        <LazyChatRowContextMenu
+          request={contextMenuRequest}
+          menu={menu}
+          onOpenChange={handleContextMenuOpenChange}
+        />
+      ) : null}
       {menu && overflowShown ? (
         <SidebarOverflowMenu
           ariaLabel={`More for ${title}`}
@@ -512,8 +608,9 @@ function InboxChatRow({
   shortcutsRevealed,
   ariaKeyShortcuts,
   menu,
-  contextMenuOpen,
   overflowMenuOpen,
+  contextMenuRequest,
+  onContextMenu,
   onContextMenuOpenChange,
   onOverflowMenuOpenChange,
   onOpen,
@@ -530,8 +627,9 @@ function InboxChatRow({
   shortcutsRevealed: boolean;
   ariaKeyShortcuts?: string;
   menu?: ChatRowMenu;
-  contextMenuOpen: boolean;
   overflowMenuOpen: boolean;
+  contextMenuRequest: PendingContextMenu | null;
+  onContextMenu: (event: React.MouseEvent<HTMLElement>) => void;
   onContextMenuOpenChange: (open: boolean) => void;
   onOverflowMenuOpenChange: (open: boolean) => void;
   onOpen: () => void;
@@ -564,6 +662,8 @@ function InboxChatRow({
       selected={selected}
       onPointerEnter={onPointerEnter}
       onFocus={onFocus}
+      onContextMenu={menu ? onContextMenu : undefined}
+      onKeyDown={menu ? openContextMenuFromKeyboard : undefined}
       onClick={onOpen}
       title={
         <span className="flex min-w-0 flex-col gap-0.5">
@@ -610,23 +710,7 @@ function InboxChatRow({
       }
     />
   );
-  // The tooltip's trigger wraps the context menu's, so both reach the one button.
-  const withTooltip = (trigger: React.ReactElement) =>
-    inbox.description ? <Tooltip content={inbox.description}>{trigger}</Tooltip> : trigger;
-  const row = menu ? (
-    <ContextMenu onOpenChange={onContextMenuOpenChange}>
-      {withTooltip(
-        <ContextMenuTrigger asChild onKeyDown={openContextMenuFromKeyboard}>
-          {item}
-        </ContextMenuTrigger>,
-      )}
-      <ContextMenuContent>
-        {contextMenuOpen ? menu(ContextMenuItem, ContextMenuSeparator, CONTEXT_SUB) : null}
-      </ContextMenuContent>
-    </ContextMenu>
-  ) : (
-    withTooltip(item)
-  );
+  const row = inbox.description ? <Tooltip content={inbox.description}>{item}</Tooltip> : item;
   return (
     <div
       data-roving-row
@@ -634,6 +718,13 @@ function InboxChatRow({
       className="group/chat-row relative"
     >
       {row}
+      {menu && contextMenuRequest ? (
+        <LazyChatRowContextMenu
+          request={contextMenuRequest}
+          menu={menu}
+          onOpenChange={onContextMenuOpenChange}
+        />
+      ) : null}
       {action && ActionIcon ? (
         <Button
           variant="transparent"

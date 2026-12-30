@@ -34,15 +34,41 @@ export interface RowSelection {
 
 export function useRowSelection(
   ref: React.RefObject<HTMLElement | null>,
-  { enabled, platform }: { enabled: boolean; platform: string },
+  {
+    enabled,
+    platform,
+    selectableIds,
+    activeId,
+  }: {
+    enabled: boolean;
+    platform: string;
+    /** Full canonical selectable order when the list is virtualized so scrolling never prunes or truncates range selection. */
+    selectableIds?: readonly string[];
+    /** Current open chat id fallback for Shift-click when the open row may be scrolled out of the DOM. */
+    activeId?: string;
+  },
 ): RowSelection {
   const [selection, setSelection] = React.useState<RangeSelection>(EMPTY_SELECTION);
   const selectionRef = React.useRef(selection);
-  selectionRef.current = selection;
+  const selectableIdsRef = React.useRef(selectableIds);
+  const activeIdRef = React.useRef(activeId);
+
+  React.useLayoutEffect(() => {
+    selectionRef.current = selection;
+    selectableIdsRef.current = selectableIds;
+    activeIdRef.current = activeId;
+  }, [activeId, selectableIds, selection]);
+
+  const currentOrder = React.useCallback(
+    (container: HTMLElement): readonly string[] =>
+      selectableIdsRef.current ?? selectableOrder(container),
+    [],
+  );
 
   React.useEffect(() => {
     const container = ref.current;
     if (!enabled || !container) {
+      // check-aiden-rules: allow no-unreasoned-state-sync clears selection when multi-select mode disables or unmounts
       setSelection(EMPTY_SELECTION);
       return;
     }
@@ -62,10 +88,12 @@ export function useRowSelection(
       if (!item) return;
       const id = item.dataset.selectId!;
       if (event.shiftKey) {
-        const open = container.querySelector<HTMLElement>(`${SELECTABLE}[aria-current="page"]`)
-          ?.dataset.selectId;
+        const open =
+          activeIdRef.current ??
+          container.querySelector<HTMLElement>(`${SELECTABLE}[aria-current="page"]`)?.dataset
+            .selectId;
         setSelection((current) =>
-          extendSelection(current, selectableOrder(container), id, open ?? id),
+          extendSelection(current, currentOrder(container), id, open ?? id),
         );
       } else if (mac ? event.metaKey : event.ctrlKey) {
         setSelection((current) => toggleSelection(current, id));
@@ -100,7 +128,7 @@ export function useRowSelection(
       // A folder row takes focus but is never selected.
       if (!to) return;
       const from = event.target.dataset.selectId ?? to;
-      setSelection((current) => extendSelection(current, selectableOrder(container), to, from));
+      setSelection((current) => extendSelection(current, currentOrder(container), to, from));
     };
     container.addEventListener("mousedown", onMouseDown, true);
     container.addEventListener("click", onClick, true);
@@ -110,7 +138,7 @@ export function useRowSelection(
       container.removeEventListener("click", onClick, true);
       container.removeEventListener("keydown", onKeyDown);
     };
-  }, [enabled, platform, ref]);
+  }, [currentOrder, enabled, platform, ref]);
 
   // Rows that leave the list (deleted, a search narrowed it, a folder closed)
   // leave the selection, so a bulk action never reaches a chat out of sight.
@@ -119,11 +147,12 @@ export function useRowSelection(
     if (!container) return;
     setSelection((current) => {
       if (current.ids.length === 0) return current;
-      return retainSelection(current, new Set(selectableOrder(container)));
+      return retainSelection(current, new Set(currentOrder(container)));
     });
-  }, [ref]);
+  }, [currentOrder, ref]);
 
   React.useLayoutEffect(() => {
+    // check-aiden-rules: allow no-unreasoned-state-sync prunes selection against DOM/canonical selectable list after commit
     pruneSelection();
   });
 

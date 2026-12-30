@@ -16,6 +16,7 @@ import { NewChatActionsProvider } from "../lib/new-chat-actions";
 import { queryKeys } from "../lib/queries";
 import type { ChatMeta, Workspace } from "../lib/types";
 import { WorkspaceProvider } from "../lib/workspace-context";
+import { writeSidebarPreferences } from "../lib/use-sidebar-view";
 import { ChatSidebar } from "./chat-sidebar";
 import { EnvironmentPanelProvider } from "./environment-panel";
 import { WorkspaceTerminalProvider } from "./terminal-drawer";
@@ -311,5 +312,76 @@ test("deleting the only chat of a hidden No workspace warns and discards its ref
     document.documentElement.dataset.aidenDirty,
     "0",
     "Design close guard clears after delete",
+  );
+});
+
+test("ChatSidebar virtualizes 500 chats across Recents, Projects search, and Scoped project views", async () => {
+  const now = Date.now();
+  workspaces = [
+    workspace("alpha", "/Users/person/alpha"),
+    workspace("beta", "/Users/person/beta"),
+    workspace("gamma", "/Users/person/gamma"),
+  ];
+  chats = Array.from({ length: 500 }, (_, index) => ({
+    id: `c-${index}`,
+    title: `Chat item ${index}`,
+    workspaceId: workspaces[index % workspaces.length]!.id,
+    createdAt: now - index * 60_000,
+    updatedAt: now - index * 30_000,
+  }));
+
+  const mountLargeSidebar = async (scope: string | null) => {
+    await mountWithBotRouter(null, {
+      initialPath: "/",
+      sidebar: <ScopedSidebar initialScope={scope} />,
+    });
+    await screen.findByRole("button", { name: /^Chat item 0$/u });
+  };
+
+  // 1. Scoped project with ~167 chats mounts only the bounded visible window.
+  await mountLargeSidebar("alpha");
+  const scopedRows = document.querySelectorAll(
+    "[data-virtualized-chat-list] [data-roving-row]",
+  ).length;
+  assert.ok(
+    scopedRows >= 20 && scopedRows <= 45,
+    `expected bounded scoped rows (20..45), got ${scopedRows}`,
+  );
+  cleanup();
+
+  // 2. Recents view with 500 chats mounts only the bounded visible window and scrolls cleanly.
+  writeSidebarPreferences({ view: "recent" });
+  await mountLargeSidebar(null);
+  const recentRows = document.querySelectorAll(
+    "[data-virtualized-chat-list] [data-roving-row]",
+  ).length;
+  assert.ok(
+    recentRows >= 20 && recentRows <= 50,
+    `expected bounded Recents rows (20..50) for 500 chats, got ${recentRows}`,
+  );
+  const scrollEl = document.querySelector<HTMLElement>("[data-sidebar-scroll]")!;
+  act(() => {
+    scrollEl.scrollTop = 250 * 38;
+    fireEvent.scroll(scrollEl);
+  });
+  assert.ok(
+    screen.getByRole("button", { name: /^Chat item 250$/u }),
+    "scrolling Recents mounts chat rows at the scrolled offset",
+  );
+  cleanup();
+
+  // 3. Projects search matching all 500 chats across all workspaces stays bounded.
+  writeSidebarPreferences({ view: "projects" });
+  await mountLargeSidebar(null);
+  const searchInput = screen.getByRole("searchbox", { name: "Search chats…" });
+  act(() => {
+    fireEvent.change(searchInput, { target: { value: "Chat item" } });
+  });
+  const searchRows = document.querySelectorAll(
+    "[data-virtualized-chat-list] [data-roving-row]",
+  ).length;
+  assert.ok(
+    searchRows >= 20 && searchRows <= 60,
+    `expected bounded Projects search rows (20..60) for 500 matches, got ${searchRows}`,
   );
 });
