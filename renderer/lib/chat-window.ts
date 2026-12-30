@@ -1,7 +1,9 @@
 // Sliding window state and opposite-end eviction helpers for local desktop chats.
 
 import type { Chat } from "./types";
-import { DEFAULT_WINDOW_LIMIT } from "./hosts/remote-host-adapter";
+
+/** Default page size for windowed chat message reads (shared by local and remote windows). */
+export const DEFAULT_WINDOW_LIMIT = 50;
 
 /** Default page size for local windowed transcript IPC reads (matches remote window limit). */
 export const LOCAL_CHAT_WINDOW_PAGE_SIZE = DEFAULT_WINDOW_LIMIT;

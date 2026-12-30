@@ -1,0 +1,39 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Appearance parity v2 -->
+    <string name="appearance_aurora_level_description">%1$s ambient background</string>
+    <string name="appearance_aurora_follow_activity">Follow activity</string>
+    <string name="appearance_aurora_follow_activity_disabled">Turn the ambient background on first.</string>
+    <string name="appearance_aurora_battery_saver_off">Off in Battery Saver.</string>
+    <string name="appearance_aurora_battery_saver_active">Off now, while Battery Saver is on.</string>
+    <string name="appearance_lock_screen_excerpts">Lock Screen excerpts</string>
+    <string name="appearance_lock_screen_excerpts_footer">Adds the end of a reply to Lock Screen alerts. Off, it shows only how the run is going. Mirrors Notifications → Show reply text on Lock Screen.</string>
+    <string name="appearance_group_home">Home</string>
+    <string name="appearance_home_greeting_label">Home greeting name</string>
+    <string name="appearance_home_greeting_placeholder">Your name</string>
+    <string name="appearance_home_greeting_footer">Home greets you by this name. It stays on this phone. Leave it empty for a plain greeting.</string>
+
+    <!-- Settings root parity v2 -->
+    <string name="settings_default_computer">Default computer</string>
+    <string name="settings_default_computer_none">None</string>
+    <string name="settings_read_aloud_recheck_description">Check Read Aloud status again</string>
+    <string name="settings_read_aloud_footer_ready">Tap to check again. Your computer sends the reply you play to Google, and charges may apply. Audio is kept only for this session; replay doesn\'t make it again.</string>
+    <string name="settings_read_aloud_footer_setup">Tap to check again. %1$s Audio is kept only for this session; replay doesn\'t make it again.</string>
+
+    <!-- Notifications parity v2 -->
+    <string name="settings_parity_notifications_alerts_run_failed">A response fails</string>
+    <string name="settings_parity_notifications_alerts_run_failed_supporting">A run stops with an error.</string>
+    <string name="settings_parity_notifications_show_message_text">Show message text in alerts</string>
+    <string name="settings_parity_notifications_show_message_text_supporting">Shows the approval or question summary in alerts.</string>
+    <string name="settings_parity_notifications_reply_lock_screen">Show reply text on Lock Screen</string>
+    <string name="settings_parity_notifications_reply_lock_screen_supporting">Adds the end of a reply to Lock Screen alerts while message text is on.</string>
+    <string name="settings_parity_notifications_quiet_open_chat">Quiet for the open chat</string>
+    <string name="settings_parity_notifications_quiet_open_chat_supporting">Skips alerts for the chat you\'re currently looking at.</string>
+
+    <!-- Approval picker search -->
+    <string name="approvals_picker_search_placeholder">Search tools and apps</string>
+    <string name="approvals_picker_no_matches">No tools or apps match “%1$s”.</string>
+
+    <!-- Quick actions widget parity -->
+    <string name="widget_ask_aiden">Ask Aiden</string>
+</resources>

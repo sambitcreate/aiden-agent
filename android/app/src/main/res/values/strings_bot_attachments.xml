@@ -1,0 +1,32 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Bot chat attachments (bot-attachments-v1, contract revision 33). -->
+    <string name="bot_attachment_add">Add attachment</string>
+    <string name="bot_attachment_choices">Attachment choices</string>
+    <string name="bot_attachment_choose_photos">Photos</string>
+    <string name="bot_attachment_choose_files">Files</string>
+    <string name="bot_attachment_choose_camera">Camera</string>
+    <string name="bot_attachment_remove">Remove %1$s</string>
+    <string name="bot_attachment_retry">Retry</string>
+    <string name="bot_attachment_failed_description">Couldn’t upload %1$s</string>
+    <string name="bot_attachment_uploading">Uploading %1$d%%</string>
+    <string name="bot_attachment_waiting">Waiting to upload</string>
+    <string name="bot_attachment_image_description">Image attachment, %1$s</string>
+    <string name="bot_attachment_file_description">File attachment, %1$s</string>
+    <string name="bot_attachment_preview_description">Attachment preview, %1$s</string>
+    <string name="bot_attachment_preview_close">Close preview</string>
+    <string name="bot_attachment_read_failed">That file couldn’t be read.</string>
+    <plurals name="bot_attachment_failed_many">
+        <item quantity="one">One attachment couldn’t be added. The others are ready to send.</item>
+        <item quantity="other">%1$d attachments couldn’t be added. The others are ready to send.</item>
+    </plurals>
+    <string name="bot_attachment_handoff_photos">Send photos after you answer the card.</string>
+    <string name="bot_attachment_handoff_files">Send files after you answer the card.</string>
+
+    <!-- Bot chat voice input. -->
+    <string name="bot_voice_start">Start voice input</string>
+    <string name="bot_voice_stop">Stop voice input</string>
+    <string name="bot_voice_cancel">Cancel dictation</string>
+    <string name="bot_voice_preparing">Starting voice input…</string>
+    <string name="bot_voice_transcribing">Transcribing…</string>
+</resources>

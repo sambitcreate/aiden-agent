@@ -633,10 +633,10 @@ test("storage and Connections descriptions use the host noun in the rendered hea
 test("searching for Links opens Preferences with Appearance's description, not the anchor copy", async () => {
   installSettingsIpc();
   await mountSettings("providers");
-  const search = screen.getByRole("searchbox", { name: "Search settings" });
+  const search = screen.getByRole("combobox", { name: "Search settings" });
   fireEvent.change(search, { target: { value: "links" } });
   const nav = screen.getByRole("navigation", { name: "Settings" });
-  fireEvent.click(within(nav).getByRole("button", { name: "Preferences" }));
+  fireEvent.click(within(nav).getByRole("option", { name: "Preferences: Links, Section" }));
   await waitFor(() => {
     const { headings, description } = pageHeading();
     assert.deepEqual(
@@ -650,17 +650,17 @@ test("searching for Links opens Preferences with Appearance's description, not t
 test("sidebar search finds Skills by load and chats and Web Search by reads", async () => {
   installSettingsIpc();
   await mountSettings("providers");
-  const search = screen.getByRole("searchbox", { name: "Search settings" });
+  const search = screen.getByRole("combobox", { name: "Search settings" });
   const nav = screen.getByRole("navigation", { name: "Settings" });
-  for (const [term, expectedRow] of [
-    ["load", "Skills & Connectors"],
-    ["chats", "Skills & Connectors"],
-    ["reads", "Web & Media"],
+  for (const [term, expectedOption] of [
+    ["load", "Skills & Connectors: Skills, Tab"],
+    ["chats", "Skills & Connectors: Skills, Tab"],
+    ["reads", "Web & Media: Web Search, Tab"],
   ] as const) {
     fireEvent.change(search, { target: { value: term } });
     assert.ok(
-      within(nav).getByRole("button", { name: expectedRow }),
-      `searching ${term} keeps ${expectedRow}`,
+      within(nav).getByRole("option", { name: expectedOption }),
+      `searching ${term} keeps ${expectedOption}`,
     );
   }
 });

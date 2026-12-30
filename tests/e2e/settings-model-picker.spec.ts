@@ -169,7 +169,7 @@ test("every Settings destination renders and a one-model local inventory stays u
   const modelTrigger = page.getByRole("button", { name: /^Selected model:/u });
   await page.getByRole("button", { name: "Settings", exact: true }).click();
   const settingsNavigation = page.getByRole("navigation", { name: "Settings" });
-  const settingsSearch = page.getByRole("searchbox", { name: "Search settings" });
+  const settingsSearch = page.getByRole("combobox", { name: "Search settings" });
   await expect(settingsSearch).toBeVisible();
 
   await settingsSearch.fill("not-a-real-settings-section");
@@ -280,7 +280,7 @@ test("every Settings destination renders and a one-model local inventory stays u
 
     await settingsNavigation.getByRole("button", { name: "Voice & Speech", exact: true }).click();
     await expect(page.getByText("Accessibility access", { exact: true })).toHaveCount(0);
-    await page.getByRole("combobox").first().click();
+    await page.getByRole("combobox", { name: "Voice provider" }).click();
     await page.getByRole("option", { name: "On this computer · Private", exact: true }).click();
     // Linux dictation pastes through a detected key tool, with a method the person can change.
     await expect(page.getByRole("combobox", { name: "Dictation paste method" })).toBeVisible();

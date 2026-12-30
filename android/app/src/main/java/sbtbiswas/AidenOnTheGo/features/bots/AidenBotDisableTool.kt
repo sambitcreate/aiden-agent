@@ -26,12 +26,16 @@ sealed interface AidenBotTool {
     data class Other(val id: String) : AidenBotTool
 }
 
-/** Every tool a Bot on Full access can use now, with its label ("Run commands" for the shell). */
+/**
+ * Every tool a Bot on Full access can certainly use now, with its label ("Run commands" for the
+ * shell). Excludes Web search (matching iOS `fullAccessOthers(in:)`), since Full access only grants
+ * Web search when the Mac's own web search switch is on.
+ */
 fun aidenBotAvailableTools(catalog: AidenBotCapabilityCatalog, shellLabel: String): List<Pair<AidenBotTool, String>> = buildList {
     if (catalog.shellAvailable) add(AidenBotTool.Shell to shellLabel)
     catalog.connections.filter { it.available }.forEach { add(AidenBotTool.Connection(it.id) to it.label) }
     catalog.skills.filter { it.available }.forEach { add(AidenBotTool.Skill(it.id) to it.label) }
-    catalog.otherCapabilities.filter { it.available }.forEach { add(AidenBotTool.Other(it.id) to it.label) }
+    catalog.otherCapabilities.filter { it.available && !aidenBotIsWebSearch(it) }.forEach { add(AidenBotTool.Other(it.id) to it.label) }
 }
 
 /**

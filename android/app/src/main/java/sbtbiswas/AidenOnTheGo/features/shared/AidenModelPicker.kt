@@ -363,11 +363,20 @@ internal fun AidenStillBottomSheet(
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .background(BottomSheetDefaults.ScrimColor)
-                .clickable(interactionSource = null, indication = null, onClickLabel = closeSheetLabel, onClick = onDismiss)
                 .testTag(AidenStillBottomSheetTag),
             contentAlignment = Alignment.BottomCenter
         ) {
+            Box(
+                modifier = Modifier
+                    .matchParentSize()
+                    .background(BottomSheetDefaults.ScrimColor)
+                    .clickable(
+                        interactionSource = null,
+                        indication = null,
+                        onClickLabel = closeSheetLabel,
+                        onClick = onDismiss
+                    )
+            )
             Surface(
                 shape = BottomSheetDefaults.ExpandedShape,
                 color = containerColor,

@@ -16,9 +16,9 @@ enum class AidenVoiceInputMode(val wireValue: String, val title: String) {
     }
 }
 
-class AidenVoiceInputStore(context: Context) {
+class AidenVoiceInputStore(context: Context, prefsName: String = PREFS_NAME) {
     private val preferences = context.applicationContext.getSharedPreferences(
-        "aiden_voice_input",
+        prefsName,
         Context.MODE_PRIVATE
     )
     private val _mode = MutableStateFlow(
@@ -31,7 +31,8 @@ class AidenVoiceInputStore(context: Context) {
         _mode.value = mode
     }
 
-    private companion object {
-        const val KEY_MODE = "mode"
+    companion object {
+        const val PREFS_NAME = "aiden_voice_input"
+        private const val KEY_MODE = "mode"
     }
 }

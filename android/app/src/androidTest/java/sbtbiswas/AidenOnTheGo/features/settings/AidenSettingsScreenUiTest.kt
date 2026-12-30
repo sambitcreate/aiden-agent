@@ -1,6 +1,7 @@
 package sbtbiswas.AidenOnTheGo.features.settings
 
 import android.content.Context
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -20,8 +21,10 @@ import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollToNode
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import kotlinx.coroutines.CompletableDeferred
@@ -41,6 +44,7 @@ import sbtbiswas.AidenOnTheGo.config.AidenThemePresetID
 import sbtbiswas.AidenOnTheGo.config.AidenVoiceInputStore
 import sbtbiswas.AidenOnTheGo.models.AidenMemorySettings
 import sbtbiswas.AidenOnTheGo.models.AidenReadAloudStatus
+import sbtbiswas.AidenOnTheGo.navigation.AidenSettingsPage
 import sbtbiswas.AidenOnTheGo.persistence.AidenSettingsCache
 import sbtbiswas.AidenOnTheGo.persistence.AidenSettingsProvider
 import sbtbiswas.AidenOnTheGo.persistence.AidenSettingsSnapshot
@@ -59,7 +63,8 @@ class AidenSettingsScreenUiTest {
 
     private fun hasRole(role: Role) = SemanticsMatcher.expectValue(SemanticsProperties.Role, role)
     private val isLoading = SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, "Loading")
-    private val memoryRow get() = compose.onNode(hasText("Use memory") and hasRole(Role.Switch))
+    private val memorySwitch get() = compose.onNode(hasText("Remember across chats") and hasRole(Role.Switch))
+    private val memoryNavigationRow get() = compose.onNode(hasText("Memory") and hasRole(Role.Button))
 
     @After
     fun tearDown() {
@@ -67,14 +72,17 @@ class AidenSettingsScreenUiTest {
         root.deleteRecursively()
     }
 
-    private fun showSettings(store: AidenSettingsStore) {
+    private fun showSettings(
+        store: AidenSettingsStore,
+        onNavigate: (AidenSettingsPage) -> Unit = {}
+    ) {
         compose.setContent {
             AidenTheme {
                 AidenSettingsScreen(
                     store = store,
                     voiceInputStore = AidenVoiceInputStore(context),
                     connectedDesktopName = "Studio",
-                    onNavigate = {},
+                    onNavigate = onNavigate,
                     onOpenInstallations = {},
                     onNavigateBack = {}
                 )
@@ -88,19 +96,34 @@ class AidenSettingsScreenUiTest {
             memoryGate = CompletableDeferred()
             rejectMemoryUpdates = true
         }
-        val store = AidenSettingsStore(AidenSettingsCache(root), scope).apply { bind("mac", remote) }
-        showSettings(store)
-        compose.waitUntil(5_000) { store.state.value.memory != null }
-        memoryRow.assert(SemanticsMatcher.expectValue(SemanticsProperties.ToggleableState, ToggleableState.On))
+        val transport = object : AidenMemorySettingsTransport {
+            override suspend fun memorySettings() = remote.memorySettings()
+            override suspend fun updateMemorySettings(revision: String, enabled: Boolean) =
+                remote.updateMemorySettings(revision, enabled)
+        }
+        val controller = AidenMemorySettingsController(saveScope = scope)
+        compose.setContent {
+            LaunchedEffect(controller) {
+                controller.load("mac", transport)
+            }
+            AidenTheme {
+                AidenMemorySettingsScreen(
+                    controller = controller,
+                    onNavigateBack = {}
+                )
+            }
+        }
+        compose.waitUntil(5_000) { controller.state.value.settings != null }
+        memorySwitch.assert(SemanticsMatcher.expectValue(SemanticsProperties.ToggleableState, ToggleableState.On))
 
         // Tap the label, not the switch: the whole row is the control.
-        compose.onNodeWithText("Use memory").performClick()
+        compose.onNodeWithText("Remember across chats").performClick()
 
-        memoryRow.assert(SemanticsMatcher.expectValue(SemanticsProperties.ToggleableState, ToggleableState.Off))
+        memorySwitch.assert(SemanticsMatcher.expectValue(SemanticsProperties.ToggleableState, ToggleableState.Off))
         compose.runOnIdle { remote.memoryGate!!.complete(Unit) }
-        compose.waitUntil(5_000) { !store.state.value.isSavingMemory }
+        compose.waitUntil(5_000) { !controller.state.value.isSaving }
 
-        memoryRow.assert(SemanticsMatcher.expectValue(SemanticsProperties.ToggleableState, ToggleableState.On))
+        memorySwitch.assert(SemanticsMatcher.expectValue(SemanticsProperties.ToggleableState, ToggleableState.On))
         compose.onNodeWithText("Couldn't change memory. Your previous setting is restored.").assertIsDisplayed()
         compose.runOnIdle { assertEquals(listOf(false), remote.memoryUpdates) }
     }
@@ -118,11 +141,18 @@ class AidenSettingsScreenUiTest {
         val store = AidenSettingsStore(AidenSettingsCache(root), scope).apply {
             bind("mac", FakeSettingsRemote(hangReads = true))
         }
-        showSettings(store)
+        val navigated = mutableListOf<AidenSettingsPage>()
+        showSettings(store, onNavigate = navigated::add)
 
         compose.onNodeWithText("2 connected", substring = true).assertIsDisplayed()
+        memoryNavigationRow
+            .assertIsDisplayed()
+            .assert(hasText("Use memory · Off"))
+        memoryNavigationRow.performClick()
+        compose.runOnIdle { assertEquals(listOf(AidenSettingsPage.MEMORY), navigated) }
+        compose.onNodeWithTag(AidenSettingsListTag)
+            .performScrollToNode(hasText("Ready on your desktop", substring = true))
         compose.onNodeWithText("Ready on your desktop", substring = true).assertIsDisplayed()
-        memoryRow.assert(SemanticsMatcher.expectValue(SemanticsProperties.ToggleableState, ToggleableState.Off))
         compose.onAllNodes(isLoading, useUnmergedTree = true).assertCountEquals(0)
     }
 
@@ -131,10 +161,16 @@ class AidenSettingsScreenUiTest {
         val store = AidenSettingsStore(AidenSettingsCache(root), scope).apply {
             bind("mac", FakeSettingsRemote(hangReads = true))
         }
-        showSettings(store)
+        val navigated = mutableListOf<AidenSettingsPage>()
+        showSettings(store, onNavigate = navigated::add)
 
-        compose.onNode(hasText("Use memory") and isLoading).assertExists()
+        memoryNavigationRow
+            .assertIsDisplayed()
+            .assert(isLoading)
+        compose.onNodeWithText("Use memory", substring = true).assertDoesNotExist()
         compose.onAllNodes(hasRole(Role.Switch)).assertCountEquals(0)
+        memoryNavigationRow.performClick()
+        compose.runOnIdle { assertEquals(listOf(AidenSettingsPage.MEMORY), navigated) }
     }
 
     @Test
