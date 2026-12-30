@@ -4,10 +4,11 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 publish.workspace = true
-description = "Port of the pi-ai 1.10.0 subset: messages, `Model`, `ModelStream`, the anthropic-messages, openai-responses, openai-completions and google-generative-ai protocols, auth and the bundled catalog."
+description = "Port of the pi-ai 1.10.0 subset: messages, `Model`, `ModelStream`, the provider protocols, auth and the bundled catalog."
 
 [dependencies]
 aiden-core.workspace = true
+aiden-fs.workspace = true
 aiden-json.workspace = true
 aiden-net-trust.workspace = true
 aiden-shared.workspace = true
@@ -17,11 +18,21 @@ indexmap.workspace = true
 ureq.workspace = true
 base64.workspace = true
 thiserror.workspace = true
+# Signing for Amazon Bedrock and Google Vertex AI, and the names of the AWS CLI's cache files.
+hmac.workspace = true
+p256.workspace = true
+rustls.workspace = true
+rustls-pki-types.workspace = true
+sha1.workspace = true
+sha2.workspace = true
+time.workspace = true
+url.workspace = true
 
 [dev-dependencies]
 aiden-testkit.workspace = true
 aiden-fake-provider.workspace = true
 pretty_assertions.workspace = true
+tempfile.workspace = true
 
 [lints]
 workspace = true

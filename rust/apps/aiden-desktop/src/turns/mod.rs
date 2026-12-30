@@ -131,6 +131,8 @@ pub struct LiveTurn {
     pub dispatch_spending_refusal: Option<String>,
     /// The person's message this turn answers, which an early Stop may take back.
     pub prompt: Option<take_back::SubmittedPrompt>,
+    /// `options.keepChatModel`: what the run saves leaves the chat's own model alone.
+    pub keep_chat_model: bool,
 }
 
 /// `TEXT_STREAMING_IDLE_MS` (chat-pane.tsx): prose counts as still streaming this long after its
@@ -1067,6 +1069,9 @@ impl App {
         // NOTE R-sched-A1: a scheduled task's turn runs on the task's model.
         let scheduled_override = crate::schedule_runtime::take_model_override(self, chat_id);
         let scheduled = scheduled_override.is_some();
+        // `keepChatModel` (schedule-execution.ts:475-505): a task that posts into the person's chat
+        // runs on its own model and leaves the chat's alone.
+        let keep_chat_model = scheduled && notice.is_some();
         let selection = scheduled_override.unwrap_or_else(|| self.chat_model_selection_for(chat_id));
         // NOTE R-github: borrowed after the override, which needs `&mut self`.
         let Some(background) = &self.services.background else {
@@ -1254,12 +1259,18 @@ impl App {
             let append_result = aiden_chats::append_commit::append_chat_message_with_reconciliation(
                 &message_id,
                 || {
+                    let (saved_provider, saved_model) =
+                        aiden_chat_orchestration::generation::initialization_terminal::generation_model_meta(
+                            &provider_id,
+                            &model,
+                            Some(keep_chat_model),
+                        );
                     self.services.chats.append_message(
                         &chat_id,
                         &message,
                         AppendMeta {
-                            provider_id: Some(provider_id.clone()),
-                            model: Some(model.clone()),
+                            provider_id: saved_provider.map(str::to_owned),
+                            model: saved_model.map(str::to_owned),
                             auto_title: true,
                             is_current: Some(&is_current),
                             ..AppendMeta::default()
@@ -1369,6 +1380,9 @@ impl App {
                 }
                 if scheduled {
                     extra.insert("scheduledRun", Value::Bool(true));
+                }
+                if keep_chat_model {
+                    extra.insert("keepChatModel", Value::Bool(true));
                 }
                 if visualize {
                     extra.insert("visualize", Value::Bool(true));
@@ -1510,6 +1524,7 @@ impl App {
                 stream_id: Some(stream_id.clone()),
                 provider_id: provider_id.clone(),
                 model: model.clone(),
+                keep_chat_model: extra.get("keepChatModel").and_then(Value::as_bool) == Some(true),
                 started_at: self.env.clock.now_ms() as f64,
                 ..LiveTurn::default()
             },
@@ -2397,6 +2412,7 @@ impl App {
         let Some(stream_id) = live.stream_id.clone() else { return false };
         let provider_id = live.provider_id.clone();
         let model = live.model.clone();
+        let keep_chat_model = live.keep_chat_model;
         let Some(background) = &self.services.background else { return false };
         let Some(meta) = self.services.chats.get_meta(chat_id).ok().flatten() else { return false };
         let workspace_id = meta.get("workspaceId").and_then(Value::as_str).map(str::to_owned);
@@ -2421,7 +2437,7 @@ impl App {
                 // The caller still holds the stream's live turn: this start owns the chat until
                 // the terminal write lands, as TS's `isCurrent` registration check does.
                 is_current: Arc::new(|| true),
-                append: chat_store_initialization_terminal_append(store, chat_id, None),
+                append: chat_store_initialization_terminal_append(store, chat_id, Some(keep_chat_model)),
                 on_unknown_outcome: Box::new(move |error| {
                     eprintln!("aiden: could not persist the initialization outcome for {chat}: {error}")
                 }),

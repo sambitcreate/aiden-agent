@@ -1021,10 +1021,7 @@ fn start_turn(
         let provider = crate::providers::load_providers(&app.services.stores, &|_| false)?
             .into_iter()
             .find(|provider| provider.id == id)
-            .ok_or_else(|| {
-                aiden_pi_ai::catalog::without_transport(id)
-                    .unwrap_or_else(|| "The scheduled task's provider is no longer available.".to_owned())
-            })?;
+            .ok_or("The scheduled task's provider is no longer available.")?;
         aiden_schedule::assert_scheduled_generation_provider(
             policy.mode,
             &aiden_schedule::ProviderBindingInput {
@@ -1047,8 +1044,7 @@ fn start_turn(
     {
         assert_mcp_bindings(&scheduler.mcp, bindings)?;
     }
-    let model = task_model::resolve(app, task, chat_id, notice.is_some())?;
-    app.scheduled.runtime.model_override = model.map(|model| (chat_id.to_owned(), model));
+    app.scheduled.runtime.model_override = Some((chat_id.to_owned(), task_model::resolve(app, task)?));
     lock(&TURN_POLICIES).insert(chat_id.to_owned(), policy);
     let started = match notice.and_then(|n| aiden_json::parse(&n.to_string()).ok()) {
         Some(notice) => app.start_turn_with_notice(chat_id, text, notice),

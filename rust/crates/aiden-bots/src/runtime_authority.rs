@@ -620,13 +620,8 @@ fn binding_drift_classification(err: &BotCapabilityBindingDriftError) -> BotRunt
     }
 }
 
-/// The refusal for access that drifted. A model whose provider this app can't send to says so.
-fn binding_drift(err: BotCapabilityBindingDriftError) -> BotRuntimeAuthorityError {
-    let refusal = BotRuntimeAuthorityError::new(binding_drift_classification(&err));
-    match err.unsupported {
-        Some(message) => BotRuntimeAuthorityError { message, ..refusal },
-        None => refusal,
-    }
+fn binding_drift(err: &BotCapabilityBindingDriftError) -> BotRuntimeAuthorityError {
+    BotRuntimeAuthorityError::new(binding_drift_classification(err))
 }
 
 fn provider_authority(p: &BoundBotProviderModel) -> BotRuntimeProviderAuthority {
@@ -1116,7 +1111,7 @@ impl BotRuntimeAuthorityResolver {
                 Ok(a) => a,
                 Err(BotRuntimeCapabilityStoreError::Drift(drift)) => {
                     return Err(cleanup_err(
-                        AdmitOnceErr::Authority(binding_drift(drift)),
+                        AdmitOnceErr::Authority(binding_drift(&drift)),
                         &policy_lease,
                         &inventory_lease,
                     ));
@@ -1253,7 +1248,7 @@ impl BotRuntimeAuthorityResolver {
                     grant_c.as_ref(),
                 ) {
                     return Err(match err {
-                        BotRuntimeCapabilityStoreError::Drift(drift) => binding_drift(drift),
+                        BotRuntimeCapabilityStoreError::Drift(drift) => binding_drift(&drift),
                         _ => BotRuntimeAuthorityError::new(BotRuntimeAuthorityFailure::CapabilityChanged),
                     });
                 }

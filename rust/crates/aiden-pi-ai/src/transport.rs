@@ -9,15 +9,18 @@ use std::time::Duration;
 use aiden_core::Clock;
 
 use crate::api::{
-    self, HttpRequest, ProtocolStream, anthropic_messages, google_generative_ai, openai_codex_responses,
-    openai_completions, openai_responses, pi_messages,
+    self, Authorizer, HttpRequest, ProtocolStream, anthropic_messages, azure_openai_responses, bedrock_converse_stream,
+    google_generative_ai, google_vertex, mistral_conversations, openai_codex_responses, openai_completions,
+    openai_responses, pi_messages,
 };
 use crate::error::RequestFailure;
 use crate::event::{AbortHandle, AssistantMessageEvent, EventStream};
 use crate::faux::FauxProvider;
+use crate::provider_requests;
 use crate::types::{
-    API_ANTHROPIC_MESSAGES, API_FAUX, API_GOOGLE_GENERATIVE_AI, API_OPENAI_CODEX_RESPONSES, API_OPENAI_COMPLETIONS,
-    API_OPENAI_RESPONSES, API_PI_MESSAGES, Context, Model, SimpleStreamOptions,
+    API_ANTHROPIC_MESSAGES, API_AZURE_OPENAI_RESPONSES, API_BEDROCK_CONVERSE_STREAM, API_FAUX,
+    API_GOOGLE_GENERATIVE_AI, API_GOOGLE_VERTEX, API_MISTRAL_CONVERSATIONS, API_OPENAI_CODEX_RESPONSES,
+    API_OPENAI_COMPLETIONS, API_OPENAI_RESPONSES, API_PI_MESSAGES, Context, Model, SimpleStreamOptions,
 };
 
 const POLL: Duration = Duration::from_millis(25);
@@ -31,6 +34,9 @@ const CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
 /// Callback invoked with each HTTP response's status code and lowercased headers.
 pub type ResponseObserver = dyn Fn(u16, Vec<(String, String)>) + Send + Sync;
 
+/// Another address for a request: tests answer every provider on this computer.
+pub type Route = dyn Fn(&str) -> String + Send + Sync;
+
 /// What `streamSimple` needs from the host: a clock for timestamps and, for tests, the faux
 /// provider.
 #[derive(Clone)]
@@ -38,6 +44,7 @@ pub struct Client {
     clock: Arc<dyn Clock>,
     faux: Option<FauxProvider>,
     on_response: Option<Arc<ResponseObserver>>,
+    route: Option<Arc<Route>>,
 }
 
 impl std::fmt::Debug for Client {
@@ -49,7 +56,7 @@ impl std::fmt::Debug for Client {
 impl Client {
     /// A client stamping messages with `clock`.
     pub fn new(clock: Arc<dyn Clock>) -> Self {
-        Self { clock, faux: None, on_response: None }
+        Self { clock, faux: None, on_response: None, route: None }
     }
 
     /// `Date.now()`.
@@ -67,6 +74,30 @@ impl Client {
     pub fn with_response_observer(mut self, observer: Arc<ResponseObserver>) -> Self {
         self.on_response = Some(observer);
         self
+    }
+
+    /// Sends each request to what `route` makes of its address, whichever way that address was found.
+    pub fn with_route(mut self, route: Arc<Route>) -> Self {
+        self.route = Some(route);
+        self
+    }
+
+    /// Sends `request`; its answer arrives in the stream.
+    fn start(&self, mut request: HttpRequest, mut parser: Box<dyn ProtocolStream>, abort: AbortHandle) -> EventStream {
+        if let Some(route) = &self.route {
+            request.url = route(&request.url);
+        }
+        let (sender, receiver) = mpsc::channel();
+        let worker_abort = abort.clone();
+        let on_response = self.on_response.clone();
+        std::thread::spawn(move || {
+            let mut sink = |event: AssistantMessageEvent| {
+                // The consumer may have dropped the stream; nothing is left to tell.
+                sender.send(event).ok();
+            };
+            run_observed(&request, parser.as_mut(), &worker_abort, on_response.as_deref(), &mut sink);
+        });
+        EventStream::new(receiver, abort)
     }
 
     /// [`Self::with_response_observer`] beside the observer there already is.
@@ -88,6 +119,10 @@ enum Protocol {
     OpenAiCodexResponses,
     GoogleGenerativeAi,
     PiMessages,
+    MistralConversations,
+    BedrockConverseStream,
+    AzureOpenAiResponses,
+    GoogleVertex,
 }
 
 impl Protocol {
@@ -99,6 +134,10 @@ impl Protocol {
             API_OPENAI_CODEX_RESPONSES => Self::OpenAiCodexResponses,
             API_GOOGLE_GENERATIVE_AI => Self::GoogleGenerativeAi,
             API_PI_MESSAGES => Self::PiMessages,
+            API_MISTRAL_CONVERSATIONS => Self::MistralConversations,
+            API_BEDROCK_CONVERSE_STREAM => Self::BedrockConverseStream,
+            API_AZURE_OPENAI_RESPONSES => Self::AzureOpenAiResponses,
+            API_GOOGLE_VERTEX => Self::GoogleVertex,
             _ => return None,
         })
     }
@@ -115,12 +154,12 @@ pub fn speaks(api: &str) -> bool {
 }
 
 /// Whether [`prepare`] can build a request that reaches somebody: the protocol is one of this app's
-/// and the address is complete. Pi's lists leave Azure's address empty and Cloudflare's with
-/// `{CLOUDFLARE_ACCOUNT_ID}` in it; nothing here fills those in.
-pub fn can_reach(api: &str, base_url: &str) -> bool {
+/// and the address is complete, or becomes it with what the person's sign-in says.
+pub fn can_reach(provider: &str, api: &str, base_url: &str) -> bool {
     Protocol::of(api).is_some_and(|protocol| match base_url.trim() {
-        "" => protocol.has_default_address(),
-        address => !address.contains(['{', '}']),
+        "" if protocol.has_default_address() => true,
+        address if !address.is_empty() && !address.contains(['{', '}']) => true,
+        address => provider_requests::completes(provider, api, address),
     })
 }
 
@@ -133,11 +172,14 @@ pub fn prepare(
 ) -> Result<(HttpRequest, Box<dyn ProtocolStream>), String> {
     let protocol =
         Protocol::of(&model.api).ok_or_else(|| format!("No API provider registered for api: {}", model.api))?;
+    let options = &*provider_requests::options_of(model, options);
+    let model = &*provider_requests::model_of(model, &options.env)?;
     Ok(match protocol {
-        Protocol::OpenAiCompletions => (
-            openai_completions::build_request(model, context, options)?,
-            Box::new(openai_completions::Parser::new(model, now)),
-        ),
+        Protocol::OpenAiCompletions => {
+            let mut request = openai_completions::build_request(model, context, options)?;
+            request.body = provider_requests::body_of(model, &options.env, request.body);
+            (request, Box::new(openai_completions::Parser::new(model, now)))
+        }
         Protocol::AnthropicMessages => (
             anthropic_messages::build_request(model, context, options)?,
             Box::new(anthropic_messages::Parser::new(model, context, options, now)),
@@ -156,6 +198,22 @@ pub fn prepare(
         ),
         Protocol::PiMessages => {
             (pi_messages::build_request(model, context, options)?, Box::new(pi_messages::Parser::new(model, now)))
+        }
+        Protocol::MistralConversations => (
+            mistral_conversations::build_request(model, context, options)?,
+            Box::new(mistral_conversations::Parser::new(model, now)),
+        ),
+        Protocol::BedrockConverseStream => {
+            let (request, parser) = bedrock_converse_stream::prepare(model, context, options, now)?;
+            (request, Box::new(parser))
+        }
+        Protocol::AzureOpenAiResponses => (
+            azure_openai_responses::build_request(model, context, options)?,
+            Box::new(openai_responses::Parser::azure(model, now)),
+        ),
+        Protocol::GoogleVertex => {
+            let (request, parser) = google_vertex::prepare(model, context, options, now)?;
+            (request, Box::new(parser))
         }
     })
 }
@@ -194,19 +252,8 @@ pub fn stream_simple_with_payload(
     if on_payload.is_none() || model.api == API_FAUX {
         return stream_simple(client, model, context, options, abort);
     }
-    let now = client.now_ms();
-    let (sender, receiver) = mpsc::channel();
-    let (request, mut parser) = prepare_with_payload(model, context, options, now, on_payload)?;
-    let worker_abort = abort.clone();
-    let on_response = client.on_response.clone();
-    std::thread::spawn(move || {
-        let mut sink = |event: AssistantMessageEvent| {
-            // The consumer may have dropped the stream; nothing is left to tell.
-            sender.send(event).ok();
-        };
-        run_observed(&request, parser.as_mut(), &worker_abort, on_response.as_deref(), &mut sink);
-    });
-    Ok(EventStream::new(receiver, abort))
+    let (request, parser) = prepare_with_payload(model, context, options, client.now_ms(), on_payload)?;
+    Ok(client.start(request, parser, abort))
 }
 
 /// `streamSimple`. `Err` is what pi throws synchronously (a missing API key, an unknown API).
@@ -218,8 +265,8 @@ pub fn stream_simple(
     abort: AbortHandle,
 ) -> Result<EventStream, String> {
     let now = client.now_ms();
-    let (sender, receiver) = mpsc::channel();
     if model.api == API_FAUX {
+        let (sender, receiver) = mpsc::channel();
         let Some(faux) = client.faux.clone() else {
             return Err(format!("No API provider registered for api: {API_FAUX}"));
         };
@@ -234,17 +281,8 @@ pub fn stream_simple(
         });
         return Ok(EventStream::new(receiver, abort));
     }
-    let (request, mut parser) = prepare(model, context, options, now)?;
-    let worker_abort = abort.clone();
-    let on_response = client.on_response.clone();
-    std::thread::spawn(move || {
-        let mut sink = |event: AssistantMessageEvent| {
-            // The consumer may have dropped the stream; nothing is left to tell.
-            sender.send(event).ok();
-        };
-        run_observed(&request, parser.as_mut(), &worker_abort, on_response.as_deref(), &mut sink);
-    });
-    Ok(EventStream::new(receiver, abort))
+    let (request, parser) = prepare(model, context, options, now)?;
+    Ok(client.start(request, parser, abort))
 }
 
 fn send(request: &HttpRequest) -> Result<ureq::http::Response<ureq::Body>, RequestFailure> {
@@ -302,15 +340,23 @@ pub fn run(
 fn send_abortable(
     request: &HttpRequest,
     abort: &AbortHandle,
+    limit: Option<(Duration, String)>,
+    authorizer: Option<Authorizer>,
 ) -> Result<Option<ureq::http::Response<ureq::Body>>, RequestFailure> {
     if abort.is_aborted() {
         return Ok(None);
     }
+    let mut waited = Duration::ZERO;
     let (tx, rx) = mpsc::sync_channel(1);
-    let owned = request.clone();
+    let mut owned = request.clone();
     std::thread::spawn(move || {
+        let added = authorizer.map(|authorize| authorize(&owned)).transpose();
+        let sent = added.map_err(RequestFailure::Local).and_then(|added| {
+            owned.headers.extend(added.unwrap_or_default());
+            send(&owned)
+        });
         // The caller may have aborted and dropped `rx` while the socket waited for headers.
-        tx.send(send(&owned)).ok();
+        tx.send(sent).ok();
     });
     loop {
         if abort.is_aborted() {
@@ -319,7 +365,12 @@ fn send_abortable(
         match rx.recv_timeout(POLL) {
             Ok(Ok(response)) => return Ok(Some(response)),
             Ok(Err(failure)) => return Err(failure),
-            Err(RecvTimeoutError::Timeout) => {}
+            Err(RecvTimeoutError::Timeout) => {
+                waited += POLL;
+                if let Some((_, message)) = limit.as_ref().filter(|(limit, _)| waited >= *limit) {
+                    return Err(RequestFailure::Local(message.clone()));
+                }
+            }
             Err(RecvTimeoutError::Disconnected) => {
                 return Err(RequestFailure::Connection("HTTP request worker exited unexpectedly".to_owned()));
             }
@@ -371,7 +422,7 @@ fn run_observed(
         sink(api::run_failure(parser, &RequestFailure::Local(String::new()), true));
         return;
     }
-    let response = match send_abortable(request, abort) {
+    let response = match send_abortable(request, abort, parser.header_timeout(), parser.authorizer()) {
         Ok(Some(response)) => response,
         Ok(None) => {
             sink(api::run_failure(parser, &RequestFailure::Local(String::new()), true));
@@ -383,15 +434,16 @@ fn run_observed(
         }
     };
     let status = response.status().as_u16();
+    let headers: Vec<(String, String)> = response
+        .headers()
+        .iter()
+        .filter_map(|(name, val)| {
+            let v = val.to_str().ok()?;
+            if v.len() <= 512 { Some((name.as_str().to_ascii_lowercase(), v.to_owned())) } else { None }
+        })
+        .collect();
+    parser.response_head(status, &headers);
     if let Some(observer) = on_response {
-        let headers: Vec<(String, String)> = response
-            .headers()
-            .iter()
-            .filter_map(|(name, val)| {
-                let v = val.to_str().ok()?;
-                if v.len() <= 512 { Some((name.as_str().to_ascii_lowercase(), v.to_owned())) } else { None }
-            })
-            .collect();
         observer(status, headers);
     }
     let body = response.into_body();

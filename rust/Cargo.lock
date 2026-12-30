@@ -1010,6 +1010,7 @@ dependencies = [
  "rustls",
  "serde",
  "serde_json",
+ "sha2",
  "tempfile",
  "thiserror",
  "tokio",
@@ -2080,17 +2081,27 @@ version = "0.1.0"
 dependencies = [
  "aiden-core",
  "aiden-fake-provider",
+ "aiden-fs",
  "aiden-json",
  "aiden-net-trust",
  "aiden-shared",
  "aiden-testkit",
  "base64",
+ "hmac",
  "indexmap",
+ "p256",
  "pretty_assertions",
+ "rustls",
+ "rustls-pki-types",
  "serde",
  "serde_json",
+ "sha1",
+ "sha2",
+ "tempfile",
  "thiserror",
+ "time",
  "ureq",
+ "url",
 ]
 
 [[package]]
@@ -2821,6 +2832,7 @@ version = "0.1.0"
 dependencies = [
  "aiden-core",
  "aiden-json",
+ "base64",
  "pretty_assertions",
  "serde_json",
  "tempfile",

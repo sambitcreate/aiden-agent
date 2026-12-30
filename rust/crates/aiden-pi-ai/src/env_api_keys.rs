@@ -1,8 +1,11 @@
 //! `env-api-keys.ts` (pi-ai 1.10.0): the environment variables Pi reads a built-in provider's API
 //! key from (`getApiKeyEnvVars`, `findEnvKeys`, `getEnvApiKey`).
 //!
-//! Ambient credentials that are not an API key (Vertex ADC, Bedrock IAM/profile credentials) are
-//! not ported: they resolve no string key here, so those providers need a stored credential.
+//! Some providers are also set up without a key of their own: AWS and Google Cloud have credentials
+//! that other programs on the computer use too. [`ambient_sign_in`] knows those as well.
+
+use crate::google_credentials::credentials_file;
+use crate::provider_env::ProviderEnv;
 
 /// `ANTHROPIC_AUTH_TOKEN`: listed for discovery, but never returned as an API key (requests pass it
 /// as `Authorization: Bearer`).
@@ -94,11 +97,62 @@ pub fn env_api_key(provider: &str, env: &dyn Fn(&str) -> Option<String>) -> Opti
     env(name).filter(|value| !value.is_empty())
 }
 
+/// The key of a request with a stored `credential`: its own, or for a provider whose settings and key
+/// may come from two places the environment's.
+pub fn credential_api_key(
+    provider: &str,
+    credential: &aiden_json::Value,
+    env: &dyn Fn(&str) -> Option<String>,
+) -> Option<String> {
+    let own = credential.get("key").and_then(aiden_json::Value::as_str).filter(|key| !key.is_empty());
+    let shared = matches!(provider, "google-vertex" | "cloudflare-workers-ai" | "cloudflare-ai-gateway");
+    own.map(str::to_owned).or_else(|| shared.then(|| env_api_key(provider, env)).flatten())
+}
+
+/// How a provider is set up by the environment alone (`auth.apiKey.resolve` without a stored
+/// credential). `Debug` is left out on purpose: the key is a secret.
+#[derive(Clone, PartialEq, Eq)]
+pub struct AmbientSignIn {
+    /// The key, unless the provider's own credentials sign each request.
+    pub key: Option<String>,
+}
+
+/// Whether the environment sets `provider` up, and with what. Contacts nobody; for Google Cloud it
+/// looks whether the credentials file is there.
+pub fn ambient_sign_in(
+    provider: &str,
+    env: &dyn Fn(&str) -> Option<String>,
+    file_exists: &dyn Fn(&std::path::Path) -> bool,
+) -> Option<AmbientSignIn> {
+    let has = |name: &str| env(name).is_some_and(|value| !value.is_empty());
+    let keyless = Some(AmbientSignIn { key: None });
+    if provider == "amazon-bedrock" {
+        let found = has("AWS_BEARER_TOKEN_BEDROCK")
+            || has("AWS_PROFILE")
+            || (has("AWS_ACCESS_KEY_ID") && has("AWS_SECRET_ACCESS_KEY"))
+            || has("AWS_CONTAINER_CREDENTIALS_RELATIVE_URI")
+            || has("AWS_CONTAINER_CREDENTIALS_FULL_URI")
+            || has("AWS_WEB_IDENTITY_TOKEN_FILE");
+        return keyless.filter(|_| found);
+    }
+    let key = env_api_key(provider, env);
+    match provider {
+        "google-vertex" if key.is_none() => keyless.filter(|_| {
+            (has("GOOGLE_CLOUD_PROJECT") || has("GCLOUD_PROJECT"))
+                && has("GOOGLE_CLOUD_LOCATION")
+                && file_exists(&credentials_file(&ProviderEnv::of(provider, None, env)))
+        }),
+        "cloudflare-workers-ai" if !has("CLOUDFLARE_ACCOUNT_ID") => None,
+        "cloudflare-ai-gateway" if !(has("CLOUDFLARE_ACCOUNT_ID") && has("CLOUDFLARE_GATEWAY_ID")) => None,
+        _ => key.map(|key| AmbientSignIn { key: Some(key) }),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn env(pairs: &'static [(&'static str, &'static str)]) -> impl Fn(&str) -> Option<String> {
+    fn env(pairs: &[(&'static str, &'static str)]) -> impl Fn(&str) -> Option<String> {
         move |name| pairs.iter().find(|(k, _)| *k == name).map(|(_, v)| (*v).to_owned())
     }
 
@@ -118,5 +172,58 @@ mod tests {
         assert_eq!(env_api_key("openrouter", &env(&[("OPENROUTER_API_KEY", "or")])).as_deref(), Some("or"));
         assert_eq!(env_api_key("openai", &env(&[("OPENROUTER_API_KEY", "or")])), None);
         assert_eq!(env_api_key("lmstudio", &env(&[("OPENAI_API_KEY", "k")])), None);
+    }
+
+    fn found(provider: &str, pairs: &[(&'static str, &'static str)], file: &str) -> Option<Option<String>> {
+        ambient_sign_in(provider, &env(pairs), &|path| path == std::path::Path::new(file)).map(|found| found.key)
+    }
+
+    #[test]
+    fn each_way_aws_is_set_up_counts_and_none_of_them_is_a_key() {
+        assert_eq!(found("amazon-bedrock", &[("AWS_ACCESS_KEY_ID", "id"), ("AWS_REGION", "eu-west-1")], ""), None);
+        for pairs in [
+            &[("AWS_BEARER_TOKEN_BEDROCK", "token")][..],
+            &[("AWS_PROFILE", "work")],
+            &[("AWS_ACCESS_KEY_ID", "id"), ("AWS_SECRET_ACCESS_KEY", "secret")],
+            &[("AWS_CONTAINER_CREDENTIALS_RELATIVE_URI", "/role")],
+            &[("AWS_CONTAINER_CREDENTIALS_FULL_URI", "http://localhost/role")],
+            &[("AWS_WEB_IDENTITY_TOKEN_FILE", "/token")],
+        ] {
+            assert_eq!(found("amazon-bedrock", pairs, ""), Some(None), "{pairs:?}");
+        }
+    }
+
+    #[test]
+    fn vertex_needs_a_key_or_a_credentials_file_with_its_project_and_location() {
+        let adc = "/home/pat/.config/gcloud/application_default_credentials.json";
+        let all = [("HOME", "/home/pat"), ("GCLOUD_PROJECT", "project"), ("GOOGLE_CLOUD_LOCATION", "europe-west4")];
+        if cfg!(not(windows)) {
+            assert_eq!(found("google-vertex", &all, adc), Some(None));
+        }
+        assert_eq!(found("google-vertex", &all, "/elsewhere"), None);
+        assert_eq!(found("google-vertex", &all[..2], adc), None);
+        assert_eq!(found("google-vertex", &[("GOOGLE_CLOUD_API_KEY", "key")], ""), Some(Some("key".into())));
+    }
+
+    #[test]
+    fn cloudflare_needs_its_ids_beside_the_key() {
+        let all = [("CLOUDFLARE_API_KEY", "key"), ("CLOUDFLARE_ACCOUNT_ID", "a"), ("CLOUDFLARE_GATEWAY_ID", "g")];
+        assert_eq!(found("cloudflare-workers-ai", &all[..1], ""), None);
+        assert_eq!(found("cloudflare-workers-ai", &all[..2], ""), Some(Some("key".into())));
+        assert_eq!(found("cloudflare-ai-gateway", &all[..2], ""), None);
+        assert_eq!(found("cloudflare-ai-gateway", &all, ""), Some(Some("key".into())));
+        assert_eq!(found("cloudflare-ai-gateway", &all[1..], ""), None);
+    }
+
+    #[test]
+    fn a_stored_key_comes_first_and_only_cloudflare_and_vertex_fill_in_a_missing_one() {
+        let environment = env(&[("CLOUDFLARE_API_KEY", "ambient"), ("MISTRAL_API_KEY", "ambient")]);
+        let key =
+            |provider: &str, credential: aiden_json::Value| credential_api_key(provider, &credential, &environment);
+        let ids = aiden_json::json!({ "type": "api_key", "env": { "CLOUDFLARE_ACCOUNT_ID": "account" } });
+        assert_eq!(key("cloudflare-workers-ai", ids).as_deref(), Some("ambient"));
+        let own = aiden_json::json!({ "type": "api_key", "key": "own" });
+        assert_eq!(key("cloudflare-workers-ai", own).as_deref(), Some("own"));
+        assert_eq!(key("mistral", aiden_json::json!({ "type": "api_key" })), None);
     }
 }

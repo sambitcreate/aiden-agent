@@ -25,8 +25,8 @@ pub(super) struct FastPricedKey {
     pub(super) streaming: Option<String>,
     /// The draft's text and the ids of its files ([`draft_key`]).
     pub(super) draft: Option<String>,
-    /// The shortened context it was priced from.
-    pub(super) compacted: Option<Weak<Vec<AgentMessage>>>,
+    /// The journal it was priced from.
+    pub(super) journal: Option<Weak<Vec<AgentMessage>>>,
 }
 
 /// What tells one draft from another: its text and its files.
@@ -120,7 +120,7 @@ impl App {
         saved: &Weak<Object>,
         streaming: Option<&str>,
         draft: Option<&str>,
-        compacted: Option<&Weak<Vec<AgentMessage>>>,
+        journal: Option<&Weak<Vec<AgentMessage>>>,
         options: &GenerationContextOptions,
         computed_at: f64,
     ) -> Option<ChatContextPressure> {
@@ -131,7 +131,7 @@ impl App {
                 key.streaming.as_deref() == streaming
                     && key.draft.as_deref() == draft
                     && weak_matches(&key.saved, saved)
-                    && match (&key.compacted, compacted) {
+                    && match (&key.journal, journal) {
                         (Some(kept), Some(now)) => weak_matches(kept, now),
                         (kept, now) => kept.is_none() && now.is_none(),
                     }
@@ -169,7 +169,8 @@ impl App {
             kept.iter().position(|last| same_options(&last.options, &options) && last.messages == messages)
             && let Some(mut hit) = kept.remove(pos)
         {
-            if hit.fast_key.is_none() && fast_key.is_some() {
+            // The same messages from a chat or journal that was read again: the next look finds them by it.
+            if fast_key.is_some() {
                 hit.fast_key = fast_key;
             }
             let pressure = ChatContextPressure { computed_at, ..hit.pressure.clone() };
@@ -254,13 +255,13 @@ mod tests {
             msgs_a,
             base.clone(),
             10.0,
-            Some(FastPricedKey { saved: weak_a.clone(), streaming: None, draft: None, compacted: None }),
+            Some(FastPricedKey { saved: weak_a.clone(), streaming: None, draft: None, journal: None }),
         );
         let expected_b = app.priced_context_with_key(
             msgs_b,
             base.clone(),
             20.0,
-            Some(FastPricedKey { saved: weak_b.clone(), streaming: None, draft: None, compacted: None }),
+            Some(FastPricedKey { saved: weak_b.clone(), streaming: None, draft: None, journal: None }),
         );
 
         // Alternating A <-> B hits O(1) fast path with updated timestamp.
@@ -283,5 +284,30 @@ mod tests {
         app.prune_dead_priced_context();
         assert_eq!(app.kernel.slots.peek(&PRICED).unwrap().lock().unwrap().len(), 1);
         assert!(app.priced_context_fast(&weak_b, None, None, None, &base, 80.0).is_some());
+    }
+
+    /// A chat that was left and opened again has the same journal in new memory: only the first look
+    /// compares the messages.
+    #[test]
+    fn a_journal_that_was_read_again_is_found_by_its_new_key() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = test_profile(dir.path());
+        bootstrap(&paths).unwrap();
+        let app = App::new(paths, launch_env(&EnvSnapshot::default(), Platform::MacOs, (1280.0, 800.0)));
+        let saved = Arc::new(Object::new());
+        let options = GenerationContextOptions { context_window: 100_000.0, ..GenerationContextOptions::default() };
+        let read = || Arc::new(vec![seed_message("user", "alpha ".repeat(100).as_str(), 1.0).unwrap()]);
+        for journal in [read(), read()] {
+            let weak = Arc::downgrade(&journal);
+            let key = FastPricedKey {
+                saved: Arc::downgrade(&saved),
+                streaming: None,
+                draft: None,
+                journal: Some(weak.clone()),
+            };
+            app.priced_context_with_key(journal.as_ref().clone(), options.clone(), 1.0, Some(key));
+            let next = app.priced_context_fast(&Arc::downgrade(&saved), None, None, Some(&weak), &options, 2.0);
+            assert!(next.is_some());
+        }
     }
 }

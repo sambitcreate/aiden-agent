@@ -10,7 +10,7 @@
 
 use aiden_json::{Object, Value};
 
-use super::{Headers, HttpRequest, ProtocolStream, body_text, default_user_agent};
+use super::{Authorizer, Headers, HttpRequest, ProtocolStream, body_text, default_user_agent};
 use crate::error::RequestFailure;
 use crate::event::{AssistantMessageEvent, tool_call_block};
 use crate::json_parse::parse_json_with_repair;
@@ -735,12 +735,12 @@ fn map_stop_reason(reason: &str) -> Result<StopReason, String> {
     })
 }
 
-/// `formatGooglePromptBlockError("Google", feedback)`: why there are no response candidates.
-fn prompt_block_error(feedback: &Value) -> Option<String> {
+/// `formatGooglePromptBlockError(label, feedback)`: why there are no response candidates.
+fn prompt_block_error(label: &str, feedback: &Value) -> Option<String> {
     let text = |value: &Value, key: &str| {
         value.get(key).and_then(Value::as_str).filter(|text| !text.is_empty()).map(str::to_owned)
     };
-    let mut details = vec![format!("Google prompt blocked: {}", text(feedback, "blockReason")?)];
+    let mut details = vec![format!("{label} prompt blocked: {}", text(feedback, "blockReason")?)];
     details.extend(text(feedback, "blockReasonMessage"));
     let ratings: Vec<String> = feedback
         .get("safetyRatings")
@@ -771,8 +771,10 @@ fn retain_thought_signature(existing: Option<String>, incoming: Option<&str>) ->
 }
 
 /// The stream parser over the SDK's `data:` SSE chunks.
-#[derive(Debug)]
 pub struct Parser {
+    /// Whose stream it is, in an error.
+    label: &'static str,
+    authorizer: Option<Authorizer>,
     model: Model,
     output: AssistantMessage,
     /// The text or thinking block still receiving deltas (`currentBlock`).
@@ -786,6 +788,8 @@ impl Parser {
     /// A parser for `model`; `timestamp` stands in for `Date.now()`.
     pub fn new(model: &Model, timestamp: f64) -> Self {
         Self {
+            label: "Google",
+            authorizer: None,
             model: model.clone(),
             output: AssistantMessage::pending(model, timestamp),
             current: None,
@@ -793,6 +797,11 @@ impl Parser {
             received_chunks: 0,
             prompt_block_error: None,
         }
+    }
+
+    /// The same stream from Google Cloud, whose requests can need a token first.
+    pub(super) fn vertex(model: &Model, timestamp: f64, authorizer: Option<Authorizer>) -> Self {
+        Self { label: "Google Vertex", authorizer, ..Self::new(model, timestamp) }
     }
 
     fn block_index(&self) -> usize {
@@ -902,7 +911,8 @@ impl Parser {
     fn chunk(&mut self, chunk: &Value, events: &mut Vec<AssistantMessageEvent>) -> Result<(), String> {
         self.received_chunks += 1;
         if self.prompt_block_error.is_none() {
-            self.prompt_block_error = chunk.get("promptFeedback").and_then(prompt_block_error);
+            self.prompt_block_error =
+                chunk.get("promptFeedback").and_then(|feedback| prompt_block_error(self.label, feedback));
         }
         if self.output.response_id.is_none()
             && let Some(id) = chunk.get("responseId").and_then(Value::as_str).filter(|id| !id.is_empty())
@@ -957,6 +967,10 @@ impl ProtocolStream for Parser {
         &mut self.output
     }
 
+    fn authorizer(&self) -> Option<Authorizer> {
+        self.authorizer.clone()
+    }
+
     fn flush_trailing_event(&self) -> bool {
         false
     }
@@ -979,8 +993,11 @@ impl ProtocolStream for Parser {
         self.close_current(events);
         if self.output.stop_reason == StopReason::Pending {
             return Err(self.prompt_block_error.clone().unwrap_or_else(|| {
-                let label = if self.received_chunks == 1 { "chunk" } else { "chunks" };
-                format!("Google stream ended without a finish reason after receiving {} {label}", self.received_chunks)
+                let chunks = if self.received_chunks == 1 { "chunk" } else { "chunks" };
+                format!(
+                    "{} stream ended without a finish reason after receiving {} {chunks}",
+                    self.label, self.received_chunks
+                )
             }));
         }
         if matches!(self.output.stop_reason, StopReason::Aborted | StopReason::Error) {
@@ -993,7 +1010,7 @@ impl ProtocolStream for Parser {
         Ok(())
     }
 
-    fn failure_message(&self, failure: &RequestFailure) -> String {
+    fn failure_message(&mut self, failure: &RequestFailure) -> String {
         match failure {
             RequestFailure::Http { status, body } => google_http_error(*status, body),
             RequestFailure::Connection(detail) => format!("fetch failed: {detail}"),

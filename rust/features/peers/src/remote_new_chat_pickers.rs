@@ -10,7 +10,9 @@
 use std::rc::Rc;
 
 use aiden_icons::lucide;
-use aiden_peer::hosts::host_resources::{HostBrowserPage, HostBrowserRoot, HostModelCatalog, HostModelChoice};
+use aiden_peer::hosts::host_resources::{
+    HostBrowserPage, HostBrowserRoot, HostModelCatalog, HostModelChoice, host_model_choice_needed,
+};
 use aiden_peer::hosts::new_chat_targets::{NewChatMachine, RemoteProjectChoice};
 use aiden_peer::hosts::remote_new_chat::HostFolderPlace;
 use aiden_theme::generated::RADII;
@@ -160,10 +162,16 @@ pub fn remote_model_picker_trigger<S: 'static>(
             .find(|pv| pv.id == sel.provider_id)
             .and_then(|pv| pv.models.iter().find(|m| m.id == sel.model_id).map(|m| (pv.id.clone(), m.label.clone())))
     });
-    let label = chosen
-        .as_ref()
-        .map(|(_, l)| l.clone())
-        .unwrap_or_else(|| if loading { "Loading models…".to_owned() } else { "Computer default".to_owned() });
+    let label = chosen.as_ref().map(|(_, l)| l.clone()).unwrap_or_else(|| {
+        let label = if loading {
+            "Loading models…"
+        } else if host_model_choice_needed(catalog, selected) {
+            "Choose a model"
+        } else {
+            "Computer default"
+        };
+        label.to_owned()
+    });
     let aria = format!("Model on {host_label}: {label}");
     let mut content = row().items_center().gap(6.0).min_w(0.0);
     if loading {
