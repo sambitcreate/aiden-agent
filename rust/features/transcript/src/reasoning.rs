@@ -129,7 +129,7 @@ pub fn view_with_find_and_sticky<H: TranscriptHost + 'static>(
     // `.transcript-sticky-header[data-surface="well"]`: opaque composite of `--surface-well`
     // over `--surface-background`, with hover (`--surface-list-hover`) and `:focus-visible`
     // (`--surface-list-selection`) layered on top so scrolled reasoning text never bleeds through.
-    let well_base = crate::sticky::opaque_over(p.well, p.window_base);
+    let well_base = aiden_ui::pal::opaque_over(p.well, p.window_base);
     let sticky_inset = if sticky_top.is_finite() { sticky_top.max(0.0) } else { 0.0 };
     let mut header = row()
         .key(format!("{}-header", props.key))
@@ -146,8 +146,8 @@ pub fn view_with_find_and_sticky<H: TranscriptHost + 'static>(
         .radius(aiden_theme::generated::RADII.card)
         .sticky_top(sticky_inset)
         .fill(well_base)
-        .hover_fill(crate::sticky::opaque_over(p.list_hover, well_base))
-        .focus_fill(crate::sticky::opaque_over(p.list_selection, well_base))
+        .hover_fill(aiden_ui::pal::opaque_over(p.list_hover, well_base))
+        .focus_fill(aiden_ui::pal::opaque_over(p.list_selection, well_base))
         .no_focus_ring()
         .child(label)
         .child(line);

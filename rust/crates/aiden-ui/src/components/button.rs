@@ -394,31 +394,7 @@ impl<S: 'static> Button<S> {
     }
 }
 
-/// Composites a translucent layer over an opaque surface in sRGB (matching CSS compositing) so
-/// floating glass, toolbar, sidebar, and context-bar surfaces stay opaque and legible without
-/// `.backdrop_blur()` (preserving macOS Metal `CAMetalLayer.framebufferOnly = true`).
-pub fn opaque_over(top: rune::Color, base: rune::Color) -> rune::Color {
-    let a = top.a.clamp(0.0, 1.0);
-    if a >= 1.0 {
-        return rune::Color { a: 1.0, ..top };
-    }
-    let mix = |fg: f32, dst: f32| -> f32 {
-        let fg_s = lin_to_srgb(fg);
-        let dst_s = lin_to_srgb(dst);
-        srgb_to_lin(fg_s * a + dst_s * (1.0 - a))
-    };
-    rune::Color { r: mix(top.r, base.r), g: mix(top.g, base.g), b: mix(top.b, base.b), a: 1.0 }
-}
-
-fn lin_to_srgb(v: f32) -> f32 {
-    let v = v.clamp(0.0, 1.0);
-    if v <= 0.003_130_8 { v * 12.92 } else { 1.055 * v.powf(1.0 / 2.4) - 0.055 }
-}
-
-fn srgb_to_lin(v: f32) -> f32 {
-    let v = v.clamp(0.0, 1.0);
-    if v <= 0.040_45 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) }
-}
+pub use crate::pal::opaque_over;
 
 /// Historical `.glass-surface` backdrop blur radius (kept for source compatibility; persistent
 /// glass/toolbar surfaces now use opaque semantic fills via [`opaque_over`]).

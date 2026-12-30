@@ -17,7 +17,10 @@ use aiden_feature_images::views::consent::CONSENT_KEY;
 use aiden_feature_images::views::nodes::{model_key, prompt_key};
 use aiden_json::json;
 use aiden_rune_test::Node;
+use aiden_theme::mixes::{composite, with_transparent};
 use pretty_assertions::assert_eq;
+
+use crate::visuals::mixed_colours::{MODES, Shot, token};
 
 const NANO_BANANA_LABEL: &str = "OpenRouter · Nano Banana 2 (Gemini 3.1 Flash Image)";
 const CONSENT_ONE_REQUEST: &str = "Send 1 image request?";
@@ -801,5 +804,29 @@ fn a_chat_runs_only_the_workflow_revision_the_person_approved() {
     let answer = format!("{:?}", scenario.state().results);
     assert!(answer.contains("changed after approval"), "{answer}");
     assert_eq!(app.sent(), 1);
+    app.done();
+}
+
+/// rust-only: a selected node is `list-selection` laid over `popover` (`canvas-node-chrome.tsx`), and
+/// the overview is dimmed outside the view by `color-mix(in srgb, well 70%, transparent)`
+#[test]
+fn a_selected_node_and_the_overview_have_mains_colours() {
+    let mut app = Studio::launch();
+    new_starter(&mut app, "A copper kettle");
+    app.click_button("Overview map");
+    let node = node_key(&node_id(&app, |data| matches!(data, WorkflowNodeData::GenerateImage { .. })));
+    let title = inside(&app, &node).into_iter().find(|n| n.info.text.as_deref() == Some("Generate Image"));
+    app.h.click_node(&title.expect("the node's title"));
+    app.pump();
+    for mode in MODES {
+        let Some(shot) = Shot::take(&mut app, mode, "images-selected-node") else { return };
+        let popover = token(mode, "--surface-popover");
+        let [x, y, w, _] = app.h.by_key(&node).expect("the node").info.rect;
+        let selected = composite(popover, token(mode, "--surface-list-selection"));
+        shot.expect(&format!("{mode:?}, a selected node"), (x + w / 2.0, y + 5.0), selected);
+        let [x, y, w, _] = app.h.by_key("images-minimap").expect("the overview").info.rect;
+        let dimmed = composite(popover, with_transparent(token(mode, "--surface-well"), 70.0));
+        shot.expect(&format!("{mode:?}, the overview's edge"), (x + w / 2.0, y + 3.0), dimmed);
+    }
     app.done();
 }

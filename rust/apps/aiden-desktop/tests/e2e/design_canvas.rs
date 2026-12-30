@@ -19,6 +19,7 @@ use crate::design_mode::{
 mod canvas_read;
 #[cfg(target_os = "macos")]
 mod live_pages;
+mod surfaces;
 mod turn_notes;
 #[cfg(target_os = "macos")]
 use live_pages::*;
