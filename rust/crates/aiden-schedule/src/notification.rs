@@ -121,16 +121,19 @@ where
     true
 }
 
+/// Where a failed delivery or navigation is reported.
+pub type ScheduledNotificationWarn = std::sync::Arc<dyn Fn(&str) + Send + Sync>;
+
 /// A dependency wrapper that reports a delivery/navigation failure to `warn` after the platform
 /// hook, so `schedule-execution.ts`'s `logger.warn("schedule", ...)` sees exactly the failures
 /// `showScheduledNotification` reports (and nothing when the person opted out or the platform is
 /// unsupported).
-struct WarnOnError<'a, D> {
-    deps: &'a D,
-    warn: &'a dyn Fn(&str),
+struct WarnOnError<D> {
+    deps: std::sync::Arc<D>,
+    warn: ScheduledNotificationWarn,
 }
 
-impl<D: ScheduledNotificationDependencies> ScheduledNotificationDependencies for WarnOnError<'_, D> {
+impl<D: ScheduledNotificationDependencies> ScheduledNotificationDependencies for WarnOnError<D> {
     fn is_supported(&self) -> Result<bool, String> {
         self.deps.is_supported()
     }
@@ -164,17 +167,18 @@ impl ScheduledNotificationErrorStage {
 }
 
 /// TS `schedule-execution.ts` `notify(task, body, chatId)`: the notification for a finished run,
-/// with a delivery failure contained and reported once instead of failing the saved run.
+/// with a delivery failure contained and reported once instead of failing the saved run. A click
+/// opens the run's chat.
 pub fn notify_scheduled_run<D>(
     task: &ScheduledTask,
     body: &str,
     chat_id: Option<&str>,
-    deps: &D,
-    warn: &dyn Fn(&str),
+    deps: std::sync::Arc<D>,
+    warn: ScheduledNotificationWarn,
 ) -> bool
 where
-    D: ScheduledNotificationDependencies,
+    D: ScheduledNotificationDependencies + Send + Sync + 'static,
 {
-    let deps = WarnOnError { deps, warn };
-    show_scheduled_notification(task, body, chat_id, &deps, None)
+    let deps = std::sync::Arc::new(WarnOnError { deps, warn });
+    show_scheduled_notification_with_navigation(task, body, chat_id, deps)
 }

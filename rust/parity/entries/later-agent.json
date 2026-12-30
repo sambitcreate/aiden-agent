@@ -2928,7 +2928,7 @@
     "rust": [
       "rust/crates/aiden-remote-host/tests/parity/workspace_files.rs"
     ],
-    "reason": "Ported 1:1 against the production Rust code.",
+    "reason": "Ported 1:1 against the production Rust code, with the two open-file probe cases of v0.75.0.",
     "portedAgainst": {
       "commit": "2e21b8587",
       "sha256": "236b6d323e611fb876d1b17e13f47a081683cde7e2ea17838b7d3d6f958cb1e5"

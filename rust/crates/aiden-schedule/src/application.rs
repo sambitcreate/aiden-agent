@@ -133,13 +133,9 @@ pub trait ScheduledTaskAppDeps: Send + Sync {
     }
     fn notify_changed(&self) {}
     fn chat_check_backs_changed(&self, _enabled: bool) {}
-    /// Runs a checked **Test check** request with the tools of `workspace`, or of the connectors
-    /// it names.
-    async fn test_codemode(
-        &self,
-        _input: AppTestCodemodeInput,
-        _workspace: Option<&AppWorkspaceInfo>,
-    ) -> Result<ScheduledTaskCodemodeTestResult, String> {
+    /// Runs a checked **Test check** request with the tools of the project, or of the connectors,
+    /// it names; an error if the project's folder is gone.
+    async fn test_codemode(&self, _input: AppTestCodemodeInput) -> Result<ScheduledTaskCodemodeTestResult, String> {
         Err("Codemode check testing is not available here.".to_owned())
     }
     async fn list_mcp_events(&self, _server_id: &str) -> Result<Vec<McpPushEventDescriptor>, String> {
@@ -440,34 +436,40 @@ impl ScheduledTaskApplicationService {
             .collect()
     }
 
-    /// `testCodemode`: a script that doesn't parse says so before anything else is looked at.
+    /// `testCodemode`: a script that doesn't parse says so before anything else is looked at. One
+    /// that calls no tools needs neither its project nor its connectors, as in its real run.
     pub async fn test_codemode(
         &self,
         mut input: AppTestCodemodeInput,
     ) -> Result<ScheduledTaskCodemodeTestResult, String> {
-        if let CodemodeAstScanResult::Err { error, .. } = scan_scheduled_codemode_ast(&input.code) {
-            return Ok(ScheduledTaskCodemodeTestResult::refused(error));
+        match scan_scheduled_codemode_ast(&input.code) {
+            CodemodeAstScanResult::Err { error, .. } => return Ok(ScheduledTaskCodemodeTestResult::refused(error)),
+            CodemodeAstScanResult::Ok { tools, .. } if tools.is_empty() => {
+                (input.workspace_id, input.mcp_server_ids, input.mcp_server_bindings) = (None, None, None);
+                return self.deps.test_codemode(input).await;
+            }
+            CodemodeAstScanResult::Ok { .. } => {}
         }
         input.workspace_id = input.workspace_id.map(|id| id.trim().to_owned()).filter(|id| !id.is_empty());
         let ids = input.mcp_server_ids.clone().unwrap_or_default();
         if input.workspace_id.is_some() && !ids.is_empty() {
             return Err("Scheduled tasks must choose either one project or MCP servers, not both.".to_owned());
         }
-        let mut workspace = None;
         if let Some(id) = input.workspace_id.as_deref() {
             let found = self.deps.get_workspace(id).await.ok_or_else(|| format!("Workspace {id} not found."))?;
             if !found.has_local_access() {
                 return Err("Scheduled tasks require a workspace with local access.".to_owned());
             }
-            workspace = Some(found);
         }
         if !ids.is_empty() {
             if input.permission == ScheduledTaskPermission::ReadOnly {
-                return Err("MCP-enabled scheduled tasks require Full permission.".to_owned());
+                // The run gives such a task no connector, so its script hears "unavailable" here too.
+                (input.mcp_server_ids, input.mcp_server_bindings) = (None, None);
+            } else {
+                validate_mcp_selection(&self.deps.list_mcp_servers().await, &ids, None)?;
             }
-            validate_mcp_selection(&self.deps.list_mcp_servers().await, &ids, None)?;
         }
-        self.deps.test_codemode(input, workspace.as_ref()).await
+        self.deps.test_codemode(input).await
     }
 
     pub async fn list_mcp_events(&self, server_id: &str) -> Result<Vec<McpPushEventDescriptor>, String> {

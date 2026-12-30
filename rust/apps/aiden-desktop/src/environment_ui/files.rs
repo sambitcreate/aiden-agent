@@ -7,5 +7,6 @@ pub mod index;
 pub mod markdown_preview;
 pub mod open;
 pub mod preview;
+pub(crate) mod save;
 pub mod session;
 pub mod tree;
