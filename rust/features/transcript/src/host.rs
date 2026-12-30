@@ -454,12 +454,6 @@ pub trait TranscriptHost: TranscriptSource + TranscriptActions + TranscriptClock
     fn svg_drawer(&self) -> Rc<dyn Fn(&str) -> SvgDrawing> {
         Rc::new(|_| SvgDrawing::Failed)
     }
-    /// The chat's shared math engine (`renderer/lib/markdown-math.ts` in the app): every reply's
-    /// Markdown typesets its formulas through this one engine so a re-parse hits its cache.
-    /// `None` leaves formulas as typed.
-    fn math_typesetter(&self) -> Option<Rc<std::cell::RefCell<aiden_markdown::math::MathTypesetter>>> {
-        None
-    }
     /// A decoded image attachment.
     fn attachment_image(&self, _attachment: &Attachment) -> AttachmentImage {
         AttachmentImage::Pending

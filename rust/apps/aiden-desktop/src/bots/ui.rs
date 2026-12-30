@@ -5360,6 +5360,7 @@ fn remote_bot_chat_route_view(s: &App, host_id: &str, bot_id: &str) -> El {
 mod tests {
     mod bot_composer;
     mod bot_switch;
+    mod formulas;
     mod left_sends;
     mod remote_bot_composer;
     mod remote_bot_offline;

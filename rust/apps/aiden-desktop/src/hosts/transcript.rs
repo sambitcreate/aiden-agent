@@ -630,9 +630,6 @@ impl TranscriptHost for App {
         let width = self.environment_container_width();
         self.environment_ui.quick_view_visible(width)
     }
-    fn math_typesetter(&self) -> Option<std::rc::Rc<std::cell::RefCell<aiden_markdown::math::MathTypesetter>>> {
-        Some(std::rc::Rc::clone(&self.markdown_math))
-    }
     fn message_cards(&self, message: &aiden_protocol::ChatMessage) -> Vec<El> {
         let mut cards = crate::app_controls::message_cards(self, message);
         cards.extend(crate::app_proposals::message_cards(self, message));

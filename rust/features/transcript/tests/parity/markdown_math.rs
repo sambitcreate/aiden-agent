@@ -1,122 +1,166 @@
 //! port-of: renderer/components/markdown-math.test.tsx
 //!
-//! The transcript's Markdown renders through [`FakeHost`]'s shared [`MathTypesetter`] exactly as
-//! the app's `markdown_math` engine: unloaded formulas show as typed, a loaded engine typesets
-//! every formula in the document, and the transcript's re-render reuses the engine's cache.
+//! Formulas in the transcript. A settled row keeps what it built, so these fail when a row doesn't
+//! hear that its formulas were typeset. KaTeX's cache and its count of renders are the kit's here:
+//! what shows of them is that a formula typeset once is there in the first frame that has it.
+//! "mutating HAST nodes returned by cachedRehypeMath …" guards a JavaScript object that has no
+//! counterpart: the kit hands out finished pictures.
+
+use std::sync::{Arc, LazyLock};
+use std::time::Duration;
 
 use aiden_feature_transcript::fakes::FakeHost;
-use aiden_markdown::math::TYPESET_FORMULA_CACHE_LIMIT;
+use aiden_markdown::math::Client;
+use aiden_transcript_core::effects::TranscriptEffect;
 use serde_json::json;
 
-use crate::support::{all_text, change, mount};
+use crate::selection_quote::{chat, choose, open_menu_at, select};
+use crate::support::{H, all_text, change, mount, wait};
 
-const MATH: &str = "Euler: $e^{i\\pi} + 1 = 0$ and\n\n$$\n\\int_0^1 x\\,dx\n$$";
-const PLAIN: &str = "A long reply with **no** formulas.";
+/// The kit forgets its pictures once no window is left; the app's is there throughout.
+static WINDOW: LazyLock<Client> = LazyLock::new(Client::default);
+
+/// TeX that is long as source and short when typeset, so that a paragraph with it gets shorter
+/// once it is.
+fn padded(tex: &str) -> String {
+    format!("{}{tex}", "\\mathrm{}".repeat(40))
+}
+
+fn assistant(id: &str, content: &str) -> serde_json::Value {
+    json!({ "id": id, "role": "assistant", "content": content, "createdAt": 1 })
+}
+
+fn host(messages: serde_json::Value) -> FakeHost {
+    let mut host = FakeHost::new("math-chat", FakeHost::messages(messages));
+    host.reduced = true;
+    host
+}
+
+/// Lets time pass and redraws `h` whenever formulas were typeset, as the app's poll does, until
+/// `done`.
+fn wait_for(h: &mut H, what: &str, done: impl Fn(&H) -> bool) {
+    LazyLock::force(&WINDOW);
+    let client = Client::default();
+    let (wake, woken) = std::sync::mpsc::channel();
+    client.set_waker(Arc::new(move || wake.send(()).unwrap_or_default()));
+    let mut rounds = 0;
+    change(h, |_| {});
+    while !done(h) {
+        rounds += 1;
+        assert!(rounds < 12_000, "{what}: {}", all_text(h));
+        woken.recv_timeout(Duration::from_millis(5)).unwrap_or_default();
+        wait(h, 16.0);
+        if client.changed() {
+            change(h, |_| {});
+        }
+    }
+}
+
+/// The TeX of the typeset display formulas.
+fn displayed(h: &H) -> Vec<String> {
+    h.all_by_role("img").iter().filter_map(|n| n.name().map(str::to_owned)).collect()
+}
+
+/// Whether the paragraph with `text` is one line: its padded formulas are typeset.
+fn one_line(h: &H, text: &str) -> bool {
+    let drawn = h.elements().into_iter().find(|e| !e.inert && e.text.as_deref().is_some_and(|t| t.contains(text)));
+    drawn.unwrap_or_else(|| panic!("{text:?} is drawn: {}", all_text(h))).rect[3] < 34.0
+}
 
 /// ts: math renders as typed until KaTeX loads, then as KaTeX markup
 #[test]
 fn math_renders_as_typed_until_katex_loads_then_as_katex_markup() {
-    let mut host = FakeHost::new(
-        "math-chat",
-        FakeHost::messages(json!([
-            { "id": "math", "role": "assistant", "content": MATH, "createdAt": 1 },
-            { "id": "plain", "role": "assistant", "content": PLAIN, "createdAt": 2 }
-        ])),
-    );
-    host.reduced = true;
-    let mut h = mount(host);
+    let inline = padded("e^{i\\pi} + 1 = 0");
+    let math = format!("Euler: ${inline}$ and\n\n$$\n\\int_0^1 x\\,dx\n$$");
+    let mut h =
+        mount(host(json!([assistant("math", &math), assistant("plain", "A long reply with **no** formulas.")])));
 
-    // Before the engine loads: the TeX source stays readable as typed; nothing typesets.
+    // The first frame has nothing typeset yet: the TeX is there to read.
     let before = all_text(&h);
-    assert!(before.contains("e^{i\\pi} + 1 = 0"), "TeX source stays readable while loading: {before}");
-    assert_eq!(h.state().math_typeset_calls(), 0, "nothing typesets before the engine loads");
+    assert!(before.contains("e^{i\\pi} + 1 = 0") && before.contains("\\int_0^1 x\\,dx"), "{before}");
+    assert!(displayed(&h).is_empty() && !one_line(&h, "Euler"));
 
-    // The mounted messages typeset once the engine lands.
-    change(&mut h, |s| {
-        assert!(s.load_math(), "the first load transitions from unloaded to loaded");
-        assert!(!s.load_math(), "a later load is a no-op");
-    });
+    // The rows on screen follow once the formulas are ready.
+    wait_for(&mut h, "both formulas are typeset", |h| displayed(h).len() == 1 && one_line(h, "Euler"));
+    assert_eq!(displayed(&h), ["\\int_0^1 x\\,dx"]);
     let after = all_text(&h);
-    assert!(!after.contains("e^{i\\pi}"), "the inline formula is no longer TeX: {after}");
-    assert!(after.contains('π'), "the inline formula typesets: {after}");
-    assert!(!after.contains("$$"), "the display delimiters are gone: {after}");
-    assert!(after.contains('∫'), "the display formula typesets: {after}");
+    assert!(!after.contains("$$") && !after.contains("\\int"), "{after}");
     assert!(after.contains("A long reply with"), "the plain reply still shows: {after}");
-    assert_eq!(h.state().math_typeset_calls(), 2, "two formulas, two typesets; a plain reply never invokes math");
 }
 
 /// ts: a re-parsed reply typesets only the formulas it has not typeset before
 #[test]
 fn a_re_parsed_reply_typesets_only_the_formulas_it_has_not_typeset_before() {
-    let first = "Area: $\\pi r^{2}_{cache}$\n\n$$\n\\sum_{k=1}^{n} k_{cache}\n$$";
-    let mut host = FakeHost::new(
-        "math-cache",
-        FakeHost::messages(json!([
-            { "id": "m1", "role": "assistant", "content": first, "createdAt": 1 }
-        ])),
-    );
-    host.reduced = true;
-    assert!(host.load_math());
-    let mut h = mount(host);
+    let first = format!("Area: ${}$\n\n$$\n\\sum_{{k=1}}^{{n}} k_{{cache}}\n$$", padded("\\pi r^{2}_{cache}"));
+    let mut h = mount(host(json!([assistant("m1", &first)])));
+    let settled = |h: &H| one_line(h, "Area") && displayed(h).contains(&"\\sum_{k=1}^{n} k_{cache}".to_owned());
+    wait_for(&mut h, "the first two", settled);
     let first_rendered = all_text(&h);
-    assert_eq!(h.state().math_typeset_calls(), 2, "two new formulas, two typesets");
 
-    // The reply grows by one formula: the transcript re-parses the document, the engine hits
-    // its cache for the two it already typeset.
-    let grown = format!("{first}\n\nAnd $\\sqrt{{2}}_{{cache}}$");
-    change(&mut h, |s| {
-        s.snapshot.messages[0].content = grown.clone().into();
-    });
-    let grown_rendered = all_text(&h);
-    assert_eq!(h.state().math_typeset_calls(), 3, "the next release typesets only the new formula");
-    assert_eq!(grown_rendered.matches('π').count(), 1, "every formula still shows: {grown_rendered}");
-    assert!(grown_rendered.contains('∫') || grown_rendered.contains('∑'), "{grown_rendered}");
-    assert!(grown_rendered.contains('√'), "the new formula shows: {grown_rendered}");
+    // The reply grows by a formula: the two it had never go back to their source.
+    let grown = format!("{first}\n\n$$\n\\sqrt{{2}}_{{cache}}\n$$");
+    change(&mut h, |s| s.snapshot.messages[0].content = grown.into());
+    h.settle();
+    assert!(settled(&h), "typeset formulas show at once: {}", all_text(&h));
+    wait_for(&mut h, "the new one", |h| displayed(h).len() == 2);
 
     // Back to the first text: reused formulas render exactly like freshly typeset ones.
-    change(&mut h, |s| {
-        s.snapshot.messages[0].content = first.to_owned().into();
-    });
-    assert_eq!(all_text(&h), first_rendered, "reused formulas render exactly like freshly typeset ones");
-    assert_eq!(h.state().math_typeset_calls(), 3);
+    change(&mut h, |s| s.snapshot.messages[0].content = first.into());
+    h.settle();
+    assert!(settled(&h));
+    assert_eq!(all_text(&h), first_rendered);
 }
 
 /// ts: a streaming formula that is still being written does not evict settled formulas
 #[test]
 fn a_streaming_formula_that_is_still_being_written_does_not_evict_settled_formulas() {
-    let settled = "Settled: $\\alpha_{kept}$";
-    let mut host = FakeHost::new(
-        "math-stream",
-        FakeHost::messages(json!([
-            { "id": "settled", "role": "assistant", "content": settled, "createdAt": 1 }
-        ])),
-    );
-    host.reduced = true;
-    assert!(host.load_math());
-    let mut h = mount(host);
-    assert_eq!(h.state().math_typeset_calls(), 1, "the settled formula typeset once");
-    let settled_rendered = all_text(&h);
-    assert!(settled_rendered.contains('α'), "the settled formula shows: {settled_rendered}");
+    let settled = format!("Settled: ${}$", padded("\\alpha_{kept}"));
+    let mut h = mount(host(json!([assistant("settled", &settled)])));
+    wait_for(&mut h, "the settled one", |h| one_line(h, "Settled"));
 
-    // Each release of an open `$$` block is a new partial formula; every one still shows,
-    // uncached, so none of them evicts the settled formula.
-    for release in 0..=TYPESET_FORMULA_CACHE_LIMIT {
-        change(&mut h, |s| {
-            s.snapshot.streaming_text = Some(format!("Working\n\n$$\nx^{{{release}}}"));
-        });
-        if release == 0 {
-            let shown = all_text(&h);
-            assert!(shown.contains("x^{0}"), "the partial formula shows typeset, without `$$`: {shown}");
-            assert!(!shown.contains("$$"), "{shown}");
-        }
+    // A `$$` block that is still open shows its source without the `$$`, and is no formula yet:
+    // however long it streams, it takes no room among the typeset ones.
+    for release in 0..=500 {
+        change(&mut h, |s| s.snapshot.streaming_text = Some(format!("Working\n\n$$\nx^{{{release}}}")));
     }
-    let partial_renders = h.state().math_typeset_calls();
-    assert_eq!(partial_renders, TYPESET_FORMULA_CACHE_LIMIT + 2, "each partial is its own typeset");
+    let shown = all_text(&h);
+    assert!(shown.contains("x^{500}") && !shown.contains("$$"), "{shown}");
+    assert!(displayed(&h).is_empty());
 
-    // The settled reply renders again: still a cache hit, so the count does not move.
-    change(&mut h, |s| {
-        s.snapshot.streaming_text = None;
+    change(&mut h, |s| s.snapshot.streaming_text = Some("Working\n\n$$\nx^{500}\n$$\n\nDone".to_owned()));
+    wait_for(&mut h, "the streamed one, closed", |h| displayed(h) == ["x^{500}"]);
+
+    change(&mut h, |s| s.snapshot.streaming_text = None);
+    h.settle();
+    assert!(one_line(&h, "Settled"), "the settled formula is still typeset, at once");
+}
+
+/// What a person copies out of a reply is the formula's TeX with its `$`, as the model wrote it.
+#[test]
+fn copying_a_typeset_formula_copies_its_source() {
+    let reply = &format!("Euler wrote ${}$ here.", padded("e^{i\\pi} + 1 = 0"));
+    let mut h = chat(reply);
+    wait_for(&mut h, "it is typeset", |h| one_line(h, "Euler wrote"));
+    select(&mut h, reply);
+    open_menu_at(&mut h, reply);
+    choose(&mut h, "Copy");
+    assert!(h.state().effects.contains(&TranscriptEffect::CopyText(reply.to_owned())), "{:?}", h.state().effects);
+}
+
+/// `<Math>` in a visual, inline and `display`.
+#[test]
+fn a_visuals_math_is_typeset() {
+    let math = |k: &str, props: serde_json::Value, tex: &str| json!({ "t": "Math", "k": k, "p": props, "c": [{ "t": "#text", "k": format!("{k}.0"), "s": tex }] });
+    let visual = json!({
+        "version": 1, "kind": "ui", "id": "ui-math", "toolCallId": "call-ui", "title": "Formulas", "catalogVersion": 1,
+        "tree": { "t": "Visual", "k": "0", "c": [
+            math("0.0", json!({}), &padded("v_{inline}")),
+            math("0.1", json!({ "display": { "op": "lit", "v": true } }), "\\frac{v}{2}")
+        ] },
+        "fallbackText": "Formulas"
     });
-    assert!(all_text(&h).contains('α'), "the settled formula still shows");
-    assert_eq!(h.state().math_typeset_calls(), partial_renders, "the settled formula is still a cache hit");
+    let mut message = assistant("m1", "Here:");
+    message["uiVisuals"] = json!([visual]);
+    let mut h = mount(host(json!([message])));
+    wait_for(&mut h, "both are typeset", |h| displayed(h) == ["\\frac{v}{2}"] && one_line(h, "v_{inline}"));
 }

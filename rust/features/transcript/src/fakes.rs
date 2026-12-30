@@ -83,8 +83,6 @@ pub struct FakeHost {
     pub floating_panel: bool,
     /// An overlay opened from the transcript, built with the own-surface scope the view passes.
     pub hover_surface: Option<Rc<dyn Fn(crate::hover_surfaces::HoverSurfaceScope) -> rune::El>>,
-    /// The shared math engine (unloaded until [`FakeHost::load_math`]).
-    pub math: Rc<std::cell::RefCell<aiden_markdown::math::MathTypesetter>>,
     /// Prompts confirmed from inline visuals (`onVisualPrompt`).
     pub visual_prompts: Vec<String>,
     /// Active chat layout style (`Classic` default, opt-in `Cards`).
@@ -180,16 +178,6 @@ impl FakeHost {
     /// The effects asked for so far, taken.
     pub fn take_effects(&mut self) -> Vec<TranscriptEffect> {
         std::mem::take(&mut self.effects)
-    }
-
-    /// Loads the shared math engine (`loadMarkdownMath`): the next frame typesets formulas.
-    pub fn load_math(&mut self) -> bool {
-        self.math.borrow_mut().load()
-    }
-
-    /// How many formulas the engine has typeset so far (cache misses + streaming partials).
-    pub fn math_typeset_calls(&self) -> usize {
-        self.math.borrow().typeset_calls()
     }
 }
 
@@ -446,9 +434,6 @@ impl TranscriptHost for FakeHost {
     }
     fn chat_max_width(&self) -> Option<f32> {
         self.chat_max_width_override.unwrap_or(Some(crate::list::CHAT_COLUMN_MAX_W))
-    }
-    fn math_typesetter(&self) -> Option<Rc<std::cell::RefCell<aiden_markdown::math::MathTypesetter>>> {
-        Some(self.math.clone())
     }
     fn fork_summary_slot(&self, after_message_id: &str) -> Option<rune::El> {
         self.fork_summary_calls.set(self.fork_summary_calls.get().saturating_add(1));
