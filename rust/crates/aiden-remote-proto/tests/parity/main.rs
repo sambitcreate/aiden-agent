@@ -9,6 +9,7 @@ mod aiden_remote_protocol_v03;
 mod aiden_remote_protocol_v04;
 mod aiden_remote_protocol_v05;
 mod app_proposals;
+mod file_by_path;
 mod push;
 mod strict_json;
 

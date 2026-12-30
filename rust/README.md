@@ -77,7 +77,7 @@ cargo run -p aiden-server -- serve  [--profile-dir <dir>] [--port <even port>]
 cargo run -p aiden-server -- pair   [--profile-dir <dir>] [--port <even port>]
 ```
 
-`serve` speaks the Remote API (contract revision 73) over LAN HTTPS with the profile's TLS
+`serve` speaks the Remote API (contract revision 77) over LAN HTTPS with the profile's TLS
 identity, so phones already paired with Aiden Agent connect without re-pairing. `pair` prints a
 QR code and setup code for a new phone. The wired routes and the Electron lease caveat are in
 [apps/aiden-server/README.md](apps/aiden-server/README.md).

@@ -2,6 +2,8 @@
 //! pinned trust & route management, pairing flows, grant negotiation, and bounded
 //! authenticated request admission.
 
+mod grants;
+
 use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -36,8 +38,8 @@ use crate::transport::{
 };
 use crate::transport_codec::PeerJsonResponse;
 use crate::types::{
-    LOCAL_HOST_ID, MAX_PEER_HOSTS, PeerConnectionState, PeerHostRouteView, PeerHostView, PeerPairingFailure,
-    host_identifier,
+    LOCAL_HOST_ID, MAX_PEER_HOSTS, PeerConnectionState, PeerHostEventLoopStall, PeerHostRouteView, PeerHostView,
+    PeerPairingFailure, host_identifier,
 };
 
 /// `AIDEN_REMOTE_CHAT_TASKS_FEATURE`.
@@ -430,6 +432,8 @@ struct RegistryState {
     streams: HashMap<String, Vec<(u64, CancellationToken)>>,
     next_token_id: u64,
     negotiated: HashSet<String>,
+    /// `lastEventLoopStalls`.
+    event_loop_stalls: HashMap<String, PeerHostEventLoopStall>,
     listeners: Vec<ChangeListener>,
     next_listener_id: u64,
     state_override: Option<StateOverrideFn>,
@@ -451,6 +455,7 @@ impl RegistryState {
             streams: HashMap::new(),
             next_token_id: 1,
             negotiated: HashSet::new(),
+            event_loop_stalls: HashMap::new(),
             listeners: Vec::new(),
             next_listener_id: 1,
             state_override: None,
@@ -474,6 +479,7 @@ impl RegistryState {
     fn invalidate(&mut self, id: &str) {
         self.clear_verification(id);
         self.negotiated.remove(id);
+        self.event_loop_stalls.remove(id);
         *self.epochs.entry(id.to_owned()).or_insert(0) += 1;
         if let Some(list) = self.active.remove(id) {
             for (_, token) in list {
@@ -1077,51 +1083,6 @@ impl PeerHostRegistry {
             self.request_grants(host, client, accepts, &features, signal.clone(), current.clone()).await?;
         }
         Ok(())
-    }
-
-    async fn request_grants(
-        &self,
-        host: &StoredPeerHost,
-        client: &Arc<dyn PeerClient>,
-        accepts: Vec<String>,
-        features: &[String],
-        signal: CancellationToken,
-        current: Arc<dyn Fn() -> bool + Send + Sync>,
-    ) -> Result<(), PeerRegistryError> {
-        let mut body = Object::new();
-        body.insert("accepts".to_owned(), Value::Array(accepts.into_iter().map(Value::from).collect()));
-        match client
-            .json(PeerRequest {
-                method: Some("POST".to_owned()),
-                path: "/device/capabilities".to_owned(),
-                credential: Some(host.credential.clone()),
-                signal: Some(signal),
-                body: Some(Value::Object(body)),
-                ..Default::default()
-            })
-            .await
-        {
-            Ok(raw) => {
-                if let Ok(upgraded) = peer_record(&raw)
-                    && let Ok(caps) = peer_strings(upgraded.get("capabilities"), PEER_MAX_CAPABILITIES)
-                    && current()
-                {
-                    let _ignored = self.refresh_grants(&host.id, caps, features.to_vec(), current).await;
-                }
-                Ok(())
-            }
-            Err(err) => {
-                let answered = err.code == PeerTransportErrorCode::RequestFailed && err.status.unwrap_or(500) < 500;
-                if !answered {
-                    self.lock_state().negotiated.remove(&host.id);
-                }
-                if err.code == PeerTransportErrorCode::AuthenticationRequired {
-                    self.lock_state().clear_verification(&host.id);
-                    return Err(PeerRegistryError::Transport(err));
-                }
-                Ok(())
-            }
-        }
     }
 
     async fn reserve(

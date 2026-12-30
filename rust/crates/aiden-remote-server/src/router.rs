@@ -1012,8 +1012,6 @@ fn label_param_ok(label: RouteLabel, name: &str, value: &str) -> bool {
             (1..=256).contains(&value.len())
                 && value.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b':' | b'-'))
         }
-        // Only a file handle: `files/by-path` (revision 77) must answer the 404 `not_found` after which
-        // phones walk the tree instead.
         RouteLabel::WorkspaceFile if name == "fileId" => is_opaque_handle(value, "file_"),
         _ => is_safe_id(value),
     }
@@ -1171,6 +1169,14 @@ fn files_tree_query(query: &str) -> HostResult<Option<(Option<String>, Option<St
         return Err(bad());
     }
     Ok(Some((directory, cursor)))
+}
+
+/// The query of `files/by-path`: exactly one `path`, not empty.
+fn file_path_query(query: &str) -> HostResult<String> {
+    match url_search_params(query).as_slice() {
+        [(key, path)] if key == "path" && !path.is_empty() => Ok(path.clone()),
+        _ => Err(invalid("The file path request is invalid.")),
+    }
 }
 
 /// `progressEventsQuery(query)`: no query, or exactly one `after` cursor.
@@ -2004,7 +2010,7 @@ impl Router {
                 let selection = port.create_selection(&device.id, &location)?;
                 self.json(request, 201, &selection)
             }
-            RouteLabel::WorkspaceFiles | RouteLabel::WorkspaceFile
+            RouteLabel::WorkspaceFiles | RouteLabel::WorkspaceFileByPath | RouteLabel::WorkspaceFile
                 if request.method == "GET" || (label == RouteLabel::WorkspaceFile && request.method == "PUT") =>
             {
                 self.workspace_files(request, ctx, &query, &path, first_param, &found).await
