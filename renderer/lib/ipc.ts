@@ -461,6 +461,8 @@ export const workspacesApi = {
   files: (workspaceId: string) => invoke<WorkspaceFileIndex>("workspaces:files", workspaceId),
   readFile: (workspaceId: string, path: string) =>
     invoke<WorkspaceFileDocument>("workspaces:readFile", workspaceId, path),
+  revealFile: (workspaceId: string, path: string) =>
+    invoke<void>("workspaces:revealFile", workspaceId, path),
   writeFile: (workspaceId: string, path: string, content: string, expectedVersion: string) =>
     invoke<WorkspaceFileWriteResult>(
       "workspaces:writeFile",

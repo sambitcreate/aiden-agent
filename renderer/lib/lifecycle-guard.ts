@@ -28,6 +28,7 @@ const sources: Record<RendererLifecycleSource, SourceState> = {
 let current: RendererLifecycleGuard = { dirty: false, gitBusy: false, revision: 0, saving: false };
 
 function publish(): void {
+  if (typeof document === "undefined") return;
   const dataset = document.documentElement.dataset;
   dataset.aidenDirty = current.dirty ? "1" : "0";
   dataset.aidenGitBusy = current.gitBusy ? "1" : "0";
@@ -139,8 +140,10 @@ declare global {
   }
 }
 
-window.__aidenFlushPendingSaves = flushPendingSaves;
-window.__aidenArmUnloadApproval = (revision, armBy, expiresAt) =>
-  armRendererLifecycleUnloadApproval(revision, armBy, expiresAt);
-window.__aidenClearUnloadApproval = clearRendererLifecycleUnloadApproval;
+if (typeof window !== "undefined") {
+  window.__aidenFlushPendingSaves = flushPendingSaves;
+  window.__aidenArmUnloadApproval = (revision, armBy, expiresAt) =>
+    armRendererLifecycleUnloadApproval(revision, armBy, expiresAt);
+  window.__aidenClearUnloadApproval = clearRendererLifecycleUnloadApproval;
+}
 publish();
