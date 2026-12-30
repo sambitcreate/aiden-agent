@@ -3,39 +3,32 @@
     <!-- Live Voice call screen -->
     <string name="live_voice_title">Aiden</string>
     <string name="live_voice_subtitle_format">Voice · %1$s</string>
-    <string name="live_voice_close_cd">Close call</string>
-    <string name="live_voice_captions_show_cd">Show captions</string>
-    <string name="live_voice_captions_hide_cd">Hide captions</string>
+    <string name="live_voice_pill_fallback">Voice</string>
+    <string name="live_voice_machine_cd">Voice call with %1$s</string>
+    <string name="live_voice_close_cd">Close</string>
     <string name="live_voice_captions_label">Captions</string>
-    <string name="live_voice_demo_chip">Demo</string>
-    <string name="live_voice_duration_cd">Call duration %1$s</string>
     <string name="live_voice_status_connecting">Connecting…</string>
     <string name="live_voice_status_reconnecting">Reconnecting…</string>
     <string name="live_voice_status_listening">Listening</string>
     <string name="live_voice_status_thinking">Thinking</string>
     <string name="live_voice_status_speaking">Speaking</string>
     <string name="live_voice_status_muted">Muted</string>
+    <string name="live_voice_status_paused_by_system">Paused while another call uses audio</string>
     <string name="live_voice_status_ended">Call ended</string>
     <string name="live_voice_status_error">Call failed</string>
     <string name="live_voice_status_ready">Ready</string>
     <string name="live_voice_status_permission">Microphone access needed</string>
-    <string name="live_voice_interrupt_hint">Tap Interrupt to talk over Aiden</string>
     <string name="live_voice_speaker_you">You</string>
     <string name="live_voice_speaker_aiden">Aiden</string>
     <string name="live_voice_caption_ellipsis">…</string>
 
     <!-- Live Voice call controls -->
+    <string name="live_voice_camera_cd">Camera</string>
     <string name="live_voice_mute_cd">Mute</string>
     <string name="live_voice_unmute_cd">Unmute</string>
-    <string name="live_voice_use_earpiece_cd">Use earpiece</string>
-    <string name="live_voice_use_speaker_cd">Use speaker</string>
-    <string name="live_voice_push_to_talk">Push to talk</string>
-    <string name="live_voice_hold_to_talk">Hold to talk</string>
-    <string name="live_voice_talking">Talking</string>
-    <string name="live_voice_interrupt_cd">Interrupt Aiden</string>
     <string name="live_voice_end_call_cd">End call</string>
-    <string name="live_voice_retry">Try again</string>
-    <string name="live_voice_done">Done</string>
+    <string name="live_voice_retry">Call again</string>
+    <string name="live_voice_done">Close</string>
     <string name="live_voice_error_default">The call could not start. Try again.</string>
     <string name="live_voice_ended_default">The call ended.</string>
     <string name="live_voice_error_connection_lost">The connection to your computer was lost.</string>
@@ -64,4 +57,10 @@
     <string name="live_voice_entry_label">Live</string>
     <string name="live_voice_entry_cd">Start a Live call</string>
     <string name="live_voice_entry_cd_machine">Start a Live call. Talk with Aiden through %1$s.</string>
+
+    <!-- Pairing progressive entry & scanner -->
+    <string name="pairing_enter_address_and_code">Enter address and code</string>
+    <string name="pairing_share_link_cd">Share %1$s link</string>
+    <string name="pairing_viewfinder_code_found">Code found</string>
+    <string name="pairing_viewfinder_cd">Camera viewfinder. Point it at the pairing code on your computer.</string>
 </resources>

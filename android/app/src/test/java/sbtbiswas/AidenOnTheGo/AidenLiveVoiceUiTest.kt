@@ -5,8 +5,11 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
-import sbtbiswas.AidenOnTheGo.config.AidenThemeCatalog
+import sbtbiswas.AidenOnTheGo.config.AidenAppearanceConfig
+import sbtbiswas.AidenOnTheGo.config.AidenAppearanceMode
+import sbtbiswas.AidenOnTheGo.config.AidenFontSize
 import sbtbiswas.AidenOnTheGo.config.AidenThemePresetID
+import sbtbiswas.AidenOnTheGo.features.bots.AidenBotAvatarState
 import sbtbiswas.AidenOnTheGo.features.livevoice.AidenLiveVoiceMicrophoneAccess
 import sbtbiswas.AidenOnTheGo.features.livevoice.AidenLiveVoiceScreenActions
 import sbtbiswas.AidenOnTheGo.features.livevoice.AidenLiveVoiceScreenState
@@ -14,10 +17,14 @@ import sbtbiswas.AidenOnTheGo.features.livevoice.AidenLiveVoiceUiCaption
 import sbtbiswas.AidenOnTheGo.features.livevoice.AidenLiveVoiceUiPhase
 import sbtbiswas.AidenOnTheGo.features.livevoice.aidenCanOfferLiveVoice
 import sbtbiswas.AidenOnTheGo.features.livevoice.aidenFormatLiveVoiceDuration
+import sbtbiswas.AidenOnTheGo.features.livevoice.aidenLiveVoiceAvatarState
 import sbtbiswas.AidenOnTheGo.features.livevoice.aidenLiveVoiceCaptionSpeakerRes
 import sbtbiswas.AidenOnTheGo.features.livevoice.aidenLiveVoiceCaptionText
+import sbtbiswas.AidenOnTheGo.features.livevoice.aidenLiveVoiceDarkAppearanceConfig
+import sbtbiswas.AidenOnTheGo.features.livevoice.aidenLiveVoiceFrameTargetSize
+import sbtbiswas.AidenOnTheGo.features.livevoice.aidenLiveVoiceInnerRingScale
 import sbtbiswas.AidenOnTheGo.features.livevoice.aidenLiveVoiceMicrophoneAccess
-import sbtbiswas.AidenOnTheGo.features.livevoice.aidenLiveVoiceOrbAppearance
+import sbtbiswas.AidenOnTheGo.features.livevoice.aidenLiveVoiceOuterRingScale
 import sbtbiswas.AidenOnTheGo.features.livevoice.aidenLiveVoiceShowsStartCard
 import sbtbiswas.AidenOnTheGo.features.livevoice.aidenLiveVoiceStatusDetailResFor
 import sbtbiswas.AidenOnTheGo.features.livevoice.aidenLiveVoiceStatusDetailResForMessage
@@ -108,6 +115,14 @@ class AidenLiveVoiceUiTest {
             assertEquals(
                 R.string.live_voice_status_muted,
                 aidenLiveVoiceStatusLabelRes(phase, isMuted = true)
+            )
+            assertEquals(
+                R.string.live_voice_status_paused_by_system,
+                aidenLiveVoiceStatusLabelRes(phase, isMuted = false, isPausedBySystem = true)
+            )
+            assertEquals(
+                R.string.live_voice_status_paused_by_system,
+                aidenLiveVoiceStatusLabelRes(phase, isMuted = true, isPausedBySystem = true)
             )
         }
         assertEquals(
@@ -367,8 +382,8 @@ class AidenLiveVoiceUiTest {
             AidenLiveVoiceUiCaption("6", isUser = true, text = "Five")
         )
 
-        assertEquals(listOf("3", "4", "5", "6"), aidenLiveVoiceVisibleCaptions(captions).map { it.id })
-        assertEquals(listOf("5", "6"), aidenLiveVoiceVisibleCaptions(captions, limit = 2).map { it.id })
+        assertEquals(listOf("5", "6"), aidenLiveVoiceVisibleCaptions(captions).map { it.id })
+        assertEquals(listOf("3", "4", "5", "6"), aidenLiveVoiceVisibleCaptions(captions, limit = 4).map { it.id })
         assertTrue(aidenLiveVoiceVisibleCaptions(captions, limit = 0).isEmpty())
         assertTrue(aidenLiveVoiceVisibleCaptions(emptyList()).isEmpty())
     }
@@ -391,40 +406,50 @@ class AidenLiveVoiceUiTest {
     }
 
     @Test
-    fun orbAppearanceMapsEveryPhaseAcrossAllThemePresets() {
-        val presets = AidenThemePresetID.entries.filterNot { it.isDynamic }
-        for (preset in presets) {
-            for (isDark in listOf(false, true)) {
-                val palette = AidenThemeCatalog.palette(preset, isDark)
+    fun avatarStateAndRingScalesMatchIosAndRespectReduceMotion() {
+        assertEquals(AidenBotAvatarState.THINKING, aidenLiveVoiceAvatarState(AidenLiveVoiceUiPhase.CONNECTING))
+        assertEquals(AidenBotAvatarState.THINKING, aidenLiveVoiceAvatarState(AidenLiveVoiceUiPhase.RECONNECTING))
+        assertEquals(AidenBotAvatarState.THINKING, aidenLiveVoiceAvatarState(AidenLiveVoiceUiPhase.THINKING))
+        assertEquals(AidenBotAvatarState.WAITING, aidenLiveVoiceAvatarState(AidenLiveVoiceUiPhase.LISTENING))
+        assertEquals(AidenBotAvatarState.WRITING, aidenLiveVoiceAvatarState(AidenLiveVoiceUiPhase.SPEAKING))
+        assertEquals(AidenBotAvatarState.IDLE, aidenLiveVoiceAvatarState(AidenLiveVoiceUiPhase.IDLE))
+        assertEquals(AidenBotAvatarState.IDLE, aidenLiveVoiceAvatarState(AidenLiveVoiceUiPhase.ENDED))
+        assertEquals(AidenBotAvatarState.IDLE, aidenLiveVoiceAvatarState(AidenLiveVoiceUiPhase.ERROR))
 
-                val listening = aidenLiveVoiceOrbAppearance(AidenLiveVoiceUiPhase.LISTENING, isMuted = false, palette = palette)
-                assertEquals(palette.activity, listening.primary)
-                assertEquals(palette.accent, listening.secondary)
+        assertEquals(1.08f, aidenLiveVoiceOuterRingScale(1f, reduceMotion = false), 0.0001f)
+        assertEquals(1.05f, aidenLiveVoiceInnerRingScale(1f, reduceMotion = false), 0.0001f)
+        assertEquals(1.04f, aidenLiveVoiceOuterRingScale(0.5f, reduceMotion = false), 0.0001f)
+        assertEquals(1.025f, aidenLiveVoiceInnerRingScale(0.5f, reduceMotion = false), 0.0001f)
+        assertEquals(1f, aidenLiveVoiceOuterRingScale(1f, reduceMotion = true), 0.0001f)
+        assertEquals(1f, aidenLiveVoiceInnerRingScale(1f, reduceMotion = true), 0.0001f)
+        assertEquals(1f, aidenLiveVoiceOuterRingScale(Float.NaN, reduceMotion = false), 0.0001f)
+        assertEquals(1.08f, aidenLiveVoiceOuterRingScale(5f, reduceMotion = false), 0.0001f)
+    }
 
-                val speaking = aidenLiveVoiceOrbAppearance(AidenLiveVoiceUiPhase.SPEAKING, isMuted = false, palette = palette)
-                assertEquals(palette.accent, speaking.primary)
-                assertEquals(palette.success, speaking.secondary)
+    @Test
+    fun darkAppearanceForcesDarkModeWhilePreservingUserPreferences() {
+        val original = AidenAppearanceConfig(
+            mode = AidenAppearanceMode.LIGHT,
+            preset = AidenThemePresetID.MONOCHROME,
+            contrast = 80,
+            fontSize = AidenFontSize.LARGE,
+            reduceMotion = true,
+            hapticsEnabled = false
+        )
+        val forced = aidenLiveVoiceDarkAppearanceConfig(original)
+        assertEquals(AidenAppearanceMode.DARK, forced.mode)
+        assertEquals(original.preset, forced.preset)
+        assertEquals(original.contrast, forced.contrast)
+        assertEquals(original.fontSize, forced.fontSize)
+        assertEquals(original.reduceMotion, forced.reduceMotion)
+        assertEquals(original.hapticsEnabled, forced.hapticsEnabled)
+    }
 
-                val thinking = aidenLiveVoiceOrbAppearance(AidenLiveVoiceUiPhase.THINKING, isMuted = false, palette = palette)
-                assertEquals(palette.activity, thinking.primary)
-                assertEquals(palette.accent, thinking.secondary)
-
-                val muted = aidenLiveVoiceOrbAppearance(AidenLiveVoiceUiPhase.LISTENING, isMuted = true, palette = palette)
-                assertEquals(palette.secondary, muted.primary)
-                assertEquals(palette.secondary, muted.secondary)
-
-                val error = aidenLiveVoiceOrbAppearance(AidenLiveVoiceUiPhase.ERROR, isMuted = false, palette = palette)
-                assertEquals(palette.danger, error.primary)
-                assertEquals(palette.danger, error.secondary)
-
-                // Mute is a live-call state; a failed call keeps its danger hue.
-                val failedMuted = aidenLiveVoiceOrbAppearance(AidenLiveVoiceUiPhase.ERROR, isMuted = true, palette = palette)
-                assertEquals(palette.danger, failedMuted.primary)
-
-                assertTrue(thinking.tempo < listening.tempo)
-                assertTrue(speaking.reactivity > thinking.reactivity)
-                assertTrue(muted.reactivity <= thinking.reactivity)
-            }
-        }
+    @Test
+    fun cameraFrameTargetSizeCapsLongSideTo1024WhileKeepingAspectRatio() {
+        assertEquals(1024 to 768, aidenLiveVoiceFrameTargetSize(4032, 3024))
+        assertEquals(768 to 1024, aidenLiveVoiceFrameTargetSize(3024, 4032))
+        assertEquals(800 to 600, aidenLiveVoiceFrameTargetSize(800, 600))
+        assertEquals(0 to 0, aidenLiveVoiceFrameTargetSize(0, 600))
     }
 }

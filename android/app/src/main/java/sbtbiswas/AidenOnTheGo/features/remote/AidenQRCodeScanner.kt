@@ -1,7 +1,5 @@
 package sbtbiswas.AidenOnTheGo.features.remote
 
-import androidx.compose.ui.draw.drawWithCache
-import androidx.compose.foundation.layout.Spacer
 import android.Manifest
 import android.app.Activity
 import android.content.Context
@@ -13,59 +11,97 @@ import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.annotation.OptIn
-import androidx.camera.core.*
+import androidx.camera.core.CameraSelector
+import androidx.camera.core.ExperimentalGetImage
+import androidx.camera.core.ImageAnalysis
+import androidx.camera.core.Preview
 import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.camera.view.PreviewView
-import androidx.compose.animation.core.*
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.EaseInOutCubic
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
-import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.QrCode2
 import androidx.compose.material.icons.filled.QrCodeScanner
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Videocam
-import androidx.compose.material3.*
-import androidx.compose.runtime.*
+import androidx.compose.material3.Button
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.graphics.BlendMode
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalWindowInfo
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
-import androidx.lifecycle.Lifecycle
-import androidx.lifecycle.compose.LifecycleEventEffect
-import androidx.lifecycle.compose.LocalLifecycleOwner
-import androidx.core.app.ActivityCompat
-import sbtbiswas.AidenOnTheGo.R
-import sbtbiswas.AidenOnTheGo.features.settings.AidenSettingsDefaults
-import sbtbiswas.AidenOnTheGo.ui.theme.AidenUi
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.google.mlkit.vision.barcode.BarcodeScannerOptions
 import com.google.mlkit.vision.barcode.BarcodeScanning
 import com.google.mlkit.vision.barcode.common.Barcode
 import com.google.mlkit.vision.common.InputImage
-import androidx.compose.foundation.interaction.MutableInteractionSource
+import sbtbiswas.AidenOnTheGo.R
+import sbtbiswas.AidenOnTheGo.features.settings.AidenSettingsDefaults
+import sbtbiswas.AidenOnTheGo.ui.theme.AidenMotion
 import sbtbiswas.AidenOnTheGo.ui.theme.AidenShape
 import sbtbiswas.AidenOnTheGo.ui.theme.AidenTheme
+import sbtbiswas.AidenOnTheGo.ui.theme.AidenUi
+import sbtbiswas.AidenOnTheGo.ui.theme.aidenFilledButtonColors
 import sbtbiswas.AidenOnTheGo.ui.theme.aidenReduceMotion
 import sbtbiswas.AidenOnTheGo.ui.theme.tactilePress
-import sbtbiswas.AidenOnTheGo.ui.theme.aidenFilledButtonColors
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 
@@ -94,23 +130,42 @@ internal fun aidenPairingCameraState(hasCamera: Boolean, access: AidenCameraAcce
     else -> AidenPairingCamera.DENIED
 }
 
+/**
+ * Decides whether a decoded QR payload should be delivered to the pairing flow. A failed or used
+ * payload matching [ignoredPayload] is passed over in place without tearing down CameraX, while
+ * any other payload is delivered as soon as scanning is active again.
+ */
+internal fun aidenShouldDeliverScannedQr(
+    payload: String?,
+    ignoredPayload: String?,
+    isScanning: Boolean,
+    didRecognize: Boolean
+): Boolean {
+    if (!isScanning || didRecognize) return false
+    val value = payload?.takeIf { it.isNotBlank() } ?: return false
+    return ignoredPayload == null || value != ignoredPayload
+}
+
 private fun Context.findActivity(): Activity? =
     generateSequence(this) { (it as? ContextWrapper)?.baseContext }.filterIsInstance<Activity>().firstOrNull()
 
 /**
- * CameraX and ML Kit QR scanner with a viewfinder overlay. The viewfinder is roughly
- * square, capped to a share of the screen height so the manual fallback stays in reach.
- * Permission is re-checked whenever the app resumes, so returning from system settings
- * shows the camera immediately.
+ * CameraX and ML Kit QR scanner with an iOS-parity square viewfinder (`AidenScanViewfinder`):
+ * white rounded corner brackets with a `palette.success` scan sweep (no dark scrim mask), a
+ * `0.92f` green bracket recognition transition when [didRecognize] is true, in-place
+ * [ignoredPayload] de-duplication so CameraX is never torn down on a failed code, and a clean
+ * placeholder viewfinder box when the device has no camera.
  */
 @Composable
 fun AidenQRCodeScanner(
     onCodeScanned: (String) -> Unit,
     modifier: Modifier = Modifier,
+    ignoredPayload: String? = null,
+    didRecognize: Boolean = false,
+    isScanning: Boolean = true,
     onCameraStateChanged: (AidenPairingCamera) -> Unit = {}
 ) {
     val context = LocalContext.current
-    val palette = AidenTheme.palette
     val hasCamera = remember(context) {
         context.packageManager.hasSystemFeature(PackageManager.FEATURE_CAMERA_ANY)
     }
@@ -139,21 +194,36 @@ fun AidenQRCodeScanner(
     val currentOnCameraStateChanged by rememberUpdatedState(onCameraStateChanged)
     LaunchedEffect(cameraState) { currentOnCameraStateChanged(cameraState) }
 
-    if (!hasCamera) return
+    val viewfinderLabel = stringResource(
+        if (didRecognize) R.string.pairing_viewfinder_code_found else R.string.pairing_viewfinder_cd
+    )
+
+    if (!hasCamera) {
+        AidenScanViewfinderBox(
+            isScanning = false,
+            didRecognize = false,
+            accessibilityLabel = viewfinderLabel,
+            modifier = modifier
+        ) {
+            AidenScanViewfinderPlaceholder()
+        }
+        return
+    }
+
     when (access) {
-        AidenCameraAccess.GRANTED -> BoxWithConstraints(modifier.fillMaxWidth()) {
-            val screenHeight = with(LocalDensity.current) { LocalWindowInfo.current.containerSize.height.toDp() }
-            val side = minOf(maxWidth, screenHeight * 0.45f).coerceAtLeast(200.dp)
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(side)
-                    .clip(MaterialTheme.shapes.large)
-                    .background(Color.Black)
-            ) {
-                CameraPreview(onCodeScanned = onCodeScanned)
-                ScannerViewfinderOverlay(accentColor = palette.accent)
-            }
+        AidenCameraAccess.GRANTED -> AidenScanViewfinderBox(
+            isScanning = isScanning,
+            didRecognize = didRecognize,
+            accessibilityLabel = viewfinderLabel,
+            modifier = modifier
+        ) {
+            AidenScanViewfinderPlaceholder()
+            CameraPreview(
+                onCodeScanned = onCodeScanned,
+                ignoredPayload = ignoredPayload,
+                didRecognize = didRecognize,
+                isScanning = isScanning
+            )
         }
         AidenCameraAccess.REQUESTABLE -> AidenCameraPermissionPrompt(
             onEnableCamera = { permissionLauncher.launch(Manifest.permission.CAMERA) },
@@ -168,6 +238,56 @@ fun AidenQRCodeScanner(
             },
             blocked = true,
             modifier = modifier
+        )
+    }
+}
+
+@Composable
+private fun AidenScanViewfinderBox(
+    isScanning: Boolean,
+    didRecognize: Boolean,
+    accessibilityLabel: String,
+    modifier: Modifier = Modifier,
+    content: @Composable () -> Unit
+) {
+    BoxWithConstraints(
+        modifier = modifier
+            .fillMaxWidth()
+            .semantics(mergeDescendants = false) { contentDescription = accessibilityLabel },
+        contentAlignment = Alignment.Center
+    ) {
+        val screenHeight = with(LocalDensity.current) { LocalWindowInfo.current.containerSize.height.toDp() }
+        val side = minOf(maxWidth, 320.dp, screenHeight * 0.45f).coerceAtLeast(200.dp)
+        Box(
+            modifier = Modifier
+                .size(side)
+                .clip(MaterialTheme.shapes.large),
+            contentAlignment = Alignment.Center
+        ) {
+            content()
+            ScannerViewfinderOverlay(
+                isScanning = isScanning,
+                didRecognize = didRecognize
+            )
+        }
+    }
+}
+
+/** Placeholder surface matching iOS `AidenScanViewfinderPlaceholder` when no camera is available or before first frame. */
+@Composable
+internal fun AidenScanViewfinderPlaceholder(modifier: Modifier = Modifier) {
+    val palette = AidenTheme.palette
+    Box(
+        modifier = modifier
+            .fillMaxSize()
+            .background(palette.foreground.copy(alpha = 0.82f)),
+        contentAlignment = Alignment.Center
+    ) {
+        Icon(
+            imageVector = Icons.Default.QrCode2,
+            contentDescription = null,
+            tint = palette.canvas.copy(alpha = 0.35f),
+            modifier = Modifier.size(64.dp)
         )
     }
 }
@@ -241,11 +361,26 @@ internal fun AidenCameraPermissionPrompt(
 @OptIn(ExperimentalGetImage::class)
 @Composable
 private fun CameraPreview(
-    onCodeScanned: (String) -> Unit
+    onCodeScanned: (String) -> Unit,
+    ignoredPayload: String?,
+    didRecognize: Boolean,
+    isScanning: Boolean
 ) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
-    var deliveredCode by remember { mutableStateOf(false) }
+    val mainExecutor = remember(context) { ContextCompat.getMainExecutor(context) }
+
+    val currentOnCodeScanned by rememberUpdatedState(onCodeScanned)
+    val currentIgnoredPayload by rememberUpdatedState(ignoredPayload)
+    val currentDidRecognize by rememberUpdatedState(didRecognize)
+    val currentIsScanning by rememberUpdatedState(isScanning)
+    val awaitingAck = remember { AtomicBoolean(false) }
+
+    LaunchedEffect(isScanning, didRecognize, ignoredPayload) {
+        if (isScanning && !didRecognize) {
+            awaitingAck.set(false)
+        }
+    }
 
     val cameraProviderFuture = remember { ProcessCameraProvider.getInstance(context) }
     val scanner = remember {
@@ -288,17 +423,27 @@ private fun CameraPreview(
 
                 imageAnalysis.setAnalyzer(cameraExecutor) { imageProxy ->
                     val mediaImage = imageProxy.image
-                    if (mediaImage != null && !deliveredCode && !disposed.get()) {
+                    if (mediaImage != null && !disposed.get() && !awaitingAck.get() && currentIsScanning && !currentDidRecognize) {
                         val image = InputImage.fromMediaImage(
                             mediaImage,
                             imageProxy.imageInfo.rotationDegrees
                         )
                         scanner.process(image)
                             .addOnSuccessListener { barcodes ->
-                                val qr = barcodes.firstOrNull()?.rawValue
-                                if (qr != null && !deliveredCode) {
-                                    deliveredCode = true
-                                    onCodeScanned(qr)
+                                val qr = barcodes.firstOrNull { !it.rawValue.isNullOrBlank() }?.rawValue
+                                if (aidenShouldDeliverScannedQr(
+                                        payload = qr,
+                                        ignoredPayload = currentIgnoredPayload,
+                                        isScanning = currentIsScanning,
+                                        didRecognize = currentDidRecognize
+                                    ) && awaitingAck.compareAndSet(false, true)
+                                ) {
+                                    val payload = qr ?: return@addOnSuccessListener
+                                    mainExecutor.execute {
+                                        if (!disposed.get()) {
+                                            currentOnCodeScanned(payload)
+                                        }
+                                    }
                                 }
                             }
                             .addOnCompleteListener {
@@ -318,7 +463,7 @@ private fun CameraPreview(
                         imageAnalysis
                     )
                 } catch (_: Exception) {}
-            }, ContextCompat.getMainExecutor(ctx))
+            }, mainExecutor)
 
             previewView
         },
@@ -328,87 +473,113 @@ private fun CameraPreview(
 
 @Composable
 private fun ScannerViewfinderOverlay(
-    accentColor: Color
+    isScanning: Boolean,
+    didRecognize: Boolean
 ) {
+    val palette = AidenTheme.palette
     val reduceMotion = aidenReduceMotion()
-    val laserYRatio = if (reduceMotion) {
+    val bracketColor by animateColorAsState(
+        targetValue = if (didRecognize) palette.success else Color.White,
+        animationSpec = AidenMotion.nonSpatial(reduceMotion),
+        label = "scanner_bracket_color"
+    )
+    val bracketScale by animateFloatAsState(
+        targetValue = if (didRecognize && !reduceMotion) 0.92f else 1f,
+        animationSpec = AidenMotion.snappy(reduceMotion),
+        label = "scanner_bracket_scale"
+    )
+    val laserYRatio = if (reduceMotion || !isScanning || didRecognize) {
         remember { mutableFloatStateOf(AidenScannerLaserRestingRatio) }
     } else {
         rememberInfiniteTransition(label = "scanner_laser").animateFloat(
-            initialValue = 0.1f,
-            targetValue = 0.9f,
+            initialValue = 0.18f,
+            targetValue = 0.82f,
             animationSpec = infiniteRepeatable(
-                animation = tween(2000, easing = EaseInOutCubic),
+                animation = tween(1_600, easing = EaseInOutCubic),
                 repeatMode = RepeatMode.Reverse
             ),
             label = "laser_y"
         )
     }
 
-    Spacer(
+    Box(
         modifier = Modifier
             .fillMaxSize()
-            .drawWithCache {
-                val width = size.width
-                val height = size.height
-                val boxSize = (minOf(width, height) * 0.7f).coerceAtMost(240.dp.toPx())
-                val left = (width - boxSize) / 2f
-                val top = (height - boxSize) / 2f
-                val right = left + boxSize
-                val bottom = top + boxSize
-                val cutoutRadius = CornerRadius(16.dp.toPx())
-                val borderStroke = Stroke(width = 2.dp.toPx())
-                // Rounded corner brackets that follow the 16.dp cutout radius.
-                val bracketStroke = Stroke(width = 4.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
-                val radius = 16.dp.toPx()
-                val length = 28.dp.toPx()
-                val brackets = listOf(
-                    cornerBracketPath(Offset(left, top), 1f, 1f, radius, length),
-                    cornerBracketPath(Offset(right, top), -1f, 1f, radius, length),
-                    cornerBracketPath(Offset(right, bottom), -1f, -1f, radius, length),
-                    cornerBracketPath(Offset(left, bottom), 1f, -1f, radius, length)
-                )
-                val laserBrush = Brush.horizontalGradient(
-                    colors = listOf(Color.Transparent, accentColor, Color.Transparent),
-                    startX = left,
-                    endX = right
-                )
-                val laserSize = Size(boxSize - 16.dp.toPx(), 2.dp.toPx())
-                val laserLeft = left + 8.dp.toPx()
+            .clearAndSetSemantics {}
+    ) {
+        if (isScanning && !didRecognize) {
+            val sweepColor = palette.success
+            Spacer(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .drawWithCache {
+                        val barWidth = size.width * 0.7f
+                        val barHeight = 3.dp.toPx()
+                        val glowHeight = 11.dp.toPx()
+                        val barLeft = (size.width - barWidth) / 2f
+                        val barRadius = CornerRadius(barHeight / 2f, barHeight / 2f)
+                        val glowRadius = CornerRadius(glowHeight / 2f, glowHeight / 2f)
+                        onDrawBehind {
+                            val centerY = size.height * laserYRatio.value
+                            drawRoundRect(
+                                color = sweepColor.copy(alpha = 0.26f),
+                                topLeft = Offset(barLeft, centerY - glowHeight / 2f),
+                                size = Size(barWidth, glowHeight),
+                                cornerRadius = glowRadius
+                            )
+                            drawRoundRect(
+                                color = sweepColor.copy(alpha = 0.70f),
+                                topLeft = Offset(barLeft, centerY - barHeight / 2f),
+                                size = Size(barWidth, barHeight),
+                                cornerRadius = barRadius
+                            )
+                        }
+                    }
+            )
+        }
 
-                onDrawBehind {
-                    // Dark dimming overlay around targeting box
-                    drawRect(color = Color.Black.copy(alpha = 0.55f), size = size)
-
-                    // Clear center targeting window
-                    drawRoundRect(
-                        color = Color.Transparent,
-                        topLeft = Offset(left, top),
-                        size = Size(boxSize, boxSize),
-                        cornerRadius = cutoutRadius,
-                        blendMode = BlendMode.Clear
-                    )
-
-                    // Viewfinder bounding box border
-                    drawRoundRect(
-                        color = Color.White.copy(alpha = 0.3f),
-                        topLeft = Offset(left, top),
-                        size = Size(boxSize, boxSize),
-                        cornerRadius = cutoutRadius,
-                        style = borderStroke
-                    )
-
-                    brackets.forEach { drawPath(path = it, color = accentColor, style = bracketStroke) }
-
-                    // Laser line (held at mid-height when motion is reduced)
-                    drawRect(
-                        brush = laserBrush,
-                        topLeft = Offset(laserLeft, top + boxSize * laserYRatio.value),
-                        size = laserSize
-                    )
+        val shadowColor = palette.scrim
+        Spacer(
+            modifier = Modifier
+                .fillMaxSize()
+                .graphicsLayer {
+                    scaleX = bracketScale
+                    scaleY = bracketScale
                 }
-            }
-    )
+                .drawWithCache {
+                    val strokePx = 4.dp.toPx()
+                    val inset = strokePx / 2f
+                    val left = inset
+                    val top = inset
+                    val right = size.width - inset
+                    val bottom = size.height - inset
+                    val radius = 16.dp.toPx()
+                    val length = 28.dp.toPx()
+                    val bracketStroke = Stroke(
+                        width = strokePx,
+                        cap = StrokeCap.Round,
+                        join = StrokeJoin.Round
+                    )
+                    val shadowStroke = Stroke(
+                        width = strokePx + 2.dp.toPx(),
+                        cap = StrokeCap.Round,
+                        join = StrokeJoin.Round
+                    )
+                    val brackets = listOf(
+                        cornerBracketPath(Offset(left, top), 1f, 1f, radius, length),
+                        cornerBracketPath(Offset(right, top), -1f, 1f, radius, length),
+                        cornerBracketPath(Offset(right, bottom), -1f, -1f, radius, length),
+                        cornerBracketPath(Offset(left, bottom), 1f, -1f, radius, length)
+                    )
+                    onDrawBehind {
+                        brackets.forEach {
+                            drawPath(path = it, color = shadowColor.copy(alpha = 0.35f), style = shadowStroke)
+                            drawPath(path = it, color = bracketColor, style = bracketStroke)
+                        }
+                    }
+                }
+        )
+    }
 }
 
 /** Laser position, as a fraction of the viewfinder height, when motion is reduced. */
@@ -416,7 +587,7 @@ internal const val AidenScannerLaserRestingRatio = 0.5f
 
 /**
  * L-shaped bracket for the viewfinder [corner] whose bend is a [radius] arc matching the
- * cutout. [xDir]/[yDir] point from the corner into the box (+1 right/down, -1 left/up).
+ * rounded viewfinder edge. [xDir]/[yDir] point from the corner into the box (+1 right/down, -1 left/up).
  */
 private fun cornerBracketPath(corner: Offset, xDir: Float, yDir: Float, radius: Float, length: Float): Path =
     Path().apply {

@@ -28,13 +28,15 @@ import kotlin.math.sin
  * network: levels, captions and spoken replies are simulated deterministically.
  */
 object AidenDemoLiveVoice {
-    const val QUESTION = "Summarize what Studio Mac finished overnight."
-    const val ANSWER = "Scout reviewed 4 pull requests and flagged one migration check on aiden-agent. Want me to open it?"
+    const val QUESTION = "Why are phones timing out?"
+    const val ANSWER = "Discovery can take 8 seconds, so a 10-second limit is too tight. Want me to raise it to 30?"
     const val LONG_ANSWER =
-        "Here's what I found. Scout reviewed four pull requests overnight on aiden-agent. " +
-            "Three are ready to merge with no concerns. One, the workspace migration guard, flags a missing rollback check " +
-            "in the queue refresh path, so Scout left a comment asking for a backfill before merge. " +
-            "Everything else passed the test suite, lint, and type checks. Want me to open the migration check for you?"
+        "Here's what I found. Phones on the office network find your computer through local discovery first, " +
+            "and that step alone can take up to 8 seconds when the router is busy. The pairing check then waits for " +
+            "the first reply, so with a 10-second limit there's almost no room left, and any slow moment ends the " +
+            "attempt. Raising the limit to 30 seconds leaves plenty of margin without making a real failure feel slow, " +
+            "because a computer that's switched off still answers within a second or two. I'd also retry discovery " +
+            "once before giving up. Want me to raise it to 30?"
 
     const val DEMO_HOST_SUFFIX = ".aiden.local"
     const val SESSION_ID = AidenDemoIds.LIVE_VOICE_SESSION_ID
@@ -195,6 +197,7 @@ class AidenDemoLiveVoiceAudio : AidenLiveVoiceAudioIO {
     override val speakerLevel: StateFlow<Float> = _speakerLevel.asStateFlow()
 
     @Volatile private var muted = false
+    @Volatile private var pausedBySystem = false
     @Volatile private var speakerphoneOn = true
     @Volatile private var micLevelValue = 0f
     @Volatile private var speakerLevelValue = 0f
@@ -205,6 +208,7 @@ class AidenDemoLiveVoiceAudio : AidenLiveVoiceAudioIO {
     override suspend fun start(): Flow<ByteArray> {
         val generation = engineGeneration.incrementAndGet()
         muted = false
+        pausedBySystem = false
         micLevelValue = 0f
         speakerLevelValue = 0f
         speakerTarget = 0f
@@ -219,7 +223,7 @@ class AidenDemoLiveVoiceAudio : AidenLiveVoiceAudioIO {
                     speakerTarget = 0f
                     speakerHoldUntilNanos = 0L
                 }
-                val micTarget = if (muted) 0f else 0.35f + 0.25f * sin(tick.toFloat() / 3f)
+                val micTarget = if (muted || pausedBySystem) 0f else 0.35f + 0.25f * sin(tick.toFloat() / 3f)
                 micLevelValue = AidenLiveVoiceAudioLevel.smooth(
                     micLevelValue,
                     micTarget.coerceIn(0f, 1f),
@@ -242,6 +246,7 @@ class AidenDemoLiveVoiceAudio : AidenLiveVoiceAudioIO {
     override fun stop() {
         engineGeneration.incrementAndGet()
         muted = false
+        pausedBySystem = false
         speakerTarget = 0f
         speakerHoldUntilNanos = 0L
         micLevelValue = 0f
@@ -255,6 +260,18 @@ class AidenDemoLiveVoiceAudio : AidenLiveVoiceAudioIO {
         if (muted) {
             micLevelValue = 0f
             _micLevel.value = 0f
+        }
+    }
+
+    override fun setPausedBySystem(paused: Boolean) {
+        pausedBySystem = paused
+        if (paused) {
+            micLevelValue = 0f
+            speakerLevelValue = 0f
+            speakerTarget = 0f
+            speakerHoldUntilNanos = 0L
+            _micLevel.value = 0f
+            _speakerLevel.value = 0f
         }
     }
 

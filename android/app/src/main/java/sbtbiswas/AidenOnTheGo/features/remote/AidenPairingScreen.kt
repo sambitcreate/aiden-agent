@@ -1,10 +1,16 @@
 package sbtbiswas.AidenOnTheGo.features.remote
 
+import android.content.Intent
 import androidx.activity.compose.BackHandler
 import androidx.annotation.StringRes
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -46,6 +52,7 @@ import androidx.compose.material.icons.outlined.ErrorOutline
 import androidx.compose.material.icons.outlined.Laptop
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Settings
+import androidx.compose.material.icons.outlined.Share
 import androidx.compose.material.icons.outlined.Terminal
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -62,7 +69,6 @@ import androidx.compose.material3.ripple
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -78,6 +84,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalUriHandler
@@ -428,11 +435,12 @@ fun AidenPairDesktopScreen(
                 AidenPairingMethods(
                     isPairing = isPairing,
                     errorMessage = errorMessage,
-                    onScanned = { scanned, retry ->
+                    onClearError = { errorMessage = null },
+                    onScanned = { scanned, onFailure ->
                         pair(unverifiedQrError, {
                             val payload = AidenRemoteClient.decodePairingPayload(scanned.trim())
                             coordinator.pairWithQRCode(payload)
-                        }, onFailure = retry)
+                        }, onFailure = onFailure)
                     },
                     onManualCode = { code, endpoint -> pair(unverifiedSetupCodeError, { coordinator.pairWithManualCode(code, endpoint) }) }
                 )
@@ -615,6 +623,7 @@ private data class AidenDownloadLink(
 @Composable
 private fun AidenGetAidenDialog(onDismiss: () -> Unit) {
     val palette = AidenTheme.palette
+    val context = LocalContext.current
     val uriHandler = LocalUriHandler.current
     val links = listOf(
         AidenDownloadLink(
@@ -659,50 +668,89 @@ private fun AidenGetAidenDialog(onDismiss: () -> Unit) {
                                     modifier = Modifier.padding(start = 44.dp)
                                 )
                             }
+                            val title = stringResource(link.titleRes)
+                            val shareLabel = stringResource(R.string.pairing_share_link_cd, title)
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .heightIn(min = 56.dp)
-                                    .clickable(role = Role.Button) {
-                                        try {
-                                            uriHandler.openUri(link.url)
-                                        } catch (_: Exception) {
-                                        }
-                                    }
-                                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                                    .padding(start = 12.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
                                 verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(12.dp)
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
                             ) {
-                                Icon(
-                                    imageVector = link.icon,
-                                    contentDescription = null,
-                                    tint = palette.foreground,
-                                    modifier = Modifier.size(20.dp)
-                                )
-                                Column(
-                                    modifier = Modifier.weight(1f),
-                                    verticalArrangement = Arrangement.spacedBy(1.dp)
+                                Row(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .heightIn(min = 48.dp)
+                                        .clip(MaterialTheme.shapes.medium)
+                                        .clickable(role = Role.Button) {
+                                            try {
+                                                uriHandler.openUri(link.url)
+                                            } catch (_: Exception) {
+                                            }
+                                        }
+                                        .padding(end = 8.dp, top = 4.dp, bottom = 4.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(12.dp)
                                 ) {
-                                    Text(
-                                        text = stringResource(link.titleRes),
-                                        style = MaterialTheme.typography.bodyMedium,
-                                        fontWeight = FontWeight.Medium,
-                                        color = palette.foreground
+                                    Icon(
+                                        imageVector = link.icon,
+                                        contentDescription = null,
+                                        tint = palette.foreground,
+                                        modifier = Modifier.size(20.dp)
                                     )
-                                    Text(
-                                        text = stringResource(link.subtitleRes),
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = palette.secondary,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
+                                    Column(
+                                        modifier = Modifier.weight(1f),
+                                        verticalArrangement = Arrangement.spacedBy(1.dp)
+                                    ) {
+                                        Text(
+                                            text = title,
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            fontWeight = FontWeight.Medium,
+                                            color = palette.foreground
+                                        )
+                                        Text(
+                                            text = stringResource(link.subtitleRes),
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = palette.secondary,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                    Icon(
+                                        imageVector = Icons.AutoMirrored.Outlined.OpenInNew,
+                                        contentDescription = null,
+                                        tint = palette.secondary,
+                                        modifier = Modifier.size(16.dp)
                                     )
                                 }
-                                Icon(
-                                    imageVector = Icons.AutoMirrored.Outlined.OpenInNew,
-                                    contentDescription = null,
-                                    tint = palette.secondary,
-                                    modifier = Modifier.size(16.dp)
-                                )
+                                IconButton(
+                                    onClick = {
+                                        val shareIntent = Intent(Intent.ACTION_SEND).apply {
+                                            type = "text/plain"
+                                            putExtra(Intent.EXTRA_SUBJECT, title)
+                                            putExtra(Intent.EXTRA_TEXT, link.url)
+                                        }
+                                        runCatching {
+                                            context.startActivity(Intent.createChooser(shareIntent, shareLabel))
+                                        }
+                                    }
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(32.dp)
+                                            .clip(CircleShape)
+                                            .background(palette.sidebar),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Outlined.Share,
+                                            contentDescription = shareLabel,
+                                            tint = palette.foreground,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                    }
+                                }
                             }
                         }
                     }
@@ -773,90 +821,184 @@ private fun AidenPairingSteps() {
     }
 }
 
-/** Camera, setup code, or pasted details. [onScanned] gets a retry callback that re-arms the camera. */
+/**
+ * Single-page progressive pairing layout matching iOS `AidenPairingView`: camera viewfinder
+ * first (with in-place `failedQRPayload` de-duplication instead of tearing down CameraX),
+ * Nearby on Wi-Fi discovered immediately on screen open, and manual address/code fields folded
+ * behind one "Enter address and code" button until asked for or needed.
+ */
 @Composable
 private fun AidenPairingMethods(
     isPairing: Boolean,
     errorMessage: String?,
+    onClearError: () -> Unit,
     onScanned: (String, () -> Unit) -> Unit,
     onManualCode: (String, String) -> Unit
 ) {
     val palette = AidenTheme.palette
     val haptics = LocalAidenHaptics.current
-    var selectedTab by rememberSaveable { mutableIntStateOf(0) } // 0: Scan QR, 1: Setup code, 2: Paste
+    val reduceMotion = aidenReduceMotion()
     var manualCode by rememberSaveable { mutableStateOf("") }
     var endpointUrl by rememberSaveable { mutableStateOf("") }
     var qrJsonInput by rememberSaveable { mutableStateOf("") }
+    var openedManualEntry by rememberSaveable { mutableStateOf(false) }
+    var showPastePayload by rememberSaveable { mutableStateOf(false) }
+    var selectedNearbyEndpoint by rememberSaveable { mutableStateOf<String?>(null) }
     var cameraState by remember { mutableStateOf(AidenPairingCamera.STARTING) }
-    var scanAttempt by remember { mutableIntStateOf(0) }
+    var scanComplete by remember { mutableStateOf(false) }
+    var failedQRPayload by remember { mutableStateOf<String?>(null) }
     var discoveryRefresh by remember { mutableIntStateOf(0) }
-    val (nearbyDesktops, discoveryError) = rememberNearbyDesktops(selectedTab == 1, discoveryRefresh)
+    val (nearbyDesktops, discoveryError) = rememberNearbyDesktops(enabled = true, refresh = discoveryRefresh)
+    val addressFocusRequester = remember { FocusRequester() }
     val codeFocusRequester = remember { FocusRequester() }
     val focusManager = LocalFocusManager.current
+    var pendingFocusField by remember { mutableStateOf<String?>(null) }
+
+    val layout = AidenAddComputerLayout.resolve(
+        camera = cameraState,
+        isPairing = isPairing,
+        openedManualEntry = openedManualEntry,
+        pickedNearby = selectedNearbyEndpoint != null,
+        hasTypedEntry = endpointUrl.isNotEmpty() || manualCode.isNotEmpty() || qrJsonInput.isNotEmpty(),
+        hasEntryError = false,
+        pairingFailed = errorMessage != null
+    )
+
+    LaunchedEffect(layout.showsManualEntry, pendingFocusField) {
+        if (!layout.showsManualEntry || pendingFocusField == null) return@LaunchedEffect
+        val target = pendingFocusField
+        pendingFocusField = null
+        runCatching {
+            if (target == "code") codeFocusRequester.requestFocus()
+            else addressFocusRequester.requestFocus()
+        }
+    }
+
     val canConnect = manualCode.replace("-", "").length == 20 && endpointUrl.isNotBlank()
     fun submitManual() {
-        if (!isPairing && canConnect) onManualCode(manualCode, endpointUrl.trim())
+        if (!isPairing && canConnect) {
+            focusManager.clearFocus()
+            onManualCode(manualCode, endpointUrl.trim())
+        }
     }
 
     Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
-        AidenPairingModeTabs(
-            selectedTab = selectedTab,
-            onSelectTab = { tab ->
-                if (tab != selectedTab) {
+        Column(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            AidenQRCodeScanner(
+                onCodeScanned = { scanned ->
+                    if (!scanComplete && scanned != failedQRPayload) {
+                        scanComplete = true
+                        onClearError()
+                        onScanned(scanned) {
+                            failedQRPayload = scanned
+                            scanComplete = false
+                        }
+                    }
+                },
+                ignoredPayload = failedQRPayload,
+                didRecognize = scanComplete,
+                isScanning = layout.viewfinderScans,
+                onCameraStateChanged = { state -> cameraState = state }
+            )
+            Text(
+                text = stringResource(if (isPairing) R.string.pairing_in_progress else layout.caption.textRes),
+                style = MaterialTheme.typography.bodyMedium,
+                color = palette.secondary,
+                textAlign = TextAlign.Center,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 8.dp)
+                    .semantics { if (isPairing) liveRegion = LiveRegionMode.Polite }
+            )
+        }
+
+        if (nearbyDesktops.isNotEmpty() || discoveryError != null) {
+            AidenNearbyDesktopsCard(
+                desktops = nearbyDesktops,
+                selectedEndpoint = endpointUrl,
+                discoveryError = discoveryError,
+                enabled = !isPairing,
+                onUse = { endpoint ->
                     haptics.selection()
-                    selectedTab = tab
+                    endpointUrl = endpoint
+                    selectedNearbyEndpoint = endpoint
+                    openedManualEntry = true
+                    showPastePayload = false
+                    onClearError()
+                    pendingFocusField = "code"
+                },
+                onSearchAgain = {
+                    haptics.selection()
+                    discoveryRefresh++
                 }
-            }
-        )
+            )
+        }
 
         errorMessage?.let { AidenPairingError(it) }
 
-        when (selectedTab) {
-            0 -> {
-                key(scanAttempt) {
-                    AidenQRCodeScanner(
-                        onCodeScanned = { scanned -> onScanned(scanned) { scanAttempt += 1 } },
-                        onCameraStateChanged = { state -> cameraState = state }
-                    )
-                }
-                val layout = AidenAddComputerLayout.resolve(
-                    camera = cameraState,
-                    isPairing = isPairing,
-                    openedManualEntry = false,
-                    pickedNearby = false,
-                    hasTypedEntry = false,
-                    hasEntryError = errorMessage != null,
-                    pairingFailed = errorMessage != null
-                )
+        if (!layout.showsManualEntry) {
+            TextButton(
+                contentPadding = AidenButtonDefaults.TextContentPadding,
+                onClick = {
+                    haptics.selection()
+                    openedManualEntry = true
+                    pendingFocusField = "address"
+                },
+                shape = AidenShape.Button,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = AidenUi.MinimumTouchTarget)
+            ) {
                 Text(
-                    text = stringResource(if (isPairing) R.string.pairing_in_progress else layout.caption.textRes),
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = palette.secondary,
-                    textAlign = TextAlign.Center,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 8.dp)
-                        .semantics { if (isPairing) liveRegion = LiveRegionMode.Polite }
+                    text = stringResource(R.string.pairing_enter_address_and_code),
+                    style = MaterialTheme.typography.bodyLarge,
+                    fontWeight = FontWeight.Medium,
+                    color = palette.foreground
                 )
             }
-            1 -> {
-                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    AidenNearbyDesktopsCard(
-                        desktops = nearbyDesktops,
-                        selectedEndpoint = endpointUrl,
-                        discoveryError = discoveryError,
-                        enabled = !isPairing,
-                        onUse = { endpoint ->
-                            endpointUrl = endpoint
-                            focusManager.clearFocus()
-                            codeFocusRequester.requestFocus()
+        }
+
+        AnimatedVisibility(
+            visible = layout.showsManualEntry,
+            enter = fadeIn(AidenMotion.nonSpatial(reduceMotion)) + expandVertically(AidenMotion.spatial(reduceMotion)),
+            exit = fadeOut(AidenMotion.nonSpatial(reduceMotion)) + shrinkVertically(AidenMotion.spatial(reduceMotion))
+        ) {
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                if (showPastePayload) {
+                    AidenPairingTextField(
+                        label = stringResource(R.string.pairing_paste_label),
+                        value = qrJsonInput,
+                        onValueChange = {
+                            qrJsonInput = it
+                            onClearError()
                         },
-                        onSearchAgain = { discoveryRefresh++ }
+                        placeholder = stringResource(R.string.pairing_paste_placeholder),
+                        enabled = !isPairing,
+                        singleLine = false,
+                        minLines = 4
                     )
+                    AidenPairingActionButton(
+                        text = stringResource(R.string.pairing_import),
+                        busy = isPairing,
+                        enabled = qrJsonInput.isNotBlank(),
+                        onClick = {
+                            focusManager.clearFocus()
+                            onScanned(qrJsonInput) {}
+                        }
+                    )
+                } else {
                     AidenPairingTextField(
                         label = stringResource(R.string.pairing_desktop_address),
                         value = endpointUrl,
-                        onValueChange = { endpointUrl = it },
+                        onValueChange = { value ->
+                            endpointUrl = value
+                            if (selectedNearbyEndpoint != value) selectedNearbyEndpoint = null
+                            onClearError()
+                        },
                         placeholder = stringResource(R.string.pairing_desktop_address_placeholder),
                         helperText = stringResource(R.string.pairing_desktop_address_helper),
                         enabled = !isPairing,
@@ -865,12 +1007,16 @@ private fun AidenPairingMethods(
                             autoCorrectEnabled = false,
                             imeAction = ImeAction.Next
                         ),
-                        keyboardActions = KeyboardActions(onNext = { codeFocusRequester.requestFocus() })
+                        keyboardActions = KeyboardActions(onNext = { codeFocusRequester.requestFocus() }),
+                        modifier = Modifier.focusRequester(addressFocusRequester)
                     )
                     AidenPairingTextField(
                         label = stringResource(R.string.pairing_setup_code),
                         value = manualCode,
-                        onValueChange = { manualCode = formatCrockfordCode(it) },
+                        onValueChange = { value ->
+                            manualCode = formatCrockfordCode(value)
+                            onClearError()
+                        },
                         placeholder = stringResource(R.string.pairing_setup_code_placeholder),
                         helperText = stringResource(R.string.pairing_setup_code_helper),
                         enabled = !isPairing,
@@ -894,38 +1040,23 @@ private fun AidenPairingMethods(
                         onClick = { submitManual() }
                     )
                 }
-            }
-            else -> {
-                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    AidenPairingTextField(
-                        label = stringResource(R.string.pairing_paste_label),
-                        value = qrJsonInput,
-                        onValueChange = { qrJsonInput = it },
-                        placeholder = stringResource(R.string.pairing_paste_placeholder),
-                        enabled = !isPairing,
-                        singleLine = false,
-                        minLines = 4
-                    )
-                    AidenPairingActionButton(
-                        text = stringResource(R.string.pairing_import),
-                        busy = isPairing,
-                        enabled = qrJsonInput.isNotBlank(),
-                        onClick = { onScanned(qrJsonInput) {} }
+                TextButton(
+                    contentPadding = AidenButtonDefaults.TextContentPadding,
+                    onClick = {
+                        haptics.selection()
+                        showPastePayload = !showPastePayload
+                    },
+                    shape = AidenShape.Button,
+                    modifier = Modifier.heightIn(min = AidenUi.MinimumTouchTarget)
+                ) {
+                    Text(
+                        stringResource(
+                            if (showPastePayload) R.string.pairing_back_to_scanning
+                            else R.string.pairing_paste_details
+                        )
                     )
                 }
             }
-        }
-
-        TextButton(
-            contentPadding = AidenButtonDefaults.TextContentPadding,
-            onClick = {
-                haptics.selection()
-                selectedTab = if (selectedTab == 2) 0 else 2
-            },
-            shape = AidenShape.Button,
-            modifier = Modifier.heightIn(min = AidenUi.MinimumTouchTarget)
-        ) {
-            Text(stringResource(if (selectedTab == 2) R.string.pairing_back_to_scanning else R.string.pairing_paste_details))
         }
     }
 }

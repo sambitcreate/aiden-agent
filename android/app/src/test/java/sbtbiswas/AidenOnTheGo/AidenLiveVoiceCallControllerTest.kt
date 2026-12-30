@@ -38,10 +38,12 @@ import sbtbiswas.AidenOnTheGo.features.livevoice.AidenLiveVoiceAudioIO
 import sbtbiswas.AidenOnTheGo.features.livevoice.AidenLiveVoiceCallController
 import sbtbiswas.AidenOnTheGo.features.livevoice.AidenLiveVoiceCallState
 import sbtbiswas.AidenOnTheGo.features.livevoice.AidenLiveVoiceFailureKind
+import sbtbiswas.AidenOnTheGo.features.livevoice.AidenLiveVoiceFocusAction
 import sbtbiswas.AidenOnTheGo.features.livevoice.AidenLiveVoicePhase
 import sbtbiswas.AidenOnTheGo.features.livevoice.AidenLiveVoicePlaybackQueue
 import sbtbiswas.AidenOnTheGo.features.livevoice.AidenLiveVoiceSpeaker
 import sbtbiswas.AidenOnTheGo.features.livevoice.AndroidAidenLiveVoiceAudioEngine
+import sbtbiswas.AidenOnTheGo.features.livevoice.aidenLiveVoiceFocusAction
 import sbtbiswas.AidenOnTheGo.networking.AidenLiveVoiceTransport
 import sbtbiswas.AidenOnTheGo.networking.AidenRemoteClient
 import sbtbiswas.AidenOnTheGo.networking.AidenRemoteLiveVoiceTransport
@@ -142,8 +144,10 @@ class AidenLiveVoiceCallControllerTest {
         val flushes = AtomicInteger(0)
         val played = CopyOnWriteArrayList<ByteArray>()
         val mutedCalls = CopyOnWriteArrayList<Boolean>()
+        val pausedCalls = CopyOnWriteArrayList<Boolean>()
         val speakerCalls = CopyOnWriteArrayList<Boolean>()
         @Volatile private var focusLostListener: (() -> Unit)? = null
+        @Volatile private var focusPausedListener: ((Boolean) -> Unit)? = null
         @Volatile private var input: Channel<ByteArray> = Channel(Channel.UNLIMITED)
 
         override suspend fun start(): Flow<ByteArray> {
@@ -169,8 +173,24 @@ class AidenLiveVoiceCallControllerTest {
             focusLostListener?.invoke()
         }
 
+        fun setTransientAudioFocusPaused(paused: Boolean) {
+            focusPausedListener?.invoke(paused)
+        }
+
         override fun setOnAudioFocusLost(listener: (() -> Unit)?) {
             focusLostListener = listener
+        }
+
+        override fun setOnAudioFocusPausedChanged(listener: ((Boolean) -> Unit)?) {
+            focusPausedListener = listener
+        }
+
+        override fun setPausedBySystem(paused: Boolean) {
+            pausedCalls.add(paused)
+            if (paused) {
+                _micLevel.value = 0f
+                _speakerLevel.value = 0f
+            }
         }
 
         override fun stop() {
@@ -534,6 +554,12 @@ class AidenLiveVoiceCallControllerTest {
         try {
             call.startCall(machineName = "Studio Mac")
             eventually(6_000) { call.state.value.phase == AidenLiveVoicePhase.LISTENING }
+            assertTrue(call.state.value.offersCamera)
+            assertEquals("Why are phones timing out?", AidenDemoLiveVoice.QUESTION)
+            assertEquals(
+                "Discovery can take 8 seconds, so a 10-second limit is too tight. Want me to raise it to 30?",
+                AidenDemoLiveVoice.ANSWER
+            )
             eventually(6_000) {
                 call.state.value.captions.any { it.id == 1 && it.text == AidenDemoLiveVoice.QUESTION && it.isFinal } &&
                     call.state.value.captions.any { it.id == 2 && it.text == AidenDemoLiveVoice.ANSWER && it.isFinal }
@@ -552,6 +578,12 @@ class AidenLiveVoiceCallControllerTest {
             assertFalse(call.state.value.isSpeakerphoneOn)
 
             eventually(6_000) { call.state.value.phase == AidenLiveVoicePhase.LISTENING }
+            assertTrue(call.state.value.offersCamera)
+            assertEquals("Why are phones timing out?", AidenDemoLiveVoice.QUESTION)
+            assertEquals(
+                "Discovery can take 8 seconds, so a 10-second limit is too tight. Want me to raise it to 30?",
+                AidenDemoLiveVoice.ANSWER
+            )
             call.interrupt()
             assertEquals(AidenLiveVoicePhase.LISTENING, call.state.value.phase)
             assertEquals(0f, call.speakerLevel.value)
@@ -1002,5 +1034,75 @@ class AidenLiveVoiceCallControllerTest {
             call.close()
             scope.cancel()
         }
+    }
+
+    @Test
+    fun transientAudioFocusLossPausesAndResumesCallWithoutEndingIt() = runBlocking {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        val transport = TestTransport()
+        val audio = TestAudio()
+        val call = readyCall(scope, transport, audio)
+        try {
+            assertTrue(call.state.value.offersCamera)
+            assertFalse(call.state.value.isPausedBySystem)
+
+            val pcm = AidenDemoLiveVoice.tone(frames = 240, amplitude = 0.2f)
+            transport.send(AidenLiveVoiceEvent.Audio(Base64.getEncoder().encodeToString(pcm)))
+            eventually { call.state.value.phase == AidenLiveVoicePhase.SPEAKING && audio.played.size == 1 }
+
+            audio.setTransientAudioFocusPaused(true)
+            eventually { call.state.value.isPausedBySystem }
+            assertTrue(call.state.value.phase.isLive)
+            assertEquals(AidenLiveVoicePhase.LISTENING, call.state.value.phase)
+            assertEquals(0f, call.activeLevel(), 0f)
+            assertEquals(true, audio.pausedCalls.last())
+            assertTrue(audio.flushes.get() >= 1)
+
+            // Incoming mic audio while paused by system is transmitted only as silence.
+            repeat(4) { audio.hear(ByteArray(1_280) { 7 }, level = 0.8f) }
+            eventually { transport.posts.size >= 1 }
+            assertTrue(transport.posted.all { it == 0.toByte() })
+
+            // Restoring focus resumes the call without starting a new session.
+            audio.setTransientAudioFocusPaused(false)
+            eventually { !call.state.value.isPausedBySystem }
+            assertEquals(false, audio.pausedCalls.last())
+            assertEquals(1, transport.starts.get())
+
+            repeat(4) { audio.hear(ByteArray(1_280) { 9 }, level = 0.6f) }
+            eventually { transport.posted.size == 8 * 1_280 }
+            assertArrayEquals(
+                ByteArray(4 * 1_280) { 9 },
+                transport.posted.copyOfRange(4 * 1_280, 8 * 1_280)
+            )
+            call.endCall()
+        } finally {
+            call.close()
+            scope.cancel()
+        }
+    }
+
+    @Test
+    fun focusActionMapsLossTransientPauseAndGainResume() {
+        assertEquals(
+            AidenLiveVoiceFocusAction.END,
+            aidenLiveVoiceFocusAction(android.media.AudioManager.AUDIOFOCUS_LOSS, currentlyPaused = false)
+        )
+        assertEquals(
+            AidenLiveVoiceFocusAction.PAUSE,
+            aidenLiveVoiceFocusAction(android.media.AudioManager.AUDIOFOCUS_LOSS_TRANSIENT, currentlyPaused = false)
+        )
+        assertEquals(
+            AidenLiveVoiceFocusAction.NONE,
+            aidenLiveVoiceFocusAction(android.media.AudioManager.AUDIOFOCUS_LOSS_TRANSIENT, currentlyPaused = true)
+        )
+        assertEquals(
+            AidenLiveVoiceFocusAction.RESUME,
+            aidenLiveVoiceFocusAction(android.media.AudioManager.AUDIOFOCUS_GAIN, currentlyPaused = true)
+        )
+        assertEquals(
+            AidenLiveVoiceFocusAction.NONE,
+            aidenLiveVoiceFocusAction(android.media.AudioManager.AUDIOFOCUS_GAIN, currentlyPaused = false)
+        )
     }
 }

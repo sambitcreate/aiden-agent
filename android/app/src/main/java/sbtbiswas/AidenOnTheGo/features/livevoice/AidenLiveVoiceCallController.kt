@@ -79,6 +79,8 @@ data class AidenLiveVoiceCallState(
     val targetTitle: String = "Aiden",
     val machineName: String = "",
     val isMuted: Boolean = false,
+    val isPausedBySystem: Boolean = false,
+    val offersCamera: Boolean = false,
     val isSpeakerphoneOn: Boolean = true,
     val isPushToTalk: Boolean = false,
     val micLevel: Float = 0f,
@@ -150,6 +152,7 @@ class AidenLiveVoiceCallController(
         }
         synchronized(sendLock) { pending = ByteArray(0) }
         audio.setOnAudioFocusLost { handleAudioFocusLost() }
+        audio.setOnAudioFocusPausedChanged { paused -> handleAudioFocusPausedChanged(paused) }
         _micLevel.value = 0f
         _speakerLevel.value = 0f
         val keepPushToTalk = _state.value.isPushToTalk
@@ -158,6 +161,8 @@ class AidenLiveVoiceCallController(
             targetTitle = targetTitle,
             machineName = machineName,
             isMuted = false,
+            isPausedBySystem = false,
+            offersCamera = false,
             isSpeakerphoneOn = true,
             isPushToTalk = keepPushToTalk
         )
@@ -186,7 +191,7 @@ class AidenLiveVoiceCallController(
      */
     fun activeLevel(): Float {
         val current = _state.value
-        if (!current.phase.isLive || current.isMuted) return 0f
+        if (!current.phase.isLive || current.isMuted || current.isPausedBySystem) return 0f
         if (current.phase == AidenLiveVoicePhase.SPEAKING) return _speakerLevel.value
         if (current.isPushToTalk && !pushToTalkActive) return 0f
         return _micLevel.value
@@ -296,6 +301,7 @@ class AidenLiveVoiceCallController(
             _speakerLevel.value = 0f
         }
         audio.setOnAudioFocusLost(null)
+        audio.setOnAudioFocusPausedChanged(null)
         closed = true
         if (ownsScope) scope.cancel()
     }
@@ -356,7 +362,7 @@ class AidenLiveVoiceCallController(
             return
         }
         activeSession = session
-        _state.update { it.copy(sessionId = session.sessionId) }
+        _state.update { it.copy(sessionId = session.sessionId, offersCamera = session.camera) }
 
         trackJob(scope.launch {
             audio.micLevel.collect { level ->
@@ -448,8 +454,11 @@ class AidenLiveVoiceCallController(
 
     private fun publishSpeakerLevel(level: Float, gen: Long) {
         if (generation.get() != gen) return
-        _speakerLevel.value = if (_state.value.phase.isLive) level else 0f
-        if (generation.get() != gen || !_state.value.phase.isLive) _speakerLevel.value = 0f
+        val active = _state.value.phase.isLive && !_state.value.isPausedBySystem
+        _speakerLevel.value = if (active) level else 0f
+        if (generation.get() != gen || !_state.value.phase.isLive || _state.value.isPausedBySystem) {
+            _speakerLevel.value = 0f
+        }
     }
 
     private fun handleEvent(gen: Long, event: AidenLiveVoiceEvent) {
@@ -467,6 +476,7 @@ class AidenLiveVoiceCallController(
                 pumpSender(gen)
             }
             is AidenLiveVoiceEvent.Audio -> {
+                if (_state.value.isPausedBySystem) return
                 val pcm = try {
                     Base64.getDecoder().decode(event.data)
                 } catch (_: IllegalArgumentException) {
@@ -475,7 +485,7 @@ class AidenLiveVoiceCallController(
                 if (pcm.isNotEmpty() && pcm.size % 2 == 0) {
                     audio.enqueuePlaybackPcm(pcm)
                     _state.update { current ->
-                        if (!current.phase.isLive) current
+                        if (!current.phase.isLive || current.isPausedBySystem) current
                         else current.copy(phase = AidenLiveVoicePhase.SPEAKING)
                     }
                 }
@@ -603,7 +613,7 @@ class AidenLiveVoiceCallController(
     private fun keepAlive(gen: Long) {
         if (generation.get() != gen) return
         val current = _state.value
-        val held = current.isMuted || (current.isPushToTalk && !pushToTalkActive)
+        val held = current.isMuted || current.isPausedBySystem || (current.isPushToTalk && !pushToTalkActive)
         val send = held && !queuedSinceCheck
         queuedSinceCheck = false
         if (!send) return
@@ -671,6 +681,7 @@ class AidenLiveVoiceCallController(
         _state.update { current ->
             current.copy(
                 phase = phase,
+                isPausedBySystem = false,
                 errorMessage = message,
                 failureKind = failureKind,
                 endedReason = endedReason,
@@ -693,6 +704,30 @@ class AidenLiveVoiceCallController(
             endedReason = null,
             hangUp = true
         )
+    }
+
+    private fun handleAudioFocusPausedChanged(paused: Boolean) {
+        if (closed || !_state.value.phase.isLive) return
+        audio.setPausedBySystem(paused)
+        if (paused) {
+            audio.clearPlaybackBuffer()
+            _micLevel.value = 0f
+            _speakerLevel.value = 0f
+        }
+        _state.update { current ->
+            if (!current.phase.isLive) {
+                current
+            } else {
+                current.copy(
+                    isPausedBySystem = paused,
+                    phase = if (paused && current.phase == AidenLiveVoicePhase.SPEAKING) {
+                        AidenLiveVoicePhase.LISTENING
+                    } else {
+                        current.phase
+                    }
+                )
+            }
+        }
     }
 
     private fun failureKindForAudioError(error: Throwable): AidenLiveVoiceFailureKind = when (error) {
@@ -748,7 +783,7 @@ class AidenLiveVoiceCallController(
 
     private fun isTransmitting(): Boolean {
         val current = _state.value
-        if (current.isMuted) return false
+        if (current.isMuted || current.isPausedBySystem) return false
         if (current.isPushToTalk && !pushToTalkActive) return false
         return true
     }

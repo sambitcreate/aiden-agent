@@ -6,20 +6,17 @@ import android.content.Context
 import android.content.ContextWrapper
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.net.Uri
 import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.focusable
-import androidx.compose.foundation.gestures.awaitEachGesture
-import androidx.compose.foundation.gestures.awaitFirstDown
-import androidx.compose.foundation.gestures.waitForUpOrCancellation
-import androidx.compose.foundation.indication
 import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.interaction.PressInteraction
 import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -37,27 +34,20 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.CallEnd
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.MicOff
-import androidx.compose.material.icons.filled.Stop
-import androidx.compose.material.icons.outlined.ErrorOutline
 import androidx.compose.material.icons.outlined.GraphicEq
-import androidx.compose.material.icons.outlined.Headset
 import androidx.compose.material.icons.outlined.Info
+import androidx.compose.material.icons.outlined.PhotoCamera
 import androidx.compose.material.icons.outlined.Settings
-import androidx.compose.material.icons.outlined.SpeakerPhone
-import androidx.compose.material.icons.outlined.Subtitles
-import androidx.compose.material.icons.outlined.SubtitlesOff
-import androidx.compose.material.icons.outlined.TouchApp
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -75,56 +65,62 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.input.key.Key
-import androidx.compose.ui.input.key.KeyEventType
-import androidx.compose.ui.input.key.key
-import androidx.compose.ui.input.key.onKeyEvent
-import androidx.compose.ui.input.key.type
-import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.disabled
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.liveRegion
-import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.semantics.paneTitle
 import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
+import androidx.core.graphics.scale
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import sbtbiswas.AidenOnTheGo.R
+import sbtbiswas.AidenOnTheGo.config.AidenAppearanceMode
 import sbtbiswas.AidenOnTheGo.config.AidenPalette
-import sbtbiswas.AidenOnTheGo.ui.theme.AidenDialogConfirmButton
-import sbtbiswas.AidenOnTheGo.ui.theme.AidenTheme
-import sbtbiswas.AidenOnTheGo.ui.theme.AidenUi
+import sbtbiswas.AidenOnTheGo.features.chat.AidenAttachmentCameraSheet
+import sbtbiswas.AidenOnTheGo.features.chat.AidenAudioLevelMeter
+import sbtbiswas.AidenOnTheGo.ui.theme.AidenAnimatedPopover
 import sbtbiswas.AidenOnTheGo.ui.theme.AidenShape
+import sbtbiswas.AidenOnTheGo.ui.theme.AidenTheme
 import sbtbiswas.AidenOnTheGo.ui.theme.LocalAidenHaptics
 import sbtbiswas.AidenOnTheGo.ui.theme.aidenReadableWidth
 import sbtbiswas.AidenOnTheGo.ui.theme.aidenReduceMotion
 import sbtbiswas.AidenOnTheGo.ui.theme.tactilePress
-import kotlinx.coroutines.flow.collectLatest
-import kotlinx.coroutines.launch
+import java.io.ByteArrayOutputStream
+import kotlin.math.max
 
 /** Test tags for the Live Voice call screen and its controls. */
 object AidenLiveVoiceCallTags {
     const val SCREEN = "live_voice_call"
     const val CLOSE = "live_voice_close"
+    const val MACHINE_PILL = "live_voice_machine"
     const val TITLE = "live_voice_title"
     const val SUBTITLE = "live_voice_subtitle"
     const val DURATION = "live_voice_duration"
@@ -132,11 +128,13 @@ object AidenLiveVoiceCallTags {
     const val CAPTIONS_TOGGLE = "live_voice_captions_toggle"
     const val ORB = "live_voice_orb"
     const val STATUS = "live_voice_status"
+    const val LEVEL_METER = "live_voice_level_meter"
     const val INTERRUPT_HINT = "live_voice_interrupt_hint"
     const val CAPTIONS = "live_voice_captions"
     const val CAPTION_ROW_PREFIX = "live_voice_caption_"
     const val PERMISSION = "live_voice_permission"
     const val PERMISSION_ACTION = "live_voice_permission_action"
+    const val CAMERA = "live_voice_camera"
     const val MUTE = "live_voice_mute"
     const val SPEAKER = "live_voice_speaker"
     const val PTT = "live_voice_ptt"
@@ -153,13 +151,11 @@ object AidenLiveVoiceCallTags {
 }
 
 /**
- * Full-screen Live Voice call, matching iOS `AidenLiveVoiceCallView`: a top bar with the call
- * target, duration, optional Demo chip and captions toggle; the draw-phase aurora orb and status
- * in the middle; a toggleable auto-scrolling captions card; and the call dock with Mute,
- * Speaker/Earpiece, Push-to-Talk (or Interrupt while Aiden speaks) and the red End Call button.
- *
- * The microphone permission is requested in place when missing (bypassed in demo mode), with
- * an Open Settings fallback once Android will no longer show the system prompt.
+ * Full-screen Live Voice call with 1:1 iOS `AidenLiveVoiceCallView` parity: forced dark appearance
+ * keeping the user's preset/contrast/Reduce Motion, a minimal top bar (`[∨]`, frosted
+ * `Voice · <Machine>` capsule, `[ⓘ]` popover), Aiden's Bot sprite inside voice-reactive rings,
+ * bold `Aiden` + 5-bar level meter status row, a 2-turn scrolling caption card, and the 3-button
+ * bottom bar (`Camera`, `Mute/Unmute`, solid danger `✕` End Call).
  */
 @Composable
 fun AidenLiveVoiceCallScreen(
@@ -168,11 +164,43 @@ fun AidenLiveVoiceCallScreen(
     modifier: Modifier = Modifier,
     levelProvider: (() -> Float)? = null
 ) {
+    val currentConfig = AidenTheme.config
+    if (currentConfig.mode == AidenAppearanceMode.DARK) {
+        AidenLiveVoiceCallScreenContent(
+            state = state,
+            actions = actions,
+            modifier = modifier,
+            levelProvider = levelProvider
+        )
+    } else {
+        AidenTheme(config = aidenLiveVoiceDarkAppearanceConfig(currentConfig)) {
+            AidenLiveVoiceCallScreenContent(
+                state = state,
+                actions = actions,
+                modifier = modifier,
+                levelProvider = levelProvider
+            )
+        }
+    }
+}
+
+@Composable
+private fun AidenLiveVoiceCallScreenContent(
+    state: AidenLiveVoiceScreenState,
+    actions: AidenLiveVoiceScreenActions,
+    modifier: Modifier = Modifier,
+    levelProvider: (() -> Float)? = null
+) {
     val palette = AidenTheme.palette
     val haptics = LocalAidenHaptics.current
     val context = LocalContext.current
-    var showCaptions by rememberSaveable { mutableStateOf(true) }
+    val density = LocalDensity.current
+    val scope = rememberCoroutineScope()
     var showAbout by rememberSaveable { mutableStateOf(false) }
+    var showCamera by rememberSaveable { mutableStateOf(false) }
+    val hasCamera = remember(context) {
+        context.packageManager.hasSystemFeature(PackageManager.FEATURE_CAMERA_ANY)
+    }
 
     fun micGranted(): Boolean =
         ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
@@ -214,15 +242,6 @@ fun AidenLiveVoiceCallScreen(
         }
     }
 
-    val fallbackTitle = stringResource(R.string.live_voice_title)
-    val title = state.targetTitle.trim().ifEmpty { fallbackTitle }
-    val subtitle = aidenLiveVoiceSubtitle(
-        subtitle = state.subtitle,
-        machineName = state.machineName,
-        format = stringResource(R.string.live_voice_subtitle_format)
-    )
-    val duration = remember(state.elapsedSeconds) { aidenFormatLiveVoiceDuration(state.elapsedSeconds) }
-    val durationDescription = stringResource(R.string.live_voice_duration_cd, duration)
     val showsStartCard = aidenLiveVoiceShowsStartCard(
         phase = state.phase,
         isDemoMode = state.isDemoMode,
@@ -234,19 +253,43 @@ fun AidenLiveVoiceCallScreen(
     } else {
         stringResource(
             aidenLiveVoiceStatusLabelRes(
-                state.phase,
-                state.isMuted,
-                isReadyToStart = showsStartCard
+                phase = state.phase,
+                isMuted = state.isMuted,
+                isReadyToStart = showsStartCard,
+                isPausedBySystem = state.isPausedBySystem
             )
         )
     }
     val statusColor = when {
         state.phase == AidenLiveVoiceUiPhase.ERROR -> palette.dangerText
-        state.isMuted || state.phase == AidenLiveVoiceUiPhase.ENDED -> palette.secondary
+        state.isPausedBySystem || state.isMuted || state.phase == AidenLiveVoiceUiPhase.ENDED -> palette.secondary
         else -> palette.foreground
     }
     val visibleCaptions = remember(state.captions) { aidenLiveVoiceVisibleCaptions(state.captions) }
     val isTerminal = state.phase.isTerminal
+    val resolvedLevelProvider: () -> Float = levelProvider ?: {
+        when {
+            state.isMuted || state.isPausedBySystem -> 0f
+            state.phase == AidenLiveVoiceUiPhase.SPEAKING -> state.speakerLevel
+            else -> state.micLevel
+        }
+    }
+    val showsAudioMeter = state.phase.isConnected && !state.isMuted && !state.isPausedBySystem && micAllowed
+    val endedMessage = if (isTerminal) {
+        val detailRes = aidenLiveVoiceTerminalDetailRes(
+            phase = state.phase,
+            statusDetailRes = state.statusDetailRes
+                ?: aidenLiveVoiceStatusDetailResForMessage(state.errorMessage),
+            errorMessage = state.errorMessage
+        )
+        if (detailRes != null) {
+            stringResource(detailRes)
+        } else {
+            state.errorMessage?.trim().orEmpty()
+        }.takeIf { it.isNotEmpty() }
+    } else {
+        null
+    }
 
     Box(
         modifier = modifier
@@ -266,16 +309,8 @@ fun AidenLiveVoiceCallScreen(
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
             AidenLiveVoiceTopBar(
-                title = title,
-                subtitle = subtitle,
-                duration = duration,
-                durationDescription = durationDescription,
-                isDemoMode = state.isDemoMode,
-                showCaptions = showCaptions,
-                onToggleCaptions = {
-                    haptics.selection()
-                    showCaptions = !showCaptions
-                },
+                machineName = state.machineName,
+                isConnected = state.phase.isConnected,
                 onClose = {
                     haptics.selection()
                     actions.onEndCall()
@@ -293,110 +328,110 @@ fun AidenLiveVoiceCallScreen(
                     .weight(1f),
                 contentAlignment = Alignment.Center
             ) {
-                val orbSize = minOf(
-                    260.dp,
-                    maxWidth * 0.68f,
-                    maxHeight * if (!micAllowed && !isTerminal) 0.30f else 0.44f
-                ).coerceAtLeast(84.dp)
-                val captionsMaxHeight = (maxHeight * 0.28f).coerceIn(64.dp, 180.dp)
+                val maxAvatarCap = if (density.fontScale >= 1.5f) 150.dp else 280.dp
+                val ringsSize = minOf(
+                    maxAvatarCap,
+                    maxWidth * 0.78f,
+                    maxHeight * if (!micAllowed && !isTerminal) 0.30f else 0.38f
+                ).coerceAtLeast(120.dp)
+                val captionsMaxHeight = (maxHeight * if (density.fontScale >= 1.5f) 0.34f else 0.28f)
+                    .coerceAtLeast(120.dp)
+
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
                         .verticalScroll(rememberScrollState())
                         .heightIn(min = maxHeight),
                     horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.Center
+                    verticalArrangement = Arrangement.SpaceBetween
                 ) {
-                    AidenLiveVoiceOrb(
-                        phase = state.phase,
-                        isMuted = state.isMuted,
-                        levelProvider = levelProvider ?: {
-                            when {
-                                state.isMuted -> 0f
-                                state.phase == AidenLiveVoiceUiPhase.SPEAKING -> state.speakerLevel
-                                else -> state.micLevel
-                            }
-                        },
-                        modifier = Modifier
-                            .size(orbSize)
-                            .testTag(AidenLiveVoiceCallTags.ORB)
-                    )
-                    Spacer(Modifier.height(10.dp))
-                    Text(
-                        text = statusText,
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.Medium,
-                        color = statusColor,
-                        textAlign = TextAlign.Center,
-                        modifier = Modifier
-                            .testTag(AidenLiveVoiceCallTags.STATUS)
-                            .semantics { liveRegion = LiveRegionMode.Polite }
-                    )
-                    if (state.phase == AidenLiveVoiceUiPhase.SPEAKING && micAllowed) {
-                        Spacer(Modifier.height(4.dp))
-                        Text(
-                            text = stringResource(R.string.live_voice_interrupt_hint),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = palette.secondary,
-                            textAlign = TextAlign.Center,
-                            modifier = Modifier.testTag(AidenLiveVoiceCallTags.INTERRUPT_HINT)
+                    Spacer(Modifier.height(8.dp))
+
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(16.dp)
+                    ) {
+                        AidenLiveVoiceAvatarRings(
+                            levelProvider = resolvedLevelProvider,
+                            avatarState = aidenLiveVoiceAvatarState(state.phase),
+                            size = ringsSize,
+                            isActive = state.phase.isLive && !state.isMuted && !state.isPausedBySystem,
+                            modifier = Modifier.testTag(AidenLiveVoiceCallTags.ORB)
                         )
-                    }
-                    when {
-                        isTerminal -> {
-                            Spacer(Modifier.height(10.dp))
-                            val detailRes = aidenLiveVoiceTerminalDetailRes(
-                                phase = state.phase,
-                                statusDetailRes = state.statusDetailRes
-                                    ?: aidenLiveVoiceStatusDetailResForMessage(state.errorMessage),
-                                errorMessage = state.errorMessage
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Text(
+                                text = stringResource(R.string.live_voice_title),
+                                style = MaterialTheme.typography.titleLarge.copy(
+                                    fontSize = 22.sp,
+                                    fontWeight = FontWeight.Bold
+                                ),
+                                color = palette.foreground,
+                                textAlign = TextAlign.Center,
+                                modifier = Modifier
+                                    .testTag(AidenLiveVoiceCallTags.TITLE)
+                                    .semantics { heading() }
                             )
-                            val terminalMessage = if (detailRes != null) {
-                                stringResource(detailRes)
-                            } else {
-                                state.errorMessage?.trim().orEmpty()
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                modifier = Modifier
+                                    .testTag(AidenLiveVoiceCallTags.STATUS)
+                                    .semantics(mergeDescendants = true) {
+                                        liveRegion = LiveRegionMode.Polite
+                                    }
+                            ) {
+                                if (showsAudioMeter) {
+                                    AidenLiveVoiceLevelMeter(
+                                        levelProvider = resolvedLevelProvider,
+                                        tint = palette.foreground,
+                                        modifier = Modifier.testTag(AidenLiveVoiceCallTags.LEVEL_METER)
+                                    )
+                                }
+                                Text(
+                                    text = statusText,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    fontWeight = FontWeight.Medium,
+                                    color = statusColor,
+                                    textAlign = TextAlign.Center
+                                )
                             }
-                            AidenLiveVoiceTerminalCard(
-                                isError = state.phase == AidenLiveVoiceUiPhase.ERROR,
-                                message = terminalMessage.takeIf { it.isNotEmpty() },
-                                modifier = Modifier.fillMaxWidth()
-                            )
                         }
+                    }
+
+                    Spacer(Modifier.height(12.dp))
+
+                    when {
                         showsStartCard -> {
-                            Spacer(Modifier.height(10.dp))
                             AidenLiveVoiceStartCard(
                                 onStart = { actions.onStartCall.invoke() },
-                                modifier = Modifier.fillMaxWidth()
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(bottom = 12.dp)
                             )
                         }
-                        !micAllowed -> {
-                            Spacer(Modifier.height(10.dp))
+                        !micAllowed && !isTerminal -> {
                             AidenLiveVoicePermissionCard(
                                 blocked = micAccess == AidenLiveVoiceMicrophoneAccess.BLOCKED,
                                 onAction = requestMicrophone,
-                                modifier = Modifier.fillMaxWidth()
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(bottom = 12.dp)
+                            )
+                        }
+                        visibleCaptions.isNotEmpty() -> {
+                            AidenLiveVoiceCaptionsPanel(
+                                captions = visibleCaptions,
+                                maxHeight = captionsMaxHeight,
+                                modifier = Modifier
+                                    .padding(bottom = 12.dp)
+                                    .testTag(AidenLiveVoiceCallTags.CAPTIONS)
                             )
                         }
                         else -> {
-                            if (state.phase.isLive && state.phase != AidenLiveVoiceUiPhase.SPEAKING) {
-                                Spacer(Modifier.height(8.dp))
-                                AidenLiveVoicePushToTalkToggle(
-                                    checked = state.isPushToTalk,
-                                    onToggle = {
-                                        haptics.selection()
-                                        actions.onTogglePushToTalk()
-                                    },
-                                    modifier = Modifier.testTag(AidenLiveVoiceCallTags.PTT_TOGGLE)
-                                )
-                            }
-                            if (showCaptions && visibleCaptions.isNotEmpty()) {
-                                Spacer(Modifier.height(10.dp))
-                                AidenLiveVoiceCaptionsPanel(
-                                    captions = visibleCaptions,
-                                    maxHeight = captionsMaxHeight,
-                                    modifier = Modifier.testTag(AidenLiveVoiceCallTags.CAPTIONS)
-                                )
-                            }
+                            Spacer(Modifier.height(8.dp))
                         }
                     }
                 }
@@ -404,6 +439,7 @@ fun AidenLiveVoiceCallScreen(
 
             if (isTerminal) {
                 AidenLiveVoiceTerminalActions(
+                    endedMessage = endedMessage,
                     canRetry = state.canRetry,
                     onRetry = {
                         if (!micAllowed) requestMicrophone() else actions.onRetry()
@@ -414,22 +450,14 @@ fun AidenLiveVoiceCallScreen(
                 AidenLiveVoiceControlDock(
                     state = state,
                     micAllowed = micAllowed,
+                    hasCamera = hasCamera,
+                    onOpenCamera = {
+                        haptics.selection()
+                        showCamera = true
+                    },
                     onToggleMute = {
                         haptics.selection()
                         actions.onToggleMute()
-                    },
-                    onToggleSpeakerphone = {
-                        haptics.selection()
-                        actions.onToggleSpeakerphone()
-                    },
-                    onPushToTalkPress = {
-                        haptics.impactLight()
-                        actions.onPushToTalkPress()
-                    },
-                    onPushToTalkRelease = actions.onPushToTalkRelease,
-                    onInterrupt = {
-                        haptics.selection()
-                        actions.onInterrupt()
                     },
                     onEndCall = {
                         haptics.warning()
@@ -438,141 +466,138 @@ fun AidenLiveVoiceCallScreen(
                 )
             }
         }
+
         if (showAbout) {
-            AidenLiveVoiceAboutDialog(onDismiss = { showAbout = false })
+            AidenLiveVoiceAboutPopover(onDismiss = { showAbout = false })
+        }
+
+        if (showCamera) {
+            AidenAttachmentCameraSheet(
+                onBack = { showCamera = false },
+                onCaptured = { photo ->
+                    showCamera = false
+                    scope.launch {
+                        val compressed = withContext(Dispatchers.IO) {
+                            compressLiveVoiceCameraFrame(photo.bytes)
+                        }
+                        if (compressed != null) {
+                            actions.onSendFrame(compressed)
+                        }
+                    }
+                }
+            )
         }
     }
 }
 
 @Composable
+private fun AidenLiveVoiceLevelMeter(
+    levelProvider: () -> Float,
+    tint: Color,
+    modifier: Modifier = Modifier
+) {
+    val currentLevelProvider by rememberUpdatedState(levelProvider)
+    var levels by remember { mutableStateOf(List(5) { 0f }) }
+    LaunchedEffect(Unit) {
+        while (true) {
+            val sample = currentLevelProvider().let { if (it.isFinite()) it.coerceIn(0f, 1f) else 0f }
+            levels = (levels.drop(1) + sample)
+            delay(60L)
+        }
+    }
+    AidenAudioLevelMeter(
+        levels = levels,
+        barCount = 5,
+        barWidth = 3.dp,
+        maxHeight = 14.dp,
+        tint = tint,
+        modifier = modifier
+    )
+}
+
+@Composable
 private fun AidenLiveVoiceTopBar(
-    title: String,
-    subtitle: String,
-    duration: String,
-    durationDescription: String,
-    isDemoMode: Boolean,
-    showCaptions: Boolean,
-    onToggleCaptions: () -> Unit,
+    machineName: String,
+    isConnected: Boolean,
     onClose: () -> Unit,
     onShowAbout: () -> Unit
 ) {
     val palette = AidenTheme.palette
     val closeLabel = stringResource(R.string.live_voice_close_cd)
-    val captionsLabel = stringResource(
-        if (showCaptions) R.string.live_voice_captions_hide_cd else R.string.live_voice_captions_show_cd
-    )
-    val demoLabel = stringResource(R.string.live_voice_demo_chip)
+    val aboutLabel = stringResource(R.string.live_voice_about_title)
+    val cleanMachine = machineName.trim()
+    val pillLabel = if (cleanMachine.isNotEmpty()) {
+        stringResource(R.string.live_voice_subtitle_format, cleanMachine)
+    } else {
+        stringResource(R.string.live_voice_pill_fallback)
+    }
+    val pillDescription = if (cleanMachine.isNotEmpty()) {
+        stringResource(R.string.live_voice_machine_cd, cleanMachine)
+    } else {
+        pillLabel
+    }
 
-    Column(
+    Row(
         modifier = Modifier.fillMaxWidth(),
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(4.dp)
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically
+        AidenLiveVoiceRoundButton(
+            icon = Icons.Default.KeyboardArrowDown,
+            contentDescription = closeLabel,
+            onClick = onClose,
+            modifier = Modifier.testTag(AidenLiveVoiceCallTags.CLOSE),
+            coverSize = 48.dp,
+            visualSize = 44.dp,
+            iconSize = 22.dp
+        )
+        Box(
+            modifier = Modifier.weight(1f),
+            contentAlignment = Alignment.Center
         ) {
-            AidenLiveVoiceRoundButton(
-                icon = Icons.Default.KeyboardArrowDown,
-                contentDescription = closeLabel,
-                onClick = onClose,
-                modifier = Modifier.testTag(AidenLiveVoiceCallTags.CLOSE),
-                coverSize = 48.dp,
-                visualSize = 44.dp,
-                iconSize = 22.dp
-            )
-            Column(
-                modifier = Modifier
-                    .weight(1f)
-                    .padding(horizontal = 6.dp),
-                horizontalAlignment = Alignment.CenterHorizontally
-            ) {
-                Text(
-                    text = title,
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.SemiBold,
-                    color = palette.foreground,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    textAlign = TextAlign.Center,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag(AidenLiveVoiceCallTags.TITLE)
-                        .semantics { heading() }
-                )
-                if (subtitle.isNotEmpty()) {
-                    Text(
-                        text = subtitle,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = palette.secondary,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        textAlign = TextAlign.Center,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag(AidenLiveVoiceCallTags.SUBTITLE)
-                    )
-                }
-            }
-            AidenLiveVoiceRoundButton(
-                icon = Icons.Outlined.Info,
-                contentDescription = stringResource(R.string.live_voice_about_title),
-                onClick = onShowAbout,
-                modifier = Modifier.testTag(AidenLiveVoiceCallTags.ABOUT),
-                coverSize = 48.dp,
-                visualSize = 44.dp,
-                iconSize = 20.dp
-            )
-            AidenLiveVoiceRoundButton(
-                icon = if (showCaptions) Icons.Outlined.Subtitles else Icons.Outlined.SubtitlesOff,
-                contentDescription = captionsLabel,
-                onClick = onToggleCaptions,
-                modifier = Modifier.testTag(AidenLiveVoiceCallTags.CAPTIONS_TOGGLE),
-                isOn = showCaptions,
-                coverSize = 48.dp,
-                visualSize = 44.dp,
-                iconSize = 20.dp
-            )
-        }
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp)
-        ) {
-            if (isDemoMode) {
-                Surface(
-                    shape = CircleShape,
-                    color = palette.accent.copy(alpha = 0.12f),
-                    modifier = Modifier
-                        .testTag(AidenLiveVoiceCallTags.DEMO)
-                        .clearAndSetSemantics { contentDescription = demoLabel }
-                ) {
-                    Text(
-                        text = demoLabel,
-                        style = MaterialTheme.typography.labelSmall,
-                        fontWeight = FontWeight.SemiBold,
-                        color = palette.accentText,
-                        maxLines = 1,
-                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
-                    )
-                }
-            }
             Surface(
                 shape = CircleShape,
-                color = palette.foreground.copy(alpha = 0.08f),
+                color = palette.raised.copy(alpha = 0.85f),
+                border = BorderStroke(1.dp, palette.foreground.copy(alpha = 0.10f)),
                 modifier = Modifier
-                    .testTag(AidenLiveVoiceCallTags.DURATION)
-                    .clearAndSetSemantics { contentDescription = durationDescription }
+                    .heightIn(min = 44.dp)
+                    .testTag(AidenLiveVoiceCallTags.MACHINE_PILL)
+                    .semantics(mergeDescendants = true) {
+                        contentDescription = pillDescription
+                    }
             ) {
-                Text(
-                    text = duration,
-                    style = MaterialTheme.typography.labelSmall,
-                    fontWeight = FontWeight.SemiBold,
-                    color = palette.foreground,
-                    maxLines = 1,
-                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
-                )
+                Row(
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(8.dp)
+                            .clip(CircleShape)
+                            .background(if (isConnected) palette.success else palette.secondary)
+                            .clearAndSetSemantics {}
+                    )
+                    Text(
+                        text = pillLabel,
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.SemiBold,
+                        color = palette.foreground,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
             }
         }
+        AidenLiveVoiceRoundButton(
+            icon = Icons.Outlined.Info,
+            contentDescription = aboutLabel,
+            onClick = onShowAbout,
+            modifier = Modifier.testTag(AidenLiveVoiceCallTags.ABOUT),
+            coverSize = 48.dp,
+            visualSize = 44.dp,
+            iconSize = 20.dp
+        )
     }
 }
 
@@ -580,110 +605,112 @@ private fun AidenLiveVoiceTopBar(
 private fun AidenLiveVoiceControlDock(
     state: AidenLiveVoiceScreenState,
     micAllowed: Boolean,
+    hasCamera: Boolean,
+    onOpenCamera: () -> Unit,
     onToggleMute: () -> Unit,
-    onToggleSpeakerphone: () -> Unit,
-    onPushToTalkPress: () -> Unit,
-    onPushToTalkRelease: () -> Unit,
-    onInterrupt: () -> Unit,
     onEndCall: () -> Unit
 ) {
+    val cameraLabel = stringResource(R.string.live_voice_camera_cd)
     val mutedLabel = stringResource(if (state.isMuted) R.string.live_voice_unmute_cd else R.string.live_voice_mute_cd)
-    val speakerLabel = stringResource(
-        if (state.isSpeakerphoneOn) R.string.live_voice_use_earpiece_cd else R.string.live_voice_use_speaker_cd
-    )
-    val interruptLabel = stringResource(R.string.live_voice_interrupt_cd)
-    val holdLabel = stringResource(
-        if (state.isPushToTalkPressed) R.string.live_voice_talking else R.string.live_voice_hold_to_talk
-    )
-    val talkingLabel = stringResource(R.string.live_voice_talking)
     val endLabel = stringResource(R.string.live_voice_end_call_cd)
-    val live = state.phase.isLive
+    val connected = state.phase.isConnected
 
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .padding(top = 8.dp),
-        horizontalArrangement = Arrangement.SpaceEvenly,
+        horizontalArrangement = Arrangement.spacedBy(24.dp, Alignment.CenterHorizontally),
         verticalAlignment = Alignment.CenterVertically
     ) {
+        if (state.offersCamera) {
+            AidenLiveVoiceRoundButton(
+                icon = Icons.Outlined.PhotoCamera,
+                contentDescription = cameraLabel,
+                onClick = onOpenCamera,
+                modifier = Modifier.testTag(AidenLiveVoiceCallTags.CAMERA),
+                isOn = false,
+                enabled = connected && hasCamera && micAllowed,
+                coverSize = 70.dp,
+                visualSize = 64.dp,
+                iconSize = 24.dp
+            )
+        }
         AidenLiveVoiceRoundButton(
             icon = if (state.isMuted) Icons.Default.MicOff else Icons.Default.Mic,
             contentDescription = mutedLabel,
             onClick = onToggleMute,
             modifier = Modifier.testTag(AidenLiveVoiceCallTags.MUTE),
             isOn = state.isMuted,
-            enabled = live && micAllowed
+            enabled = connected && micAllowed,
+            coverSize = 70.dp,
+            visualSize = 64.dp,
+            iconSize = 24.dp
         )
         AidenLiveVoiceRoundButton(
-            icon = if (state.isSpeakerphoneOn) Icons.Outlined.SpeakerPhone else Icons.Outlined.Headset,
-            contentDescription = speakerLabel,
-            onClick = onToggleSpeakerphone,
-            modifier = Modifier.testTag(AidenLiveVoiceCallTags.SPEAKER),
-            isOn = state.isSpeakerphoneOn,
-            enabled = live
-        )
-        if (state.phase == AidenLiveVoiceUiPhase.SPEAKING) {
-            AidenLiveVoiceRoundButton(
-                icon = Icons.Default.Stop,
-                contentDescription = interruptLabel,
-                onClick = onInterrupt,
-                modifier = Modifier.testTag(AidenLiveVoiceCallTags.INTERRUPT),
-                enabled = true
-            )
-        } else if (state.isPushToTalk) {
-            AidenLiveVoicePushToTalkButton(
-                active = state.isPushToTalkPressed,
-                enabled = live && micAllowed,
-                contentDescription = holdLabel,
-                stateDescription = if (state.isPushToTalkPressed) talkingLabel else null,
-                onPress = onPushToTalkPress,
-                onRelease = onPushToTalkRelease,
-                modifier = Modifier.testTag(AidenLiveVoiceCallTags.PTT)
-            )
-        }
-        AidenLiveVoiceRoundButton(
-            icon = Icons.Default.CallEnd,
+            icon = Icons.Default.Close,
             contentDescription = endLabel,
             onClick = onEndCall,
             modifier = Modifier.testTag(AidenLiveVoiceCallTags.END),
             destructive = true,
+            enabled = state.phase.isLive,
             coverSize = 70.dp,
             visualSize = 64.dp,
-            iconSize = 28.dp
+            iconSize = 26.dp
         )
     }
 }
 
 @Composable
 private fun AidenLiveVoiceTerminalActions(
+    endedMessage: String?,
     canRetry: Boolean,
     onRetry: () -> Unit,
     onDone: () -> Unit
 ) {
-    Row(
+    val palette = AidenTheme.palette
+    Column(
         modifier = Modifier
             .fillMaxWidth()
             .padding(top = 8.dp),
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
-        verticalAlignment = Alignment.CenterVertically
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        AidenLiveVoiceActionPill(
-            text = stringResource(R.string.live_voice_done),
-            onClick = onDone,
-            modifier = Modifier
-                .weight(1f)
-                .testTag(AidenLiveVoiceCallTags.DONE),
-            kind = AidenLiveVoiceActionKind.SOFT
-        )
-        if (canRetry) {
+        if (endedMessage != null) {
+            Text(
+                text = endedMessage,
+                style = MaterialTheme.typography.bodyMedium,
+                color = palette.secondary,
+                textAlign = TextAlign.Center,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 8.dp)
+                    .testTag(AidenLiveVoiceCallTags.TERMINAL_MESSAGE)
+                    .semantics { liveRegion = LiveRegionMode.Polite }
+            )
+        }
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
             AidenLiveVoiceActionPill(
-                text = stringResource(R.string.live_voice_retry),
-                onClick = onRetry,
+                text = stringResource(R.string.live_voice_done),
+                onClick = onDone,
                 modifier = Modifier
                     .weight(1f)
-                    .testTag(AidenLiveVoiceCallTags.RETRY),
-                kind = AidenLiveVoiceActionKind.PRIMARY
+                    .testTag(AidenLiveVoiceCallTags.DONE),
+                kind = AidenLiveVoiceActionKind.SOFT
             )
+            if (canRetry) {
+                AidenLiveVoiceActionPill(
+                    text = stringResource(R.string.live_voice_retry),
+                    onClick = onRetry,
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag(AidenLiveVoiceCallTags.RETRY),
+                    kind = AidenLiveVoiceActionKind.PRIMARY
+                )
+            }
         }
     }
 }
@@ -697,10 +724,9 @@ private fun AidenLiveVoiceRoundButton(
     isOn: Boolean = false,
     enabled: Boolean = true,
     destructive: Boolean = false,
-    coverSize: Dp = 62.dp,
-    visualSize: Dp = 56.dp,
-    iconSize: Dp = 24.dp,
-    stateDescription: String? = null
+    coverSize: Dp = 70.dp,
+    visualSize: Dp = 64.dp,
+    iconSize: Dp = 24.dp
 ) {
     val palette = AidenTheme.palette
     val interaction = remember { MutableInteractionSource() }
@@ -709,13 +735,12 @@ private fun AidenLiveVoiceRoundButton(
     val fill = when {
         destructive -> palette.dangerFill.fill
         isOn -> palette.foreground
-        else -> palette.foreground.copy(alpha = if (enabled) 0.10f else 0.06f)
+        else -> palette.foreground.copy(alpha = 0.10f)
     }
     val contentColor = when {
         destructive -> palette.dangerFill.content
         isOn -> palette.canvas
-        enabled -> palette.foreground
-        else -> palette.foreground.copy(alpha = 0.38f)
+        else -> palette.foreground
     }
 
     Box(
@@ -727,6 +752,7 @@ private fun AidenLiveVoiceRoundButton(
         Box(
             modifier = Modifier
                 .size(visualSize)
+                .alpha(if (enabled) 1f else 0.4f)
                 .clip(shape)
                 .background(fill)
                 .tactilePress(interaction, targetScale = 0.94f)
@@ -740,7 +766,7 @@ private fun AidenLiveVoiceRoundButton(
                 .semantics {
                     role = Role.Button
                     this.contentDescription = contentDescription
-                    if (stateDescription != null) this.stateDescription = stateDescription
+                    if (isOn) selected = true
                 },
             contentAlignment = Alignment.Center
         ) {
@@ -749,158 +775,6 @@ private fun AidenLiveVoiceRoundButton(
                 contentDescription = null,
                 tint = contentColor,
                 modifier = Modifier.size(iconSize)
-            )
-        }
-    }
-}
-
-@Composable
-private fun AidenLiveVoicePushToTalkButton(
-    active: Boolean,
-    enabled: Boolean,
-    contentDescription: String,
-    stateDescription: String?,
-    onPress: () -> Unit,
-    onRelease: () -> Unit,
-    modifier: Modifier = Modifier
-) {
-    val palette = AidenTheme.palette
-    val interaction = remember { MutableInteractionSource() }
-    val focused by interaction.collectIsFocusedAsState()
-    val scope = rememberCoroutineScope()
-    val currentOnPress by rememberUpdatedState(onPress)
-    val currentOnRelease by rememberUpdatedState(onRelease)
-    var locallyPressed by remember { mutableStateOf(false) }
-    val isActive = active || locallyPressed
-    val shape = CircleShape
-    val fill = if (isActive) palette.foreground else palette.foreground.copy(alpha = if (enabled) 0.10f else 0.06f)
-    val contentColor = when {
-        isActive -> palette.canvas
-        enabled -> palette.foreground
-        else -> palette.foreground.copy(alpha = 0.38f)
-    }
-
-    Box(
-        modifier = modifier
-            .size(62.dp)
-            .then(if (focused) Modifier.border(2.dp, palette.focusRing, shape) else Modifier),
-        contentAlignment = Alignment.Center
-    ) {
-        Box(
-            modifier = Modifier
-                .size(56.dp)
-                .clip(shape)
-                .background(fill)
-                .tactilePress(interaction, targetScale = 0.94f)
-                .indication(interaction, ripple())
-                .focusable(enabled = enabled, interactionSource = interaction)
-                .onKeyEvent { event ->
-                    if (!enabled || event.type != KeyEventType.KeyDown) return@onKeyEvent false
-                    when (event.key) {
-                        Key.Enter, Key.NumPadEnter, Key.Spacebar -> {
-                            if (event.nativeKeyEvent.repeatCount > 0) return@onKeyEvent true
-                            if (isActive) currentOnRelease() else currentOnPress()
-                            true
-                        }
-                        else -> false
-                    }
-                }
-                .pointerInput(enabled) {
-                    if (!enabled) return@pointerInput
-                    awaitEachGesture {
-                        val down = awaitFirstDown(requireUnconsumed = false)
-                        val press = PressInteraction.Press(down.position)
-                        scope.launch { interaction.emit(press) }
-                        locallyPressed = true
-                        currentOnPress()
-                        try {
-                            val up = waitForUpOrCancellation()
-                            if (up != null) {
-                                scope.launch { interaction.emit(PressInteraction.Release(press)) }
-                            } else {
-                                scope.launch { interaction.emit(PressInteraction.Cancel(press)) }
-                            }
-                        } finally {
-                            locallyPressed = false
-                            currentOnRelease()
-                        }
-                    }
-                }
-                .semantics {
-                    role = Role.Button
-                    this.contentDescription = contentDescription
-                    if (stateDescription != null) this.stateDescription = stateDescription
-                    if (!enabled) {
-                        disabled()
-                    }
-                    onClick {
-                        if (!enabled) return@onClick false
-                        if (isActive) currentOnRelease() else currentOnPress()
-                        true
-                    }
-                },
-            contentAlignment = Alignment.Center
-        ) {
-            Icon(
-                imageVector = Icons.Outlined.TouchApp,
-                contentDescription = null,
-                tint = contentColor,
-                modifier = Modifier.size(24.dp)
-            )
-        }
-    }
-}
-
-@Composable
-private fun AidenLiveVoicePushToTalkToggle(
-    checked: Boolean,
-    onToggle: () -> Unit,
-    modifier: Modifier = Modifier
-) {
-    val palette = AidenTheme.palette
-    val interaction = remember { MutableInteractionSource() }
-    val focused by interaction.collectIsFocusedAsState()
-    val shape = CircleShape
-    val label = stringResource(R.string.live_voice_push_to_talk)
-    val fill = if (checked) palette.accent.copy(alpha = 0.12f) else palette.foreground.copy(alpha = 0.06f)
-    val contentColor = if (checked) palette.accentText else palette.foreground
-
-    Box(
-        modifier = modifier
-            .heightIn(min = AidenUi.MinimumTouchTarget)
-            .clip(shape)
-            .background(fill)
-            .tactilePress(interaction, targetScale = 0.98f)
-            .then(if (focused) Modifier.border(2.dp, palette.focusRing, shape) else Modifier)
-            .toggleable(
-                value = checked,
-                enabled = true,
-                role = Role.Switch,
-                interactionSource = interaction,
-                indication = ripple(),
-                onValueChange = { onToggle() }
-            )
-            .semantics { contentDescription = label }
-            .padding(horizontal = 12.dp, vertical = 8.dp),
-        contentAlignment = Alignment.Center
-    ) {
-        Row(
-            modifier = Modifier.clearAndSetSemantics {},
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp)
-        ) {
-            Icon(
-                imageVector = Icons.Outlined.TouchApp,
-                contentDescription = null,
-                tint = contentColor,
-                modifier = Modifier.size(16.dp)
-            )
-            Text(
-                text = label,
-                style = MaterialTheme.typography.labelMedium,
-                fontWeight = FontWeight.SemiBold,
-                color = contentColor,
-                maxLines = 1
             )
         }
     }
@@ -1020,36 +894,31 @@ private fun AidenLiveVoiceStartCard(
 }
 
 @Composable
-private fun AidenLiveVoiceAboutDialog(onDismiss: () -> Unit) {
+private fun AidenLiveVoiceAboutPopover(onDismiss: () -> Unit) {
     val palette = AidenTheme.palette
-    AlertDialog(
+    AidenAnimatedPopover(
         onDismissRequest = onDismiss,
-        shape = AidenShape.Dialog,
-        containerColor = palette.raised,
-        titleContentColor = palette.foreground,
-        textContentColor = palette.secondary,
-        title = {
-            Text(
-                text = stringResource(R.string.live_voice_about_title),
-                style = MaterialTheme.typography.titleLarge,
-                fontWeight = FontWeight.Bold
-            )
-        },
-        text = {
+        alignment = Alignment.TopEnd,
+        transformOrigin = TransformOrigin(0.92f, 0f)
+    ) {
+        Surface(
+            shape = AidenShape.Dialog,
+            color = palette.raised,
+            border = BorderStroke(1.dp, palette.foreground.copy(alpha = 0.10f)),
+            modifier = Modifier
+                .statusBarsPadding()
+                .padding(top = 60.dp, start = 16.dp, end = 16.dp)
+                .widthIn(max = 300.dp)
+                .testTag(AidenLiveVoiceCallTags.ABOUT_DIALOG)
+        ) {
             Text(
                 text = stringResource(R.string.live_voice_about_body),
                 style = MaterialTheme.typography.bodyMedium,
-                color = palette.secondary
+                color = palette.foreground,
+                modifier = Modifier.padding(16.dp)
             )
-        },
-        confirmButton = {
-            AidenDialogConfirmButton(
-                text = stringResource(R.string.action_close),
-                onClick = onDismiss
-            )
-        },
-        modifier = Modifier.testTag(AidenLiveVoiceCallTags.ABOUT_DIALOG)
-    )
+        }
+    }
 }
 
 @Composable
@@ -1111,45 +980,6 @@ private fun AidenLiveVoicePermissionCard(
 }
 
 @Composable
-private fun AidenLiveVoiceTerminalCard(
-    isError: Boolean,
-    message: String?,
-    modifier: Modifier = Modifier
-) {
-    val palette = AidenTheme.palette
-    val text = message ?: stringResource(
-        if (isError) R.string.live_voice_error_default else R.string.live_voice_ended_default
-    )
-    val tint = if (isError) palette.dangerText else palette.secondary
-
-    Surface(
-        shape = MaterialTheme.shapes.large,
-        color = palette.raised,
-        modifier = modifier.testTag(AidenLiveVoiceCallTags.TERMINAL_MESSAGE)
-    ) {
-        Column(
-            modifier = Modifier.padding(16.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(6.dp)
-        ) {
-            Icon(
-                imageVector = if (isError) Icons.Outlined.ErrorOutline else Icons.Default.CallEnd,
-                contentDescription = null,
-                tint = tint,
-                modifier = Modifier.size(24.dp)
-            )
-            Text(
-                text = text,
-                style = MaterialTheme.typography.bodyMedium,
-                color = tint,
-                textAlign = TextAlign.Center,
-                modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite }
-            )
-        }
-    }
-}
-
-@Composable
 private fun AidenLiveVoiceCaptionsPanel(
     captions: List<AidenLiveVoiceUiCaption>,
     maxHeight: Dp,
@@ -1181,7 +1011,7 @@ private fun AidenLiveVoiceCaptionsPanel(
                 .fillMaxWidth()
                 .heightIn(max = maxHeight)
                 .verticalScroll(scrollState)
-                .padding(horizontal = 16.dp, vertical = 14.dp),
+                .padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             captions.forEach { caption ->
@@ -1205,7 +1035,6 @@ private fun AidenLiveVoiceCaptionRow(
 ) {
     val speaker = stringResource(aidenLiveVoiceCaptionSpeakerRes(caption.isUser))
     val displayText = aidenLiveVoiceCaptionText(caption.text, ellipsis)
-    val labelColor = if (caption.isUser) palette.accentText else palette.secondary
     val textColor = if (caption.isUser) palette.secondary else palette.foreground
     val textStyle = if (caption.isUser) {
         MaterialTheme.typography.bodyMedium
@@ -1223,7 +1052,7 @@ private fun AidenLiveVoiceCaptionRow(
             text = speaker,
             style = MaterialTheme.typography.labelSmall,
             fontWeight = FontWeight.SemiBold,
-            color = labelColor
+            color = palette.secondary
         )
         Spacer(Modifier.height(2.dp))
         if (caption.isFinal) {
@@ -1243,6 +1072,52 @@ private fun AidenLiveVoiceCaptionRow(
                 color = textColor
             )
         }
+    }
+}
+
+/**
+ * Resizes a captured camera JPEG to at most 1,024px on its long side and compresses it to fit
+ * under [AidenLiveVoiceCallController.MAX_FRAME_BYTES], matching iOS `AidenLiveVoiceCameraPicker.jpeg`.
+ */
+internal fun compressLiveVoiceCameraFrame(
+    jpegBytes: ByteArray,
+    maxLongSide: Int = 1_024,
+    maxBytes: Int = AidenLiveVoiceCallController.MAX_FRAME_BYTES
+): ByteArray? {
+    if (jpegBytes.isEmpty()) return null
+    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+    BitmapFactory.decodeByteArray(jpegBytes, 0, jpegBytes.size, bounds)
+    val sourceWidth = bounds.outWidth
+    val sourceHeight = bounds.outHeight
+    if (sourceWidth <= 0 || sourceHeight <= 0) return null
+    val (targetWidth, targetHeight) = aidenLiveVoiceFrameTargetSize(sourceWidth, sourceHeight, maxLongSide)
+    if (targetWidth <= 0 || targetHeight <= 0) return null
+
+    val decodeOptions = BitmapFactory.Options().apply {
+        var sample = 1
+        while (max(sourceWidth, sourceHeight) / (sample * 2) >= maxLongSide) sample *= 2
+        inSampleSize = sample
+    }
+    val decoded = BitmapFactory.decodeByteArray(jpegBytes, 0, jpegBytes.size, decodeOptions) ?: return null
+    return try {
+        val scaled = if (decoded.width > targetWidth || decoded.height > targetHeight) {
+            decoded.scale(targetWidth, targetHeight)
+        } else {
+            decoded
+        }
+        try {
+            for (quality in intArrayOf(70, 50, 30)) {
+                val output = ByteArrayOutputStream()
+                if (!scaled.compress(Bitmap.CompressFormat.JPEG, quality, output)) continue
+                val encoded = output.toByteArray()
+                if (encoded.isNotEmpty() && encoded.size <= maxBytes) return encoded
+            }
+            null
+        } finally {
+            if (scaled !== decoded) scaled.recycle()
+        }
+    } finally {
+        decoded.recycle()
     }
 }
 

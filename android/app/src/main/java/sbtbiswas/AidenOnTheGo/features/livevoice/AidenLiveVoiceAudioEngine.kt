@@ -90,6 +90,31 @@ interface AidenLiveVoiceAudioIO {
      * audio focus away from the call. Engines without focus handling ignore it.
      */
     fun setOnAudioFocusLost(listener: (() -> Unit)?) {}
+
+    /**
+     * Installs an optional callback invoked when another call or system session
+     * transiently interrupts (`true`) or returns (`false`) audio focus.
+     */
+    fun setOnAudioFocusPausedChanged(listener: ((Boolean) -> Unit)?) {}
+
+    /** Pauses or resumes microphone capture and playback while another session holds audio focus. */
+    fun setPausedBySystem(paused: Boolean) {}
+}
+
+/** How a system audio focus change affects a live call. */
+internal enum class AidenLiveVoiceFocusAction { NONE, PAUSE, RESUME, END }
+
+/** Pure focus transition mapping shared between the hardware engine and unit tests. */
+internal fun aidenLiveVoiceFocusAction(
+    focusChange: Int,
+    currentlyPaused: Boolean
+): AidenLiveVoiceFocusAction = when (focusChange) {
+    AudioManager.AUDIOFOCUS_LOSS -> AidenLiveVoiceFocusAction.END
+    AudioManager.AUDIOFOCUS_LOSS_TRANSIENT ->
+        if (currentlyPaused) AidenLiveVoiceFocusAction.NONE else AidenLiveVoiceFocusAction.PAUSE
+    AudioManager.AUDIOFOCUS_GAIN ->
+        if (currentlyPaused) AidenLiveVoiceFocusAction.RESUME else AidenLiveVoiceFocusAction.NONE
+    else -> AidenLiveVoiceFocusAction.NONE
 }
 
 /** PCM16 RMS and smoothing shared by the hardware engine and the demo engine. */
@@ -191,10 +216,12 @@ class AndroidAidenLiveVoiceAudioEngine(context: Context) : AidenLiveVoiceAudioIO
     private val active = AtomicBoolean(false)
     private val trackLock = Any()
     @Volatile private var muted = false
+    @Volatile private var pausedBySystem = false
     @Volatile private var speakerphoneOn = true
     @Volatile private var micLevelValue = 0f
     @Volatile private var speakerLevelValue = 0f
     @Volatile private var onAudioFocusLost: (() -> Unit)? = null
+    @Volatile private var onAudioFocusPausedChanged: ((Boolean) -> Unit)? = null
 
     @Volatile private var runtime: AudioRuntime? = null
     @Volatile private var activeRecorder: AudioRecord? = null
@@ -214,6 +241,7 @@ class AndroidAidenLiveVoiceAudioEngine(context: Context) : AidenLiveVoiceAudioIO
     override suspend fun start(): Flow<ByteArray> {
         val generation = engineGeneration.incrementAndGet()
         active.set(true)
+        pausedBySystem = false
         return withContext(AUDIO_DISPATCHER) {
             if (!isCurrent(generation)) {
                 active.set(false)
@@ -318,6 +346,7 @@ class AndroidAidenLiveVoiceAudioEngine(context: Context) : AidenLiveVoiceAudioIO
     override fun stop() {
         engineGeneration.incrementAndGet()
         active.set(false)
+        pausedBySystem = false
         playbackGeneration.incrementAndGet()
         playbackQueue.clear()
         playbackSignal.trySend(Unit)
@@ -353,8 +382,46 @@ class AndroidAidenLiveVoiceAudioEngine(context: Context) : AidenLiveVoiceAudioIO
         onAudioFocusLost = listener
     }
 
+    override fun setOnAudioFocusPausedChanged(listener: ((Boolean) -> Unit)?) {
+        onAudioFocusPausedChanged = listener
+    }
+
+    override fun setPausedBySystem(paused: Boolean) {
+        pausedBySystem = paused
+        if (paused) {
+            playbackGeneration.incrementAndGet()
+            playbackQueue.clear()
+            micLevelValue = 0f
+            speakerLevelValue = 0f
+            _micLevel.value = 0f
+            _speakerLevel.value = 0f
+            playbackSignal.trySend(Unit)
+            val track = activeTrack ?: return
+            AUDIO_EXECUTOR.execute {
+                synchronized(trackLock) {
+                    if (activeTrack === track) {
+                        runCatching {
+                            track.pause()
+                            track.flush()
+                        }
+                    }
+                }
+            }
+        } else {
+            val track = activeTrack ?: return
+            AUDIO_EXECUTOR.execute {
+                synchronized(trackLock) {
+                    if (activeTrack === track && active.get() && !pausedBySystem) {
+                        runCatching { track.play() }
+                    }
+                }
+            }
+        }
+    }
+
     override fun enqueuePlaybackPcm(pcm: ByteArray) {
         if (pcm.isEmpty() || pcm.size % 2 != 0) return
+        if (pausedBySystem) return
         val current = runtime ?: return
         if (!active.get() || current.generation != engineGeneration.get()) return
         playbackQueue.enqueue(pcm, playbackGeneration.get())
@@ -493,9 +560,9 @@ class AndroidAidenLiveVoiceAudioEngine(context: Context) : AidenLiveVoiceAudioIO
                 if (read == 0) continue
                 filled += read
                 if (filled >= buffer.size) {
-                    val isMuted = muted
-                    val target = if (isMuted) 0f else AidenLiveVoiceAudioLevel.levelOfPcm16Le(buffer)
-                    if (isMuted) buffer.fill(0)
+                    val suppressed = muted || pausedBySystem
+                    val target = if (suppressed) 0f else AidenLiveVoiceAudioLevel.levelOfPcm16Le(buffer)
+                    if (suppressed) buffer.fill(0)
                     updateMicLevel(target)
                     emit(buffer.copyOf())
                     filled = 0
@@ -528,6 +595,10 @@ class AndroidAidenLiveVoiceAudioEngine(context: Context) : AidenLiveVoiceAudioIO
                 continue
             }
             if (item.generation != playbackGeneration.get()) continue
+            if (pausedBySystem) {
+                updateSpeakerLevel(0f)
+                continue
+            }
             if (item.data.isEmpty() || item.data.size % 2 != 0) continue
             updateSpeakerLevel(AidenLiveVoiceAudioLevel.levelOfPcm16Le(item.data))
             var offset = 0
@@ -552,15 +623,20 @@ class AndroidAidenLiveVoiceAudioEngine(context: Context) : AidenLiveVoiceAudioIO
 
     private fun onFocusChanged(generation: Long, focusChange: Int) {
         if (!isCurrent(generation)) return
-        when (focusChange) {
-            AudioManager.AUDIOFOCUS_LOSS -> {
+        when (aidenLiveVoiceFocusAction(focusChange, pausedBySystem)) {
+            AidenLiveVoiceFocusAction.END -> {
                 clearPlaybackBuffer()
                 onAudioFocusLost?.invoke()
             }
-            AudioManager.AUDIOFOCUS_LOSS_TRANSIENT -> {
-                clearPlaybackBuffer()
+            AidenLiveVoiceFocusAction.PAUSE -> {
+                setPausedBySystem(true)
+                onAudioFocusPausedChanged?.invoke(true)
             }
-            else -> Unit
+            AidenLiveVoiceFocusAction.RESUME -> {
+                setPausedBySystem(false)
+                onAudioFocusPausedChanged?.invoke(false)
+            }
+            AidenLiveVoiceFocusAction.NONE -> Unit
         }
     }
 

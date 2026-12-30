@@ -2,7 +2,11 @@ package sbtbiswas.AidenOnTheGo.features.livevoice
 
 import androidx.annotation.StringRes
 import sbtbiswas.AidenOnTheGo.R
+import sbtbiswas.AidenOnTheGo.config.AidenAppearanceConfig
+import sbtbiswas.AidenOnTheGo.config.AidenAppearanceMode
 import java.util.Locale
+import kotlin.math.max
+import kotlin.math.roundToInt
 
 /** The phase a Live Voice call is in, independent of the transport/audio implementation. */
 enum class AidenLiveVoiceUiPhase {
@@ -23,7 +27,11 @@ enum class AidenLiveVoiceUiPhase {
             this == SPEAKING ||
             this == RECONNECTING
 
-    /** The call has stopped and the screen offers Retry and Done. */
+    /** The session is connected and actively exchanging voice. */
+    val isConnected: Boolean
+        get() = this == LISTENING || this == THINKING || this == SPEAKING
+
+    /** The call has stopped and the screen offers Close and Call again. */
     val isTerminal: Boolean
         get() = this == ENDED || this == ERROR
 }
@@ -46,6 +54,8 @@ data class AidenLiveVoiceScreenState(
     val machineName: String = "",
     val subtitle: String = "",
     val isMuted: Boolean = false,
+    val isPausedBySystem: Boolean = false,
+    val offersCamera: Boolean = false,
     val isSpeakerphoneOn: Boolean = true,
     val isPushToTalk: Boolean = false,
     val isPushToTalkPressed: Boolean = false,
@@ -68,11 +78,29 @@ data class AidenLiveVoiceScreenActions(
     val onPushToTalkPress: () -> Unit = {},
     val onPushToTalkRelease: () -> Unit = {},
     val onInterrupt: () -> Unit = {},
+    val onSendFrame: (ByteArray) -> Unit = {},
     val onRetry: () -> Unit = {},
     val onStartCall: (() -> Unit)? = null,
     val onEndCall: () -> Unit = {},
     val onDismiss: () -> Unit = {}
 )
+
+/** Forces dark mode for Live Voice while keeping the user's preset, contrast, font size and Reduce Motion. */
+fun aidenLiveVoiceDarkAppearanceConfig(config: AidenAppearanceConfig): AidenAppearanceConfig =
+    config.copy(mode = AidenAppearanceMode.DARK)
+
+/** Target pixel dimensions for a Live Voice camera frame, capping the long side to [maxLongSide]. */
+fun aidenLiveVoiceFrameTargetSize(
+    width: Int,
+    height: Int,
+    maxLongSide: Int = 1_024
+): Pair<Int, Int> {
+    if (width <= 0 || height <= 0 || maxLongSide <= 0) return 0 to 0
+    val longSide = max(width, height)
+    if (longSide <= maxLongSide) return width to height
+    val scale = maxLongSide.toFloat() / longSide.toFloat()
+    return max(1, (width * scale).roundToInt()) to max(1, (height * scale).roundToInt())
+}
 
 /** Microphone permission state derived from Android's grant and rationale flags. */
 enum class AidenLiveVoiceMicrophoneAccess { GRANTED, REQUESTABLE, BLOCKED }
@@ -105,23 +133,33 @@ fun aidenFormatLiveVoiceDuration(elapsedSeconds: Long): String {
     }
 }
 
-/** The status caption for a phase, with mute winning over the active listening/speaking word. */
+/** The status caption for a phase, with system-pause then mute winning over active listening/speaking. */
 @StringRes
 fun aidenLiveVoiceStatusLabelRes(
     phase: AidenLiveVoiceUiPhase,
     isMuted: Boolean,
-    isReadyToStart: Boolean = false
+    isReadyToStart: Boolean = false,
+    isPausedBySystem: Boolean = false
 ): Int = when (phase) {
     AidenLiveVoiceUiPhase.IDLE ->
         if (isReadyToStart) R.string.live_voice_status_ready else R.string.live_voice_status_connecting
     AidenLiveVoiceUiPhase.CONNECTING -> R.string.live_voice_status_connecting
     AidenLiveVoiceUiPhase.RECONNECTING -> R.string.live_voice_status_reconnecting
-    AidenLiveVoiceUiPhase.LISTENING ->
-        if (isMuted) R.string.live_voice_status_muted else R.string.live_voice_status_listening
-    AidenLiveVoiceUiPhase.THINKING ->
-        if (isMuted) R.string.live_voice_status_muted else R.string.live_voice_status_thinking
-    AidenLiveVoiceUiPhase.SPEAKING ->
-        if (isMuted) R.string.live_voice_status_muted else R.string.live_voice_status_speaking
+    AidenLiveVoiceUiPhase.LISTENING -> when {
+        isPausedBySystem -> R.string.live_voice_status_paused_by_system
+        isMuted -> R.string.live_voice_status_muted
+        else -> R.string.live_voice_status_listening
+    }
+    AidenLiveVoiceUiPhase.THINKING -> when {
+        isPausedBySystem -> R.string.live_voice_status_paused_by_system
+        isMuted -> R.string.live_voice_status_muted
+        else -> R.string.live_voice_status_thinking
+    }
+    AidenLiveVoiceUiPhase.SPEAKING -> when {
+        isPausedBySystem -> R.string.live_voice_status_paused_by_system
+        isMuted -> R.string.live_voice_status_muted
+        else -> R.string.live_voice_status_speaking
+    }
     AidenLiveVoiceUiPhase.ENDED -> R.string.live_voice_status_ended
     AidenLiveVoiceUiPhase.ERROR -> R.string.live_voice_status_error
 }
@@ -212,8 +250,8 @@ fun aidenLiveVoiceTerminalDetailRes(
 fun aidenLiveVoiceCaptionSpeakerRes(isUser: Boolean): Int =
     if (isUser) R.string.live_voice_speaker_you else R.string.live_voice_speaker_aiden
 
-/** How many caption lines the call screen keeps on view at once. */
-const val AIDEN_LIVE_VOICE_CAPTION_LIMIT = 4
+/** How many caption lines the call screen keeps on view at once (matches iOS `captions.suffix(2)`). */
+const val AIDEN_LIVE_VOICE_CAPTION_LIMIT = 2
 
 /** Longest caption text the screen renders before truncating it. */
 const val AIDEN_LIVE_VOICE_CAPTION_MAX_CHARACTERS = 800

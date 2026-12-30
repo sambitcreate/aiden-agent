@@ -32,6 +32,7 @@ import sbtbiswas.AidenOnTheGo.features.remote.AidenHostRegistry
 import sbtbiswas.AidenOnTheGo.features.remote.AidenHostSummaryState
 import sbtbiswas.AidenOnTheGo.features.remote.AidenRemoteCoordinator
 import sbtbiswas.AidenOnTheGo.networking.AidenRemoteLiveVoiceTransport
+import sbtbiswas.AidenOnTheGo.ui.theme.AidenTheme
 
 /** Maps a typed call failure or ending to its localized terminal copy. */
 @StringRes
@@ -75,6 +76,8 @@ fun aidenLiveVoiceScreenState(
     machineName = state.machineName,
     subtitle = "",
     isMuted = state.isMuted,
+    isPausedBySystem = state.isPausedBySystem,
+    offersCamera = state.offersCamera,
     isSpeakerphoneOn = state.isSpeakerphoneOn,
     isPushToTalk = state.isPushToTalk,
     isPushToTalkPressed = isPushToTalkPressed && state.isPushToTalk,
@@ -309,6 +312,7 @@ fun AidenLiveVoiceRoute(
             controller?.endPushToTalk()
         },
         onInterrupt = { controller?.interrupt() },
+        onSendFrame = { jpeg -> controller?.sendFrame(jpeg) },
         onRetry = {
             controller?.let { active ->
                 if (!active.state.value.phase.isLive) {
@@ -334,11 +338,14 @@ fun AidenLiveVoiceRoute(
         onDismiss = { leaveRoute() }
     )
 
-    AidenLiveVoiceCallScreen(
-        state = screenState,
-        actions = actions,
-        levelProvider = { controller?.activeLevel() ?: 0f }
-    )
+    val darkConfig = aidenLiveVoiceDarkAppearanceConfig(AidenTheme.config)
+    AidenTheme(config = darkConfig) {
+        AidenLiveVoiceCallScreen(
+            state = screenState,
+            actions = actions,
+            levelProvider = { controller?.activeLevel() ?: 0f }
+        )
+    }
 }
 
 private fun Context.findActivity(): Activity? =
