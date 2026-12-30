@@ -41,6 +41,8 @@ fn document(name: &str) -> (String, AttachmentKind) {
 }
 
 fn drop_on_composer(app: &mut AppHarness, paths: Vec<PathBuf>) {
+    // The message box moves while the setup dialog leaves, and a drop beside it is lost.
+    app.h.settle();
     let rect = app.h.by_key(COMPOSER_KEY).expect("the composer").info.rect;
     app.h.rt.drop_files(paths, Some((rect[0] + rect[2] / 2.0, rect[1] + rect[3] / 2.0)));
     app.pump();
@@ -126,13 +128,13 @@ fn a_pdf_that_cannot_be_used_is_refused_with_its_reason() {
     ] {
         let path = write(&app, name, bytes);
         drop_on_composer(&mut app, vec![path]);
-        assert!(app.has_text(refusal), "{refusal}");
+        app.wait_until(refusal, |a| a.has_text(refusal));
     }
     let mut half = pdf(&["Half"]);
     half.resize(6 * 1024 * 1024, b' ');
     let three = ["one.pdf", "two.pdf", "three.pdf"].map(|name| write(&app, name, &half)).to_vec();
     drop_on_composer(&mut app, three);
-    assert!(app.has_text("The selected attachments exceed the 16 MB batch limit."));
+    app.wait_until("the limit", |a| a.has_text("The selected attachments exceed the 16 MB batch limit."));
     assert_eq!(attached(&app), []);
 }
 
