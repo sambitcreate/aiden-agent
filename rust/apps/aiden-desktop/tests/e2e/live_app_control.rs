@@ -235,7 +235,11 @@ fn live_uses_the_real_controls_of_a_page_and_never_takes_its_own_keys_for_the_us
     assert!(app.state().applied.dark(), "the app really went dark");
 
     // Appearance is the page whose switches Live may flip (`LIVE_SAFE_TOGGLE_SECTIONS`). This one is
-    // further down the page: its guard is only readable once it is scrolled into view.
+    // further down the page, in a card Live opens like anybody else (`appearance-settings.tsx:709`):
+    // its guard is only readable once it is scrolled into view.
+    let card = |line: &str| line.contains("button “Chat details");
+    let details = use_control(&mut app, &provider, json!({ "action": "press" }), card);
+    assert_eq!(details.get("ok").and_then(Value::as_bool), Some(true), "{details:?}");
     let switch = |line: &str| line.contains("switch “Show tool activity”");
     assert!(!app.has_state("switch", "Show tool activity", "checked"));
     let flipped = use_control(&mut app, &provider, json!({ "action": "toggle" }), switch);

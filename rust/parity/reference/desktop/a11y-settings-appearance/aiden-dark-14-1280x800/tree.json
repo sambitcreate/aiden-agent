@@ -725,91 +725,6 @@
                                     },
                                     {
                                       "role": "group",
-                                      "name": "When to collapse work details",
-                                      "states": [],
-                                      "children": [
-                                        {
-                                          "role": "generic",
-                                          "name": "",
-                                          "states": [],
-                                          "children": [
-                                            {
-                                              "role": "StaticText",
-                                              "name": "When to collapse work details",
-                                              "states": [],
-                                              "children": []
-                                            }
-                                          ]
-                                        },
-                                        {
-                                          "role": "generic",
-                                          "name": "",
-                                          "states": [],
-                                          "children": [
-                                            {
-                                              "role": "StaticText",
-                                              "name": "Choose when to automatically collapse work previews. Verbose keeps them open; manual choices always take priority.",
-                                              "states": [],
-                                              "children": []
-                                            }
-                                          ]
-                                        },
-                                        {
-                                          "role": "combobox",
-                                          "name": "When to collapse work details",
-                                          "states": [],
-                                          "children": [
-                                            {
-                                              "role": "StaticText",
-                                              "name": "On completion",
-                                              "states": [],
-                                              "children": []
-                                            }
-                                          ]
-                                        }
-                                      ]
-                                    },
-                                    {
-                                      "role": "group",
-                                      "name": "Show tool activity",
-                                      "states": [],
-                                      "children": [
-                                        {
-                                          "role": "generic",
-                                          "name": "",
-                                          "states": [],
-                                          "children": [
-                                            {
-                                              "role": "StaticText",
-                                              "name": "Show tool activity",
-                                              "states": [],
-                                              "children": []
-                                            }
-                                          ]
-                                        },
-                                        {
-                                          "role": "generic",
-                                          "name": "",
-                                          "states": [],
-                                          "children": [
-                                            {
-                                              "role": "StaticText",
-                                              "name": "In Bot chats on this computer, show the steps a Bot takes while it works. They fold to one line when it finishes.",
-                                              "states": [],
-                                              "children": []
-                                            }
-                                          ]
-                                        },
-                                        {
-                                          "role": "switch",
-                                          "name": "Show tool activity",
-                                          "states": [],
-                                          "children": []
-                                        }
-                                      ]
-                                    },
-                                    {
-                                      "role": "group",
                                       "name": "Open chat links in",
                                       "states": [],
                                       "children": [
@@ -909,47 +824,6 @@
                                     },
                                     {
                                       "role": "group",
-                                      "name": "Show context usage in composer",
-                                      "states": [],
-                                      "children": [
-                                        {
-                                          "role": "generic",
-                                          "name": "",
-                                          "states": [],
-                                          "children": [
-                                            {
-                                              "role": "StaticText",
-                                              "name": "Show context usage in composer",
-                                              "states": [],
-                                              "children": []
-                                            }
-                                          ]
-                                        },
-                                        {
-                                          "role": "generic",
-                                          "name": "",
-                                          "states": [],
-                                          "children": [
-                                            {
-                                              "role": "StaticText",
-                                              "name": "Show the token meter beside your message. Context details remain available in the workspace panel.",
-                                              "states": [],
-                                              "children": []
-                                            }
-                                          ]
-                                        },
-                                        {
-                                          "role": "switch",
-                                          "name": "Show context usage in composer",
-                                          "states": [
-                                            "checked"
-                                          ],
-                                          "children": []
-                                        }
-                                      ]
-                                    },
-                                    {
-                                      "role": "group",
                                       "name": "Inline visuals",
                                       "states": [],
                                       "children": [
@@ -997,13 +871,39 @@
                                   ]
                                 },
                                 {
-                                  "role": "generic",
+                                  "role": "group",
                                   "name": "",
                                   "states": [],
                                   "children": [
                                     {
-                                      "role": "heading",
-                                      "name": "Quick Chat",
+                                      "role": "DisclosureTriangle",
+                                      "name": "Chat details On completion · Tool activity off · Context usage shown",
+                                      "states": [],
+                                      "children": [
+                                        {
+                                          "role": "StaticText",
+                                          "name": "Chat details",
+                                          "states": [],
+                                          "children": []
+                                        },
+                                        {
+                                          "role": "StaticText",
+                                          "name": "On completion · Tool activity off · Context usage shown",
+                                          "states": [],
+                                          "children": []
+                                        }
+                                      ]
+                                    }
+                                  ]
+                                },
+                                {
+                                  "role": "group",
+                                  "name": "",
+                                  "states": [],
+                                  "children": [
+                                    {
+                                      "role": "DisclosureTriangle",
+                                      "name": "Quick Chat Temporary · Stays open",
                                       "states": [],
                                       "children": [
                                         {
@@ -1011,92 +911,11 @@
                                           "name": "Quick Chat",
                                           "states": [],
                                           "children": []
-                                        }
-                                      ]
-                                    },
-                                    {
-                                      "role": "group",
-                                      "name": "Default chat mode",
-                                      "states": [],
-                                      "children": [
-                                        {
-                                          "role": "generic",
-                                          "name": "",
-                                          "states": [],
-                                          "children": [
-                                            {
-                                              "role": "StaticText",
-                                              "name": "Default chat mode",
-                                              "states": [],
-                                              "children": []
-                                            }
-                                          ]
                                         },
                                         {
-                                          "role": "generic",
-                                          "name": "",
+                                          "role": "StaticText",
+                                          "name": "Temporary · Stays open",
                                           "states": [],
-                                          "children": [
-                                            {
-                                              "role": "StaticText",
-                                              "name": "Where new chats opened with ⌘⇧Space start. Temporary chats stay out of your sidebar until you save or attach them.",
-                                              "states": [],
-                                              "children": []
-                                            }
-                                          ]
-                                        },
-                                        {
-                                          "role": "combobox",
-                                          "name": "Default Quick Chat mode",
-                                          "states": [],
-                                          "children": [
-                                            {
-                                              "role": "StaticText",
-                                              "name": "Temporary",
-                                              "states": [],
-                                              "children": []
-                                            }
-                                          ]
-                                        }
-                                      ]
-                                    },
-                                    {
-                                      "role": "group",
-                                      "name": "Keep mini-modal open when clicking outside",
-                                      "states": [],
-                                      "children": [
-                                        {
-                                          "role": "generic",
-                                          "name": "",
-                                          "states": [],
-                                          "children": [
-                                            {
-                                              "role": "StaticText",
-                                              "name": "Keep mini-modal open when clicking outside",
-                                              "states": [],
-                                              "children": []
-                                            }
-                                          ]
-                                        },
-                                        {
-                                          "role": "generic",
-                                          "name": "",
-                                          "states": [],
-                                          "children": [
-                                            {
-                                              "role": "StaticText",
-                                              "name": "Once you send a message in Quick Chat, keep the floating conversation pinned on screen while you switch to other apps. Press Escape or the close button to hide it.",
-                                              "states": [],
-                                              "children": []
-                                            }
-                                          ]
-                                        },
-                                        {
-                                          "role": "switch",
-                                          "name": "Keep mini-modal open when clicking outside",
-                                          "states": [
-                                            "checked"
-                                          ],
                                           "children": []
                                         }
                                       ]

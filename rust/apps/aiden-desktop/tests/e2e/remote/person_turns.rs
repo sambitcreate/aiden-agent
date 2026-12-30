@@ -359,7 +359,7 @@ fn a_steer_from_the_phone_ends_the_chats_snooze() {
     let input = json!({ "mode": "steer", "text": "Keep it short." });
     let (status, accepted) =
         post(port, &format!("/streams/{stream}/inputs"), &credential, "turn-steer-key-snooze001", &input);
-    assert!((200..300).contains(&status), "steer: {status} {accepted:?}");
+    assert_eq!((status, accepted.get("status").and_then(Value::as_str)), (200, Some("admitted")), "{accepted:?}");
     app.wait_until("the snooze to end", |_| {
         triage.get(&chat_id).ok().flatten().is_none_or(|entry| entry.snoozed_until.is_none())
     });

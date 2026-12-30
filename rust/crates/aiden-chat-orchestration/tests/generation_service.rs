@@ -48,6 +48,8 @@ use tokio::sync::{Notify, mpsc, oneshot};
 
 #[path = "generation_service/dropped_calls.rs"]
 mod dropped_calls;
+#[path = "generation_service/input_while_starting.rs"]
+mod input_while_starting;
 #[path = "generation_service/quit_waits.rs"]
 mod quit_waits;
 #[path = "generation_service/saved_compaction.rs"]
