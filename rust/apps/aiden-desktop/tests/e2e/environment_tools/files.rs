@@ -189,6 +189,56 @@ fn command_s_saves_the_open_file() {
     app.wait_until("Saved to leave", |a| status(a).unwrap_or_default().is_empty());
 }
 
+/// `saving`: the write and the look for programs that hold the old file happen beside the window.
+#[test]
+fn the_window_goes_on_while_a_file_is_saved() {
+    let mut app = launch(Options::default().with_workspace(WORKSPACE), |dir| {
+        fs::write(dir.join("notes.md"), "first\n").expect("notes");
+        fs::write(dir.join("other.md"), "other\n").expect("other");
+    });
+    let file = app.workspace_dir().join("notes.md");
+    open(&mut app, "notes.md");
+    app.fill(FILE_EDITOR_KEY, "second\n");
+    // Its answer lands with a later frame, so what one update does happens during the save.
+    app.h.update(|s, tx| {
+        s.save_open_workspace_file();
+        assert!(s.environment_ui.file_saving(), "the save has not held up the window");
+        s.open_workspace_file("other.md", tx);
+        assert_eq!(s.environment_ui.open_file.as_deref(), Some("notes.md"));
+        s.environment_ui.file_editor = rune::TextEdit::new("second and third\n");
+    });
+    let saving = |a: &AppHarness| a.state().environment_ui.file_saving();
+    app.wait_until("the save", |a| !saving(a));
+    assert!(app.has_text("Wait for the current save to finish before opening another file."));
+    assert_eq!(fs::read_to_string(&file).expect("saved"), "second\n");
+    assert_eq!(editor_text(&app), "second and third\n", "what was typed meanwhile stays");
+    assert!(app.state().environment_ui.file_dirty, "and is still unsaved");
+    app.click_key(FILE_SAVE_KEY);
+    app.wait_until("the second save", |a| !a.state().environment_ui.file_dirty);
+    assert_eq!(fs::read_to_string(&file).expect("saved"), "second and third\n");
+    assert_eq!(app.state().environment_ui.file_save_error, None);
+}
+
+/// The person may go to another workspace while a file is written.
+#[test]
+fn a_save_lands_in_the_workspace_it_began_in() {
+    let options = Options::default().with_workspace(WORKSPACE).with_workspace("Second");
+    let mut app = launch(options, |dir| fs::write(dir.join("notes.md"), "first\n").expect("notes"));
+    let (home, second) = (folder(&app, WORKSPACE), folder(&app, "Second"));
+    open(&mut app, "notes.md");
+    app.fill(FILE_EDITOR_KEY, "edited\n");
+    app.h.update(|s, _| s.save_open_workspace_file());
+    select(&mut app, "Second");
+    app.wait_until("the save", |a| {
+        a.has_text("Saved notes.md") && a.state().environment_ui.unsaved_file_in(&home).is_none()
+    });
+    assert_eq!(app.state().environment_ui.files_workspace_folder.as_deref(), Some(&*second));
+    assert_eq!(fs::read_to_string(home.join("notes.md")).expect("saved"), "edited\n");
+    select(&mut app, WORKSPACE);
+    app.wait_until("the saved file", |a| editor_text(a) == "edited\n");
+    assert!(!app.state().environment_ui.file_dirty);
+}
+
 /// A file that changed on disk is only replaced once the person agrees to lose the edits.
 #[test]
 fn reloading_a_file_that_changed_on_disk_asks_first() {

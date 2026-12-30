@@ -8,10 +8,10 @@ use aiden_goals::GoalNotification;
 use aiden_limits::usage_limit_core::usage_limit_give_up_notification;
 use aiden_limits::usage_limit_stream::UsageLimitGiveUp;
 use aiden_limits::zone::LocalZone;
-use aiden_shell_core::route::{Route, encode_uri_component};
 
 use super::UsageLimitWaitBridge;
 use crate::app::UiEvent;
+use crate::notifications::BannerPlace;
 use crate::turns::Event;
 
 /// What the usage-limit stream calls when a request of `owner` gives up. A limit that nobody waited
@@ -23,8 +23,8 @@ pub(super) fn on_give_up(
 ) -> Option<Arc<dyn Fn(UsageLimitGiveUp) + Send + Sync>> {
     let opens = match owner {
         UsageOwner::Chat(chat_id) if chat_id.is_empty() => return None,
-        UsageOwner::Chat(chat_id) => Route::Chat { chat_id: chat_id.clone() },
-        UsageOwner::Bot(bot_id) => Route::parse(&format!("/bots/{}/chat", encode_uri_component(bot_id))),
+        UsageOwner::Chat(chat_id) => BannerPlace::Chat(chat_id.clone()),
+        UsageOwner::Bot(bot_id) => BannerPlace::Bot(bot_id.clone()),
     };
     let (ui, clock) = (bridge.ui.clone(), Arc::clone(&bridge.clock));
     Some(Arc::new(move |gave_up| {

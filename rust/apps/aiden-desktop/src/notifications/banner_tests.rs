@@ -1,8 +1,7 @@
 //! port-of: main/services/os-notification-main.test.ts
 //!
 //! Port of main's `main/services/os-notification-main.test.ts` (#1197, 949c8031c2), which this
-//! branch's TypeScript does not have yet. Rust banners report no clicks, so the case about clicks
-//! and failures keeps its failure half.
+//! branch's TypeScript does not have yet.
 
 use std::cell::{Cell, RefCell};
 
@@ -10,6 +9,7 @@ use aiden_config::{ConfigRoots, StoreHooks};
 use aiden_goals::{GoalCause, GoalSource, GoalStatus, GoalView, goal_notification_category, settled_goal_notification};
 
 use super::*;
+use crate::app::{AppEvent, UiEvent, UiSender, WakeSlot};
 
 fn post(text: BannerText<'_>, previews: bool) -> (String, String) {
     let posted = RefCell::new(None);
@@ -98,10 +98,42 @@ fn a_window_that_comes_to_the_front_while_the_setting_is_read_gets_no_banner() {
 
 /// ts: gateway wires click navigation and isolates delivery/navigation errors
 #[test]
-fn a_banner_that_cannot_be_shown_is_reported() {
+fn a_click_reaches_the_window_and_a_banner_that_cannot_be_shown_is_reported() {
+    use std::sync::{Arc, Mutex};
+
+    struct Screen(Mutex<Vec<BannerClick>>, Result<(), ()>);
+    impl PairingRequestNotifierSystem for Screen {
+        fn is_supported(&self) -> bool {
+            true
+        }
+        fn notify(&self, _content: &PairingRequestNotificationContent, click: BannerClick) -> Result<(), ()> {
+            self.0.lock().unwrap().push(click);
+            self.1
+        }
+    }
+
+    let env =
+        crate::launch::launch_env(&aiden_core::EnvSnapshot::empty(), aiden_core::Platform::current(), (1200.0, 800.0));
+    let (ui, events) = UiSender::channel(WakeSlot::default());
+    let banners = Banners::for_launch(&env, ui);
     let sent = text("Ada", "Private text", NotificationCategory::BotUpdate);
-    let failed = post_banner(sent, &|| false, &|| true, |_| Err("no notifier".to_owned()));
-    assert_eq!(failed, Err("no notifier".to_owned()));
+    let place = BannerPlace::Bot("ada".to_owned());
+    let show = || {
+        post_banner(sent, &|| false, &|| true, |banner| {
+            banners.show(&banner.title, &banner.body, banners.opening(place.clone()))
+        })
+    };
+    assert!(!banners.is_supported(), "a test shows nothing by itself");
+    let screen = Arc::new(Screen(Mutex::default(), Ok(())));
+    banners.set_backend(Arc::clone(&screen) as Arc<dyn PairingRequestNotifierSystem>);
+    assert_eq!(show(), Ok(true));
+    assert!(events.try_recv().is_err(), "nothing opens before the click");
+    screen.0.lock().unwrap()[0]();
+    let clicked = events.try_recv().expect("the click");
+    assert!(matches!(clicked, UiEvent::App(AppEvent::BannerClicked(opened)) if opened == place));
+
+    banners.set_backend(Arc::new(Screen(Mutex::default(), Err(()))));
+    assert_eq!(show(), Err("System notification could not be posted.".to_owned()));
 }
 
 /// ts: gateway fails closed when reading notificationPreviews throws

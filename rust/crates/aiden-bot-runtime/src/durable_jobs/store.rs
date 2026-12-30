@@ -4,11 +4,11 @@ use std::fs::{self, DirBuilder, Permissions};
 use std::os::unix::fs::{DirBuilderExt as _, MetadataExt as _, PermissionsExt as _};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
-use std::time::Duration;
 
 use aiden_core::Clock;
 use aiden_fs::sqlite::{
     apply_sqlite_memory_caps, initialize_sqlite_reclamation, reclaim_sqlite_pages, shrink_sqlite_memory,
+    wait_for_sqlite_locks,
 };
 use rusqlite::{Connection, OptionalExtension as _, Row, params};
 use rustix::fs::{Mode, OFlags};
@@ -207,7 +207,7 @@ impl DurableJobStore {
     }
 
     fn prepare(&self, db: &Connection) -> Result<(), JobError> {
-        db.busy_timeout(Duration::from_millis(100))?;
+        wait_for_sqlite_locks(db)?;
         apply_sqlite_memory_caps(db)?;
         initialize_sqlite_reclamation(db)?;
         db.execute_batch("PRAGMA foreign_keys=ON;")?;
@@ -841,6 +841,8 @@ mod sqlite_memory_tests {
             let cache: i64 = db.query_row("PRAGMA cache_size", [], |r| r.get(0)).unwrap();
             assert_eq!(mmap, 0);
             assert_eq!(cache, aiden_fs::sqlite::SQLITE_CACHE_SIZE_KIB);
+            let wait: i64 = db.query_row("PRAGMA busy_timeout", [], |r| r.get(0)).unwrap();
+            assert_eq!(wait, 5_000, "a backup may hold the file for a moment");
         }
         store.shrink_memory();
         store.close();

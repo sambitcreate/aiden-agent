@@ -144,7 +144,6 @@ use aiden_config::PortableConfigStores;
 use aiden_core::{Clock, EnvSnapshot};
 use aiden_mcp::status_events::McpStatusSubscription;
 use aiden_pi_ai::types::AssistantMessage;
-use aiden_remote_host::pairing_requests::{PairingRequestNotificationContent, PairingRequestNotifierSystem};
 use aiden_remote_server::bots::session::AidenRemoteBotSessionService;
 use aiden_schedule::store::ScheduleStore as RealScheduleStore;
 use aiden_secrets::pi_store::EncryptedPiCredentialStore;
@@ -167,8 +166,7 @@ use super::lifecycle_effects::{
 };
 use super::linked_work::DesktopLinkedWorkExecution;
 use super::tools::{
-    BotHostEnv, BotStateChanges, DesktopBannerRecord, DesktopBannerSink, DesktopBotServices, DesktopBotToolContext,
-    DesktopBotToolSources, bot_plans,
+    BotHostEnv, BotStateChanges, DesktopBotServices, DesktopBotToolContext, DesktopBotToolSources, bot_plans,
 };
 use crate::bot_computers::{BotRuntimeHooks, DesktopBotComputers};
 use crate::quit::LateSlot;
@@ -626,36 +624,6 @@ fn plan_live_state(state: &BotLiveSessionState) -> PlanSessionState {
             PlanSessionKind::Interrupted
         }
     })
-}
-
-/// Headless-aware desktop notification sink for [`DesktopBotServices`] banners.
-///
-/// Never pops real OS notifications during unit tests, CI, or headless/e2e runs while keeping
-/// live desktop delivery wired through [`crate::notifications::SystemNotifications`].
-struct DesktopBotBannerSink {
-    env: EnvSnapshot,
-}
-
-impl DesktopBannerSink for DesktopBotBannerSink {
-    fn show(&self, banner: DesktopBannerRecord, on_click: Option<Arc<dyn Fn() + Send + Sync>>) -> Result<(), String> {
-        if cfg!(test)
-            || self.env.get("AIDEN_E2E_KEEP_AWAKE_LOG").is_some()
-            || self.env.get("AIDEN_TEST_MODE").is_some()
-            || self.env.get("AIDEN_HEADLESS").is_some()
-            || self.env.get("CI").is_some()
-            || self.env.get("VITEST").is_some()
-            || self.env.get("PLAYWRIGHT_TEST").is_some()
-        {
-            return Ok(());
-        }
-        let system = crate::notifications::SystemNotifications::new();
-        if !system.is_supported() {
-            return Ok(());
-        }
-        let content = PairingRequestNotificationContent { title: banner.title, body: banner.body };
-        let click = on_click.unwrap_or_else(|| Arc::new(|| {}));
-        system.notify(&content, click).map_err(|()| "System notification could not be posted.".to_owned())
-    }
 }
 
 /// Callback for explicit Settings Composio watch / Calendar read inspection (`mcp:composioWatch:inspect`).
@@ -1625,7 +1593,6 @@ impl DesktopBotRuntime {
         });
         runtime.services.attach_runtime(&runtime);
         drop(execution_peers.set(Arc::downgrade(&runtime)));
-        runtime.services.set_banner_sink(Some(Arc::new(DesktopBotBannerSink { env: env.clone() })));
         runtime.services.set_peer_host(Some(super::peer_tool_host::peer_tool_host(&runtime)));
         let bots = Arc::clone(&runtime.bot_store);
         let homes = Arc::clone(&runtime.managed_workspace);

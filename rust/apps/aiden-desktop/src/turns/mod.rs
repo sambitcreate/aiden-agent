@@ -269,7 +269,7 @@ pub enum Event {
     /// Provider usage-limit wait ended (retry started, content arrived, or aborted).
     UsageLimitCleared { chat_id: String },
     /// A reply waited for a usage limit and stopped waiting: a system notification says so.
-    UsageLimitGaveUp { opens: aiden_shell_core::route::Route, notice: aiden_goals::notification::GoalNotification },
+    UsageLimitGaveUp { opens: crate::notifications::BannerPlace, notice: aiden_goals::notification::GoalNotification },
     /// Re-checking spending after a usage-limit wait refused the retry.
     UsageLimitSpendingRefused { chat_id: String, spending: aiden_generation_core::contracts::SpendingStatusView },
 }

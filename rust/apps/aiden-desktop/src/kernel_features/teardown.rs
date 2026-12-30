@@ -17,6 +17,7 @@ use aiden_kernel::{
 use tokio::sync::oneshot::error::TryRecvError;
 
 use crate::app::{App, AppEvent, SHUTDOWN_GENERATION_GRACE_MS, UiEvent};
+use crate::environment_ui::files::save::SAVE_WAIT;
 use crate::schedule_runtime::ScheduleUiEvent;
 use crate::subagents_core::STOPPED_HELPERS_BUDGET;
 use crate::subagents_ui::BACKGROUND_RUN_BUDGET;
@@ -42,6 +43,8 @@ const SUBSYSTEMS: &str = "subsystems";
 /// What is saved once the replies ended. Each takes what it saves from the app before either
 /// starts to write, and they write different files.
 const LAST_WORDS: &str = "last words";
+/// Cleaning up storage and writing the open file touch different files.
+const FILES: &str = "files";
 
 /// `SHUTDOWN_CEILING_SLACK_MS`: what the hard ceiling allows beyond the whole budget of every step
 /// and of [`crate::quit`]'s release after them.
@@ -92,7 +95,13 @@ fn steps() -> Vec<TeardownStep<App>> {
     vec![
         Step::on_host("work that starts work", order::LISTENERS, ms(2_000), stop_starting_work),
         Step::on_host("background subagents", order::LISTENERS, BACKGROUND_RUN_BUDGET, stop_subagents),
-        Step::on_worker("storage cleanup", order::STORAGE_AND_VOICE, ms(6_000), |s| s.storage.end_cleanup()),
+        Step::on_worker("storage cleanup", order::STORAGE_AND_VOICE, ms(6_000), |s| s.storage.end_cleanup())
+            .in_group(FILES),
+        // The old file has already made way: ended now, the project would be without it.
+        Step::on_worker("the file being saved", order::STORAGE_AND_VOICE, SAVE_WAIT, |s| {
+            work(s.file_saves_on_their_way()?)
+        })
+        .in_group(FILES),
         // NOTE Review-H1-live-2: Live lets go of the microphone, its capture file and its session.
         Step::on_host("Aiden Live", order::STORAGE_AND_VOICE, ms(3_000), |s| s.live.shutdown()),
         Step::on_worker("replies", order::GENERATIONS, ms(SHUTDOWN_GENERATION_GRACE_MS + 1_000), settle_replies),

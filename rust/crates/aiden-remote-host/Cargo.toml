@@ -27,6 +27,7 @@ aiden-composer-core.workspace = true
 aiden-tools.workspace = true
 aiden-worktrees = { path = "../aiden-worktrees" }
 aiden-git = { path = "../aiden-git" }
+rustix.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 indexmap.workspace = true

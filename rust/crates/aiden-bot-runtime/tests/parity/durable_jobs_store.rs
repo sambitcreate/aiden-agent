@@ -364,6 +364,23 @@ fn bounded_sqlite_contention_rejects_without_partial_admission_and_can_retry() {
     f.store.enqueue(&input(), "actor", "key").unwrap();
 }
 
+/// rust-only: a backup holds the file for a moment, and the job is still admitted.
+#[test]
+fn a_short_lock_of_another_program_only_delays_a_job() {
+    let f = Fixture::new();
+    let store = &f.store;
+    let raw = f.raw();
+    raw.execute_batch("BEGIN IMMEDIATE").unwrap();
+    std::thread::scope(|scope| {
+        let (done, answer) = std::sync::mpsc::channel();
+        scope.spawn(move || done.send(store.enqueue(&input(), "actor", "key").map(|_| ())));
+        let early = answer.recv_timeout(std::time::Duration::from_millis(400));
+        assert!(early.is_err(), "it waits for the lock: {early:?}");
+        raw.execute_batch("ROLLBACK").unwrap();
+        answer.recv().unwrap().unwrap();
+    });
+}
+
 /// ts: independent profile roots do not share leases, receipts or reservations
 #[test]
 fn independent_profile_roots_do_not_share_leases_receipts_or_reservations() {

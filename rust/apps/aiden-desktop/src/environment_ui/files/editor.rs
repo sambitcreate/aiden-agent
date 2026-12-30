@@ -72,7 +72,7 @@ fn editor_header(s: &App, path: &str, compact: bool, reduced: bool, p: &Pal, t: 
     };
     let back = compact.then(|| {
         icon_button(FILE_BACK_KEY, "Back to files", &lucide::CHEVRON_LEFT)
-            .disabled(ui.git_busy)
+            .disabled(ui.git_busy || ui.file_saving())
             .on_press(|s: &mut App, tx| s.back_to_files(tx))
             .build(p, t)
             .help("Back to files")
@@ -107,7 +107,7 @@ fn editor_header(s: &App, path: &str, compact: bool, reduced: bool, p: &Pal, t: 
         .size(Size::Small)
         .icon(&lucide::SAVE)
         .reduced(reduced)
-        .disabled(!ui.file_dirty || ui.file_load_error.is_some() || ui.git_busy)
+        .disabled(!ui.file_dirty || ui.file_load_error.is_some() || ui.git_busy || ui.file_saving())
         .on_press(|s: &mut App, _| s.save_open_workspace_file());
     let save = if narrow && markdown { save.icon_only() } else { save }.build(p, t).help(save_help(s));
     let status = editor_status(s);
@@ -156,10 +156,12 @@ fn save_help(s: &App) -> String {
     if keys.is_empty() { "Save file".to_owned() } else { format!("Save file ({keys})") }
 }
 
-/// The header's status line. A write finishes before the next frame, so there is no "Saving…".
+/// The header's status line.
 fn editor_status(s: &App) -> &'static str {
     let ui = &s.environment_ui;
-    if ui.git_busy {
+    if ui.file_saving() {
+        "Saving…"
+    } else if ui.git_busy {
         "Git operation…"
     } else if ui.file_save_error.is_some() {
         "Save failed"
