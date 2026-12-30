@@ -49,3 +49,54 @@ async fn a_stop_ends_the_wait_before_an_input_is_accepted() {
     assert_eq!(sent.unwrap_err().message, SEND_STOPPED);
     s.shutdown().await;
 }
+
+/// Stops a turn while its provider answers. Returns the Bot's ledger once the stop is settled.
+async fn ledger_after_a_stop(counts: bool) -> (BotExecutionSession, Arc<SpendingService>, tempfile::TempDir) {
+    let dir = tempfile::tempdir().unwrap();
+    let spending = make_spending(Arc::new(Mutex::new(SpendingDocument::default())), 5.0, 5.0);
+    let transport = ScriptedTransport::new();
+    let asked = Arc::new(Notify::new());
+    let asked_c = Arc::clone(&asked);
+    transport.push_stream(Arc::new(move |_, signal| {
+        let asked = Arc::clone(&asked_c);
+        Box::pin(async move {
+            asked.notify_one();
+            signal.cancelled().await;
+            Ok(make_msg("Half of", 0.0, StopReason::Aborted))
+        })
+    }));
+    transport.push_msg(make_msg("B final", 0.01, StopReason::Stop));
+    let port = TestPort::new(transport, Some(Arc::clone(&spending)));
+    port.counts_spend.store(counts, Ordering::SeqCst);
+    let charges = Arc::clone(&port.charges);
+    let session = BotExecutionSession::open(base_options(dir.path().join("session.sqlite"), port)).await.unwrap();
+    session.send(BotExecutionSendInput::new("A", "A")).await.unwrap();
+    asked.notified().await;
+    session.service.session().stop(&session.bot_id).await.unwrap();
+    let settled = async {
+        while charges.lock().unwrap().is_empty() {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(5), settled).await.expect("the stopped request is settled");
+    (session, spending, dir)
+}
+
+/// rust-only: after a Stop, main asks for a review of the charge of a model that costs nothing
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_stopped_request_waits_for_a_review_only_when_it_can_cost_something() {
+    let owner = SpendingOwner {
+        scope: SpendingOwnerScope { kind: ScopeKind::Bot, id: "bot:one".to_owned(), run: None },
+        budget_scopes: None,
+    };
+    let (session, spending, _dir) = ledger_after_a_stop(false).await;
+    let next = session.send(BotExecutionSendInput::new("B", "B")).await.unwrap();
+    let outcome = session.await_reply(&next.submission_id, BotSignal::new()).await.unwrap();
+    assert!(matches!(outcome, BotExecutionReplyOutcome::Completed { .. }), "{outcome:?}");
+    assert!(spending.pending_dispatch(&owner).unwrap().is_none());
+    session.shutdown().await;
+
+    let (session, spending, _dir) = ledger_after_a_stop(true).await;
+    assert!(spending.pending_dispatch(&owner).unwrap().is_some(), "as in main");
+    session.shutdown().await;
+}

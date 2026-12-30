@@ -787,6 +787,7 @@ fn a_pending_plan_reads_as_waiting() {
 
 mod full_live_parity {
     mod cards;
+    mod routines;
     mod stream;
 
     use std::collections::{HashMap, HashSet, VecDeque};
@@ -2867,6 +2868,7 @@ mod full_live_parity {
             plan: None,
             activity: None,
             queued: vec![],
+            active_routines: vec![],
         };
         let plan = plan_view(BotPlanStatus::Pending, 1, "p1");
         let event = SessionBotLiveEvent {

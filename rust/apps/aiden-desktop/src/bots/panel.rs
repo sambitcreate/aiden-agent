@@ -11,6 +11,7 @@ use aiden_bot_handlers::ipc::RendererDocumentOwner;
 use aiden_bot_runtime::bot_session_service::BotSendInput;
 use aiden_bots::scheduled_routines::{BotRoutine, BotRoutineDeleteInput, BotRoutineRunNowInput, BotRoutineUpdateInput};
 use aiden_bots::types::{BotDefinition, BotUpdateInput};
+use aiden_feature_bots::access_request_actions::user_facing_error_message;
 use aiden_feature_bots_pages::browser_tab::{BotBrowserTabInfo, BrowserTabHold};
 use aiden_feature_bots_pages::chat_pane::BotCard;
 use aiden_feature_bots_pages::connector_watches::ConnectorSourceChoice;
@@ -664,6 +665,9 @@ impl DesktopBots {
             let result = match &card {
                 BotCard::WakeUp { wake_up_id } => bots.cancel_wake_up(&bot_id, wake_up_id).await,
                 BotCard::SkippedRoutine { routine_id } => bots.run_routine(&bot_id, routine_id, None).await,
+                BotCard::RunningRoutine { routine_id } => {
+                    bots.stop_routine(&bot_id, routine_id, "Aiden couldn’t stop that routine.").await
+                }
                 BotCard::Settings { change_id } => bots.answer_settings(&bot_id, change_id, &decision).await,
                 BotCard::Skill { proposal_id } => {
                     let input = json!({
@@ -722,6 +726,21 @@ impl DesktopBots {
         let input =
             BotRoutineRunNowInput { bot_id: bot_id.to_owned(), routine_id: routine_id.to_owned(), expected_updated_at };
         self.on_routines(move |host| host.routines().run_now(input).map(|_| "run_now".to_owned())).await
+    }
+
+    /// Stops a routine from the routines panel, which names it when that fails.
+    pub fn stop_routine_async(self: &Arc<Self>, bot_id: &str, routine_id: String, name: &str) {
+        let (bot_id, fallback) = (bot_id.to_owned(), format!("Aiden couldn’t stop {name}."));
+        self.run(|bots| async move {
+            let result = bots.stop_routine(&bot_id, &routine_id, &fallback).await;
+            bots.live.report(BotUiOutcome::Card { bot_id, card: BotCard::RunningRoutine { routine_id }, result });
+        });
+    }
+
+    async fn stop_routine(&self, bot_id: &str, routine_id: &str, fallback: &str) -> Result<String, String> {
+        let input = json!({ "botId": bot_id, "routineId": routine_id });
+        let stopped = self.call("bots:routines:stop", input).await;
+        stopped.map(|_| "stopped".to_owned()).map_err(|error| user_facing_error_message(&error, fallback))
     }
 
     async fn answer_settings(&self, bot_id: &str, change_id: &str, decision: &str) -> Result<String, String> {
