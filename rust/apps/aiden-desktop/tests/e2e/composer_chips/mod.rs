@@ -31,7 +31,7 @@ fn launched() -> AppHarness {
 }
 
 /// A chat with one answered message.
-fn answered(app: &mut AppHarness, text: &str) -> String {
+pub(crate) fn answered(app: &mut AppHarness, text: &str) -> String {
     app.send(text);
     app.wait_until("the reply", |a| a.has_text_containing(E2E_ASSISTANT_RESPONSE) && a.state().turns.live.is_empty());
     app.state().composer_chat_id()
@@ -58,7 +58,7 @@ fn quote(app: &mut AppHarness, chat: &str) -> bool {
 }
 
 /// How many review comments and quotes wait for the open chat's next message.
-fn chips(app: &AppHarness) -> (usize, usize) {
+pub(crate) fn chips(app: &AppHarness) -> (usize, usize) {
     let chips = &app.state().composer.chips;
     (chips.review_comments.len(), chips.quotes.len())
 }
@@ -73,7 +73,7 @@ fn draft(app: &AppHarness) -> &str {
     &app.state().composer.edit.text
 }
 
-fn saved_prompts(app: &AppHarness, chat: &str) -> Vec<String> {
+pub(crate) fn saved_prompts(app: &AppHarness, chat: &str) -> Vec<String> {
     let saved = app.state().services.chats.get(chat).expect("the store reads").expect("the chat");
     let messages = saved.get("messages").and_then(Value::as_array).cloned().unwrap_or_default();
     let is_user = |message: &&Value| message.get("role").and_then(Value::as_str) == Some("user");
@@ -81,13 +81,13 @@ fn saved_prompts(app: &AppHarness, chat: &str) -> Vec<String> {
 }
 
 /// The model got exactly `text` as a whole message, or as a text part of one.
-fn model_heard(app: &AppHarness, text: &str) -> bool {
+pub(crate) fn model_heard(app: &AppHarness, text: &str) -> bool {
     let quoted = aiden_json::to_string(&Value::from(text));
     app.provider.requests().iter().any(|request| aiden_json::to_string(&request.body).contains(&quoted))
 }
 
 /// Sends the draft, and waits until the chat and the model have exactly `text`.
-fn send_as(app: &mut AppHarness, chat: &str, text: &str) {
+pub(crate) fn send_as(app: &mut AppHarness, chat: &str, text: &str) {
     app.h.focus(COMPOSER_INPUT_KEY);
     app.press("Enter");
     app.wait_until("the message at the model", |a| model_heard(a, text));

@@ -57,6 +57,7 @@ fn planned(folder: Option<&str>, tools: &[&'static str]) -> String {
         no_workspace: false,
         tools: admitted(tools),
         memory: None,
+        saves_memory: false,
         extra_extensions: Vec::new(),
         model_options: None,
         allow_on_demand_tools: true,

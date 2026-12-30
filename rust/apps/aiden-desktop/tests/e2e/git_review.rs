@@ -16,6 +16,7 @@ use aiden_desktop::git_review_ui::{
 use aiden_e2e::{AppHarness, Options};
 use rune_kit::diff::DiffMode;
 
+mod comments;
 mod create_pull_request;
 mod held_git;
 
@@ -367,6 +368,15 @@ fn the_diff_scrolls_by_hunk_from_the_keyboard_and_copies_a_selected_line() {
     assert!(app.state().environment_ui.tools_open, "Escape with a picked line does not close the panel");
 }
 
+pub(crate) fn set_theme(app: &mut AppHarness, mode: aiden_theme::AppearanceMode) {
+    app.h.update(move |s, _| {
+        let mut next = s.appearance.clone();
+        next.mode = mode;
+        aiden_feature_settings::SettingsHost::preview_appearance(s, &next);
+        s.sync();
+    });
+}
+
 /// The long diff in both layouts, light and dark, captured offscreen when `AIDEN_SNAP_DIR` is
 /// set (the visual check that the diff's tints, gutters and header come from Aiden's tokens).
 #[test]
@@ -374,12 +384,7 @@ fn long_diff_snapshots_for_visual_review() {
     let mut app = launched_with_long_change();
     let dir = crate::snap_env("AIDEN_SNAP_DIR");
     for mode in [aiden_theme::AppearanceMode::Light, aiden_theme::AppearanceMode::Dark] {
-        app.h.update(move |s, _| {
-            let mut next = s.appearance.clone();
-            next.mode = mode;
-            aiden_feature_settings::SettingsHost::preview_appearance(s, &next);
-            s.sync();
-        });
+        set_theme(&mut app, mode);
         for layout in ["unified", "split"] {
             app.h.click(&format!("{REVIEW_DIFF_MODE_KEY}-{layout}"));
             for _ in 0..60 {

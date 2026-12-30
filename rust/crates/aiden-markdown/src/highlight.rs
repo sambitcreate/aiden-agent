@@ -69,12 +69,14 @@ pub const EMBEDDED: [(&str, &[&str]); 4] =
     [("markdown", &["xml"]), ("php", &["xml"]), ("shell", &["bash"]), ("xml", &["javascript", "css"])];
 
 /// Fence labels mapped onto the grammar the full highlight.js build resolves them to, sorted.
-pub const ALIASES: [(&str, &str); 56] = [
+pub const ALIASES: [(&str, &str); 61] = [
     ("atom", "xml"),
     ("c#", "csharp"),
     ("c++", "cpp"),
     ("cc", "cpp"),
+    ("cfg", "ini"),
     ("cjs", "javascript"),
+    ("conf", "ini"),
     ("console", "shell"),
     ("cs", "csharp"),
     ("cts", "typescript"),
@@ -89,6 +91,7 @@ pub const ALIASES: [(&str, &str); 56] = [
     ("hh", "cpp"),
     ("hpp", "cpp"),
     ("hs", "haskell"),
+    ("htm", "xml"),
     ("html", "xml"),
     ("hxx", "cpp"),
     ("js", "javascript"),
@@ -96,6 +99,7 @@ pub const ALIASES: [(&str, &str); 56] = [
     ("jsx", "javascript"),
     ("kt", "kotlin"),
     ("kts", "kotlin"),
+    ("m", "objectivec"),
     ("make", "makefile"),
     ("md", "markdown"),
     ("mjs", "javascript"),
@@ -111,6 +115,7 @@ pub const ALIASES: [(&str, &str); 56] = [
     ("proto", "protobuf"),
     ("ps", "powershell"),
     ("ps1", "powershell"),
+    ("psm1", "powershell"),
     ("py", "python"),
     ("rb", "ruby"),
     ("rs", "rust"),
@@ -141,6 +146,36 @@ pub fn resolve_highlight_language(label: Option<&str>) -> Option<&'static str> {
         .ok()
         .map_or(normalized.as_str(), |i| ALIASES[i].1);
     GRAMMARS.binary_search(&language).ok().map(|i| GRAMMARS[i])
+}
+
+/// `SPECIAL_FILENAMES`: files known by their whole name, sorted.
+const SPECIAL_FILENAMES: [(&str, &str); 10] = [
+    (".bash_profile", "bash"),
+    (".bashrc", "bash"),
+    (".zprofile", "bash"),
+    (".zshrc", "bash"),
+    ("dockerfile", "dockerfile"),
+    ("gemfile", "ruby"),
+    ("gnumakefile", "makefile"),
+    ("makefile", "makefile"),
+    ("podfile", "ruby"),
+    ("rakefile", "ruby"),
+];
+
+/// `resolveHighlightLanguageForPath`: the grammar of a workspace file by its name or extension, or
+/// `None` for plain text.
+pub fn resolve_highlight_language_for_path(path: &str) -> Option<&'static str> {
+    let name = path.trim().rsplit(['/', '\\']).next()?.to_lowercase();
+    if let Ok(at) = SPECIAL_FILENAMES.binary_search_by(|(special, _)| (*special).cmp(name.as_str())) {
+        return Some(SPECIAL_FILENAMES[at].1);
+    }
+    if name.starts_with("dockerfile.") {
+        return Some("dockerfile");
+    }
+    match name.rsplit_once('.') {
+        Some((stem, extension)) if !stem.is_empty() => resolve_highlight_language(Some(extension)),
+        _ => None,
+    }
 }
 
 /// The `styles.css` hljs token a range is coloured as.
