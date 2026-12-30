@@ -13,10 +13,12 @@ use std::collections::BTreeMap;
 use std::rc::Rc;
 use std::sync::LazyLock;
 
+mod template_detail;
+
 use aiden_icons::lucide;
 use aiden_theme::generated::RADII;
 use aiden_ui::components::button::{Button, Size, Variant};
-use aiden_ui::components::field::{Focus, input_submitting};
+use aiden_ui::components::field::{Focus, input_centred};
 use aiden_ui::components::overlay::{
     DialogActions, DialogFrame, DialogLayer, DialogSize, DialogState, MenuEntry, MenuHandlers, MenuItem, dialog,
     dialog_footer, menu, menu_trigger,
@@ -34,6 +36,8 @@ use crate::sprite::{
     DEFAULT_BOT_AVATAR,
 };
 use aiden_ui::live_guard::live_guard_you;
+pub use template_detail::TemplateAppMarker;
+use template_detail::{template_detail, template_sample};
 
 // ---------------------------------------------------------------------------
 // Shared Bot types (`renderer/shared/bots.ts`, `bot-capabilities.ts`)
@@ -773,9 +777,9 @@ pub fn bot_look_picker<S: 'static>(
     t: &Type,
 ) -> El {
     let current = avatar.resolve();
-    let mut root = col().key("bot-look-picker").gap(12.0).items_center();
+    let mut root = col().key("bot-look-picker").w_full().gap(12.0);
 
-    let mut colours = col().key(LOOK_COLOURS_KEY).role("radiogroup").label("Colour").gap(8.0);
+    let mut colours = row().key(LOOK_COLOURS_KEY).role("radiogroup").label("Colour").w_full().flex_wrap().gap(8.0);
     let color_values: &'static [String] = LOOK_COLOR_VALUES.as_slice();
     let color_select: Rc<dyn Fn(&mut S, String)> = {
         let on_change = on_change.clone();
@@ -786,52 +790,42 @@ pub fn bot_look_picker<S: 'static>(
             }
         })
     };
-    let mut color_rows: Vec<El> = Vec::new();
-    let color_list = BotAvatarColor::ALL;
-    for chunk in color_list.chunks(6) {
-        let mut line = row().gap(8.0).items_center();
-        for color in chunk {
-            let index = color_list.iter().position(|c| c == color).unwrap_or(0);
-            let checked = current.color == *color;
-            let cb = on_change.clone();
-            let next = BotAvatarRecipe::new(current.shape, *color);
-            let mut radio = el()
-                .key(look_colour_key(*color))
-                .role("radio")
-                .label(color.label())
-                .checked(checked)
-                .focus_selected(checked)
-                .focusable(!disabled)
-                .size(32.0, 32.0)
-                .circle()
-                .fill(hex(color.hex()))
-                .items_center()
-                .justify_center()
-                .focus_default(p);
-            if checked {
-                radio = radio.child(icon(&lucide::CHECK, 16.0).color(hex(BOT_AVATAR_FACE_HEX)));
-            }
-            if disabled {
-                radio = radio.opacity(aiden_ui::components::DISABLED_OPACITY).disabled(true);
-            } else {
-                let select = color_select.clone();
-                radio = radio.on_press(move |s: &mut S| cb(s, next.clone())).on_key(roving_key(
-                    color_values,
-                    index,
-                    select,
-                    |value| look_colour_key(BotAvatarColor::parse(value).unwrap_or(default_color())),
-                ));
-            }
-            line = line.child(radio);
+    for (index, color) in BotAvatarColor::ALL.iter().enumerate() {
+        let checked = current.color == *color;
+        let cb = on_change.clone();
+        let next = BotAvatarRecipe::new(current.shape, *color);
+        let mut radio = el()
+            .key(look_colour_key(*color))
+            .role("radio")
+            .label(color.label())
+            .checked(checked)
+            .focus_selected(checked)
+            .focusable(!disabled)
+            .size(32.0, 32.0)
+            .circle()
+            .fill(hex(color.hex()))
+            .items_center()
+            .justify_center()
+            .focus_default(p);
+        if checked {
+            radio = radio.child(icon(&lucide::CHECK, 16.0).color(hex(BOT_AVATAR_FACE_HEX)));
         }
-        color_rows.push(line);
-    }
-    for line in color_rows {
-        colours = colours.child(line);
+        if disabled {
+            radio = radio.opacity(aiden_ui::components::DISABLED_OPACITY).disabled(true);
+        } else {
+            let select = color_select.clone();
+            radio = radio.on_press(move |s: &mut S| cb(s, next.clone())).on_key(roving_key(
+                color_values,
+                index,
+                select,
+                |value| look_colour_key(BotAvatarColor::parse(value).unwrap_or(default_color())),
+            ));
+        }
+        colours = colours.child(radio);
     }
     root = root.child(colours);
 
-    let mut shapes = col().key(LOOK_SHAPES_KEY).role("radiogroup").label("Shape").gap(6.0);
+    let mut shapes = row().key(LOOK_SHAPES_KEY).role("radiogroup").label("Shape").w_full().flex_wrap().gap(4.0);
     let shape_values: &'static [String] = LOOK_SHAPE_VALUES.as_slice();
     let shape_select: Rc<dyn Fn(&mut S, String)> = {
         let on_change = on_change.clone();
@@ -842,49 +836,38 @@ pub fn bot_look_picker<S: 'static>(
             }
         })
     };
-    let mut shape_rows: Vec<El> = Vec::new();
-    let shape_list = BotAvatarShape::ALL;
-    for chunk in shape_list.chunks(4) {
-        let mut line = row().gap(6.0).items_center();
-        for shape in chunk {
-            let index = shape_list.iter().position(|s| s == shape).unwrap_or(0);
-            let checked = current.shape == *shape;
-            let cb = on_change.clone();
-            let next = BotAvatarRecipe::new(*shape, current.color);
-            let preview =
-                avatar_face_preview(BotAvatarRecipe::new(*shape, current.color), checked, BotAvatarState::Idle)
-                    .key(format!("look-shape-preview-{}", shape.as_str()));
-            let mut radio = el()
-                .key(look_shape_key(*shape))
-                .role("radio")
-                .label(shape.label())
-                .checked(checked)
-                .focus_selected(checked)
-                .focusable(!disabled)
-                .size(40.0, 40.0)
-                .radius(RADII.control)
-                .padding(6.0)
-                .fill(if checked { p.list_selection } else { aiden_ui::pal::CLEAR })
-                .hover_fill(p.list_hover)
-                .focus_default(p)
-                .child(preview);
-            if disabled {
-                radio = radio.opacity(aiden_ui::components::DISABLED_OPACITY).disabled(true);
-            } else {
-                let select = shape_select.clone();
-                radio = radio.on_press(move |s: &mut S| cb(s, next.clone())).on_key(roving_key(
-                    shape_values,
-                    index,
-                    select,
-                    |value| look_shape_key(BotAvatarShape::parse(value).unwrap_or_default()),
-                ));
-            }
-            line = line.child(radio);
+    for (index, shape) in BotAvatarShape::ALL.iter().enumerate() {
+        let checked = current.shape == *shape;
+        let cb = on_change.clone();
+        let next = BotAvatarRecipe::new(*shape, current.color);
+        let preview = avatar_face_preview(BotAvatarRecipe::new(*shape, current.color), checked, BotAvatarState::Idle)
+            .key(format!("look-shape-preview-{}", shape.as_str()));
+        let mut radio = el()
+            .key(look_shape_key(*shape))
+            .role("radio")
+            .label(shape.label())
+            .checked(checked)
+            .focus_selected(checked)
+            .focusable(!disabled)
+            .size(40.0, 40.0)
+            .radius(RADII.control)
+            .padding(6.0)
+            .fill(if checked { p.list_selection } else { aiden_ui::pal::CLEAR })
+            .hover_fill(p.list_hover)
+            .focus_default(p)
+            .child(preview);
+        if disabled {
+            radio = radio.opacity(aiden_ui::components::DISABLED_OPACITY).disabled(true);
+        } else {
+            let select = shape_select.clone();
+            radio = radio.on_press(move |s: &mut S| cb(s, next.clone())).on_key(roving_key(
+                shape_values,
+                index,
+                select,
+                |value| look_shape_key(BotAvatarShape::parse(value).unwrap_or_default()),
+            ));
         }
-        shape_rows.push(line);
-    }
-    for line in shape_rows {
-        shapes = shapes.child(line);
+        shapes = shapes.child(radio);
     }
     root = root.child(shapes);
     let _ignored = t;
@@ -1439,6 +1422,17 @@ fn create_menu<H: BotCreateHost + 'static>(host: &H, look: &Look) -> El {
     )
 }
 
+/// The page header's Create button (`<BotCreateMenu variant="toolbar">`) and its menu.
+pub fn create_menu_control<H: BotCreateHost + 'static>(host: &H, look: &Look) -> El {
+    let open = host.create_ui().menu_open;
+    let control = row().child(create_menu_trigger::<H>(open, &look.p, &look.t));
+    if !open {
+        return control;
+    }
+    let menu = create_menu::<H>(host, look);
+    control.child(menu.anchored(CREATE_MENU_TRIGGER_KEY.to_owned(), rune::Side::Bottom, rune::Align::End, 6.0))
+}
+
 /// The New bot dialog (`BotCreateFlow`).
 pub fn bot_create_dialog<H: BotCreateHost + 'static>(host: &H, look: &Look, viewport: (f32, f32)) -> El {
     let (p, t) = (&look.p, &look.t);
@@ -1496,7 +1490,7 @@ pub fn bot_create_dialog<H: BotCreateHost + 'static>(host: &H, look: &Look, view
         );
     }
     body = body.child(
-        input_submitting::<H>(
+        input_centred::<H>(
             CREATE_NAME_KEY,
             "Name your Bot",
             &ui.create_name,
@@ -1540,164 +1534,6 @@ pub fn bot_create_dialog<H: BotCreateHost + 'static>(host: &H, look: &Look, view
     );
     live_guard_you(el)
 }
-
-fn connection_icon_tile(suggestion: &BotConnectionSuggestion, p: &Pal) -> El {
-    el().key(format!("template-app-icon-{}", suggestion.plugin_id))
-        .a11y_hidden()
-        .size(24.0, 24.0)
-        .radius(RADII.control)
-        .fill(p.well)
-        .items_center()
-        .justify_center()
-        .child(icon(&lucide::LINK, 14.0).color(p.text))
-}
-
-fn template_sample(preset: &BotPreset, fill: rune::Color, p: &Pal, t: &Type) -> El {
-    let mut sample = col()
-        .role("group")
-        .label(format!("What {} writes", preset.name))
-        .w_full()
-        .radius(RADII.card)
-        .fill(fill)
-        .padding(12.0)
-        .gap(2.0);
-    for line in &preset.sample {
-        sample = sample.child(text(line.clone()).font(t.small).color(p.text2).wrap());
-    }
-    sample
-}
-
-fn adds_row<H: BotCreateHost + 'static>(
-    host: &H,
-    preset_id: &str,
-    row_id: &str,
-    title: &str,
-    body: Option<String>,
-    look: &Look,
-) -> El {
-    let (p, t) = (&look.p, &look.t);
-    let row_key = format!("{preset_id}:{row_id}");
-    let open = host.create_ui().template_open_rows.contains(&row_key);
-    let button_key = format!("template-adds-{preset_id}-{row_id}");
-    let Some(body) = body else {
-        return col()
-            .key(format!("template-adds-row-{preset_id}-{row_id}"))
-            .px(12.0)
-            .py(10.0)
-            .child(text(title.to_owned()).font(t.small).color(p.text));
-    };
-    let mut row_el = col().key(format!("template-adds-row-{preset_id}-{row_id}")).w_full();
-    let toggle_key = row_key.clone();
-    row_el = row_el.child(
-        Button::<H>::new(button_key.clone(), title)
-            .variant(Variant::Transparent)
-            .size(Size::Small)
-            .expanded(open)
-            .trailing_icon(&lucide::CHEVRON_DOWN)
-            .on_press(move |host: &mut H, _tx: &mut Tx| toggle_template_row(host, toggle_key.clone()))
-            .build(p, t)
-            .w_full(),
-    );
-    if open {
-        row_el = row_el.child(
-            col()
-                .key(format!("template-adds-{preset_id}-{row_id}-body"))
-                .px(12.0)
-                .pb(12.0)
-                .child(text(body).font(t.small).color(p.text2).wrap()),
-        );
-    }
-    row_el
-}
-
-fn template_detail<H: BotCreateHost + 'static>(host: &H, preset: &BotPreset, existing: bool, look: &Look) -> El {
-    let (p, t) = (&look.p, &look.t);
-    let routine = template_routine_line(preset, Some(current_year()));
-    let apps: Vec<BotConnectionSuggestion> =
-        preset.suggested_connections.iter().filter_map(|id| connection_suggestion_for(id)).collect();
-    let mut root = col().key("template-detail").data(TemplateDetailMarker(preset.id.clone())).w_full().gap(16.0);
-
-    let avatar_recipe = BotAvatarRecipe { version: 1, shape: preset.avatar.shape, color: preset.avatar.color };
-    let mut head = row().items_center().gap(12.0);
-    head =
-        head.child(bot_avatar(&BotAvatarProps::new(avatar_recipe, preset.name.clone()).size(BotAvatarSize::Large), p));
-    head = head.child(
-        col().min_w(0.0).gap(2.0).child(text(preset.name.clone()).font(t.strong).color(p.text)).child(
-            text(if existing { "You already have this Bot.".to_owned() } else { preset.subtitle.clone() })
-                .font(t.small)
-                .color(p.text2),
-        ),
-    );
-    root = root.child(head);
-    root = root.child(template_sample(preset, p.well, p, t));
-
-    let mut adds = col().key("template-adds").role("region").label("Adds").w_full().gap(4.0);
-    adds = adds.child(text("Adds").font(t.small_strong).color(p.text2).role("heading").level(4));
-    let mut adds_list = col().key("template-adds-list").role("list").w_full().radius(RADII.card).fill(p.well);
-    adds_list = adds_list.child(adds_row::<H>(
-        host,
-        &preset.id,
-        "instructions",
-        "Instructions",
-        Some(preset.instructions.clone()),
-        look,
-    ));
-    if let (Some(routine_line), Some(suggested)) = (routine, preset.suggested_routine.as_ref()) {
-        adds_list = adds_list.child(adds_row::<H>(
-            host,
-            &preset.id,
-            "routine",
-            &routine_line,
-            Some(format!("{}: {}", suggested.name, suggested.prompt)),
-            look,
-        ));
-    }
-    adds = adds.child(adds_list);
-    root = root.child(adds);
-
-    if !apps.is_empty() {
-        let mut section = col().key("template-works-with").role("region").label("Works with").w_full().gap(4.0);
-        section = section.child(text("Works with").font(t.small_strong).color(p.text2).role("heading").level(4));
-        let mut app_list = col().key("template-works-with-list").role("list").w_full().gap(4.0);
-        for app in &apps {
-            let connected = host.connection_connected(&app.plugin_id);
-            let mut app_row = row()
-                .key(format!("template-app-{}", app.plugin_id))
-                .data(TemplateAppMarker(app.plugin_id.clone()))
-                .w_full()
-                .items_center()
-                .gap(8.0)
-                .py(4.0);
-            app_row = app_row.child(connection_icon_tile(app, p));
-            app_row = app_row.child(text(app.name.clone()).font(t.small).color(p.text).grow(1.0));
-            if connected {
-                app_row = app_row.child(
-                    row()
-                        .items_center()
-                        .gap(4.0)
-                        .child(icon(&lucide::CHECK, 14.0).color(p.status(Tone::Green).ink))
-                        .child(text("Connected").font(t.small).color(p.text2)),
-                );
-            } else {
-                app_row = app_row.child(text("Not connected").font(t.small).color(p.text3));
-            }
-            app_list = app_list.child(app_row);
-        }
-        section = section.child(app_list);
-        section = section.child(
-            text("Nothing connects on its own. Connect apps in Settings when you’re ready.")
-                .font(t.small)
-                .color(p.text3)
-                .wrap(),
-        );
-        root = root.child(section);
-    }
-    root
-}
-
-/// Marker on one "Works with" app row (`data-works-with`).
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct TemplateAppMarker(pub String);
 
 /// The Templates dialog (`BotTemplatesDialog`).
 pub fn bot_templates_dialog<H: BotCreateHost + 'static>(host: &H, look: &Look, viewport: (f32, f32)) -> El {
@@ -1777,14 +1613,13 @@ pub fn bot_templates_dialog<H: BotCreateHost + 'static>(host: &H, look: &Look, v
             p,
             t,
         );
-        let mut list = col().key(TEMPLATES_LIST_KEY).role("list").label("Templates").w_full().gap(12.0);
+        let mut cards = Vec::new();
         for candidate in &presets {
             let card_key = format!("template-card-{}", candidate.id);
             let aria_label = format!("{}: {}", candidate.name, candidate.subtitle);
             let candidate_id = candidate.id.clone();
             let avatar_recipe =
                 BotAvatarRecipe { version: 1, shape: candidate.avatar.shape, color: candidate.avatar.color };
-            let mut content = col().w_full().items_start().gap(12.0);
             let head = row()
                 .items_center()
                 .gap(12.0)
@@ -1798,17 +1633,35 @@ pub fn bot_templates_dialog<H: BotCreateHost + 'static>(host: &H, look: &Look, v
                         .child(text(candidate.name.clone()).font(t.strong).color(p.text).truncate())
                         .child(text(candidate.subtitle.clone()).font(t.small).color(p.text2)),
                 );
-            content = content.child(head).child(template_sample(candidate, p.control, p, t));
-            let card = Button::<H>::new(card_key, aria_label.clone())
-                .aria_label(aria_label)
-                .variant(Variant::Filled)
-                .content(content)
+            let card = col()
+                .key(card_key)
+                .role("button")
+                .label(aria_label)
+                .grow(1.0)
+                .w(0.0)
+                .min_w(0.0)
+                .gap(12.0)
+                .padding(16.0)
+                .button_shape()
+                .radius(RADII.card)
+                .fill(p.well)
+                .hover_fill(p.list_hover)
+                .focus_default(p)
+                .focusable(true)
+                .press_on_return()
                 .on_press(move |host: &mut H, _tx: &mut Tx| choose_template(host, candidate_id.clone()))
-                .build(p, t)
-                .w_full();
-            list = list.child(card);
+                .child(head)
+                .child(template_sample(candidate, p.control, aiden_ui::pal::opaque_over(p.well, p.popover), p, t));
+            cards.push(card);
         }
-        body = list;
+        let list = col().key(TEMPLATES_LIST_KEY).role("list").label("Templates").w_full().gap(12.0);
+        let mut cards = cards.into_iter();
+        let mut rows = Vec::new();
+        while let Some(card) = cards.next() {
+            let beside = cards.next().unwrap_or_else(|| el().grow(1.0).w(0.0));
+            rows.push(row().w_full().items_stretch().gap(12.0).child(card).child(beside));
+        }
+        body = list.children(rows);
     }
 
     let el = dialog::<H>(
@@ -1844,7 +1697,7 @@ pub fn bots_create_page<H: BotCreateHost + 'static>(host: &H, look: &Look, viewp
         .items_center()
         .justify_between()
         .child(text("Bots").font(t.heading2).color(p.text))
-        .child(create_menu_trigger::<H>(ui.menu_open, p, t));
+        .child(create_menu_control(host, look));
     root = root.child(header);
     if bots.is_empty() {
         let actions = row()
@@ -1886,9 +1739,6 @@ pub fn bots_create_page<H: BotCreateHost + 'static>(host: &H, look: &Look, viewp
         root = root.child(
             col().key("bots-opening").role("status").child(text("Opening your Bot").font(t.small).color(p.text2)),
         );
-    }
-    if ui.menu_open {
-        root = root.child(create_menu::<H>(host, look));
     }
     if ui.create_open {
         root = root.child(bot_create_dialog::<H>(host, look, viewport));

@@ -3,8 +3,8 @@
 use std::rc::Rc;
 
 use aiden_feature_bots_pages::advanced::{
-    BOT_ADVANCED_HEADINGS, BotAdvancedAction, BotAdvancedState, BotAvatarSpec, BotSettingsView,
-    UnsavedBotSettingsDraft, bot_advanced_view, bot_full_access_description,
+    BOT_ADVANCED_HEADINGS, BotAdvancedAction, BotAdvancedState, BotSettingsView, UnsavedBotSettingsDraft,
+    bot_advanced_view, bot_full_access_description,
 };
 use aiden_feature_bots_pages::advanced_tools::{BotToolRow, BotToolsState};
 use aiden_feature_bots_pages::interruptions_page::BotInterruptions;
@@ -44,7 +44,6 @@ fn make_adv(platform: &str) -> BotAdvancedState {
         messages_other_bots: true,
         global_schedules_enabled: true,
         chat_places_summary: "Nowhere yet".to_owned(),
-        avatar: BotAvatarSpec::default(),
         draft: UnsavedBotSettingsDraft::default(),
         saving: false,
         error: None,
@@ -152,10 +151,6 @@ fn view(s: &State, _: &mut Cx<State>) -> El {
                 st.adv.messages_other_bots = on;
                 st.bot_updates.push(format!("messaging:{on}"));
             }
-            BotAdvancedAction::ResetDefaultLook => {
-                st.adv.avatar = BotAvatarSpec::default();
-                st.bot_updates.push("avatar:default".to_owned());
-            }
             BotAdvancedAction::OpenApprovalsSettings => {
                 st.navigated_settings = Some("approvals".to_owned());
             }
@@ -171,9 +166,12 @@ fn view(s: &State, _: &mut Cx<State>) -> El {
             BotAdvancedAction::OpenView(view) => st.opened.push(view),
             BotAdvancedAction::EditSubtitle(subtitle) => st.adv.draft.description = Some(subtitle),
             BotAdvancedAction::SetThinking(level) => st.adv.draft.thinking_level = Some(level),
-            BotAdvancedAction::OpenModelPicker
-            | BotAdvancedAction::OpenPhotoModelPicker
-            | BotAdvancedAction::OpenChatPlaces => {}
+            BotAdvancedAction::OpenChatPlaces
+            | BotAdvancedAction::SwitchFiles { .. }
+            | BotAdvancedAction::UseRecommendedModel
+            | BotAdvancedAction::SetUpModel
+            | BotAdvancedAction::RetryAccess
+            | BotAdvancedAction::DeleteBot => {}
         }),
         &p,
         &t,
@@ -451,17 +449,6 @@ fn with_bot_messaging_off_for_every_bot_the_switch_is_off_limits_and_says_where_
     assert!(all_text(&h).contains("Bot messaging is off for every Bot in Settings → Devices & Bots → Bots."));
 }
 
-/// ts: Default look in the look popover puts the default colour and shape back at once
-#[test]
-fn default_look_in_the_look_popover_puts_the_default_colour_and_shape_back_at_once() {
-    let mut adv = make_adv("darwin");
-    adv.avatar = BotAvatarSpec { version: 1, color: "coral".to_owned(), shape: "hex".to_owned() };
-    let mut h = mount_with(make_state(adv), view);
-    h.click("ba-default-look");
-    h.settle();
-    assert_eq!(h.state().adv.avatar, BotAvatarSpec::default());
-}
-
 /// ts: the Approvals row opens Settings → Approvals, where every Bot's rules live
 #[test]
 fn the_approvals_row_opens_settings_approvals_where_every_bots_rules_live() {
@@ -497,11 +484,13 @@ fn a_tool_that_is_away_can_be_turned_off_and_not_on() {
     assert!(!has_role_name(&h, "button", "Turn off Mail"));
 }
 
-/// main: `ChevronRow` "Instructions" shows their first line and opens the editor
+/// main: `ChevronRow` "Instructions" shows their first line and opens the editor. The row is named by
+/// its label (`aria-label={label}`, `bot-advanced.tsx:591`), and the line describes it.
 #[test]
 fn instructions_show_their_first_line_and_open_the_editor() {
     let mut h = mount_with(make_state(make_adv("darwin")), view);
-    assert!(has_role_name(&h, "button", "Instructions Plan trips."));
+    assert!(has_role_name(&h, "button", "Instructions"));
+    assert!(all_text(&h).contains("Plan trips."));
     assert!(h.click("ba-instructions"));
     h.settle();
     assert!(h.state().instructions_opened);

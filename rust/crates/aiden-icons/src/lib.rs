@@ -1,10 +1,12 @@
-//! Lucide glyphs generated offline from `lucide-react` 0.542.0, the Aiden mark and provider logos.
+//! Lucide glyphs generated offline from `lucide-react` 0.542.0, the Aiden mark, provider logos
+//! and the marks of connectors.
 //!
 //! Every glyph is a `rune::Icon` static; `rust/tools/ts-fixtures/design/icons.mjs` regenerates
 //! [`lucide`] and [`marks`] from the installed packages and renderer assets (no network).
 
 #![forbid(unsafe_code)]
 
+pub mod connectors;
 #[rustfmt::skip]
 pub mod lucide;
 #[rustfmt::skip]

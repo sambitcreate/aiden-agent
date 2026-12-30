@@ -1,0 +1,15 @@
+{
+  "story": "settings",
+  "module": "panel",
+  "fixture": "panel",
+  "path": "/bots/bot-planner/chat",
+  "sizes": [
+    "1280x2900"
+  ],
+  "case": {
+    "selector": "#root"
+  },
+  "localStorage": {
+    "aiden-agent.bot-panel.tab": "advanced"
+  }
+}

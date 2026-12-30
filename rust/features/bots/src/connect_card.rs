@@ -4,7 +4,7 @@
 //! One shape for every case: an app connected in Aiden that a Custom-access Bot
 //! leaves out still reads Connect, and pressing it adds the app to this Bot.
 
-use aiden_icons::lucide;
+use aiden_icons::connectors::{connector_icon, plugin_icon_initial};
 use aiden_theme::generated::RADII;
 use aiden_ui::components::button::{Button, Size, Variant};
 use aiden_ui::pal::Pal;
@@ -128,26 +128,20 @@ pub fn connection_suggestion_for(plugin_id: &str) -> Option<BotConnectionSuggest
 }
 
 /// `ConnectionIconTile`: the app's logo tile (or its initial), hidden from assistive tech.
-pub fn connection_icon_tile(suggestion: &BotConnectionSuggestion, small: bool, p: &Pal) -> El {
-    let side = if small { 24.0 } else { 32.0 };
-    let glyph = if small { 14.0 } else { 18.0 };
-    let ink = p.text;
-    let mut tile = el()
-        .key("connection-icon-tile")
+pub fn connection_icon_tile(icon_id: &str, name: &str, small: bool, p: &Pal, t: &Type) -> El {
+    let (side, glyph) = if small { (24.0, 14.0) } else { (32.0, 18.0) };
+    let mark = match connector_icon(icon_id) {
+        Some(logo) => icon(logo, glyph).color(p.text),
+        None => text(plugin_icon_initial(name)).font(t.small_strong).color(p.text),
+    };
+    el().key(format!("connection-icon-tile-{icon_id}"))
         .a11y_hidden()
         .size(side, side)
         .radius(RADII.control)
-        .fill(p.control)
+        .fill(p.well)
         .items_center()
-        .justify_center();
-    if suggestion.icon_id == "gmail" {
-        tile = tile.child(icon(&lucide::MAIL, glyph).color(ink));
-    } else if suggestion.icon_id == "google-calendar" || suggestion.icon_id == "outlook-calendar" {
-        tile = tile.child(icon(&lucide::CALENDAR_CLOCK, glyph).color(ink));
-    } else {
-        tile = tile.child(icon(&lucide::LINK_2, glyph).color(ink));
-    }
-    tile
+        .justify_center()
+        .child(mark)
 }
 
 /// What `ConnectCard` needs from its host.
@@ -198,7 +192,7 @@ pub fn connect_card_with<H: ConnectCardHost + 'static>(h: &H, p: &Pal, t: &Type)
             .fill(p.well)
             .px(12.0)
             .py(10.0)
-            .child(connection_icon_tile(&suggestion, true, p))
+            .child(connection_icon_tile(&suggestion.icon_id, &suggestion.name, true, p, t))
             .child(text(suggestion.name.clone()).font(t.regular).color(p.text).nowrap());
         row_el = if connected {
             row_el.child(connected_badge(p, t))
@@ -236,7 +230,7 @@ pub fn connect_card_with<H: ConnectCardHost + 'static>(h: &H, p: &Pal, t: &Type)
         });
     actions.push(connect.build(p, t));
     let mut notice = NoticeCard::new("connect-card", title, suggestion.name.clone())
-        .icon_tile(connection_icon_tile(&suggestion, false, p))
+        .icon_tile(connection_icon_tile(&suggestion.icon_id, &suggestion.name, false, p, t))
         .actions(actions);
     if !card.reason.is_empty() {
         notice.body = Some(text(card.reason.clone()).font(t.small).color(p.text2).wrap());

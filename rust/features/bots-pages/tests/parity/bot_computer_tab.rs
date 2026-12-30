@@ -8,8 +8,8 @@ use aiden_bot_computers::shared::{
 };
 use aiden_feature_bots_pages::browser_tab::{BotBrowserTabInfo, BotBrowserTabState, BotPanelTab};
 use aiden_feature_bots_pages::computer_tab::{
-    BotComputerFloatPlace, BotComputerInput, BotComputerTabAction, BotComputerTabState, bot_computer_float_view,
-    bot_computer_tab_view,
+    BotComputerFloatPlace, BotComputerInput, BotComputerMarks, BotComputerTabAction, BotComputerTabState,
+    bot_computer_float_view, bot_computer_tab_view,
 };
 use aiden_feature_bots_pages::panel_overview::{bot_browser_overview_section, bot_computer_overview_section};
 use rune::{Cx, El, col, el};
@@ -105,9 +105,9 @@ fn view(s: &State, _: &mut Cx<State>) -> El {
             BotComputerTabAction::ReconnectScreen => st.tab.reconnect_stream(),
         });
     let float = BotComputerFloatPlace { rect: [40.0, 300.0, 480.0, 336.0], chrome: 36.0, place: None };
-    let floating = bot_computer_float_view(&s.tab, cb.clone(), float, el(), &p, &t);
+    let floating = bot_computer_float_view(&s.tab, cb.clone(), float, marks(), &p, &t);
     let panel = if s.tab.active_tab == BotPanelTab::Computer {
-        bot_computer_tab_view(&s.tab, cb, el(), &p, &t)
+        bot_computer_tab_view(&s.tab, cb, marks(), &p, &t)
     } else {
         computer_card(&s.tab, |st: &mut State| &mut st.tab)
     };
@@ -122,6 +122,11 @@ fn make_state(supported: bool, panel_open: bool, saved_tab: BotPanelTab) -> Stat
         pointer_polls: 0,
         inputs: Vec::new(),
     }
+}
+
+/// Nothing moves and no Bot has a face.
+fn marks() -> BotComputerMarks {
+    BotComputerMarks { avatar: el(), reduced: true, clock: 0.0 }
 }
 
 /// ts: Computer is never offered where this Mac has no Bot computers, and main is never asked
@@ -338,7 +343,7 @@ fn overview_view(s: &OverviewState, _: &mut Cx<OverviewState>) -> El {
             BotComputerTabAction::ReconnectScreen => st.computer.reconnect_stream(),
         });
     if s.computer.active_tab == BotPanelTab::Computer {
-        bot_computer_tab_view(&s.computer, comp_cb, el(), &p, &t)
+        bot_computer_tab_view(&s.computer, comp_cb, marks(), &p, &t)
     } else {
         let browser_cb: aiden_feature_bots_pages::SimpleCallback<OverviewState> = Rc::new(|st: &mut OverviewState| {
             st.opened_browser += 1;
@@ -367,9 +372,6 @@ fn with_browser_and_computer_both_shown_activity_offers_both_cards_and_clicking_
             title: "Example".to_owned(),
             agent_controlling: false,
             held_for_person: None,
-            can_go_back: false,
-            can_go_forward: false,
-            loading: false,
         }],
         Some("tab-1".to_owned()),
     );

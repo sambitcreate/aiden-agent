@@ -1,0 +1,15 @@
+{
+  "story": "learning",
+  "module": "panel",
+  "fixture": "panel",
+  "path": "/bots/bot-planner?page=learning",
+  "sizes": [
+    "1280x900"
+  ],
+  "case": {
+    "selector": "#root"
+  },
+  "localStorage": {
+    "aiden-agent.bot-panel.tab": "advanced"
+  }
+}

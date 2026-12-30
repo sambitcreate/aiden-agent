@@ -1,0 +1,20 @@
+{
+  "story": "create",
+  "module": "panel",
+  "fixture": "panel",
+  "path": "/bots",
+  "sizes": [
+    "1280x900"
+  ],
+  "case": {
+    "selector": "body"
+  },
+  "channels": {
+    "bots:list": []
+  },
+  "steps": [
+    {
+      "click": "role=main >> role=button[name=\"New bot\"]"
+    }
+  ]
+}

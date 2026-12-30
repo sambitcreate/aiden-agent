@@ -1,20 +1,28 @@
 //! Bot Advanced / Settings panel (`renderer/main/bots/bot-advanced.tsx`).
 
-use aiden_icons::lucide;
-use aiden_ui::components::button::{Button, Size, Variant};
-use aiden_ui::components::controls::{Choice, segmented, switch};
-use aiden_ui::components::settings::field_row_button;
-use aiden_ui::pal::Tone;
-use aiden_ui::{Pal, Type};
-use rune::{El, TextEdit, col, el, icon, row, text, text_input};
-use serde::{Deserialize, Serialize};
+use std::rc::Rc;
 
-use crate::advanced_tools::{BotToolsState, bot_tools_rows};
-use crate::interruptions_page::BotInterruptions;
+use aiden_icons::lucide;
+use aiden_theme::generated::RADII;
+use aiden_ui::components::button::{Button, Size, Variant};
+use aiden_ui::components::command::CommandState;
+use aiden_ui::components::controls::switch;
+use aiden_ui::components::marks::memory_card_icon;
+use aiden_ui::components::text::callout;
+use aiden_ui::pal::Tone;
+use aiden_ui::{Motion, Pal, Type};
+use rune::{El, TextEdit, col, el, icon, row, text, text_input};
+
+use crate::advanced_tools::{BotToolsState, bot_disable_tool_dialog, bot_file_scopes, bot_tools_rows};
+use crate::interruptions_page::{BotInterruptions, clock_label};
+use crate::panel_fields::{
+    PanelLook, PanelSelect, RowExtras, SelectAccess, SelectField, beside, card, chevron_row, entry, filled, group,
+    select, stacked, words,
+};
 use crate::panel_overview::first_instruction_line;
 use crate::routine_models::BotRoutineThinkingLevel;
 
-/// Ordered section headings on the Bot Settings / Advanced panel (`bot-advanced.test.tsx:101-124`).
+/// Ordered section headings on the Bot Settings / Advanced panel (`bot-advanced.test.tsx:145-165`).
 pub const BOT_ADVANCED_HEADINGS: &[&str] = &[
     "Notifications",
     "Open work",
@@ -22,27 +30,12 @@ pub const BOT_ADVANCED_HEADINGS: &[&str] = &[
     "Model",
     "Health",
     "Permissions",
-    "Replies",
     "Instructions",
     "How other Bots see it",
     "Tools",
     "Spending",
     "Clear",
 ];
-
-/// Default Bot avatar (`DEFAULT_BOT_AVATAR`).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct BotAvatarSpec {
-    pub version: u32,
-    pub color: String,
-    pub shape: String,
-}
-
-impl Default for BotAvatarSpec {
-    fn default() -> Self {
-        Self { version: 1, color: "cobalt".to_owned(), shape: "circle".to_owned() }
-    }
-}
 
 /// Platform-aware "everything" access copy (`bot-advanced.test.tsx:91-98`).
 pub fn bot_full_access_description(platform: &str) -> String {
@@ -113,7 +106,6 @@ pub enum BotAdvancedAction {
     ToggleNotifications(bool),
     OpenQuietHours,
     ToggleBotMessaging(bool),
-    ResetDefaultLook,
     OpenApprovalsSettings,
     OpenChatPlaces,
     /// "Disable a tool": opens or closes its picker.
@@ -121,15 +113,25 @@ pub enum BotAdvancedAction {
     /// By the row's id.
     DisableTool(String),
     EnableTool(String),
+    /// A place whose files the Bot may use.
+    SwitchFiles {
+        id: String,
+        on: bool,
+    },
     /// "Use everything": Full access again, with apps connected later.
     UseEveryTool,
     OpenInstructions,
     /// "Turn on Scheduled tasks": the switch every schedule on this computer needs.
     EnableGlobalSchedules,
     EditSubtitle(String),
-    OpenModelPicker,
-    OpenPhotoModelPicker,
     SetThinking(BotRoutineThinkingLevel),
+    /// "Use recommended": the first model that is set up, with one for photos when it reads text only.
+    UseRecommendedModel,
+    /// "Set up", while no model is.
+    SetUpModel,
+    /// "Try again", when the model and tools couldn't be read.
+    RetryAccess,
+    DeleteBot,
     /// Rows that lead to one of the panel's other views.
     OpenView(BotSettingsView),
 }
@@ -148,6 +150,8 @@ pub enum BotSettingsView {
 #[derive(Default)]
 pub struct BotAdvancedEdits {
     pub subtitle: TextEdit,
+    /// The search of "Disable a tool".
+    pub tool_search: CommandState,
 }
 
 impl BotAdvancedEdits {
@@ -182,7 +186,6 @@ pub struct BotAdvancedState {
     pub global_schedules_enabled: bool,
     /// Where it may start chats, in a few words.
     pub chat_places_summary: String,
-    pub avatar: BotAvatarSpec,
     pub draft: UnsavedBotSettingsDraft,
     pub saving: bool,
     pub error: Option<String>,
@@ -222,345 +225,567 @@ impl BotAdvancedState {
     }
 }
 
-/// Renders `BotAdvancedSettings` (`bot-advanced.tsx`).
+/// Where the page keeps what is typed into it.
+pub type EditAccess<'a, S> = (&'a BotAdvancedEdits, fn(&mut S) -> &mut BotAdvancedEdits);
+
+/// The model rows, from what this computer can run now.
+#[derive(Default)]
+pub struct BotModelParts {
+    /// No model is set up: the section says how to get one.
+    pub none_set_up: bool,
+    /// The chooser of the Bot's model.
+    pub picker: Option<El>,
+    /// The chooser of the model that reads photos; none when no model that reads them is set up.
+    pub photo_picker: Option<El>,
+    pub uses_recommended: bool,
+}
+
+/// What the page shows beside the Bot's own settings.
+pub struct BotAdvancedParts<'a, S> {
+    pub edits: Option<EditAccess<'a, S>>,
+    /// Which list of choices is open.
+    pub select: Option<SelectAccess<'a, S>>,
+    pub model: BotModelParts,
+    /// How much open work and memory there is, in a few words.
+    pub open_work: Option<String>,
+    pub memory: Option<String>,
+    pub daily_check_ins: Option<El>,
+    pub health: Option<El>,
+    pub computer: Option<El>,
+    pub spending: Option<El>,
+}
+
+impl<S> Default for BotAdvancedParts<'_, S> {
+    fn default() -> Self {
+        Self {
+            edits: None,
+            select: None,
+            model: BotModelParts::default(),
+            open_work: None,
+            memory: None,
+            daily_check_ins: None,
+            health: None,
+            computer: None,
+            spending: None,
+        }
+    }
+}
+
+/// Renders `BotAdvancedSettings` (`bot-advanced.tsx`) with its bar and "Disable a tool" dialog in place.
 pub fn bot_advanced_view<S: 'static>(
     state: &BotAdvancedState,
     on_action: crate::ActionCallback<S, BotAdvancedAction>,
     p: &Pal,
     t: &Type,
 ) -> El {
-    bot_advanced_view_impl(state, None, on_action, p, t)
-}
-
-/// Renders `BotAdvancedSettings` with a real text input for the subtitle.
-pub fn bot_advanced_view_with_edits<S: 'static>(
-    state: &BotAdvancedState,
-    edits: &BotAdvancedEdits,
-    access: fn(&mut S) -> &mut BotAdvancedEdits,
-    on_action: crate::ActionCallback<S, BotAdvancedAction>,
-    p: &Pal,
-    t: &Type,
-) -> El {
-    bot_advanced_view_impl(state, Some((edits, access)), on_action, p, t)
-}
-
-type EditAccess<'a, S> = (&'a BotAdvancedEdits, fn(&mut S) -> &mut BotAdvancedEdits);
-
-fn bot_advanced_view_impl<S: 'static>(
-    state: &BotAdvancedState,
-    edits: Option<EditAccess<'_, S>>,
-    on_action: crate::ActionCallback<S, BotAdvancedAction>,
-    p: &Pal,
-    t: &Type,
-) -> El {
-    let mut root = col().key("bot-advanced-view").gap(10.0);
-
-    if state.draft.restored {
-        root = root.child(text("Your unsaved changes are back.").font(t.small).color(p.text2));
-    }
-    if let Some(err) = &state.error {
-        root = root.child(
-            el().key("ba-error").role("alert").child(text(err.clone()).font(t.small).color(p.status(Tone::Red).ink)),
-        );
-    }
-
-    let section_heading = |heading: &str| {
-        el().key(format!("ba-h2-{heading}"))
-            .role("heading")
-            .label(heading.to_owned())
-            .pt(4.0)
-            .child(text(heading.to_owned()).font(t.strong).color(p.text))
-    };
-
-    let view_row = |key: &str, label: &str, description: Option<&str>, view: BotSettingsView| {
-        let open = on_action.clone();
-        let chevron = icon(&lucide::CHEVRON_RIGHT, 16.0).color(p.text3).a11y_hidden();
-        let press = move |s: &mut S| open(s, BotAdvancedAction::OpenView(view));
-        field_row_button(key, None, label, description, Some((chevron, "")), press, p, t)
-    };
-
-    // 1. Notifications
-    root = root.child(section_heading(BOT_ADVANCED_HEADINGS[0]));
-    let notif_on = state.interruptions.daily_limit > 0;
-    let cb_notif = on_action.clone();
-    root = root.child(switch(
-        "ba-notif-switch",
-        "When it finishes or needs input",
-        notif_on,
-        move |s: &mut S| {
-            cb_notif(s, BotAdvancedAction::ToggleNotifications(!notif_on));
+    let m = Motion::new(false);
+    let look = PanelLook { m: &m, p, t };
+    let chooser = |key: &str, label: &str| Some(Button::<S>::new(key, label).build(p, t));
+    let parts = BotAdvancedParts {
+        model: BotModelParts {
+            picker: chooser("ba-model-btn", "AI model"),
+            photo_picker: chooser("ba-vision-btn", "Model for photos"),
+            ..Default::default()
         },
-        p,
-    ));
-    let cb_qh = on_action.clone();
-    root = root.child(
-        Button::new("ba-quiet-hours-btn", "Quiet hours")
-            .size(Size::Small)
-            .variant(Variant::Transparent)
-            .on_press(move |s: &mut S, _tx| cb_qh(s, BotAdvancedAction::OpenQuietHours))
-            .build(p, t),
-    );
+        health: Some(group("bot-health-group", "Health", None, Vec::new(), p, t)),
+        spending: Some(group("bot-spending-section", "Spending", None, Vec::new(), p, t)),
+        ..Default::default()
+    };
+    let page = bot_advanced_page(state, parts, on_action.clone(), look);
+    let bar = bot_advanced_save_bar(state, on_action.clone(), p, t);
+    let picker =
+        state.tools.picking.then(|| bot_disable_tool_dialog(&state.tools, None, on_action, (800.0, 600.0), look));
+    page.children(bar).children(picker)
+}
 
-    // 2. Open work
-    root = root.child(section_heading(BOT_ADVANCED_HEADINGS[1]));
-    root = root.child(view_row("ba-open-work", "Open work", None, BotSettingsView::OpenWork));
-
-    // 3. Memory
-    root = root.child(section_heading(BOT_ADVANCED_HEADINGS[2]));
-    root = root.child(view_row("ba-memory", "Memory", None, BotSettingsView::Memory)).child(view_row(
-        "ba-learning",
-        "What I’ve learned",
-        Some("Lessons, skills and follow-ups, with Undo"),
-        BotSettingsView::Learning,
-    ));
-
-    // 4. Model
-    root = root.child(section_heading(BOT_ADVANCED_HEADINGS[3]));
-    let cb_model = on_action.clone();
-    root = root.child(
-        Button::new("ba-model-btn", &state.saved_model_label)
-            .aria_label("AI model")
-            .size(Size::Small)
-            .on_press(move |s: &mut S, _tx| cb_model(s, BotAdvancedAction::OpenModelPicker))
-            .build(p, t),
-    );
-    if !state.display_model_supports_images() {
-        let cb_photos = on_action.clone();
-        root = root.child(
-            Button::new("ba-vision-btn", "Model for photos")
-                .size(Size::Small)
-                .on_press(move |s: &mut S, _tx| cb_photos(s, BotAdvancedAction::OpenPhotoModelPicker))
-                .build(p, t),
-        );
+/// "Quiet 10:00 PM–7:00 AM", or "Off" (`quietHoursValue`).
+fn quiet_hours_value(value: &BotInterruptions) -> String {
+    let hours = &value.quiet_hours;
+    if hours.enabled {
+        format!("{}–{}", clock_label(&hours.start), clock_label(&hours.end))
+    } else {
+        "Off".to_owned()
     }
-    if let Some(levels) = &state.supported_thinking_levels
-        && let Some((effective, note)) = resolve_effective_thinking_level(state.display_thinking_level(), levels)
-    {
-        let cb_level = on_action.clone();
-        let choices: Vec<Choice> = levels.iter().map(|level| Choice::new(level.key(), level.label())).collect();
-        let offered = levels.clone();
-        root = root.child(col().gap(4.0).child(text("Thinking").font(t.small).color(p.text2)).child(segmented(
-            "ba-thinking-levels",
-            "Thinking level",
-            &choices,
-            effective.key(),
-            move |s: &mut S, value: &str| {
-                if let Some(level) = offered.iter().find(|level| level.key() == value) {
-                    cb_level(s, BotAdvancedAction::SetThinking(*level));
-                }
-            },
+}
+
+/// A row that sends `action`.
+fn opens<S: 'static>(
+    key: &str,
+    label: &str,
+    extras: RowExtras<'_>,
+    action: BotAdvancedAction,
+    on_action: &crate::ActionCallback<S, BotAdvancedAction>,
+    p: &Pal,
+    t: &Type,
+) -> El {
+    let press = on_action.clone();
+    chevron_row(key, label, extras, move |s: &mut S, _| press(s, action.clone()), p, t)
+}
+
+fn describes(description: &str) -> RowExtras<'_> {
+    RowExtras { description: Some(description), ..Default::default() }
+}
+
+fn with_icon(icon: El, value: Option<&str>) -> RowExtras<'_> {
+    RowExtras { icon: Some(icon), value, description: None }
+}
+
+/// `ThinkingField`.
+fn thinking_row<S: 'static>(
+    state: &BotAdvancedState,
+    at: Option<SelectAccess<'_, S>>,
+    on_action: &crate::ActionCallback<S, BotAdvancedAction>,
+    look: PanelLook<'_>,
+) -> Option<El> {
+    let levels = state.supported_thinking_levels.as_ref()?;
+    let (effective, note) = resolve_effective_thinking_level(state.display_thinking_level(), levels)?;
+    let description = match note {
+        _ if levels.len() == 1 && effective == BotRoutineThinkingLevel::Off => {
+            "This model answers without thinking first.".to_owned()
+        }
+        _ if levels.len() == 1 => format!("This model always thinks at {}.", effective.label()),
+        Some(note) => note,
+        None => "More thinking can help with harder work, but replies take longer and cost more.".to_owned(),
+    };
+    let closed = PanelSelect::default();
+    let at = at.unwrap_or((&closed, |_| unreachable!("a page without its choices opens no list")));
+    let (pick, offered) = (on_action.clone(), levels.clone());
+    let control = select(
+        SelectField {
+            key: "ba-thinking-levels",
+            label: "Thinking",
+            value: effective.key(),
+            choices: levels.iter().map(|level| (level.key().to_owned(), level.label().to_owned())).collect(),
+            small: true,
+            disabled: state.saving || levels.len() < 2,
+            ..Default::default()
+        },
+        at,
+        Rc::new(move |s: &mut S, id: &str| {
+            if let Some(level) = offered.iter().find(|level| level.key() == id) {
+                pick(s, BotAdvancedAction::SetThinking(*level));
+            }
+        }),
+        look,
+    );
+    Some(stacked("ba-thinking", "Thinking", Some(&description), control.w(144.0), look.p, look.t))
+}
+
+/// `ModelSection`.
+fn model_section<S: 'static>(
+    state: &BotAdvancedState,
+    parts: BotModelParts,
+    at: Option<SelectAccess<'_, S>>,
+    on_action: &crate::ActionCallback<S, BotAdvancedAction>,
+    look: PanelLook<'_>,
+) -> El {
+    let PanelLook { p, t, .. } = look;
+    let button = |key: &str, label: &str, disabled: bool, action: BotAdvancedAction| {
+        let press = on_action.clone();
+        Button::new(key, label)
+            .size(Size::Small)
+            .variant(Variant::Filled)
+            .disabled(disabled)
+            .on_press(move |s: &mut S, _tx| press(s, action.clone()))
+    };
+    if state.tools.error.is_some() {
+        let words = col()
+            .grow(1.0)
+            .min_w(0.0)
+            .child(
+                text("The model and tools couldn’t be loaded")
+                    .font(t.small_strong)
+                    .color(p.status(Tone::Red).ink)
+                    .wrap(),
+            )
+            .child(text("Try again before changing them.").font(t.small).color(p.text2).mt(2.0).wrap());
+        let retry =
+            button("ba-access-retry", "Try again", false, BotAdvancedAction::RetryAccess).icon(&lucide::ROTATE_CCW);
+        let notice = row()
+            .key("ba-access-error")
+            .role("alert")
+            .items_center()
+            .gap(16.0)
+            .padding(12.0)
+            .radius(RADII.card)
+            .fill(p.status(Tone::Red).surface)
+            .child(words)
+            .child(retry.build(p, t));
+        return group("ba-model", "Model", None, Vec::new(), p, t).children([notice]);
+    }
+    if parts.none_set_up {
+        let set_up = button("ba-model-set-up", "Set up", false, BotAdvancedAction::SetUpModel).build(p, t);
+        let row = stacked(
+            "ba-no-model",
+            "No AI model yet",
+            Some("Add one in Settings → Models & Providers → Providers so this Bot can reply."),
+            set_up,
             p,
             t,
-        )));
-        if let Some(n) = note {
-            root = root.child(text(n).font(t.small).color(p.text2));
-        }
+        );
+        return group("ba-model", "Model", None, vec![row], p, t);
     }
-
-    root = root.child(view_row(
-        "ba-routine-models",
-        "Routine models",
-        Some("Each routine can use its own model. Choose it on the routine."),
-        BotSettingsView::Routines,
-    ));
-
-    // 5. Health
-    root = root.child(section_heading(BOT_ADVANCED_HEADINGS[4]));
-
-    // 6. Permissions
-    root = root.child(section_heading(BOT_ADVANCED_HEADINGS[5]));
-    root = root.child(view_row(
-        "ba-peers",
-        "Approved Bot pairs",
-        Some("Bots that may hand each other whole requests."),
-        BotSettingsView::Peers,
-    ));
-    let cb_places = on_action.clone();
-    root = root.child(
-        row()
-            .items_center()
-            .flex_wrap()
-            .gap(8.0)
-            .child(
-                Button::new("ba-chat-places-btn", "Start chats in workspaces")
-                    .size(Size::Small)
-                    .variant(Variant::Transparent)
-                    .on_press(move |s: &mut S, _tx| cb_places(s, BotAdvancedAction::OpenChatPlaces))
-                    .build(p, t),
-            )
-            .child(text(state.chat_places_summary.clone()).font(t.small).color(p.text2)),
-    );
-    let cb_appr = on_action.clone();
-    root = root.child(
-        Button::new("ba-approvals-btn", "Approvals")
-            .size(Size::Small)
-            .variant(Variant::Transparent)
-            .on_press(move |s: &mut S, _tx| cb_appr(s, BotAdvancedAction::OpenApprovalsSettings))
-            .build(p, t),
-    );
-
-    // 7. Replies
-    root = root.child(section_heading(BOT_ADVANCED_HEADINGS[6]));
-    let msg_on = state.bot_messaging_both_on();
-    if state.global_bot_messaging_enabled {
-        let cb_msg = on_action.clone();
-        root = root.child(switch(
-            "ba-bot-msg-switch",
-            "Can message other Bots",
-            msg_on,
-            move |s: &mut S| {
-                cb_msg(s, BotAdvancedAction::ToggleBotMessaging(!msg_on));
-            },
-            p,
-        ));
-    } else {
-        root = root
-            .child(
-                el().key("ba-bot-msg-switch")
-                    .role("switch")
-                    .label("Can message other Bots")
-                    .checked(msg_on)
-                    .disabled(true),
-            )
-            .child(
-                text("Bot messaging is off for every Bot in Settings → Devices & Bots → Bots.")
-                    .font(t.small)
-                    .color(p.text3)
-                    .wrap(),
-            );
+    let reads_images = state.display_model_supports_images();
+    let capability = if reads_images { "Reads images" } else { "Text only" };
+    let picker = parts.picker.unwrap_or_else(rune::el);
+    let mut rows = vec![filled("ba-model-row", "Model", Some(capability), picker, p, t)];
+    rows.extend(thinking_row(state, at, on_action, look));
+    if !reads_images {
+        let name = &state.saved_model_label;
+        rows.push(match parts.photo_picker {
+            Some(picker) => filled(
+                "ba-photo-model-row",
+                "Model for photos",
+                Some(&format!("{name} reads text only. Photos and screenshots go to this model.")),
+                picker,
+                p,
+                t,
+            ),
+            None => words(
+                "ba-photo-model-row",
+                "Model for photos",
+                Some(&format!(
+                    "{name} reads text only, and no model that reads images is set up. Add one in Settings → Models & Providers → Providers."
+                )),
+                p,
+                t,
+            ),
+        });
     }
-
-    // 8. Instructions
-    root = root.child(section_heading(BOT_ADVANCED_HEADINGS[7]));
-    let preview = first_instruction_line(&state.saved_instructions);
-    let open_instructions = on_action.clone();
-    root = root.child(field_row_button(
-        "ba-instructions",
-        None,
-        "Instructions",
-        Some(if preview.is_empty() { "No instructions yet" } else { preview }),
-        Some((icon(&lucide::CHEVRON_RIGHT, 16.0).color(p.text3).a11y_hidden(), "")),
-        move |s: &mut S| open_instructions(s, BotAdvancedAction::OpenInstructions),
+    let recommended = button(
+        "ba-use-recommended",
+        "Use recommended",
+        state.saving || parts.uses_recommended,
+        BotAdvancedAction::UseRecommendedModel,
+    );
+    rows.push(stacked(
+        "ba-recommended-row",
+        "Recommended",
+        Some("The first model you set up, plus an image model when it reads text only."),
+        recommended.icon(&lucide::ROTATE_CCW).build(p, t),
         p,
         t,
     ));
+    group("ba-model", "Model", None, rows, p, t)
+}
 
-    // 9. How other Bots see it
-    root = root.child(section_heading(BOT_ADVANCED_HEADINGS[8]));
-    root = root.child(
-        text("A few words under its name. Other Bots read it to know what it helps with.")
-            .font(t.small)
-            .color(p.text2)
-            .wrap(),
+/// `PermissionsSection`.
+fn permissions_section<S: 'static>(
+    state: &BotAdvancedState,
+    daily_check_ins: Option<El>,
+    on_action: &crate::ActionCallback<S, BotAdvancedAction>,
+    p: &Pal,
+    t: &Type,
+) -> El {
+    let name = &state.saved_name;
+    let both = state.bot_messaging_both_on();
+    let allowed = state.global_bot_messaging_enabled;
+    let press = on_action.clone();
+    let messaging = switch(
+        "ba-bot-msg-switch",
+        "Can message other Bots",
+        both,
+        move |s: &mut S| press(s, BotAdvancedAction::ToggleBotMessaging(!both)),
+        p,
     );
-    root = root.child(match edits {
+    let messaging =
+        if allowed { messaging } else { messaging.disabled(true).opacity(aiden_ui::components::DISABLED_OPACITY) };
+    let note = if allowed {
+        format!("{name} and other Bots can ask each other for help.")
+    } else {
+        "Bot messaging is off for every Bot in Settings → Devices & Bots → Bots.".to_owned()
+    };
+    let approvals = format!("What {name} may do without asking, in Settings");
+    let mut rows: Vec<El> = daily_check_ins.into_iter().collect();
+    rows.extend([
+        beside("ba-bot-msg-row", "Can message other Bots", Some(&note), messaging, p, t),
+        opens(
+            "ba-peers",
+            "Approved Bot pairs",
+            describes("Bots that may hand each other whole requests."),
+            BotAdvancedAction::OpenView(BotSettingsView::Peers),
+            on_action,
+            p,
+            t,
+        ),
+        opens(
+            "ba-chat-places-btn",
+            "Start chats in workspaces",
+            describes(&state.chat_places_summary),
+            BotAdvancedAction::OpenChatPlaces,
+            on_action,
+            p,
+            t,
+        ),
+        opens(
+            "ba-approvals-btn",
+            "Approvals",
+            describes(&approvals),
+            BotAdvancedAction::OpenApprovalsSettings,
+            on_action,
+            p,
+            t,
+        ),
+    ]);
+    group("ba-permissions", "Permissions", None, rows, p, t)
+}
+
+fn subtitle_row<S: 'static>(
+    state: &BotAdvancedState,
+    edits: Option<EditAccess<'_, S>>,
+    on_action: &crate::ActionCallback<S, BotAdvancedAction>,
+    p: &Pal,
+    t: &Type,
+) -> El {
+    let field = match edits {
         Some((edits, access)) => {
-            let cb_subtitle = on_action.clone();
-            row()
-                .w_full()
-                .min_w(0.0)
-                .px(8.0)
-                .py(6.0)
-                .radius(aiden_theme::generated::RADII.control)
-                .fill(p.input)
-                .border(1.0, p.border_field)
-                .child(
-                    text_input(&edits.subtitle, t.regular)
-                        .key("ba-subtitle-input")
-                        .role("textbox")
-                        .label("Subtitle")
-                        .placeholder("Subtitle".to_owned(), p.text2)
-                        .single_line()
-                        .w_full()
-                        .min_w(0.0)
-                        .color(p.text)
-                        .on_edit(move |s: &mut S| &mut access(s).subtitle)
-                        .on_input_change(move |s: &mut S, _tx| {
-                            let value = access(s).subtitle.text.clone();
-                            cb_subtitle(s, BotAdvancedAction::EditSubtitle(value));
-                        }),
-                )
+            let changed = on_action.clone();
+            let field = text_input(&edits.subtitle, t.button)
+                .key("ba-subtitle-input")
+                .role("textbox")
+                .label("Subtitle")
+                .placeholder("What it helps with".to_owned(), p.text2)
+                .single_line()
+                .on_edit(move |s: &mut S| &mut access(s).subtitle)
+                .on_input_change(move |s: &mut S, _tx| {
+                    let value = access(s).subtitle.text.clone();
+                    changed(s, BotAdvancedAction::EditSubtitle(value));
+                });
+            entry(field, 1.0, p, t)
         }
         None => el()
             .key("ba-subtitle-input")
             .role("textbox")
             .label("Subtitle")
             .child(text(state.display_description().to_owned()).font(t.regular).color(p.text)),
-    });
-    let cb_look = on_action.clone();
-    root = root.child(
-        Button::new("ba-default-look", "Default look")
+    };
+    filled(
+        "ba-subtitle-row",
+        "Subtitle",
+        Some("A few words under its name. Other Bots read it to know what it helps with."),
+        field,
+        p,
+        t,
+    )
+}
+
+/// The bar that saves or drops what waits. It stays at the foot of the panel, so the panel draws it
+/// under the scrolling page.
+pub fn bot_advanced_save_bar<S: 'static>(
+    state: &BotAdvancedState,
+    on_action: crate::ActionCallback<S, BotAdvancedAction>,
+    p: &Pal,
+    t: &Type,
+) -> Option<El> {
+    if !state.draft.is_dirty() {
+        return None;
+    }
+    let button = |key: &str, label: &str, variant: Variant, action: BotAdvancedAction| {
+        let press = on_action.clone();
+        Button::new(key, label)
             .size(Size::Small)
-            .variant(Variant::Transparent)
-            .on_press(move |s: &mut S, _tx| cb_look(s, BotAdvancedAction::ResetDefaultLook))
-            .build(p, t),
+            .variant(variant)
+            .disabled(state.saving)
+            .on_press(move |s: &mut S, _tx| press(s, action.clone()))
+            .build(p, t)
+    };
+    let save = if state.saving { "Saving…" } else { "Save" };
+    let bar = row()
+        .key("ba-save-bar")
+        .role("region")
+        .label("Unsaved changes")
+        .w_full()
+        .items_center()
+        .gap(8.0)
+        .px(16.0)
+        .py(12.0)
+        .border_sides([1.0, 0.0, 0.0, 0.0], p.separator)
+        .child(text("Unsaved changes").font(t.small).color(p.text2).grow(1.0).min_w(0.0))
+        .child(button("ba-revert", "Revert", Variant::Transparent, BotAdvancedAction::Revert))
+        .child(button("ba-save", save, Variant::Accent, BotAdvancedAction::Save));
+    Some(bar)
+}
+
+/// Renders `BotAdvancedTab` (`bot-advanced.tsx:1040-1440`) with the parts the app draws itself.
+pub fn bot_advanced_page<S: 'static>(
+    state: &BotAdvancedState,
+    parts: BotAdvancedParts<'_, S>,
+    on_action: crate::ActionCallback<S, BotAdvancedAction>,
+    look: PanelLook<'_>,
+) -> El {
+    let PanelLook { p, t, .. } = look;
+    let name = &state.saved_name;
+    let mut root = col().key("bot-advanced-view").w_full().min_w(0.0);
+    if let Some(error) = &state.error {
+        let line = text(error.clone()).font(t.small).color(p.status(Tone::Red).ink).wrap();
+        root = root.child(row().key("ba-error").role("alert").w_full().justify_center().px(4.0).mb(16.0).child(line));
+    }
+    if state.draft.restored {
+        let notice = callout("Your unsaved changes are back.", None, None, p, t);
+        root = root.child(el().key("ba-restored").role("status").w_full().mb(20.0).child(notice.w_full()));
+    }
+
+    let on = state.interruptions.daily_limit > 0;
+    let press = on_action.clone();
+    let notifies = switch(
+        "ba-notif-switch",
+        "When it finishes or needs input",
+        on,
+        move |s: &mut S| press(s, BotAdvancedAction::ToggleNotifications(!on)),
+        p,
     );
-
-    // 10. Tools
-    root = root.child(section_heading(BOT_ADVANCED_HEADINGS[9]));
-    root = root.children(bot_tools_rows(&state.tools, &state.platform, state.saving, &on_action, p, t));
-
-    if !state.global_schedules_enabled {
-        let cb_schedules = on_action.clone();
-        root = root.child(
-            col()
-                .key("ba-schedules-off")
-                .items_start()
-                .gap(6.0)
-                .child(text("Schedules").font(t.regular).color(p.text))
-                .child(
-                    text(
-                        "Scheduled tasks are turned off in Aiden Settings. \
-                         Turn them on so this Bot can run routines.",
-                    )
-                    .font(t.small)
-                    .color(p.text2)
-                    .wrap(),
-                )
-                .child(
-                    Button::new("ba-enable-schedules", "Turn on Scheduled tasks")
-                        .size(Size::Small)
-                        .on_press(move |s: &mut S, _tx| cb_schedules(s, BotAdvancedAction::EnableGlobalSchedules))
-                        .build(p, t),
+    let note = if on {
+        format!("Up to {} a day. Anything only you can fix always arrives.", state.interruptions.daily_limit)
+    } else {
+        "Results stay in the chat. Anything only you can fix still arrives.".to_owned()
+    };
+    let quiet = quiet_hours_value(&state.interruptions);
+    root = root
+        .child(group(
+            "ba-notifications",
+            "Notifications",
+            None,
+            vec![
+                beside("ba-notif-row", "When it finishes or needs input", Some(&note), notifies, p, t),
+                opens(
+                    "ba-quiet-hours-btn",
+                    "Quiet hours",
+                    RowExtras { value: Some(&quiet), ..Default::default() },
+                    BotAdvancedAction::OpenQuietHours,
+                    &on_action,
+                    p,
+                    t,
                 ),
-        );
-    }
-
-    // 11. Spending
-    root = root.child(section_heading(BOT_ADVANCED_HEADINGS[10]));
-
-    // 12. Clear
-    root = root.child(section_heading(BOT_ADVANCED_HEADINGS[11]));
-    let clears = format!("Opens Memory, where you can clear everything {} remembers.", state.saved_name);
-    root = root.child(view_row("ba-forget-all", "Forget all", Some(&clears), BotSettingsView::Memory));
-
-    // Unsaved changes bar (only shown when draft is dirty).
-    if state.draft.is_dirty() {
-        let cb_save = on_action.clone();
-        let cb_rev = on_action;
-        root = root.child(
-            row()
-                .key("ba-save-bar")
-                .role("region")
-                .label("Unsaved changes")
-                .gap(8.0)
-                .child(
-                    Button::new("ba-revert", "Revert")
-                        .size(Size::Small)
-                        .variant(Variant::Transparent)
-                        .on_press(move |s: &mut S, _tx| cb_rev(s, BotAdvancedAction::Revert))
-                        .build(p, t),
-                )
-                .child(
-                    Button::new("ba-save", "Save")
-                        .size(Size::Small)
-                        .variant(Variant::Accent)
-                        .disabled(state.saving)
-                        .on_press(move |s: &mut S, _tx| cb_save(s, BotAdvancedAction::Save))
-                        .build(p, t),
+            ],
+            p,
+            t,
+        ))
+        .child(group(
+            "ba-open-work-group",
+            "Open work",
+            None,
+            vec![opens(
+                "ba-open-work",
+                "Open work",
+                with_icon(icon(&lucide::LIST_TODO, 16.0), parts.open_work.as_deref()),
+                BotAdvancedAction::OpenView(BotSettingsView::OpenWork),
+                &on_action,
+                p,
+                t,
+            )],
+            p,
+            t,
+        ))
+        .child(group(
+            "ba-memory-group",
+            "Memory",
+            None,
+            vec![
+                opens(
+                    "ba-memory",
+                    "Memory",
+                    with_icon(memory_card_icon(16.0, p), parts.memory.as_deref()),
+                    BotAdvancedAction::OpenView(BotSettingsView::Memory),
+                    &on_action,
+                    p,
+                    t,
                 ),
-        );
-    }
+                opens(
+                    "ba-learning",
+                    "What I’ve learned",
+                    describes("Lessons, skills and follow-ups, with Undo"),
+                    BotAdvancedAction::OpenView(BotSettingsView::Learning),
+                    &on_action,
+                    p,
+                    t,
+                ),
+            ],
+            p,
+            t,
+        ))
+        .child(model_section(state, parts.model, parts.select, &on_action, look))
+        .child(card(
+            "ba-routine-models-card",
+            vec![opens(
+                "ba-routine-models",
+                "Routine models",
+                describes("Each routine can use its own model. Choose it on the routine."),
+                BotAdvancedAction::OpenView(BotSettingsView::Routines),
+                &on_action,
+                p,
+                t,
+            )],
+            p,
+        ))
+        .children(parts.health)
+        .children(parts.computer)
+        .child(permissions_section(state, parts.daily_check_ins, &on_action, p, t));
 
+    let preview = first_instruction_line(&state.saved_instructions);
+    root = root
+        .child(group(
+            "ba-instructions-group",
+            "Instructions",
+            None,
+            vec![opens(
+                "ba-instructions",
+                "Instructions",
+                describes(if preview.is_empty() { "No instructions yet" } else { preview }),
+                BotAdvancedAction::OpenInstructions,
+                &on_action,
+                p,
+                t,
+            )],
+            p,
+            t,
+        ))
+        .child(group(
+            "ba-subtitle-group",
+            "How other Bots see it",
+            None,
+            vec![subtitle_row(state, parts.edits, &on_action, p, t)],
+            p,
+            t,
+        ));
+
+    if state.tools.error.is_none() {
+        root = root.child(bot_tools_rows(state, &on_action, p, t)).children(bot_file_scopes(state, &on_action, p, t));
+    }
+    let clears = format!("Opens Memory, where you can clear everything {name} remembers.");
+    let erases = format!("{name}, its chat, memory and routines.");
+    let press = on_action.clone();
+    let delete = Button::new("ba-delete-bot", "Delete Bot…")
+        .size(Size::Small)
+        .variant(Variant::Destructive)
+        .on_press(move |s: &mut S, _tx| press(s, BotAdvancedAction::DeleteBot))
+        .build(p, t);
+    root = root.children(parts.spending).child(group(
+        "ba-clear",
+        "Clear",
+        None,
+        vec![
+            opens(
+                "ba-forget-all",
+                "Forget all",
+                describes(&clears),
+                BotAdvancedAction::OpenView(BotSettingsView::Memory),
+                &on_action,
+                p,
+                t,
+            ),
+            stacked("ba-delete-bot-row", "Delete Bot", Some(&erases), delete, p, t),
+        ],
+        p,
+        t,
+    ));
+    root = root.child(
+        row().w_full().justify_center().px(4.0).pb(20.0).child(
+            text("Switches save as you change them and apply from the next message.")
+                .font(t.small)
+                .color(p.text3)
+                .align(rune::Align::Center)
+                .wrap(),
+        ),
+    );
     root
 }
