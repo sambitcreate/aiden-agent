@@ -121,6 +121,10 @@ fn advanced_catalogs() {
                 s.catalog.fetched_at = Some("1700000000000".into());
                 s.respond(ProvidersReply::Catalogs(Ok(CatalogUpdate { inventory_ok: true, models_dev_ok: true })), tx);
             });
+            // The capture's pointer rests in the corner (`lib/stories.mjs`).
+            let (w, hh) = h.viewport();
+            h.hover_at(w - 1.0, hh - 1.0);
+            h.advance(300.0);
             h.settle();
         });
     }

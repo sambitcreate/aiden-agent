@@ -378,7 +378,7 @@ pub fn schedule_approval_view(
     }
 
     let runs_in_value = if let Some(ws_name) = &details.workspace_name {
-        let mut c = col().child(text(ws_name.clone()).font(t.small_strong).color(p.text));
+        let mut c = col().child(text(ws_name.clone()).font(t.small_strong_plain).color(p.text));
         if let Some(ws_id) = &details.workspace_id {
             c = c.child(text(ws_id.clone()).font(t.mini.family(t.code.family)).color(p.text3));
         }
@@ -393,15 +393,15 @@ pub fn schedule_approval_view(
                     .role("listitem")
                     .label(format!("{name} {id}"))
                     .gap(4.0)
-                    .child(text(format!("{name} ")).font(t.small_strong).color(p.text))
+                    .child(text(format!("{name} ")).font(t.small_strong_plain).color(p.text))
                     .child(text(id.clone()).font(t.mini.family(t.code.family)).color(p.text3)),
             );
         }
         list
     } else if full {
-        text(format!("Anywhere on your {}", local_computer_noun(platform))).font(t.small_strong).color(p.text)
+        text(format!("Anywhere on your {}", local_computer_noun(platform))).font(t.small_strong_plain).color(p.text)
     } else {
-        text("No project").font(t.small_strong).color(p.text)
+        text("No project").font(t.small_strong_plain).color(p.text)
     };
 
     let access_value = badge(
@@ -421,8 +421,13 @@ pub fn schedule_approval_view(
         .child(fact("schedule-fact-access", "Access", access_value, p, t));
 
     if script.is_some() {
-        facts =
-            facts.child(fact("schedule-fact-runs", "Runs", text("Script").font(t.small_strong).color(p.text), p, t));
+        facts = facts.child(fact(
+            "schedule-fact-runs",
+            "Runs",
+            text("Script").font(t.small_strong_plain).color(p.text),
+            p,
+            t,
+        ));
     } else {
         let model_parts: Vec<&str> = [details.provider_name.as_deref(), details.model_name.as_deref()]
             .into_iter()
@@ -432,7 +437,7 @@ pub fn schedule_approval_view(
         facts = facts.child(fact(
             "schedule-fact-model",
             "Model",
-            text(model_parts.join(" · ")).font(t.small_strong).color(p.text),
+            text(model_parts.join(" · ")).font(t.small_strong_plain).color(p.text),
             p,
             t,
         ));
@@ -442,14 +447,14 @@ pub fn schedule_approval_view(
         .child(fact(
             "schedule-fact-notifications",
             "Notifications",
-            text(if details.notify { "On" } else { "Off" }).font(t.small_strong).color(p.text),
+            text(if details.notify { "On" } else { "Off" }).font(t.small_strong_plain).color(p.text),
             p,
             t,
         ))
         .child(fact(
             "schedule-fact-timezone",
             "Time zone",
-            text(details.timezone.clone()).font(t.small_strong).color(p.text),
+            text(details.timezone.clone()).font(t.small_strong_plain).color(p.text),
             p,
             t,
         ));
@@ -458,7 +463,9 @@ pub fn schedule_approval_view(
         facts = facts.child(fact(
             "schedule-fact-posts-in",
             "Posts in",
-            text(if posts_in == "this_chat" { "This chat" } else { "Its own chat" }).font(t.small_strong).color(p.text),
+            text(if posts_in == "this_chat" { "This chat" } else { "Its own chat" })
+                .font(t.small_strong_plain)
+                .color(p.text),
             p,
             t,
         ));

@@ -181,6 +181,8 @@ pub struct TranscriptUi {
     pub unfolded: BTreeSet<String>,
     /// The copy action that just succeeded (its key) and when.
     pub copied: Option<(String, f64)>,
+    /// The rollback of each turn it was asked for (`turnId`).
+    pub turn_checkpoints: BTreeMap<String, crate::turn_checkpoint::TurnCheckpointUi>,
     /// Activity disclosures the reader chose (`None`: the automatic choice).
     pub activity_choice: BTreeMap<String, bool>,
     /// Open live command output panels, by [`crate::command_output_panel::panel_key`].
@@ -384,6 +386,7 @@ impl Default for TranscriptUi {
             reasoning: BTreeMap::new(),
             unfolded: BTreeSet::new(),
             copied: None,
+            turn_checkpoints: BTreeMap::new(),
             activity_choice: BTreeMap::new(),
             command_outputs: BTreeMap::new(),
             sticky_sections: BTreeMap::new(),

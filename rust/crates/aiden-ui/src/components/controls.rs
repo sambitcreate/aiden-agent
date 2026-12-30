@@ -13,6 +13,13 @@ use crate::pal::Pal;
 use crate::shape::ShapeExt;
 use crate::typo::Type;
 
+/// `<Check strokeWidth={3} />`: the mark of check boxes (`ui-primitives.tsx:155`) and theme tiles.
+pub(crate) static BOLD_CHECK: rune::Icon = rune::Icon {
+    name: "check-bold",
+    view: 24.0,
+    body: r#"<path d="M20 6 9 17l-5-5" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>"#,
+};
+
 /// A shared single-choice callback.
 type Select<S> = Rc<dyn Fn(&mut S, &str)>;
 
@@ -87,9 +94,7 @@ pub fn checkbox<S: 'static>(
         .focus_default(p);
     if on {
         bx = with_shadows(
-            bx.child(rune::icon(&aiden_icons::lucide::CHECK, 12.0).color(p.fill_accent.foreground))
-                .items_center()
-                .justify_center(),
+            bx.child(rune::icon(&BOLD_CHECK, 12.0).color(p.fill_accent.foreground)).items_center().justify_center(),
             control_shadows(p),
         );
     } else {
@@ -277,7 +282,7 @@ pub fn tabs<S: 'static>(
                 .h(28.0)
                 .px(12.0)
                 .items_center()
-                .radius(RADII.menu)
+                .button_shape()
                 .fill(if selected { p.control } else { crate::pal::CLEAR })
                 .hover_fill(p.control)
                 .focus_default(p)

@@ -5,17 +5,19 @@
 //! drop, and are read once, within the room the message has left.
 
 use std::path::PathBuf;
+use std::sync::atomic::Ordering;
 
 use aiden_chat_orchestration::attachment_ingestion::{
-    AttachmentIngestionLease, ClipboardImage, MAX_IMAGE_BYTES, PickedAttachmentReadOptions, SelectedAttachmentPaths,
-    attachment_ingestion_representation_bytes, materialize_clipboard_attachments, read_picked_attachments,
-    select_attachment_paths, validate_clipboard_attachments,
+    AttachmentIngestionLease, ClipboardImage, MAX_IMAGE_BYTES, PdfIntake, PickedAttachmentReadOptions,
+    SelectedAttachmentPaths, attachment_ingestion_representation_bytes, materialize_clipboard_attachments,
+    read_picked_attachments, select_attachment_paths, validate_clipboard_attachments,
 };
 use aiden_kernel::AppFeedback as _;
 use aiden_protocol::{Attachment, AttachmentKind};
 use aiden_shared::attachment_contract::{
     InlineAttachment, MAX_ATTACHMENT_INLINE_BYTES, attachment_inline_bytes_remaining, attachment_slots_remaining,
 };
+use base64::Engine as _;
 use rune::Tx;
 
 use crate::app::App;
@@ -38,28 +40,30 @@ pub(crate) struct AttachmentRoom {
     pub bytes: u64,
     /// Whether its model sees images.
     pub images: bool,
+    /// What it does with a PDF.
+    pub pdfs: PdfIntake,
 }
 
 impl AttachmentRoom {
     /// The room left beside `attachments`.
-    pub(crate) fn beside(attachments: &[Attachment], images: bool) -> Self {
-        let inline: Vec<InlineAttachment<'_>> = attachments
-            .iter()
-            .map(|a| match a.kind {
-                AttachmentKind::Image | AttachmentKind::Document => InlineAttachment::Image { size: a.size },
-                AttachmentKind::Text => InlineAttachment::Text { text: a.text.as_ref().map(|t| t.as_str()) },
-            })
-            .collect();
+    pub(crate) fn beside(attachments: &[Attachment], images: bool, pdfs: PdfIntake) -> Self {
+        let inline: Vec<InlineAttachment<'_>> = attachments.iter().map(InlineAttachment::from).collect();
         Self {
             slots: attachment_slots_remaining(attachments.len() as f64),
             bytes: attachment_inline_bytes_remaining(&inline),
             images,
+            pdfs,
         }
     }
 
     pub(crate) fn is_empty(self) -> bool {
         self.slots == 0 || self.bytes == 0
     }
+}
+
+/// What an ordinary chat does with a PDF, in either window.
+pub(crate) fn pdf_intake(bridge: &QuickChatBridge) -> PdfIntake {
+    if bridge.pdf_attachments.load(Ordering::Relaxed) { PdfIntake::Accepted } else { PdfIntake::Unsupported }
 }
 
 /// One admitted read: `runOwnedAttachmentIngestion` for a picker, from before its dialog opens.
@@ -85,6 +89,7 @@ impl AdmittedPick {
         let options = PickedAttachmentReadOptions {
             is_active: Some(&is_active),
             max_batch_bytes: Some(self.room.bytes),
+            pdfs: self.room.pdfs,
             ..PickedAttachmentReadOptions::default()
         };
         Ok((read_picked_attachments(&paths, &options)?, skipped))
@@ -92,15 +97,19 @@ impl AdmittedPick {
 }
 
 /// Reads one file Aiden wrote or was already given, as an attachment.
-pub(crate) fn read_attachment(path: &std::path::Path) -> Result<Attachment, String> {
-    read_picked_attachments(&[path.to_path_buf()], &PickedAttachmentReadOptions::default())?
-        .pop()
-        .ok_or_else(|| "Couldn't read that file.".to_owned())
+pub(crate) fn read_attachment(path: &std::path::Path, pdfs: PdfIntake) -> Result<Attachment, String> {
+    let options = PickedAttachmentReadOptions { pdfs, ..PickedAttachmentReadOptions::default() };
+    read_picked_attachments(&[path.to_path_buf()], &options)?.pop().ok_or_else(|| "Couldn't read that file.".to_owned())
 }
 
 fn quick_chat_attachment(attachment: Attachment) -> QuickChatAttachment {
     QuickChatAttachment {
-        kind: if attachment.kind == AttachmentKind::Image { "image" } else { "text" }.to_owned(),
+        kind: match attachment.kind {
+            AttachmentKind::Image => "image",
+            AttachmentKind::Text => "text",
+            AttachmentKind::Document => "document",
+        }
+        .to_owned(),
         id: attachment.id,
         name: attachment.name.to_string(),
         mime_type: attachment.mime_type,
@@ -120,6 +129,7 @@ pub(crate) fn admit_quick_chat_pick(
         slots: attachment_slots_remaining(attachments.len() as f64),
         bytes: MAX_ATTACHMENT_INLINE_BYTES.saturating_sub(used),
         images: true,
+        pdfs: pdf_intake(bridge),
     };
     if room.is_empty() {
         return Err("Attachment limit reached for this message.".to_owned());
@@ -167,7 +177,37 @@ pub(crate) fn skipped_copy(count: usize, what: &str, noun: &str) -> String {
 
 impl App {
     fn attachment_room(&self) -> AttachmentRoom {
-        AttachmentRoom::beside(&self.composer.attachments, !self.composer_snap.text_only_model)
+        let pdfs = pdf_intake(&self.quick_chat_bridge);
+        AttachmentRoom::beside(&self.composer.attachments, !self.composer_snap.text_only_model, pdfs)
+    }
+
+    /// `pdfSupported`: whether the composer's model reads PDFs itself. `None` when that is not
+    /// known.
+    pub(crate) fn composer_model_reads_pdfs(&self) -> Option<bool> {
+        let selection = &self.providers.selection;
+        let model = self.providers.models_info.as_ref()?.get(&selection.provider_id)?.get(&selection.model)?;
+        let reads = model.input_modalities.iter().flatten().any(|modality| modality == "pdf");
+        Some(model.vision == Some(true) && reads)
+    }
+
+    /// Reads the text of attached PDFs ahead for a model that can't read them itself, so a send
+    /// doesn't wait for it. Off the window's thread: a large PDF takes seconds.
+    fn read_pdf_texts_ahead(&self, attachments: &[Attachment]) {
+        if self.composer_model_reads_pdfs() == Some(true) {
+            return;
+        }
+        let pdfs = attachments.iter().filter(|attachment| attachment.kind == AttachmentKind::Document);
+        let pdfs: Vec<String> = pdfs.filter_map(|pdf| pdf.data.clone()).collect();
+        if pdfs.is_empty() {
+            return;
+        }
+        std::thread::spawn(move || {
+            for pdf in pdfs {
+                if let Ok(bytes) = base64::engine::general_purpose::STANDARD.decode(pdf) {
+                    let _kept = aiden_pdf::pdf_text(&bytes);
+                }
+            }
+        });
     }
 
     /// `handleAttach`: one native dialog, then the picked files become chips on the chat it was
@@ -218,6 +258,7 @@ impl App {
         match read {
             Ok((attachments, skipped)) => {
                 let accepted = aiden_feature_composer::accept_attachments(self, &attachments, room.images);
+                self.read_pdf_texts_ahead(&attachments);
                 let skipped = skipped + attachments.len() - accepted;
                 if skipped > 0 {
                     self.toast(&skipped_copy(skipped, what, "file"), None);

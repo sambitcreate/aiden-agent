@@ -74,6 +74,14 @@ fn pictures_and_files_pasted_and_dropped_reach_the_bot() {
     assert_eq!(attached(&app), ["Pasted image.png", "pantry.txt", "allergies.txt"]);
     assert!(app.has_text("3 attachments are ready."));
 
+    // Bots don't take PDFs (`bot-chat-pane.tsx:1165` of v0.75.0), whatever ordinary chats do.
+    app.h.update(|s, _| s.quick_chat_bridge.pdf_attachments.store(true, std::sync::atomic::Ordering::Relaxed));
+    let menu = app.workspace_dir().join("menu.pdf");
+    fs::write(&menu, aiden_testkit::pdf::pdf(&["Soup"])).expect("write a PDF");
+    drop_on_box(&mut app, vec![menu]);
+    assert!(app.has_text("Bots take photos and text files for now."));
+    assert_eq!(attached(&app).len(), 3);
+
     // The message has room for so many; the rest are left out and the person is told.
     let more = (0..20).map(|i| note(&app, &format!("more-{i}.txt"), "more")).collect();
     drop_on_box(&mut app, more);

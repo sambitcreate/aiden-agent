@@ -99,15 +99,7 @@ pub fn attachments_shown_with_visuals(message: &ChatMessage) -> Vec<Attachment> 
 }
 
 /// `fileSize`.
-pub fn file_size(size: f64) -> String {
-    if size < 1024.0 {
-        format!("{size} B")
-    } else if size < 1024.0 * 1024.0 {
-        format!("{} KB", (size / 1024.0).round())
-    } else {
-        format!("{:.1} MB", size / 1024.0 / 1024.0)
-    }
-}
+pub use aiden_shared::attachment_contract::format_attachment_size as file_size;
 
 fn card(key: String, attachment: &Attachment, theme: &MarkdownTheme) -> El {
     let p = &theme.pal;

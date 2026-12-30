@@ -1,0 +1,44 @@
+{
+  "tree": {
+    "rust_only": [
+      [
+        "status",
+        "3 matching settings"
+      ],
+      [
+        "group",
+        "Preferences / Appearance"
+      ],
+      [
+        "option",
+        "Theme mode"
+      ],
+      [
+        "option",
+        "Themes"
+      ]
+    ],
+    "reason": "The Rust app's Settings search also finds single rows of a page (Theme mode, Themes), which main's does not. The result count has an accessible name here, so a screen reader hears it with the live region's role; main leaves the region unnamed around the same text."
+  },
+  "rects": {
+    "nav": {
+      "rune": [
+        10.0,
+        176.0,
+        241.0,
+        196.0
+      ],
+      "reason": "The two extra row results make the result list taller."
+    }
+  },
+  "pictures": {
+    "aiden-dark-14": {
+      "react": "a23b9a12393dce54",
+      "reason": "Same layout, colours and text; only the smoothing of icons and card corners differs by a pixel. The page title is 32.375 px high, so everything below it starts on a fraction of a pixel, and Chromium and Rune round some of those edges to different rows. The text cursor is drawn; the capture hides it. The sidebar also lists the matching settings under their page (see the tree's reason)."
+    },
+    "aiden-light-14": {
+      "react": "0e08f8b0556bb475",
+      "reason": "Same layout, colours and text; only the smoothing of icons and card corners differs by a pixel. The page title is 32.375 px high, so everything below it starts on a fraction of a pixel, and Chromium and Rune round some of those edges to different rows. The text cursor is drawn; the capture hides it. The sidebar also lists the matching settings under their page (see the tree's reason)."
+    }
+  }
+}

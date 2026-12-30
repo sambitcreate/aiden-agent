@@ -24,11 +24,10 @@ use aiden_shell::host::OpenMenu;
 use aiden_shell::host::{ChipData, GitInfo, ShellUi, SidebarChat, TopBarData};
 use aiden_shell::menus::open_menu;
 use aiden_shell::sidebar::{ADD_WORKSPACE_MENU_KEY, PROFILE_KEY, SETTINGS_KEY};
-use aiden_shell::split::{TOGGLE_KEY, chat_shell, split_event};
+use aiden_shell::split::{TOGGLE_KEY, chat_shell};
 use aiden_shell::top_bar::{TITLE_KEY, TITLE_MENU};
 use aiden_shell::window_controls::WINDOW_CONTROLS_KEY;
 use aiden_shell_core::sidebar::{SidebarView, SidebarWorkspace};
-use aiden_shell_core::split::SplitEvent;
 use aiden_ui::platform::Host;
 use rune::{Cx, El};
 use serde_json::Value;
@@ -191,10 +190,13 @@ fn open_sheet(h: &mut Harness<FakeShell>) {
     }
 }
 
-/// Applies the toggle as the click would (its click cannot be used: the pointer would stay over
-/// the button and keep a hover fill the parked React pointer never has).
+/// Clicks the toggle, then parks the pointer in the corner as the capture does.
 fn toggle_sidebar(h: &mut Harness<FakeShell>) {
-    h.update(|s, tx| split_event(s, SplitEvent::Toggle, tx));
+    assert!(h.click(TOGGLE_KEY));
+    h.settle();
+    let (w, hh) = h.viewport();
+    h.hover_at(w - 1.0, hh - 1.0);
+    h.advance(300.0);
     h.settle();
 }
 

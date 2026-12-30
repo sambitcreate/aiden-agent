@@ -189,6 +189,7 @@ exists from the scaffold on with its final dependency list; until its owner land
 | `aiden-kernel` | crates/aiden-kernel | Rune | w1-shell-core |
 | `aiden-transcript-core` | crates/aiden-transcript-core | headless | w1-transcript-core |
 | `aiden-composer-core` | crates/aiden-composer-core | headless | w1-transcript-core |
+| `aiden-pdf` | crates/aiden-pdf | headless | V75-PDF-ATTACH |
 | `aiden-slash` | crates/aiden-slash | headless | w1-transcript-core |
 | `aiden-app-proposals` | crates/aiden-app-proposals | headless | P1-APP-PROPOSALS-B18 |
 | `aiden-approvals` | crates/aiden-approvals | headless | w1-approvals-tools |

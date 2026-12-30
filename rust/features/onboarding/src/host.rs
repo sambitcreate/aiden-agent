@@ -224,14 +224,6 @@ pub enum BotAccessDisclosure {
     Unknown,
 }
 
-/// The connection the provider step confirmed (`connected`).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Connected {
-    pub id: String,
-    pub label: String,
-    pub model: String,
-}
-
 /// `providers:list` as the provider step sees it.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub enum ProvidersState {
@@ -269,7 +261,6 @@ pub struct OnboardingUi {
     pub index: usize,
     pub name: TextEdit,
     pub name_focused: bool,
-    pub connected: Option<Connected>,
     pub saving: bool,
     pub provider_skipped: bool,
     pub provider_error: Option<String>,
@@ -366,7 +357,6 @@ impl Default for OnboardingUi {
             index: 0,
             name: TextEdit::new(""),
             name_focused: false,
-            connected: None,
             saving: false,
             provider_skipped: false,
             provider_error: None,
@@ -430,6 +420,11 @@ pub trait OnboardingHost: AppEnv + AppFeedback + AppOverlays {
     /// The window size (the panel is `min(740, w−40)` on Step 2, `min(540, w−40)` on Steps 1 & 3).
     fn viewport(&self) -> (f32, f32) {
         (1280.0, 800.0)
+    }
+    /// Where content may start in the window's top band (TS `leadingClusterOffset`): past the
+    /// traffic lights with macOS chrome (`90.0`), else `12.0`.
+    fn leading_cluster_offset(&self) -> f32 {
+        12.0
     }
     /// Trailing inset reserved for Aiden-drawn window controls (Linux Aiden chrome: `120.0`, else `0.0`).
     fn window_controls_inset(&self) -> f32 {

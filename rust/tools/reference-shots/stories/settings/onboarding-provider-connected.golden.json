@@ -12,7 +12,13 @@
   },
   "steps": [
     {
-      "click": "button:has-text('Use this connection: OpenAI')"
+      "click": "button[aria-label='Use this connection: OpenAI']"
+    },
+    {
+      "waitFor": "[data-onboarding-footer] button:has-text('Start using Aiden')"
+    },
+    {
+      "click": "[data-onboarding-footer] button:has-text('Back')"
     }
   ],
   "rects": {
@@ -21,7 +27,7 @@
       "rune": "case"
     },
     "panel": {
-      "selector": "[data-onboarding-active='true'] > section",
+      "selector": "[data-onboarding-active='true'] div:has(> [data-onboarding-scroll])",
       "scope": "document",
       "rune": "onboarding-panel"
     },

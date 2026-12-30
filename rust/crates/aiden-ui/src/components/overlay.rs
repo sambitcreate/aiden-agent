@@ -617,17 +617,14 @@ pub fn dialog<S: 'static>(
         content = content.child(text(d.to_owned()).font(t.regular).color(p.text2).mt(6.0).wrap());
     }
     // `overflow-y-auto` reserves the scrollbar gutter (`scrollbar-gutter: stable`).
-    let mut scroller = p.apply_scroll_edge_fade(
-        col()
-            .key(format!("{key}-body"))
-            .mt(16.0)
-            .min_h(0.0)
-            .shrink()
-            .pl(2.0)
-            .pr(2.0 + crate::components::shell::SCROLLBAR_GUTTER)
-            .scroll(ScrollSpec::default()),
-        12.0,
-    );
+    let mut scroller = col()
+        .key(format!("{key}-body"))
+        .mt(16.0)
+        .min_h(0.0)
+        .shrink()
+        .pl(2.0)
+        .pr(2.0 + crate::components::shell::SCROLLBAR_GUTTER)
+        .scroll(ScrollSpec::default());
     if size == DialogSize::Full {
         scroller = scroller.grow(1.0);
     }

@@ -18,6 +18,7 @@ pub mod settings_subpage;
 pub mod shell;
 pub mod skeleton;
 pub mod text;
+pub mod theme_tile;
 pub mod toast_view;
 pub mod usage_data_sheet;
 

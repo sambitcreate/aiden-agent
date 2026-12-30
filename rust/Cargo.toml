@@ -32,6 +32,7 @@ members = [
     "crates/aiden-transcript-core",
     "crates/aiden-genui-core",
     "crates/aiden-composer-core",
+    "crates/aiden-pdf",
     "crates/aiden-slash",
     # w1-approvals-tools
     "crates/aiden-approvals",
@@ -180,6 +181,7 @@ default-members = [
     "crates/aiden-transcript-core",
     "crates/aiden-genui-core",
     "crates/aiden-composer-core",
+    "crates/aiden-pdf",
     "crates/aiden-slash",
     "crates/aiden-approvals",
     "crates/aiden-tools",
@@ -344,6 +346,7 @@ aiden-kernel = { path = "crates/aiden-kernel" }
 aiden-transcript-core = { path = "crates/aiden-transcript-core" }
 aiden-genui-core = { path = "crates/aiden-genui-core" }
 aiden-composer-core = { path = "crates/aiden-composer-core" }
+aiden-pdf = { path = "crates/aiden-pdf" }
 aiden-slash = { path = "crates/aiden-slash" }
 aiden-approvals = { path = "crates/aiden-approvals" }
 aiden-tools = { path = "crates/aiden-tools" }
@@ -490,6 +493,7 @@ x509-parser = "0.18.1"
 
 # Text, files and formats.
 flate2 = "1.1.11"
+memchr = "2.8.3"
 qrcode = { version = "0.15.0", default-features = false }
 regex = "1.13.2"
 icu_normalizer = "2.4.0"
@@ -584,6 +588,9 @@ opt-level = 3
 # The guest HTML admission check reads up to 512 KiB per visual (tokenizer, tree builder,
 # script sink scan); its linear-time parity tests take minutes unoptimised.
 [profile.dev.package.aiden-genui-core]
+opt-level = 2
+# Reads PDFs of up to 8 MB within a time limit.
+[profile.dev.package.aiden-pdf]
 opt-level = 2
 [profile.dev.package.html5ever]
 opt-level = 3

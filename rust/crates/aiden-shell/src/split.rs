@@ -36,6 +36,9 @@ pub fn split_event<H: ShellHost>(s: &mut H, event: SplitEvent, tx: &mut Tx) {
             SplitEffect::PersistCollapsed(c) => s.persist(SIDEBAR_COLLAPSED_KEY, if c { "1" } else { "0" }.to_owned()),
             SplitEffect::PersistWidth(w) => s.persist(SIDEBAR_WIDTH_KEY, format!("{}", w.round())),
             SplitEffect::FocusToggle => tx.focus(TOGGLE_KEY, true),
+            // Opened from the leading buttons, the sheet leaves the focus there
+            // (ui-split-view.tsx:199: `!leadingAnchor?.contains(previousFocus)`).
+            SplitEffect::FocusFirstControl if tx.focus_within(LEADING_KEY) => {}
             SplitEffect::FocusFirstControl => tx.focus_when_shown(SEARCH_KEY, true),
             SplitEffect::RestoreFocus => tx.return_focus(TOGGLE_KEY, tx.focus_visible()),
         }

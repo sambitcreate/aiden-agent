@@ -22,6 +22,7 @@ use aiden_ui::components::controls;
 use aiden_ui::components::field::{SelectSize, select_trigger};
 use aiden_ui::components::overlay::{MenuEntry, MenuHandlers, MenuItem, menu};
 use aiden_ui::components::settings::FieldLayout;
+use aiden_ui::components::theme_tile::theme_tile;
 use aiden_ui::pal::to_color;
 use aiden_ui::{FocusExt, Pal};
 use rune::{Color, El, Tx, col, el, icon, row, text};
@@ -33,7 +34,7 @@ pub use chat::shows_tool_activity;
 use crate::Look;
 use crate::host::{OpenSelect, SettingsHost, SidebarView};
 use crate::widgets::SelectValue;
-use crate::widgets::{choice_ink, hex_color, on_change, option_key, roving, section_heading, with_shadows};
+use crate::widgets::{choice_ink, on_change, option_key, roving, section_heading};
 
 /// `scheduleSave`'s quiet period.
 pub const SAVE_DEBOUNCE_MS: i64 = 220;
@@ -53,9 +54,12 @@ pub mod copy {
     pub const CUSTOM: &str = "Custom";
     pub const CHAT: &str = "Chat";
     pub const WORK_DETAILS: &str = "Work details";
-    pub const WORK_DETAILS_DESCRIPTION: &str = "Choose how much tool activity to show. Verbose keeps it open in history. Thinking always stays one line until you open it.";
+    pub const WORK_DETAILS_DESCRIPTION: &str = "Choose how much tool activity to show.";
+    pub const WORK_DETAILS_HINT: &str =
+        "Verbose keeps tool activity open in history. Thinking stays one line until you open it.";
     pub const COLLAPSE: &str = "When to collapse work details";
-    pub const COLLAPSE_DESCRIPTION: &str = "Choose when to automatically collapse work previews. Verbose keeps them open; manual choices always take priority.";
+    pub const COLLAPSE_DESCRIPTION: &str = "Choose when to automatically collapse work previews.";
+    pub const COLLAPSE_HINT: &str = "Verbose keeps previews open; manual choices always take priority.";
     pub const TOOL_ACTIVITY: &str = "Show tool activity";
     pub const TOOL_ACTIVITY_DESCRIPTION: &str = "In Bot chats on this computer, show the steps a Bot takes while it works. They fold to one line when it finishes.";
     pub const LINKS_EMBEDDED: &str = "Open chat links in";
@@ -64,7 +68,8 @@ pub mod copy {
     pub const LINKS_DESCRIPTION_OTHER: &str =
         "Local dev servers always open in Aiden. Ctrl-click a link to open it in the other browser.";
     pub const BUSY_SEND: &str = "Send behavior while busy";
-    pub const BUSY_SEND_DESCRIPTION: &str = "Enter and the Send button use this default while a response runs. Cmd/Ctrl+Enter uses the other action. Steer accepts text only.";
+    pub const BUSY_SEND_DESCRIPTION: &str = "Enter and the Send button use this default while a response runs.";
+    pub const BUSY_SEND_HINT: &str = "Cmd/Ctrl+Enter uses the other action. Steer accepts text only.";
     pub const CONTEXT_USAGE: &str = "Show context usage in composer";
     pub const CONTEXT_USAGE_DESCRIPTION: &str =
         "Show the token meter beside your message. Context details remain available in the workspace panel.";
@@ -667,78 +672,17 @@ fn theme_grid<H: SettingsHost + 'static>(host: &H, selected: Option<PresetId>, l
             let index = row_index * cols + j;
             let checked = selected == Some(preset.id);
             let palette = preset.palette(scheme);
-            let mut swatch = el()
-                .key(tile_swatch_key(preset.id, scheme))
-                .w_full()
-                .aspect_ratio(1.52)
-                .radius(RADII.control)
-                .fill(hex_color(palette.canvas))
-                .items_center()
-                .justify_center()
-                .child(
-                    text("Aa")
-                        .font(rune::TextStyle {
-                            size: 30.0,
-                            weight: 500.0,
-                            line_height: 0.0,
-                            tracking: -0.02 * 30.0,
-                            ..t.regular
-                        })
-                        .color(hex_color(palette.foreground)),
-                )
-                .child(with_shadows(
-                    el().pin(None, None, Some(8.0), Some(8.0))
-                        .size(11.0, 11.0)
-                        .radius(RADII.pill)
-                        .fill(hex_color(palette.accent)),
-                    p,
-                    &ACCENT_DOT_SHADOW,
-                ));
-            swatch = p.apply_shadows(swatch, p.elevation.control);
-            if checked {
-                let check = el()
-                    .pin(None, Some(-7.0), Some(-7.0), None)
-                    .size(21.0, 21.0)
-                    .radius(RADII.pill)
-                    .fill(p.popover)
-                    .items_center()
-                    .justify_center()
-                    .box_shadow(rune::Shadow {
-                        x: 0.0,
-                        y: 0.0,
-                        blur: 0.0,
-                        spread: 1.0,
-                        color: p.separator,
-                        inset: false,
-                    })
-                    .child(icon(&aiden_icons::lucide::CHECK, 11.0).color(p.accent));
-                swatch = swatch.child(p.apply_shadows(check, p.elevation.control));
-            }
-            // `.appearance-tile-label`: 12 pt at the body's 1.5 line height.
-            let label = text(preset.label)
-                .font(t.small_strong.lh(18.0))
-                .color(choice_ink(p, checked))
-                .px(9.0)
-                .py(3.0)
-                .radius(RADII.control)
-                .fill(if checked { p.list_selection } else { aiden_ui::pal::CLEAR });
+            let tile = theme_tile(tile_swatch_key(preset.id, scheme), preset.label, palette, checked, p, t);
             let sel = select.clone();
             let value = preset.id.as_str().to_owned();
             line = line.child(
-                col()
-                    .key(option_key(THEME_GROUP_KEY, preset.id.as_str()))
+                tile.key(option_key(THEME_GROUP_KEY, preset.id.as_str()))
                     .role("radio")
                     .label(preset.label)
                     .checked(checked)
                     .focus_selected(index == focus_index)
                     .focusable(true)
-                    .min_w(0.0)
-                    .items_center()
-                    .gap(7.0)
-                    .radius(14.0)
                     .focus_offset(p, 3.0)
-                    .child(swatch.a11y_hidden())
-                    .child(label)
                     .on_press(move |s: &mut H, tx: &mut Tx| sel(s, &value, tx))
                     .on_key(roving(THEME_GROUP_KEY, values.clone(), index, select.clone())),
             );
@@ -747,26 +691,6 @@ fn theme_grid<H: SettingsHost + 'static>(host: &H, selected: Option<PresetId>, l
     }
     rows
 }
-
-/// `0 0 0 1.5px rgb(255 255 255 / .55), 0 1px 3px rgb(0 0 0 / .3)` (`styles.css:2306`).
-const ACCENT_DOT_SHADOW: [aiden_theme::ShadowSpec; 2] = [
-    aiden_theme::ShadowSpec {
-        x: 0.0,
-        y: 0.0,
-        blur: 0.0,
-        spread: 1.5,
-        color: aiden_theme::Rgba::new(255, 255, 255, 0.55),
-        inset: false,
-    },
-    aiden_theme::ShadowSpec {
-        x: 0.0,
-        y: 1.0,
-        blur: 3.0,
-        spread: 0.0,
-        color: aiden_theme::Rgba::new(0, 0, 0, 0.3),
-        inset: false,
-    },
-];
 
 fn browser_link_opening_label(value: &str) -> &'static str {
     match value {
@@ -971,14 +895,21 @@ fn select_field<H: SettingsHost + 'static>(
             t,
         ));
     }
+    let hint = match which {
+        OpenSelect::WorkDetails => Some(("work details", copy::WORK_DETAILS_HINT)),
+        OpenSelect::BusySend => Some(("send behavior while busy", copy::BUSY_SEND_HINT)),
+        OpenSelect::CollapseTiming => Some(("collapsing work details", copy::COLLAPSE_HINT)),
+        _ => None,
+    }
+    .map(|(topic, body)| crate::widgets::info_hint(host, &format!("{key}-hint"), topic, body, look));
     let narrow = crate::host::is_narrow_content(host);
-    crate::widgets::field_responsive(
-        &format!("{key}-row"),
-        label,
+    let title = crate::widgets::field_title(None, label, hint, look);
+    crate::widgets::field_titled(
+        (&format!("{key}-row"), label),
+        title,
         Some(description),
         control,
-        FieldLayout::Split,
-        narrow,
+        (FieldLayout::Split, narrow),
         look,
     )
 }

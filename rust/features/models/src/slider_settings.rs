@@ -629,11 +629,9 @@ pub fn set_effort<H: SliderSettingsHost>(host: &mut H, stop_id: &str, level: &st
     host.slider_settings_ui_mut().effort_open = None;
     let Some(slider) = current(host) else { return };
     let name = label_of(&slider, stop_id);
-    let id = stop_id.to_owned();
-    let lvl = level.to_owned();
     act(
         host,
-        |_, latest| from_core(&editor::set_agent_slider_stop_effort(&to_core(latest), &id, &lvl)),
+        |_, latest| from_core(&editor::set_agent_slider_stop_effort(&to_core(latest), stop_id, level)),
         |_| Some(format!("{name} now runs at {} effort", effort_label(Some(level)).unwrap_or(level))),
     );
 }
@@ -1485,22 +1483,19 @@ fn effort_select<H: SliderSettingsHost + 'static>(
                 tx.focus(effort_key(&id), tx.focus_visible());
             }
         });
-    for s in Pal::shadows(p.elevation.popover) {
-        list = list.box_shadow(s);
-    }
+    list = Pal::shadows(p.elevation.popover).into_iter().fold(list, El::box_shadow);
     for level in &levels.levels {
         let label = effort_label(Some(level)).unwrap_or(level);
         let selected = value == Some(*level);
         let id = stop.id.clone();
         let lvl = (*level).to_owned();
-        let option = row()
-            .key(effort_option_key(&stop.id, level))
-            .role("option")
-            .label(label)
-            .focus_selected(selected)
-            .focusable(true);
         list = list.child(
-            option
+            row()
+                .key(effort_option_key(&stop.id, level))
+                .role("option")
+                .label(label)
+                .focus_selected(selected)
+                .focusable(true)
                 .min_h(28.0)
                 .items_center()
                 .gap(8.0)
@@ -1513,7 +1508,11 @@ fn effort_select<H: SliderSettingsHost + 'static>(
                 .child(text(label).font(t.regular).color(p.text).grow(1.0))
                 .child(if selected { icon(&aiden_icons::lucide::CHECK, 14.0).color(p.text) } else { el().w(14.0) })
                 .on_press(move |s: &mut H, tx: &mut Tx| {
-                    set_effort(s, &id, &lvl);
+                    s.slider_settings_ui_mut().effort_open = None;
+                    // Radix's `onValueChange` runs on a change only.
+                    if !selected {
+                        set_effort(s, &id, &lvl);
+                    }
                     tx.focus(effort_key(&id), tx.focus_visible());
                 }),
         );

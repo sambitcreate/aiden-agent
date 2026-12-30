@@ -212,7 +212,12 @@ pub fn update_banner<H: SettingsHost + 'static>(
     }
     .a11y_hidden();
     let mut heading = col().min_w(0.0).grow(1.0).child(
-        text(title).key(format!("{BANNER_KEY}-title")).role("heading").level(2).font(t.small_strong).color(p.text),
+        text(title)
+            .key(format!("{BANNER_KEY}-title"))
+            .role("heading")
+            .level(2)
+            .font(t.small_strong_plain)
+            .color(p.text),
     );
     if !version.is_empty() {
         heading = heading.child(

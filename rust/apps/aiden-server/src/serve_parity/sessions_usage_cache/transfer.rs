@@ -213,7 +213,11 @@ fn attachment_value(attachment: ParsedAttachment) -> Value {
         "id": attachment.id,
         "name": attachment.name,
         "mimeType": attachment.mime_type,
-        "kind": match attachment.kind { ParsedAttachmentKind::Image => "image", ParsedAttachmentKind::Text => "text" },
+        "kind": match attachment.kind {
+            ParsedAttachmentKind::Image => "image",
+            ParsedAttachmentKind::Text => "text",
+            ParsedAttachmentKind::Document => "document",
+        },
         "size": aj_to_sj(&attachment.size.into()),
     });
     for (key, content) in [("data", attachment.data), ("text", attachment.text)] {
@@ -314,6 +318,11 @@ fn from_exported_message(message: &Value) -> Result<Imported, String> {
         return Ok((message, attachments));
     }
     parts.extend(attachments.iter().map(|attachment| match text(attachment, "data") {
+        // Models are not sent PDFs yet; as in a chat, the message names the one it came with.
+        Some(_) if text(attachment, "kind") == Some("document") => {
+            let name = text(attachment, "name").unwrap_or_default();
+            json!({ "type": "text", "text": format!("[Document unavailable: {name}]") })
+        }
         Some(data) => json!({ "type": "image", "data": data, "mimeType": attachment.get("mimeType") }),
         None => {
             let [name, body] = ["name", "text"].map(|key| text(attachment, key).unwrap_or_default());
