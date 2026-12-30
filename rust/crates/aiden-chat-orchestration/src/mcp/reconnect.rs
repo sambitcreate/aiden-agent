@@ -234,6 +234,7 @@ impl LiveClientReconnector {
         let watch_cache = Arc::clone(&self.inventory_cache);
         let close_cache = Arc::clone(&self.inventory_cache);
         let recent_failures = Arc::clone(&self.recent_failures);
+        let snapshots = Arc::clone(&self.snapshots);
         let connector_apps = self.connector_apps;
         let end_activity = self.activity.begin(&server.id);
         let connected = self
@@ -264,8 +265,9 @@ impl LiveClientReconnector {
                         let owner = ConnectionOwner::Live(closed);
                         factory.connect(&target, &deps, &client, Arc::clone(&is_current), owner).await?;
                         // The attempt outlives a caller that stopped waiting; a late success ends the
-                        // back-off its deadline started.
+                        // back-off its deadline started, and the next turn uses the connection.
                         if is_current() {
+                            lock(&snapshots).insert(target.id.clone(), (Arc::as_ptr(&client) as usize, snapshot));
                             recent_failures.clear(&target.id);
                         }
                         Ok(())
@@ -290,7 +292,6 @@ impl LiveClientReconnector {
             }
             return Err(McpError::io("The MCP connection was superseded."));
         }
-        lock(&self.snapshots).insert(server.id.clone(), (Arc::as_ptr(&client) as usize, snapshot));
         self.activity.touch(&server.id);
         if let Ok(handle) = tokio::runtime::Handle::try_current() {
             schedule_idle_sweep_on(

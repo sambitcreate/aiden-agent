@@ -56,14 +56,12 @@ fn beacon() -> (u16, Arc<Mutex<Vec<String>>>) {
     let port = listener.local_addr().expect("addr").port();
     let heard = Arc::new(Mutex::new(Vec::new()));
     let log = Arc::clone(&heard);
-    std::thread::spawn(move || {
-        for mut stream in listener.incoming().flatten() {
-            let mut buffer = [0_u8; 4096];
-            let read = stream.read(&mut buffer).unwrap_or(0);
-            let request = String::from_utf8_lossy(&buffer[..read]).into_owned();
-            log.lock().expect("beacon").push(request.lines().next().unwrap_or_default().to_owned());
-            drop(stream.write_all(b"HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n"));
-        }
+    crate::page_server::serve_each(listener, move |mut stream| {
+        let mut buffer = [0_u8; 4096];
+        let read = stream.read(&mut buffer).unwrap_or(0);
+        let request = String::from_utf8_lossy(&buffer[..read]).into_owned();
+        log.lock().expect("beacon").push(request.lines().next().unwrap_or_default().to_owned());
+        drop(stream.write_all(b"HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n"));
     });
     (port, heard)
 }

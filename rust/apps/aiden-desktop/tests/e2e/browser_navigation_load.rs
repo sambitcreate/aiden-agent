@@ -28,29 +28,26 @@ fn serve() -> (u16, Arc<Mutex<Vec<std::net::TcpStream>>>) {
     let port = listener.local_addr().expect("addr").port();
     let hung: Arc<Mutex<Vec<std::net::TcpStream>>> = Arc::default();
     let keep = Arc::clone(&hung);
-    std::thread::spawn(move || {
-        for stream in listener.incoming() {
-            let Ok(mut stream) = stream else { continue };
-            let mut buf = [0u8; 4096];
-            let n = stream.read(&mut buf).unwrap_or(0);
-            let request = String::from_utf8_lossy(&buf[..n]).to_string();
-            let path = request.split_whitespace().nth(1).unwrap_or("/").to_owned();
-            let title = match path.as_str() {
-                "/a" => "Page A",
-                "/b" => "Page B",
-                "/slow" => {
-                    keep.lock().unwrap_or_else(PoisonError::into_inner).push(stream);
-                    continue;
-                }
-                _ => "Other",
-            };
-            let body = format!("<!doctype html><title>{title}</title><p id=\"part\">{title}</p>");
-            let response = format!(
-                "HTTP/1.1 200 OK\r\ncontent-type: text/html\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
-                body.len()
-            );
-            drop(stream.write_all(response.as_bytes()));
-        }
+    crate::page_server::serve_each(listener, move |mut stream| {
+        let mut buf = [0u8; 4096];
+        let n = stream.read(&mut buf).unwrap_or(0);
+        let request = String::from_utf8_lossy(&buf[..n]).to_string();
+        let path = request.split_whitespace().nth(1).unwrap_or("/").to_owned();
+        let title = match path.as_str() {
+            "/a" => "Page A",
+            "/b" => "Page B",
+            "/slow" => {
+                keep.lock().unwrap_or_else(PoisonError::into_inner).push(stream);
+                return;
+            }
+            _ => "Other",
+        };
+        let body = format!("<!doctype html><title>{title}</title><p id=\"part\">{title}</p>");
+        let response = format!(
+            "HTTP/1.1 200 OK\r\ncontent-type: text/html\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+            body.len()
+        );
+        drop(stream.write_all(response.as_bytes()));
     });
     (port, hung)
 }

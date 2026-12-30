@@ -2,8 +2,8 @@
 
 use std::fs;
 use std::path::Path;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use aiden_server::serve_parity::credentials::InsightCredentials;
@@ -20,8 +20,8 @@ use tokio::sync::Notify;
 
 use crate::serve_parity::support::{FakeOAuthOptions, FakeOAuthServer, LoopbackServer, temp_dir};
 
-pub async fn http_mcp_server(tools: Vec<Value>) -> (LoopbackServer, Arc<std::sync::Mutex<Vec<Value>>>) {
-    let reqs = Arc::new(std::sync::Mutex::new(Vec::<Value>::new()));
+pub async fn http_mcp_server(tools: Vec<Value>) -> (LoopbackServer, Arc<Mutex<Vec<Value>>>) {
+    let reqs = Arc::new(Mutex::new(Vec::<Value>::new()));
     let reqs_c = Arc::clone(&reqs);
     let srv = LoopbackServer::start_sync(move |_m, _p, _h, body| {
         let req: Value = serde_json::from_str(&body).unwrap_or_else(|_| json!({}));
@@ -531,7 +531,7 @@ async fn mcp_connections_survive_token_refreshes_rebuild_on_sign_out_and_connect
     let dir = _tmp.path().to_path_buf();
     let init_count = Arc::new(AtomicUsize::new(0));
     let ic = Arc::clone(&init_count);
-    let call_auths = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+    let call_auths = Arc::new(Mutex::new(Vec::<String>::new()));
     let ca = Arc::clone(&call_auths);
     let srv = LoopbackServer::start_sync(move |_m, _p, headers, body| {
         let req: Value = serde_json::from_str(&body).unwrap_or_else(|_| json!({}));
@@ -1123,9 +1123,9 @@ async fn cli_custom_mcp_oauth_uses_oidc_or_configured_metadata_and_enforces_call
     for oidc in [false, true] {
         let _tmp = temp_dir();
         let dir = _tmp.path().to_path_buf();
-        let issuer_holder = Arc::new(std::sync::Mutex::new(String::new()));
-        let seen_requests = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
-        let seen_regs = Arc::new(std::sync::Mutex::new(Vec::<Value>::new()));
+        let issuer_holder = Arc::new(Mutex::new(String::new()));
+        let seen_requests = Arc::new(Mutex::new(Vec::<String>::new()));
+        let seen_regs = Arc::new(Mutex::new(Vec::<Value>::new()));
         let token_calls = Arc::new(AtomicUsize::new(0));
         let ih = Arc::clone(&issuer_holder);
         let reqs_c = Arc::clone(&seen_requests);
@@ -1205,7 +1205,7 @@ async fn cli_custom_mcp_oauth_uses_oidc_or_configured_metadata_and_enforces_call
         // 3. Valid `iss` -> 200 and completes token exchange
         let expected_iss = srv.base_url().clone();
         let tc_cb = Arc::clone(&token_calls);
-        let cb_results = Arc::new(std::sync::Mutex::new(Vec::<(u16, usize)>::new()));
+        let cb_results = Arc::new(Mutex::new(Vec::<(u16, usize)>::new()));
         let cb_results_c = Arc::clone(&cb_results);
         let cb_done = Arc::new(Notify::new());
         let cb_done_c = Arc::clone(&cb_done);
@@ -1436,6 +1436,43 @@ async fn two_aiden_processes_holding_the_same_expired_mcp_token_renew_it_once_an
     assert_eq!(names3, vec!["ping"]);
     assert_eq!(oauth.seen().refresh_count, 1, "third client must reuse stored token without renewing");
     p3.close().await;
+    oauth.stop();
+}
+
+/// rust-only: a browser opens connections it may never use. One of them, open before the redirect, does not
+/// hold up the sign-in
+#[tokio::test]
+async fn a_connection_the_browser_never_uses_does_not_hold_up_a_sign_in() {
+    let tmp = temp_dir();
+    let oauth = FakeOAuthServer::start(FakeOAuthOptions {
+        issue_secret: false,
+        require_secret: false,
+        ..FakeOAuthOptions::default()
+    })
+    .await;
+    let server = json!({
+        "id": "spare",
+        "name": "Spare",
+        "transport": "http",
+        "url": oauth.mcp_url(),
+        "enabled": true,
+        "oauth": { "enabled": true }
+    });
+    let spare = Arc::new(Mutex::new(None));
+    let held = Arc::clone(&spare);
+    let options = McpLoginOptions {
+        open_browser: Some(Arc::new(move |auth_url| {
+            let auth = url::Url::parse(&auth_url).unwrap();
+            let redirect = auth.query_pairs().find(|(name, _)| name == "redirect_uri").unwrap().1.into_owned();
+            let port = url::Url::parse(&redirect).unwrap().port().unwrap();
+            *held.lock().unwrap() = Some(std::net::TcpStream::connect(("127.0.0.1", port)).unwrap());
+            tokio::spawn(follow_oauth_authorize(auth_url));
+        })),
+        loopback: Some(random_loopback()),
+    };
+    let signed_in = tokio::time::timeout(Duration::from_secs(20), mcp_login(tmp.path(), &server, options)).await;
+    assert!(spare.lock().unwrap().is_some(), "the spare connection was open all along");
+    signed_in.expect("the sign-in ends").expect("signed in");
     oauth.stop();
 }
 

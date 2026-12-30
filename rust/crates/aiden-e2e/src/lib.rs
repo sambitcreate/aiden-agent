@@ -514,6 +514,8 @@ pub struct AppHarness {
     signal: Arc<Signal>,
     /// The Git read that took too long to wait for again.
     held_git_read: u64,
+    /// Every toast since the launch, for a wait that fails after its toast has gone.
+    toasts_shown: Vec<(String, String)>,
     lease: Option<ProfileLease>,
     run: AppRun,
 }
@@ -695,6 +697,7 @@ impl AppHarness {
             options,
             signal,
             held_git_read: 0,
+            toasts_shown: Vec::new(),
             lease: Some(lease),
             run,
         };
@@ -864,6 +867,7 @@ impl AppHarness {
             self.options.viewport = size;
             self.h.advance(16.0);
         }
+        self.note_toasts();
         let qc_active = self.quick_chat.state().state.visible
             || self.quick_chat.state().bridge.has_window_commands()
             || self.quick_chat.state().bridge.has_main_commands();
@@ -887,6 +891,24 @@ impl AppHarness {
             "stale rune::region_with detected during AppHarness::pump:\n{}",
             region_warnings.join("\n")
         );
+    }
+
+    fn note_toasts(&mut self) {
+        let toasts = &self.h.state().toasts;
+        for id in toasts.ids() {
+            let key = format!("{id:?}");
+            if !self.toasts_shown.iter().any(|(shown, _)| *shown == key)
+                && let Some(spec) = toasts.spec(id)
+            {
+                self.toasts_shown.push((key, spec.title.clone()));
+            }
+        }
+    }
+
+    /// What a failed wait says about the toasts: a refusal is often gone by then.
+    fn toasts(&self) -> String {
+        let shown: Vec<&str> = self.toasts_shown.iter().map(|(_, title)| title.as_str()).collect();
+        format!("{:?}\nearlier toasts too: {shown:?}", self.state().live_toasts())
     }
 
     /// Git's answer about the open workspace comes from a thread of its own, usually within a few
@@ -915,7 +937,7 @@ impl AppHarness {
     #[track_caller]
     pub fn wait_until(&mut self, what: &str, pred: impl Fn(&Self) -> bool) {
         if !self.try_wait_until(DEFAULT_WAIT_MS, &pred) {
-            panic!("timed out waiting for {what}\ntoasts: {:?}\ntree: {}", self.state().live_toasts(), self.h.tree());
+            panic!("timed out waiting for {what}\ntoasts: {}\ntree: {}", self.toasts(), self.h.tree());
         }
     }
 
@@ -1035,8 +1057,8 @@ impl AppHarness {
             self.signal.wait(5);
         }
         panic!(
-            "timed out waiting for {role} \"{name}\" to take clicks\ntoasts: {:?}\ntree: {}",
-            self.state().live_toasts(),
+            "timed out waiting for {role} \"{name}\" to take clicks\ntoasts: {}\ntree: {}",
+            self.toasts(),
             self.h.tree()
         );
     }
@@ -1077,8 +1099,8 @@ impl AppHarness {
             self.signal.wait(5);
         }
         panic!(
-            "timed out waiting for {role} starting \"{prefix}\" to take clicks\ntoasts: {:?}\ntree: {}",
-            self.state().live_toasts(),
+            "timed out waiting for {role} starting \"{prefix}\" to take clicks\ntoasts: {}\ntree: {}",
+            self.toasts(),
             self.h.tree()
         );
     }
