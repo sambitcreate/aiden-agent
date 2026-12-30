@@ -34,6 +34,7 @@ pub mod js;
 pub mod mcp_apps;
 pub mod model_visibility;
 pub mod notification_preview;
+pub mod pdf_names;
 pub mod private_wire_keys;
 pub mod provider_failure;
 pub mod redaction;

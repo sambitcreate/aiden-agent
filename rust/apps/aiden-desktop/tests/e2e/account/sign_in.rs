@@ -24,7 +24,7 @@ fn launch(
     (AppHarness::launch(options), hosted)
 }
 
-fn event_stream(events: &[Value]) -> Response {
+pub(crate) fn event_stream(events: &[Value]) -> Response {
     let body: String = events
         .iter()
         .map(|event| match event.get("type").and_then(Value::as_str) {
@@ -48,7 +48,7 @@ fn completion(text: &str) -> Response {
 }
 
 /// A Messages reply.
-fn message(text: &str) -> Response {
+pub(crate) fn message(text: &str) -> Response {
     let usage = json!({ "input_tokens": 1, "output_tokens": 1 });
     event_stream(&[
         json!({ "type": "message_start", "message": { "id": "m", "type": "message", "role": "assistant", "model": "m",

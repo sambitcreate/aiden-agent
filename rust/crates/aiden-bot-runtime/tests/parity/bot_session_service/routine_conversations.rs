@@ -154,6 +154,43 @@ async fn a_routine_runs_beside_the_chat_and_stays_out_of_it() {
     service.shutdown().await.unwrap();
 }
 
+/// rust-only: Stop beside the chat (`stopRoutine`, `bots:routines:stop`): it ends the one routine it names, and
+/// takes one that no longer runs off the list
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_persons_stop_ends_one_routine_and_not_the_other() {
+    let profile = tempfile::tempdir().unwrap();
+    let hold = CountingTool::new("hold", ToolReplay::Unsafe, ToolRun::UntilAborted);
+    let faux = Script::new(vec![call_tool("hold", "hold"), call_tool("hold", "hold")]);
+    let updates: Arc<Mutex<Vec<Vec<String>>>> = Arc::default();
+    let told = Arc::clone(&updates);
+    let service = Setup::new(&faux)
+        .tools(vec![hold.tool.clone()])
+        .hooks(|hooks| {
+            hooks.on_active_routines = Some(Arc::new(move |_, active| {
+                told.lock().unwrap().push(active.iter().map(|run| run.routine_id.clone()).collect());
+            }));
+        })
+        .open(profile.path());
+    let first = service.send(BOT, routine_input("r-1", "Long routine.", "routine:r-1:1")).await.unwrap();
+    wait_for("the first routine", async || hold.executions().len() == 1).await;
+    service.send(BOT, routine_input("r-2", "Another one.", "routine:r-2:1")).await.unwrap();
+    wait_for("the second routine", async || hold.executions().len() == 2).await;
+
+    assert_eq!(service.stop_routine(BOT, "r-1").await.unwrap(), BotSessionState::Idle);
+    let ended = reply_in(&service, &SessionSlot::of(BOT, Some("r-1")), &first.submission_id).await;
+    assert!(matches!(ended, BotReplyOutcome::Interrupted { settled: true }), "{ended:?}");
+    assert_eq!(updates.lock().unwrap().last().unwrap(), &["r-2"]);
+
+    // One that does not run, or never did, is no error, and no folder is made for it.
+    assert_eq!(service.stop_routine(BOT, "r-1").await.unwrap(), BotSessionState::Idle);
+    assert_eq!(service.stop_routine(BOT, "r-9").await.unwrap(), BotSessionState::Idle);
+    assert!(!routine_dir(profile.path(), BOT, "r-9").exists());
+    assert_eq!(updates.lock().unwrap().last().unwrap(), &["r-2"]);
+    service.stop_routine(BOT, "r-2").await.unwrap();
+    assert!(updates.lock().unwrap().last().unwrap().is_empty());
+    service.shutdown().await.unwrap();
+}
+
 /// rust-only: a run for one routine never goes into another's conversation
 /// (`The routine harness target does not match origin.`, bot-session-service.ts)
 #[tokio::test]

@@ -75,9 +75,9 @@ fn a_chat_with_a_pdf_and_a_checkpoint_is_continued_exported_and_edited_without_l
     app.wait_until("the reply is saved", |_| replies(&read(&file)) == 2);
     assert_eq!(read(&file)["messages"].as_array().expect("messages")[..2], before[..]);
 
-    // The model hears of the PDF by name, as main names one whose bytes it cannot read.
+    // The model reads no PDF, and this one has no text: it hears why.
     let sent: String = app.provider.requests().iter().map(|request| aiden_json::to_string(&request.body)).collect();
-    assert!(sent.contains("[Document unavailable: report.pdf]"));
+    assert!(sent.contains(r#"[PDF attachment notice: \"report.pdf\" contains no selectable text"#));
     assert!(!sent.contains(&STANDARD.encode(PDF)) && !sent.contains(CANARY) && !sent.contains("refs/aiden"));
 
     let destination = app.root().join("exported.aiden-chat.json");
@@ -92,7 +92,7 @@ fn a_chat_with_a_pdf_and_a_checkpoint_is_continued_exported_and_edited_without_l
     let exported = exported.to_string();
     assert!(!exported.contains(CANARY) && !exported.contains("refs/aiden"));
 
-    // The prompt can be edited; the PDF, which this app cannot attach yet, stays in the chat.
+    // The prompt can be edited with its files; the kind nobody knows here stays in the chat.
     let edit = app.all("button").into_iter().find(|n| n.name() == Some("Edit in fork")).expect("Edit in fork");
     let key = edit.info.key.clone().expect("key");
     app.h.focus(&key);
@@ -100,6 +100,6 @@ fn a_chat_with_a_pdf_and_a_checkpoint_is_continued_exported_and_edited_without_l
     app.pump();
     app.wait_until("the prompt is in the composer", |a| a.state().composer.edit.text == "Read these");
     let names: Vec<String> = app.state().composer.attachments.iter().map(|a| a.name.as_str().to_owned()).collect();
-    assert_eq!(names, ["front.png", "back.png"]);
+    assert_eq!(names, ["front.png", "report.pdf", "back.png"]);
     assert_eq!(read(&file)["messages"].as_array().expect("messages")[..2], before[..]);
 }

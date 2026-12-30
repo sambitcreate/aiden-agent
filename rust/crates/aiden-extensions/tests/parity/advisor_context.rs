@@ -279,6 +279,33 @@ fn advisor_projection_redacts_bounded_high_confidence_credential_families() {
     assert_eq!(wire.matches("credential redacted").count(), credentials.len());
 }
 
+/// rust-only: main sends the PDF as a picture (ELECTRON-DEFECTS.md)
+#[test]
+fn a_reviewer_gets_the_text_of_a_pdf_without_its_secrets() {
+    use base64::Engine as _;
+
+    let file = aiden_testkit::pdf::pdf(&["Pay 24 euros. api_key=ordinary-secret-value"]);
+    let file = aiden_pi_ai::ImageContent {
+        data: base64::engine::general_purpose::STANDARD.encode(file),
+        mime_type: "application/pdf".to_owned(),
+    };
+    let projection = project_advisor_context(ProjectAdvisorContextInput {
+        live_messages: &[AgentMessage::User(UserMessage {
+            content: MessageContent::Blocks(vec![Content::text("Check this"), Content::Image(file)]),
+            timestamp: 1.0,
+        })],
+        inflight_tool_call_id: "advisor-call",
+        executor_tools: &[],
+        reviewer_context_window: 128_000.0,
+        reviewer_supports_images: true,
+        reviewer_system_prompt: "review",
+        timestamp: Some(1.0),
+    });
+    let wire = serde_json::to_string(&projection.messages).unwrap();
+    assert!(wire.contains("Attached PDF (extracted text)") && wire.contains("Pay 24 euros."), "{wire}");
+    assert!(!wire.contains("ordinary-secret-value") && !wire.contains("application/pdf"), "{wire}");
+}
+
 // rust-only: main's "advisor projection redacts registered runtime secrets"
 #[test]
 fn advisor_projection_redacts_registered_runtime_secrets() {

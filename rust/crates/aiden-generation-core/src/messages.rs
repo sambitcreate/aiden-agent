@@ -133,6 +133,7 @@ struct UserMessage<'a> {
     content: &'a JsString,
     attachments: Option<&'a [Attachment]>,
     supports_images: bool,
+    supports_pdf: bool,
     timestamp: f64,
     content_first: bool,
     include_text_attachments: bool,
@@ -208,26 +209,44 @@ fn user_message(input: &UserMessage<'_>, grab: &dyn GrabbedElementPrompt) -> Val
             .collect::<Vec<_>>()
             .join("\n")
     };
-    // An image whose stored file is gone is named, so the model knows one was shared.
+    let pdfs: Vec<(&Attachment, &str)> = non_grab
+        .iter()
+        .filter(|attachment| attachment.kind == AttachmentKind::Document && has_data(attachment))
+        .filter_map(|attachment| Some((*attachment, attachment.data.as_deref()?)))
+        .collect();
+    for (pdf, data) in &pdfs {
+        aiden_shared::pdf_names::remember_pdf_name(data, &pdf.name);
+    }
+    let pdf_texts = if input.supports_pdf {
+        String::new()
+    } else {
+        pdfs.iter().map(|(pdf, data)| aiden_pdf::attached_pdf_text(data, &pdf.name)).collect::<Vec<_>>().join("\n\n")
+    };
+    // An image whose stored file is gone is named, so the model knows one was shared. So is a PDF.
     let unavailable_images = non_grab
         .iter()
         .filter(|attachment| attachment.kind == AttachmentKind::Image && !has_data(attachment))
         .map(|attachment| format!("[Image unavailable: {}]", attachment.name.as_str()))
         .collect::<Vec<_>>()
         .join("\n");
-    // So is a PDF: this app keeps one from the Electron app but does not send it to a model.
     let unavailable_documents = non_grab
         .iter()
-        .filter(|attachment| attachment.kind == AttachmentKind::Document)
+        .filter(|attachment| attachment.kind == AttachmentKind::Document && !has_data(attachment))
         .map(|attachment| format!("[Document unavailable: {}]", attachment.name.as_str()))
         .collect::<Vec<_>>()
         .join("\n");
     let content = input.content.as_str();
-    let ordered: [&str; 6] = if input.content_first {
-        [content, &text_prefix, &grabbed_text, &image_references, &unavailable_images, &unavailable_documents]
-    } else {
-        [&text_prefix, &grabbed_text, content, &image_references, &unavailable_images, &unavailable_documents]
-    };
+    let (first, last) = if input.content_first { (content, "") } else { ("", content) };
+    let ordered = [
+        first,
+        &text_prefix,
+        &pdf_texts,
+        &grabbed_text,
+        last,
+        &image_references,
+        &unavailable_images,
+        &unavailable_documents,
+    ];
     let combined = ordered.into_iter().filter(|part| !part.is_empty()).collect::<Vec<_>>().join("\n\n");
     let mut parts = Vec::new();
     if !combined.is_empty() {
@@ -254,6 +273,9 @@ fn user_message(input: &UserMessage<'_>, grab: &dyn GrabbedElementPrompt) -> Val
                 parts.push(image_part(data, &thumb.mime_type));
             }
         }
+    }
+    if input.supports_pdf {
+        parts.extend(pdfs.iter().map(|(pdf, data)| image_part(data, &pdf.mime_type)));
     }
     if parts.is_empty() { simple(Value::String(input.content.clone())) } else { simple(Value::Array(parts)) }
 }
@@ -325,6 +347,7 @@ pub fn draft_user_pi_message(
     content: &JsString,
     attachments: Option<&[Attachment]>,
     supports_images: bool,
+    supports_pdf: bool,
     grabbed_elements: Option<&[Value]>,
     now: f64,
     grab: &dyn GrabbedElementPrompt,
@@ -334,6 +357,7 @@ pub fn draft_user_pi_message(
             content,
             attachments,
             supports_images,
+            supports_pdf,
             timestamp: now,
             content_first: false,
             include_text_attachments: true,
@@ -360,11 +384,13 @@ fn assistant_text_message(content: &JsString, model: &PiModelRef, timestamp: f64
     Value::Object(message)
 }
 
-/// `toPiMessages`: rehydrates a start payload's history using the generation's exact image gate.
+/// `toPiMessages`: rehydrates a start payload's history using the generation's exact image and PDF
+/// gates.
 pub fn to_pi_messages(
     messages: &[StartMessage],
     model: &PiModelRef,
     supports_images: bool,
+    supports_pdf: bool,
     now: f64,
     grab: &dyn GrabbedElementPrompt,
 ) -> Vec<Value> {
@@ -379,6 +405,7 @@ pub fn to_pi_messages(
                     content: &message.content,
                     attachments: message.attachments.as_deref(),
                     supports_images,
+                    supports_pdf,
                     timestamp: now,
                     content_first: false,
                     include_text_attachments: true,
@@ -396,11 +423,13 @@ fn grabbed_of(message: &ChatMessage) -> Option<&[Value]> {
 }
 
 /// `chatMessageToPiMessage`: rehydrates one stored chat message for Pi's private session
-/// journal, keeping the persisted timestamp.
+/// journal, keeping the persisted timestamp. With `supports_pdf` a PDF is a part of its own, as the
+/// journal keeps it; without, its text is read here, which can take seconds the first time.
 pub fn chat_message_to_pi_message(
     message: &ChatMessage,
     model: &PiModelRef,
     supports_images: bool,
+    supports_pdf: bool,
     current_turn_content: Option<&JsString>,
     grab: &dyn GrabbedElementPrompt,
 ) -> Value {
@@ -412,6 +441,7 @@ pub fn chat_message_to_pi_message(
                 content: current,
                 attachments: message.attachments.as_deref(),
                 supports_images,
+                supports_pdf,
                 timestamp: message.created_at,
                 content_first: true,
                 include_text_attachments: false,
@@ -452,6 +482,7 @@ pub fn chat_message_to_pi_message(
             content: &message.content,
             attachments: message.attachments.as_deref(),
             supports_images,
+            supports_pdf,
             timestamp: message.created_at,
             content_first: false,
             include_text_attachments: true,
@@ -460,4 +491,45 @@ pub fn chat_message_to_pi_message(
         },
         grab,
     )
+}
+
+/// Remembers the names of the PDFs these messages carry: a journal keeps their bytes alone.
+pub fn remember_pdf_names<'a>(messages: impl IntoIterator<Item = &'a ChatMessage>) {
+    let files = messages.into_iter().flat_map(|message| message.attachments.iter().flatten());
+    for pdf in files.filter(|file| file.kind == AttachmentKind::Document) {
+        if let Some(data) = pdf.data.as_deref().filter(|data| !data.is_empty()) {
+            aiden_shared::pdf_names::remember_pdf_name(data, &pdf.name);
+        }
+    }
+}
+
+/// `draftAttachmentsForProjection` for the context meter: these files at what a request with them
+/// will cost, without their bytes. A PDF the model takes as a file counts like an image; of another
+/// at most [`aiden_pdf::MAX_PDF_TEXT_CHARS`] of text are sent.
+pub fn attachments_for_pricing(attachments: &[Attachment], supports_pdf: bool) -> Vec<Attachment> {
+    let priced = |attachment: &Attachment| {
+        let (kind, data, text) = match attachment.kind {
+            AttachmentKind::Text => (AttachmentKind::Text, None, attachment.text.clone()),
+            AttachmentKind::Document if !supports_pdf => {
+                let text = "x".repeat(aiden_pdf::priced_text_chars(attachment.size));
+                (AttachmentKind::Text, None, Some(JsString::from(text)))
+            }
+            kind => (kind, Some("x".to_owned()), None),
+        };
+        Attachment {
+            id: attachment.id.clone(),
+            name: attachment.name.clone(),
+            mime_type: attachment.mime_type.clone(),
+            kind,
+            size: attachment.size,
+            data,
+            sha256: None,
+            width: None,
+            height: None,
+            url: None,
+            text,
+            extra: Default::default(),
+        }
+    };
+    attachments.iter().map(priced).collect()
 }

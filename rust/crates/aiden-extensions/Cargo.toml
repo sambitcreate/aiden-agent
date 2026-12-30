@@ -38,4 +38,5 @@ uuid.workspace = true
 
 [dev-dependencies]
 aiden-agent-testkit.workspace = true
+aiden-testkit.workspace = true
 tempfile.workspace = true

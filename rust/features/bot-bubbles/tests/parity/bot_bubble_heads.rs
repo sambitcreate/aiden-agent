@@ -3,6 +3,7 @@
 use aiden_feature_bot_bubbles::head_layout::BubbleArea;
 use aiden_feature_bot_bubbles::head_status::{
     BotLiveSnapshotData, BotLiveSummaryData, BotSessionKind, BotTranscriptEntry, PeerDirection, PeerMessageKind,
+    bot_transcript_preview,
 };
 use aiden_feature_bot_bubbles::heads::{
     BotApprovalPromptData, BotBubbleHeadCommand, BotBubbleHeadsState, BotBubbleUiAction, BotHeadData, BotPhotoData,
@@ -154,6 +155,27 @@ fn a_head_inside_the_aiden_window_counts_unread_replies_from_the_summary_without
         !cmds.iter().any(|c| matches!(c, BotBubbleHeadCommand::SubscribeLive { .. })),
         "the Aiden window never marks the chat as on screen"
     );
+}
+
+/// rust-only: main has no test for a routine's report on a bubble (v0.75.0, #1204)
+#[test]
+fn a_routines_report_is_an_unread_reply_and_the_line_beside_the_head() {
+    let entries = vec![
+        BotTranscriptEntry::Assistant { id: "a1".into(), text: "Seen already.".into(), at: Some(90) },
+        BotTranscriptEntry::RoutineReport {
+            id: "r1".into(),
+            text: "Morning brief: All checks\npassed.".into(),
+            at: Some(120),
+        },
+    ];
+    assert_eq!(bot_transcript_preview(&entries).as_deref(), Some("Morning brief: All checks passed."));
+    let mut state = BotBubbleHeadsState::new(vec![penny()], None, AREA, BotBubbleHost::Overlay);
+    state.set_seen_up_to("bot-1", 100);
+    let mut data = penny_data();
+    data.snapshot = Some(BotLiveSnapshotData { entries, ..Default::default() });
+    state.set_bot_data("bot-1", data);
+    let h = mount_heads(state);
+    assert_eq!(head_button_label(&h).as_deref(), Some("Penny, 1 unread. Enter opens, Delete closes."));
 }
 
 /// ts: a floating head counts a delegated turn as one reply, as the in-window head does

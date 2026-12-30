@@ -54,6 +54,7 @@ fn view(s: &State, _: &mut Cx<State>) -> El {
         s.load_error,
         &HashSet::new(),
         &HashMap::new(),
+        &HashMap::new(),
         s.editor.as_ref(),
         &s.edits,
         |st: &mut State| &mut st.edits,
@@ -125,7 +126,7 @@ fn view(s: &State, _: &mut Cx<State>) -> El {
                     r.updated_at += 1;
                 }
             }
-            BotRoutinesAction::FixWithAiden(_) => {}
+            BotRoutinesAction::Stop(_) | BotRoutinesAction::FixWithAiden(_) => {}
             BotRoutinesAction::RetryLoad => {
                 if let Some(list) = st.retry_routines.take() {
                     st.routines = Some(list);
@@ -499,6 +500,7 @@ fn failed_view(s: &Failed, _: &mut Cx<Failed>) -> El {
         false,
         false,
         &s.fixing,
+        &HashMap::new(),
         &HashMap::new(),
         None,
         &s.edits,

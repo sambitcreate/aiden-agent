@@ -5,6 +5,7 @@
 use std::collections::HashSet;
 use std::sync::Arc;
 
+use aiden_agent_runtime::media::projection::{project_request_pdfs, read_pdfs_ahead, request_contents};
 use aiden_chats::store::ChatStore;
 use aiden_generation_core::messages::{GrabbedElementPrompt as _, StandardGrabbedElements, vision_attachment_alias};
 use aiden_hooks::blocked_prompt::PromptHookBlockStore;
@@ -15,6 +16,9 @@ use aiden_hooks::workspace_chat::{
 };
 use aiden_json::{Object, Value};
 use aiden_pi_ai::types::{Content, ImageContent};
+use aiden_pi_ai::{Message, Model};
+use aiden_shared::attachment_contract::PDF_MIME_TYPE;
+use aiden_shared::pdf_names::remember_pdf_name;
 use async_trait::async_trait;
 use tokio_util::sync::CancellationToken;
 
@@ -51,7 +55,21 @@ impl<'a> Attachment<'a> {
         Some(Content::Image(ImageContent { data: data.to_owned(), mime_type: self.mime_type.to_owned() }))
     }
 
+    /// A PDF, as the journal keeps it whatever model reads it.
+    fn pdf(&self) -> Option<Content> {
+        let data = self.data.filter(|_| self.is_document())?;
+        remember_pdf_name(data, self.name);
+        Some(Content::Image(ImageContent { data: data.to_owned(), mime_type: PDF_MIME_TYPE.to_owned() }))
+    }
+
+    fn is_document(&self) -> bool {
+        self.kind == "document"
+    }
+
     fn as_text(&self) -> String {
+        if self.is_document() {
+            return format!("[Document unavailable: {}]", self.name);
+        }
         format!("Attachment: {}\n{}", self.name, self.text)
     }
 }
@@ -141,11 +159,13 @@ pub(super) fn turn_prompt(text: &str, stored: Option<&Object>, supports_images: 
     if !prepared {
         parts.extend(extras.attachments.iter().filter(|item| item.kind == "text").map(Attachment::as_text));
     }
+    parts.extend(extras.own().filter(|item| item.is_document() && item.data.is_none()).map(Attachment::as_text));
     let mut blocks = vec![Content::text(joined(parts))];
     if supports_images {
         blocks.extend(extras.own().filter_map(Attachment::image));
         blocks.extend(extras.thumbnails());
     }
+    blocks.extend(extras.own().filter_map(Attachment::pdf));
     blocks
 }
 
@@ -153,9 +173,29 @@ pub(super) fn turn_prompt(text: &str, stored: Option<&Object>, supports_images: 
 pub(super) fn copied_prompt(text: &str, message: &Object) -> Vec<Content> {
     let extras = Extras::of(Some(message));
     let mut blocks = vec![Content::text(joined([extras.grabbed_text(true), text.to_owned()]))];
-    blocks.extend(extras.own().map(|item| item.image().unwrap_or_else(|| Content::text(item.as_text()))));
+    let file = |item: &Attachment<'_>| item.image().or_else(|| item.pdf());
+    blocks.extend(extras.own().map(|item| file(item).unwrap_or_else(|| Content::text(item.as_text()))));
     blocks.extend(extras.thumbnails());
     blocks
+}
+
+/// Remembers the names of the PDFs in this chat: a journal keeps their bytes alone.
+pub(super) fn remember_pdf_names(chat: &Object) {
+    for message in chat.get("messages").and_then(Value::as_array).into_iter().flatten() {
+        for file in Extras::of(message.as_object()).own() {
+            drop(file.pdf());
+        }
+    }
+}
+
+/// The transcript as `model` takes it: a PDF goes as its text to a model that reads no PDFs. The
+/// journal keeps the PDF.
+pub(super) async fn project_pdfs(messages: &mut [Message], model: &Model) {
+    if model.accepts_pdfs() {
+        return;
+    }
+    read_pdfs_ahead(request_contents(messages)).await;
+    project_request_pdfs(messages, model);
 }
 
 /// The chat store as the hooks' record of refused prompts.

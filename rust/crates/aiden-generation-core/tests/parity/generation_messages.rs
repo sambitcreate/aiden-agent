@@ -30,7 +30,14 @@ fn chat_message(value: Value) -> ChatMessage {
 
 fn rehydrate(message: Value, supports_images: bool, current: Option<&str>) -> Value {
     let current = current.map(JsString::from);
-    chat_message_to_pi_message(&chat_message(message), &model(), supports_images, current.as_ref(), &NoGrabbedElements)
+    chat_message_to_pi_message(
+        &chat_message(message),
+        &model(),
+        supports_images,
+        false,
+        current.as_ref(),
+        &NoGrabbedElements,
+    )
 }
 
 fn content(message: &Value) -> &Vec<Value> {
@@ -50,12 +57,12 @@ fn keeps_images_only_when_the_generation_s_effective_model_accepts_them() {
         attachments: Some(attachments()),
         grabbed_elements: None,
     }];
-    let vision = to_pi_messages(&messages, &model(), true, 1.0, &NoGrabbedElements).remove(0);
+    let vision = to_pi_messages(&messages, &model(), true, false, 1.0, &NoGrabbedElements).remove(0);
     assert_eq!(vision.get("role").and_then(Value::as_str), Some("user"));
     assert!(has_image(&vision));
     assert!(aiden_json::to_string(vision.get("content").unwrap()).contains("note.txt"));
 
-    let text = to_pi_messages(&messages, &model(), false, 1.0, &NoGrabbedElements).remove(0);
+    let text = to_pi_messages(&messages, &model(), false, false, 1.0, &NoGrabbedElements).remove(0);
     assert_eq!(text.get("role").and_then(Value::as_str), Some("user"));
     assert!(!has_image(&text));
     let serialized = aiden_json::to_string(text.get("content").unwrap());
@@ -284,7 +291,7 @@ fn image(id: &str, name: &str, data: &str) -> Value {
 fn rehydrate_grab(message: Value, supports_images: bool, current: Option<&str>) -> Value {
     let current = current.map(JsString::from);
     let message = chat_message(message);
-    chat_message_to_pi_message(&message, &model(), supports_images, current.as_ref(), &StandardGrabbedElements)
+    chat_message_to_pi_message(&message, &model(), supports_images, false, current.as_ref(), &StandardGrabbedElements)
 }
 
 fn parts(message: &Value, kind: &str, field: &str) -> Vec<String> {
@@ -449,20 +456,33 @@ fn model_image_references_exclude_grabbed_element_thumbnails() {
     assert!(ImageReferences::new(&images, &[], &[]).list().is_empty());
 }
 
-/// rust-only: main sends a PDF to a model and names one it cannot read (`generation-messages.ts`
-/// at 2edd2fadf5); this app names every PDF and sends the bytes of none.
+/// rust-only: `userMessage` of `generation-messages.ts:92-170` at 949c8031c2, whose own tests are in
+/// `pdf-extract.test.ts` (ported in aiden-chat-orchestration, `attachments/pdf_models.rs`).
 #[test]
-fn a_pdf_is_named_for_the_model_and_its_bytes_are_not_sent() {
-    let message = rehydrate(
-        json!({
-            "id": "message-pdf", "role": "user", "content": "Read this", "createdAt": 1,
-            "attachments": [{ "id": "pdf", "name": "report.pdf", "mimeType": "application/pdf", "kind": "document", "size": 9, "data": "JVBERi0xLjQK" }]
-        }),
-        true,
-        None,
-    );
+fn a_pdf_is_a_part_of_its_own_or_text_and_one_without_its_file_is_named() {
+    let data = "JVBERi0xLjQK";
+    let message = json!({
+        "id": "message-pdf", "role": "user", "content": "Read this", "createdAt": 1,
+        "attachments": [
+            { "id": "pdf", "name": "report.pdf", "mimeType": "application/pdf", "kind": "document", "size": 9, "data": data },
+            { "id": "gone", "name": "gone.pdf", "mimeType": "application/pdf", "kind": "document", "size": 9 }
+        ]
+    });
+    let message = |pdfs| {
+        let message = chat_message(message.clone());
+        chat_message_to_pi_message(&message, &model(), true, pdfs, None, &NoGrabbedElements).get("content").cloned()
+    };
     assert_eq!(
-        message.get("content"),
-        Some(&json!([{ "type": "text", "text": "Read this\n\n[Document unavailable: report.pdf]" }]))
+        message(true),
+        Some(json!([
+            { "type": "text", "text": "Read this\n\n[Document unavailable: gone.pdf]" },
+            { "type": "image", "mimeType": "application/pdf", "data": data }
+        ]))
+    );
+    let text = aiden_pdf::attached_pdf_text(data, "report.pdf");
+    assert!(text.contains("report.pdf"));
+    assert_eq!(
+        message(false),
+        Some(json!([{ "type": "text", "text": format!("{text}\n\nRead this\n\n[Document unavailable: gone.pdf]") }]))
     );
 }

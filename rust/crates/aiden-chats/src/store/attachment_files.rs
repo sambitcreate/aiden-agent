@@ -13,13 +13,13 @@ pub(super) fn has_stored_file(attachment: &Value) -> bool {
 }
 
 impl ChatStore {
-    /// `get(id)`: the chat with every stored image's bytes read back. A PDF stays a reference: this
-    /// app shows it as a file card and does not send it to a model.
+    /// `get(id)`: the chat with every stored image's bytes read back. A PDF stays a reference: only
+    /// what a model or another app gets needs its bytes.
     pub fn get(&self, id: &str) -> Result<Option<Object>> {
         self.get_with_files(id, &["image"])
     }
 
-    /// [`Self::get`] for an export, or to send a message again: PDFs carry their bytes as well.
+    /// [`Self::get`] for a model, an export, or to send a message again: PDFs carry their bytes as well.
     pub fn get_with_all_files(&self, id: &str) -> Result<Option<Object>> {
         self.get_with_files(id, &["image", "document"])
     }

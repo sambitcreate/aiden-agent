@@ -23,6 +23,7 @@ mod models_dev_live_app_policy;
 mod oauth;
 mod onboarding_provider_validation;
 mod opencode_session_attribution;
+mod pdf_models;
 mod pi_credential_store_oauth;
 mod pi_local_classifier;
 mod pi_provider_contract;

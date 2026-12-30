@@ -14,8 +14,8 @@ use aiden_bot_runtime::live_projection::{
     SessionBotLiveProjection, SessionBotLiveSink, apply_bot_live_event,
 };
 use aiden_feature_bots_pages::chat_pane::{
-    BotCard, BotChatEffect, BotChatPaneState, BotLiveSnapshot, BotPendingQuestion, BotResumeAcknowledgement,
-    BotResumeAttempt, BotResumeStatus, BotResumeStep,
+    BotActiveRoutine, BotCard, BotChatEffect, BotChatPaneState, BotLiveSnapshot, BotPendingQuestion,
+    BotResumeAcknowledgement, BotResumeAttempt, BotResumeStatus, BotResumeStep,
 };
 use aiden_feature_bots_pages::chat_pause::BotSessionState;
 use aiden_feature_bots_pages::memory_page::BotMemoryEdit;
@@ -641,7 +641,17 @@ pub fn pane_snapshot(snapshot: &RuntimeSnapshot) -> Result<BotLiveSnapshot, Stri
             .iter()
             .map(|queued| read(serde_json::to_value(queued).map_err(|e| e.to_string())?))
             .collect::<Result<_, String>>()?,
+        active_routines: snapshot.active_routines.iter().map(pane_routine).collect(),
     })
+}
+
+fn pane_routine(run: &aiden_bot_runtime::bot_session_service::BotActiveRoutine) -> BotActiveRoutine {
+    BotActiveRoutine {
+        routine_id: run.routine_id.clone(),
+        name: run.name.clone(),
+        submission_id: run.submission_id.clone(),
+        started_at: run.started_at,
+    }
 }
 
 fn read<T: serde::de::DeserializeOwned>(value: Value) -> Result<T, String> {
@@ -748,6 +758,11 @@ fn pane_entry(entry: &LiveTranscriptEntry) -> Result<BotTranscriptEntry, String>
         E::ConnectorsLeftOut { connectors, .. } => {
             json!({ "type": "connectors_left_out", "connectors": connectors })
         }
+        E::RoutineReport { report, .. } => json!({
+            "type": "routine_report", "routineId": report.routine_id, "routineName": report.routine_name,
+            "runId": report.run_id, "text": report.text, "truncated": report.truncated,
+            "unverifiedTools": report.unverified_tools,
+        }),
     };
     wire["id"] = json!(entry.id());
     if let Some(at) = entry_at(entry) {
@@ -780,6 +795,7 @@ fn entry_at(entry: &LiveTranscriptEntry) -> Option<i64> {
         | E::SkillProposal { at, .. }
         | E::Issue { at, .. }
         | E::RoutinesSkipped { at, .. } => *at,
+        E::RoutineReport { report, .. } => Some(report.at),
         E::Notice { .. } | E::ConnectCard { .. } | E::SharedImage { .. } | E::ConnectorsLeftOut { .. } => None,
     }
 }

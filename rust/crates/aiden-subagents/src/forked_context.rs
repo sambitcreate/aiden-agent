@@ -224,7 +224,8 @@ fn parse_persisted_user_attachments(
         return Err("Persisted fork context exceeds per-message attachment limit.".to_owned());
     }
     let mut out = Vec::new();
-    // A PDF is not sent to a model, so a helper starts without it, as without an image whose file is gone.
+    // A helper's copy of the chat holds pictures and texts alone: it starts without a PDF, as without an
+    // image whose file is gone.
     for raw in raw_attachments.iter().filter(|raw| raw["kind"] != "document") {
         let obj = raw.as_object().ok_or(UNSUPPORTED_ATTACHMENT)?;
         let id = obj

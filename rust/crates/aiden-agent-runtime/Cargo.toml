@@ -11,6 +11,7 @@ aiden-core.workspace = true
 aiden-json.workspace = true
 aiden-protocol.workspace = true
 aiden-shared.workspace = true
+aiden-pdf.workspace = true
 aiden-fs.workspace = true
 aiden-pi-ai.workspace = true
 aiden-agent-core.workspace = true
@@ -32,6 +33,7 @@ rusqlite.workspace = true
 [dev-dependencies]
 aiden-browser.workspace = true
 aiden-agent-testkit.workspace = true
+base64.workspace = true
 aiden-testkit.workspace = true
 tempfile.workspace = true
 pretty_assertions.workspace = true

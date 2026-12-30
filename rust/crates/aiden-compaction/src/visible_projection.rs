@@ -200,7 +200,7 @@ pub async fn project_visible_history_without_skills_with_fork_summary(
                 data: aiden_json::json!({ "chatMessageId": message.id }),
             },
         };
-        let desired = chat_message_to_pi_message(message, model, true, None, &StandardGrabbedElements);
+        let desired = chat_message_to_pi_message(message, model, true, true, None, &StandardGrabbedElements);
         let desired: aiden_agent_core::AgentMessage =
             aiden_json::from_value(desired).map_err(|error| SessionError(format!("Invalid Pi message: {error}")))?;
         visible.push(SessionEntry {

@@ -110,6 +110,8 @@ pub enum BotRoutinesAction {
         id: String,
         enabled: bool,
     },
+    /// Stops what this routine does now.
+    Stop(String),
     /// Sends the Bot a request to find out why this routine failed and repair it.
     FixWithAiden(String),
     RetryLoad,
@@ -117,7 +119,8 @@ pub enum BotRoutinesAction {
 
 /// Renders `BotRoutines` with real Rune text inputs for the editor and a Model button per routine.
 /// `fixing` holds the routines whose fix request is being sent. `more_below` says that wake-ups are
-/// listed under this view, so an empty list here is not the Bot's first routine.
+/// listed under this view, so an empty list here is not the Bot's first routine. `running` holds the
+/// routines that run now, and whether a Stop for each is on its way.
 #[allow(clippy::too_many_arguments, reason = "view function mirrors component props")]
 pub fn bot_routines_view_with_edits<S: 'static>(
     bot_name: &str,
@@ -125,6 +128,7 @@ pub fn bot_routines_view_with_edits<S: 'static>(
     more_below: bool,
     load_error: bool,
     fixing: &HashSet<String>,
+    running: &HashMap<String, bool>,
     toggling: &HashMap<String, bool>,
     editor: Option<&RoutineEditorDraft>,
     edits: &RoutineEditorEdits,
@@ -200,7 +204,10 @@ pub fn bot_routines_view_with_edits<S: 'static>(
                             .build(p, t),
                     )
                     .child(text(r.label.clone()).font(t.small).color(p.text2).truncate().min_w(0.0));
-                if r.pending_fire_count > 0 {
+                let stopping = running.get(&r.id).copied();
+                if stopping.is_some() {
+                    item_col = item_col.child(text("Running").key("running").font(t.small).color(p.text));
+                } else if r.pending_fire_count > 0 {
                     item_col =
                         item_col.child(text("Finishing an earlier run").key("pending").font(t.small).color(p.text2));
                 } else if r.overdue_since.is_some() {
@@ -212,6 +219,15 @@ pub fn bot_routines_view_with_edits<S: 'static>(
                     let error = text(error.clone()).font(t.small).color(p.status(Tone::Red).ink);
                     item_col = item_col.child(error.truncate().min_w(0.0));
                 }
+                let stop = stopping.map(|stopping| {
+                    let (cb, id) = (on_action.clone(), r.id.clone());
+                    Button::new(format!("routine-stop-{id}"), if stopping { "Stopping…" } else { "Stop" })
+                        .aria_label(format!("Stop {}", r.name))
+                        .size(Size::Small)
+                        .disabled(stopping)
+                        .on_press(move |s: &mut S, _tx| cb(s, BotRoutinesAction::Stop(id.clone())))
+                        .build(p, t)
+                });
                 let fix = r.has_error().then(|| {
                     let cb = on_action.clone();
                     let on_fix = Rc::new(move |s: &mut S, id: String| cb(s, BotRoutinesAction::FixWithAiden(id)));
@@ -224,6 +240,7 @@ pub fn bot_routines_view_with_edits<S: 'static>(
                         .items_center()
                         .gap(8.0)
                         .child(item_col)
+                        .children(stop)
                         .children(fix)
                         .child(
                             Button::new(format!("routine-model-{}", r.id), "Model")

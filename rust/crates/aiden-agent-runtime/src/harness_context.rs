@@ -12,14 +12,13 @@ use aiden_generation_core::private_failure::{
 };
 use aiden_json::Value;
 use aiden_pi_ai::transcript::{current_system_message, render_system_message_update, system_message_text};
-use aiden_pi_ai::{
-    AssistantMessage, Content, Message, MessageContent, Model, StopReason, SystemMessage, Usage, UserMessage,
-};
+use aiden_pi_ai::{AssistantMessage, Content, Message, MessageContent, Model, StopReason, SystemMessage, Usage};
 
 use crate::context_reduction::{
     ReductionHost, active_turn_boundary_index, compact_completed_tool_calls_pass, has_compaction_at_or_after_anchor,
     strip_thinking_pass,
 };
+use crate::media::projection::project_messages_for_model;
 use crate::media::{MediaLimitsResolver, resolve_media_limits, trim_request_media};
 
 const TOOL_RESULT_TEXT_LIMIT_CHARS: usize = 32_000;
@@ -30,8 +29,6 @@ const SAFETY_RESERVE_RATIO: f64 = 0.05;
 const MIN_RESERVE_TOKENS: f64 = 1_024.0;
 const ESTIMATED_IMAGE_CHARS: f64 = 4_800.0;
 const CONTEXT_FALLBACK_TEXT: &str = "[Aiden context notice: The active conversation could not be safely retained within this model's context window. Explain that the user should retry with a larger-context model or fewer/lower-size attachments. Do not call tools for this notice.]";
-const OMITTED_IMAGE_TEXT: &str =
-    "[Image content retained in Aiden's private journal but omitted from this text-only model request.]";
 
 /// Attaches host-only failure provenance off JSON, IPC, and Pi journal payloads.
 pub fn mark_pi_runtime_private_failure(message: &AssistantMessage, failure: PiRuntimePrivateFailure) {
@@ -78,6 +75,8 @@ pub struct GenerationContextOptions {
     pub model_id: Option<String>,
     /// Whether the model accepts image blocks.
     pub supports_images: bool,
+    /// Whether the model takes PDFs themselves; else it gets their text.
+    pub supports_pdf: bool,
     /// Whether later system updates stay in place (`supportsMidConvoSystemMessages`).
     pub retains_system_updates: bool,
     /// Deferred tools held behind `codemode` / `tool_search` (unpriced up front).
@@ -98,7 +97,8 @@ impl GenerationContextOptions {
             tools,
             provider_id: Some(model.provider.clone()),
             model_id: Some(model.id.clone()),
-            supports_images: model.input.iter().any(|m| m == "image"),
+            supports_images: model.accepts_images(),
+            supports_pdf: model.accepts_pdfs(),
             retains_system_updates: model_retains_system_updates(model),
             deferred_tools: Vec::new(),
             context_prompt_sections: BTreeMap::new(),
@@ -368,40 +368,10 @@ fn transcript_message_tokens(messages: &[AgentMessage], retains: bool) -> f64 {
     message_tokens(messages) + if retains { retained_system_update_tokens(messages) } else { 0.0 }
 }
 
-/// `projectMessagesForModel(messages, supportsImages)`: a text-only model request replaces each
-/// image block with the one retained-image notice. The golden legacy-context test asserts this
-/// projection is model-neutral at rest and changed only at request time.
-pub fn project_messages_for_model(messages: &[AgentMessage], supports_images: bool) -> Vec<AgentMessage> {
-    if supports_images {
-        return messages.to_vec();
-    }
-    messages
-        .iter()
-        .map(|message| match message {
-            AgentMessage::User(u) => match &u.content {
-                MessageContent::Blocks(blocks) if blocks.iter().any(|p| matches!(p, Content::Image(_))) => {
-                    let mut next: Vec<Content> =
-                        blocks.iter().filter(|p| !matches!(p, Content::Image(_))).cloned().collect();
-                    next.push(Content::text(OMITTED_IMAGE_TEXT));
-                    AgentMessage::User(UserMessage { content: MessageContent::Blocks(next), timestamp: u.timestamp })
-                }
-                _ => message.clone(),
-            },
-            AgentMessage::ToolResult(t) if t.content.iter().any(|p| matches!(p, Content::Image(_))) => {
-                let mut next: Vec<Content> =
-                    t.content.iter().filter(|p| !matches!(p, Content::Image(_))).cloned().collect();
-                next.push(Content::text(OMITTED_IMAGE_TEXT));
-                AgentMessage::ToolResult(AgentToolResultMessage { content: next, ..t.clone() })
-            }
-            _ => message.clone(),
-        })
-        .collect()
-}
-
 /// `projectRequestMessages`: the request's messages for a model, with its images trimmed.
 fn project_request_messages(messages: &[AgentMessage], options: &GenerationContextOptions) -> Vec<AgentMessage> {
     trim_request_media(
-        project_messages_for_model(messages, options.supports_images),
+        project_messages_for_model(messages, options.supports_images, options.supports_pdf),
         resolve_media_limits(options.media_limits.as_ref()),
     )
 }

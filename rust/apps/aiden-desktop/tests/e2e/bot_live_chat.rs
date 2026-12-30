@@ -22,6 +22,7 @@ mod peer_dismiss;
 mod peer_open_work;
 mod person_answers;
 mod plans;
+mod routine_reports;
 mod self_readout;
 mod settings_links;
 mod spent_once;

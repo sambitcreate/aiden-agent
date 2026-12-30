@@ -1679,17 +1679,10 @@ impl App {
         // at once (as `start_owed_turn` does). The journal seeds with the history before it, and
         // any saved attachments (including images) are forwarded into `StartTurnParams`.
         let saved_messages = self.read_chat_messages(chat_id)?;
-        let attachments: Vec<Attachment> = saved_messages
+        let attachments = saved_messages
             .iter()
             .find(|m| m.get("id").and_then(Value::as_str) == Some(message_id))
-            .and_then(|m| m.get("attachments"))
-            .and_then(Value::as_array)
-            .map(|items| {
-                items
-                    .iter()
-                    .filter_map(|v| serde_json::from_str::<Attachment>(&aiden_json::to_string(v)).ok())
-                    .collect()
-            })
+            .map(saved_attachments)
             .unwrap_or_default();
         let history: Vec<Value> = saved_messages
             .into_iter()
@@ -1906,7 +1899,7 @@ impl App {
             model: request.params.model.clone(),
             thinking_level: request.params.thinking_level.map(|t| t.as_str().to_owned()),
             content: JsString::from(prompt_text.as_str()),
-            attachments: Vec::new(),
+            attachments: saved_attachments(prompt_msg),
             // TS `owedTurnStartRequest` registers the turn under its stream id.
             turn_id: Some(options.turn_id.clone()),
             visible_message_id: Some(prompt_id.clone()),
@@ -2734,6 +2727,17 @@ pub fn stored_message(raw: &Value) -> Option<ChatMessage> {
         }
     }
     aiden_json::from_value::<ChatMessage>(Value::Object(minimal)).ok()
+}
+
+/// The files a saved message carries, for a turn that sends it again.
+fn saved_attachments(message: &Value) -> Vec<Attachment> {
+    message
+        .get("attachments")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|file| serde_json::from_str::<Attachment>(&aiden_json::to_string(file)).ok())
+        .collect()
 }
 
 /// `memoryMetadataForChat`'s input: the chat's visible messages and their labels.
