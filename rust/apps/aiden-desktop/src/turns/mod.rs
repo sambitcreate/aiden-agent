@@ -288,6 +288,9 @@ pub struct TurnsState {
     /// person turn saves on its user message (`options.grabbedElements`); taken once by
     /// `start_turn_inner`.
     pub next_grabbed_elements: Vec<Value>,
+    /// The words, review comments and quotes the next person turn's text is made of, for an early
+    /// Stop that gives them back; taken once by [`App::record_submitted_prompt`].
+    pub next_chips: Option<(String, aiden_composer_core::draft_store::DraftChips)>,
     /// Optional `inputSource` (e.g. `"voice"` for Aiden Live) for the next person send/steer;
     /// taken once by `start_turn_inner`, `run_input`, or `queue_draft`.
     pub next_input_source: Option<String>,
@@ -898,18 +901,15 @@ impl App {
         self.send_message_with_skill(text, attachments, None)
     }
 
-    /// NOTE O-browser5a: [`App::send_message_with_skill`] carrying the draft's grabbed browser
-    /// elements (`onSend(text, attachments, skill, { grabbedElements })`).
-    pub fn send_message_with_grabbed(
-        &mut self,
-        text: &str,
-        attachments: Vec<Attachment>,
-        selected_skill: Option<aiden_slash::core::SelectedSkillInvocation>,
-        grabbed_elements: &[aiden_shared::browser_element_grab::GrabbedElementContextV1],
-    ) -> Result<(), String> {
+    /// Sends the draft with everything it carries
+    /// (`onSend(text, attachments, skill, { grabbedElements })`).
+    pub fn send_draft(&mut self, draft: aiden_feature_composer::SubmittedDraft) -> Result<(), String> {
+        let aiden_feature_composer::SubmittedDraft { text, attachments, skill, grabbed_elements, words, chips } = draft;
         self.turns.next_grabbed_elements = grabbed_elements.iter().map(|e| e.to_aiden_value()).collect();
-        let result = self.send_message_with_skill(text, attachments, selected_skill);
+        self.turns.next_chips = (!chips.is_empty()).then_some((words, chips));
+        let result = self.send_message_with_skill(&text, attachments, skill);
         self.turns.next_grabbed_elements.clear();
+        self.turns.next_chips = None;
         result
     }
 

@@ -3612,11 +3612,12 @@ impl App {
         // The draft's own text: from a page such as Profile the composer still holds it, and
         // beside an open chat it is the one put aside.
         let typed = if on_draft || (self.composer_owner == self.draft_id && self.open_chat_id().is_none()) {
-            !self.composer.edit.text.trim().is_empty() || !self.composer.attachments.is_empty()
+            crate::composer::chips::box_holds_something(self)
         } else {
             self.composer_drafts
                 .get(&self.draft_id)
                 .is_some_and(|(edit, attachments)| !edit.text.trim().is_empty() || !attachments.is_empty())
+                || crate::composer::chips::kept_for(self, &self.draft_id)
         };
         let sending_draft = self.turns.test_seams.pending_post_append.iter().any(|p| p.chat_id == self.draft_id);
         if on_draft || typed {
@@ -3642,6 +3643,7 @@ impl App {
                 std::mem::replace(&mut self.draft_id, aiden_subagents::new_ids::new_safe_uuid(self.env.ids.as_ref()));
             self.draft_workspaces.remove(&old);
             self.composer_drafts.remove(&old);
+            crate::composer::chips::forget(self, |owner| owner == old);
             self.shell_cores.drafts.discard(&old);
         }
         if workspace_id.is_none()
@@ -3663,7 +3665,7 @@ impl App {
     /// Opens a draft row: the draft becomes the composer's chat again, in its workspace.
     pub fn open_draft(&mut self, id: &str) {
         if id != self.draft_id {
-            let typed = !self.composer.edit.text.trim().is_empty() || !self.composer.attachments.is_empty();
+            let typed = crate::composer::chips::box_holds_something(self);
             if matches!(self.route(), Route::Home) {
                 self.shell_cores.drafts.set_has_content(&self.draft_id, typed);
             }
@@ -3694,7 +3696,7 @@ impl App {
         self.sidebar.chats.retain(|c| !c.draft);
         let saved: std::collections::HashSet<String> = self.sidebar.chats.iter().map(|c| c.id.clone()).collect();
         self.draft_workspaces.retain(|id, _| !saved.contains(id));
-        let composer_has_text = !self.composer.edit.text.trim().is_empty() || !self.composer.attachments.is_empty();
+        let composer_has_text = crate::composer::chips::box_holds_something(self);
         let now = self.now() as f64;
         let mut rows = Vec::new();
         let on_draft = matches!(self.route(), Route::Home);
@@ -4176,6 +4178,7 @@ impl App {
             self.approvals_owner.clear();
         }
         self.composer_drafts.remove(chat_id);
+        crate::composer::chips::forget(self, |owner| owner == chat_id);
         self.forget_chat_cards(chat_id);
         self.detached_sends.remove(chat_id);
         self.draft_workspaces.remove(chat_id);

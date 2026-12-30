@@ -77,6 +77,7 @@ read in that checkout.
 | Ask-user-question dock | `renderer/components/ask-user-question-composer.tsx`, `ask-user-question-expiry-notice.tsx`, `renderer/shared/ask-user-question.ts` | Replaces the composer: question tabs, options with Recommended badge, 1–5 keys, custom answer, Next/Submit, Skip (Esc), ⌘↵, key hints footnote. Limits: 4 questions, 2–5 options. |
 | Floating row: tasks chip | `renderer/components/todo-panel.tsx`, `renderer/shared/todo.ts` | Pill `min-h-9 rounded-pill bg-popover/95 shadow-popover backdrop-blur-xl`, "N/M" + current task, hover card list, "Tasks unavailable" state. |
 | Context bar | `composer-context-bar.tsx`, `use-composer-context-chips.ts` | Workspace chip, git branch, PR chip, started chats, follow-through chips; collapses when messages exist. |
+| Review comments and quotes (v0.75.0) | `renderer/lib/review-comment-context.ts`, `text-quote.ts`, `renderer/components/quote-chip.tsx` | Chips sent with the next message: quotes, words, design sentences, review section. Rust: `aiden_composer_core::{review_comments, text_quotes}`, `aiden_desktop::composer::chips`. |
 | Voice, Live, browser grab, design comments, side questions (btw), goal, worktree send | `composer.tsx` + `composer-dictation`, `composer-live-button`, `grabbed-element-chip`, `btw-card`, `goal-bar` | Composer-hosted features owned by other areas. |
 
 ### 1.3 Backend capabilities this area consumes
@@ -201,7 +202,7 @@ so a copy change is one grep in each tree.
 | Composer | ⌘/Ctrl+Enter while generating | send in the other busy mode (queue ⇄ steer). |
 | Composer | Esc from an empty draft while generating | stop (not on key repeat, not while history open). |
 | Composer | ↑ in an empty box (not repeat, no layer open, no chips) | open sent-message history; ↑/↓ live-fill; Enter commits; ⌥Enter forks from that turn; ←/→/Home/End/PgUp/PgDn detach. |
-| Composer | Backspace at caret 0 | removes last mention, then last grabbed element. |
+| Composer | Backspace at caret 0 | removes last mention, then last grabbed element, then last review comment, then last quote (v0.75.0). |
 | Slash palette | ↑/↓, PgUp/PgDn, Home/End, Enter, Tab (`slashTabAcceptsSelection`), Esc | `aria-activedescendant` on the textarea. |
 | Mention picker | ↑/↓ wrap, Enter/Tab pick, Enter waits while files load. |  |
 | Approval card | ⌘↩ allow once, ⌘⌫ deny (Ctrl off macOS) only while every `[data-message-draft]` is empty and no overlay is open (`approval-shortcuts.ts`). Card section focusable (`tabIndex=-1`); Go to approval focuses it, never a button. |  |

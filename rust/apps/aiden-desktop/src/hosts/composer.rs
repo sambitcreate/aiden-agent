@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 use aiden_composer_core::ask_user_question::AskUserQuestionResponse;
 use aiden_composer_core::history::{HistoryEntry, composer_history_from_messages};
 use aiden_composer_core::queue::{QueueError, QueuedChatMessage, RunInputRejectionReason, steer_rejection_message};
+use aiden_composer_core::review_comments::append_review_comments_to_prompt;
 use aiden_composer_core::submission::BusySendMode;
 use aiden_feature_composer::{
     ComposerApprovalsPatch, ComposerHost, ComposerSlot, ComposerSnapshot, ComposerState, SendCommand, SendMode,
@@ -89,10 +90,8 @@ impl ComposerHost for App {
                 }
                 let prepared = crate::workspaces::prepare_no_workspace_send(self)?;
                 let chat_id = self.composer_chat_id();
-                let sent = attach_design_element_chips(self, &chat_id, &mut draft).and_then(|had_chips| {
-                    let SubmittedDraft { text, attachments, skill, grabbed_elements } = draft;
-                    self.send_message_with_grabbed(&text, attachments, skill, &grabbed_elements).map(|()| had_chips)
-                });
+                let sent = attach_design_element_chips(self, &chat_id, &mut draft)
+                    .and_then(|had_chips| self.send_draft(draft).map(|()| had_chips));
                 let had_design_chips = match sent {
                     Ok(had_chips) => had_chips,
                     Err(err) => {
@@ -112,10 +111,8 @@ impl ComposerHost for App {
                 let chat_id = self.composer_chat_id();
                 if !self.open_chat_busy() && !self.turns.manual_compacting.contains_key(&chat_id) {
                     let prepared = crate::workspaces::prepare_no_workspace_send(self)?;
-                    let sent = attach_design_element_chips(self, &chat_id, &mut draft).and_then(|had_chips| {
-                        let SubmittedDraft { text, attachments, skill, grabbed_elements } = draft;
-                        self.send_message_with_grabbed(&text, attachments, skill, &grabbed_elements).map(|()| had_chips)
-                    });
+                    let sent = attach_design_element_chips(self, &chat_id, &mut draft)
+                        .and_then(|had_chips| self.send_draft(draft).map(|()| had_chips));
                     let had_design_chips = match sent {
                         Ok(had_chips) => had_chips,
                         Err(err) => {
@@ -370,10 +367,7 @@ impl ComposerHost for App {
     }
     fn late_answer(&mut self, send: bool) {
         crate::turns::late_answers::settle_offer(self, send, |app, text| {
-            queue_draft(
-                app,
-                SubmittedDraft { text, attachments: Vec::new(), skill: None, grabbed_elements: Vec::new() },
-            )
+            queue_draft(app, SubmittedDraft::text_only(text))
         });
     }
     fn accept_expired_cache_offer(&mut self) {
@@ -1006,8 +1000,11 @@ fn attach_design_element_chips(app: &App, chat_id: &str, draft: &mut SubmittedDr
         text: a.text.map(JsString::from),
         extra: Default::default(),
     }));
-    if draft.text.trim().is_empty() {
-        aiden_design_core::element_chips::empty_design_chips_sentence(&peeked.chips).clone_into(&mut draft.text);
+    // The person wrote nothing, so the sentence leads; review comments follow it.
+    let comments = &draft.chips.review_comments;
+    if draft.text.trim().is_empty() || draft.text == append_review_comments_to_prompt("", comments) {
+        let sentence = aiden_design_core::element_chips::empty_design_chips_sentence(&peeked.chips);
+        draft.text = append_review_comments_to_prompt(sentence, comments);
     }
     Ok(true)
 }

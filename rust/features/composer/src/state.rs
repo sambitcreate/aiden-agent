@@ -380,6 +380,10 @@ pub struct ComposerState {
     pub grabbed_close_at: Option<i64>,
     /// `copyTimerRef`: "Copied element context" turns back at this time (ms).
     pub grabbed_copied_until: Option<i64>,
+    /// Review comments and quotes staged for the next message (`reviewComments`, `quotes`).
+    pub chips: aiden_composer_core::draft_store::DraftChips,
+    /// The open card of one of [`Self::chips`].
+    pub chip_popover: crate::views::chip_popover::ChipPopover,
     /// True while `mark_design_comments_sent` is in flight before the message sends.
     pub comment_send_pending: bool,
     /// Prepared send waiting on an asynchronous `mark_design_comments_sent` reply.

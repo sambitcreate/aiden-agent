@@ -11,6 +11,7 @@ use std::time::Duration;
 
 use aiden_desktop::view::COMPOSER_INPUT_KEY;
 use aiden_e2e::{AppHarness, E2E_ASSISTANT_RESPONSE, Options};
+use aiden_feature_composer::SubmittedDraft;
 use aiden_generation_core::contracts::{AgentCommand, GenerationOwner, GenerationOwnerKind};
 use aiden_json::Value;
 use aiden_protocol::{Attachment, AttachmentKind};
@@ -209,7 +210,12 @@ fn an_image_and_a_grabbed_element_come_back_with_their_prompt() {
     let mut app = launched();
     app.provider.hold_completions_silently();
     let image = attachment("shot", "shot.png", AttachmentKind::Image, PNG);
-    app.h.update(|s, _| s.send_message_with_grabbed("Look at this", vec![image], None, &[grabbed()]).expect("sent"));
+    let draft = SubmittedDraft {
+        attachments: vec![image],
+        grabbed_elements: vec![grabbed()],
+        ..SubmittedDraft::text_only("Look at this")
+    };
+    app.h.update(|s, _| s.send_draft(draft).expect("sent"));
     app.pump();
     let chat = running(&mut app);
 

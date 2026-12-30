@@ -293,7 +293,8 @@ fn grabbed_elements_disable_steer_when_generating_and_block_btw_side_questions()
         h.state()
             .toasts
             .iter()
-            .any(|t| t == "Remove attachments, browser elements, and the selected skill before asking a side question."),
+            .any(|t| t
+                == "Remove attachments, review comments, browser elements, and the selected skill before asking a side question."),
         "the side question asks for the browser element to go first",
     );
 }
