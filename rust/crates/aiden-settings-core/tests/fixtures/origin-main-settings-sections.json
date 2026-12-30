@@ -1,5 +1,5 @@
 {
-  "sourceCommit": "f50cd3847e",
+  "sourceCommit": "949c8031c2",
   "SETTINGS_SECTIONS": [
     "providers",
     "agentSlider",
@@ -30,6 +30,7 @@
     "links",
     "shortcut",
     "appearance",
+    "notifications",
     "storage",
     "experiments",
     "about"
@@ -495,6 +496,20 @@
       ]
     },
     {
+      "id": "notifications",
+      "title": "Notifications",
+      "keywords": [
+        "notifications",
+        "previews",
+        "privacy",
+        "banners",
+        "alerts",
+        "screen share",
+        "lock screen",
+        "message previews"
+      ]
+    },
+    {
       "id": "storage",
       "title": "Storage",
       "keywords": [
@@ -663,6 +678,14 @@
       ],
       "anchors": [
         "links"
+      ]
+    },
+    {
+      "id": "notifications",
+      "title": "Notifications",
+      "group": "App",
+      "tabs": [
+        "notifications"
       ]
     },
     {

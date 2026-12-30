@@ -114,6 +114,7 @@ export const V10_SETTINGS_PAGES = [
   "Computer Use",
   "Connections",
   "Preferences",
+  "Notifications",
   "Experiments",
   "Storage & About",
 ];

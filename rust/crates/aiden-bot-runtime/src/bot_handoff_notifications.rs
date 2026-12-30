@@ -5,12 +5,13 @@ use std::future::Future;
 use std::pin::Pin;
 use std::sync::{Arc, Mutex};
 
+use aiden_shared::notification_preview::{NotificationCategory, format_notification};
+
 use crate::bot_access_requests::BotAccessRequests;
 use crate::bot_handoffs::BotHandoffs;
 use crate::contracts::{BotPendingAccessRequest, BotPendingHandoff};
 use crate::error::BotResult;
 
-const BODY_MAX_CHARS: usize = 120;
 const REMEMBERED_WAIT_IDS: usize = 256;
 
 /// One notification to show.
@@ -39,23 +40,12 @@ pub struct BotHandoffNotifierDeps {
     pub bot_name: NotifierBotName,
     /// Open the Bot's chat.
     pub on_click: NotifierOnClick,
+    /// Whether the banner may show what the Bot asks for; `false` when that is not known.
+    pub previews_enabled: Arc<dyn Fn() -> bool + Send + Sync>,
     /// Whether the card still waits.
     pub is_pending: Option<Arc<dyn Fn(&str, &str) -> bool + Send + Sync>>,
     /// Error reporter (`stage` is `"delivery"` or `"navigation"`).
     pub on_error: Option<Arc<dyn Fn(&str, String) + Send + Sync>>,
-}
-
-/// `botHandoffNotificationBody`.
-pub fn bot_handoff_notification_body(bot_name: &str, action: &str) -> String {
-    let raw = format!("{bot_name} needs you to: {action}");
-    let body = raw.split_whitespace().collect::<Vec<_>>().join(" ");
-    let points: Vec<char> = body.chars().collect();
-    if points.len() > BODY_MAX_CHARS {
-        let head: String = points.into_iter().take(BODY_MAX_CHARS - 1).collect();
-        format!("{}…", head.trim_end())
-    } else {
-        body
-    }
 }
 
 /// A card that may open a notification.
@@ -155,6 +145,8 @@ impl BotHandoffNotifier {
             if name.is_empty() {
                 return false;
             }
+            // Read before the last looks at the card and the window, which may change meanwhile.
+            let previews = (this.deps.previews_enabled)();
             if let Some(is_pending) = &this.deps.is_pending
                 && !is_pending(&bot_id, &wait_id)
             {
@@ -163,7 +155,13 @@ impl BotHandoffNotifier {
             if (this.deps.is_app_focused)() {
                 return false;
             }
-            let body = bot_handoff_notification_body(&name, &action);
+            let banner = format_notification(
+                &name,
+                "Your Bot",
+                &format!("{name} needs you to: {action}"),
+                NotificationCategory::NeedsInput,
+                previews,
+            );
             let on_click_owner = this.deps.on_click.clone();
             let on_click_bot = bot_id.clone();
             let error_this = this.clone();
@@ -182,7 +180,7 @@ impl BotHandoffNotifier {
                     Err(_) => reporter.report("navigation", "Aiden is not running.".to_owned()),
                 }
             });
-            let shown = (this.deps.show)(BotHandoffNotification { title: name, body, on_click });
+            let shown = (this.deps.show)(BotHandoffNotification { title: banner.title, body: banner.body, on_click });
             if let Err(error) = shown {
                 this.report("delivery", error);
                 return false;

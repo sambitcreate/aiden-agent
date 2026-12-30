@@ -39,6 +39,7 @@ pub enum SettingsSection {
     Links,
     Shortcut,
     Appearance,
+    Notifications,
     Storage,
     Experiments,
     About,
@@ -47,7 +48,7 @@ pub enum SettingsSection {
 use SettingsSection as S;
 
 /// `SETTINGS_SECTIONS`.
-pub const SETTINGS_SECTIONS: [SettingsSection; 32] = [
+pub const SETTINGS_SECTIONS: [SettingsSection; 33] = [
     S::Providers,
     S::AgentSlider,
     S::Limits,
@@ -77,6 +78,7 @@ pub const SETTINGS_SECTIONS: [SettingsSection; 32] = [
     S::Links,
     S::Shortcut,
     S::Appearance,
+    S::Notifications,
     S::Storage,
     S::Experiments,
     S::About,
@@ -116,6 +118,7 @@ impl SettingsSection {
             S::Links => "links",
             S::Shortcut => "shortcut",
             S::Appearance => "appearance",
+            S::Notifications => "notifications",
             S::Storage => "storage",
             S::Experiments => "experiments",
             S::About => "about",
@@ -560,6 +563,20 @@ pub static SETTINGS_DESTINATIONS: &[Destination] = &[
         ],
     ),
     d(
+        S::Notifications,
+        "Notifications",
+        &[
+            "notifications",
+            "previews",
+            "privacy",
+            "banners",
+            "alerts",
+            "screen share",
+            "lock screen",
+            "message previews",
+        ],
+    ),
+    d(
         S::Storage,
         "Storage",
         &[
@@ -644,7 +661,7 @@ impl SettingsGroup {
 pub const SETTINGS_GROUPS: [SettingsGroup; 4] =
     [SettingsGroup::ModelsAi, SettingsGroup::ToolsExtensions, SettingsGroup::AutomationDevices, SettingsGroup::App];
 
-/// A sidebar page (`origin/main` 12-page consolidated Settings map, #1140).
+/// A sidebar page (main's 13-page Settings map, #1140 and #1197).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum SettingsPageId {
     Models,
@@ -657,6 +674,7 @@ pub enum SettingsPageId {
     DevicesBots,
     Connections,
     Preferences,
+    Notifications,
     Experiments,
     StorageAbout,
 }
@@ -676,6 +694,7 @@ impl SettingsPageId {
             Self::DevicesBots => "devicesBots",
             Self::Connections => "connections",
             Self::Preferences => "preferences",
+            Self::Notifications => "notifications",
             Self::Experiments => "experiments",
             Self::StorageAbout => "storageAbout",
         }
@@ -736,6 +755,7 @@ pub static SETTINGS_PAGES: &[PageDef] = &[
     ),
     page(P::Connections, "Connections", G::AutomationDevices, &[S::RemoteAccess, S::PeerHosts, S::OtherApps], &[], &[]),
     page(P::Preferences, "Preferences", G::App, &[S::Appearance, S::Shortcut], &[S::Links], &[]),
+    page(P::Notifications, "Notifications", G::App, &[S::Notifications], &[], &[]),
     page(P::Experiments, "Experiments", G::App, &[S::Experiments], &[], &[]),
     page(P::StorageAbout, "Storage & About", G::App, &[S::Storage, S::About], &[], &[]),
 ];
@@ -773,7 +793,7 @@ impl SectionSet {
     /// No sections.
     pub const EMPTY: Self = Self(0);
     /// Every section.
-    pub const ALL: Self = Self((1u64 << 32) - 1);
+    pub const ALL: Self = Self((1u64 << SETTINGS_SECTIONS.len()) - 1);
 
     /// The set of `sections`.
     #[must_use]

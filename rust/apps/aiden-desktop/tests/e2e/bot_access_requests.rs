@@ -145,7 +145,7 @@ fn is_key_disabled(app: &AppHarness, key: &str) -> bool {
     app.is_disabled("button", name)
 }
 
-fn spawn_access_request(
+pub(crate) fn spawn_access_request(
     app: &AppHarness,
     input: BotAccessRequestInput,
 ) -> mpsc::Receiver<BotResult<BotAccessDecision>> {
@@ -192,7 +192,7 @@ pub(crate) fn share_folder(app: &AppHarness, bot_id: &str, name: &str, answer: O
         .expect("share the folder");
 }
 
-fn fresh_owner() -> BotAccessOwner {
+pub(crate) fn fresh_owner() -> BotAccessOwner {
     let validate: AssertCurrent = Arc::new(|| Box::pin(async { Ok(()) }));
     BotAccessOwner { signal: BotSignal::new(), deadline: SystemClock::new().now_ms() + 120_000, validate }
 }

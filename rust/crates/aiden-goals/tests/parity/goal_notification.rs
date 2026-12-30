@@ -1,6 +1,10 @@
 //! port-of: renderer/lib/goal-notification.test.ts
 
-use aiden_goals::{GoalCause, GoalNotification, GoalSource, GoalStatus, GoalView, settled_goal_notification};
+use aiden_goals::{
+    GoalCause, GoalNotification, GoalSource, GoalStatus, GoalView, goal_notification_category,
+    settled_goal_notification,
+};
+use aiden_shared::notification_preview::{NotificationCategory, format_notification};
 
 fn active() -> GoalView {
     GoalView {
@@ -62,7 +66,11 @@ fn an_active_goal_and_the_persons_own_pause_say_nothing() {
 fn a_long_reason_is_cut_to_one_short_line() {
     let reason = Some(format!("Blocked:\n{}", "x".repeat(300)));
     let goal = GoalView { status: GoalStatus::NeedsYou, reason, ..active() };
-    let body = settled_goal_notification(&goal).expect("a notice").body;
+    let notice = settled_goal_notification(&goal).expect("a notice");
+    let category = goal_notification_category(goal.status);
+    assert_eq!(category, NotificationCategory::NeedsInput);
+    // The banner's rule makes the line (`showGoalNotification`, goal-main.ts:346-365 at 949c8031c2).
+    let body = format_notification(&notice.title, "Goal update", &notice.body, category, true).body;
     assert_eq!(body.chars().count(), 120);
     assert!(body.ends_with('…'));
     assert!(!body.contains('\n'));

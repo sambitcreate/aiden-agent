@@ -198,6 +198,7 @@ use aiden_generation_core::contracts::UsageOwner;
 use aiden_limits::spending_core::SpendingOwner;
 use aiden_mcp::identity::McpAgentTool;
 use aiden_schedule::tz::system_timezone;
+use aiden_shared::notification_preview::NotificationCategory;
 use aiden_shared::provider_failure::provider_error_log_label;
 use aiden_skills::WorkspacePermission;
 use aiden_skills::host::{HostSkills, SkillHostSources};
@@ -226,6 +227,7 @@ use super::self_readout::self_readout_candidates;
 use super::skill_files;
 use super::skill_reviews::HomeSkillReviews;
 use crate::bot_computers::DesktopBotComputers;
+use crate::notifications::{BannerText, message_previews, post_banner};
 use crate::quit::LateSlot;
 use crate::turns::generation::{PiRuntime, ProviderBook};
 
@@ -338,6 +340,9 @@ impl BotStateChanges {
     }
 }
 
+/// Whether a Bot's card, by Bot and wait id, still waits for its answer.
+type CardIsWaiting = Arc<dyn Fn(&str, &str) -> bool + Send + Sync>;
+
 /// One desktop banner a Bot service would show (`title`, body, which Bot and why).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DesktopBannerRecord {
@@ -401,10 +406,17 @@ impl BannerHub {
     }
 }
 
-fn banner_line(text: &str) -> String {
-    let line: String = text.split_whitespace().collect::<Vec<_>>().join(" ");
-    let chars: Vec<char> = line.chars().collect();
-    if chars.len() > 120 { format!("{}…", chars.into_iter().take(119).collect::<String>().trim_end()) } else { line }
+/// `categoryForBotDelivery`: which fixed phrase stands for this message with previews off.
+fn delivery_category(input: &BotDeliveryInput) -> NotificationCategory {
+    if input.required_capability.as_deref() == Some("bot:access-requests") {
+        NotificationCategory::NeedsInput
+    } else if input.class == BotDeliveryClass::Issue || input.status == "failed" {
+        NotificationCategory::Error
+    } else if input.class == BotDeliveryClass::RoutineResult {
+        NotificationCategory::ScheduledTask
+    } else {
+        NotificationCategory::BotUpdate
+    }
 }
 
 /// Attention broadcasts (`bots:attention`) fanned out to subscribers.
@@ -1755,6 +1767,7 @@ impl DesktopBotServices {
         let bots_for_delivery_name = Arc::clone(&ctx.bot_store);
         let mac_banners = Arc::clone(&banner_hub);
         let mac_focused = Arc::clone(&window_focused);
+        let mac_stores = Arc::clone(&ctx.stores);
         let mac_navigation = Arc::clone(&navigation);
         let (front_focused, front_chat) = (Arc::clone(&window_focused), Arc::clone(&chat_in_front));
         let push_sink = crate::remote_api::push::BotPushSink::default();
@@ -1769,19 +1782,26 @@ impl DesktopBotServices {
             mac: Arc::new(move |input: &BotDeliveryInput| {
                 // A routine keeps its own banner; everything else waits while a window has focus.
                 let routine = input.routine_task.as_ref().filter(|_| input.class == BotDeliveryClass::RoutineResult);
-                if routine.map_or_else(|| mac_focused.load(Ordering::SeqCst), |task| !task.notify) {
-                    return Ok(());
-                }
-                let (navigation, bot_id) = (Arc::clone(&mac_navigation), input.bot_id.clone());
-                mac_banners.show(
-                    DesktopBannerRecord {
-                        title: input.title.clone(),
-                        body: banner_line(&input.body),
-                        bot_id: Some(input.bot_id.clone()),
-                        kind: input.class.as_str().to_owned(),
-                    },
-                    Some(Arc::new(move || navigation.ask(BotNavigation::Chat(bot_id.clone())))),
-                )
+                let text = BannerText {
+                    title: &input.title,
+                    fallback: if routine.is_some() { "Scheduled task" } else { "Your Bot" },
+                    body: &input.body,
+                    category: delivery_category(input),
+                };
+                let suppressed = || routine.map_or_else(|| mac_focused.load(Ordering::SeqCst), |task| !task.notify);
+                post_banner(text, &suppressed, &|| message_previews(&mac_stores), |banner| {
+                    let (navigation, bot_id) = (Arc::clone(&mac_navigation), input.bot_id.clone());
+                    mac_banners.show(
+                        DesktopBannerRecord {
+                            title: banner.title,
+                            body: banner.body,
+                            bot_id: Some(input.bot_id.clone()),
+                            kind: input.class.as_str().to_owned(),
+                        },
+                        Some(Arc::new(move || navigation.ask(BotNavigation::Chat(bot_id.clone())))),
+                    )
+                })
+                .map(drop)
             }),
             now: Arc::new(move || clock_for_delivery.now_ms()),
             owns_peer_final: Some({
@@ -1948,40 +1968,50 @@ impl DesktopBotServices {
             })
         };
 
-        let bot_store_for_notifier = Arc::clone(&ctx.bot_store);
-        let notifier_hub = Arc::clone(&banner_hub);
-        let notifier_focused = Arc::clone(&window_focused);
-        let notifier_navigation = Arc::clone(&navigation);
-        let handoff_notifier = create_bot_handoff_notifier(BotHandoffNotifierDeps {
-            is_app_focused: Arc::new(move || notifier_focused.load(Ordering::SeqCst)),
-            show: Arc::new(move |notification: BotHandoffNotification| {
-                notifier_hub.show(
-                    DesktopBannerRecord {
-                        title: notification.title,
-                        body: notification.body,
-                        bot_id: None,
-                        kind: "handoff".to_owned(),
-                    },
-                    Some(notification.on_click),
-                )
-            }),
-            bot_name: Arc::new(move |bot_id: &str| {
-                let store = Arc::clone(&bot_store_for_notifier);
-                let bot_id = bot_id.to_owned();
-                Box::pin(async move { store.get(&bot_id).ok().flatten().map(|b| b.name) })
-            }),
-            on_click: Arc::new(move |bot_id: &str| {
-                notifier_navigation.ask(BotNavigation::Chat(bot_id.to_owned()));
-                Box::pin(async { Ok(()) })
-            }),
-            is_pending: Some({
-                let handoffs = Arc::clone(&ctx.handoffs);
-                Arc::new(move |bot_id, wait_id| handoffs.get(bot_id, wait_id).is_some())
-            }),
-            on_error: None,
+        // Each kind of card is looked up where it waits (`bot-session-main.ts:1562-1612`).
+        let card_notifier = |kind: &'static str, is_pending: CardIsWaiting| {
+            let bot_store = Arc::clone(&ctx.bot_store);
+            let hub = Arc::clone(&banner_hub);
+            let focused = Arc::clone(&window_focused);
+            let navigation = Arc::clone(&navigation);
+            let stores = Arc::clone(&ctx.stores);
+            create_bot_handoff_notifier(BotHandoffNotifierDeps {
+                is_app_focused: Arc::new(move || focused.load(Ordering::SeqCst)),
+                show: Arc::new(move |notification: BotHandoffNotification| {
+                    hub.show(
+                        DesktopBannerRecord {
+                            title: notification.title,
+                            body: notification.body,
+                            bot_id: None,
+                            kind: kind.to_owned(),
+                        },
+                        Some(notification.on_click),
+                    )
+                }),
+                bot_name: Arc::new(move |bot_id: &str| {
+                    let store = Arc::clone(&bot_store);
+                    let bot_id = bot_id.to_owned();
+                    Box::pin(async move { store.get(&bot_id).ok().flatten().map(|b| b.name) })
+                }),
+                on_click: Arc::new(move |bot_id: &str| {
+                    navigation.ask(BotNavigation::Chat(bot_id.to_owned()));
+                    Box::pin(async { Ok(()) })
+                }),
+                previews_enabled: Arc::new(move || message_previews(&stores)),
+                is_pending: Some(is_pending),
+                on_error: None,
+            })
+        };
+        let handoff_notifier = card_notifier("handoff", {
+            let handoffs = Arc::clone(&ctx.handoffs);
+            Arc::new(move |bot_id, wait_id| handoffs.get(bot_id, wait_id).is_some())
+        });
+        let access_notifier = card_notifier("access_request", {
+            let requests = Arc::clone(&access_requests);
+            Arc::new(move |bot_id, wait_id| requests.get(bot_id, wait_id).is_some())
         });
         let handoff_unsub = watch_bot_handoffs(&ctx.handoffs, &handoff_notifier);
-        let access_unsub = watch_bot_access_requests(&access_requests, &handoff_notifier);
+        let access_unsub = watch_bot_access_requests(&access_requests, &access_notifier);
         let (access_answers, answers_unsub) = BotAccessAnswers::new(ctx, &access_requests);
 
         let attention_broadcast = Arc::clone(&attention_hub);
@@ -5156,6 +5186,80 @@ pub(super) mod tests {
         let outcome = services.delivery_funnel.deliver(&input("digest:2")).expect("delivery");
         assert_eq!(outcome, aiden_bots::delivery::BotDeliveryOutcome::Sent);
         assert!(services.recorded_banners().is_empty(), "no banner while Aiden is focused");
+    }
+
+    /// `bot-session-main.ts:1588-1612` at 949c8031c2: access cards have their own notifier, which looks
+    /// for the card among the access requests
+    #[tokio::test]
+    async fn a_waiting_access_card_shows_a_banner_and_an_answered_one_none() {
+        use aiden_bot_runtime::bot_access_requests::{BotAccessChoice, BotAccessOwner, BotAccessRequestInput};
+        use aiden_bot_runtime::contracts::BotAccessAuthorization;
+        use aiden_bots::plans::model::{AccessIdentity, BotAccessTarget};
+        let (_tmp, app, bot) = test_app_with_bot();
+        let services = &app.services.bots.runtime.services;
+        services.clear_recorded_banners();
+        services.set_window_focused(false);
+        let choices = vec![BotAccessChoice::NotNow, BotAccessChoice::Once];
+        let ask = |id: &str| {
+            services.access_requests.request(BotAccessRequestInput {
+                bot_id: bot.id.clone(),
+                tool_call_id: id.to_owned(),
+                logical_request_id: id.to_owned(),
+                target: BotAccessTarget::Folder,
+                label: "Taxes".to_owned(),
+                place: Some("~/Documents/Taxes".to_owned()),
+                why: "To read the receipts.".to_owned(),
+                choices: choices.clone(),
+                approval_count: None,
+                authorization: BotAccessAuthorization {
+                    policy_revision: "revision".to_owned(),
+                    request_ids: vec![id.to_owned()],
+                    target: BotAccessTarget::Folder,
+                    root: "/Documents/Taxes".to_owned(),
+                    identity: Some(AccessIdentity { device: "1".to_owned(), inode: "2".to_owned() }),
+                    root_id: None,
+                    choices: choices.clone(),
+                    inventory_revision: None,
+                },
+                grant: None,
+                owner: Some(BotAccessOwner {
+                    signal: aiden_bot_runtime::error::BotSignal::new(),
+                    deadline: i64::MAX,
+                    validate: Arc::new(|| Box::pin(async { Ok(()) })),
+                }),
+                signal: None,
+            })
+        };
+        let settled = || async {
+            for _ in 0..20 {
+                tokio::task::yield_now().await;
+            }
+        };
+
+        // Answered before its banner could be shown.
+        let answered = ask("call-1");
+        let wait_id = services.access_requests.pending(Some(&bot.id))[0].wait_id.clone();
+        let outcome = services
+            .access_requests
+            .answer(&bot.id, &wait_id, BotAccessChoice::NotNow, Arc::new(|_, _| Box::pin(async { Ok(None) })), None)
+            .await
+            .expect("answered");
+        assert_eq!(aiden_bot_runtime::bot_access_requests::answer_outcome_str(outcome), "answered");
+        answered.await.expect("a decision");
+        settled().await;
+        assert!(services.recorded_banners().is_empty(), "nothing waits any more");
+
+        let _waiting = ask("call-2");
+        settled().await;
+        let banners = services.recorded_banners();
+        assert_eq!(banners.len(), 1, "one card, one banner: {banners:?}");
+        assert_eq!(banners[0].title, "Tool Bot");
+        assert_eq!(banners[0].body, "Tool Bot needs you to: use Taxes");
+        assert_eq!(banners[0].kind, "access_request");
+        assert!(services.click_recorded_banner(0));
+        settled().await;
+        let asked = services.take_navigation();
+        assert!(matches!(asked.as_slice(), [BotNavigation::Chat(id)] if *id == bot.id), "{asked:?}");
     }
 
     #[tokio::test]

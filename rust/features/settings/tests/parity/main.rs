@@ -20,6 +20,7 @@ mod limits_settings;
 mod mcp_preset_icons;
 mod mcp_settings;
 mod memory_settings;
+mod notifications_settings;
 mod profile_share_card;
 mod quick_chat_settings;
 mod remote_access_settings;

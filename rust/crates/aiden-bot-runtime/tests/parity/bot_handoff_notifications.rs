@@ -30,6 +30,7 @@ struct Overrides {
     show: Option<Arc<dyn Fn(BotHandoffNotification) -> Result<(), String> + Send + Sync>>,
     on_click: Option<NotifierOnClick>,
     is_pending: Option<Arc<dyn Fn(&str, &str) -> bool + Send + Sync>>,
+    previews: Option<Arc<dyn Fn() -> bool + Send + Sync>>,
 }
 
 impl Setup {
@@ -73,6 +74,7 @@ impl Setup {
             show,
             bot_name,
             on_click,
+            previews_enabled: overrides.previews.unwrap_or_else(|| Arc::new(|| true)),
             is_pending: overrides.is_pending,
             on_error: Some(Arc::new(move |stage, _error| errors_sink.lock().unwrap().push(stage.to_owned()))),
         });
@@ -450,4 +452,57 @@ fn _unused(
     _: BotHandoffSource,
     _: &dyn Fn(),
 ) {
+}
+
+/// rust-only (a main v0.75 title): when previewsEnabled is false, handoff and access request banners emit only the Bot name and fixed phrase
+#[tokio::test]
+async fn with_previews_off_both_cards_show_only_the_bots_name_and_the_phrase() {
+    let setup = Setup::with(Overrides { previews: Some(Arc::new(|| false)), ..Overrides::default() });
+    let handoff = card(|c| {
+        c.wait_id = "w-priv-1".to_owned();
+        c.action = "Enter the 2FA code 491820".to_owned();
+    });
+    assert!(setup.notifier.opened(BotNotificationCard::Handoff(&handoff)).await);
+    let requests = create_bot_access_requests();
+    let asked = requests.request(access_input(|input| {
+        input.bot_id = "bot:ada".to_owned();
+        input.label = "Bank account".to_owned();
+    }));
+    let access = requests.pending(None).remove(0);
+    assert!(setup.notifier.opened(BotNotificationCard::Access(&access)).await);
+    drop(asked);
+    let shown: Vec<(String, String)> =
+        setup.shown.lock().unwrap().iter().map(|notice| (notice.title.clone(), notice.body.clone())).collect();
+    let phrase = ("Ada".to_owned(), "Needs your input".to_owned());
+    assert_eq!(shown, [phrase.clone(), phrase]);
+    setup.click(0);
+    settle().await;
+    assert_eq!(*setup.opened.lock().unwrap(), ["bot:ada"]);
+}
+
+/// rust-only (a main v0.75 title): when previewsEnabled is true, handoff actions strip Markdown and scrub secrets
+#[tokio::test]
+async fn with_previews_on_an_action_has_neither_markdown_nor_a_key() {
+    let setup = Setup::new();
+    let key = "ghp_1234567890abcdef1234567890abcdef1234";
+    let handoff = card(|c| c.action = format!("**Approve** token `{key}`"));
+    assert!(setup.notifier.opened(BotNotificationCard::Handoff(&handoff)).await);
+    let body = setup.bodies().remove(0);
+    assert!(body.starts_with("Ada needs you to: Approve token [REDACTED") && !body.contains(key), "{body}");
+}
+
+/// rust-only: the setting is read before the last look at the window, so a window that came to the front meanwhile gets no banner
+/// (main/services/bot-runtime/bot-handoff-notifications.ts:87-91 at 949c8031c2)
+#[tokio::test]
+async fn a_window_that_comes_to_the_front_while_the_setting_is_read_gets_no_banner() {
+    let focused = Arc::new(Mutex::new(None::<Arc<AtomicBool>>));
+    let slot = Arc::clone(&focused);
+    let previews = Arc::new(move || {
+        slot.lock().unwrap().as_ref().unwrap().store(true, Ordering::SeqCst);
+        true
+    });
+    let setup = Setup::with(Overrides { previews: Some(previews), ..Overrides::default() });
+    *focused.lock().unwrap() = Some(Arc::clone(&setup.focused));
+    assert!(!setup.notifier.opened(BotNotificationCard::Handoff(&card(|_| {}))).await);
+    assert!(setup.bodies().is_empty());
 }
