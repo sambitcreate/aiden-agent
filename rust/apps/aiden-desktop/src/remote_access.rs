@@ -29,7 +29,8 @@ use aiden_remote_host::lan_hostname::{LanHostnames, LanPlatform, lan_hostnames};
 use aiden_remote_host::lan_ports::default_lan_port;
 use aiden_remote_host::pairing::{PairingState, PairingTransport};
 use aiden_remote_host::pairing_requests::{
-    PairingRequestDecision, PairingRequestNotifier, PairingRequestNotifierDependencies, PairingRequestSettingsStore,
+    PairingRequestDecision, PairingRequestNotifier, PairingRequestNotifierDependencies, PairingRequestNotifierSystem,
+    PairingRequestSettingsStore,
 };
 use aiden_remote_host::state::{
     ConnectionMode, DataStoreStateStorage, StateDocument, StateRegistry, SystemStateDependencies, create_default_state,
@@ -213,6 +214,8 @@ pub struct DesktopRemoteHost {
     /// capacity caps and device revocation apply uniformly.
     attachments: Arc<aiden_remote_host::attachments::AttachmentStore>,
     push_sender: OnceLock<Arc<dyn PushSender>>,
+    /// Shows a connection request (`PairingRequestNotifier`); a host without one shows none.
+    banners: Option<Arc<crate::notifications::Banners>>,
     /// The phone requests this profile has handled, read when the first Remote service needs it.
     operations: Arc<aiden_remote_host::operations::ProfileOperations>,
 }
@@ -265,8 +268,16 @@ impl DesktopRemoteHost {
             app_cards: Mutex::default(),
             attachments,
             push_sender: OnceLock::new(),
+            banners: None,
             operations,
         }
+    }
+
+    /// Shows connection requests with the app's banners.
+    #[must_use]
+    pub fn with_banners(mut self, banners: Arc<crate::notifications::Banners>) -> Self {
+        self.banners = Some(banners);
+        self
     }
 
     /// Returns the shared Remote attachment store so Bot sessions and workspace chats share
@@ -1108,13 +1119,14 @@ impl DesktopRemoteHost {
                 service_prompts.upgrade().map(|service| service.list_pairing_requests()).unwrap_or_default()
             }),
             broadcast: Arc::new(|| {}),
-            // Only a test binds loopback alone.
-            system: if self.config.loopback_only {
-                Arc::new(crate::notifications::NoNotifications)
-            } else {
-                Arc::new(crate::notifications::SystemNotifications::new())
+            system: match &self.banners {
+                Some(banners) => Arc::clone(banners) as Arc<dyn PairingRequestNotifierSystem>,
+                None => Arc::new(crate::notifications::NoNotifications),
             },
-            focus_app: Arc::new(|| {}),
+            focus_app: match &self.banners {
+                Some(banners) => banners.opening(crate::notifications::BannerPlace::Window),
+                None => Arc::new(|| {}),
+            },
             host_noun: if self.config.platform == Platform::MacOs { "Mac" } else { "Linux" }.to_owned(),
             on_error: Some(Arc::new(|stage: &str| {
                 eprintln!("Aiden Remote pairing-request notification failed: {stage}");

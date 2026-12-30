@@ -3,9 +3,7 @@
 //! timed out posts one OS notification while the window is not focused (deduplicated per run
 //! revision and state; label and fixed state phrase only).
 //!
-//! A click follows the deep link (`/chat/<id>?subagentRunId=<run>`) to the helper in its chat. The
-//! command-line backends (`crate::notifications::SystemNotifications`) do not report clicks, so
-//! there the notification only names the helper and its state.
+//! A click follows the deep link (`/chat/<id>?subagentRunId=<run>`) to the helper in its chat.
 
 use std::future::Future;
 use std::pin::Pin;
@@ -21,8 +19,7 @@ use aiden_subagents::wire::SubagentRunSnapshotV2;
 use aiden_chats::ChatStore;
 use aiden_shell_core::route::decode_uri_component;
 
-use crate::app::{AppEvent, UiEvent, UiSender};
-use crate::subagents_ui::SubagentsEvent;
+use crate::notifications::{BannerPlace, Banners};
 
 /// The app's `subagentNotificationsMain`.
 pub struct DesktopSubagentNotifications {
@@ -34,8 +31,6 @@ pub struct DesktopSubagentNotifications {
 struct Shared {
     /// `BrowserWindow.getFocusedWindow() !== null` (the window starts focused).
     focused: AtomicBool,
-    /// Off under tests (loopback redirect): the notification is recorded, never posted.
-    system: AtomicBool,
     /// Every notification shown, newest last (title, body).
     shown: Mutex<Vec<(String, String)>>,
 }
@@ -43,8 +38,8 @@ struct Shared {
 struct Deps {
     shared: Arc<Shared>,
     chats: Arc<ChatStore>,
-    /// The window a clicked helper opens in.
-    ui: Option<UiSender>,
+    /// Where they are shown, and the window a clicked helper opens in.
+    banners: Option<Arc<Banners>>,
 }
 
 /// The chat and run of a [`aiden_subagents::notifications::build_subagent_deep_link_path`] link.
@@ -55,6 +50,7 @@ fn linked_run(path: &str) -> Option<(String, String)> {
 
 struct Notification {
     shared: Arc<Shared>,
+    banners: Option<Arc<Banners>>,
     payload: SubagentNotificationPayload,
     click: Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
 }
@@ -70,21 +66,9 @@ impl SubagentOsNotification for Notification {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .push((self.payload.title.clone(), self.payload.body.clone()));
-        if self.shared.system.load(Ordering::Acquire) {
-            use aiden_remote_host::pairing_requests::{
-                PairingRequestNotificationContent, PairingRequestNotifierSystem,
-            };
-            let system = crate::notifications::SystemNotifications::new();
-            if system.is_supported() {
-                let click = self.click.lock().unwrap_or_else(PoisonError::into_inner).clone();
-                let content = PairingRequestNotificationContent {
-                    title: self.payload.title.clone(),
-                    body: self.payload.body.clone(),
-                };
-                system
-                    .notify(&content, click.unwrap_or_else(|| Arc::new(|| {})))
-                    .map_err(|()| "Background subagent notification delivery failed.".to_owned())?;
-            }
+        if let Some(banners) = &self.banners {
+            let click = self.click.lock().unwrap_or_else(PoisonError::into_inner).clone();
+            banners.show(&self.payload.title, &self.payload.body, click.unwrap_or_else(|| Arc::new(|| {})))?;
         }
         Ok(())
     }
@@ -105,12 +89,13 @@ impl SubagentNotificationDependencies for Deps {
     }
 
     fn create(&self, payload: SubagentNotificationPayload) -> Result<Arc<dyn SubagentOsNotification>, String> {
-        Ok(Arc::new(Notification { shared: Arc::clone(&self.shared), payload, click: Mutex::new(None) }))
+        let (shared, banners) = (Arc::clone(&self.shared), self.banners.clone());
+        Ok(Arc::new(Notification { shared, banners, payload, click: Mutex::new(None) }))
     }
 
     fn open_path(&self, path: String) -> Pin<Box<dyn Future<Output = Result<(), String>> + Send>> {
-        if let (Some(ui), Some((chat_id, run_id))) = (&self.ui, linked_run(&path)) {
-            ui.send(UiEvent::App(AppEvent::Subagents(SubagentsEvent::OpenRun { chat_id, run_id })));
+        if let (Some(banners), Some((chat_id, run_id))) = (&self.banners, linked_run(&path)) {
+            banners.opening(BannerPlace::Helper { chat_id, run_id })();
         }
         Box::pin(async { Ok(()) })
     }
@@ -125,28 +110,19 @@ impl SubagentNotificationDependencies for Deps {
 }
 
 impl DesktopSubagentNotifications {
-    /// A notifier over the app's chat store; system posting starts off.
+    /// A notifier over the app's chat store that only records.
     pub fn new(chats: Arc<ChatStore>) -> Self {
-        let shared = Arc::new(Shared {
-            focused: AtomicBool::new(true),
-            system: AtomicBool::new(false),
-            shown: Mutex::new(Vec::new()),
-        });
-        let deps = Arc::new(Deps { shared: Arc::clone(&shared), chats: Arc::clone(&chats), ui: None });
+        let shared = Arc::new(Shared { focused: AtomicBool::new(true), shown: Mutex::new(Vec::new()) });
+        let deps = Arc::new(Deps { shared: Arc::clone(&shared), chats: Arc::clone(&chats), banners: None });
         Self { service: SubagentNotificationService::new(deps), shared, chats }
     }
 
-    /// Opens a clicked helper in `ui`'s window.
+    /// Shows them with `banners`.
     #[must_use]
-    pub fn with_opener(mut self, ui: UiSender) -> Self {
-        let deps = Deps { shared: Arc::clone(&self.shared), chats: Arc::clone(&self.chats), ui: Some(ui) };
+    pub fn with_banners(mut self, banners: Arc<Banners>) -> Self {
+        let deps = Deps { shared: Arc::clone(&self.shared), chats: Arc::clone(&self.chats), banners: Some(banners) };
         self.service = SubagentNotificationService::new(Arc::new(deps));
         self
-    }
-
-    /// Lets notifications reach the system (the real app; tests keep them recorded only).
-    pub fn enable_system_notifications(&self) {
-        self.shared.system.store(true, Ordering::Release);
     }
 
     /// The window gained or lost focus.

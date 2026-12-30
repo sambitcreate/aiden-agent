@@ -417,7 +417,7 @@ struct Broadcast {
 struct RecordingSink {
     records: Mutex<Vec<ScheduledRun>>,
     broadcasts: Mutex<Vec<Broadcast>>,
-    warnings: Mutex<Vec<String>>,
+    warnings: Arc<Mutex<Vec<String>>>,
     counted: Mutex<Vec<(String, String)>>,
     notification_failure: Option<&'static str>,
     now: AtomicUsize,
@@ -428,7 +428,7 @@ impl RecordingSink {
         Self {
             records: Mutex::new(Vec::new()),
             broadcasts: Mutex::new(Vec::new()),
-            warnings: Mutex::new(Vec::new()),
+            warnings: Arc::default(),
             counted: Mutex::new(Vec::new()),
             notification_failure,
             now: AtomicUsize::new(1_000),
@@ -448,11 +448,10 @@ impl ScheduleExecutionSink for RecordingSink {
     }
 
     fn notify(&self, task: &ScheduledTask, body: &str, chat_id: Option<&str>) {
-        let deps = FailingNotification { failure: self.notification_failure };
-        let warnings = &self.warnings;
-        notify_scheduled_run(task, body, chat_id, &deps, &|message: &str| {
-            warnings.lock().unwrap().push(message.to_owned());
-        });
+        let deps = Arc::new(FailingNotification { failure: self.notification_failure });
+        let warnings = Arc::clone(&self.warnings);
+        let warn = Arc::new(move |message: &str| warnings.lock().unwrap().push(message.to_owned()));
+        notify_scheduled_run(task, body, chat_id, deps, warn);
     }
 
     fn warn(&self, message: &str) {
