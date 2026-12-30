@@ -72,7 +72,7 @@ pub use on_demand::{
     ON_DEMAND_TOOL_NAMES, OnDemandLoadNote, OnDemandTools, create_on_demand_tools, declare_on_demand_load_notes,
     declare_on_demand_summary, default_on_demand_tool_names, has_on_demand_load_notes, is_codemode_callable,
     on_demand_catalog_line, on_demand_declared_names, on_demand_tool_summary, on_demand_tools_used,
-    partition_codemode_tools,
+    partition_codemode_tools, shared_catalog_line,
 };
 pub use sections::{
     AGENTS_INSTRUCTION_BYTES, AgentsInstructionRefresher, CONNECTORS_WITHHELD_TURN_NOTE, ChatMcpServersSection,

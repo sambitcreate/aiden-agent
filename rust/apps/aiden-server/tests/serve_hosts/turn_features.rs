@@ -6,7 +6,7 @@ use aiden_json::{Value, json};
 use aiden_remote_host::state::DeviceType;
 
 use crate::support::{
-    HOST_ANALYTICS_LOCK, ServeFixture, WORKSPACE_ID, enqueue_list_dir_then_text, fake_provider, issue_input,
+    HOST_ANALYTICS_LOCK, ServeFixture, WORKSPACE_ID, enqueue_listing_then_text, fake_provider, issue_input,
     parse_sse_frames, start_host, wait_until, write_json,
 };
 
@@ -16,7 +16,7 @@ use crate::support::{
 async fn a_phone_s_turn_thinks_as_asked_and_shows_its_steps_live() {
     let _analytics_guard = HOST_ANALYTICS_LOCK.lock().await;
     let provider = fake_provider();
-    enqueue_list_dir_then_text(&provider, "List the files", ".", "Listed the folder");
+    enqueue_listing_then_text(&provider, "List the files", "read_file", ".", "Listed the folder");
     let fixture = ServeFixture::new(Some(&provider.base_url()));
     fixture.add_workspace(WORKSPACE_ID, "project", &fixture.workspace, "full");
     write_json(
@@ -63,7 +63,7 @@ async fn a_phone_s_turn_thinks_as_asked_and_shows_its_steps_live() {
         .filter_map(|frame| frame.get("payload")?.get("timeline")?.get("steps")?.as_array()?.first().cloned())
         .map(|step| format!("{} {}", text(&step, "toolName"), text(&step, "status")))
         .collect();
-    assert_eq!(steps.first().map(String::as_str), Some("list_dir pending"), "{frames:?}");
-    assert!(steps.iter().any(|step| step == "list_dir completed"), "{steps:?}");
+    assert_eq!(steps.first().map(String::as_str), Some("read_file pending"), "{frames:?}");
+    assert!(steps.iter().any(|step| step == "read_file completed"), "{steps:?}");
     host.stop().await;
 }

@@ -18,12 +18,14 @@ mod serve_daemon_turns {
     pub mod http_mcp;
     pub mod memory_approvals;
     pub mod npm_chats;
+    pub mod on_demand_tools;
     pub mod own_tools;
     pub mod provider_billing;
     pub mod provider_requests;
     pub mod recovery;
     pub mod run_command;
     pub mod runtime;
+    pub mod spilled_output;
     pub mod stored_key_masking;
     pub mod support;
     pub mod turn_content;

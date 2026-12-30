@@ -1,17 +1,137 @@
-//! What every workspace chat is told first: Pi's `buildSystemPromptSections` as Aiden brands it
-//! (`packages/cli/scripts/patch-branding.mjs`). Its `docs` section is left out: it names Pi's own
-//! documentation files, which this server does not ship.
+//! What a chat is told first (`main/services/coding-harness-assembly.ts`), and which coding tools go
+//! with it. What is the same for every chat comes first, so that a provider's prompt cache keeps it.
 
 use std::path::Path;
 
-/// The sections before the AGENTS.md instructions, for a chat that works in `cwd`.
-pub(super) fn workspace_prompt(cwd: &Path) -> String {
-    let cwd = cwd.to_string_lossy();
-    // `(none)`: Aiden's tools describe themselves in their declarations, not in the prompt.
+use aiden_pi_ai::types::Model;
+use aiden_tools::coding::CodingToolsOptions;
+
+use super::WorkspaceAccess;
+
+/// `(tool, what it does)`, in the order the tools are declared (`CODING_TOOL_SNIPPETS`).
+const TOOLS: [(&str, &str); 7] = [
+    ("read_file", "Read files (offset/limit) or list directories"),
+    ("list_dir", "List directory entries"),
+    ("glob", "Find files by glob"),
+    ("grep", "Search file contents"),
+    ("edit_file", "Edit files (single or batched edits[], replace_all)"),
+    ("write_file", "Create or overwrite files"),
+    ("run_command", "Run shell commands"),
+];
+
+const SEARCH_RULE: &str = "- Batch independent read, search, and edit calls in parallel; use edit_file edits[] for multi-hunk edits and write_file only for new files or full rewrites.";
+const SHELL_SEARCH_RULES: &str = "- Use run_command (ls, rg, find) for search/recursive listing; read_file also lists dirs and supports offset/limit.\n- Batch independent reads/edits in parallel; use edit_file edits[] for multi-hunk edits and write_file only for new files or full rewrites.";
+const COMMON_RULES: &str = "- Run ad-hoc checks inline from cwd (`python3 - <<'EOF'`, `node -e ...`), not temp scripts in `/tmp`.\n- Be concise. Skip routine tool-call narration. Final reply: 1-3 short sentences stating what changed and verification result; no file lists or code dumps unless asked.";
+
+/// `codingToolOptionsForAccess`. With Full access commands also search, and there is no approval card
+/// for which `run_command` must describe itself. Otherwise the search tools, which need less trust than
+/// a command, stay.
+pub(super) fn offer_for_access(options: &mut CodingToolsOptions, access: WorkspaceAccess) {
+    let full = access == WorkspaceAccess::Full;
+    options.include_search_tools = !full;
+    options.include_run_command_description = !full;
+}
+
+/// `buildCoreCodingSystemPrompt`. `access` is the chat's access to its folder; `None` is a chat that
+/// does not code: a Bot's, or one without access.
+fn core_prompt(access: Option<WorkspaceAccess>) -> String {
+    let Some(access) = access.filter(|access| *access != WorkspaceAccess::None) else {
+        return "You are a helpful assistant running inside Aiden. Be concise and accurate.".to_owned();
+    };
+    let search = access != WorkspaceAccess::Full;
+    let tools: Vec<String> = TOOLS
+        .iter()
+        .filter(|(name, _)| search || !matches!(*name, "list_dir" | "glob" | "grep"))
+        .map(|(name, does)| match *name {
+            "run_command" if !search => format!("- {name}: {does} (ls, rg, find, tests, git)"),
+            _ => format!("- {name}: {does}"),
+        })
+        .collect();
+    let rules = if search { SEARCH_RULE } else { SHELL_SEARCH_RULES };
     format!(
-        "You are a coding assistant running inside Aiden, a coding agent harness. Help users inspect files, run commands, and modify code.\n\n\
-         <tools>\n(none)\n\nAdditional tools may be available.\n</tools>\n\n\
-         <rules>\n- Be concise in your responses\n- Show file paths clearly when working with files\n</rules>\n\n\
-         <cwd>\n{cwd}\n</cwd>"
+        "You are a coding assistant in Aiden.\n\n<tools>\n{}\n</tools>\n\n<rules>\n{rules}\n{COMMON_RULES}\n</rules>",
+        tools.join("\n")
     )
+}
+
+/// The start of a chat's instructions, up to what is the person's own. `model` and `cwd` follow as Pi
+/// appends them (`buildSystemPromptSections`).
+pub(super) fn chat_prompt(access: Option<WorkspaceAccess>, model: &Model, cwd: Option<&Path>) -> String {
+    let (id, provider) = (&model.id, &model.provider);
+    let name = if model.name.is_empty() { id } else { &model.name };
+    let details = if name == id { format!("provider: {provider}") } else { format!("id: {id}, provider: {provider}") };
+    let mut prompt = core_prompt(access);
+    prompt.push_str(&format!("\n\n<model>\nYou are powered by the model {name} ({details}).\n</model>"));
+    if let Some(cwd) = cwd {
+        prompt.push_str(&format!("\n\n<cwd>\n{}\n</cwd>", cwd.to_string_lossy()));
+    }
+    prompt
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use aiden_core::SystemClock;
+    use aiden_tools::coding::build_coding_tools;
+
+    use super::*;
+
+    fn model(id: &str, name: &str) -> Model {
+        Model {
+            id: id.to_owned(),
+            name: name.to_owned(),
+            provider: "p".to_owned(),
+            ..aiden_agent_core::unknown_model()
+        }
+    }
+
+    /// v0.75: codingToolOptionsForAccess returns lean 4-tool full mode and search-enabled ask/read-only mode
+    #[test]
+    fn full_access_offers_four_tools_and_ask_all_seven_as_the_prompt_says() {
+        let folder = tempfile::tempdir().unwrap();
+        for (access, count) in [(WorkspaceAccess::Full, 4), (WorkspaceAccess::Ask, 7)] {
+            let mut options = CodingToolsOptions::new(Vec::new(), Arc::new(SystemClock::new()));
+            offer_for_access(&mut options, access);
+            let tools = build_coding_tools(folder.path(), options);
+            assert_eq!(tools.len(), count);
+            let prompt = core_prompt(Some(access));
+            let (_, listed) = prompt.split_once("<tools>\n").unwrap();
+            let (listed, _) = listed.split_once("\n</tools>").unwrap();
+            let listed: Vec<&str> =
+                listed.lines().map(|line| line.strip_prefix("- ").unwrap().split_once(": ").unwrap().0).collect();
+            assert_eq!(listed, tools.iter().map(|tool| tool.name.as_str()).collect::<Vec<_>>());
+            let command = tools.last().unwrap();
+            let described = command.parameters.get("properties").and_then(|all| all.get("description"));
+            assert_eq!(described.is_some(), access == WorkspaceAccess::Ask);
+        }
+    }
+
+    /// v0.75: buildCoreCodingSystemPrompt keeps global static head byte-identical across workspaces and omits <model> unless provided
+    #[test]
+    fn the_head_is_the_same_in_every_folder_and_names_the_model_once_before_the_folder() {
+        let model = model("deepseek-v4.1-flash", "DeepSeek V4.1");
+        let full = Some(WorkspaceAccess::Full);
+        let prompt = chat_prompt(full, &model, Some(Path::new("/tmp/ws-a")));
+        let head = core_prompt(full);
+        assert!(head.len() > 400 && head.contains("Final reply: 1-3 short sentences") && !head.contains("<model>"));
+        assert_eq!(
+            prompt,
+            format!(
+                "{head}\n\n<model>\nYou are powered by the model DeepSeek V4.1 (id: deepseek-v4.1-flash, provider: p).\n</model>\n\n<cwd>\n/tmp/ws-a\n</cwd>"
+            )
+        );
+        assert!(chat_prompt(full, &model, Some(Path::new("/tmp/ws-b"))).starts_with(&head));
+    }
+
+    #[test]
+    fn a_chat_that_does_not_code_hears_of_no_tools() {
+        let model = model("m", "m");
+        for access in [None, Some(WorkspaceAccess::None)] {
+            assert_eq!(
+                chat_prompt(access, &model, None),
+                "You are a helpful assistant running inside Aiden. Be concise and accurate.\n\n<model>\nYou are powered by the model m (provider: p).\n</model>"
+            );
+        }
+    }
 }
