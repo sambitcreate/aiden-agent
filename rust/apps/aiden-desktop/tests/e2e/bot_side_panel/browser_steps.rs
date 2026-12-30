@@ -78,9 +78,10 @@ fn a_page_a_bots_page_opens_finishes_loading() {
 fn a_bots_page_shows_in_its_panel_and_the_chat_keeps_its_own_browser() {
     let (mut app, _engine) = planner("bot-planner-shows");
     crate::bot_side_panel::look::snap(&mut app, "browser-tab");
-    let panel = |a: &AppHarness| a.h.by_key("bot-panel-body").expect("the panel").info.rect;
-    let page = app.h.by_key("browser-panel").expect("the browser").info.rect;
-    assert_eq!(page, panel(&app), "the browser fills the view");
+    // The header is still getting lower when the page comes; the browser then grows with the view.
+    app.h.settle();
+    let rect = |key: &str| app.h.by_key(key).unwrap_or_else(|| panic!("nothing is keyed {key}")).info.rect;
+    assert_eq!(rect("browser-panel"), rect("bot-panel-body"), "the browser fills the view");
     // Its own address bar and tabs, and none of the person's: `bot-browser-tab.test.tsx:124-190`.
     let address = app.role("textbox", "Search or enter URL").expect("the address");
     assert_eq!(address.info.text.as_deref(), Some("http://127.0.0.1:9/slow"));

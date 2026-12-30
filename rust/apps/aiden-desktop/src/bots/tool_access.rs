@@ -7,6 +7,7 @@ use aiden_feature_bots::bot_access_draft::{
     BotFileScopeKind, BotFileScopeOption, BotModelOption, BotModelSelection, BotProviderOption, BotToolRef,
     access_draft_from_state,
 };
+use aiden_feature_bots::bot_model_choice::BotModelChoice;
 use aiden_feature_bots::bot_tool_changes::{
     BotToolChange, BotToolStatus, bot_tool_list, switch_files, switch_tool, use_every_tool, with_tool_changes,
 };
@@ -233,14 +234,12 @@ pub(super) fn save_changes(app: &mut App) -> Result<(), String> {
     Ok(())
 }
 
-/// Saves `model` and `photo_model` as (provider, model) choices; none keeps the Bot's own. Switches
-/// that wait for Save stay waiting.
-pub(super) fn save_model(
-    app: &mut App,
-    model: Option<(String, String)>,
-    photo_model: Option<(String, String)>,
-) -> Result<(), String> {
-    save(app, model, photo_model, &[])
+/// Saves the Bot's model and its model for photos; a choice without one for photos takes the saved one
+/// away. Switches that wait for Save stay waiting.
+pub(super) fn save_model(app: &mut App, choice: &BotModelChoice) -> Result<(), String> {
+    let choice = choice.clone();
+    let photos = choice.vision_provider_id.zip(choice.vision_model_id);
+    save(app, choice.provider_id.zip(choice.model_id), Some(photos), &[])
 }
 
 /// Full access needs the person's yes to its notice, which "Use everything" is
@@ -259,7 +258,7 @@ fn accept_full_access(app: &App) -> Result<(), String> {
 fn save(
     app: &mut App,
     model: Option<(String, String)>,
-    photo_model: Option<(String, String)>,
+    photo_model: Option<Option<(String, String)>>,
     changes: &[BotToolChange],
 ) -> Result<(), String> {
     let Some(bot_id) = app.bots_ui.active_bot_id.clone() else { return Ok(()) };
@@ -333,7 +332,7 @@ fn save(
                 provider_id: full.then_some(provider_id),
                 model_id: full.then_some(model_id),
                 custom: (!full).then_some(custom),
-                vision_model: photo_model.map(Some), // none keeps the saved one
+                vision_model: photo_model, // none keeps the saved one
             },
         })
         .map_err(|e| e.to_string())?;

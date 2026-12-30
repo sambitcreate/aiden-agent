@@ -22,6 +22,7 @@ mod follow;
 mod library;
 pub(crate) mod look;
 mod memory;
+mod models;
 mod motion;
 mod rename;
 mod routines;

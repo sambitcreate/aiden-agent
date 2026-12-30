@@ -1117,18 +1117,7 @@ impl BotModelPickerHost for App {
         if super::side_panel::pick_model(self, &trigger, provider_id, model_id) {
             return;
         }
-        let choice = Some((provider_id.to_owned(), model_id.to_owned()));
-        let photos = trigger == PHOTO_MODEL_KEY;
-        // Tools waiting on Save stay waiting: choosing a model saves only the model.
-        let saved = if photos {
-            tool_access::save_model(self, None, choice)
-        } else {
-            tool_access::save_model(self, choice, None)
-        };
-        match saved {
-            Ok(()) => load_bot_settings(self),
-            Err(error) => self.toast_error_now(&error, None),
-        }
+        super::side_panel::choose_model(self, trigger == PHOTO_MODEL_KEY, provider_id, model_id);
         self.sync();
     }
 }

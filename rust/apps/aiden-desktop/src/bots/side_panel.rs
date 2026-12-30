@@ -16,6 +16,7 @@ mod views;
 use std::collections::HashMap;
 use std::rc::Rc;
 
+use aiden_feature_bots::bot_model_choice::{BotModelChoice, same_bot_model_choice};
 use aiden_feature_bots::bot_panel::header::{
     BACK_KEY, BotPanelHeaderAction, BotPanelHeaderProps, BotPanelHeaderView, BotPanelRename, NAME_INPUT_KEY, NAME_KEY,
     bot_panel_header, tab_key,
@@ -584,9 +585,22 @@ pub(super) fn beside(s: &App, chat: El, p: &Pal, t: &Type) -> El {
 /// "Use recommended": the first model that is set up, with one for photos when it reads text only.
 pub(super) fn use_recommended_model(app: &mut App) {
     let best = settings::recommended(app);
-    let model = best.provider_id.zip(best.model_id);
-    let photos = best.vision_provider_id.zip(best.vision_model_id);
-    match super::tool_access::save_model(app, model, photos) {
+    save_models(app, &best);
+}
+
+/// Picks the open Bot's model, or its model for photos (`bot-advanced.tsx:221-250`): a model that reads
+/// images needs none for photos, and one that reads text only gets one.
+pub(super) fn choose_model(app: &mut App, photos: bool, provider_id: &str, model_id: &str) {
+    let chosen = settings::chosen(app, photos, provider_id, model_id);
+    save_models(app, &chosen);
+}
+
+/// Saves the Bot's model and its model for photos. Tools waiting on Save stay waiting.
+fn save_models(app: &mut App, choice: &BotModelChoice) {
+    if same_bot_model_choice(choice, &settings::models_now(app)) {
+        return;
+    }
+    match super::tool_access::save_model(app, choice) {
         Ok(()) => ui::load_bot_settings(app),
         Err(error) => app.toast_error_now(&error, None),
     }

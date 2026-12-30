@@ -4,7 +4,9 @@
 use std::rc::Rc;
 
 use aiden_feature_bots::bot_access_draft::{BotCapabilityCatalog, first_available_model};
-use aiden_feature_bots::bot_model_choice::{BotModelChoice, recommended_bot_model_choice, same_bot_model_choice};
+use aiden_feature_bots::bot_model_choice::{
+    BotModelChoice, choose_bot_model, choose_bot_vision_model, recommended_bot_model_choice, same_bot_model_choice,
+};
 use aiden_feature_bots::bot_model_picker::{
     BotModelPickerPlace, BotModelPickerProps, ModelPickerProvider, bot_model_picker_at,
 };
@@ -44,6 +46,20 @@ pub(super) fn recommended(s: &App) -> BotModelChoice {
     recommended_bot_model_choice(&catalog(s))
 }
 
+/// The open Bot's model and its model for photos, as saved.
+pub(super) fn models_now(s: &App) -> BotModelChoice {
+    let id = |choice: &Option<(String, String)>| choice.clone().unzip();
+    let ((provider_id, model_id), (vision_provider_id, vision_model_id)) =
+        (id(&s.bots_ui.model_choice), id(&s.bots_ui.photo_model_choice));
+    BotModelChoice { provider_id, model_id, vision_provider_id, vision_model_id }
+}
+
+/// Both models after the person picked one of them.
+pub(super) fn chosen(s: &App, photos: bool, provider_id: &str, model_id: &str) -> BotModelChoice {
+    let choose = if photos { choose_bot_vision_model } else { choose_bot_model };
+    choose(&catalog(s), &models_now(s), provider_id, model_id)
+}
+
 /// The app's connections, for the mark of each service's models: the catalog's own ids are opaque.
 pub(super) fn marks(s: &App) -> Vec<ModelPickerProvider> {
     let picture = |artwork| crate::providers::artwork::provider_artwork_pixels(artwork);
@@ -62,10 +78,7 @@ fn models(s: &App, look: PanelLook<'_>) -> BotModelParts {
     let providers = marks(s);
     let best = recommended_bot_model_choice(&catalog);
     let bots = &s.bots_ui;
-    let id = |choice: &Option<(String, String)>| choice.clone().unzip();
-    let ((provider_id, model_id), (vision_provider_id, vision_model_id)) =
-        (id(&bots.model_choice), id(&bots.photo_model_choice));
-    let now = BotModelChoice { provider_id, model_id, vision_provider_id, vision_model_id };
+    let now = models_now(s);
     let picker = |photos: bool| {
         let (provider_id, model_id) = if photos {
             (now.vision_provider_id.as_deref(), now.vision_model_id.as_deref())
