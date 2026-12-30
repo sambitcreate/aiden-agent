@@ -90,6 +90,7 @@ pub use continuation::{TurnContinuationHook, UndeliveredSteer};
 pub use dropped_calls::DroppedCalls;
 pub use person_turns::PersonTurnHook;
 use prompt_hook_blocks::{ChatStorePromptHookBlocks, NoPromptHookBlocks};
+pub use run_input::InputTurn;
 
 /// The visible text when a turn cannot be built.
 pub const START_FAILED: &str = "The response could not start. Try again.";
@@ -808,6 +809,8 @@ struct Live {
     harness: RuntimeHarness,
     /// Cancelled by the first Stop: what the turn runs outside its harness ends with it.
     signal: CancelSignal,
+    /// Input sent before the run takes any goes in one after the other.
+    input_order: Arc<tokio::sync::Mutex<()>>,
     cancellation: Mutex<Option<GenerationCancellationOrigin>>,
     /// Whether a Stop before any answer gives the prompt back.
     take_back: stop::TakeBack,
@@ -2098,6 +2101,7 @@ impl GenerationService {
             owner: owner.clone(),
             harness: harness.clone(),
             signal: starting.signal.clone(),
+            input_order: starting.input_order.clone(),
             cancellation: Mutex::new(None),
             take_back: stop::TakeBack::default(),
             cache,

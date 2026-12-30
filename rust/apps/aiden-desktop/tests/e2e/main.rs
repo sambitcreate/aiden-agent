@@ -145,6 +145,8 @@ mod remote_chat_deletion;
 mod remote_connection_popover;
 mod remote_desktop_host_feed;
 mod remote_desktop_workspace;
+#[path = "remote/input_while_starting.rs"]
+mod remote_input_while_starting;
 mod remote_keep_awake;
 #[path = "remote/person_turns.rs"]
 mod remote_person_turns;

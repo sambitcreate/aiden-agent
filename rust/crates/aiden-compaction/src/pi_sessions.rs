@@ -17,6 +17,7 @@ use aiden_core::{Clock, IdSource};
 use aiden_json::Value;
 
 use crate::chat_sync::mark_visible_chat_message;
+use crate::openings::Openings;
 use crate::session_store::PiCompactionSessionStore;
 use crate::store::CompactionSessionStore;
 
@@ -57,6 +58,7 @@ pub struct PersistentSessions {
     legacy: CompactionSessionStore,
     pi: Arc<PiCompactionSessionStore>,
     open: Mutex<HashMap<String, Arc<dyn SessionPort>>>,
+    opening: Openings,
     ids: Arc<dyn IdSource>,
     clock: Arc<dyn Clock>,
 }
@@ -71,7 +73,7 @@ impl PersistentSessions {
             clock.clone(),
             ids.clone(),
         );
-        Self { legacy, pi: Arc::new(pi), open: Mutex::new(HashMap::new()), ids, clock }
+        Self { legacy, pi: Arc::new(pi), open: Mutex::new(HashMap::new()), opening: Openings::default(), ids, clock }
     }
 
     /// The Pi journal store (deletion, reconciliation and opening all go through it).
@@ -96,9 +98,16 @@ impl PersistentSessions {
         if let Some(session) = lock(&self.open).get(chat_id) {
             return Ok(session.clone());
         }
-        let session = block_on_journal(self.open_async(chat_id, seed))??;
-        lock(&self.open).insert(chat_id.to_owned(), session.clone());
-        Ok(session)
+        block_on_journal(async {
+            let _opening = self.opening.enter(chat_id).await;
+            // Someone else opened it meanwhile.
+            if let Some(session) = lock(&self.open).get(chat_id) {
+                return Ok(session.clone());
+            }
+            let session = self.open_async(chat_id, seed).await?;
+            lock(&self.open).insert(chat_id.to_owned(), session.clone());
+            Ok(session)
+        })?
     }
 
     async fn open_async(&self, chat_id: &str, seed: Vec<AgentMessage>) -> Result<Arc<dyn SessionPort>, String> {
