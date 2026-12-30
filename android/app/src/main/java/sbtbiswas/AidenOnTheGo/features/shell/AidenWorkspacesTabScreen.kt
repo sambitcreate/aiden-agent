@@ -34,12 +34,19 @@ import androidx.compose.material.icons.automirrored.filled.CallSplit
 import androidx.compose.material.icons.automirrored.outlined.Article
 import androidx.compose.material.icons.filled.Menu
 import androidx.compose.material.icons.outlined.Add
+import androidx.compose.material.icons.outlined.Archive
 import androidx.compose.material.icons.outlined.Build
+import androidx.compose.material.icons.outlined.CreateNewFolder
+import androidx.compose.material.icons.outlined.DeleteForever
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.FolderOpen
+import androidx.compose.material.icons.outlined.PushPin
+import androidx.compose.material.icons.outlined.RemoveCircleOutline
+import androidx.compose.material.icons.outlined.Unarchive
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
@@ -236,6 +243,40 @@ data class AidenUnifiedWorkspacesProjection(
 
 
 
+/** Destructive menu action permitted on a workspace row. */
+enum class AidenWorkspaceRowDestructiveAction {
+    NONE,
+    DELETE_MANAGED_WORKTREE,
+    REMOVE_WORKSPACE
+}
+
+/**
+ * Whether the Workspaces tab `+` button opens the create menu (`New Workspace`,
+ * `New Managed Scratch`, `Add Folder`) instead of invoking [onNewWorktree] directly.
+ */
+fun aidenWorkspacesUsesAddMenu(
+    onNewWorkspace: Any?,
+    onNewManagedScratch: Any?,
+    onAddFolder: Any?
+): Boolean = onNewWorkspace != null || onNewManagedScratch != null || onAddFolder != null
+
+/**
+ * Resolves the destructive action for a workspace row. A managed worktree must never
+ * offer "Remove from Aiden Agent" — only "Delete Managed Worktree" when supported.
+ */
+fun aidenWorkspaceRowDestructiveAction(
+    workspace: AidenWorkspace,
+    hasRemoveCallback: Boolean,
+    hasDeleteWorktreeCallback: Boolean
+): AidenWorkspaceRowDestructiveAction = when {
+    workspace.isManagedWorktree -> {
+        if (hasDeleteWorktreeCallback) AidenWorkspaceRowDestructiveAction.DELETE_MANAGED_WORKTREE
+        else AidenWorkspaceRowDestructiveAction.NONE
+    }
+    hasRemoveCallback -> AidenWorkspaceRowDestructiveAction.REMOVE_WORKSPACE
+    else -> AidenWorkspaceRowDestructiveAction.NONE
+}
+
 /**
  * Formats the single calm subtitle line for a compact workspace row:
  * `"feature/mobile · 2 changes"`, `"main"`, or falls back to the folder label.
@@ -390,6 +431,73 @@ private fun AidenWorkspacesScopeToggle(
     }
 }
 
+@Composable
+private fun AidenWorkspacesAddButton(
+    enabled: Boolean,
+    onNewWorktree: () -> Unit,
+    onNewWorkspace: (() -> Unit)?,
+    onNewManagedScratch: (() -> Unit)?,
+    onAddFolder: (() -> Unit)?
+) {
+    val palette = AidenTheme.palette
+    val usesMenu = aidenWorkspacesUsesAddMenu(onNewWorkspace, onNewManagedScratch, onAddFolder)
+    var menuOpen by remember { mutableStateOf(false) }
+
+    Box {
+        AidenWorkspacesRoundIconButton(
+            icon = Icons.Outlined.Add,
+            contentDescription = stringResource(
+                if (usesMenu) R.string.workspace_add else R.string.git_new_worktree
+            ),
+            onClick = {
+                if (usesMenu) menuOpen = true else onNewWorktree()
+            },
+            enabled = enabled
+        )
+        if (usesMenu) {
+            DropdownMenu(
+                expanded = menuOpen,
+                onDismissRequest = { menuOpen = false },
+                containerColor = palette.raised
+            ) {
+                if (onNewWorkspace != null) {
+                    DropdownMenuItem(
+                        text = { Text(stringResource(R.string.workspace_menu_new)) },
+                        leadingIcon = { Icon(Icons.Outlined.CreateNewFolder, contentDescription = null) },
+                        onClick = {
+                            menuOpen = false
+                            onNewWorkspace()
+                        },
+                        modifier = Modifier.heightIn(min = 48.dp)
+                    )
+                }
+                if (onNewManagedScratch != null) {
+                    DropdownMenuItem(
+                        text = { Text(stringResource(R.string.workspace_menu_new_scratch)) },
+                        leadingIcon = { Icon(Icons.Outlined.Build, contentDescription = null) },
+                        onClick = {
+                            menuOpen = false
+                            onNewManagedScratch()
+                        },
+                        modifier = Modifier.heightIn(min = 48.dp)
+                    )
+                }
+                if (onAddFolder != null) {
+                    DropdownMenuItem(
+                        text = { Text(stringResource(R.string.workspaces_menu_add_folder)) },
+                        leadingIcon = { Icon(Icons.Outlined.FolderOpen, contentDescription = null) },
+                        onClick = {
+                            menuOpen = false
+                            onAddFolder()
+                        },
+                        modifier = Modifier.heightIn(min = 48.dp)
+                    )
+                }
+            }
+        }
+    }
+}
+
 /** The Workspaces tab root: every paired computer's workspaces under one calm list. */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -414,7 +522,16 @@ fun AidenWorkspacesTabScreen(
     contentWindowInsets: WindowInsets = WindowInsets(0, 0, 0, 0),
     onOpenDrawer: (() -> Unit)? = null,
     showTopBar: Boolean = false,
-    bottomContentPadding: Dp = 0.dp
+    bottomContentPadding: Dp = 0.dp,
+    onNewWorkspace: (() -> Unit)? = null,
+    onNewManagedScratch: (() -> Unit)? = null,
+    onAddFolder: (() -> Unit)? = null,
+    onRenameWorkspace: ((AidenHostObjectId, AidenWorkspace) -> Unit)? = null,
+    onToggleArchiveWorkspace: ((AidenHostObjectId, AidenWorkspace, Boolean) -> Unit)? = null,
+    onRemoveWorkspace: ((AidenHostObjectId, AidenWorkspace) -> Unit)? = null,
+    onDeleteManagedWorktree: ((AidenHostObjectId, AidenWorkspace) -> Unit)? = null,
+    onPinWorkspace: ((AidenHostObjectId, AidenWorkspace) -> Unit)? = null,
+    pinnedWorkspaceIds: Set<AidenHostObjectId> = emptySet()
 ) {
     val palette = AidenTheme.palette
     val reduceMotion = aidenReduceMotion()
@@ -471,11 +588,12 @@ fun AidenWorkspacesTabScreen(
                         )
                     }
                     Spacer(Modifier.weight(1f))
-                    AidenWorkspacesRoundIconButton(
-                        icon = Icons.Outlined.Add,
-                        contentDescription = stringResource(R.string.git_new_worktree),
-                        onClick = onNewWorktree,
-                        enabled = worktreeEnabled
+                    AidenWorkspacesAddButton(
+                        enabled = worktreeEnabled,
+                        onNewWorktree = onNewWorktree,
+                        onNewWorkspace = onNewWorkspace,
+                        onNewManagedScratch = onNewManagedScratch,
+                        onAddFolder = onAddFolder
                     )
                     AidenWorkspacesRoundIconButton(
                         icon = Icons.Outlined.Edit,
@@ -517,11 +635,12 @@ fun AidenWorkspacesTabScreen(
                                     .semantics { heading() }
                             )
                             if (!showTopBar) {
-                                AidenWorkspacesRoundIconButton(
-                                    icon = Icons.Outlined.Add,
-                                    contentDescription = stringResource(R.string.git_new_worktree),
-                                    onClick = onNewWorktree,
-                                    enabled = worktreeEnabled
+                                AidenWorkspacesAddButton(
+                                    enabled = worktreeEnabled,
+                                    onNewWorktree = onNewWorktree,
+                                    onNewWorkspace = onNewWorkspace,
+                                    onNewManagedScratch = onNewManagedScratch,
+                                    onAddFolder = onAddFolder
                                 )
                                 AidenWorkspacesRoundIconButton(
                                     icon = Icons.Outlined.Edit,
@@ -607,10 +726,21 @@ fun AidenWorkspacesTabScreen(
                                 ) { row ->
                                     AidenWorkspaceCard(
                                         row = row,
+                                        isArchived = scope == AidenWorkspacesScope.ARCHIVED,
+                                        isPinned = row.id in pinnedWorkspaceIds,
                                         onOpen = { onOpenWorkspace(row.id, row.workspace) },
                                         onFiles = { onOpenFiles(row.id, row.workspace) },
                                         onGit = { onOpenGit(row.id, row.workspace) },
                                         onArtifacts = { onOpenArtifacts(row.id, row.workspace) },
+                                        onRename = onRenameWorkspace?.let { cb -> { cb(row.id, row.workspace) } },
+                                        onToggleArchive = onToggleArchiveWorkspace?.let { cb ->
+                                            { cb(row.id, row.workspace, scope == AidenWorkspacesScope.ARCHIVED) }
+                                        },
+                                        onRemove = onRemoveWorkspace?.let { cb -> { cb(row.id, row.workspace) } },
+                                        onDeleteManagedWorktree = onDeleteManagedWorktree?.let { cb ->
+                                            { cb(row.id, row.workspace) }
+                                        },
+                                        onPin = onPinWorkspace?.let { cb -> { cb(row.id, row.workspace) } },
                                         modifier = Modifier
                                             .padding(horizontal = 16.dp)
                                             .then(if (!reduceMotion) Modifier.animateItem() else Modifier)
@@ -665,10 +795,17 @@ fun AidenWorkspacesTabScreen(
 @Composable
 private fun AidenWorkspaceCard(
     row: AidenUnifiedWorkspaceRow,
+    isArchived: Boolean,
+    isPinned: Boolean,
     onOpen: () -> Unit,
     onFiles: () -> Unit,
     onGit: () -> Unit,
     onArtifacts: () -> Unit,
+    onRename: (() -> Unit)?,
+    onToggleArchive: (() -> Unit)?,
+    onRemove: (() -> Unit)?,
+    onDeleteManagedWorktree: (() -> Unit)?,
+    onPin: (() -> Unit)?,
     modifier: Modifier = Modifier
 ) {
     val palette = AidenTheme.palette
@@ -711,13 +848,47 @@ private fun AidenWorkspaceCard(
     val filesLabel = stringResource(R.string.workspace_action_files)
     val gitLabel = stringResource(R.string.workspaces_action_git)
     val artifactsLabel = stringResource(R.string.artifacts_title)
+    val pinLabel = stringResource(if (isPinned) R.string.workspaces_action_unpin else R.string.workspaces_action_pin)
+    val renameLabel = stringResource(R.string.action_rename)
+    val archiveLabel = stringResource(
+        if (isArchived) R.string.workspace_menu_unarchive else R.string.workspace_menu_archive
+    )
+    val deleteWorktreeLabel = stringResource(R.string.workspace_menu_delete_worktree)
+    val removeLabel = stringResource(R.string.workspace_menu_remove)
     val actionsMenuLabel = stringResource(R.string.workspace_actions_menu_cd)
+    val destructiveAction = aidenWorkspaceRowDestructiveAction(
+        workspace = workspace,
+        hasRemoveCallback = onRemove != null,
+        hasDeleteWorktreeCallback = onDeleteManagedWorktree != null
+    )
     val accessibilityActions = buildList {
+        if (!isArchived && onPin != null) {
+            add(CustomAccessibilityAction(pinLabel) { onPin(); true })
+        }
+        if (onRename != null) {
+            add(CustomAccessibilityAction(renameLabel) { onRename(); true })
+        }
+        if (onToggleArchive != null) {
+            add(CustomAccessibilityAction(archiveLabel) { onToggleArchive(); true })
+        }
         if (workspace.hasFolder) {
             add(CustomAccessibilityAction(filesLabel) { onFiles(); true })
             add(CustomAccessibilityAction(gitLabel) { onGit(); true })
         }
         add(CustomAccessibilityAction(artifactsLabel) { onArtifacts(); true })
+        when (destructiveAction) {
+            AidenWorkspaceRowDestructiveAction.DELETE_MANAGED_WORKTREE -> {
+                onDeleteManagedWorktree?.let { cb ->
+                    add(CustomAccessibilityAction(deleteWorktreeLabel) { cb(); true })
+                }
+            }
+            AidenWorkspaceRowDestructiveAction.REMOVE_WORKSPACE -> {
+                onRemove?.let { cb ->
+                    add(CustomAccessibilityAction(removeLabel) { cb(); true })
+                }
+            }
+            AidenWorkspaceRowDestructiveAction.NONE -> Unit
+        }
     }
     val folderIcon = if (workspace.isManagedWorktree) Icons.Outlined.Build else Icons.Outlined.FolderOpen
     val interaction = remember { MutableInteractionSource() }
@@ -799,6 +970,47 @@ private fun AidenWorkspaceCard(
             onDismissRequest = { menuOpen = false },
             containerColor = palette.raised
         ) {
+            if (!isArchived && onPin != null) {
+                DropdownMenuItem(
+                    text = { Text(pinLabel) },
+                    leadingIcon = { Icon(Icons.Outlined.PushPin, contentDescription = null) },
+                    onClick = {
+                        menuOpen = false
+                        onPin()
+                    },
+                    modifier = Modifier.heightIn(min = 48.dp)
+                )
+            }
+            if (onRename != null) {
+                DropdownMenuItem(
+                    text = { Text(renameLabel) },
+                    leadingIcon = { Icon(Icons.Outlined.Edit, contentDescription = null) },
+                    onClick = {
+                        menuOpen = false
+                        onRename()
+                    },
+                    modifier = Modifier.heightIn(min = 48.dp)
+                )
+            }
+            if (onToggleArchive != null) {
+                DropdownMenuItem(
+                    text = { Text(archiveLabel) },
+                    leadingIcon = {
+                        Icon(
+                            if (isArchived) Icons.Outlined.Unarchive else Icons.Outlined.Archive,
+                            contentDescription = null
+                        )
+                    },
+                    onClick = {
+                        menuOpen = false
+                        onToggleArchive()
+                    },
+                    modifier = Modifier.heightIn(min = 48.dp)
+                )
+            }
+            if ((!isArchived && onPin != null) || onRename != null || onToggleArchive != null) {
+                HorizontalDivider(color = palette.secondary.copy(alpha = 0.14f))
+            }
             DropdownMenuItem(
                 text = { Text(filesLabel) },
                 leadingIcon = { Icon(Icons.Outlined.FolderOpen, contentDescription = null) },
@@ -828,6 +1040,33 @@ private fun AidenWorkspaceCard(
                 },
                 modifier = Modifier.heightIn(min = 48.dp)
             )
+            when (destructiveAction) {
+                AidenWorkspaceRowDestructiveAction.DELETE_MANAGED_WORKTREE -> {
+                    HorizontalDivider(color = palette.secondary.copy(alpha = 0.14f))
+                    DropdownMenuItem(
+                        text = { Text(deleteWorktreeLabel, color = palette.dangerText) },
+                        leadingIcon = { Icon(Icons.Outlined.DeleteForever, contentDescription = null, tint = palette.danger) },
+                        onClick = {
+                            menuOpen = false
+                            onDeleteManagedWorktree?.invoke()
+                        },
+                        modifier = Modifier.heightIn(min = 48.dp)
+                    )
+                }
+                AidenWorkspaceRowDestructiveAction.REMOVE_WORKSPACE -> {
+                    HorizontalDivider(color = palette.secondary.copy(alpha = 0.14f))
+                    DropdownMenuItem(
+                        text = { Text(removeLabel, color = palette.dangerText) },
+                        leadingIcon = { Icon(Icons.Outlined.RemoveCircleOutline, contentDescription = null, tint = palette.danger) },
+                        onClick = {
+                            menuOpen = false
+                            onRemove?.invoke()
+                        },
+                        modifier = Modifier.heightIn(min = 48.dp)
+                    )
+                }
+                AidenWorkspaceRowDestructiveAction.NONE -> Unit
+            }
         }
     }
 }

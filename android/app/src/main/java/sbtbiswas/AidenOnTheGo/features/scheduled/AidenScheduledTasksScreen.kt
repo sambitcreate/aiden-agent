@@ -6,21 +6,30 @@ import android.content.pm.PackageManager
 import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.togetherWith
 import androidx.core.content.ContextCompat
 import androidx.compose.foundation.background
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material.icons.outlined.*
 import androidx.compose.material3.*
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
@@ -28,9 +37,13 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -50,6 +63,7 @@ import sbtbiswas.AidenOnTheGo.ui.theme.AidenActivityDot
 import sbtbiswas.AidenOnTheGo.ui.theme.AidenDialogConfirmButton
 import sbtbiswas.AidenOnTheGo.ui.theme.AidenEmptyState
 import sbtbiswas.AidenOnTheGo.ui.theme.AidenGroupCard
+import sbtbiswas.AidenOnTheGo.ui.theme.AidenMotion
 import sbtbiswas.AidenOnTheGo.ui.theme.AidenPrimaryButton
 import sbtbiswas.AidenOnTheGo.ui.theme.AidenSectionLabel
 import sbtbiswas.AidenOnTheGo.ui.theme.AidenSegmentedPillRow
@@ -59,6 +73,8 @@ import sbtbiswas.AidenOnTheGo.ui.theme.AidenTonalButton
 import sbtbiswas.AidenOnTheGo.ui.theme.AidenTheme
 import sbtbiswas.AidenOnTheGo.ui.theme.AidenUi
 import sbtbiswas.AidenOnTheGo.ui.theme.aidenReadableWidth
+import sbtbiswas.AidenOnTheGo.ui.theme.aidenReduceMotion
+import sbtbiswas.AidenOnTheGo.ui.theme.tactilePress
 import java.time.Instant
 import java.util.UUID
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -67,6 +83,81 @@ import androidx.compose.ui.platform.LocalResources
 import sbtbiswas.AidenOnTheGo.R
 import sbtbiswas.AidenOnTheGo.ui.theme.AidenButtonDefaults
 import sbtbiswas.AidenOnTheGo.ui.theme.aidenSwitchColors
+
+/** One paired computer offered in the Scheduled Tasks machine picker. */
+data class AidenScheduledMachineOption(
+    val id: String,
+    val name: String,
+    val isOffline: Boolean = false
+)
+
+/** Starter prompts for the "Ask Aiden" scheduled-task chat flow, matching iOS. */
+data class AidenScheduledTaskSuggestion(
+    val id: String,
+    val title: String,
+    val cadenceLabel: String,
+    val subtitle: String,
+    val prefillPrompt: String
+) {
+    companion object {
+        const val DEFAULT_ASK_AIDEN_PROMPT = "Let\u2019s start a scheduled task"
+
+        val ALL: List<AidenScheduledTaskSuggestion> = listOf(
+            AidenScheduledTaskSuggestion(
+                id = "daily-brief",
+                title = "Daily brief",
+                cadenceLabel = "Weekdays, 8:00 AM",
+                subtitle = "Summarize open work and important updates each weekday morning.",
+                prefillPrompt = "Let\u2019s start a scheduled task named \"Daily brief\". Summarize the important changes and open work each weekday at 8:00 AM."
+            ),
+            AidenScheduledTaskSuggestion(
+                id = "weekly-review",
+                title = "Weekly review",
+                cadenceLabel = "Fridays, 4:00 PM",
+                subtitle = "Review progress, risks, and next actions every Friday afternoon.",
+                prefillPrompt = "Let\u2019s start a scheduled task named \"Weekly review\". Review this week\u2019s work, unresolved risks, and the best next actions every Friday at 4:00 PM."
+            ),
+            AidenScheduledTaskSuggestion(
+                id = "follow-up-monitor",
+                title = "Follow-up monitor",
+                cadenceLabel = "Weekdays, 9:00 AM",
+                subtitle = "Check for noteworthy updates every weekday and alert when action is needed.",
+                prefillPrompt = "Let\u2019s start a scheduled task named \"Follow-up monitor\". Check for noteworthy updates every weekday at 9:00 AM and alert me only when action is needed."
+            )
+        )
+    }
+}
+
+/** Trailing control state of a scheduled task row, matching iOS `AidenScheduledTaskRow.Status`. */
+sealed interface AidenScheduledRowTrailing {
+    data object Running : AidenScheduledRowTrailing
+    data class Toggle(val enabled: Boolean, val lastRunFailed: Boolean) : AidenScheduledRowTrailing
+}
+
+/**
+ * Resolves the trailing state for [task]. Running replaces the switch; otherwise the switch
+ * remains interactive and displays a red "Failed" label beside it when `lastResult == ERROR`.
+ */
+fun aidenScheduledRowTrailing(task: AidenScheduledTask): AidenScheduledRowTrailing =
+    if (task.running) {
+        AidenScheduledRowTrailing.Running
+    } else {
+        AidenScheduledRowTrailing.Toggle(
+            enabled = task.enabled,
+            lastRunFailed = task.lastResult == AidenScheduledTaskResult.ERROR
+        )
+    }
+
+/** Formats the accepted-run banner using the 12-character run ID prefix, matching iOS. */
+fun aidenScheduledRunAcceptedBanner(runId: String, format: String): String =
+    String.format(format, runId.take(12))
+
+private enum class AidenScheduledScreenPage {
+    NO_ACCESS,
+    LIST,
+    DETAIL,
+    EDITOR
+}
 
 /**
  * Live scheduled-task write transport for [AidenScheduledTasksScreen]. Every
@@ -142,9 +233,14 @@ fun AidenScheduledTasksScreen(
     coordinator: AidenRemoteCoordinator,
     pendingRunKeys: AidenScheduledRunIdempotencyKeys,
     onNavigateBack: () -> Unit,
-    mutationTransport: AidenScheduledTaskMutationTransport? = null
+    mutationTransport: AidenScheduledTaskMutationTransport? = null,
+    onAskAiden: ((String?) -> Unit)? = null,
+    machines: List<AidenScheduledMachineOption> = emptyList(),
+    selectedMachineId: String? = null,
+    onSelectMachine: ((String) -> Unit)? = null
 ) {
     val palette = AidenTheme.palette
+    val reduceMotion = aidenReduceMotion()
     val showsUp = LocalAidenShowsUpNavigation.current
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
@@ -179,7 +275,9 @@ fun AidenScheduledTasksScreen(
     }
     var settingsSaving by remember { mutableStateOf(false) }
     var isLoading by remember { mutableStateOf(tasks.isEmpty() && client != null) }
+    var isPullRefreshing by remember { mutableStateOf(false) }
     var errorMessage by remember { mutableStateOf<String?>(null) }
+    var acceptedRunBanner by remember { mutableStateOf<String?>(null) }
     var operationTaskId by remember { mutableStateOf<String?>(null) }
     var operationRequestId by remember { mutableStateOf<UUID?>(null) }
     // A pending label for writes that wait for the desktop (Run now, Delete).
@@ -187,6 +285,8 @@ fun AidenScheduledTasksScreen(
     var selectedTaskId by rememberSaveable { mutableStateOf<String?>(null) }
     var creatingTask by rememberSaveable { mutableStateOf(false) }
     var editingTaskId by rememberSaveable { mutableStateOf<String?>(null) }
+    var createMenuOpen by remember { mutableStateOf(false) }
+    var showRunNowConfirmation by remember { mutableStateOf(false) }
     var editorWorkspaces by remember { mutableStateOf<List<AidenWorkspace>>(emptyList()) }
     var editorMcpServers by remember { mutableStateOf<List<AidenScheduledMcpServer>>(emptyList()) }
     var editorHasMcpInventory by remember { mutableStateOf(false) }
@@ -401,6 +501,8 @@ fun AidenScheduledTasksScreen(
         query = ""
         filter = AidenScheduledTaskFilter.ALL
         errorMessage = null
+        acceptedRunBanner = null
+        showRunNowConfirmation = false
         operationTaskId = null
         operationRequestId = null
         runs = emptyList()
@@ -472,6 +574,8 @@ fun AidenScheduledTasksScreen(
     }
 
     LaunchedEffect(selectedTaskId, client) {
+        acceptedRunBanner = null
+        showRunNowConfirmation = false
         selectedTaskId?.let(::loadRuns) ?: run { runs = emptyList() }
     }
 
@@ -482,175 +586,62 @@ fun AidenScheduledTasksScreen(
     val editingTask = editingTaskId?.let { id -> tasks.firstOrNull { it.id == id } }
     val editorTask = if (creatingTask) null else editingTask
     val editorTaskIdempotencyKeys = remember(instanceId, editorTask?.id) { mutableMapOf<String, String>() }
+    val canCreateManual = operationTaskId == null && canWriteSchedules && hasCurrentAccess(AidenRemoteCapability.SCHEDULE_WRITE)
 
-    Box(modifier = Modifier.fillMaxSize()) {
-        Scaffold(
-            topBar = {
-            TopAppBar(
-                title = {
-                    Text(
-                        selectedTask?.name ?: stringResource(R.string.scheduled_title),
-                        style = MaterialTheme.typography.titleLarge,
-                        fontWeight = FontWeight.Medium,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                },
-                navigationIcon = {
-                    if (showsUp || selectedTaskId != null) {
-                        IconButton(onClick = {
-                            if (selectedTaskId != null) selectedTaskId = null else onNavigateBack()
-                        }) {
-                            Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = stringResource(R.string.action_back), tint = palette.foreground)
-                        }
-                    }
-                },
-                actions = {
-                    if (selectedTaskId == null && canWriteSchedules && !editorOpen) {
-                        IconButton(
-                            onClick = {
-                                if (operationTaskId == null && hasCurrentAccess(AidenRemoteCapability.SCHEDULE_WRITE)) {
-                                    creatingTask = true
-                                    editingTaskId = null
-                                }
-                            },
-                            enabled = operationTaskId == null && hasCurrentAccess(AidenRemoteCapability.SCHEDULE_WRITE)
-                        ) {
-                            Icon(Icons.Default.Add, contentDescription = stringResource(R.string.scheduled_editor_create_cd), tint = palette.foreground)
-                        }
-                    }
-                    if (selectedTaskId == null && client != null && canReadSchedules) {
-                        IconButton(
-                            onClick = { scope.launch { refresh(showSpinner = tasks.isEmpty()) } },
-                            enabled = !isLoading
-                        ) {
-                            Icon(Icons.Outlined.Refresh, contentDescription = stringResource(R.string.scheduled_refresh_cd), tint = palette.foreground)
-                        }
-                    }
-                },
-                colors = TopAppBarDefaults.topAppBarColors(
-                    containerColor = palette.canvas,
-                    titleContentColor = palette.foreground
+    val currentPage = when {
+        creatingTask || editorTask != null -> AidenScheduledScreenPage.EDITOR
+        !canReadSchedules -> AidenScheduledScreenPage.NO_ACCESS
+        selectedTask != null -> AidenScheduledScreenPage.DETAIL
+        else -> AidenScheduledScreenPage.LIST
+    }
+
+    fun executeRunNow(target: AidenScheduledTask) {
+        val activeClient = client ?: return
+        if (operationTaskId != null || !hasCurrentAccess(AidenRemoteCapability.SCHEDULE_WRITE)) return
+        val requestId = UUID.randomUUID()
+        operationTaskId = target.id
+        operationRequestId = requestId
+        operationLabel = resources.getString(R.string.scheduled_starting)
+        errorMessage = null
+        val runKey = pendingRunKeys.keyFor(target.id)
+        scope.launch {
+            try {
+                val accepted = activeClient.runScheduledTask(target.id, target.revision, runKey)
+                pendingRunKeys.accepted(target.id)
+                if (!isCurrentRequest(activeClient, AidenRemoteCapability.SCHEDULE_WRITE)) return@launch
+                acceptedRunBanner = aidenScheduledRunAcceptedBanner(
+                    accepted.runId,
+                    resources.getString(R.string.scheduled_run_accepted_banner)
                 )
-            )
-        },
-        containerColor = palette.canvas
-    ) { padding ->
-        if (!canReadSchedules) {
-            AidenEmptyState(
-                icon = Icons.Outlined.Lock,
-                title = stringResource(R.string.scheduled_access_unavailable_title),
-                body = stringResource(R.string.scheduled_access_unavailable_body),
-                modifier = Modifier.fillMaxSize().padding(padding)
-            )
-        } else if (selectedTask != null) {
-            AidenScheduledTaskDetail(
-                task = selectedTask,
-                runs = runs,
-                runsLoading = runsLoading,
-                isConnected = client != null && connectionState == AidenConnectionState.CONNECTED,
-                canManage = client != null && connectionState == AidenConnectionState.CONNECTED && canWriteSchedules,
-                operationInProgress = operationTaskId == selectedTask.id,
-                pendingLabel = operationLabel.takeIf { operationTaskId == selectedTask.id },
-                errorMessage = errorMessage,
-                onToggleEnabled = { toggle(selectedTask) },
-                onRunNow = {
-                    val activeClient = client ?: return@AidenScheduledTaskDetail
-                    if (operationTaskId != null || !hasCurrentAccess(AidenRemoteCapability.SCHEDULE_WRITE)) return@AidenScheduledTaskDetail
-                    val requestId = UUID.randomUUID()
-                    operationTaskId = selectedTask.id
-                    operationRequestId = requestId
-                    operationLabel = resources.getString(R.string.scheduled_starting)
-                    errorMessage = null
-                    val runKey = pendingRunKeys.keyFor(selectedTask.id)
-                    scope.launch {
-                        try {
-                            activeClient.runScheduledTask(selectedTask.id, selectedTask.revision, runKey)
-                            pendingRunKeys.accepted(selectedTask.id)
-                            if (!isCurrentRequest(activeClient, AidenRemoteCapability.SCHEDULE_WRITE)) return@launch
-                            refresh()
-                            loadRuns(selectedTask.id)
-                        } catch (_: CancellationException) {
-                            // Cancellation does not prove whether the paired desktop accepted the run.
-                        } catch (error: Exception) {
-                            pendingRunKeys.failed(selectedTask.id, error)
-                            if (isCurrentRequest(activeClient, AidenRemoteCapability.SCHEDULE_WRITE)) {
-                                errorMessage = error.message ?: resources.getString(R.string.scheduled_start_failed)
-                            }
-                        } finally {
-                            if (aidenScheduledOperationCanClear(operationRequestId, requestId)) {
-                                operationTaskId = null
-                                operationRequestId = null
-                                operationLabel = null
-                            }
-                        }
-                    }
-                },
-                onDelete = { showDeleteConfirmation = true },
-                canEdit = canEditTask(selectedTask),
-                onEdit = {
-                    if (canEditTask(selectedTask)) {
-                        editingTaskId = selectedTask.id
-                        creatingTask = false
-                    }
-                },
-                modifier = Modifier.padding(padding).aidenReadableWidth()
-            )
-        } else {
-            AidenScheduledTaskList(
-                tasks = visibleTasks,
-                hasAnyTasks = tasks.isNotEmpty(),
-                query = query,
-                filter = filter,
-                isLoading = isLoading,
-                isConnected = client != null && connectionState == AidenConnectionState.CONNECTED,
-                canManage = client != null && connectionState == AidenConnectionState.CONNECTED && canWriteSchedules,
-                operationTaskId = operationTaskId,
-                errorMessage = errorMessage,
-                onQueryChanged = { query = it },
-                onFilterChanged = { filter = it },
-                onSelectTask = { selectedTaskId = it.id },
-                onToggleEnabled = ::toggle,
-                onRetry = { scope.launch { refresh(showSpinner = tasks.isEmpty()) } },
-                canEditTask = ::canEditTask,
-                onEditTask = { task ->
-                    if (canEditTask(task)) {
-                        editingTaskId = task.id
-                        creatingTask = false
-                    }
-                },
-                scheduledSettings = scheduledSettings,
-                settingsSaving = settingsSaving,
-                onToggleGlobalEnabled = { nextEnabled ->
-                    val activeClient = client ?: return@AidenScheduledTaskList
-                    val current = scheduledSettings ?: return@AidenScheduledTaskList
-                    if (settingsSaving || !hasCurrentAccess(AidenRemoteCapability.SCHEDULE_WRITE)) return@AidenScheduledTaskList
-                    settingsSaving = true
-                    errorMessage = null
-                    scope.launch {
-                        try {
-                            val updated = activeClient.updateScheduledSettings(
-                                current.revision,
-                                AidenScheduledSettingsMutation(enabled = nextEnabled, confirmedForeground = true)
-                            )
-                            if (isCurrentRequest(activeClient, AidenRemoteCapability.SCHEDULE_WRITE)) {
-                                retainSnapshot(tasks, updated)
-                            }
-                        } catch (error: Exception) {
-                            if (error !is CancellationException && isCurrentRequest(activeClient, AidenRemoteCapability.SCHEDULE_WRITE)) {
-                                errorMessage = error.message ?: resources.getString(R.string.scheduled_load_failed)
-                            }
-                        } finally {
-                            settingsSaving = false
-                        }
-                    }
-                },
-                    modifier = Modifier.padding(padding).aidenReadableWidth()
-                )
+                refresh()
+                loadRuns(target.id)
+            } catch (_: CancellationException) {
+                // Cancellation does not prove whether the paired desktop accepted the run.
+            } catch (error: Exception) {
+                pendingRunKeys.failed(target.id, error)
+                if (isCurrentRequest(activeClient, AidenRemoteCapability.SCHEDULE_WRITE)) {
+                    errorMessage = error.message ?: resources.getString(R.string.scheduled_start_failed)
+                }
+            } finally {
+                if (aidenScheduledOperationCanClear(operationRequestId, requestId)) {
+                    operationTaskId = null
+                    operationRequestId = null
+                    operationLabel = null
+                }
             }
         }
+    }
 
-        if (creatingTask || editorTask != null) {
+    AnimatedContent(
+        targetState = currentPage,
+        transitionSpec = {
+            fadeIn(AidenMotion.nonSpatial(reduceMotion)) togetherWith
+                fadeOut(AidenMotion.nonSpatial(reduceMotion))
+        },
+        label = "scheduled_screen_page",
+        modifier = Modifier.fillMaxSize()
+    ) { page ->
+        if (page == AidenScheduledScreenPage.EDITOR) {
             val editorDefaultTimezone = scheduledSettings
                 ?.defaultTimezone
                 ?.trim()
@@ -680,7 +671,269 @@ fun AidenScheduledTasksScreen(
                     idempotencyKeys = editorTaskIdempotencyKeys
                 )
             }
+        } else {
+            Scaffold(
+                topBar = {
+                    TopAppBar(
+                        title = {
+                            Text(
+                                if (page == AidenScheduledScreenPage.DETAIL) {
+                                    selectedTask?.name ?: stringResource(R.string.scheduled_title)
+                                } else {
+                                    stringResource(R.string.scheduled_title)
+                                },
+                                style = MaterialTheme.typography.titleLarge,
+                                fontWeight = FontWeight.Medium,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        },
+                        navigationIcon = {
+                            if (showsUp || page == AidenScheduledScreenPage.DETAIL) {
+                                IconButton(onClick = {
+                                    if (page == AidenScheduledScreenPage.DETAIL) selectedTaskId = null else onNavigateBack()
+                                }) {
+                                    Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = stringResource(R.string.action_back), tint = palette.foreground)
+                                }
+                            }
+                        },
+                        actions = {
+                            if (page == AidenScheduledScreenPage.LIST && (canWriteSchedules || onAskAiden != null)) {
+                                if (onAskAiden != null) {
+                                    Box {
+                                        IconButton(
+                                            onClick = { createMenuOpen = true },
+                                            enabled = operationTaskId == null
+                                        ) {
+                                            Icon(
+                                                Icons.Default.Add,
+                                                contentDescription = stringResource(R.string.scheduled_editor_create_cd),
+                                                tint = palette.foreground
+                                            )
+                                        }
+                                        DropdownMenu(
+                                            expanded = createMenuOpen,
+                                            onDismissRequest = { createMenuOpen = false },
+                                            containerColor = palette.raised
+                                        ) {
+                                            DropdownMenuItem(
+                                                text = { Text(stringResource(R.string.scheduled_create_ask_aiden)) },
+                                                leadingIcon = { Icon(Icons.Outlined.AutoAwesome, contentDescription = null) },
+                                                onClick = {
+                                                    createMenuOpen = false
+                                                    onAskAiden(AidenScheduledTaskSuggestion.DEFAULT_ASK_AIDEN_PROMPT)
+                                                },
+                                                modifier = Modifier.heightIn(min = 48.dp)
+                                            )
+                                            DropdownMenuItem(
+                                                text = { Text(stringResource(R.string.scheduled_create_manual)) },
+                                                leadingIcon = { Icon(Icons.Outlined.Tune, contentDescription = null) },
+                                                enabled = canCreateManual,
+                                                onClick = {
+                                                    createMenuOpen = false
+                                                    if (canCreateManual) {
+                                                        creatingTask = true
+                                                        editingTaskId = null
+                                                    }
+                                                },
+                                                modifier = Modifier.heightIn(min = 48.dp)
+                                            )
+                                        }
+                                    }
+                                } else if (canWriteSchedules) {
+                                    IconButton(
+                                        onClick = {
+                                            if (canCreateManual) {
+                                                creatingTask = true
+                                                editingTaskId = null
+                                            }
+                                        },
+                                        enabled = canCreateManual
+                                    ) {
+                                        Icon(Icons.Default.Add, contentDescription = stringResource(R.string.scheduled_editor_create_cd), tint = palette.foreground)
+                                    }
+                                }
+                            }
+                            if (page == AidenScheduledScreenPage.LIST && client != null && canReadSchedules) {
+                                IconButton(
+                                    onClick = { scope.launch { refresh(showSpinner = tasks.isEmpty()) } },
+                                    enabled = !isLoading
+                                ) {
+                                    Icon(Icons.Outlined.Refresh, contentDescription = stringResource(R.string.scheduled_refresh_cd), tint = palette.foreground)
+                                }
+                            }
+                        },
+                        colors = TopAppBarDefaults.topAppBarColors(
+                            containerColor = palette.canvas,
+                            titleContentColor = palette.foreground
+                        )
+                    )
+                },
+                containerColor = palette.canvas
+            ) { padding ->
+                when (page) {
+                    AidenScheduledScreenPage.NO_ACCESS -> AidenEmptyState(
+                        icon = Icons.Outlined.Lock,
+                        title = stringResource(R.string.scheduled_access_unavailable_title),
+                        body = stringResource(R.string.scheduled_access_unavailable_body),
+                        modifier = Modifier.fillMaxSize().padding(padding)
+                    )
+                    AidenScheduledScreenPage.DETAIL -> {
+                        val detailTask = selectedTask
+                        if (detailTask != null) {
+                            PullToRefreshBox(
+                                isRefreshing = isPullRefreshing,
+                                onRefresh = {
+                                    scope.launch {
+                                        isPullRefreshing = true
+                                        try {
+                                            refresh(showSpinner = false)
+                                            loadRuns(detailTask.id)
+                                        } finally {
+                                            isPullRefreshing = false
+                                        }
+                                    }
+                                },
+                                modifier = Modifier.fillMaxSize().padding(padding)
+                            ) {
+                                AidenScheduledTaskDetail(
+                                    task = detailTask,
+                                    runs = runs,
+                                    runsLoading = runsLoading,
+                                    isConnected = client != null && connectionState == AidenConnectionState.CONNECTED,
+                                    canManage = client != null && connectionState == AidenConnectionState.CONNECTED && canWriteSchedules,
+                                    operationInProgress = operationTaskId == detailTask.id,
+                                    pendingLabel = operationLabel.takeIf { operationTaskId == detailTask.id },
+                                    errorMessage = errorMessage,
+                                    acceptedRunMessage = acceptedRunBanner,
+                                    onDismissAcceptedRun = { acceptedRunBanner = null },
+                                    onToggleEnabled = { toggle(detailTask) },
+                                    onRunNow = { showRunNowConfirmation = true },
+                                    onDelete = { showDeleteConfirmation = true },
+                                    canEdit = canEditTask(detailTask),
+                                    onEdit = {
+                                        if (canEditTask(detailTask)) {
+                                            editingTaskId = detailTask.id
+                                            creatingTask = false
+                                        }
+                                    },
+                                    modifier = Modifier.aidenReadableWidth()
+                                )
+                            }
+                        }
+                    }
+                    AidenScheduledScreenPage.LIST, AidenScheduledScreenPage.EDITOR -> {
+                        PullToRefreshBox(
+                            isRefreshing = isPullRefreshing,
+                            onRefresh = {
+                                scope.launch {
+                                    isPullRefreshing = true
+                                    try {
+                                        refresh(showSpinner = false)
+                                    } finally {
+                                        isPullRefreshing = false
+                                    }
+                                }
+                            },
+                            modifier = Modifier.fillMaxSize().padding(padding)
+                        ) {
+                            AidenScheduledTaskList(
+                                tasks = visibleTasks,
+                                hasAnyTasks = tasks.isNotEmpty(),
+                                query = query,
+                                filter = filter,
+                                isLoading = isLoading,
+                                isConnected = client != null && connectionState == AidenConnectionState.CONNECTED,
+                                canManage = client != null && connectionState == AidenConnectionState.CONNECTED && canWriteSchedules,
+                                operationTaskId = operationTaskId,
+                                errorMessage = errorMessage,
+                                onQueryChanged = { query = it },
+                                onFilterChanged = { filter = it },
+                                onSelectTask = { selectedTaskId = it.id },
+                                onToggleEnabled = ::toggle,
+                                onRetry = { scope.launch { refresh(showSpinner = tasks.isEmpty()) } },
+                                canEditTask = ::canEditTask,
+                                onEditTask = { task ->
+                                    if (canEditTask(task)) {
+                                        editingTaskId = task.id
+                                        creatingTask = false
+                                    }
+                                },
+                                scheduledSettings = scheduledSettings,
+                                settingsSaving = settingsSaving,
+                                onToggleGlobalEnabled = { nextEnabled ->
+                                    val activeClient = client ?: return@AidenScheduledTaskList
+                                    val current = scheduledSettings ?: return@AidenScheduledTaskList
+                                    if (settingsSaving || !hasCurrentAccess(AidenRemoteCapability.SCHEDULE_WRITE)) return@AidenScheduledTaskList
+                                    settingsSaving = true
+                                    errorMessage = null
+                                    scope.launch {
+                                        try {
+                                            val updated = activeClient.updateScheduledSettings(
+                                                current.revision,
+                                                AidenScheduledSettingsMutation(enabled = nextEnabled, confirmedForeground = true)
+                                            )
+                                            if (isCurrentRequest(activeClient, AidenRemoteCapability.SCHEDULE_WRITE)) {
+                                                retainSnapshot(tasks, updated)
+                                            }
+                                        } catch (error: Exception) {
+                                            if (error !is CancellationException && isCurrentRequest(activeClient, AidenRemoteCapability.SCHEDULE_WRITE)) {
+                                                errorMessage = error.message ?: resources.getString(R.string.scheduled_load_failed)
+                                            }
+                                        } finally {
+                                            settingsSaving = false
+                                        }
+                                    }
+                                },
+                                onAskAiden = onAskAiden,
+                                onCreateManual = if (canWriteSchedules) {
+                                    {
+                                        if (canCreateManual) {
+                                            creatingTask = true
+                                            editingTaskId = null
+                                        }
+                                    }
+                                } else {
+                                    null
+                                },
+                                machines = machines,
+                                selectedMachineId = selectedMachineId ?: instanceId,
+                                onSelectMachine = onSelectMachine,
+                                modifier = Modifier.aidenReadableWidth()
+                            )
+                        }
+                    }
+                }
+            }
         }
+    }
+
+    if (showRunNowConfirmation && selectedTask != null) {
+        AlertDialog(
+            onDismissRequest = { showRunNowConfirmation = false },
+            title = { Text(stringResource(R.string.scheduled_run_confirm_title)) },
+            text = { Text(stringResource(R.string.scheduled_run_confirm_body)) },
+            dismissButton = {
+                AidenTonalButton(
+                    text = stringResource(R.string.action_cancel),
+                    onClick = { showRunNowConfirmation = false }
+                )
+            },
+            confirmButton = {
+                AidenDialogConfirmButton(
+                    text = stringResource(R.string.scheduled_run_now),
+                    enabled = operationTaskId == null && canWriteSchedules && !selectedTask.running,
+                    onClick = {
+                        showRunNowConfirmation = false
+                        executeRunNow(selectedTask)
+                    }
+                )
+            },
+            shape = AidenShape.Dialog,
+            containerColor = palette.raised,
+            titleContentColor = palette.foreground,
+            textContentColor = palette.secondary
+        )
     }
 
     if (showDeleteConfirmation && selectedTask != null) {
@@ -760,26 +1013,53 @@ internal fun AidenScheduledTaskList(
     settingsSaving: Boolean = false,
     onToggleGlobalEnabled: ((Boolean) -> Unit)? = null,
     canEditTask: (AidenScheduledTask) -> Boolean = { false },
-    onEditTask: (AidenScheduledTask) -> Unit = {}
+    onEditTask: (AidenScheduledTask) -> Unit = {},
+    onAskAiden: ((String?) -> Unit)? = null,
+    onCreateManual: (() -> Unit)? = null,
+    machines: List<AidenScheduledMachineOption> = emptyList(),
+    selectedMachineId: String? = null,
+    onSelectMachine: ((String) -> Unit)? = null
 ) {
     val palette = AidenTheme.palette
     LazyColumn(
         modifier = modifier.fillMaxSize(),
         contentPadding = PaddingValues(bottom = 28.dp)
     ) {
+        if (machines.size >= 2 && onSelectMachine != null) {
+            item(key = "scheduled-machine-picker") {
+                AidenScheduledMachinePickerStrip(
+                    machines = machines,
+                    selectedMachineId = selectedMachineId,
+                    onSelectMachine = onSelectMachine,
+                    modifier = Modifier.padding(top = 8.dp, bottom = 4.dp)
+                )
+            }
+        }
+        if (onAskAiden != null) {
+            item(key = "scheduled-ask-aiden-banner") {
+                AidenScheduledAskAidenCard(
+                    canCreateManual = canManage && onCreateManual != null && operationTaskId == null,
+                    onAskAiden = { onAskAiden(AidenScheduledTaskSuggestion.DEFAULT_ASK_AIDEN_PROMPT) },
+                    onCreateManual = { onCreateManual?.invoke() },
+                    modifier = Modifier.padding(horizontal = AidenUi.ScreenGutter, vertical = 8.dp)
+                )
+            }
+        }
         item {
             Column(modifier = Modifier.padding(horizontal = AidenUi.ScreenGutter, vertical = 8.dp)) {
-                Text(
-                    stringResource(R.string.scheduled_intro),
-                    style = MaterialTheme.typography.bodyLarge,
-                    color = palette.foreground
-                )
-                Spacer(Modifier.height(5.dp))
-                Text(
-                    stringResource(R.string.scheduled_intro_review),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = palette.secondary
-                )
+                if (onAskAiden == null) {
+                    Text(
+                        stringResource(R.string.scheduled_intro),
+                        style = MaterialTheme.typography.bodyLarge,
+                        color = palette.foreground
+                    )
+                    Spacer(Modifier.height(5.dp))
+                    Text(
+                        stringResource(R.string.scheduled_intro_review),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = palette.secondary
+                    )
+                }
                 if (!isConnected) {
                     Spacer(Modifier.height(12.dp))
                     Surface(color = palette.raised, shape = MaterialTheme.shapes.medium) {
@@ -861,17 +1141,53 @@ internal fun AidenScheduledTaskList(
                 )
             }
         } else if (tasks.isEmpty()) {
-            item {
+            item(key = "scheduled-empty") {
                 AidenEmptyState(
                     icon = if (hasAnyTasks) Icons.Outlined.SearchOff else Icons.Outlined.Schedule,
                     title = if (hasAnyTasks) stringResource(R.string.scheduled_empty_filtered_title) else stringResource(R.string.scheduled_empty_title),
-                    body = if (hasAnyTasks) {
-                        stringResource(R.string.scheduled_empty_filtered_body)
-                    } else {
-                        stringResource(R.string.scheduled_empty_body)
+                    body = when {
+                        hasAnyTasks -> stringResource(R.string.scheduled_empty_filtered_body)
+                        onAskAiden != null -> stringResource(R.string.scheduled_empty_ask_body)
+                        else -> stringResource(R.string.scheduled_empty_body)
                     },
-                    modifier = Modifier.fillParentMaxHeight()
+                    modifier = if (!hasAnyTasks && onAskAiden != null) {
+                        Modifier.fillMaxWidth().padding(vertical = 12.dp)
+                    } else {
+                        Modifier.fillParentMaxHeight()
+                    }
                 )
+            }
+            if (!hasAnyTasks && onAskAiden != null) {
+                item(key = "scheduled-suggestions-heading") {
+                    AidenSectionLabel(
+                        text = stringResource(R.string.scheduled_suggestions_heading),
+                        modifier = Modifier.padding(
+                            start = AidenUi.ScreenGutter,
+                            end = AidenUi.ScreenGutter,
+                            top = 6.dp,
+                            bottom = 8.dp
+                        )
+                    )
+                }
+                itemsIndexed(
+                    items = AidenScheduledTaskSuggestion.ALL,
+                    key = { _, suggestion -> "suggestion-${suggestion.id}" }
+                ) { index, suggestion ->
+                    AidenScheduledSuggestionRow(
+                        suggestion = suggestion,
+                        icon = when (suggestion.id) {
+                            "daily-brief" -> Icons.Outlined.Schedule
+                            "weekly-review" -> Icons.Outlined.Insights
+                            else -> Icons.Outlined.NotificationsActive
+                        },
+                        index = index,
+                        count = AidenScheduledTaskSuggestion.ALL.size,
+                        onClick = { onAskAiden(suggestion.prefillPrompt) },
+                        modifier = Modifier
+                            .padding(horizontal = AidenUi.ScreenGutter)
+                            .padding(bottom = if (index < AidenScheduledTaskSuggestion.ALL.lastIndex) AidenShape.GroupGap else 0.dp)
+                    )
+                }
             }
         }
 
@@ -990,20 +1306,13 @@ private fun AidenScheduledTaskRow(
         }
         Spacer(Modifier.width(12.dp))
         Column(modifier = Modifier.weight(1f)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(
-                    task.name,
-                    style = MaterialTheme.typography.titleMedium,
-                    color = palette.foreground,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f, fill = false)
-                )
-                if (task.running) {
-                    Spacer(Modifier.width(7.dp))
-                    Text(stringResource(R.string.scheduled_running), style = MaterialTheme.typography.labelSmall, color = palette.accent)
-                }
-            }
+            Text(
+                task.name,
+                style = MaterialTheme.typography.titleMedium,
+                color = palette.foreground,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
             Spacer(Modifier.height(3.dp))
             Text(
                 AidenScheduledTaskPresentation.schedule(task),
@@ -1024,18 +1333,211 @@ private fun AidenScheduledTaskRow(
                 )
             }
         }
-        val toggleDescription = if (task.enabled) {
-            stringResource(R.string.scheduled_pause_cd, task.name)
-        } else {
-            stringResource(R.string.scheduled_resume_cd, task.name)
+        when (val trailing = aidenScheduledRowTrailing(task)) {
+            AidenScheduledRowTrailing.Running -> {
+                Text(
+                    text = stringResource(R.string.scheduled_running),
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.Medium,
+                    color = palette.foreground,
+                    modifier = Modifier.padding(horizontal = 6.dp)
+                )
+            }
+            is AidenScheduledRowTrailing.Toggle -> {
+                if (trailing.lastRunFailed) {
+                    val failedCd = stringResource(R.string.scheduled_last_run_failed_cd)
+                    Text(
+                        text = stringResource(R.string.scheduled_last_run_failed),
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.Medium,
+                        color = palette.dangerText,
+                        modifier = Modifier
+                            .padding(end = 6.dp)
+                            .semantics { contentDescription = failedCd }
+                    )
+                }
+                val toggleDescription = if (trailing.enabled) {
+                    stringResource(R.string.scheduled_pause_cd, task.name)
+                } else {
+                    stringResource(R.string.scheduled_resume_cd, task.name)
+                }
+                Switch(
+                    checked = trailing.enabled,
+                    onCheckedChange = { onToggleEnabled() },
+                    enabled = enabled,
+                    colors = aidenSwitchColors(),
+                    modifier = Modifier.semantics { contentDescription = toggleDescription }
+                )
+            }
         }
-        Switch(
-            checked = task.enabled,
-            onCheckedChange = { onToggleEnabled() },
-            enabled = enabled,
-            colors = aidenSwitchColors(),
-            modifier = Modifier.semantics { contentDescription = toggleDescription }
+    }
+}
+
+@Composable
+private fun AidenScheduledMachinePickerStrip(
+    machines: List<AidenScheduledMachineOption>,
+    selectedMachineId: String?,
+    onSelectMachine: (String) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val palette = AidenTheme.palette
+    val pickerCd = stringResource(R.string.scheduled_machine_picker_cd)
+    val offlineLabel = stringResource(R.string.machine_status_offline)
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .horizontalScroll(rememberScrollState())
+            .padding(horizontal = AidenUi.ScreenGutter)
+            .semantics { contentDescription = pickerCd },
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        machines.forEach { machine ->
+            val selected = machine.id == selectedMachineId
+            val interaction = remember { MutableInteractionSource() }
+            Surface(
+                shape = CircleShape,
+                color = if (selected) palette.accentFill.fill else palette.raised,
+                contentColor = if (selected) palette.accentFill.content else palette.foreground,
+                modifier = Modifier
+                    .heightIn(min = AidenUi.MinimumTouchTarget)
+                    .tactilePress(interaction)
+                    .selectable(
+                        selected = selected,
+                        interactionSource = interaction,
+                        indication = null,
+                        role = Role.RadioButton,
+                        onClick = { onSelectMachine(machine.id) }
+                    )
+                    .semantics {
+                        if (machine.isOffline) stateDescription = offlineLabel
+                    }
+            ) {
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp)
+                ) {
+                    Text(
+                        text = machine.name,
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                        color = if (selected) palette.accentFill.content else palette.foreground,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.widthIn(max = 180.dp)
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun AidenScheduledAskAidenCard(
+    canCreateManual: Boolean,
+    onAskAiden: () -> Unit,
+    onCreateManual: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val palette = AidenTheme.palette
+    Surface(
+        color = palette.raised,
+        shape = RoundedCornerShape(AidenShape.GroupOuter),
+        modifier = modifier.fillMaxWidth()
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text(
+                    text = stringResource(R.string.scheduled_ask_banner_title),
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    color = palette.foreground
+                )
+                Text(
+                    text = stringResource(R.string.scheduled_ask_banner_body),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = palette.secondary
+                )
+            }
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                AidenPrimaryButton(
+                    text = stringResource(R.string.scheduled_ask_aiden_cta),
+                    onClick = onAskAiden,
+                    leadingIcon = Icons.Outlined.AutoAwesome
+                )
+                if (canCreateManual) {
+                    AidenTonalButton(
+                        text = stringResource(R.string.scheduled_setup_manually_cta),
+                        onClick = onCreateManual
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun AidenScheduledSuggestionRow(
+    suggestion: AidenScheduledTaskSuggestion,
+    icon: ImageVector,
+    index: Int,
+    count: Int,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val palette = AidenTheme.palette
+    AidenGroupCard(
+        index = index,
+        count = count,
+        onClick = onClick,
+        modifier = modifier,
+        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 12.dp)
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = null,
+            tint = palette.accent,
+            modifier = Modifier.size(20.dp)
         )
+        Column(
+            modifier = Modifier.weight(1f),
+            verticalArrangement = Arrangement.spacedBy(3.dp)
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text(
+                    text = suggestion.title,
+                    style = MaterialTheme.typography.bodyLarge,
+                    fontWeight = FontWeight.Medium,
+                    color = palette.foreground,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
+                )
+                Text(
+                    text = suggestion.cadenceLabel,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = palette.secondary,
+                    maxLines = 1
+                )
+            }
+            Text(
+                text = suggestion.subtitle,
+                style = MaterialTheme.typography.bodySmall,
+                color = palette.secondary
+            )
+        }
     }
 }
 
@@ -1049,6 +1551,8 @@ private fun AidenScheduledTaskDetail(
     operationInProgress: Boolean,
     pendingLabel: String?,
     errorMessage: String?,
+    acceptedRunMessage: String?,
+    onDismissAcceptedRun: () -> Unit,
     onToggleEnabled: () -> Unit,
     onRunNow: () -> Unit,
     onDelete: () -> Unit,
@@ -1063,12 +1567,54 @@ private fun AidenScheduledTaskDetail(
             .verticalScroll(rememberScrollState())
             .padding(horizontal = AidenUi.ScreenGutter, vertical = 10.dp)
     ) {
+        if (acceptedRunMessage != null) {
+            Surface(
+                color = palette.success.copy(alpha = 0.14f),
+                shape = MaterialTheme.shapes.medium,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(bottom = 12.dp)
+                    .semantics { liveRegion = LiveRegionMode.Polite }
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(start = 12.dp, end = 4.dp, top = 8.dp, bottom = 8.dp)
+                ) {
+                    Icon(
+                        Icons.Outlined.CheckCircle,
+                        contentDescription = null,
+                        tint = palette.success,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    Text(
+                        text = acceptedRunMessage,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = palette.foreground,
+                        modifier = Modifier.weight(1f)
+                    )
+                    IconButton(onClick = onDismissAcceptedRun) {
+                        Icon(
+                            Icons.Default.Close,
+                            contentDescription = stringResource(R.string.action_close),
+                            tint = palette.secondary,
+                            modifier = Modifier.size(16.dp)
+                        )
+                    }
+                }
+            }
+        }
         Surface(color = palette.raised, shape = MaterialTheme.shapes.large) {
             Column(modifier = Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 AidenTaskMetadataRow(stringResource(R.string.scheduled_meta_status), AidenScheduledTaskPresentation.status(task))
                 AidenTaskMetadataRow(stringResource(R.string.scheduled_meta_schedule), AidenScheduledTaskPresentation.schedule(task))
                 AidenTaskMetadataRow(stringResource(R.string.scheduled_meta_timezone), task.timezone)
                 AidenTaskMetadataRow(stringResource(R.string.scheduled_meta_access), task.permission.title)
+                task.mcpAccessSummary?.let { summary ->
+                    AidenTaskMetadataRow(stringResource(R.string.scheduled_meta_connectors), summary)
+                }
                 if (task.mode == AidenScheduledTaskMode.LLM) AidenTaskMetadataRow(stringResource(R.string.scheduled_meta_type), stringResource(R.string.scheduled_type_ask_aiden))
                 AidenScheduledTaskPresentation.timestamp(task.nextRunAt)?.let { AidenTaskMetadataRow(stringResource(R.string.scheduled_meta_next_run), it) }
                 AidenScheduledTaskPresentation.timestamp(task.lastRunAt)?.let { AidenTaskMetadataRow(stringResource(R.string.scheduled_meta_last_run), it) }
@@ -1080,7 +1626,9 @@ private fun AidenScheduledTaskDetail(
             AidenSectionLabel(stringResource(R.string.scheduled_section_instructions))
             Spacer(Modifier.height(9.dp))
             Surface(color = MaterialTheme.colorScheme.surfaceContainerLow, shape = MaterialTheme.shapes.medium) {
-                Text(prompt, style = MaterialTheme.typography.bodyMedium, color = palette.foreground, modifier = Modifier.fillMaxWidth().padding(14.dp))
+                SelectionContainer {
+                    Text(prompt, style = MaterialTheme.typography.bodyMedium, color = palette.foreground, modifier = Modifier.fillMaxWidth().padding(14.dp))
+                }
             }
         }
 
@@ -1162,9 +1710,15 @@ private fun AidenScheduledTaskDetail(
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = palette.foreground
                             )
-                            run.summary?.takeIf { it.isNotBlank() }?.let {
+                            run.summary?.takeIf { it.isNotBlank() }?.let { summary ->
                                 Spacer(Modifier.height(3.dp))
-                                Text(it, style = MaterialTheme.typography.bodySmall, color = palette.secondary, maxLines = 3, overflow = TextOverflow.Ellipsis)
+                                SelectionContainer {
+                                    Text(summary, style = MaterialTheme.typography.bodySmall, color = palette.secondary)
+                                }
+                            }
+                            run.errorCode?.takeIf { it.isNotBlank() }?.let { code ->
+                                Spacer(Modifier.height(3.dp))
+                                Text(code, style = MaterialTheme.typography.labelSmall, color = palette.dangerText)
                             }
                         }
                     }

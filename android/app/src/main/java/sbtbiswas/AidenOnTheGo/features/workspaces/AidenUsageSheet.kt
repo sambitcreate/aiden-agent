@@ -16,12 +16,14 @@ import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.CircleShape
@@ -31,6 +33,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
@@ -59,6 +62,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.builtins.ListSerializer
@@ -207,6 +211,26 @@ fun aidenUsageFilterBotMachineSpends(
 /** Paired computers that are offline and therefore left out of the aggregate. */
 fun aidenUsageOfflineExcluded(readings: List<AidenUsageHostReading>): List<AidenUsageHostReading> =
     readings.filter { it.phase == AidenUsageHostPhase.OFFLINE && !it.isCounted }
+
+/**
+ * Retains the last saved summary for offline, failed, loading, and answered hosts as long as it
+ * matches [window] (and the current calendar month when [window] is [AidenUsageWindow.MONTH]).
+ * Hosts that do not share usage never retain figures.
+ */
+fun aidenUsageRetainedSummary(
+    summary: AidenUsageSummary?,
+    phase: AidenUsageHostPhase,
+    window: AidenUsageWindow,
+    now: Instant = Instant.now()
+): AidenUsageSummary? {
+    if (phase == AidenUsageHostPhase.NOT_SHARED || summary == null) return null
+    if (summary.range != window.range) return null
+    if (window == AidenUsageWindow.MONTH && !aidenUsageSummaryIsCurrentMonth(summary, now)) return null
+    return summary
+}
+
+/** Whether a hosted cost dollar figure should be displayed (hides `$0.00`, i.e. `< 0.005`). */
+fun aidenUsageShouldShowCostUsd(hostedCostUsd: Double): Boolean = hostedCostUsd >= 0.005
 
 /** Merges each connected computer's provider catalog once per provider id, keeping host order. */
 internal fun aidenUsageMergeProviders(hostCatalogs: List<List<AidenProvider>>): List<AidenProvider> {
@@ -495,6 +519,7 @@ private fun AidenSingleHostUsageScreen(
     val serverInfo by coordinator.serverInfo.collectAsStateWithLifecycle()
     val installation = installations.firstOrNull { it.id == activeId }
     var retryKey by remember { mutableIntStateOf(0) }
+    var isPullRefreshing by remember { mutableStateOf(false) }
     var summary by remember(installation?.id) { mutableStateOf<AidenUsageSummary?>(null) }
     var window by remember(installation?.id) {
         mutableStateOf(aidenUsageChooseWindow(installation, serverInfo, null))
@@ -524,95 +549,99 @@ private fun AidenSingleHostUsageScreen(
         }
         val cl = client
         val requestInstance = coordinator.activeInstanceId
-        val cachedMonth = withContext(Dispatchers.IO) {
-            coordinator.usageCache.load(inst.instanceId, AidenUsageWindow.MONTH.range)
-                ?.takeIf { aidenUsageSummaryIsCurrentMonth(it) }
-        }
-        val cachedThirty = withContext(Dispatchers.IO) {
-            coordinator.usageCache.load(inst.instanceId, AidenUsageWindow.LAST_30_DAYS.range)
-        }
-        if (coordinator.activeInstanceId != inst.instanceId) return@LaunchedEffect
-        val chosen = if (monthRefused) AidenUsageWindow.LAST_30_DAYS else aidenUsageChooseWindow(inst, serverInfo, cachedMonth)
-        window = chosen
-        val shown = summary
-        if (shown == null || shown.range != chosen.range ||
-            (chosen == AidenUsageWindow.MONTH && !aidenUsageSummaryIsCurrentMonth(shown))
-        ) {
-            summary = when (chosen) {
-                AidenUsageWindow.MONTH -> cachedMonth
-                AidenUsageWindow.LAST_30_DAYS -> cachedThirty
-            }
-        }
-        if (cl == null || connectionState != AidenConnectionState.CONNECTED || requestInstance != inst.instanceId) {
-            phase = if (connectionState == AidenConnectionState.CONNECTING) {
-                AidenUsageHostPhase.LOADING
-            } else {
-                AidenUsageHostPhase.OFFLINE
-            }
-            return@LaunchedEffect
-        }
-        phase = AidenUsageHostPhase.LOADING
-        errorMessage = null
-        var requestWindow = chosen
         try {
-            val fresh = try {
-                cl.usage(requestWindow.range)
+            val cachedMonth = withContext(Dispatchers.IO) {
+                coordinator.usageCache.load(inst.instanceId, AidenUsageWindow.MONTH.range)
+                    ?.takeIf { aidenUsageSummaryIsCurrentMonth(it) }
+            }
+            val cachedThirty = withContext(Dispatchers.IO) {
+                coordinator.usageCache.load(inst.instanceId, AidenUsageWindow.LAST_30_DAYS.range)
+            }
+            if (coordinator.activeInstanceId != inst.instanceId) return@LaunchedEffect
+            val chosen = if (monthRefused) AidenUsageWindow.LAST_30_DAYS else aidenUsageChooseWindow(inst, serverInfo, cachedMonth)
+            window = chosen
+            val shown = summary
+            if (shown == null || shown.range != chosen.range ||
+                (chosen == AidenUsageWindow.MONTH && !aidenUsageSummaryIsCurrentMonth(shown))
+            ) {
+                summary = when (chosen) {
+                    AidenUsageWindow.MONTH -> cachedMonth
+                    AidenUsageWindow.LAST_30_DAYS -> cachedThirty
+                }
+            }
+            if (cl == null || connectionState != AidenConnectionState.CONNECTED || requestInstance != inst.instanceId) {
+                phase = if (connectionState == AidenConnectionState.CONNECTING) {
+                    AidenUsageHostPhase.LOADING
+                } else {
+                    AidenUsageHostPhase.OFFLINE
+                }
+                return@LaunchedEffect
+            }
+            phase = AidenUsageHostPhase.LOADING
+            errorMessage = null
+            var requestWindow = chosen
+            try {
+                val fresh = try {
+                    cl.usage(requestWindow.range)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    if (requestWindow == AidenUsageWindow.MONTH && AidenUsageWindow.refusesMonth(e)) {
+                        if (!coordinator.holdsReadAuthority(cl, requestInstance)) return@LaunchedEffect
+                        monthRefused = true
+                        requestWindow = AidenUsageWindow.LAST_30_DAYS
+                        window = AidenUsageWindow.LAST_30_DAYS
+                        if (summary?.range != AidenUsageWindow.LAST_30_DAYS.range) summary = cachedThirty
+                        cl.usage(AidenUsageWindow.LAST_30_DAYS.range)
+                    } else {
+                        throw e
+                    }
+                }
+                if (!coordinator.holdsReadAuthority(cl, requestInstance)) return@LaunchedEffect
+                if (fresh.range != window.range) {
+                    throw AidenRemoteClientException.InvalidResponse()
+                }
+                summary = fresh
+                window = aidenUsageWindowForSummary(fresh)
+                phase = AidenUsageHostPhase.ANSWERED
+                errorMessage = null
+                withContext(Dispatchers.IO) {
+                    if (coordinator.holdsReadAuthority(cl, requestInstance)) {
+                        coordinator.usageCache.store(requestInstance, fresh)
+                    }
+                }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                if (requestWindow == AidenUsageWindow.MONTH && AidenUsageWindow.refusesMonth(e)) {
-                    if (!coordinator.holdsReadAuthority(cl, requestInstance)) return@LaunchedEffect
-                    monthRefused = true
-                    requestWindow = AidenUsageWindow.LAST_30_DAYS
-                    window = AidenUsageWindow.LAST_30_DAYS
-                    if (summary?.range != AidenUsageWindow.LAST_30_DAYS.range) summary = cachedThirty
-                    cl.usage(AidenUsageWindow.LAST_30_DAYS.range)
-                } else {
-                    throw e
+                if (!coordinator.holdsReadAuthority(cl, requestInstance)) return@LaunchedEffect
+                val server = e as? AidenRemoteClientException.Server
+                if (server?.isCredentialRevoked == true) {
+                    summary = null
+                    providers = emptyList()
+                    phase = AidenUsageHostPhase.NOT_SHARED
+                    coordinator.removeInstallation(inst.id)
+                    return@LaunchedEffect
                 }
+                errorMessage = e.message ?: loadFailedFallback
+                phase = AidenUsageHostPhase.FAILED
             }
-            if (!coordinator.holdsReadAuthority(cl, requestInstance)) return@LaunchedEffect
-            if (fresh.range != window.range) {
-                throw AidenRemoteClientException.InvalidResponse()
-            }
-            summary = fresh
-            window = aidenUsageWindowForSummary(fresh)
-            phase = AidenUsageHostPhase.ANSWERED
-            errorMessage = null
-            withContext(Dispatchers.IO) {
-                if (coordinator.holdsReadAuthority(cl, requestInstance)) {
-                    coordinator.usageCache.store(requestInstance, fresh)
+            try {
+                val freshProviders = cl.modelCatalog().providers
+                if (coordinator.holdsReadAuthority(cl, requestInstance)) providers = freshProviders
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                val server = e as? AidenRemoteClientException.Server
+                if (server?.isCredentialRevoked == true && coordinator.holdsReadAuthority(cl, requestInstance)) {
+                    summary = null
+                    providers = emptyList()
+                    phase = AidenUsageHostPhase.NOT_SHARED
+                    coordinator.removeInstallation(inst.id)
                 }
+                // Keep the last providers; artwork is optional.
             }
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            if (!coordinator.holdsReadAuthority(cl, requestInstance)) return@LaunchedEffect
-            val server = e as? AidenRemoteClientException.Server
-            if (server?.isCredentialRevoked == true) {
-                summary = null
-                providers = emptyList()
-                phase = AidenUsageHostPhase.NOT_SHARED
-                coordinator.removeInstallation(inst.id)
-                return@LaunchedEffect
-            }
-            errorMessage = e.message ?: loadFailedFallback
-            phase = AidenUsageHostPhase.FAILED
-        }
-        try {
-            val freshProviders = cl.modelCatalog().providers
-            if (coordinator.holdsReadAuthority(cl, requestInstance)) providers = freshProviders
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            val server = e as? AidenRemoteClientException.Server
-            if (server?.isCredentialRevoked == true && coordinator.holdsReadAuthority(cl, requestInstance)) {
-                summary = null
-                providers = emptyList()
-                phase = AidenUsageHostPhase.NOT_SHARED
-                coordinator.removeInstallation(inst.id)
-            }
-            // Keep the last providers; artwork is optional.
+        } finally {
+            isPullRefreshing = false
         }
     }
 
@@ -672,28 +701,37 @@ private fun AidenSingleHostUsageScreen(
                 modifier = pageModifier,
                 action = { AidenPrimaryButton(text = stringResource(R.string.action_try_again), onClick = { retryKey += 1 }) }
             )
-            else -> LazyColumn(
-                modifier = pageModifier,
-                contentPadding = PaddingValues(horizontal = 20.dp, vertical = 12.dp),
-                verticalArrangement = Arrangement.spacedBy(24.dp)
+            else -> PullToRefreshBox(
+                isRefreshing = isPullRefreshing,
+                onRefresh = {
+                    isPullRefreshing = true
+                    retryKey += 1
+                },
+                modifier = pageModifier
             ) {
-                aidenUsagePageItems(
-                    overview = overview,
-                    readings = listOf(reading),
-                    providers = providers,
-                    botSection = botSection,
-                    summary = summary,
-                    window = currentWindow,
-                    selectedDate = selectedDate,
-                    onSelectDate = { date -> selectedDate = aidenUsageToggleSelectedDay(selectedDate, date) },
-                    selectedDay = selectedDay,
-                    selectedMonth = selectedMonth,
-                    availableMonths = availableMonths,
-                    onSelectMonth = { month -> selectedMonthText = month.toString() },
-                    now = now,
-                    locale = locale,
-                    integer = integer
-                )
+                LazyColumn(
+                    modifier = Modifier.fillMaxSize(),
+                    contentPadding = PaddingValues(horizontal = 20.dp, vertical = 12.dp),
+                    verticalArrangement = Arrangement.spacedBy(24.dp)
+                ) {
+                    aidenUsagePageItems(
+                        overview = overview,
+                        readings = listOf(reading),
+                        providers = providers,
+                        botSection = botSection,
+                        summary = summary,
+                        window = currentWindow,
+                        selectedDate = selectedDate,
+                        onSelectDate = { date -> selectedDate = aidenUsageToggleSelectedDay(selectedDate, date) },
+                        selectedDay = selectedDay,
+                        selectedMonth = selectedMonth,
+                        availableMonths = availableMonths,
+                        onSelectMonth = { month -> selectedMonthText = month.toString() },
+                        now = now,
+                        locale = locale,
+                        integer = integer
+                    )
+                }
             }
         }
     }
@@ -768,11 +806,14 @@ private fun AidenMultiHostUsageScreen(
         if (settledId != selectedMachineId) selectedMachineId = settledId
     }
     var retryKey by remember { mutableIntStateOf(0) }
+    var isPullRefreshing by remember { mutableStateOf(false) }
     var monthRefused by remember(hostRegistry) { mutableStateOf(false) }
     val window = if (monthRefused) AidenUsageWindow.LAST_30_DAYS else AidenUsageWindow.MONTH
     var loadedWindow by remember { mutableStateOf<AidenUsageWindow?>(null) }
     var entries by remember { mutableStateOf<Map<String, AidenMultiHostUsageEntry>>(emptyMap()) }
     var providers by remember { mutableStateOf<List<AidenProvider>>(emptyList()) }
+    val listState = rememberLazyListState()
+    val scrollScope = rememberCoroutineScope()
     val hostKey = remember(hostStates) {
         hostStates.joinToString("|") { state ->
             val connection = hostRegistry.connection(state.instanceId)
@@ -783,232 +824,231 @@ private fun AidenMultiHostUsageScreen(
     }
 
     LaunchedEffect(hostRegistry, hostKey, window, retryKey) {
-        if (loadedWindow != window) {
-            loadedWindow = window
-            entries = emptyMap()
-        }
-        fun updateEntry(instanceId: String, transform: (AidenMultiHostUsageEntry) -> AidenMultiHostUsageEntry) {
-            val current = entries[instanceId] ?: AidenMultiHostUsageEntry()
-            entries = entries + (instanceId to transform(current))
-        }
-        val connectedTargets = hostStates.filter { state ->
-            state.installation.hasNegotiatedAccess(AidenRemoteCapability.SERVER_READ) &&
-                !state.isRevoked &&
+        try {
+            if (loadedWindow != window) {
+                loadedWindow = window
+                entries = emptyMap()
+            }
+            fun updateEntry(instanceId: String, transform: (AidenMultiHostUsageEntry) -> AidenMultiHostUsageEntry) {
+                val current = entries[instanceId] ?: AidenMultiHostUsageEntry()
+                entries = entries + (instanceId to transform(current))
+            }
+            val sharingTargets = hostStates.filter { state ->
+                state.installation.hasNegotiatedAccess(AidenRemoteCapability.SERVER_READ) && !state.isRevoked
+            }
+            val connectedTargets = sharingTargets.filter { state ->
                 state.connectionState == AidenConnectionState.CONNECTED &&
-                hostRegistry.connection(state.instanceId)?.client != null
-        }
-        val initial = hostStates.associate { state ->
-            val shares = state.installation.hasNegotiatedAccess(AidenRemoteCapability.SERVER_READ)
-            val connection = hostRegistry.connection(state.instanceId)
-            val connected = !state.isRevoked &&
-                state.connectionState == AidenConnectionState.CONNECTED &&
-                connection?.client != null
-            val phase = when {
-                !shares -> AidenUsageHostPhase.NOT_SHARED
-                connected -> AidenUsageHostPhase.LOADING
-                state.connectionState == AidenConnectionState.CONNECTING -> AidenUsageHostPhase.LOADING
-                else -> AidenUsageHostPhase.OFFLINE
+                    hostRegistry.connection(state.instanceId)?.client != null
             }
-            val existing = entries[state.instanceId]
-            val keptSummary = existing?.summary?.takeIf {
-                (phase == AidenUsageHostPhase.LOADING || phase == AidenUsageHostPhase.ANSWERED) &&
-                    it.range == window.range &&
-                    (window != AidenUsageWindow.MONTH || aidenUsageSummaryIsCurrentMonth(it))
+            val initial = hostStates.associate { state ->
+                val shares = state.installation.hasNegotiatedAccess(AidenRemoteCapability.SERVER_READ)
+                val connection = hostRegistry.connection(state.instanceId)
+                val connected = !state.isRevoked &&
+                    state.connectionState == AidenConnectionState.CONNECTED &&
+                    connection?.client != null
+                val phase = when {
+                    !shares -> AidenUsageHostPhase.NOT_SHARED
+                    connected -> AidenUsageHostPhase.LOADING
+                    state.connectionState == AidenConnectionState.CONNECTING -> AidenUsageHostPhase.LOADING
+                    else -> AidenUsageHostPhase.OFFLINE
+                }
+                val existing = entries[state.instanceId]
+                val keptSummary = aidenUsageRetainedSummary(existing?.summary, phase, window)
+                val keptBotSpend = existing?.botSpend?.takeIf { phase != AidenUsageHostPhase.NOT_SHARED }
+                val botPhase = when {
+                    !shares -> AidenUsageHostPhase.NOT_SHARED
+                    connected -> existing?.botPhase?.takeIf { it != AidenUsageHostPhase.OFFLINE } ?: AidenUsageHostPhase.LOADING
+                    state.connectionState == AidenConnectionState.CONNECTING -> AidenUsageHostPhase.LOADING
+                    else -> AidenUsageHostPhase.OFFLINE
+                }
+                val normalizedBotPhase = if (botPhase == AidenUsageHostPhase.ANSWERED && keptBotSpend == null) {
+                    AidenUsageHostPhase.LOADING
+                } else {
+                    botPhase
+                }
+                state.instanceId to AidenMultiHostUsageEntry(
+                    summary = keptSummary,
+                    phase = phase,
+                    botSpend = keptBotSpend,
+                    botPhase = normalizedBotPhase
+                )
             }
-            val keptBotSpend = existing?.botSpend?.takeIf {
-                phase == AidenUsageHostPhase.LOADING || phase == AidenUsageHostPhase.ANSWERED
-            }
-            val botPhase = when {
-                !shares -> AidenUsageHostPhase.NOT_SHARED
-                connected -> existing?.botPhase?.takeIf { it != AidenUsageHostPhase.OFFLINE } ?: AidenUsageHostPhase.LOADING
-                state.connectionState == AidenConnectionState.CONNECTING -> AidenUsageHostPhase.LOADING
-                else -> AidenUsageHostPhase.OFFLINE
-            }
-            val normalizedBotPhase = if (botPhase == AidenUsageHostPhase.ANSWERED && keptBotSpend == null) {
-                AidenUsageHostPhase.LOADING
-            } else {
-                botPhase
-            }
-            state.instanceId to AidenMultiHostUsageEntry(
-                summary = keptSummary,
-                phase = phase,
-                botSpend = keptBotSpend,
-                botPhase = normalizedBotPhase
-            )
-        }
-        entries = initial
-        if (connectedTargets.isNotEmpty()) {
-            val cached = withContext(Dispatchers.IO) {
-                connectedTargets.associate { state ->
-                    val installation = state.installation
-                    val summary = if (window == AidenUsageWindow.MONTH) {
-                        coordinator.usageCache.load(installation.instanceId, AidenUsageWindow.MONTH.range)
-                            ?.takeIf { aidenUsageSummaryIsCurrentMonth(it) }
-                    } else {
-                        coordinator.usageCache.load(installation.instanceId, window.range)
+            entries = initial
+            if (sharingTargets.isNotEmpty()) {
+                val cached = withContext(Dispatchers.IO) {
+                    sharingTargets.associate { state ->
+                        val installation = state.installation
+                        val summary = if (window == AidenUsageWindow.MONTH) {
+                            coordinator.usageCache.load(installation.instanceId, AidenUsageWindow.MONTH.range)
+                                ?.takeIf { aidenUsageSummaryIsCurrentMonth(it) }
+                        } else {
+                            coordinator.usageCache.load(installation.instanceId, window.range)
+                        }
+                        val botSpend = AidenUsageBotSpendCache.load(
+                            coordinator.readSnapshotCache,
+                            installation.instanceId,
+                            installation.deviceId
+                        )
+                        state.instanceId to (summary to botSpend)
                     }
-                    val botSpend = AidenUsageBotSpendCache.load(
-                        coordinator.readSnapshotCache,
-                        installation.instanceId,
-                        installation.deviceId
-                    )
-                    state.instanceId to (summary to botSpend)
+                }
+                for ((instanceId, pair) in cached) {
+                    val current = entries[instanceId] ?: continue
+                    val (cachedSummary, cachedBotSpend) = pair
+                    if (current.summary == null && cachedSummary != null && cachedSummary.range == window.range) {
+                        updateEntry(instanceId) { it.copy(summary = cachedSummary) }
+                    }
+                    if (current.botSpend == null && cachedBotSpend != null) {
+                        updateEntry(instanceId) { it.copy(botSpend = cachedBotSpend) }
+                    }
                 }
             }
-            for ((instanceId, pair) in cached) {
-                val current = entries[instanceId] ?: continue
-                val (cachedSummary, cachedBotSpend) = pair
-                if (current.summary == null && cachedSummary != null && cachedSummary.range == window.range) {
-                    updateEntry(instanceId) { it.copy(summary = cachedSummary) }
-                }
-                if (current.botSpend == null && cachedBotSpend != null) {
-                    updateEntry(instanceId) { it.copy(botSpend = cachedBotSpend) }
-                }
-            }
-        }
-        var fallbackRequested = false
-        if (connectedTargets.isNotEmpty()) {
-            coroutineScope {
-                val usageJobs = connectedTargets.map { state ->
-                    val instanceId = state.instanceId
-                    val client = hostRegistry.connection(instanceId)?.client ?: return@map null
-                    async {
-                        try {
-                            val fresh = client.usage(window.range)
-                            if (!aidenUsageClientCurrent(coordinator, hostRegistry, instanceId, client)) return@async
-                            if (fresh.range != window.range) throw AidenRemoteClientException.InvalidResponse()
-                            updateEntry(instanceId) {
-                                it.copy(summary = fresh, phase = AidenUsageHostPhase.ANSWERED)
-                            }
-                            withContext(Dispatchers.IO) {
-                                if (aidenUsageClientCurrent(coordinator, hostRegistry, instanceId, client)) {
-                                    coordinator.usageCache.store(instanceId, fresh)
-                                }
-                            }
-                        } catch (e: CancellationException) {
-                            throw e
-                        } catch (e: Exception) {
-                            if (!aidenUsageClientCurrent(coordinator, hostRegistry, instanceId, client)) return@async
-                            if (window == AidenUsageWindow.MONTH && AidenUsageWindow.refusesMonth(e)) {
-                                fallbackRequested = true
-                                return@async
-                            }
-                            val server = e as? AidenRemoteClientException.Server
-                            if (server?.isCredentialRevoked == true) {
+            var fallbackRequested = false
+            if (connectedTargets.isNotEmpty()) {
+                coroutineScope {
+                    val usageJobs = connectedTargets.map { state ->
+                        val instanceId = state.instanceId
+                        val client = hostRegistry.connection(instanceId)?.client ?: return@map null
+                        async {
+                            try {
+                                val fresh = client.usage(window.range)
+                                if (!aidenUsageClientCurrent(coordinator, hostRegistry, instanceId, client)) return@async
+                                if (fresh.range != window.range) throw AidenRemoteClientException.InvalidResponse()
                                 updateEntry(instanceId) {
-                                    it.copy(summary = null, phase = AidenUsageHostPhase.NOT_SHARED)
+                                    it.copy(summary = fresh, phase = AidenUsageHostPhase.ANSWERED)
                                 }
-                                coordinator.removeInstallation(instanceId)
-                            } else {
-                                updateEntry(instanceId) { it.copy(phase = AidenUsageHostPhase.FAILED) }
-                            }
-                        }
-                    }
-                }
-                val botJobs = connectedTargets.map { state ->
-                    val instanceId = state.instanceId
-                    val client = hostRegistry.connection(instanceId)?.client ?: return@map null
-                    val offered = aidenUsageBotSpendingOffered(state.installation, state.serverInfo)
-                    when (offered) {
-                        false -> {
-                            updateEntry(instanceId) {
-                                it.copy(botSpend = null, botPhase = AidenUsageHostPhase.NOT_SHARED)
-                            }
-                            null
-                        }
-                        null -> {
-                            updateEntry(instanceId) { it.copy(botPhase = AidenUsageHostPhase.LOADING) }
-                            null
-                        }
-                        true -> {
-                            val deviceId = state.installation.deviceId
-                            async {
-                                try {
-                                    val pair = coroutineScope {
-                                        val spending = async { client.botSpending() }
-                                        val bots = async {
-                                            try {
-                                                client.bots().bots
-                                            } catch (e: CancellationException) {
-                                                throw e
-                                            } catch (_: Exception) {
-                                                null
-                                            }
-                                        }
-                                        spending.await() to bots.await()
+                                withContext(Dispatchers.IO) {
+                                    if (aidenUsageClientCurrent(coordinator, hostRegistry, instanceId, client)) {
+                                        coordinator.usageCache.store(instanceId, fresh)
                                     }
-                                    if (!aidenUsageClientCurrent(coordinator, hostRegistry, instanceId, client)) return@async
-                                    val named = AidenUsageBotSpend.named(pair.first, pair.second.orEmpty())
+                                }
+                            } catch (e: CancellationException) {
+                                throw e
+                            } catch (e: Exception) {
+                                if (!aidenUsageClientCurrent(coordinator, hostRegistry, instanceId, client)) return@async
+                                if (window == AidenUsageWindow.MONTH && AidenUsageWindow.refusesMonth(e)) {
+                                    fallbackRequested = true
+                                    return@async
+                                }
+                                val server = e as? AidenRemoteClientException.Server
+                                if (server?.isCredentialRevoked == true) {
                                     updateEntry(instanceId) {
-                                        it.copy(botSpend = named, botPhase = AidenUsageHostPhase.ANSWERED)
+                                        it.copy(summary = null, phase = AidenUsageHostPhase.NOT_SHARED)
                                     }
-                                    withContext(Dispatchers.IO) {
-                                        if (aidenUsageClientCurrent(coordinator, hostRegistry, instanceId, client)) {
-                                            aidenUsageStoreBotSpend(
-                                                coordinator.readSnapshotCache,
-                                                instanceId,
-                                                deviceId,
-                                                named
-                                            )
-                                        }
-                                    }
-                                } catch (e: CancellationException) {
-                                    throw e
-                                } catch (e: Exception) {
-                                    if (!aidenUsageClientCurrent(coordinator, hostRegistry, instanceId, client)) return@async
-                                    val server = e as? AidenRemoteClientException.Server
-                                    when {
-                                        server?.isCredentialRevoked == true -> {
-                                            updateEntry(instanceId) {
-                                                it.copy(botSpend = null, botPhase = AidenUsageHostPhase.NOT_SHARED)
-                                            }
-                                            coordinator.removeInstallation(instanceId)
-                                        }
-                                        server?.statusCode == 404 || server?.body?.code == AidenRemoteErrorCode.NOT_FOUND -> {
-                                            updateEntry(instanceId) {
-                                                it.copy(botSpend = null, botPhase = AidenUsageHostPhase.NOT_SHARED)
-                                            }
-                                        }
-                                        else -> updateEntry(instanceId) {
-                                            it.copy(botPhase = AidenUsageHostPhase.FAILED)
-                                        }
-                                    }
+                                    coordinator.removeInstallation(instanceId)
+                                } else {
+                                    updateEntry(instanceId) { it.copy(phase = AidenUsageHostPhase.FAILED) }
                                 }
                             }
                         }
                     }
-                }
-                val providerJobs = connectedTargets.map { state ->
-                    val instanceId = state.instanceId
-                    val client = hostRegistry.connection(instanceId)?.client ?: return@map null
-                    async {
-                        try {
-                            val fresh = client.modelCatalog().providers
-                            if (aidenUsageClientCurrent(coordinator, hostRegistry, instanceId, client)) {
-                                fresh
-                            } else {
+                    val botJobs = connectedTargets.map { state ->
+                        val instanceId = state.instanceId
+                        val client = hostRegistry.connection(instanceId)?.client ?: return@map null
+                        val offered = aidenUsageBotSpendingOffered(state.installation, state.serverInfo)
+                        when (offered) {
+                            false -> {
+                                updateEntry(instanceId) {
+                                    it.copy(botSpend = null, botPhase = AidenUsageHostPhase.NOT_SHARED)
+                                }
                                 null
                             }
-                        } catch (e: CancellationException) {
-                            throw e
-                        } catch (_: Exception) {
-                            // Keep the last providers; artwork is optional.
-                            null
+                            null -> {
+                                updateEntry(instanceId) { it.copy(botPhase = AidenUsageHostPhase.LOADING) }
+                                null
+                            }
+                            true -> {
+                                val deviceId = state.installation.deviceId
+                                async {
+                                    try {
+                                        val pair = coroutineScope {
+                                            val spending = async { client.botSpending() }
+                                            val bots = async {
+                                                try {
+                                                    client.bots().bots
+                                                } catch (e: CancellationException) {
+                                                    throw e
+                                                } catch (_: Exception) {
+                                                    null
+                                                }
+                                            }
+                                            spending.await() to bots.await()
+                                        }
+                                        if (!aidenUsageClientCurrent(coordinator, hostRegistry, instanceId, client)) return@async
+                                        val named = AidenUsageBotSpend.named(pair.first, pair.second.orEmpty())
+                                        updateEntry(instanceId) {
+                                            it.copy(botSpend = named, botPhase = AidenUsageHostPhase.ANSWERED)
+                                        }
+                                        withContext(Dispatchers.IO) {
+                                            if (aidenUsageClientCurrent(coordinator, hostRegistry, instanceId, client)) {
+                                                aidenUsageStoreBotSpend(
+                                                    coordinator.readSnapshotCache,
+                                                    instanceId,
+                                                    deviceId,
+                                                    named
+                                                )
+                                            }
+                                        }
+                                    } catch (e: CancellationException) {
+                                        throw e
+                                    } catch (e: Exception) {
+                                        if (!aidenUsageClientCurrent(coordinator, hostRegistry, instanceId, client)) return@async
+                                        val server = e as? AidenRemoteClientException.Server
+                                        when {
+                                            server?.isCredentialRevoked == true -> {
+                                                updateEntry(instanceId) {
+                                                    it.copy(botSpend = null, botPhase = AidenUsageHostPhase.NOT_SHARED)
+                                                }
+                                                coordinator.removeInstallation(instanceId)
+                                            }
+                                            server?.statusCode == 404 || server?.body?.code == AidenRemoteErrorCode.NOT_FOUND -> {
+                                                updateEntry(instanceId) {
+                                                    it.copy(botSpend = null, botPhase = AidenUsageHostPhase.NOT_SHARED)
+                                                }
+                                            }
+                                            else -> updateEntry(instanceId) {
+                                                it.copy(botPhase = AidenUsageHostPhase.FAILED)
+                                            }
+                                        }
+                                    }
+                                }
+                            }
                         }
                     }
-                }
-                usageJobs.filterNotNull().forEach { it.await() }
-                botJobs.filterNotNull().forEach { it.await() }
-                val freshProviders = providerJobs.filterNotNull().mapNotNull { it.await() }
-                if (freshProviders.isNotEmpty()) {
-                    providers = aidenUsageMergeProviders(freshProviders)
+                    val providerJobs = connectedTargets.map { state ->
+                        val instanceId = state.instanceId
+                        val client = hostRegistry.connection(instanceId)?.client ?: return@map null
+                        async {
+                            try {
+                                val fresh = client.modelCatalog().providers
+                                if (aidenUsageClientCurrent(coordinator, hostRegistry, instanceId, client)) {
+                                    fresh
+                                } else {
+                                    null
+                                }
+                            } catch (e: CancellationException) {
+                                throw e
+                            } catch (_: Exception) {
+                                // Keep the last providers; artwork is optional.
+                                null
+                            }
+                        }
+                    }
+                    usageJobs.filterNotNull().forEach { it.await() }
+                    botJobs.filterNotNull().forEach { it.await() }
+                    val freshProviders = providerJobs.filterNotNull().mapNotNull { it.await() }
+                    if (freshProviders.isNotEmpty()) {
+                        providers = aidenUsageMergeProviders(freshProviders)
+                    }
                 }
             }
-        }
-        if (fallbackRequested && !monthRefused) {
-            monthRefused = true
-            entries = emptyMap()
-            return@LaunchedEffect
+            if (fallbackRequested && !monthRefused) {
+                monthRefused = true
+                entries = emptyMap()
+                return@LaunchedEffect
+            }
+        } finally {
+            isPullRefreshing = false
         }
     }
 
@@ -1025,12 +1065,7 @@ private fun AidenMultiHostUsageScreen(
             state.connectionState == AidenConnectionState.CONNECTING -> AidenUsageHostPhase.LOADING
             else -> AidenUsageHostPhase.OFFLINE
         }
-        val summary = entry?.summary?.takeIf {
-            phase == AidenUsageHostPhase.LOADING || phase == AidenUsageHostPhase.ANSWERED
-        }?.takeIf {
-            it.range == window.range &&
-                (window != AidenUsageWindow.MONTH || aidenUsageSummaryIsCurrentMonth(it))
-        }
+        val summary = aidenUsageRetainedSummary(entry?.summary, phase, window)
         AidenUsageHostReading(
             instanceId = state.instanceId,
             name = state.installation.name,
@@ -1047,15 +1082,16 @@ private fun AidenMultiHostUsageScreen(
     }
     val allBotSpends = hostStates.mapNotNull { state ->
         val entry = entries[state.instanceId] ?: return@mapNotNull null
-        if (entry.botPhase == AidenUsageHostPhase.OFFLINE || entry.botPhase == AidenUsageHostPhase.NOT_SHARED) {
+        if (entry.botPhase == AidenUsageHostPhase.NOT_SHARED) {
             return@mapNotNull null
         }
         val rows = entry.botSpend ?: return@mapNotNull null
+        val isSaved = entry.botPhase == AidenUsageHostPhase.OFFLINE || entry.botPhase == AidenUsageHostPhase.FAILED
         AidenUsageBotMachineSpend(
             instanceId = state.instanceId,
             name = state.installation.name,
             rows = rows,
-            isSaved = false
+            isSaved = isSaved
         )
     }
     val filteredBotSpends = aidenUsageFilterBotMachineSpends(allBotSpends, filter)
@@ -1179,28 +1215,48 @@ private fun AidenMultiHostUsageScreen(
                             }
                         )
                     }
-                    else -> LazyColumn(
-                        modifier = Modifier.fillMaxSize(),
-                        contentPadding = PaddingValues(horizontal = 20.dp, vertical = 12.dp),
-                        verticalArrangement = Arrangement.spacedBy(24.dp)
+                    else -> PullToRefreshBox(
+                        isRefreshing = isPullRefreshing,
+                        onRefresh = {
+                            isPullRefreshing = true
+                            retryKey += 1
+                        },
+                        modifier = Modifier.fillMaxSize()
                     ) {
-                        aidenUsagePageItems(
-                            overview = overview,
-                            readings = filteredReadings,
-                            providers = providers,
-                            botSection = botSection,
-                            summary = mergedSummary,
-                            window = window,
-                            selectedDate = selectedDate,
-                            onSelectDate = { date -> selectedDate = aidenUsageToggleSelectedDay(selectedDate, date) },
-                            selectedDay = selectedDay,
-                            selectedMonth = selectedMonth,
-                            availableMonths = availableMonths,
-                            onSelectMonth = { month -> selectedMonthText = month.toString() },
-                            now = now,
-                            locale = locale,
-                            integer = integer
-                        )
+                        LazyColumn(
+                            state = listState,
+                            modifier = Modifier.fillMaxSize(),
+                            contentPadding = PaddingValues(horizontal = 20.dp, vertical = 12.dp),
+                            verticalArrangement = Arrangement.spacedBy(24.dp)
+                        ) {
+                            aidenUsagePageItems(
+                                overview = overview,
+                                readings = filteredReadings,
+                                providers = providers,
+                                botSection = botSection,
+                                summary = mergedSummary,
+                                window = window,
+                                selectedDate = selectedDate,
+                                onSelectDate = { date -> selectedDate = aidenUsageToggleSelectedDay(selectedDate, date) },
+                                selectedDay = selectedDay,
+                                selectedMonth = selectedMonth,
+                                availableMonths = availableMonths,
+                                onSelectMonth = { month -> selectedMonthText = month.toString() },
+                                now = now,
+                                locale = locale,
+                                integer = integer,
+                                onSelectComputer = { instanceId ->
+                                    selectedMachineId = instanceId
+                                    scrollScope.launch {
+                                        if (reduceMotion) {
+                                            listState.scrollToItem(0)
+                                        } else {
+                                            listState.animateScrollToItem(0)
+                                        }
+                                    }
+                                }
+                            )
+                        }
                     }
                 }
             }
@@ -1370,7 +1426,8 @@ private fun LazyListScope.aidenUsagePageItems(
     onSelectMonth: (YearMonth) -> Unit,
     now: Instant,
     locale: Locale,
-    integer: NumberFormat
+    integer: NumberFormat,
+    onSelectComputer: ((String) -> Unit)? = null
 ) {
     if (summary != null) {
         item(key = "month") {
@@ -1389,7 +1446,7 @@ private fun LazyListScope.aidenUsagePageItems(
         item(key = "by-bot") { AidenUsageByBotSection(botSection) }
     }
     if (readings.size > 1) {
-        item(key = "computers") { AidenUsageComputersSection(readings) }
+        item(key = "computers") { AidenUsageComputersSection(readings, onSelectComputer) }
     }
     if (summary != null) {
         item(key = "details") { AidenUsageDetailsCard(summary, overview, integer) }
@@ -1540,14 +1597,16 @@ private fun AidenUsageMonthCard(
                                 )
                                 Text(stringResource(R.string.usage_total_tokens), style = MaterialTheme.typography.bodySmall, color = palette.secondary)
                             }
-                            Column(Modifier.weight(1f)) {
-                                Text(
-                                    text = aidenUsageFormattedCost(monthTotals.hostedCostUsd, locale),
-                                    style = MaterialTheme.typography.titleLarge,
-                                    fontWeight = FontWeight.Bold,
-                                    color = palette.foreground
-                                )
-                                Text(stringResource(R.string.usage_hosted_cost), style = MaterialTheme.typography.bodySmall, color = palette.secondary)
+                            if (aidenUsageShouldShowCostUsd(monthTotals.hostedCostUsd)) {
+                                Column(Modifier.weight(1f)) {
+                                    Text(
+                                        text = aidenUsageFormattedCost(monthTotals.hostedCostUsd, locale),
+                                        style = MaterialTheme.typography.titleLarge,
+                                        fontWeight = FontWeight.Bold,
+                                        color = palette.foreground
+                                    )
+                                    Text(stringResource(R.string.usage_hosted_cost), style = MaterialTheme.typography.bodySmall, color = palette.secondary)
+                                }
                             }
                         }
                         AidenUsageTokenBar(monthTotals.tokens)
@@ -1743,7 +1802,10 @@ private fun AidenUsageModelsSection(
 }
 
 @Composable
-private fun AidenUsageComputersSection(readings: List<AidenUsageHostReading>) {
+private fun AidenUsageComputersSection(
+    readings: List<AidenUsageHostReading>,
+    onSelectComputer: ((String) -> Unit)? = null
+) {
     val palette = AidenTheme.palette
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Text(
@@ -1756,9 +1818,24 @@ private fun AidenUsageComputersSection(readings: List<AidenUsageHostReading>) {
         Surface(color = palette.raised, shape = MaterialTheme.shapes.extraLarge, modifier = Modifier.fillMaxWidth()) {
             Column(Modifier.padding(horizontal = 18.dp)) {
                 readings.forEachIndexed { index, reading ->
+                    val narrowCd = stringResource(R.string.usage_computer_narrow_cd, reading.name)
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier.fillMaxWidth().padding(vertical = 14.dp)
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = AidenUi.MinimumTouchTarget)
+                            .then(
+                                if (onSelectComputer != null) {
+                                    Modifier.clickable(
+                                        role = Role.Button,
+                                        onClickLabel = narrowCd,
+                                        onClick = { onSelectComputer(reading.instanceId) }
+                                    )
+                                } else {
+                                    Modifier
+                                }
+                            )
+                            .padding(vertical = 14.dp)
                             .semantics(mergeDescendants = true) {}
                     ) {
                         Column(Modifier.weight(1f)) {
@@ -1793,7 +1870,7 @@ private fun AidenUsageDetailsCard(summary: AidenUsageSummary, overview: AidenUsa
     val palette = AidenTheme.palette
     val locale = Locale.getDefault()
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        AidenUsageSection(stringResource(R.string.usage_token_activity)) {
+        AidenUsageSection(stringResource(R.string.usage_overview_section)) {
             AidenUsageOverviewRow(
                 first = AidenUsageOverviewMetric(Icons.Default.Bolt, integer.format(summary.totals.requests), stringResource(R.string.usage_requests)),
                 second = AidenUsageOverviewMetric(Icons.Default.CalendarMonth, integer.format(summary.totals.activeDays), stringResource(R.string.usage_active_days))
@@ -1817,8 +1894,10 @@ private fun AidenUsageDetailsCard(summary: AidenUsageSummary, overview: AidenUsa
                     )
                     AidenUsageDivider()
                     AidenUsageInsightRow(stringResource(R.string.usage_failed_requests), integer.format(summary.totals.failedRequests))
-                    AidenUsageDivider()
-                    AidenUsageInsightRow(stringResource(R.string.usage_hosted_cost), summary.totals.hostedCostSummary)
+                    if (aidenUsageShouldShowCostUsd(summary.totals.hostedCostUsd)) {
+                        AidenUsageDivider()
+                        AidenUsageInsightRow(stringResource(R.string.usage_hosted_cost), summary.totals.hostedCostSummary)
+                    }
                 }
             }
         }

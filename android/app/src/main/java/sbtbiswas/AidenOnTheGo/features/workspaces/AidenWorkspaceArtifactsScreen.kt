@@ -3,6 +3,9 @@ package sbtbiswas.AidenOnTheGo.features.workspaces
 import android.content.Context
 import android.content.Intent
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -16,6 +19,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
@@ -85,6 +89,7 @@ import sbtbiswas.AidenOnTheGo.ui.theme.AidenDialogConfirmButton
 import sbtbiswas.AidenOnTheGo.ui.theme.AidenDialogDismissButton
 import sbtbiswas.AidenOnTheGo.ui.theme.AidenEmptyState
 import sbtbiswas.AidenOnTheGo.ui.theme.AidenGroupCard
+import sbtbiswas.AidenOnTheGo.ui.theme.AidenMotion
 import sbtbiswas.AidenOnTheGo.ui.theme.AidenPrimaryButton
 import sbtbiswas.AidenOnTheGo.ui.theme.AidenSegmentedPillRow
 import sbtbiswas.AidenOnTheGo.ui.theme.AidenShape
@@ -92,6 +97,8 @@ import sbtbiswas.AidenOnTheGo.ui.theme.AidenSkeletonBlock
 import sbtbiswas.AidenOnTheGo.ui.theme.AidenSkeletonList
 import sbtbiswas.AidenOnTheGo.ui.theme.AidenTheme
 import sbtbiswas.AidenOnTheGo.ui.theme.AidenTonalButton
+import sbtbiswas.AidenOnTheGo.ui.theme.aidenReadableWidth
+import sbtbiswas.AidenOnTheGo.ui.theme.aidenReduceMotion
 import sbtbiswas.AidenOnTheGo.ui.theme.aidenTextFieldColors
 
 private enum class AidenArtifactViewMode { PREVIEW, SOURCE }
@@ -146,6 +153,10 @@ fun AidenWorkspaceArtifactsScreen(
     var opened by remember(workspaceId, pairing) {
         mutableStateOf<AidenWorkspaceArtifactSummary?>(null)
     }
+    var lastOpened by remember(workspaceId, pairing) {
+        mutableStateOf<AidenWorkspaceArtifactSummary?>(null)
+    }
+    val listState = rememberLazyListState()
 
     LaunchedEffect(viewModel, routeKey, client) {
         viewModel.load(route, transport)
@@ -163,18 +174,8 @@ fun AidenWorkspaceArtifactsScreen(
         }
     }
 
-    val openedArtifact = opened
-    if (openedArtifact != null) {
-        AidenWorkspaceArtifactViewer(
-            artifact = openedArtifact,
-            viewModel = viewModel,
-            transport = transport,
-            onDismiss = { opened = null }
-        )
-        return
-    }
-
     val palette = AidenTheme.palette
+    val reduceMotion = aidenReduceMotion()
     val showsUp = LocalAidenShowsUpNavigation.current
     val now = rememberArtifactNow()
     val filtered = remember(state.artifacts, searchQuery) {
@@ -189,159 +190,184 @@ fun AidenWorkspaceArtifactsScreen(
         }
     }
 
-    Scaffold(
-        topBar = {
-            TopAppBar(
-                title = {
-                    Column {
-                        Text(
-                            text = stringResource(R.string.artifacts_title),
-                            fontWeight = FontWeight.Bold,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.semantics { heading() }
-                        )
-                        if (workspaceName != null) {
+    Box(modifier = Modifier.fillMaxSize()) {
+        Scaffold(
+            topBar = {
+                TopAppBar(
+                    title = {
+                        Column {
                             Text(
-                                text = workspaceName,
-                                style = MaterialTheme.typography.labelSmall,
-                                color = palette.secondary,
+                                text = stringResource(R.string.artifacts_title),
+                                fontWeight = FontWeight.Bold,
                                 maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.semantics { heading() }
                             )
+                            if (workspaceName != null) {
+                                Text(
+                                    text = workspaceName,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = palette.secondary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
                         }
-                    }
-                },
-                navigationIcon = {
-                    if (showsUp) {
-                        IconButton(onClick = onNavigateBack) {
+                    },
+                    navigationIcon = {
+                        if (showsUp) {
+                            IconButton(onClick = onNavigateBack) {
+                                Icon(
+                                    Icons.AutoMirrored.Filled.ArrowBack,
+                                    contentDescription = stringResource(R.string.action_back),
+                                    tint = palette.foreground
+                                )
+                            }
+                        }
+                    },
+                    actions = {
+                        IconButton(onClick = { refresh() }, enabled = !isRefreshing) {
                             Icon(
-                                Icons.AutoMirrored.Filled.ArrowBack,
-                                contentDescription = stringResource(R.string.action_back),
+                                Icons.Default.Refresh,
+                                contentDescription = stringResource(R.string.artifacts_reload),
                                 tint = palette.foreground
                             )
                         }
-                    }
-                },
-                actions = {
-                    IconButton(onClick = { refresh() }, enabled = !isRefreshing) {
-                        Icon(
-                            Icons.Default.Refresh,
-                            contentDescription = stringResource(R.string.artifacts_reload),
-                            tint = palette.foreground
-                        )
-                    }
-                },
-                colors = TopAppBarDefaults.topAppBarColors(
-                    containerColor = palette.canvas,
-                    titleContentColor = palette.foreground
+                    },
+                    colors = TopAppBarDefaults.topAppBarColors(
+                        containerColor = palette.canvas,
+                        titleContentColor = palette.foreground
+                    )
                 )
-            )
-        },
-        containerColor = palette.canvas
-    ) { padding ->
-        PullToRefreshBox(
-            isRefreshing = isRefreshing,
-            onRefresh = { refresh() },
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(padding)
-        ) {
-            LazyColumn(
-                modifier = Modifier.fillMaxSize(),
-                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
-                verticalArrangement = Arrangement.spacedBy(AidenShape.GroupGap)
+            },
+            containerColor = palette.canvas
+        ) { padding ->
+            PullToRefreshBox(
+                isRefreshing = isRefreshing,
+                onRefresh = { refresh() },
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(padding)
             ) {
-                val phase = state.phase
-                when (phase) {
-                    AidenWorkspaceArtifactsPhase.Loading -> item(key = "artifacts-skeleton") {
-                        AidenSkeletonList(
-                            count = 3,
-                            supporting = false,
-                            loadingDescription = stringResource(R.string.artifacts_loading)
-                        )
-                    }
-                    is AidenWorkspaceArtifactsPhase.Unavailable -> item(key = "artifacts-unavailable") {
-                        AidenEmptyState(
-                            icon = Icons.AutoMirrored.Outlined.Article,
-                            title = stringResource(R.string.artifacts_unavailable_title),
-                            body = phase.reason
-                        )
-                    }
-                    is AidenWorkspaceArtifactsPhase.Failed -> item(key = "artifacts-failed") {
-                        AidenEmptyState(
-                            icon = Icons.Outlined.WifiOff,
-                            title = stringResource(R.string.artifacts_failed_title),
-                            body = phase.reason,
-                            action = {
-                                AidenPrimaryButton(
-                                    text = stringResource(R.string.action_try_again),
-                                    onClick = { refresh() }
-                                )
-                            }
-                        )
-                    }
-                    AidenWorkspaceArtifactsPhase.Loaded -> {
-                        if (state.artifacts.isNotEmpty()) {
-                            item(key = "artifacts-search") {
-                                ArtifactSearchField(
-                                    query = searchQuery,
-                                    onQueryChange = { searchQuery = it }
-                                )
-                            }
+                LazyColumn(
+                    state = listState,
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .aidenReadableWidth(),
+                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
+                    verticalArrangement = Arrangement.spacedBy(AidenShape.GroupGap)
+                ) {
+                    val phase = state.phase
+                    when (phase) {
+                        AidenWorkspaceArtifactsPhase.Loading -> item(key = "artifacts-skeleton") {
+                            AidenSkeletonList(
+                                count = 3,
+                                supporting = false,
+                                loadingDescription = stringResource(R.string.artifacts_loading)
+                            )
                         }
-                        if (state.artifacts.isEmpty()) {
-                            item(key = "artifacts-empty") {
-                                AidenEmptyState(
-                                    icon = Icons.AutoMirrored.Outlined.Article,
-                                    title = stringResource(R.string.artifacts_no_pages_title),
-                                    body = stringResource(R.string.artifacts_no_pages_body)
-                                )
-                            }
-                        } else if (filtered.isEmpty()) {
-                            item(key = "artifacts-no-matches") {
-                                AidenEmptyState(
-                                    icon = Icons.Default.Search,
-                                    title = stringResource(R.string.artifacts_no_matches_title),
-                                    body = stringResource(R.string.artifacts_no_matches_body)
-                                )
-                            }
-                        } else {
-                            itemsIndexed(filtered, key = { _, artifact -> artifact.id }) { index, artifact ->
-                                AidenWorkspaceArtifactRow(
-                                    artifact = artifact,
-                                    index = index,
-                                    count = filtered.size,
-                                    now = now,
-                                    onClick = { opened = artifact }
-                                )
-                            }
+                        is AidenWorkspaceArtifactsPhase.Unavailable -> item(key = "artifacts-unavailable") {
+                            AidenEmptyState(
+                                icon = Icons.AutoMirrored.Outlined.Article,
+                                title = stringResource(R.string.artifacts_unavailable_title),
+                                body = phase.reason
+                            )
                         }
-                        val refreshFailure = state.refreshFailure
-                        if (refreshFailure != null) {
-                            item(key = "artifacts-refresh-failure") {
-                                AidenWorkspaceInlineRefreshError(
-                                    message = refreshFailure,
-                                    onRetry = { refresh() }
-                                )
-                            }
+                        is AidenWorkspaceArtifactsPhase.Failed -> item(key = "artifacts-failed") {
+                            AidenEmptyState(
+                                icon = Icons.Outlined.WifiOff,
+                                title = stringResource(R.string.artifacts_failed_title),
+                                body = phase.reason,
+                                action = {
+                                    AidenPrimaryButton(
+                                        text = stringResource(R.string.action_try_again),
+                                        onClick = { refresh() }
+                                    )
+                                }
+                            )
                         }
-                        if (state.truncated) {
-                            item(key = "artifacts-truncated") {
-                                Text(
-                                    text = pluralStringResource(
-                                        R.plurals.artifacts_truncated,
-                                        AidenWorkspaceArtifactList.MAX_ARTIFACTS,
-                                        AidenWorkspaceArtifactList.MAX_ARTIFACTS
-                                    ),
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = palette.secondary,
-                                    modifier = Modifier.padding(horizontal = 4.dp)
-                                )
+                        AidenWorkspaceArtifactsPhase.Loaded -> {
+                            if (state.artifacts.isNotEmpty()) {
+                                item(key = "artifacts-search") {
+                                    ArtifactSearchField(
+                                        query = searchQuery,
+                                        onQueryChange = { searchQuery = it }
+                                    )
+                                }
+                            }
+                            if (state.artifacts.isEmpty()) {
+                                item(key = "artifacts-empty") {
+                                    AidenEmptyState(
+                                        icon = Icons.AutoMirrored.Outlined.Article,
+                                        title = stringResource(R.string.artifacts_no_pages_title),
+                                        body = stringResource(R.string.artifacts_no_pages_body)
+                                    )
+                                }
+                            } else if (filtered.isEmpty()) {
+                                item(key = "artifacts-no-matches") {
+                                    AidenEmptyState(
+                                        icon = Icons.Default.Search,
+                                        title = stringResource(R.string.artifacts_no_matches_title),
+                                        body = stringResource(R.string.artifacts_no_matches_body)
+                                    )
+                                }
+                            } else {
+                                itemsIndexed(filtered, key = { _, artifact -> artifact.id }) { index, artifact ->
+                                    AidenWorkspaceArtifactRow(
+                                        artifact = artifact,
+                                        index = index,
+                                        count = filtered.size,
+                                        now = now,
+                                        onClick = {
+                                            lastOpened = artifact
+                                            opened = artifact
+                                        }
+                                    )
+                                }
+                            }
+                            val refreshFailure = state.refreshFailure
+                            if (refreshFailure != null) {
+                                item(key = "artifacts-refresh-failure") {
+                                    AidenWorkspaceInlineRefreshError(
+                                        message = refreshFailure,
+                                        onRetry = { refresh() }
+                                    )
+                                }
+                            }
+                            if (state.truncated) {
+                                item(key = "artifacts-truncated") {
+                                    Text(
+                                        text = pluralStringResource(
+                                            R.plurals.artifacts_truncated,
+                                            AidenWorkspaceArtifactList.MAX_ARTIFACTS,
+                                            AidenWorkspaceArtifactList.MAX_ARTIFACTS
+                                        ),
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = palette.secondary,
+                                        modifier = Modifier.padding(horizontal = 4.dp)
+                                    )
+                                }
                             }
                         }
                     }
                 }
+            }
+        }
+
+        AnimatedVisibility(
+            visible = opened != null,
+            enter = fadeIn(AidenMotion.nonSpatial(reduceMotion)),
+            exit = fadeOut(AidenMotion.nonSpatial(reduceMotion)),
+            modifier = Modifier.fillMaxSize()
+        ) {
+            val viewerArtifact = opened ?: lastOpened
+            if (viewerArtifact != null) {
+                AidenWorkspaceArtifactViewer(
+                    artifact = viewerArtifact,
+                    viewModel = viewModel,
+                    transport = transport,
+                    onDismiss = { opened = null }
+                )
             }
         }
     }

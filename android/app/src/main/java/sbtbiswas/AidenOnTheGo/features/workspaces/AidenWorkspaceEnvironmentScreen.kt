@@ -1,20 +1,25 @@
 package sbtbiswas.AidenOnTheGo.features.workspaces
 
+import android.content.Context
+import android.content.Intent
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.background
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.*
+import androidx.compose.material.icons.outlined.WarningAmber
 import androidx.compose.material3.*
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -23,25 +28,42 @@ import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalResources
+import androidx.compose.ui.res.pluralStringResource
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.core.net.toUri
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import java.util.Locale
+import sbtbiswas.AidenOnTheGo.R
 import sbtbiswas.AidenOnTheGo.features.remote.AidenConnectionState
+import sbtbiswas.AidenOnTheGo.features.remote.AidenHtmlPreviewTheme
+import sbtbiswas.AidenOnTheGo.features.remote.AidenPreviewNavigation
 import sbtbiswas.AidenOnTheGo.features.remote.AidenRemoteCoordinator
-import sbtbiswas.AidenOnTheGo.navigation.LocalAidenShowsUpNavigation
+import sbtbiswas.AidenOnTheGo.features.remote.AidenSandboxedHtmlView
 import sbtbiswas.AidenOnTheGo.models.*
+import sbtbiswas.AidenOnTheGo.navigation.LocalAidenShowsUpNavigation
+import sbtbiswas.AidenOnTheGo.ui.theme.AidenButtonDefaults
+import sbtbiswas.AidenOnTheGo.ui.theme.AidenDialogConfirmButton
+import sbtbiswas.AidenOnTheGo.ui.theme.AidenDialogDismissButton
 import sbtbiswas.AidenOnTheGo.ui.theme.AidenGroupOrientation
 import sbtbiswas.AidenOnTheGo.ui.theme.AidenMotion
+import sbtbiswas.AidenOnTheGo.ui.theme.AidenPrimaryButton
+import sbtbiswas.AidenOnTheGo.ui.theme.AidenSegmentedPillRow
 import sbtbiswas.AidenOnTheGo.ui.theme.AidenShape
 import sbtbiswas.AidenOnTheGo.ui.theme.AidenSkeletonList
 import sbtbiswas.AidenOnTheGo.ui.theme.AidenTheme
@@ -50,14 +72,82 @@ import sbtbiswas.AidenOnTheGo.ui.theme.aidenGroupItemShape
 import sbtbiswas.AidenOnTheGo.ui.theme.aidenReadableWidth
 import sbtbiswas.AidenOnTheGo.ui.theme.aidenReduceMotion
 import sbtbiswas.AidenOnTheGo.ui.theme.tactilePress
-import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.platform.LocalResources
-import sbtbiswas.AidenOnTheGo.R
-import androidx.compose.ui.res.pluralStringResource
-import sbtbiswas.AidenOnTheGo.ui.theme.AidenButtonDefaults
 
 private val AidenFileTreeStep = 14.dp
+
+/**
+ * HTML preview & truncation rules for workspace files, matching iOS `AidenWorkspaceHTMLPreview`.
+ * Truncated files always open in Source mode and cannot be saved from the phone.
+ */
+object AidenWorkspaceHtmlPreview {
+    enum class Mode { PREVIEW, SOURCE }
+
+    fun isHtml(displayPath: String): Boolean {
+        val fileName = displayPath.substringAfterLast('/')
+        val dot = fileName.lastIndexOf('.')
+        if (dot <= 0) return false
+        val extension = fileName.substring(dot + 1).lowercase(Locale.ROOT)
+        return extension == "html" || extension == "htm"
+    }
+
+    fun canPreview(document: AidenWorkspaceFileDocument): Boolean =
+        isHtml(document.displayPath) && !document.truncated
+
+    fun initialMode(document: AidenWorkspaceFileDocument): Mode =
+        if (canPreview(document)) Mode.PREVIEW else Mode.SOURCE
+
+    fun canSaveDocument(
+        isDirty: Boolean,
+        isSaving: Boolean,
+        canEditDocument: Boolean,
+        truncated: Boolean
+    ): Boolean = isDirty && !isSaving && canEditDocument && !truncated
+}
+
+/** One item in the workspace file tree list, interleaving directory load-more buttons inline. */
+sealed interface AidenFileTreeListItem {
+    val key: String
+
+    data class Entry(
+        val entry: AidenWorkspaceFileEntry,
+        val index: Int,
+        val count: Int
+    ) : AidenFileTreeListItem {
+        override val key: String get() = "entry:${entry.displayPath}"
+    }
+
+    data class LoadMore(
+        val directoryPath: String,
+        val directory: AidenWorkspaceFileEntry?
+    ) : AidenFileTreeListItem {
+        override val key: String get() = "page:$directoryPath"
+    }
+}
+
+/**
+ * Builds the flat file-tree list with each expanded directory's `Load more` control placed
+ * inline immediately below its parent folder, and the root `Load more` at the end of the list.
+ */
+fun aidenFileTreeItemsWithLoadMore(
+    entries: List<AidenWorkspaceFileEntry>,
+    expanded: Set<String>,
+    cursors: Map<String, String>
+): List<AidenFileTreeListItem> {
+    val items = ArrayList<AidenFileTreeListItem>(entries.size + cursors.size)
+    entries.forEachIndexed { index, entry ->
+        items += AidenFileTreeListItem.Entry(entry, index, entries.size)
+        if (entry.kind == AidenWorkspaceFileKind.DIRECTORY &&
+            entry.displayPath in expanded &&
+            entry.displayPath in cursors
+        ) {
+            items += AidenFileTreeListItem.LoadMore(entry.displayPath, entry)
+        }
+    }
+    if ("" in cursors) {
+        items += AidenFileTreeListItem.LoadMore("", null)
+    }
+    return items
+}
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -77,6 +167,8 @@ fun AidenWorkspaceEnvironmentScreen(
 @Composable
 private fun AidenWorkspaceFilesContent(workspaceId: String, coordinator: AidenRemoteCoordinator, onNavigateBack: () -> Unit, initialReference: String?) {
     val palette = AidenTheme.palette
+    val appearance = AidenTheme.config
+    val context = LocalContext.current
     val showsUp = LocalAidenShowsUpNavigation.current
     val resources = LocalResources.current
     val scope = rememberCoroutineScope()
@@ -141,6 +233,28 @@ private fun AidenWorkspaceFilesContent(workspaceId: String, coordinator: AidenRe
     val filteredEntries = remember(fileIndex, searchQuery, expanded) {
         AidenWorkspaceFileTree.visible(fileIndex?.entries ?: emptyList(), expanded, searchQuery)
     }
+    val treeItems = remember(filteredEntries, expanded, cursors) {
+        aidenFileTreeItemsWithLoadMore(filteredEntries, expanded, cursors)
+    }
+    val isSelectedHtml = selectedFile?.let { AidenWorkspaceHtmlPreview.isHtml(it.displayPath) } == true
+    val canPreviewSelectedHtml = selectedFile?.let { AidenWorkspaceHtmlPreview.canPreview(it) } == true
+    var fileViewMode by remember(selectedFile?.id, selectedFile?.truncated) {
+        mutableStateOf(
+            selectedFile?.let { AidenWorkspaceHtmlPreview.initialMode(it) } ?: AidenWorkspaceHtmlPreview.Mode.SOURCE
+        )
+    }
+    var previewReloadKey by remember(selectedFile?.id) { mutableIntStateOf(0) }
+    var previewFailed by remember(selectedFile?.id, previewReloadKey) { mutableStateOf(false) }
+    var pendingHtmlLink by remember { mutableStateOf<String?>(null) }
+    val previewScheme = AidenVisualDocumentScheme.forDarkTheme(palette.isDark)
+    val previewBodySize = 16f * appearance.fontSize.scaleFactor
+    val htmlThemeCss = remember(palette, previewScheme, previewBodySize) {
+        AidenHtmlPreviewTheme.css(
+            palette = palette,
+            scheme = previewScheme,
+            bodySize = previewBodySize
+        )
+    }
 
     Scaffold(
         topBar = {
@@ -188,7 +302,10 @@ private fun AidenWorkspaceFilesContent(workspaceId: String, coordinator: AidenRe
                         if (!isEditing) {
                             AidenTonalButton(
                                 text = stringResource(R.string.action_edit),
-                                onClick = { controller.setEditing(true) },
+                                onClick = {
+                                    fileViewMode = AidenWorkspaceHtmlPreview.Mode.SOURCE
+                                    controller.setEditing(true)
+                                },
                                 enabled = availability().canEditDocument && client != null,
                                 contentPadding = PaddingValues(horizontal = 16.dp),
                                 modifier = Modifier.padding(end = 8.dp)
@@ -197,7 +314,12 @@ private fun AidenWorkspaceFilesContent(workspaceId: String, coordinator: AidenRe
                         if (isDirty) {
                             AidenDiscardSavePair(
                                 saving = isSaving,
-                                saveEnabled = !isSaving && availability().canEditDocument,
+                                saveEnabled = AidenWorkspaceHtmlPreview.canSaveDocument(
+                                    isDirty = isDirty,
+                                    isSaving = isSaving,
+                                    canEditDocument = availability().canEditDocument && client != null,
+                                    truncated = doc.truncated
+                                ),
                                 onDiscard = { showDiscardConfirmDialog = true },
                                 onSave = { controller.saveDocument() },
                                 modifier = Modifier.padding(end = 8.dp)
@@ -268,9 +390,110 @@ private fun AidenWorkspaceFilesContent(workspaceId: String, coordinator: AidenRe
 
             val doc = selectedFile
             if (doc != null) {
-                if (!isEditing) {
+                if (isSelectedHtml) {
+                    val previewLabel = stringResource(R.string.files_view_preview)
+                    val sourceLabel = stringResource(R.string.files_view_source)
+                    val effectiveMode = if (canPreviewSelectedHtml) fileViewMode else AidenWorkspaceHtmlPreview.Mode.SOURCE
+                    AidenSegmentedPillRow(
+                        options = listOf(AidenWorkspaceHtmlPreview.Mode.PREVIEW, AidenWorkspaceHtmlPreview.Mode.SOURCE),
+                        selected = effectiveMode,
+                        onSelect = { next ->
+                            if (canPreviewSelectedHtml || next == AidenWorkspaceHtmlPreview.Mode.SOURCE) {
+                                fileViewMode = next
+                                if (next == AidenWorkspaceHtmlPreview.Mode.PREVIEW) {
+                                    previewFailed = false
+                                }
+                            }
+                        },
+                        label = { mode ->
+                            if (mode == AidenWorkspaceHtmlPreview.Mode.PREVIEW) previewLabel else sourceLabel
+                        },
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)
+                    )
+                    if (!canPreviewSelectedHtml) {
+                        Text(
+                            text = stringResource(R.string.files_html_too_large_preview),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = palette.secondary,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp, vertical = 4.dp)
+                        )
+                    }
+                }
+                if (doc.truncated) {
+                    Surface(
+                        color = palette.warning.copy(alpha = 0.14f),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)
+                        ) {
+                            Icon(
+                                Icons.Outlined.WarningAmber,
+                                contentDescription = null,
+                                tint = palette.warning,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text(
+                                text = stringResource(R.string.files_truncated_save_disabled),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = palette.foreground
+                            )
+                        }
+                    }
+                }
+                val showsPreview = canPreviewSelectedHtml && fileViewMode == AidenWorkspaceHtmlPreview.Mode.PREVIEW
+                if (showsPreview) {
+                    if (previewFailed) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .padding(24.dp),
+                            verticalArrangement = Arrangement.spacedBy(14.dp, Alignment.CenterVertically),
+                            horizontalAlignment = Alignment.CenterHorizontally
+                        ) {
+                            Icon(
+                                Icons.Outlined.WarningAmber,
+                                contentDescription = null,
+                                tint = palette.warning,
+                                modifier = Modifier.size(32.dp)
+                            )
+                            Text(
+                                text = stringResource(R.string.files_html_preview_failed),
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = palette.foreground,
+                                textAlign = TextAlign.Center
+                            )
+                            AidenPrimaryButton(
+                                text = stringResource(R.string.action_retry),
+                                onClick = {
+                                    previewFailed = false
+                                    previewReloadKey += 1
+                                }
+                            )
+                        }
+                    } else {
+                        val previewCd = stringResource(R.string.files_html_preview_cd)
+                        AidenSandboxedHtmlView(
+                            html = draftContent,
+                            allowsScripts = true,
+                            themeCSS = htmlThemeCss,
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .semantics { contentDescription = previewCd },
+                            scrolls = true,
+                            reloadKey = previewReloadKey,
+                            onLinkOffer = { pendingHtmlLink = it },
+                            onFailure = { previewFailed = true }
+                        )
+                    }
+                } else if (!isEditing) {
                     val lines = remember(doc.id, draftContent) { AidenWorkspaceSourcePreview.lines(draftContent) }
                     val gutterColor = MaterialTheme.colorScheme.surfaceContainerLow
+                    val horizontalScroll = rememberScrollState()
                     LazyColumn(
                         Modifier
                             .fillMaxSize()
@@ -297,36 +520,48 @@ private fun AidenWorkspaceFilesContent(workspaceId: String, coordinator: AidenRe
                                     modifier = Modifier.width(36.dp)
                                 )
                                 Spacer(Modifier.width(16.dp))
-                                androidx.compose.foundation.text.selection.SelectionContainer {
-                                    Text(lines[index], color = palette.foreground, fontFamily = FontFamily.Monospace, fontSize = 13.sp)
+                                Box(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .horizontalScroll(horizontalScroll)
+                                ) {
+                                    SelectionContainer {
+                                        Text(
+                                            text = lines[index],
+                                            color = palette.foreground,
+                                            fontFamily = FontFamily.Monospace,
+                                            fontSize = 13.sp,
+                                            softWrap = false
+                                        )
+                                    }
                                 }
                             }
                         }
                     }
                 } else {
-                // File Editor
-                Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .background(palette.raised)
-                        .padding(16.dp)
-                ) {
-                    BasicTextField(
-                        value = draftContent,
-                        onValueChange = { controller.updateDraft(it) },
-                        textStyle = TextStyle(
-                            fontFamily = FontFamily.Monospace,
-                            fontSize = 13.sp,
-                            color = palette.foreground,
-                            lineHeight = 20.sp
-                        ),
-                        cursorBrush = SolidColor(palette.accent),
-                        readOnly = !availability().canEditDocument || client == null,
+                    // File Editor
+                    Box(
                         modifier = Modifier
                             .fillMaxSize()
-                            .verticalScroll(rememberScrollState())
-                    )
-                }
+                            .background(palette.raised)
+                            .padding(16.dp)
+                    ) {
+                        BasicTextField(
+                            value = draftContent,
+                            onValueChange = { controller.updateDraft(it) },
+                            textStyle = TextStyle(
+                                fontFamily = FontFamily.Monospace,
+                                fontSize = 13.sp,
+                                color = palette.foreground,
+                                lineHeight = 20.sp
+                            ),
+                            cursorBrush = SolidColor(palette.accent),
+                            readOnly = !availability().canEditDocument || client == null,
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .verticalScroll(rememberScrollState())
+                        )
+                    }
                 }
             } else {
                 // File Index List
@@ -350,51 +585,74 @@ private fun AidenWorkspaceFilesContent(workspaceId: String, coordinator: AidenRe
                     singleLine = true
                 )
 
-                LazyColumn(
-                    modifier = Modifier.fillMaxSize(),
-                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 4.dp),
-                    verticalArrangement = Arrangement.spacedBy(AidenShape.GroupGap)
+                PullToRefreshBox(
+                    isRefreshing = isLoading && fileIndex != null,
+                    onRefresh = { controller.refreshFiles() },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .weight(1f)
                 ) {
-                    if (fileIndex == null && isLoading) {
-                        item(key = "files-skeleton") {
-                            AidenSkeletonList(count = 8, supporting = false, loadingDescription = stringResource(R.string.files_loading))
-                        }
-                    } else if (filteredEntries.isEmpty() && !isLoading) {
-                        item {
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(40.dp),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                                    Icon(Icons.Default.FolderOpen, contentDescription = null, tint = palette.secondary, modifier = Modifier.size(48.dp))
-                                    Spacer(modifier = Modifier.height(12.dp))
-                                    Text(stringResource(R.string.files_no_matches), style = MaterialTheme.typography.bodyMedium, color = palette.secondary)
+                    LazyColumn(
+                        modifier = Modifier.fillMaxSize(),
+                        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 4.dp),
+                        verticalArrangement = Arrangement.spacedBy(AidenShape.GroupGap)
+                    ) {
+                        if (fileIndex == null && isLoading) {
+                            item(key = "files-skeleton") {
+                                AidenSkeletonList(count = 8, supporting = false, loadingDescription = stringResource(R.string.files_loading))
+                            }
+                        } else if (filteredEntries.isEmpty() && !isLoading) {
+                            item(key = "files-empty") {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(40.dp),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                        Icon(Icons.Default.FolderOpen, contentDescription = null, tint = palette.secondary, modifier = Modifier.size(48.dp))
+                                        Spacer(modifier = Modifier.height(12.dp))
+                                        Text(stringResource(R.string.files_no_matches), style = MaterialTheme.typography.bodyMedium, color = palette.secondary)
+                                    }
                                 }
                             }
                         }
-                    }
 
-                    cursors.forEach { (path, _) ->
-                        if (path.isEmpty() || path in expanded) {
-                            item(key = "page:$path") {
-                                TextButton(contentPadding = AidenButtonDefaults.TextContentPadding, onClick = { controller.loadPage(fileIndex?.entries?.firstOrNull { it.displayPath == path }) },
-                                    enabled = path !in loadingFolders && availability().canLoadPage && !isLoading) {
-                                    Text(if (path.isEmpty()) stringResource(R.string.files_load_more) else stringResource(R.string.files_load_more_in, path))
+                        items(treeItems, key = { it.key }) { item ->
+                            when (item) {
+                                is AidenFileTreeListItem.Entry -> {
+                                    AidenWorkspaceFileTreeRow(
+                                        entry = item.entry,
+                                        index = item.index,
+                                        count = item.count,
+                                        expanded = item.entry.displayPath in expanded,
+                                        enabled = item.entry.kind != AidenWorkspaceFileKind.SYMLINK && item.entry.displayPath !in loadingFolders,
+                                        onClick = { controller.openEntry(item.entry) }
+                                    )
+                                }
+                                is AidenFileTreeListItem.LoadMore -> {
+                                    val loadMoreIndent = if (item.directoryPath.isEmpty()) {
+                                        0.dp
+                                    } else {
+                                        val folderDepth = AidenFileTreeLayout.depth(item.directoryPath) + 1
+                                        AidenFileTreeLayout.indent(folderDepth, AidenFileTreeStep.value).dp
+                                    }
+                                    TextButton(
+                                        contentPadding = AidenButtonDefaults.TextContentPadding,
+                                        onClick = { controller.loadPage(item.directory) },
+                                        enabled = item.directoryPath !in loadingFolders && availability().canLoadPage && !isLoading,
+                                        modifier = Modifier.padding(start = loadMoreIndent)
+                                    ) {
+                                        val label = if (item.directoryPath.isEmpty()) {
+                                            stringResource(R.string.files_load_more)
+                                        } else {
+                                            stringResource(R.string.files_load_more_in, item.directory?.name ?: item.directoryPath)
+                                        }
+                                        Text(label)
+                                    }
                                 }
                             }
                         }
-                    }
-                    itemsIndexed(filteredEntries, key = { _, entry -> entry.displayPath }) { index, entry ->
-                        AidenWorkspaceFileTreeRow(
-                            entry = entry,
-                            index = index,
-                            count = filteredEntries.size,
-                            expanded = entry.displayPath in expanded,
-                            enabled = entry.kind != AidenWorkspaceFileKind.SYMLINK && entry.displayPath !in loadingFolders,
-                            onClick = { controller.openEntry(entry) }
-                        )
                     }
                 }
             }
@@ -443,6 +701,47 @@ private fun AidenWorkspaceFilesContent(workspaceId: String, coordinator: AidenRe
                 Text(message)
             }
         }
+    }
+
+    pendingHtmlLink?.let { link ->
+        AlertDialog(
+            onDismissRequest = { pendingHtmlLink = null },
+            title = { Text(stringResource(R.string.files_open_link_title)) },
+            text = {
+                Text(
+                    text = link,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = palette.secondary,
+                    maxLines = 6,
+                    overflow = TextOverflow.Ellipsis
+                )
+            },
+            confirmButton = {
+                AidenDialogConfirmButton(
+                    text = stringResource(R.string.files_open_link_confirm),
+                    onClick = {
+                        pendingHtmlLink = null
+                        openWorkspacePreviewLink(context, link)
+                    }
+                )
+            },
+            dismissButton = {
+                AidenDialogDismissButton(onClick = { pendingHtmlLink = null })
+            },
+            shape = AidenShape.Dialog,
+            containerColor = palette.raised
+        )
+    }
+}
+
+private fun openWorkspacePreviewLink(context: Context, rawUrl: String) {
+    val url = AidenPreviewNavigation.externalUrl(rawUrl) ?: return
+    try {
+        context.startActivity(
+            Intent(Intent.ACTION_VIEW, url.toUri()).addCategory(Intent.CATEGORY_BROWSABLE)
+        )
+    } catch (_: Exception) {
+        // No browser handles the link; it stays unopened.
     }
 }
 
