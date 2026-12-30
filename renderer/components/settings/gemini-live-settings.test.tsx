@@ -167,20 +167,14 @@ test("Live readiness folds with a Ready badge when required checks pass, and ope
       },
     },
   );
-  const readyTitle = await screen.findByText("Live readiness");
-  const readyDetails = readyTitle.closest("details") as HTMLDetailsElement | null;
-  assert.ok(readyDetails);
-  await waitFor(() => assert.equal(readyDetails.open, false));
-  const readySummary = readyTitle.closest("summary");
-  assert.ok(readySummary);
-  await within(readySummary).findByText("Ready");
+  const readyTrigger = await screen.findByRole("button", { name: /^Live readiness/u });
+  await waitFor(() => assert.equal(readyTrigger.getAttribute("aria-expanded"), "false"));
+  await within(readyTrigger).findByText("Ready");
   cleanup();
 
   await mount({}, { ...DISABLED_APP_CAPABILITIES, geminiLive: true }, { microphone: "granted" });
-  const missingTitle = await screen.findByText("Live readiness");
-  const missingDetails = missingTitle.closest("details") as HTMLDetailsElement | null;
-  assert.ok(missingDetails);
-  await waitFor(() => assert.equal(missingDetails.open, true));
+  const missingTrigger = await screen.findByRole("button", { name: /^Live readiness/u });
+  await waitFor(() => assert.equal(missingTrigger.getAttribute("aria-expanded"), "true"));
 });
 
 test("Permissions consolidates chat, voice approval, and app control switches, while Audio devices and Voice and look fold", async () => {
@@ -210,16 +204,12 @@ test("Permissions consolidates chat, voice approval, and app control switches, w
       assert.equal(screen.queryByText("Allow and deny phrases in 11 languages") === null, true),
     );
 
-    const audioTitle = screen.getByText("Audio devices");
-    const audioDetails = audioTitle.closest("details") as HTMLDetailsElement | null;
-    assert.ok(audioDetails);
-    assert.equal(audioDetails.open, false);
+    const audioTrigger = screen.getByRole("button", { name: /^Audio devices/u });
+    assert.equal(audioTrigger.getAttribute("aria-expanded"), "false");
     screen.getByText("Input: System default · Output: System default");
 
-    const voiceTitle = screen.getByText("Voice and look");
-    const voiceDetails = voiceTitle.closest("details") as HTMLDetailsElement | null;
-    assert.ok(voiceDetails);
-    assert.equal(voiceDetails.open, false);
+    const voiceTrigger = screen.getByRole("button", { name: /^Voice and look/u });
+    assert.equal(voiceTrigger.getAttribute("aria-expanded"), "false");
     screen.getByText("Puck · 1× · Spectrum");
   } finally {
     Object.defineProperty(navigator, "mediaDevices", {
@@ -243,12 +233,12 @@ test("Audio devices opens automatically when listing audio devices fails", async
   });
   try {
     await mount({}, { ...DISABLED_APP_CAPABILITIES, geminiLive: true });
-    const audioTitle = await screen.findByText("Audio devices");
-    const audioDetails = audioTitle.closest("details") as HTMLDetailsElement | null;
-    assert.ok(audioDetails);
-    await waitFor(() => assert.equal(audioDetails.open, true));
+    const audioTrigger = await screen.findByRole("button", { name: /^Audio devices/u });
+    const audioDisclosure = audioTrigger.closest("[data-state]") as HTMLElement | null;
+    assert.ok(audioDisclosure);
+    await waitFor(() => assert.equal(audioTrigger.getAttribute("aria-expanded"), "true"));
     const alert = await screen.findByRole("alert");
-    assert.equal(audioDetails.contains(alert), false);
+    assert.equal(audioDisclosure.contains(alert), false);
   } finally {
     Object.defineProperty(navigator, "mediaDevices", {
       configurable: true,
@@ -277,18 +267,18 @@ test("Audio devices stays folded without a false alarm while enumeration settles
   });
   try {
     await mount({}, { ...DISABLED_APP_CAPABILITIES, geminiLive: true });
-    const audioTitle = await screen.findByText("Audio devices");
-    const audioDetails = audioTitle.closest("details") as HTMLDetailsElement;
-    assert.equal(audioDetails.open, false);
-    assert.equal(within(audioDetails).queryByText("Needs attention"), null);
+    const audioTrigger = await screen.findByRole("button", { name: /^Audio devices/u });
+    const audioDisclosure = audioTrigger.closest("[data-state]") as HTMLElement;
+    assert.equal(audioTrigger.getAttribute("aria-expanded"), "false");
+    assert.equal(within(audioDisclosure).queryByText("Needs attention"), null);
     screen.getByText("Input: Checking device… · Output: System default");
 
     finish([
       { kind: "audioinput", deviceId: "fixture-mic", label: "Fixture mic" } as MediaDeviceInfo,
     ]);
     await screen.findByText("Input: Fixture mic · Output: System default");
-    assert.equal(audioDetails.open, false);
-    assert.equal(within(audioDetails).queryByText("Needs attention"), null);
+    assert.equal(audioTrigger.getAttribute("aria-expanded"), "false");
+    assert.equal(within(audioDisclosure).queryByText("Needs attention"), null);
   } finally {
     localStorage.removeItem("aiden.live.audio-devices.v1");
     Object.defineProperty(navigator, "mediaDevices", {
@@ -316,12 +306,12 @@ test("Audio devices treats hidden device IDs as permission-limited instead of un
   });
   try {
     await mount({}, { ...DISABLED_APP_CAPABILITIES, geminiLive: true });
-    const audioTitle = await screen.findByText("Audio devices");
-    const audioDetails = audioTitle.closest("details") as HTMLDetailsElement;
+    const audioTrigger = await screen.findByRole("button", { name: /^Audio devices/u });
+    const audioDisclosure = audioTrigger.closest("[data-state]") as HTMLElement;
     await screen.findByText("Input: Saved device · Output: System default");
-    assert.equal(audioDetails.open, false);
-    assert.equal(within(audioDetails).queryByText("Needs attention"), null);
-    within(audioDetails).getByText(/Device names aren’t available/u);
+    assert.equal(audioTrigger.getAttribute("aria-expanded"), "false");
+    assert.equal(within(audioDisclosure).queryByText("Needs attention"), null);
+    within(audioDisclosure).getByText(/Device names aren’t available/u);
   } finally {
     localStorage.removeItem("aiden.live.audio-devices.v1");
     Object.defineProperty(navigator, "mediaDevices", {
@@ -355,18 +345,18 @@ test("Audio devices opens with attention when only system-default output is supp
   });
   try {
     await mount({}, { ...DISABLED_APP_CAPABILITIES, geminiLive: true });
-    const audioTitle = await screen.findByText("Audio devices");
-    const audioDetails = audioTitle.closest("details") as HTMLDetailsElement;
-    await waitFor(() => assert.equal(audioDetails.open, true));
-    within(audioDetails).getByText("Needs attention");
+    const audioTrigger = await screen.findByRole("button", { name: /^Audio devices/u });
+    const audioDisclosure = audioTrigger.closest("[data-state]") as HTMLElement;
+    await waitFor(() => assert.equal(audioTrigger.getAttribute("aria-expanded"), "true"));
+    within(audioDisclosure).getByText("Needs attention");
     screen.getByText("Input: System default · Output: System default only");
-    const output = within(audioDetails).getByRole("combobox", { name: "Live output device" });
+    const output = within(audioDisclosure).getByRole("combobox", { name: "Live output device" });
     assert.match(output.textContent ?? "", /System default only/u);
-    within(audioDetails).getByText("This runtime supports system-default output only.");
+    within(audioDisclosure).getByText("This runtime supports system-default output only.");
 
     fireEvent.pointerDown(output, { button: 0, ctrlKey: false, pointerType: "mouse" });
     fireEvent.click(await screen.findByRole("option", { name: "System default" }));
-    await waitFor(() => assert.equal(within(audioDetails).queryByText("Needs attention"), null));
+    await waitFor(() => assert.equal(within(audioDisclosure).queryByText("Needs attention"), null));
   } finally {
     localStorage.removeItem("aiden.live.audio-devices.v1");
     if (originalAudioContext) {
@@ -400,22 +390,20 @@ test("a devicechange failure after Audio devices is closed still shows its alert
   });
   try {
     await mount({}, { ...DISABLED_APP_CAPABILITIES, geminiLive: true });
-    const audioTitle = await screen.findByText("Audio devices");
-    const audioDetails = audioTitle.closest("details") as HTMLDetailsElement;
-    const summary = audioTitle.closest("summary");
-    assert.ok(summary);
-    await waitFor(() => assert.equal(audioDetails.open, false));
-    fireEvent.click(summary);
-    assert.equal(audioDetails.open, true);
-    fireEvent.click(summary);
-    assert.equal(audioDetails.open, false);
+    const audioTrigger = await screen.findByRole("button", { name: /^Audio devices/u });
+    const audioDisclosure = audioTrigger.closest("[data-state]") as HTMLElement;
+    await waitFor(() => assert.equal(audioTrigger.getAttribute("aria-expanded"), "false"));
+    fireEvent.click(audioTrigger);
+    assert.equal(audioTrigger.getAttribute("aria-expanded"), "true");
+    fireEvent.click(audioTrigger);
+    assert.equal(audioTrigger.getAttribute("aria-expanded"), "false");
 
     fail = true;
     deviceChangeListeners[0]?.();
     const alert = await screen.findByRole("alert");
     assert.match(alert.textContent ?? "", /Could not list audio devices/u);
-    assert.equal(audioDetails.contains(alert), false);
-    assert.equal(audioDetails.open, false);
+    assert.equal(audioDisclosure.contains(alert), false);
+    assert.equal(audioTrigger.getAttribute("aria-expanded"), "false");
   } finally {
     Object.defineProperty(navigator, "mediaDevices", {
       configurable: true,
@@ -426,10 +414,8 @@ test("a devicechange failure after Audio devices is closed still shows its alert
 
 test("Live audio device pickers expose the selected device name in a keyboard-focus Tooltip", async () => {
   await mount();
-  const audioTitle = await screen.findByText("Audio devices");
-  const summary = audioTitle.closest("summary");
-  assert.ok(summary);
-  fireEvent.click(summary);
+  const audioTrigger = await screen.findByRole("button", { name: /^Audio devices/u });
+  if (audioTrigger.getAttribute("aria-expanded") !== "true") fireEvent.click(audioTrigger);
   const inputSelect = await screen.findByRole("combobox", { name: "Live input device" });
   assert.equal(inputSelect.hasAttribute("title"), false);
   act(() => inputSelect.focus());

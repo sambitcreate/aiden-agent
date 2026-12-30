@@ -42,7 +42,7 @@ test("Live audio selectors keep long labels and chevrons inside their bounds", a
     .getByRole("button", { name: "Voice & Speech", exact: true })
     .click();
   await page.getByRole("tab", { name: "Aiden Live", exact: true }).click();
-  await page.locator("summary", { hasText: "Audio devices" }).click();
+  await page.getByRole("button", { name: /^Audio devices\b/u }).click();
   for (const width of [1280, 600, 390]) {
     await aiden.app.evaluate(
       ({ BrowserWindow }, size) => BrowserWindow.getAllWindows()[0].setSize(size, 900),
@@ -471,7 +471,7 @@ test("text fields rest on a fill and deepen it on focus without an accent edge",
     .getByRole("navigation", { name: "Settings" })
     .getByRole("button", { name: "Voice & Speech", exact: true })
     .click();
-  await page.locator("summary", { hasText: "Vocabulary" }).click();
+  await page.getByRole("button", { name: /^Vocabulary\b/u }).click();
   const field = page.getByRole("textbox", { name: "Heard as" });
   await expect(field).toBeVisible();
   const look = () =>
@@ -705,7 +705,7 @@ test("composer context usage visibility updates immediately from Appearance", as
       .getByRole("navigation", { name: "Settings" })
       .getByRole("button", { name: "Preferences", exact: true })
       .click();
-    await page.locator("summary", { hasText: "Chat details" }).click();
+    await page.getByRole("button", { name: /^Chat details\b/u }).click();
     const preference = page.getByRole("switch", { name: "Show context usage in composer" });
     await preference.click();
     await expect(preference).toBeChecked({ checked: enabled });
@@ -728,7 +728,7 @@ test("chat detail, collapse, busy-send and shared link preferences persist witho
       .click();
   };
   await openAppearance();
-  await page.locator("summary", { hasText: "Chat details" }).click();
+  await page.getByRole("button", { name: /^Chat details\b/u }).click();
   for (const [name, value] of [
     ["Work details", "Verbose"],
     ["When to collapse work details", "On next message"],
@@ -778,7 +778,7 @@ test("chat detail, collapse, busy-send and shared link preferences persist witho
   );
   page = await aiden.relaunch();
   await openAppearance();
-  await page.locator("summary", { hasText: "Chat details" }).click();
+  await page.getByRole("button", { name: /^Chat details\b/u }).click();
   await expect(page.getByRole("combobox", { name: "Work details", exact: true })).toHaveText(
     "Verbose",
   );

@@ -158,9 +158,8 @@ test("every theme tile previews the light or dark look the chosen mode gives it"
 
 test("ChatPreferenceField renders accessible InfoHint triggers for secondary caveats", async () => {
   await mount();
-  const chatDetailsSummary = screen.getByText("Chat details").closest("summary");
-  assert.ok(chatDetailsSummary);
-  fireEvent.click(chatDetailsSummary);
+  const chatDetailsTrigger = screen.getByRole("button", { name: /^Chat details/u });
+  fireEvent.click(chatDetailsTrigger);
   const hints: Array<[string, RegExp]> = [
     ["About work details", /Verbose keeps tool activity open in history/u],
     ["About collapsing work details", /manual choices always take priority/u],
@@ -176,13 +175,12 @@ test("ChatPreferenceField renders accessible InfoHint triggers for secondary cav
 
 test("secondary chat tuning and Quick Chat fold into SettingsDisclosure cards with live summaries", async () => {
   await mount();
-  const chatDetailsSummary = screen.getByText("Chat details").closest("summary");
-  assert.ok(chatDetailsSummary);
-  const chatDetails = chatDetailsSummary.closest("details") as HTMLDetailsElement | null;
+  const chatDetailsTrigger = screen.getByRole("button", { name: /^Chat details/u });
+  const chatDetails = chatDetailsTrigger.closest("[data-state]") as HTMLElement | null;
   assert.ok(chatDetails);
-  assert.equal(chatDetails.open, false);
+  assert.equal(chatDetailsTrigger.getAttribute("aria-expanded"), "false");
   assert.match(
-    chatDetailsSummary.textContent ?? "",
+    chatDetailsTrigger.textContent ?? "",
     /On completion · Tool activity off · Context usage shown/u,
   );
 
@@ -190,12 +188,9 @@ test("secondary chat tuning and Quick Chat fold into SettingsDisclosure cards wi
   const workDetails = screen.getByRole("combobox", { name: "Work details" });
   assert.equal(chatDetails.contains(workDetails), false);
 
-  const quickChatSummary = screen.getByText("Quick Chat").closest("summary");
-  assert.ok(quickChatSummary);
-  const quickChatDetails = quickChatSummary.closest("details") as HTMLDetailsElement | null;
-  assert.ok(quickChatDetails);
-  assert.equal(quickChatDetails.open, false);
-  assert.match(quickChatSummary.textContent ?? "", /Temporary · Stays open/u);
+  const quickChatTrigger = screen.getByRole("button", { name: /^Quick Chat/u });
+  assert.equal(quickChatTrigger.getAttribute("aria-expanded"), "false");
+  assert.match(quickChatTrigger.textContent ?? "", /Temporary · Stays open/u);
 });
 
 async function mountForDebouncedSave(waitForSave?: Promise<void>) {
@@ -226,6 +221,7 @@ async function mountForDebouncedSave(waitForSave?: Promise<void>) {
       </QueryClientProvider>
     </TooltipProvider>,
   );
+  fireEvent.click(await screen.findByRole("button", { name: /^Chat details/u }));
   const toggle = await screen.findByRole("switch", { name: "Show tool activity" });
   await waitFor(() => assert.equal(toggle.hasAttribute("aria-busy"), false));
   return { patches, toggle };

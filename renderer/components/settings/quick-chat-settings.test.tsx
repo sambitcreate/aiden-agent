@@ -26,12 +26,13 @@ test("QuickChatSettings defaults to Temporary and pinned mini-modal, and persist
       </QueryClientProvider>,
     );
 
+    const trigger = await screen.findByRole("button", { name: /^Quick Chat/u });
+    assert.equal(trigger.getAttribute("aria-expanded"), "false");
+    assert.match(trigger.textContent ?? "", /Temporary · Stays open/u);
+    fireEvent.click(trigger);
+
     const modeTrigger = await screen.findByRole("combobox", { name: "Default Quick Chat mode" });
     assert.ok(modeTrigger.textContent?.includes("Temporary"));
-    const summary = screen.getByText("Quick Chat").closest("summary");
-    assert.ok(summary);
-    assert.equal((summary.closest("details") as HTMLDetailsElement | null)?.open, false);
-    assert.match(summary.textContent ?? "", /Temporary · Stays open/u);
 
     const blurSwitch = screen.getByRole("switch", {
       name: "Keep mini-modal open when clicking outside",
@@ -51,7 +52,7 @@ test("QuickChatSettings defaults to Temporary and pinned mini-modal, and persist
       assert.deepEqual(setCall.args[0], { quickChatKeepOpenOnBlur: false });
     });
     assert.equal(blurSwitch.getAttribute("aria-checked"), "false");
-    assert.match(summary.textContent ?? "", /Temporary · Hides on click outside/u);
+    assert.match(trigger.textContent ?? "", /Temporary · Hides on click outside/u);
   } finally {
     qc.clear();
   }
@@ -75,6 +76,7 @@ test("QuickChatSettings reflects stored quickChatDefaultPersistence and quickCha
       </QueryClientProvider>,
     );
 
+    fireEvent.click(await screen.findByRole("button", { name: /^Quick Chat/u }));
     const modeTrigger = await screen.findByRole("combobox", { name: "Default Quick Chat mode" });
     await waitFor(() => {
       assert.ok(modeTrigger.textContent?.includes("Last used workspace"));
