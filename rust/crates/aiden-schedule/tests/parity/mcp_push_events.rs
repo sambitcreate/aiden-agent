@@ -1,4 +1,6 @@
-//! Main v0.74, main/services/mcp-push-events.test.ts (listing and subscribing)
+//! port-of: main/services/mcp-push-events.test.ts
+//!
+//! Listing and subscribing; the watches run in `codemode/triggers.rs`.
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering};
@@ -23,6 +25,8 @@ pub struct FakeMcpClient {
     capabilities: Value,
     pub requests: Mutex<Vec<(String, Option<Value>)>>,
     handlers: Mutex<HashMap<String, Handler>>,
+    /// How long the server takes for each answer.
+    pub takes: Mutex<Duration>,
     next_id: AtomicU64,
     notifications: Arc<Mutex<Vec<(u64, String, NotificationListener)>>>,
     closes: Arc<Mutex<Vec<(u64, CloseListener)>>>,
@@ -35,6 +39,7 @@ impl FakeMcpClient {
             capabilities,
             requests: Mutex::default(),
             handlers: Mutex::default(),
+            takes: Mutex::default(),
             next_id: AtomicU64::new(1),
             notifications: Arc::default(),
             closes: Arc::default(),
@@ -94,6 +99,10 @@ impl McpLiveClientLike for FakeMcpClient {
 
     async fn request(&self, method: &str, params: Option<Value>, _timeout: Duration) -> Result<Value, McpRpcFailure> {
         self.requests.lock().unwrap().push((method.to_owned(), params.clone()));
+        let takes = *self.takes.lock().unwrap();
+        if !takes.is_zero() {
+            tokio::time::sleep(takes).await;
+        }
         let handler = self.handlers.lock().unwrap().get(method).cloned();
         match handler {
             Some(handler) => handler(params.as_ref()),
@@ -151,7 +160,7 @@ fn event(server_id: &str, event: &str, resource_uri: Option<&str>, args: Option<
     }
 }
 
-/// main: listMcpPushEvents lists subscribable resources (capped at 50), listChanged notifications, and custom events/list
+/// ts: listMcpPushEvents lists subscribable resources (capped at 50), listChanged notifications, and custom events/list
 #[tokio::test]
 async fn listing_caps_resources_at_50_and_names_list_changed_and_custom_events() {
     let client = FakeMcpClient::new(json!({
@@ -205,7 +214,7 @@ async fn listing_caps_resources_at_50_and_names_list_changed_and_custom_events()
     assert_eq!(custom[1].event, "github.check.failed");
 }
 
-/// main: listMcpPushEvents silently ignores events/list method-not-found and skips disconnected clients
+/// ts: listMcpPushEvents silently ignores events/list method-not-found and skips disconnected clients
 #[tokio::test]
 async fn listing_ignores_a_missing_events_list_and_never_asks_a_disconnected_server() {
     let client = FakeMcpClient::new(json!({ "resources": { "subscribe": true }, "tools": { "listChanged": true } }));
@@ -222,7 +231,7 @@ async fn listing_ignores_a_missing_events_list_and_never_asks_a_disconnected_ser
     assert!(closed.requests().is_empty());
 }
 
-/// main: subscribeMcpPushEvent handles resource subscription, URI filtering, and unsubscribe cleanup
+/// ts: subscribeMcpPushEvent handles resource subscription, URI filtering, and unsubscribe cleanup
 #[tokio::test]
 async fn a_resource_subscription_filters_by_uri_and_cleans_up_once() {
     let client = FakeMcpClient::new(json!({ "resources": { "subscribe": true } }));
@@ -258,7 +267,7 @@ async fn a_resource_subscription_filters_by_uri_and_cleans_up_once() {
     assert_eq!(on.received.lock().unwrap().len(), 1);
 }
 
-/// main: subscribeMcpPushEvent handles custom events with cursor, data 32 KiB cap, and onClose
+/// ts: subscribeMcpPushEvent handles custom events with cursor, data 32 KiB cap, and onClose
 #[tokio::test]
 async fn a_custom_event_resumes_from_its_cursor_bounds_its_data_and_reports_a_close() {
     let client = FakeMcpClient::new(json!({}));
@@ -324,7 +333,7 @@ async fn ending_a_custom_subscription_names_the_event() {
     );
 }
 
-/// main: subscribeMcpPushEvent cleans up listeners if subscribe RPC rejects
+/// ts: subscribeMcpPushEvent cleans up listeners if subscribe RPC rejects
 #[tokio::test]
 async fn a_refused_subscription_leaves_no_listener() {
     let refused = |_: Option<&Value>| Err(McpRpcFailure { code: None, message: "Unauthorized subscription".into() });
@@ -343,7 +352,7 @@ async fn a_refused_subscription_leaves_no_listener() {
     assert_eq!(passive.received.lock().unwrap().len(), 1);
 }
 
-/// main: createListMcpEventsTool returns list_mcp_events AgentTool inspecting only connected servers
+/// ts: createListMcpEventsTool returns list_mcp_events AgentTool inspecting only connected servers
 #[tokio::test]
 async fn the_agent_lists_the_events_of_connected_servers_only() {
     use aiden_schedule::mcp_push::events_tool::{ConnectedMcpServer, list_connected_mcp_events};
@@ -371,4 +380,36 @@ async fn the_agent_lists_the_events_of_connected_servers_only() {
     assert_eq!(one["events"][0]["serverId"], "beta");
     let missing = list_connected_mcp_events(&json!({ "serverId": "gamma" }), connected()).await;
     assert_eq!((&missing["connected"], &missing["events"]), (&json!(false), &json!([])));
+}
+
+/// ts: createListMcpEventsTool queries 6 connected servers with bounded concurrency 4, preserves target order, isolates errors, and stops on abort
+///
+/// The stop: `a_stopped_listing_ends_at_once_and_asks_no_further_server` in the desktop.
+#[tokio::test(start_paused = true)]
+async fn slow_servers_are_listed_together_and_answer_in_their_order() {
+    use aiden_schedule::mcp_push::events_tool::{ConnectedMcpServer, list_connected_mcp_events};
+    // The first server is the slowest, the third fails and the fifth waits for a free place.
+    let servers: Vec<ConnectedMcpServer> = [400, 100, 200, 300, 100]
+        .into_iter()
+        .enumerate()
+        .map(|(index, millis)| {
+            let client = FakeMcpClient::new(json!({ "resources": { "subscribe": true } }));
+            *client.takes.lock().unwrap() = Duration::from_millis(millis);
+            client.answers("resources/list", move |_| match index {
+                2 => Err(McpRpcFailure { code: Some(-32000), message: "Down for now".to_owned() }),
+                _ => Ok(json!({ "resources": [{ "uri": format!("db://{index}"), "name": "Rows" }] })),
+            });
+            ConnectedMcpServer { id: format!("srv-{index}"), name: String::new(), client: client as _ }
+        })
+        .collect();
+    let began = tokio::time::Instant::now();
+    let all = list_connected_mcp_events(&json!({}), servers).await;
+    assert_eq!(began.elapsed().as_millis(), 800, "the slowest server's two answers, not everyone's");
+    let column = |list: &str, key: &str| -> Vec<Value> {
+        all[list].as_array().unwrap().iter().map(|row| row[key].clone()).collect()
+    };
+    let ids = json!(["srv-0", "srv-1", "srv-2", "srv-3", "srv-4"]);
+    assert_eq!((json!(column("servers", "serverId")), json!(column("events", "serverId"))), (ids.clone(), ids));
+    // The failing server still offers its one general event, and hides no other.
+    assert_eq!(json!(column("events", "resourceUri")), json!(["db://0", "db://1", null, "db://3", "db://4"]), "{all}");
 }

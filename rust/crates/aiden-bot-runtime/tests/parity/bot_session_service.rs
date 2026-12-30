@@ -2910,6 +2910,8 @@ async fn natural_completion_ends_a_real_plan_after_a_running_observation_and_rev
         connect_card_status: None,
         schedule: None,
         max_pending: None,
+        max_pending_bytes: None,
+        coalesce_window_ms: None,
         classify_retry_ms: None,
         new_epoch: None,
         on_run_settled: Some(Arc::new(move |bot_id, state| {

@@ -787,6 +787,7 @@ fn a_pending_plan_reads_as_waiting() {
 
 mod full_live_parity {
     mod cards;
+    mod stream;
 
     use std::collections::{HashMap, HashSet, VecDeque};
     use std::future::Future;
@@ -1254,15 +1255,7 @@ mod full_live_parity {
         }
 
         fn watch(&self) -> LiveBoxFuture<Result<Box<dyn LiveConversationWatch>, String>> {
-            let conv = Arc::new(Self {
-                id: self.id.clone(),
-                entries: Arc::clone(&self.entries),
-                docs: Arc::clone(&self.docs),
-                listeners: Arc::clone(&self.listeners),
-                closed_flag: Arc::clone(&self.closed_flag),
-                closed_notify: Arc::clone(&self.closed_notify),
-                context_reads: Arc::clone(&self.context_reads),
-            });
+            let conv = Arc::new(self.clone());
             Box::pin(async move { Ok(Box::new(FakeWatch { conv }) as Box<dyn LiveConversationWatch>) })
         }
 
@@ -1370,6 +1363,8 @@ mod full_live_parity {
                 connect_card_status: None,
                 schedule: None,
                 max_pending: None,
+                max_pending_bytes: None,
+                coalesce_window_ms: None,
                 classify_retry_ms: None,
                 new_epoch: None,
                 on_run_settled: None,
@@ -3060,6 +3055,8 @@ mod full_live_parity {
             connect_card_status: None,
             schedule: None,
             max_pending: None,
+            max_pending_bytes: None,
+            coalesce_window_ms: None,
             classify_retry_ms: None,
             new_epoch: None,
             on_run_settled: None,
@@ -3557,6 +3554,8 @@ mod full_live_parity {
             connect_card_status: None,
             schedule: None,
             max_pending: None,
+            max_pending_bytes: None,
+            coalesce_window_ms: None,
             classify_retry_ms: None,
             new_epoch: None,
             on_run_settled: Some(Arc::new(move |_, st| {
@@ -3885,6 +3884,8 @@ mod full_live_parity {
             connect_card_status: None,
             schedule: None,
             max_pending: None,
+            max_pending_bytes: None,
+            coalesce_window_ms: None,
             classify_retry_ms: None,
             new_epoch: None,
             on_run_settled: None,
@@ -4497,6 +4498,8 @@ mod full_live_parity {
             connect_card_status: None,
             schedule: None,
             max_pending: None,
+            max_pending_bytes: None,
+            coalesce_window_ms: None,
             classify_retry_ms: None,
             new_epoch: None,
             on_run_settled: None,
@@ -4664,6 +4667,8 @@ mod full_live_parity {
             connect_card_status: None,
             schedule: None,
             max_pending: None,
+            max_pending_bytes: None,
+            coalesce_window_ms: None,
             classify_retry_ms: None,
             new_epoch: None,
             on_run_settled: None,
@@ -4793,6 +4798,8 @@ mod full_live_parity {
             connect_card_status: None,
             schedule: None,
             max_pending: None,
+            max_pending_bytes: None,
+            coalesce_window_ms: None,
             classify_retry_ms: None,
             new_epoch: None,
             on_run_settled: None,
@@ -5032,6 +5039,8 @@ mod full_live_parity {
             connect_card_status: None,
             schedule: None,
             max_pending: None,
+            max_pending_bytes: None,
+            coalesce_window_ms: None,
             classify_retry_ms: None,
             new_epoch: None,
             on_run_settled: None,
@@ -5264,6 +5273,8 @@ mod full_live_parity {
             connect_card_status: None,
             schedule: None,
             max_pending: None,
+            max_pending_bytes: None,
+            coalesce_window_ms: None,
             classify_retry_ms: None,
             new_epoch: None,
             on_run_settled: None,
@@ -5900,6 +5911,8 @@ mod full_live_parity {
             connect_card_status: None,
             schedule: None,
             max_pending: None,
+            max_pending_bytes: None,
+            coalesce_window_ms: None,
             classify_retry_ms: None,
             new_epoch: None,
             on_run_settled: None,
@@ -6390,6 +6403,8 @@ mod full_live_parity {
             connect_card_status: None,
             schedule: None,
             max_pending: None,
+            max_pending_bytes: None,
+            coalesce_window_ms: None,
             classify_retry_ms: None,
             new_epoch: None,
             on_run_settled: None,
@@ -6569,6 +6584,8 @@ mod full_live_parity {
             connect_card_status: None,
             schedule: None,
             max_pending: None,
+            max_pending_bytes: None,
+            coalesce_window_ms: None,
             classify_retry_ms: None,
             new_epoch: None,
             on_run_settled: None,
@@ -6669,6 +6686,8 @@ mod full_live_parity {
             connect_card_status: None,
             schedule: None,
             max_pending: None,
+            max_pending_bytes: None,
+            coalesce_window_ms: None,
             classify_retry_ms: None,
             new_epoch: None,
             on_run_settled: Some(Arc::new(move |bot_id, _| {

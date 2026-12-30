@@ -35,6 +35,7 @@ pub mod restoration;
 pub mod resume_wake;
 pub mod run_ledger;
 pub mod script;
+pub mod server_requests;
 pub mod service;
 pub mod settings;
 pub mod store;
