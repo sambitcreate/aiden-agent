@@ -5,16 +5,15 @@
 use std::collections::BTreeMap;
 
 use aiden_artifacts::types::{
-    WORKSPACE_ARTIFACT_LIMITS, WorkspaceArtifactChangeReason, WorkspaceArtifactCommandEntry,
-    WorkspaceArtifactImportPreview, WorkspaceArtifactPermission, WorkspaceArtifactRevisionSummary,
-    WorkspaceArtifactSourceAccess, WorkspaceArtifactSourceStatus, WorkspaceArtifactView,
-    WorkspaceArtifactsChangedEvent, workspace_artifact_command_list,
+    WORKSPACE_ARTIFACT_LIMITS, WorkspaceArtifactCommandEntry, WorkspaceArtifactImportPreview,
+    WorkspaceArtifactPermission, WorkspaceArtifactRevisionSummary, WorkspaceArtifactSourceAccess,
+    WorkspaceArtifactSourceStatus, WorkspaceArtifactView, workspace_artifact_command_list,
 };
 use aiden_artifacts::view::{
     ArtifactWorkspaceRef, WORKSPACE_ARTIFACT_PAGE_IDEAS, WorkspaceArtifactImportAccess, pick_workspace_artifact,
-    reveals_workspace_artifact, workspace_artifact_can_refresh, workspace_artifact_import_access,
-    workspace_artifact_new_page_request, workspace_artifact_page, workspace_artifact_page_access,
-    workspace_artifact_problems, workspace_artifact_revision_waits_for_approval,
+    workspace_artifact_can_refresh, workspace_artifact_import_access, workspace_artifact_new_page_request,
+    workspace_artifact_page, workspace_artifact_page_access, workspace_artifact_problems,
+    workspace_artifact_revision_waits_for_approval,
 };
 use aiden_icons::lucide;
 use aiden_markdown::MarkdownTheme;
@@ -31,10 +30,12 @@ fn text_edit(value: impl Into<String>) -> TextEdit {
 }
 
 mod running;
+mod tab;
 
 pub use running::{
     ArtifactAction, ArtifactWork, artifact_action_ended, artifact_refresh_ended, handle_artifact_page_action,
 };
+pub use tab::ArtifactsTabController;
 
 use crate::host::TranscriptHost;
 use crate::visuals::{AidenUiEvaluatedAction, artifact_page_visual_body, strip_ipc_error_prefix};
@@ -378,8 +379,11 @@ pub fn artifacts_panel_sync(host: &mut dyn ArtifactsPanelHost) {
     }
 
     // 3. Auto-refresh on open / revision change / approval transition.
-    let Some(ws_ref) = ws.as_ref() else { return };
-    let Some(view) = current_view.as_ref() else { return };
+    let (Some(ws_ref), Some(view)) = (ws.as_ref(), current_view.as_ref()) else {
+        // Nothing is shown: the next page shown counts as opened.
+        host.artifacts_ui_mut().last_refresh_key = None;
+        return;
+    };
     let approved = view.artifact.approved_digest.as_deref() == Some(view.digest.as_str());
     let next_key = (view.artifact.id.clone(), view.artifact.revision, approved, active);
     let prev_key = host.artifacts_ui().last_refresh_key.clone();
@@ -1416,109 +1420,4 @@ fn artifact_actions_menu<H: ArtifactsPanelHost + 'static>(
         .label(label)
         .w(224.0)
         .anchored(trigger_key.to_owned(), rune::Side::Bottom, rune::Align::End, 6.0)
-}
-
-/// Environment-panel controller for the Artifacts tab (`EnvironmentPanelProvider` artifacts slice):
-/// - reveals the tab and selects the new page when created in the active chat;
-/// - closes the tab when the last page is deleted (unless explicitly opened empty);
-/// - preserves a restored Artifacts tab while workspaces load or when list reading fails.
-#[derive(Debug, Clone, Default)]
-pub struct ArtifactsTabController {
-    pub tools_open: bool,
-    pub active_tab: String,
-    pub open_tabs: Vec<String>,
-    pub selected_artifact_id: Option<String>,
-    pub active_chat_id: Option<String>,
-    pub active_workspace_id: Option<String>,
-    pub opened_empty: bool,
-    pub artifacts: ArtifactsState,
-}
-
-impl ArtifactsTabController {
-    /// Sets the active chat and workspace.
-    pub fn set_active_chat(&mut self, chat_id: Option<String>, workspace_id: Option<String>) {
-        if self.active_workspace_id != workspace_id {
-            self.opened_empty = false;
-        }
-        self.active_chat_id = chat_id;
-        self.active_workspace_id = workspace_id;
-    }
-
-    /// Explicitly opens the Artifacts tab (from the launcher).
-    pub fn open_artifacts_tab(&mut self) {
-        self.tools_open = true;
-        self.active_tab = "artifacts".to_owned();
-        if !self.open_tabs.iter().any(|t| t == "artifacts") {
-            self.open_tabs.push("artifacts".to_owned());
-        }
-        if self.artifacts.views.is_empty() {
-            self.opened_empty = true;
-        }
-    }
-
-    /// Restores a persisted Artifacts tab at launch before workspaces have loaded.
-    pub fn restore_open_artifacts_tab(&mut self) {
-        self.tools_open = true;
-        self.active_tab = "artifacts".to_owned();
-        if !self.open_tabs.iter().any(|t| t == "artifacts") {
-            self.open_tabs.push("artifacts".to_owned());
-        }
-    }
-
-    /// Applies a loaded list result (or error) for `workspace_id`.
-    pub fn apply_list_result(&mut self, workspace_id: &str, result: Result<Vec<WorkspaceArtifactView>, String>) {
-        self.artifacts.workspace_id = Some(workspace_id.to_owned());
-        self.artifacts.loaded = true;
-        match result {
-            Ok(views) => {
-                let had_error = self.artifacts.error.is_some();
-                self.artifacts.error = None;
-                self.artifacts.views = views;
-                if self.artifacts.views.is_empty() && had_error && self.open_tabs.iter().any(|t| t == "artifacts") {
-                    self.opened_empty = true;
-                }
-            }
-            Err(err) => {
-                self.artifacts.error = Some(err);
-            }
-        }
-    }
-
-    /// Applies a `workspaces:artifacts-changed` notification together with the refreshed list.
-    pub fn on_changed(&mut self, event: &WorkspaceArtifactsChangedEvent, views: Vec<WorkspaceArtifactView>) {
-        if self.active_workspace_id.as_deref() != Some(event.workspace_id.as_str()) {
-            return;
-        }
-        self.artifacts.workspace_id = Some(event.workspace_id.clone());
-        self.artifacts.loaded = true;
-        self.artifacts.error = None;
-        self.artifacts.views = views;
-
-        if reveals_workspace_artifact(event, self.active_chat_id.as_deref(), self.active_workspace_id.as_deref()) {
-            self.tools_open = true;
-            self.active_tab = "artifacts".to_owned();
-            if !self.open_tabs.iter().any(|t| t == "artifacts") {
-                self.open_tabs.push("artifacts".to_owned());
-            }
-            self.selected_artifact_id = Some(event.artifact_id.clone());
-            self.opened_empty = false;
-            return;
-        }
-
-        if event.reason == WorkspaceArtifactChangeReason::Deleted
-            && self.artifacts.views.is_empty()
-            && !self.opened_empty
-        {
-            self.open_tabs.retain(|t| t != "artifacts");
-            if self.active_tab == "artifacts" {
-                self.active_tab = self.open_tabs.first().cloned().unwrap_or_else(|| "new-tab".to_owned());
-            }
-            self.selected_artifact_id = None;
-        }
-    }
-
-    /// Whether the Workspace Tool Launcher offers the Artifacts entry (`artifacts` prop).
-    pub fn launcher_offers_artifacts(&self) -> bool {
-        self.artifacts.loaded && self.artifacts.workspace_id == self.active_workspace_id
-    }
 }

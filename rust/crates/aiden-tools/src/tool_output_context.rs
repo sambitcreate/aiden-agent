@@ -21,11 +21,11 @@ fn utf16_len(text: &str) -> usize {
     text.encode_utf16().count()
 }
 
-fn is_high_surrogate(unit: u16) -> bool {
+pub(crate) fn is_high_surrogate(unit: u16) -> bool {
     (unit & 0xfc00) == 0xd800
 }
 
-fn is_low_surrogate(unit: u16) -> bool {
+pub(crate) fn is_low_surrogate(unit: u16) -> bool {
     (unit & 0xfc00) == 0xdc00
 }
 
@@ -58,22 +58,26 @@ pub fn bounded_tool_output_without_sink(text: &str, limit: usize) -> String {
     bounded_tool_output(text, limit, None)
 }
 
+/// `retainToolOutputInSink`: keeps the full text when a sink exists and says how to read it.
+pub(crate) fn retained_notice(text: &str, sink: Option<&OutputSink>) -> String {
+    let no_retained = || "no retained output available".to_owned();
+    let Some(sink) = sink else { return no_retained() };
+    let kept = head_chars(text, MAX_STORED_TOOL_OUTPUT_CHARS);
+    let Ok(handle) = sink(kept) else { return no_retained() };
+    format!(
+        "read the full text with read_tool_output handle={handle}; offsets are UTF-16 characters. Retained {} of {} characters, for up to 7 days subject to storage limits",
+        utf16_len(kept),
+        utf16_len(text)
+    )
+}
+
 /// `boundedToolOutput(text, limit)`: retain the full text when a sink exists, then cut the middle.
 pub fn bounded_tool_output(text: &str, limit: usize, sink: Option<&OutputSink>) -> String {
     let total = utf16_len(text);
     if total <= limit {
         return text.to_owned();
     }
-    let mut retained = "no retained output available".to_owned();
-    if let Some(sink) = sink {
-        let kept = head_chars(text, MAX_STORED_TOOL_OUTPUT_CHARS);
-        if let Ok(handle) = sink(kept) {
-            retained = format!(
-                "read the full text with read_tool_output handle={handle}; offsets are UTF-16 characters. Retained {} of {total} characters, for up to 7 days subject to storage limits",
-                utf16_len(kept)
-            );
-        }
-    }
+    let retained = retained_notice(text, sink);
     truncate_middle(text, limit, &|omitted| {
         format!("\n[Output truncated: {omitted} of {total} characters omitted from the middle; {retained}.]\n")
     })

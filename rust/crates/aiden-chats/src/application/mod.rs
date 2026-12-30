@@ -24,10 +24,8 @@ use aiden_json::{Object, Value};
 use aiden_protocol::chat_message_contract::{AppendReconciliationFailureKind, append_reconciliation_failure_message};
 
 use crate::contracts::chat_surface;
-use crate::read_markers::ChatReadMarkerStore;
 use crate::store::{ChatStore, ChatStoreError, DEFAULT_WORKSPACE_ID, NewChat};
 use crate::title::assert_rename_allowed_from_chat;
-use crate::triage::ChatTriageStore;
 
 pub use design::{
     DESIGN_MODE_UNAVAILABLE_MESSAGE, DeletedChatCanvasRecovery, DesignCanvasCarry, DesignCanvasCarryInput,
@@ -354,18 +352,6 @@ pub trait ChatInboxStateStore: Send + Sync {
     fn remove(&self, chat_id: &str) -> AppResult<()>;
 }
 
-impl ChatInboxStateStore for ChatTriageStore {
-    fn remove(&self, chat_id: &str) -> AppResult<()> {
-        ChatTriageStore::remove(self, chat_id).map_err(|e| e.to_string())
-    }
-}
-
-impl ChatInboxStateStore for ChatReadMarkerStore {
-    fn remove(&self, chat_id: &str) -> AppResult<()> {
-        ChatReadMarkerStore::remove(self, chat_id).map_err(|e| e.to_string())
-    }
-}
-
 /// `ChatInboxStateStores`.
 #[derive(Clone, Copy, Default)]
 pub struct ChatInboxStateStores<'a> {
@@ -494,6 +480,11 @@ pub trait ChatApplicationDeps: Send + Sync {
     /// `releaseChatCacheWarmer(chatId)`: the deleted chat's idle cache warmer stops.
     fn release_chat_cache_warmer(&self, chat_id: &str) {
         let _ = chat_id;
+    }
+    /// `deleteChatTurnCheckpoints(chatId, folderPath)` of the chat's workspace, once the chat is
+    /// gone. Best effort, and it must not hold up the delete: Git may be busy.
+    fn delete_chat_turn_checkpoints(&self, chat_id: &str, workspace_id: &str) {
+        let _ = (chat_id, workspace_id);
     }
     /// `forgetDeletedChat(chatId)`: best-effort scratch cleanup; must not block the delete.
     fn forget_deleted_chat(&self, chat_id: &str) -> AppResult<()> {
@@ -1580,6 +1571,7 @@ impl<D: ChatApplicationDeps + 'static> ChatApplicationService<D> {
         progress.chat_removed = true;
         // Gone whichever surface deleted it, so its idle cache warmer stops now.
         deps.release_chat_cache_warmer(chat_id);
+        deps.delete_chat_turn_checkpoints(chat_id, &workspace_id);
         // A canvas save or grant that passed its chat check before the remove committed may have
         // landed since the first cleanup; repeat it.
         deps.revoke_design_grant(chat_id);

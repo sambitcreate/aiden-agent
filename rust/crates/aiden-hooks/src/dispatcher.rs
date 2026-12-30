@@ -156,12 +156,12 @@ pub fn normalize_hook_payload(event: HookEvent, payload: &HookPayload, context: 
         normalized.cwd = context.cwd.clone();
     }
     let name = payload.aiden_tool_name.clone().or_else(|| payload.tool_name.as_deref().map(aiden_tool_name));
+    if let Some(ref input) = payload.tool_input {
+        normalized.tool_input = claude_tool_input(name.as_deref().unwrap_or_default(), Some(input));
+    }
     if let Some(name) = name {
         normalized.tool_name = Some(claude_tool_name(&name));
         normalized.aiden_tool_name = Some(name);
-    }
-    if let Some(ref input) = payload.tool_input {
-        normalized.tool_input = claude_tool_input(Some(input));
     }
     normalized
 }

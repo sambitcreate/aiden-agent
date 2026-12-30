@@ -227,6 +227,70 @@ fn run_workspace_removal_e2e() {
     assert!(on_disk().is_empty(), "the workspace's artifacts are gone");
 }
 
+/// `EnvironmentArtifactsProvider` (renderer/components/environment-panel.tsx:470 at v0.75.0): every
+/// workspace offers Artifacts, a closed tab reads no list, an empty workspace keeps the tab a person
+/// opens there, and coming back to it later closes the tab.
+#[test]
+fn the_artifacts_tab_follows_the_workspace() {
+    on_e2e_thread("artifacts-tab-workspaces-e2e", run_artifacts_tab_e2e);
+}
+
+fn run_artifacts_tab_e2e() {
+    use aiden_shell_core::route::Route;
+
+    let options = Options::default().with_workspace("Demo").with_workspace("Second").with_env("AIDEN_ANALYTICS", "0");
+    let mut app = AppHarness::launch(options);
+    app.resize((1600.0, 900.0));
+    app.finish_lm_studio_onboarding();
+    let in_strip = |a: &AppHarness| a.state().environment_ui.open_tabs.contains(&EnvironmentTab::Artifacts);
+    let shows_page = |a: &AppHarness| {
+        a.role("tabpanel", "Artifacts").is_some_and(|panel| {
+            a.within(&panel.info.path, "button").iter().any(|b| b.name() == Some("Actions for Release metrics"))
+        })
+    };
+
+    keep_release_metrics(&mut app);
+    let demo = app.state().composer_snap.active_workspace_id.clone().expect("active workspace");
+    let demo_chat = app.state().open_chat_id().expect("the sent chat").to_owned();
+    app.wait_until("the kept page", shows_page);
+
+    // A chat in the other workspace has its own tabs: no Artifacts tab, and nothing read for one.
+    let second = app.state().workspaces.iter().find(|w| w.name == "Second").expect("workspace").id.clone();
+    let target = second.clone();
+    app.h.update(move |s, _| s.new_chat(Some(&target)));
+    app.send("Hello there.");
+    app.wait_for_reply("Deterministic E2E response received");
+    app.wait_until("the turn to end", |a| !a.state().composer_snap.is_generating);
+    let second_chat = app.state().open_chat_id().expect("the sent chat").to_owned();
+    assert_eq!(app.state().composer_snap.active_workspace_id.as_deref(), Some(second.as_str()));
+    assert!(!in_strip(&app));
+    assert!(!app.state().artifacts_tab.artifacts.loaded, "a closed tab reads no list");
+
+    // The launcher offers Artifacts all the same, and the tab stays on the empty workspace.
+    app.h.update(|s, tx| s.open_environment_tab(EnvironmentTab::NewTab, tx));
+    app.click_key("env-launch-artifacts");
+    app.wait_until("the empty state", |a| a.has_text("No artifacts yet") && a.button("Import page\u{2026}").is_some());
+    app.advance_clock(600);
+    app.h.update(|s, _| s.sync());
+    app.pump();
+    assert!(in_strip(&app) && app.has_text("No artifacts yet"), "it stays to show how to start a page");
+    app.wait_for_toasts_to_clear();
+    snap(&mut app, "artifacts-empty-workspace.png");
+
+    // Each chat still has its own tab when it is opened again; on the empty workspace it closes.
+    app.h.update(move |s, _| s.navigate(Route::Chat { chat_id: demo_chat }));
+    app.wait_until("the first workspace's page", |a| {
+        a.state().composer_snap.active_workspace_id.as_deref() == Some(demo.as_str()) && shows_page(a)
+    });
+    app.h.update(move |s, _| s.navigate(Route::Chat { chat_id: second_chat }));
+    app.wait_until("the tab to close on the workspace without pages", |a| {
+        a.state().composer_snap.active_workspace_id.as_deref() == Some(second.as_str()) && !in_strip(a)
+    });
+    app.pump();
+    assert!(app.role("tabpanel", "Artifacts").is_none());
+    assert_ne!(app.state().environment_ui.active_tab, EnvironmentTab::Artifacts);
+}
+
 /// A turn's tools hold the artifacts service too, and a turn runs on an async worker.
 #[test]
 fn a_turn_may_be_the_last_to_let_go_of_the_artifacts() {

@@ -2,6 +2,7 @@
 //! `aiden catalog refresh` saved, and what `<agentDir>/models.json` adds or changes
 //! (Pi's `provider-composer.ts`).
 
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -11,6 +12,8 @@ use aiden_pi_ai::catalog::{builtin_provider_ids, model_not_supported, pinned_mod
 use aiden_pi_ai::prompt_cache_lifetimes::PromptCacheConfig;
 use aiden_pi_ai::transport::{can_reach, speaks};
 use aiden_pi_ai::types::{API_ANTHROPIC_MESSAGES, API_GOOGLE_GENERATIVE_AI, API_OPENAI_COMPLETIONS, Model, ModelCost};
+use aiden_providers::bundled_catalog::shipped_catalog;
+use aiden_providers::catalog::{CatalogProvider, with_working_limits};
 use aiden_providers::generation_runtime::without_message_threads;
 use aiden_remote_server::catalog::RemoteModels;
 
@@ -48,9 +51,23 @@ pub(super) fn builtin(agent_dir: &Path) -> Vec<CliRegisteredProvider> {
                 can_refresh_models: true,
                 models,
                 headers: ProviderHeaders::default(),
+                own_lengths: BTreeSet::new(),
             }
         })
         .collect()
+}
+
+impl CliRegisteredProvider {
+    /// The model as a turn uses it: one of Pi's with the context a chat should use of it, unless
+    /// `models.json` sets its context length.
+    pub(super) fn working_model(&self, id: &str) -> Option<Model> {
+        let model = self.models.iter().find(|model| model.id == id)?.clone();
+        if !self.can_refresh_models || self.own_lengths.contains(id) {
+            return Some(model);
+        }
+        let provider = CatalogProvider::new(&self.id, &model.base_url);
+        Some(with_working_limits(&shipped_catalog(), &provider, model))
+    }
 }
 
 /// The model that lends its api and address to a later one (`findModelDefaults`).
@@ -184,6 +201,7 @@ pub(super) fn apply(providers: &mut Vec<CliRegisteredProvider>, configured: &Obj
                 can_refresh_models: false,
                 models: Vec::new(),
                 headers: ProviderHeaders::default(),
+                own_lengths: BTreeSet::new(),
             });
             providers.len() - 1
         });
@@ -200,6 +218,7 @@ pub(super) fn apply(providers: &mut Vec<CliRegisteredProvider>, configured: &Obj
         }
         // The built-in models stay beside the ones of the file.
         for own in own_models {
+            provider.own_lengths.insert(own.id.clone());
             match provider.models.iter_mut().find(|model| model.id == own.id) {
                 Some(slot) => *slot = own,
                 None => provider.models.push(own),
@@ -209,6 +228,12 @@ pub(super) fn apply(providers: &mut Vec<CliRegisteredProvider>, configured: &Obj
         for model in &mut provider.models {
             let changes = overrides.and_then(|all| all.get(&model.id)).and_then(Value::as_object);
             merge_compat(&mut model.compat, changes.and_then(|one| one.get("compat")).and_then(Value::as_object));
+            let number = |name: &str| changes.and_then(|one| one.get(name)).and_then(Value::as_f64);
+            if let Some(length) = number("contextWindow") {
+                model.context_window = length;
+                provider.own_lengths.insert(model.id.clone());
+            }
+            model.max_tokens = number("maxTokens").unwrap_or(model.max_tokens);
             without_message_threads(model);
         }
     }
@@ -319,6 +344,46 @@ mod tests {
         for (name, value) in before.compat.unwrap().iter().filter(|(name, _)| !after_is_from_provider(name)) {
             assert_eq!(after.get(name), Some(value), "{name}");
         }
+    }
+
+    #[test]
+    fn a_turn_uses_what_models_json_sets_for_a_built_in_model_and_else_less_than_all() {
+        let configured = json!({
+            "anthropic": {
+                "models": [{ "id": "claude-opus-4-6", "contextWindow": 900_000 }],
+                "modelOverrides": { "claude-opus-5-5": { "contextWindow": 1_000_000, "maxTokens": 64_000 } }
+            }
+        });
+        let mut providers = builtin(Path::new("/nowhere/configured-models"));
+        let used = |providers: &[CliRegisteredProvider], provider: &str, id: &str| {
+            let provider = providers.iter().find(|one| one.id == provider).unwrap();
+            let model = provider.working_model(id).unwrap();
+            (model.context_window, model.max_tokens)
+        };
+        assert_eq!(used(&providers, "anthropic", "claude-opus-5-5"), (384_000.0, 128_000.0));
+        assert_eq!(used(&providers, "openai", "gpt-6.2-sol-healthcare").0, 500_000.0);
+        assert_eq!(used(&providers, "openai", "gpt-5.5").0, 272_000.0);
+        apply(&mut providers, configured.as_object().unwrap());
+        assert_eq!(used(&providers, "anthropic", "claude-opus-5-5"), (1_000_000.0, 64_000.0));
+        assert_eq!(used(&providers, "anthropic", "claude-opus-4-6").0, 900_000.0);
+        assert_eq!(used(&providers, "anthropic", "claude-sonnet-5-5").0, 384_000.0);
+    }
+
+    /// What a chat's turn is given, from the files in the agent folder.
+    #[test]
+    fn the_runtime_gives_a_turn_the_capped_model() {
+        let dir = tempfile::tempdir().unwrap();
+        let env = EnvSnapshot::from_pairs([("ANTHROPIC_API_KEY".to_owned(), "key".to_owned())]);
+        let given = || {
+            let runtime = CliModelRuntime::open_with_env(dir.path(), env.clone()).unwrap();
+            runtime.get_model("anthropic", "claude-opus-5-5").unwrap().0
+        };
+        let model = given();
+        assert_eq!(model.context_window, 384_000.0);
+        assert!(model.input.iter().any(|kind| kind == "pdf"));
+        let own = r#"{"providers":{"anthropic":{"modelOverrides":{"claude-opus-5-5":{"contextWindow":1000000}}}}}"#;
+        std::fs::write(dir.path().join("models.json"), own).unwrap();
+        assert_eq!(given().context_window, 1_000_000.0);
     }
 
     fn after_is_from_provider(name: &str) -> bool {

@@ -3,6 +3,7 @@
 pub mod approvals;
 pub mod btw_card;
 pub mod callbacks;
+pub mod chip_popover;
 pub mod commands;
 pub mod context_breakdown;
 pub mod context_panel;
@@ -17,6 +18,8 @@ pub mod meter;
 pub mod notices;
 pub mod picker;
 pub mod question;
+pub mod quote_chips;
+pub mod review_comment_chips;
 pub mod shell;
 pub mod started_chats_chip;
 pub mod subagent_composer_pill;

@@ -1,62 +1,12 @@
 //! Disk and memory resource checks (`main/services/bot-computers/resources.ts`).
 
 use async_trait::async_trait;
-use regex::Regex;
 use std::path::Path;
-use std::sync::LazyLock;
 
 use crate::shared::format_harness_bytes;
 use crate::types::{BotComputerError, BotComputerErrorCode};
 
-/// Parsed `/usr/bin/vm_stat` page counts (`VmStatPages`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct VmStatPages {
-    pub page_size: u64,
-    pub free: u64,
-    pub inactive: u64,
-    pub purgeable: u64,
-}
-
-static PAGE_SIZE_RE: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"page size of (\d+) bytes").expect("page size regex"));
-static FREE_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?m)^Pages free:\s+(\d+)\.?\s*$").expect("free regex"));
-static INACTIVE_RE: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"(?m)^Pages inactive:\s+(\d+)\.?\s*$").expect("inactive regex"));
-static PURGEABLE_RE: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"(?m)^Pages purgeable:\s+(\d+)\.?\s*$").expect("purgeable regex"));
-
-/// Parse `/usr/bin/vm_stat` output (`parseVmStat`).
-pub fn parse_vm_stat(stdout: &str) -> Result<VmStatPages, String> {
-    let page_size: u64 = PAGE_SIZE_RE
-        .captures(stdout)
-        .and_then(|c| c.get(1))
-        .ok_or_else(|| "vm_stat did not report its page size.".to_owned())?
-        .as_str()
-        .parse()
-        .map_err(|_| "vm_stat reported an unreadable number.".to_owned())?;
-    if page_size == 0 {
-        return Err("vm_stat reported a zero page size.".to_owned());
-    }
-    let parse_pages = |re: &Regex, label: &str| -> Result<u64, String> {
-        re.captures(stdout)
-            .and_then(|c| c.get(1))
-            .ok_or_else(|| format!("vm_stat did not report {label} pages."))?
-            .as_str()
-            .parse()
-            .map_err(|_| "vm_stat reported an unreadable number.".to_owned())
-    };
-    Ok(VmStatPages {
-        page_size,
-        free: parse_pages(&FREE_RE, "free")?,
-        inactive: parse_pages(&INACTIVE_RE, "inactive")?,
-        purgeable: parse_pages(&PURGEABLE_RE, "purgeable")?,
-    })
-}
-
-/// Memory a new VM can take without pushing the host into swap (`availableMemoryBytes`).
-pub fn available_memory_bytes(pages: VmStatPages) -> u64 {
-    pages.free.saturating_add(pages.inactive).saturating_add(pages.purgeable).saturating_mul(pages.page_size)
-}
+pub use aiden_core::host_memory::{VmStatPages, available_memory_bytes, parse_vm_stat};
 
 /// Bytes a directory tree occupies on disk (allocated blocks, never following symlinks) (`allocatedBytes`).
 pub fn allocated_bytes(root: &Path, limit_entries: usize) -> u64 {

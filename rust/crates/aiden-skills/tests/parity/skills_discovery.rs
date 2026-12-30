@@ -1005,3 +1005,54 @@ fn discover_skill_candidates_with_cached_globals_reuses_global_skills_across_wor
     assert_eq!(names, vec!["global-one", "global-two", "ws-two"]);
     invalidate_skill_discovery_cache();
 }
+
+/// rust-only: main reads the frontmatter with the `yaml` library (skills-discovery.ts:85); these are
+/// its answers (2.9.0, main's options) for names and descriptions that go on over several lines.
+#[test]
+fn names_and_descriptions_over_several_lines_read_as_mains_yaml_library_reads_them() {
+    let read = [
+        ("description:\n  \"Solve x\n  and y\"\n", "Solve x and y"),
+        ("description:\n  Solve x\n  and y\n", "Solve x and y"),
+        ("description: first words\n  second words\n", "first words second words"),
+        ("description: \"first\n  second\"\n", "first second"),
+        ("description: 'it''s\n  here'\n", "it's here"),
+        ("description: # why\n\n  # more\n  text # end\n", "text"),
+        ("description: a\n\n  b\n\n\n  c\nname: z\n", "a b c"),
+        ("description: \"a \\\n   b\\n\n\n  c\\u2014d \\ud83d\\ude00\"\n", "a b c\u{2014}d \u{1f600}"),
+        ("description: a\n  - b [c] {d} \"e\"\n", "a - b [c] {d} \"e\""),
+        ("description: https://a.b\n  c:d\n", "https://a.b c:d"),
+        ("description: |  # note\n  a\n  b\n", "a b"),
+        ("description:\n  >-\n  a\n  b\n", "a b"),
+        ("tools:\n- Read\n- Write\ndescription: a\n", "a"),
+        ("tools: [Read, # it\n  \"Write\"]\ndescription: a\n", "a"),
+        ("description: a\r\n  b\r\n", "a b"),
+    ];
+    for (text, description) in read {
+        let parsed = parse_skill_md(&format!("---\n{text}---\nBody")).unwrap_or_else(|| panic!("refused: {text:?}"));
+        assert_eq!(parsed.frontmatter.description.as_deref(), Some(description), "{text:?}");
+    }
+    // Only a description becomes one line; a name keeps the line break that an empty line stands for.
+    let name = parse_skill_md("---\nname: \"b\n\n  c\"\n---\nBody").expect("a skill").frontmatter.name;
+    assert_eq!(name.as_deref(), Some("b\nc"));
+
+    let refused = [
+        "description: a\n  b: c\n",
+        "description: Use when: a\n  b\n",
+        "description:\n  a: b\n",
+        "description:\n  - a\n",
+        "description:\n  a\n  b:\n",
+        "description: \"a\"\n  b\n",
+        "description: a # c\n  b\n",
+        "description: \"a\nb\"\n",
+        "description: \"a\n  b\n",
+        "description: a\n\tb\n",
+        "description: \"\\q\"\n",
+        "description:\n  true\n",
+        "description:\nname: a\n",
+        "description: [a,\nb]\n",
+        "description: *a\n  b\n",
+    ];
+    for text in refused {
+        assert_eq!(parse_skill_md(&format!("---\n{text}---\nBody")), None, "{text:?}");
+    }
+}

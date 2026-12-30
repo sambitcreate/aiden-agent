@@ -187,3 +187,56 @@ fn pressing_the_choice_already_made_saves_nothing() {
 fn radio_key_of(group: &str, value: &str) -> String {
     format!("{group}-{value}")
 }
+
+/// main: secondary chat tuning and Quick Chat fold into SettingsDisclosure cards with live summaries
+/// (appearance-settings.test.tsx:177)
+#[test]
+fn secondary_chat_tuning_and_quick_chat_fold_into_settings_disclosure_cards_with_live_summaries() {
+    use aiden_feature_settings::appearance::{
+        CHAT_DETAILS_KEY, COLLAPSE_KEY, CONTEXT_USAGE_KEY, SYSTEM_TITLE_BAR_KEY, TOOL_ACTIVITY_KEY, WINDOW_GROUP_KEY,
+        WORK_DETAILS_KEY,
+    };
+    use aiden_feature_settings::quick_chat;
+    let mut h = mount();
+    let says = |h: &Harness<FakeSettingsHost>, summary: &str| {
+        let cards: Vec<_> = h.all_by_role("button").iter().filter_map(|b| b.name().map(str::to_owned)).collect();
+        assert!(cards.iter().any(|name| name == summary), "no card says {summary}: {cards:?}");
+    };
+    says(&h, "Chat details On completion · Tool activity off · Context usage shown");
+    assert!(h.by_key(WORK_DETAILS_KEY).is_some(), "the main chat settings stay outside the card");
+    for key in [COLLAPSE_KEY, TOOL_ACTIVITY_KEY, CONTEXT_USAGE_KEY, quick_chat::MODE_KEY] {
+        assert!(h.by_key(key).is_none(), "{key} is in a closed card");
+    }
+    says(&h, "Quick Chat Temporary · Stays open");
+    assert!(h.by_key(WINDOW_GROUP_KEY).is_none(), "Window is for Linux");
+
+    // The keyboard opens a card and keeps the focus on it; the summary follows each change.
+    h.focus(CHAT_DETAILS_KEY);
+    h.press("Enter");
+    h.settle();
+    assert!(h.focused().is_some_and(|key| key.ends_with(CHAT_DETAILS_KEY)));
+    assert!(h.click(TOOL_ACTIVITY_KEY));
+    assert!(h.click(CONTEXT_USAGE_KEY));
+    h.settle();
+    says(&h, "Chat details On completion · Tool activity on · Context usage hidden");
+    h.focus(CHAT_DETAILS_KEY);
+    h.press(" ");
+    h.settle();
+    assert!(h.by_key(TOOL_ACTIVITY_KEY).is_none());
+    says(&h, "Chat details On completion · Tool activity on · Context usage hidden");
+
+    let mut host = FakeSettingsHost::new(SettingsSection::Appearance);
+    host.platform = aiden_core::Platform::Linux;
+    host.appearance = Some(AppearanceConfig::default());
+    let mut h = crate::mount_shell(host);
+    h.settle();
+    says(&h, "Window System title bar");
+    assert!(h.by_key(SYSTEM_TITLE_BAR_KEY).is_none());
+    h.focus(WINDOW_GROUP_KEY);
+    h.press("Enter");
+    h.settle();
+    h.focus(SYSTEM_TITLE_BAR_KEY);
+    h.press(" ");
+    h.settle();
+    says(&h, "Window Aiden title bar");
+}

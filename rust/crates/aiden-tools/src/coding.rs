@@ -37,26 +37,34 @@ use crate::foreground::{
     ForegroundRun, ReadScope, SEARCH_ABANDONED, SEARCH_BUDGET_MS, SEARCH_STOPPED, SearchFailure, SearchSlots,
 };
 use crate::image_save::{describe_image_save, is_image_aspect_ratio};
-use crate::seam::{ReplayPolicy, ToolCall, ToolContent, ToolError, ToolResult, ToolSpec};
+use crate::seam::{ToolCall, ToolContent, ToolError, ToolResult, ToolSpec};
 
 mod app_tools;
 mod confined_write;
+mod edit;
 mod grep;
+mod grep_options;
 pub(crate) mod line_range;
 pub mod literals;
+mod mutation_queue;
+pub mod shell_output;
+mod specs;
 pub(crate) mod unsearched;
 
 pub use confined_write::{
     BinaryWriteOptions, ConfinedWriteOptions, write_confined_workspace_text, write_workspace_binary_file,
 };
-use line_range::{LineRange, READ_FILE_DESCRIPTION, read_file_parameters, render_file_read};
-use unsearched::{GREP_PATH_DESCRIPTION, MAX_SEARCH_ENTRIES, no_matches};
+use line_range::{LineRange, render_file_read};
+use mutation_queue::with_file_mutation_queue;
+use shell_output::bounded_shell_output;
+use unsearched::{MAX_SEARCH_ENTRIES, no_matches};
 
 const MAX_OUTPUT_CHARS: usize = 20_000;
 const MAX_COMMAND_OUTPUT_BYTES: usize = 10 * 1024 * 1024;
 const COMMAND_TIMEOUT: Duration = Duration::from_millis(120_000);
 const BACKGROUND_STOPPED_NOTE: &str = "Note: background processes from this command that still held the output were stopped 1 s after the command exited. A job started with setsid or as a daemon leaves the command's process group and may still be running. Use background_job to keep something running, or redirect its output (`> file 2>&1 &`).";
 const MAX_LIST_ENTRIES: usize = 500;
+const MAX_READ_DIR_ENTRIES: usize = 200;
 const MAX_GLOB_MATCHES: usize = 500;
 /// When a search that has not stopped itself is answered from what it had: past its own budget, so a
 /// healthy search finishes first, and before the five-second backstop.
@@ -79,7 +87,8 @@ pub const DISCLOSURE_APPROVAL_TOOL_NAMES: [&str; 3] = ["share_image", "generate_
 pub const PROTECTED_AGENT_CONFIG_WRITE_MESSAGE: &str = "File tools cannot change hook or agent settings files (.aiden/hooks.json, .aiden/hooks/, .aiden/agents/, .aiden/WATCHDOG.md, .aiden/workflows/, .claude/settings.json, .claude/settings.local.json, .claude/hooks/, .claude/plugins/, .codex/config.toml, .codex/hooks.json, .codex/hooks/, .aiden/scripts/, anything in or named .git, or Aiden's own hooks/scripts/agent/watchdog/workflow trust stores) because they run commands on this computer or control agent trust. Ask the person to change it in Settings → Hooks or Settings → Subagents, or to edit the file by hand.";
 
 /// `RUN_COMMAND_DESCRIPTION_GUIDANCE`.
-pub const RUN_COMMAND_DESCRIPTION_GUIDANCE: &str = "Required. One short, plain-language sentence for someone who does not read code, saying what the command will do and naming the files, folders and websites it touches, e.g. \"Runs the unit tests\" or \"Makes a bf-out folder, points fetch.py at it and runs it\". Be accurate and complete: the person approves the command from this line, and Aiden shows the exact command beside it.";
+pub const RUN_COMMAND_DESCRIPTION_GUIDANCE: &str =
+    "Short plain-English summary of what this command does for the approval prompt.";
 
 /// `String(value ?? "?")`.
 fn js_string_of(value: Option<&Value>) -> String {
@@ -1013,7 +1022,7 @@ fn string_arg<'a>(args: &'a Value, key: &str) -> Result<&'a str, ToolError> {
 
 fn optional_string_arg<'a>(args: &'a Value, key: &str) -> Result<Option<&'a str>, ToolError> {
     match args.as_object().and_then(|o| o.get(key)) {
-        None => Ok(None),
+        None | Some(Value::Null) => Ok(None),
         Some(value) => value.as_str().map(Some).ok_or_else(|| err(format!("{key}: must be a string"))),
     }
 }
@@ -1024,8 +1033,26 @@ fn read_file(ws: &Workspace, call: &ToolCall, run: &ForegroundRun) -> Result<Too
     run.check("File read cancelled.")?;
     let (root, full) = ws.resolve_existing(p)?;
     reject_environment_secret(&root, &full)?;
+    if fs::metadata(&full).map_err(|e| io_err(&e))?.is_dir() {
+        return read_directory(ws, &full, run);
+    }
     let (buffer, truncated, _) = read_parent_file(ws, &root, &full, LineRange::max_bytes(range.as_ref()), run)?;
     render_file_read(&buffer, truncated, range.as_ref()).map(ToolResult::text).map_err(err)
+}
+
+/// `read_file` on a folder: its entries by name, folders with a slash after theirs.
+fn read_directory(ws: &Workspace, full: &Path, run: &ForegroundRun) -> Result<ToolResult, ToolError> {
+    let mut budget = ParentScanBudget::new(run);
+    let entries = parent_directory_entries(ws, full, &mut budget, run)?;
+    if entries.len() > MAX_READ_DIR_ENTRIES {
+        budget.warn(&format!("… [truncated at {MAX_READ_DIR_ENTRIES} entries]"));
+    }
+    let slash = |entry: &DirectoryEntry| if entry.directory { "/" } else { "" };
+    let lines: Vec<String> =
+        entries.iter().take(MAX_READ_DIR_ENTRIES).map(|entry| format!("{}{}", entry.name, slash(entry))).collect();
+    ws.real_root()?;
+    let empty = if budget.stopped { "[no entries returned]" } else { "[empty directory]" };
+    Ok(ToolResult::text(format_bounded(&lines, empty, &budget.warnings)))
 }
 
 fn write_file(ws: &Workspace, call: &ToolCall, signal: Option<&AbortSignal>) -> Result<ToolResult, ToolError> {
@@ -1038,7 +1065,18 @@ fn write_file(ws: &Workspace, call: &ToolCall, signal: Option<&AbortSignal>) -> 
     };
     let (root, full) = ws.resolve_writable(p)?;
     assert_may_write(p, &root, &full)?;
-    let existing = read_preimage(&full, p)?;
+    with_file_mutation_queue(&full, signal, || write_resolved(ws, p, content, &call_pin, &full, signal))
+}
+
+fn write_resolved(
+    ws: &Workspace,
+    p: &str,
+    content: &str,
+    call_pin: &PinnedRoot,
+    full: &Path,
+    signal: Option<&AbortSignal>,
+) -> Result<ToolResult, ToolError> {
+    let existing = read_preimage(full, p)?;
     let (additions, deletions) = match &existing {
         Some(preimage) => match &preimage.text {
             Some(before) => line_change_counts(before, content),
@@ -1048,13 +1086,13 @@ fn write_file(ws: &Workspace, call: &ToolCall, signal: Option<&AbortSignal>) -> 
     };
     check_aborted(signal, "File write cancelled.")?;
     if let Some(hook) = &ws.observer.before_file_write {
-        hook(&full);
+        hook(full);
     }
     ws.before_commit(signal, "File write cancelled.")?;
     // Re-verify the root after the observer ran: a swapped root must not be written through.
-    let pinned_root = verify_pinned(&call_pin)?;
-    let relative_path = relative(&pinned_root, &full);
-    commit_pinned(&call_pin, &relative_path, existing.as_ref(), content.as_bytes(), CommitKind::Write)?;
+    let pinned_root = verify_pinned(call_pin)?;
+    let relative_path = relative(&pinned_root, full);
+    commit_pinned(call_pin, &relative_path, existing.as_ref(), content.as_bytes(), CommitKind::Write)?;
     Ok(mutation_result_owned(
         format!("Wrote {} chars to {p}.", utf16_len(content)),
         additions,
@@ -1085,73 +1123,6 @@ fn mutation_result_owned(
             "producedFile": {"relativePath": relative_path, "operation": operation, "bytes": bytes},
         }),
     }
-}
-
-fn edit_file(ws: &Workspace, call: &ToolCall, signal: Option<&AbortSignal>) -> Result<ToolResult, ToolError> {
-    let p = string_arg(&call.arguments, "path")?;
-    let old = string_arg(&call.arguments, "old_string")?;
-    let new = string_arg(&call.arguments, "new_string")?;
-    let (root, full) = ws.resolve_existing(p)?;
-    assert_may_write(p, &root, &full)?;
-    let call_pin = match &ws.pinned {
-        Some(pinned) => pinned.clone(),
-        None => pin_root(&ws.lexical, None)?,
-    };
-    let file: File = OpenOptions::new()
-        .read(true)
-        .custom_flags(rustix::fs::OFlags::NOFOLLOW.bits() as i32 | rustix::fs::OFlags::NONBLOCK.bits() as i32)
-        .open(&full)
-        .map_err(|e| io_err(&e))?;
-    let meta = file.metadata().map_err(|e| io_err(&e))?;
-    if !meta.is_file() || meta.nlink() != 1 {
-        return Err(err(format!("Path \"{p}\" is not an exclusively linked regular file.")));
-    }
-    if let Some(hook) = &ws.observer.after_file_stat {
-        hook(&full);
-    }
-    // Read what the file is now, not what it was when it was statted: growth is part of the edit.
-    let mut source = Vec::new();
-    file.take(MAX_EDIT_SOURCE_BYTES + 1).read_to_end(&mut source).map_err(|e| io_err(&e))?;
-    if source.len() as u64 > MAX_EDIT_SOURCE_BYTES {
-        return Err(err(format!(
-            "{p} is larger than edit_file's {} MiB limit; use write_file or run_command for files this large.",
-            MAX_EDIT_SOURCE_BYTES / 1024 / 1024
-        )));
-    }
-    if old.is_empty() {
-        return Err(err("old_string must not be empty."));
-    }
-    let original = String::from_utf8(source.clone()).map_err(|_| {
-        err(format!("edit_file only edits valid UTF-8 text files; {p} contains bytes that are not UTF-8."))
-    })?;
-    check_aborted(signal, "File edit cancelled.")?;
-    let count = original.matches(old).count();
-    if count == 0 {
-        let numbered = |line: &str| {
-            line.is_empty()
-                || line.split_once('\t').is_some_and(|(n, _)| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
-        };
-        let hint = if old.split('\n').all(numbered) { " Leave out the line numbers read_file adds." } else { "" };
-        return Err(err(format!("old_string not found in {p}.{hint}")));
-    }
-    if count > 1 {
-        return Err(err(format!("old_string is not unique in {p} ({count} matches). Add more context.")));
-    }
-    ws.before_commit(signal, "File edit cancelled.")?;
-    let updated = original.replacen(old, new, 1);
-    check_aborted(signal, "File edit cancelled.")?;
-    let pinned_root = verify_pinned(&call_pin)?;
-    let relative_path = relative(&pinned_root, &full);
-    let preimage = Preimage {
-        sha256: sha256_hex(&source),
-        lines: text_lines(&original).len(),
-        text: None,
-        device: meta.dev().to_string(),
-        inode: meta.ino().to_string(),
-    };
-    commit_pinned(&call_pin, &relative_path, Some(&preimage), updated.as_bytes(), CommitKind::Edit)?;
-    let (additions, deletions) = line_change_counts(&original, &updated);
-    Ok(mutation_result_owned(format!("Edited {p}."), additions, deletions, &relative_path, "edited", updated.len()))
 }
 
 /// `parentScanBudget`: entries read, bytes read, the shared search deadline and the warnings said once.
@@ -1793,11 +1764,6 @@ pub fn run_command_env(base: &[(String, String)], path_prefix: Option<&str>) -> 
     env
 }
 
-/// `boundedToolOutput(text, limit)`: retained through the durable sink when the host attached one.
-fn bounded_tool_output(text: &str, limit: usize, sink: Option<&crate::tool_output_context::OutputSink>) -> String {
-    crate::tool_output_context::bounded_tool_output(text, limit, sink)
-}
-
 /// Called after a write's checks and before it commits (tests revoke the call here).
 pub type BeforeWriteCommit = Arc<dyn Fn() + Send + Sync>;
 
@@ -2019,7 +1985,7 @@ fn run_with_leftovers(
     };
     if result.exit_code == Some(0) && !result.timed_out && !result.output_limit_exceeded {
         let text = if combined.is_empty() { "[no output]".to_owned() } else { combined };
-        return Ok(ToolResult::text(bounded_tool_output(&text, MAX_OUTPUT_CHARS, options.output_sink.as_ref())));
+        return Ok(ToolResult::text(bounded_shell_output(&text, MAX_OUTPUT_CHARS, options.output_sink.as_ref())));
     }
     let reason = if result.timed_out {
         "Command timed out.".to_owned()
@@ -2029,27 +1995,7 @@ fn run_with_leftovers(
         format!("Command exited with error (code {}).", result.exit_code.map_or("?".to_owned(), |c| c.to_string()))
     };
     let text = if combined.is_empty() { reason } else { format!("{reason}\n{combined}") };
-    Err(err(bounded_tool_output(&text, MAX_OUTPUT_CHARS, options.output_sink.as_ref())))
-}
-
-fn path_param() -> Value {
-    json!({"type": "string", "description": "File path relative to the workspace folder."})
-}
-
-fn spec(
-    name: &str,
-    label: &str,
-    description: &str,
-    parameters: Value,
-    replay: ReplayPolicy,
-    execute: crate::seam::Execute,
-) -> ToolSpec {
-    let mut tool = ToolSpec::new(name, execute);
-    tool.label = label.to_owned();
-    tool.description = description.to_owned();
-    tool.parameters = parameters;
-    tool.replay = Some(replay);
-    tool
+    Err(err(bounded_shell_output(&text, MAX_OUTPUT_CHARS, options.output_sink.as_ref())))
 }
 
 /// `buildCodingTools`: the parent tool set for one workspace folder, in the TS order.
@@ -2110,75 +2056,13 @@ fn build_tools_at(workspace: Workspace, options: CodingToolsOptions) -> Vec<Tool
         Arc::new(move |call: &ToolCall, signal: Option<&AbortSignal>| run_command(&ws, &options, call, signal))
     };
     vec![
-        spec(
-            "read_file",
-            "Read File",
-            READ_FILE_DESCRIPTION,
-            read_file_parameters(),
-            ReplayPolicy::Safe,
-            scope("read_file", read_file),
-        ),
-        spec(
-            "list_dir",
-            "List Directory",
-            "List the entries of a directory in the workspace folder.",
-            json!({"type": "object", "properties": {"path": {"type": "string", "description": "Directory relative to the workspace folder (default root)."}}}),
-            ReplayPolicy::Safe,
-            scope("list_dir", list_dir),
-        ),
-        spec(
-            "glob",
-            "Find Files",
-            "Find files in the workspace folder matching a glob pattern, e.g. \"src/**/*.ts\". Large searches return an incomplete-result notice.",
-            json!({"type": "object", "required": ["pattern"], "properties": {"pattern": {"type": "string", "maxLength": 1000, "description": "Glob pattern relative to the workspace folder."}}}),
-            ReplayPolicy::Safe,
-            scope("glob", glob),
-        ),
-        spec(
-            "grep",
-            "Search Files",
-            "Search the workspace folder for lines matching a JavaScript regular expression. Returns file:line: match, capped at 200 hits. Skips hidden, dependency and build folders unless path names one. A search that stops early says what it did not reach.",
-            json!({"type": "object", "required": ["pattern"], "properties": {
-                "pattern": {"type": "string", "maxLength": 1000, "description": "JavaScript regular expression to search for."},
-                "path": {"type": "string", "description": GREP_PATH_DESCRIPTION},
-            }}),
-            ReplayPolicy::Safe,
-            scope("grep", grep::grep),
-        ),
-        spec(
-            "edit_file",
-            "Edit File",
-            "Replace an exact substring in an existing file. old_string must appear exactly once; use enough surrounding context to make it unique.",
-            json!({"type": "object", "required": ["path", "old_string", "new_string"], "properties": {
-                "path": path_param(),
-                "old_string": {"type": "string", "description": "Exact text to replace (must be unique in the file)."},
-                "new_string": {"type": "string", "description": "Replacement text."},
-            }}),
-            ReplayPolicy::Never,
-            bind(edit_file),
-        ),
-        spec(
-            "write_file",
-            "Write File",
-            "Create or overwrite a text file in the workspace folder with the given content. Creates parent directories as needed.",
-            json!({"type": "object", "required": ["path", "content"], "properties": {
-                "path": path_param(),
-                "content": {"type": "string", "description": "Full file content to write."},
-            }}),
-            ReplayPolicy::Never,
-            bind(write_file),
-        ),
-        spec(
-            "run_command",
-            "Run Command",
-            "Run a shell command with the workspace folder as the working directory. Returns combined stdout/stderr (capped). Use for builds, tests, git, package managers, etc.",
-            json!({"type": "object", "required": ["command", "description"], "properties": {
-                "command": {"type": "string", "description": "The shell command to run."},
-                "description": {"type": "string", "pattern": "\\S", "description": RUN_COMMAND_DESCRIPTION_GUIDANCE},
-            }}),
-            ReplayPolicy::Never,
-            run,
-        ),
+        specs::read_file(scope("read_file", read_file)),
+        specs::list_dir(scope("list_dir", list_dir)),
+        specs::glob(scope("glob", glob)),
+        specs::grep(scope("grep", grep::grep)),
+        specs::edit_file(bind(edit::edit_file)),
+        specs::write_file(bind(write_file)),
+        specs::run_command(run),
     ]
 }
 

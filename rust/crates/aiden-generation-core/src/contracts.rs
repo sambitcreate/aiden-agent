@@ -183,6 +183,9 @@ pub struct GenerationEnd {
     /// reply's images at the call that produced them (`timeline.publicToolCallId`). Not part of the
     /// wire event.
     pub public_tool_call_ids: Option<Value>,
+    /// The `TurnCheckpointSummaryV1` of a turn whose files were recorded before and after it, which
+    /// the writer saves on the reply (`turnCheckpoint`). Not part of the wire event.
+    pub turn_checkpoint: Option<Value>,
 }
 
 /// What a generation streams.

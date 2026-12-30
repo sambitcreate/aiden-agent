@@ -9,6 +9,7 @@ pub(crate) mod access;
 pub mod acp;
 pub mod btw;
 pub mod busy_send;
+pub(crate) mod checkpoints;
 pub mod command_output;
 pub mod context_lifecycle;
 pub mod extensions;
@@ -288,6 +289,9 @@ pub struct TurnsState {
     /// person turn saves on its user message (`options.grabbedElements`); taken once by
     /// `start_turn_inner`.
     pub next_grabbed_elements: Vec<Value>,
+    /// The words, review comments and quotes the next person turn's text is made of, for an early
+    /// Stop that gives them back; taken once by [`App::record_submitted_prompt`].
+    pub next_chips: Option<(String, aiden_composer_core::draft_store::DraftChips)>,
     /// Optional `inputSource` (e.g. `"voice"` for Aiden Live) for the next person send/steer;
     /// taken once by `start_turn_inner`, `run_input`, or `queue_draft`.
     pub next_input_source: Option<String>,
@@ -680,6 +684,13 @@ impl App {
         self.services.acp_approvals.run_began(chat_id);
     }
 
+    /// `settleGeneration` for a start that was refused after [`Self::begin_host_run`]: the run is
+    /// over (failed, when nothing said otherwise), and no later event of the turn would say so.
+    fn settle_refused_run(&self, chat_id: &str, stream_id: &str) {
+        self.services.run_records.settle(stream_id);
+        self.services.progress_events.settle(chat_id, stream_id);
+    }
+
     /// The card lifetimes of `chat-owed-turn-prompts.ts`: a card of a turn Aiden started itself
     /// that nobody answered in time (an owed turn's after 5 minutes, a goal round's after 30) is
     /// denied, or its question closed, as the host, so the run goes on. The goal hears its round's
@@ -898,18 +909,15 @@ impl App {
         self.send_message_with_skill(text, attachments, None)
     }
 
-    /// NOTE O-browser5a: [`App::send_message_with_skill`] carrying the draft's grabbed browser
-    /// elements (`onSend(text, attachments, skill, { grabbedElements })`).
-    pub fn send_message_with_grabbed(
-        &mut self,
-        text: &str,
-        attachments: Vec<Attachment>,
-        selected_skill: Option<aiden_slash::core::SelectedSkillInvocation>,
-        grabbed_elements: &[aiden_shared::browser_element_grab::GrabbedElementContextV1],
-    ) -> Result<(), String> {
+    /// Sends the draft with everything it carries
+    /// (`onSend(text, attachments, skill, { grabbedElements })`).
+    pub fn send_draft(&mut self, draft: aiden_feature_composer::SubmittedDraft) -> Result<(), String> {
+        let aiden_feature_composer::SubmittedDraft { text, attachments, skill, grabbed_elements, words, chips } = draft;
         self.turns.next_grabbed_elements = grabbed_elements.iter().map(|e| e.to_aiden_value()).collect();
-        let result = self.send_message_with_skill(text, attachments, selected_skill);
+        self.turns.next_chips = (!chips.is_empty()).then_some((words, chips));
+        let result = self.send_message_with_skill(&text, attachments, skill);
         self.turns.next_grabbed_elements.clear();
+        self.turns.next_chips = None;
         result
     }
 
@@ -1562,6 +1570,7 @@ impl App {
                 drop(lease.settle_async_work(false));
             }
             self.turns.live.remove(&chat_id);
+            self.settle_refused_run(&chat_id, &stream_id);
             let error = injected_failure
                 .or_else(|| deps.take_refusal())
                 .unwrap_or_else(|| "This message turn expired before generation could start.".to_owned());
@@ -1931,6 +1940,7 @@ impl App {
                 drop(lease.settle_async_work(false));
             }
             self.turns.live.remove(&chat_id);
+            self.settle_refused_run(&chat_id, &stream_id);
             return;
         }
         if let Some(stop_origin) = plan.stop_origin {
@@ -2464,6 +2474,12 @@ pub fn apply_event(s: &mut App, event: Event) {
                 s.settle_legacy_chat_stream(&stream_id);
                 s.turns.live.remove(&chat_id);
                 s.turns.live_streams.remove(&stream_id);
+                if matches!(&error, AgentCommandError::Failed(message) if message == aiden_chat_orchestration::service::QUITTING)
+                {
+                    let cancelled = aiden_json::json!({ "cancelled": true });
+                    s.services.run_records.publish(&stream_id, "chat:done", &cancelled);
+                }
+                s.settle_refused_run(&chat_id, &stream_id);
                 let message = match error {
                     AgentCommandError::Busy => "A reply is already running in this chat.".to_owned(),
                     AgentCommandError::Limited(LimitNotice::Spending(view)) => spending_refusal(&view),

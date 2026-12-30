@@ -16,8 +16,12 @@ use aiden_theme::generated::{RADII, SETTINGS};
 use aiden_ui::FocusExt;
 use aiden_ui::components::button::{Button, Size, Variant};
 use aiden_ui::components::controls::{Choice, segmented, switch};
-use aiden_ui::components::data::disclosure;
-use aiden_ui::components::settings::{FieldLayout, settings_card_fill};
+use aiden_ui::components::settings::{
+    Chrome, FieldLayout, field_rows, opened_by_itself, settings_card_fill, settings_disclosure,
+};
+use aiden_ui::components::settings_subpage::{
+    SettingsSubpage, SubpageBack, enter_settings_subpage, leave_settings_subpage,
+};
 use aiden_ui::components::text::badge;
 use aiden_ui::pal::Tone;
 use rune::{El, Tx, col, el, row, text};
@@ -35,6 +39,8 @@ use crate::{Look, SettingsHost};
 
 /// Rune key for the Back to Connectors button on a connector's detail page.
 pub const MCP_DETAIL_BACK_KEY: &str = "mcp-detail-back";
+/// Rune key for the connector's name, the page's heading.
+pub const MCP_DETAIL_HEADING_KEY: &str = "mcp-detail-heading";
 /// Rune key for the Advanced disclosure on a connector's detail page.
 pub const MCP_DETAIL_ADVANCED_KEY: &str = "mcp-detail-advanced";
 /// Rune key for the Fix button on a connector's detail page.
@@ -122,12 +128,26 @@ pub fn connector_tile<H: SettingsHost + 'static>(
         .hover_fill(p.list_hover)
         .focus_default(p)
         .on_press(move |h: &mut H, tx: &mut Tx| {
-            h.settings_ui_mut().mcp.open_detail(&server_id);
-            tx.focus(MCP_DETAIL_BACK_KEY, true);
+            open_connector_page(h, &server_id, tx);
         })
         .child(icon_box)
         .child(meta);
     p.apply_shadows(tile, p.elevation.control)
+}
+
+/// Opens a saved connector's own page.
+pub(crate) fn open_connector_page(host: &mut dyn SettingsHost, server_id: &str, tx: &mut Tx) {
+    host.settings_ui_mut().mcp.open_detail(server_id);
+    enter_settings_subpage(MCP_DETAIL_HEADING_KEY, tx);
+}
+
+/// How the model gets the connector's tools, as the Advanced summary says it.
+const fn exposure_label(exposure: McpExposure) -> &'static str {
+    match exposure {
+        McpExposure::Auto => "On demand",
+        McpExposure::Direct => "Always visible",
+        McpExposure::Hidden => "Off for the model",
+    }
 }
 
 /// A saved connector's own page (`McpConnectorDetail`).
@@ -173,25 +193,9 @@ pub fn connector_detail<H: SettingsHost + 'static>(
         .then(|| live.filter(|l| l.state == Some(McpLiveState::Failed)).and_then(|l| l.error.as_deref()))
         .flatten();
 
-    let back_server_id = server.id.clone();
-    let back_btn = row().child(
-        Button::new(MCP_DETAIL_BACK_KEY, "Connectors")
-            .aria_label("Back to Connectors")
-            .variant(Variant::Transparent)
-            .size(Size::Small)
-            .icon(&aiden_icons::lucide::CHEVRON_LEFT)
-            .tint(p.text2)
-            .on_press(move |h: &mut H, tx: &mut Tx| {
-                h.settings_ui_mut().mcp.close_detail();
-                tx.focus(connector_tile_key(&back_server_id), true);
-            })
-            .build(p, t),
-    );
-
     let mut status_row = row()
         .key(format!("mcp-status-{}", server.id))
         .label(format!("{name} status"))
-        .mt(6.0)
         .gap(8.0)
         .items_center()
         .flex_wrap();
@@ -238,37 +242,18 @@ pub fn connector_detail<H: SettingsHost + 'static>(
         toggle_switch = toggle_switch.disabled(true);
     }
 
-    let header = row()
-        .key("mcp-detail-heading")
-        .w_full()
-        .min_w(0.0)
+    let leading = el()
+        .w(64.0)
+        .h(64.0)
+        .radius(RADII.dialog)
+        .fill(p.control)
         .items_center()
-        .gap(16.0)
-        .child(
-            el().w(64.0)
-                .h(64.0)
-                .radius(RADII.dialog)
-                .fill(p.control)
-                .items_center()
-                .justify_center()
-                .child(mcp_preset_icon(server.preset_id.as_deref().unwrap_or(""), name, 32.0, look)),
-        )
-        .child(
-            col()
-                .grow(1.0)
-                .min_w(0.0)
-                .gap(2.0)
-                .child(text(name).role("heading").level(2).label(name).font(t.settings_h1).color(p.text).truncate())
-                .child(text(description).font(t.small).color(p.text2).truncate())
-                .child(status_row),
-        )
-        .child(toggle_switch);
-
-    let mut page =
-        col().key(format!("mcp-detail-page-{}", server.id)).w_full().min_w(0.0).gap(24.0).child(back_btn).child(header);
+        .justify_center()
+        .child(mcp_preset_icon(server.preset_id.as_deref().unwrap_or(""), name, 32.0, look));
+    let mut body: Vec<El> = Vec::new();
 
     if let Some(err) = failure {
-        page = page.child(
+        body.push(
             col()
                 .key(format!("mcp-detail-error-{}", server.id))
                 .role("alert")
@@ -283,9 +268,9 @@ pub fn connector_detail<H: SettingsHost + 'static>(
     }
 
     if let Some(pending) = approval {
-        page = page.child(launch_approval_callout::<H>(server, pending, look));
+        body.push(launch_approval_callout::<H>(server, pending, look));
     } else {
-        let body = if server_offers_tools(server) {
+        let tools = if server_offers_tools(server) {
             tools_section(host, server, busy, look)
         } else {
             text("Off for the model. Chats, Bots and schedules can’t use it until you change Model access under Advanced.")
@@ -293,16 +278,19 @@ pub fn connector_detail<H: SettingsHost + 'static>(
                 .color(p.text2)
                 .wrap()
         };
-        page = page.child(settings_group(
-            "mcp-detail-capabilities",
-            "What it can do",
-            None,
-            vec![col().w_full().min_w(0.0).px(16.0).py(12.0).child(body)],
-            look,
-        ));
+        body.push(
+            settings_group(
+                "mcp-detail-capabilities",
+                "What it can do",
+                None,
+                vec![col().w_full().min_w(0.0).px(16.0).py(12.0).child(tools)],
+                look,
+            )
+            .mb(0.0),
+        );
     }
 
-    // Advanced disclosure: Model access, Connection (Manage/Edit), Remove this connector.
+    // Advanced: Model access and Connection (Manage/Edit).
     let mut adv_rows: Vec<El> = Vec::new();
     if approval.is_none() {
         adv_rows.push(field(
@@ -343,7 +331,35 @@ pub fn connector_detail<H: SettingsHost + 'static>(
     ));
     let server_for_remove = server.clone();
     let remove_label = format!("Remove {}", if server.name.is_empty() { "untitled connector" } else { &server.name });
-    adv_rows.push(field(
+    let summary = if approval.is_some() {
+        conn_desc.to_owned()
+    } else {
+        format!("{} · {conn_desc}", exposure_label(mcp_server_exposure(Some(server.exposure))))
+    };
+    // A connector the model gets no tools from shows why.
+    let opens = !server_offers_tools(server);
+    let mut advanced = settings_disclosure(
+        MCP_DETAIL_ADVANCED_KEY,
+        "Advanced",
+        Some(&summary),
+        None,
+        ui.advanced_fold.is_open(opens, false),
+        col().w_full().children(field_rows(adv_rows, p)),
+        move |h: &mut H| {
+            h.settings_ui_mut().mcp.advanced_fold.toggle(opens, false);
+        },
+        Chrome::Settings,
+        p,
+        t,
+    )
+    .mb(0.0);
+    if opens {
+        advanced = advanced.child(opened_by_itself(MCP_DETAIL_ADVANCED_KEY, |h: &mut H| {
+            h.settings_ui_mut().mcp.advanced_fold.sync_default(true, false);
+        }));
+    }
+    body.push(advanced);
+    let remove = field(
         "mcp-detail-remove-field",
         "Remove this connector",
         Some("Disconnects it and deletes its saved settings."),
@@ -357,34 +373,31 @@ pub fn connector_detail<H: SettingsHost + 'static>(
             .build(p, t),
         FieldLayout::Trailing,
         look,
-    ));
+    );
+    body.push(settings_group("mcp-detail-remove-group", "", None, vec![remove], look).mb(0.0));
 
-    let adv_open = ui.detail_advanced_open;
-    let adv_card = if adv_open {
-        let mut card = col().w_full().min_w(0.0).mt(8.0).radius(SETTINGS.card_radius).fill(settings_card_fill(p));
-        for (idx, item) in adv_rows.into_iter().enumerate() {
-            if idx > 0 {
-                card = card.child(el().w_full().h(1.0).fill(p.separator));
-            }
-            card = card.child(item);
-        }
-        p.apply_shadows(card, p.elevation.control)
-    } else {
-        el()
-    };
-
-    page.child(disclosure(
-        MCP_DETAIL_ADVANCED_KEY,
-        "Advanced",
-        adv_open,
-        adv_card,
-        |h: &mut H| {
-            let mcp = &mut h.settings_ui_mut().mcp;
-            mcp.detail_advanced_open = !mcp.detail_advanced_open;
+    let tile = connector_tile_key(&server.id);
+    SettingsSubpage {
+        key: format!("mcp-detail-page-{}", server.id),
+        back: SubpageBack {
+            key: MCP_DETAIL_BACK_KEY,
+            label: "Connectors",
+            name: Some("Back to Connectors"),
+            on_press: Box::new(move |h: &mut H, tx: &mut Tx| {
+                h.settings_ui_mut().mcp.close_detail();
+                leave_settings_subpage(tile.clone(), tx);
+            }),
         },
-        p,
-        t,
-    ))
+        heading_key: MCP_DETAIL_HEADING_KEY,
+        title: name,
+        description: &description,
+        truncate: true,
+        leading: Some(leading),
+        meta: Some(status_row),
+        action: Some(toggle_switch),
+        gap: 24.0,
+    }
+    .build(body, &look.m, p, t)
 }
 
 fn model_access_control<H: SettingsHost + 'static>(server: &McpServer, disabled: bool, look: &Look) -> El {
@@ -392,9 +405,9 @@ fn model_access_control<H: SettingsHost + 'static>(server: &McpServer, disabled:
     let label = if server.name.is_empty() { "MCP server" } else { &server.name };
     let exposure = mcp_server_exposure(Some(server.exposure));
     let options = [
-        Choice::new(McpExposure::Auto.as_str(), "On demand"),
-        Choice::new(McpExposure::Direct.as_str(), "Always visible"),
-        Choice::new(McpExposure::Hidden.as_str(), "Off for the model"),
+        Choice::new(McpExposure::Auto.as_str(), exposure_label(McpExposure::Auto)),
+        Choice::new(McpExposure::Direct.as_str(), exposure_label(McpExposure::Direct)),
+        Choice::new(McpExposure::Hidden.as_str(), exposure_label(McpExposure::Hidden)),
     ];
     let server_id = server.id.clone();
     let fallback = server.clone();

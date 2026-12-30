@@ -9,6 +9,7 @@
 //! - [`run_bounded_command`], [`bounded_output`]: a short command with a deadline and an output limit.
 //! - [`EnvSnapshot`]: the immutable environment values Aiden reads, built only by apps.
 //! - [`loopback_ports`]: the ports Aiden's own services listen on.
+//! - [`host_memory`]: whether this computer is short of memory.
 //! - [`QuitFence`]: set once a quit is final, so no service starts new work during teardown.
 //! - [`raise_open_file_limit`]: room for the files a long session has open, for every `main`.
 //! - [`Opener`]: every external open (URL, reveal) goes through it, so tests record instead.
@@ -20,6 +21,7 @@ mod bounded_command;
 mod capabilities;
 mod clock;
 mod env;
+pub mod host_memory;
 mod ids;
 pub mod loopback_ports;
 mod open_files;

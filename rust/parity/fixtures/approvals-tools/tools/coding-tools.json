@@ -3,7 +3,14 @@
     "by": "rust/tools/ts-fixtures/approvals-tools/tools.mjs",
     "tsCommit": "f50cd3847",
     "node": "v22.23.4",
-    "note": "Generated; do not edit. Regenerate with `cargo xtask parity fixtures approvals-tools`."
+    "note": "Generated; do not edit. Regenerate with `cargo xtask parity fixtures approvals-tools`.",
+    "parts": {
+      "tools": {
+        "by": "rust/tools/ts-fixtures/tool-schemas/coding-tools.mjs",
+        "tsCommit": "949c8031c",
+        "node": "v22.23.4"
+      }
+    }
   },
   "order": [
     "read_file",
@@ -18,7 +25,7 @@
     {
       "name": "read_file",
       "label": "Read File",
-      "description": "Read a UTF-8 text file from the workspace folder. Paths are relative to the folder root. For part of a large file, pass offset and limit; those lines come back as `<line number><tab><text>`.",
+      "description": "Read a file (optional offset/limit) or list a directory.",
       "parameters": {
         "type": "object",
         "required": [
@@ -26,18 +33,17 @@
         ],
         "properties": {
           "path": {
-            "type": "string",
-            "description": "File path relative to the workspace folder."
+            "type": "string"
           },
           "offset": {
             "type": "integer",
             "minimum": 1,
-            "description": "First line to read, counted from 1."
+            "description": "1-based start line."
           },
           "limit": {
             "type": "integer",
             "minimum": 1,
-            "description": "Number of lines to read."
+            "description": "Max lines to read."
           }
         }
       }
@@ -87,11 +93,26 @@
           "pattern": {
             "type": "string",
             "maxLength": 1000,
-            "description": "JavaScript regular expression to search for."
+            "description": "Regular expression to search for (supports leading (?i)/(?m)/(?s))."
           },
           "path": {
             "type": "string",
             "description": "Folder or file to limit the search to (default root)."
+          },
+          "ignore_case": {
+            "type": "boolean",
+            "description": "Case-insensitive search."
+          },
+          "glob": {
+            "type": "string",
+            "maxLength": 1000,
+            "description": "Filter files by glob, e.g. \"*.ts\"."
+          },
+          "context": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 10,
+            "description": "Context lines before and after each match."
           }
         }
       }
@@ -99,26 +120,46 @@
     {
       "name": "edit_file",
       "label": "Edit File",
-      "description": "Replace an exact substring in an existing file. old_string must appear exactly once; use enough surrounding context to make it unique.",
+      "description": "Edit an existing file. Use old_string/new_string or batch edits[].",
       "parameters": {
         "type": "object",
         "required": [
-          "path",
-          "old_string",
-          "new_string"
+          "path"
         ],
         "properties": {
           "path": {
-            "type": "string",
-            "description": "File path relative to the workspace folder."
+            "type": "string"
           },
           "old_string": {
-            "type": "string",
-            "description": "Exact text to replace (must be unique in the file)."
+            "type": "string"
           },
           "new_string": {
-            "type": "string",
-            "description": "Replacement text."
+            "type": "string"
+          },
+          "replace_all": {
+            "type": "boolean"
+          },
+          "edits": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": [
+                "old_string",
+                "new_string"
+              ],
+              "properties": {
+                "old_string": {
+                  "type": "string"
+                },
+                "new_string": {
+                  "type": "string"
+                },
+                "replace_all": {
+                  "type": "boolean"
+                }
+              }
+            },
+            "description": "Batch multiple edits."
           }
         }
       }
@@ -126,7 +167,7 @@
     {
       "name": "write_file",
       "label": "Write File",
-      "description": "Create or overwrite a text file in the workspace folder with the given content. Creates parent directories as needed.",
+      "description": "Create or overwrite a file (creates parent dirs).",
       "parameters": {
         "type": "object",
         "required": [
@@ -135,12 +176,10 @@
         ],
         "properties": {
           "path": {
-            "type": "string",
-            "description": "File path relative to the workspace folder."
+            "type": "string"
           },
           "content": {
-            "type": "string",
-            "description": "Full file content to write."
+            "type": "string"
           }
         }
       }
@@ -148,7 +187,7 @@
     {
       "name": "run_command",
       "label": "Run Command",
-      "description": "Run a shell command with the workspace folder as the working directory. Returns combined stdout/stderr (capped). Use for builds, tests, git, package managers, etc.",
+      "description": "Run a shell command in the workspace folder.",
       "parameters": {
         "type": "object",
         "required": [
@@ -157,13 +196,12 @@
         ],
         "properties": {
           "command": {
-            "type": "string",
-            "description": "The shell command to run."
+            "type": "string"
           },
           "description": {
             "type": "string",
             "pattern": "\\S",
-            "description": "Required. One short, plain-language sentence for someone who does not read code, saying what the command will do and naming the files, folders and websites it touches, e.g. \"Runs the unit tests\" or \"Makes a bf-out folder, points fetch.py at it and runs it\". Be accurate and complete: the person approves the command from this line, and Aiden shows the exact command beside it."
+            "description": "Short plain-English summary of what this command does for the approval prompt."
           }
         }
       }

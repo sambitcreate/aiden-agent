@@ -6012,6 +6012,8 @@ async fn serve_with_handles(
     let mut lease = acquire_lease(&agent_dir.join("serve"), detached, options.test_hooks.owner_argv.clone())?;
     let mcp_watch = record_serve_mcp_groups(agent_dir);
     let _log_rotation = ServeLogRotation::start(agent_dir);
+    // The first chat turn needs it.
+    aiden_providers::bundled_catalog::preload_shipped_catalog(|| {});
 
     let outcome = serve_owned(agent_dir, shutdown, options, env, on_started).await;
 

@@ -21,6 +21,7 @@ pub mod bot_computers;
 pub mod computer_use;
 pub mod experiments;
 pub mod fake;
+pub mod folds;
 pub mod hooks;
 pub mod host;
 pub mod image_generation;

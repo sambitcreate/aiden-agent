@@ -172,7 +172,7 @@ fn open_disclosure<H: SettingsHost>(host: &mut H, key: &str) {
         "remote-computer-disclosure" => ui.remote.computer_disclosure_open = true,
         "remote-connection-disclosure" => ui.remote.connection_disclosure.set_open(true),
         "remote-workspace-disclosure" => ui.remote.workspace_disclosure_open = true,
-        _ => {}
+        _ => ui.folds.open(key),
     }
 }
 

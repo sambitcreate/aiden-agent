@@ -22,6 +22,7 @@ use aiden_transcript_core::effects::TranscriptEffect;
 use rune::{Cx, El, Key, KeyEvent, TextEdit, Tx, col, text_input};
 
 mod running;
+mod tab;
 
 fn text_edit(value: &str) -> TextEdit {
     let mut e = TextEdit::default();
@@ -1053,66 +1054,6 @@ fn list_from_another_workspace_is_never_shown_for_this_one() {
     assert!(!has_text(&h, "Open PRs"));
 }
 
-/// ts: the launcher offers Artifacts only when told the workspace's list is ready
-#[test]
-fn launcher_offers_artifacts_only_when_workspace_list_is_ready() {
-    let mut ctrl = ArtifactsTabController::default();
-    ctrl.set_active_chat(Some("chat-1".to_owned()), Some("ws-1".to_owned()));
-    assert!(!ctrl.launcher_offers_artifacts());
-    ctrl.apply_list_result("ws-1", Ok(Vec::new()));
-    assert!(ctrl.launcher_offers_artifacts());
-}
-
-/// ts: a page made in this chat opens beside it, and the tab goes away with the last page
-#[test]
-fn page_made_in_this_chat_opens_beside_it_and_tab_goes_away_with_last_page() {
-    let mut ctrl = ArtifactsTabController::default();
-    ctrl.set_active_chat(Some("chat-1".to_owned()), Some("ws-1".to_owned()));
-    ctrl.apply_list_result("ws-1", Ok(Vec::new()));
-    assert!(!ctrl.tools_open);
-
-    // Another chat's page only updates the list.
-    let art0 = make_view("art0", "Release", ViewOpts { approved: true, ..Default::default() });
-    ctrl.on_changed(
-        &WorkspaceArtifactsChangedEvent {
-            workspace_id: "ws-1".to_owned(),
-            artifact_id: "art0".to_owned(),
-            reason: WorkspaceArtifactChangeReason::Created,
-            chat_id: Some("chat-2".to_owned()),
-        },
-        vec![art0.clone()],
-    );
-    assert!(!ctrl.tools_open);
-
-    // This chat's page opens the Artifacts tab and selects it.
-    let art1 = make_view("art1", "Open PRs", ViewOpts { approved: true, ..Default::default() });
-    ctrl.on_changed(
-        &WorkspaceArtifactsChangedEvent {
-            workspace_id: "ws-1".to_owned(),
-            artifact_id: "art1".to_owned(),
-            reason: WorkspaceArtifactChangeReason::Created,
-            chat_id: Some("chat-1".to_owned()),
-        },
-        vec![art0, art1],
-    );
-    assert!(ctrl.tools_open);
-    assert_eq!(ctrl.active_tab, "artifacts");
-    assert_eq!(ctrl.selected_artifact_id.as_deref(), Some("art1"));
-
-    // Deleting the last page removes the tab.
-    ctrl.on_changed(
-        &WorkspaceArtifactsChangedEvent {
-            workspace_id: "ws-1".to_owned(),
-            artifact_id: "art1".to_owned(),
-            reason: WorkspaceArtifactChangeReason::Deleted,
-            chat_id: None,
-        },
-        Vec::new(),
-    );
-    assert!(!ctrl.open_tabs.iter().any(|t| t == "artifacts"));
-    assert_ne!(ctrl.active_tab, "artifacts");
-}
-
 /// ts: the approval dialog approves only what it showed, and notices when the page changes underneath
 #[test]
 fn approval_dialog_approves_only_what_it_showed_and_notices_page_changes() {
@@ -1275,35 +1216,6 @@ fn restored_revision_shows_own_state_and_prior_change_saved_against_old_revision
     assert_eq!(h.state().saved_states[0].3.get("tab"), Some(&json!("mine")));
 }
 
-/// ts: an Artifacts tab restored at launch survives while the workspace loads
-#[test]
-fn artifacts_tab_restored_at_launch_survives_while_workspace_loads() {
-    let mut ctrl = ArtifactsTabController::default();
-    ctrl.restore_open_artifacts_tab();
-    assert_eq!(ctrl.active_tab, "artifacts");
-    assert!(ctrl.open_tabs.iter().any(|t| t == "artifacts"));
-    ctrl.set_active_chat(Some("chat-1".to_owned()), Some("ws-1".to_owned()));
-    ctrl.apply_list_result(
-        "ws-1",
-        Ok(vec![make_view("art1", "Open PRs", ViewOpts { approved: true, ..Default::default() })]),
-    );
-    assert!(ctrl.artifacts.loaded);
-    assert_eq!(ctrl.artifacts.workspace_id.as_deref(), Some("ws-1"));
-    assert!(ctrl.open_tabs.iter().any(|t| t == "artifacts"));
-}
-
-/// ts: a failed read leaves the tab open instead of treating the workspace as empty
-#[test]
-fn failed_read_leaves_tab_open_instead_of_treating_workspace_as_empty() {
-    let mut ctrl = ArtifactsTabController::default();
-    ctrl.restore_open_artifacts_tab();
-    ctrl.set_active_chat(Some("chat-1".to_owned()), Some("ws-1".to_owned()));
-    ctrl.apply_list_result("ws-1", Err("disk busy".to_owned()));
-    assert!(ctrl.artifacts.error.as_deref().unwrap_or("").contains("disk busy"));
-    assert_eq!(ctrl.active_tab, "artifacts");
-    assert!(ctrl.open_tabs.iter().any(|t| t == "artifacts"));
-}
-
 /// ts: in the real panel, an empty workspace's Artifacts tab drafts New page into this workspace's chat
 #[test]
 fn real_panel_empty_workspace_artifacts_tab_drafts_new_page_into_workspace_chat() {
@@ -1325,32 +1237,6 @@ fn real_panel_empty_workspace_artifacts_tab_drafts_new_page_into_workspace_chat(
     assert!(is_button_disabled(&h, "Draft in chat"));
     assert!(has_text(&h, "Open a chat in this workspace first"));
     assert_eq!(h.state().drafted.len(), 1);
-}
-
-/// ts: opened on a workspace with no pages, the Artifacts tab stays to offer New page
-#[test]
-fn opened_on_workspace_with_no_pages_artifacts_tab_stays_to_offer_new_page() {
-    let mut ctrl = ArtifactsTabController::default();
-    ctrl.set_active_chat(Some("chat-1".to_owned()), Some("ws-1".to_owned()));
-    ctrl.apply_list_result("ws-1", Ok(Vec::new()));
-    ctrl.open_artifacts_tab();
-    assert!(ctrl.tools_open);
-    assert_eq!(ctrl.active_tab, "artifacts");
-    assert!(ctrl.open_tabs.iter().any(|t| t == "artifacts"));
-}
-
-/// ts: a tab opened while the list failed stays when Try again finds no pages
-#[test]
-fn tab_opened_while_list_failed_stays_when_try_again_finds_no_pages() {
-    let mut ctrl = ArtifactsTabController::default();
-    ctrl.set_active_chat(Some("chat-1".to_owned()), Some("ws-1".to_owned()));
-    ctrl.apply_list_result("ws-1", Err("disk busy".to_owned()));
-    ctrl.open_artifacts_tab();
-    assert!(ctrl.open_tabs.iter().any(|t| t == "artifacts"));
-    ctrl.apply_list_result("ws-1", Ok(Vec::new()));
-    assert!(ctrl.artifacts.error.is_none());
-    assert_eq!(ctrl.active_tab, "artifacts");
-    assert!(ctrl.open_tabs.iter().any(|t| t == "artifacts"));
 }
 
 /// ts: under Ask, a page button shows the exact command and runs only once the person confirms
