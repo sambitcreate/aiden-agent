@@ -1383,6 +1383,7 @@ private fun AidenHomeNoBotsCard(onOpenBots: () -> Unit) {
                 color = palette.secondary
             )
             val interaction = remember { MutableInteractionSource() }
+            val focused by interaction.collectIsFocusedAsState()
             val haptics = LocalAidenHaptics.current
             Surface(
                 onClick = {
@@ -1392,6 +1393,7 @@ private fun AidenHomeNoBotsCard(onOpenBots: () -> Unit) {
                 shape = CircleShape,
                 color = palette.accentFill.fill,
                 contentColor = palette.accentFill.content,
+                border = if (focused) BorderStroke(2.dp, palette.focusRing) else null,
                 interactionSource = interaction,
                 modifier = Modifier
                     .padding(top = 6.dp)

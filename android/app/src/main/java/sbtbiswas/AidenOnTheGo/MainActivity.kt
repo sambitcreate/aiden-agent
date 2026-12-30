@@ -180,7 +180,7 @@ class MainActivity : ComponentActivity() {
                 shellTab = tab
                 if (tab == AidenAppTabV3.INBOX) {
                     shellChatsSegment = AidenChatsSegment.INBOX
-                } else if (tab == AidenAppTabV3.CHATS && shellChatsSegment == AidenChatsSegment.INBOX) {
+                } else if (tab == AidenAppTabV3.CHATS && shellChatsSegment != AidenChatsSegment.HOME) {
                     shellChatsSegment = AidenChatsSegment.HOME
                 }
                 shellScope.launch {
@@ -231,7 +231,7 @@ class MainActivity : ComponentActivity() {
                 when (tab) {
                     AidenAppTabV3.INBOX -> selectChatsSegment(AidenChatsSegment.INBOX)
                     AidenAppTabV3.CHATS -> {
-                        if (shellChatsSegment == AidenChatsSegment.INBOX) {
+                        if (shellChatsSegment != AidenChatsSegment.HOME) {
                             selectChatsSegment(AidenChatsSegment.HOME)
                         } else {
                             selectShellTab(AidenAppTabV3.CHATS)

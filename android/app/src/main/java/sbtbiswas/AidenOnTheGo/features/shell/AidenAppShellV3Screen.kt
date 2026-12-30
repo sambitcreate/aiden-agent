@@ -1,6 +1,7 @@
 package sbtbiswas.AidenOnTheGo.features.shell
 
 import android.content.Context
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.ContentTransform
@@ -758,7 +759,7 @@ fun AidenAppShellV3Screen(
                 onShellTabChange(AidenAppTabV3.INBOX)
             }
             AidenAppTabV3.CHATS -> {
-                if (chatsSegment == AidenChatsSegment.INBOX) onChatsSegmentChange(AidenChatsSegment.HOME)
+                if (chatsSegment != AidenChatsSegment.HOME) onChatsSegmentChange(AidenChatsSegment.HOME)
                 onShellTabChange(AidenAppTabV3.CHATS)
             }
             else -> onShellTabChange(tab)
@@ -1132,8 +1133,14 @@ fun AidenAppShellV3Screen(
         connectedRunItems.isNotEmpty()
     val tabStateHolder = rememberSaveableStateHolder()
     val density = LocalDensity.current
+    val navBarBottomPx = WindowInsets.navigationBars.getBottom(density)
     var nonHomeBottomChromePx by remember { mutableIntStateOf(0) }
-    val nonHomeBottomPadding = with(density) { nonHomeBottomChromePx.toDp() }
+    val nonHomeBottomPadding = with(density) {
+        (nonHomeBottomChromePx - navBarBottomPx).coerceAtLeast(0).toDp()
+    }
+    BackHandler(enabled = content == AidenShellV3Content.AllChats) {
+        onChatsSegmentChange(AidenChatsSegment.HOME)
+    }
     val showsSharedChatsHeader = content == AidenShellV3Content.Home ||
         content == AidenShellV3Content.Inbox ||
         content == AidenShellV3Content.AllChats
@@ -1390,9 +1397,7 @@ fun AidenAppShellV3Screen(
                     .align(Alignment.BottomCenter)
                     .fillMaxWidth()
                     .onSizeChanged { size ->
-                        if (content != AidenShellV3Content.Home && content != AidenShellV3Content.UnpairedHome) {
-                            nonHomeBottomChromePx = size.height
-                        }
+                        nonHomeBottomChromePx = size.height
                     }
                     .then(
                         if (showsNonHomeBottomFade) {
@@ -1652,6 +1657,7 @@ private fun AidenShellV3ChatsHeader(
         ) {
             AidenShellChatsFilterPill(
                 isInboxSelected = selectedSegment == AidenChatsSegment.INBOX,
+                isAllChatsList = selectedSegment == AidenChatsSegment.ALL,
                 needsYouCount = needsYouCount,
                 onSelectAll = { onSelectSegment(AidenChatsSegment.HOME) },
                 onSelectInbox = { onSelectSegment(AidenChatsSegment.INBOX) }
@@ -1675,6 +1681,7 @@ private fun AidenShellV3ChatsHeader(
 @Composable
 private fun AidenShellChatsFilterPill(
     isInboxSelected: Boolean,
+    isAllChatsList: Boolean,
     needsYouCount: Int,
     onSelectAll: () -> Unit,
     onSelectInbox: () -> Unit
@@ -1712,7 +1719,7 @@ private fun AidenShellChatsFilterPill(
                 showsDot = false,
                 reduceMotion = reduceMotion,
                 onClick = {
-                    if (isInboxSelected) {
+                    if (isInboxSelected || isAllChatsList) {
                         haptics.selection()
                         onSelectAll()
                     }
