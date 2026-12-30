@@ -77,7 +77,7 @@ cargo run -p aiden-server -- serve  [--profile-dir <dir>] [--port <even port>]
 cargo run -p aiden-server -- pair   [--profile-dir <dir>] [--port <even port>]
 ```
 
-`serve` speaks the Remote API (contract revision 73) over LAN HTTPS with the profile's TLS
+`serve` speaks the Remote API (contract revision 77) over LAN HTTPS with the profile's TLS
 identity, so phones already paired with Aiden Agent connect without re-pairing. `pair` prints a
 QR code and setup code for a new phone. The wired routes and the Electron lease caveat are in
 [apps/aiden-server/README.md](apps/aiden-server/README.md).
@@ -93,7 +93,7 @@ for layering rules.
 | Area | Headless & foundation crates (`crates/`) | Rune feature crates (`features/`) |
 | --- | --- | --- |
 | Core, storage & config (v0.1–v0.3) | `aiden-core`, `aiden-json`, `aiden-protocol`, `aiden-shared`, `aiden-net-trust`, `aiden-fs`, `aiden-profile`, `aiden-config`, `aiden-chats`, `aiden-memory`, `aiden-storage-usage`, `aiden-analytics`, `aiden-updater`, `aiden-keep-awake` | `aiden-feature-settings`, `aiden-feature-onboarding` |
-| Design, shell, transcript & composer (v0.1–v0.3) | `aiden-theme`, `aiden-icons`, `aiden-ui`, `aiden-keymap`, `aiden-shell-core`, `aiden-kernel`, `aiden-shell`, `aiden-transcript-core`, `aiden-genui-core`, `aiden-composer-core`, `aiden-slash`, `aiden-markdown`, `aiden-settings-core`, `aiden-settings-service` | `aiden-feature-transcript`, `aiden-feature-composer`, `aiden-feature-approvals` |
+| Design, shell, transcript & composer (v0.1–v0.3) | `aiden-theme`, `aiden-icons`, `aiden-ui`, `aiden-keymap`, `aiden-shell-core`, `aiden-kernel`, `aiden-shell`, `aiden-transcript-core`, `aiden-genui-core`, `aiden-composer-core`, `aiden-pdf`, `aiden-slash`, `aiden-markdown`, `aiden-settings-core`, `aiden-settings-service` | `aiden-feature-transcript`, `aiden-feature-composer`, `aiden-feature-approvals` |
 | Providers, agent, tools, MCP, git & schedules (v0.1–v0.3) | `aiden-secrets`, `aiden-pi-ai`, `aiden-provider-prefs`, `aiden-providers`, `aiden-limits`, `aiden-generation-core`, `aiden-approvals`, `aiden-tools`, `aiden-web`, `aiden-mcp`, `aiden-mcp-oauth`, `aiden-mcp-server`, `aiden-skills`, `aiden-hooks`, `aiden-goals`, `aiden-agent-core`, `aiden-agent-runtime`, `aiden-extensions`, `aiden-compaction`, `aiden-chat-orchestration`, `aiden-git`, `aiden-worktrees`, `aiden-github`, `aiden-composio`, `aiden-terminal`, `aiden-schedule` | `aiden-feature-models`, `aiden-feature-providers`, `aiden-feature-terminal`, `aiden-feature-scheduled` |
 | Remote, peers, subagents, browser, Computer Use & artifacts (v0.1–v0.4) | `aiden-remote-proto`, `aiden-remote-crypto`, `aiden-remote-tls`, `aiden-remote-host`, `aiden-remote-server`, `aiden-peer`, `aiden-subagents`, `aiden-subagent-tools`, `aiden-acp`, `aiden-browser`, `aiden-computer-use`, `aiden-artifacts` | `aiden-feature-peers`, `aiden-feature-subagents`, `aiden-feature-browser` |
 | Speech, Read Aloud & Live voice (v0.3–v0.5) | `aiden-voice` (dictation + `local_speech::live`), `aiden-voice-native` (on-device FFI), `aiden-tts` (TTS & Read Aloud), `aiden-live` (Live voice protocol/controller/app control) | `aiden-feature-voice`, `aiden-feature-live` |

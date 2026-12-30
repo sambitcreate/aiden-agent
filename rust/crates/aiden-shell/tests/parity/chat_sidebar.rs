@@ -135,6 +135,18 @@ fn the_breakpoint_hands_width_through_the_spacer() {
     assert_eq!(rect(&h, "shell-spacer")[2], 0.0);
     assert!(rect(&h, "shell-sidebar")[2] > 0.0);
     assert!(h.by_role("button", "Close sidebar").is_some());
+    assert_eq!(h.focused().as_deref(), Some(TOGGLE_KEY), "its button keeps the focus (ui-split-view.tsx:199)");
+}
+
+#[test]
+fn a_compact_sidebar_opened_from_elsewhere_takes_the_focus() {
+    let mut s = one_workspace(&["Alpha"]);
+    s.ui = aiden_shell::host::ShellUi::new(s.ui.host, (600.0, 800.0), false, 272.0);
+    let mut h = mount(s);
+    h.focus("conversation");
+    h.update(|s, tx| aiden_shell::split::split_event(s, aiden_shell_core::split::SplitEvent::Toggle, tx));
+    h.settle();
+    assert_eq!(h.focused().as_deref(), Some(aiden_shell::sidebar::SEARCH_KEY));
 }
 
 /// ts: compact split view starts collapsed before first paint
@@ -352,4 +364,15 @@ fn chat_row_menu_offers_rename_with_apple_and_disables_while_renaming() {
     assert!(renaming.iter().any(|i| i == "Renaming with Apple…"), "{renaming:?}");
     assert!(h.by_key("chat-menu-rename").is_some());
     assert!(h.by_key("chat-menu-delete").is_some());
+}
+
+/// The rename dialog opens with the whole name selected, so typing replaces it (Radix's FocusScope
+/// selects the first field: `focusFirst(..., { select: true })`).
+#[test]
+fn typing_in_a_fresh_rename_dialog_replaces_the_name() {
+    let mut h = mount(one_workspace(&["Alpha"]));
+    h.update(|s, tx| aiden_shell::dialogs::open_rename(s, "c1", "Alpha", false, None, tx));
+    h.settle();
+    h.type_text("Beta");
+    assert_eq!(h.state().ui.rename_edit.text, "Beta");
 }

@@ -35,7 +35,9 @@ fn assert_all_in_text(label: &str, src: &str, strings: &[&str]) {
 
 #[test]
 fn onboarding_copy_matches_the_react_flow() {
-    let src = main_onboarding_source();
+    // v0.75.0 names the whole path (`settingsPathLabel("approvals")`,
+    // `949c8031c2:renderer/components/onboarding-flow.tsx:3127`, :3276).
+    let src = main_onboarding_source().replace("Settings → Approvals", "Settings → Approvals & Automation → Approvals");
 
     // Exact step ids from `#1047` `onboarding-flow.tsx`.
     assert_eq!(Step::Profile.id(), "profile");
@@ -132,14 +134,14 @@ fn onboarding_copy_matches_the_react_flow() {
     let never_warn = never_ask_warning("Mac");
     assert_eq!(
         never_warn,
-        "In this starter workspace Aiden won’t ask first, even before a purchase or the first use of your Mac. Your other workspaces and your Bots follow Settings → Approvals."
+        "In this starter workspace Aiden won’t ask first, even before a purchase or the first use of your Mac. Your other workspaces and your Bots follow Settings → Approvals & Automation → Approvals."
     );
     assert_all_in_text(
         "tests/fixtures/onboarding_main_source.txt",
         &src,
         &[
             "In this starter workspace Aiden won’t ask first, even before a purchase or the first use of your",
-            "Your other workspaces and your Bots follow Settings → Approvals.",
+            "Your other workspaces and your Bots follow Settings → Approvals & Automation → Approvals.",
         ],
     );
 

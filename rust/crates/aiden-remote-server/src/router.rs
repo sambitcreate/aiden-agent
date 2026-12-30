@@ -247,6 +247,8 @@ pub struct RouterExtensions {
     pub progress_port: Option<Arc<dyn aiden_remote_host::ports::ChatProgressPort>>,
     /// Host run streams and controls (`/runs/*`).
     pub host_runs: Option<Arc<dyn aiden_remote_host::ports::HostRunsPort>>,
+    /// Waits for a run that is still starting to take input, before a steer or queued follow-up.
+    pub run_input_start: Option<crate::turn_input::RunInputStart>,
     /// The host's background jobs.
     pub background_jobs: Option<Arc<dyn aiden_remote_host::ports::BackgroundJobsPort>>,
     /// Chat UI panels.
@@ -1012,8 +1014,6 @@ fn label_param_ok(label: RouteLabel, name: &str, value: &str) -> bool {
             (1..=256).contains(&value.len())
                 && value.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b':' | b'-'))
         }
-        // Only a file handle: `files/by-path` (revision 77) must answer the 404 `not_found` after which
-        // phones walk the tree instead.
         RouteLabel::WorkspaceFile if name == "fileId" => is_opaque_handle(value, "file_"),
         _ => is_safe_id(value),
     }
@@ -1173,6 +1173,14 @@ fn files_tree_query(query: &str) -> HostResult<Option<(Option<String>, Option<St
     Ok(Some((directory, cursor)))
 }
 
+/// The query of `files/by-path`: exactly one `path`, not empty.
+fn file_path_query(query: &str) -> HostResult<String> {
+    match url_search_params(query).as_slice() {
+        [(key, path)] if key == "path" && !path.is_empty() => Ok(path.clone()),
+        _ => Err(invalid("The file path request is invalid.")),
+    }
+}
+
 /// `progressEventsQuery(query)`: no query, or exactly one `after` cursor.
 fn progress_after(query: &str) -> HostResult<u64> {
     let after = single_raw_query_value(query, "after", "The progress cursor is invalid.")?;
@@ -1303,6 +1311,13 @@ impl Router {
     /// The optional surfaces.
     pub(crate) fn extensions(&self) -> &RouterExtensions {
         &self.extensions
+    }
+
+    async fn run_input_start(&self, stream_id: &str) -> Option<aiden_chat_orchestration::service::InputTurn> {
+        match &self.extensions.run_input_start {
+            Some(start) => start(stream_id).await,
+            None => None,
+        }
     }
 
     fn support(&self) -> HostSupport {
@@ -2004,7 +2019,7 @@ impl Router {
                 let selection = port.create_selection(&device.id, &location)?;
                 self.json(request, 201, &selection)
             }
-            RouteLabel::WorkspaceFiles | RouteLabel::WorkspaceFile
+            RouteLabel::WorkspaceFiles | RouteLabel::WorkspaceFileByPath | RouteLabel::WorkspaceFile
                 if request.method == "GET" || (label == RouteLabel::WorkspaceFile && request.method == "PUT") =>
             {
                 self.workspace_files(request, ctx, &query, &path, first_param, &found).await
@@ -2277,6 +2292,7 @@ impl Router {
                         self.json(request, 202, &value)
                     }
                     RouteLabel::RunInputs => {
+                        let _turn = self.run_input_start(&first_param).await;
                         let value = port.submit_input(&device.id, &first_param, &body, &key, access).await?;
                         self.json(request, 200, &value)
                     }
@@ -2529,6 +2545,8 @@ impl Router {
                     return Err(endpoint_unavailable());
                 }
                 let chat_id = streams.stream_chat_id(&device.id, &first_param)?;
+                // Not in the Bot's lane, where a Stop would have to wait for it.
+                let _input_turn = self.run_input_start(&first_param).await;
                 let _turn = begin_chat_mutation(chats, &device, &chat_id, "stream").await?;
                 let result = streams.submit_input(&device.id, &first_param, &body, &key).await?;
                 self.json(request, 200, &result)

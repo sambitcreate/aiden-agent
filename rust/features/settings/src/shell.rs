@@ -16,7 +16,6 @@ use aiden_settings_core::section::{
 };
 use aiden_settings_core::{SETTINGS_GROUPS, SettingsPage, SettingsPageId, SettingsSection};
 use aiden_shell::roving::{Arrival, RovingAction, RovingItem};
-use aiden_theme::generated::RADII;
 use aiden_ui::components::button::{Button, Size, Variant};
 use aiden_ui::components::field::{Focus, ListSearch};
 use aiden_ui::components::shell::{SplitEffect, SplitEvent};
@@ -60,8 +59,7 @@ const HEADER_BAND: f32 = 52.0;
 /// in a `ScrollArea` (11 on macOS, 10 on Linux).
 const SCROLL_GUTTER: f32 = aiden_ui::components::shell::SCROLLBAR_GUTTER;
 
-/// `.scroll-edge-mask`: how far a clipped top or bottom edge fades (styles.css:805).
-const SCROLL_FADE: f32 = 14.0;
+const SCROLL_FADE: f32 = aiden_ui::components::shell::SCROLL_EDGE_FADE;
 /// Shared split storage keys (`storageKey="aiden-agent"` in `settings-view.tsx` and `chat-layout.tsx`).
 pub const SIDEBAR_WIDTH_KEY: &str = "aiden-agent.sidebar-width";
 pub const SIDEBAR_COLLAPSED_KEY: &str = "aiden-agent.sidebar-collapsed";
@@ -1104,7 +1102,7 @@ pub fn page_tabs<S: 'static>(
             .h(28.0)
             .px(12.0)
             .items_center()
-            .radius(RADII.menu)
+            .button_shape()
             .fill(if selected { p.control } else { aiden_ui::pal::CLEAR })
             .hover_fill(p.control)
             .focus_default(p)

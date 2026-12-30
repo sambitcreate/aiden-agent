@@ -1,0 +1,12 @@
+{
+  "pictures": {
+    "aiden-dark-14": {
+      "react": "36e785ad6b9b0fea",
+      "reason": "Same layout, colours and text; only the smoothing of the panels' corners, provider marks and icons differs by a pixel. The text cursor is drawn; the capture hides it."
+    },
+    "aiden-light-14": {
+      "react": "55bd6ae18b29b68f",
+      "reason": "Same layout, colours and text; only the smoothing of the panels' corners, provider marks and icons differs by a pixel. The text cursor is drawn; the capture hides it."
+    }
+  }
+}

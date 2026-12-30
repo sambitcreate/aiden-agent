@@ -49,6 +49,11 @@ const TOOLS: [Tool; 8] = [
     },
 ];
 
+/// The icon of `tab` in the workbench strip (`environment-panel-surface.tsx:444`).
+pub(super) fn tool_icon(tab: EnvironmentTab) -> &'static rune::Icon {
+    TOOLS.iter().find(|tool| tool.tab == tab).map_or(&lucide::PLUS, |tool| tool.icon)
+}
+
 /// Why `tab` cannot open now.
 fn unavailable(tab: EnvironmentTab, tools: &TopBarTools) -> Option<&'static str> {
     use EnvironmentTab::{Artifacts, Context, Files, Review, Terminal};

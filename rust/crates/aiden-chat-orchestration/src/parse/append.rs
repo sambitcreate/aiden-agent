@@ -12,8 +12,8 @@ use aiden_protocol::chat_message_contract::{
     MAX_PROVIDER_ID_BYTES, MAX_PROVIDER_ID_CHARS,
 };
 use aiden_shared::attachment_contract::{
-    MAX_ATTACHMENT_INLINE_BYTES, MAX_ATTACHMENTS_PER_MESSAGE, MAX_INLINE_IMAGE_BYTES,
-    is_canonical_raster_image_mime_type,
+    MAX_ATTACHMENT_INLINE_BYTES, MAX_ATTACHMENTS_PER_MESSAGE, MAX_INLINE_IMAGE_BYTES, MAX_INLINE_PDF_BYTES,
+    is_canonical_document_mime_type, is_canonical_raster_image_mime_type,
 };
 use aiden_shared::skill_provenance::{
     SAFE_NAME_CHARACTERS, SKILL_SOURCES, SkillInvocationError, normalize_safe_skill_text, skill_source,
@@ -39,7 +39,7 @@ const MAX_TEXT_CHARS: usize = 100_000;
 const MAX_LEGACY_TEXT_CHARS: usize = MAX_TEXT_CHARS + 14;
 /// `MAX_IMAGE_SIGNATURE_BYTES`.
 const MAX_IMAGE_SIGNATURE_BYTES: usize = 4096;
-/// `IMAGE_ATTACHMENT_KEYS`.
+/// `IMAGE_ATTACHMENT_KEYS` and `DOCUMENT_ATTACHMENT_KEYS`.
 const IMAGE_ATTACHMENT_KEYS: [&str; 6] = ["id", "name", "mimeType", "kind", "size", "data"];
 /// `TEXT_ATTACHMENT_KEYS`.
 const TEXT_ATTACHMENT_KEYS: [&str; 6] = ["id", "name", "mimeType", "kind", "size", "text"];
@@ -157,11 +157,11 @@ pub struct ParsedAttachment {
     pub name: String,
     /// MIME type.
     pub mime_type: String,
-    /// Image or text.
+    /// Image, text or PDF.
     pub kind: ParsedAttachmentKind,
     /// Size in bytes.
     pub size: f64,
-    /// Base64 image bytes.
+    /// Base64 bytes of an image or a PDF.
     pub data: Option<String>,
     /// Text body.
     pub text: Option<String>,
@@ -174,6 +174,8 @@ pub enum ParsedAttachmentKind {
     Text,
     /// `image`.
     Image,
+    /// `document`: a PDF.
+    Document,
 }
 
 fn attachment_bounded(
@@ -200,7 +202,7 @@ fn parse_attachment(value: &Value, index: usize) -> Result<ParsedAttachment, Par
         Some("text") if !has_exact_keys(attachment, &TEXT_ATTACHMENT_KEYS) => {
             return Err(ParseError::new(format!("Invalid attachment fields at index {index}.")));
         }
-        Some("image") if !has_exact_keys(attachment, &IMAGE_ATTACHMENT_KEYS) => {
+        Some("image" | "document") if !has_exact_keys(attachment, &IMAGE_ATTACHMENT_KEYS) => {
             return Err(ParseError::new(format!("Invalid attachment fields at index {index}.")));
         }
         _ => {}
@@ -250,6 +252,31 @@ fn parse_attachment(value: &Value, index: usize) -> Result<ParsedAttachment, Par
             text: None,
         });
     }
+    if attachment.get("kind").and_then(Value::as_str) == Some("document") {
+        let data = attachment.get("data").and_then(Value::as_str);
+        let max_base64_chars = MAX_INLINE_PDF_BYTES.div_ceil(3) * 4;
+        let decoded_bytes = data.filter(|data| data.len() as u64 <= max_base64_chars).and_then(base64_decoded_bytes);
+        let (Some(data), Some(decoded_bytes), true) =
+            (data, decoded_bytes, is_canonical_document_mime_type(&mime_type))
+        else {
+            return Err(ParseError::new("Invalid document attachment data."));
+        };
+        if decoded_bytes == 0 || decoded_bytes > MAX_INLINE_PDF_BYTES || decoded_bytes as f64 != size {
+            return Err(ParseError::new("Invalid document attachment size."));
+        }
+        if !aiden_pdf::is_pdf(&decoded_base64_prefix(data)) {
+            return Err(ParseError::new("Document attachment bytes are not a valid PDF."));
+        }
+        return Ok(ParsedAttachment {
+            id,
+            name,
+            mime_type,
+            kind: ParsedAttachmentKind::Document,
+            size,
+            data: Some(data.to_owned()),
+            text: None,
+        });
+    }
     Err(ParseError::new("Invalid attachment kind."))
 }
 
@@ -260,17 +287,17 @@ pub fn parse_attachments(value: Option<&Value>) -> Result<Option<Vec<ParsedAttac
     if items.len() > MAX_ATTACHMENTS_PER_MESSAGE {
         return Err(ParseError::new("Invalid message attachments."));
     }
-    let mut declared_image_bytes = 0.0_f64;
+    let mut declared_binary_bytes = 0.0_f64;
     for candidate in items {
         let Some(record) = candidate.as_object() else { continue };
-        if record.get("kind").and_then(Value::as_str) != Some("image") {
+        if !matches!(record.get("kind").and_then(Value::as_str), Some("image" | "document")) {
             continue;
         }
         let Some(size) = record.get("size").and_then(Value::as_f64).filter(|size| super::is_safe_integer(*size)) else {
             continue;
         };
-        declared_image_bytes += size.max(0.0);
-        if declared_image_bytes > MAX_ATTACHMENT_INLINE_BYTES as f64 {
+        declared_binary_bytes += size.max(0.0);
+        if declared_binary_bytes > MAX_ATTACHMENT_INLINE_BYTES as f64 {
             return Err(ParseError::new("Message attachments exceed the aggregate inline-data limit."));
         }
     }
@@ -279,7 +306,7 @@ pub fn parse_attachments(value: Option<&Value>) -> Result<Option<Vec<ParsedAttac
     for (index, candidate) in items.iter().enumerate() {
         let attachment = parse_attachment(candidate, index)?;
         inline_bytes += match attachment.kind {
-            ParsedAttachmentKind::Image => attachment.size,
+            ParsedAttachmentKind::Image | ParsedAttachmentKind::Document => attachment.size,
             ParsedAttachmentKind::Text => attachment.text.as_deref().map_or(0.0, |text| text.len() as f64),
         };
         if inline_bytes > MAX_ATTACHMENT_INLINE_BYTES as f64 {
@@ -298,7 +325,9 @@ pub fn attachment_representation_bytes(attachments: Option<&[ParsedAttachment]>)
         bytes += attachment.name.len() as f64;
         bytes += attachment.mime_type.len() as f64;
         bytes += match attachment.kind {
-            ParsedAttachmentKind::Image => attachment.data.as_deref().map_or(0.0, |data| js_len(data) as f64),
+            ParsedAttachmentKind::Image | ParsedAttachmentKind::Document => {
+                attachment.data.as_deref().map_or(0.0, |data| js_len(data) as f64)
+            }
             ParsedAttachmentKind::Text => attachment.text.as_deref().map_or(0.0, |text| text.len() as f64),
         };
         bytes += 128.0;

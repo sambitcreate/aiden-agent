@@ -22,6 +22,7 @@ use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, LazyLock, Mutex, PoisonError};
 use std::time::Duration;
 
+use aiden_chat_orchestration::attachment_ingestion::PdfIntake;
 use aiden_core::spawn_lock::SpawnLocked as _;
 use aiden_core::{Clock, EnvSnapshot, Platform, SystemClock};
 use aiden_devices::client::ax::AxNode;
@@ -3673,7 +3674,7 @@ impl DevicesHost for App {
                         let file = folder.join(name);
                         let attachment = std::fs::write(&file, &png)
                             .map_err(|e| e.to_string())
-                            .and_then(|()| crate::attachment_intake::read_attachment(&file));
+                            .and_then(|()| crate::attachment_intake::read_attachment(&file, PdfIntake::Unsupported));
                         let _ignored = std::fs::remove_dir_all(&folder);
                         attachment
                     },

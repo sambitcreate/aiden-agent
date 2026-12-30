@@ -104,14 +104,7 @@ fn onboarding_keeps_navigation_fixed_while_its_content_scrolls() {
     // Moving to another step resets the scroll and focuses its heading.
     h.update(machine::back);
     h.settle();
-    h.update(|s, tx| {
-        s.ui.connected = Some(aiden_feature_onboarding::Connected {
-            id: "openai".to_owned(),
-            label: "OpenAI".to_owned(),
-            model: "gpt-5".to_owned(),
-        });
-        machine::next(s, tx);
-    });
+    h.update(machine::skip_provider);
     h.settle();
     assert_eq!(h.state().ui.index, 2);
     assert_eq!(h.by_key(&heading_key(Step::Tour)).expect("heading").info.rect, heading_before);
@@ -553,7 +546,10 @@ fn a_chatgpt_sign_in_is_offered_only_while_it_can_chat() {
         if can_chat {
             assert!(h.click("onboarding-use-openai-codex"));
             h.settle();
-            assert!(texts(&h).iter().any(|line| line == "ChatGPT / Codex is ready for chat"));
+            // Using it saves the choice and goes on to the last step
+            // (`949c8031c2:renderer/components/onboarding-flow.tsx:1363-1397`).
+            assert_eq!(h.state().ui.index, 2);
+            assert_eq!(h.state().ui.ready_provider_id.as_deref(), Some("openai-codex"));
         }
     }
 }
@@ -1090,6 +1086,14 @@ fn step_two_inline_hosted_tailscale_blocked_reasons_and_header_inset() {
     assert_eq!(ts_draft.base_url, "http://gpu.example.ts.net:11434/v1");
     assert!(!ts_draft.needs_key);
     assert_eq!(ts_draft.deployment.as_deref(), Some("local"));
+
+    // macOS chrome keeps both ends of the header clear of the traffic lights (window-chrome.ts:43).
+    let mut host = FakeOnboardingHost::new();
+    host.ui.index = 1;
+    host.viewport = (1280.0, 800.0);
+    let h = mount(host);
+    let skip_rect = h.by_key(SKIP_KEY).expect("Skip provider button").info.rect;
+    assert_eq!(skip_rect[0] + skip_rect[2], 1280.0 - 90.0, "{skip_rect:?}");
 
     // Linux Aiden chrome reserves 120px on the right so Skip provider never sits under window buttons.
     let mut host = FakeOnboardingHost::new();

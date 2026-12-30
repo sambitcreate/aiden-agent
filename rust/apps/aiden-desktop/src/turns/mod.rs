@@ -34,6 +34,7 @@ pub mod queue;
 pub mod recovery;
 mod redirect;
 pub(crate) mod reply_visuals;
+pub(crate) mod rollback;
 mod settle;
 pub mod skills;
 pub mod take_back;
@@ -308,6 +309,8 @@ pub struct TurnsState {
     /// The running legacy chat streams registered on the shared `LegacyChatWorkHost` (keyed by
     /// `stream_id`), settled when the turn ends so a Bot pause can stop ordinary chat work.
     pub legacy_chat_streams: HashMap<String, aiden_bot_runtime::bot_pause_steps::LegacyChatStream>,
+    /// The chats whose files a rollback puts back now.
+    pub(crate) rolling_back: std::collections::HashSet<String>,
     /// In-flight manual compactions by chat, holding their live `compact_context` timeline.
     pub manual_compacting: BTreeMap<String, Option<GenerationTimeline>>,
     /// The runs behind [`Self::manual_compacting`], for the status line and its Cancel.
@@ -1078,6 +1081,9 @@ impl App {
         if self.services.deleting_chats.is_deleting(chat_id) {
             return Err("This chat is being deleted.".to_owned());
         }
+        if self.is_rolling_back(chat_id) {
+            return Err(rollback::ROLLING_BACK.to_owned());
+        }
         recovery::guard_image_recovery_send(self, chat_id)?;
         if recovery::is_append_reconciliation_required(self, chat_id) {
             return Err(recovery::APPEND_RECONCILIATION_COMPOSER.to_owned());
@@ -1662,7 +1668,11 @@ impl App {
             return Err("This chat is being deleted.".to_owned());
         }
         if self.workspace_changes.chat_moves.is_changing(chat_id) {
-            return Err("This chat is changing workspaces. Try again in a moment.".to_owned());
+            return Err(if self.is_rolling_back(chat_id) {
+                rollback::ROLLING_BACK.to_owned()
+            } else {
+                "This chat is changing workspaces. Try again in a moment.".to_owned()
+            });
         }
         // `chat:start` for a prompt `chats:createWithFirstMessage`/`appendMessage` already saved:
         // the turn is admitted under the prompt's turn id, and the saved input settles the lease
@@ -2312,9 +2322,11 @@ impl App {
                     // `turnLease.commit(persisted.messageId)`: the persisted assistant is marked
                     // in the journal (or reconciled after a journal batch failure) once the chat
                     // write landed.
-                    let marked =
-                        self.services.sessions.mark_visible_message(&live.chat_id, &message_id).unwrap_or(false);
-                    if let (Some(service), Some(stream_id)) = (&service, stream_id.as_deref()) {
+                    let turn = service.as_ref().zip(stream_id.as_deref());
+                    let held = turn.is_some_and(|(service, stream_id)| service.holds_visible_turn(stream_id));
+                    let marked = !held
+                        && self.services.sessions.mark_visible_message(&live.chat_id, &message_id).unwrap_or(false);
+                    if let Some((service, stream_id)) = turn {
                         service.commit_visible_turn(stream_id, &message_id, marked);
                     }
                     saved_message_id = Some(message_id.clone());

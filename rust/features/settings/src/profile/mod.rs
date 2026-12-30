@@ -21,7 +21,7 @@ use aiden_ui::components::overlay::{
     DialogActions, DialogFrame, DialogLayer, DialogSize, DialogState, MenuEntry, MenuHandlers, MenuItem, dialog,
     dialog_footer, menu,
 };
-use aiden_ui::components::shell::scroll_area;
+use aiden_ui::components::shell::{edge_faded, scroll_area};
 use aiden_ui::components::text::{empty_state, separator};
 use aiden_ui::pal::Tone;
 use rune::{Color, El, Key, TextEdit, Tx, col, el, icon, row, text};
@@ -981,7 +981,7 @@ pub fn profile_view<H: ProfileHost>(host: &H, frame: ProfileFrame, look: &Look) 
         .h_full()
         .min_h(0.0)
         .child(toolbar(host, frame, look))
-        .child(scroll_area("profile-scroll", content).min_h(0.0))
+        .child(edge_faded(&look.p, scroll_area("profile-scroll", content).min_h(0.0)))
 }
 
 /// The snapshot dialog, when it is open.

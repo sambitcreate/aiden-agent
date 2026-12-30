@@ -462,7 +462,7 @@ fn onboarding_host_wires_google_scope_visibility_repair_and_bots_progress() {
     assert!(app.state().google_model_visibility().is_some(), "google_model_visibility lent by desktop host");
     assert!(app.state().available_chat_model(&google).is_none(), "transcription_only hides Google chat models");
 
-    app.h.update(|s, _| aiden_feature_onboarding::machine::provider_connected(s, &google));
+    app.h.update(|s, tx| aiden_feature_onboarding::machine::provider_connected(s, &google, tx));
     assert_eq!(
         app.state().onboarding_ui.google_scope_dialog.as_deref(),
         Some("transcription_only"),

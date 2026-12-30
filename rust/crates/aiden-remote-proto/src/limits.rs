@@ -3,7 +3,7 @@
 /// `AIDEN_REMOTE_PROTOCOL_VERSION`.
 pub const PROTOCOL_VERSION: u8 = 1;
 /// `AIDEN_REMOTE_CONTRACT_REVISION`.
-pub const CONTRACT_REVISION: u32 = PUSH_CONTRACT_REVISION;
+pub const CONTRACT_REVISION: u32 = WORKSPACE_FILE_BY_PATH_CONTRACT_REVISION;
 /// `AIDEN_REMOTE_SEAMLESS_SYNC_CONTRACT_REVISION`: `inbox:events`, `runs:prompt-snapshot` and Bot
 /// session resume.
 pub const SEAMLESS_SYNC_CONTRACT_REVISION: u32 = 74;
@@ -11,6 +11,8 @@ pub const SEAMLESS_SYNC_CONTRACT_REVISION: u32 = 74;
 pub const APP_PROPOSALS_CONTRACT_REVISION: u32 = 75;
 /// `AIDEN_REMOTE_PUSH_CONTRACT_REVISION`: `push:alerts` and the `/device/push` routes.
 pub const PUSH_CONTRACT_REVISION: u32 = 76;
+/// `AIDEN_REMOTE_WORKSPACE_FILE_BY_PATH_CONTRACT_REVISION`: `GET /workspaces/{id}/files/by-path`.
+pub const WORKSPACE_FILE_BY_PATH_CONTRACT_REVISION: u32 = 77;
 /// `AIDEN_REMOTE_MAX_DESKTOP_SERVER_CAPABILITIES`: desktops shipped before PR #1094 refuse a
 /// `/server` reply with more capability entries, so a host never offers a paired desktop more.
 pub const MAX_DESKTOP_SERVER_CAPABILITIES: usize = 64;

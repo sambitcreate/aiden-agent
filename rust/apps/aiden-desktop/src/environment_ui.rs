@@ -8,7 +8,8 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::rc::Rc;
 
-mod branches;
+pub(crate) mod branches;
+pub mod comment_card;
 pub mod files;
 pub mod launcher;
 pub(crate) mod operations;
@@ -1551,6 +1552,9 @@ impl App {
 
 /// Handles Escape at the window level for branch picker, Environment tools, and Quick View.
 pub fn handle_escape(s: &mut App, tx: &mut Tx) -> bool {
+    if files::markdown_preview::dismiss_quote(s) {
+        return true;
+    }
     if s.environment_ui.branch_picker_open {
         if s.environment_ui.create_worktree_open || s.environment_ui.create_branch_open {
             s.back_to_branch_list(tx);
@@ -1605,6 +1609,7 @@ pub fn environment_surfaces(s: &App, cx: &rune::Cx<App>) -> Vec<El> {
     if s.environment_ui.tools_open && (!s.environment_ui.is_docked(cw) || s.is_open_chat_design_mode_on()) {
         out.push(tools_surface(s, cw, false));
     }
+    out.extend(files::markdown_preview::quote_toolbar(s, cx));
     if s.environment_ui.quick_view_visible(cw) {
         out.push(quick_view_surface(s, cx, cw));
     }
@@ -1703,21 +1708,6 @@ fn select_strip_tab(s: &mut App, tab: &StripTab, tx: &mut Tx) {
     }
 }
 
-/// `workspaceToolIcon`.
-fn tool_icon(tab: EnvironmentTab) -> &'static rune::Icon {
-    match tab {
-        EnvironmentTab::NewTab => &lucide::PLUS,
-        EnvironmentTab::Files => &lucide::FOLDER,
-        EnvironmentTab::Review => &lucide::FILE_DIFF,
-        EnvironmentTab::Browser => &lucide::GLOBE,
-        EnvironmentTab::Context => &lucide::APP_WINDOW,
-        EnvironmentTab::Terminal => &lucide::TERMINAL,
-        EnvironmentTab::Subagents => &lucide::BOT,
-        EnvironmentTab::Artifacts => &lucide::LAYERS,
-        EnvironmentTab::Devices => &lucide::SMARTPHONE,
-    }
-}
-
 /// `tab` as the workbench strip draws it.
 fn workbench_tab(s: &App, tab: &StripTab, p: &Pal, t: &Type) -> WorkbenchTab {
     let (wrap, close, kind) = match &tab.target {
@@ -1727,7 +1717,7 @@ fn workbench_tab(s: &App, tab: &StripTab, p: &Pal, t: &Type) -> WorkbenchTab {
     };
     let mut out = WorkbenchTab::new(&tab.key, kind.id(), &tab.label, tab.selected);
     out.keys = Some([tab.key.clone(), format!("{wrap}-{}", tab.id), format!("{close}-{}", tab.id)]);
-    out.icon = Some(tool_icon(kind));
+    out.icon = Some(launcher::tool_icon(kind));
     out.closable = kind != EnvironmentTab::NewTab;
     let StripTarget::Device(Some(device)) = &tab.target else { return out };
     out.renameable = true;
@@ -1946,7 +1936,9 @@ fn tools_surface(s: &App, vw: f32, docked: bool) -> El {
     };
     workbench_panel(panel, &look).children(open_device_tab_menu(s, &p, &t)).on_key(|s: &mut App, ev, tx| {
         if ev.key == Key::Escape {
-            s.close_environment_panel(tx);
+            if !files::markdown_preview::dismiss_quote(s) {
+                s.close_environment_panel(tx);
+            }
             return true;
         }
         false

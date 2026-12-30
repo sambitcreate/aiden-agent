@@ -49,4 +49,11 @@ impl GenerationService {
         }
         (settling, live)
     }
+
+    /// Whether the settled turn of `stream_id` waits for [`Self::commit_visible_turn`], which marks
+    /// its saved reply. A host marks the reply of any other run itself. It must not mark this one:
+    /// what the commit still journals would come after the marker, and a fork cuts there.
+    pub fn holds_visible_turn(&self, stream_id: &str) -> bool {
+        lock(&self.0.pending_pi_turns).contains_key(stream_id)
+    }
 }

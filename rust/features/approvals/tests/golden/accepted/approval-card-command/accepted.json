@@ -1,0 +1,12 @@
+{
+  "pictures": {
+    "aiden-dark-14": {
+      "react": "b0cd4c6206ace90b",
+      "reason": "Same layout, colours and text; only the smoothing of the card's corners, its icons and the split button's line differs by a pixel."
+    },
+    "aiden-light-14": {
+      "react": "e3ef509ca97c967b",
+      "reason": "Same layout, colours and text; only the smoothing of the card's corners, its icons and the split button's line differs by a pixel."
+    }
+  }
+}

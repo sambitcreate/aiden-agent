@@ -326,9 +326,11 @@
     "milestone": "v0.7",
     "status": "ported",
     "rust": [
-      "rust/apps/aiden-desktop/tests/parity/files_panel.rs"
+      "rust/apps/aiden-desktop/tests/parity/files_panel.rs",
+      "rust/apps/aiden-desktop/tests/e2e/environment_tools/file_comments.rs",
+      "rust/apps/aiden-desktop/tests/e2e/environment_tools/file_previews.rs"
     ],
-    "reason": "Every case runs against the shipping Rust code.",
+    "reason": "Every case runs against the shipping Rust code. The two cases that main added in v0.75.0 (line comments, the coloured preview) run through the app in tests/e2e/environment_tools and are marked rust-only until this checkout has that version of the TS file.",
     "portedAgainst": {
       "commit": "2e21b8587",
       "sha256": "74cfb2aab8bd562dfba5bf8d9901c1cd8fad30140834c666e884a24f3e21d10e"
@@ -348,6 +350,23 @@
     "portedAgainst": {
       "commit": "33efd057c",
       "sha256": "9f5ccc3d11f314181740059e9accc96b694f493f06c174c548b7823cdaf60470"
+    }
+  },
+  {
+    "ts": "renderer/components/review-panel.test.tsx",
+    "area": "shell",
+    "spec": "docs/plans/rust-rune-port/shell.md",
+    "kind": "view",
+    "milestone": "v0.7",
+    "status": "ts-ahead",
+    "rust": [
+      "rust/apps/aiden-desktop/tests/e2e/git_review/comments.rs",
+      "rust/features/transcript/tests/parity/turn_footer.rs"
+    ],
+    "reason": "ported from main at 949c8031c2 (v0.75.0); this checkout does not have the TS file yet. Line comments, binary changes and the colours of a file by its name run through the app; the pieces a long diff is drawn in and the kept diffs are rune-kit's DiffView and git_review.rs. The TurnFooter case is in turn_footer.rs. The two cases about the panel (turn mode, reviewRequest) belong to V75-CHECKPOINTS-TURN-TAB.",
+    "portedAgainst": {
+      "commit": "949c8031c2",
+      "sha256": "8d1ff9e0237a218e0b6d6bac6e10981a87204fe964eac15354d14b240552514f"
     }
   },
   {

@@ -401,6 +401,10 @@ fn model_card<H: ProvidersHost + 'static>(e: &EditorUi, model_id: &str, disabled
                     .on_press(move |s: &mut H| {
                         let e = editor_access(s);
                         e.open_effort_select = None;
+                        // Radix's `onValueChange` runs on a change only.
+                        if selected {
+                            return;
+                        }
                         set_override(e, &id_opt, |obj, _| {
                             if val == "none" {
                                 obj.remove("effortControl");

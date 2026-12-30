@@ -2802,6 +2802,7 @@ impl App {
         let is_open_persisted = self.open_chat_id() == Some(chat_id.as_str());
         self.transcript.can_fork = is_open_persisted;
         self.transcript.can_fork_with_summary = is_open_persisted;
+        self.transcript.turn_checkpoints = is_open_persisted;
         // TS chat-pane `forkDisabledReason`: busy, then reload, then visual-artifact recovery.
         self.transcript.fork_busy_reason = if live.is_some() || self.approvals.pending.is_some() {
             Some("Finish the current response or approval before forking".to_owned())
@@ -2983,6 +2984,7 @@ impl App {
         self.composer_snap.ready = model_ready && !reconciliation_required && !image_recovery.blocked();
         // NOTE O-browser5a: `visionSupported === false` (grabbed element chips say so).
         self.composer_snap.text_only_model = crate::browser_grab::text_only_model(self);
+        self.composer_snap.native_pdf = self.composer_model_reads_pdfs();
         // `modelReadinessMessage` (chat-pane.tsx).
         self.composer_snap.readiness_message = chat_readiness_message.clone().or_else(|| {
             (!model_ready).then(|| if self.providers.loaded { CHOOSE_MODEL } else { "Loading chat models…" }.to_owned())
@@ -3368,6 +3370,7 @@ impl App {
         snap.retain_latest_work_details.hash(&mut h);
         snap.can_fork.hash(&mut h);
         snap.can_fork_with_summary.hash(&mut h);
+        snap.turn_checkpoints.hash(&mut h);
         snap.fork_busy_reason.hash(&mut h);
         snap.lead_chat_label.hash(&mut h);
         if let Some(int) = &snap.interrupted {
@@ -4867,10 +4870,11 @@ impl aiden_chat_orchestration::PromptSource for DesignPromptSource {
         chat_id: &str,
         model: &aiden_pi_ai::Model,
         memory: Option<&dyn MemoryFactsPort>,
+        tools: &[Arc<dyn aiden_agent_core::AgentTool>],
         branch: &[aiden_agent_runtime::SessionEntry],
         prompt: bool,
     ) -> Option<aiden_chat_orchestration::prompt::PromptHeadPlan> {
-        self.inner.plan_chat_turn_head(chat_id, model, memory, branch, prompt)
+        self.inner.plan_chat_turn_head(chat_id, model, memory, tools, branch, prompt)
     }
 
     fn agents_instruction_refresher(

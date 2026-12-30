@@ -40,6 +40,7 @@ fn connected(host_id: &str) -> PeerHostStatus {
         stale: false,
         last_synced_at: None,
         failure: None,
+        last_event_loop_stall: None,
     }
 }
 
@@ -52,6 +53,7 @@ fn backoff(host_id: &str) -> PeerHostStatus {
         stale: true,
         last_synced_at: None,
         failure: None,
+        last_event_loop_stall: None,
     }
 }
 
@@ -64,6 +66,7 @@ fn blocked(host_id: &str, reason: PeerBlockedReason) -> PeerHostStatus {
         stale: true,
         last_synced_at: None,
         failure: None,
+        last_event_loop_stall: None,
     }
 }
 

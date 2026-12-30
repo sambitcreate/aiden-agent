@@ -362,7 +362,8 @@ impl DesktopRemoteMirror {
                 return Err(error.to_string());
             }
         };
-        let marked = self.deps.sessions.mark_visible_message(&route.chat_id, &message_id).unwrap_or(false);
+        let held = service.as_ref().is_some_and(|service| service.holds_visible_turn(stream_id));
+        let marked = !held && self.deps.sessions.mark_visible_message(&route.chat_id, &message_id).unwrap_or(false);
         if let Some(service) = service {
             service.commit_visible_turn(stream_id, &message_id, marked);
         }
@@ -707,6 +708,14 @@ impl DesktopRemoteRuntime {
     /// The phone-stream mirror the generation sink holds.
     pub fn mirror(&self) -> Arc<DesktopRemoteMirror> {
         Arc::clone(&self.mirror)
+    }
+
+    /// `/streams/{id}/inputs` and `/runs/{id}/inputs` wait for a run that is still starting.
+    pub fn run_input_start(&self) -> aiden_remote_server::turn_input::RunInputStart {
+        let engine = Arc::clone(&self.engine);
+        aiden_remote_server::turn_input::run_input_start(Arc::new(move || {
+            lock(&engine).as_ref().map(|engine| engine.service.clone())
+        }))
     }
 
     /// `hostRuns` (`AidenRemoteHostRunService`): run streams and controls over the desktop's own

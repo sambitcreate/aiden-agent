@@ -6,6 +6,7 @@
 //! (`aiden-remote-chats.test.ts`); this drives a held lease through the real `aiden-server` host
 //! so the phone turn path provably reaches `Turns`' `ChatTurnAdmission`.
 
+use aiden_chat_orchestration::service::{OpenTurnCheckpoint, TurnCheckpoints};
 use aiden_core::Clock as _;
 use aiden_json::Value;
 use aiden_json::json;
@@ -44,6 +45,53 @@ async fn a_steer_from_a_phone_ends_the_chats_snooze() {
     let steer = json!({"mode": "steer", "text": "Keep it short."});
     post(format!("/streams/{stream}/inputs"), "steer-input-key-0001", steer).await;
     assert!(!snoozed(&chat_id).await, "the person wrote in it");
+    reply.finish(false);
+    served.stop().await;
+}
+
+/// Holds a turn back before it takes any input.
+#[derive(Default)]
+struct HeldStart(tokio::sync::Notify, tokio::sync::Notify);
+
+#[async_trait::async_trait]
+impl TurnCheckpoints for HeldStart {
+    async fn before_turn(&self, _chat_id: &str, _turn_id: &str) -> Option<Box<dyn OpenTurnCheckpoint>> {
+        self.0.notify_one();
+        self.1.notified().await;
+        None
+    }
+}
+
+/// rust-only: main refuses a message for a run that is still starting as `run_not_active`, which a
+/// phone shows as "already finished"; here it waits for the run.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_message_from_a_phone_waits_for_a_run_that_is_still_starting() {
+    let mut served = Served::start().await;
+    let (_device, credential) = pair_device(&served, "Early iPhone").await;
+    let post = async |path: String, key: &str, body: Value| {
+        let answer = served.client.post(&format!("{API}{path}"), &credential, key, &body).await;
+        assert!(matches!(answer.status, 200..300), "{path}: {}", String::from_utf8_lossy(&answer.decoded()));
+        answer.json()
+    };
+    let chat_id = text(&post("/chats".into(), "early-chat-key-0001", json!({"workspaceId": WORKSPACE_ID})).await, "id");
+    let service = served.host.turns.service().expect("the service runs");
+    let held = std::sync::Arc::new(HeldStart::default());
+    drop(service.clone().with_turn_checkpoints(held.clone()));
+    let reply = served.provider.enqueue_streamed_reply("Write the report").unwrap();
+    let start = post(format!("/chats/{chat_id}/turns"), "early-turn-key-0001", json!({"text": "Write the report"}));
+    let input = async {
+        held.0.notified().await;
+        let stream = service.stream_id_for_chat(&chat_id).expect("the starting run");
+        let steer = json!({"mode": "steer", "text": "Keep it short."});
+        let sent = post(format!("/streams/{stream}/inputs"), "early-input-key-0001", steer);
+        let release = async {
+            tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+            held.1.notify_one();
+        };
+        tokio::join!(sent, release).0
+    };
+    let (_, answer) = tokio::join!(start, input);
+    assert_eq!(text(&answer, "status"), "admitted", "{answer:?}");
     reply.finish(false);
     served.stop().await;
 }

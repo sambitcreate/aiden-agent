@@ -3,7 +3,7 @@
 
 use std::rc::Rc;
 
-use aiden_theme::{Rgba, ShadowSpec};
+use aiden_theme::ShadowSpec;
 use aiden_ui::Pal;
 use rune::{El, Key, KeyEvent, Tx, col, el, text};
 
@@ -46,15 +46,6 @@ pub fn section_heading(key: &str, title: &str, look: &Look) -> El {
         .color(look.p.text)
         .mx(4.0)
         .mb(12.0)
-}
-
-/// An `#RRGGBB` colour as a Rune colour (transparent when it doesn't parse).
-pub fn hex_color(hex: &str) -> rune::Color {
-    let [r, g, b] = aiden_theme::color::hex_to_rgb(hex);
-    if r.is_nan() || g.is_nan() || b.is_nan() {
-        return aiden_ui::pal::CLEAR;
-    }
-    aiden_ui::pal::to_color(Rgba::rgb(r as u8, g as u8, b as u8))
 }
 
 /// Adds every render-tier-adapted layer of a `box-shadow` (skipping blurred layers on settled
@@ -134,7 +125,8 @@ pub fn field(
     layout: aiden_ui::components::settings::FieldLayout,
     look: &Look,
 ) -> El {
-    field_responsive(key, label, description, control, layout, false, look)
+    let title = field_title(None, label, None, look);
+    field_titled((key, label), title, description, control, (layout, false), look)
 }
 
 /// A Settings field whose label row carries a trailing hint control (`Field`'s `hint` slot,
@@ -148,36 +140,8 @@ pub fn field_with_hint(
     layout: aiden_ui::components::settings::FieldLayout,
     look: &Look,
 ) -> El {
-    let (p, t) = (&look.p, &look.t);
-    let mut title = rune::row().items_center().gap(6.0);
-    title = title.child(text(label.to_owned()).font(t.strong_plain).color(p.text).min_w(0.0));
-    if let Some(hint) = hint {
-        title = title.child(hint);
-    }
-    let mut copy = col().min_w(0.0).child(title);
-    if let Some(d) = description {
-        copy = copy.child(text(d.to_owned()).font(t.small).color(p.text2).mt(2.0).max_w(544.0).wrap());
-    }
-    let base = match layout {
-        aiden_ui::components::settings::FieldLayout::Trailing => {
-            rune::row().items_center().child(copy.grow(1.0)).child(rune::row().justify_end().child(control))
-        }
-        aiden_ui::components::settings::FieldLayout::Split => rune::row()
-            .equal_columns(2)
-            .items_center()
-            .child(copy)
-            .child(rune::row().min_w(0.0).justify_end().child(control)),
-        aiden_ui::components::settings::FieldLayout::Vertical => col().child(copy).child(control.w_full()),
-    };
-    use aiden_theme::generated::SETTINGS;
-    base.key(key.to_owned())
-        .role("group")
-        .label(label.to_owned())
-        .w_full()
-        .px(SETTINGS.row_inset)
-        .py(12.0)
-        .min_h(64.0)
-        .gap(SETTINGS.row_gap)
+    let title = field_title(None, label, hint, look);
+    field_titled((key, label), title, description, control, (layout, false), look)
 }
 
 /// A Settings `FieldSet` (`section.settings-group`: a `text-strong` 600 title, 12 below, over
@@ -281,22 +245,31 @@ pub fn field_with_caption(key: &str, label: &str, description: &str, caption: &s
         .child(rune::row().justify_end().child(control))
 }
 
-/// Settings field with container-width responsive stacking when `narrow` (`<= 540px`).
-pub fn field_responsive(
-    key: &str,
-    label: &str,
+/// A field's label line: an optional glyph, the label and an optional hint, 6 apart
+/// (`inline-flex items-center gap-1.5`).
+pub fn field_title(glyph: Option<El>, label: &str, hint: Option<El>, look: &Look) -> El {
+    rune::row()
+        .items_center()
+        .gap(6.0)
+        .children(glyph)
+        .child(text(label.to_owned()).font(look.t.strong_plain).color(look.p.text).min_w(0.0))
+        .children(hint)
+}
+
+/// A settings field named `label` under a [`field_title`]. A `Split` field stacks when `narrow`
+/// (`<= 540px` of container width).
+pub fn field_titled(
+    (key, label): (&str, &str),
+    title: El,
     description: Option<&str>,
     control: El,
-    layout: aiden_ui::components::settings::FieldLayout,
-    narrow: bool,
+    (layout, narrow): (aiden_ui::components::settings::FieldLayout, bool),
     look: &Look,
 ) -> El {
     use aiden_theme::generated::SETTINGS;
     use aiden_ui::components::settings::FieldLayout;
     let (p, t) = (&look.p, &look.t);
-    let mut copy = col().min_w(0.0).child(
-        rune::row().items_center().gap(6.0).child(text(label.to_owned()).font(t.strong_plain).color(p.text).min_w(0.0)),
-    );
+    let mut copy = col().min_w(0.0).child(title);
     if let Some(d) = description {
         // `mt-0.5 max-w-[34rem] text-small text-secondary`.
         copy = copy.child(text(d.to_owned()).font(t.small).color(p.text2).mt(2.0).max_w(544.0).wrap());

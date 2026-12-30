@@ -260,6 +260,14 @@ fn files_pasted_and_dropped_reach_a_paired_macs_bot() {
     h.advance(16.0);
     assert_eq!(attached(&h)[1], ("pantry.txt".to_owned(), "text".to_owned()));
 
+    let menu = dir.path().join("menu.pdf");
+    std::fs::write(&menu, aiden_testkit::pdf::pdf(&["Soup"])).expect("write a PDF");
+    h.rt.drop_files(vec![menu], Some(middle));
+    h.advance(16.0);
+    assert_eq!(attached(&h).len(), 2, "a paired computer's Bot takes no PDF either");
+    let refusal = "Bots take photos and text files for now.";
+    assert!(h.elements().iter().any(|element| element.text.as_deref() == Some(refusal)));
+
     // The paired chat's own limits hold.
     let many = (0..30).map(|i| {
         let path = dir.path().join(format!("more-{i}.txt"));

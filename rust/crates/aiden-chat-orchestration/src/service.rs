@@ -90,6 +90,7 @@ pub use continuation::{TurnContinuationHook, UndeliveredSteer};
 pub use dropped_calls::DroppedCalls;
 pub use person_turns::PersonTurnHook;
 use prompt_hook_blocks::{ChatStorePromptHookBlocks, NoPromptHookBlocks};
+pub use run_input::InputTurn;
 
 /// The visible text when a turn cannot be built.
 pub const START_FAILED: &str = "The response could not start. Try again.";
@@ -264,7 +265,8 @@ pub trait PromptSource: Send + Sync {
     /// of `branch`, `withApprovedMemoryFacts`, `planChatTurnState`, then assembly with the head's
     /// branch, permission, memory and canvas through `withHeadChatState`). The service journals the
     /// head with the prompt and sends the plan's `<state_update>` after it, so a change since the
-    /// head never rewrites system. `None` (the default) keeps
+    /// head never rewrites system. `tools` are the turn's own, which the prompt's guidance about them
+    /// follows. `None` (the default) keeps
     /// [`PromptSource::assemble_prompt_with_memory`] for a host or turn that states no chat head
     /// (assistant mode, Bots) or whose journal cannot answer [`SessionPort::branch_blocking`].
     fn plan_chat_turn_head(
@@ -272,6 +274,7 @@ pub trait PromptSource: Send + Sync {
         _chat_id: &str,
         _model: &Model,
         _memory: Option<&dyn MemoryFactsPort>,
+        _tools: &[Arc<dyn AgentTool>],
         _branch: &[aiden_agent_runtime::SessionEntry],
         _prompt: bool,
     ) -> Option<crate::prompt::PromptHeadPlan> {
@@ -808,6 +811,8 @@ struct Live {
     harness: RuntimeHarness,
     /// Cancelled by the first Stop: what the turn runs outside its harness ends with it.
     signal: CancelSignal,
+    /// Input sent before the run takes any goes in one after the other.
+    input_order: Arc<tokio::sync::Mutex<()>>,
     cancellation: Mutex<Option<GenerationCancellationOrigin>>,
     /// Whether a Stop before any answer gives the prompt back.
     take_back: stop::TakeBack,
@@ -1729,7 +1734,7 @@ impl GenerationService {
             deps.prompts.assistant_mode_prompt(&params.chat_id, &AssistantModeTurn { mode, tools: &tools })
         });
         let head_plan = turn_branch.as_ref().filter(|_| mode_prompt.is_none()).and_then(|branch| {
-            deps.prompts.plan_chat_turn_head(&params.chat_id, &model, memory_facts.as_deref(), branch, true)
+            deps.prompts.plan_chat_turn_head(&params.chat_id, &model, memory_facts.as_deref(), &tools, branch, true)
         });
         let (system_prompt_text, meter_sections) = match (&head_plan, mode_prompt) {
             (_, Some(prompt)) => prompt,
@@ -1789,12 +1794,17 @@ impl GenerationService {
         // the drawing tools from the start (`preloadedVisualToolNames`).
         let on_demand = crate::prompt::on_demand_turn::TurnOnDemandTools::of_turn(
             &all_turn_tools,
+            &turn_extensions,
             aiden_extensions::chat_turn_tool_policy::preloaded_visual_tool_names(
                 params.extra.get("visualize").and_then(Value::as_bool) == Some(true),
                 all_turn_tools.iter().any(|tool| tool.name() == "canvas_read"),
                 aiden_goals::core::is_acp_harness_provider(&params.provider_id),
             ),
         );
+        let turn_extensions = match &on_demand {
+            Some(held) => held.without_deferred_guidance(turn_extensions),
+            None => turn_extensions,
+        };
         let first_tools = on_demand.as_ref().map_or_else(|| all_turn_tools.clone(), |held| held.first_tools());
         let context_tools: Vec<ContextTool> = first_tools
             .iter()
@@ -2098,6 +2108,7 @@ impl GenerationService {
             owner: owner.clone(),
             harness: harness.clone(),
             signal: starting.signal.clone(),
+            input_order: starting.input_order.clone(),
             cancellation: Mutex::new(None),
             take_back: stop::TakeBack::default(),
             cache,

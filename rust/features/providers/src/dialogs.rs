@@ -194,7 +194,7 @@ pub fn open_editor<H: ProvidersHost>(s: &mut H, provider: Provider, opener: Opti
     // one-shot return target; a later open replaces an earlier capture.
     let focus = s.providers_ui_mut().take_editor_focus(opener);
     let ui = EditorUi {
-        name: TextEdit::new(provider.label.clone()),
+        name: aiden_ui::components::field::selected_text(&provider.label),
         base_url: TextEdit::new(provider.base_url.clone()),
         api_key: TextEdit::default().secure(),
         use_key: provider.needs_key,
@@ -214,7 +214,6 @@ pub fn open_editor<H: ProvidersHost>(s: &mut H, provider: Provider, opener: Opti
     };
     s.providers_ui_mut().editor = Some(ui);
     tx.focus(EDITOR_NAME, true);
-    tx.select_all_text(EDITOR_NAME);
 }
 
 /// The remove confirmation for a custom provider.
@@ -1075,8 +1074,12 @@ fn editor_view<H: ProvidersHost + 'static>(host: &H, e: &EditorUi, viewport: (f3
                     .child(text(label).font(t.regular).color(p.text))
                     .on_press(move |s: &mut H| {
                         let e = editor_access(s);
-                        e.use_key = value;
                         e.auth_open = false;
+                        // Radix's `onValueChange` runs on a change only.
+                        if e.use_key == value {
+                            return;
+                        }
+                        e.use_key = value;
                         mark_editor_stale(s);
                     }),
             );
@@ -1209,8 +1212,11 @@ fn editor_view<H: ProvidersHost + 'static>(host: &H, e: &EditorUi, viewport: (f3
                     .child(text(label).font(t.regular).color(p.text))
                     .on_press(move |s: &mut H| {
                         let e = editor_access(s);
-                        e.kind = value.to_owned();
                         e.kind_open = false;
+                        if e.kind == value {
+                            return;
+                        }
+                        e.kind = value.to_owned();
                         if value != "openai" {
                             e.llama_cpp_classifier_enabled = false;
                         }
@@ -1264,8 +1270,11 @@ fn editor_view<H: ProvidersHost + 'static>(host: &H, e: &EditorUi, viewport: (f3
                     .child(text(label).font(t.regular).color(p.text))
                     .on_press(move |s: &mut H| {
                         let e = editor_access(s);
-                        e.deployment = value.to_owned();
                         e.deployment_open = false;
+                        if e.deployment == value {
+                            return;
+                        }
+                        e.deployment = value.to_owned();
                         if value != "local" {
                             e.llama_cpp_classifier_enabled = false;
                         }

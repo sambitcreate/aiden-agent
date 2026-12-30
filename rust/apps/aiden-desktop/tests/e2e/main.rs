@@ -125,6 +125,7 @@ mod notice_delivery_wake;
 mod onboarding_lmstudio;
 mod open_files;
 mod owed_turn_approval;
+mod pdf_attachments;
 mod peer_project_clone;
 mod peer_project_clone_stop;
 mod peers_end_to_end;
@@ -145,11 +146,17 @@ mod remote_chat_deletion;
 mod remote_connection_popover;
 mod remote_desktop_host_feed;
 mod remote_desktop_workspace;
+#[path = "remote/input_while_starting.rs"]
+mod remote_input_while_starting;
 mod remote_keep_awake;
+#[path = "remote/paired_computer_froze.rs"]
+mod remote_paired_computer_froze;
 #[path = "remote/person_turns.rs"]
 mod remote_person_turns;
 #[path = "remote/phone/features.rs"]
 mod remote_phone_features;
+#[path = "remote/phone/files.rs"]
+mod remote_phone_files;
 #[path = "remote/phone/forks.rs"]
 mod remote_phone_forks;
 #[path = "remote/phone/helpers.rs"]
