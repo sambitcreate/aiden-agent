@@ -514,7 +514,8 @@ test("application startup reconciles private runs and worktree deletions before 
   // The startup window loads during reconciliation, but the startup IPC
   // admission holds every renderer invoke until this point.
   const admitRenderer = main.indexOf("openProcessStartupIpcAdmission()", finalizeOrphanedJournals);
-  const startSchedules = main.indexOf("await scheduleService.start()", admitRenderer);
+  const startSchedules = main.indexOf("await ensureSchedulesStarted()", admitRenderer);
+  assert.match(main, /const ensureSchedulesStarted = [\s\S]*?await scheduleService\.start\(\)/u);
   assert.ok(initialize >= 0);
   assert.ok(reconcileDeletions > initialize);
   assert.ok(reconcileWorktrees > reconcileDeletions);
