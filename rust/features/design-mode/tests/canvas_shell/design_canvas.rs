@@ -167,7 +167,7 @@ pub(super) fn doc_with_frames(frames: Vec<DesignFrame>) -> DesignCanvas {
     doc
 }
 
-fn doc_with_pages_and_frames(pages: Vec<(&str, &str)>, frames: Vec<DesignFrame>) -> DesignCanvas {
+pub(super) fn doc_with_pages_and_frames(pages: Vec<(&str, &str)>, frames: Vec<DesignFrame>) -> DesignCanvas {
     let mut doc = empty_design_canvas();
     doc.pages =
         pages.into_iter().map(|(id, name)| DesignPage { id: id.into(), name: name.into(), named_for: None }).collect();
@@ -227,7 +227,7 @@ pub(super) fn toasts_of<S: HasDesignCanvasShell>(h: &Harness<S>) -> Vec<aiden_ui
     sh.toasts.live_ids().into_iter().filter_map(|id| sh.toasts.stack().spec(id).cloned()).collect()
 }
 
-fn emit_doc_update(host: &mut ShellTestHost, next: DesignCanvas, revision: u64) {
+pub(super) fn emit_doc_update(host: &mut ShellTestHost, next: DesignCanvas, revision: u64) {
     let mut stored = next;
     stored.revision = revision;
     host.ipc.borrow_mut().stored = stored;
@@ -319,7 +319,7 @@ fn shift_cmd_key(code: &str) -> CanvasKeyEvent {
     CanvasKeyEvent { shift_key: true, meta_key: true, ..key_ev(code) }
 }
 
-fn tick<S: HasDesignCanvasShell>(h: &mut Harness<S>, ms: u64) {
+pub(super) fn tick<S: HasDesignCanvasShell>(h: &mut Harness<S>, ms: u64) {
     h.update(|s, _| s.shell_mut().tick(ms));
 }
 
@@ -700,35 +700,6 @@ fn aidens_focus_switches_page_with_or_without_explicit_page_id() {
         });
     });
     assert_eq!(h.state().page_id(), "p3");
-}
-
-/// rust-only: Aiden places a page's first frame and asks to show the page; the request came before the canvas
-/// had read the frame, and was gone when it had.
-#[test]
-fn a_request_to_show_the_page_waits_for_its_first_frame() {
-    let doc = doc_with_pages_and_frames(vec![("p1", "Home")], Vec::new());
-    let mut h = mount_canvas(doc, false, default_backend(), BTreeMap::new());
-    h.update(|s, _| {
-        s.set_view_size((700.0, 900.0));
-        s.receive_focus(CanvasFocusRequest {
-            ids: Vec::new(),
-            page_id: Some("p1".into()),
-            focus_id: Some(1),
-            own: false,
-            select: false,
-            keep_focus: false,
-            at: 0,
-        });
-    });
-    let mut note = note_frame("n1", "Directions", "hi", 5_000.0, 0.0);
-    note.page_id = "p1".into();
-    let read = doc_with_pages_and_frames(vec![("p1", "Home")], vec![note.clone()]);
-    h.update(|s, _| emit_doc_update(s, read, 2));
-    tick(&mut h, 16);
-
-    let view = h.state().viewport;
-    let left = note.x * view.zoom + view.x;
-    assert!(left >= 0.0 && left + note.w * view.zoom <= 700.0, "the note is in view: {view:?}");
 }
 
 /// ts: a fit main did not count never takes the canvas back to a page a later page change left

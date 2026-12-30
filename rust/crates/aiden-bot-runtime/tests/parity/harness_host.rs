@@ -480,9 +480,10 @@ async fn destroy_removes_the_bots_folder_while_files_still_arrive_in_it() {
     let writer = std::thread::spawn({
         let dir = dir.clone();
         move || {
-            let end = std::time::Instant::now() + Duration::from_millis(150);
+            let clock = aiden_core::SystemClock::new();
+            let end = aiden_core::Clock::monotonic(&clock) + Duration::from_millis(150);
             let mut number = 0;
-            while std::time::Instant::now() < end {
+            while aiden_core::Clock::monotonic(&clock) < end {
                 number += 1;
                 drop(std::fs::write(dir.join(format!("late-{number}")), "x"));
             }

@@ -219,7 +219,7 @@ fn app_quit_aborts_stalled_provider_headers_and_sse_streams_without_blocking() {
         });
 
         // Quit and relaunch while the provider socket is STILL open and silent. The new launch is no part of the quit.
-        let mut relaunched = app.relaunch_with(|_| drop(quit_done_tx.send(())));
+        let mut relaunched = app.relaunch_with(|_| quit_done_tx.send(()).unwrap_or_default());
         drop(watchdog.join());
         drop(server_thread.join());
 
