@@ -9,7 +9,7 @@ use aiden_artifacts::types::{
 };
 use aiden_feature_transcript::artifacts_panel::{
     ArtifactAction, ArtifactsPanelHost, ArtifactsPanelUi, ArtifactsState, ArtifactsTabController, ArtifactsWorkspace,
-    artifacts_panel_sync, artifacts_panel_view, handle_artifact_page_action,
+    artifacts_panel_interval, artifacts_panel_sync, artifacts_panel_view, handle_artifact_page_action,
 };
 use aiden_feature_transcript::fakes::FakeHost;
 use aiden_feature_transcript::visuals::AidenUiEvaluatedAction;
@@ -1145,6 +1145,54 @@ fn allowing_pages_commands_reads_them_at_once_even_when_fresh() {
         )];
     });
     assert_eq!(h.state().refreshes.len(), 1);
+}
+
+/// rust-only: so does allowing them on a page that is not re-read when it is opened
+#[test]
+fn allowing_the_commands_of_a_page_that_does_not_refresh_on_open_reads_them() {
+    let page = |approved| {
+        let mut view = make_view("art1", "Open PRs", ViewOpts { approved, ..Default::default() });
+        view.artifact.refresh.on_open = false;
+        view
+    };
+    let mut h = mount_panel(PanelHost::new(vec![page(false)]));
+    assert_eq!(h.state().refreshes.len(), 0);
+    update_panel(&mut h, |s| s.state.views = vec![page(true)]);
+    assert_eq!(h.state().refreshes.len(), 1);
+}
+
+/// rust-only: `useArtifactRefresh`'s interval: the shown page is read again each time its seconds have
+/// passed, not while the window or the tab is hidden, and not before it is allowed
+#[test]
+fn the_shown_page_is_read_again_each_time_its_interval_has_passed() {
+    let page = |id: &str, approved| {
+        make_view(
+            id,
+            id,
+            ViewOpts { approved, interval_seconds: Some(60), pulls: Some(json!([])), ..Default::default() },
+        )
+    };
+    let mut host = PanelHost::new(vec![page("art1", true), page("art2", false), page("art3", true)]);
+    let at = |host: &mut PanelHost, seconds: u64, visible: bool| {
+        host.fake.now = (NOW_MS + seconds * 1_000) as f64;
+        artifacts_panel_interval(host, visible)
+    };
+    assert_eq!(at(&mut host, 0, true), Some(60_000));
+    assert_eq!(at(&mut host, 59, true), Some(1_000));
+    assert_eq!(host.refreshes.len(), 0);
+    assert_eq!(at(&mut host, 60, true), Some(60_000));
+    assert_eq!(host.refreshes, [("ws-1".to_owned(), "art1".to_owned())]);
+    assert_eq!(at(&mut host, 120, false), Some(60_000), "a hidden window skips its turn");
+    assert_eq!(at(&mut host, 121, true), Some(59_000));
+    assert_eq!(host.refreshes.len(), 1);
+
+    host.selected_id = Some("art2".to_owned());
+    assert_eq!(at(&mut host, 200, true), None, "a page that waits for approval");
+    host.selected_id = Some("art3".to_owned());
+    assert_eq!(at(&mut host, 201, true), Some(60_000), "another page starts its own interval");
+    host.active = false;
+    assert_eq!(at(&mut host, 300, true), None, "a hidden tab");
+    assert_eq!(host.refreshes.len(), 1);
 }
 
 /// ts: a page the chat just refreshed is not re-read on open, and a hidden tab refreshes nothing

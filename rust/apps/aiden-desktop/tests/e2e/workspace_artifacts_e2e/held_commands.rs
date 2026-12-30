@@ -14,6 +14,10 @@ use super::on_e2e_thread;
 
 /// A page that lists `pulls` and has a Merge button, under this title.
 fn save_page(app: &AppHarness, title: &str) -> String {
+    save_page_with(app, title, json!({ "onOpen": true }))
+}
+
+fn save_page_with(app: &AppHarness, title: &str, refresh: serde_json::Value) -> String {
     let markup = format!(
         r#"<Visual title="{title}"><Each in={{$pulls}} as="pr"><Text>{{"Pull " + $pr.number}}</Text></Each><Button action={{run("merge")}}>Merge it</Button></Visual>"#
     );
@@ -41,7 +45,7 @@ fn save_page(app: &AppHarness, title: &str) -> String {
             json!([{ "name": "merge", "label": "Merge", "command": action, "params": [] }]),
         )
         .unwrap(),
-        refresh: serde_json::from_value(json!({ "onOpen": true })).unwrap(),
+        refresh: serde_json::from_value(refresh).unwrap(),
     };
     let store = app.state().services.artifacts.store.clone();
     let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
@@ -59,13 +63,18 @@ fn lines(app: &AppHarness, name: &str) -> Vec<String> {
 
 /// Two pages, the first of them open and not yet allowed to run its commands.
 fn launch() -> (AppHarness, String, String) {
+    launch_with(json!({ "onOpen": true }))
+}
+
+/// [`launch`], the first page with this `refresh`.
+fn launch_with(refresh: serde_json::Value) -> (AppHarness, String, String) {
     let mut app = AppHarness::launch(
         Options::default().with_workspace("Demo").with_workspace_permission("ask").with_env("AIDEN_ANALYTICS", "0"),
     );
     app.resize((1700.0, 900.0));
     app.finish_lm_studio_onboarding();
     std::fs::write(file(&app, "pulls.json"), r#"[{ "number": 7 }]"#).unwrap();
-    let (first, second) = (save_page(&app, "Open pulls"), save_page(&app, "Other page"));
+    let (first, second) = (save_page_with(&app, "Open pulls", refresh), save_page(&app, "Other page"));
     let shown = first.clone();
     app.h.update(|s, tx| {
         use aiden_feature_transcript::artifacts_panel::ArtifactsPanelHost as _;
@@ -127,6 +136,55 @@ fn the_window_answers_while_a_page_reads_its_data() {
         app.wait_until("the read to end", |a| !a.state().artifacts_ui.work.refreshing(E2E_WORKSPACE_ID, &first));
         assert_eq!(notice(&app), None);
         assert_eq!(app.state().artifacts_ui.rendered_page.as_ref().map(|(page, _)| page), Some(&second));
+    });
+}
+
+/// `useArtifactRefresh`'s interval (renderer/components/artifacts-panel.tsx:496-502).
+#[test]
+fn a_page_that_refreshes_every_minute_reads_its_data_again_while_it_is_shown() {
+    on_e2e_thread("artifact-interval", || {
+        let (mut app, _, second) = launch_with(json!({ "onOpen": true, "intervalSeconds": 60 }));
+        // Until its commands are allowed, nothing runs.
+        app.advance_clock(61_000);
+        assert_eq!(lines(&app, "reads").len(), 0);
+        allow_commands(&mut app);
+        app.wait_until("the page's data", |a| a.has_text("Pull 7"));
+
+        std::fs::write(file(&app, "pulls.json"), r#"[{ "number": 8 }]"#).unwrap();
+        app.advance_clock(50_000);
+        assert_eq!(lines(&app, "reads").len(), 1, "a minute has not passed");
+        app.advance_clock(11_000);
+        app.wait_until("the numbers of the next minute", |a| a.has_text("Pull 8"));
+        assert_eq!(lines(&app, "reads").len(), 2);
+        app.advance_clock(61_000);
+        app.wait_until("the minute after", |a| lines(a, "reads").len() == 3);
+
+        // Another tab of the panel in front, then another page: neither reads it.
+        app.h.update(|s, _| s.environment_ui.select_tab(EnvironmentTab::Files));
+        app.advance_clock(61_000);
+        app.pump();
+        app.h.update(|s, tx| {
+            use aiden_feature_transcript::artifacts_panel::ArtifactsPanelHost as _;
+            s.environment_ui.select_tab(EnvironmentTab::Artifacts);
+            s.artifacts_select(&second, tx);
+        });
+        app.advance_clock(61_000);
+        app.pump();
+        app.wait_until("nothing under way", |a| {
+            a.state().artifacts_ui.work.action().is_none() && a.button("Merge it").is_some()
+        });
+        assert_eq!(lines(&app, "reads").len(), 3);
+    });
+}
+
+/// `justApproved` reads whatever `onOpen` says (renderer/components/artifacts-panel.tsx:483).
+#[test]
+fn allowing_the_commands_of_a_page_that_does_not_refresh_on_open_reads_them_at_once() {
+    on_e2e_thread("artifact-approved", || {
+        let (mut app, _, _) = launch_with(json!({ "onOpen": false }));
+        allow_commands(&mut app);
+        app.wait_until("the page's data", |a| a.has_text("Pull 7"));
+        assert_eq!(lines(&app, "reads").len(), 1);
     });
 }
 
