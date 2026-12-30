@@ -171,6 +171,7 @@ export function SettingsSidebar({
       ? Math.min(activeOptionIndex, searchOptions.length - 1)
       : -1;
   const activeOption = clampedActiveIndex >= 0 ? searchOptions[clampedActiveIndex] : undefined;
+  const hasSearchResults = isSearching && searchOptions.length > 0;
 
   const handleSearchChange = (next: string) => {
     setActiveOptionIndex(0);
@@ -216,37 +217,7 @@ export function SettingsSidebar({
           <span className="text-large-strong font-medium">All settings</span>
         </div>
 
-        <div
-          className="mb-3.5"
-          onKeyDownCapture={(event) => {
-            if (isEscapeKey(event)) {
-              event.preventDefault();
-              event.stopPropagation();
-              handleSearchChange("");
-              if (event.target instanceof HTMLElement) event.target.blur();
-              return;
-            }
-            if (!isSearching || searchOptions.length === 0) return;
-            if (event.key === "ArrowDown") {
-              event.preventDefault();
-              setActiveOptionIndex((current) => (current + 1) % searchOptions.length);
-            } else if (event.key === "ArrowUp") {
-              event.preventDefault();
-              setActiveOptionIndex(
-                (current) => (current - 1 + searchOptions.length) % searchOptions.length,
-              );
-            } else if (event.key === "Home") {
-              event.preventDefault();
-              setActiveOptionIndex(0);
-            } else if (event.key === "End") {
-              event.preventDefault();
-              setActiveOptionIndex(searchOptions.length - 1);
-            } else if (event.key === "Enter" && activeOption) {
-              event.preventDefault();
-              handleSelect(activeOption.target);
-            }
-          }}
-        >
+        <div className="mb-3.5">
           <ListSearchField
             noun="settings"
             value={search}
@@ -254,9 +225,33 @@ export function SettingsSidebar({
             placeholder="Search settings…"
             fullWidth
             clearable
-            ariaAutocomplete={isSearching ? "list" : undefined}
-            ariaControls={isSearching ? listboxId : undefined}
+            inputRole="combobox"
+            ariaAutocomplete="list"
+            ariaExpanded={hasSearchResults}
+            ariaControls={hasSearchResults ? listboxId : undefined}
             ariaActiveDescendant={activeOption?.id}
+            onKeyDown={(event) => {
+              if (isEscapeKey(event)) {
+                event.preventDefault();
+                event.stopPropagation();
+                handleSearchChange("");
+                event.currentTarget.blur();
+                return;
+              }
+              if (!hasSearchResults) return;
+              if (event.key === "ArrowDown") {
+                event.preventDefault();
+                setActiveOptionIndex((current) => (current + 1) % searchOptions.length);
+              } else if (event.key === "ArrowUp") {
+                event.preventDefault();
+                setActiveOptionIndex(
+                  (current) => (current - 1 + searchOptions.length) % searchOptions.length,
+                );
+              } else if (event.key === "Enter" && activeOption) {
+                event.preventDefault();
+                handleSelect(activeOption.target);
+              }
+            }}
           />
         </div>
 
@@ -265,7 +260,7 @@ export function SettingsSidebar({
         </div>
 
         <nav ref={navRef} aria-label="Settings">
-          {isSearching ? (
+          {hasSearchResults ? (
             <div
               id={listboxId}
               role="listbox"
@@ -298,6 +293,7 @@ export function SettingsSidebar({
                             id={optionId}
                             type="button"
                             role="option"
+                            tabIndex={-1}
                             aria-label={page.title}
                             aria-describedby={subtitleId}
                             aria-selected={isKeyboardActive}
@@ -335,11 +331,8 @@ export function SettingsSidebar({
 
                       return (
                         <div key={page.id} className="flex flex-col gap-0.5">
-                          <button
-                            type="button"
-                            tabIndex={-1}
-                            aria-label={page.title}
-                            aria-describedby={subtitleId}
+                          <div
+                            role="presentation"
                             onClick={() => handleSelect(targets[0]!)}
                             className="flex min-h-9 w-full cursor-default items-center gap-2.5 rounded-control px-2.5 py-1.5 text-left text-regular text-primary outline-none transition-[background-color] duration-(--motion-duration) ease-standard hover:bg-list-hover active:bg-list-selection"
                           >
@@ -360,7 +353,7 @@ export function SettingsSidebar({
                                 </span>
                               ) : null}
                             </span>
-                          </button>
+                          </div>
                           <div className="flex flex-col gap-0.5 pl-5">
                             {targets.map((target) => {
                               const optionIndex =
@@ -378,7 +371,9 @@ export function SettingsSidebar({
                                   id={optionId}
                                   type="button"
                                   role="option"
-                                  aria-label={`${label} ${isTab ? "Tab" : "Section"}`}
+                                  tabIndex={-1}
+                                  aria-label={`${page.title}: ${label}, ${isTab ? "Tab" : "Section"}`}
+                                  aria-describedby={subtitleId}
                                   aria-selected={isKeyboardActive}
                                   aria-current={isCurrent ? "page" : undefined}
                                   onMouseEnter={() => {
@@ -425,7 +420,7 @@ export function SettingsSidebar({
                 </div>
               ))}
             </div>
-          ) : (
+          ) : !isSearching ? (
             <SidebarList className="px-0 pb-0">
               {groupedRows.map(({ group, items }) => (
                 <SidebarListGroup key={group} title={group} className="mt-3.5 first:mt-0">
@@ -442,7 +437,7 @@ export function SettingsSidebar({
                 </SidebarListGroup>
               ))}
             </SidebarList>
-          )}
+          ) : null}
 
           {rows.length === 0 ? (
             <p className="px-2.5 py-2 text-small leading-relaxed text-tertiary">

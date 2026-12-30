@@ -102,8 +102,10 @@ test("with Aiden Live off, only the switch remains", async () => {
 test("Screen and Accessibility is a readiness row only where this computer offers Computer Use", async () => {
   await mount({}, { ...DISABLED_APP_CAPABILITIES, geminiLive: true, computerUse: true });
   const offered = await screen.findByRole("group", { name: "Screen and Accessibility" });
-  await within(offered).findByRole("button", { name: "Manage" });
+  await within(offered).findByRole("button", { name: "Manage Screen and Accessibility" });
   within(offered).getByText("Needs attention");
+  screen.getByRole("button", { name: "Manage Google Live model" });
+  screen.getByRole("button", { name: "Manage Global shortcut" });
   cleanup();
 
   await mount({}, { ...DISABLED_APP_CAPABILITIES, geminiLive: true, computerUse: false });

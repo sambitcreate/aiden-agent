@@ -166,7 +166,12 @@ export function SkillsSettings() {
                     {s.description || "No description"}
                   </Text>
                 </div>
-                <Button variant="filled" size="small" onClick={() => setEditing(s)}>
+                <Button
+                  variant="filled"
+                  size="small"
+                  aria-label={`Edit ${s.name || "untitled skill"}`}
+                  onClick={() => setEditing(s)}
+                >
                   Edit
                 </Button>
                 <Switch

@@ -32,7 +32,7 @@ test("custom model options survive save and rediscovery, and can be reset", asyn
   const configure = page
     .getByText("LM Studio (local)", { exact: true })
     .locator("xpath=ancestor::div[.//button[normalize-space()='Manage']][1]")
-    .getByRole("button", { name: "Manage", exact: true });
+    .getByRole("button", { name: "Manage LM Studio (local)", exact: true });
   const dialog = page.getByRole("dialog", {
     name: "Configure LM Studio (local)",
   });
@@ -184,7 +184,7 @@ test("local classifier capability is off by default and survives provider save",
   const configure = page
     .getByText("LM Studio (local)", { exact: true })
     .locator("xpath=ancestor::div[.//button[normalize-space()='Manage']][1]")
-    .getByRole("button", { name: "Manage", exact: true });
+    .getByRole("button", { name: "Manage LM Studio (local)", exact: true });
   const dialog = page.getByRole("dialog", { name: "Configure LM Studio (local)" });
   await configure.click();
   await dialog
@@ -249,7 +249,7 @@ test("custom GLM effort selector persists and sends every supported thinking mod
   const configure = page
     .getByText("LM Studio (local)", { exact: true })
     .locator("xpath=ancestor::div[.//button[normalize-space()='Manage']][1]")
-    .getByRole("button", { name: "Manage", exact: true });
+    .getByRole("button", { name: "Manage LM Studio (local)", exact: true });
   const dialog = page.getByRole("dialog", { name: "Configure LM Studio (local)" });
   const openOptions = async () => {
     await configure.click();
@@ -407,7 +407,7 @@ test("custom GLM effort selector persists and sends every supported thinking mod
   await page
     .getByText("LM Studio (local)", { exact: true })
     .locator("xpath=ancestor::div[.//button[normalize-space()='Manage']][1]")
-    .getByRole("button", { name: "Manage", exact: true })
+    .getByRole("button", { name: "Manage LM Studio (local)", exact: true })
     .click();
   const resetDialog = page.getByRole("dialog", { name: "Configure LM Studio (local)" });
   await resetDialog

@@ -1,7 +1,9 @@
 package sbtbiswas.AidenOnTheGo.features.bots
 
+import androidx.annotation.StringRes
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
@@ -80,9 +82,15 @@ fun AidenBotPeersScreen(botId:String,coordinator:AidenRemoteCoordinator,onNaviga
     }
     if(content())ui.evidence?.let{evidence->ModalBottomSheet(onDismissRequest={controller?.closeEvidence()},containerColor=palette.canvas){
         Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(AidenUi.ScreenGutter),verticalArrangement=Arrangement.spacedBy(12.dp)) {
-            Text(evidence.title,style=MaterialTheme.typography.titleLarge);Text(evidence.text)
+            SelectionContainer {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(evidence.title,style=MaterialTheme.typography.titleLarge)
+                    Text(evidence.text)
+                }
+            }
             if(evidence.truncated)Text(stringResource(R.string.bot_open_work_truncated),color=palette.secondary)
-            Spacer(Modifier.height(24.dp))
+            AidenTonalButton(stringResource(R.string.action_done),onClick={controller?.closeEvidence()})
+            Spacer(Modifier.height(16.dp))
         }
     }}
 }
@@ -102,7 +110,15 @@ internal fun AidenBotPeersContent(ui:AidenBotPeersUiState,controller:AidenBotPee
     if(detail!=null) {
         Text(detail.title,style=MaterialTheme.typography.titleLarge,modifier=Modifier.semantics{heading()})
         Text("${detail.sender.name} → ${detail.recipient.name}",style=MaterialTheme.typography.titleMedium)
-        Text(stringResource(R.string.bot_peers_exchange_status,detail.kind.name.lowercase(),detail.state.name.lowercase(),detail.returnState.name.lowercase()),color=palette.secondary)
+        Text(
+            stringResource(
+                R.string.bot_peers_exchange_status,
+                stringResource(aidenPeerMessageKindLabelRes(detail.kind)),
+                stringResource(aidenPeerExchangeStateLabelRes(detail.state)),
+                stringResource(aidenPeerReturnStateLabelRes(detail.returnState))
+            ),
+            color=palette.secondary
+        )
         Text(peerTime(detail.updatedAt),style=MaterialTheme.typography.bodySmall,color=palette.secondary)
         detail.blockedReason?.let{Text(it,color=palette.secondary)}
         Text(stringResource(R.string.bot_peers_request),style=MaterialTheme.typography.titleMedium);Text(detail.request!!.text)
@@ -155,7 +171,7 @@ internal fun AidenBotPeersContent(ui:AidenBotPeersUiState,controller:AidenBotPee
         if(ui.exchanges.isEmpty())Text(stringResource(R.string.bot_peers_no_exchanges),color=palette.secondary)
         ui.exchanges.forEach{exchange->
             Surface(onClick={launch{controller.openExchange(exchange.id)}},enabled=!ui.busy,color=palette.raised,shape=MaterialTheme.shapes.large,modifier=Modifier.fillMaxWidth()){
-                Column(Modifier.padding(16.dp),verticalArrangement=Arrangement.spacedBy(6.dp)){Text(exchange.title,style=MaterialTheme.typography.titleMedium);Text("${exchange.sender.name} → ${exchange.recipient.name}");Text(exchange.state.name.lowercase(),color=palette.secondary);Text(stringResource(R.string.bot_peers_view_exchange),color=palette.secondary)}
+                Column(Modifier.padding(16.dp),verticalArrangement=Arrangement.spacedBy(6.dp)){Text(exchange.title,style=MaterialTheme.typography.titleMedium);Text("${exchange.sender.name} → ${exchange.recipient.name}");Text(stringResource(aidenPeerExchangeStateLabelRes(exchange.state)),color=palette.secondary);Text(stringResource(R.string.bot_peers_view_exchange),color=palette.secondary)}
             }
         }
     }else Text(stringResource(R.string.bot_peers_chat_access),color=palette.secondary)
@@ -165,4 +181,65 @@ internal fun AidenBotPeersContent(ui:AidenBotPeersUiState,controller:AidenBotPee
     }
     revocation?.let{review->AlertDialog(onDismissRequest={revocation=null},title={Text(stringResource(R.string.bot_peers_revoke))},text={Text(stringResource(R.string.bot_peers_revoke_body,review.pair.peer.name))},confirmButton={TextButton(enabled=editable && !ui.needsReview && ui.settings?.revision==review.settingsRevision,onClick={revocation=null;launch{controller.revoke(review.pair,review.settingsRevision)}}){Text(stringResource(R.string.bot_peers_revoke))}},dismissButton={TextButton(onClick={revocation=null}){Text(stringResource(R.string.action_cancel))}})}
 }
+fun aidenFormatPeerMessageKind(kind: AidenPeerMessageKind): String = when (kind) {
+    AidenPeerMessageKind.REQUEST -> "Request"
+    AidenPeerMessageKind.QUESTION -> "Question"
+    AidenPeerMessageKind.STATUS -> "Status"
+    AidenPeerMessageKind.FYI -> "FYI"
+    AidenPeerMessageKind.RESULT -> "Result"
+}
+
+@StringRes
+fun aidenPeerMessageKindLabelRes(kind: AidenPeerMessageKind): Int = when (kind) {
+    AidenPeerMessageKind.REQUEST -> R.string.bot_peers_kind_request
+    AidenPeerMessageKind.QUESTION -> R.string.bot_peers_kind_question
+    AidenPeerMessageKind.STATUS -> R.string.bot_peers_kind_status
+    AidenPeerMessageKind.FYI -> R.string.bot_peers_kind_fyi
+    AidenPeerMessageKind.RESULT -> R.string.bot_peers_kind_result
+}
+
+fun aidenFormatPeerExchangeState(state: AidenPeerExchangeState): String = when (state) {
+    AidenPeerExchangeState.WAITING -> "Waiting"
+    AidenPeerExchangeState.QUEUED -> "Queued"
+    AidenPeerExchangeState.RUNNING -> "Running"
+    AidenPeerExchangeState.INTERRUPTED -> "Interrupted"
+    AidenPeerExchangeState.STOPPING -> "Stopping"
+    AidenPeerExchangeState.COMPLETED -> "Completed"
+    AidenPeerExchangeState.FAILED -> "Failed"
+    AidenPeerExchangeState.CANCELLED -> "Cancelled"
+    AidenPeerExchangeState.EXPIRED -> "Expired"
+    AidenPeerExchangeState.UNCERTAIN -> "Uncertain"
+}
+
+@StringRes
+fun aidenPeerExchangeStateLabelRes(state: AidenPeerExchangeState): Int = when (state) {
+    AidenPeerExchangeState.WAITING -> R.string.bot_peers_state_waiting
+    AidenPeerExchangeState.QUEUED -> R.string.bot_peers_state_queued
+    AidenPeerExchangeState.RUNNING -> R.string.bot_peers_state_running
+    AidenPeerExchangeState.INTERRUPTED -> R.string.bot_peers_state_interrupted
+    AidenPeerExchangeState.STOPPING -> R.string.bot_peers_state_stopping
+    AidenPeerExchangeState.COMPLETED -> R.string.bot_peers_state_completed
+    AidenPeerExchangeState.FAILED -> R.string.bot_peers_state_failed
+    AidenPeerExchangeState.CANCELLED -> R.string.bot_peers_state_cancelled
+    AidenPeerExchangeState.EXPIRED -> R.string.bot_peers_state_expired
+    AidenPeerExchangeState.UNCERTAIN -> R.string.bot_peers_state_uncertain
+}
+
+fun aidenFormatPeerReturnState(state: AidenPeerReturnState): String = when (state) {
+    AidenPeerReturnState.RESERVED -> "Reserved"
+    AidenPeerReturnState.WAITING -> "Waiting"
+    AidenPeerReturnState.QUEUED -> "Queued"
+    AidenPeerReturnState.DELIVERED -> "Delivered"
+    AidenPeerReturnState.NOT_APPLICABLE -> "Not applicable"
+}
+
+@StringRes
+fun aidenPeerReturnStateLabelRes(state: AidenPeerReturnState): Int = when (state) {
+    AidenPeerReturnState.RESERVED -> R.string.bot_peers_return_reserved
+    AidenPeerReturnState.WAITING -> R.string.bot_peers_return_waiting
+    AidenPeerReturnState.QUEUED -> R.string.bot_peers_return_queued
+    AidenPeerReturnState.DELIVERED -> R.string.bot_peers_return_delivered
+    AidenPeerReturnState.NOT_APPLICABLE -> R.string.bot_peers_return_not_applicable
+}
+
 private fun peerTime(at:Long)=DateTimeFormatter.ofPattern("MMM d, yyyy HH:mm:ss z").withZone(ZoneId.systemDefault()).format(Instant.ofEpochMilli(at))

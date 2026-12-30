@@ -2,6 +2,7 @@ package sbtbiswas.AidenOnTheGo.features.bots
 
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
@@ -37,6 +38,12 @@ private class AidenRemoteOpenWorkTransport(val coordinator: AidenRemoteCoordinat
     override suspend fun mutate(mutation:AidenOpenWorkMutation)=request { it.mutateBotOpenWork(botId,mutation) }
     override suspend fun evidence(id:String,kind:AidenOpenWorkEvidenceKind)=request { it.botOpenWorkEvidence(botId,id,kind) }
 }
+private sealed interface AidenOpenWorkConfirmAction {
+    val item: AidenOpenWorkItem
+    data class Dismiss(override val item: AidenOpenWorkItem) : AidenOpenWorkConfirmAction
+    data class Stop(override val item: AidenOpenWorkItem, val dismiss: Boolean) : AidenOpenWorkConfirmAction
+}
+
 @OptIn(ExperimentalMaterial3Api::class,ExperimentalLayoutApi::class)
 @Composable
 fun AidenBotOpenWorkScreen(botId:String,coordinator:AidenRemoteCoordinator,onNavigateBack:()->Unit,onOpenBotChat:()->Unit,onOpenPeerExchange:(String)->Unit={}) {
@@ -58,6 +65,7 @@ fun AidenBotOpenWorkScreen(botId:String,coordinator:AidenRemoteCoordinator,onNav
     } }
     val ui by controller.state.collectAsStateWithLifecycle()
     val scope=rememberCoroutineScope()
+    var confirmingAction by remember(pairing,botId) { mutableStateOf<AidenOpenWorkConfirmAction?>(null) }
     LifecycleResumeEffect(controller,client,server?.supportsBotOpenWork) {
         val refresh=scope.launch { controller.refreshWhileActive() }
         onPauseOrDispose { refresh.cancel() }
@@ -130,10 +138,10 @@ fun AidenBotOpenWorkScreen(botId:String,coordinator:AidenRemoteCoordinator,onNav
                                     FlowRow(horizontalArrangement=Arrangement.spacedBy(8.dp)) {
                                         AidenTonalButton(stringResource(R.string.action_edit),enabled=itemEditable,onClick={controller.begin(item)})
                                         AidenTonalButton(stringResource(if(item.state in listOf(AidenOpenWorkState.DONE,AidenOpenWorkState.DISMISSED))R.string.bot_open_work_reopen else R.string.bot_open_work_done),enabled=itemEditable,onClick={scope.launch{controller.state(item,if(item.state in listOf(AidenOpenWorkState.DONE,AidenOpenWorkState.DISMISSED))AidenOpenWorkState.OPEN else AidenOpenWorkState.DONE)}})
-                                        if(item.state!=AidenOpenWorkState.DISMISSED) AidenTonalButton(stringResource(R.string.bot_open_work_dismiss),enabled=itemEditable,onClick={scope.launch{controller.state(item,AidenOpenWorkState.DISMISSED)}})
+                                        if(item.state!=AidenOpenWorkState.DISMISSED) AidenTonalButton(stringResource(R.string.bot_open_work_dismiss),enabled=itemEditable,onClick={confirmingAction=AidenOpenWorkConfirmAction.Dismiss(item)})
                                         if(item.execution.canStop) {
-                                            AidenTonalButton(stringResource(R.string.bot_open_work_stop),enabled=itemEditable,onClick={scope.launch{controller.stop(item,false)}})
-                                            AidenTonalButton(stringResource(R.string.bot_open_work_stop_dismiss),enabled=itemEditable,onClick={scope.launch{controller.stop(item,true)}})
+                                            AidenTonalButton(stringResource(R.string.bot_open_work_stop),enabled=itemEditable,onClick={confirmingAction=AidenOpenWorkConfirmAction.Stop(item,false)})
+                                            AidenTonalButton(stringResource(R.string.bot_open_work_stop_dismiss),enabled=itemEditable,onClick={confirmingAction=AidenOpenWorkConfirmAction.Stop(item,true)})
                                         }
                                         snapshot.undo.find{it.itemId==item.id}?.let{undo->AidenTonalButton(stringResource(R.string.bot_open_work_undo),enabled=itemEditable && undo.expiresAt>System.currentTimeMillis(),onClick={scope.launch{controller.undo(undo)}})}
                                         if(item.source.submissionId!=null || item.links.any{it.kind==AidenOpenWorkLinkKind.SOURCE}) AidenTonalButton(stringResource(R.string.bot_open_work_source),onClick={scope.launch{controller.evidence(item,AidenOpenWorkEvidenceKind.SOURCE)}})
@@ -151,13 +159,56 @@ fun AidenBotOpenWorkScreen(botId:String,coordinator:AidenRemoteCoordinator,onNav
             }
         }
     }
+    confirmingAction?.let { action ->
+        val titleText = when (action) {
+            is AidenOpenWorkConfirmAction.Dismiss -> stringResource(R.string.bot_open_work_dismiss_confirm_title, action.item.title)
+            is AidenOpenWorkConfirmAction.Stop -> stringResource(
+                if (action.dismiss) R.string.bot_open_work_stop_dismiss_confirm_title else R.string.bot_open_work_stop_confirm_title,
+                action.item.title
+            )
+        }
+        val bodyText = when (action) {
+            is AidenOpenWorkConfirmAction.Dismiss -> stringResource(R.string.bot_open_work_dismiss_confirm_body)
+            is AidenOpenWorkConfirmAction.Stop -> stringResource(
+                if (action.dismiss) R.string.bot_open_work_stop_dismiss_confirm_body else R.string.bot_open_work_stop_confirm_body
+            )
+        }
+        val confirmText = when (action) {
+            is AidenOpenWorkConfirmAction.Dismiss -> stringResource(R.string.bot_open_work_dismiss)
+            is AidenOpenWorkConfirmAction.Stop -> stringResource(if (action.dismiss) R.string.bot_open_work_stop_dismiss else R.string.bot_open_work_stop)
+        }
+        AlertDialog(
+            onDismissRequest = { confirmingAction = null },
+            title = { Text(titleText) },
+            text = { Text(bodyText) },
+            confirmButton = {
+                AidenDialogConfirmButton(
+                    text = confirmText,
+                    destructive = true,
+                    enabled = editable,
+                    onClick = {
+                        confirmingAction = null
+                        scope.launch {
+                            when (action) {
+                                is AidenOpenWorkConfirmAction.Dismiss -> controller.state(action.item, AidenOpenWorkState.DISMISSED)
+                                is AidenOpenWorkConfirmAction.Stop -> controller.stop(action.item, action.dismiss)
+                            }
+                        }
+                    }
+                )
+            },
+            dismissButton = { AidenDialogDismissButton(onClick = { confirmingAction = null }) },
+            shape = AidenShape.Dialog,
+            containerColor = palette.raised
+        )
+    }
     if(ui.evidenceTarget!=null && readable()) ModalBottomSheet(onDismissRequest=controller::closeEvidence,containerColor=palette.raised) {
         Column(Modifier.fillMaxWidth().heightIn(max=640.dp).verticalScroll(rememberScrollState()).padding(AidenUi.ScreenGutter),verticalArrangement=Arrangement.spacedBy(12.dp)) {
             Text(stringResource(if(ui.evidenceTarget?.second==AidenOpenWorkEvidenceKind.SOURCE)R.string.bot_open_work_source else R.string.bot_open_work_result),style=MaterialTheme.typography.titleLarge,modifier=Modifier.semantics{heading()})
             when {ui.evidenceLoading->AidenSkeletonBlock(height=112.dp,shape=MaterialTheme.shapes.large)
                 ui.evidenceFailed->Text(stringResource(R.string.bot_open_work_evidence_missing),color=palette.secondary)
-                else->ui.evidence?.let { evidence->Text(evidence.title,style=MaterialTheme.typography.titleMedium);Text(evidence.text,style=MaterialTheme.typography.bodyMedium);if(evidence.truncated)Text(stringResource(R.string.bot_open_work_truncated),style=MaterialTheme.typography.bodySmall,color=palette.secondary)} }
-            AidenTonalButton(stringResource(R.string.action_back),onClick=controller::closeEvidence)
+                else->ui.evidence?.let { evidence-> SelectionContainer { Column(verticalArrangement = Arrangement.spacedBy(8.dp)) { Text(evidence.title,style=MaterialTheme.typography.titleMedium); Text(evidence.text,style=MaterialTheme.typography.bodyMedium) } }; if(evidence.truncated)Text(stringResource(R.string.bot_open_work_truncated),style=MaterialTheme.typography.bodySmall,color=palette.secondary)} }
+            AidenTonalButton(stringResource(R.string.action_done),onClick=controller::closeEvidence)
         }
     }
 }

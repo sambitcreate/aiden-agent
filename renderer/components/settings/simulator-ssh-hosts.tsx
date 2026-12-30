@@ -174,6 +174,7 @@ export function SimulatorSshHostsView({
                 size="small"
                 variant="filled"
                 disabled={busy || !streaming}
+                aria-label={`Install on ${host.label}`}
                 onClick={() => onInstall(host, "hub")}
               >
                 Install…
@@ -183,6 +184,7 @@ export function SimulatorSshHostsView({
                 size="small"
                 variant="filled"
                 disabled={busy}
+                aria-label={`Install agent tools on ${host.label}`}
                 onClick={() => onInstall(host, "agent")}
               >
                 Install agent tools…

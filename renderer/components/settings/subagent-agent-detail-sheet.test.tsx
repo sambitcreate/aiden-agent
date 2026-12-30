@@ -173,7 +173,7 @@ test("opens Agent detail sheet with MemoryCardIcon, adds/edits/deletes/clears me
   await screen.findByText("Always check IPC sender validation.");
 
   // Inline edit: Escape cancels editing without closing the detail sheet.
-  fireEvent.click(screen.getByRole("button", { name: "Edit" }));
+  fireEvent.click(screen.getByRole("button", { name: "Edit memory note 1" }));
   const editInput = screen.getByLabelText("Edit memory note");
   fireEvent.change(editInput, { target: { value: "Unsaved draft text" } });
   fireEvent.keyDown(editInput, { key: "Escape" });
@@ -185,7 +185,7 @@ test("opens Agent detail sheet with MemoryCardIcon, adds/edits/deletes/clears me
   assert.ok(screen.getByText("Always check IPC sender validation."));
 
   // Inline edit: Enter saves non-empty edits.
-  fireEvent.click(screen.getByRole("button", { name: "Edit" }));
+  fireEvent.click(screen.getByRole("button", { name: "Edit memory note 1" }));
   const editInput2 = screen.getByLabelText("Edit memory note");
   fireEvent.change(editInput2, {
     target: { value: "Always check IPC sender validation strictly." },
@@ -246,7 +246,9 @@ test("opens Agent detail sheet with MemoryCardIcon, adds/edits/deletes/clears me
   fireEvent.click(snapshotsTrigger);
   assert.equal(snapshotsTrigger.getAttribute("aria-expanded"), "true");
 
-  const rollbackBtn = await screen.findByRole("button", { name: "Rollback" });
+  const rollbackBtn = await screen.findByRole("button", {
+    name: /^Rollback to /u,
+  });
   fireEvent.click(rollbackBtn);
   await waitFor(() => {
     assert.ok(calls.some((c) => c.channel === "subagents:refinements:rollback"));

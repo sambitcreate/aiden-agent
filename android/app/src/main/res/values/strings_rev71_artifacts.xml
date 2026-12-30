@@ -1,0 +1,42 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Revision 71: Workspace Artifacts (features/workspaces/AidenWorkspaceArtifactsScreen.kt) -->
+    <string name="artifacts_title">Artifacts</string>
+    <string name="artifacts_loading">Loading pages</string>
+    <string name="artifacts_search_placeholder">Search pages</string>
+    <string name="artifacts_search_clear">Clear search</string>
+    <string name="artifacts_no_pages_title">No pages yet</string>
+    <string name="artifacts_no_pages_body">Pages Aiden saves in this workspace show here.</string>
+    <string name="artifacts_no_matches_title">No pages match</string>
+    <string name="artifacts_no_matches_body">Try a different search term.</string>
+    <string name="artifacts_failed_title">Pages didn\'t load</string>
+    <string name="artifacts_unavailable_title">No pages here</string>
+    <plurals name="artifacts_truncated">
+        <item quantity="one">Showing the %1$d newest page.</item>
+        <item quantity="other">Showing the %1$d newest pages.</item>
+    </plurals>
+    <string name="artifacts_view_preview">Preview</string>
+    <string name="artifacts_view_source">Source</string>
+    <string name="artifacts_loading_document">Loading page</string>
+    <string name="artifacts_reload">Reload</string>
+    <string name="artifacts_share">Share page</string>
+    <string name="artifacts_share_chooser">Share page</string>
+    <string name="artifacts_link_title">Open link?</string>
+    <string name="artifacts_link_open">Open</string>
+    <string name="artifacts_could_not_display">Couldn\'t display this page.</string>
+    <string name="artifacts_outdated">May be out of date. Your computer couldn\'t be reached.</string>
+    <string name="artifacts_updated_cd">Updated %1$s</string>
+    <string name="artifacts_preview_cd">Sandboxed page preview</string>
+
+    <!-- Revision 71: Keep Awake (features/workspaces/AidenKeepAwakeBanner.kt) -->
+    <string name="keep_awake_title">Keep awake while Aiden works</string>
+    <string name="keep_awake_footer">Stops idle sleep while a chat answers or a check runs, so Bots and chats keep going. The display can still sleep, and closing a laptop\'s lid still puts it to sleep.</string>
+    <string name="keep_awake_active">Holding this computer awake now.</string>
+    <string name="keep_awake_chip_active">Holding awake</string>
+    <string name="keep_awake_chip_enabled">On</string>
+    <string name="keep_awake_chip_off">Off</string>
+    <string name="keep_awake_chip_loading">Checking…</string>
+    <string name="keep_awake_state_cd">Keep awake status</string>
+    <string name="keep_awake_read_only">This phone can read this setting but not change it. Pair it again to allow changes.</string>
+    <string name="keep_awake_not_connected">Connect to this computer to change keep-awake.</string>
+</resources>

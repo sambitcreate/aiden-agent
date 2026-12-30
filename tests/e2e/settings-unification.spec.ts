@@ -920,9 +920,11 @@ test("a Settings page or tab opens at the top, not at the last page's offset", a
   await expect(tts).toBeFocused();
 
   // Going from a spot on a page (the Links row on Preferences) to the page itself starts at the top as well.
-  const search = page.getByRole("searchbox", { name: "Search settings" });
+  const search = page.getByRole("combobox", { name: "Search settings" });
   await search.fill("open links");
-  await navigation.getByRole("button", { name: "Preferences", exact: true }).click();
+  await navigation
+    .getByRole("option", { name: "Preferences: Links, Section", exact: true })
+    .click();
   await expect(
     page.getByRole("combobox", { name: "Open chat links in", exact: true }),
   ).toBeInViewport();
@@ -942,17 +944,21 @@ test("settings search opens the tab that matched, the Links row on Appearance an
   await finishLmStudioOnboarding(page);
   await page.getByRole("button", { name: "Settings", exact: true }).click();
   const navigation = page.getByRole("navigation", { name: "Settings" });
-  const search = page.getByRole("searchbox", { name: "Search settings" });
+  const search = page.getByRole("combobox", { name: "Search settings" });
 
   await search.fill("read aloud");
-  await navigation.getByRole("button", { name: "Voice & Speech", exact: true }).click();
+  await navigation
+    .getByRole("option", { name: "Voice & Speech: Text to Speech, Tab", exact: true })
+    .click();
   await expect(page.getByRole("tab", { name: "Text to Speech", exact: true })).toHaveAttribute(
     "aria-selected",
     "true",
   );
 
   await search.fill("open links");
-  await navigation.getByRole("button", { name: "Preferences", exact: true }).click();
+  await navigation
+    .getByRole("option", { name: "Preferences: Links, Section", exact: true })
+    .click();
   const links = page.getByRole("combobox", { name: "Open chat links in", exact: true });
   await expect(links).toBeInViewport();
   await expect(
@@ -964,12 +970,17 @@ test("settings search opens the tab that matched, the Links row on Appearance an
     .getByRole("heading", { level: 1, name: "Preferences", exact: true })
     .scrollIntoViewIfNeeded();
   await expect(links).not.toBeInViewport();
-  await navigation.getByRole("button", { name: "Preferences", exact: true }).click();
+  await navigation
+    .getByRole("option", { name: "Preferences: Links, Section", exact: true })
+    .click();
   await expect(links).toBeInViewport();
 
   // Bot messaging lives on the Bots tab of Devices & Bots (or Bots on Linux).
   await search.fill("message each other");
-  const devicesBots = navigation.getByRole("button", { name: "Devices & Bots", exact: true });
+  const devicesBots = navigation.getByRole("option", {
+    name: "Devices & Bots: Bot messaging, Section",
+    exact: true,
+  });
   if (await devicesBots.isVisible()) {
     await devicesBots.click();
     await expect(page.getByRole("tab", { name: "Bots", exact: true })).toHaveAttribute(
@@ -977,7 +988,9 @@ test("settings search opens the tab that matched, the Links row on Appearance an
       "true",
     );
   } else {
-    await navigation.getByRole("button", { name: "Bots", exact: true }).click();
+    await navigation
+      .getByRole("option", { name: "Bots: Bot messaging, Section", exact: true })
+      .click();
   }
   await expect(page.getByRole("switch", { name: "Bot messaging", exact: true })).toBeInViewport();
 });

@@ -59,8 +59,7 @@ test("an explicitly chosen installed model is shown as-is", async () => {
 test("choosing a model in the manager keeps the provider choice untouched", async () => {
   const calls = mount({});
   fireEvent.click(await screen.findByRole("button", { name: /Manage Models/ }));
-  const use = await screen.findAllByRole("button", { name: "Use" });
-  fireEvent.click(use[1]!);
+  fireEvent.click(await screen.findByRole("button", { name: "Use Whisper Large v3 Turbo" }));
   await waitFor(() => assert.ok(calls.some((call) => call.channel === "settings:set")));
   const patches = calls
     .filter((call) => call.channel === "settings:set")

@@ -1,12 +1,15 @@
 package sbtbiswas.AidenOnTheGo.ui.theme
 
+import sbtbiswas.AidenOnTheGo.config.AidenPalette
 import sbtbiswas.AidenOnTheGo.config.AidenSolidFill
 
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.foundation.background
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.IntrinsicSize
@@ -18,11 +21,13 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.KeyboardArrowDown
@@ -49,9 +54,11 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.role
@@ -59,9 +66,11 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.res.stringResource
 import sbtbiswas.AidenOnTheGo.R
+import kotlin.math.roundToInt
 
 /** Shared Material 3 Expressive geometry for connected groups and squircle actions. */
 object AidenShape {
@@ -200,8 +209,9 @@ fun AidenGroupCard(
 }
 
 /**
- * Connected segmented selector (M3 Expressive button group). Each segment is a radio
- * choice with a tonal selected fill; segments share an outer pill and narrow inner seams.
+ * Segmented capsule selector with a smooth sliding pill thumb (`AidenMotion.snappy`),
+ * matching iOS `AidenPillSegmentedControl`. Each option is a full-height touch target with
+ * radio semantics, and collapses to an instant thumb snap under Reduce Motion.
  */
 @Composable
 fun <T> AidenSegmentedPillRow(
@@ -217,74 +227,101 @@ fun <T> AidenSegmentedPillRow(
 ) {
     val palette = AidenTheme.palette
     val reduceMotion = aidenReduceMotion()
-    Row(
+    val selectedIndex = options.indexOf(selected)
+    val animatedIndex by animateFloatAsState(
+        targetValue = selectedIndex.coerceAtLeast(0).toFloat(),
+        animationSpec = AidenMotion.snappy(reduceMotion),
+        label = "segmented_pill_thumb"
+    )
+    val thumbColor = if (enabled) palette.accentFill.fill else palette.accentFill.fill.copy(alpha = 0.38f)
+
+    Surface(
+        shape = CircleShape,
+        color = MaterialTheme.colorScheme.surfaceContainerHigh,
         modifier = modifier
             .fillMaxWidth()
-            .height(IntrinsicSize.Min)
-            .selectableGroup(),
-        horizontalArrangement = Arrangement.spacedBy(AidenShape.GroupGap)
+            .selectableGroup()
     ) {
-        options.forEachIndexed { index, option ->
-            val isSelected = option == selected
-            val fill by animateColorAsState(
-                targetValue = if (isSelected) palette.accent.copy(alpha = 0.14f) else MaterialTheme.colorScheme.surfaceContainerHigh,
-                animationSpec = AidenMotion.nonSpatial(reduceMotion),
-                label = "segment_fill"
-            )
-            val ink by animateColorAsState(
-                targetValue = if (isSelected) palette.accent else palette.foreground,
-                animationSpec = AidenMotion.nonSpatial(reduceMotion),
-                label = "segment_ink"
-            )
-            val interaction = remember { MutableInteractionSource() }
-            Surface(
-                shape = aidenGroupItemShape(
-                    index,
-                    options.size,
-                    outer = AidenShape.GroupOuter,
-                    inner = AidenShape.GroupInner,
-                    orientation = AidenGroupOrientation.HORIZONTAL
-                ),
-                color = fill,
+        BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+            val count = options.size.coerceAtLeast(1)
+            val segmentWidth = maxWidth / count
+            val segmentWidthPx = with(LocalDensity.current) { segmentWidth.toPx() }
+
+            if (selectedIndex >= 0) {
+                Box(modifier = Modifier.matchParentSize()) {
+                    Box(
+                        modifier = Modifier
+                            .offset { IntOffset((animatedIndex * segmentWidthPx).roundToInt(), 0) }
+                            .width(segmentWidth)
+                            .fillMaxHeight()
+                            .padding(4.dp)
+                            .clip(CircleShape)
+                            .background(thumbColor)
+                    )
+                }
+            }
+
+            Row(
                 modifier = Modifier
-                    .weight(1f)
-                    .fillMaxHeight()
-                    .heightIn(min = AidenUi.MinimumTouchTarget)
-                    .tactilePress(interaction)
-                    .selectable(
-                        selected = isSelected,
-                        enabled = enabled,
-                        role = role,
-                        interactionSource = interaction,
-                        indication = androidx.compose.material3.ripple(),
-                        onClick = { if (!isSelected) onSelect(option) }
-                    )
-                    .then(
-                        if (segmentContentDescription != null) {
-                            Modifier.semantics { contentDescription = segmentContentDescription(option) }
-                        } else {
-                            Modifier
-                        }
-                    )
+                    .fillMaxWidth()
+                    .height(IntrinsicSize.Min)
             ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-                    horizontalArrangement = Arrangement.Center,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    val vector = icon?.invoke(option)
-                    if (vector != null) {
-                        Icon(vector, contentDescription = null, tint = ink, modifier = Modifier.size(16.dp))
-                        Spacer(Modifier.width(6.dp))
-                    }
-                    Text(
-                        text = label(option),
-                        style = MaterialTheme.typography.labelLarge,
-                        fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
-                        color = ink,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
+                options.forEach { option ->
+                    val isSelected = option == selected
+                    val ink by animateColorAsState(
+                        targetValue = when {
+                            !enabled -> palette.foreground.copy(alpha = 0.38f)
+                            isSelected -> palette.accentFill.content
+                            else -> palette.foreground
+                        },
+                        animationSpec = AidenMotion.nonSpatial(reduceMotion),
+                        label = "segment_ink"
                     )
+                    val interaction = remember { MutableInteractionSource() }
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxHeight()
+                            .heightIn(min = AidenUi.MinimumTouchTarget)
+                            .clip(CircleShape)
+                            .tactilePress(interaction)
+                            .selectable(
+                                selected = isSelected,
+                                enabled = enabled,
+                                role = role,
+                                interactionSource = interaction,
+                                indication = androidx.compose.material3.ripple(),
+                                onClick = { if (!isSelected) onSelect(option) }
+                            )
+                            .then(
+                                if (segmentContentDescription != null) {
+                                    Modifier.semantics { contentDescription = segmentContentDescription(option) }
+                                } else {
+                                    Modifier
+                                }
+                            )
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                            horizontalArrangement = Arrangement.Center,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            val vector = icon?.invoke(option)
+                            if (vector != null) {
+                                Icon(vector, contentDescription = null, tint = ink, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(6.dp))
+                            }
+                            Text(
+                                text = label(option),
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
+                                color = ink,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
                 }
             }
         }
@@ -414,14 +451,14 @@ fun aidenFilledIconButtonColors(): IconButtonColors {
     return IconButtonDefaults.filledIconButtonColors(containerColor = fill.fill, contentColor = fill.content)
 }
 
-/** Switch colors: the checked track is the accent solid fill and the thumb its content color. */
+/** Switch colors: the checked track is the palette's switch on-track, with a readable thumb. */
 @Composable
 fun aidenSwitchColors(): SwitchColors {
-    val fill = aidenSolidFill()
+    val palette = AidenTheme.palette
     return SwitchDefaults.colors(
-        checkedThumbColor = fill.content,
-        checkedTrackColor = fill.fill,
-        checkedIconColor = fill.fill
+        checkedThumbColor = AidenPalette.readableOn(palette.switchOnTrack),
+        checkedTrackColor = palette.switchOnTrack,
+        checkedIconColor = palette.switchOnTrack
     )
 }
 

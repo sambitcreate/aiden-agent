@@ -208,7 +208,9 @@ test("gates disabled watchdog controls by default, reveals them when enabled, pr
 test("auto-opens WATCHDOG.md guidance disclosure with warning badge when a file awaits approval, inspects SHA-256 digest, approves, and revokes", async () => {
   const { ipc } = renderWatchdogSettings();
 
-  const inspectBtn = await screen.findByRole("button", { name: "Inspect & approve" });
+  const inspectBtn = await screen.findByRole("button", {
+    name: "Inspect & approve .aiden/WATCHDOG.md for Core",
+  });
   const guidanceTrigger = screen.getByRole("button", { name: /^Workspace WATCHDOG\.md guidance/u });
   assert.equal(guidanceTrigger.getAttribute("aria-expanded"), "true");
   screen.getByText("1 needs approval");
@@ -234,7 +236,9 @@ test("auto-opens WATCHDOG.md guidance disclosure with warning badge when a file 
     },
   ]);
 
-  const revokeBtn = await screen.findByRole("button", { name: "Revoke" });
+  const revokeBtn = await screen.findByRole("button", {
+    name: "Revoke .aiden/WATCHDOG.md for Core",
+  });
   // Revoking is destructive, so it stays visible outside the fold.
   assert.equal(revokeBtn.closest("[data-state]"), null);
   screen.getByText("1 approved");
@@ -268,7 +272,7 @@ test("auto-opens guidance disclosure with badges for changed and invalid WATCHDO
   await waitFor(() => assert.equal(changedTrigger.getAttribute("aria-expanded"), "true"));
   within(changedTrigger).getByText("1 changed on disk");
   within(changedTrigger).getByText("Changed on disk");
-  screen.getByRole("button", { name: "Review update" });
+  screen.getByRole("button", { name: "Review update for .aiden/WATCHDOG.md for Core" });
 
   cleanup();
   renderWatchdogSettings(
@@ -295,7 +299,7 @@ test("auto-opens guidance disclosure with badges for changed and invalid WATCHDO
   within(brokenTrigger).getByText("1 invalid");
   within(brokenTrigger).getByText("Invalid");
   screen.getByText("Malformed frontmatter.");
-  assert.equal(screen.queryByRole("button", { name: "Inspect & approve" }) === null, true);
+  assert.equal(screen.queryByRole("button", { name: /Inspect & approve/u }) === null, true);
 });
 
 test("keeps watchdog authority copy and digest approval visible on the page", async () => {
