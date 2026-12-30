@@ -31,6 +31,7 @@ use aiden_chat_orchestration::admission::{ChatTurnAdmission, ChatTurnAdmissionOp
 use aiden_chat_orchestration::host_runs::{HostRunOrigin, HostRunPromptResolution, HostRunRegistry, HostRunSummary};
 use aiden_chat_orchestration::mcp::{McpManager, McpTurnTools};
 use aiden_chat_orchestration::owner::remote_device_document_prefix;
+use aiden_chat_orchestration::prompt::LOAD_TOOLS_TOOL_NAME;
 use aiden_chats::deletion::{ChatDeletionGate, OwnedChatDeletionRelease};
 use aiden_chats::store::{AppendMeta, ChatStore, NewChat};
 use aiden_compaction::engine::{DEFAULT_COMPACTION_SETTINGS, FileOps, Preparation, SummaryRetryPolicy};
@@ -55,8 +56,8 @@ use aiden_hooks::workspace_chat::{
 };
 use aiden_json::{Object, Value, json};
 use aiden_mcp::identity::mcp_tool_activity_label;
+use aiden_memory::context::{MEMORY_SYSTEM_PROMPT, format_always_on_memory, format_memory_fact_line};
 use aiden_memory::shared::shared_workspace_scope_id;
-use aiden_memory::writer::MemoryScope as WriterMemoryScope;
 use aiden_pi_ai::catalog::pi_default_model_for;
 use aiden_pi_ai::env_api_keys::env_api_key;
 use aiden_pi_ai::transport::{Client, PayloadFn, prepare_with_payload, stream_simple_with_payload};
@@ -90,7 +91,7 @@ use tokio::sync::Notify;
 use tokio_util::sync::CancellationToken;
 
 use crate::bot::hooks::{BotTurnHooks, HookedCall};
-use crate::daemon_memory::{MemoryWriteGate, TurnMemory, is_memory_write_tool, memory_store, stored_turn_message};
+use crate::daemon_memory::{MemoryWriteGate, TurnMemory, always_on_facts, is_memory_write_tool, stored_turn_message};
 pub use crate::generation_watchdog::{
     GENERATION_WATCHDOG_INACTIVITY_MS, GENERATION_WATCHDOG_MAX_DURATION_MS, GenerationWatchdog, WatchdogExpiry,
     WatchdogHold,
@@ -109,10 +110,12 @@ mod connectors;
 mod instructions;
 mod model_lists;
 mod npm_session;
+mod on_demand;
 mod one_shot_turn;
 mod own_tools;
 mod recovery;
 mod request_headers;
+mod spilled_output;
 pub(crate) mod stored_keys;
 mod summary;
 mod system_prompt;
@@ -133,12 +136,14 @@ pub use instructions::read_cli_agents_instructions;
 use instructions::read_limited_agents_instructions;
 pub(crate) use model_lists::refresh_after_sign_in;
 pub use model_lists::refresh_model_lists;
+use on_demand::TurnOnDemand;
 pub use one_shot_turn::{OneShotTurn, TurnEvent, TurnEventListener, WrittenCompaction};
 use own_tools::OwnToolCall;
 use recovery::{NextStep, Recovery, RecoverySettings, model_settings_key};
 use request_headers::{ConfiguredHeaders, ProviderHeaders, RequestHeaders};
+use spilled_output::{TurnSpills, remove_leftovers, temporary_folder};
 pub use summary::{CachedSessionPrefix, CompactionInput, WrittenSummary, compact_without_memory_facts};
-use system_prompt::workspace_prompt;
+use system_prompt::{chat_prompt, offer_for_access};
 use thinking::turn_thinking_level;
 use turn_prompt::{Intake, copied_prompt, project_pdfs, remember_pdf_names, turn_prompt};
 pub use usage::{record_usages, usage_summary, usage_summary_for_range};
@@ -3251,17 +3256,17 @@ pub fn cli_workspace_coding_tools_with_precheck(
     env: &EnvSnapshot,
     read_precheck: Option<CliReadPrecheckHook>,
 ) -> Result<Vec<ToolSpec>, String> {
-    workspace_coding_tools(cwd, pinned, read_only, env, read_precheck, None)
+    workspace_coding_tools(cwd, pinned, read_only, env, read_precheck, |_| {})
 }
 
-/// The same tools, with `run_command`'s own limit when the turn sets one.
+/// The same tools, as `shape` changes their options for one turn.
 fn workspace_coding_tools(
     cwd: &Path,
     pinned: Option<&CanonicalDirectoryIdentity>,
     read_only: bool,
     env: &EnvSnapshot,
     read_precheck: Option<CliReadPrecheckHook>,
-    command_timeout: Option<Duration>,
+    shape: impl FnOnce(&mut CodingToolsOptions),
 ) -> Result<Vec<ToolSpec>, String> {
     let lexical_root = std::path::absolute(cwd).map_err(|e| format!("Invalid workspace folder: {e}"))?;
     let canonical_root = fs::canonicalize(&lexical_root).map_err(|e| format!("Invalid workspace folder: {e}"))?;
@@ -3270,9 +3275,7 @@ fn workspace_coding_tools(
 
     let mut options = CodingToolsOptions::new(coding_tool_env(env), Arc::new(SystemClock::new()));
     options.assert_read_path = Some(fence);
-    if let Some(timeout) = command_timeout {
-        options.timeout = timeout;
-    }
+    shape(&mut options);
 
     let raw_tools = if let Some(pin) = pinned {
         let expected = PinnedWorkspaceIdentity {
@@ -3586,6 +3589,7 @@ struct ToolCallContext<'a, F> {
     hook_stopped: bool,
     visuals: &'a TurnVisuals,
     advisor: Option<&'a TurnAdvisor>,
+    on_demand: Option<&'a TurnOnDemand>,
     /// The turn's whole authority, checked again after everything that can take a while.
     authority: &'a AuthorityCheck<'a>,
     send: &'a F,
@@ -3767,6 +3771,7 @@ impl DaemonChats {
         let state_dir = options.state_dir.unwrap_or_else(|| agent_dir.to_path_buf());
         let root = state_dir.join("daemon-chats");
         fs::create_dir_all(&root).ok();
+        remove_leftovers(&temporary_folder(&options.env));
         crate::step_recaps::install();
         let chat_store = Arc::new(ChatStore::new(root.clone(), crate::host::chat_store_options()));
         let activity = Arc::new(ChatActivityRegistry::new());
@@ -4252,17 +4257,8 @@ impl DaemonChats {
     }
 
     fn approved_memory_facts(&self, workspace_root: Option<&Path>) -> Vec<String> {
-        let Some(root) = workspace_root else {
-            return Vec::new();
-        };
-        if !memory_enabled_for(&self.state_dir, Some(root)).unwrap_or(false) {
-            return Vec::new();
-        }
-        let scope = WriterMemoryScope::workspace(workspace_scope_id(root));
-        let facts = memory_store(&self.state_dir, root, &self.env)
-            .and_then(|store| store.always_on(&scope, 6).map_err(|e| e.to_string()))
-            .unwrap_or_default();
-        facts.into_iter().map(|f| format!("- [memory:{}] {}", f.id, f.text)).collect()
+        let facts = workspace_root.and_then(|root| always_on_facts(&self.state_dir, root, &self.env));
+        facts.map(|(_, facts)| facts.iter().map(format_memory_fact_line).collect()).unwrap_or_default()
     }
 
     /// Attaches the live [`BackgroundSubagentsPort`] (`daemon-chats.ts:219-246`).
@@ -4896,11 +4892,7 @@ impl DaemonChats {
 
         // Build AGENTS.md instructions: global AGENTS.md always included; workspace AGENTS.md included
         // only when has_workspace_access, and fails closed if symlinked or hard-linked.
-        let mut system_sections: Vec<String> = vec![if bot_runtime.is_some() {
-            "You are Aiden, a helpful assistant.".to_owned()
-        } else {
-            workspace_prompt(workspace_root_opt.as_deref().unwrap_or(&self.root))
-        }];
+        let mut system_sections: Vec<String> = Vec::new();
         let global_root = capture_canonical_directory_identity(&self.agent_dir, false).ok();
         let workspace_root = pinned_workspace.as_ref().filter(|_| bot_runtime.is_none() && has_workspace_access);
         let mut limited: Vec<AgentsInstructionNotice> = Vec::new();
@@ -4925,27 +4917,6 @@ impl DaemonChats {
             system_sections.push(bot.instructions.clone());
         }
 
-        // Memory always-on facts (kept as tail after stable head for Anthropic cache breakpoints).
-        let base_system = system_sections.join("\n\n");
-        let approved_facts = if bot_runtime.is_none() && has_workspace_access {
-            self.approved_memory_facts(workspace_root_opt.as_deref())
-        } else {
-            Vec::new()
-        };
-        let (system_prompt, stable_head) = if !approved_facts.is_empty() {
-            {
-                let mut told_map = lock(&self.memory_facts_told);
-                let set = told_map.entry(params.chat_id.clone()).or_default();
-                for f in &approved_facts {
-                    set.insert(f.clone());
-                }
-            }
-            let tail = format!("## Memory\n{}", approved_facts.join("\n"));
-            (format!("{base_system}\n\n{tail}"), Some(base_system))
-        } else {
-            (base_system, None)
-        };
-
         let runtime = CliModelRuntime::open_with_env(&self.agent_dir, self.env.clone())?;
         let (mut model, _) = runtime.get_model(&params.provider_id, &params.model).ok_or_else(|| {
             runtime.unavailable(&params.provider_id, &params.model, || {
@@ -4963,10 +4934,6 @@ impl DaemonChats {
         let turn_advisor = match workspace_authority.clone().filter(|_| bot_runtime.is_none()) {
             Some(authority) => Some(self.turn_advisor(&model, authority).await),
             None => None,
-        };
-        let system_prompt = match &turn_advisor {
-            Some(advisor) => advisor.instruct(system_prompt),
-            None => system_prompt,
         };
 
         let attended = bot_runtime.is_none() && !unattended;
@@ -5014,6 +4981,10 @@ impl DaemonChats {
         let mut coding_tools: Vec<ToolSpec> = Vec::new();
         let mut extra_agent_tools: Vec<Arc<dyn AgentTool>> = Vec::new();
         let mut memory_writes: Option<MemoryWriteGate> = None;
+        let mut on_demand: Option<TurnOnDemand> = None;
+        // The full text of long output, for as long as the turn runs.
+        let spills =
+            (bot_runtime.is_none() && initial_access == WorkspaceAccess::Full).then(|| TurnSpills::new(&self.env));
 
         let bot_tools = match &bot_runtime {
             Some(bot) => (bot.tools)().await?,
@@ -5039,36 +5010,39 @@ impl DaemonChats {
                 false,
                 &self.env,
                 None,
-                one_shot.map(|one_shot| one_shot.command_timeout),
+                |options| {
+                    offer_for_access(options, initial_access);
+                    options.spill = spills.as_ref().map(TurnSpills::spill);
+                    options.timeout = one_shot.map_or(options.timeout, |one_shot| one_shot.command_timeout);
+                },
             )?;
             if let Some(one_shot) = one_shot {
                 one_shot.describe_limit(&mut coding_tools);
             }
-            for spec in &coding_tools {
-                declared_tools.push(tool_spec_to_declaration(spec));
-            }
+            declared_tools.extend(coding_tools.iter().map(tool_spec_to_declaration));
             // Real `todo` tool backed by the session branch.
             let branch_values: Vec<Value> = prior_branch.iter().filter_map(|e| aiden_json::to_value(e).ok()).collect();
             let initial_todo = replay_todo_state_entries(&branch_values).unwrap_or_default();
-            if let Ok(todo_rt) = create_todo_extension_runtime(initial_todo, None) {
-                for tool in todo_rt.extension.tools() {
-                    declared_tools.push(tool_declaration(tool.as_ref()));
-                    extra_agent_tools.push(tool);
-                }
+            let todo = create_todo_extension_runtime(initial_todo, None).ok().map(|todo| todo.extension);
+            extra_agent_tools.extend(todo.iter().flat_map(|todo| todo.tools()));
+            declared_tools.extend(extra_agent_tools.iter().map(|tool| tool_declaration(tool.as_ref())));
+            // Built-in daemon extension tools (advisor, visuals).
+            declared_tools.push(advisor_declaration());
+            if one_shot.is_none() {
+                declared_tools.extend(visuals::declarations());
             }
-            // Real `web_search` tool when configured in `<agentDir>/web-search.json`.
-            let env_pairs = raw_env_pairs(&self.env);
-            if let Some(search) = serve_web_search_tool(&self.agent_dir.join("web-search.json"), &env_pairs) {
-                let tool: Arc<dyn AgentTool> = Arc::new(SpecTool(search));
+            let mut offer = |tool: Arc<dyn AgentTool>| {
                 declared_tools.push(tool_declaration(tool.as_ref()));
                 extra_agent_tools.push(tool);
-            }
+            };
             // Eagerly discovered MCP tools (guard cleans them up when turn ends or fails).
             let metadata = connectors.metadata;
             timeline.set_tool_labels(Box::new(move |name| mcp_tool_activity_label(&metadata, name)));
-            for tool in connectors.tools {
-                declared_tools.push(tool_declaration(tool.as_ref()));
-                extra_agent_tools.push(tool);
+            connectors.tools.into_iter().for_each(&mut offer);
+            // Real `web_search` tool when configured in `<agentDir>/web-search.json`.
+            let env_pairs = raw_env_pairs(&self.env);
+            if let Some(search) = serve_web_search_tool(&self.agent_dir.join("web-search.json"), &env_pairs) {
+                offer(Arc::new(SpecTool(search)));
             }
             // Durable memory: recall whenever memory is on, writes only while someone can approve them.
             let can_approve = attended && !params.approvals_unavailable && owner.kind == "remote";
@@ -5076,17 +5050,33 @@ impl DaemonChats {
             if let Some(memory) =
                 TurnMemory::open(&self.state_dir, Path::new(&workspace.folder_path), &self.env, provenance)
             {
-                for tool in memory.tools {
-                    declared_tools.push(tool_declaration(tool.as_ref()));
-                    extra_agent_tools.push(tool);
-                }
+                memory.tools.into_iter().for_each(&mut offer);
                 memory_writes = memory.writes;
             }
-            // Built-in daemon extension tools (advisor, visuals).
-            declared_tools.push(advisor_declaration());
-            if one_shot.is_none() {
-                declared_tools.extend(visuals::declarations());
+            on_demand =
+                TurnOnDemand::of_turn(&declared_tools, todo.and_then(|todo| todo.system_prompt()), &prior_branch);
+            if let Some(on_demand) = &on_demand {
+                declared_tools = on_demand.declared();
             }
+        }
+
+        // What never changes comes first, then the chat's own, then what may change from turn to turn: a
+        // provider's prompt cache holds up to the first difference.
+        let coding_access = bot_runtime.is_none().then_some(initial_access);
+        let cwd = bot_runtime.is_none().then(|| workspace_root_opt.as_deref().unwrap_or(&self.root));
+        system_sections.insert(0, chat_prompt(coding_access, &model, cwd));
+        system_sections.extend(memory_writes.is_some().then(|| MEMORY_SYSTEM_PROMPT.to_owned()));
+        let mut system_prompt = system_sections.join("\n\n");
+        let mut stable_head: Option<String> = None;
+        let mut approved_facts: Vec<String> = Vec::new();
+        let memory_root = workspace_root_opt.as_deref().filter(|_| bot_runtime.is_none());
+        if let Some((scope, facts)) = memory_root.and_then(|root| always_on_facts(&self.state_dir, root, &self.env))
+            && !facts.is_empty()
+        {
+            approved_facts = facts.iter().map(format_memory_fact_line).collect();
+            lock(&self.memory_facts_told).entry(params.chat_id.clone()).or_default().extend(approved_facts.clone());
+            let told = format!("{system_prompt}\n\n{}", format_always_on_memory(&scope, &facts));
+            stable_head = Some(std::mem::replace(&mut system_prompt, told));
         }
 
         // A Bot's chat runs the person's global hooks and the Bot's own, for its tools only. Nobody answers
@@ -5118,7 +5108,7 @@ impl DaemonChats {
         // Reconstruct prior conversation from real Pi v4 journal via `build_context()` + `convert_to_llm`
         // (automatically projects compaction summaries, tool calls, tool results, and hook contexts!).
         let mut messages: Vec<Message> = vec![Message::System(SystemMessage {
-            content: MessageContent::Text(system_prompt.clone()),
+            content: MessageContent::Text(system_prompt),
             sections: None,
             tools_added: if declared_tools.is_empty() { None } else { Some(declared_tools.clone()) },
             tools_removed: None,
@@ -5451,7 +5441,7 @@ impl DaemonChats {
                     timeline.tool_started(&tc.id, &tc.name, Some(&Value::Object(tc.arguments.clone())));
                 }
                 let mut batch_aborted = false;
-                let mut hook_stopped_turn = false;
+                let (mut hook_stopped_turn, mut loaded_tools) = (false, false);
                 for tc in &tool_calls {
                     if run.stop_requested() || batch_aborted {
                         let by_user = run.cancellation_origin().as_deref() == Some("user_stop");
@@ -5488,6 +5478,7 @@ impl DaemonChats {
                         hook_stopped: hook_stopped_turn,
                         visuals: turn_visuals,
                         advisor: turn_advisor.as_ref(),
+                        on_demand: on_demand.as_ref(),
                         authority: &assert_authority,
                         send,
                     };
@@ -5531,6 +5522,7 @@ impl DaemonChats {
                                 if let Some(one_shot) = one_shot {
                                     one_shot.message(AgentMessage::ToolResult(tr.clone().into()));
                                 }
+                                loaded_tools |= tr.tool_name == LOAD_TOOLS_TOOL_NAME && !tr.is_error;
                                 messages.push(Message::ToolResult(tr));
                                 hook_stopped_turn |= stop_turn;
                             }
@@ -5547,6 +5539,12 @@ impl DaemonChats {
                 }
                 if batch_aborted || run.stop_requested() {
                     return Err("Generation cancelled.".to_owned());
+                }
+                if let Some(on_demand) = on_demand.as_ref().filter(|_| loaded_tools)
+                    && let Some(tools) = on_demand.grow(&messages, &session).await
+                    && let Some(Message::System(head)) = messages.first_mut()
+                {
+                    head.tools_added = Some(tools);
                 }
                 if hook_stopped_turn {
                     break;
@@ -5772,6 +5770,7 @@ impl DaemonChats {
             hook_stopped,
             visuals,
             advisor,
+            on_demand,
             authority,
             send,
         } = ctx;
@@ -5941,7 +5940,7 @@ impl DaemonChats {
                     };
                 }
             }
-        } else if tier == WorkspaceAccess::Ask || hook_asks {
+        } else if hook_asks || (tier == WorkspaceAccess::Ask && tc.name != LOAD_TOOLS_TOOL_NAME) {
             let original = aiden_json::to_string(args_val);
             if original.len() > REMOTE_APPROVAL_INPUT_BUDGET_BYTES {
                 return Ok(ToolCallExecution::err(
@@ -6016,6 +6015,7 @@ impl DaemonChats {
                 messages,
                 visuals: params.one_shot.is_none().then_some(visuals),
                 advisor,
+                on_demand,
                 authority,
             };
             let answered = call.answer().await?;

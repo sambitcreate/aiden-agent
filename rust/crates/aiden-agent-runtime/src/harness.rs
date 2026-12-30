@@ -920,6 +920,8 @@ struct Inner {
     ids: Arc<dyn IdSource>,
     extras: HarnessExtras,
     run_state: Mutex<PiManagedRunState>,
+    /// The queues opened once, or the run ended without that.
+    has_begun: std::sync::atomic::AtomicBool,
     app_cancel_requested: Mutex<bool>,
     managed_signal: Mutex<Option<CancelSignal>>,
     queue: Mutex<Vec<Queued>>,
@@ -1416,6 +1418,7 @@ impl RuntimeHarness {
                 ids: options.ids,
                 extras,
                 run_state: Mutex::new(PiManagedRunState::default()),
+                has_begun: std::sync::atomic::AtomicBool::new(false),
                 app_cancel_requested: Mutex::new(false),
                 managed_signal: Mutex::new(None),
                 queue: Mutex::new(Vec::new()),
@@ -1962,6 +1965,16 @@ impl RuntimeHarness {
     fn advance(&self, event: PiManagedRunEvent) {
         let mut state = lock(&self.0.run_state);
         *state = transition_pi_managed_run(*state, event);
+        // Under the gate's lock: whoever sees it reads a gate that opened or closed for good.
+        if matches!(event, PiManagedRunEvent::AgentStarted | PiManagedRunEvent::RunSettled) {
+            self.0.has_begun.store(true, std::sync::atomic::Ordering::SeqCst);
+        }
+    }
+
+    /// Whether a run got as far as taking queued input, or ended before it did. Until then
+    /// [`Self::queue_admission_blocked`] says `NotActive` for a run that has not begun yet.
+    pub fn has_begun(&self) -> bool {
+        self.0.has_begun.load(std::sync::atomic::Ordering::SeqCst)
     }
 
     fn now(&self) -> f64 {

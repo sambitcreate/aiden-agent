@@ -8,7 +8,7 @@ use rune::Tx;
 
 use crate::bots_step::FirstBotNotice;
 use crate::host::{
-    BotAccessDisclosure, Connected, InlineAuthEvent, InlineAuthQuestion, InlineBuiltinAuth, LocalServerModels,
+    BotAccessDisclosure, InlineAuthEvent, InlineAuthQuestion, InlineBuiltinAuth, LocalServerModels,
     OnboardingEndpointDiscovery, OnboardingHost, OnboardingWorkspaceSummary, PendingOnboardingRequest, ProvidersState,
     StarterWorkspaceApprovalPatch, StarterWorkspaceSafetyChoice, ValidatedHostedKey,
 };
@@ -276,9 +276,6 @@ pub fn can_continue<H: OnboardingHost>(host: &H) -> bool {
         && match step(host) {
             Step::Profile => !name(host).trim().is_empty(),
             Step::Provider => {
-                if ui.connected.is_some() {
-                    return true;
-                }
                 let gemini_scope = host.onboarding_gemini_usage_scope();
                 if let Some(builtin) = selected_builtin_provider(host) {
                     let model = host.available_chat_model(&builtin);
@@ -863,7 +860,6 @@ fn commit_provider_and_advance<H: OnboardingHost>(host: &mut H, provider: &Provi
         Err(message) => {
             let ui = host.onboarding_ui_mut();
             ui.provider_error = Some(if message.is_empty() { copy::FINISH_FAILED.to_owned() } else { message });
-            ui.connected = None;
             ui.saving = false;
         }
     }
@@ -896,7 +892,6 @@ pub fn loaded<H: OnboardingHost>(host: &mut H, snapshot: Result<OnboardingSnapsh
                 && snapshot.state.last_satisfied_step == SatisfiedStep::Bots;
             // A new load starts over: nothing chosen in an earlier run may reach this one's finish.
             ui.attempt += 1;
-            ui.connected = None;
             ui.provider_error = None;
             ui.google_scope_dialog = None;
             ui.more_providers_open = false;
@@ -999,7 +994,6 @@ pub fn skip_provider<H: OnboardingHost>(host: &mut H, tx: &mut Tx) {
         return;
     }
     ui.attempt += 1;
-    ui.connected = None;
     ui.provider_skipped = true;
     ui.ready_provider_id = None;
     ui.api_key = rune::TextEdit::default().secure();
@@ -1008,21 +1002,16 @@ pub fn skip_provider<H: OnboardingHost>(host: &mut H, tx: &mut Tx) {
     go_to(host, 2, tx);
 }
 
-/// Use this connection: confirms a provider with a usable chat model.
-pub fn use_connection<H: OnboardingHost>(host: &mut H, provider: &Provider) {
+/// Use this connection: saves a provider with a usable chat model and goes on to the last step
+/// (`confirmExistingConnection`).
+pub fn use_connection<H: OnboardingHost>(host: &mut H, provider: &Provider, tx: &mut Tx) {
     if host.onboarding_ui().saving {
         return;
     }
-    match host.available_chat_model(provider) {
-        Some(model) => {
-            let ui = host.onboarding_ui_mut();
-            ui.provider_skipped = false;
-            ui.provider_error = None;
-            ui.connected = Some(Connected { id: provider.id.clone(), label: provider.label.clone(), model });
-            host.provider_route_reset(false);
-        }
-        None => host.onboarding_ui_mut().provider_error = Some(copy::NO_CHAT_MODEL.to_owned()),
-    }
+    let ui = host.onboarding_ui_mut();
+    ui.saving = true;
+    ui.provider_error = None;
+    commit_provider_and_advance(host, provider, tx);
 }
 
 /// `settings:setGeminiUsageScope`'s voice-only choice.
@@ -1068,7 +1057,7 @@ pub fn repair_connection<H: OnboardingHost>(host: &mut H, provider: &Provider, t
 /// A provider's key or sign-in was saved from onboarding (`BuiltinProviderEditor`'s `onSaved`):
 /// Google without chat access asks for it first, custom providers populate `saved_custom_provider`,
 /// inline built-in cards stay selected and ready, and other connections confirm via `use_connection`.
-pub fn provider_connected<H: OnboardingHost>(host: &mut H, provider: &Provider) {
+pub fn provider_connected<H: OnboardingHost>(host: &mut H, provider: &Provider, tx: &mut Tx) {
     if provider.id == "google" && host.onboarding_gemini_usage_scope().as_deref() == Some(TRANSCRIPTION_ONLY) {
         host.onboarding_ui_mut().google_scope_dialog = Some(TRANSCRIPTION_ONLY.to_owned());
         return;
@@ -1090,12 +1079,12 @@ pub fn provider_connected<H: OnboardingHost>(host: &mut H, provider: &Provider) 
         ui.provider_error = None;
         return;
     }
-    use_connection(host, provider);
+    use_connection(host, provider, tx);
 }
 
 /// Save Gemini access. Choosing transcription alone saves and closes; only Models + transcription
 /// confirms Google for chat. A failure stays in the dialog, so the choice can be retried.
-pub fn save_google_scope<H: OnboardingHost>(host: &mut H) {
+pub fn save_google_scope<H: OnboardingHost>(host: &mut H, tx: &mut Tx) {
     let ui = host.onboarding_ui_mut();
     let Some(scope) = ui.google_scope_dialog.clone().filter(|_| !ui.saving) else { return };
     ui.provider_error = None;
@@ -1110,7 +1099,7 @@ pub fn save_google_scope<H: OnboardingHost>(host: &mut H) {
             _ => None,
         };
         match google {
-            Some(google) => use_connection(host, &google),
+            Some(google) => use_connection(host, &google, tx),
             None => host.onboarding_ui_mut().provider_error = Some(copy::GOOGLE_ACCESS_FAILED.to_owned()),
         }
         if host.onboarding_ui().provider_error.is_some() {
@@ -1118,15 +1107,6 @@ pub fn save_google_scope<H: OnboardingHost>(host: &mut H) {
         }
     }
     host.onboarding_ui_mut().google_scope_dialog = None;
-}
-
-/// Choose another connection.
-pub fn choose_another<H: OnboardingHost>(host: &mut H) {
-    cancel_active_inline_auth(host);
-    let ui = host.onboarding_ui_mut();
-    ui.connected = None;
-    clear_inline_provider_state(ui);
-    host.provider_route_reset(true);
 }
 
 /// The usage-data switch on Step 1.
@@ -1179,27 +1159,6 @@ pub fn next<H: OnboardingHost>(host: &mut H, tx: &mut Tx) {
             }
         }
         Step::Provider => {
-            if let Some(connected) = host.onboarding_ui().connected.clone() {
-                match host.set_onboarding_progress(SatisfiedStep::Provider, Some(&connected.id)) {
-                    Ok(snapshot) => {
-                        let ui = host.onboarding_ui_mut();
-                        ui.snapshot_provider_id = snapshot.state.selected_provider_id;
-                        ui.ready_provider_id = Some(connected.id.clone());
-                        ui.saving = false;
-                        host.persist_model_selection(&connected.id, &connected.model);
-                        host.seed_agent_slider_for_model(&connected.id, &connected.model);
-                        go_to(host, 2, tx);
-                    }
-                    Err(message) => {
-                        let ui = host.onboarding_ui_mut();
-                        ui.provider_error =
-                            Some(if message.is_empty() { copy::FINISH_FAILED.to_owned() } else { message });
-                        ui.connected = None;
-                        ui.saving = false;
-                    }
-                }
-                return;
-            }
             if let Some(builtin) = selected_builtin_provider(host) {
                 commit_provider_and_advance(host, &builtin, tx);
                 return;

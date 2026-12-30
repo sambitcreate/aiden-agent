@@ -16,6 +16,14 @@ use crate::typo::Type;
 /// can't be clicked or focused, so a row that shrinks to fit its field would lose it.
 pub const MIN_FIELD_W: f32 = 4.0;
 
+/// `value` with all of it selected, for the field a dialog opens on: Radix's FocusScope selects
+/// the first field's text, so typing replaces it (`focusFirst(..., { select: true })`).
+pub fn selected_text(value: &str) -> TextEdit {
+    let mut edit = TextEdit::new(value);
+    edit.set_selection(0, value.len());
+    edit
+}
+
 /// A text field's focus: whether it holds focus now and how to record changes. Text entry never
 /// draws a ring; focus deepens the field's fill instead.
 pub struct Focus<S> {
@@ -30,6 +38,9 @@ impl<S: 'static> Focus<S> {
         field.no_focus_ring().on_focus_change(move |s: &mut S, on: bool, _tx: &mut rune::Tx| set(s, on))
     }
 }
+
+/// `px-3` inside a 1 px border: a CSS border takes its own room, Rune's `border` does not.
+const FIELD_PX: f32 = 13.0;
 
 /// The `Input` hover border: text-primary at α .30.
 pub fn hover_border(p: &Pal) -> rune::Color {
@@ -93,7 +104,7 @@ pub fn input_submitting<S: 'static>(
         .key(format!("{key}-shell"))
         .items_center()
         .h(32.0)
-        .px(12.0)
+        .px(FIELD_PX)
         .radius(RADII.control)
         .border(1.0, p.border_field)
         .hover_border(hover_border(p))
@@ -143,7 +154,7 @@ pub fn input_with<S: 'static>(
         .key(format!("{key}-shell"))
         .items_center()
         .h(32.0)
-        .px(12.0)
+        .px(FIELD_PX)
         .radius(RADII.control)
         .border(1.0, p.border_field)
         .hover_border(hover_border(p))
@@ -200,8 +211,8 @@ pub fn textarea<S: 'static>(
     let mut shell = row()
         .key(format!("{key}-shell"))
         .min_h(if density == Density::Compact { 28.0 } else { 64.0 })
-        .px(12.0)
-        .py(8.0)
+        .px(FIELD_PX)
+        .py(9.0)
         .radius(RADII.control)
         .border(1.0, p.border_field)
         .hover_border(hover_border(p))
@@ -346,9 +357,10 @@ pub fn select_trigger<S: 'static>(
     p: &Pal,
     t: &Type,
 ) -> El {
+    // `px-3`/`px-2` inside the 1 px border, as [`FIELD_PX`].
     let (min_h, py, px) = match size {
-        SelectSize::Default => (32.0, 4.0, 12.0),
-        SelectSize::Small => (28.0, 2.0, 8.0),
+        SelectSize::Default => (32.0, 4.0, FIELD_PX),
+        SelectSize::Small => (28.0, 2.0, 9.0),
     };
     let trigger = row()
         .key(key.to_owned())

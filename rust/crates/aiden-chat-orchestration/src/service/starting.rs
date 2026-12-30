@@ -31,6 +31,8 @@ pub(super) struct Starting {
     pub(super) thinking_level: String,
     /// The turn's own signal, from its admission to its end.
     pub(super) signal: CancelSignal,
+    /// Input sent before the run takes any goes in one after the other.
+    pub(super) input_order: Arc<tokio::sync::Mutex<()>>,
     stop: Mutex<Option<EarlyStop>>,
     /// The turn is in `live` now, where a Stop finds it.
     registered: AtomicBool,
@@ -118,6 +120,7 @@ impl GenerationService {
             owner: owner.clone(),
             thinking_level,
             signal: CancelSignal::new(),
+            input_order: Arc::default(),
             stop: Mutex::new(None),
             registered: AtomicBool::new(false),
         });
@@ -230,6 +233,18 @@ impl GenerationService {
         for entry in entries {
             entry.signal.cancel();
         }
+    }
+
+    /// The line of the input that waits for `stream_id` to begin. None when the run takes input,
+    /// is being stopped or is over.
+    pub(super) fn input_line(&self, stream_id: &str) -> Option<Arc<tokio::sync::Mutex<()>>> {
+        // Starting turns first: one on its way to `live` is in both, never in neither.
+        if let Some(entry) = lock(&self.0.starting).get(stream_id).filter(|entry| entry.is_preparing()) {
+            return (!entry.is_stopped()).then(|| entry.input_order.clone());
+        }
+        let live = lock(&self.0.live).get(stream_id)?.clone();
+        let waits = !live.harness.has_begun() && lock(&live.cancellation).is_none();
+        waits.then(|| live.input_order.clone())
     }
 
     /// Turns being prepared, as `(stream_id, chat_id, owner)`.

@@ -5,7 +5,9 @@
 //! selector, and the keyed rects both sides compare. [`assert_story`] reads that manifest, the
 //! story's data (`rust/parity/fixtures/<shard>/stories/<story>.json`), and the React reference
 //! under `rust/parity/reference/<shard>/<story>/<variant>/`, then checks the tree, the rects and
-//! the pixels.
+//! the pixels. A crate that keeps newer captures of its own (`tests/golden/reference/<story>/`)
+//! is compared with those, and reviewed differences live in `tests/golden/accepted/<story>/`
+//! (see `accepted.rs`).
 //!
 //! The tree oracle is the React `tree.json`; the Rust-owned `rune-tree.json` is only a regression
 //! snapshot used until the reference is captured (`rune_tree_fallback`). Rects are ±0.5 px (text
@@ -34,7 +36,7 @@ use std::path::PathBuf;
 use serde::Deserialize;
 
 use crate::RENDER_SCALE;
-use crate::golden::{Rect, assert_tree, read_reference, rect_mask, rects_match};
+use crate::golden::{Rect, assert_tree, read_reference, rect_mask};
 use crate::{Harness, Snap};
 
 /// Where a story's manifest lives:
@@ -374,14 +376,16 @@ pub fn crop(snap: &Snap, rect: [f32; 4], scale: f32) -> Snap {
 /// - Pixels: the (cropped) snap must have the size of `reference.png` exactly, with ΔE2000 ≤ 2
 ///   outside the masks and SSIM ≥ 0.985 over every pixel, masked or not. Masked: every Rune text
 ///   element and rounded corner ([`rune_masks`]), the manifest `text` rects, and the manifest
-///   `masks`, which together may hide at most [`MAX_MANIFEST_MASK_SHARE`] of the case.
+///   `masks`, which together may hide at most [`MAX_MANIFEST_MASK_SHARE`] of the case. A render
+///   outside these limits passes only as the picture somebody reviewed and accepted with a reason.
 ///
 /// On macOS a missing or unreadable `rects.json` or `reference.png` fails, never skips. Off macOS
 /// (and with `RUNE_ALLOW_NO_GPU=1`) the rect and pixel checks print one skip line; the contract
 /// and tree checks always run.
 pub fn assert_story<S: 'static>(h: &mut Harness<S>, shard: &str, story: &str, variant: &str, rune_tree_fallback: bool) {
     let manifest = StoryManifest::load(shard, story);
-    let dir = crate::golden::reference_dir(shard, story, variant);
+    let dir = crate::golden::story_reference_dir(shard, story, variant);
+    let mut accepted = crate::golden::story_accepted(story);
     let contract = crate::golden::contract::contract();
     let what = format!("{shard}/{story} ({variant})");
 
@@ -427,6 +431,9 @@ pub fn assert_story<S: 'static>(h: &mut Harness<S>, shard: &str, story: &str, va
         Some(text) => {
             let react: serde_json::Value = serde_json::from_str(&text)
                 .unwrap_or_else(|e| panic!("malformed tree.json under {}: {e}", dir.display()));
+            let tree = accepted
+                .tree(tree, &crate::golden::flatten_reference(&react))
+                .unwrap_or_else(|e| panic!("accessibility tree for {what}: {e}"));
             assert_tree(&tree, &dir, &react);
         }
         None if rune_tree_fallback => {
@@ -523,9 +530,7 @@ pub fn assert_story<S: 'static>(h: &mut Harness<S>, shard: &str, story: &str, va
         };
         let number = |field: &str| expected.get(field).and_then(serde_json::Value::as_f64).unwrap_or(f64::NAN) as f32;
         let expected = Rect { x: number("x"), y: number("y"), w: number("width"), h: number("height") };
-        if !rects_match(*rect, expected, *is_text) {
-            failures.push(format!("{key}: rune {rect:?} vs react {expected:?}"));
-        }
+        failures.extend(accepted.rect(key, *rect, expected, *is_text).err());
     }
     assert!(failures.is_empty(), "rect goldens differ for {what}:\n{}", failures.join("\n"));
 
@@ -543,6 +548,7 @@ pub fn assert_story<S: 'static>(h: &mut Harness<S>, shard: &str, story: &str, va
         share * 100.0,
         MAX_MANIFEST_MASK_SHARE * 100.0
     );
+    let manifest_mask = rect_mask(&manifest_masks, snap.width, snap.height, RENDER_SCALE);
     let mut masked = rune_masks(&h.elements(), case);
     masked.extend(manifest_masks);
     masked.extend(actual.iter().filter(|(_, _, text)| *text).map(|(_, r, _)| [r.x, r.y, r.w, r.h]));
@@ -554,8 +560,9 @@ pub fn assert_story<S: 'static>(h: &mut Harness<S>, shard: &str, story: &str, va
             dir.display()
         );
     };
-    let report = report.unwrap_or_else(|e| panic!("pixel golden for {what}: {e}"));
-    assert!(report.passes(), "pixel golden differs for {what}: {report:?}");
+    if let Err(e) = accepted.picture(variant, &snap, &dir.join("reference.png"), &report, &manifest_mask) {
+        panic!("pixel golden for {what}: {e}");
+    }
 }
 
 #[cfg(test)]

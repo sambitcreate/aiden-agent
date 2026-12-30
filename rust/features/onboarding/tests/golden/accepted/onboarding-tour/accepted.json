@@ -1,0 +1,12 @@
+{
+  "pictures": {
+    "aiden-dark-14": {
+      "react": "9a4d97e00a3a346c",
+      "reason": "Same layout, colours and text; only the smoothing of the choices' circles, icons and card corners differs by a pixel."
+    },
+    "aiden-light-14": {
+      "react": "919d19452b38df86",
+      "reason": "Same layout, colours and text; only the smoothing of the choices' circles, icons and card corners differs by a pixel."
+    }
+  }
+}

@@ -97,7 +97,7 @@
       "commit": "9e47da2a0",
       "sha256": "4abb128c475b82ce417fabca1c2e71b7a7488d7943563ce7650c99ea2622408a"
     },
-    "reason": "Every case ported 1:1 against aiden_chat_orchestration::prompt::{assemble_chat_prompt, build_workspace_chat_base_prompt}. Desktop PromptSource (turns::generation::Prompt) wires assemble_prompt_with_memory to assemble_workspace_prompt_with_memory with DesktopMemoryFacts over MemoryReader::always_on(scope_id, 6). v0.75.0 (#1246): \"deferred extensions with load notes omit eager systemPrompt\" and \"desktop workspace base prompt places global static guidance before workspace folder and branch\". The two cases of coding-harness-assembly.ts are serve's and come with V75-SERVE-HARNESS."
+    "reason": "Every case ported 1:1 against aiden_chat_orchestration::prompt::{assemble_chat_prompt, build_workspace_chat_base_prompt}. Desktop PromptSource (turns::generation::Prompt) wires assemble_prompt_with_memory to assemble_workspace_prompt_with_memory with DesktopMemoryFacts over MemoryReader::always_on(scope_id, 6). v0.75.0 (#1246): \"deferred extensions with load notes omit eager systemPrompt\" and \"desktop workspace base prompt places global static guidance before workspace folder and branch\". The two cases of coding-harness-assembly.ts, which only serve uses, are unit tests of aiden-server's daemon_turns/system_prompt.rs."
   },
   {
     "ts": "main/services/chat-prompt-sections.test.ts",

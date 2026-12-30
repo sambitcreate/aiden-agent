@@ -16,7 +16,7 @@ use crate::environment_ui::operations::WorkspaceOperations;
 
 /// The folder Git may change in a workspace as it is saved now (`resolve` in
 /// workspace-environment-application-service.ts).
-fn usable_folder(stores: &PortableConfigStores, workspace_id: &str) -> Result<PathBuf, String> {
+pub(crate) fn usable_folder(stores: &PortableConfigStores, workspace_id: &str) -> Result<PathBuf, String> {
     let (folder, permission) =
         find_workspace_in_local(stores, workspace_id).ok_or("This workspace no longer exists.")?;
     if permission == WorkspaceArtifactPermission::None {

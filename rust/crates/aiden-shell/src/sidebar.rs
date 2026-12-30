@@ -23,7 +23,9 @@ use aiden_theme::WorkspacePathFormat;
 use aiden_theme::generated::RADII;
 use aiden_ui::components::button::{Button, Size, Variant};
 use aiden_ui::components::overlay::{MenuEntry, MenuItem, MenuTone};
+use aiden_ui::components::shell::edge_faded;
 use aiden_ui::pal::CLEAR;
+use aiden_ui::shape::ShapeExt;
 use rune::{
     Cx, Drag, El, FileDialogOptions, GrowthSpec, Key, Mods, Phase, ScrollSpec, Tx, col, el, icon, row, text, text_input,
 };
@@ -1408,7 +1410,7 @@ fn group_el<H: SidebarHost>(
             list_item::<H>(
                 &format!("{key}-new-chat"),
                 "New chat",
-                Some(&lucide::SQUARE_PEN),
+                Some((&lucide::SQUARE_PEN, 18.0)),
                 false,
                 blocked,
                 Some(36.0),
@@ -1547,7 +1549,7 @@ fn scope_row<H: SidebarHost>(
     look: &Look,
 ) -> El {
     let focus = row_focus::<H>(key, shared.keys.clone());
-    list_item::<H>(key, title, Some(glyph), false, false, None, true, press, look)
+    list_item::<H>(key, title, Some((glyph, 18.0)), false, false, None, true, press, look)
         .tab_index(if tab_stop == Some(key) { 0 } else { -1 })
         .on_focus_change(move |s: &mut H, on, tx| focus(s, on, tx))
 }
@@ -1764,7 +1766,6 @@ pub fn sidebar<H: SidebarHost>(h: &H, cx: &Cx<H>, look: &Look) -> El {
 fn sidebar_body<H: SidebarHost>(h: &H, cx: &Cx<H>, look: &Look) -> El {
     let data = h.sidebar();
     let ui = h.ui();
-    let p = &look.p;
     let cached = blocks::sidebar_model_cached(h);
     let model = cached.model;
     let rows = cached.rows;
@@ -1848,7 +1849,7 @@ fn sidebar_body<H: SidebarHost>(h: &H, cx: &Cx<H>, look: &Look) -> El {
         }
         a
     };
-    let list_title = |el: El| el.px(10.0).mb(6.0).fill(p.sidebar).sticky_top(0.0);
+    let list_title = |el: El| el.px(10.0).mb(6.0);
     let state_block = |state: ListState, projects: bool| -> El {
         let (title, description, alert) = match state {
             ListState::Loading => ("Loading chats…", "Reading workspace history.", false),
@@ -2165,11 +2166,7 @@ fn sidebar_body<H: SidebarHost>(h: &H, cx: &Cx<H>, look: &Look) -> El {
             }
         })
         .child(
-            col()
-                .key(format!("{LIST_KEY}-scroll"))
-                .grow(1.0)
-                .min_h(0.0)
-                .w_full()
+            edge_faded(&look.p, col().key(format!("{LIST_KEY}-scroll")).grow(1.0).min_h(0.0).w_full())
                 .scroll(ScrollSpec { stick_bottom: false })
                 .on_scroll_offset(crate::hover_preview::scroll_suppressor(&ui.hover_preview))
                 .child(
@@ -2229,7 +2226,7 @@ fn sidebar_body<H: SidebarHost>(h: &H, cx: &Cx<H>, look: &Look) -> El {
         footer = footer.child(list_item::<H>(
             PROFILE_KEY,
             "Profile",
-            Some(&lucide::USER_ROUND),
+            Some((&lucide::USER_ROUND, 18.0)),
             data.pathname == "/profile",
             blocked,
             None,
@@ -2241,7 +2238,7 @@ fn sidebar_body<H: SidebarHost>(h: &H, cx: &Cx<H>, look: &Look) -> El {
     let settings_item = list_item::<H>(
         SETTINGS_KEY,
         "Settings",
-        Some(&lucide::SETTINGS),
+        Some((&lucide::SETTINGS, 18.0)),
         data.pathname == "/settings",
         blocked,
         None,
@@ -2925,7 +2922,7 @@ fn row_group_with_focus<S: 'static>(
         .gap(10.0)
         .px(10.0)
         .py(6.0)
-        .radius(RADII.control)
+        .button_shape()
         .fill(CLEAR)
         .hover_fill(p.list_hover)
         .press_fill(p.list_selection)

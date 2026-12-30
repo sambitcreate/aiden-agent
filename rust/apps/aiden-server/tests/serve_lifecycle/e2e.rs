@@ -514,10 +514,12 @@ async fn real_binary_completes_phone_chat_mcp_chat_and_llm_schedule() {
         mcp_call(&box_env.agent_dir, &mcp_url, &mcp_token, "aiden_chat_read", json!({ "chatId": mcp_chat_id })).await;
     assert!(transcript.to_string().contains(FAKE_REPLY), "MCP transcript missing reply: {transcript}");
 
-    // Both turns recall memory; only the phone's has a person who can approve a write.
+    // Both turns recall memory; only the phone's has a person who can approve a write. Neither
+    // declares it before the model loads it (daemon-chats.ts, `createCliOnDemandToolsExtension`).
     for (text, writes) in [("Say hello to the phone", true), ("Say hello over MCP", false)] {
         let sent = fake_provider.requests.lock().unwrap();
-        let offers = |tool: &str| sent.iter().any(|r| r.contains(text) && r.contains(&format!("\"name\":\"{tool}\"")));
+        assert!(!sent.iter().any(|r| r.contains(text) && r.contains(r#""name":"recall_memory""#)), "{text}");
+        let offers = |tool: &str| sent.iter().any(|r| r.contains(text) && r.contains(&format!("\\n- {tool}: ")));
         assert!(offers("recall_memory"), "{text}");
         assert_eq!((offers("remember_fact"), offers("forget_fact")), (writes, writes), "{text}");
     }

@@ -7,7 +7,8 @@
 use aiden_approvals::text::utf16_len;
 use aiden_shared::js::is_js_whitespace;
 
-use crate::tool_output_context::{OutputSink, is_high_surrogate, is_low_surrogate, retained_notice};
+use super::CodingToolsOptions;
+use crate::tool_output_context::{NOT_RETAINED, is_high_surrogate, is_low_surrogate, retained_in_sink};
 
 /// `DEFAULT_SHELL_HEAD_LINES`.
 const SHELL_HEAD_LINES: usize = 40;
@@ -73,14 +74,25 @@ pub fn head_tail_shell_output(text: &str, max_chars: usize, marker: &dyn Fn(usiz
     format!("{}{}{}", text_of(&units[..head]), marker(tail - head), text_of(&units[tail..]))
 }
 
-/// `formatRunCommandOutput`: the full text is retained when a sink exists, and the marker says how to
-/// read it.
-pub(super) fn bounded_shell_output(text: &str, limit: usize, sink: Option<&OutputSink>) -> String {
+/// `formatRunCommandOutput`: the full text is retained by the sink, or else spilled to a file, when
+/// the host has one, and the marker says how to read it.
+pub(super) fn bounded_shell_output(text: &str, limit: usize, options: &CodingToolsOptions) -> String {
     let total = utf16_len(text);
     if total <= limit {
         return text.to_owned();
     }
-    let retained = retained_notice(text, sink);
+    let retained = options
+        .output_sink
+        .as_ref()
+        .and_then(|sink| retained_in_sink(text, sink))
+        .or_else(|| {
+            let path = options.spill.as_ref().and_then(|spill| spill(text))?;
+            Some(format!(
+                "full output saved to {} (outside workspace; inspect with run_command such as sed/rg, not read_file)",
+                path.display()
+            ))
+        })
+        .unwrap_or_else(|| NOT_RETAINED.to_owned());
     head_tail_shell_output(text, limit, &|omitted| {
         format!("\n[Output truncated: {omitted} of {total} characters omitted from the middle; {retained}.]\n")
     })

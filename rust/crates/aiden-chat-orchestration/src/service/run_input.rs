@@ -1,5 +1,7 @@
 //! `RunInput`: a steer or a queued follow-up for a live turn.
 
+use std::time::Duration;
+
 use aiden_agent_core::AgentMessage;
 use aiden_agent_runtime::QueueReceipt as RuntimeQueueReceipt;
 use aiden_generation_core::contracts::{AgentCommandError, GenerationOwner, RunInputMode};
@@ -8,9 +10,35 @@ use aiden_json::JsString;
 use super::{GenerationService, INPUT_REFUSED, lock};
 use crate::admission::{ChatRunInputAdmissionRequest, ChatRunInputMode};
 
+/// How long input waits for its run to begin. A phone gives its request 30 seconds.
+const START_WAIT: Duration = Duration::from_secs(20);
+/// How often that is looked at.
+const START_POLL: Duration = Duration::from_millis(25);
+
+/// The place of input that waited for its run to begin: the next one goes in when it is dropped.
+pub type InputTurn = tokio::sync::OwnedMutexGuard<()>;
+
 impl GenerationService {
+    /// Waits until `stream_id` takes input, when it is still starting: its folder is being
+    /// recorded, its hooks run or its context is being compacted. Until then it answers
+    /// `run_not_active`, which reads as "already finished" on a phone, and the phone's next try with
+    /// the same words gets the recorded answer again. The window has `admitRunInputOnceStarted` for
+    /// this. Returns at once for a run that takes input, was stopped or is over.
+    pub async fn wait_for_run_start(&self, stream_id: &str) -> Option<InputTurn> {
+        let line = self.input_line(stream_id)?;
+        let begun = async {
+            let turn = line.lock_owned().await;
+            while self.input_line(stream_id).is_some() {
+                tokio::time::sleep(START_POLL).await;
+            }
+            turn
+        };
+        tokio::time::timeout(START_WAIT, begun).await.ok()
+    }
+
     /// Handles one [`AgentCommand::RunInput`](aiden_generation_core::contracts::AgentCommand::RunInput).
-    /// A turn that is still being prepared takes none (`run_not_active`).
+    /// A turn that is still being prepared takes none (`run_not_active`), see
+    /// [`Self::wait_for_run_start`].
     pub(super) fn handle_run_input(
         &self,
         stream_id: String,

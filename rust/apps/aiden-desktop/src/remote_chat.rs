@@ -55,7 +55,7 @@ pub mod queue;
 mod send;
 pub mod skills;
 pub use empty::{REMOTE_CHAT_RETRY_KEY, empty_state, empty_state_fingerprint};
-use lineage::{current_lineage, feed_row_lineage, holds_send, lineage_view, mapped_lineage};
+use lineage::{current_lineage, feed_row_lineage, holds_send, lineage_view, mapped_lineage, shown_lineage};
 pub(crate) use send::report_control_error;
 use send::send_turn;
 pub use send::{send, stop};
@@ -143,8 +143,6 @@ pub struct RemoteChatUi {
     pub transcript: TranscriptSnapshot,
     /// Set by background reads; the next poll re-projects.
     pub dirty: Arc<AtomicBool>,
-    /// Whether the composer last applied a pending fork summary's hold on Send.
-    composer_summary_hold: bool,
     pub menu: Option<(RemoteMenu, MenuState)>,
     pub dialog: Option<RemoteDialog>,
     pub dialog_state: DialogState,
@@ -155,6 +153,9 @@ pub struct RemoteChatUi {
     skills: skills::HostSkills,
     /// The fork's lineage with its summary (`useRemoteForkLineage`).
     lineage: Arc<Mutex<LineageQuery>>,
+    /// The lineage of the last [`sync_composer`]. The summary card and the composer's hold both show this
+    /// one: `lineage` can change between two of the window's steps, and they must not disagree.
+    shown_lineage: Option<Value>,
     images: Arc<RemoteImageLoader>,
     image_reads: Arc<Mutex<BTreeSet<String>>>,
     /// Picture reads sent to hosts: how many, and the most at once (`REMOTE_IMAGE_READS_PER_HOST`).
@@ -629,15 +630,15 @@ pub fn poll(app: &mut App, tx: &mut Tx) -> bool {
     switched || dirty || feed_moved || moved
 }
 
-/// Whether the open chat's feed row moved since the last [`refresh`], the chat it was forked from
-/// was renamed or left the feed, or its lineage now holds or releases Send (a pending fork summary).
+/// Whether the open chat's feed row moved since the last [`sync_composer`], the chat it was forked from
+/// was renamed or left the feed, or its lineage changed (a fork summary that settled).
 fn feed_moved(app: &App) -> bool {
     let Some((host_id, chat_id, ..)) = open_binding(app) else { return false };
     let row = feed_row(app, &host_id, &chat_id);
     let lineage = current_lineage(app, &chat_key(&host_id, &chat_id), row.as_ref());
     let ui = &app.peers.remote_ui;
     row_revision(row.as_ref()) != ui.feed_revision
-        || holds_send(lineage.as_ref()) != ui.composer_summary_hold
+        || lineage != ui.shown_lineage
         || ui.pane.as_ref().is_some_and(|pane| pane.lineage != lineage_view(app, &host_id, lineage.as_ref()))
 }
 
@@ -654,9 +655,10 @@ pub fn sync_composer(app: &mut App) {
     let steer_ok = ctrl.refusal(HostChatCapability::Steer).is_none();
     let pressure = lock(&app.peers.remote_ui.context).value.clone();
     let row = feed_row(app, &host_id, &chat_id);
-    let summary_hold = holds_send(current_lineage(app, &chat_key(&host_id, &chat_id), row.as_ref()).as_ref());
+    let lineage = current_lineage(app, &chat_key(&host_id, &chat_id), row.as_ref());
+    let summary_hold = holds_send(lineage.as_ref());
+    app.peers.remote_ui.shown_lineage = lineage;
     let queued = app.queue.rows(&chat_key(&host_id, &chat_id));
-    app.peers.remote_ui.composer_summary_hold = summary_hold;
     let sending = app.peers.remote_ui.requests.sending.contains(&chat_key(&host_id, &chat_id));
     let snap = &mut app.composer_snap;
     snap.is_generating = generating || control.sending || sending;
@@ -873,10 +875,9 @@ pub fn fork_summary_slot(app: &App, after_message_id: &str) -> Option<Option<El>
         return None;
     }
     let Some((host_id, chat_id, ..)) = open_binding(app) else { return Some(None) };
-    let row = feed_row(app, &host_id, &chat_id);
-    let lineage = current_lineage(app, &chat_key(&host_id, &chat_id), row.as_ref());
-    let Some(summary) =
-        lineage.as_ref().and_then(|l| l.get("summary")).and_then(crate::chat_copy_export::summary_from_json)
+    let Some(summary) = shown_lineage(app, &chat_key(&host_id, &chat_id))
+        .and_then(|l| l.get("summary"))
+        .and_then(crate::chat_copy_export::summary_from_json)
     else {
         return Some(None);
     };
@@ -912,10 +913,9 @@ pub fn fork_summary_fingerprint(app: &App) -> Option<u64> {
     let mut h = DefaultHasher::new();
     if let Some((host_id, chat_id, ..)) = open_binding(app) {
         app.peers.remote_ui.fork_summary_busy.contains(&chat_key(&host_id, &chat_id)).hash(&mut h);
-        let row = feed_row(app, &host_id, &chat_id);
-        let lineage = current_lineage(app, &chat_key(&host_id, &chat_id), row.as_ref());
-        if let Some(summary) =
-            lineage.as_ref().and_then(|l| l.get("summary")).and_then(crate::chat_copy_export::summary_from_json)
+        if let Some(summary) = shown_lineage(app, &chat_key(&host_id, &chat_id))
+            .and_then(|l| l.get("summary"))
+            .and_then(crate::chat_copy_export::summary_from_json)
         {
             1u8.hash(&mut h);
             summary.after_message_id.hash(&mut h);
@@ -1170,7 +1170,7 @@ fn select_menu_row(app: &mut App, which: RemoteMenu, id: &str, tx: &mut Tx) {
         RemoteMenu::ChatActions => match id {
             "rename" => {
                 let title = app.peers.remote_ui.pane.as_ref().map(|p| p.title.clone()).unwrap_or_default();
-                app.peers.remote_ui.rename_edit = rune::TextEdit::new(&title);
+                app.peers.remote_ui.rename_edit = aiden_ui::components::field::selected_text(&title);
                 app.peers.remote_ui.rename_focused = true;
                 open_dialog(app, RemoteDialog::Rename);
                 tx.focus(RENAME_INPUT, false);

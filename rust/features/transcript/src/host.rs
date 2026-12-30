@@ -185,6 +185,9 @@ pub struct TranscriptSnapshot {
     pub can_fork: bool,
     /// Eligible settled messages also offer "Fork with summary…" / "Edit in fork with summary…".
     pub can_fork_with_summary: bool,
+    /// The chat works in a workspace of this computer: a reply whose turn changed files there
+    /// offers its diff and Rollback.
+    pub turn_checkpoints: bool,
     /// Why forking waits (a turn runs); `None` when it can run.
     pub fork_busy_reason: Option<String>,
     /// Work details mode (Settings → Chat).
@@ -389,6 +392,13 @@ pub trait TranscriptActions {
     /// Open Environment → Review focused on `focus_path` with optional `highlight_paths`
     /// (`OutcomeShelf` diff pill click in `TurnDeck`).
     fn open_review_focus(&mut self, _focus_path: Option<&str>, _highlight_paths: &[String], _tx: &mut Tx) {}
+    /// Show what the turn changed (`openReview("turn", { turnId })`).
+    fn open_turn_diff(&mut self, _turn_id: &str, _tx: &mut Tx) {}
+    /// Put the files of the turn back; the person confirmed it (`git:rollbackTurn`). The answer
+    /// goes to [`TranscriptUi::set_rollback_step`].
+    fn rollback_turn(&mut self, _turn_id: &str, _tx: &mut Tx) {}
+    /// Copy the patch that takes the turn back; [`TranscriptUi::reverse_patch_copied`] says it is there.
+    fn copy_reverse_patch(&mut self, _turn_id: &str, _tx: &mut Tx) {}
     /// Open the Environment panel's Artifacts tab (`OutcomeShelf`'s artifact pill,
     /// `showTools("artifacts")`).
     fn open_artifacts(&mut self, _tx: &mut Tx) {}

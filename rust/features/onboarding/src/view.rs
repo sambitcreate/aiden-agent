@@ -7,19 +7,20 @@ use aiden_settings_core::copy::local_computer_noun;
 use aiden_theme::generated::{PRESETS, RADII};
 use aiden_theme::{AppearanceMode, PresetId, Scheme, ThemeSelection};
 use aiden_ui::components::button::{Button, Size, Variant};
-use aiden_ui::components::controls::{ChoiceCard, radio_cards, switch};
+use aiden_ui::components::controls::switch;
 use aiden_ui::components::field::{Focus, input_submitting};
 use aiden_ui::components::overlay::DialogLayer;
 use aiden_ui::components::shell::SCROLLBAR_GUTTER;
-use aiden_ui::components::text::BadgeColor;
+use aiden_ui::components::theme_tile::theme_tile;
 use aiden_ui::components::usage_data_sheet::{UsageDataSheetProps, usage_data_sheet};
 use aiden_ui::focus::FocusExt;
 use aiden_ui::pal::{Tone, to_shadow};
-use rune::{Color, Cx, El, Key, KeyEvent, Tx, col, el, icon, row, text};
+use rune::{Cx, El, Key, KeyEvent, Tx, col, el, icon, row, text};
 
 use crate::Look;
-use crate::host::{BotAccessDisclosure, OnboardingHost, StarterWorkspaceSafetyChoice};
+use crate::host::OnboardingHost;
 use crate::machine::{self, SCROLL_KEY, STEPS, Step, heading_key};
+use crate::tour::tour_step;
 use crate::view_provider::{google_access_dialog, provider_step};
 
 /// The overlay's copy, verbatim from `origin/main` `#1047` (`onboarding-{flow,gate,get-started}.tsx`).
@@ -72,8 +73,7 @@ pub mod copy {
     pub const DISCOVERING_MODELS: &str = "Discovering models…";
     pub const SKIPPED_BODY: &str = "Provider setup skipped — connect a provider anytime in Settings → Providers.";
     pub const TOUR_TITLE: &str = "Project folder & safety";
-    pub const TOUR_BODY: &str =
-        "Configure your starter chat. Future folders follow Settings → Approvals unless customized.";
+    pub const TOUR_BODY: &str = "Configure your starter chat. Future folders follow Settings → Approvals & Automation → Approvals unless customized.";
     pub const FOLDER_SECTION: &str = "Project folder (optional)";
     pub const FOLDER_NONE: &str = "No folder selected (general chat)";
     pub const FOLDER_CHOOSE: &str = "Choose folder…";
@@ -117,7 +117,7 @@ pub mod copy {
     /// Warning shown when Step 3 selects `Never ask`.
     pub fn never_ask_warning(computer: &str) -> String {
         format!(
-            "In this starter workspace Aiden won’t ask first, even before a purchase or the first use of your {computer}. Your other workspaces and your Bots follow Settings → Approvals."
+            "In this starter workspace Aiden won’t ask first, even before a purchase or the first use of your {computer}. Your other workspaces and your Bots follow Settings → Approvals & Automation → Approvals."
         )
     }
 
@@ -129,10 +129,6 @@ pub mod copy {
     }
 
     /// The connected card's title.
-    pub fn ready_for_chat(label: &str) -> String {
-        format!("{label} is ready for chat")
-    }
-
     pub const GOOGLE_ACCESS_BODY: &str =
         "Choose exactly where Gemini appears, then review what leaves this device. You can change this later.";
     pub const GOOGLE_TRANSCRIPTION_BODY: &str = "Allow Gemini transcription without changing your current Voice provider. Google models stay out of new model pickers.";
@@ -291,7 +287,7 @@ pub fn usage_data_notice<H: OnboardingHost + 'static>(host: &H, look: &Look) -> 
                                 .focus_default(p)
                                 .mt(4.0)
                                 .on_press(|s: &mut H| s.onboarding_ui_mut().usage_sheet_open = true)
-                                .child(text("What’s sent").font(t.small_strong).color(p.accent_text)),
+                                .child(text("What’s sent").font(raw_button_text(t)).color(p.accent_text)),
                         ),
                 )
                 .child(
@@ -419,9 +415,9 @@ fn overlay_with_window_controls<H: OnboardingHost + 'static>(host: &H, look: &Lo
         );
     }
 
-    // Reserve symmetric horizontal padding for Aiden's top-right window controls on Linux so
-    // "Setup steps" stays centered and "Skip provider" never sits under Minimize/Maximize/Close.
-    let header_pad = 20.0_f32.max(host.window_controls_inset() + 12.0);
+    // Symmetric horizontal padding (`onboarding-flow.tsx:2281`): clear of the traffic lights on
+    // macOS and of Aiden's own window controls on Linux, with "Setup steps" still centered.
+    let header_pad = host.leading_cluster_offset().max(host.window_controls_inset() + 12.0);
     let top_bar = row()
         .key("onboarding-header")
         .window_drag()
@@ -487,7 +483,6 @@ fn overlay_with_window_controls<H: OnboardingHost + 'static>(host: &H, look: &Lo
         .max_h(card_max_h)
         .pr(SCROLLBAR_GUTTER)
         .scroll(rune::ScrollSpec::default())
-        .scroll_edge_fade(12.0)
         .child(content);
     let card_inner = col()
         .w_full()
@@ -509,6 +504,7 @@ fn overlay_with_window_controls<H: OnboardingHost + 'static>(host: &H, look: &Lo
             Button::new(BACK_KEY, copy::BACK)
                 .variant(Variant::Transparent)
                 .icon(&aiden_icons::lucide::CHEVRON_LEFT)
+                .icon_size(CHEVRON)
                 .disabled(!ui.state_ready || ui.saving || ui.creating_bot)
                 .on_press(|s: &mut H, tx: &mut Tx| machine::back(s, tx))
                 .build(p, t),
@@ -608,17 +604,22 @@ fn overlay_with_window_controls<H: OnboardingHost + 'static>(host: &H, look: &Lo
     overlay
 }
 
+/// Back and Continue draw their chevron as `size-4` (`onboarding-flow.tsx` footer).
+const CHEVRON: f32 = 16.0;
+
 fn next_content(label: &str, p: &aiden_ui::Pal, t: &aiden_ui::Type) -> El {
     let ink = aiden_ui::components::button::look(p, Variant::Accent, false).ink;
-    let (_, _, gap, icon_size) = aiden_ui::components::button::Size::Medium.metrics();
+    let (_, _, gap, _) = Size::Medium.metrics();
     row()
         .items_center()
         .gap(gap)
         .child(text(label.to_owned()).font(t.button).color(ink).nowrap())
-        .child(icon(&aiden_icons::lucide::CHEVRON_RIGHT, icon_size).color(ink).a11y_hidden())
+        .child(icon(&aiden_icons::lucide::CHEVRON_RIGHT, CHEVRON).color(ink).a11y_hidden())
 }
 
 pub(crate) fn step_heading(step: Step, title: &str, body: Option<&str>, look: &Look) -> El {
+    // `mt-1` under the first and last step's title, `mt-0.5` under the provider step's.
+    let body_gap = if step == Step::Provider { 2.0 } else { 4.0 };
     let (p, t) = (&look.p, &look.t);
     let mut col_ = col().min_w(0.0).grow(1.0).child(
         text(title.to_owned())
@@ -633,7 +634,7 @@ pub(crate) fn step_heading(step: Step, title: &str, body: Option<&str>, look: &L
             .color(p.text),
     );
     if let Some(body) = body {
-        col_ = col_.child(text(body.to_owned()).font(t.small).color(p.text2).mt(4.0).wrap());
+        col_ = col_.child(text(body.to_owned()).font(t.small).color(p.text2).mt(body_gap).wrap());
     }
     col_
 }
@@ -644,11 +645,6 @@ fn name_access<H: OnboardingHost>(host: &mut H) -> &mut rune::TextEdit {
 
 fn set_name_focus<H: OnboardingHost>(host: &mut H, on: bool) {
     host.onboarding_ui_mut().name_focused = on;
-}
-
-fn hex_color(hex: &str) -> Color {
-    let [r, g, b] = aiden_theme::color::hex_to_rgb(hex);
-    Color::srgb_u8(r.round() as u8, g.round() as u8, b.round() as u8)
 }
 
 const fn tile_signature_scheme(id: PresetId) -> Scheme {
@@ -664,7 +660,7 @@ const fn tile_signature_scheme(id: PresetId) -> Scheme {
     }
 }
 
-fn radio_nav_delta(ev: &KeyEvent) -> Option<isize> {
+pub(crate) fn radio_nav_delta(ev: &KeyEvent) -> Option<isize> {
     if ev.mods.cmd || ev.mods.ctrl || ev.mods.alt {
         return None;
     }
@@ -673,6 +669,12 @@ fn radio_nav_delta(ev: &KeyEvent) -> Option<isize> {
         Key::Left | Key::Up => Some(-1),
         _ => None,
     }
+}
+
+/// The text of a plain `<button>`: `button { font: inherit }` (`renderer/styles.css:669`) stands
+/// outside the utility layers, so it wins over the button's own `text-small` and `font-medium`.
+fn raw_button_text(t: &aiden_ui::Type) -> rune::TextStyle {
+    t.regular.lh(t.ui_font_size * 1.5)
 }
 
 fn appearance_mode_picker<H: OnboardingHost + 'static>(host: &H, look: &Look) -> El {
@@ -729,7 +731,7 @@ fn appearance_mode_picker<H: OnboardingHost + 'static>(host: &H, look: &Look) ->
                 false
             })
             .child(icon(glyph, 14.0).color(if selected { p.text } else { p.text2 }).a11y_hidden())
-            .child(text(*label).font(t.small_strong).color(if selected { p.text } else { p.text2 }));
+            .child(text(*label).font(raw_button_text(t)).color(if selected { p.text } else { p.text2 }));
         if selected {
             for s in p.elevation.control {
                 btn = btn.box_shadow(to_shadow(s));
@@ -749,57 +751,46 @@ fn theme_preset_grid<H: OnboardingHost + 'static>(host: &H, look: &Look) -> El {
         _ => None,
     };
     let focus_index = selected_preset.and_then(|id| PRESETS.iter().position(|preset| preset.id == id)).unwrap_or(0);
-    let mut grid =
-        row().key(THEME_PRESET_GROUP_KEY).role("radiogroup").label(copy::THEMES_LABEL).w_full().flex_wrap().gap(8.0);
-    for (idx, preset) in PRESETS.iter().enumerate() {
-        let id = preset.id;
-        let selected = selected_preset == Some(id);
-        let palette = preset.palette(tile_signature_scheme(id));
-        let swatch = row()
-            .size(20.0, 20.0)
-            .radius(RADII.pill)
-            .clip_rounded(RADII.pill)
-            .fill(hex_color(palette.canvas))
-            .items_center()
-            .justify_center()
-            .a11y_hidden()
-            .child(el().size(9.0, 9.0).radius(RADII.pill).fill(hex_color(palette.accent)));
-        let tile = row()
-            .key(format!("{THEME_PRESET_GROUP_KEY}-{}", id.as_str()))
-            .role("radio")
-            .label(preset.label)
-            .checked(selected)
-            .focusable(true)
-            .tab_index(if idx == focus_index { 0 } else { -1 })
-            .focus_default(p)
-            .min_w(108.0)
-            .h(38.0)
-            .px(10.0)
-            .items_center()
-            .gap(8.0)
-            .radius(RADII.control)
-            .fill(if selected { p.control_active } else { p.well })
-            .hover_fill(if selected { p.control_active } else { p.control })
-            .on_press(move |s: &mut H| s.set_onboarding_appearance_preset(id))
-            .on_key(move |s: &mut H, ev: &KeyEvent, tx: &mut Tx| {
-                let next_idx = if ev.key == Key::Home {
-                    Some(0)
-                } else if ev.key == Key::End {
-                    Some(PRESETS.len() - 1)
-                } else {
-                    radio_nav_delta(ev).map(|d| (idx as isize + d).rem_euclid(PRESETS.len() as isize) as usize)
-                };
-                if let Some(target) = next_idx {
-                    let next_id = PRESETS[target].id;
-                    s.set_onboarding_appearance_preset(next_id);
-                    tx.focus(format!("{THEME_PRESET_GROUP_KEY}-{}", next_id.as_str()), true);
-                    return true;
-                }
-                false
-            })
-            .child(swatch)
-            .child(text(preset.label).font(if selected { t.small_strong } else { t.small }).color(p.text));
-        grid = grid.child(tile);
+    // `.appearance-theme-grid max-[460px]:!grid-cols-2`.
+    let cols = if host.viewport().0 <= 460.0 { 2 } else { 5 };
+    let mut grid = col().key(THEME_PRESET_GROUP_KEY).role("radiogroup").label(copy::THEMES_LABEL).w_full().gap(16.0);
+    for (row_index, presets) in PRESETS.chunks(cols).enumerate() {
+        let mut line = row().w_full().equal_columns(cols).gap(10.0);
+        for (column, preset) in presets.iter().enumerate() {
+            let idx = row_index * cols + column;
+            let id = preset.id;
+            let selected = selected_preset == Some(id);
+            let key = format!("{THEME_PRESET_GROUP_KEY}-{}", id.as_str());
+            let palette = preset.palette(tile_signature_scheme(id));
+            line = line.child(
+                theme_tile(format!("{key}-swatch"), preset.label, palette, selected, p, t)
+                    .key(key)
+                    .role("radio")
+                    .label(preset.label)
+                    .checked(selected)
+                    .focusable(true)
+                    .tab_index(if idx == focus_index { 0 } else { -1 })
+                    .focus_offset(p, 3.0)
+                    .on_press(move |s: &mut H| s.set_onboarding_appearance_preset(id))
+                    .on_key(move |s: &mut H, ev: &KeyEvent, tx: &mut Tx| {
+                        let next_idx = if ev.key == Key::Home {
+                            Some(0)
+                        } else if ev.key == Key::End {
+                            Some(PRESETS.len() - 1)
+                        } else {
+                            radio_nav_delta(ev).map(|d| (idx as isize + d).rem_euclid(PRESETS.len() as isize) as usize)
+                        };
+                        if let Some(target) = next_idx {
+                            let next_id = PRESETS[target].id;
+                            s.set_onboarding_appearance_preset(next_id);
+                            tx.focus(format!("{THEME_PRESET_GROUP_KEY}-{}", next_id.as_str()), true);
+                            return true;
+                        }
+                        false
+                    }),
+            );
+        }
+        grid = grid.child(line);
     }
     grid
 }
@@ -826,26 +817,22 @@ fn profile_step<H: OnboardingHost + 'static>(host: &H, look: &Look) -> El {
         .key("onboarding-step-profile")
         .w_full()
         .min_w(0.0)
-        .gap(16.0)
+        .gap(20.0)
         .child(step_heading(Step::Profile, copy::PROFILE_TITLE, Some(copy::PROFILE_BODY), look))
         .child(
-            col()
-                .w_full()
-                .child(text(copy::NAME).font(t.small_strong.lh(t.ui_font_size * 1.5)).color(p.text))
-                .child(field)
-                .child(
-                    row()
-                        .mt(8.0)
-                        .items_center()
-                        .gap(6.0)
-                        .child(icon(&aiden_icons::lucide::LOCK, 14.0).color(p.text3).a11y_hidden())
-                        .child(text(copy::stored_locally(computer)).font(t.small).color(p.text2)),
-                ),
+            col().w_full().child(text(copy::NAME).font(t.small_strong).color(p.text)).child(field).child(
+                row()
+                    .mt(8.0)
+                    .items_center()
+                    .gap(6.0)
+                    .child(icon(&aiden_icons::lucide::LOCK, 14.0).color(p.text3).a11y_hidden())
+                    .child(text(copy::stored_locally(computer)).font(t.small).color(p.text2)),
+            ),
         )
         .child(
             col()
                 .w_full()
-                .gap(8.0)
+                .gap(12.0)
                 .child(text("Appearance").font(t.small_strong).color(p.text))
                 .child(appearance_mode_picker(host, look))
                 .child(theme_preset_grid(host, look)),
@@ -890,7 +877,7 @@ pub fn usage_row<H: OnboardingHost + 'static>(host: &H, look: &Look) -> El {
                         .focus_default(p)
                         .mt(4.0)
                         .on_press(|s: &mut H| s.onboarding_ui_mut().usage_sheet_open = true)
-                        .child(text("What’s sent").font(t.small_strong).color(p.accent_text)),
+                        .child(text("What’s sent").font(raw_button_text(t)).color(p.accent_text)),
                 ),
         )
         .child(control)
@@ -918,167 +905,6 @@ fn usage_sheet<H: OnboardingHost + 'static>(host: &H, look: &Look, window_contro
         &look.p,
         &look.t,
     )
-}
-
-fn tour_step<H: OnboardingHost + 'static>(host: &H, look: &Look) -> El {
-    let (p, t) = (&look.p, &look.t);
-    let ui = host.onboarding_ui();
-    let computer = local_computer_noun(host.platform());
-    let mut step = col().key("onboarding-step-tour").w_full().min_w(0.0).gap(16.0);
-    step = step.child(step_heading(Step::Tour, copy::TOUR_TITLE, Some(copy::TOUR_BODY), look));
-
-    if ui.provider_skipped {
-        step = step.child(
-            col()
-                .role("status")
-                .radius(RADII.card)
-                .fill(p.well)
-                .px(14.0)
-                .py(10.0)
-                .child(text(copy::SKIPPED_BODY).font(t.small).color(p.text2).wrap()),
-        );
-    }
-
-    // Project folder (optional) — `#1047` verbatim copy & button order (`Change…` muted before `Clear` transparent).
-    let folder_meta = match &ui.picked_workspace {
-        Some(ws) => col()
-            .min_w(0.0)
-            .grow(1.0)
-            .gap(2.0)
-            .child(text(ws.name.clone()).font(t.small_strong).color(p.text).truncate())
-            .child(text(ws.folder_path.clone().unwrap_or_default()).font(t.small).color(p.text2).truncate()),
-        None => col().min_w(0.0).grow(1.0).child(text(copy::FOLDER_NONE).font(t.small).color(p.text2).wrap()),
-    };
-    let mut folder_actions = row().items_center().gap(6.0);
-    folder_actions = folder_actions.child(
-        Button::new(
-            FOLDER_CHOOSE_KEY,
-            if ui.picked_workspace.is_some() { copy::FOLDER_CHANGE } else { copy::FOLDER_CHOOSE },
-        )
-        .variant(Variant::Muted)
-        .size(Size::Small)
-        .disabled(ui.saving || ui.picking_folder)
-        .on_press(|s: &mut H, tx: &mut Tx| s.pick_onboarding_folder(tx))
-        .build(p, t),
-    );
-    if ui.picked_workspace.is_some() {
-        folder_actions = folder_actions.child(
-            Button::new(FOLDER_CLEAR_KEY, copy::FOLDER_CLEAR)
-                .variant(Variant::Transparent)
-                .size(Size::Small)
-                .disabled(ui.saving || ui.picking_folder)
-                .on_press(|s: &mut H, _tx: &mut Tx| machine::clear_picked_workspace(s))
-                .build(p, t),
-        );
-    }
-    let folder_section =
-        col().w_full().gap(6.0).child(text(copy::FOLDER_SECTION).font(t.small_strong).color(p.text)).child(
-            row()
-                .w_full()
-                .items_center()
-                .justify_between()
-                .gap(12.0)
-                .radius(RADII.card)
-                .fill(p.well)
-                .px(14.0)
-                .py(12.0)
-                .child(
-                    row()
-                        .min_w(0.0)
-                        .grow(1.0)
-                        .items_center()
-                        .gap(10.0)
-                        .child(icon(&aiden_icons::lucide::FOLDER_OPEN, 18.0).color(p.text2).a11y_hidden())
-                        .child(folder_meta),
-                )
-                .child(folder_actions),
-        );
-    step = step.child(folder_section);
-
-    // Starter workspace approvals (`disabled` while saving — m10).
-    let effective = machine::effective_safety_choice(host);
-    let cards = [
-        ChoiceCard {
-            value: StarterWorkspaceSafetyChoice::Auto.as_str().to_owned(),
-            title: "Auto".to_owned(),
-            description: copy::starter_approval_help(StarterWorkspaceSafetyChoice::Auto, computer),
-            badge: Some(("Recommended".to_owned(), BadgeColor::Blue)),
-        },
-        ChoiceCard {
-            value: StarterWorkspaceSafetyChoice::Ask.as_str().to_owned(),
-            title: "Ask".to_owned(),
-            description: copy::starter_approval_help(StarterWorkspaceSafetyChoice::Ask, computer),
-            badge: None,
-        },
-        ChoiceCard {
-            value: StarterWorkspaceSafetyChoice::Never.as_str().to_owned(),
-            title: "Never ask".to_owned(),
-            description: copy::starter_approval_help(StarterWorkspaceSafetyChoice::Never, computer),
-            badge: None,
-        },
-        ChoiceCard {
-            value: StarterWorkspaceSafetyChoice::ChatOnly.as_str().to_owned(),
-            title: "Chat only".to_owned(),
-            description: copy::starter_approval_help(StarterWorkspaceSafetyChoice::ChatOnly, computer),
-            badge: None,
-        },
-    ];
-    let mut safety_group = radio_cards(
-        SAFETY_GROUP_KEY,
-        copy::SAFETY_SECTION,
-        &cards,
-        effective.as_str(),
-        |s: &mut H, value: &str| {
-            if !s.onboarding_ui().saving
-                && let Some(choice) = StarterWorkspaceSafetyChoice::parse(value)
-            {
-                machine::set_safety_choice(s, choice);
-            }
-        },
-        p,
-        t,
-    );
-    if ui.saving {
-        safety_group = safety_group.disabled(true).opacity(aiden_ui::components::DISABLED_OPACITY);
-    }
-    let mut safety_section = col()
-        .w_full()
-        .gap(8.0)
-        .child(text(copy::SAFETY_SECTION).font(t.small_strong).color(p.text))
-        .child(safety_group);
-
-    if effective == StarterWorkspaceSafetyChoice::Never {
-        let warn = p.status(Tone::Warning);
-        safety_section = safety_section.child(
-            row()
-                .key(NEVER_ASK_WARNING_KEY)
-                .role("note")
-                .w_full()
-                .items_start()
-                .gap(10.0)
-                .radius(RADII.card)
-                .fill(warn.surface)
-                .px(14.0)
-                .py(10.0)
-                .child(icon(&aiden_icons::lucide::SHIELD_ALERT, 16.0).color(warn.ink).mt(2.0).a11y_hidden())
-                .child(text(copy::never_ask_warning(computer)).font(t.small.lh(20.0)).color(warn.ink).wrap()),
-        );
-    }
-
-    if ui.first_bot_shown {
-        safety_section = safety_section.child(crate::bots_step::view(host, look));
-    } else if let Some(disclosure) = ui.bot_access_disclosure {
-        // B-43: never claim Full access when notice is unread/failed (`Unknown`) or `ReviewFirst`.
-        let disclosure_text = match disclosure {
-            BotAccessDisclosure::Full => copy::BOT_FULL_ACCESS_DISCLOSURE,
-            BotAccessDisclosure::ReviewFirst => machine::copy::BOT_REVIEW_FIRST_KEPT,
-            BotAccessDisclosure::Unknown => copy::BOT_UNKNOWN_ACCESS_DISCLOSURE,
-        };
-        safety_section = safety_section
-            .child(text(disclosure_text).key(BOT_ACCESS_DISCLOSURE_KEY).font(t.small.lh(20.0)).color(p.text3).wrap());
-    }
-
-    step.child(safety_section)
 }
 
 #[cfg(test)]

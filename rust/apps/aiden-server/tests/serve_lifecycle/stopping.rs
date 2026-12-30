@@ -4,6 +4,7 @@
 use std::fs;
 use std::io::{BufRead as _, BufReader, Read as _, Write as _};
 use std::net::{TcpListener, TcpStream};
+use std::os::unix::fs::PermissionsExt as _;
 use std::path::PathBuf;
 use std::time::Duration;
 
@@ -24,6 +25,8 @@ enum Answer {
     /// Says [`PARTIAL`] and never finishes.
     Half,
     Run(String),
+    /// Reads what this command says, then goes on like [`Self::Half`].
+    RunThenHalf(String),
     /// Answers in full once this connector has its event stream open.
     Whole(HttpMcp),
 }
@@ -55,10 +58,20 @@ fn serve_model(mut stream: TcpStream, answer: &Answer) -> std::io::Result<()> {
     }
     let mut body = vec![0; length];
     reader.read_exact(&mut body)?;
-    let is_turn = serde_json::from_slice::<Value>(&body).is_ok_and(|body| body["tools"].is_array());
+    let asked: Value = serde_json::from_slice(&body).unwrap_or_default();
+    let is_turn = asked["tools"].is_array();
+    let has_run = asked["messages"].as_array().is_some_and(|said| said.iter().any(|message| message["role"] == "tool"));
     let chunk = |delta: Value, finish: Value| {
         let choice = json!({ "index": 0, "delta": delta, "finish_reason": finish });
         format!("data: {}\n\n", json!({ "id": "1", "object": "chat.completion.chunk", "choices": [choice] }))
+    };
+    let calls = |command: &str| {
+        let arguments = json!({ "command": command }).to_string();
+        let call = json!({
+            "index": 0, "id": "call_1", "type": "function",
+            "function": { "name": "run_command", "arguments": arguments }
+        });
+        json!({ "role": "assistant", "tool_calls": [call] })
     };
     stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n")?;
     let (delta, finish) = match answer {
@@ -67,21 +80,15 @@ fn serve_model(mut stream: TcpStream, answer: &Answer) -> std::io::Result<()> {
             assert!(connector.wait_for_a_stream(), "the connector's stream is open");
             (json!({ "role": "assistant", "content": "All of it" }), "stop")
         }
-        Answer::Half => {
+        Answer::RunThenHalf(command) if !has_run => (calls(command), "tool_calls"),
+        Answer::Half | Answer::RunThenHalf(_) => {
             stream.write_all(chunk(json!({ "role": "assistant", "content": PARTIAL }), Value::Null).as_bytes())?;
             stream.flush()?;
             // Open until the server hangs up.
             stream.read_to_end(&mut Vec::new())?;
             return Ok(());
         }
-        Answer::Run(command) => {
-            let arguments = json!({ "command": command, "description": "Works" }).to_string();
-            let call = json!({
-                "index": 0, "id": "call_1", "type": "function",
-                "function": { "name": "run_command", "arguments": arguments }
-            });
-            (json!({ "role": "assistant", "tool_calls": [call] }), "tool_calls")
-        }
+        Answer::Run(command) => (calls(command), "tool_calls"),
     };
     let end = format!("{}{}data: [DONE]\n\n", chunk(delta, Value::Null), chunk(json!({}), Value::from(finish)));
     stream.write_all(end.as_bytes())
@@ -102,6 +109,9 @@ impl Working {
     async fn on(answer: impl FnOnce(&std::path::Path) -> Answer) -> Self {
         let mut sandbox = Sandbox::new("aiden-serve-stopping-");
         sandbox.stop_server_on_drop();
+        let temp = sandbox.root_path.join("tmp");
+        fs::create_dir_all(&temp).unwrap();
+        sandbox.env = sandbox.env.clone().with("TMPDIR", temp.to_str().unwrap());
         let project = sandbox.root_path.join("project");
         fs::create_dir_all(&project).unwrap();
         let answer = answer(&project);
@@ -181,6 +191,12 @@ impl Working {
         }
     }
 
+    /// The files with the whole output of long commands.
+    fn saved_outputs(&self) -> Vec<PathBuf> {
+        let files = fs::read_dir(self.sandbox.root_path.join("tmp")).unwrap().map(|entry| entry.unwrap().path());
+        files.filter(|path| path.to_string_lossy().contains("/aiden-cmd-output-")).collect()
+    }
+
     fn project_file(&self, name: &str) -> Option<String> {
         fs::read_to_string(self.project.join(name)).ok().filter(|text| text.ends_with('\n'))
     }
@@ -247,6 +263,33 @@ async fn a_second_signal_ends_the_server_at_once() {
     let status = working.server.wait_exit().await;
     assert_eq!(status.code(), Some(130), "{}", working.server.stderr());
     working.until("the command ends with it", || !is_process_running(command)).await;
+}
+
+/// rust-only: a killed server cannot remove the files with the whole output of long commands, so the
+/// next one does; a stopped one leaves none (main forgets them, bounded-shell-command.ts)
+#[tokio::test(flavor = "multi_thread")]
+async fn the_next_server_removes_the_command_output_a_killed_one_left() {
+    let long = "seq 1 9000; echo TAIL";
+    let mut working = Working::on(|_| Answer::RunThenHalf(long.to_owned())).await;
+    working.until_the_phone_reads(PARTIAL).await;
+    let saved = working.saved_outputs();
+    assert_eq!(saved.len(), 1, "{saved:?}");
+    assert_eq!(fs::metadata(&saved[0]).unwrap().permissions().mode() & 0o777, 0o600);
+    assert!(fs::read_to_string(&saved[0]).unwrap().ends_with("\n9000\nTAIL"));
+
+    working.server.child.kill().unwrap();
+    working.server.child.wait().unwrap();
+    assert_eq!(working.saved_outputs(), saved, "a killed server removes nothing");
+    let serve = ["serve", "--no-pair", "--no-bonjour"];
+    working.server = working.sandbox.start_foreground(&serve, None, "Aiden Remote listening").await;
+    assert_eq!(working.saved_outputs(), Vec::<PathBuf>::new());
+
+    let mut stopped = Working::on(|_| Answer::RunThenHalf(long.to_owned())).await;
+    stopped.until_the_phone_reads(PARTIAL).await;
+    assert_eq!(stopped.saved_outputs().len(), 1);
+    stopped.server.send_sigterm();
+    assert!(stopped.server.wait_exit().await.success(), "{}", stopped.server.stderr());
+    assert_eq!(stopped.saved_outputs(), Vec::<PathBuf>::new());
 }
 
 /// Notes its own id, then ignores being asked to end for longer than a test takes.

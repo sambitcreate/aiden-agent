@@ -1,0 +1,12 @@
+{
+  "pictures": {
+    "aiden-dark-14-1280x800": {
+      "react": "11e7205df1fd534d",
+      "reason": "Same layout, colours and text; only the smoothing of the theme tiles' colour dots, icons and card corners differs by a pixel. The name field has the focus here and is shaded with a text cursor; main focuses the heading (logged for later)."
+    },
+    "aiden-light-14-1280x800": {
+      "react": "fc7fbc1fca3437e4",
+      "reason": "Same layout, colours and text; only the smoothing of the theme tiles' colour dots, icons and card corners differs by a pixel. The name field has the focus here and is shaded with a text cursor; main focuses the heading (logged for later)."
+    }
+  }
+}

@@ -13,6 +13,7 @@ pub mod chat_artifacts;
 pub mod chat_cache;
 pub mod chat_image_actions;
 pub mod chat_metadata_update;
+pub mod checkpoint_restore_safety;
 pub mod contracts;
 pub mod deletion;
 pub mod display_image_store;

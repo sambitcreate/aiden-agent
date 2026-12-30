@@ -710,6 +710,14 @@ impl DesktopRemoteRuntime {
         Arc::clone(&self.mirror)
     }
 
+    /// `/streams/{id}/inputs` and `/runs/{id}/inputs` wait for a run that is still starting.
+    pub fn run_input_start(&self) -> aiden_remote_server::turn_input::RunInputStart {
+        let engine = Arc::clone(&self.engine);
+        aiden_remote_server::turn_input::run_input_start(Arc::new(move || {
+            lock(&engine).as_ref().map(|engine| engine.service.clone())
+        }))
+    }
+
     /// `hostRuns` (`AidenRemoteHostRunService`): run streams and controls over the desktop's own
     /// journal, built once per runtime. Every start/notification/settle reaches the journal through
     /// [`RunRecorders`], so a window run, an owed run and a phone run are all observable.

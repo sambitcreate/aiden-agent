@@ -225,12 +225,6 @@ pub fn row_key(list_key: &str, value: &str) -> String {
     format!("{list_key}-row-{safe}")
 }
 
-/// The raw `text-small-strong` utility: its size and line height at the inherited weight (400).
-/// Only `<Text variant="small-strong">` adds `font-medium`.
-fn small_strong_plain(t: &Type) -> rune::TextStyle {
-    rune::TextStyle { weight: aiden_ui::typo::weight::REGULAR, ..t.small_strong }
-}
-
 /// cmdk's default accessible name for `Command.List` (`aria-label={label ?? "Suggestions"}`).
 pub const LISTBOX_NAME: &str = "Suggestions";
 
@@ -534,7 +528,7 @@ fn model_row<H: ModelsHost + 'static>(
     let value = entry.value.clone();
     let on = cx.preview == Some(entry.value.as_str());
     let is_pinned = cx.pinned.contains(&entry.value);
-    let mut label = text(entry.label.clone()).font(small_strong_plain(t)).color(p.text).truncate();
+    let mut label = text(entry.label.clone()).font(t.small_strong_plain).color(p.text).truncate();
     for r in &row_data.ranges {
         label = label
             .text_highlight(TextHighlight::new(byte_range(&entry.label, r), aiden_ui::pal::CLEAR).color(p.match_text));
@@ -698,7 +692,7 @@ pub fn model_list<H: ModelsHost + 'static>(
                 .radius(RADII.menu)
                 .fill(if on { p.list_selection } else { aiden_ui::pal::CLEAR })
                 .child(icon(&aiden_icons::lucide::ELLIPSIS, 16.0).color(p.text3))
-                .child(text(title.clone()).font(small_strong_plain(t)).color(p.text).grow(1.0).min_w(0.0).truncate())
+                .child(text(title.clone()).font(t.small_strong_plain).color(p.text).grow(1.0).min_w(0.0).truncate())
                 .child(text(detail.clone()).font(t.small).color(p.text3))
                 .on_hover(move |s: &mut H| (props.ui_mut)(s).preview = Some(SHOW_MORE_MODELS.to_owned()))
                 .on_press(move |s: &mut H, tx: &mut Tx| activate(s, &props, SHOW_MORE_MODELS, tx)),

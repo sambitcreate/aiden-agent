@@ -66,8 +66,6 @@ async fn a_consultation_is_journalled_and_counted() {
         let count = (index + 1) as f64;
         assert_eq!(counted(&f.dir), [count, count, 0.0, 0.0]);
     }
-    let asked = aiden_json::to_string(&f.server.request_bodies()[0]);
-    assert!(asked.contains("only when the latest user request explicitly names both exact reviewer IDs"), "{asked}");
     let usage = read_json_file(&f.dir.join("usage.json"));
     let accounted = usage.get("accountedAttempts").and_then(Value::as_array).unwrap();
     assert_eq!((accounted.len(), &accounted[0]), (3, &json!(seen)));

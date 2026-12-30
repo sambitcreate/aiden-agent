@@ -899,6 +899,10 @@ impl Host {
         });
         // Host runs (`/runs/*`) and the progress channel are served by every `aiden serve` host.
         extensions.host_runs = Some(Arc::clone(&run_service) as Arc<dyn HostRunsPort>);
+        extensions.run_input_start = Some(aiden_remote_server::turn_input::run_input_start({
+            let turns = turns.clone();
+            Arc::new(move || turns.service())
+        }));
         extensions.progress = aiden_remote_server::progress_events_sse::served_progress(&progress_service);
         extensions.progress_port = Some(Arc::new(aiden_remote_server::progress_events_sse::ServiceProgressPort {
             service: Arc::clone(&progress_service),

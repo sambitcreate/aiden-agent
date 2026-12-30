@@ -57,6 +57,12 @@ impl OnboardingHost for ChooserHost {
     fn viewport(&self) -> (f32, f32) {
         self.onboarding.viewport()
     }
+    fn leading_cluster_offset(&self) -> f32 {
+        self.onboarding.leading_cluster_offset()
+    }
+    fn window_controls_inset(&self) -> f32 {
+        self.onboarding.window_controls_inset()
+    }
     fn app_icon(&self) -> Option<rune::Pixels> {
         self.onboarding.app_icon()
     }

@@ -4,16 +4,29 @@
 
 use std::sync::Arc;
 
+use aiden_chat_orchestration::service::InputTurn;
 use aiden_chat_orchestration::{
     ChatRunInputAdmissionRequest, ChatRunInputAdmissionResult, ChatRunInputMode, GenerationService, RunInputQueue,
     RunInputRejectionReason,
 };
 use aiden_remote_host::HostError;
 use aiden_remote_host::streams::{InputAdmission, StreamInput, SubmitInput};
+use aiden_remote_host::util::BoxFut;
 use aiden_remote_proto::dto::{RunInputMode, StreamInputQueue, StreamInputRejection};
 
 /// The host's started generation service, once it exists.
 pub type ServiceSource = Arc<dyn Fn() -> Option<GenerationService> + Send + Sync>;
+
+/// Waits until a starting run takes input and keeps the input's place in the line meanwhile.
+pub type RunInputStart = Arc<dyn Fn(&str) -> BoxFut<'static, Option<InputTurn>> + Send + Sync>;
+
+/// `RouterExtensions::run_input_start` over the host's generation service.
+pub fn run_input_start(service: ServiceSource) -> RunInputStart {
+    Arc::new(move |stream_id: &str| {
+        let (service, stream_id) = (service(), stream_id.to_owned());
+        Box::pin(async move { service?.wait_for_run_start(&stream_id).await })
+    })
+}
 
 /// Admits a phone's steer or queued follow-up through the chat orchestration; a host that has
 /// not started its generation service yet answers `run_not_active`.

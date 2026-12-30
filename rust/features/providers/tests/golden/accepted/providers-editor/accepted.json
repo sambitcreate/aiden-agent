@@ -1,0 +1,12 @@
+{
+  "pictures": {
+    "aiden-dark-14": {
+      "react": "9d2a0e5461e0fcb7",
+      "reason": "Same layout, colours and text; only the smoothing of icons, field and dialog corners differs by a pixel. The selected name has Rune's highlight; main leaves it to Chromium, which uses the system's highlight colour."
+    },
+    "aiden-light-14": {
+      "react": "dff79591af1acafb",
+      "reason": "Same layout, colours and text; only the smoothing of icons, field and dialog corners differs by a pixel. The selected name has Rune's highlight; main leaves it to Chromium, which uses the system's highlight colour."
+    }
+  }
+}

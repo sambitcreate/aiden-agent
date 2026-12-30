@@ -1133,7 +1133,7 @@ fn active_turn_card<H: TranscriptHost + 'static>(
             )));
         has_action_strip = true;
     } else if let Some((fk, m)) = &footer_arg
-        && let Some(footer_el) = bubble::turn_footer_with_find(fk, m, theme, find)
+        && let Some(footer_el) = bubble::turn_footer_with_find(host, fk, m, theme, find)
     {
         action_strip = action_strip.child(footer_el);
         has_action_strip = true;

@@ -215,6 +215,8 @@ export const IPC_DEFAULTS = {
   // Settings reads the shell makes before any page renders.
   "settings:get": EMPTY_SETTINGS,
   "settings:set": EMPTY_SETTINGS,
+  // The first connection fills the Agent Slider's stops (v0.75.0); onboarding ignores the answer.
+  "settings:seedAgentSlider": EMPTY_SETTINGS,
   "settings:getAppearanceState": {
     appearance: {
       version: 1,
