@@ -1,5 +1,7 @@
 //! What Bot routines need of the Bots' sessions.
 
+use std::sync::Arc;
+
 use aiden_bot_runtime::bot_session_service::{
     BotReplyOutcome, BotSendInput, BotSendResult, BotSessionFailure, BotSessionService,
     BotSessionState as RuntimeSessionState,
@@ -8,6 +10,8 @@ use aiden_bot_runtime::error::BotSignal;
 use aiden_bot_runtime::harness_host::SessionSlot;
 use aiden_bots::scheduled_routines::{BotRoutineFiled, BotRoutineReport};
 use async_trait::async_trait;
+
+use crate::bots::runtime::DesktopBotRuntime;
 
 /// Async session boundary the Bot routine executor talks to. Production wraps the real
 /// [`BotSessionService`]; tests can substitute a scripted session without a model runtime.
@@ -38,6 +42,14 @@ pub trait DesktopRoutineSessionPort: Send + Sync {
     async fn can_retry_routine_request(&self, bot_id: &str, request_id: &str) -> bool;
     async fn consume_routine_no_update(&self, _slot: &SessionSlot, _request_id: &str) -> Result<bool, String> {
         Ok(false)
+    }
+}
+
+/// Remove a deleted routine's own conversation.
+pub(super) async fn remove_conversation(bots: Option<&Arc<DesktopBotRuntime>>, bot_id: &str, routine_id: &str) {
+    let Some(bots) = bots else { return };
+    if let Err(error) = bots.sessions.destroy_routine(&SessionSlot::of(bot_id, Some(routine_id))).await {
+        eprintln!("bots: A deleted routine's conversation was not removed: {error}");
     }
 }
 

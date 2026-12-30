@@ -2187,13 +2187,7 @@ impl DesktopBotEventRoutinesHost {
                     run_on_handle(&handle, async move {
                         drop(authority.revoke(&bot_id_owned, &routine_id_owned).await);
                     });
-                    if let Some(sessions) = bots.as_ref().map(|bots| bots.sessions.clone()) {
-                        let slot = SessionSlot::of(bot_id, Some(routine_id));
-                        let removed = run_on_handle(&handle, async move { sessions.destroy_routine(&slot).await });
-                        if let Err(error) = removed {
-                            eprintln!("bots: A deleted routine's conversation was not removed: {error}");
-                        }
-                    }
+                    run_on_handle(&handle, session_port::remove_conversation(bots.as_ref(), bot_id, routine_id));
                     for key in [
                         format!("event_claim:{routine_id}"),
                         format!("event_folder:{routine_id}"),
