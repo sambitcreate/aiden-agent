@@ -6,6 +6,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
+use aiden_shared::silent_reply::is_silent_reply;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -1616,7 +1617,7 @@ impl PeerServiceInner {
             && reply.request_id == request_id
             && receipt.response_digest.as_deref() == Some(reply.digest.as_str())
             && !reply.text.trim().is_empty()
-            && reply.text.trim() != "[SILENT]"
+            && !is_silent_reply(&reply.text)
         {
             self.mark_result(
                 &row.id,
@@ -2108,7 +2109,7 @@ impl PeerServiceInner {
                         rp.request_id == req_id
                             && rc.response_digest.as_deref() == Some(rp.digest.as_str())
                             && !rp.text.trim().is_empty()
-                            && rp.text.trim() != "[SILENT]"
+                            && !is_silent_reply(&rp.text)
                     })
             });
             let fin = FinalRecord {

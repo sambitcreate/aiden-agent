@@ -260,7 +260,7 @@ pub enum ContextMeterPhase {
     CompactionPending,
     /// Compacting now.
     Compacting,
-    /// Just compacted.
+    /// Just compacted, or going on from a summary.
     Compacted,
 }
 
@@ -278,6 +278,8 @@ pub fn context_meter_phase(
         ContextMeterPhase::Compacted
     } else if pressure.percent_of_usable_input >= 80.0 {
         ContextMeterPhase::Approaching
+    } else if pressure.compacted == Some(true) {
+        ContextMeterPhase::Compacted
     } else {
         ContextMeterPhase::Normal
     }
@@ -285,6 +287,13 @@ pub fn context_meter_phase(
 
 /// `CONTEXT_WINDOW_TOO_SMALL_NOTE`.
 pub const CONTEXT_WINDOW_TOO_SMALL_NOTE: &str = "This model's context window is too small for Aiden's prompt and tools. Choose a larger-context model or turn off integrations that add tools.";
+
+/// `NEW_CHAT_HINT`.
+pub const NEW_CHAT_HINT: &str = "For a new task, start a new chat so Aiden starts clean instead of from a summary.";
+
+/// `COMPACTED_NEW_CHAT_HINT`.
+pub const COMPACTED_NEW_CHAT_HINT: &str =
+    "Context compacted. For a new task, start a new chat so Aiden starts clean instead of from a summary.";
 
 /// The meter's state line.
 pub fn context_state_text(pressure: &ChatContextPressure, phase: ContextMeterPhase) -> &'static str {
@@ -294,8 +303,11 @@ pub fn context_state_text(pressure: &ChatContextPressure, phase: ContextMeterPha
     match phase {
         ContextMeterPhase::CompactionPending => "Aiden will compact context before the next request.",
         ContextMeterPhase::Compacting => "Compacting context…",
-        ContextMeterPhase::Compacted => "Context compacted.",
+        ContextMeterPhase::Compacted => COMPACTED_NEW_CHAT_HINT,
         _ if pressure.should_compact => "Aiden will compact context before the next request.",
+        ContextMeterPhase::Approaching if pressure.compacted == Some(true) => {
+            "Approaching the limit. Aiden compacts before a request would cross it. For a new task, start a new chat so Aiden starts clean instead of from a summary."
+        }
         ContextMeterPhase::Approaching => "Approaching the limit. Aiden compacts before a request would cross it.",
         _ => "Context healthy. No compaction needed before the next request.",
     }

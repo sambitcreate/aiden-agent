@@ -75,4 +75,6 @@ pub struct NextContextUsageProjection {
     pub compressible_history_messages: usize,
     /// Whether the projection crosses the compaction threshold.
     pub should_compact: bool,
+    /// Whether the projected history includes a compaction summary.
+    pub compacted: bool,
 }

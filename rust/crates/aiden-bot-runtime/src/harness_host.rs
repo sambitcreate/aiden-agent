@@ -25,6 +25,7 @@ use crate::error::BotSignal;
 use crate::model_requests::recovery::{self, BotModelCompaction};
 /// Bound Bot SQLite growth (~1 GiB at the default 4 KiB page size).
 pub const BOT_SQLITE_MAX_PAGE_COUNT: u32 = crate::pi_session::BOT_SQLITE_MAX_PAGE_COUNT;
+use crate::pi_session::SavedRequest;
 use crate::profile_lock::{
     BOT_PROFILE_GUARD_FILE, BOT_PROFILE_LOCK_FILE, BotProfileLock, ProfileLockResult, acquire_bot_profile_lock,
 };
@@ -33,6 +34,11 @@ use crate::sqlite_preflight::{
     BOT_SQLITE_PREFLIGHT_CONCURRENCY, BOT_SQLITE_PREFLIGHT_TIMEOUT_MS, SessionFileIdentity, SqlitePreflightOptions,
     SqlitePreflightResult, preflight_sqlite_file, read_session_file_identity,
 };
+
+mod routine_files;
+
+pub use routine_files::BOT_ROUTINES_DIR;
+use routine_files::{remove_session_folder, request_in_routine_files};
 
 /// Pi attribution headers stripped from Bot requests to OpenRouter (`OPENROUTER_ATTRIBUTION_HEADERS`).
 pub const OPENROUTER_ATTRIBUTION_HEADERS: [&str; 4] =
@@ -376,22 +382,6 @@ fn remove_dir(dir: &Path) -> Result<(), BotHarnessHostError> {
         Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(BotHarnessHostError::Io(error.to_string())),
         _ => Ok(()),
     }
-}
-
-/// The files of `dir` when it holds nothing but a session's own (the database, its side files, and the
-/// copies and records named after it). None when anything else is in it.
-fn session_files_only(dir: &Path) -> std::io::Result<Option<Vec<PathBuf>>> {
-    let mut files = Vec::new();
-    for entry in std::fs::read_dir(dir)? {
-        let entry = entry?;
-        let name = entry.file_name();
-        let side = name.to_str().and_then(|name| name.strip_prefix(BOT_SESSION_FILE));
-        if !side.is_some_and(|side| side.is_empty() || side.starts_with(['-', '.'])) || !entry.file_type()?.is_file() {
-            return Ok(None);
-        }
-        files.push(entry.path());
-    }
-    Ok(Some(files))
 }
 
 struct OpenEntry {
@@ -1172,19 +1162,27 @@ impl BotHarnessHost {
             if let Err(error) = self.close_entry_locked(&id).await {
                 self.report(&id, &error.to_string());
             }
-            let io = |error: std::io::Error| BotHarnessHostError::Io(error.to_string());
-            let Some(files) = session_files_only(&dir).map_err(io)? else {
+            if remove_session_folder(&dir).map_err(|error| BotHarnessHostError::Io(error.to_string()))? {
+                removed.push(name);
+            } else {
                 self.report(&id, "This Bot is gone, but its folder holds other files, so it stays.");
-                continue;
-            };
-            for file in files {
-                std::fs::remove_file(file).map_err(io)?;
             }
-            // Fails when something was put there meanwhile, which then stays.
-            std::fs::remove_dir(&dir).map_err(io)?;
-            removed.push(name);
         }
         Ok(removed)
+    }
+
+    /// Looks for a request in the conversations Electron v0.75.0 gave this Bot's routines, without
+    /// opening one. Only the Aiden that has the profile may: no other one can write there meanwhile. The
+    /// inner error says why one can't be read.
+    pub(crate) async fn request_in_routine_files(
+        &self,
+        bot_id: &str,
+        request_id: &str,
+    ) -> Result<Result<Option<SavedRequest>, String>, BotHarnessHostError> {
+        self.hold_profile()?;
+        let (dir, request_id) = (self.bot_dir(bot_id)?, request_id.to_owned());
+        let looking = tokio::task::spawn_blocking(move || request_in_routine_files(&dir, &request_id));
+        looking.await.map_err(|error| BotHarnessHostError::Io(error.to_string()))
     }
 
     /// Whether `bot_id` currently has an open harness.

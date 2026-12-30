@@ -22,6 +22,8 @@ pub(super) struct FastPricedKey {
     pub(super) saved: Weak<Object>,
     pub(super) streaming: Option<String>,
     pub(super) draft: Option<String>,
+    /// The shortened context it was priced from.
+    pub(super) compacted: Option<Weak<Vec<AgentMessage>>>,
 }
 
 struct Priced {
@@ -75,7 +77,7 @@ fn same_options(a: &GenerationContextOptions, b: &GenerationContextOptions) -> b
         && *deferred_tools == b.deferred_tools
 }
 
-fn weak_matches(a: &Weak<Object>, b: &Weak<Object>) -> bool {
+fn weak_matches<T>(a: &Weak<T>, b: &Weak<T>) -> bool {
     match (a.upgrade(), b.upgrade()) {
         (Some(a), Some(b)) => Arc::ptr_eq(&a, &b),
         _ => false,
@@ -89,6 +91,7 @@ impl App {
         saved: &Weak<Object>,
         streaming: Option<&str>,
         draft: Option<&str>,
+        compacted: Option<&Weak<Vec<AgentMessage>>>,
         options: &GenerationContextOptions,
         computed_at: f64,
     ) -> Option<ChatContextPressure> {
@@ -99,6 +102,10 @@ impl App {
                 key.streaming.as_deref() == streaming
                     && key.draft.as_deref() == draft
                     && weak_matches(&key.saved, saved)
+                    && match (&key.compacted, compacted) {
+                        (Some(kept), Some(now)) => weak_matches(kept, now),
+                        (kept, now) => kept.is_none() && now.is_none(),
+                    }
             }) && same_options(&entry.options, options)
         })?;
         let entry = kept.remove(pos)?;
@@ -218,34 +225,34 @@ mod tests {
             msgs_a,
             base.clone(),
             10.0,
-            Some(FastPricedKey { saved: weak_a.clone(), streaming: None, draft: None }),
+            Some(FastPricedKey { saved: weak_a.clone(), streaming: None, draft: None, compacted: None }),
         );
         let expected_b = app.priced_context_with_key(
             msgs_b,
             base.clone(),
             20.0,
-            Some(FastPricedKey { saved: weak_b.clone(), streaming: None, draft: None }),
+            Some(FastPricedKey { saved: weak_b.clone(), streaming: None, draft: None, compacted: None }),
         );
 
         // Alternating A <-> B hits O(1) fast path with updated timestamp.
         assert_eq!(
-            app.priced_context_fast(&weak_a, None, None, &base, 30.0),
+            app.priced_context_fast(&weak_a, None, None, None, &base, 30.0),
             Some(ChatContextPressure { computed_at: 30.0, ..expected_a })
         );
         assert_eq!(
-            app.priced_context_fast(&weak_b, None, None, &base, 40.0),
+            app.priced_context_fast(&weak_b, None, None, None, &base, 40.0),
             Some(ChatContextPressure { computed_at: 40.0, ..expected_b })
         );
         // Draft or option change misses cleanly.
-        assert!(app.priced_context_fast(&weak_a, None, Some("draft"), &base, 50.0).is_none());
+        assert!(app.priced_context_fast(&weak_a, None, Some("draft"), None, &base, 50.0).is_none());
         let smaller = GenerationContextOptions { context_window: 50_000.0, ..base.clone() };
-        assert!(app.priced_context_fast(&weak_a, None, None, &smaller, 60.0).is_none());
+        assert!(app.priced_context_fast(&weak_a, None, None, None, &smaller, 60.0).is_none());
 
         // Dropping the store Arc invalidates and prunes the entry.
         drop(saved_a);
-        assert!(app.priced_context_fast(&weak_a, None, None, &base, 70.0).is_none());
+        assert!(app.priced_context_fast(&weak_a, None, None, None, &base, 70.0).is_none());
         app.prune_dead_priced_context();
         assert_eq!(app.kernel.slots.peek(&PRICED).unwrap().lock().unwrap().len(), 1);
-        assert!(app.priced_context_fast(&weak_b, None, None, &base, 80.0).is_some());
+        assert!(app.priced_context_fast(&weak_b, None, None, None, &base, 80.0).is_some());
     }
 }

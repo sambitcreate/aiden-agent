@@ -157,6 +157,11 @@ fn steps() -> Vec<TeardownStep<App>> {
             let design = Arc::clone(&s.services.design);
             work(move || design.close_canvas())
         }),
+        Step::on_worker("saved pages' commands", order::SUBSYSTEMS, ms(4_000), |s| {
+            let artifacts = Arc::clone(&s.services.artifacts);
+            work(move || artifacts.stop_page_work(ms(3_500)))
+        })
+        .in_group(SUBSYSTEMS),
         // `stopBackgroundHooks()` (`hook-service-main.ts:64-71`), after the replies and helpers whose end
         // starts them. A Bot that ends beside it starts none either.
         Step::on_worker("hooks", order::SUBSYSTEMS, HOOKS_WAIT + ms(500), |s| {

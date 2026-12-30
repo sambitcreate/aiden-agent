@@ -24,7 +24,7 @@ pub fn cached_prefix_summary_instruction(custom_instructions: Option<&str>, tail
         "The latest messages stay in the conversation word for word after this summary."
     };
     let detail = format!(
-        "Keep each section concise. Preserve exact file paths, function names, and error messages. Include what any earlier summary in the conversation records. {latest}"
+        "Keep each section concise. Preserve exact file paths, function names, and error messages. Note and preserve the user's reply language so the continuing assistant responds in the same language. Include what any earlier summary in the conversation records. {latest}"
     );
     let mut lines = vec![
         "Stop here and write a checkpoint summary of this conversation so far, for another assistant that will continue the work. Do not answer or continue the conversation and do not call any tool: reply with the summary only.",
@@ -35,7 +35,7 @@ pub fn cached_prefix_summary_instruction(custom_instructions: Option<&str>, tail
         "[What is the user trying to accomplish? Can be multiple items if the session covers different tasks.]",
         "",
         "## Constraints & Preferences",
-        "- [Any constraints, preferences, or requirements mentioned by user]",
+        "- [Any constraints, preferences, reply language, or requirements mentioned or used by the user]",
         "- [Or \"(none)\" if none were mentioned]",
         "",
         "## Progress",

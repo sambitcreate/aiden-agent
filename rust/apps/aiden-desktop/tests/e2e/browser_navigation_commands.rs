@@ -223,6 +223,8 @@ impl Fixture {
         self.command(BrowserPanelCommand::Create { url: Some(url.to_owned()), profile_id: None });
         let tab_id = self.app.h.state().visible_browser_state().active_tab_id.expect("the opened tab");
         let (id, title) = (tab_id.clone(), title.to_owned());
+        // The command answers before the engine has the tab's page.
+        self.wait("the page opens", |f| !f.app.h.state().services.browser.tab_opening(&id));
         self.wait("the page loads", move |f| {
             let native = f.native(&id);
             f.title(&id) == title && native["loading"] == json!(false) && native["crashed"] == json!(false)

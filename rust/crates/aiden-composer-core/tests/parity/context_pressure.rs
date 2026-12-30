@@ -212,3 +212,19 @@ fn a_prompt_cache_window_survives_parsing_and_a_malformed_one_is_dropped_without
         assert_eq!(parsed.prompt_cache, None);
     }
 }
+
+/// rust-only: v0.75.0 context-pressure.test.ts: optional compacted boolean round-trips, stays
+/// backward-compatible when absent, and rejects non-booleans
+#[test]
+fn optional_compacted_boolean_round_trips_and_rejects_non_booleans() {
+    let without = parse_chat_context_pressure(&pressure()).unwrap();
+    assert!(aiden_json::to_value(&without).unwrap().get("compacted").is_none());
+    for flag in [true, false] {
+        let parsed = parse_chat_context_pressure(&pressure_with(json!({ "compacted": flag }))).unwrap();
+        assert_eq!(parsed.compacted, Some(flag));
+        assert_eq!(aiden_json::to_value(&parsed).unwrap().get("compacted"), Some(&Value::from(flag)));
+    }
+    for bad in [json!({ "compacted": "true" }), json!({ "compacted": 1 })] {
+        assert_eq!(parse_chat_context_pressure(&pressure_with(bad)), None);
+    }
+}

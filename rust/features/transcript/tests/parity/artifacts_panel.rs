@@ -8,7 +8,7 @@ use aiden_artifacts::types::{
     WorkspaceArtifactRevisionSummary, WorkspaceArtifactSourceV1, WorkspaceArtifactView, WorkspaceArtifactsChangedEvent,
 };
 use aiden_feature_transcript::artifacts_panel::{
-    ArtifactsPanelHost, ArtifactsPanelUi, ArtifactsState, ArtifactsTabController, ArtifactsWorkspace,
+    ArtifactAction, ArtifactsPanelHost, ArtifactsPanelUi, ArtifactsState, ArtifactsTabController, ArtifactsWorkspace,
     artifacts_panel_sync, artifacts_panel_view, handle_artifact_page_action,
 };
 use aiden_feature_transcript::fakes::FakeHost;
@@ -20,6 +20,8 @@ use aiden_rune_test::Harness;
 use aiden_shared::provider_failure::ProviderFailureAction;
 use aiden_transcript_core::effects::TranscriptEffect;
 use rune::{Cx, El, Key, KeyEvent, TextEdit, Tx, col, text_input};
+
+mod running;
 
 fn text_edit(value: &str) -> TextEdit {
     let mut e = TextEdit::default();
@@ -306,22 +308,14 @@ impl ArtifactsPanelHost for PanelHost {
         self.restores.push((workspace_id.to_owned(), artifact_id.to_owned(), revision));
         self.restore_result.clone()
     }
-    fn artifacts_run_action(
-        &mut self,
-        workspace_id: &str,
-        artifact_id: &str,
-        action_name: &str,
-        args: &[Value],
-        digest: &str,
-    ) -> Result<Option<String>, String> {
+    fn artifacts_run_action(&mut self, action: &ArtifactAction) {
         self.runs.push((
-            workspace_id.to_owned(),
-            artifact_id.to_owned(),
-            action_name.to_owned(),
-            args.to_vec(),
-            digest.to_owned(),
+            action.workspace_id.clone(),
+            action.artifact_id.clone(),
+            action.name.clone(),
+            action.args.clone(),
+            action.digest.clone(),
         ));
-        Ok(Some("ok".to_owned()))
     }
     fn artifacts_save_state(
         &mut self,

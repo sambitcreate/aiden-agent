@@ -8,7 +8,7 @@ use aiden_artifacts::types::{
     WORKSPACE_ARTIFACT_LIMITS, WorkspaceArtifactChangeReason, WorkspaceArtifactCommandEntry,
     WorkspaceArtifactImportPreview, WorkspaceArtifactPermission, WorkspaceArtifactRevisionSummary,
     WorkspaceArtifactSourceAccess, WorkspaceArtifactSourceStatus, WorkspaceArtifactView,
-    WorkspaceArtifactsChangedEvent, resolve_workspace_artifact_command, workspace_artifact_command_list,
+    WorkspaceArtifactsChangedEvent, workspace_artifact_command_list,
 };
 use aiden_artifacts::view::{
     ArtifactWorkspaceRef, WORKSPACE_ARTIFACT_PAGE_IDEAS, WorkspaceArtifactImportAccess, pick_workspace_artifact,
@@ -29,6 +29,12 @@ fn text_edit(value: impl Into<String>) -> TextEdit {
     edit.text = value.into();
     edit
 }
+
+mod running;
+
+pub use running::{
+    ArtifactAction, ArtifactWork, artifact_action_ended, artifact_refresh_ended, handle_artifact_page_action,
+};
 
 use crate::host::TranscriptHost;
 use crate::visuals::{AidenUiEvaluatedAction, artifact_page_visual_body, strip_ipc_error_prefix};
@@ -150,6 +156,8 @@ pub struct ArtifactsPanelUi {
     pub import_choosing: bool,
     /// Transient toast/error banner text.
     pub notice: Option<String>,
+    /// The refreshes and the button that run.
+    pub work: ArtifactWork,
     /// Last seen `(artifact_id, revision, approved, active)` for auto-refresh edge detection.
     pub last_refresh_key: Option<(String, u64, bool, bool)>,
     /// Local page state remembered per `artifact_id` (`(revision, state)`).
@@ -200,16 +208,8 @@ pub trait ArtifactsPanelHost: TranscriptHost {
         // Returns Ok(true) when synchronously completed, Ok(false) when async/in-flight.
         Ok(true)
     }
-    fn artifacts_run_action(
-        &mut self,
-        _workspace_id: &str,
-        _artifact_id: &str,
-        _action_name: &str,
-        _args: &[serde_json::Value],
-        _digest: &str,
-    ) -> Result<Option<String>, String> {
-        Ok(None)
-    }
+    /// Runs a page's button and answers with [`artifact_action_ended`].
+    fn artifacts_run_action(&mut self, _action: &ArtifactAction) {}
     fn artifacts_save_state(
         &mut self,
         _workspace_id: &str,
@@ -412,68 +412,6 @@ pub fn artifacts_panel_sync(host: &mut dyn ArtifactsPanelHost) {
     }
 }
 
-/// Handles a `run()`, `compose()`, or `sendPrompt()` action originating from the active artifact
-/// page (`AidenUiBlock::onAction`).
-pub fn handle_artifact_page_action(host: &mut dyn ArtifactsPanelHost, action: AidenUiEvaluatedAction, tx: &mut Tx) {
-    let Some(ws) = host.artifacts_workspace().cloned() else { return };
-    let state = host.artifacts_state().clone();
-    if state.workspace_id.as_deref() != Some(ws.id.as_str()) {
-        return;
-    }
-    let selected = host.artifacts_selected_id().map(str::to_owned);
-    let Some(active_id) = pick_workspace_artifact(&state.views, selected.as_deref()).map(str::to_owned) else {
-        return;
-    };
-    let Some(view) = state.views.iter().find(|v| v.artifact.id == active_id).cloned() else {
-        return;
-    };
-    match action {
-        AidenUiEvaluatedAction::Compose { text } => {
-            host.artifacts_on_ui_action(&view, AidenUiEvaluatedAction::Compose { text }, tx);
-        }
-        AidenUiEvaluatedAction::Run { name, args } => {
-            let ws_ref = ws.as_ref();
-            let access = workspace_artifact_page_access(&view, Some(&ws_ref));
-            if access != Some(WorkspaceArtifactSourceAccess::Run) {
-                // Waiting for approval or workspace access off: never runs.
-                return;
-            }
-            let Some(def) = view.artifact.actions.iter().find(|a| a.name == name) else {
-                host.artifacts_ui_mut().notice =
-                    Some(format!("This page has no button named \u{201c}{name}\u{201d}. Ask Aiden to change it."));
-                return;
-            };
-            let preview = match resolve_workspace_artifact_command(def, &args) {
-                Ok(cmd) => cmd.preview().to_owned(),
-                Err(err) => {
-                    host.artifacts_ui_mut().notice = Some(err);
-                    return;
-                }
-            };
-            if ws.permission == WorkspaceArtifactPermission::Full {
-                match host.artifacts_run_action(&ws.id, &view.artifact.id, &name, &args, &view.digest) {
-                    Ok(Some(out)) if !out.is_empty() => {
-                        host.artifacts_ui_mut().notice = Some(out);
-                    }
-                    Ok(_) => {}
-                    Err(err) => {
-                        host.artifacts_ui_mut().notice = Some(strip_ipc_error_prefix(&err).to_owned());
-                    }
-                }
-            } else {
-                host.artifacts_ui_mut().confirm_action = Some(PendingActionDialog {
-                    artifact_id: view.artifact.id.clone(),
-                    digest: view.digest.clone(),
-                    action_name: name,
-                    label: def.label.clone(),
-                    command_preview: preview,
-                    args,
-                });
-            }
-        }
-    }
-}
-
 /// Shows what `importPreview` answered: a ready page opens the preview dialog (focus returns to
 /// `opener_key` when it closes), a cancelled file dialog does nothing, and a failure is shown.
 pub fn show_import_preview(
@@ -668,6 +606,7 @@ pub fn artifacts_panel_view<H: ArtifactsPanelHost + 'static>(host: &H, theme: &M
                 .icon_only()
                 .variant(Variant::Transparent)
                 .size(Size::Small)
+                .disabled(ui.work.refreshing(&ws_id, &view.artifact.id))
                 .reduced(theme.reduced_motion)
                 .on_press(move |h, _tx| h.artifacts_refresh(&ws_r, &art_r))
                 .build(p, t),
@@ -741,6 +680,7 @@ pub fn artifacts_panel_view<H: ArtifactsPanelHost + 'static>(host: &H, theme: &M
                             Button::<H>::new("artifacts-review-btn", "Review\u{2026}")
                                 .variant(Variant::Filled)
                                 .size(Size::Small)
+                                .disabled(ui.work.approving(&view.artifact.id))
                                 .reduced(theme.reduced_motion)
                                 .on_press(move |h, _tx| {
                                     h.artifacts_ui_mut().approve = Some(PendingApprovalDialog {
@@ -1016,11 +956,14 @@ pub fn artifacts_panel_view<H: ArtifactsPanelHost + 'static>(host: &H, theme: &M
     // 3. Action confirmation dialog (`run()` under Ask).
     if let Some(dialog) = ui.confirm_action.as_ref() {
         let changed = current_view.is_none_or(|v| v.artifact.id != dialog.artifact_id || v.digest != dialog.digest);
-        let ws_r = ws_id.clone();
-        let art_r = dialog.artifact_id.clone();
-        let act_r = dialog.action_name.clone();
-        let args_r = dialog.args.clone();
-        let dig_r = dialog.digest.clone();
+        let action = ArtifactAction {
+            workspace_id: ws_id.clone(),
+            artifact_id: dialog.artifact_id.clone(),
+            name: dialog.action_name.clone(),
+            label: dialog.label.clone(),
+            args: dialog.args.clone(),
+            digest: dialog.digest.clone(),
+        };
         let mut body = col()
             .key("artifacts-action-dialog")
             .role("dialog")
@@ -1070,9 +1013,7 @@ pub fn artifacts_panel_view<H: ArtifactsPanelHost + 'static>(host: &H, theme: &M
                                 return;
                             }
                             h.artifacts_ui_mut().confirm_action = None;
-                            if let Err(err) = h.artifacts_run_action(&ws_r, &art_r, &act_r, &args_r, &dig_r) {
-                                h.artifacts_ui_mut().notice = Some(strip_ipc_error_prefix(&err).to_owned());
-                            }
+                            running::start_action(h, action.clone());
                         })
                         .build(p, t),
                 ),
