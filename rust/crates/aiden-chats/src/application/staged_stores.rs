@@ -1,8 +1,11 @@
-//! The two stores a turn stages visuals in, as chat operations see them (`StagedArtifactStore`).
+//! Stores as chat operations see them: the two a turn stages visuals in (`StagedArtifactStore`)
+//! and the two that hold a chat's Inbox state (`ChatInboxStateStore`).
 
-use super::{AppResult, StagedArtifactStore};
+use super::{AppResult, ChatInboxStateStore, StagedArtifactStore};
 use crate::display_image_store::{DisplayImageArtifactStore, DisplayImageAvailability};
 use crate::generative_ui_store::{GenerativeUiArtifactStore, StoreAvailability};
+use crate::read_markers::ChatReadMarkerStore;
+use crate::triage::ChatTriageStore;
 
 impl StagedArtifactStore for GenerativeUiArtifactStore {
     fn availability(&self) -> Result<(), String> {
@@ -37,5 +40,17 @@ impl StagedArtifactStore for DisplayImageArtifactStore {
 
     fn delete_chat(&self, chat_id: &str) -> AppResult<()> {
         DisplayImageArtifactStore::delete_chat(self, chat_id).map_err(|error| error.to_string())
+    }
+}
+
+impl ChatInboxStateStore for ChatTriageStore {
+    fn remove(&self, chat_id: &str) -> AppResult<()> {
+        ChatTriageStore::remove(self, chat_id).map_err(|e| e.to_string())
+    }
+}
+
+impl ChatInboxStateStore for ChatReadMarkerStore {
+    fn remove(&self, chat_id: &str) -> AppResult<()> {
+        ChatReadMarkerStore::remove(self, chat_id).map_err(|e| e.to_string())
     }
 }

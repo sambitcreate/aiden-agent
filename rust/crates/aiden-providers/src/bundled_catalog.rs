@@ -1,0 +1,190 @@
+//! The models.dev list that ships with the app (`resources/model-capabilities.json`, main's
+//! `models-catalog.ts`): what a model reads, how much, and at which price. It is read from disk once
+//! per process and never downloaded.
+
+use std::io::Read;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, OnceLock};
+
+use aiden_json::{Object, Value};
+
+use crate::catalog::{ModelCatalog, is_non_chat_description, model_catalog_loader};
+
+const FILE: &str = "model-capabilities.json";
+/// `MAX_MODELS_DEV_SNAPSHOT_BYTES`.
+const MAX_BYTES: u64 = 64 * 1024 * 1024;
+/// What the lookups read of a model. The rest (about half of the file) is not kept in memory.
+const KEPT: [&str; 12] = [
+    "name",
+    "family",
+    "attachment",
+    "reasoning",
+    "tool_call",
+    "open_weights",
+    "modalities",
+    "limit",
+    "cost",
+    "knowledge",
+    "release_date",
+    "canonical_model_id",
+];
+
+static SHIPPED: OnceLock<Arc<ModelCatalog>> = OnceLock::new();
+
+/// The file beside the installed program (`Contents/Resources` in the macOS app, `resources`
+/// elsewhere), else the one of the source checkout.
+fn shipped_file() -> PathBuf {
+    let program = std::env::current_exe().ok().map(|program| program.canonicalize().unwrap_or(program));
+    program
+        .and_then(|program| installed_file(program.parent()?))
+        .unwrap_or_else(|| Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../resources").join(FILE))
+}
+
+fn installed_file(program_folder: &Path) -> Option<PathBuf> {
+    let places = ["../Resources", "resources", "."];
+    places.iter().map(|place| program_folder.join(place).join(FILE)).find(|file| file.exists())
+}
+
+fn read(path: &Path) -> Result<Value, String> {
+    let at = |error: &dyn std::fmt::Display| format!("{}: {error}", path.display());
+    let file = std::fs::File::open(path).map_err(|error| at(&error))?;
+    let is_file = file.metadata().map_err(|error| at(&error))?.is_file();
+    let mut bytes = Vec::new();
+    if is_file {
+        file.take(MAX_BYTES + 1).read_to_end(&mut bytes).map_err(|error| at(&error))?;
+    }
+    if !is_file || bytes.len() as u64 > MAX_BYTES {
+        return Err(at(&"not a file of a usable size"));
+    }
+    let mut list = aiden_json::parse_bytes(&bytes).map_err(|error| at(&error))?;
+    drop(bytes);
+    for provider in list.as_object_mut().into_iter().flat_map(Object::iter_mut).map(|(_, provider)| provider) {
+        let Some(provider) = provider.as_object_mut() else { continue };
+        provider.retain(|name, _| name == "models");
+        let models = provider.get_mut("models").and_then(Value::as_object_mut);
+        for model in models.into_iter().flat_map(Object::iter_mut).filter_map(|(_, model)| model.as_object_mut()) {
+            model.retain(|name, value| {
+                KEPT.contains(&name) || (name == "description" && value.as_str().is_none_or(is_non_chat_description))
+            });
+        }
+    }
+    Ok(list)
+}
+
+/// The catalog in `path`. A file that is missing or damaged gives an empty one and calls `report`.
+fn load(path: PathBuf, report: impl Fn(&str) + Send + Sync + 'static) -> Arc<ModelCatalog> {
+    let catalog = model_catalog_loader(move || read(&path), report)();
+    catalog.prepare();
+    catalog
+}
+
+/// The shipped list. The first caller reads it (about a tenth of a second); callers that come
+/// meanwhile wait for it. The window uses [`shipped_catalog_if_ready`].
+pub fn shipped_catalog() -> Arc<ModelCatalog> {
+    let read = || load(shipped_file(), |error| eprintln!("aiden: the shipped model list could not be read: {error}"));
+    Arc::clone(SHIPPED.get_or_init(read))
+}
+
+/// The shipped list, if it is read already.
+pub fn shipped_catalog_if_ready() -> Option<Arc<ModelCatalog>> {
+    SHIPPED.get().cloned()
+}
+
+/// Reads the shipped list on a thread of its own and calls `read` after that, on that thread. Does
+/// nothing when it is there already.
+pub fn preload_shipped_catalog(read: impl FnOnce() + Send + 'static) {
+    if SHIPPED.get().is_some() {
+        return;
+    }
+    let started = std::thread::Builder::new().name("model-list".to_owned()).spawn(move || {
+        shipped_catalog();
+        read();
+    });
+    if let Err(error) = started {
+        eprintln!("aiden: the shipped model list is read later: {error}");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use super::*;
+    use crate::catalog::{
+        CatalogProvider, lookup_catalog_model_info, parse_model_catalog, resolve_provider_runtime_limits,
+    };
+
+    fn load_text(text: &[u8]) -> (Arc<ModelCatalog>, usize) {
+        let folder = aiden_testkit::TempRoot::new();
+        let path = folder.path().join(FILE);
+        std::fs::write(&path, text).unwrap();
+        counted(path)
+    }
+
+    fn counted(path: PathBuf) -> (Arc<ModelCatalog>, usize) {
+        let reports = Arc::new(AtomicUsize::new(0));
+        let count = Arc::clone(&reports);
+        let catalog = load(path, move |_| {
+            count.fetch_add(1, Ordering::SeqCst);
+        });
+        (catalog, reports.load(Ordering::SeqCst))
+    }
+
+    #[test]
+    fn a_missing_or_damaged_file_gives_an_empty_list_and_one_report() {
+        let (catalog, reports) = counted(PathBuf::from("/nowhere/model-capabilities.json"));
+        assert!(catalog.is_empty());
+        assert_eq!(reports, 1);
+        let folder = aiden_testkit::TempRoot::new();
+        assert!(counted(folder.path().to_path_buf()).0.is_empty(), "a folder is no list");
+        for damaged in [&b"{\"openai\":{\"models\":"[..], b"[]", b"", b"\xff\xfe", br#"{"openai":{"models":{"a":{}}}}"#]
+        {
+            let (catalog, reports) = load_text(damaged);
+            assert!(catalog.is_empty());
+            assert_eq!(reports, 1);
+        }
+        assert_eq!(load_text(br#"{"openai":{"models":{"a":{"name":"A"}}}}"#).1, 0);
+    }
+
+    #[test]
+    fn the_shipped_list_answers_like_the_whole_file() {
+        let whole = aiden_json::parse(&aiden_testkit::repo_file("resources/model-capabilities.json")).unwrap();
+        let whole = parse_model_catalog(&whole).unwrap();
+        let shipped = shipped_catalog();
+        assert_eq!(shipped.len(), whole.len());
+        for (provider_id, provider) in whole.iter() {
+            let source = CatalogProvider::new(provider_id, "https://example.com");
+            for model_id in provider.get("models").and_then(Value::as_object).unwrap().keys() {
+                assert_eq!(
+                    lookup_catalog_model_info(&shipped, provider_id, model_id),
+                    lookup_catalog_model_info(&whole, provider_id, model_id),
+                    "{provider_id}/{model_id}"
+                );
+                assert_eq!(
+                    resolve_provider_runtime_limits(&shipped, &source, model_id, None),
+                    resolve_provider_runtime_limits(&whole, &source, model_id, None),
+                    "{provider_id}/{model_id}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn the_file_beside_the_program_comes_first() {
+        let root = aiden_testkit::TempRoot::new();
+        let program = root.path().join("Aiden.app/Contents/MacOS");
+        let resources = root.path().join("Aiden.app/Contents/Resources");
+        std::fs::create_dir_all(&program).unwrap();
+        std::fs::create_dir_all(&resources).unwrap();
+        assert_eq!(installed_file(&program), None);
+        std::fs::write(resources.join(FILE), "{}").unwrap();
+        assert_eq!(
+            installed_file(&program).unwrap().canonicalize().unwrap(),
+            resources.join(FILE).canonicalize().unwrap()
+        );
+        let server = root.path().join("server");
+        std::fs::create_dir_all(server.join("resources")).unwrap();
+        std::fs::write(server.join("resources").join(FILE), "{}").unwrap();
+        assert_eq!(installed_file(&server), Some(server.join("resources").join(FILE)));
+    }
+}

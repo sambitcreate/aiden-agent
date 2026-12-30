@@ -143,7 +143,7 @@ fn local_aiden_live_scheduled_profile_and_about_surfaces_stay_safe_to_explore() 
             .any(|e| { e.text.as_deref().is_some_and(|text| text.starts_with("Version ") && text.contains(" Beta")) })
     );
     assert!(app.has_text("Diagnostics"));
-    assert!(app.has_text_containing("Nothing is uploaded automatically"));
+    crate::open_diagnostics(&mut app);
     assert!(app.button("Reveal").is_some());
     assert!(app.button("Export…").is_some());
     for (button, says) in [("Enable…", "never uploaded automatically"), ("Delete…", "does not delete chats")] {

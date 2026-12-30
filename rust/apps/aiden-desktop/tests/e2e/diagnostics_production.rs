@@ -34,7 +34,7 @@ fn production_profile_retains_exports_and_deletes_only_bounded_local_diagnostics
     assert!(!journal(&target).contains("renderer-private-message"));
 
     let destination = app.root().join("production-diagnostics.json.gz");
-    crate::open_settings_section(&mut app, aiden_settings_core::SettingsSection::About);
+    crate::open_diagnostics(&mut app);
     app.wait_until("the Diagnostics group", |a| {
         a.role("button", "Export…").is_some() && a.role("button", "Delete…").is_some()
     });

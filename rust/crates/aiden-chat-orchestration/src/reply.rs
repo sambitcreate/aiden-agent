@@ -2,9 +2,10 @@
 //!
 //! Ports the save half of `persistAssistant` (main/services/llm-client.ts): the reply keeps its
 //! model, the run's timeline whenever it has steps or did not complete, the closed
-//! `providerFailure`, and `turnStats { version: 1, startedAt, finishedAt }`. A run with nothing to
-//! show (no text, reasoning, steps or failure, and not a cancelled turn) saves nothing, and so does
-//! a run whose Stop gives the prompt back.
+//! `providerFailure`, `turnStats { version: 1, startedAt, finishedAt }`, and the turn's Git
+//! checkpoint when one was recorded. A run with nothing to show (no text, reasoning, steps or
+//! failure, and not a cancelled turn) saves nothing, and so does a run whose Stop gives the prompt
+//! back.
 
 use aiden_generation_core::contracts::{GenerationEnd, GenerationEventBody};
 use aiden_json::{Object, Value};
@@ -102,6 +103,9 @@ pub fn assistant_reply(id: &str, end: &GenerationEnd, model: Option<&str>, creat
     }
     if let Some(stats) = turn_stats(end, created_at_ms) {
         message.insert("turnStats", stats);
+    }
+    if let Some(checkpoint) = &end.turn_checkpoint {
+        message.insert("turnCheckpoint", checkpoint.clone());
     }
     message.insert("createdAt", Value::from(created_at_ms));
     Value::Object(message)

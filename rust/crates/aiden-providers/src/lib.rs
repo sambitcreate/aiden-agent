@@ -11,6 +11,7 @@
 pub mod anthropic_provider;
 pub mod artwork;
 pub mod auth_flow;
+pub mod bundled_catalog;
 pub mod catalog;
 pub mod catalog_service;
 pub mod codex_auth_failure;

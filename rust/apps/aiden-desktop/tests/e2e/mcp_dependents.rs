@@ -18,8 +18,6 @@ fn removing_a_connector_a_scheduled_task_uses_names_the_task() {
     app.click_role("tab", "Connectors");
     app.wait_until("the connector tile", |a| a.h.by_key("connector-tile-mcp-inbox").is_some());
     app.click_key("connector-tile-mcp-inbox");
-    app.wait_until("the connector page Advanced disclosure", |a| a.h.by_key("mcp-detail-advanced").is_some());
-    app.click_key("mcp-detail-advanced");
     app.wait_until("the connector remove button", |a| a.h.by_key("mcp-remove-mcp-inbox").is_some());
     // This connector can't be reached, so its error pushes the button below the fold.
     app.click_role("button", "Remove Inbox");

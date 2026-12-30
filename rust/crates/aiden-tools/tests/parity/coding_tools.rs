@@ -467,7 +467,8 @@ fn edit_file_writes_javascript_replacement_markers_literally() {
     let replacement = "input.replace(/x/g, \"$&\"); // $1 $` $' $$";
     let text = Tools::new(&root)
         .text("edit_file", json!({"path": "sample.ts", "old_string": "PLACEHOLDER", "new_string": replacement}));
-    assert_eq!(text, "Edited sample.ts.");
+    // The diff follows (coding-tools.ts:1743-1744).
+    assert!(text.starts_with("Edited sample.ts.\n@@ -1,1 +1,1 @@\n"), "{text}");
     assert_eq!(read(&file), format!("const output = {replacement};\n"));
 }
 

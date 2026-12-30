@@ -68,7 +68,7 @@ impl ModelsDevCacheDocument {
         object.insert("schemaVersion", Value::Number(MODELS_DEV_CACHE_SCHEMA_VERSION));
         object.insert("appVersion", Value::from(self.app_version.as_str()));
         object.insert("fetchedAt", self.fetched_at.as_deref().map_or(Value::Null, Value::from));
-        object.insert("catalog", self.catalog.clone().map_or(Value::Null, Value::Object));
+        object.insert("catalog", self.catalog.as_deref().cloned().map_or(Value::Null, Value::Object));
         Value::Object(object)
     }
 }
@@ -77,7 +77,7 @@ impl ModelsDevCacheDocument {
 pub fn validate_models_dev_catalog(value: &Value) -> Result<ModelCatalog, String> {
     let catalog = parse_model_catalog(value)?;
     let mut count = 0usize;
-    for (provider_id, provider) in &catalog {
+    for (provider_id, provider) in catalog.iter() {
         if provider_id.is_empty() || provider_id.encode_utf16().count() > MAX_MODELS_DEV_ID_LENGTH {
             return Err("models.dev returned an invalid provider identity.".into());
         }

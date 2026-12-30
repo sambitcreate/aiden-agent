@@ -521,19 +521,28 @@ impl Drop for Slot {
 
 /// Where a waiting caller is woken: a condvar the abort listener sets.
 #[derive(Default)]
-struct Gate {
+pub(crate) struct Gate {
     signalled: Mutex<bool>,
     condvar: Condvar,
 }
 
 impl Gate {
-    fn open(&self) {
+    pub(crate) fn open(&self) {
         *lock(&self.signalled) = true;
         self.condvar.notify_all();
     }
 
+    pub(crate) fn is_open(&self) -> bool {
+        *lock(&self.signalled)
+    }
+
+    /// Wakes whoever waits without opening the gate.
+    pub(crate) fn notify(&self) {
+        self.condvar.notify_all();
+    }
+
     /// Sleeps until the gate was opened, at most `limit`.
-    fn wait(&self, limit: Duration) {
+    pub(crate) fn wait(&self, limit: Duration) {
         let guard = lock(&self.signalled);
         if !*guard {
             let _unused = self.condvar.wait_timeout(guard, limit);

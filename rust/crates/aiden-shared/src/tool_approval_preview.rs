@@ -1,12 +1,20 @@
 //! `renderer/shared/tool-approval-preview.ts`: what the desktop approval card shows for a coding
 //! tool call (the exact command, or the lines a file change removes and adds).
+//!
+//! Main's preview knows only `old_string`/`new_string` and shows nothing for a call with a list of
+//! edits; this one reads a call as the tool does ([`edit_hunks`]) and shows every edit.
 
 use aiden_json::{JsString, Object, Value};
 
+use crate::edit_hunks::{EditHunk, edit_hunks};
 use crate::js::{is_safe_integer, length, slice_to, trim};
 
 /// `TOOL_APPROVAL_PREVIEW_MAX_LINES`.
 pub const TOOL_APPROVAL_PREVIEW_MAX_LINES: usize = 40;
+/// Lines of a preview with more than one edit, so a long list does not hide its later edits.
+const BATCH_MAX_LINES: usize = 400;
+/// The fewest lines an edit of a long list gets, its heading and "not shown" note included.
+const BATCH_MIN_EDIT_LINES: usize = 4;
 const CONTEXT_LINES: usize = 2;
 const MAX_LINE_LENGTH: usize = 400;
 const MAX_PATH_LENGTH: usize = 1_024;
@@ -20,6 +28,8 @@ pub enum PreviewLineType {
     Removed,
     /// Added.
     Added,
+    /// Aiden's own words between the lines, such as which edit of a list follows.
+    Note,
 }
 
 impl PreviewLineType {
@@ -29,6 +39,7 @@ impl PreviewLineType {
             Self::Context => "context",
             Self::Removed => "removed",
             Self::Added => "added",
+            Self::Note => "note",
         }
     }
 }
@@ -167,9 +178,17 @@ fn line(line_type: PreviewLineType, text: &JsString) -> ToolApprovalPreviewLine 
     ToolApprovalPreviewLine { line_type, text: text.clone() }
 }
 
-fn edit_preview(path: &JsString, old_text: &JsString, new_text: &JsString) -> ToolApprovalPreview {
-    let before = split_lines(old_text);
-    let after = split_lines(new_text);
+/// One edit's lines, with how many it adds and removes.
+struct HunkLines {
+    lines: Vec<ToolApprovalPreviewLine>,
+    added: usize,
+    removed: usize,
+}
+
+/// `editPreview`: an edit as context, removed and added lines.
+fn hunk_lines(hunk: &EditHunk) -> HunkLines {
+    let before = split_lines(&hunk.old_text);
+    let after = split_lines(&hunk.new_text);
     let mut prefix = 0;
     while prefix < before.len() && prefix < after.len() && before[prefix] == after[prefix] {
         prefix += 1;
@@ -184,22 +203,81 @@ fn edit_preview(path: &JsString, old_text: &JsString, new_text: &JsString) -> To
     let removed = &before[prefix..before.len() - suffix];
     let added = &after[prefix..after.len() - suffix];
     let tail_end = (before.len() - suffix + CONTEXT_LINES).min(before.len());
-    let lines: Vec<_> = before[prefix.saturating_sub(CONTEXT_LINES)..prefix]
+    let lines = before[prefix.saturating_sub(CONTEXT_LINES)..prefix]
         .iter()
         .map(|t| line(PreviewLineType::Context, t))
         .chain(removed.iter().map(|t| line(PreviewLineType::Removed, t)))
         .chain(added.iter().map(|t| line(PreviewLineType::Added, t)))
         .chain(before[before.len() - suffix..tail_end].iter().map(|t| line(PreviewLineType::Context, t)))
         .collect();
-    let (lines, omitted_lines) = bounded(lines);
+    HunkLines { lines, added: added.len(), removed: removed.len() }
+}
+
+fn note(text: String) -> ToolApprovalPreviewLine {
+    ToolApprovalPreviewLine { line_type: PreviewLineType::Note, text: JsString::from(text) }
+}
+
+fn edit_preview(path: &JsString, hunks: &[EditHunk]) -> ToolApprovalPreview {
+    let shown: Vec<HunkLines> = hunks.iter().map(hunk_lines).collect();
+    let added = shown.iter().map(|hunk| hunk.added).sum();
+    let removed = shown.iter().map(|hunk| hunk.removed).sum();
+    let (lines, omitted_lines) = match (hunks, shown.as_slice()) {
+        ([hunk], [only]) => {
+            let (mut lines, omitted) = bounded(only.lines.clone());
+            if hunk.replace_all {
+                lines.insert(0, note("Every match in the file".to_owned()));
+            }
+            (lines, omitted)
+        }
+        _ => batch_lines(hunks, shown),
+    };
     ToolApprovalPreview::File {
         operation: FileOperation::Edit,
         path: path.clone(),
         lines,
-        added: added.len(),
-        removed: removed.len(),
+        added,
+        removed,
         omitted_lines,
     }
+}
+
+/// Every edit of a list under its own heading. A long edit is cut, and says so, before a later edit
+/// is left out.
+fn batch_lines(hunks: &[EditHunk], shown: Vec<HunkLines>) -> (Vec<ToolApprovalPreviewLine>, usize) {
+    let total = hunks.len();
+    let per_edit = ((BATCH_MAX_LINES - 1) / total).clamp(BATCH_MIN_EDIT_LINES, TOOL_APPROVAL_PREVIEW_MAX_LINES);
+    let mut lines = Vec::new();
+    let (mut omitted_lines, mut omitted_edits) = (0, 0);
+    for (index, (hunk, edit)) in hunks.iter().zip(shown).enumerate() {
+        // One line stays free for the count of edits left out.
+        if omitted_edits > 0 || lines.len() + per_edit >= BATCH_MAX_LINES {
+            omitted_lines += edit.lines.len().max(1);
+            omitted_edits += 1;
+            continue;
+        }
+        let every = if hunk.replace_all { ", every match in the file" } else { "" };
+        lines.push(note(format!("Edit {} of {total}{every}", index + 1)));
+        if edit.added + edit.removed == 0 {
+            lines.push(note("No visible change".to_owned()));
+            continue;
+        }
+        // Its heading takes one line, and the note about a cut another.
+        let room = if edit.lines.len() < per_edit { per_edit } else { per_edit - 2 };
+        let cut = edit.lines.len().saturating_sub(room);
+        lines.extend(
+            edit.lines
+                .into_iter()
+                .take(room)
+                .map(|line| ToolApprovalPreviewLine { text: preview_text(&line.text), ..line }),
+        );
+        if cut > 0 {
+            lines.push(note(format!("{cut} more lines of this edit not shown")));
+        }
+    }
+    if omitted_edits > 0 {
+        lines.push(note(format!("{omitted_edits} more edits not shown")));
+    }
+    (lines, omitted_lines)
 }
 
 fn valid_path(path: Option<&Value>) -> Option<&JsString> {
@@ -215,11 +293,9 @@ pub fn tool_approval_preview(tool_name: &str, args: &Value) -> Option<ToolApprov
         return (!trim(command).is_empty()).then(|| ToolApprovalPreview::Command { command: command.clone() });
     }
     let path = valid_path(a.get("path"))?;
-    if tool_name == "edit_file"
-        && let (Some(old), Some(new)) =
-            (a.get("old_string").and_then(Value::as_js_string), a.get("new_string").and_then(Value::as_js_string))
-    {
-        return Some(edit_preview(path, old, new));
+    if tool_name == "edit_file" {
+        // A call the tool refuses changes nothing, so there is nothing to show.
+        return edit_hunks(args).ok().map(|hunks| edit_preview(path, &hunks));
     }
     if tool_name == "write_file"
         && let Some(content) = a.get("content").and_then(Value::as_js_string)
@@ -259,7 +335,9 @@ pub fn parse_tool_approval_preview(value: &Value) -> Option<ToolApprovalPreview>
     };
     let path = valid_path(v.get("path"))?;
     let raw_lines = v.get("lines")?.as_array()?;
-    if raw_lines.len() > TOOL_APPROVAL_PREVIEW_MAX_LINES {
+    let has_notes = raw_lines.iter().any(|entry| entry.get("type").and_then(Value::as_str) == Some("note"));
+    let batch = operation == FileOperation::Edit && has_notes;
+    if raw_lines.len() > if batch { BATCH_MAX_LINES } else { TOOL_APPROVAL_PREVIEW_MAX_LINES } {
         return None;
     }
     let mut lines = Vec::with_capacity(raw_lines.len());
@@ -269,6 +347,7 @@ pub fn parse_tool_approval_preview(value: &Value) -> Option<ToolApprovalPreview>
             Some("context") => PreviewLineType::Context,
             Some("removed") => PreviewLineType::Removed,
             Some("added") => PreviewLineType::Added,
+            Some("note") => PreviewLineType::Note,
             _ => return None,
         };
         let text = entry.get("text")?.as_js_string()?;

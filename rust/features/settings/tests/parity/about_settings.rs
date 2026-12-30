@@ -114,7 +114,7 @@ fn reset_asks_first_and_shows_why_it_failed() {
 #[test]
 fn crash_capture_turns_on_only_after_the_answer_and_a_failure_keeps_the_question() {
     use aiden_feature_settings::DiagnosticsStatusView;
-    use aiden_feature_settings::about::{CRASH_DIALOG_KEY, CRASH_ENABLE_KEY, copy};
+    use aiden_feature_settings::about::{CRASH_DIALOG_KEY, CRASH_ENABLE_KEY, DIAGNOSTICS_KEY, copy};
     use aiden_feature_settings::fake::FakeToast;
     let mut host = FakeSettingsHost::new(SettingsSection::About);
     host.diagnostics = Some(DiagnosticsStatusView {
@@ -129,6 +129,8 @@ fn crash_capture_turns_on_only_after_the_answer_and_a_failure_keeps_the_question
     });
     host.crash_capture_answer = Err("disk full".to_owned());
     let mut h = crate::mount_shell(host);
+    h.click(DIAGNOSTICS_KEY);
+    h.settle();
     let open =
         |h: &aiden_rune_test::Harness<FakeSettingsHost>| h.by_role("alertdialog", copy::CRASH_DIALOG_TITLE).is_some();
     h.focus(CRASH_ENABLE_KEY);
@@ -185,4 +187,63 @@ fn crash_capture_turns_on_only_after_the_answer_and_a_failure_keeps_the_question
     // A host without local diagnostics hides the Crash capture controls.
     let unsupported = crate::mount_shell(FakeSettingsHost::new(SettingsSection::About));
     assert!(unsupported.by_key(CRASH_ENABLE_KEY).is_none());
+}
+
+/// main: Diagnostics opens automatically when crash capture is active or storage inspection fails
+/// (diagnostics-settings.test.tsx:66)
+#[test]
+fn diagnostics_opens_automatically_when_crash_capture_is_active_or_storage_inspection_fails() {
+    use aiden_feature_settings::DiagnosticsStatusView;
+    use aiden_feature_settings::about::{CRASH_ENABLE_KEY, DIAGNOSTICS_EVIDENCE_KEY, DIAGNOSTICS_KEY};
+    let status = |capturing: bool| DiagnosticsStatusView {
+        retained_bytes: 4_096,
+        file_count: 2,
+        oldest_at: None,
+        sink_failed: false,
+        dropped_writes: 0,
+        quarantined_chats: 0,
+        crash_capture_active: capturing,
+        crash_dump_count: 1,
+    };
+    let mount = |status: Option<DiagnosticsStatusView>, failed: bool| {
+        let mut host = FakeSettingsHost::new(SettingsSection::About);
+        host.diagnostics = status;
+        host.diagnostics_checking = true;
+        host.ui.about.diagnostics_load_failed = failed;
+        let mut h = crate::mount_shell(host);
+        h.settle();
+        h
+    };
+    let shows = |h: &aiden_rune_test::Harness<FakeSettingsHost>, summary: &str, open: bool| {
+        let name = format!("Diagnostics {summary}");
+        assert!(h.by_role("button", &name).is_some(), "the card says {summary}");
+        assert_eq!(h.by_key(DIAGNOSTICS_EVIDENCE_KEY).is_some(), open, "{summary}");
+        assert!(h.by_key("about-diagnostics-delete-field").is_some(), "Delete stays outside the card");
+    };
+
+    // Nothing to see to: closed, before and after the status arrives.
+    let mut h = mount(None, false);
+    shows(&h, "Checking local storage… · Crash capture off", false);
+    h.update(|s, _| s.diagnostics = Some(status(false)));
+    h.settle();
+    shows(&h, "4.0 KB across 2 files · Crash capture off", false);
+
+    // Crash capture that starts later opens it, and it stays open when capture ends.
+    h.update(|s, _| s.diagnostics = Some(status(true)));
+    h.settle();
+    shows(&h, "4.0 KB across 2 files · Crash capture active", true);
+    h.update(|s, _| s.diagnostics = Some(status(false)));
+    h.settle();
+    shows(&h, "4.0 KB across 2 files · Crash capture off", true);
+    assert!(h.by_key(CRASH_ENABLE_KEY).is_some());
+    // The person closes it.
+    assert!(h.click(DIAGNOSTICS_KEY));
+    h.settle();
+    shows(&h, "4.0 KB across 2 files · Crash capture off", false);
+
+    let one = DiagnosticsStatusView { file_count: 1, dropped_writes: 3, ..status(false) };
+    shows(&mount(Some(one), false), "4.0 KB across 1 file · Crash capture off", true);
+    let failed = DiagnosticsStatusView { sink_failed: true, ..status(false) };
+    shows(&mount(Some(failed), false), "4.0 KB across 2 files · Crash capture off", true);
+    shows(&mount(None, true), "Storage unavailable · Crash capture off", true);
 }

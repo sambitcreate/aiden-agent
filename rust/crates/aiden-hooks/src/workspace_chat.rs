@@ -357,7 +357,7 @@ impl WorkspaceChatHooks {
         let mut p = HookPayload::new(event, &self.target.chat_id, &self.cwd);
         p.tool_name = Some(claude_tool_name(tool_name));
         p.aiden_tool_name = Some(tool_name.to_owned());
-        p.tool_input = Some(claude_tool_input(input.as_object()).unwrap_or_default());
+        p.tool_input = Some(claude_tool_input(tool_name, input.as_object()).unwrap_or_default());
         p.extra.insert("tool_use_id".to_owned(), Value::String(tool_use_id.to_owned()));
         p
     }

@@ -42,6 +42,7 @@ use aiden_generation_core::timeline::GenerationTimelineProjector;
 use aiden_json::{JsString, Object, Value};
 use aiden_pi_ai::{AssistantMessage, AssistantMessageEvent, MessageContent, Model, SystemMessage};
 use aiden_protocol::GenerationCancellationOrigin;
+use aiden_shared::tool_approval_preview::tool_approval_preview;
 use aiden_shared::tool_approval_scope::ToolApprovalScope;
 use async_trait::async_trait;
 use tokio::sync::{mpsc, oneshot};
@@ -70,11 +71,13 @@ use crate::turn_prompt_cache::{
 };
 use crate::usage::{NoopUsageRecorder, ResponseUsage, UsageRecorder};
 
+mod checkpoints;
 mod codemode_host;
 mod command_run;
 mod continuation;
 mod dropped_calls;
 mod person_turns;
+mod prompt_hook_blocks;
 mod run_input;
 mod run_input_store;
 mod settling;
@@ -82,9 +85,11 @@ mod starting;
 mod stop;
 mod tool_review;
 
+pub use checkpoints::{OpenTurnCheckpoint, TurnCheckpoints};
 pub use continuation::{TurnContinuationHook, UndeliveredSteer};
 pub use dropped_calls::DroppedCalls;
 pub use person_turns::PersonTurnHook;
+use prompt_hook_blocks::{ChatStorePromptHookBlocks, NoPromptHookBlocks};
 
 /// The visible text when a turn cannot be built.
 pub const START_FAILED: &str = "The response could not start. Try again.";
@@ -490,32 +495,6 @@ fn hook_messages_event(owner: &GenerationOwner, stream_id: &str, messages: Vec<S
         owner: owner.clone(),
         stream_id: stream_id.to_owned(),
         body: GenerationEventBody::Status { phase: StatusPhase::HookMessages, fields },
-    }
-}
-
-/// The saved prompt's `hookBlocked` mark, through the chat store (`chatStore.setPromptHookBlock`).
-struct ChatStorePromptHookBlocks(Arc<ChatStore>);
-
-#[async_trait]
-impl aiden_hooks::PromptHookBlockStore for ChatStorePromptHookBlocks {
-    async fn set_prompt_hook_block(
-        &self,
-        chat_id: &str,
-        message_id: &str,
-        reason: Option<&str>,
-    ) -> Result<bool, String> {
-        let bounded = reason.map(aiden_hooks::bounded_hook_blocked_reason);
-        self.0.set_prompt_hook_block(chat_id, message_id, bounded.as_deref()).map_err(|err| err.to_string())
-    }
-}
-
-/// A store that is never written (a host without a chat store).
-struct NoPromptHookBlocks;
-
-#[async_trait]
-impl aiden_hooks::PromptHookBlockStore for NoPromptHookBlocks {
-    async fn set_prompt_hook_block(&self, _: &str, _: &str, _: Option<&str>) -> Result<bool, String> {
-        Ok(false)
     }
 }
 
@@ -1134,6 +1113,7 @@ struct Inner {
     admission: Mutex<Option<Arc<ChatRunInputAdmission>>>,
     chat_hooks: Mutex<Option<ChatHooksFactory>>,
     turn_continuation: Mutex<Option<Arc<dyn TurnContinuationHook>>>,
+    turn_checkpoints: Mutex<Option<Arc<dyn TurnCheckpoints>>>,
     prompt_cache: Mutex<Arc<dyn ChatPromptCacheHost>>,
     /// Settled turns whose warmer waits for the host to save the reply.
     settling_caches: Mutex<HashMap<String, Arc<TurnPromptCache>>>,
@@ -1212,6 +1192,7 @@ impl GenerationService {
             admission: Mutex::new(None),
             chat_hooks: Mutex::new(None),
             turn_continuation: Mutex::new(None),
+            turn_checkpoints: Mutex::new(None),
             prompt_cache: Mutex::new(Arc::new(NoPromptCacheHost)),
             settling_caches: Mutex::new(HashMap::new()),
             starting: Mutex::default(),
@@ -2129,6 +2110,7 @@ impl GenerationService {
             approvals: self.0.deps.approvals.clone(),
             continuation: lock(&self.0.turn_continuation).clone(),
         });
+        let checkpoint = self.checkpoint_before(&params, &stream_id, &starting.signal);
         self.register_live(starting, &live_entry);
         // A quit that began while this reply was being set up may not have seen it to stop it.
         if self.is_quitting() {
@@ -2259,7 +2241,8 @@ impl GenerationService {
                         attempts: 0,
                         provider_failure: None,
                     };
-                    service.settle(&stream_id, &owner, &projector, &stopped, &context_transform);
+                    let checkpoint = service.checkpoint_after(&stream_id, &chat_for_lease, checkpoint).await;
+                    service.settle(&stream_id, &owner, &projector, &stopped, &context_transform, checkpoint);
                     return;
                 }
                 Err(refusal) => {
@@ -2421,7 +2404,8 @@ impl GenerationService {
                         provider_failure: None,
                     })
             };
-            service.settle(&stream_id, &owner, &projector, &outcome, &context_transform);
+            let checkpoint = service.checkpoint_after(&stream_id, &chat_for_lease, checkpoint).await;
+            service.settle(&stream_id, &owner, &projector, &outcome, &context_transform, checkpoint);
         });
         Ok(StartReceipt { stream_id: receipt_stream, stopped: starting.is_stopped() })
     }
@@ -2467,6 +2451,7 @@ impl GenerationService {
         projector: &Projector,
         outcome: &TerminalOutcome,
         context_transform: &GenerationContextTransform,
+        turn_checkpoint: Option<Value>,
     ) {
         let (_settling, live) = self.begin_settling(stream_id);
         // The host's sink saves the visible assistant while it handles the terminal event below;
@@ -2526,6 +2511,7 @@ impl GenerationService {
             provider_failure: outcome.provider_failure.as_ref().map(|f| f.to_value()),
             timeline_snapshot: Some(snapshot),
             public_tool_call_ids: Some(public_tool_call_ids),
+            turn_checkpoint,
             ..GenerationEnd::default()
         };
         // `decideGenerationTerminal`: the closed copy, never the provider's raw error body (that
@@ -2963,6 +2949,7 @@ impl ServiceHooks {
         if let Some(hooks) = &self.chat_hooks {
             hooks.notify(&format!("Aiden needs your permission to use {}", call.tool_call.name), "permission_prompt");
         }
+        let plain_card = ask.details.is_none();
         let approval_id = deps.ids.uuid();
         let (tx, rx) = oneshot::channel();
         let offered = ask.scopes.clone().unwrap_or_else(|| vec![ToolApprovalScope::Once]);
@@ -2979,17 +2966,18 @@ impl ServiceHooks {
                 tool_name: call.tool_call.name.clone(),
                 summary: JsString::from(ask.summary.as_str()),
                 details: ask.details.clone(),
-                preview: None,
+                // The exact command or change, for a plain card only (`llm-client.ts:9964-9971`).
+                preview: plain_card
+                    .then(|| tool_approval_preview(&call.tool_call.name, &Value::Object(call.args.clone())))
+                    .flatten()
+                    .map(|preview| preview.to_value()),
                 // `llm-client.ts` reads the command in plain words at request time, with the
                 // chat's workspace folder and the home directory as context, and only when the
                 // prompt carries no structured details (`approvalDetails ? undefined : ...`).
-                reading: if ask.details.is_some() {
-                    None
-                } else {
-                    deps.approvals
-                        .command_reading(&self.chat_id, &call.tool_call.name, call.args)
-                        .and_then(|reading| aiden_json::to_value(&reading).ok())
-                },
+                reading: plain_card
+                    .then(|| deps.approvals.command_reading(&self.chat_id, &call.tool_call.name, call.args))
+                    .flatten()
+                    .and_then(|reading| aiden_json::to_value(&reading).ok()),
                 scopes: ask.scopes.clone(),
                 // `workspaceAutoWouldJudge(...)`: the Ask card says when Auto would judge it.
                 auto_would_judge: deps.approvals.auto_would_judge(

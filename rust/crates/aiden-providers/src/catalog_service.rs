@@ -62,6 +62,15 @@ impl ModelsCatalogReader {
         }
     }
 
+    /// [`ModelCatalogReader::info_many`] for several providers, whose list is read only once.
+    pub fn info_by_provider<'a>(
+        &self,
+        providers: impl IntoIterator<Item = (CatalogProvider, &'a [String])>,
+    ) -> Vec<IndexMap<String, ModelInfo>> {
+        let catalog = self.display_catalog();
+        providers.into_iter().map(|(provider, model_ids)| info_in(&catalog, &provider, model_ids)).collect()
+    }
+
     /// Request-time limits from Pi-exact metadata and the bundled offline snapshot only.
     pub fn runtime_limits(
         &self,
@@ -78,14 +87,17 @@ impl ModelsCatalogReader {
     }
 }
 
+fn info_in(catalog: &ModelCatalog, provider: &CatalogProvider, model_ids: &[String]) -> IndexMap<String, ModelInfo> {
+    model_ids.iter().map(|id| (id.clone(), resolve_model_info(catalog, provider, id))).collect()
+}
+
 impl ModelCatalogReader for ModelsCatalogReader {
     fn info(&self, provider: &CatalogProvider, model_id: &str) -> ModelInfo {
         resolve_model_info(&self.display_catalog(), provider, model_id)
     }
 
     fn info_many(&self, provider: &CatalogProvider, model_ids: &[String]) -> IndexMap<String, ModelInfo> {
-        let catalog = self.display_catalog();
-        model_ids.iter().map(|id| (id.clone(), resolve_model_info(&catalog, provider, id))).collect()
+        info_in(&self.display_catalog(), provider, model_ids)
     }
 }
 

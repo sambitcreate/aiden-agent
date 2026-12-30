@@ -12,7 +12,7 @@ use crate::app::App;
 /// the entry was made for is still a move.
 pub(crate) fn entered(app: &mut App, section: SettingsSection) {
     if section != SettingsSection::ScheduledTasks {
-        leave_scheduled_tasks(app);
+        app.scheduled.settings_state.leave();
     }
     if section != SettingsSection::AgentSlider {
         app.slider_settings_ui.replace_confirming = false;
@@ -25,16 +25,8 @@ pub(crate) fn entered(app: &mut App, section: SettingsSection) {
 /// The window shows something other than Settings.
 pub(crate) fn left(app: &mut App) {
     aiden_feature_settings::leave_section(app);
-    leave_scheduled_tasks(app);
+    app.scheduled.settings_state.leave();
     app.slider_settings_ui.replace_confirming = false;
-}
-
-/// The Scheduled tasks page's banner, its empty-timezone line and its Remove question end with the
-/// page.
-fn leave_scheduled_tasks(app: &mut App) {
-    app.scheduled.settings_state.save_error = None;
-    app.scheduled.settings_state.timezone_empty = false;
-    app.scheduled.settings_state.removing_task_id = None;
 }
 
 /// Whether a dialog that Settings draws is open. A connection request shows over any page, and the
@@ -52,10 +44,7 @@ pub(crate) fn modal_open(app: &App) -> bool {
     let voice = &app.voice_ui;
     let on_page = match app.settings_ui.section {
         SettingsSection::Voice => {
-            voice.voice_input.gemini_disclosure_open
-                || voice.local_voice.manager_open
-                || voice.history.history_open
-                || voice.history.confirm_off
+            voice.voice_input.gemini_disclosure_open || voice.history.history_open || voice.history.confirm_off
         }
         SettingsSection::ScheduledTasks => {
             aiden_feature_scheduled::settings_page::removing_task(&app.scheduled.settings_state).is_some()
