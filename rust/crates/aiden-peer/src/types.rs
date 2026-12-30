@@ -157,6 +157,20 @@ pub enum PeerConnectionFailure {
     InvalidResponse,
 }
 
+/// A pause the other computer reports about itself (`PeerHostEventLoopStall`): for `duration_ms` its
+/// app answered nobody. The numbers are finite and positive (`parse_event_loop_stall`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PeerHostEventLoopStall {
+    pub detected_at: String,
+    pub duration_ms: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub load_average: Option<f64>,
+    pub cpu_count: u64,
+}
+
+impl Eq for PeerHostEventLoopStall {}
+
 /// Per-host live status (`PeerHostStatus`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -170,6 +184,9 @@ pub struct PeerHostStatus {
     pub last_synced_at: Option<i64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub failure: Option<PeerConnectionFailure>,
+    /// The latest pause that computer reported.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_event_loop_stall: Option<PeerHostEventLoopStall>,
 }
 
 /// One run's state in the host feed (`PeerRunState`).

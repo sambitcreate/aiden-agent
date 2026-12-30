@@ -41,6 +41,9 @@ impl WorkspaceEnvironmentStore for Store {
     }
 }
 
+/// The credential of a phone that may read chats and no files.
+const NO_FILES_TOKEN: &str = "nnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnn";
+
 struct FakeAuth {
     read_token: String,
     write_token: String,
@@ -58,6 +61,8 @@ impl Devices for FakeAuth {
                 ("device-ro", vec![Capability::FilesRead])
             } else if credential == self.write_token {
                 ("device-rw", vec![Capability::FilesRead, Capability::FilesWrite])
+            } else if credential == NO_FILES_TOKEN {
+                ("device-chat", vec![Capability::ServerRead, Capability::ChatRead])
             } else {
                 return Ok(None);
             };
@@ -134,9 +139,17 @@ struct Host {
     handles: Arc<HandleStore>,
     read_token: String,
     write_token: String,
+    /// How often a credential was looked up.
+    calls: Arc<AtomicUsize>,
 }
 
 impl Host {
+    /// The same host without its file service.
+    fn without_files(mut self) -> Self {
+        self.router = Self::router(&self.read_token, &self.write_token, &self.calls, None);
+        self
+    }
+
     /// The real router and file service over one workspace.
     fn over(workspace: &Object) -> Self {
         let handles = Arc::new(HandleStore::with_options(
@@ -163,14 +176,25 @@ impl Host {
         ));
         let read_token = "r".repeat(43);
         let write_token = "w".repeat(43);
+        let calls = Arc::new(AtomicUsize::new(0));
+        let router = Self::router(&read_token, &write_token, &calls, Some(files.clone()));
+        Self { router, files, handles, read_token, write_token, calls }
+    }
+
+    fn router(
+        read_token: &str,
+        write_token: &str,
+        calls: &Arc<AtomicUsize>,
+        files: Option<Arc<AidenRemoteFileService>>,
+    ) -> Arc<Router> {
         let devices = Arc::new(FakeAuth {
-            read_token: read_token.clone(),
-            write_token: write_token.clone(),
-            calls: Arc::new(AtomicUsize::new(0)),
+            read_token: read_token.to_owned(),
+            write_token: write_token.to_owned(),
+            calls: Arc::clone(calls),
         });
         let shutdown = CancellationToken::new();
         let now: Arc<dyn Fn() -> i64 + Send + Sync> = Arc::new(|| 1_000);
-        let router = Arc::new(
+        Arc::new(
             Router::new(RouterDeps {
                 instance_id: "instance-guard".to_owned(),
                 display_name: Arc::new(|| "Studio Mac".to_owned()),
@@ -192,9 +216,8 @@ impl Host {
                 sse: SseTiming::default(),
                 shutdown,
             })
-            .with_extensions(RouterExtensions { files: Some(files.clone()), ..RouterExtensions::default() }),
-        );
-        Self { router, files, handles, read_token, write_token }
+            .with_extensions(RouterExtensions { files: files.map(|files| files as _), ..RouterExtensions::default() }),
+        )
     }
 }
 
@@ -234,7 +257,7 @@ async fn remote_workspace_files_http_routes_omit_worktree_and_submodule_git_file
     .as_object()
     .cloned()
     .unwrap();
-    let Host { router, files, handles, read_token, write_token } = Host::over(&workspace);
+    let Host { router, files, handles, read_token, write_token, .. } = Host::over(&workspace);
 
     let listed = router.handle(request("GET", "/api/aiden/v1/workspaces/ws-wt/files", &read_token)).await;
     assert_eq!(listed.status, 200);
@@ -359,15 +382,19 @@ async fn remote_workspace_files_http_routes_omit_worktree_and_submodule_git_file
     assert_eq!(std::fs::read_to_string(root.join(".claude/settings.json")).expect("read"), initial_claude);
 }
 
-/// An updated phone opens a file linked in a chat with `files/by-path` first and goes back to
-/// walking the tree only after a 404 `not_found`: `workspaceLinkedFile` in main's
-/// AidenRemoteClient.swift:4069 and AidenRemoteClient.kt:3303 (at 2edd2fadf5).
+/// rust-only: v0.75.0 "revision 77: GET /workspaces/:id/files/by-path enforces files:read, strict query
+/// validation, confinement, and PUT compatibility" (aiden-remote-router.test.ts)
+///
+/// The way an updated phone opens a file linked in a chat: `workspaceLinkedFile` in main's
+/// AidenRemoteClient.swift:4069 and AidenRemoteClient.kt:3303 (at 949c8031c2).
 #[tokio::test]
 async fn a_file_linked_in_a_chat_opens_on_updated_phones() {
     let temp = tempfile::tempdir().expect("tempdir");
     let root = std::fs::canonicalize(temp.path()).expect("canonical");
     std::fs::create_dir_all(root.join("src/my views")).expect("mkdir");
+    std::fs::create_dir_all(root.join(".git")).expect("mkdir");
     std::fs::write(root.join("src/my views/App.kt"), "class App\n").expect("file");
+    std::fs::write(root.join(".git/config"), "[core]\n").expect("file");
     let workspace = aiden_json::json!({
         "id": "ws-wt",
         "name": "Linked",
@@ -377,38 +404,54 @@ async fn a_file_linked_in_a_chat_opens_on_updated_phones() {
         "updatedAt": 2,
     });
     let host = Host::over(workspace.as_object().unwrap());
-    let get = async |path: &str| {
-        let reply = host.router.handle(request("GET", &format!("/api/aiden/v1{path}"), &host.read_token)).await;
+    let ask = async |host: &Host, token: &str, query: &str| {
+        let path = format!("/api/aiden/v1/workspaces/ws-wt/files/by-path{query}");
+        let reply = host.router.handle(request("GET", &path, token)).await;
         (reply.status, body(&reply))
     };
+    let get = async |query: &str| ask(&host, &host.write_token, query).await;
+    let code = |refused: &Value| {
+        refused.get("error").and_then(|error| error.get("code")).and_then(Value::as_str).unwrap_or_default().to_owned()
+    };
 
-    // Android percent-encodes the slashes of the path, iOS (`URLQueryItem`) leaves them.
+    // One request. Android percent-encodes the slashes of the path, iOS (`URLQueryItem`) leaves them.
+    let mut document = Value::Null;
     for by_path in ["src%2Fmy%20views%2FApp.kt", "src/my%20views/App.kt"] {
-        let (status, refused) = get(&format!("/workspaces/ws-wt/files/by-path?path={by_path}")).await;
-        let code = refused.get("error").and_then(|error| error.get("code")).and_then(Value::as_str);
-        assert_eq!((status, code), (404, Some("not_found")), "{by_path}");
+        let (status, found) = get(&format!("?path={by_path}")).await;
+        assert_eq!(status, 200, "{by_path}");
+        assert_eq!(found.get("displayPath").and_then(Value::as_str), Some("src/my views/App.kt"));
+        assert_eq!(found.get("content").and_then(Value::as_str), Some("class App\n"));
+        document = found;
     }
 
-    // The way both apps go then: one page for each folder, and the file by its id.
-    let mut directory = String::new();
-    for target in ["src", "src/my views", "src/my views/App.kt"] {
-        let (status, page) = get(&format!("/workspaces/ws-wt/files?tree=1{directory}")).await;
-        assert_eq!(status, 200, "{target}");
-        let entries = page.get("entries").and_then(Value::as_array).expect("entries");
-        let entry = entries
-            .iter()
-            .find(|entry| entry.get("displayPath").and_then(Value::as_str) == Some(target))
-            .expect("the page names the next part of the path");
-        let id = entry.get("id").and_then(Value::as_str).expect("id");
-        if entry.get("kind").and_then(Value::as_str) == Some("directory") {
-            directory = format!("&directory={id}");
-            continue;
-        }
-        let (status, document) = get(&format!("/workspaces/ws-wt/files/{id}")).await;
-        assert_eq!(status, 200);
-        assert_eq!(document.get("displayPath").and_then(Value::as_str), Some(target));
-        assert_eq!(document.get("content").and_then(Value::as_str), Some("class App\n"));
-        return;
+    // The id it came with saves the file.
+    let id = document.get("id").and_then(Value::as_str).expect("id");
+    let save = aiden_json::json!({
+        "content": "class Main\n",
+        "expectedVersion": document.get("version").and_then(Value::as_str).expect("version"),
+    });
+    let path = format!("/api/aiden/v1/workspaces/ws-wt/files/{id}");
+    let saved = host.router.handle(request("PUT", &path, &host.write_token).json(&save)).await;
+    assert_eq!(saved.status, 200, "{}", aiden_json::to_string(&body(&saved)));
+    assert_eq!(std::fs::read_to_string(root.join("src/my views/App.kt")).expect("read"), "class Main\n");
+
+    // Not 404: a phone would take that for an older host and walk through the folders.
+    for refused in ["missing.ts", ".git%2Fconfig", "..%2Fsecret.txt", "src"] {
+        let (status, answer) = get(&format!("?path={refused}")).await;
+        assert_eq!((status, code(&answer).as_str()), (409, "workspace_unavailable"), "{refused}");
     }
-    panic!("the walk never reached the file");
+
+    // Exactly one `path`, checked before the phone is.
+    let lookups = host.calls.load(Ordering::SeqCst);
+    for query in ["", "?path=", "?other=src/a.ts", "?path=src/a.ts&extra=1", "?path=src/a.ts&path=src/b.ts"] {
+        let (status, answer) = get(query).await;
+        assert_eq!((status, code(&answer).as_str()), (400, "invalid_request"), "{query}");
+    }
+    assert_eq!(host.calls.load(Ordering::SeqCst), lookups);
+
+    let (status, answer) = ask(&host, NO_FILES_TOKEN, "?path=src").await;
+    assert_eq!((status, code(&answer).as_str()), (403, "capability_denied"));
+    let host = host.without_files();
+    let (status, answer) = ask(&host, &host.read_token, "?path=src/a.ts").await;
+    assert_eq!((status, code(&answer).as_str()), (404, "not_found"));
 }

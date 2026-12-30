@@ -1,5 +1,6 @@
 //! port-of: renderer/lib/peer-connections.test.ts
 
+use aiden_peer::hosts::freeze_notice::{HostFreezeNoticeTracker, peer_host_freeze_notice};
 use aiden_peer::hosts::peer_connections::{
     PeerConnectionTone, merge_peer_host_status, mint_peer_pairing_attempt_id, peer_discovered_rows,
     peer_host_presentation, peer_local_name_error, peer_pairing_outcome_copy,
@@ -7,7 +8,8 @@ use aiden_peer::hosts::peer_connections::{
 use aiden_peer::routes::{PeerRouteKind, PeerRouteOrigin};
 use aiden_peer::types::{
     PeerBlockedReason, PeerConnectionFailure, PeerConnectionState, PeerDiscoveredDevice, PeerFeedState,
-    PeerHostRouteView, PeerHostStatus, PeerHostView, PeerPairingFailure, PeerSupervisorState, peer_pairing_attempt_id,
+    PeerHostEventLoopStall, PeerHostRouteView, PeerHostStatus, PeerHostView, PeerPairingFailure, PeerSupervisorState,
+    peer_pairing_attempt_id,
 };
 
 const NOW: i64 = 1_791_028_800_000; // 2026-10-03T12:00:00.000Z
@@ -37,6 +39,7 @@ fn status(state: PeerSupervisorState, generation: u64, host_id: &str) -> PeerHos
         stale: false,
         last_synced_at: None,
         failure: None,
+        last_event_loop_stall: None,
     }
 }
 
@@ -292,4 +295,103 @@ fn connection_recovery_names_the_failing_step_and_suggests_actions_for_the_route
     let d = mixed.detail.unwrap();
     assert!(d.contains("same network or Tailscale"));
     assert!(!d.contains("Local Network permission") && !d.contains("same tailnet"));
+}
+
+fn stall(detected_at: &str, duration_ms: f64, load_average: Option<f64>) -> PeerHostEventLoopStall {
+    PeerHostEventLoopStall { detected_at: detected_at.to_owned(), duration_ms, load_average, cpu_count: 8 }
+}
+
+/// `new Date(NOW + offset).toISOString()`, for offsets within the hour before or after.
+fn iso(offset_ms: i64) -> String {
+    let (hour, ms) = if offset_ms < 0 { (11, offset_ms + 3_600_000) } else { (12, offset_ms) };
+    format!("2026-10-03T{hour}:{:02}:{:02}.{:03}Z", ms / 60_000, ms / 1_000 % 60, ms % 1_000)
+}
+
+/// rust-only: v0.75.0 "host freeze notice distinguishes CPU overload from a busy Aiden main process and
+/// enforces 5-minute freshness"
+#[test]
+fn host_freeze_notice_distinguishes_cpu_overload_from_a_busy_app_and_enforces_five_minutes() {
+    let studio = host(|_| {});
+    let said = |stall: PeerHostEventLoopStall| {
+        peer_host_freeze_notice(&studio, Some(&stall), NOW).map(|notice| (notice.title, notice.description))
+    };
+    let text = |stall: PeerHostEventLoopStall| said(stall).unwrap().1;
+    let at = iso(-10_000);
+    assert_eq!(
+        said(stall(&at, 6_000.0, Some(14.2))),
+        Some((
+            "Studio Mac briefly froze".to_owned(),
+            "Studio Mac was unresponsive for 6 seconds because the host CPU was overloaded (load 14.2 across 8 cores)."
+                .to_owned()
+        ))
+    );
+    let one_core = PeerHostEventLoopStall { cpu_count: 1, ..stall(&at, 12_300.0, Some(2.0)) };
+    assert_eq!(
+        text(one_core),
+        "Studio Mac was unresponsive for 13 seconds because the host CPU was overloaded (load 2.0 across 1 core)."
+    );
+    let busy = "Studio Mac was unresponsive for 5.5 seconds because the Aiden main process was busy.";
+    for load in [None, Some(3.1), Some(8.0)] {
+        assert_eq!(text(stall(&at, 5_500.0, load)), busy);
+    }
+    // The same number whether the last tenth is there or not (main says 7 seconds here).
+    assert!(text(stall(&at, 6_020.0, None)).contains("for 6 seconds because"));
+
+    assert_eq!(peer_host_freeze_notice(&studio, None, NOW), None);
+    assert_eq!(said(stall(&at, 4_999.0, None)), None);
+    assert!(said(stall(&iso(-300_000), 5_000.0, None)).is_some());
+    assert_eq!(said(stall(&iso(-300_001), 6_000.0, None)), None);
+}
+
+/// rust-only: v0.75.0 "host freeze tracker emits at most one warning per (hostId, detectedAt) key"
+#[test]
+fn host_freeze_tracker_emits_at_most_one_warning_for_each_pause_of_a_host() {
+    let mut tracker = HostFreezeNoticeTracker::default();
+    let hosts = [
+        host(|_| {}),
+        host(|h| {
+            h.id = "install_lab".to_owned();
+            h.name = "Lab Linux".to_owned();
+        }),
+    ];
+    let connected = |id: &str, stall: PeerHostEventLoopStall| PeerHostStatus {
+        feed: PeerFeedState::Live,
+        last_event_loop_stall: Some(stall),
+        ..status(PeerSupervisorState::Connected { since: NOW }, 2, id)
+    };
+    let mut keys = |statuses: &[PeerHostStatus], now: i64| -> Vec<String> {
+        tracker.collect(&hosts, statuses, now).into_iter().map(|notice| notice.key).collect()
+    };
+    let first = stall(&iso(-20_000), 5_500.0, Some(12.0));
+    let studio = connected("install_studio", first.clone());
+    let lab = connected("install_lab", first.clone());
+
+    // Nothing is said while the computer is still away.
+    let away = PeerHostStatus { state: PeerSupervisorState::Connecting { attempt: 2 }, ..studio.clone() };
+    assert_eq!(keys(&[away], NOW), Vec::<String>::new());
+    assert_eq!(keys(std::slice::from_ref(&studio), NOW), [format!("install_studio:{}", first.detected_at)]);
+    assert_eq!(keys(std::slice::from_ref(&studio), NOW + 5_000), Vec::<String>::new());
+    assert_eq!(keys(&[studio, lab.clone()], NOW + 10_000), [format!("install_lab:{}", first.detected_at)]);
+    let later = connected("install_studio", stall(&iso(15_000), 7_000.0, None));
+    assert_eq!(keys(&[later.clone(), lab], NOW + 20_000), [format!("install_studio:{}", iso(15_000))]);
+
+    let view = peer_host_presentation(&hosts[0], Some(&later), NOW + 20_000);
+    assert_eq!((view.label.as_str(), view.tone), ("Ready", PeerConnectionTone::Green));
+    assert!(view.detail.unwrap().contains("Aiden main process was busy"));
+    assert_eq!(peer_host_presentation(&hosts[0], Some(&later), NOW + 400_000).detail, None);
+
+    // While it is tried again after a timeout the reason takes the place of the advice.
+    let retrying = |failure| {
+        let backoff = PeerHostStatus {
+            state: PeerSupervisorState::Backoff { attempt: 1, retry_at: NOW + 23_000 },
+            failure: Some(failure),
+            ..later.clone()
+        };
+        peer_host_presentation(&hosts[0], Some(&backoff), NOW + 20_000).detail.unwrap()
+    };
+    assert_eq!(
+        retrying(PeerConnectionFailure::Timeout),
+        "Studio Mac was unresponsive for 7 seconds because the Aiden main process was busy. Trying again in 3 seconds."
+    );
+    assert!(retrying(PeerConnectionFailure::Refused).starts_with("The other computer refused the connection."));
 }

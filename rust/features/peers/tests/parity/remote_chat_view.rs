@@ -688,6 +688,7 @@ fn opening_a_remote_chat_directly_waits_for_the_paired_hosts_before_calling_the_
             stale: false,
             last_synced_at: None,
             failure: None,
+            last_event_loop_stall: None,
         }],
     );
     assert_eq!(live[0].availability, HostAvailability::Online);

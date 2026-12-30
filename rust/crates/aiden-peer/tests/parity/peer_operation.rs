@@ -1135,3 +1135,29 @@ fn a_remote_bot_chat_pages_back_from_its_oldest_entry_and_takes_back_a_queued_me
         .is_err()
     );
 }
+
+/// rust-only: a file by its path on a computer of revision 77. Main has no such call yet: only
+/// phones ask for it there.
+#[test]
+fn a_file_is_asked_for_by_its_path() {
+    let by_path = |path: &str| {
+        peer_operation_request(&json!({ "operation": "fileByPath", "workspaceId": "ws-1", "filePath": path }))
+    };
+    let request = by_path("src/my views/a&b=c.ts").unwrap();
+    assert_eq!(request.method.as_deref().unwrap_or("GET"), "GET");
+    assert_eq!(request.path, "/workspaces/ws-1/files/by-path?path=src%2Fmy%20views%2Fa%26b%3Dc.ts");
+    assert!(by_path("").is_err());
+    assert!(by_path(&"a".repeat(1_025)).is_err());
+    assert!(peer_operation_request(&json!({ "operation": "fileByPath", "filePath": "a.ts" })).is_err());
+
+    let document = json!({
+        "id": format!("file_{}", "a".repeat(43)).as_str(),
+        "displayPath": "a.ts",
+        "content": "a",
+        "version": "0".repeat(64).as_str(),
+        "truncated": false,
+    });
+    let operation = json!({ "operation": "fileByPath", "workspaceId": "ws-1", "filePath": "a.ts" });
+    assert_eq!(peer_operation_result(&operation, Some(document.clone())).unwrap(), Some(document));
+    assert!(peer_operation_result(&operation, Some(json!({ "id": "file_x" }))).is_err());
+}

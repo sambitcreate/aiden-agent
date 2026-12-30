@@ -32,6 +32,7 @@ fn seed_clone_host(app: &mut AppHarness) {
             stale: false,
             last_synced_at: None,
             failure: None,
+            last_event_loop_stall: None,
         }]);
         f.override_roots = Some(vec![HostBrowserRoot {
             id: "root-projects".into(),

@@ -7,6 +7,8 @@
 //! filesystem identity it was issued under; a replaced folder, a multiply-linked file or a
 //! swapped ancestor fails closed instead of authorizing something the phone never saw.
 
+mod by_path;
+
 use std::collections::HashMap;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -159,16 +161,22 @@ pub fn projected_document(
     display_path: &str,
     document: &crate::workspace_files::WorkspaceFileDocument,
 ) -> Value {
-    let mut out = Object::new();
-    out.insert("id", file_id.into());
-    out.insert("displayPath", display_path.into());
-    out.insert("content", document.content.as_str().into());
-    out.insert("version", document.version.as_str().into());
-    out.insert("truncated", false.into());
-    if let Some(warning) = &document.warning {
+    let mut out = file_document(file_id, display_path, &document.content, &document.version);
+    if let (Some(warning), Value::Object(out)) = (&document.warning, &mut out) {
         let bounded: String = warning.chars().take(500).collect();
         out.insert("warning", bounded.as_str().into());
     }
+    out
+}
+
+/// A `FileDocument` of the contract.
+fn file_document(file_id: &str, display_path: &str, content: &str, version: &str) -> Value {
+    let mut out = Object::new();
+    out.insert("id", file_id.into());
+    out.insert("displayPath", display_path.into());
+    out.insert("content", content.into());
+    out.insert("version", version.into());
+    out.insert("truncated", false.into());
     Value::Object(out)
 }
 
@@ -475,27 +483,25 @@ impl AidenRemoteFileService {
     }
 
     fn assert_root(&self, workspace: &Object, folder_path: &str) -> Result<ManagedWorktreeRootIdentity, HostError> {
-        let configured = workspace
-            .get("folderPath")
-            .and_then(Value::as_str)
-            .ok_or_else(|| HandleError(HandleCode::RootPolicyChanged).map(HandleResource::File))?;
+        self.root_identity(workspace, folder_path).map_err(|error| error.map(HandleResource::File))
+    }
+
+    /// `assertRoot`: the folder the workspace names, which must still be the one it was opened as.
+    fn root_identity(&self, workspace: &Object, folder_path: &str) -> Result<ManagedWorktreeRootIdentity, HandleError> {
+        let configured =
+            workspace.get("folderPath").and_then(Value::as_str).ok_or(HandleError(HandleCode::RootPolicyChanged))?;
         let configured = fixed_alias_path(configured);
+        let changed = || HandleError(HandleCode::FilesystemIdentityChanged);
         if configured != folder_path {
-            return Err(HandleError(HandleCode::FilesystemIdentityChanged).map(HandleResource::File));
+            return Err(changed());
         }
-        let configured_stat = self
-            .filesystem
-            .lstat(Path::new(&configured))
-            .map_err(|_| HandleError(HandleCode::FilesystemIdentityChanged).map(HandleResource::File))?;
-        let current = self
-            .filesystem
-            .stat(Path::new(folder_path))
-            .map_err(|_| HandleError(HandleCode::FilesystemIdentityChanged).map(HandleResource::File))?;
+        let configured_stat = self.filesystem.lstat(Path::new(&configured)).map_err(|_| changed())?;
+        let current = self.filesystem.stat(Path::new(folder_path)).map_err(|_| changed())?;
         if !configured_stat.is_directory
             || configured_stat.device != current.device
             || configured_stat.inode != current.inode
         {
-            return Err(HandleError(HandleCode::FilesystemIdentityChanged).map(HandleResource::File));
+            return Err(changed());
         }
         Ok(ManagedWorktreeRootIdentity {
             path: std::path::PathBuf::from(folder_path),
@@ -1068,13 +1074,7 @@ impl AidenRemoteFileService {
                             .map_err(|error| map_confined_read_error(&error))?;
                     let content = decode_workspace_file_text(&read.content, display_path)
                         .map_err(|_| crate::workspace_files::map_snapshot_read_error())?;
-                    let mut out = Object::new();
-                    out.insert("id", file_id.into());
-                    out.insert("displayPath", display_path.into());
-                    out.insert("content", content.as_str().into());
-                    out.insert("version", read.digest.as_str().into());
-                    out.insert("truncated", false.into());
-                    Ok(Value::Object(out))
+                    Ok(file_document(file_id, display_path, &content, &read.digest))
                 }
                 None => {
                     let document =
@@ -1278,6 +1278,10 @@ impl crate::ports::FilesPort for AidenRemoteFileService {
 
     fn read(&self, device_id: &str, workspace_id: &str, file_id: &str) -> HostResult<Value> {
         self.read(device_id, workspace_id, file_id)
+    }
+
+    fn read_by_path(&self, device_id: &str, workspace_id: &str, path: &str) -> HostResult<Value> {
+        self.read_by_path(device_id, workspace_id, path)
     }
 
     fn write(&self, device_id: &str, workspace_id: &str, file_id: &str, body: &Value) -> HostResult<Value> {
