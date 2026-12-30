@@ -229,9 +229,8 @@ impl ScheduledTaskAppDeps for DesktopScheduleAppDeps {
     async fn test_codemode(
         &self,
         input: aiden_schedule::application::AppTestCodemodeInput,
-        workspace: Option<&AppWorkspaceInfo>,
     ) -> Result<aiden_schedule::trigger::ScheduledTaskCodemodeTestResult, String> {
-        self.scheduler()?.checks.test(input, workspace.map(|workspace| workspace.folder_path.as_path())).await
+        self.scheduler()?.checks.test(input).await
     }
 
     /// Through a connection that is already open; it never connects.

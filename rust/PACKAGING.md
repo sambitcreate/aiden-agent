@@ -54,7 +54,7 @@ Build the 7 native Linux ELF helpers for the target architecture (`x64` or `arm6
 - `aiden-global-shortcuts-portal` (installed to both `Helpers/aiden-global-shortcuts-portal` and `<install_root>/aiden-global-shortcuts-portal` for Rust `dictation.rs` sibling lookup)
 - `aiden-secret-service-authority`
 - `aiden-worktree-remover`
-- `aiden-lease-flock`
+- `aiden-lease-flock` (after each file save the app asks it whether another program still has the old file open)
 - `aiden-subagent-run-store`
 - `aiden-subagent-file-mutator`
 - `aiden-subagent-shell-runner`
@@ -226,4 +226,4 @@ What remains external CI / repository-owner setup (cannot be run inside offline 
 1. **Apple Developer ID certificate & notarization credentials:** Provision `Developer ID Application: ... (5WP229CBB8)` in the macOS release runner keychain (or `CSC_LINK` / `CSC_KEY_PASSWORD`) and configure one notarization credential strategy (`APPLE_KEYCHAIN_PROFILE` or App Store Connect API key).
 2. **Linux release runners & preinstalled packaging tools:** Run `cargo xtask package linux --build-packages` on Linux x64 and arm64 runners with `dpkg-deb`, `rpmbuild`, and a pinned preinstalled `appimagetool` (no network download at package time).
 3. **GitHub Actions release workflow integration & GitHub Releases publication:** Wire `cargo build --release --features distribution` + `cargo xtask package macos|linux` into the release workflow (with `AIDEN_POSTHOG_PROJECT_KEY` injected only on tagged distribution builds) and upload all archives, `latest-mac.yml`, `latest-linux*.yml`, and `SHA256SUMS` to `https://github.com/sambitcreate/aiden-agent/releases`.
-4. **Live smoke tests on real signed artifacts:** Execute a real Gatekeeper/notarization launch check on a clean macOS host and live AppImage + DEB (`apt-get`) + RPM (`dnf`) upgrade smoke tests in Linux containers/VMs against a staged GitHub release.
+4. **Live smoke tests on real signed artifacts:** Execute a real Gatekeeper/notarization launch check on a clean macOS host and live AppImage + DEB (`apt-get`) + RPM (`dnf`) upgrade smoke tests in Linux containers/VMs against a staged GitHub release. Also finish a task while another app is in front: macOS asks once whether Aiden may send notifications, the banner carries Aiden's name and icon, and a click opens the task's chat, also with the window closed (Linux: the same without the question, through the desktop's notification service).

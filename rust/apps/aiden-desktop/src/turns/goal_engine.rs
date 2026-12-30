@@ -41,7 +41,7 @@ use tokio::sync::oneshot;
 use tokio_util::sync::CancellationToken;
 
 use crate::app::{App, UiEvent, UiSender};
-use crate::notifications::{BannerText, message_previews, post_banner};
+use crate::notifications::{BannerPlace, BannerText, Banners, message_previews, post_banner};
 use crate::turns::generation::ProviderBook;
 use crate::turns::limits::Limits;
 use crate::turns::{DesktopGenerationStart, Event, LeaseGuard, LiveTurn, block_on_ready};
@@ -75,9 +75,6 @@ pub enum GoalEvent {
     },
     /// The round starter appended its notice: reload the open transcript.
     TranscriptChanged { chat_id: String },
-    /// Clicking a desktop notification opens what it is about: a settled goal's chat (`#1080`), or the
-    /// chat or Bot whose reply stopped waiting for a usage limit.
-    Open(Route),
     /// A window round could not start (`declineGoalWindowRound`) or failed: a toast.
     Error { message: String },
 }
@@ -90,7 +87,6 @@ impl std::fmt::Debug for GoalEvent {
             Self::WindowRound { .. } => "WindowRound",
             Self::StartRound { .. } => "StartRound",
             Self::TranscriptChanged { .. } => "TranscriptChanged",
-            Self::Open(_) => "Open",
             Self::Error { .. } => "Error",
         };
         f.debug_tuple("GoalEvent").field(&name).finish()
@@ -194,8 +190,7 @@ struct Shared {
     leases: Mutex<HashMap<String, Weak<RoundLease>>>,
     /// Settle notifications shown, newest last.
     notices: Mutex<Vec<GoalNotification>>,
-    /// Whether they reach the desktop: test runs only record them.
-    post_notices: bool,
+    banners: Arc<Banners>,
     /// Whether this computer is locked. A test run never asks the real one.
     screen_locked: Mutex<fn() -> bool>,
 }
@@ -218,13 +213,11 @@ impl Shared {
         lock(&self.goal_loop).upgrade()
     }
 
-    fn show_notice(&self, opens: Route, notice: GoalNotification) {
-        use aiden_remote_host::pairing_requests::{PairingRequestNotificationContent, PairingRequestNotifierSystem};
-        let system = crate::notifications::SystemNotifications::new();
-        if self.post_notices && system.is_supported() {
-            let content = PairingRequestNotificationContent { title: notice.title.clone(), body: notice.body.clone() };
-            let ui = self.ui.clone();
-            system.notify(&content, Arc::new(move || send(&ui, GoalEvent::Open(opens.clone())))).ok();
+    /// A click opens what it is about: a settled goal's chat (`#1080`), or the chat or Bot whose
+    /// reply stopped waiting for a usage limit.
+    fn show_notice(&self, opens: BannerPlace, notice: GoalNotification) {
+        if self.banners.show(&notice.title, &notice.body, self.banners.opening(opens)).is_err() {
+            eprintln!("goal: The goal notification could not be shown.");
         }
         lock(&self.notices).push(notice);
     }
@@ -303,7 +296,7 @@ impl GoalLoopDeps for LoopDeps {
         let in_front = || self.0.window_rounds().is_some_and(|rounds| rounds.shows_focused(&goal.chat_id));
         let shown = post_banner(text, &in_front, &|| message_previews(&self.0.stores), |banner| {
             let notice = GoalNotification { title: banner.title, body: banner.body };
-            self.0.show_notice(Route::Chat { chat_id: goal.chat_id.clone() }, notice);
+            self.0.show_notice(BannerPlace::Chat(goal.chat_id.clone()), notice);
             Ok(())
         });
         drop(shown);
@@ -993,7 +986,7 @@ impl GoalEngine {
         env: &aiden_core::EnvSnapshot,
         saved: &[GoalRecordV1],
         kept_checks: Vec<serde_json::Value>,
-        post_notices: bool,
+        attended: bool,
     ) -> Self {
         let links = Arc::new(GoalLinks::default());
         let checks = Arc::new(GoalCheckRunner::new(Arc::new(crate::follow_through::DesktopCheckDeps {
@@ -1028,8 +1021,8 @@ impl GoalEngine {
             appended: Mutex::default(),
             leases: Mutex::default(),
             notices: Mutex::default(),
-            post_notices,
-            screen_locked: Mutex::new(if post_notices { crate::online_signal::is_screen_locked } else { || false }),
+            banners: Arc::clone(&services.banners),
+            screen_locked: Mutex::new(if attended { crate::online_signal::is_screen_locked } else { || false }),
         });
         let starter = Arc::new(GoalRoundStarter::new(Arc::new(StarterDeps(Arc::clone(&shared)))));
         let goal_loop = GoalLoop::new(Arc::new(LoopDeps(Arc::clone(&shared), Arc::clone(&starter))));
@@ -1148,7 +1141,7 @@ impl GoalEngine {
     }
 
     /// Shows a system notification; a click on it goes to `opens`.
-    pub fn show_notice(&self, opens: Route, notice: GoalNotification) {
+    pub fn show_notice(&self, opens: BannerPlace, notice: GoalNotification) {
         self.shared.show_notice(opens, notice);
     }
 
@@ -1254,10 +1247,6 @@ pub fn handle(s: &mut App, event: GoalEvent) {
                 s.reload_transcript();
             }
             s.reload_chats();
-            s.sync();
-        }
-        GoalEvent::Open(route) => {
-            s.go_to(route);
             s.sync();
         }
         GoalEvent::Error { message } => s.toast_error_now(&message, None),

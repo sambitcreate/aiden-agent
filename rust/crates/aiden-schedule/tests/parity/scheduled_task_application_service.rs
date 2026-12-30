@@ -1,6 +1,7 @@
 //! port-of: main/services/scheduled-task-application-service.test.ts
 //!
-//! Covers all 9 test cases of `main/services/scheduled-task-application-service.test.ts`.
+//! Covers all 9 test cases of `main/services/scheduled-task-application-service.test.ts`, and v0.75's
+//! of `testCodemode`; the one with real tools is in the desktop's `tests/e2e/scheduled/checks.rs`.
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -8,12 +9,13 @@ use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use aiden_schedule::application::{
-    AppMcpServer, AppWorkspaceInfo, LifecycleSaveOptions, ScheduledTaskAppDeps, ScheduledTaskApplicationService,
+    AppMcpServer, AppTestCodemodeInput, AppWorkspaceInfo, LifecycleSaveOptions, ScheduledTaskAppDeps,
+    ScheduledTaskApplicationService,
 };
 use aiden_schedule::mcp_push::{McpPushEventDescriptor, McpPushEventKind};
 use aiden_schedule::remote_schedules::{RemoteMcpServerItem, scheduled_settings_revision, scheduled_task_revision};
 use aiden_schedule::settings::{ScheduledSettingsPatch, scheduled_settings_patch};
-use aiden_schedule::trigger::{ScheduledTaskTrigger, ScheduledTaskWatchSource};
+use aiden_schedule::trigger::{ScheduledTaskCodemodeTestResult, ScheduledTaskTrigger, ScheduledTaskWatchSource};
 use aiden_schedule::types::{
     ScheduledRun, ScheduledRunResult, ScheduledTask, ScheduledTaskInput, ScheduledTaskMode, ScheduledTaskPermission,
     ScheduledTaskSettings,
@@ -29,6 +31,8 @@ struct MockAppDeps {
     stored_keep_awake: Mutex<Option<bool>>,
     saved_options: Mutex<Vec<LifecycleSaveOptions>>,
     check_back_switches: Mutex<Vec<bool>>,
+    /// Each checked **Test check**: its project and its connectors.
+    tests: Mutex<Vec<(Option<String>, Vec<String>)>>,
     mcp_servers: Vec<AppMcpServer>,
     workspace_root: PathBuf,
     home_dir: PathBuf,
@@ -44,6 +48,7 @@ impl MockAppDeps {
             stored_keep_awake: Mutex::new(None),
             saved_options: Mutex::new(Vec::new()),
             check_back_switches: Mutex::new(Vec::new()),
+            tests: Mutex::new(Vec::new()),
             mcp_servers,
             workspace_root,
             home_dir,
@@ -245,6 +250,23 @@ impl ScheduledTaskAppDeps for MockAppDeps {
             name: "One".into(),
             folder_path: self.workspace_root.clone(),
             permission: permission.into(),
+        })
+    }
+    async fn test_codemode(&self, input: AppTestCodemodeInput) -> Result<ScheduledTaskCodemodeTestResult, String> {
+        self.tests.lock().unwrap().push((input.workspace_id, input.mcp_server_ids.unwrap_or_default()));
+        Ok(ScheduledTaskCodemodeTestResult {
+            ok: true,
+            would_wake: false,
+            wake_prompt: None,
+            wake_summary: None,
+            next_state: None,
+            done: None,
+            logs: Vec::new(),
+            tool_calls: Vec::new(),
+            approved_tools: Vec::new(),
+            digest: None,
+            duration_ms: 0,
+            error: None,
         })
     }
     async fn list_mcp_servers(&self) -> Vec<AppMcpServer> {
@@ -741,4 +763,64 @@ async fn saving_approves_the_code_as_it_is_and_ignores_the_callers_binding() {
         ..llm_input("Plain")
     };
     assert!(svc.save(cleared, None, None).await.unwrap().precheck_binding.is_none());
+}
+
+fn dry_run(code: &str, workspace: Option<&str>, servers: &[&str], full: bool) -> AppTestCodemodeInput {
+    AppTestCodemodeInput {
+        code: code.into(),
+        args: None,
+        state: None,
+        event: None,
+        workspace_id: workspace.map(Into::into),
+        mcp_server_ids: (!servers.is_empty()).then(|| servers.iter().map(|id| (*id).to_owned()).collect()),
+        mcp_server_bindings: None,
+        permission: if full { ScheduledTaskPermission::Full } else { ScheduledTaskPermission::ReadOnly },
+    }
+}
+
+/// rust-only: v0.75.0: testCodemode short-circuits zero-tool scripts without touching workspace or MCP callbacks
+#[tokio::test]
+async fn test_codemode_short_circuits_zero_tool_scripts_without_touching_workspace_or_mcp_callbacks() {
+    let tmp = TempDir::new().unwrap();
+    let deps = Arc::new(MockAppDeps::new(vec![], tmp.path().to_path_buf(), tmp.path().join("home")));
+    let svc = ScheduledTaskApplicationService::new(Arc::clone(&deps) as _);
+    // Neither the project nor the connector exists any more.
+    for (workspace, servers, full) in
+        [(Some("workspace-gone"), &[][..], false), (None, &["srv-gone"][..], true), (None, &["srv-gone"][..], false)]
+    {
+        let result = svc.test_codemode(dry_run("return { state: { ok: true } };", workspace, servers, full)).await;
+        assert!(result.expect("no tool is needed").ok);
+    }
+    assert_eq!(*deps.tests.lock().unwrap(), vec![(None, vec![]); 3]);
+}
+
+/// rust-only: v0.75.0: testCodemode gates MCP access on Full permission, resolves ordered servers, and verifies bindings
+///
+/// The bindings are compared where the connectors are (`mcp_tools`, desktop `codemode_tools.rs`).
+#[tokio::test]
+async fn test_codemode_gates_mcp_access_on_full_permission_resolves_ordered_servers_and_verifies_bindings() {
+    let server = |id: &str| AppMcpServer {
+        id: id.into(),
+        name: id.to_uppercase(),
+        enabled: true,
+        hidden: false,
+        allowed_workspace_ids: Vec::new(),
+    };
+    let tmp = TempDir::new().unwrap();
+    let servers = vec![server("srv-a"), server("srv-b")];
+    let deps = Arc::new(MockAppDeps::new(servers, tmp.path().to_path_buf(), tmp.path().join("home")));
+    let svc = ScheduledTaskApplicationService::new(Arc::clone(&deps) as _);
+    let ping = |workspace, servers: &[&str], full| {
+        svc.test_codemode(dry_run("await tools.srv_b_ping({}); return null;", workspace, servers, full))
+    };
+    ping(None, &["srv-b"], false).await.expect("the script itself hears that its tool is unavailable");
+    ping(None, &["srv-b", "srv-a"], true).await.expect("two connectors");
+    let ordered = vec!["srv-b".to_owned(), "srv-a".to_owned()];
+    assert_eq!(*deps.tests.lock().unwrap(), [(None, vec![]), (None, ordered)]);
+
+    let both = ping(Some("workspace-1"), &["srv-b"], true).await.unwrap_err();
+    assert!(both.contains("either one project or MCP servers"), "{both}");
+    assert!(ping(None, &["srv-gone"], true).await.unwrap_err().contains("no longer exists"));
+    assert!(ping(Some("workspace-gone"), &[], false).await.unwrap_err().contains("not found"));
+    assert_eq!(deps.tests.lock().unwrap().len(), 2);
 }

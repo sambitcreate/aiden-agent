@@ -11,6 +11,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use aiden_core::{Clock, SystemClock, utf16_prefix};
 use aiden_fs::sqlite::{
     apply_sqlite_memory_caps, initialize_sqlite_reclamation, reclaim_sqlite_pages, shrink_sqlite_memory,
+    wait_for_sqlite_locks,
 };
 use aiden_json::Value;
 use rusqlite::{Connection, ErrorCode, OpenFlags, OptionalExtension as _, Row, params};
@@ -567,7 +568,7 @@ impl ImageRunLedger {
         assert_private(&file, false)?;
         let flags = OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX;
         let db = Connection::open_with_flags(&file, flags)?;
-        db.busy_timeout(std::time::Duration::from_millis(100))?;
+        wait_for_sqlite_locks(&db)?;
         apply_sqlite_memory_caps(&db)?;
         initialize_sqlite_reclamation(&db)?;
         db.execute_batch("PRAGMA foreign_keys=ON; PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL;")?;
@@ -1058,6 +1059,8 @@ mod sqlite_memory_tests {
             let cache: i64 = db.query_row("PRAGMA cache_size", [], |r| r.get(0)).unwrap();
             assert_eq!(mmap, 0);
             assert_eq!(cache, aiden_fs::sqlite::SQLITE_CACHE_SIZE_KIB);
+            let wait: i64 = db.query_row("PRAGMA busy_timeout", [], |r| r.get(0)).unwrap();
+            assert_eq!(wait, 5_000, "a backup may hold the file for a moment");
         }
         ledger.shrink_memory();
         ledger.close();
