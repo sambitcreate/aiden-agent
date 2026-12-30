@@ -7,9 +7,11 @@ use crate::document::{Document, Room};
 use crate::syntax::{Lexer, ObjectId, Token, hex_bytes, hex_digits, reference, value_of};
 use crate::work::{OutOfTime, Work};
 
-/// Codes of all fonts of a file together. Far more than fonts have; without it a few bytes of a
-/// damaged range could fill the memory.
-const MAX_MAPPED_CODES: usize = 500_000;
+/// UTF-16 units that the codes of all fonts of a file stand for together. Far more than fonts have;
+/// without it a few bytes of a damaged range could fill the memory.
+const MAX_MAPPED_UNITS: usize = 1_000_000;
+/// Font names remembered for one page. A page has a few.
+const MAX_PAGE_FONTS: usize = 1_000;
 
 #[derive(Debug, Clone)]
 enum Characters {
@@ -50,10 +52,8 @@ fn units(raw: &[u8]) -> Vec<u16> {
 impl CharacterMap {
     fn insert(&mut self, code: u32, characters: &[u16], room: &mut usize) {
         let Ok(code) = u16::try_from(code) else { return };
-        if *room == 0 {
-            return;
-        }
-        *room -= 1;
+        let Some(left) = room.checked_sub(characters.len().max(1)) else { return };
+        *room = left;
         let characters = match characters {
             [unit] => Characters::Unit(*unit),
             units => Characters::Units(units.into()),
@@ -61,11 +61,10 @@ impl CharacterMap {
         self.codes.insert(code, characters);
     }
 
-    fn read(data: &[u8], room: &mut usize, work: &mut Work) -> Result<Self, OutOfTime> {
+    fn read(data: &[u8], room: &mut usize, work: &Work) -> Result<Self, OutOfTime> {
         let mut map = Self::default();
-        let mut lexer = Lexer::new(data);
+        let mut lexer = Lexer::new(data, work);
         while let Some(token) = lexer.next() {
-            let before = lexer.position();
             match token {
                 Token::Word(b"beginbfchar") => {
                     while let (Some(Token::Hex(from)), Some(Token::Hex(to))) = (lexer.next(), lexer.next()) {
@@ -78,12 +77,12 @@ impl CharacterMap {
                 Token::Word(b"beginbfrange") => map.read_ranges(&mut lexer, room, work)?,
                 _ => {}
             }
-            work.spend(lexer.position() - before + 1)?;
         }
+        work.check()?;
         Ok(map)
     }
 
-    fn read_ranges(&mut self, lexer: &mut Lexer<'_>, room: &mut usize, work: &mut Work) -> Result<(), OutOfTime> {
+    fn read_ranges(&mut self, lexer: &mut Lexer<'_, '_>, room: &mut usize, work: &Work) -> Result<(), OutOfTime> {
         while let (Some(Token::Hex(from)), Some(Token::Hex(to))) = (lexer.next(), lexer.next()) {
             self.two_bytes |= hex_digits(from).count() > 2;
             let range = code(from).zip(code(to)).filter(|(from, to)| to >= from && to - from <= 0xffff);
@@ -92,7 +91,7 @@ impl CharacterMap {
                     let mut characters = units(first);
                     let Some((from, to)) = range else { continue };
                     for code in from..=to {
-                        if *room == 0 || characters.is_empty() {
+                        if characters.len() > *room || characters.is_empty() {
                             break;
                         }
                         self.insert(code, &characters, room);
@@ -154,30 +153,58 @@ pub(crate) fn decode(bytes: &[u8], map: Option<&CharacterMap>, limit: usize, out
 #[derive(Debug)]
 pub(crate) struct Fonts {
     known: HashMap<ObjectId, Option<Rc<CharacterMap>>>,
+    /// Those of the page that is read, by name. Its text names the same few again and again.
+    of_page: HashMap<Vec<u8>, Option<Rc<CharacterMap>>>,
     room: usize,
 }
 
 impl Fonts {
     pub(crate) fn new() -> Self {
-        Self { known: HashMap::new(), room: MAX_MAPPED_CODES }
+        Self { known: HashMap::new(), of_page: HashMap::new(), room: MAX_MAPPED_UNITS }
     }
 
-    /// The characters of the font `name` of a page's `resources`.
+    /// The names mean the fonts of another page from here on.
+    pub(crate) fn next_page(&mut self) {
+        self.of_page.clear();
+    }
+
+    /// The characters of the font `name` of the page's `resources`.
     pub(crate) fn named(
         &mut self,
         document: &Document<'_>,
         resources: Option<&[u8]>,
         name: &[u8],
         room: &mut Room,
-        work: &mut Work,
+        work: &Work,
     ) -> Result<Option<Rc<CharacterMap>>, OutOfTime> {
+        if let Some(known) = self.of_page.get(name) {
+            return Ok(known.clone());
+        }
         let map = || {
-            let fonts = document.resolved(value_of(document.resolved(resources?), "Font")?);
-            let font = document.resolved(value_of(fonts, std::str::from_utf8(name).ok()?)?);
-            reference(value_of(font, "ToUnicode")?)
+            let fonts = document.resolved(value_of(document.resolved(resources?, work), "Font", work)?, work);
+            let font = document.resolved(value_of(fonts, std::str::from_utf8(name).ok()?, work)?, work);
+            reference(value_of(font, "ToUnicode", work)?, work)
         };
-        work.spend(resources.map_or(1, <[u8]>::len))?;
-        let Some(id) = map() else { return Ok(None) };
+        let id = map();
+        work.check()?;
+        let found = match id {
+            Some(id) => self.read(document, id, room, work)?,
+            None => None,
+        };
+        if self.of_page.len() < MAX_PAGE_FONTS {
+            self.of_page.insert(name.to_vec(), found.clone());
+        }
+        Ok(found)
+    }
+
+    /// The characters in the stream `id`.
+    fn read(
+        &mut self,
+        document: &Document<'_>,
+        id: ObjectId,
+        room: &mut Room,
+        work: &Work,
+    ) -> Result<Option<Rc<CharacterMap>>, OutOfTime> {
         if let Some(known) = self.known.get(&id) {
             return Ok(known.clone());
         }

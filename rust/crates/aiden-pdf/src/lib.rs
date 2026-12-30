@@ -94,11 +94,12 @@ pub fn extract_pdf_text(bytes: &[u8], limits: &PdfTextLimits) -> PdfText {
     if !is_pdf(bytes) {
         return PdfText::Failed("Not a valid PDF file.".to_owned());
     }
-    let encryption = pdf_encryption(bytes);
-    if encryption.needs_password {
+    let work = work::Work::new(limits.time);
+    let encryption = encryption::encryption_within(bytes, &work);
+    if encryption.needs_password && work.check().is_ok() {
         return PdfText::Locked;
     }
-    match text::read_pages(bytes, limits) {
+    match text::read_pages(bytes, limits, &work) {
         Err(work::OutOfTime) => PdfText::Failed("PDF text extraction timed out.".to_owned()),
         // Its text is there, but encrypted: calling it a scan would be wrong.
         Ok(PdfText::NoText { .. }) if encryption.encrypted => {

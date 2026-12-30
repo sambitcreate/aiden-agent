@@ -8,11 +8,13 @@ use cbc::cipher::{BlockModeEncrypt as _, KeyIvInit as _, block_padding::NoPaddin
 use memchr::memmem;
 use sha2::{Digest as _, Sha256, Sha384, Sha512};
 
+use crate::PDF_TEXT_TIME_LIMIT;
 use crate::digest::{md5, rc4};
 use crate::is_pdf;
 use crate::syntax::{
-    Lexer, ObjectId, Token, integer_of, name_of, object_header, reference, string_bytes, string_of, value_of,
+    Lexer, ObjectId, Token, integer_of, is_space, name_of, object_header, reference, string_bytes, string_of, value_of,
 };
+use crate::work::Work;
 
 /// `PDF_STANDARD_PADDING`.
 const PADDING: [u8; 32] = [
@@ -32,6 +34,14 @@ pub struct PdfEncryption {
 /// `detectPdfEncryption`.
 #[must_use]
 pub fn pdf_encryption(bytes: &[u8]) -> PdfEncryption {
+    encryption_within(bytes, &Work::new(PDF_TEXT_TIME_LIMIT))
+}
+
+/// [`pdf_encryption`] as part of other work. A file whose check takes too long counts as locked.
+///
+/// Attaching a file runs this on the window's thread, so it goes through the file a fixed number of
+/// times, whatever is in it.
+pub(crate) fn encryption_within(bytes: &[u8], work: &Work) -> PdfEncryption {
     const ENCRYPT: &[u8] = b"/Encrypt";
     let open = PdfEncryption { encrypted: false, needs_password: false };
     if !is_pdf(bytes) {
@@ -45,42 +55,60 @@ pub fn pdf_encryption(bytes: &[u8]) -> PdfEncryption {
     if values().next().is_none() {
         return open;
     }
-    // The last one that names a dictionary. When none does, the file counts as locked.
-    let dictionary = values().take(MAX_ENCRYPTION_ENTRIES).find_map(|value| {
-        let value = &value[..value.len().min(MAX_ENCRYPTION_BYTES)];
-        match Lexer::new(value).next()? {
-            Token::DictionaryStart => Some(value),
-            Token::Word(_) => Some(object_body(bytes, reference(&value[..value.len().min(40)])?)?),
-            _ => None,
-        }
-    });
-    let opens = dictionary.is_some_and(|dictionary| empty_password_opens(dictionary, first_file_id(bytes).as_deref()));
+    let opens = dictionary(bytes, values().take(MAX_ENCRYPTION_ENTRIES), work)
+        .is_some_and(|dictionary| empty_password_opens(dictionary, first_file_id(bytes, work).as_deref(), work));
     PdfEncryption { encrypted: true, needs_password: !opens }
 }
 
-/// A file has one for each time it was saved again; each may cost a search through the file.
+/// A file has one for each time it was saved again.
 const MAX_ENCRYPTION_ENTRIES: usize = 64;
 /// More than any encryption dictionary takes.
 const MAX_ENCRYPTION_BYTES: usize = 64 * 1024;
 
-/// `findObjectBody`: the dictionary of an object, as it was last written.
-fn object_body(bytes: &[u8], id: ObjectId) -> Option<&[u8]> {
-    let at = memmem::rfind_iter(bytes, b"obj").find(|at| object_header(bytes, *at) == Some(id))?;
-    let body = &bytes[at + 3..];
-    let body = &body[..body.len().min(MAX_ENCRYPTION_BYTES)];
-    let mut lexer = Lexer::new(body);
-    lexer.skip_space();
-    Some(lexer.rest())
+/// The dictionary of the first of `entries` that names one. Without any, the file counts as locked.
+fn dictionary<'a>(bytes: &'a [u8], entries: impl Iterator<Item = &'a [u8]>, work: &Work) -> Option<&'a [u8]> {
+    let mut found = None;
+    let mut wanted: Vec<ObjectId> = Vec::new();
+    for value in entries {
+        let value = &value[..value.len().min(MAX_ENCRYPTION_BYTES)];
+        match Lexer::new(value, work).next() {
+            Some(Token::DictionaryStart) => {
+                found = Some(value);
+                break;
+            }
+            Some(Token::Word(_)) => wanted.extend(reference(&value[..value.len().min(40)], work)),
+            _ => {}
+        }
+    }
+    // `findObjectBody` for all of them in one pass, each as it was last written. An object that is
+    // found leaves only the entries before its own to look for.
+    for at in memmem::rfind_iter(bytes, b"obj") {
+        if wanted.is_empty() {
+            break;
+        }
+        let Some(id) = object_header(bytes, at) else { continue };
+        if let Some(index) = wanted.iter().position(|entry| *entry == id) {
+            let body = &bytes[at + 3..];
+            let mut lexer = Lexer::new(&body[..body.len().min(MAX_ENCRYPTION_BYTES)], work);
+            lexer.skip_space();
+            found = Some(lexer.rest());
+            wanted.truncate(index);
+        }
+    }
+    found
 }
 
-/// `parseTrailerFirstId`.
-fn first_file_id(bytes: &[u8]) -> Option<Vec<u8>> {
-    memmem::rfind_iter(bytes, b"/ID").find_map(|at| {
-        let value = &bytes[at + 3..];
-        let mut lexer = Lexer::new(&value[..value.len().min(MAX_ENCRYPTION_BYTES)]);
-        (lexer.next()? == Token::ArrayStart).then_some(())?;
-        string_bytes(lexer.next()?)
-    })
+/// `parseTrailerFirstId`: the last `/ID` with an array that begins with a string, as main looks for
+/// it. Only blanks may stand between the three.
+fn first_file_id(bytes: &[u8], work: &Work) -> Option<Vec<u8>> {
+    fn after_blanks(data: &[u8]) -> &[u8] {
+        &data[data.iter().take_while(|byte| is_space(**byte)).count()..]
+    }
+    let value = memmem::rfind_iter(bytes, b"/ID").find_map(|at| {
+        let value = after_blanks(after_blanks(&bytes[at + 3..]).strip_prefix(b"[")?);
+        matches!(value.first(), Some(b'(' | b'<')).then_some(value)
+    })?;
+    string_bytes(Lexer::new(&value[..value.len().min(MAX_ENCRYPTION_BYTES)], work).next()?)
 }
 
 /// `computeR6UserHash` for the empty password (ISO 32000-2, algorithm 2.B).
@@ -104,8 +132,8 @@ fn revision_6_hash(salt: &[u8]) -> [u8; 32] {
 }
 
 /// The length of the file key in bytes.
-fn key_length(dictionary: &[u8], version: i64) -> usize {
-    let bits = match (version, integer_of(dictionary, "Length")) {
+fn key_length(dictionary: &[u8], version: i64, work: &Work) -> usize {
+    let bits = match (version, integer_of(dictionary, "Length", work)) {
         (1, _) => 40,
         // Some writers give bytes.
         (_, Some(bytes @ 5..=16)) => bytes * 8,
@@ -117,11 +145,11 @@ fn key_length(dictionary: &[u8], version: i64) -> usize {
 }
 
 /// `emptyPasswordAuthenticatesStandard`.
-fn empty_password_opens(dictionary: &[u8], file_id: Option<&[u8]>) -> bool {
-    if name_of(dictionary, "Filter").is_some_and(|filter| filter != b"Standard") {
+fn empty_password_opens(dictionary: &[u8], file_id: Option<&[u8]>, work: &Work) -> bool {
+    if name_of(dictionary, "Filter", work).is_some_and(|filter| filter != b"Standard") {
         return false;
     }
-    let (Some(revision), Some(user)) = (integer_of(dictionary, "R"), string_of(dictionary, "U")) else {
+    let (Some(revision), Some(user)) = (integer_of(dictionary, "R", work), string_of(dictionary, "U", work)) else {
         return false;
     };
     if revision == 5 || revision == 6 {
@@ -132,17 +160,17 @@ fn empty_password_opens(dictionary: &[u8], file_id: Option<&[u8]>) -> bool {
     if !(2..=4).contains(&revision) {
         return false;
     }
-    let (Some(owner), Some(permissions)) = (string_of(dictionary, "O"), integer_of(dictionary, "P")) else {
+    let (Some(owner), Some(permissions)) = (string_of(dictionary, "O", work), integer_of(dictionary, "P", work)) else {
         return false;
     };
     let Some(owner) = owner.get(..32) else { return false };
     let file_id = file_id.unwrap_or_default();
-    let key_length = key_length(dictionary, integer_of(dictionary, "V").unwrap_or(1));
+    let key_length = key_length(dictionary, integer_of(dictionary, "V", work).unwrap_or(1), work);
 
     // Some writers give the permissions as an unsigned number; the low four bytes are the same.
     let permissions = &permissions.to_le_bytes()[..4];
     let mut input = [&PADDING[..], owner, permissions, file_id].concat();
-    let plain_metadata = value_of(dictionary, "EncryptMetadata").is_some_and(|value| value.starts_with(b"false"));
+    let plain_metadata = value_of(dictionary, "EncryptMetadata", work).is_some_and(|value| value.starts_with(b"false"));
     if revision >= 4 && plain_metadata {
         input.extend([0xff; 4]);
     }

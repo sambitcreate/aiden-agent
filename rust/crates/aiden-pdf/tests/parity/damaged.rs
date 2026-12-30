@@ -3,7 +3,7 @@
 use std::fmt::Write as _;
 use std::time::Duration;
 
-use aiden_pdf::{PdfText, PdfTextLimits, extract_pdf_text, pdf_encryption};
+use aiden_pdf::{PdfEncryption, PdfText, PdfTextLimits, extract_pdf_text, pdf_encryption};
 use aiden_testkit::pdf::{PdfWriter, pdf, permissions_only_pdf};
 use aiden_testkit::{Clock as _, SystemClock};
 
@@ -15,8 +15,17 @@ fn read(name: &str, file: &[u8]) -> PdfText {
     let clock = SystemClock::new();
     let text = extract_pdf_text(file, &limits);
     let took = clock.monotonic();
-    assert!(took < Duration::from_secs(5), "{name} took {took:?}");
+    assert!(took < Duration::from_secs(3), "{name} took {took:?}");
     text
+}
+
+/// Whether `file` opens without a password. Attaching asks this on the window's thread.
+fn check(name: &str, file: &[u8]) -> PdfEncryption {
+    let clock = SystemClock::new();
+    let encryption = pdf_encryption(file);
+    let took = clock.monotonic();
+    assert!(took < Duration::from_secs(2), "the password check of {name} took {took:?}");
+    encryption
 }
 
 /// A small generator, so a failure can be repeated.
@@ -118,7 +127,9 @@ fn shapes_made_to_exhaust_the_reader_end_in_time() {
         ("file ids", format!("{} /Encrypt << /R 3 /U () >>", nested("/ID ["))),
         ("only digits", nested("1")),
     ] {
-        read(name, &file(body.as_bytes()));
+        let file = file(body.as_bytes());
+        check(name, &file);
+        read(name, &file);
     }
 
     for (name, content) in [
@@ -162,6 +173,125 @@ fn shapes_made_to_exhaust_the_reader_end_in_time() {
     let mut same = PdfWriter::default();
     same.stream(&format!("/Type /ObjStm /First {} /Filter /FlateDecode", 99_999 * 4), &deflated(packed.as_bytes()));
     read("packed objects in one place", &same.finish());
+}
+
+/// The largest files that can be attached, made to keep the password check busy.
+#[test]
+fn the_password_check_goes_through_a_file_only_a_few_times() {
+    const SIZE: usize = 8 * 1024 * 1024;
+    let old = "/Encrypt << /Filter /Standard /V 2 /R 3 /Length 128 /P -4 /U () /O () >>\n";
+    for (name, start, again) in [
+        ("ids before a comment", old, "/ID%"),
+        ("ids before a string without an end", old, "/ID("),
+        ("ids with a string without an end", old, "/ID[("),
+        ("ids with a comment", old, "/ID[%"),
+        ("ids of names", old, "/ID ["),
+        ("missing objects", "", "/Encrypt 1 0 R 2 0 obj "),
+        ("objects behind a comment", "", "/Encrypt 1 0 R 1 0 obj %"),
+        ("blanks", "/Encrypt 1 0 R /ID", " "),
+    ] {
+        let file = format!("%PDF-1.7\n{start}{}", again.repeat((SIZE - 100) / again.len()));
+        assert_eq!(check(name, file.as_bytes()), PdfEncryption { encrypted: true, needs_password: true }, "{name}");
+        assert_eq!(read(name, file.as_bytes()), PdfText::Locked, "{name}");
+    }
+}
+
+/// Of several `/Encrypt` entries the last one with a dictionary counts, wherever the objects are.
+#[test]
+fn the_last_encryption_entry_with_a_dictionary_counts() {
+    let open = permissions_only_pdf(&["Words"]);
+    let locked = "<< /Filter /Standard /V 2 /R 3 /P -4 /U () /O () >>";
+    let needs_password = |more: &str| pdf_encryption(&[&open[..], b"\n", more.as_bytes()].concat()).needs_password;
+    assert!(!needs_password("/Encrypt 98 0 R"), "an entry without its object is passed over");
+    assert!(needs_password(&format!("/Encrypt {locked}")));
+    assert!(needs_password(&format!("98 0 obj {locked} endobj /Encrypt 98 0 R /Encrypt 99 0 R")));
+    assert!(needs_password(&format!("/Encrypt {locked} /Encrypt 99 0 R")));
+    assert!(needs_password(&format!("/Encrypt 98 0 R /Encrypt {locked} /Encrypt 99 0 R 98 0 obj << >>")));
+}
+
+/// What a page needs again and again is large, but named by a few bytes.
+#[test]
+fn large_values_behind_short_references_count_against_the_time() {
+    const MB: usize = 1024 * 1024;
+    let blanks = " ".repeat(7 * MB);
+    let referred = |page_entries: &str, content: &str, more: &[String]| {
+        let mut pdf = PdfWriter::default();
+        pdf.object("<< /Type /Catalog /Pages 2 0 R >>");
+        pdf.object("<< /Type /Pages /Kids [3 0 R] >>");
+        pdf.object(format!("<< /Type /Page {page_entries} >>"));
+        pdf.stream("/Filter /FlateDecode", &deflated(content.as_bytes()));
+        for object in more {
+            pdf.object(object);
+        }
+        pdf.finish()
+    };
+    // Another name each time, so remembering the names does not help.
+    let fonts = (0..100_000).fold(String::new(), |mut all, name| {
+        write!(all, "/F{name} 1 Tf ").unwrap();
+        all
+    });
+    let resources = [format!("<< /A [{blanks}] /Font << /F1 9 0 R >> >>")];
+    let late = PdfText::Failed("PDF text extraction timed out.".to_owned());
+    let file = referred("/Contents 4 0 R /Resources 5 0 R", &fonts, &resources);
+    assert_eq!(read("many fonts in large resources", &file), late);
+    // The same one costs nothing after the first time.
+    let again = format!("BT {} (Words) Tj ET", "/F1 1 Tf ".repeat(100_000));
+    let file = referred("/Contents 4 0 R /Resources 5 0 R", &again, &resources);
+    let limits = PdfTextLimits { time: Duration::from_secs(60), ..PdfTextLimits::default() };
+    assert!(matches!(extract_pdf_text(&file, &limits), PdfText::Text { text, .. } if text.ends_with("Words")));
+
+    let mut streams = PdfWriter::default();
+    streams.object("<< /Type /Catalog /Pages 2 0 R >>");
+    streams.object("<< /Type /Pages /Kids [3 0 R] >>");
+    streams.object(format!("<< /Type /Page /Contents [{}] >>", "4 0 R ".repeat(100_000)));
+    streams.stream(&format!("/A [{blanks}]"), b"");
+    assert_eq!(read("an empty stream with a large dictionary", &streams.finish()), late);
+
+    let mut pages = PdfWriter::default();
+    pages.object("<< /Type /Catalog /Pages 2 0 R >>");
+    let kids = (4..204).fold(String::new(), |mut all, id| {
+        write!(all, "{id} 0 R ").unwrap();
+        all
+    });
+    pages.object(format!("<< /Type /Pages /Kids [{kids}] >>"));
+    pages.object(format!("[{}]", "999 0 R ".repeat(7 * MB / 8)));
+    for _ in 0..200 {
+        pages.object("<< /Type /Page /Contents 3 0 R >>");
+    }
+    assert_eq!(read("pages that share a long list of streams", &pages.finish()), late);
+}
+
+/// Packed objects that begin with the same blanks, each up to the end of the stream.
+#[test]
+fn packed_objects_behind_the_same_blanks_end_in_time() {
+    let packed = format!("{}{}<<>>", "7 0 ".repeat(99_999), " ".repeat(3 * 1024 * 1024));
+    let mut same = PdfWriter::default();
+    same.stream(&format!("/Type /ObjStm /First {} /Filter /FlateDecode", 99_999 * 4), &deflated(packed.as_bytes()));
+    assert_eq!(
+        read("packed objects behind blanks", &same.finish()),
+        PdfText::Failed("PDF text extraction timed out.".to_owned())
+    );
+}
+
+/// A range names 65,536 codes in a few bytes, and each stands for the whole text behind it.
+#[test]
+fn a_range_of_long_texts_does_not_fill_the_memory() {
+    let shown = |length: usize, code: &str| {
+        let map = format!("1 beginbfrange <0000> <FFFF> <{}> endbfrange", "0041".repeat(length));
+        let content = format!("BT /F1 1 Tf <{code}> Tj ET");
+        let file = page(content.as_bytes(), "/Font << /F1 5 0 R >>", |pdf| {
+            pdf.object("<< /ToUnicode 6 0 R >>");
+            pdf.stream("/Filter /FlateDecode", &deflated(map.as_bytes()));
+        });
+        match extract_pdf_text(&file, &PdfTextLimits::default()) {
+            PdfText::Text { text, .. } => text.trim_start_matches("--- Page 1 ---\n").to_owned(),
+            other => panic!("{other:?}"),
+        }
+    };
+    // A million characters are kept for a file: a thousand codes of a thousand each.
+    assert_eq!(shown(1_000, "0000"), "A".repeat(1_000));
+    assert_eq!(shown(1_000, "4E2D"), "\u{4e2d}", "a code behind them stands for itself");
+    assert_eq!(shown(1_000_000, "4E2D"), "\u{4e2d}");
 }
 
 #[test]

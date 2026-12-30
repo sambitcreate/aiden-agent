@@ -18,17 +18,16 @@ fn utf16_len(text: &str) -> usize {
 }
 
 /// Reads the pages of `bytes`, which must be a PDF that opens without a password.
-pub(crate) fn read_pages(bytes: &[u8], limits: &PdfTextLimits) -> Result<PdfText, OutOfTime> {
-    let mut work = Work::new(limits.time);
+pub(crate) fn read_pages(bytes: &[u8], limits: &PdfTextLimits, work: &Work) -> Result<PdfText, OutOfTime> {
     let mut room = Room { bytes: limits.inflated_bytes, exceeded: false };
-    let document = Document::read(bytes, &mut room, &mut work)?;
-    let (pages, more_pages) = document.pages(limits.pages, &mut work)?;
+    let document = Document::read(bytes, &mut room, work)?;
+    let (pages, more_pages) = document.pages(limits.pages, work)?;
     let mut fonts = Fonts::new();
     let mut text = String::new();
     let mut chars = 0;
     let mut truncated = more_pages;
     for (index, page) in pages.iter().enumerate() {
-        let shown = page_text(&document, page, limits.chars, &mut fonts, &mut room, &mut work)?;
+        let shown = page_text(&document, page, limits.chars, &mut fonts, &mut room, work)?;
         truncated |= shown.cut;
         let shown = readable(&shown.units);
         if shown.is_empty() {
@@ -45,6 +44,7 @@ pub(crate) fn read_pages(bytes: &[u8], limits: &PdfTextLimits) -> Result<PdfText
             break;
         }
     }
+    work.check()?;
     let page_count = pages.len();
     if text.is_empty() {
         return Ok(PdfText::NoText { page_count });
@@ -126,20 +126,21 @@ fn page_text(
     max_chars: usize,
     fonts: &mut Fonts,
     room: &mut Room,
-    work: &mut Work,
+    work: &Work,
 ) -> Result<Shown, OutOfTime> {
     // Blanks and empty lines are dropped later, so there is room for more than is kept.
     let mut shown = Shown { units: Vec::new(), limit: max_chars.saturating_mul(4), cut: false };
-    let Some(contents) = value_of(page.dictionary, "Contents") else { return Ok(shown) };
-    let streams = match reference(contents) {
+    let Some(contents) = value_of(page.dictionary, "Contents", work) else { return Ok(shown) };
+    let streams = match reference(contents, work) {
         // One stream, or an array of them.
         Some(id) => {
-            let many = references(document.resolved(contents));
+            let many = references(document.resolved(contents, work), work);
             if many.is_empty() { vec![id] } else { many }
         }
-        None => references(contents),
+        None => references(contents, work),
     };
-    work.spend(contents.len())?;
+    work.check()?;
+    fonts.next_page();
     let mut state = State { in_text: false, font: None };
     for id in streams {
         if shown.full() {
@@ -147,7 +148,7 @@ fn page_text(
         }
         let Some(content) = document.stream(id, room, work)? else { continue };
         let mut fonts =
-            |name: &[u8], room: &mut Room, work: &mut Work| fonts.named(document, page.resources, name, room, work);
+            |name: &[u8], room: &mut Room, work: &Work| fonts.named(document, page.resources, name, room, work);
         state.read(&content, &mut shown, &mut fonts, room, work)?;
         shown.new_line();
     }
@@ -164,7 +165,7 @@ enum Operand<'a> {
     Other,
 }
 
-type FindFont<'f> = dyn FnMut(&[u8], &mut Room, &mut Work) -> Result<Option<Rc<CharacterMap>>, OutOfTime> + 'f;
+type FindFont<'f> = dyn FnMut(&[u8], &mut Room, &Work) -> Result<Option<Rc<CharacterMap>>, OutOfTime> + 'f;
 
 /// What goes on from one stream of a page to the next.
 struct State {
@@ -186,16 +187,13 @@ impl State {
         shown: &mut Shown,
         find_font: &mut FindFont<'_>,
         room: &mut Room,
-        work: &mut Work,
+        work: &Work,
     ) -> Result<(), OutOfTime> {
-        let mut lexer = Lexer::new(content);
+        let mut lexer = Lexer::new(content, work);
         let mut last = None;
         let mut name = None;
         let mut images_end = true;
-        let mut read = 0;
         while let Some(token) = lexer.next() {
-            work.spend(lexer.position() - read)?;
-            read = lexer.position();
             let operator = match token {
                 Token::Name(found) => {
                     name.get_or_insert(found);
@@ -207,7 +205,7 @@ impl State {
                     continue;
                 }
                 Token::ArrayStart => {
-                    let rest = lexer.rest();
+                    let (rest, read) = (lexer.rest(), lexer.position());
                     while !matches!(lexer.next(), Some(Token::ArrayEnd) | None) {}
                     let length = lexer.position() - read;
                     last = Some(Operand::Array(&rest[..length.min(rest.len())]));
@@ -234,7 +232,7 @@ impl State {
                     self.font = find_font(name, room, work)?;
                 }
             } else {
-                self.apply(operator, last, shown);
+                self.apply(operator, last, shown, work);
                 if shown.full() {
                     return Ok(());
                 }
@@ -242,10 +240,10 @@ impl State {
             last = None;
             name = None;
         }
-        Ok(())
+        work.check()
     }
 
-    fn apply(&mut self, operator: &[u8], operand: Option<Operand<'_>>, shown: &mut Shown) {
+    fn apply(&mut self, operator: &[u8], operand: Option<Operand<'_>>, shown: &mut Shown, work: &Work) {
         if operator == b"BT" {
             self.in_text = true;
         }
@@ -271,7 +269,7 @@ impl State {
                 }
             }
             (b"TJ", Some(Operand::Array(items))) => {
-                let mut items = Lexer::new(items);
+                let mut items = Lexer::new(items, work);
                 while let Some(item) = items.next() {
                     match item {
                         Token::Literal(_) | Token::Hex(_) => self.show(item, shown),

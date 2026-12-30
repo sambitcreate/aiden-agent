@@ -1,7 +1,9 @@
 //! The tokens of a PDF (ISO 32000-1, 7.2 and 7.3), and values inside a dictionary.
 //!
 //! Dictionaries are never built: a value is looked up in the bytes each time, and nesting is
-//! counted, not followed, so depth costs nothing.
+//! counted, not followed, so depth costs nothing. Each lookup is charged to [`Work`].
+
+use crate::work::Work;
 
 /// An object's number and generation.
 pub(crate) type ObjectId = (u32, u32);
@@ -35,16 +37,18 @@ fn is_regular(byte: u8) -> bool {
     !is_space(byte) && !matches!(byte, b'(' | b')' | b'<' | b'>' | b'[' | b']' | b'{' | b'}' | b'/' | b'%')
 }
 
-/// Reads tokens one after the other. A string without an end ends the tokens.
-#[derive(Debug, Clone)]
-pub(crate) struct Lexer<'a> {
+/// Reads tokens one after the other. A string without an end ends the tokens, and so does the end
+/// of the time.
+#[derive(Debug)]
+pub(crate) struct Lexer<'a, 'w> {
     data: &'a [u8],
     at: usize,
+    work: &'w Work,
 }
 
-impl<'a> Lexer<'a> {
-    pub(crate) fn new(data: &'a [u8]) -> Self {
-        Self { data, at: 0 }
+impl<'a, 'w> Lexer<'a, 'w> {
+    pub(crate) fn new(data: &'a [u8], work: &'w Work) -> Self {
+        Self { data, at: 0, work }
     }
 
     /// Bytes read so far.
@@ -54,6 +58,7 @@ impl<'a> Lexer<'a> {
 
     /// Goes on `bytes` further on.
     pub(crate) fn skip(&mut self, bytes: usize) {
+        self.charge(bytes);
         self.at = self.at.saturating_add(bytes).min(self.data.len());
     }
 
@@ -62,10 +67,16 @@ impl<'a> Lexer<'a> {
         self.data.get(self.at..).unwrap_or_default()
     }
 
+    /// The next token sees whether that was too much.
+    fn charge(&self, bytes: usize) {
+        self.work.spend(bytes).ok();
+    }
+
     /// The bytes from here on that `keep` holds for.
     fn run(&mut self, keep: impl Fn(u8) -> bool) -> &'a [u8] {
         let rest = self.rest();
         let run = &rest[..rest.iter().position(|byte| !keep(*byte)).unwrap_or(rest.len())];
+        self.charge(run.len());
         self.at += run.len();
         run
     }
@@ -97,13 +108,14 @@ impl<'a> Lexer<'a> {
             }
             at += 1;
         }
-        self.at = self.data.len();
+        self.skip(text.len());
         None
     }
 
     pub(crate) fn next(&mut self) -> Option<Token<'a>> {
         loop {
             self.skip_space();
+            self.work.spend(1).ok()?;
             let first = *self.rest().first()?;
             if is_regular(first) {
                 return Some(Token::Word(self.run(is_regular)));
@@ -217,8 +229,8 @@ fn number<T: std::str::FromStr>(word: &[u8]) -> Option<T> {
 
 /// The bytes from the value of `key` on, in the dictionary that begins at the start of `data`.
 /// Keys of dictionaries inside it don't count.
-pub(crate) fn value_of<'a>(data: &'a [u8], key: &str) -> Option<&'a [u8]> {
-    let mut lexer = Lexer::new(data);
+pub(crate) fn value_of<'a>(data: &'a [u8], key: &str, work: &Work) -> Option<&'a [u8]> {
+    let mut lexer = Lexer::new(data, work);
     if lexer.next()? != Token::DictionaryStart {
         return None;
     }
@@ -245,22 +257,22 @@ pub(crate) fn value_of<'a>(data: &'a [u8], key: &str) -> Option<&'a [u8]> {
 }
 
 /// The name `key` has as its value.
-pub(crate) fn name_of<'a>(data: &'a [u8], key: &str) -> Option<&'a [u8]> {
-    match Lexer::new(value_of(data, key)?).next()? {
+pub(crate) fn name_of<'a>(data: &'a [u8], key: &str, work: &Work) -> Option<&'a [u8]> {
+    match Lexer::new(value_of(data, key, work)?, work).next()? {
         Token::Name(name) => Some(name),
         _ => None,
     }
 }
 
-pub(crate) fn integer_of(data: &[u8], key: &str) -> Option<i64> {
-    match Lexer::new(value_of(data, key)?).next()? {
+pub(crate) fn integer_of(data: &[u8], key: &str, work: &Work) -> Option<i64> {
+    match Lexer::new(value_of(data, key, work)?, work).next()? {
         Token::Word(word) => number(word),
         _ => None,
     }
 }
 
-pub(crate) fn string_of(data: &[u8], key: &str) -> Option<Vec<u8>> {
-    string_bytes(Lexer::new(value_of(data, key)?).next()?)
+pub(crate) fn string_of(data: &[u8], key: &str, work: &Work) -> Option<Vec<u8>> {
+    string_bytes(Lexer::new(value_of(data, key, work)?, work).next()?)
 }
 
 /// The number a word stands for.
@@ -273,8 +285,8 @@ pub(crate) fn unsigned(word: &[u8]) -> Option<u32> {
 }
 
 /// `12 0 R` at the start of `value`.
-pub(crate) fn reference(value: &[u8]) -> Option<ObjectId> {
-    let mut lexer = Lexer::new(value);
+pub(crate) fn reference(value: &[u8], work: &Work) -> Option<ObjectId> {
+    let mut lexer = Lexer::new(value, work);
     let (Token::Word(object), Token::Word(generation), Token::Word(b"R")) =
         (lexer.next()?, lexer.next()?, lexer.next()?)
     else {
@@ -284,8 +296,8 @@ pub(crate) fn reference(value: &[u8]) -> Option<ObjectId> {
 }
 
 /// The references of an array at the start of `value`.
-pub(crate) fn references(value: &[u8]) -> Vec<ObjectId> {
-    let mut lexer = Lexer::new(value);
+pub(crate) fn references(value: &[u8], work: &Work) -> Vec<ObjectId> {
+    let mut lexer = Lexer::new(value, work);
     let mut found = Vec::new();
     if lexer.next() != Some(Token::ArrayStart) {
         return found;
