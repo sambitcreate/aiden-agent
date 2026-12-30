@@ -11,8 +11,9 @@ use aiden_theme::generated::RADII;
 use aiden_transcript_core::effects::TranscriptEffect;
 use aiden_ui::components::overlay::{DialogFrame, DialogLayer, DialogSize, DialogState, dialog};
 use aiden_ui::motion::Motion;
+use aiden_ui::pal::opaque_over;
 use aiden_ui::{Pal, Type};
-use rune::{Color, El, Tx, col, el, row, text};
+use rune::{El, Tx, col, el, row, text};
 use rune_kit::mermaid::{MermaidError, try_drawing};
 use rune_kit::{ImageZoom, Kit, Preview};
 
@@ -89,7 +90,7 @@ pub fn lightbox_overlay<H: TranscriptHost + 'static>(
     match try_drawing(&lb.source, &md_style, max_w) {
         Ok(drawing) => {
             let pad = 16.0;
-            let surface = flatten_over(p.window_base, p.well);
+            let surface = opaque_over(p.well, p.window_base);
             let natural = [(drawing.size[0] + pad * 2.0).max(160.0), (drawing.size[1] + pad * 2.0).max(120.0)];
             let canvas = col()
                 .key(format!("{MERMAID_LIGHTBOX_KEY}-canvas"))
@@ -106,7 +107,7 @@ pub fn lightbox_overlay<H: TranscriptHost + 'static>(
 
             let copied_key = format!("{}#mermaid-lightbox-{}", lb.doc_key, lb.block);
             let copied = host.transcript_ui().copied.as_ref().is_some_and(|(k, _)| k == &copied_key);
-            let bar_fill = flatten_over(p.window_base, p.popover);
+            let bar_fill = opaque_over(p.popover, p.window_base);
             let title_pill = row()
                 .key(format!("{MERMAID_LIGHTBOX_KEY}-title"))
                 .items_center()
@@ -252,10 +253,10 @@ pub fn format_mermaid_error(err: &MermaidError) -> String {
 /// lightbox controls bar, borders, focus rings, and text match every Aiden theme preset.
 fn preview_kit(p: &Pal, t: &Type) -> Kit {
     let mut k = Kit::neutral(p.dark);
-    let surface = flatten_over(p.window_base, p.popover);
+    let surface = opaque_over(p.popover, p.window_base);
     k.c.bg_base = p.window_base;
     k.c.layer_01 = surface;
-    k.c.layer_02 = flatten_over(surface, p.control);
+    k.c.layer_02 = opaque_over(p.control, surface);
     k.c.surface_hover = p.list_hover;
     k.c.surface_weak = p.control;
     k.c.text_base = p.text;
@@ -272,12 +273,6 @@ fn preview_kit(p: &Pal, t: &Type) -> Kit {
     k.ty.mono = t.code;
     k.glyph.close = &aiden_icons::lucide::X;
     k
-}
-
-fn flatten_over(base: Color, top: Color) -> Color {
-    let a = top.a.clamp(0.0, 1.0);
-    let mix = |under: f32, above: f32| under + (above - under) * a;
-    Color { r: mix(base.r, top.r), g: mix(base.g, top.g), b: mix(base.b, top.b), a: 1.0 }
 }
 
 #[cfg(test)]

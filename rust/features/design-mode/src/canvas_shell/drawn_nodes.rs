@@ -7,7 +7,7 @@ use aiden_design_core::rich_text::{RichBlock, RichLine, parse_rich_text, rich_te
 use aiden_design_core::schema::{DesignArrow, DesignColor, DesignFrame, DesignFrameKind, DesignGuide, DesignShapeKind};
 use aiden_theme::config::Scheme;
 use aiden_theme::statics::Cascade;
-use aiden_ui::pal::to_color;
+use aiden_ui::pal::{css_mix, to_color};
 use aiden_ui::shape::ShapeExt;
 use aiden_ui::{FocusExt, Pal, Type};
 use rune::edit::RichStyle;
@@ -27,7 +27,7 @@ use crate::canvas_shell::text_editing::{TextFieldLook, canvas_text_field, text_s
 pub const END_HANDLE_KEY: &str = "design-end";
 
 /// How strongly a fill colour tints the canvas.
-const FILL_TINT: f32 = 0.18;
+const FILL_TINT_PERCENT: f32 = 18.0;
 /// The least a line takes clicks on, in pixels across.
 const LINE_HIT_PX: f64 = 14.0;
 /// The most hit areas one line is split into.
@@ -61,7 +61,7 @@ fn chart_color(name: &str, pal: &Pal) -> Color {
 /// A fill: its colour laid thinly over the canvas background.
 #[must_use]
 pub fn design_fill(color: DesignColor, pal: &Pal) -> Color {
-    design_color(color, pal).alpha(FILL_TINT)
+    css_mix(design_color(color, pal), pal.background, FILL_TINT_PERCENT)
 }
 
 /// A font scaled to the canvas zoom.
@@ -261,16 +261,15 @@ fn box_node<S: HasDesignCanvasShell>(
             let width = frame.stroke_width.unwrap_or(2.0) as f32 * scale;
             let fill = frame.fill.map(|fill| design_fill(fill, pal));
             let line = frame.color.map(|color| design_color(color, pal));
-            let base = pal.background;
             let picture = canvas_with(move |[w, h], _| {
                 let mut shape = Shape::new();
                 let inset = width / 2.0;
                 let d = if oval { oval_path(inset, inset, w - width, h - width) } else { String::new() };
                 if let Some(fill) = fill {
                     shape = if oval {
-                        shape.fill_svg(&d, base).fill_svg(&d, fill)
+                        shape.fill_svg(&d, fill)
                     } else {
-                        shape.rounded_rect([0.0, 0.0, w, h], radius, base).rounded_rect([0.0, 0.0, w, h], radius, fill)
+                        shape.rounded_rect([0.0, 0.0, w, h], radius, fill)
                     };
                 }
                 if let Some(line) = line {

@@ -12,6 +12,7 @@ use aiden_theme::generated::RADII;
 use aiden_ui::components::controls::{Choice, segmented};
 use aiden_ui::components::skeleton::pulsing;
 use aiden_ui::focus::FocusExt as _;
+use aiden_ui::pal::opaque_over;
 use aiden_ui::{Pal, Type};
 use rune::{Color, El, Key, KeyEvent, Live, Tx, col, el, row, text};
 use rune_kit::diff::{Annotation, DiffAction, DiffMode, DiffRowMeta, DiffState, DiffView, FileDiff, FoldRow, LineKind};
@@ -360,7 +361,7 @@ pub(super) fn diff_pane(s: &App) -> El {
                 }
             });
     }
-    let diff_view = diff_view.build(s, &diff_kit(&p, &t, s.shell.docked_right_panel));
+    let diff_view = diff_view.build(s, &diff_kit(&p, &t));
     pane.child(row().w_full().items_center().child(el().grow(1.0)).child(modes)).child(
         col()
             .key(REVIEW_DIFF_BODY_KEY)
@@ -432,17 +433,14 @@ fn syntax_theme(markdown: &aiden_markdown::MarkdownTheme) -> SyntaxTheme {
 
 /// rune-kit's neutral kit with Aiden's surface, text, separator, support and accent colours
 /// and type, so the diff's tints and gutters derive from the app's tokens in light and dark.
-/// Aiden's surfaces are translucent and rune-kit mixes its line tints from the background, so
-/// the background is the pane's `control` fill flattened over the panel under it (the window
-/// base when docked, the popover when floating), and the sticky file header one `control`
-/// step above that: both opaque, so rows never show through the header.
-fn diff_kit(p: &Pal, t: &Type, docked: bool) -> rune_kit::Kit {
-    let surface = if docked { p.window_base } else { p.popover };
-    let bg = over(surface, p.control);
+/// As in `review-panel.tsx`, the lines lie on `bg-background` and the file's header on the panel's
+/// `bg-popover`, docked and floating alike. Both are opaque: rune-kit mixes its line tints from the
+/// background, and rows must not show through the sticky header.
+fn diff_kit(p: &Pal, t: &Type) -> rune_kit::Kit {
     let mut k = rune_kit::Kit::neutral(p.dark);
     let c = &mut k.c;
-    c.bg_base = bg;
-    c.layer_01 = over(bg, p.control);
+    c.bg_base = opaque_over(p.background, p.window_base);
+    c.layer_01 = opaque_over(p.popover, p.window_base);
     c.text_base = p.text;
     c.text_muted = p.text3;
     c.text_faint = p.text4;
@@ -459,15 +457,41 @@ fn diff_kit(p: &Pal, t: &Type, docked: bool) -> rune_kit::Kit {
     k
 }
 
-/// `top` source-over an opaque `base`, as the window paints a translucent fill.
-fn over(base: Color, top: Color) -> Color {
-    let mix = |under: f32, above: f32| under + (above - under) * top.a.clamp(0.0, 1.0);
-    Color { r: mix(base.r, top.r), g: mix(base.g, top.g), b: mix(base.b, top.b), a: 1.0 }
-}
-
 #[cfg(test)]
 mod tests {
+    use aiden_theme::mixes::parse_css_color;
+    use aiden_theme::{PresetId, Scheme, preset_variant, resolve_theme_tokens};
+    use aiden_ui::pal::to_color;
+
     use super::*;
+
+    /// rust-only: `bg-background` under the lines and the panel's `bg-popover` under the header,
+    /// opaque in every theme
+    #[test]
+    fn the_diff_is_drawn_on_mains_surfaces() {
+        for scheme in [Scheme::Light, Scheme::Dark] {
+            for preset in aiden_theme::PRESETS {
+                let variant = preset_variant(preset.id, scheme);
+                let mut config = aiden_theme::AppearanceConfig { light: variant.clone(), ..Default::default() };
+                config.dark = variant;
+                let system = aiden_theme::SystemAppearance { dark: scheme == Scheme::Dark, ..Default::default() };
+                let p = Pal::new(&aiden_theme::apply(&config, system));
+                let kit = diff_kit(&p, &Type::at(14.0, 12.0));
+                assert_eq!(kit.c.bg_base, p.background, "{:?} {scheme:?}", preset.id);
+                assert_eq!(kit.c.layer_01, p.popover, "{:?} {scheme:?}", preset.id);
+                assert_eq!((kit.c.bg_base.a, kit.c.layer_01.a), (1.0, 1.0), "{:?} {scheme:?}", preset.id);
+            }
+            let tokens = resolve_theme_tokens(&preset_variant(PresetId::Aiden, scheme), scheme, false);
+            let main = |name: &str| {
+                let value = tokens.iter().find(|(token, _)| *token == name).map(|(_, value)| value).unwrap();
+                to_color(parse_css_color(value).unwrap())
+            };
+            let p = Pal::from_cascade(aiden_theme::statics::Cascade::applied(scheme, &tokens));
+            let kit = diff_kit(&p, &Type::at(14.0, 12.0));
+            assert_eq!(kit.c.bg_base, main("--surface-background"));
+            assert_eq!(kit.c.layer_01, main("--surface-popover"));
+        }
+    }
 
     #[test]
     fn review_diff_view_shares_pooled_packed_highlighter_and_trims_when_hidden() {

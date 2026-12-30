@@ -227,29 +227,13 @@ impl CanvasNodeChromeProps {
     }
 }
 
-/// Alpha-composites `over` onto `under` (straight alpha) for the selected tint overlay.
-fn blend_over(over: Color, under: Color) -> Color {
-    let a = over.a.clamp(0.0, 1.0);
-    let inv = 1.0 - a;
-    let out_a = a + under.a * inv;
-    if out_a <= 0.0 {
-        return Color::TRANSPARENT;
-    }
-    Color {
-        r: (over.r * a + under.r * under.a * inv) / out_a,
-        g: (over.g * a + under.g * under.a * inv) / out_a,
-        b: (over.b * a + under.b * under.a * inv) / out_a,
-        a: out_a,
-    }
-}
-
 /// Shared frame chrome for studio canvas nodes (`CanvasNodeChrome`).
 ///
 /// Selection uses a fill blend (`p.list_selection`) and accessibility `selected` state, never a
 /// decorative border or outline.
 pub fn canvas_node_chrome(props: CanvasNodeChromeProps, p: &Pal, t: &Type) -> El {
     let base = props.tint.unwrap_or(p.popover);
-    let bg = if props.selected { blend_over(p.list_selection, base) } else { base };
+    let bg = if props.selected { opaque_over(p.list_selection, base) } else { base };
 
     let mut root = col()
         .key(props.key.clone())

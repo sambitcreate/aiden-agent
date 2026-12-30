@@ -367,7 +367,7 @@ pub fn live_corner_pill<S: 'static>(
 ) -> El {
     use aiden_ui::activity_mark::{self, MarkProps};
     use aiden_ui::focus::FocusExt;
-    use aiden_ui::pal::to_shadow;
+    use aiden_ui::pal::{css_mix, to_shadow};
     let showing_stop = pill.stop_revealed && pill.active;
     let label = live_dock_trigger_label(pill.mark, pill.closing, showing_stop);
     let action = if pill.active {
@@ -386,7 +386,7 @@ pub fn live_corner_pill<S: 'static>(
     let red = p.support[0].fill;
     let (fill, hover, ink, mark_ink) = match pill.mark {
         LiveRibbonMark::Error => {
-            let fill = p.background.mix(red, 0.1);
+            let fill = css_mix(red, p.background, 10.0);
             (fill, fill, red, red.alpha(red.a * 0.55))
         }
         LiveRibbonMark::Unavailable => (p.background, p.control, p.text2, p.accent.alpha(p.accent.a * 0.55)),

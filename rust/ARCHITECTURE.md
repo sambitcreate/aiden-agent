@@ -359,4 +359,8 @@ records it in the status file.
   not a deviation.
 - `aiden-secrets` uses zbus 5.19 (Rune now carries its own D-Bus client, `rune-dbus`) for the
   Secret Service and KWallet (D25).
+- `rune::Color` holds linear channels and `Color::mix` interpolates those, while the window (as
+  Chromium does) blends translucent fills in sRGB. Mix with `aiden_ui::pal::css_mix` (CSS
+  `color-mix(in srgb, …)`) or flatten with `aiden_ui::pal::opaque_over`, never with `Color::mix`:
+  its result is much too light in dark themes. Only contrast ratios are computed on linear channels.
 - Linux has no GPU in CI containers: run headless tests with `RUNE_ALLOW_NO_GPU=1` (README).

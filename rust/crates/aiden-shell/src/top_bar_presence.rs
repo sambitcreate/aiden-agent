@@ -208,7 +208,7 @@ pub fn open_in_editor_with_motion<S: 'static>(
                             .role("separator")
                             .w(1.0)
                             .h(12.0)
-                            .fill(p.separator.alpha(0.7)),
+                            .fill(p.separator.alpha(p.separator.a * 0.7)),
                     )
                     .child(choose),
             ),

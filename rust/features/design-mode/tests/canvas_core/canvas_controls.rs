@@ -7,7 +7,9 @@ use aiden_feature_design_mode::canvas_core::canvas_controls::{
 use aiden_feature_design_mode::canvas_core::canvas_keymap::CanvasTool;
 use aiden_feature_design_mode::canvas_core::canvas_viewport::{CANVAS_MAX_ZOOM, CANVAS_MIN_ZOOM};
 use aiden_rune_test::Harness;
-use aiden_theme::{AppearanceConfig, SystemAppearance, apply};
+use aiden_theme::mixes::composite;
+use aiden_theme::statics::Cascade;
+use aiden_theme::{AppearanceConfig, Rgba, Scheme, SystemAppearance, apply};
 use aiden_ui::{Pal, Type};
 use pretty_assertions::assert_eq;
 use rune::{Cx, El, col, text};
@@ -245,4 +247,38 @@ fn node_chrome_names_the_node_exposes_selection_and_shows_status_as_text() {
         find_a11y_node(&h_idle.a11y(), "node-chrome").and_then(|n| n.get("description")).and_then(|v| v.as_str()),
         Some("unselected")
     );
+}
+
+/// rust-only: `canvas-node-chrome.tsx` lays `--surface-list-selection` over the node's own surface
+#[test]
+fn a_selected_node_is_the_selection_fill_over_its_surface() {
+    fn view(dark: &bool, _: &mut Cx<bool>) -> El {
+        let p = Pal::fallback(if *dark { Scheme::Dark } else { Scheme::Light });
+        let t = Type::at(14.0, 12.0);
+        let node = |key: &str, selected| {
+            canvas_node_chrome(CanvasNodeChromeProps::new(key, "Hero screen", selected, text("body")), &p, &t)
+        };
+        col().w_full().h_full().gap(12.0).fill(p.window_base).child(node("rest", false)).child(node("selected", true))
+    }
+
+    for dark in [false, true] {
+        let mut h = Harness::mount(dark, view, (400.0, 240.0), dark);
+        h.settle();
+        let Some(snap) = h.snap() else { return };
+        let block = Cascade::fallback(if dark { Scheme::Dark } else { Scheme::Light });
+        let popover = block.color("--surface-popover").unwrap();
+        let selection = block.color("--surface-list-selection").unwrap();
+        for (key, want) in [("rest", popover), ("selected", composite(popover, selection))] {
+            let [x, y, w, _] = h.by_key(key).unwrap().info.rect;
+            let at = ((y as usize + 4) * snap.width as usize + (x + w / 2.0) as usize) * 4;
+            let got = Rgba::rgb(snap.rgba[at], snap.rgba[at + 1], snap.rgba[at + 2]);
+            println!("dark {dark}, {key}: {got:?}, main {want:?}");
+            let off = got.r.abs_diff(want.r).max(got.g.abs_diff(want.g)).max(got.b.abs_diff(want.b));
+            assert!(off <= 1, "dark {dark}, {key}: {got:?} is drawn where main has {want:?}");
+        }
+        if let Some(dir) = aiden_core::EnvSnapshot::capture(["AIDEN_SNAP_DIR"]).get("AIDEN_SNAP_DIR") {
+            let name = format!("design-node-chrome-{}.png", if dark { "dark" } else { "light" });
+            snap.write_png(&std::path::Path::new(dir).join(name)).unwrap();
+        }
+    }
 }

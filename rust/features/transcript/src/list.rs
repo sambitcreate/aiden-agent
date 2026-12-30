@@ -1360,7 +1360,7 @@ pub fn view_with_chrome<H: TranscriptHost + 'static>(host: &H, cx: &Cx<H>, chrom
         // `.scroll-area-header`: opaque composite of `--surface-background` over `window_base`
         // (no persistent `.backdrop_blur`, keeping macOS Metal `framebufferOnly = true`) plus the
         // 16 px fade to transparent just below the header.
-        let toolbar_fill = crate::sticky::opaque_over(theme.pal.background, theme.pal.window_base);
+        let toolbar_fill = aiden_ui::pal::opaque_over(theme.pal.background, theme.pal.window_base);
         root = root.child(
             col()
                 .key(TOOLBAR_KEY)
