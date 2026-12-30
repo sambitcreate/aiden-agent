@@ -315,7 +315,10 @@ test("every Settings destination renders and a one-model local inventory stays u
   const lmStudioRow = page
     .getByText("LM Studio (local)", { exact: true })
     .locator("xpath=ancestor::div[.//button[normalize-space()='Manage']][1]");
-  const configure = lmStudioRow.getByRole("button", { name: "Manage", exact: true });
+  const configure = lmStudioRow.getByRole("button", {
+    name: "Manage LM Studio (local)",
+    exact: true,
+  });
   await configure.click();
   const providerDialog = page.getByRole("dialog", { name: "Configure LM Studio (local)" });
   await expect(
