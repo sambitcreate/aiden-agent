@@ -75,9 +75,11 @@ fn covered(app: &App) -> bool {
 }
 
 /// A terminal, a device or the screen of a Bot's computer takes every key (`isReservedTypingSurface`,
-/// `bot-computer-tab.tsx:266`).
+/// `bot-computer-tab.tsx:266`), and so does the page in the Bot's browser: main's window never hears
+/// what is pressed in it.
 fn types_elsewhere(tx: &Tx) -> bool {
     tx.focus_within(crate::terminal::TERMINAL_DRAWER_KEY)
+        || tx.focus_within(aiden_feature_browser::BROWSER_VIEWPORT_SLOT_KEY)
         || tx.focus_within(aiden_feature_devices::DEVICE_MINI_PLAYER_KEY)
         || tx.focused().is_some_and(|key| key.contains(aiden_feature_bots_pages::computer_tab::SCREEN_KEY_PREFIX))
 }

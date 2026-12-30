@@ -3,13 +3,16 @@
 use std::collections::HashMap;
 use std::rc::Rc;
 
+use aiden_feature_bots_pages::ActionCallback;
+use aiden_feature_bots_pages::panel_fields::{PanelLook, PanelSelect};
 use aiden_feature_bots_pages::routine_models::{
-    BotRoutineCatalogModel, BotRoutineCatalogProvider, BotRoutineModelAction, BotRoutineModelCatalog,
-    BotRoutineModelChoice, BotRoutineModelDialogState, BotRoutineModelSave, BotRoutineModelSelection,
-    BotRoutineModelSettings, BotRoutineRunModel, BotRoutineRunRecord, BotRoutineThinkingLevel,
-    ROUTINE_MODEL_RETRY_MAX_AGE_MS, RoutineModelJournal, bot_routine_model_dialog,
+    BotRoutineCatalogModel, BotRoutineCatalogProvider, BotRoutineModelCatalog, BotRoutineModelChoice,
+    BotRoutineModelDialogState, BotRoutineModelSave, BotRoutineModelSelection, BotRoutineModelSettings,
+    BotRoutineModelUiAction, BotRoutineRunModel, BotRoutineRunRecord, BotRoutineThinkingLevel,
+    ROUTINE_MODEL_RETRY_MAX_AGE_MS, RoutineModelJournal, RoutineModelParts, RoutineModelProps,
+    bot_routine_model_dialog,
 };
-use rune::{Cx, El};
+use rune::{Cx, El, col, text};
 
 use super::{all_text, has_role_name, kit, mount_with, states};
 
@@ -50,6 +53,7 @@ struct RmFixture {
     requests: Vec<BotRoutineModelSave>,
     journal: RoutineModelJournal,
     dialog: BotRoutineModelDialogState,
+    select: PanelSelect,
     drop_first_reply: bool,
     unavailable_then_not_found: bool,
     now_ms: i64,
@@ -86,7 +90,9 @@ impl RmFixture {
                 error: None,
                 message: None,
                 runs: Vec::new(),
+                leaving: false,
             },
+            select: PanelSelect::default(),
             drop_first_reply: false,
             unavailable_then_not_found: false,
             now_ms: 10_000_000,
@@ -162,25 +168,29 @@ impl RmFixture {
 }
 
 fn view(f: &RmFixture, _: &mut Cx<RmFixture>) -> El {
-    let (p, t, _) = kit();
+    let (p, t, m) = kit();
     let pending = f.journal.pending(BOT_ID, ROUTINE_ID);
-    bot_routine_model_dialog(
-        &f.dialog,
-        &pending,
-        Rc::new(|st: &mut RmFixture, action: BotRoutineModelAction| match action {
-            BotRoutineModelAction::ToggleFallback(on) => {
+    let chosen = |choice: &Option<BotRoutineModelChoice>| {
+        let id = &choice.as_ref()?.model_id;
+        let model = f.dialog.catalog.as_ref()?.providers[0].models.iter().find(|model| model.id == *id)?;
+        Some(text(model.label.clone()))
+    };
+    let parts = RoutineModelParts { primary: chosen(&f.dialog.primary), fallback: chosen(&f.dialog.fallback) };
+    let on_action: ActionCallback<RmFixture, BotRoutineModelUiAction> =
+        Rc::new(|st: &mut RmFixture, action: BotRoutineModelUiAction| match action {
+            BotRoutineModelUiAction::ToggleFallback(on) => {
                 st.dialog.fallback_enabled = on;
                 if !on {
                     st.dialog.fallback = None;
                 }
             }
-            BotRoutineModelAction::UseLatestRevision => {
+            BotRoutineModelUiAction::UseLatestRevision => {
                 if let Some(c) = st.dialog.conflict.take() {
                     st.dialog.settings = Some(c);
                     st.dialog.error = None;
                 }
             }
-            BotRoutineModelAction::Save => {
+            BotRoutineModelUiAction::Save => {
                 let Some(selection) = st.dialog.build_selection() else { return };
                 let mid = st.next_id();
                 let rev = st.dialog.settings.as_ref().unwrap().revision.clone();
@@ -197,12 +207,19 @@ fn view(f: &RmFixture, _: &mut Cx<RmFixture>) -> El {
                     false,
                 );
             }
-            BotRoutineModelAction::RetrySaved(req) => st.perform_save(req, true),
-            BotRoutineModelAction::RetryLoad => {}
-        }),
-        &p,
-        &t,
-    )
+            BotRoutineModelUiAction::RetrySaved(req) => st.perform_save(req, true),
+            other => panic!("this fixture never sends {other:?}"),
+        });
+    let props = RoutineModelProps {
+        state: &f.dialog,
+        pending: &pending,
+        parts,
+        select: (&f.select, |f: &mut RmFixture| &mut f.select),
+        opener: None,
+        viewport: (900.0, 900.0),
+        on_action,
+    };
+    col().children(bot_routine_model_dialog(props, PanelLook { m: &m, p: &p, t: &t }))
 }
 
 /// ts: routine model controls require an explicit model and optional fallback, and can clear back to inheritance
@@ -422,9 +439,9 @@ fn run_details_distinguish_the_chosen_model_actual_fallback_and_delayed_schedule
     f.dialog.runs = vec![BotRoutineRunRecord {
         run_id: "run_delayed".to_owned(),
         admitted_at: sched,
-        started_at: sched + 10 * 60_000,
-        scheduled_for: sched,
-        timezone: "America/New_York".to_owned(),
+        started_at: Some(sched + 10 * 60_000),
+        scheduled_for: Some(sched),
+        timezone: Some("America/New_York".to_owned()),
         trigger_kind: "catch_up".to_owned(),
         model: BotRoutineRunModel {
             chosen: BotRoutineModelChoice {

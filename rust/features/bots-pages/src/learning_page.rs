@@ -2,11 +2,12 @@
 //! `LessonProposalCard` (`renderer/components/bots/lesson-cards.tsx`).
 
 use aiden_ui::components::button::{Button, Size, Variant};
-use aiden_ui::components::settings::{Chrome, FieldLayout, field, field_set};
 use aiden_ui::pal::Tone;
 use aiden_ui::{Pal, Type};
 use rune::{El, col, row, text};
 use serde::{Deserialize, Serialize};
+
+use crate::panel_fields::{failure, group, loading_row, stacked, words};
 
 /// Conflict toast shown when a learning change can no longer be undone here.
 pub const BOT_LEARNING_CONFLICT_MESSAGE: &str = "This changed since. Edit it on the Memory page.";
@@ -85,7 +86,26 @@ pub enum LessonCardStatus {
     Retired,
 }
 
-/// Renders `BotLearningSections` (`bot-learning-page.tsx`).
+/// "12/30/2026, 3:30:05 PM", on this computer's clock (`toLocaleString`).
+fn changed_when(at_ms: i64) -> String {
+    let zone = aiden_schedule::tz::system_timezone();
+    let Some(at) = aiden_schedule::tz::to_local_datetime(&zone, at_ms.div_euclid(1_000)) else {
+        return String::new();
+    };
+    let day = at.date();
+    let (half, hour) = (if at.hour() < 12 { "AM" } else { "PM" }, at.hour() % 12);
+    let hour = if hour == 0 { 12 } else { hour };
+    format!(
+        "{}/{}/{}, {hour}:{:02}:{:02} {half}",
+        u8::from(day.month()),
+        day.day(),
+        day.year(),
+        at.minute(),
+        at.second()
+    )
+}
+
+/// Renders `BotLearningSections` (`bot-learning-page.tsx`); `overview` is absent while it is read.
 pub fn bot_learning_sections<S: 'static>(
     bot_name: &str,
     overview: Option<&BotLearningOverview>,
@@ -94,117 +114,56 @@ pub fn bot_learning_sections<S: 'static>(
     p: &Pal,
     t: &Type,
 ) -> El {
+    let page = col().key("bot-learning-page").w_full().min_w(0.0);
     let Some(overview) = overview else {
-        return rune::el();
+        let rows = vec![loading_row("bot-learning-reading", "Loading what this Bot learned", p)];
+        return page.child(group("bot-learning-loading", "What I've learned", None, rows, p, t));
     };
     if overview.lessons.is_empty() && overview.follow_ups.is_empty() && overview.changes.is_empty() {
-        return field_set(
-            "bot-learning-empty-set",
-            "What I've learned",
-            None,
-            vec![field(
-                "bot-learning-empty",
-                "Nothing yet",
-                Some(&format!("{bot_name} will show what it learns here.")),
-                rune::el(),
-                FieldLayout::Trailing,
-                Chrome::Settings,
-                p,
-                t,
-            )],
-            Chrome::Settings,
-            p,
-            t,
-        );
+        let line = format!("{bot_name} will show what it learns here.");
+        let row = words("bot-learning-empty", "Nothing yet", Some(&line), p, t);
+        return page.child(group("bot-learning-empty-set", "What I've learned", None, vec![row], p, t));
     }
-
-    let mut container = col().gap(16.0);
-
-    if !overview.lessons.is_empty() {
-        let rows = overview
-            .lessons
-            .iter()
-            .map(|lesson| {
-                let id = lesson.id.clone();
-                let cb = on_remove_lesson.clone();
-                let desc = if lesson.source == "correction" { "From your correction" } else { "From its routine runs" };
-                let btn = Button::new(format!("bot-lesson-remove-{}", lesson.id), "Remove")
-                    .aria_label(format!("Remove lesson: {}", lesson.lesson))
-                    .size(Size::Small)
-                    .variant(Variant::Transparent)
-                    .on_press(move |s: &mut S, _tx| cb(s, id.clone()))
-                    .build(p, t);
-                field(
-                    &format!("bot-lesson-{}", lesson.id),
-                    &lesson.lesson,
-                    Some(desc),
-                    btn,
-                    FieldLayout::Trailing,
-                    Chrome::Settings,
-                    p,
-                    t,
-                )
-            })
-            .collect();
-        container = container.child(field_set("bot-learning-lessons", "Lessons", None, rows, Chrome::Settings, p, t));
-    }
-
-    if !overview.follow_ups.is_empty() {
-        let rows = overview
-            .follow_ups
-            .iter()
-            .map(|fu| {
-                field(
-                    &format!("bot-followup-{}", fu.id),
-                    &fu.text,
-                    Some(&format!("Due {}", fu.due_date)),
-                    rune::el(),
-                    FieldLayout::Trailing,
-                    Chrome::Settings,
-                    p,
-                    t,
-                )
-            })
-            .collect();
-        container =
-            container.child(field_set("bot-learning-followups", "Follow-ups", None, rows, Chrome::Settings, p, t));
-    }
-
-    if !overview.changes.is_empty() {
-        let rows = overview
-            .changes
-            .iter()
-            .map(|change| {
-                let control = if change.undone_at.is_some() || change.undo_of.is_some() {
-                    let word = if change.undo_of.is_some() { "Undo" } else { "Undone" };
-                    text(word.to_owned()).font(t.small).color(p.text3)
-                } else {
-                    let id = change.id.clone();
-                    let cb = on_undo_change.clone();
-                    Button::new(format!("bot-change-undo-{}", change.id), "Undo")
-                        .aria_label(format!("Undo: {}", change.summary))
-                        .size(Size::Small)
-                        .variant(Variant::Transparent)
-                        .on_press(move |s: &mut S, _tx| cb(s, id.clone()))
-                        .build(p, t)
-                };
-                field(
-                    &format!("bot-change-{}", change.id),
-                    &change.summary,
-                    None,
-                    control,
-                    FieldLayout::Trailing,
-                    Chrome::Settings,
-                    p,
-                    t,
-                )
-            })
-            .collect();
-        container =
-            container.child(field_set("bot-learning-changes", "Recent changes", None, rows, Chrome::Settings, p, t));
-    }
-
-    container
+    let button = |key: String, label: &str, name: String, id: &str, act: &crate::ActionCallback<S, String>| {
+        let (act, id) = (act.clone(), id.to_owned());
+        Button::new(key, label)
+            .aria_label(name)
+            .size(Size::Small)
+            .variant(Variant::Transparent)
+            .on_press(move |s: &mut S, _tx| act(s, id.clone()))
+            .build(p, t)
+    };
+    let lessons = overview.lessons.iter().map(|lesson| {
+        let from = if lesson.source == "correction" { "From your correction" } else { "From its routine runs" };
+        let name = format!("Remove lesson: {}", lesson.lesson);
+        let remove = button(format!("bot-lesson-remove-{}", lesson.id), "Remove", name, &lesson.id, &on_remove_lesson);
+        stacked(&format!("bot-lesson-{}", lesson.id), &lesson.lesson, Some(from), remove, p, t)
+    });
+    let follow_ups = overview.follow_ups.iter().map(|follow_up| {
+        let due = format!("Due {}", follow_up.due_date);
+        words(&format!("bot-followup-{}", follow_up.id), &follow_up.text, Some(&due), p, t)
+    });
+    let changes = overview.changes.iter().map(|change| {
+        let control = if change.undone_at.is_some() || change.undo_of.is_some() {
+            let word = if change.undo_of.is_some() { "Undo" } else { "Undone" };
+            text(word).font(t.small).color(p.text3)
+        } else {
+            let name = format!("Undo: {}", change.summary);
+            button(format!("bot-change-undo-{}", change.id), "Undo", name, &change.id, &on_undo_change)
+        };
+        let when = changed_when(change.at);
+        stacked(&format!("bot-change-{}", change.id), &change.summary, Some(&when), control, p, t)
+    });
+    let sets = [
+        ("bot-learning-lessons", "Lessons", lessons.collect::<Vec<_>>()),
+        ("bot-learning-followups", "Follow-ups", follow_ups.collect()),
+        ("bot-learning-changes", "Recent changes", changes.collect()),
+    ];
+    page.children(
+        sets.into_iter()
+            .filter(|(_, _, rows)| !rows.is_empty())
+            .map(|(key, title, rows)| group(key, title, None, rows, p, t)),
+    )
 }
 
 /// Renders `LessonProposalCard` (`renderer/components/bots/lesson-cards.tsx`).
@@ -267,4 +226,14 @@ pub fn lesson_proposal_card<S: 'static>(
         .gap(8.0)
         .child(body)
         .child(row().gap(8.0).justify_end().child(not_now_btn).child(add_btn))
+}
+
+/// The page while what the Bot learned can't be read.
+pub fn bot_learning_failed<S: 'static>(on_again: impl Fn(&mut S) + 'static, p: &Pal, t: &Type) -> El {
+    let again = Button::new("bot-learning-again", "Try again")
+        .size(Size::Small)
+        .variant(Variant::Filled)
+        .on_press(move |s: &mut S, _tx| on_again(s))
+        .build(p, t);
+    failure("bot-learning-failed", "Aiden couldn’t read what this Bot learned.", again, p, t)
 }

@@ -1,11 +1,14 @@
 //! Profile → Permissions → Start chats in workspaces (`renderer/main/bots/bot-chat-places.tsx`).
 
+use std::rc::Rc;
+
 use aiden_ui::components::button::{Button, Size, Variant};
-use aiden_ui::components::settings::{Chrome, FieldLayout, field, field_set};
-use aiden_ui::pal::Tone;
-use aiden_ui::{Pal, Type};
+use aiden_ui::components::settings::{Chrome, field_set};
 use rune::{El, col, el, row, text};
 use serde::{Deserialize, Serialize};
+
+use crate::ActionCallback;
+use crate::panel_fields::{PanelLook, SelectAccess, SelectField, filled, loading_row, notice, select, stacked};
 
 /// Approval policy for a workspace where a Bot may start chats (`BotChatPlaceApproval`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -22,6 +25,17 @@ impl BotChatPlaceApproval {
             Self::Ask => "Ask each time",
             Self::Always => "Always allow",
         }
+    }
+
+    const fn key(self) -> &'static str {
+        match self {
+            Self::Ask => "ask",
+            Self::Always => "always",
+        }
+    }
+
+    fn of_key(key: &str) -> Self {
+        if key == "always" { Self::Always } else { Self::Ask }
     }
 }
 
@@ -125,8 +139,6 @@ pub fn bot_chat_places_summary(view: Option<&BotChatPlacesView>) -> String {
 pub enum BotChatPlacesAction {
     Save(Vec<BotChatPlace>),
     SelectCandidate(String),
-    TogglePicker,
-    ToggleApprovalMenu(String),
     OpenChat(String),
     StopChat(String),
     RetryStarted,
@@ -143,38 +155,12 @@ pub struct BotChatPlacesDialogState {
     pub started: Option<Vec<StartedChatView>>,
     pub started_error: bool,
     pub candidate: String,
-    /// The "Workspace to add" combobox's dropdown is open.
-    pub picker_open: bool,
-    /// The workspace whose approval combobox is open, by id.
-    pub approval_open: Option<String>,
     pub saving: bool,
     pub stopping: Option<String>,
     pub error: Option<String>,
 }
 
 impl BotChatPlacesDialogState {
-    pub fn toggle_picker(&mut self) {
-        self.picker_open = !self.picker_open;
-    }
-
-    pub fn select_candidate(&mut self, workspace_id: String) {
-        self.candidate = workspace_id;
-        self.picker_open = false;
-    }
-
-    pub fn toggle_approval_menu(&mut self, workspace_id: &str) {
-        if self.approval_open.as_deref() == Some(workspace_id) {
-            self.approval_open = None;
-        } else {
-            self.approval_open = Some(workspace_id.to_owned());
-        }
-    }
-
-    pub fn close_menus(&mut self) {
-        self.picker_open = false;
-        self.approval_open = None;
-    }
-
     pub fn current_places(&self) -> Vec<BotChatPlace> {
         self.view
             .as_ref()
@@ -188,290 +174,168 @@ impl BotChatPlacesDialogState {
     }
 }
 
-/// Renders `BotChatPlacesDialog` (`bot-chat-places.tsx`).
+/// The body of `BotChatPlacesDialog` (`bot-chat-places.tsx`); the host puts the dialog around it.
 pub fn bot_chat_places_dialog<S: 'static>(
     state: &BotChatPlacesDialogState,
-    on_action: crate::ActionCallback<S, BotChatPlacesAction>,
-    p: &Pal,
-    t: &Type,
+    select_access: SelectAccess<'_, S>,
+    on_action: ActionCallback<S, BotChatPlacesAction>,
+    look: PanelLook<'_>,
 ) -> El {
+    let PanelLook { p, t, .. } = look;
+    let about = format!(
+        "{} can start ordinary Aiden chats in these workspaces, or in a worktree of one, and hand each a task. Ask each time shows you a card before each start; Always allow also lets its routines and check-ins start chats there.",
+        state.bot_name
+    );
     let mut body = col()
         .key("bot-chat-places-dialog")
-        .role("dialog")
-        .label(format!("Start chats in workspaces · {}", state.bot_name))
-        .gap(12.0)
-        .child(
-            text(format!(
-                "{} can start ordinary Aiden chats in these workspaces, or in a worktree of one, and hand each a task. Ask each time shows you a card before each start; Always allow also lets its routines and check-ins start chats there.",
-                state.bot_name
-            ))
-            .font(t.small)
-            .color(p.text2),
-        );
-
-    if let Some(view) = &state.view
-        && !view.enabled
-    {
-        body = body.child(
-            el().key("bot-chat-places-disabled-status").role("status").child(
-                text("Chats can’t start other chats right now: it’s off in Settings → Approvals & Automation → Approvals → Advanced.")
-                    .font(t.small)
-                    .color(p.text3),
-            ),
-        );
+        .w_full()
+        .min_w(0.0)
+        .gap(16.0)
+        .child(text(about).font(t.small).color(p.text2).wrap());
+    if state.view.as_ref().is_some_and(|view| !view.enabled) {
+        let off = "Chats can’t start other chats right now: it’s off in Settings → Approvals & Automation → Approvals → Advanced.";
+        let off = text(off).font(t.small).color(p.text3).wrap();
+        body = body.child(el().key("bot-chat-places-disabled-status").role("status").child(off));
     }
-
-    if let Some(err) = &state.error {
-        body = body.child(
-            el().key("bot-chat-places-error")
-                .role("alert")
-                .child(text(err.clone()).font(t.small).color(p.status(Tone::Red).ink)),
-        );
+    if let Some(error) = &state.error {
+        body = body.child(notice("bot-chat-places-error", error.clone(), true, p, t));
     }
-
-    let disabled = state.saving || state.view.is_none();
-
-    if state.view_error && state.view.is_none() {
-        let cb = on_action.clone();
-        body = body.child(field(
-            "bot-chat-places-load-error",
-            "Couldn’t load the workspaces",
-            None,
-            Button::new("bot-chat-places-retry", "Try again")
-                .size(Size::Small)
-                .on_press(move |s: &mut S, _tx| cb(s, BotChatPlacesAction::RetryPlaces))
-                .build(p, t),
-            FieldLayout::Trailing,
-            Chrome::Settings,
-            p,
-            t,
-        ));
-    } else if let Some(view) = &state.view {
-        let mut ws_rows: Vec<El> = Vec::new();
-        if view.places.is_empty() {
-            ws_rows.push(field(
-                "bot-chat-places-empty",
-                "No workspaces yet.",
-                None,
-                el(),
-                FieldLayout::Trailing,
-                Chrome::Settings,
-                p,
-                t,
-            ));
-        } else {
-            let current = state.current_places();
-            for place in &view.places {
-                let cb_toggle = on_action.clone();
-                let ws_id = place.workspace_id.clone();
-                let approval_ctl = el()
-                    .key(format!("bot-chat-place-approval-{}", place.workspace_id))
-                    .role("combobox")
-                    .label(format!("When {} starts a chat in {}", state.bot_name, place.name))
-                    .disabled(disabled)
-                    .on_press(move |s: &mut S| {
-                        if !disabled {
-                            cb_toggle(s, BotChatPlacesAction::ToggleApprovalMenu(ws_id.clone()));
-                        }
-                    })
-                    .child(text(place.approval.label()).font(t.small).color(p.text));
-                let mut approval_box = col().gap(2.0).child(approval_ctl);
-                if state.approval_open.as_deref() == Some(place.workspace_id.as_str()) && !disabled {
-                    let mut menu = col()
-                        .key(format!("bot-chat-place-approval-menu-{}", place.workspace_id))
-                        .role("listbox")
-                        .label(format!("When {} starts a chat in {}", state.bot_name, place.name))
-                        .gap(2.0);
-                    for approval in [BotChatPlaceApproval::Ask, BotChatPlaceApproval::Always] {
-                        let updated: Vec<BotChatPlace> = current
-                            .iter()
-                            .map(|row| {
-                                if row.workspace_id == place.workspace_id {
-                                    BotChatPlace { workspace_id: row.workspace_id.clone(), approval }
-                                } else {
-                                    row.clone()
-                                }
-                            })
-                            .collect();
-                        let cb_appr = on_action.clone();
-                        menu = menu.child(
-                            el().key(format!(
-                                "bot-chat-place-approval-option-{}-{}",
-                                place.workspace_id,
-                                match approval {
-                                    BotChatPlaceApproval::Ask => "ask",
-                                    BotChatPlaceApproval::Always => "always",
-                                }
-                            ))
-                            .role("option")
-                            .label(approval.label())
-                            .checked(place.approval == approval)
-                            .focusable(true)
-                            .on_press(move |s: &mut S| {
-                                cb_appr(s, BotChatPlacesAction::Save(updated.clone()));
-                            })
-                            .child(text(approval.label()).font(t.small).color(p.text)),
-                        );
-                    }
-                    approval_box = approval_box.child(menu);
-                }
-
-                let removed: Vec<BotChatPlace> =
-                    current.iter().filter(|row| row.workspace_id != place.workspace_id).cloned().collect();
-                let cb_rm = on_action.clone();
-                let remove_btn = Button::new(format!("bot-chat-place-remove-{}", place.workspace_id), "Remove")
-                    .aria_label(format!("Remove {}", place.name))
-                    .size(Size::Small)
-                    .variant(Variant::Transparent)
-                    .disabled(disabled)
-                    .on_press(move |s: &mut S, _tx| cb_rm(s, BotChatPlacesAction::Save(removed.clone())))
-                    .build(p, t);
-
-                ws_rows.push(field(
-                    &format!("bot-chat-place-{}", place.workspace_id),
-                    &place.name,
-                    Some(&place.folder_path),
-                    row().items_center().gap(8.0).child(approval_box).child(remove_btn),
-                    FieldLayout::Trailing,
-                    Chrome::Settings,
-                    p,
-                    t,
-                ));
-            }
-        }
-
-        let add_enabled = !disabled && view.available.iter().any(|w| w.workspace_id == state.candidate);
-        let mut with_added = state.current_places();
-        if add_enabled {
-            with_added
-                .push(BotChatPlace { workspace_id: state.candidate.clone(), approval: BotChatPlaceApproval::Ask });
-        }
-        let cb_add = on_action.clone();
-        let add_btn = Button::new("bot-chat-places-add", "Add")
-            .size(Size::Small)
-            .disabled(!add_enabled)
-            .on_press(move |s: &mut S, _tx| cb_add(s, BotChatPlacesAction::Save(with_added.clone())))
-            .build(p, t);
-
-        let picker_text =
-            view.available.iter().find(|w| w.workspace_id == state.candidate).map(|w| w.name.as_str()).unwrap_or(
-                if view.available.is_empty() { "No other project workspaces" } else { "Choose a workspace" },
-            );
-
-        let picker_disabled = disabled || view.available.is_empty();
-        let cb_picker = on_action.clone();
-        let picker = el()
-            .key("bot-chat-places-picker")
-            .role("combobox")
-            .label("Workspace to add")
-            .disabled(picker_disabled)
-            .focusable(!picker_disabled)
-            .on_press(move |s: &mut S| {
-                if !picker_disabled {
-                    cb_picker(s, BotChatPlacesAction::TogglePicker);
-                }
-            })
-            .child(text(picker_text).font(t.small).color(p.text));
-
-        let mut add_box = col().gap(2.0).child(row().items_center().gap(8.0).child(picker).child(add_btn));
-        if state.picker_open && !picker_disabled {
-            let mut options =
-                col().key("bot-chat-places-picker-options").role("listbox").label("Workspace to add").gap(2.0);
-            for workspace in &view.available {
-                let id = workspace.workspace_id.clone();
-                let cb_pick = on_action.clone();
-                options = options.child(
-                    el().key(format!("bot-chat-places-option-{}", workspace.workspace_id))
-                        .role("option")
-                        .label(workspace.name.clone())
-                        .focusable(true)
-                        .on_press(move |s: &mut S| cb_pick(s, BotChatPlacesAction::SelectCandidate(id.clone())))
-                        .child(text(workspace.name.clone()).font(t.small).color(p.text)),
-                );
-            }
-            add_box = add_box.child(options);
-        }
-
-        ws_rows.push(field(
-            "bot-chat-places-add-row",
-            "Add a workspace",
-            None,
-            add_box,
-            FieldLayout::Trailing,
-            Chrome::Settings,
-            p,
-            t,
-        ));
-
-        body = body.child(field_set("bot-chat-places-set", "Workspaces", None, ws_rows, Chrome::Settings, p, t));
+    let set = |key: &str, title: &str, rows: Vec<El>| field_set(key, title, None, rows, Chrome::Default, p, t).mb(0.0);
+    let again = |key: &str, action: BotChatPlacesAction| press((key, "Try again"), None, action, &on_action);
+    if let Some(view) = &state.view {
+        let rows = workspaces(state, view, select_access, &on_action, look);
+        body = body.child(set("bot-chat-places-set", "Workspaces", rows));
+    } else if state.view_error {
+        let again = again("bot-chat-places-retry", BotChatPlacesAction::RetryPlaces).build(p, t);
+        body = body.child(stacked("bot-chat-places-load-error", "Couldn’t load the workspaces", None, again, p, t));
     } else {
-        body = body.child(
-            el().key("bot-chat-places-loading")
-                .role("status")
-                .child(text("Loading workspaces…").font(t.small).color(p.text2)),
-        );
+        body = body.child(loading_row("bot-chat-places-loading", "Loading workspaces…", p));
     }
-
     if state.started_error && state.started.is_none() {
-        let cb = on_action.clone();
-        body = body.child(field(
-            "bot-started-chats-error",
-            "Couldn’t load the chats it started",
-            None,
-            Button::new("bot-started-chats-retry", "Try again")
-                .size(Size::Small)
-                .on_press(move |s: &mut S, _tx| cb(s, BotChatPlacesAction::RetryStarted))
-                .build(p, t),
-            FieldLayout::Trailing,
-            Chrome::Settings,
-            p,
-            t,
-        ));
+        let again = again("bot-started-chats-retry", BotChatPlacesAction::RetryStarted).build(p, t);
+        body = body.child(stacked("bot-started-chats-error", "Couldn’t load the chats it started", None, again, p, t));
     }
-
-    if let Some(started) = &state.started
-        && !started.is_empty()
-    {
-        let rows = started
-            .iter()
-            .map(|chat| {
-                let id_open = chat.chat_id.clone();
-                let cb_open = on_action.clone();
-                let open_btn = Button::new(format!("bot-started-open-{}", chat.chat_id), "Open")
-                    .aria_label(format!("Open {}", chat.title))
-                    .size(Size::Small)
-                    .variant(Variant::Transparent)
-                    .on_press(move |s: &mut S, _tx| cb_open(s, BotChatPlacesAction::OpenChat(id_open.clone())))
-                    .build(p, t);
-
-                let mut controls = row().items_center().gap(6.0).child(open_btn);
-                if started_chat_working(chat) && !chat.took_over {
-                    let id_stop = chat.chat_id.clone();
-                    let cb_stop = on_action.clone();
-                    controls = controls.child(
-                        Button::new(format!("bot-started-stop-{}", chat.chat_id), "Stop")
-                            .aria_label(format!("Stop {}", chat.title))
-                            .size(Size::Small)
-                            .variant(Variant::Transparent)
-                            .disabled(state.stopping.is_some())
-                            .on_press(move |s: &mut S, _tx| cb_stop(s, BotChatPlacesAction::StopChat(id_stop.clone())))
-                            .build(p, t),
-                    );
-                }
-                field(
-                    &format!("bot-started-{}", chat.chat_id),
-                    &chat.title,
-                    Some(&started_chat_status(chat)),
-                    controls,
-                    FieldLayout::Trailing,
-                    Chrome::Settings,
-                    p,
-                    t,
-                )
-            })
-            .collect();
-        body = body.child(field_set("bot-started-chats-set", "Chats it started", None, rows, Chrome::Settings, p, t));
+    let started = state.started.iter().flatten().map(|chat| started_chat(state, chat, &on_action, look));
+    let started: Vec<El> = started.collect();
+    if !started.is_empty() {
+        body = body.child(set("bot-started-chats-set", "Chats it started", started));
     }
-
     body
+}
+
+fn press<S: 'static>(
+    (key, label): (&str, &str),
+    name: Option<String>,
+    action: BotChatPlacesAction,
+    on_action: &ActionCallback<S, BotChatPlacesAction>,
+) -> Button<S> {
+    let on_action = on_action.clone();
+    let button = Button::new(key, label).size(Size::Small).on_press(move |s: &mut S, _tx| on_action(s, action.clone()));
+    match name {
+        Some(name) => button.aria_label(name).variant(Variant::Transparent),
+        None => button,
+    }
+}
+
+fn workspaces<S: 'static>(
+    state: &BotChatPlacesDialogState,
+    view: &BotChatPlacesView,
+    select_access: SelectAccess<'_, S>,
+    on_action: &ActionCallback<S, BotChatPlacesAction>,
+    look: PanelLook<'_>,
+) -> Vec<El> {
+    let PanelLook { p, t, .. } = look;
+    let disabled = state.saving;
+    let current = state.current_places();
+    let mut rows = Vec::new();
+    for place in &view.places {
+        let id = &place.workspace_id;
+        let save = on_action.clone();
+        let (listed, changed) = (current.clone(), id.clone());
+        let approval = select(
+            SelectField {
+                key: &format!("bot-chat-place-approval-{id}"),
+                label: &format!("When {} starts a chat in {}", state.bot_name, place.name),
+                value: place.approval.key(),
+                choices: [BotChatPlaceApproval::Ask, BotChatPlaceApproval::Always]
+                    .map(|approval| (approval.key().to_owned(), approval.label().to_owned()))
+                    .to_vec(),
+                disabled,
+                ..Default::default()
+            },
+            select_access,
+            Rc::new(move |s: &mut S, chosen: &str| {
+                let mut places = listed.clone();
+                if let Some(place) = places.iter_mut().find(|place| place.workspace_id == changed) {
+                    place.approval = BotChatPlaceApproval::of_key(chosen);
+                }
+                save(s, BotChatPlacesAction::Save(places));
+            }),
+            look,
+        );
+        let left = current.iter().filter(|row| row.workspace_id != *id).cloned().collect();
+        let remove = press(
+            (&format!("bot-chat-place-remove-{id}"), "Remove"),
+            Some(format!("Remove {}", place.name)),
+            BotChatPlacesAction::Save(left),
+            on_action,
+        );
+        let remove = remove.disabled(disabled).build(p, t);
+        let controls = col().gap(8.0).child(approval).child(row().ml(-8.0).child(remove));
+        let key = format!("bot-chat-place-{id}");
+        rows.push(filled(&key, &place.name, Some(&place.folder_path), controls, p, t));
+    }
+    if rows.is_empty() {
+        let none = text("No workspaces yet.").font(t.small).color(p.text3);
+        rows.push(filled("bot-chat-places-empty", "", None, none, p, t));
+    }
+    let can_add = !disabled && view.available.iter().any(|w| w.workspace_id == state.candidate);
+    let mut with_added = current;
+    with_added.push(BotChatPlace { workspace_id: state.candidate.clone(), approval: BotChatPlaceApproval::Ask });
+    let add = press(("bot-chat-places-add", "Add"), None, BotChatPlacesAction::Save(with_added), on_action);
+    let choose = on_action.clone();
+    let candidate = select(
+        SelectField {
+            key: "bot-chat-places-picker",
+            label: "Workspace to add",
+            value: &state.candidate,
+            choices: view.available.iter().map(|w| (w.workspace_id.clone(), w.name.clone())).collect(),
+            placeholder: if view.available.is_empty() { "No other project workspaces" } else { "Choose a workspace" },
+            disabled: disabled || view.available.is_empty(),
+            ..Default::default()
+        },
+        select_access,
+        Rc::new(move |s: &mut S, id: &str| choose(s, BotChatPlacesAction::SelectCandidate(id.to_owned()))),
+        look,
+    );
+    let add = col().gap(8.0).child(candidate).child(row().child(add.disabled(!can_add).build(p, t)));
+    rows.push(filled("bot-chat-places-add-row", "Add a workspace", None, add, p, t));
+    rows
+}
+
+/// One chat the Bot started, with Open and, while it works, Stop.
+fn started_chat<S: 'static>(
+    state: &BotChatPlacesDialogState,
+    chat: &StartedChatView,
+    on_action: &ActionCallback<S, BotChatPlacesAction>,
+    PanelLook { p, t, .. }: PanelLook<'_>,
+) -> El {
+    let id = &chat.chat_id;
+    let open = press(
+        (&format!("bot-started-open-{id}"), "Open"),
+        Some(format!("Open {}", chat.title)),
+        BotChatPlacesAction::OpenChat(id.clone()),
+        on_action,
+    );
+    let mut controls = row().items_center().gap(8.0).child(open.build(p, t));
+    if started_chat_working(chat) && !chat.took_over {
+        let stop = press(
+            (&format!("bot-started-stop-{id}"), "Stop"),
+            Some(format!("Stop {}", chat.title)),
+            BotChatPlacesAction::StopChat(id.clone()),
+            on_action,
+        );
+        controls = controls.child(stop.disabled(state.stopping.is_some()).build(p, t));
+    }
+    stacked(&format!("bot-started-{id}"), &chat.title, Some(&started_chat_status(chat)), controls, p, t)
 }

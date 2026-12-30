@@ -3,12 +3,15 @@
 use std::collections::HashSet;
 use std::rc::Rc;
 
+use aiden_feature_bots_pages::ActionCallback;
+use aiden_feature_bots_pages::panel_fields::{PanelLook, PanelSelect};
 use aiden_feature_bots_pages::peers::{
     BOT_PEER_STOP_RETRY_MAX_AGE_MS, BotPeerAttemptKind, BotPeerCatalog, BotPeerConfirmation, BotPeerDialogAction,
-    BotPeerExchangeDetail, BotPeerJournal, BotPeerManagerState, BotPeerMutation, BotPeerPair, BotPeerRef,
-    BotPeerSettings, BotPeerStopMutation, BotPeerStopReceipt, bot_peer_exchange_dialog, bot_peer_manager_dialog,
+    BotPeerEvidence, BotPeerExchangeDetail, BotPeerExchangeProps, BotPeerExchanges, BotPeerJournal,
+    BotPeerManagerProps, BotPeerManagerState, BotPeerMutation, BotPeerPair, BotPeerRef, BotPeerSettings,
+    BotPeerStopMutation, BotPeerStopReceipt, bot_peer_exchange_dialogs, bot_peer_manager_dialogs,
 };
-use rune::{Cx, El};
+use rune::{Cx, El, TextEdit};
 
 use super::{all_text, has_role_name, kit, mount_with, states};
 
@@ -59,6 +62,7 @@ fn make_exchange(state: &str, last_stop: Option<BotPeerStopReceipt>) -> BotPeerE
         can_stop: state == "running",
         last_stop,
         result: None,
+        blocked_reason: None,
     }
 }
 
@@ -78,6 +82,9 @@ struct PeerFixture {
     ex_error: Option<String>,
     ex_message: Option<String>,
     ex_alive: bool,
+    evidence: Option<BotPeerEvidence>,
+    description: TextEdit,
+    select: PanelSelect,
 }
 
 impl PeerFixture {
@@ -101,10 +108,11 @@ impl PeerFixture {
                 draft: Some(String::new()),
                 candidate: PEER_ID.to_owned(),
                 confirmation: None,
-                busy: false,
-                error: None,
-                message: None,
+                exchanges: BotPeerExchanges::Read(Vec::new()),
+                ..Default::default()
             },
+            description: TextEdit::default(),
+            select: PanelSelect::default(),
             drop_first_reply: false,
             seq: 0,
             now_ms: 1_000_000,
@@ -112,6 +120,7 @@ impl PeerFixture {
             ex_error: None,
             ex_message: None,
             ex_alive: true,
+            evidence: None,
         }
     }
 
@@ -216,16 +225,15 @@ impl PeerFixture {
 }
 
 fn manager_view(f: &PeerFixture, _: &mut Cx<PeerFixture>) -> El {
-    let (p, t, _) = kit();
+    let (p, t, m) = kit();
+    let look = PanelLook { m: &m, p: &p, t: &t };
     let saved: Vec<_> = f
         .journal
         .pending(BOT_ID)
         .into_iter()
         .filter(|a| matches!(a.kind, BotPeerAttemptKind::Settings { .. }))
         .collect();
-    bot_peer_manager_dialog(
-        &f.manager,
-        &saved,
+    let on_action: ActionCallback<PeerFixture, BotPeerDialogAction> =
         Rc::new(|st: &mut PeerFixture, action: BotPeerDialogAction| match action {
             BotPeerDialogAction::ReviewApprove { peer_bot_id, peer_name } => {
                 let mid = st.next_id("approve");
@@ -268,28 +276,33 @@ fn manager_view(f: &PeerFixture, _: &mut Cx<PeerFixture>) -> El {
                 }
             }
             BotPeerDialogAction::RetrySavedChange(req) => st.perform_settings(req, true),
+            BotPeerDialogAction::Close => st.manager.leaving = st.manager.dirty(),
+            BotPeerDialogAction::ChooseCandidate(id) => st.manager.candidate = id,
+            BotPeerDialogAction::KeepEditing => st.manager.leaving = false,
             _ => {}
-        }),
-        &p,
-        &t,
-    )
+        });
+    let props = BotPeerManagerProps {
+        state: &f.manager,
+        saved_changes: &saved,
+        description: (&f.description, |st: &mut PeerFixture| &mut st.description),
+        select: (&f.select, |st: &mut PeerFixture| &mut st.select),
+        opener: None,
+        viewport: (1200.0, 1600.0),
+        on_action,
+    };
+    rune::el().children(bot_peer_manager_dialogs(&props, look))
 }
 
 fn exchange_view(f: &PeerFixture, _: &mut Cx<PeerFixture>) -> El {
-    let (p, t, _) = kit();
+    let (p, t, m) = kit();
+    let look = PanelLook { m: &m, p: &p, t: &t };
     let saved: Vec<_> = f
         .journal
         .pending(BOT_ID)
         .into_iter()
         .filter(|a| matches!(&a.kind, BotPeerAttemptKind::Stop { request } if request.exchange_id == EXCHANGE_ID))
         .collect();
-    bot_peer_exchange_dialog(
-        Some(&f.host_exchange),
-        &saved,
-        f.ex_confirm_stop,
-        false,
-        f.ex_error.as_deref(),
-        f.ex_message.as_deref(),
+    let on_action: ActionCallback<PeerFixture, BotPeerDialogAction> =
         Rc::new(|st: &mut PeerFixture, action: BotPeerDialogAction| match action {
             BotPeerDialogAction::RequestStop => st.ex_confirm_stop = true,
             BotPeerDialogAction::CancelStop => st.ex_confirm_stop = false,
@@ -310,10 +323,19 @@ fn exchange_view(f: &PeerFixture, _: &mut Cx<PeerFixture>) -> El {
             BotPeerDialogAction::RetrySavedStop(req) => st.perform_stop(req, true),
             BotPeerDialogAction::RefreshExchange => {}
             _ => {}
-        }),
-        &p,
-        &t,
-    )
+        });
+    let props = BotPeerExchangeProps {
+        exchange: Some(&f.host_exchange),
+        saved_stops: &saved,
+        confirm_stop: f.ex_confirm_stop,
+        busy: false,
+        error: f.ex_error.as_deref(),
+        message: f.ex_message.as_deref(),
+        evidence: f.evidence.as_ref(),
+        viewport: (1200.0, 1600.0),
+        on_action,
+    };
+    rune::el().children(bot_peer_exchange_dialogs(&props, look))
 }
 
 /// ts: approving a pair reviews both names and recipient rules before any mutation
@@ -571,4 +593,65 @@ fn confirmed_bot_deletion_removes_all_peer_journals_and_fences_late_recreation()
     assert!(err1.contains("deleted"));
     let err2 = journal.record(BotPeerAttemptKind::Stop { request: stop }, 2_000, false, None).unwrap_err();
     assert!(err2.contains("deleted"));
+}
+
+/// rust-only: `bot-peers.tsx:365-460`: the Bot to approve is chosen from a list; one that is not
+/// available is listed but can't be chosen.
+#[test]
+fn the_bot_to_approve_is_chosen_from_a_list() {
+    let mut f = PeerFixture::new();
+    f.manager.candidate = String::new();
+    let catalog = f.manager.catalog.as_mut().unwrap();
+    catalog.bots.push(BotPeerRef { bot_id: "away".to_owned(), name: "Away".to_owned(), available: false });
+    let mut h = mount_with(f, manager_view);
+    assert!(super::states(&h, "button", "Review pair").iter().any(|state| state == "disabled"));
+    h.click("bot-peer-candidate");
+    h.settle();
+    assert!(super::states(&h, "option", "Away · Unavailable").iter().any(|state| state == "disabled"));
+    h.click("bot-peer-candidate-list-away");
+    h.settle();
+    assert_eq!(h.state().manager.candidate, "");
+    h.click(&format!("bot-peer-candidate-list-{PEER_ID}"));
+    h.settle();
+    assert!(!super::states(&h, "button", "Review pair").iter().any(|state| state == "disabled"));
+}
+
+/// rust-only: `useDiscardChangesGuard` (`bot-peers.tsx:215-219`): closing with an unsaved
+/// description asks first.
+#[test]
+fn closing_with_an_unsaved_description_asks_first() {
+    let mut f = PeerFixture::new();
+    f.manager.draft = Some("Plans trips".to_owned());
+    let mut h = mount_with(f, manager_view);
+    h.click("bot-peer-close");
+    h.settle();
+    assert!(has_role_name(&h, "alertdialog", "Discard changes?"));
+    h.click("bot-peer-discard-cancel");
+    h.settle();
+    assert!(!has_role_name(&h, "alertdialog", "Discard changes?"));
+}
+
+/// rust-only: `bot-peers.tsx:700-815`: an exchange says what it is, and its message and reply can be read.
+#[test]
+fn an_exchange_says_what_it_is_and_shows_the_words_behind_it() {
+    let mut f = PeerFixture::new();
+    f.host_exchange.kind = "question".to_owned();
+    f.host_exchange.return_state = "waiting".to_owned();
+    f.host_exchange.blocked_reason = Some("mixed_inputs".to_owned());
+    f.evidence = Some(BotPeerEvidence {
+        title: "Original request".to_owned(),
+        text: "Which <b>train</b>?".to_owned(),
+        truncated: true,
+    });
+    let h = mount_with(f, exchange_view);
+    let shown = all_text(&h);
+    for line in [
+        "Question · Working · Return waiting",
+        "mixed inputs",
+        "Which <b>train</b>?",
+        "Evidence shortened by the computer.",
+    ] {
+        assert!(shown.contains(line), "{line} is missing in {shown}");
+    }
+    assert!(has_role_name(&h, "button", "View source") && has_role_name(&h, "button", "View result evidence"));
 }

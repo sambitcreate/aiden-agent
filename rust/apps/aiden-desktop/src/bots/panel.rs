@@ -15,9 +15,12 @@ use aiden_feature_bots::access_request_actions::user_facing_error_message;
 use aiden_feature_bots_pages::browser_tab::{BotBrowserTabInfo, BrowserTabHold};
 use aiden_feature_bots_pages::chat_pane::BotCard;
 use aiden_feature_bots_pages::connector_watches::ConnectorSourceChoice;
+use aiden_feature_bots_pages::event_routines::EventRoutineLink;
 use aiden_feature_bots_pages::health_section::{BotHealthCheckStatus, BotHealthReport, BotHealthStatus};
 use aiden_feature_bots_pages::memory_page::BotMemoryEdit;
-use aiden_feature_bots_pages::peers::BotPeerStopMutation;
+use aiden_feature_bots_pages::memory_page::{memory_edit_error_message, memory_group_title};
+use aiden_feature_bots_pages::open_work_page::{OpenWorkEvidenceRead, OpenWorkEvidenceView};
+use aiden_feature_bots_pages::peers::{BotPeerExchanges, BotPeerStopMutation};
 use aiden_feature_bots_pages::routine_models::{
     BotRoutineModelCatalog, BotRoutineModelSave, BotRoutineModelSelection, BotRoutineModelSettings, BotRoutineRunRecord,
 };
@@ -45,6 +48,7 @@ pub enum BotPanelPart {
     PeerCatalog,
     PeerExchanges,
     PeerExchange,
+    PeerEvidence,
     EventRoutines,
     Routines,
     Watches,
@@ -66,7 +70,9 @@ impl BotPanelPart {
     /// The parts a panel tab shows.
     pub fn of_tab(tab: &str) -> &'static [Self] {
         match tab {
-            "settings" => &[Self::Health, Self::Browser, Self::Computer, Self::ChatPlaces],
+            "settings" => {
+                &[Self::Health, Self::Browser, Self::Computer, Self::ChatPlaces, Self::Memory, Self::OpenWork]
+            }
             "browser" => &[Self::Browser],
             "computer" => &[Self::Computer],
             "memory" => &[Self::Memory],
@@ -204,8 +210,24 @@ impl DesktopBots {
     }
 
     pub(super) async fn call(&self, channel: &str, input: Value) -> Result<Value, String> {
+        let memory = (channel == "bots:memory:edit").then(|| input.clone());
         let reply = self.invoke_raw(channel, input).await?;
-        refusal(&reply).map_or(Ok(reply), Err)
+        let refused = match memory {
+            Some(input) => self.memory_refusal(&input, &reply),
+            None => refusal(&reply),
+        };
+        refused.map_or(Ok(reply), Err)
+    }
+
+    /// Why a memory edit was refused, with the name of the list it belongs to.
+    fn memory_refusal(&self, input: &Value, reply: &Value) -> Option<String> {
+        let plain = refusal(reply)?;
+        let target = input.pointer("/edit/target").and_then(|target| serde_json::from_value(target.clone()).ok());
+        let (Some(target), Some(code)) = (target, text_at(Some(reply), "code")) else { return Some(plain) };
+        let bot = text_at(Some(input), "botId").and_then(|id| self.get_bot(id).ok().flatten());
+        let group = memory_group_title(target, bot.as_ref().map_or("The Bot", |bot| bot.name.as_str()));
+        let message = text_at(Some(reply), "message").or_else(|| text_at(Some(reply), "error"));
+        Some(memory_edit_error_message(code, &group, message))
     }
 
     async fn on_routines<T: Send + 'static>(
@@ -257,6 +279,7 @@ impl DesktopBots {
             | BotPanelPart::EventRoutineLink
             | BotPanelPart::OpenWorkEvidence
             | BotPanelPart::PeerExchange
+            | BotPanelPart::PeerEvidence
             | BotPanelPart::Handoff => Err("This panel part is read on demand.".to_owned()),
         }
     }
@@ -508,6 +531,17 @@ impl DesktopBots {
         });
     }
 
+    /// Reads the message or reply an exchange came from.
+    pub fn view_peer_evidence_async(self: &Arc<Self>, bot_id: &str, exchange_id: &str, kind: &'static str) {
+        let (bot_id, exchange_id) = (bot_id.to_owned(), exchange_id.to_owned());
+        self.run(|bots| async move {
+            let input = json!({ "botId": bot_id, "exchangeId": exchange_id, "kind": kind });
+            let evidence = bots.call("bots:peers:evidence", input).await;
+            let result = evidence.map(|evidence| json!({ "exchangeId": exchange_id, "evidence": evidence }));
+            bots.report_panel(bot_id, BotPanelPart::PeerEvidence, result);
+        });
+    }
+
     async fn read_peer_exchange(&self, bot_id: &str, exchange_id: &str) -> Result<Value, String> {
         let input = json!({ "botId": bot_id, "exchangeId": exchange_id });
         let exchange = self.call("bots:peers:exchange", input).await?;
@@ -570,7 +604,10 @@ impl DesktopBots {
         let routine_id = routine_id.to_owned();
         self.run(|bots| async move {
             let input = json!({ "botId": bot_id, "id": routine_id });
-            let result = bots.call("bots:eventRoutines:rotateLink", input).await;
+            let mut result = bots.call("bots:eventRoutines:rotateLink", input).await;
+            if let Ok(Value::Object(made)) = &mut result {
+                made.insert("routineId".to_owned(), json!(routine_id));
+            }
             bots.report_panel(bot_id, BotPanelPart::EventRoutineLink, result);
         });
     }
@@ -774,10 +811,10 @@ impl DesktopBots {
         let bot_id = bot_id.to_owned();
         self.run(|bots| async move {
             let input = json!({ "botId": bot_id, "edit": edit });
-            let result = match bots.invoke_raw("bots:memory:edit", input).await {
+            let result = match bots.invoke_raw("bots:memory:edit", input.clone()).await {
                 // Already gone is what the person wanted.
                 Ok(reply) if text_at(Some(&reply), "code") == Some("entry_not_found") => Ok(()),
-                Ok(reply) => refusal(&reply).map_or(Ok(()), Err),
+                Ok(reply) => bots.memory_refusal(&input, &reply).map_or(Ok(()), Err),
                 Err(error) => Err(error),
             };
             let at = bots.next_read();
@@ -936,8 +973,23 @@ pub(super) fn land(app: &mut App, part: BotPanelPart, result: Result<Value, Stri
                     view.error = Some(error);
                 }
             }
+            BotPanelPart::PeerEvidence => {
+                if let Some(view) = &mut app.bots_ui.peer_exchange {
+                    view.reading = false;
+                    view.error = Some(error);
+                }
+            }
             BotPanelPart::PeerSettings | BotPanelPart::PeerCatalog | BotPanelPart::PeerExchanges => {
-                app.bots_ui.peers_manager.error = Some(error)
+                let peers = &mut app.bots_ui.peers_manager;
+                match part {
+                    BotPanelPart::PeerSettings => peers.settings_failed = true,
+                    BotPanelPart::PeerCatalog => peers.catalog_failed = true,
+                    _ if !matches!(peers.exchanges, BotPeerExchanges::Read(_)) => {
+                        peers.exchanges = BotPeerExchanges::Failed;
+                    }
+                    _ => {}
+                }
+                peers.error = Some(error);
             }
             BotPanelPart::Watches => app.bots_ui.connector_watches.error = Some(error),
             BotPanelPart::WatchDiscover | BotPanelPart::WatchPreview => {
@@ -977,7 +1029,9 @@ pub(super) fn land(app: &mut App, part: BotPanelPart, result: Result<Value, Stri
                 }
             }
             BotPanelPart::OpenWorkEvidence => {
-                app.bots_ui.open_work_page.error = Some(error);
+                if let Some(evidence) = &mut app.bots_ui.open_work_page.evidence {
+                    evidence.shown = OpenWorkEvidenceRead::Failed;
+                }
             }
             _ => app.toast_error_now(&error, None),
         }
@@ -1021,8 +1075,21 @@ fn show(app: &mut App, part: BotPanelPart, mut value: Value) -> Result<(), Strin
         }
         BotPanelPart::PeerSettings => {
             super::ui::show_peer_settings(app, read(&value)?, false);
+            app.bots_ui.peers_manager.settings_failed = false;
         }
-        BotPanelPart::PeerExchanges => app.bots_ui.peer_exchanges = read_list(value.get("exchanges"))?,
+        BotPanelPart::PeerExchanges => {
+            app.bots_ui.peers_manager.exchanges = BotPeerExchanges::Read(read_list(value.get("exchanges"))?);
+        }
+        BotPanelPart::PeerEvidence => {
+            let id = value.get("exchangeId").and_then(Value::as_str).unwrap_or_default();
+            if let Some(view) = app.bots_ui.peer_exchange.as_mut().filter(|view| view.exchange_id == id) {
+                view.reading = false;
+                view.evidence = value.get("evidence").and_then(|evidence| read(evidence).ok());
+                if view.evidence.is_none() {
+                    view.message = Some("This evidence is no longer retained.".to_owned());
+                }
+            }
+        }
         BotPanelPart::PeerExchange => {
             let id = value.get("exchangeId").and_then(Value::as_str).unwrap_or_default();
             // An answer for an exchange that was closed has nothing to show.
@@ -1031,14 +1098,16 @@ fn show(app: &mut App, part: BotPanelPart, mut value: Value) -> Result<(), Strin
                 let mut exchange = value.get("exchange").cloned().unwrap_or(Value::Null);
                 if exchange.is_null() {
                     view.exchange = None;
-                    view.error = Some("This exchange is no longer available.".to_owned());
                 } else {
                     exchange["requestText"] = exchange.pointer("/request/text").cloned().unwrap_or_default();
                     view.exchange = Some(read(&exchange)?);
                 }
             }
         }
-        BotPanelPart::PeerCatalog => app.bots_ui.peers_manager.catalog = Some(read(&value)?),
+        BotPanelPart::PeerCatalog => {
+            app.bots_ui.peers_manager.catalog = Some(read(&value)?);
+            app.bots_ui.peers_manager.catalog_failed = false;
+        }
         BotPanelPart::EventRoutines => app.bots_ui.event_routines = read(&value)?,
         BotPanelPart::Routines => {
             // One record this app can't read leaves the rest on screen.
@@ -1166,18 +1235,23 @@ fn show(app: &mut App, part: BotPanelPart, mut value: Value) -> Result<(), Strin
             app.bots_ui.connector_watches.error = None;
         }
         BotPanelPart::EventRoutineLink => {
-            let link = value.get("link").and_then(Value::as_str).map(str::to_owned);
+            let text = |key: &str| value.get(key).and_then(Value::as_str).map(str::to_owned);
+            let link = EventRoutineLink { routine_id: text("routineId").unwrap_or_default(), url: text("link") };
             app.bots_ui.event_routine_shown_link = Some(link);
         }
         BotPanelPart::OpenWorkEvidence => {
-            if value.is_null() {
-                app.bots_ui.open_work_page.error = Some("That evidence is no longer available.".to_owned());
-            } else {
-                app.bots_ui.open_work_page.evidence =
-                    Some(aiden_feature_bots_pages::open_work_page::OpenWorkEvidenceView {
-                        title: value.get("title").and_then(Value::as_str).unwrap_or("Evidence").to_owned(),
-                        text: value.get("text").and_then(Value::as_str).unwrap_or_default().to_owned(),
-                    });
+            // An answer for a dialog that was closed has nothing to show.
+            if let Some(evidence) = &mut app.bots_ui.open_work_page.evidence {
+                evidence.shown = if value.is_null() {
+                    OpenWorkEvidenceRead::Gone
+                } else {
+                    let text = |key: &str| value.get(key).and_then(Value::as_str).unwrap_or_default().to_owned();
+                    OpenWorkEvidenceRead::Entry(OpenWorkEvidenceView {
+                        title: text("title"),
+                        text: text("text"),
+                        truncated: value.get("truncated").and_then(Value::as_bool) == Some(true),
+                    })
+                };
             }
         }
         BotPanelPart::ChatPlaces => {
@@ -1244,242 +1318,8 @@ fn browser_tab_info(tab: &aiden_browser::types::BrowserTab) -> BotBrowserTabInfo
             }
             .to_owned(),
         }),
-        can_go_back: tab.can_go_back,
-        can_go_forward: tab.can_go_forward,
-        loading: tab.loading,
     }
 }
 
 #[cfg(test)]
-mod tests {
-    use std::sync::Arc;
-
-    use super::*;
-    use crate::app::{App, LaunchEnv};
-    use aiden_bots::types::BotCreateInput;
-
-    #[test]
-    fn only_a_matching_answer_confirms_a_change() {
-        let outcome = |channel: &str, input: &Value, reply: Value| change_outcome(channel, input, &Ok(reply));
-        let watch = json!({ "id": "w-1", "mutationId": "m-1" });
-        let run = "bots:connectorWatches:runNow";
-        assert_eq!(outcome(run, &watch, json!({ "id": "w-1", "revision": "r" })), ChangeOutcome::Confirmed);
-        assert_eq!(outcome(run, &watch, json!({ "id": "w-2", "revision": "r" })), ChangeOutcome::Unknown);
-        assert_eq!(outcome(run, &watch, json!({ "ok": false, "code": "unavailable" })), ChangeOutcome::Refused);
-        assert_eq!(change_outcome(run, &watch, &Err("lost".to_owned())), ChangeOutcome::Unknown);
-
-        let peers = "bots:peers:mutate";
-        assert_eq!(outcome(peers, &json!({}), json!({ "ok": false, "code": "unavailable" })), ChangeOutcome::Unknown);
-        assert_eq!(outcome(peers, &json!({}), json!({ "ok": false, "code": "conflict" })), ChangeOutcome::Refused);
-
-        let stop = json!({ "mutation": { "action": "stop_and_dismiss", "mutationId": "m-1" } });
-        let stopped = |state: &str| json!({ "ok": true, "mutationId": "m-1", "stop": { "state": state } });
-        assert_eq!(outcome("bots:openWork:mutate", &stop, stopped("requested")), ChangeOutcome::Unknown);
-        assert_eq!(outcome("bots:openWork:mutate", &stop, stopped("stopped")), ChangeOutcome::Confirmed);
-        assert_eq!(
-            outcome("bots:openWork:mutate", &stop, json!({ "ok": true, "mutationId": "m-1" })),
-            ChangeOutcome::Unknown
-        );
-    }
-
-    fn test_app() -> (tempfile::TempDir, App) {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let env = LaunchEnv {
-            platform: aiden_core::Platform::MacOs,
-            env_snapshot: aiden_core::EnvSnapshot::empty(),
-            clock: Arc::new(aiden_core::SystemClock::new()),
-            ids: Arc::new(aiden_core::SequentialIds::new(1, 1)),
-            child_env: Vec::new(),
-            dark: false,
-            viewport: (1280.0, 800.0),
-            version: "0.5.0-test".to_owned(),
-            opener: Arc::new(aiden_core::RecordingOpener::default()),
-            redirect: None,
-            transcript_image_allow_address: None,
-        };
-        let paths = crate::launch::test_profile(dir.path());
-        crate::launch::bootstrap(&paths).expect("bootstrap");
-        let mut app = App::new(paths, env);
-        let bot = app
-            .services
-            .bots
-            .runtime
-            .bot_store
-            .create_with_id("bot-ui-test", &BotCreateInput::new("Planner", "Helps plan meals"))
-            .expect("seed bot");
-        app.bots_ui.open_bot(Some(&bot), &bot.id);
-        app.bots_ui.panel_open = true;
-        (dir, app)
-    }
-
-    #[test]
-    fn learning_panel_reads_real_history_and_undo_and_remove_work() {
-        let (_dir, mut app) = test_app();
-        let runtime = Arc::clone(&app.services.bots.runtime);
-        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("rt");
-        std::fs::create_dir_all(app.paths.user_data.join("bots").join("bot-ui-test")).expect("bot profile dir");
-        runtime
-            .memory
-            .apply(
-                "bot-ui-test",
-                aiden_bots::memory::BotMemoryTarget::Memory,
-                &[aiden_bots::memory::BotMemoryOperation::Add { content: "Likes green tea.".to_owned() }],
-                &Default::default(),
-            )
-            .expect("memory add");
-        let view = runtime.memory.view("bot-ui-test").expect("memory view");
-        let entry_id = view.memory.entries[0].id.clone();
-        let before = crate::bots::tools::memory_text_from_view(&view);
-        let edited = rt
-            .block_on(app.services.bots.call(
-                "bots:memory:edit",
-                json!({
-                    "botId": "bot-ui-test",
-                    "edit": { "kind": "replace", "target": "memory", "entryId": entry_id, "text": "Likes oolong tea." }
-                }),
-            ))
-            .expect("memory edit");
-        assert_eq!(edited.get("ok").and_then(Value::as_bool), Some(true));
-
-        // A hand edit isn't learning; a tidy is.
-        let after = crate::bots::tools::memory_text_from_view(&runtime.memory.view("bot-ui-test").expect("view"));
-        runtime
-            .services
-            .record_learning_change(aiden_bots::learning::BotLearningChangeInput {
-                bot_id: "bot-ui-test".to_owned(),
-                kind: "memory_tidy".to_owned(),
-                summary: "Tidied memory".to_owned(),
-                target: aiden_bots::learning::BotLearningTarget::Memory,
-                before: Some(before),
-                after: Some(after),
-                fingerprint_before: None,
-            })
-            .expect("record tidy");
-        let learning =
-            rt.block_on(app.services.bots.read_part("bot-ui-test", BotPanelPart::Learning)).expect("learning get");
-        assert!(learning.get("changes").and_then(Value::as_array).is_some_and(|changes| !changes.is_empty()));
-        let change_id = learning["changes"][0]["id"].as_str().expect("change id").to_owned();
-        land(&mut app, BotPanelPart::Learning, Ok(learning));
-        assert!(!app.bots_ui.learning_overview.changes.is_empty());
-        assert_eq!(app.bots_ui.learning_overview.changes[0].id, change_id);
-
-        let added_lesson = runtime
-            .services
-            .lessons
-            .add(
-                "bot-ui-test",
-                aiden_bots::lessons::BotLessonAddInput {
-                    scope: aiden_bots::lessons::BotLessonScope::Bot,
-                    cue: "Formatting".to_owned(),
-                    lesson: "Keep answers short.".to_owned(),
-                    component: "output_format".to_owned(),
-                    evidence: vec!["run-1".to_owned()],
-                    verdict: "helped".to_owned(),
-                    source: "reflection".to_owned(),
-                    status: aiden_bots::lessons::BotLessonStatus::Active,
-                    retires: None,
-                },
-            )
-            .expect("add lesson");
-        let lesson_id = match added_lesson {
-            aiden_bots::lessons::BotLessonAddOutcome::Added { lesson, .. } => lesson.id,
-            other => panic!("expected added lesson, got {other:?}"),
-        };
-        let kept = |learning: &serde_json::Value| {
-            learning["lessons"].as_array().is_some_and(|lessons| {
-                lessons.iter().any(|lesson| lesson["lesson"].as_str() == Some("Keep answers short."))
-            })
-        };
-        let learning = rt
-            .block_on(app.services.bots.read_part("bot-ui-test", BotPanelPart::Learning))
-            .expect("learning with lesson");
-        assert!(kept(&learning));
-        let removed = rt
-            .block_on(
-                app.services.bots.call("bots:lessons:remove", json!({ "botId": "bot-ui-test", "lessonId": lesson_id })),
-            )
-            .expect("lesson remove");
-        assert_eq!(removed.get("ok").and_then(Value::as_bool), Some(true));
-        let learning = rt
-            .block_on(app.services.bots.read_part("bot-ui-test", BotPanelPart::Learning))
-            .expect("learning after lesson");
-        assert!(!kept(&learning));
-        let undone = rt
-            .block_on(
-                app.services.bots.call("bots:learning:undo", json!({ "botId": "bot-ui-test", "changeId": change_id })),
-            )
-            .expect("learning undo");
-        assert_eq!(undone.get("ok").and_then(Value::as_bool), Some(true));
-        let restored = runtime.memory.view("bot-ui-test").expect("restored memory");
-        assert_eq!(restored.memory.entries[0].text, "Likes green tea.");
-    }
-
-    #[test]
-    fn panel_show_updates_browser_computer_watches_and_handoff_state() {
-        let (_dir, mut app) = test_app();
-        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("rt");
-        if app.services.bots.runtime.managed_workspace.resolve("bot-ui-test").is_err() {
-            app.services.bots.runtime.managed_workspace.provision("bot-ui-test", None).expect("provision");
-        }
-        let browser =
-            rt.block_on(app.services.bots.read_part("bot-ui-test", BotPanelPart::Browser)).expect("browser workspace");
-        let workspace_id = browser["workspaceId"].as_str().expect("workspace id").to_owned();
-        assert!(!workspace_id.is_empty());
-        land(&mut app, BotPanelPart::Browser, Ok(browser));
-        assert_eq!(app.bots_ui.browser_tab.workspace_id, workspace_id);
-
-        let computers = json!({
-            "supported": true,
-            "status": {
-                "setup": { "kind": "ready", "baseVersion": "13", "baseBuild": "20261123-2671", "updateAvailable": false },
-                "settings": { "maxRunning": 2, "idleStopMinutes": 10, "defaultComputerMode": "shared" },
-                "diskUsedBytes": 0,
-                "vms": [],
-                "computers": [],
-                "requirements": {
-                    "downloadBytes": 1,
-                    "baseDiskBytes": 1,
-                    "setupFreeBytes": 1,
-                    "memoryPerComputerBytes": 1,
-                    "baseVersion": "13",
-                    "maxRunningLimit": 2
-                }
-            }
-        });
-        land(&mut app, BotPanelPart::Computer, Ok(computers));
-        assert!(app.bots_ui.computer_section.status.is_some());
-        assert!(!app.bots_ui.computer_section.status_error);
-
-        let watches = json!({
-            "supported": true,
-            "templates": [{
-                "id": "mail_messages",
-                "kind": "email",
-                "label": "New emails",
-                "available": true
-            }],
-            "watches": [{
-                "id": "w-1",
-                "botId": "bot-ui-test",
-                "name": "Receipts",
-                "prompt": "File receipts",
-                "condition": { "kind": "email", "unreadOnly": false },
-                "everyMinutes": 30,
-                "revision": "r1",
-                "templateId": "mail_messages",
-                "enabled": true,
-                "state": "waiting"
-            }]
-        });
-        land(&mut app, BotPanelPart::Watches, Ok(watches));
-        assert!(app.bots_ui.connector_watches.supported);
-        assert_eq!(app.bots_ui.connector_watches.templates.len(), 1);
-        assert_eq!(app.bots_ui.connector_watches.watches.len(), 1);
-        assert_eq!(app.bots_ui.connector_watches.watches[0].name, "Receipts");
-
-        land(&mut app, BotPanelPart::Handoff, Ok(json!({ "waitId": "wait-1", "opened": "browser" })));
-        assert!(app.bots_ui.panel_open);
-        assert_eq!(app.bots_ui.panel_tab, "browser");
-        assert!(!app.bots_ui.chat_pane.handoff_open_in_flight);
-    }
-}
+mod tests;

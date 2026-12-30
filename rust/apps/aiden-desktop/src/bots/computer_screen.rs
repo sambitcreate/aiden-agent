@@ -16,8 +16,8 @@ use aiden_devices::shared::DeviceStreamGrant;
 use aiden_feature_bots::bot_avatar::{BotAvatarProps, BotAvatarSize, bot_avatar};
 use aiden_feature_bots_pages::browser_tab::BotPanelTab;
 use aiden_feature_bots_pages::computer_tab::{
-    BotComputerFloatPlace, BotComputerInput, BotComputerPicture, BotComputerTabAction, BotComputerTabState,
-    bot_computer_float_view, bot_computer_tab_view,
+    BotComputerFloatPlace, BotComputerInput, BotComputerMarks, BotComputerPicture, BotComputerTabAction,
+    BotComputerTabState, bot_computer_float_view, bot_computer_tab_view,
 };
 use aiden_feature_devices::host::MiniPlayerDrag;
 use aiden_feature_devices::{MiniPlayerFit, drag_floating_player};
@@ -67,7 +67,12 @@ pub(super) fn follow_bot(ui: &mut BotsUiState, bot_id: &str) {
 
 /// The Computer tab of the open Bot.
 pub(super) fn tab_view(s: &App, p: &Pal, t: &Type) -> El {
-    bot_computer_tab_view::<App>(&s.bots_ui.computer_tab, Rc::new(action), pointer_avatar(s, p), p, t)
+    bot_computer_tab_view::<App>(&s.bots_ui.computer_tab, Rc::new(action), marks(s, p), p, t)
+}
+
+fn marks(s: &App, p: &Pal) -> BotComputerMarks {
+    let reduced = crate::hosts::kit(s).2.reduced;
+    BotComputerMarks { avatar: pointer_avatar(s, p), reduced, clock: s.now() as f64 / 1_000.0 }
 }
 
 /// The Bot's face where it last acted.
@@ -289,7 +294,7 @@ pub(crate) fn float_overlay(s: &App) -> Option<El> {
         place: Some(place),
     };
     let (p, t, _) = crate::hosts::kit(s);
-    bot_computer_float_view::<App>(tab, Rc::new(action), float, pointer_avatar(s, &p), &p, &t)
+    bot_computer_float_view::<App>(tab, Rc::new(action), float, marks(s, &p), &p, &t)
 }
 
 fn geometry(s: &App) -> MiniPlayerGeometry {

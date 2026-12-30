@@ -2,10 +2,11 @@
 
 use aiden_ui::components::button::{Button, Size, Variant};
 use aiden_ui::components::controls::switch;
-use aiden_ui::components::settings::{Chrome, FieldLayout, field, field_set};
 use aiden_ui::{Pal, Type};
 use rune::{El, TextEdit, col, edit_access, el, row, text, text_input};
 use serde::{Deserialize, Serialize};
+
+use crate::panel_fields::{beside, entry, group, stacked};
 
 /// Maximum daily proactive notifications limit (`BOT_INTERRUPTIONS_MAX_DAILY_LIMIT`).
 pub const BOT_INTERRUPTIONS_MAX_DAILY_LIMIT: u32 = 20;
@@ -132,13 +133,13 @@ fn quiet_time_input<S: 'static>(
     p: &Pal,
     t: &Type,
 ) -> El {
-    text_input(edit, t.regular)
+    let input = text_input(edit, t.regular)
         .key(key)
         .role("textbox")
         .label(label.to_owned())
         .single_line()
-        .placeholder("HH:MM".to_owned(), p.text3)
-        .color(p.text)
+        .placeholder("HH:MM".to_owned(), p.text2)
+        .caret(p.text, p.list_selection)
         .on_edit(edit_access(
             move |s: &mut S| if is_start { &mut edits_access(s).start } else { &mut edits_access(s).end },
         ))
@@ -148,7 +149,8 @@ fn quiet_time_input<S: 'static>(
                 let next = if is_start { value.with_quiet_start(text) } else { value.with_quiet_end(text) };
                 cb(s, next);
             }
-        })
+        });
+    entry(input, 1.0, p, t).w(96.0)
 }
 
 /// Renders `BotInterruptionsFields` (`bot-interruptions-page.tsx`).
@@ -167,7 +169,7 @@ pub fn bot_interruptions_fields<S: 'static>(
     let mut quiet_rows: Vec<El> = Vec::new();
     let v_toggle = value.clone();
     let cb_toggle = on_change.clone();
-    quiet_rows.push(field(
+    quiet_rows.push(beside(
         "bot-quiet-hours-row",
         "Quiet hours",
         Some("Messages wait until quiet hours end, then arrive together."),
@@ -178,8 +180,6 @@ pub fn bot_interruptions_fields<S: 'static>(
             move |s: &mut S| cb_toggle(s, v_toggle.with_quiet_enabled(!v_toggle.quiet_hours.enabled)),
             p,
         ),
-        FieldLayout::Trailing,
-        Chrome::Settings,
         p,
         t,
     ));
@@ -197,16 +197,7 @@ pub fn bot_interruptions_fields<S: 'static>(
             p,
             t,
         );
-        quiet_rows.push(field(
-            "bot-quiet-from-row",
-            "From",
-            None,
-            field_start,
-            FieldLayout::Trailing,
-            Chrome::Settings,
-            p,
-            t,
-        ));
+        quiet_rows.push(stacked("bot-quiet-from-row", "From", None, field_start, p, t));
         let cb_end = on_change.clone();
         let field_end = quiet_time_input(
             "bot-quiet-until",
@@ -219,16 +210,7 @@ pub fn bot_interruptions_fields<S: 'static>(
             p,
             t,
         );
-        quiet_rows.push(field(
-            "bot-quiet-until-row",
-            "Until",
-            None,
-            field_end,
-            FieldLayout::Trailing,
-            Chrome::Settings,
-            p,
-            t,
-        ));
+        quiet_rows.push(stacked("bot-quiet-until-row", "Until", None, field_end, p, t));
     }
 
     let v_dec = value.clone();
@@ -261,25 +243,30 @@ pub fn bot_interruptions_fields<S: 'static>(
         .key("bot-notif-limit")
         .role("status")
         .label("Notifications a day")
+        .min_w(24.0)
+        .items_center()
+        .justify_center()
         .child(text(value.daily_limit.to_string()).font(t.strong).color(p.text));
 
     let stepper = row().items_center().gap(8.0).child(dec_btn).child(limit_output).child(inc_btn);
 
-    let daily_rows = vec![field(
+    let daily_rows = vec![stacked(
         "bot-notif-daily-row",
         "Notifications a day",
         Some(
             "Routine results and suggestions past this stay in the chat. Alerts that need you still arrive after quiet hours.",
         ),
         stepper,
-        FieldLayout::Trailing,
-        Chrome::Settings,
         p,
         t,
     )];
 
-    col()
-        .gap(16.0)
-        .child(field_set("bot-quiet-hours-set", "Quiet hours", None, quiet_rows, Chrome::Settings, p, t))
-        .child(field_set("bot-each-day-set", "Each day", None, daily_rows, Chrome::Settings, p, t))
+    col().child(group("bot-quiet-hours-set", "Quiet hours", None, quiet_rows, p, t)).child(group(
+        "bot-each-day-set",
+        "Each day",
+        None,
+        daily_rows,
+        p,
+        t,
+    ))
 }

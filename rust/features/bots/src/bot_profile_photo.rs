@@ -652,8 +652,7 @@ pub fn bot_profile_photo_panel<H: BotProfilePhotoHost + 'static>(host: &H, look:
             .w(264.0)
             .gap(12.0)
             .child(picker)
-            .child(row().w_full().child(default_look))
-            .child(row().w_full().gap(8.0).child(choose).child(remove));
+            .child(row().w_full().flex_wrap().gap(8.0).child(default_look).child(choose).child(remove));
         let content = popover::<H>(
             LOOK_POPOVER_KEY,
             LOOK_TRIGGER_KEY,

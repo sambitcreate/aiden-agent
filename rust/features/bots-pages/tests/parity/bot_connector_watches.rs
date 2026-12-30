@@ -3,13 +3,15 @@
 use std::collections::HashSet;
 use std::rc::Rc;
 
+use aiden_feature_bots_pages::ActionCallback;
 use aiden_feature_bots_pages::connector_watches::{
     BotConnectorWatchCondition, BotConnectorWatchCreateInput, BotConnectorWatchIdentityInput,
     BotConnectorWatchTemplate, BotConnectorWatchView, BotConnectorWatchesState, ConnectorSourceChoice,
-    ConnectorWatchAction, ConnectorWatchDraft, ConnectorWatchJournal, PendingConnectorWatchOp,
-    bot_connector_watches_view,
+    ConnectorWatchAction, ConnectorWatchDraft, ConnectorWatchEdits, ConnectorWatchJournal, ConnectorWatchesHandlers,
+    ConnectorWatchesProps, PendingConnectorWatchOp, bot_connector_watch_remove_dialog, bot_connector_watches_view,
 };
-use rune::{Cx, El};
+use aiden_feature_bots_pages::panel_fields::{PanelLook, PanelSelect};
+use rune::{Cx, El, col};
 
 use super::{all_text, has_role_name, kit, mount_with, states};
 
@@ -40,6 +42,8 @@ fn default_templates(calendar_available: bool) -> Vec<BotConnectorWatchTemplate>
 
 struct CwFixture {
     state: BotConnectorWatchesState,
+    edits: ConnectorWatchEdits,
+    select: PanelSelect,
     journal: ConnectorWatchJournal,
     discoveries: usize,
     checks: usize,
@@ -72,6 +76,8 @@ impl CwFixture {
                 notice: None,
                 now_ms: None,
             },
+            edits: ConnectorWatchEdits::default(),
+            select: PanelSelect::default(),
             journal: ConnectorWatchJournal::default(),
             discoveries: 0,
             checks: 0,
@@ -152,11 +158,10 @@ impl CwFixture {
 }
 
 fn view(f: &CwFixture, _: &mut Cx<CwFixture>) -> El {
-    let (p, t, _) = kit();
+    let (p, t, m) = kit();
+    let look = PanelLook { m: &m, p: &p, t: &t };
     let pending = f.journal.load(BOT_ID);
-    bot_connector_watches_view(
-        &f.state,
-        pending.as_ref(),
+    let on_action: ActionCallback<CwFixture, ConnectorWatchAction> =
         Rc::new(|st: &mut CwFixture, action: ConnectorWatchAction| match action {
             ConnectorWatchAction::OpenAdd => st.state.draft = Some(ConnectorWatchDraft::default()),
             ConnectorWatchAction::OpenEdit(id) => {
@@ -285,10 +290,24 @@ fn view(f: &CwFixture, _: &mut Cx<CwFixture>) -> El {
                     }
                 }
             }
-        }),
-        &p,
-        &t,
-    )
+        });
+    let props = ConnectorWatchesProps {
+        bot_name: "Scout",
+        state: &f.state,
+        pending: pending.as_ref(),
+        loading: false,
+        platform: Some("darwin"),
+        edits: (&f.edits, |f: &mut CwFixture| &mut f.edits),
+        select: (&f.select, |f: &mut CwFixture| &mut f.select),
+    };
+    let handlers = ConnectorWatchesHandlers { on_action: on_action.clone(), on_edit: Rc::new(|_, _| {}) };
+    col().child(bot_connector_watches_view(&props, &handlers, look)).children(bot_connector_watch_remove_dialog(
+        &f.state,
+        false,
+        &on_action,
+        (900.0, 900.0),
+        look,
+    ))
 }
 
 /// ts: profile reads stay offline until explicit discovery; preview does not save or start the Bot

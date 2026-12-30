@@ -1,12 +1,15 @@
 //! Bot event-driven routines (file change, webhook link, URL/script watch)
 //! (`renderer/main/bots/bot-event-routines.tsx`).
 
-use aiden_ui::components::button::{Button, Size, Variant};
-use aiden_ui::components::controls::switch;
-use aiden_ui::pal::Tone;
-use aiden_ui::{Pal, Type};
-use rune::{El, TextEdit, col, el, row, text, text_input};
+use aiden_bots::routine_trigger::{BotRoutineTrigger, format_bot_routine_trigger_label, parse_bot_watch_url};
+use aiden_schedule::trigger::is_private_watch_address;
+use rune::TextEdit;
 use serde::{Deserialize, Serialize};
+
+use crate::connector_watches::format_watch_relative_time;
+
+mod view;
+pub use view::{EventRoutineLink, EventRoutinesHandlers, EventRoutinesProps, bot_event_routines_view};
 
 /// Watch source: URL or script inside the Bot's folder.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -22,6 +25,9 @@ pub enum BotWatchSource {
 pub enum BotEventRoutineTrigger {
     FileChange {
         folder: String,
+        /// Only files whose name matches this (`*.pdf`).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pattern: Option<String>,
     },
     Webhook,
     Watch {
@@ -69,7 +75,6 @@ pub struct BotEventRoutineView {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum WatchLineTone {
     Normal,
-    Warning,
     Error,
 }
 
@@ -80,88 +85,72 @@ pub struct BotWatchStatusLine {
     pub tone: WatchLineTone,
 }
 
-/// Returns `true` if a URL targets localhost or a private network address.
-pub fn is_local_or_private_url(raw: &str) -> bool {
-    let lower = raw.trim().to_ascii_lowercase();
-    let rest = lower.strip_prefix("http://").or_else(|| lower.strip_prefix("https://")).unwrap_or(&lower);
-    let host = rest.split('/').next().unwrap_or("").split(':').next().unwrap_or("");
-    host == "localhost"
-        || host == "127.0.0.1"
-        || host == "::1"
-        || host == "[::1]"
-        || host.starts_with("10.")
-        || host.starts_with("192.168.")
-        || host.ends_with(".local")
-}
-
-/// Validates a watch URL: remote hosts require `https://`; local/private hosts allow `http://`.
-pub fn validate_watch_url(raw: &str) -> Result<(), &'static str> {
-    let trimmed = raw.trim();
-    if trimmed.is_empty() {
-        return Err("Enter an address to check.");
-    }
-    if trimmed.starts_with("https://") && trimmed.len() > "https://".len() {
-        return Ok(());
-    }
-    if trimmed.starts_with("http://") && is_local_or_private_url(trimmed) {
-        return Ok(());
-    }
-    if trimmed.starts_with("http://") {
-        return Err("Use an https address for sites beyond this Mac.");
-    }
-    Err("Enter a valid https address.")
-}
-
-/// Formats the trigger summary line (`botEventRoutineLabel`).
+/// When the routine runs, in words (`formatBotRoutineTriggerLabel`).
 pub fn bot_event_routine_label(trigger: &BotEventRoutineTrigger) -> String {
-    match trigger {
-        BotEventRoutineTrigger::FileChange { folder } => format!("When files change in {folder}"),
-        BotEventRoutineTrigger::Webhook => "When its link is called".to_owned(),
-        BotEventRoutineTrigger::Watch { source, every_minutes, .. } => {
-            let cadence = match every_minutes {
-                60 => "Every hour".to_owned(),
-                m => format!("Every {m} min"),
-            };
-            match source {
-                BotWatchSource::Url { url } => format!("{cadence}, when {url} changes"),
-                BotWatchSource::Script { script } => format!("{cadence}, when the output of {script} changes"),
-            }
-        }
-    }
+    let shared: Option<BotRoutineTrigger> =
+        serde_json::to_value(trigger).ok().and_then(|value| serde_json::from_value(value).ok());
+    shared.map(|trigger| format_bot_routine_trigger_label(&trigger)).unwrap_or_default()
 }
 
-/// Formats the watch status line (`botWatchStatusLine`).
+/// `failuresBeforePause`: a watch turns itself off after this many failed checks in a row.
+const FAILURES_BEFORE_PAUSE: u32 = 3;
+
+/// Its last check, or why it isn't checking (`botWatchStatusLine`).
 pub fn bot_watch_status_line(watch: &BotWatchStatus, enabled: bool, bot_name: &str, now_ms: i64) -> BotWatchStatusLine {
-    if !enabled && watch.failures >= 3 {
-        let err = watch.last_error.as_deref().unwrap_or("The check failed.");
-        return BotWatchStatusLine {
-            text: format!("Turned off after {} failed checks in a row. {err} Turn it on to try again.", watch.failures),
-            tone: WatchLineTone::Error,
-        };
+    let normal = |text: String| BotWatchStatusLine { text, tone: WatchLineTone::Normal };
+    let error = |text: String| BotWatchStatusLine { text, tone: WatchLineTone::Error };
+    let Some(checked_at) = watch.last_check_at else {
+        return normal(if enabled { "First check soon." } else { "Not checked yet." }.to_owned());
+    };
+    let ago = format_watch_relative_time(checked_at, now_ms);
+    if !enabled && watch.failures >= FAILURES_BEFORE_PAUSE {
+        let why = watch.last_error.as_ref().map(|why| format!(" {why}")).unwrap_or_default();
+        return error(format!(
+            "Turned off after {} failed checks in a row.{why} Turn it on to try again.",
+            watch.failures
+        ));
     }
-    let Some(last_at) = watch.last_check_at else {
-        return BotWatchStatusLine { text: "First check soon.".to_owned(), tone: WatchLineTone::Normal };
-    };
-    let mins = ((now_ms - last_at).max(0) / 60_000) as u64;
-    let ago = match mins {
-        0 => "just now".to_owned(),
-        1 => "1 minute ago".to_owned(),
-        m => format!("{m} minutes ago"),
-    };
     match watch.last_result.as_deref() {
         Some("error") => {
-            let err = watch.last_error.as_deref().unwrap_or("Check failed.");
-            let count = if watch.failures > 1 { format!(" ({} in a row)", watch.failures) } else { String::new() };
-            BotWatchStatusLine { text: format!("Checked {ago}{count}: {err}"), tone: WatchLineTone::Error }
+            let streak = if watch.failures > 1 { format!(" ({} in a row)", watch.failures) } else { String::new() };
+            let why = watch.last_error.as_deref().unwrap_or("the check failed.");
+            error(format!("Couldn’t check {ago}{streak}: {why}"))
         }
-        Some("changed") => BotWatchStatusLine {
-            text: format!("Checked {ago} · Changed, so {bot_name} took a look"),
-            tone: WatchLineTone::Normal,
-        },
+        Some("changed") => normal(format!("Checked {ago} · Changed, so {bot_name} took a look")),
+        Some("baseline") => normal(format!("Checked {ago} · Watching for changes from here")),
         _ => {
-            let since = watch.same_since.map(|_| " · No change since earlier").unwrap_or("");
-            BotWatchStatusLine { text: format!("Checked {ago}{since}"), tone: WatchLineTone::Normal }
+            let since = watch.same_since.and_then(short_local_time).map(|since| format!(" since {since}"));
+            normal(format!("Checked {ago} · No change{}", since.unwrap_or_default()))
         }
+    }
+}
+
+/// "Dec 13, 9:30 AM", on this computer's clock.
+fn short_local_time(at_ms: i64) -> Option<String> {
+    let at = aiden_schedule::tz::to_local_datetime(&aiden_schedule::tz::system_timezone(), at_ms.div_euclid(1_000))?;
+    let (hour, half) = (at.hour() % 12, if at.hour() < 12 { "AM" } else { "PM" });
+    let hour = if hour == 0 { 12 } else { hour };
+    let month = at.month().to_string();
+    Some(format!("{} {}, {hour}:{:02} {half}", month.get(..3)?, at.day(), at.minute()))
+}
+
+impl BotEventRoutineView {
+    /// The line under what starts it, for a watch.
+    pub fn watch_line(&self, bot_name: &str, now_ms: i64) -> Option<BotWatchStatusLine> {
+        let BotEventRoutineTrigger::Watch { source, agent_proposed, .. } = &self.trigger else { return None };
+        let watch = self.watch.clone().unwrap_or_default();
+        let unapproved = *agent_proposed
+            && matches!(source, BotWatchSource::Url { url } if is_private_watch_address(url))
+            && watch.last_result.as_deref() != Some("error")
+            && (self.enabled || watch.failures < FAILURES_BEFORE_PAUSE);
+        Some(if unapproved {
+            BotWatchStatusLine {
+                text: "Needs your approval to check a local or private address. Edit to approve.".to_owned(),
+                tone: WatchLineTone::Error,
+            }
+        } else {
+            bot_watch_status_line(&watch, self.enabled, bot_name, now_ms)
+        })
     }
 }
 
@@ -217,7 +206,7 @@ impl EventRoutineDraft {
             ..Default::default()
         };
         match &routine.trigger {
-            BotEventRoutineTrigger::FileChange { folder } => {
+            BotEventRoutineTrigger::FileChange { folder, .. } => {
                 d.kind = EventRoutineKind::FileChange;
                 d.folder = folder.clone();
             }
@@ -242,20 +231,15 @@ impl EventRoutineDraft {
         d
     }
 
-    /// Shows the "Allow local or private network" switch ONLY when editing an `agentProposed` URL watch
-    /// whose URL has NOT been changed from the original URL.
+    /// The saved address of a watch the Bot asked for: "Allow local or private network" is offered
+    /// while it is unchanged.
     pub fn shows_private_approval_switch(&self) -> bool {
-        if self.watch_is_script {
-            return false;
-        }
-        matches!(
-            &self.original_trigger,
-            Some(BotEventRoutineTrigger::Watch {
-                source: BotWatchSource::Url { url },
-                agent_proposed: true,
-                ..
-            }) if url == self.watch_url.trim() && is_local_or_private_url(url)
-        )
+        !self.watch_is_script
+            && matches!(
+                &self.original_trigger,
+                Some(BotEventRoutineTrigger::Watch { source: BotWatchSource::Url { url }, agent_proposed: true, .. })
+                    if parse_bot_watch_url(&self.watch_url).as_deref() == Some(url.as_str())
+            )
     }
 
     pub fn set_watch_url(&mut self, next: String) {
@@ -266,11 +250,13 @@ impl EventRoutineDraft {
         }
     }
 
-    pub fn url_error(&self) -> Option<&'static str> {
-        if self.kind != EventRoutineKind::Watch || self.watch_is_script || self.watch_url.trim().is_empty() {
-            return None;
-        }
-        validate_watch_url(&self.watch_url).err()
+    /// Why the address can't be saved, once the rest is there. `computer` is "Mac" or "computer".
+    pub fn url_error(&self, computer: &str) -> Option<String> {
+        let judged = self.kind == EventRoutineKind::Watch
+            && !self.watch_is_script
+            && ![&self.name, &self.prompt, &self.watch_url].iter().any(|typed| typed.trim().is_empty());
+        (judged && parse_bot_watch_url(&self.watch_url).is_none())
+            .then(|| format!("Use an https address, or http only for this {computer} (localhost)."))
     }
 
     pub fn can_submit(&self) -> bool {
@@ -284,7 +270,7 @@ impl EventRoutineDraft {
                 if self.watch_is_script {
                     !self.watch_script.trim().is_empty()
                 } else {
-                    validate_watch_url(&self.watch_url).is_ok()
+                    parse_bot_watch_url(&self.watch_url).is_some()
                 }
             }
         }
@@ -293,7 +279,7 @@ impl EventRoutineDraft {
     pub fn build_trigger(&self) -> BotEventRoutineTrigger {
         match self.kind {
             EventRoutineKind::FileChange => {
-                BotEventRoutineTrigger::FileChange { folder: self.folder.trim().to_owned() }
+                BotEventRoutineTrigger::FileChange { folder: self.folder.trim().to_owned(), pattern: None }
             }
             EventRoutineKind::Webhook => BotEventRoutineTrigger::Webhook,
             EventRoutineKind::Watch => BotEventRoutineTrigger::Watch {
@@ -318,29 +304,18 @@ pub enum BotEventRoutineAction {
     ToggleEnabled { id: String, enabled: bool },
     RotateLink(String),
     ToggleApproveOwnerUrl(bool),
+    Remove(String),
+    CancelEditor,
 }
 
 /// Rune edit buffers for the event routine editor.
+#[derive(Default)]
 pub struct EventRoutineEditorEdits {
     pub name: TextEdit,
     pub prompt: TextEdit,
     pub folder: TextEdit,
     pub watch_url: TextEdit,
     pub watch_script: TextEdit,
-    pub every_minutes: TextEdit,
-}
-
-impl Default for EventRoutineEditorEdits {
-    fn default() -> Self {
-        Self {
-            name: TextEdit::default(),
-            prompt: TextEdit::default(),
-            folder: TextEdit::default(),
-            watch_url: TextEdit::default(),
-            watch_script: TextEdit::default(),
-            every_minutes: TextEdit::new("60"),
-        }
-    }
 }
 
 impl EventRoutineEditorEdits {
@@ -353,7 +328,6 @@ impl EventRoutineEditorEdits {
                 self.folder = TextEdit::new(&draft.folder);
                 self.watch_url = TextEdit::new(&draft.watch_url);
                 self.watch_script = TextEdit::new(&draft.watch_script);
-                self.every_minutes = TextEdit::new(draft.every_minutes.to_string());
             }
             None => *self = Self::default(),
         }
@@ -368,492 +342,7 @@ pub enum EventRoutineEditorChange {
     Folder(String),
     WatchUrl(String),
     WatchScript(String),
-    EveryMinutes(String),
+    EveryMinutes(u32),
     Kind(EventRoutineKind),
     WatchIsScript(bool),
-}
-
-/// Renders `BotEventRoutines` with real Rune text inputs and a Model button per routine.
-#[allow(clippy::too_many_arguments, reason = "view function mirrors component props")]
-pub fn bot_event_routines_view_with_edits<S: 'static>(
-    bot_name: &str,
-    routines: &[BotEventRoutineView],
-    draft: Option<&EventRoutineDraft>,
-    shown_link: Option<Option<&str>>,
-    now_ms: i64,
-    edits: &EventRoutineEditorEdits,
-    access: fn(&mut S) -> &mut EventRoutineEditorEdits,
-    on_action: crate::ActionCallback<S, BotEventRoutineAction>,
-    on_change: crate::ActionCallback<S, EventRoutineEditorChange>,
-    on_copy_link: crate::ActionCallback<S, String>,
-    on_models: crate::ActionCallback<S, (String, String)>,
-    p: &Pal,
-    t: &Type,
-) -> El {
-    let cb_add = on_action.clone();
-    let mut root = col().key("bot-event-routines").gap(10.0).child(
-        Button::new("er-open-add", "Add")
-            .size(Size::Small)
-            .on_press(move |s: &mut S, _tx| cb_add(s, BotEventRoutineAction::OpenAdd))
-            .build(p, t),
-    );
-
-    if let Some(link_opt) = shown_link {
-        match link_opt {
-            Some(url) => {
-                let cb_copy = on_copy_link;
-                let copy_url = url.to_owned();
-                root = root.child(
-                    row()
-                        .key("er-webhook-link")
-                        .gap(8.0)
-                        .child(text(url.to_owned()).font(t.small).color(p.text))
-                        .child(
-                            Button::new("er-copy-link", "Copy link")
-                                .size(Size::Small)
-                                .on_press(move |s: &mut S, _tx| cb_copy(s, copy_url.clone()))
-                                .build(p, t),
-                        ),
-                );
-            }
-            None => {
-                root = root.child(
-                    text("Turn on remote access in Settings to get a link for this routine.")
-                        .font(t.small)
-                        .color(p.text2),
-                );
-            }
-        }
-    }
-
-    for routine in routines {
-        let mut r = col()
-            .key(format!("er-row-{}", routine.id))
-            .gap(4.0)
-            .child(text(routine.name.clone()).font(t.strong).color(p.text))
-            .child(text(bot_event_routine_label(&routine.trigger)).font(t.small).color(p.text2));
-
-        if let BotEventRoutineTrigger::Watch { source: BotWatchSource::Url { url }, agent_proposed: true, .. } =
-            &routine.trigger
-            && is_local_or_private_url(url)
-        {
-            r = r.child(
-                text("Needs your approval to check a local or private address. Edit to approve.")
-                    .font(t.small)
-                    .color(p.status(Tone::Warning).ink),
-            );
-        } else if let Some(watch) = &routine.watch {
-            let line = bot_watch_status_line(watch, routine.enabled, bot_name, now_ms);
-            let color = match line.tone {
-                WatchLineTone::Error => p.status(Tone::Red).ink,
-                WatchLineTone::Warning => p.status(Tone::Warning).ink,
-                WatchLineTone::Normal => p.text2,
-            };
-            r = r.child(text(line.text).font(t.small).color(color));
-        }
-
-        let id_tog = routine.id.clone();
-        let next_en = !routine.enabled;
-        let cb_tog = on_action.clone();
-        let id_ed = routine.id.clone();
-        let cb_ed = on_action.clone();
-        let id_model = routine.id.clone();
-        let name_model = routine.name.clone();
-        let cb_model = on_models.clone();
-        let mut actions = row()
-            .gap(8.0)
-            .child(switch(
-                &format!("er-switch-{}", routine.id),
-                &format!("{} on", routine.name),
-                routine.enabled,
-                move |s: &mut S| {
-                    cb_tog(s, BotEventRoutineAction::ToggleEnabled { id: id_tog.clone(), enabled: next_en })
-                },
-                p,
-            ))
-            .child(
-                Button::new(format!("er-model-{}", routine.id), "Model")
-                    .aria_label(format!("Model for {}", routine.name))
-                    .size(Size::Small)
-                    .variant(Variant::Transparent)
-                    .on_press(move |s: &mut S, _tx| cb_model(s, (id_model.clone(), name_model.clone())))
-                    .build(p, t),
-            )
-            .child(
-                Button::new(format!("er-edit-{}", routine.id), "Edit")
-                    .aria_label(format!("Edit {}", routine.name))
-                    .size(Size::Small)
-                    .variant(Variant::Transparent)
-                    .on_press(move |s: &mut S, _tx| cb_ed(s, BotEventRoutineAction::OpenEdit(id_ed.clone())))
-                    .build(p, t),
-            );
-        if matches!(routine.trigger, BotEventRoutineTrigger::Webhook) {
-            let id_rot = routine.id.clone();
-            let cb_rot = on_action.clone();
-            actions = actions.child(
-                Button::new(format!("er-rotate-{}", routine.id), "New link")
-                    .aria_label(format!("New link for {}", routine.name))
-                    .size(Size::Small)
-                    .variant(Variant::Transparent)
-                    .on_press(move |s: &mut S, _tx| cb_rot(s, BotEventRoutineAction::RotateLink(id_rot.clone())))
-                    .build(p, t),
-            );
-        }
-        r = r.child(actions);
-        root = root.child(r);
-    }
-
-    if let Some(d) = draft {
-        let field_box = |input: El| {
-            row()
-                .w_full()
-                .min_w(0.0)
-                .px(8.0)
-                .py(6.0)
-                .radius(aiden_theme::generated::RADII.control)
-                .fill(p.input)
-                .border(1.0, p.border_field)
-                .child(input.w_full().min_w(0.0))
-        };
-        let mut form = col()
-            .key("er-form")
-            .w_full()
-            .min_w(0.0)
-            .gap(8.0)
-            .padding(12.0)
-            .radius(aiden_theme::generated::RADII.card)
-            .fill(p.popover)
-            .border(1.0, p.border_field);
-        if let Some(err) = d.url_error() {
-            form = form.child(text(err.to_owned()).font(t.small).color(p.status(Tone::Red).ink));
-        }
-        let cb_name = on_change.clone();
-        form = form.child(field_box(
-            text_input(&edits.name, t.regular)
-                .key("er-name")
-                .label("Routine name")
-                .placeholder("Routine name".to_owned(), p.text2)
-                .color(p.text)
-                .on_edit(move |s: &mut S| &mut access(s).name)
-                .on_input_change(move |s: &mut S, _tx| {
-                    let value = access(s).name.text.clone();
-                    cb_name(s, EventRoutineEditorChange::Name(value));
-                }),
-        ));
-        let cb_prompt = on_change.clone();
-        form = form.child(field_box(
-            text_input(&edits.prompt, t.regular)
-                .key("er-prompt")
-                .label("What to do")
-                .placeholder("What to do".to_owned(), p.text2)
-                .color(p.text)
-                .on_edit(move |s: &mut S| &mut access(s).prompt)
-                .on_input_change(move |s: &mut S, _tx| {
-                    let value = access(s).prompt.text.clone();
-                    cb_prompt(s, EventRoutineEditorChange::Prompt(value));
-                }),
-        ));
-        if d.editing_id.is_none() {
-            let mut kinds = row()
-                .w_full()
-                .min_w(0.0)
-                .flex_wrap()
-                .gap(6.0)
-                .items_center()
-                .child(text("Starts when".to_owned()).font(t.small).color(p.text2));
-            for (kind, key, label) in [
-                (EventRoutineKind::FileChange, "er-kind-file", "Files change in a folder"),
-                (EventRoutineKind::Webhook, "er-kind-link", "Its link is called"),
-                (EventRoutineKind::Watch, "er-kind-watch", "A page or script gives a new answer"),
-            ] {
-                let checked = d.kind == kind;
-                let cb = on_change.clone();
-                kinds = kinds.child(
-                    row()
-                        .key(key)
-                        .role("radio")
-                        .label(label)
-                        .checked(checked)
-                        .focusable(true)
-                        .focus_selected(checked)
-                        .items_center()
-                        .gap(6.0)
-                        .px(8.0)
-                        .py(5.0)
-                        .radius(aiden_theme::generated::RADII.control)
-                        .fill(if checked { p.list_selection } else { p.control })
-                        .hover_fill(if checked { p.list_selection } else { p.control_hover })
-                        .on_press(move |s: &mut S| cb(s, EventRoutineEditorChange::Kind(kind)))
-                        .child(
-                            el().size(8.0, 8.0)
-                                .radius(aiden_theme::generated::RADII.pill)
-                                .fill(if checked { p.accent } else { p.text3 })
-                                .a11y_hidden(),
-                        )
-                        .child(text(label.to_owned()).font(t.small).color(p.text)),
-                );
-            }
-            form = form.child(kinds);
-        }
-        if d.kind == EventRoutineKind::FileChange {
-            let cb_folder = on_change.clone();
-            form = form.child(field_box(
-                text_input(&edits.folder, t.regular)
-                    .key("er-folder")
-                    .label("Folder inside the Bot's folder")
-                    .placeholder("Folder, for example Inbox".to_owned(), p.text2)
-                    .color(p.text)
-                    .on_edit(move |s: &mut S| &mut access(s).folder)
-                    .on_input_change(move |s: &mut S, _tx| {
-                        let value = access(s).folder.text.clone();
-                        cb_folder(s, EventRoutineEditorChange::Folder(value));
-                    }),
-            ));
-        }
-        if d.kind == EventRoutineKind::Watch {
-            let mut sources = row()
-                .w_full()
-                .min_w(0.0)
-                .flex_wrap()
-                .gap(6.0)
-                .items_center()
-                .child(text("Watch".to_owned()).font(t.small).color(p.text2));
-            for (script, key, label) in
-                [(false, "er-source-url", "A web address"), (true, "er-source-script", "A script in the Bot's folder")]
-            {
-                let checked = d.watch_is_script == script;
-                let cb = on_change.clone();
-                sources = sources.child(
-                    row()
-                        .key(key)
-                        .role("radio")
-                        .label(label)
-                        .checked(checked)
-                        .focusable(true)
-                        .focus_selected(checked)
-                        .items_center()
-                        .gap(6.0)
-                        .px(8.0)
-                        .py(5.0)
-                        .radius(aiden_theme::generated::RADII.control)
-                        .fill(if checked { p.list_selection } else { p.control })
-                        .hover_fill(if checked { p.list_selection } else { p.control_hover })
-                        .on_press(move |s: &mut S| cb(s, EventRoutineEditorChange::WatchIsScript(script)))
-                        .child(
-                            el().size(8.0, 8.0)
-                                .radius(aiden_theme::generated::RADII.pill)
-                                .fill(if checked { p.accent } else { p.text3 })
-                                .a11y_hidden(),
-                        )
-                        .child(text(label.to_owned()).font(t.small).color(p.text)),
-                );
-            }
-            form = form.child(sources);
-            if d.watch_is_script {
-                let cb_script = on_change.clone();
-                form = form.child(field_box(
-                    text_input(&edits.watch_script, t.regular)
-                        .key("er-watch-script")
-                        .label("Script in the Bot's folder")
-                        .placeholder("scripts/check.sh".to_owned(), p.text2)
-                        .color(p.text)
-                        .on_edit(move |s: &mut S| &mut access(s).watch_script)
-                        .on_input_change(move |s: &mut S, _tx| {
-                            let value = access(s).watch_script.text.clone();
-                            cb_script(s, EventRoutineEditorChange::WatchScript(value));
-                        }),
-                ));
-            } else {
-                let cb_url = on_change.clone();
-                form = form.child(field_box(
-                    text_input(&edits.watch_url, t.regular)
-                        .key("er-watch-url")
-                        .label("Address to check")
-                        .placeholder("https://…".to_owned(), p.text2)
-                        .color(p.text)
-                        .on_edit(move |s: &mut S| &mut access(s).watch_url)
-                        .on_input_change(move |s: &mut S, _tx| {
-                            let value = access(s).watch_url.text.clone();
-                            cb_url(s, EventRoutineEditorChange::WatchUrl(value));
-                        }),
-                ));
-            }
-            let cb_every = on_change.clone();
-            form = form.child(field_box(
-                text_input(&edits.every_minutes, t.regular)
-                    .key("er-every-minutes")
-                    .label("Check every (minutes)")
-                    .placeholder("60".to_owned(), p.text2)
-                    .color(p.text)
-                    .on_edit(move |s: &mut S| &mut access(s).every_minutes)
-                    .on_input_change(move |s: &mut S, _tx| {
-                        let value = access(s).every_minutes.text.clone();
-                        cb_every(s, EventRoutineEditorChange::EveryMinutes(value));
-                    }),
-            ));
-        }
-        if d.shows_private_approval_switch() {
-            let next_val = !d.approve_owner_url;
-            let cb_app = on_action.clone();
-            form = form.child(switch(
-                "er-approve-private-switch",
-                "Allow local or private network",
-                d.approve_owner_url,
-                move |s: &mut S| cb_app(s, BotEventRoutineAction::ToggleApproveOwnerUrl(next_val)),
-                p,
-            ));
-        }
-        let cb_sub = on_action;
-        let submit_label = if d.editing_id.is_some() { "Save" } else { "Add routine" };
-        form = form.child(
-            Button::new("er-submit", submit_label)
-                .size(Size::Small)
-                .variant(Variant::Accent)
-                .disabled(!d.can_submit())
-                .on_press(move |s: &mut S, _tx| cb_sub(s, BotEventRoutineAction::Submit))
-                .build(p, t),
-        );
-        root = root.child(form);
-    }
-
-    root
-}
-
-/// Renders `BotEventRoutines` (`bot-event-routines.tsx`).
-#[allow(clippy::too_many_arguments, reason = "view function mirrors component props")]
-pub fn bot_event_routines_view<S: 'static>(
-    bot_name: &str,
-    routines: &[BotEventRoutineView],
-    draft: Option<&EventRoutineDraft>,
-    shown_link: Option<Option<&str>>,
-    now_ms: i64,
-    on_action: crate::ActionCallback<S, BotEventRoutineAction>,
-    p: &Pal,
-    t: &Type,
-) -> El {
-    let cb_add = on_action.clone();
-    let mut root = col().key("bot-event-routines").gap(10.0).child(
-        Button::new("er-open-add", "Add")
-            .size(Size::Small)
-            .on_press(move |s: &mut S, _tx| cb_add(s, BotEventRoutineAction::OpenAdd))
-            .build(p, t),
-    );
-
-    if let Some(link_opt) = shown_link {
-        match link_opt {
-            Some(url) => {
-                root = root.child(
-                    row()
-                        .key("er-webhook-link")
-                        .gap(8.0)
-                        .child(text(url.to_owned()).font(t.small).color(p.text))
-                        .child(Button::<S>::new("er-copy-link", "Copy link").size(Size::Small).build(p, t)),
-                );
-            }
-            None => {
-                root = root.child(
-                    text("Turn on remote access in Settings to get a link for this routine.")
-                        .font(t.small)
-                        .color(p.text2),
-                );
-            }
-        }
-    }
-
-    for routine in routines {
-        let mut r = col()
-            .key(format!("er-row-{}", routine.id))
-            .gap(4.0)
-            .child(text(routine.name.clone()).font(t.strong).color(p.text))
-            .child(text(bot_event_routine_label(&routine.trigger)).font(t.small).color(p.text2));
-
-        if let BotEventRoutineTrigger::Watch { source: BotWatchSource::Url { url }, agent_proposed: true, .. } =
-            &routine.trigger
-            && is_local_or_private_url(url)
-        {
-            r = r.child(
-                text("Needs your approval to check a local or private address. Edit to approve.")
-                    .font(t.small)
-                    .color(p.status(Tone::Warning).ink),
-            );
-        } else if let Some(watch) = &routine.watch {
-            let line = bot_watch_status_line(watch, routine.enabled, bot_name, now_ms);
-            let color = match line.tone {
-                WatchLineTone::Error => p.status(Tone::Red).ink,
-                WatchLineTone::Warning => p.status(Tone::Warning).ink,
-                WatchLineTone::Normal => p.text2,
-            };
-            r = r.child(text(line.text).font(t.small).color(color));
-        }
-
-        let id_tog = routine.id.clone();
-        let next_en = !routine.enabled;
-        let cb_tog = on_action.clone();
-        let id_ed = routine.id.clone();
-        let cb_ed = on_action.clone();
-        let mut actions = row()
-            .gap(8.0)
-            .child(switch(
-                &format!("er-switch-{}", routine.id),
-                &format!("{} on", routine.name),
-                routine.enabled,
-                move |s: &mut S| {
-                    cb_tog(s, BotEventRoutineAction::ToggleEnabled { id: id_tog.clone(), enabled: next_en })
-                },
-                p,
-            ))
-            .child(
-                Button::new(format!("er-edit-{}", routine.id), "Edit")
-                    .aria_label(format!("Edit {}", routine.name))
-                    .size(Size::Small)
-                    .variant(Variant::Transparent)
-                    .on_press(move |s: &mut S, _tx| cb_ed(s, BotEventRoutineAction::OpenEdit(id_ed.clone())))
-                    .build(p, t),
-            );
-        if matches!(routine.trigger, BotEventRoutineTrigger::Webhook) {
-            let id_rot = routine.id.clone();
-            let cb_rot = on_action.clone();
-            actions = actions.child(
-                Button::new(format!("er-rotate-{}", routine.id), "New link")
-                    .aria_label(format!("New link for {}", routine.name))
-                    .size(Size::Small)
-                    .variant(Variant::Transparent)
-                    .on_press(move |s: &mut S, _tx| cb_rot(s, BotEventRoutineAction::RotateLink(id_rot.clone())))
-                    .build(p, t),
-            );
-        }
-        r = r.child(actions);
-        root = root.child(r);
-    }
-
-    if let Some(d) = draft {
-        let mut form = col().key("er-form").gap(6.0);
-        if let Some(err) = d.url_error() {
-            form = form.child(text(err.to_owned()).font(t.small).color(p.status(Tone::Red).ink));
-        }
-        if d.shows_private_approval_switch() {
-            let next_val = !d.approve_owner_url;
-            let cb_app = on_action.clone();
-            form = form.child(switch(
-                "er-approve-private-switch",
-                "Allow local or private network",
-                d.approve_owner_url,
-                move |s: &mut S| cb_app(s, BotEventRoutineAction::ToggleApproveOwnerUrl(next_val)),
-                p,
-            ));
-        }
-        let cb_sub = on_action;
-        let submit_label = if d.editing_id.is_some() { "Save" } else { "Add routine" };
-        form = form.child(
-            Button::new("er-submit", submit_label)
-                .size(Size::Small)
-                .variant(Variant::Accent)
-                .disabled(!d.can_submit())
-                .on_press(move |s: &mut S, _tx| cb_sub(s, BotEventRoutineAction::Submit))
-                .build(p, t),
-        );
-        root = root.child(form);
-    }
-
-    root
 }
