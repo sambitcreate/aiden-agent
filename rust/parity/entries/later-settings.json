@@ -928,9 +928,9 @@
     "rust": [
       "rust/features/settings/tests/parity/notifications_settings.rs"
     ],
-    "reason": "ported from main at 949c8031c2; this checkout does not have the TS file yet. #1197: Settings > Notifications.",
+    "reason": "v0.75.0; this checkout does not have the TS file yet. #1197: Settings > Notifications.",
     "portedAgainst": {
-      "commit": "949c8031c2",
+      "commit": "c99113fb02",
       "sha256": "5626c07e8661e50c25904abb58d60b24924bcf4dbfe3a4f4516423885d98e1a3"
     }
   },

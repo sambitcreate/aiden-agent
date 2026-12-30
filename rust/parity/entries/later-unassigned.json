@@ -682,9 +682,9 @@
     "rust": [
       "rust/crates/aiden-shared/tests/parity/notification_preview.rs"
     ],
-    "reason": "ported from main at 949c8031c2; this checkout does not have the TS file yet. #1197: one rule for banner text; expected values printed by main's own function.",
+    "reason": "v0.75.0; this checkout does not have the TS file yet. #1197: one rule for banner text; expected values printed by main's own function.",
     "portedAgainst": {
-      "commit": "949c8031c2",
+      "commit": "c99113fb02",
       "sha256": "f922b12829cde793a6dea4bd373f4a0cf650e25862b910bd28b15e6c213231ea"
     }
   },
@@ -714,9 +714,9 @@
     "rust": [
       "rust/apps/aiden-desktop/src/notifications/banner_tests.rs"
     ],
-    "reason": "ported from main at 949c8031c2; this checkout does not have the TS file yet. #1197: post_banner and message_previews, which the goal, Bot and hand-off banners go through; Rust banners report no clicks (DECISIONS 13c), so the click half of that case has no Rust counterpart.",
+    "reason": "v0.75.0; this checkout does not have the TS file yet. #1197: post_banner and message_previews, which the goal, Bot and hand-off banners go through; Rust banners report no clicks (DECISIONS 13c), so the click half of that case has no Rust counterpart.",
     "portedAgainst": {
-      "commit": "949c8031c2",
+      "commit": "c99113fb02",
       "sha256": "e9988f77ecb6d823a19dc8ab49e096e0ef14b01939ad1ac2f0dae00c8113fb4d"
     }
   },

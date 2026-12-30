@@ -2153,5 +2153,21 @@
       "commit": "fef272760",
       "sha256": "2f06a4c419e24023278d21a974f566d42695a8e0a7de9ce19565f5a9d76d4ab9"
     }
+  },
+  {
+    "ts": "main/services/http-server-guards.test.ts",
+    "area": "remote",
+    "spec": "docs/plans/rust-rune-port/remote.md",
+    "kind": "integration",
+    "milestone": "v0.7",
+    "status": "ts-ahead",
+    "rust": [
+      "rust/crates/aiden-remote-server/tests/parity/server_guards/http_server.rs"
+    ],
+    "reason": "v0.75.0; this checkout does not have the TS file yet. #1224: over real TLS connections to the real router. guardHttpResponseWriteErrors has no counterpart: hyper reports a failed write to its own connection only.",
+    "portedAgainst": {
+      "commit": "c99113fb02",
+      "sha256": "82a4207ee76aecdace276ad30cb60ef3eb4658e64add39f9c43a454cac3dd655"
+    }
   }
 ]

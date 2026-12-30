@@ -8,6 +8,7 @@ mod agent_slider_commands;
 mod agent_slider_settings;
 mod model_details;
 mod model_hover_details;
+mod model_list_panel;
 mod model_picker;
 mod provider_deployment;
 mod reasoning_visibility_control;

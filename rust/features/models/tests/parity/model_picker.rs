@@ -38,7 +38,7 @@ fn view(s: &FakeModelsHost, _: &mut Cx<FakeModelsHost>) -> El {
         .child(model_picker(s, &look))
 }
 
-fn server(pinned: &[&str], recent: &[&str]) -> FakeModelsHost {
+pub fn server(pinned: &[&str], recent: &[&str]) -> FakeModelsHost {
     let mut host = FakeModelsHost::with_providers(vec![acme()]);
     host.prefs = ModelPreferences {
         pinned_models: pinned.iter().map(|s| (*s).to_owned()).collect(),
@@ -55,7 +55,7 @@ fn server(pinned: &[&str], recent: &[&str]) -> FakeModelsHost {
 const FILTER_NAME: &str = "Chat model";
 
 /// `mountPicker` + `openList`: the trigger is named “Choose a model…”; opening focuses the filter.
-fn open_list(host: FakeModelsHost) -> Harness<FakeModelsHost> {
+pub fn open_list(host: FakeModelsHost) -> Harness<FakeModelsHost> {
     let mut h = Harness::mount(host, view, (1280.0, 900.0), false);
     let trigger = h.by_key(PICKER_TRIGGER_KEY).expect("trigger");
     assert!(trigger.name().unwrap_or_default().contains("Choose a model"), "{:?}", trigger.name());
@@ -124,11 +124,11 @@ fn picker_props() -> aiden_feature_models::list::ListProps<FakeModelsHost> {
     }
 }
 
-fn is_open(h: &Harness<FakeModelsHost>) -> bool {
+pub fn is_open(h: &Harness<FakeModelsHost>) -> bool {
     h.by_role("combobox", FILTER_NAME).is_some()
 }
 
-fn action_announcement(h: &Harness<FakeModelsHost>) -> String {
+pub fn action_announcement(h: &Harness<FakeModelsHost>) -> String {
     h.state().ui.picker.list.action_announcement.clone()
 }
 
