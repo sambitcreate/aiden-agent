@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import {
   hasMcpOAuthSessionData,
+  matchesMcpOAuthTenantTemplate,
   mcpAuthorizationBinding,
   McpOAuthSessionTransaction,
   McpOAuthAuthorizationFlow,
@@ -23,9 +24,15 @@ import { McpClient } from "@earendil-works/pi-mcp";
 import {
   authorizeMcp,
   McpOAuthAuthorizationRequiredError,
+  OAuthIssuerMismatchError,
   type OAuthClientProvider,
 } from "@earendil-works/pi-mcp/oauth";
-import { createMcpRemoteFetch, createMcpRemoteTransport } from "./mcp-remote-transport.js";
+import {
+  authorizeMcpWithTenantIssuer,
+  createMcpRemoteFetch,
+  createMcpRemoteTransport,
+  type McpRemoteOAuthProvider,
+} from "./mcp-remote-transport.js";
 
 test("fresh MCP authorization drops the registration, tokens and verifier but keeps granted scope", () => {
   const session = {
@@ -1929,4 +1936,312 @@ test("MCP fetch policy classifies NAT64 and IPv4-embedded IPv6 addresses consist
     );
   }
   assert.equal(privateNat64Dispatched, 2);
+});
+
+test("matchesMcpOAuthTenantTemplate accepts Entra multi-tenant templates directionally and rejects unsafe mismatches", () => {
+  const template = "https://login.microsoftonline.com/{tenantid}/v2.0";
+  const encodedTemplate = "https://login.microsoftonline.com/%7Btenantid%7D/v2.0";
+  for (const concrete of [
+    "https://login.microsoftonline.com/organizations/v2.0",
+    "https://login.microsoftonline.com/common/v2.0",
+    "https://login.microsoftonline.com/consumers/v2.0",
+    "https://login.microsoftonline.com/11111111-2222-3333-4444-555555555555/v2.0",
+  ]) {
+    assert.equal(matchesMcpOAuthTenantTemplate(template, concrete), true, concrete);
+    assert.equal(matchesMcpOAuthTenantTemplate(encodedTemplate, concrete), true, concrete);
+    assert.equal(
+      matchesMcpOAuthTenantTemplate(concrete, template),
+      false,
+      `reversed direction must be rejected: ${concrete}`,
+    );
+  }
+  assert.equal(
+    matchesMcpOAuthTenantTemplate(
+      "https://login.microsoftonline.com/{tenantid}/v2.0/",
+      "https://login.microsoftonline.com/organizations/v2.0/",
+    ),
+    true,
+    "matching trailing slash is accepted",
+  );
+  for (const [left, right, label] of [
+    [template, "https://evil.microsoftonline.com/organizations/v2.0", "cross-origin"],
+    [template, "https://login.microsoftonline.com/organizations/v1.0", "different suffix"],
+    [template, "https://login.microsoftonline.com/organizations/v2.0/extra", "extra segment"],
+    [template, "https://login.microsoftonline.com/organizations/v2.0/", "trailing-slash mismatch"],
+    [
+      "https://login.microsoftonline.com/{tenantid}/v2.0/",
+      "https://login.microsoftonline.com/organizations/v2.0",
+      "template trailing-slash mismatch",
+    ],
+    [template, template, "literal {tenantid} as concrete issuer"],
+    [template, encodedTemplate, "encoded {tenantid} as concrete issuer"],
+    [
+      "https://login.microsoftonline.com/{other}/v2.0",
+      "https://login.microsoftonline.com/organizations/v2.0",
+      "arbitrary template placeholder",
+    ],
+    [template, "https://login.microsoftonline.com/organizations/v2.0?x=1", "query parameter"],
+    [template, "https://login.microsoftonline.com/organizations/v2.0#frag", "hash fragment"],
+    [template, "https://login.microsoftonline.com/organizations/v2.0?", "empty query marker"],
+    [template, "https://login.microsoftonline.com/%2e%2e/v2.0", "percent-encoded dot-dot"],
+    [template, "https://login.microsoftonline.com/a%2fb/v2.0", "percent-encoded slash"],
+    [template, "https://login.microsoftonline.com/a%5cb/v2.0", "percent-encoded backslash"],
+    [template, "https://login.microsoftonline.com/%252e%252e/v2.0", "double-encoded traversal"],
+    [template, "https://login.microsoftonline.com//v2.0", "empty concrete first segment"],
+    [template, "https://login.microsoftonline.com/", "root concrete issuer"],
+    [undefined, "https://login.microsoftonline.com/organizations/v2.0", "undefined template"],
+    [template, undefined, "undefined concrete"],
+  ] as const) {
+    assert.equal(matchesMcpOAuthTenantTemplate(left, right), false, label);
+  }
+});
+
+test("McpOAuthAuthorizationFlow accepts Entra {tenantid} discovery and concrete tenant GUID callback issuers", () => {
+  const templateIssuer = "https://login.microsoftonline.com/{tenantid}/v2.0";
+  const tenantGuidIssuer =
+    "https://login.microsoftonline.com/11111111-2222-3333-4444-555555555555/v2.0";
+
+  for (const authority of [
+    "https://login.microsoftonline.com/organizations/v2.0",
+    "https://login.microsoftonline.com/common/v2.0",
+    "https://login.microsoftonline.com/consumers/v2.0",
+  ]) {
+    const flow = new McpOAuthAuthorizationFlow("https://api.fabric.microsoft.com/mcp");
+    flow.saveDiscovery({
+      authorizationServerUrl: authority,
+      authorizationServerMetadata: {
+        issuer: templateIssuer,
+        authorization_endpoint: `${authority.replace(/\/v2\.0$/u, "")}/oauth2/v2.0/authorize`,
+        token_endpoint: `${authority.replace(/\/v2\.0$/u, "")}/oauth2/v2.0/token`,
+        response_types_supported: ["code"],
+        code_challenge_methods_supported: ["S256"],
+        authorization_response_iss_parameter_supported: true,
+      },
+    });
+    flow.authorizationUrl(
+      new URL(
+        `${authority.replace(/\/v2\.0$/u, "")}/oauth2/v2.0/authorize?response_type=code&state=${flow.state}`,
+      ),
+    );
+    for (const badIss of [
+      "https://evil.example.test/11111111-2222-3333-4444-555555555555/v2.0",
+      "https://login.microsoftonline.com/11111111-2222-3333-4444-555555555555/v1.0",
+      `${tenantGuidIssuer}/`,
+    ]) {
+      const rejected = new URL(`http://127.0.0.1:49152/callback?state=${flow.state}&code=c`);
+      rejected.searchParams.set("iss", badIss);
+      assert.throws(() => flow.callback(rejected), /issuer/u, badIss);
+    }
+    const callback = new URL(`http://127.0.0.1:49152/callback?state=${flow.state}&code=entra-code`);
+    callback.searchParams.set("iss", tenantGuidIssuer);
+    assert.deepEqual(flow.callback(callback), { code: "entra-code" });
+    assert.deepEqual(flow.codeExchange("entra-code"), {
+      authorizationCode: "entra-code",
+      iss: templateIssuer,
+    });
+  }
+
+  // A concrete expected issuer must reject a spoofed literal {tenantid} callback issuer.
+  const concreteFlow = new McpOAuthAuthorizationFlow("https://api.fabric.microsoft.com/mcp");
+  concreteFlow.saveDiscovery({
+    authorizationServerUrl: tenantGuidIssuer,
+    authorizationServerMetadata: {
+      issuer: tenantGuidIssuer,
+      authorization_endpoint:
+        "https://login.microsoftonline.com/11111111-2222-3333-4444-555555555555/oauth2/v2.0/authorize",
+      token_endpoint:
+        "https://login.microsoftonline.com/11111111-2222-3333-4444-555555555555/oauth2/v2.0/token",
+      response_types_supported: ["code"],
+      code_challenge_methods_supported: ["S256"],
+      authorization_response_iss_parameter_supported: true,
+    },
+  });
+  concreteFlow.authorizationUrl(
+    new URL(
+      `https://login.microsoftonline.com/11111111-2222-3333-4444-555555555555/oauth2/v2.0/authorize?response_type=code&state=${concreteFlow.state}`,
+    ),
+  );
+  const spoofedCallback = new URL(
+    `http://127.0.0.1:49152/callback?state=${concreteFlow.state}&code=spoofed`,
+  );
+  spoofedCallback.searchParams.set("iss", templateIssuer);
+  assert.throws(
+    () => concreteFlow.callback(spoofedCallback),
+    /issuer/u,
+    "spoofed {tenantid} callback issuer must be rejected against concrete expected issuer",
+  );
+});
+
+test("remote MCP transport retries Entra {tenantid} discovery across interactive, refresh, and insufficient_scope flows while keeping strict mismatches failing", async () => {
+  const serviceUrl = "https://mcp.fabric.test/mcp";
+  const authority = "https://login.microsoftonline.com/organizations/v2.0";
+  const templateIssuer = "https://login.microsoftonline.com/{tenantid}/v2.0";
+
+  const entraFetch = (
+    options: { challenge?: string; refreshAccessToken?: string } = {},
+  ): typeof globalThis.fetch => {
+    let refreshed = false;
+    return async (input, init) => {
+      const url = new URL(String(input));
+      if (url.pathname === "/mcp") {
+        if (options.refreshAccessToken && refreshed) {
+          const body = JSON.parse(String(init?.body ?? "{}")) as { id?: number | string };
+          if (body.id === undefined) return new Response(null, { status: 202 });
+          return Response.json({
+            jsonrpc: "2.0",
+            id: body.id,
+            result: {
+              protocolVersion: "2025-11-25",
+              capabilities: {},
+              serverInfo: { name: "entra", version: "1" },
+            },
+          });
+        }
+        return new Response(null, {
+          status: options.challenge?.includes("insufficient_scope") ? 403 : 401,
+          headers: options.challenge ? { "www-authenticate": options.challenge } : undefined,
+        });
+      }
+      if (url.pathname.includes("oauth-protected-resource")) {
+        return Response.json({
+          resource: serviceUrl,
+          authorization_servers: [authority],
+        });
+      }
+      if (url.pathname.includes("oauth-authorization-server")) {
+        return Response.json({
+          issuer: templateIssuer,
+          authorization_endpoint:
+            "https://login.microsoftonline.com/organizations/oauth2/v2.0/authorize",
+          token_endpoint: "https://login.microsoftonline.com/organizations/oauth2/v2.0/token",
+          response_types_supported: ["code"],
+          code_challenge_methods_supported: ["S256"],
+          authorization_response_iss_parameter_supported: true,
+        });
+      }
+      if (url.pathname.endsWith("/token") && options.refreshAccessToken) {
+        refreshed = true;
+        return Response.json({
+          access_token: options.refreshAccessToken,
+          refresh_token: "rotated-refresh",
+          token_type: "Bearer",
+          expires_in: 3600,
+        });
+      }
+      return new Response(null, { status: 404 });
+    };
+  };
+
+  // 1. Interactive sign-in (without withRefreshLock) retries Entra {tenantid} discovery.
+  const interactiveFlow = new McpOAuthAuthorizationFlow(serviceUrl);
+  const { provider: interactiveProvider, record: interactiveRecord } = recordingProvider(
+    interactiveFlow,
+    { clientInformation: () => ({ client_id: "entra-client" }) },
+  );
+  await connectExpectingSignIn(serviceUrl, interactiveProvider, entraFetch());
+  assert.ok(interactiveRecord.browser, "interactive sign-in retried Entra {tenantid} discovery");
+
+  // 2. Background refresh (with withRefreshLock) retries Entra {tenantid} discovery and refreshes tokens.
+  const refreshFlow = new McpOAuthAuthorizationFlow(serviceUrl);
+  let storedTokens = {
+    access_token: "expired-token",
+    refresh_token: "initial-refresh",
+    token_type: "Bearer",
+    scope: "Dataset.Read.All",
+  };
+  const refreshProvider: McpRemoteOAuthProvider = {
+    redirectUrl: "http://127.0.0.1:49152/callback",
+    clientMetadata: { redirect_uris: ["http://127.0.0.1:49152/callback"] },
+    clientInformation: () => ({ client_id: "entra-client" }),
+    tokens: () => storedTokens,
+    saveTokens: (tokens) => {
+      storedTokens = { ...storedTokens, ...tokens };
+    },
+    saveCodeVerifier: () => {},
+    codeVerifier: () => "verifier",
+    discoveryState: () => refreshFlow.discoveryState(),
+    saveDiscoveryState: (state) => refreshFlow.saveDiscovery(state),
+    redirectToAuthorization: () => {
+      throw new Error("background refresh should not redirect");
+    },
+    withRefreshLock: (operation) => operation(),
+  };
+  const refreshClient = new McpClient({ name: "entra-refresh", version: "1" });
+  try {
+    await refreshClient.connect(
+      createMcpRemoteTransport({
+        serviceUrl,
+        authProvider: refreshProvider,
+        fetch: entraFetch({ refreshAccessToken: "fresh-entra-token" }),
+      }),
+    );
+  } finally {
+    await refreshClient.close();
+  }
+  assert.equal(storedTokens.access_token, "fresh-entra-token");
+
+  // 3. 403 insufficient_scope recovery with withRefreshLock retries Entra {tenantid} discovery.
+  const stepUpFlow = new McpOAuthAuthorizationFlow(serviceUrl);
+  let stepUpRedirectUrl: URL | undefined;
+  const stepUpProvider: McpRemoteOAuthProvider = {
+    redirectUrl: "http://127.0.0.1:49152/callback",
+    clientMetadata: { redirect_uris: ["http://127.0.0.1:49152/callback"] },
+    clientInformation: () => ({ client_id: "entra-client" }),
+    tokens: () => ({
+      access_token: "narrow-token",
+      refresh_token: "initial-refresh",
+      token_type: "Bearer",
+      scope: "Dataset.Read.All",
+    }),
+    saveTokens: () => {},
+    saveCodeVerifier: () => {},
+    codeVerifier: () => "verifier",
+    state: () => stepUpFlow.state,
+    discoveryState: () => stepUpFlow.discoveryState(),
+    saveDiscoveryState: (state) => stepUpFlow.saveDiscovery(state),
+    redirectToAuthorization: (url) => {
+      stepUpRedirectUrl = stepUpFlow.authorizationUrl(url);
+    },
+    withRefreshLock: (operation) => operation(),
+  };
+  await connectExpectingSignIn(
+    serviceUrl,
+    stepUpProvider,
+    entraFetch({ challenge: 'Bearer error="insufficient_scope", scope="Dataset.ReadWrite.All"' }),
+  );
+  assert.ok(stepUpRedirectUrl, "insufficient_scope recovery retried Entra {tenantid} discovery");
+  assert.equal(
+    stepUpRedirectUrl.searchParams.get("scope"),
+    "Dataset.Read.All Dataset.ReadWrite.All",
+  );
+
+  // 4. Non-Entra genuine issuer mismatch still surfaces OAuthIssuerMismatchError without retrying.
+  let mismatchFetches = 0;
+  const mismatchFlow = new McpOAuthAuthorizationFlow(serviceUrl);
+  const { provider: mismatchProvider } = recordingProvider(mismatchFlow, {
+    clientInformation: () => ({ client_id: "other-client" }),
+  });
+  await assert.rejects(
+    authorizeMcpWithTenantIssuer(mismatchProvider, {
+      serverUrl: serviceUrl,
+      fetch: async (input) => {
+        const url = new URL(String(input));
+        if (url.pathname.includes("oauth-protected-resource")) {
+          return Response.json({
+            resource: serviceUrl,
+            authorization_servers: ["https://auth.example.test/tenant"],
+          });
+        }
+        mismatchFetches += 1;
+        return Response.json({
+          issuer: "https://evil.example.test/tenant",
+          authorization_endpoint: "https://evil.example.test/authorize",
+          token_endpoint: "https://evil.example.test/token",
+          response_types_supported: ["code"],
+        });
+      },
+    }),
+    OAuthIssuerMismatchError,
+  );
+  assert.equal(mismatchFetches, 1, "genuine mismatch must not trigger a retry");
 });
