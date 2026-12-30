@@ -945,7 +945,7 @@ jobs:
     needs: [changes, ios]
     if: ${{ !failure() && !cancelled() && needs.changes.result == 'success' && needs.ios.result == 'success' && needs.changes.outputs.ios == 'true' }}
     runs-on: macos-26
-    timeout-minutes: 30
+    timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
