@@ -1,7 +1,7 @@
 {
   "generated": {
     "by": "rust/tools/ts-fixtures/provider-protocol/pdf-chat.mjs",
-    "tsCommit": "949c8031c",
+    "tsCommit": "c99113fb0",
     "node": "v22.23.4",
     "note": "Generated; do not edit. Regenerate with `cargo xtask parity fixtures provider-protocol`."
   },

@@ -1,8 +1,7 @@
-//! rust-only until the ledger knows v0.75: `main/services/http-server-guards.test.ts` (#1224).
+//! port-of: main/services/http-server-guards.test.ts
 //!
 //! The time limits of the Remote server, over real TLS connections to the real router. The limits
-//! are shortened; the shipped ones are in [`the_shipped_limits_are_the_ones_of_v0_75`]. The v0.75
-//! titles are named `v0.75:` until the ledger knows that version.
+//! are shortened; the shipped ones are in [`the_shipped_limits_are_the_ones_of_v0_75`].
 
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
@@ -214,8 +213,9 @@ async fn the_shipped_limits_are_the_ones_of_v0_75() {
     running.stop(Duration::from_secs(1)).await;
 }
 
-/// v0.75: exemptLongUploadsFromRequestTimeout keeps exempted uploads alive past requestTimeout,
-/// clears on close, and enforces stall timeout (first two parts)
+/// ts: exemptLongUploadsFromRequestTimeout keeps exempted uploads alive past requestTimeout, clears on close, and enforces stall timeout
+///
+/// The first two parts; [`an_upload_that_stops_sending_is_cut_off_without_an_answer`] is the third.
 #[tokio::test]
 async fn an_upload_slower_than_a_request_may_be_arrives_on_all_six_routes_and_the_next_request_has_no_exemption() {
     let app = Fixture::new(GRANTS).await;
@@ -241,8 +241,7 @@ async fn an_upload_slower_than_a_request_may_be_arrives_on_all_six_routes_and_th
     app.running.stop(Duration::from_secs(1)).await;
 }
 
-/// v0.75: exemptLongUploadsFromRequestTimeout keeps exempted uploads alive past requestTimeout,
-/// clears on close, and enforces stall timeout (third part)
+/// The stall timeout of main's exemptLongUploadsFromRequestTimeout case.
 #[tokio::test]
 async fn an_upload_that_stops_sending_is_cut_off_without_an_answer() {
     let app = Fixture::new(GRANTS).await;
@@ -260,10 +259,10 @@ async fn an_upload_that_stops_sending_is_cut_off_without_an_answer() {
     app.running.stop(Duration::from_secs(1)).await;
 }
 
-/// v0.75: unauthenticated requests to all six upload routes are rejected before receiving the
-/// long-upload exemption
-/// v0.75: exemptLongUploadsFromRequestTimeout destroys instead of appending a second 408 after an
-/// early rejection
+/// ts: unauthenticated requests to all six upload routes are rejected before receiving the long-upload exemption
+///
+/// With main's "exemptLongUploadsFromRequestTimeout destroys instead of appending a second 408 after an
+/// early rejection".
 #[tokio::test]
 async fn a_caller_not_signed_in_or_without_the_grant_is_refused_before_its_body_and_gets_no_exemption() {
     for (grants, signed_in, status, refusal) in
@@ -326,8 +325,10 @@ async fn a_device_revoked_during_its_upload_is_refused_after_the_body_on_all_six
     app.running.stop(Duration::from_secs(1)).await;
 }
 
-/// v0.75: keepIdleConnections sets 95s keepAliveTimeout and ends sockets after in-flight response
-/// closes (first part). An idle connection outlives the request limit; a head that began does not.
+/// ts: keepIdleConnections sets 95s keepAliveTimeout and ends sockets after in-flight response closes
+///
+/// An idle connection outlives the request limit; a head that began does not. The end of idle sockets is
+/// in [`a_stop_ends_idle_connections_at_once_lets_an_answer_finish_and_cuts_a_hung_request`].
 #[tokio::test]
 async fn an_idle_connection_outlives_the_request_limit_but_a_started_request_head_does_not() {
     let app = Fixture::new(GRANTS).await;
@@ -357,9 +358,9 @@ async fn an_idle_connection_outlives_the_request_limit_but_a_started_request_hea
     app.running.stop(Duration::from_secs(1)).await;
 }
 
-/// v0.75: keepIdleConnections sets 95s keepAliveTimeout and ends sockets after in-flight response
-/// closes
-/// v0.75: drainAndCloseHttpServer force-destroys a hung socket once the drain deadline expires
+/// ts: drainAndCloseHttpServer force-destroys a hung socket once the drain deadline expires
+///
+/// With the end of main's keepIdleConnections case.
 #[tokio::test]
 async fn a_stop_ends_idle_connections_at_once_lets_an_answer_finish_and_cuts_a_hung_request() {
     let app = Fixture::new(GRANTS).await;

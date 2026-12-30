@@ -1,6 +1,6 @@
 //! port-of: main/services/pi-provider-contract.test.ts
 //!
-//! The pinned release is the bundled `data/providers/*.json` copied from pi-ai 1.8.0 plus the
+//! The pinned release is the bundled `data/providers/*.json` copied from pi-ai 1.10.0 plus the
 //! generated provider table (`catalog_generated.rs`); both come from
 //! `rust/tools/ts-fixtures/providers/pi-catalog.mjs`. Streams are built, not sent: `build_request`
 //! is the exact byte seam the transport writes. `createInitialSystemMessage(prompt, tools)` is the
@@ -105,7 +105,20 @@ fn the_pinned_pi_release_exposes_native_openai_codex_oauth() {
 /// ts: every provider without a saved model starts on a model the pinned Pi catalog serves
 #[test]
 fn every_provider_without_a_saved_model_starts_on_a_model_the_pinned_pi_catalog_serves() {
+    // As in main: google-ai-ultra needs the app's own Google client, so Pi leaves it out of its
+    // built-in providers. The default still names a model of its bundled list.
+    let ultra = include_str!("../../../aiden-pi-ai/data/providers/google-ai-ultra.json");
     for (provider_id, model_id) in PI_DEFAULT_MODEL_PER_PROVIDER {
+        if *provider_id == "google-ai-ultra" {
+            assert!(provider(provider_id).is_none());
+            assert!(
+                json(ultra)
+                    .get("google-interactions")
+                    .and_then(|models| models.get(&format!("chat:{model_id}")))
+                    .is_some()
+            );
+            continue;
+        }
         assert!(provider(provider_id).is_some(), "{provider_id} is a pinned Pi provider");
         assert!(pinned_model(provider_id, model_id).is_some(), "{provider_id}/{model_id} is in the pinned catalog");
     }

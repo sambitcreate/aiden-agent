@@ -1,5 +1,4 @@
-//! rust-only: cases that main #1245 added to `main/services/computer-use/state-machine.test.ts`; the
-//! TypeScript in this tree does not have them yet.
+//! port-of: main/services/computer-use/state-machine.test.ts
 //!
 //! The active window and a repeated key press as explicit states.
 
@@ -69,7 +68,7 @@ fn element_count(target: &TargetSnapshot) -> Option<usize> {
     target.view.as_ref().map(|view| view.elements.len())
 }
 
-/// rust-only: #1245: sameWindowIdentity and sameWindowSize enforce exact identity and 0.5pt tolerance
+/// ts: sameWindowIdentity and sameWindowSize enforce exact identity and 0.5pt tolerance
 #[test]
 fn same_window_identity_and_same_window_size_enforce_exact_identity_and_half_point_tolerance() {
     assert!(safari().same_identity(&window(42, 7, WindowSize { width: 1.0, height: 1.0 })));
@@ -95,7 +94,7 @@ fn same_window_identity_and_same_window_size_enforce_exact_identity_and_half_poi
     assert_eq!(TargetSnapshot::captured(Some(&then_unknown), read(safari(), CaptureMode::Ax)).screenshot(), None);
 }
 
-/// rust-only: #1245: TargetSnapshotState: initial none state, bindWindow, clearTarget, and helpers
+/// ts: TargetSnapshotState: initial none state, bindWindow, clearTarget, and helpers
 #[test]
 fn a_bound_window_has_default_preferences_and_nothing_to_act_on() {
     let bound = TargetSnapshot::bound(None, safari());
@@ -106,7 +105,7 @@ fn a_bound_window_has_default_preferences_and_nothing_to_act_on() {
     assert_eq!(invalidated, bound);
 }
 
-/// rust-only: #1245: TargetSnapshotState: som and vision captures set prefs, elements, and screenshot frame
+/// ts: TargetSnapshotState: som and vision captures set prefs, elements, and screenshot frame
 #[test]
 fn som_and_vision_captures_set_prefs_elements_and_screenshot_frame() {
     let som = TargetSnapshot::captured(
@@ -138,7 +137,7 @@ fn som_and_vision_captures_set_prefs_elements_and_screenshot_frame() {
     assert_eq!(reset.prefs, prefs(CaptureMode::Som, None), "a capture without a size cap drops the earlier one");
 }
 
-/// rust-only: #1245: TargetSnapshotState: ax on darwin preserves screenshot only for same window and same size (<0.5pt)
+/// ts: TargetSnapshotState: ax on darwin preserves screenshot only for same window and same size (<0.5pt)
 #[test]
 fn ax_on_darwin_preserves_the_screenshot_only_for_the_same_window_and_size() {
     let vision = TargetSnapshot::captured(
@@ -172,7 +171,7 @@ fn ax_on_darwin_preserves_the_screenshot_only_for_the_same_window_and_size() {
     assert_eq!((after.prefs, after.screenshot()), (vision.prefs, None), "an action's screenshot never comes back");
 }
 
-/// rust-only: #1245: TargetSnapshotState: ax on linux always retires screenshot frame while preserving prefs
+/// ts: TargetSnapshotState: ax on linux always retires screenshot frame while preserving prefs
 #[test]
 fn ax_on_linux_always_retires_the_screenshot_while_preserving_prefs() {
     let linux = |input| CaptureInput { platform: TargetPlatform::Linux, ..input };
@@ -189,7 +188,7 @@ fn ax_on_linux_always_retires_the_screenshot_while_preserving_prefs() {
     assert_eq!((ax.prefs, ax.screenshot()), (prefs(CaptureMode::Som, Some(768)), None));
 }
 
-/// rust-only: #1245: TargetSnapshotState: applyChangesOnly and bindWindow preserve prefs on same window and drop tokens/screenshot
+/// ts: TargetSnapshotState: applyChangesOnly and bindWindow preserve prefs on same window and drop tokens/screenshot
 #[test]
 fn binding_again_preserves_prefs_on_the_same_window_and_drops_tokens_and_screenshot() {
     let som = TargetSnapshot::captured(
@@ -206,7 +205,7 @@ fn binding_again_preserves_prefs_on_the_same_window_and_drops_tokens_and_screens
     assert_eq!(other, TargetSnapshot { window: notes(), prefs: CapturePreferences::default(), view: None });
 }
 
-/// rust-only: #1245: TargetSnapshotState: degraded text-only vision (effectiveMode ax from none) keeps som preferredAfterMode
+/// ts: TargetSnapshotState: degraded text-only vision (effectiveMode ax from none) keeps som preferredAfterMode
 #[test]
 fn a_degraded_text_only_vision_capture_keeps_som_after_an_action() {
     let degraded = TargetSnapshot::captured(None, read(safari(), CaptureMode::Ax));
@@ -221,7 +220,7 @@ fn running(total: u32, effects: &[&str]) -> KeyRepeatRun {
     })
 }
 
-/// rust-only: #1245: KeyRepeatState: ready -> running -> completed for single and multi-step repeats
+/// ts: KeyRepeatState: ready -> running -> completed for single and multi-step repeats
 #[test]
 fn a_repeat_runs_to_its_total() {
     assert!(KeyRepeatRun::start(0).is_err());
@@ -231,7 +230,7 @@ fn a_repeat_runs_to_its_total() {
     );
 }
 
-/// rust-only: #1245: KeyRepeatState: stops early on suspected_noop or partial before the final step
+/// ts: KeyRepeatState: stops early on suspected_noop or partial before the final step
 #[test]
 fn a_repeat_stops_early_on_suspected_noop_or_partial_before_the_final_step() {
     assert_eq!(
@@ -249,14 +248,14 @@ fn a_repeat_stops_early_on_suspected_noop_or_partial_before_the_final_step() {
     );
 }
 
-/// rust-only: #1245: KeyRepeatState: failure before first input vs partial failure after >=1 completed presses
+/// ts: KeyRepeatState: failure before first input vs partial failure after >=1 completed presses
 #[test]
 fn a_failure_after_a_press_is_partial() {
     assert_eq!(running(4, &[]).failed(), KeyRepeatFailure::BeforeInput);
     assert_eq!(running(4, &["confirmed", "confirmed"]).failed(), KeyRepeatFailure::Partial { completed: 2, total: 4 });
 }
 
-/// rust-only: #1245: shouldSkipPostActionWait skips intermediate repeat steps and any mutation with capture_after
+/// ts: shouldSkipPostActionWait skips intermediate repeat steps and any mutation with capture_after
 #[test]
 fn intermediate_presses_and_any_capture_after_skip_the_drivers_wait() {
     let at = |step: usize, total| running(total, &vec!["confirmed"; step]);

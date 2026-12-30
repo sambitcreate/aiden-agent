@@ -16,7 +16,7 @@ pub const CODEX_PROVIDER_STATUS_CHANGED_CHANNEL: &str = "providers:auth:status-c
 
 use aiden_pi_ai::catalog::{is_reachable, reachable_models, without_transport};
 
-/// `PI_DEFAULT_MODEL_PER_PROVIDER` (Pi 1.8.0 `defaultModelPerProvider`). Never routes by price.
+/// `PI_DEFAULT_MODEL_PER_PROVIDER` (Pi 1.10.0 `defaultModelPerProvider`). Never routes by price.
 /// One table, kept in aiden-pi-ai next to the pinned catalog it must agree with.
 pub use aiden_pi_ai::catalog::{PI_DEFAULT_MODEL_PER_PROVIDER, pi_default_model_for};
 

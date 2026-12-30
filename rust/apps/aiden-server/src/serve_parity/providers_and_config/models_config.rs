@@ -1,4 +1,4 @@
-//! What Pi 1.8.0, the version main pins, accepts in `models.json` (`pi-coding-agent`
+//! What Pi 1.10.0, the version main pins, accepts in `models.json` (`pi-coding-agent`
 //! `core/model-config.ts`, `pi-ai` `providers/{compat,model}-schema.ts`, and the structural checks
 //! of `core/provider-composer.ts`). A file Pi refuses stops every provider in it, so an import is
 //! checked before anything is written.

@@ -1,11 +1,11 @@
 {
   "generated": {
     "by": "rust/tools/ts-fixtures/provider-protocol/google-golden.mjs",
-    "tsCommit": "f50cd3847",
+    "tsCommit": "c99113fb0",
     "node": "v22.23.4",
     "note": "Generated; do not edit. Regenerate with `cargo xtask parity fixtures provider-protocol`."
   },
-  "piAi": "1.8.0",
+  "piAi": "1.10.0",
   "now": 1767225600000,
   "cases": [
     {
@@ -49,7 +49,7 @@
         "method": "POST",
         "headers": {
           "content-type": "application/json",
-          "user-agent": "pi/1.8.0 (darwin; node/v22.23.4; arm64)",
+          "user-agent": "pi/1.10.0 (darwin; node/v22.23.4; arm64)",
           "x-goog-api-key": "google-key"
         },
         "body": "{\"contents\":[{\"parts\":[{\"text\":\"Say hello.\"}],\"role\":\"user\"}],\"systemInstruction\":{\"parts\":[{\"text\":\"You are Aiden.\"}],\"role\":\"user\"},\"generationConfig\":{\"maxOutputTokens\":65536,\"thinkingConfig\":{\"thinkingBudget\":0}}}"
@@ -287,7 +287,7 @@
         "method": "POST",
         "headers": {
           "content-type": "application/json",
-          "user-agent": "pi/1.8.0 (darwin; node/v22.23.4; arm64)",
+          "user-agent": "pi/1.10.0 (darwin; node/v22.23.4; arm64)",
           "x-goog-api-key": "google-key"
         },
         "body": "{\"contents\":[{\"parts\":[{\"text\":\"List the readme.\"}],\"role\":\"user\"},{\"parts\":[{\"text\":\"Reading it now.\"},{\"functionCall\":{\"args\":{\"path\":\"README.md\"},\"name\":\"read_file\"}}],\"role\":\"model\"},{\"parts\":[{\"functionResponse\":{\"name\":\"read_file\",\"response\":{\"output\":\"# Aiden\\nA desktop agent.\"}}}],\"role\":\"user\"},{\"parts\":[{\"text\":\"Tool result image:\"},{\"inlineData\":{\"mimeType\":\"image/png\",\"data\":\"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==\"}}],\"role\":\"user\"},{\"parts\":[{\"text\":\"Summarize it in one line. Ünïcödé ✓ 😀\"}],\"role\":\"user\"}],\"systemInstruction\":{\"parts\":[{\"text\":\"Use tools.\"}],\"role\":\"user\"},\"tools\":[{\"functionDeclarations\":[{\"name\":\"read_file\",\"description\":\"Read a file from the workspace.\",\"parametersJsonSchema\":{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\",\"description\":\"Workspace-relative path\"},\"limit\":{\"type\":\"number\"}},\"required\":[\"path\"],\"additionalProperties\":false}},{\"name\":\"bash\",\"description\":\"Run a shell command.\",\"parametersJsonSchema\":{\"type\":\"object\",\"properties\":{\"command\":{\"type\":\"string\"}},\"required\":[\"command\"],\"additionalProperties\":false}}]}],\"toolConfig\":{\"functionCallingConfig\":{\"mode\":\"AUTO\"}},\"generationConfig\":{\"temperature\":0.2,\"maxOutputTokens\":4096,\"thinkingConfig\":{\"thinkingBudget\":0}}}"
@@ -533,7 +533,7 @@
         "method": "POST",
         "headers": {
           "content-type": "application/json",
-          "user-agent": "pi/1.8.0 (darwin; node/v22.23.4; arm64)",
+          "user-agent": "pi/1.10.0 (darwin; node/v22.23.4; arm64)",
           "x-goog-api-key": "google-key"
         },
         "body": "{\"contents\":[{\"parts\":[{\"text\":\"2+2?\"}],\"role\":\"user\"}],\"systemInstruction\":{\"parts\":[{\"text\":\"Think first.\"}],\"role\":\"user\"},\"tools\":[{\"functionDeclarations\":[{\"name\":\"read_file\",\"description\":\"Read a file from the workspace.\",\"parametersJsonSchema\":{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\",\"description\":\"Workspace-relative path\"},\"limit\":{\"type\":\"number\"}},\"required\":[\"path\"],\"additionalProperties\":false}}]}],\"toolConfig\":{\"functionCallingConfig\":{\"mode\":\"AUTO\"}},\"generationConfig\":{\"maxOutputTokens\":65536,\"thinkingConfig\":{\"includeThoughts\":true,\"thinkingLevel\":\"HIGH\"}}}"
@@ -682,7 +682,7 @@
         "method": "POST",
         "headers": {
           "content-type": "application/json",
-          "user-agent": "pi/1.8.0 (darwin; node/v22.23.4; arm64)",
+          "user-agent": "pi/1.10.0 (darwin; node/v22.23.4; arm64)",
           "x-goog-api-key": "google-key"
         },
         "body": "{\"contents\":[{\"parts\":[{\"text\":\"Explain it.\"}],\"role\":\"user\"}],\"generationConfig\":{\"maxOutputTokens\":65536,\"thinkingConfig\":{\"includeThoughts\":true,\"thinkingBudget\":128}}}"
@@ -922,7 +922,7 @@
         "method": "POST",
         "headers": {
           "content-type": "application/json",
-          "user-agent": "pi/1.8.0 (darwin; node/v22.23.4; arm64)",
+          "user-agent": "pi/1.10.0 (darwin; node/v22.23.4; arm64)",
           "x-goog-api-key": "google-key"
         },
         "body": "{\"contents\":[{\"parts\":[{\"text\":\"Look at the screenshot.\"}],\"role\":\"user\"},{\"parts\":[{\"text\":\"Need the file.\",\"thought\":true,\"thoughtSignature\":\"dGhpbms=\"},{\"text\":\"\",\"thoughtSignature\":\"dGV4dA==\"},{\"functionCall\":{\"args\":{\"path\":\"shot.png\"},\"id\":\"call_ab|fc_01\",\"name\":\"read_file\"},\"thoughtSignature\":\"Y2FsbA==\"},{\"functionCall\":{\"args\":{\"command\":\"ls\"},\"id\":\"call_cd\",\"name\":\"bash\"}}],\"role\":\"model\"},{\"parts\":[{\"functionResponse\":{\"name\":\"read_file\",\"response\":{\"output\":\"(see attached image)\"},\"parts\":[{\"inlineData\":{\"mimeType\":\"image/png\",\"data\":\"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==\"}}],\"id\":\"call_ab|fc_01\"}},{\"functionResponse\":{\"name\":\"bash\",\"response\":{\"error\":\"permission denied\"},\"id\":\"call_cd\"}}],\"role\":\"user\"}],\"systemInstruction\":{\"parts\":[{\"text\":\"Use tools.\"}],\"role\":\"user\"},\"tools\":[{\"functionDeclarations\":[{\"name\":\"read_file\",\"description\":\"Read a file from the workspace.\",\"parametersJsonSchema\":{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\",\"description\":\"Workspace-relative path\"},\"limit\":{\"type\":\"number\"}},\"required\":[\"path\"],\"additionalProperties\":false}},{\"name\":\"bash\",\"description\":\"Run a shell command.\",\"parametersJsonSchema\":{\"type\":\"object\",\"properties\":{\"command\":{\"type\":\"string\"}},\"required\":[\"command\"],\"additionalProperties\":false}}]}],\"generationConfig\":{\"maxOutputTokens\":65536,\"thinkingConfig\":{\"includeThoughts\":true,\"thinkingLevel\":\"LOW\"}}}"
@@ -1043,7 +1043,7 @@
         "method": "POST",
         "headers": {
           "content-type": "application/json",
-          "user-agent": "pi/1.8.0 (darwin; node/v22.23.4; arm64)",
+          "user-agent": "pi/1.10.0 (darwin; node/v22.23.4; arm64)",
           "x-goog-api-key": "google-key"
         },
         "body": "{\"contents\":[{\"parts\":[{\"text\":\"Hi.\"}],\"role\":\"user\"}],\"generationConfig\":{\"maxOutputTokens\":65536,\"thinkingConfig\":{\"includeThoughts\":true,\"thinkingLevel\":\"MEDIUM\"}}}"
@@ -1158,7 +1158,7 @@
         "method": "POST",
         "headers": {
           "content-type": "application/json",
-          "user-agent": "pi/1.8.0 (darwin; node/v22.23.4; arm64)",
+          "user-agent": "pi/1.10.0 (darwin; node/v22.23.4; arm64)",
           "x-goog-api-key": "google-key"
         },
         "body": "{\"contents\":[{\"parts\":[{\"text\":\"Hi.\"}],\"role\":\"user\"}],\"generationConfig\":{\"maxOutputTokens\":65536,\"thinkingConfig\":{\"thinkingLevel\":\"MINIMAL\"}}}"
@@ -1274,7 +1274,7 @@
         "method": "POST",
         "headers": {
           "content-type": "application/json",
-          "user-agent": "pi/1.8.0 (darwin; node/v22.23.4; arm64)",
+          "user-agent": "pi/1.10.0 (darwin; node/v22.23.4; arm64)",
           "x-goog-api-key": "google-key"
         },
         "body": "{\"contents\":[{\"parts\":[{\"text\":\"Hi.\"}],\"role\":\"user\"}],\"generationConfig\":{\"maxOutputTokens\":65536,\"thinkingConfig\":{\"includeThoughts\":true,\"thinkingLevel\":\"XHIGH\"}}}"
@@ -1384,7 +1384,7 @@
         "method": "POST",
         "headers": {
           "content-type": "application/json",
-          "user-agent": "pi/1.8.0 (darwin; node/v22.23.4; arm64)",
+          "user-agent": "pi/1.10.0 (darwin; node/v22.23.4; arm64)",
           "x-goog-api-key": "google-key"
         },
         "body": "{\"contents\":[{\"parts\":[{\"text\":\"Hi.\"}],\"role\":\"user\"}],\"generationConfig\":{\"maxOutputTokens\":65536,\"thinkingConfig\":{\"includeThoughts\":true,\"thinkingBudget\":32768}}}"
@@ -1490,7 +1490,7 @@
         "method": "POST",
         "headers": {
           "content-type": "application/json",
-          "user-agent": "pi/1.8.0 (darwin; node/v22.23.4; arm64)",
+          "user-agent": "pi/1.10.0 (darwin; node/v22.23.4; arm64)",
           "x-goog-api-key": "google-key"
         },
         "body": "{\"contents\":[{\"parts\":[{\"text\":\"x\"}],\"role\":\"user\"}],\"generationConfig\":{\"maxOutputTokens\":65536,\"thinkingConfig\":{\"thinkingBudget\":0}}}"
@@ -1579,7 +1579,7 @@
         "method": "POST",
         "headers": {
           "content-type": "application/json",
-          "user-agent": "pi/1.8.0 (darwin; node/v22.23.4; arm64)",
+          "user-agent": "pi/1.10.0 (darwin; node/v22.23.4; arm64)",
           "x-goog-api-key": "google-key"
         },
         "body": "{\"contents\":[{\"parts\":[{\"text\":\"x\"}],\"role\":\"user\"}],\"generationConfig\":{\"maxOutputTokens\":65536,\"thinkingConfig\":{\"thinkingBudget\":0}}}"
@@ -1663,7 +1663,7 @@
         "method": "POST",
         "headers": {
           "content-type": "application/json",
-          "user-agent": "pi/1.8.0 (darwin; node/v22.23.4; arm64)",
+          "user-agent": "pi/1.10.0 (darwin; node/v22.23.4; arm64)",
           "x-goog-api-key": "google-key"
         },
         "body": "{\"contents\":[{\"parts\":[{\"text\":\"x\"}],\"role\":\"user\"}],\"generationConfig\":{\"maxOutputTokens\":65536,\"thinkingConfig\":{\"thinkingBudget\":0}}}"
@@ -1770,7 +1770,7 @@
         "method": "POST",
         "headers": {
           "content-type": "application/json",
-          "user-agent": "pi/1.8.0 (darwin; node/v22.23.4; arm64)",
+          "user-agent": "pi/1.10.0 (darwin; node/v22.23.4; arm64)",
           "x-goog-api-key": "google-key"
         },
         "body": "{\"contents\":[{\"parts\":[{\"text\":\"x\"}],\"role\":\"user\"}],\"generationConfig\":{\"maxOutputTokens\":65536,\"thinkingConfig\":{\"thinkingBudget\":0}}}"
@@ -1876,7 +1876,7 @@
         "method": "POST",
         "headers": {
           "content-type": "application/json",
-          "user-agent": "pi/1.8.0 (darwin; node/v22.23.4; arm64)",
+          "user-agent": "pi/1.10.0 (darwin; node/v22.23.4; arm64)",
           "x-goog-api-key": "google-key"
         },
         "body": "{\"contents\":[{\"parts\":[{\"text\":\"x\"}],\"role\":\"user\"}],\"generationConfig\":{\"maxOutputTokens\":65536,\"thinkingConfig\":{\"thinkingBudget\":0}}}"

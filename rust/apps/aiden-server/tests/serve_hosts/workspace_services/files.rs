@@ -30,7 +30,10 @@ async fn a_phone_lists_reads_and_saves_the_projects_files() {
 
     let id = link(&serving, &phone, "notes.md").await.expect("notes.md is listed");
     assert!(link(&serving, &phone, "src/main.rs").await.is_some());
-    // An updated phone opens a file linked in a chat by its path, and saves it with the id it got.
+    // An updated phone opens a file linked in a chat by its path, and saves it with the id it got. The
+    // server's revision tells it that it may ask.
+    let server = serving.get(&phone, "/health?detail=host").await;
+    assert_eq!(server.get("contractRevision"), Some(&json!(77)), "{}", aiden_json::to_string(&server));
     let linked = serving.get(&phone, &route("files/by-path?path=src%2Fmain.rs")).await;
     assert_eq!((text(&linked, &["displayPath"]), text(&linked, &["content"])), ("src/main.rs", "fn main() {}\n"));
     let (status, saved) =

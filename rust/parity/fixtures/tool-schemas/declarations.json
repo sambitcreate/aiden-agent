@@ -7,7 +7,7 @@
     "parts": {
       "workspace": {
         "by": "rust/tools/ts-fixtures/tool-schemas/coding-tools.mjs",
-        "tsCommit": "949c8031c",
+        "tsCommit": "c99113fb0",
         "node": "v22.23.4"
       },
       "prompt": {
@@ -6306,7 +6306,41 @@
       }
     },
     "glob": {
-      "default": {
+      "helper": {
+        "label": "Find Files",
+        "description": "Find files in the workspace folder matching a glob pattern, e.g. \"src/**/*.ts\".",
+        "parameters": {
+          "type": "object",
+          "required": [
+            "pattern"
+          ],
+          "properties": {
+            "pattern": {
+              "type": "string",
+              "maxLength": 1000,
+              "description": "Glob pattern relative to the workspace folder."
+            }
+          }
+        }
+      },
+      "implementer": {
+        "label": "Find Files",
+        "description": "Find files in the workspace folder matching a glob pattern, e.g. \"src/**/*.ts\".",
+        "parameters": {
+          "type": "object",
+          "required": [
+            "pattern"
+          ],
+          "properties": {
+            "pattern": {
+              "type": "string",
+              "maxLength": 1000,
+              "description": "Glob pattern relative to the workspace folder."
+            }
+          }
+        }
+      },
+      "workspace": {
         "label": "Find Files",
         "description": "Find files in the workspace folder matching a glob pattern, e.g. \"src/**/*.ts\". Large searches return an incomplete-result notice.",
         "parameters": {
@@ -6327,7 +6361,7 @@
     "grep": {
       "helper": {
         "label": "Search Files",
-        "description": "Search the workspace folder for lines matching a JavaScript regular expression. Returns file:line: match, capped at 200 hits. Skips hidden, dependency and build folders unless path names one. A search that stops early says what it did not reach.",
+        "description": "Search the workspace folder for lines matching a regular expression. Returns file:line: match, capped at 200 hits. A search that stops early says what it did not reach.",
         "parameters": {
           "type": "object",
           "required": [
@@ -6337,7 +6371,7 @@
             "pattern": {
               "type": "string",
               "maxLength": 1000,
-              "description": "JavaScript regular expression to search for."
+              "description": "RE2 regular expression to search for."
             },
             "path": {
               "type": "string",
@@ -6348,7 +6382,7 @@
       },
       "implementer": {
         "label": "Search Files",
-        "description": "Search the workspace folder for lines matching a JavaScript regular expression. Returns file:line: match, capped at 200 hits. Skips hidden, dependency and build folders unless path names one. A search that stops early says what it did not reach.",
+        "description": "Search the workspace folder for lines matching a regular expression. Returns file:line: match, capped at 200 hits. A search that stops early says what it did not reach.",
         "parameters": {
           "type": "object",
           "required": [
@@ -6358,7 +6392,7 @@
             "pattern": {
               "type": "string",
               "maxLength": 1000,
-              "description": "JavaScript regular expression to search for."
+              "description": "RE2 regular expression to search for."
             },
             "path": {
               "type": "string",

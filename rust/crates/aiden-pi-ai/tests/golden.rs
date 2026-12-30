@@ -1,4 +1,4 @@
-//! Byte goldens recorded from pi-ai 1.8.0 by
+//! Byte goldens recorded from pi-ai 1.10.0 by
 //! `rust/tools/ts-fixtures/provider-protocol/pi-golden.mjs`: for each case the request URL,
 //! headers (minus the SDKs' `x-stainless-*` telemetry) and exact body bytes, then the event
 //! sequence pi emits for the recorded response chunks.

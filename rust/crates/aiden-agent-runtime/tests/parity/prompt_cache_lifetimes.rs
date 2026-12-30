@@ -83,7 +83,7 @@ fn github_copilot_publishes_its_own_idle_lifetimes() {
     // Without a declaration Copilot's documented idle hour stands.
     assert_eq!(ttl(&Model { prompt_cache: None, ..claude }), 60.0 * MINUTE);
     assert_eq!(ttl(&catalog_model("github-copilot", "gpt-5.6-sol")), 24.0 * 60.0 * MINUTE);
-    assert_eq!(ttl(&catalog_model("github-copilot", "gemini-3.8-flash")), 0.0);
+    assert_eq!(ttl(&catalog_model("github-copilot", "gemini-4-carbon")), 0.0);
 }
 
 /// ts: Kimi K3 and MiniMax M2 use five minutes; models and providers without a documented lifetime show none

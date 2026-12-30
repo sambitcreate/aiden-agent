@@ -1,8 +1,8 @@
 // The parent's workspace tools in the three declaration goldens, taken from one checkout without
 // building every other tool: `buildCodingTools` for `tool-schemas/declarations.json` (its
 // `workspace` variant) and `approvals-tools/tools/coding-tools.json`, `buildBotFileTools` for
-// `tool-schemas/bot-file-tools.json`, `buildSubagentCodingTools` for the helpers' `read_file`. The
-// helpers' other tools stay as they are.
+// `tool-schemas/bot-file-tools.json`, `buildSubagentCodingTools` for the helpers' own reading tools.
+// Run it after `declarations.mjs`, which writes the whole file and does not build those.
 //
 // The schemas depend on typebox alone, so only it must match the checkout's package-lock.json.
 // Run with `--ts-root <checkout> --ts-commit <sha>`. Nothing is executed: no network, no files
@@ -25,6 +25,7 @@ const { buildBotFileTools } = await load("bot-file-tool-router.ts");
 const declaration = ({ name, label, description, parameters }) =>
   JSON.parse(JSON.stringify({ name, label, description, parameters }));
 const HELPER_VARIANTS = ["helper", "implementer"];
+const HELPER_TOOLS = ["read_file", "list_dir", "glob", "grep"];
 
 const home = realpathSync(mkdtempSync(join(tmpdir(), "aiden-coding-tool-declarations-")));
 try {
@@ -39,17 +40,17 @@ try {
       });
     }),
     updateFixture("tool-schemas", "declarations.json", script, "workspace", (golden) => {
+      const same = (one, other) => JSON.stringify(one) === JSON.stringify(other);
       for (const { name, ...entry } of tools) {
         const variants = golden.tools[name];
-        const same = (other) => JSON.stringify(other) === JSON.stringify(entry);
-        if (variants.default && !same(variants.default)) {
-          for (const variant of HELPER_VARIANTS) variants[variant] = variants.default;
-          delete variants.default;
-        }
-        if (!variants.default) variants.workspace = entry;
+        if (variants.default) variants.default = entry;
+        else variants.workspace = entry;
       }
-      for (const { name, ...entry } of buildSubagentCodingTools(home, ["read_file"]).map(declaration)) {
-        for (const variant of HELPER_VARIANTS) golden.tools[name][variant] = entry;
+      for (const { name, ...entry } of buildSubagentCodingTools(home, HELPER_TOOLS).map(declaration)) {
+        const { default: only, workspace = only } = golden.tools[name];
+        golden.tools[name] = same(entry, workspace)
+          ? { default: workspace }
+          : { ...Object.fromEntries(HELPER_VARIANTS.map((variant) => [variant, entry])), workspace };
       }
     }),
   ];

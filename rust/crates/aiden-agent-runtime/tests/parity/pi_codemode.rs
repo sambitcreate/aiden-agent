@@ -1217,3 +1217,33 @@ async fn an_inventory_above_the_tool_limit_keeps_codemode_working_with_a_capped_
     assert_eq!(result.details.as_ref().unwrap().get("omittedTools"), Some(&json!(6)));
     let _ = to_string(&json!(true));
 }
+
+/// rust-only: Pi 1.10.0's prelude: a tool's name in another case or as a namespace's member calls it
+#[tokio::test]
+async fn a_script_reaches_a_tool_by_another_spelling_of_its_name() {
+    let mk = |name: &str| -> Arc<dyn AgentTool> {
+        let mut t = SimpleTool::new(name);
+        t.parameters = json!({ "type": "object", "properties": {} });
+        t.codemode = Some(true);
+        Arc::new(t)
+    };
+    let calls = Arc::new(Mutex::new(Vec::new()));
+    let host = Arc::new(RecordingHost {
+        tools: Arc::new(Mutex::new(vec![mk("read_file"), mk("mcp__docs__search")])),
+        calls: Arc::clone(&calls),
+        on_exec: Arc::new(|_, _, _, _| {
+            Box::pin(async { CodemodeToolOutcome { result: AgentToolResult::text("ok"), is_error: false } })
+        }),
+        settled: None,
+    });
+    let script = r#"await tools.ReadFile({}); await tools.mcp.docs.search({});
+        try { tools.delete_all({}); } catch (error) { text(error.message); }"#;
+    let result = create_pi_codemode_tool(host)
+        .execute("p", code_args(script), CancelSignal::new(), ToolUpdates::new())
+        .await
+        .unwrap();
+    assert_eq!(result.is_error, Some(false), "{}", script_text(&result));
+    let called: Vec<String> = calls.lock().unwrap().iter().map(|(_, n, _)| n.clone()).collect();
+    assert_eq!(called, vec!["read_file", "mcp__docs__search"]);
+    assert!(script_text(&result).contains("tools.delete_all does not exist."), "{}", script_text(&result));
+}
