@@ -18,6 +18,7 @@ use aiden_core::{IdSource as _, RandomIds};
 use aiden_fs::private_sqlite::{private_file_identity, sidecars};
 use aiden_fs::sqlite::{
     apply_sqlite_memory_caps, enter_wal, initialize_sqlite_reclamation, reclaim_sqlite_pages, sqlite_schema_state,
+    wait_for_sqlite_locks,
 };
 use aiden_fs::{PrivateSqliteFile, StoreError, decode_utf8, read_regular_file, sync_directory};
 use rusqlite::{Connection, ErrorCode, OpenFlags, Row, Transaction, TransactionBehavior, params};
@@ -340,7 +341,7 @@ fn build_staged(staged: &Path, legacy: &EffectDatabase) -> Result<(), EffectErro
 fn open_connection(path: &Path) -> Result<Connection, EffectError> {
     let flags = OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX | OpenFlags::SQLITE_OPEN_NOFOLLOW;
     let connection = Connection::open_with_flags(path, flags)?;
-    connection.busy_timeout(Duration::from_millis(100))?;
+    wait_for_sqlite_locks(&connection)?;
     Ok(connection)
 }
 

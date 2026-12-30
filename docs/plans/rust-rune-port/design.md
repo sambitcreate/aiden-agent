@@ -654,8 +654,9 @@ Risks:
   CSS `line-height: normal` (code blocks) vs Rune's 1.25× default also needs measuring.
 - **R5 Backdrop saturate.** `backdrop-filter: blur(12px) saturate(1.2)` has no saturate stage in
   Rune's `backdrop_blur`; sidebar glass over content will be slightly less saturated.
-- **R6 Tooltips.** `El::help` uses native AppKit tooltips on macOS; Aiden's tooltip is a styled
-  popover with 300/400 ms timing. Needs a custom overlay tooltip; Rune's `help_delay` default is 0.5 s.
+- **R6 Tooltips.** Done: `aiden_ui::tooltip::help_look` gives `El::help` main's `Tooltip` look and its
+  300/400 ms timing, and shows it on keyboard focus. The view of every window with `.help` hints sets
+  it with `Cx::help_look`; without it macOS draws its own after 0.5 s and never for the keyboard.
 - **R7 Input modality nuances.** Rune draws rings for keyboard focus only, but Aiden's rule that a
   moving pointer inside a menu switches to pointer modality, and that modifier chords keep the
   current modality, must be verified against Rune; otherwise `aiden-ui::modality` overrides it with

@@ -97,7 +97,10 @@ fn ask(app: &mut AppHarness, stage: bool) -> aiden_fake_provider::ToolScenarioHa
     };
     scenario(app, prompt, vec![call("subagent", arguments)], "It is looked up.");
     app.send_with_button(prompt);
-    app.wait_until("the search's card", |a| a.button("Allow once").is_some());
+    app.wait_until("the search's card or the turn's end", |a| {
+        a.button("Allow once").is_some() || a.has_text_containing("It is looked up.")
+    });
+    assert!(app.button("Allow once").is_some(), "no card; the helper: {:?}", child.state());
     child
 }
 

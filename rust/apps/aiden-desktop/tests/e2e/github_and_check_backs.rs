@@ -64,7 +64,7 @@ fn check_backs_sit_in_a_while_youre_away_group_after_background_execution_on_by_
     let current = position(&app, "Current tasks");
     assert!(background < away, "While you're away follows Background execution");
     assert!(away < current, "Current tasks follows While you're away");
-    assert!(app.has_text_containing("Turning this off cancels every pending check-back"));
+    assert!(app.has_text_containing("Turning this off cancels pending check-backs"));
     // One group holds both rows: keep awake first, then check-backs.
     app.wait_until("the keep-awake switch", |a| a.role("switch", KEEP_AWAKE).is_some());
     let keep_awake = position(&app, KEEP_AWAKE);

@@ -814,6 +814,25 @@ fn a_blob_unlinked_after_its_row_was_found_reads_as_not_found() {
     );
 }
 
+/// rust-only: a backup holds the database for a moment, and the picture is still stored.
+#[test]
+fn a_short_lock_of_another_program_only_delays_a_picture() {
+    let f = default_fixture();
+    let store = &f.store;
+    let other = Connection::open(f.root.join(DATABASE)).unwrap();
+    other.execute_batch("BEGIN IMMEDIATE").unwrap();
+    std::thread::scope(|scope| {
+        let (done, answer) = std::sync::mpsc::channel();
+        scope.spawn(move || {
+            done.send(store.put(PutStudioAssetInput { bytes: &png_bytes(10, 10, 5), declared_mime_type: None }))
+        });
+        let early = answer.recv_timeout(std::time::Duration::from_millis(400));
+        assert!(early.is_err(), "it waits for the lock: {early:?}");
+        other.execute_batch("ROLLBACK").unwrap();
+        answer.recv().unwrap().unwrap();
+    });
+}
+
 /// ts: close during an in-flight put never surfaces a native sqlite error
 #[test]
 fn close_during_an_in_flight_put_never_surfaces_a_native_sqlite_error() {
