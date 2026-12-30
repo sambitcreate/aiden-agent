@@ -91,6 +91,21 @@ fn the_host_default_is_preselected_only_while_the_host_still_offers_it() {
     assert_eq!(default_host_model(Some(&map_host_model_catalog(&json!({ "providers": [], "defaults": {} })))), None);
 }
 
+/// Unlike main (host-resources.ts:152-190), a provider the host names is never exchanged for another one.
+#[test]
+fn a_named_default_provider_that_cannot_answer_is_no_reason_to_take_another() {
+    let default_of = |defaults: serde_json::Value| {
+        let mut catalog = catalog_json();
+        catalog["defaults"] = defaults;
+        default_host_model(Some(&map_host_model_catalog(&catalog)))
+    };
+    assert_eq!(default_of(json!({ "providerId": "gone" })), None);
+    assert_eq!(default_of(json!({ "providerId": "gone", "modelId": "calm" })), None);
+    assert_eq!(default_of(json!({ "providerId": "empty", "modelId": "x" })), None);
+    assert_eq!(default_of(json!({ "providerId": "zen" })), Some(choice("zen", "calm")));
+    assert_eq!(default_of(json!({})), Some(choice("acme", "fast")), "nothing was chosen there");
+}
+
 /// ts: browser pages keep the host's opaque locations and refuse an entry without one
 #[test]
 fn browser_pages_keep_the_hosts_opaque_locations_and_refuse_an_entry_without_one() {

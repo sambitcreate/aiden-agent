@@ -312,6 +312,35 @@ fn the_meter_counts_what_tools_gave_back() {
     assert!((counted(&app) - before).abs() < 1.0, "{before} -> {}", counted(&app));
 }
 
+/// Starts the app again with `task` posting into `chat`, pinned to `model` when there is one. `edit` changes the
+/// closed profile further.
+fn post_task_into(
+    app: AppHarness,
+    task: &str,
+    chat: &str,
+    model: Option<(String, String)>,
+    edit: impl FnOnce(&aiden_e2e::Profile),
+) -> AppHarness {
+    let workspace = app.state().composer_snap.active_workspace_id.clone().expect("the workspace");
+    app.relaunch_with(move |profile| {
+        let path = profile.paths.user_data.join("schedules.json");
+        let mut file = aiden_e2e::read_json(&path);
+        let tasks = file.as_object_mut().and_then(|root| root.get_mut("tasks")).and_then(Value::as_array_mut);
+        let saved = tasks.expect("tasks").iter_mut().find(|t| t.get("id").and_then(Value::as_str) == Some(task));
+        let saved = saved.and_then(Value::as_object_mut).expect("the task");
+        saved.insert("workspaceId", workspace.as_str().into());
+        saved.insert("originChatId", chat.into());
+        saved.remove("providerId");
+        saved.remove("model");
+        if let Some((provider, model)) = model {
+            saved.insert("providerId", provider.into());
+            saved.insert("model", model.into());
+        }
+        std::fs::write(&path, aiden_json::to_string(&file)).expect("write the task");
+        edit(profile);
+    })
+}
+
 /// `keepChatModel` (`llm-client.ts:7587`, `schedule-execution.ts:478-505`): a task that posts into a chat runs on
 /// its own model and leaves the chat's alone.
 #[test]
@@ -326,25 +355,8 @@ fn a_task_that_posts_into_a_chat_leaves_the_chats_model_alone() {
     for pinned in [true, false] {
         let prompt = if pinned { "Pinned task prompt." } else { "Unpinned task prompt." };
         let (task, _) = save_scheduled_task(&mut app, prompt, prompt);
-        let workspace = app.state().composer_snap.active_workspace_id.clone().expect("the workspace");
-        let (id, origin) = (task.clone(), chat.clone());
-        app = app.relaunch_with(move |profile| {
-            let path = profile.paths.user_data.join("schedules.json");
-            let mut file = aiden_e2e::read_json(&path);
-            let tasks = file.as_object_mut().and_then(|root| root.get_mut("tasks")).and_then(Value::as_array_mut);
-            let task = tasks.expect("tasks").iter_mut().find(|t| t.get("id").and_then(Value::as_str) == Some(&id));
-            let task = task.and_then(Value::as_object_mut).expect("the task");
-            task.insert("workspaceId", workspace.as_str().into());
-            task.insert("originChatId", origin.as_str().into());
-            if pinned {
-                task.insert("providerId", LM_STUDIO_PROVIDER_ID.into());
-                task.insert("model", FIRST.into());
-            } else {
-                task.remove("providerId");
-                task.remove("model");
-            }
-            std::fs::write(&path, aiden_json::to_string(&file)).expect("write the task");
-        });
+        let model = pinned.then(|| pair(LM_STUDIO_PROVIDER_ID, FIRST));
+        app = post_task_into(app, &task, &chat, model, |_| {});
         app.wait_until("the providers", |a| a.state().providers.loaded);
         let id = task.clone();
         app.h.update(move |s, _| s.scheduled_run_now(id));
@@ -364,4 +376,79 @@ fn a_task_that_posts_into_a_chat_leaves_the_chats_model_alone() {
         assert!(!models.is_empty() && models.iter().all(|model| model == FIRST), "{prompt} ran on {models:?}");
         assert_eq!(model_of(&app, &chat), pair(LM_STUDIO_PROVIDER_ID, SECOND), "{prompt} changed the chat's model");
     }
+}
+
+/// `chatStoreInitializationTerminalAppend(chatStore, params.chatId, options.keepChatModel)` (`llm-client.ts:6834-6838`):
+/// the failed reply of a task that could not start leaves the chat's model and effort alone too.
+#[test]
+fn a_task_that_cannot_start_leaves_the_chats_model_alone() {
+    let mut app = launched();
+    send_and_wait(&mut app, "A chat on the first model.");
+    let chat = open_chat(&app);
+    let (task, _) = save_scheduled_task(&mut app, "Broken task", "Broken task prompt.");
+    let id = chat.clone();
+    // Nobody is signed in to ChatGPT here.
+    let mut app = post_task_into(app, &task, &chat, Some(pair("openai-codex", "gpt-5.5")), move |profile| {
+        let path = profile.paths.user_data.join("chats").join(format!("{id}.json"));
+        let mut saved = aiden_e2e::read_json(&path);
+        saved.as_object_mut().expect("the chat").insert("thinkingLevel", "high".into());
+        std::fs::write(&path, aiden_json::to_string(&saved)).expect("write the chat");
+    });
+    app.wait_until("the providers", |a| a.state().providers.loaded);
+    let id = task.clone();
+    app.h.update(move |s, _| s.scheduled_run_now(id));
+    app.wait_until("the failed run", |a| {
+        recorded_runs(a, &task).iter().any(|run| run_field(run, "result").is_some_and(|result| result != "success"))
+    });
+    let saved = aiden_e2e::read_json(&app.paths().user_data.join("chats").join(format!("{chat}.json")));
+    let messages = saved.get("messages").and_then(Value::as_array).expect("messages");
+    assert!(aiden_json::to_string(&messages[messages.len() - 2]).contains("Broken task prompt."), "{messages:?}");
+    let reply = messages.last().expect("the failed reply");
+    assert_eq!(reply.get("role").and_then(Value::as_str), Some("assistant"), "{reply:?}");
+    assert_eq!(model_of(&app, &chat), pair(LM_STUDIO_PROVIDER_ID, FIRST));
+    assert_eq!(saved.get("thinkingLevel").and_then(Value::as_str), Some("high"));
+}
+
+/// A new chat on another computer whose chosen provider does not work: that computer names the provider without a
+/// model, and the page asks for one (`docs/aiden-remote-api-v1.md`, `GET /models`).
+#[test]
+fn a_new_chat_on_a_paired_computer_asks_for_a_model_when_the_one_chosen_there_is_gone() {
+    use crate::peers_remote_new_chat as peers;
+    let _remote_ports = aiden_e2e::hold_remote_port_range();
+    let mut mac_b = peers::launch("Studio project");
+    add_proxy(&mut mac_b);
+    mac_b.h.update(|s, _| s.choose_model(PROXY, "proxy-model"));
+    mac_b.pump();
+    remove_provider(&mac_b.state().services.stores, PROXY).expect("remove the provider");
+    mac_b.h.update(|s, _| s.reload_providers());
+    mac_b.pump();
+    assert_eq!(saved_choice(&mac_b), pair(PROXY, "proxy-model"));
+    let mut mac_a = peers::launch("Laptop project");
+    let (_, label) = peers::new_chat_on_mac_b(&mut mac_a, &mut mac_b);
+    let page = |a: &AppHarness| a.state().peers.active_new_chat.clone().expect("the new-chat page");
+    peers::wait_both(&mut mac_a, &mut mac_b, "Mac B's models", |a, _| page(a).models.is_some());
+    assert_eq!(page(&mac_a).model, None, "Mac A chose a model nobody chose");
+    let reason = format!("Choose a model on {label} first.");
+    peers::wait_both(&mut mac_a, &mut mac_b, "the reason", |a, _| {
+        a.state().composer_snap.readiness_message.as_deref() == Some(reason.as_str())
+    });
+    assert!(mac_a.button(&format!("Model on {label}: Choose a model")).is_some());
+    mac_a.send("Nobody chose LM Studio for this.");
+    for _ in 0..100 {
+        mac_a.pump();
+        mac_b.pump();
+        aiden_e2e::pause(std::time::Duration::from_millis(5));
+    }
+    assert_eq!(asked(&mac_b, "Nobody chose LM Studio"), 0, "the prompt went to another provider");
+
+    mac_a.click_key(aiden_desktop::peers::NEW_CHAT_MODEL_TRIGGER_KEY);
+    mac_a.wait_until("the model menu", |a| !a.all("menuitemradio").is_empty());
+    let first = mac_a.all("menuitemradio")[0].name().expect("a model").to_owned();
+    mac_a.click_role("menuitemradio", &first);
+    mac_a.wait_until("the page to be ready", |a| a.state().composer_snap.ready);
+    mac_a.h.focus("composer-input");
+    mac_a.press("Enter");
+    peers::wait_both(&mut mac_a, &mut mac_b, "the chat on Mac B", |a, b| {
+        a.h.by_key("remote-chat-view").is_some() && asked(b, "Nobody chose LM Studio") > 0
+    });
 }

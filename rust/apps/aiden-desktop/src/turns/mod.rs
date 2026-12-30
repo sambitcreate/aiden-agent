@@ -131,6 +131,8 @@ pub struct LiveTurn {
     pub dispatch_spending_refusal: Option<String>,
     /// The person's message this turn answers, which an early Stop may take back.
     pub prompt: Option<take_back::SubmittedPrompt>,
+    /// `options.keepChatModel`: what the run saves leaves the chat's own model alone.
+    pub keep_chat_model: bool,
 }
 
 /// `TEXT_STREAMING_IDLE_MS` (chat-pane.tsx): prose counts as still streaming this long after its
@@ -1522,6 +1524,7 @@ impl App {
                 stream_id: Some(stream_id.clone()),
                 provider_id: provider_id.clone(),
                 model: model.clone(),
+                keep_chat_model: extra.get("keepChatModel").and_then(Value::as_bool) == Some(true),
                 started_at: self.env.clock.now_ms() as f64,
                 ..LiveTurn::default()
             },
@@ -2409,6 +2412,7 @@ impl App {
         let Some(stream_id) = live.stream_id.clone() else { return false };
         let provider_id = live.provider_id.clone();
         let model = live.model.clone();
+        let keep_chat_model = live.keep_chat_model;
         let Some(background) = &self.services.background else { return false };
         let Some(meta) = self.services.chats.get_meta(chat_id).ok().flatten() else { return false };
         let workspace_id = meta.get("workspaceId").and_then(Value::as_str).map(str::to_owned);
@@ -2433,7 +2437,7 @@ impl App {
                 // The caller still holds the stream's live turn: this start owns the chat until
                 // the terminal write lands, as TS's `isCurrent` registration check does.
                 is_current: Arc::new(|| true),
-                append: chat_store_initialization_terminal_append(store, chat_id, None),
+                append: chat_store_initialization_terminal_append(store, chat_id, Some(keep_chat_model)),
                 on_unknown_outcome: Box::new(move |error| {
                     eprintln!("aiden: could not persist the initialization outcome for {chat}: {error}")
                 }),

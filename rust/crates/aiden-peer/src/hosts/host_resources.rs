@@ -225,10 +225,8 @@ pub fn map_host_model_catalog(value: &Value) -> HostModelCatalog {
     let defaults_obj = body.and_then(|o| o.get("defaults")).and_then(Value::as_object);
     let provider_id = non_empty_str(defaults_obj.and_then(|d| d.get("providerId")));
     let model_id = non_empty_str(defaults_obj.and_then(|d| d.get("modelId")));
-    let defaults = match (provider_id, model_id) {
-        (Some(p), Some(m)) => HostModelDefaults { provider_id: Some(p), model_id: Some(m) },
-        _ => HostModelDefaults::default(),
-    };
+    // A provider without a model is kept: it can't answer there, and the person is asked for a model.
+    let defaults = HostModelDefaults { model_id: model_id.filter(|_| provider_id.is_some()), provider_id };
     HostModelCatalog { providers, defaults }
 }
 
@@ -250,7 +248,8 @@ pub fn find_offered_host_model<'a>(
     find_host_model(catalog, choice).filter(|m| !m.hidden)
 }
 
-/// `defaultHostModel`.
+/// `defaultHostModel`. Unlike main (host-resources.ts:177-190), a provider the host names is never
+/// exchanged for another one: without a model of its own to offer, the person has to choose.
 pub fn default_host_model(catalog: Option<&HostModelCatalog>) -> Option<HostModelChoice> {
     let catalog = catalog?;
     if let (Some(provider_id), Some(model_id)) = (&catalog.defaults.provider_id, &catalog.defaults.model_id) {
@@ -259,12 +258,18 @@ pub fn default_host_model(catalog: Option<&HostModelCatalog>) -> Option<HostMode
             return Some(choice);
         }
     }
-    for provider in &catalog.providers {
+    let named = catalog.defaults.provider_id.as_deref();
+    for provider in catalog.providers.iter().filter(|provider| named.is_none_or(|named| provider.id == named)) {
         if let Some(model) = provider.models.iter().find(|m| !m.hidden) {
             return Some(HostModelChoice { provider_id: provider.id.clone(), model_id: model.id.clone() });
         }
     }
     None
+}
+
+/// The model chosen for new chats on the host can't answer, and nothing else is picked yet.
+pub fn host_model_choice_needed(catalog: Option<&HostModelCatalog>, choice: Option<&HostModelChoice>) -> bool {
+    choice.is_none() && catalog.is_some_and(|catalog| catalog.defaults.provider_id.is_some())
 }
 
 /// `mapHostBrowserRoots`.
