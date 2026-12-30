@@ -841,18 +841,20 @@ impl LoadedVisualViewerBundle {
 const VISUAL_VIEWER_SCRIPT: &str = "viewer.js";
 const VISUAL_VIEWER_STYLE: &str = "viewer.css";
 
-/// Directory holding the built viewer (`getRendererBuildPath("visual-viewer")`): beside a packaged
-/// app in `Contents/Resources/visual-viewer`, otherwise the repository's `build/renderer/visual-viewer`
+/// Directory holding the built viewer (`getRendererBuildPath("visual-viewer")`): in a packaged
+/// app's resources (`Contents/Resources` on macOS, `resources` beside the program on Linux), otherwise the repository's `build/renderer/visual-viewer`
 /// (`npm run build:visual-viewer`), as the Electron development build reads it.
 pub fn visual_viewer_bundle_directory() -> std::path::PathBuf {
-    if let Some(packaged) = std::env::current_exe()
-        .ok()
-        .and_then(|exe| exe.parent().map(|dir| dir.join("../Resources/visual-viewer")))
-        .filter(|dir| dir.join(VISUAL_VIEWER_SCRIPT).is_file())
-    {
-        return packaged;
-    }
-    std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../build/renderer/visual-viewer")
+    std::env::current_exe().ok().and_then(|exe| packaged_visual_viewer(exe.parent()?)).unwrap_or_else(|| {
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../build/renderer/visual-viewer")
+    })
+}
+
+fn packaged_visual_viewer(program_folder: &std::path::Path) -> Option<std::path::PathBuf> {
+    ["../Resources/visual-viewer", "resources/visual-viewer"]
+        .into_iter()
+        .map(|place| program_folder.join(place))
+        .find(|dir| dir.join(VISUAL_VIEWER_SCRIPT).is_file())
 }
 
 /// `visualViewerInstalled()` for a directory: true when this build ships the viewer.
@@ -886,7 +888,24 @@ pub fn visual_viewer_document_etag(document: &str) -> String {
 
 #[cfg(test)]
 mod theme_preset_tests {
-    use super::parse_visual_viewer_query;
+    use super::{packaged_visual_viewer, parse_visual_viewer_query};
+
+    /// Where `xtask package` puts the viewer: phones see no visuals from an app that misses it.
+    #[test]
+    fn a_packaged_app_finds_its_viewer_on_macos_and_linux() {
+        let dir = tempfile::tempdir().unwrap();
+        for (program, resources) in
+            [("Aiden.app/Contents/MacOS", "Aiden.app/Contents/Resources"), ("opt", "opt/resources")]
+        {
+            let (program, viewer) = (dir.path().join(program), dir.path().join(resources).join("visual-viewer"));
+            std::fs::create_dir_all(&program).unwrap();
+            assert_eq!(packaged_visual_viewer(&program), None);
+            std::fs::create_dir_all(&viewer).unwrap();
+            std::fs::write(viewer.join("viewer.js"), "").unwrap();
+            let found = packaged_visual_viewer(&program).unwrap();
+            assert_eq!(found.canonicalize().unwrap(), viewer.canonicalize().unwrap());
+        }
+    }
 
     #[test]
     fn visual_viewer_appearance_accepts_real_presets_and_falls_back_for_unknown() {

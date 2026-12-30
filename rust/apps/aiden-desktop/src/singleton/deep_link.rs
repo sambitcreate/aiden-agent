@@ -41,13 +41,25 @@ pub const DEEP_LINK_BLOCKED_SAVING: &str = "Wait for pending saves to finish bef
 /// Registers `aiden://` as the OS URL scheme handler when running a packaged build or when
 /// `AIDEN_DEV_DEEP_LINK_PROTOCOL=1` is explicitly set.
 pub fn register_protocol_if_enabled(handle: &AppHandle<App>, env: &EnvSnapshot, platform: Platform) -> bool {
-    let exe = std::env::current_exe().ok();
-    let is_packaged = aiden_profile::is_packaged_build_for(platform, exe.as_deref(), cfg!(debug_assertions));
-    if !should_register_deep_link_protocol(is_packaged, env) {
-        return false;
+    let takes = takes_over_links(env, platform, std::env::current_exe().ok().as_deref(), cfg!(debug_assertions));
+    if takes {
+        drop(handle.register_url_scheme(AIDEN_PROTOCOL_SCHEME));
     }
-    drop(handle.register_url_scheme(AIDEN_PROTOCOL_SCHEME));
-    true
+    takes
+}
+
+/// Whether this launch becomes the computer's app for `aiden://` links. An installed app on a
+/// scratch profile (`--profile-dir`) and a trial copy leave them to the Aiden the person uses.
+pub(crate) fn takes_over_links(
+    env: &EnvSnapshot,
+    platform: Platform,
+    executable: Option<&std::path::Path>,
+    debug_assertions: bool,
+) -> bool {
+    let installed = aiden_profile::is_packaged_build_for(platform, executable, debug_assertions)
+        && env.get(crate::launch::HEADLESS_ENV).is_none()
+        && !crate::launch::trial::is_trial_copy(executable);
+    should_register_deep_link_protocol(installed, env)
 }
 
 /// Brings the main window forward (unhiding the app and reopening/raising the window if closed).
