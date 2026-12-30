@@ -14,8 +14,8 @@ use aiden_ui::components::button::{Button, Size, Variant};
 use aiden_ui::components::field::{Focus, input};
 use aiden_ui::components::overlay::{MenuEntry, MenuHandlers, MenuItem, menu, menu_trigger};
 use aiden_ui::pal::Tone;
-use aiden_ui::{Motion, Pal, Type};
-use rune::{El, Icon, Tx, col, row, text};
+use aiden_ui::{Motion, Pal, ShapeExt as _, Type};
+use rune::{El, Icon, Tx, col, el, icon, row, text};
 
 use crate::controls::tx_switch;
 use crate::host::{DevicesCommand, DevicesHost, DevicesUiState, RailMenu, ToolsField};
@@ -92,13 +92,16 @@ pub(crate) fn device_ax_label(
         .label(spoken)
         .absolute(layout.left as f32 * width, top.max(0.0))
         .max_w(layout.max_width as f32 * width)
-        .px(6.0)
+        .px(7.0)
         .py(AX_LABEL_PADDING)
-        .gap(4.0)
+        .gap(6.0)
         .items_center()
-        .radius(RADII.control)
+        .radius(RADII.menu)
         .fill(p.popover)
         .child(text(name.to_owned()).font(t.small).color(p.text).min_w(0.0).truncate());
+    for shadow in p.elevation.popover {
+        label = label.box_shadow(aiden_ui::pal::to_shadow(shadow));
+    }
     if !role.is_empty() {
         label = label.child(text(role.clone()).font(t.small).color(p.text2));
     }
@@ -205,6 +208,7 @@ pub(crate) fn device_record_control<H: DevicesHost>(host: &H, tools: &DeviceTool
     };
     let elapsed = stopped.unwrap_or_else(|| host.devices_now_ms()).saturating_sub(started).max(0).unsigned_abs();
     let stopping = status == DeviceRecordingStatus::Stopping;
+    let red = p.status(Tone::Red);
     let label = if stopping {
         "Finishing the recording".to_owned()
     } else {
@@ -213,10 +217,19 @@ pub(crate) fn device_record_control<H: DevicesHost>(host: &H, tools: &DeviceTool
     tools
         .button::<H>("viewer-record", &format_recording_elapsed(elapsed))
         .aria_label(label)
-        .trailing_icon(&lucide::SQUARE)
+        .content(
+            row()
+                .items_center()
+                .gap(6.0)
+                .child(el().size(8.0, 8.0).circle().fill(red.ink))
+                .child(text(format_recording_elapsed(elapsed)).font(t.button).color(red.ink))
+                .child(icon(&lucide::SQUARE, 11.0).color(red.ink)),
+        )
         .disabled(stopping)
         .on_press(toggle)
         .build(p, t)
+        .fill(red.surface)
+        .hover_fill(red.surface)
 }
 
 /// A rail button that opens a menu.
@@ -304,8 +317,14 @@ pub(crate) fn device_screenshot_control<H: DevicesHost>(host: &H, tools: &Device
 
 /// A drawer section with its heading (`ToolsSection`).
 pub(crate) fn tools_section(key: &str, title: &str, p: &Pal, t: &Type) -> El {
-    col().key(key.to_owned()).role("region").label(title.to_owned()).w_full().gap(8.0).child(
-        text(title.to_owned()).role("heading").level(3).label(title.to_owned()).font(t.small_strong).color(p.text),
+    col().key(key.to_owned()).role("region").label(title.to_owned()).w_full().gap(6.0).py(10.0).child(
+        text(title.to_owned())
+            .role("heading")
+            .level(3)
+            .label(title.to_owned())
+            .font(t.small_strong)
+            .color(p.text2)
+            .mb(2.0),
     )
 }
 
@@ -313,15 +332,16 @@ pub(crate) fn tools_section(key: &str, title: &str, p: &Pal, t: &Type) -> El {
 pub(crate) fn tools_row(label: &str, control: El, p: &Pal, t: &Type) -> El {
     row()
         .w_full()
-        .gap(8.0)
+        .min_h(28.0)
+        .gap(10.0)
         .items_center()
         .justify_between()
-        .child(text(label.to_owned()).font(t.small).color(p.text2))
+        .child(text(label.to_owned()).font(t.small).color(p.text).min_w(0.0).shrink().wrap())
         .child(control)
 }
 
 pub(crate) fn note(copy: impl Into<String>, p: &Pal, t: &Type) -> El {
-    text(copy.into()).font(t.small).color(p.text2).w_full()
+    text(copy.into()).font(t.small).color(p.text2).w_full().wrap()
 }
 
 pub(crate) fn status_note(key: &str, copy: impl Into<String>, p: &Pal, t: &Type) -> El {
@@ -338,6 +358,7 @@ pub(crate) fn alert_note(key: &str, copy: impl Into<String>, p: &Pal, t: &Type) 
         .font(t.small)
         .color(p.status(Tone::Red).ink)
         .w_full()
+        .wrap()
 }
 
 pub(crate) fn field_focus<H: DevicesHost>(host: &H, field: ToolsField, set: fn(&mut H, bool)) -> Focus<H> {
@@ -359,18 +380,29 @@ pub(crate) fn device_event_log_section<H: DevicesHost>(host: &H, tools: &DeviceT
     let ui = host.devices_ui();
     let (host_id, device_id) = tools.device.clone();
     let open = ui.log_open;
-    let mut section = col().key("device-event-log-section").role("region").label("Event log").w_full().gap(8.0).child(
-        tools
-            .button::<H>("feat-log", "Event log")
-            .variant(Variant::Transparent)
-            .trailing_icon(&lucide::CHEVRON_DOWN)
-            .expanded(open)
-            .on_press(move |h, tx| {
-                let command = DevicesCommand::ToggleLog { host_id: host_id.clone(), device_id: device_id.clone() };
-                h.on_device_command(command, tx);
-            })
-            .build(p, t),
-    );
+    let mut section =
+        col().key("device-event-log-section").role("region").label("Event log").w_full().gap(6.0).py(10.0).child(
+            tools
+                .button::<H>("feat-log", "Event log")
+                .variant(Variant::Transparent)
+                .content(
+                    row()
+                        .w_full()
+                        .items_center()
+                        .justify_between()
+                        .child(text("Event log").font(t.small_strong).color(p.text2))
+                        .child(
+                            icon(if open { &lucide::CHEVRON_UP } else { &lucide::CHEVRON_DOWN }, 16.0).color(p.text2),
+                        ),
+                )
+                .padding(0.0)
+                .expanded(open)
+                .on_press(move |h, tx| {
+                    let command = DevicesCommand::ToggleLog { host_id: host_id.clone(), device_id: device_id.clone() };
+                    h.on_device_command(command, tx);
+                })
+                .build(p, t),
+        );
     if !open {
         return section;
     }
@@ -450,26 +482,29 @@ pub(crate) fn device_event_log_section<H: DevicesHost>(host: &H, tools: &DeviceT
         .label(label)
         .focusable(true)
         .w_full()
+        .min_h(48.0)
         .max_h(LOG_LIST_HEIGHT)
         .scroll(rune::ScrollSpec::default())
-        .padding(8.0)
-        .gap(2.0)
-        .radius(RADII.control)
+        .px(8.0)
+        .py(6.0)
+        .radius(RADII.menu)
         .fill(p.well);
     if shown.is_empty() {
         let empty = if ui.log_filter.text.trim().is_empty() { "No events yet." } else { "No matching events." };
         list = list.child(note(empty, p, t));
     }
     let offset = host.devices_utc_offset_ms();
+    let line = t.mini.mono().lh(t.mini.size * 1.55);
     // The newest lines are what a following log shows; the rest stay in the buffer for Copy.
     for entry in shown.iter().skip(shown.len().saturating_sub(LOG_LIST_ROWS)) {
         let summary = if entry.summary.is_empty() { &entry.kind } else { &entry.summary };
         list = list.child(
             row()
                 .key(format!("log-entry-{}", entry.id))
+                .w_full()
                 .gap(8.0)
-                .child(text(event_log_time(&entry.timestamp, offset)).font(t.small).color(p.text3))
-                .child(text(summary.clone()).font(t.small).color(p.text).min_w(0.0)),
+                .child(text(event_log_time(&entry.timestamp, offset)).font(line).color(p.text3))
+                .child(text(summary.clone()).font(line).color(p.text).min_w(0.0).grow(1.0).wrap()),
         );
     }
     let last_frozen = log.frozen.as_ref().map(|frozen| frozen.last().map_or(f64::NEG_INFINITY, |entry| entry.id));
@@ -484,7 +519,7 @@ pub(crate) fn device_event_log_section<H: DevicesHost>(host: &H, tools: &DeviceT
     section.child(list).child(status_note("log-count", count, p, t))
 }
 
-const LOG_LIST_HEIGHT: f32 = 220.0;
+const LOG_LIST_HEIGHT: f32 = 256.0;
 const LOG_LIST_ROWS: usize = 120;
 
 /// The power-feature sections the platform and host support (`DeviceFeatureSections`).

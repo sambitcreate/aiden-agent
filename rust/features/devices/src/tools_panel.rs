@@ -16,6 +16,8 @@ use aiden_ui::components::field::input_submitting;
 use aiden_ui::pal::Tone;
 use rune::{El, Icon, TextEdit, Tx, col, icon, row, text};
 
+use crate::panel::rule;
+
 use crate::controls::{DrawerSelect, drawer_select, tx_segmented, tx_switch};
 use crate::features::{
     DeviceTools, alert_note, device_feature_sections, field_focus, note, set_field_focus, status_note, tools_row,
@@ -193,32 +195,56 @@ pub(crate) fn device_tools_drawer<H: DevicesHost>(host: &H, tools: &DeviceTools<
         .w_full()
         .items_center()
         .justify_between()
+        .gap(8.0)
+        .pl(12.0)
+        .pr(8.0)
+        .py(6.0)
         .child(text("Device tools").role("heading").level(2).label("Device tools").font(t.small_strong).color(p.text))
         .child(close.build(p, t));
-    let mut body = col().key("device-tools-body").w_full().gap(16.0);
+    let mut body = col()
+        .key("device-tools-body")
+        .w_full()
+        .min_h(0.0)
+        .shrink()
+        .px(12.0)
+        .pt(4.0)
+        .pb(12.0)
+        .scroll(rune::ScrollSpec::default());
     if let Some(error) = &state.error {
-        body = body.child(alert_note("device-tools-error", error.clone(), p, t));
+        body = body.child(
+            row()
+                .w_full()
+                .mt(8.0)
+                .px(9.0)
+                .py(6.0)
+                .radius(RADII.menu)
+                .fill(p.status(Tone::Red).surface)
+                .child(alert_note("device-tools-error", error.clone(), p, t).min_w(0.0)),
+        );
     } else if state.settings.is_none() {
-        body = body.child(status_note(
+        body = body.child(col().w_full().mt(8.0).child(status_note(
             "device-tools-reading",
             if android { "Reading emulator settings…" } else { "Reading simulator settings…" },
             p,
             t,
-        ));
+        )));
     }
-    body = body
-        .child(app_section(host, tools, disabled))
-        .child(settings_section(host, tools, disabled))
-        .child(location_section(host, tools, disabled))
-        .child(permissions_section(host, tools, disabled));
+    let mut sections = vec![
+        app_section(host, tools, disabled),
+        settings_section(host, tools, disabled),
+        location_section(host, tools, disabled),
+        permissions_section(host, tools, disabled),
+    ];
     if !android {
-        body = body.child(push_section(host, tools, disabled));
+        sections.push(push_section(host, tools, disabled));
     }
-    for section in device_feature_sections(host, tools) {
+    sections.extend(device_feature_sections(host, tools));
+    sections.extend(device_host_diagnostics(host));
+    for (i, section) in sections.into_iter().enumerate() {
+        if i > 0 {
+            body = body.child(rule(p));
+        }
         body = body.child(section);
-    }
-    if let Some(diagnostics) = device_host_diagnostics(host) {
-        body = body.child(diagnostics);
     }
     col()
         .key("device-tools-drawer")
@@ -228,9 +254,8 @@ pub(crate) fn device_tools_drawer<H: DevicesHost>(host: &H, tools: &DeviceTools<
         .w_full()
         .min_h(0.0)
         .shrink()
-        .scroll(rune::ScrollSpec::default())
-        .gap(12.0)
         .child(header)
+        .child(rule(p))
         .child(body)
 }
 
@@ -639,8 +664,9 @@ fn glyph_button<H: DevicesHost>(
     Button::<H>::new(glyph.key, glyph.label)
         .aria_label(glyph.label)
         .variant(if pressed { Variant::Muted } else { Variant::Transparent })
-        .size(Size::Medium)
+        .size(Size::Small)
         .icon(glyph.art)
+        .icon_size(18.0)
         .icon_only()
         .reduced(tools.reduced)
         .pressed(pressed)
@@ -649,19 +675,15 @@ fn glyph_button<H: DevicesHost>(
         .build(tools.p, tools.t)
 }
 
-fn fold_bar(key: &str, label: &str, tools: &DeviceTools<'_>) -> El {
-    row()
-        .key(key.to_owned())
-        .role("group")
-        .label(label.to_owned())
-        .gap(8.0)
-        .items_center()
-        .radius(RADII.control)
-        .fill(tools.p.control)
+fn fold_bar(key: &str, label: &str) -> El {
+    col().key(key.to_owned()).role("group").label(label.to_owned()).gap(8.0).items_center()
 }
 
-fn fold_group(label: &str) -> El {
-    row().role("group").label(label.to_owned()).gap(2.0)
+/// `.device-duo-group`.
+fn fold_group(label: &str, tools: &DeviceTools<'_>) -> El {
+    let p = tools.p;
+    let group = col().role("group").label(label.to_owned()).gap(2.0).padding(3.0).radius(RADII.pill).fill(p.popover);
+    p.elevation.control.iter().fold(group, |group, shadow| group.box_shadow(aiden_ui::pal::to_shadow(shadow)))
 }
 
 /// The refusal of the last fold command, as an icon whose text only a screen reader gets.
@@ -686,7 +708,7 @@ pub(crate) fn device_duo_controls<H: DevicesHost>(host: &H, tools: &DeviceTools<
     // Folding out of a stand sends the rotation back, then the fold, and only one command can
     // wait. Hold the fold buttons until a stand, or anything queued on one, has landed.
     let fold_waits = ui.duo.pending && (stand || matches!(ui.duo.requested, Some(DuoCommand::Pose(_))));
-    let mut shapes = fold_group("Fold shape");
+    let mut shapes = fold_group("Fold shape", tools);
     for (fold, key, angle) in [
         (DuoFold::Closed, "duo-fold-closed", 0.0),
         (DuoFold::Half, "duo-fold-half", 90.0),
@@ -703,7 +725,7 @@ pub(crate) fn device_duo_controls<H: DevicesHost>(host: &H, tools: &DeviceTools<
             },
         ));
     }
-    let mut stands = fold_group("Device stance");
+    let mut stands = fold_group("Device stance", tools);
     for (pose, key, label, art) in [
         (DuoPose::Laptop, "duo-stand-laptop", "Laptop stand", &DUO_LAPTOP),
         (DuoPose::Tent, "duo-stand-tent", "Tent stand", &DUO_TENT),
@@ -721,7 +743,7 @@ pub(crate) fn device_duo_controls<H: DevicesHost>(host: &H, tools: &DeviceTools<
             },
         ));
     }
-    let mut bar = fold_bar("device-duo-controls", "iPhone Duo hinge", tools).child(shapes).child(stands);
+    let mut bar = fold_bar("device-duo-controls", "iPhone Duo hinge").child(shapes).child(stands);
     if let Some(error) = &ui.duo.error {
         bar = bar.child(fold_error("device-duo-error", error, tools));
     }
@@ -735,7 +757,7 @@ pub(crate) fn device_android_fold_controls<H: DevicesHost>(host: &H, tools: &Dev
     let enabled = tools.streaming && ui.input_connected;
     let fold = &ui.android_fold;
     let state = fold.fold.as_ref().filter(|state| state.supported)?;
-    let mut group = fold_group("Fold posture");
+    let mut group = fold_group("Fold posture", tools);
     for (posture, key, label, art) in [
         (FoldPosture::Closed, "android-fold-closed", "Fold device", &ANDROID_FOLDED),
         (FoldPosture::Opened, "android-fold-opened", "Unfold device", &ANDROID_UNFOLDED),
@@ -752,8 +774,7 @@ pub(crate) fn device_android_fold_controls<H: DevicesHost>(host: &H, tools: &Dev
             },
         ));
     }
-    let mut bar =
-        fold_bar("device-android-fold-controls", "Android fold controls", tools).busy(fold.pending).child(group);
+    let mut bar = fold_bar("device-android-fold-controls", "Android fold controls").busy(fold.pending).child(group);
     if let Some(error) = &fold.error {
         bar = bar.child(fold_error("device-android-fold-error", error, tools));
     }

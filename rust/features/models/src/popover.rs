@@ -224,6 +224,15 @@ impl AgentSliderLabels for Labels<'_> {
     }
 }
 
+/// The current pick's provider and model as people name them; an unknown one keeps its id.
+pub fn selection_names<H: ModelsHost>(host: &H) -> (String, String) {
+    let pick = host.model_selection();
+    let labels = Labels { providers: host.model_providers(), entries: &model_entries(host).0 };
+    let provider = labels.provider_label(&pick.provider_id).unwrap_or_else(|| pick.provider_id.clone());
+    let model = labels.model_label(&pick.provider_id, &pick.model).unwrap_or_else(|| pick.model.clone());
+    (provider, model)
+}
+
 /// The slider's stop views and position for the current pick.
 pub fn slider_state<H: ModelsHost>(
     host: &H,

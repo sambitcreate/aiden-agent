@@ -410,7 +410,7 @@ fn annotation_keeps_selected_text_and_offers_keyboard_accessible_element_selecti
         Some("Selected page text".to_owned()),
         None,
     ));
-    let mut h = Harness::mount(harness, panel_view, (900.0, 1400.0), false);
+    let mut h = Harness::mount(harness, panel_view, (900.0, 2600.0), false);
     let shown = |h: &Harness<PanelHarness>, needle: &str| {
         h.elements().iter().any(|e| !e.inert && e.text.as_deref().is_some_and(|t| t.contains(needle)))
     };
@@ -446,6 +446,19 @@ fn annotation_keeps_selected_text_and_offers_keyboard_accessible_element_selecti
     ] {
         assert!(h.by_name(label).is_some(), "{label}");
     }
+    // Its rows start at the left, as `<summary>` does.
+    let left = |h: &Harness<PanelHarness>, name: &str| h.by_name(name).expect("shown").info.rect[0];
+    assert!((left(&h, "Select an element by name") - left(&h, "Suggested style changes")).abs() < 1.0);
+    // The section measures itself, so the opened rows have their place one frame later.
+    h.rt.frame(500.0);
+    // A style of a few values is chosen, not typed.
+    let weight = h.by_role("combobox", "Font weight").expect("Font weight");
+    h.click_node(&weight);
+    let bold = h.by_role("option", "700").expect("700 in the list");
+    h.click_node(&bold);
+    let editor = h.state().ui.annotation.as_ref().expect("the editor is open");
+    assert_eq!(editor.style_edits["font-weight"].text, "700");
+    assert!(h.by_role("option", "700").is_none(), "the list closes");
 }
 
 /// A key pressed in the page that the host takes for itself redraws the panel with that press. Rune's

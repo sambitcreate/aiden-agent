@@ -103,6 +103,7 @@ use crate::canvas_shell::design_view::{
     DesignPane, DesignPaneState, DesignViewController, DesignViewFocusUpdate, KeptDesignView,
 };
 use crate::canvas_shell::drawing::DrawingState;
+use crate::canvas_shell::frame_resize::{FrameResizeDragSession, ResizeGrip};
 use crate::canvas_shell::images::ImagesState;
 use crate::canvas_shell::ipc::app_frame_mount_result;
 pub use crate::canvas_shell::ipc::{
@@ -404,15 +405,6 @@ struct FrameDragSession {
     moved: bool,
 }
 
-/// Active pointer resize tracking for a frame handle on the spatial canvas.
-#[derive(Debug, Clone)]
-struct FrameResizeDragSession {
-    frame_id: String,
-    mode: AppResizeMode,
-    start_w: f64,
-    start_h: f64,
-}
-
 /// Active canvas background pan drag tracking in Hand mode.
 #[derive(Debug, Clone, Copy)]
 struct CanvasPanSession {
@@ -545,11 +537,14 @@ pub struct DesignCanvasShell {
     // Interactive shell state
     pub draw_tool: Option<DesignDrawTool>,
     pub minimap: bool,
+    /// How far the pointer went in the drag on the overview map, at its last event.
+    pub(super) minimap_dragged: (f32, f32),
     pub selection: HashSet<String>,
     pub entered: Option<String>,
     pub renaming_frame: Option<String>,
     pub rename_frame_edit: TextEdit,
     pub rename_page_open: bool,
+    pub rename_page_focused: bool,
     pub rename_page_edit: TextEdit,
     pub auto_focus_note_id: Option<String>,
     pub note_edits: BTreeMap<String, TextEdit>,
@@ -585,6 +580,8 @@ pub struct DesignCanvasShell {
 
     // Overlays, menus, dialogs
     pub open_menu: Option<OpenMenu>,
+    /// The highlighted row of `open_menu`.
+    pub open_menu_row: Option<usize>,
     pub commenting: bool,
     pub comment_dialog: Option<CommentDialogState>,
     pub comments: CommentsState,
@@ -822,11 +819,13 @@ impl DesignCanvasShell {
             last_poll_ms: None,
             draw_tool: None,
             minimap: false,
+            minimap_dragged: (0.0, 0.0),
             selection: HashSet::new(),
             entered: None,
             renaming_frame: None,
             rename_frame_edit: TextEdit::default(),
             rename_page_open: false,
+            rename_page_focused: false,
             rename_page_edit: TextEdit::default(),
             auto_focus_note_id: None,
             note_edits: BTreeMap::new(),
@@ -855,6 +854,7 @@ impl DesignCanvasShell {
             token_set_reads: BTreeMap::new(),
             last_watched_key: None,
             open_menu: None,
+            open_menu_row: None,
             commenting: false,
             comment_dialog: None,
             comments,
@@ -3233,7 +3233,7 @@ impl DesignCanvasShell {
     }
 
     /// Drags a resize handle on a frame using `start_resize` + `apply_resize_drag`.
-    pub fn handle_resize_handle_drag(&mut self, frame_id: &str, mode: AppResizeMode, drag: &mut Drag) {
+    pub fn handle_resize_handle_drag(&mut self, frame_id: &str, grip: ResizeGrip, drag: &mut Drag) {
         if self.presentation.is_some() || self.hidden {
             return;
         }
@@ -3247,13 +3247,8 @@ impl DesignCanvasShell {
                     if frame.locked == Some(true) {
                         return;
                     }
-                    self.start_resize(frame_id, mode);
-                    self.resize_drag = Some(FrameResizeDragSession {
-                        frame_id: frame_id.to_owned(),
-                        mode,
-                        start_w: frame.w,
-                        start_h: frame.h,
-                    });
+                    self.start_resize(frame_id, grip.mode);
+                    self.resize_drag = Some(FrameResizeDragSession::new(frame, grip));
                 }
             }
             Phase::Move => {
@@ -3263,18 +3258,21 @@ impl DesignCanvasShell {
                 if session.frame_id != frame_id {
                     return;
                 }
-                let (w, h) = compute_resized_box(&session, drag.dx, drag.dy, zoom);
-                self.apply_resize_drag(frame_id, w, h, true);
+                self.apply_grip_drag(&session, drag, zoom, true);
             }
             Phase::Up => {
                 let Some(session) = self.resize_drag.take() else {
                     self.end_resize_pointer_up();
                     return;
                 };
-                let (w, h) = compute_resized_box(&session, drag.dx, drag.dy, zoom);
-                self.apply_resize_drag(&session.frame_id, w, h, false);
+                self.apply_grip_drag(&session, drag, zoom, false);
             }
         }
+    }
+
+    fn apply_grip_drag(&mut self, session: &FrameResizeDragSession, drag: &Drag, zoom: f64, resizing: bool) {
+        let (at, size) = session.target(drag.dx, drag.dy, zoom);
+        self.resize_to(&session.frame_id, at, size, resizing);
     }
 
     fn apply_gesture_changes(&mut self, edits: &[NodeChange], modes: Option<HashMap<String, AppResizeMode>>) {
@@ -3847,17 +3845,24 @@ impl DesignCanvasShell {
 
     /// Applies an interactive resize drag (`mousemove` + `mouseup` -> `resizing: true` then `resizing: false`).
     pub fn apply_resize_drag(&mut self, frame_id: &str, width: f64, height: f64, resizing: bool) {
+        self.resize_to(frame_id, None, (width, height), resizing);
+    }
+
+    fn resize_to(&mut self, frame_id: &str, at: Option<DesignPoint>, size: (f64, f64), resizing: bool) {
         if resizing {
             self.resize_dragged = true;
             self.pending_resize_clear = None;
         }
         let modes = (!self.resize_modes.is_empty()).then(|| self.resize_modes.clone());
-        let edits = vec![NodeChange::Dimensions {
+        let moved =
+            at.map(|at| NodeChange::Position { id: frame_id.to_owned(), position: Some(at), dragging: Some(resizing) });
+        let sized = NodeChange::Dimensions {
             id: frame_id.to_owned(),
-            dimensions: Some((width, height)),
+            dimensions: Some(size),
             resizing: Some(resizing),
             set_attributes: true,
-        }];
+        };
+        let edits: Vec<NodeChange> = moved.into_iter().chain([sized]).collect();
         self.apply_gesture_changes(&edits, modes);
         if !resizing && self.resize_modes.remove(frame_id).is_some() {
             if self.active_resize.as_ref().is_some_and(|r| r.frame_id == frame_id) {
@@ -6280,18 +6285,6 @@ impl DesignCanvasShell {
     /// Current live apps snapshot from the host IPC.
     pub fn apps_snapshot(&self) -> DesignAppsSnapshot {
         self.ipc.borrow().apps_snapshot()
-    }
-}
-
-fn compute_resized_box(session: &FrameResizeDragSession, dx: f32, dy: f32, zoom: f64) -> (f64, f64) {
-    let cdx = f64::from(dx) / zoom;
-    let cdy = f64::from(dy) / zoom;
-    match session.mode {
-        AppResizeMode::Right => ((session.start_w + cdx).max(40.0), session.start_h),
-        AppResizeMode::Left => ((session.start_w - cdx).max(40.0), session.start_h),
-        AppResizeMode::Bottom => (session.start_w, (session.start_h + cdy).max(40.0)),
-        AppResizeMode::Top => (session.start_w, (session.start_h - cdy).max(40.0)),
-        AppResizeMode::Corner => ((session.start_w + cdx).max(40.0), (session.start_h + cdy).max(40.0)),
     }
 }
 

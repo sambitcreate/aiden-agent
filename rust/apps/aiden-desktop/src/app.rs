@@ -4723,6 +4723,10 @@ impl aiden_feature_design_mode::canvas_shell::design_canvas_view::HasDesignCanva
         &mut self.design_pane.shell
     }
 
+    fn app_chip(&self, pal: &aiden_ui::Pal, ty: &aiden_ui::Type) -> Option<rune::El> {
+        crate::view::design_app_chip(self, pal, ty)
+    }
+
     fn canvas_expanded(&self) -> Option<bool> {
         crate::design::layout::expanded(self)
     }

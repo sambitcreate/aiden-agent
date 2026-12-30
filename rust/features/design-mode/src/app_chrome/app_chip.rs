@@ -14,14 +14,14 @@ use aiden_design_core::design_app::{
 };
 use aiden_design_core::element_chips::{ChipErrorOrigin, DesignChip, DesignErrorChip};
 use aiden_theme::generated::RADII;
-use aiden_ui::components::button::{Button, Size, Variant};
+use aiden_ui::components::button::{Button, Size, Variant, opaque_over};
 use aiden_ui::components::overlay::MenuState;
 use aiden_ui::focus_return::{ClosingFocus, return_closing_focus};
 use aiden_ui::layers::{LayerKind, LayerStack};
 use aiden_ui::motion::Motion;
 use aiden_ui::pal::{Tone, to_shadow};
 use aiden_ui::toast::{ToastKind, ToastSpec, ToastStack};
-use aiden_ui::{Pal, Type};
+use aiden_ui::{Pal, ShapeExt as _, Type};
 use rune::{Align, El, HasPopup, Key, KeyEvent, LiveRegion, Side, Tx, col, el, row, text};
 
 use crate::app_chrome::app_logs::LogDrawerKind;
@@ -1091,9 +1091,7 @@ fn menu_separator(p: &Pal) -> El {
 #[allow(clippy::too_many_arguments, reason = "explicit chip view props")]
 pub fn design_app_chip_view<S: 'static>(
     state: &DesignAppChipState,
-    viewport: (f32, f32),
     handlers: ChipViewHandlers<S>,
-    m: &Motion,
     p: &Pal,
     t: &Type,
 ) -> Option<El> {
@@ -1107,8 +1105,8 @@ pub fn design_app_chip_view<S: 'static>(
             .role("group")
             .label("Live app")
             .items_center()
-            .radius(RADII.button)
-            .fill(p.glass)
+            .button_shape()
+            .fill(opaque_over(p.glass, p.window_base))
             .padding(4.0)
             .child(
                 row()
@@ -1172,12 +1170,13 @@ pub fn design_app_chip_view<S: 'static>(
         .opacity(0.0);
 
     let mut group = row()
+        .hit()
         .key("design-app-chip-group")
         .role("group")
         .label("Live app")
         .items_center()
-        .radius(RADII.button)
-        .fill(p.glass)
+        .button_shape()
+        .fill(opaque_over(p.glass, p.window_base))
         .padding(4.0)
         .child(trigger)
         .child(status_region);
@@ -1336,6 +1335,23 @@ pub fn design_app_chip_view<S: 'static>(
         root = root.child(menu_el);
     }
 
+    Some(root)
+}
+
+/// The Choose apps and Connect running server sheets the chip opens. They stand over the window, not
+/// in the bar the chip sits in.
+pub fn design_app_sheets_view<S: 'static>(
+    state: &DesignAppChipState,
+    viewport: (f32, f32),
+    handlers: ChipViewHandlers<S>,
+    m: &Motion,
+    p: &Pal,
+    t: &Type,
+) -> Vec<El> {
+    if !state.design_live || matches!(state.snapshot, ChipSnapshotState::Disabled) {
+        return Vec::new();
+    }
+    let mut sheets = Vec::new();
     if let ChipSnapshotState::Ready(snap) = &state.snapshot
         && let Some(choose_el) = design_app_choose_sheet_view(
             &state.choose_sheet,
@@ -1347,16 +1363,11 @@ pub fn design_app_chip_view<S: 'static>(
             t,
         )
     {
-        root = root.child(choose_el);
+        sheets.push(choose_el);
     }
 
-    if let Some(connect_el) =
-        design_app_connect_sheet_view(&state.connect_sheet, viewport, handlers.connect_handlers, m, p, t)
-    {
-        root = root.child(connect_el);
-    }
-
-    Some(root)
+    sheets.extend(design_app_connect_sheet_view(&state.connect_sheet, viewport, handlers.connect_handlers, m, p, t));
+    sheets
 }
 
 /// Ensures [`LayerKind::Menu`] is referenced for chip menu integration callers.

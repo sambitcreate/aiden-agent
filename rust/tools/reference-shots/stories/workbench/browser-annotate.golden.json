@@ -1,0 +1,19 @@
+{
+  "comment": "Looked at by eye beside the Rust app: marking an element of a page.",
+  "story": "browser-annotate",
+  "path": "/chat/scene-chat",
+  "sizes": [
+    "1280x800"
+  ],
+  "case": {
+    "selector": "#root"
+  },
+  "steps": [
+    {
+      "click": "[aria-label='Workspace tools'] button:has-text('Browser')"
+    },
+    {
+      "click": "[aria-label='Annotate']"
+    }
+  ]
+}

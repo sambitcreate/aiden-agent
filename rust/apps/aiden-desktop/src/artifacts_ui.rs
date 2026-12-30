@@ -28,8 +28,8 @@ use aiden_config::PortableConfigStores;
 use aiden_core::{Clock, EnvSnapshot};
 use aiden_feature_transcript::TranscriptHost;
 use aiden_feature_transcript::artifacts_panel::{
-    ArtifactAction, ArtifactsPanelHost, ArtifactsPanelUi, ArtifactsState, ArtifactsWorkspace, artifacts_panel_sync,
-    artifacts_panel_view, handle_artifact_page_action,
+    ArtifactAction, ArtifactsPanelHost, ArtifactsPanelUi, ArtifactsState, ArtifactsWorkspace, artifacts_panel_dialogs,
+    artifacts_panel_sync, artifacts_panel_view, handle_artifact_page_action,
 };
 use aiden_feature_transcript::visuals::AidenUiEvaluatedAction;
 use aiden_genui_core::aiden_ui::ChatUiVisualV1;
@@ -556,6 +556,11 @@ pub fn artifacts_panel(app: &App) -> El {
         .grow(1.0)
         .min_h(0.0)
         .child(artifacts_panel_view(app, &theme))
+}
+
+/// The Artifacts tab's open dialog, over the whole window.
+pub fn artifacts_dialogs(app: &App) -> Vec<El> {
+    artifacts_panel_dialogs(app, &app.markdown_theme(), app.viewport())
 }
 
 /// Handles an artifact page's `run()` / `compose()` button from `TranscriptActions::artifact_ui_action`.

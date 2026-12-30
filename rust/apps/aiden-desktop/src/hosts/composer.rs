@@ -56,6 +56,12 @@ impl ComposerHost for App {
         let platform = aiden_keymap::accelerator::KeyboardPlatform::from_host(self.env.platform);
         Some(aiden_keymap::accelerator::pretty_accelerator_for_platform(Some(binding), platform))
     }
+    fn context_details(&self) -> Option<fn(&mut Self, &mut Tx)> {
+        Some(|s: &mut App, tx: &mut Tx| {
+            let opener = Some(aiden_feature_composer::METER_KEY.to_owned());
+            s.show_environment_tools(aiden_shell::host::TopBarToolTab::Context, None, opener, tx);
+        })
+    }
     fn composer(&self) -> &ComposerState {
         &self.composer
     }

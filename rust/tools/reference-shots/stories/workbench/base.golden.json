@@ -1,0 +1,11 @@
+{
+  "comment": "Looked at by eye beside the Rust app: the chat with nothing open beside it.",
+  "story": "base",
+  "path": "/chat/scene-chat",
+  "sizes": [
+    "1280x800"
+  ],
+  "case": {
+    "selector": "#root"
+  }
+}

@@ -82,6 +82,11 @@ pub fn view<H: ImagesHost>(h: &H, editor: &Editor, node: &WorkflowNode) -> El {
         WorkflowNodeData::GenerateImage { model, .. } => generate(h, editor, &node.id, model.as_ref()),
         WorkflowNodeData::Output { .. } => output(h, editor, &node.id),
     };
+    // Only a node with a stored size has a height to share out; any other is as tall as its body.
+    let mut held = col().w_full().px(12.0).pb(12.0).child(body);
+    if node.dimensions.is_some() {
+        held = held.grow(1.0).min_h(0.0);
+    }
     let mut frame = col()
         .key(key)
         .role("group")
@@ -100,7 +105,7 @@ pub fn view<H: ImagesHost>(h: &H, editor: &Editor, node: &WorkflowNode) -> El {
                 .px(12.0)
                 .child(text(title).font(t.strong).color(p.text).truncate().grow(1.0).min_w(0.0)),
         )
-        .child(col().w_full().grow(1.0).min_h(0.0).px(12.0).pb(12.0).child(body));
+        .child(held);
     for shadow in control_shadows(&p) {
         frame = frame.box_shadow(shadow);
     }
@@ -178,7 +183,7 @@ fn prompt<H: ImagesHost>(h: &H, editor: &Editor, node_id: &str) -> El {
         key: &prompt_key(node_id),
         label: "Prompt text",
         placeholder: "Describe the image you want",
-        kind: FieldKind::Rows(4),
+        kind: FieldKind::Area,
         edit,
         icon: None,
     };

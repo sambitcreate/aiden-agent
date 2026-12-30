@@ -1,0 +1,324 @@
+{
+  "about": "workbench/images-consent: the question before images are paid for",
+  "extends": "images",
+  "channels": {
+    "app:getInfo": {
+      "name": "Aiden Agent",
+      "version": "0.0.0-reference",
+      "environment": "reference",
+      "capabilities": {
+        "platform": "darwin",
+        "subagents": true,
+        "bots": true,
+        "appUpdates": false,
+        "appUpdateNeedsPassword": false,
+        "computerUse": true,
+        "botComputers": true,
+        "hooks": true,
+        "mcpServer": true,
+        "childChats": true,
+        "dockIcon": true,
+        "badgeCount": true,
+        "accessibilityPaste": true,
+        "dictationHoldToTalk": true,
+        "dictationHoldSetup": false,
+        "dictationHoldTrigger": null,
+        "linuxPaste": false,
+        "nativeShare": true,
+        "macAppConnectors": true,
+        "appleFoundationModels": true,
+        "geminiLive": true,
+        "devices": true,
+        "createImages": true,
+        "designMode": true,
+        "designLive": true
+      }
+    },
+    "imageWorkflows:list": {
+      "workflows": [
+        {
+          "id": "aaaaaaaa-1111-4111-8111-111111111111",
+          "title": "Prompt to image",
+          "revision": 3,
+          "updatedAt": 1764000000000
+        },
+        {
+          "id": "bbbbbbbb",
+          "title": "Untitled image workflow",
+          "revision": 1,
+          "updatedAt": 1763900000000
+        }
+      ],
+      "imageCounts": {
+        "aaaaaaaa-1111-4111-8111-111111111111": 2,
+        "bbbbbbbb": 0
+      }
+    },
+    "imageWorkflows:gallery": {
+      "items": [
+        {
+          "assetId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "width": 512,
+          "height": 512,
+          "mediaType": "image/png",
+          "runId": "r1",
+          "runState": "succeeded",
+          "workflowId": "aaaaaaaa-1111-4111-8111-111111111111",
+          "workflowTitle": "Prompt to image",
+          "nodeId": "n2",
+          "nodeTitle": "Generate Image",
+          "variant": 0,
+          "index": 0,
+          "provider": "openrouter",
+          "model": "google/gemini-3.1-flash-image",
+          "prompt": "A copper kettle on a wooden table",
+          "createdAt": 1764000020000,
+          "saved": true,
+          "thumbUrl": "data:image/svg+xml,%3Csvg%20xmlns%3D%27http%3A//www.w3.org/2000/svg%27%20width%3D%27512%27%20height%3D%27512%27%3E%3Crect%20width%3D%27512%27%20height%3D%27512%27%20fill%3D%27%232f5d3a%27/%3E%3Ccircle%20cx%3D%27256%27%20cy%3D%27256%27%20r%3D%27150%27%20fill%3D%27%23d9a441%27/%3E%3C/svg%3E"
+        },
+        {
+          "assetId": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+          "width": 512,
+          "height": 512,
+          "mediaType": "image/png",
+          "runId": "r1",
+          "runState": "succeeded",
+          "workflowId": "aaaaaaaa-1111-4111-8111-111111111111",
+          "workflowTitle": "Prompt to image",
+          "nodeId": "n2",
+          "nodeTitle": "Generate Image",
+          "variant": 0,
+          "index": 1,
+          "provider": "openrouter",
+          "model": "google/gemini-3.1-flash-image",
+          "prompt": "A copper kettle on a wooden table",
+          "createdAt": 1763910020000,
+          "saved": true,
+          "thumbUrl": "data:image/svg+xml,%3Csvg%20xmlns%3D%27http%3A//www.w3.org/2000/svg%27%20width%3D%27512%27%20height%3D%27512%27%3E%3Crect%20width%3D%27512%27%20height%3D%27512%27%20fill%3D%27%2327466b%27/%3E%3Ccircle%20cx%3D%27256%27%20cy%3D%27256%27%20r%3D%27150%27%20fill%3D%27%23e4dccf%27/%3E%3C/svg%3E"
+        }
+      ],
+      "saveFolderLabel": "Pictures › Aiden › Create Images"
+    },
+    "imageWorkflows:list-models": {
+      "models": [
+        {
+          "provider": "openrouter",
+          "providerLabel": "OpenRouter",
+          "model": "google/gemini-3.1-flash-image",
+          "label": "Nano Banana 2 (Gemini 3.1 Flash Image)",
+          "acceptsReferences": true,
+          "maxReferences": 4,
+          "textOutput": true,
+          "isDefault": true,
+          "maker": "google"
+        }
+      ]
+    },
+    "imageWorkflows:get": {
+      "workflow": {
+        "schemaVersion": 1,
+        "id": "aaaaaaaa-1111-4111-8111-111111111111",
+        "title": "Prompt to image",
+        "revision": 3,
+        "createdAt": 1764000000000,
+        "updatedAt": 1764000000000,
+        "viewport": {
+          "x": 0,
+          "y": 0,
+          "zoom": 1
+        },
+        "nodes": [
+          {
+            "id": "n1",
+            "type": "prompt",
+            "position": {
+              "x": 80,
+              "y": 160
+            },
+            "data": {
+              "text": "A copper kettle on a wooden table"
+            }
+          },
+          {
+            "id": "n2",
+            "type": "generate-image",
+            "position": {
+              "x": 420,
+              "y": 140
+            },
+            "data": {
+              "model": {
+                "provider": "openrouter",
+                "id": "google/gemini-3.1-flash-image"
+              },
+              "count": 1
+            }
+          },
+          {
+            "id": "n3",
+            "type": "output",
+            "position": {
+              "x": 420,
+              "y": 360
+            },
+            "data": {}
+          },
+          {
+            "id": "n4",
+            "type": "image-input",
+            "position": {
+              "x": 80,
+              "y": 380
+            },
+            "data": {}
+          }
+        ],
+        "edges": [
+          {
+            "id": "e1",
+            "source": "n1",
+            "sourcePort": "text",
+            "target": "n2",
+            "targetPort": "prompt"
+          },
+          {
+            "id": "e2",
+            "source": "n2",
+            "sourcePort": "images",
+            "target": "n3",
+            "targetPort": "images"
+          }
+        ],
+        "settings": {
+          "concurrency": 2
+        }
+      },
+      "latestOutputs": {
+        "n3": [
+          {
+            "assetId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "width": 512,
+            "height": 512,
+            "mediaType": "image/png"
+          }
+        ],
+        "n2": [
+          {
+            "assetId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "width": 512,
+            "height": 512,
+            "mediaType": "image/png"
+          }
+        ]
+      },
+      "staleNodeIds": [],
+      "assetUrls": {
+        "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa": "data:image/svg+xml,%3Csvg%20xmlns%3D%27http%3A//www.w3.org/2000/svg%27%20width%3D%27512%27%20height%3D%27512%27%3E%3Crect%20width%3D%27512%27%20height%3D%27512%27%20fill%3D%27%232f5d3a%27/%3E%3Ccircle%20cx%3D%27256%27%20cy%3D%27256%27%20r%3D%27150%27%20fill%3D%27%23d9a441%27/%3E%3C/svg%3E",
+        "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb": "data:image/svg+xml,%3Csvg%20xmlns%3D%27http%3A//www.w3.org/2000/svg%27%20width%3D%27512%27%20height%3D%27512%27%3E%3Crect%20width%3D%27512%27%20height%3D%27512%27%20fill%3D%27%2327466b%27/%3E%3Ccircle%20cx%3D%27256%27%20cy%3D%27256%27%20r%3D%27150%27%20fill%3D%27%23e4dccf%27/%3E%3C/svg%3E"
+      }
+    },
+    "imageWorkflows:get-run": {
+      "snapshot": {
+        "version": 4,
+        "run": {
+          "runId": "r1",
+          "workflowId": "aaaaaaaa-1111-4111-8111-111111111111",
+          "workflowRevision": 3,
+          "scope": {
+            "kind": "all"
+          },
+          "state": "succeeded",
+          "requestLimit": 4,
+          "requestsSent": 1,
+          "createdAt": 1764000000000,
+          "finishedAt": 1764000020000
+        },
+        "attempts": [
+          {
+            "nodeId": "n2",
+            "variant": 0,
+            "state": "succeeded",
+            "provider": "openrouter",
+            "model": "google/gemini-3.1-flash-image",
+            "submittedAt": 1764000001000,
+            "finishedAt": 1764000020000,
+            "cancelRequested": false,
+            "truncated": false,
+            "costUsd": 0.0774,
+            "costStatus": "reported",
+            "output": [
+              {
+                "assetId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                "width": 512,
+                "height": 512,
+                "mediaType": "image/png"
+              }
+            ],
+            "mayHaveBeenBilled": false,
+            "prompt": "A copper kettle on a wooden table"
+          }
+        ]
+      },
+      "assetUrls": {
+        "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa": "data:image/svg+xml,%3Csvg%20xmlns%3D%27http%3A//www.w3.org/2000/svg%27%20width%3D%27512%27%20height%3D%27512%27%3E%3Crect%20width%3D%27512%27%20height%3D%27512%27%20fill%3D%27%232f5d3a%27/%3E%3Ccircle%20cx%3D%27256%27%20cy%3D%27256%27%20r%3D%27150%27%20fill%3D%27%23d9a441%27/%3E%3C/svg%3E",
+        "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb": "data:image/svg+xml,%3Csvg%20xmlns%3D%27http%3A//www.w3.org/2000/svg%27%20width%3D%27512%27%20height%3D%27512%27%3E%3Crect%20width%3D%27512%27%20height%3D%27512%27%20fill%3D%27%2327466b%27/%3E%3Ccircle%20cx%3D%27256%27%20cy%3D%27256%27%20r%3D%27150%27%20fill%3D%27%23e4dccf%27/%3E%3C/svg%3E"
+      }
+    },
+    "imageWorkflows:list-runs": {
+      "runs": [
+        {
+          "runId": "r1",
+          "workflowId": "aaaaaaaa-1111-4111-8111-111111111111",
+          "workflowRevision": 3,
+          "scope": {
+            "kind": "all"
+          },
+          "state": "succeeded",
+          "requestLimit": 4,
+          "requestsSent": 1,
+          "createdAt": 1764000000000,
+          "finishedAt": 1764000020000
+        }
+      ]
+    },
+    "imageWorkflows:image-action": {
+      "ok": true,
+      "url": "data:image/svg+xml,%3Csvg%20xmlns%3D%27http%3A//www.w3.org/2000/svg%27%20width%3D%27512%27%20height%3D%27512%27%3E%3Crect%20width%3D%27512%27%20height%3D%27512%27%20fill%3D%27%232f5d3a%27/%3E%3Ccircle%20cx%3D%27256%27%20cy%3D%27256%27%20r%3D%27150%27%20fill%3D%27%23d9a441%27/%3E%3C/svg%3E"
+    },
+    "imageWorkflows:save": {
+      "ok": true,
+      "revision": 4
+    },
+    "imageWorkflows:prepare-run": {
+      "plan": {
+        "consentId": "c1",
+        "workflowId": "aaaaaaaa-1111-4111-8111-111111111111",
+        "workflowRevision": 3,
+        "scope": {
+          "kind": "all"
+        },
+        "requests": [
+          {
+            "nodeId": "n2",
+            "variant": 0,
+            "provider": "openrouter",
+            "providerLabel": "OpenRouter",
+            "model": "google/gemini-3.1-flash-image",
+            "modelLabel": "Nano Banana 2 (Gemini 3.1 Flash Image)",
+            "referenceCount": 0,
+            "referenceBytes": 0,
+            "pendingReferenceCount": 0,
+            "pendingReferenceSteps": 0
+          }
+        ],
+        "totalRequests": 1,
+        "estimate": {
+          "kind": "unknown"
+        },
+        "createdAt": 1764000120000,
+        "expiresAt": 1764000420000
+      }
+    }
+  },
+  "_path": "/images/aaaaaaaa-1111-4111-8111-111111111111"
+}

@@ -20,7 +20,7 @@ use aiden_feature_composer::{
     MarkDesignCommentsResult, settle_design_comment_save_by_id,
 };
 use aiden_feature_design_mode::app_chrome::app_chip::{
-    ChipViewHandlers, DesignAppChipState, DesignAppsSnapshotCache, design_app_chip_view,
+    ChipViewHandlers, DesignAppChipState, DesignAppsSnapshotCache, design_app_chip_view, design_app_sheets_view,
 };
 use aiden_feature_design_mode::app_chrome::app_consent::{
     DesignAppConsentStore, DesignAppProblemToastsState, consent_not_now_key,
@@ -53,7 +53,7 @@ use aiden_keymap::KeyboardPlatform;
 use aiden_ui::layers::LayerStack;
 use aiden_ui::toast::ToastKind;
 use aiden_ui::{Motion, Pal, Type};
-use rune::{El, KeyEvent, Tx, row};
+use rune::{El, KeyEvent, Tx};
 
 use aiden_browser::engine::BrowserEngine;
 
@@ -929,38 +929,43 @@ impl DesktopDesignPane {
         design_canvas_view_with(host, pal, ty, motion)
     }
 
-    /// Renders the chat top-bar Design controls: the Design mode toggle button (`⇧⌘L`) and,
-    /// when design mode is active and live apps are enabled, the live [`DesignAppStatusChip`].
-    #[allow(clippy::too_many_arguments, reason = "explicit host top-bar view composition props")]
-    pub fn top_bar_controls<S: 'static>(
+    /// The chat header's Design mode toggle.
+    #[allow(clippy::too_many_arguments, reason = "explicit top bar props")]
+    pub fn mode_toggle<S: 'static>(
         &self,
         bar_chat_id: Option<&str>,
-        viewport: (f32, f32),
         platform: KeyboardPlatform,
         override_binding: Option<&str>,
         on_toggle: DesignModeToggleHandler<S>,
-        chip_handlers: Option<ChipViewHandlers<S>>,
+        pal: &Pal,
+        ty: &Type,
+    ) -> Option<El> {
+        let controls = self.mode_store.controls(bar_chat_id);
+        design_mode_toggle_view(bar_chat_id, controls.as_ref(), platform, override_binding, on_toggle, pal, ty)
+    }
+
+    /// The live app's status chip on `chat_id`'s canvas.
+    pub fn app_chip_el<S: 'static>(
+        &self,
+        chat_id: Option<&str>,
+        handlers: Option<ChipViewHandlers<S>>,
+        pal: &Pal,
+        ty: &Type,
+    ) -> Option<El> {
+        let ours = self.mode_store.is_on(chat_id) && chat_id.is_some_and(|id| id == self.app_chip.chat_id);
+        design_app_chip_view(&self.app_chip, handlers.filter(|_| ours)?, pal, ty)
+    }
+
+    /// The sheets the chip opens (Choose apps, Connect running server).
+    pub fn app_sheets<S: 'static>(
+        &self,
+        viewport: (f32, f32),
+        handlers: Option<ChipViewHandlers<S>>,
         pal: &Pal,
         ty: &Type,
         motion: &Motion,
-    ) -> Option<El> {
-        let controls = self.mode_store.controls(bar_chat_id);
-        let toggle =
-            design_mode_toggle_view(bar_chat_id, controls.as_ref(), platform, override_binding, on_toggle, pal, ty);
-        let chip = if self.mode_store.is_on(bar_chat_id)
-            && bar_chat_id.is_some_and(|cid| cid == self.app_chip.chat_id)
-            && let Some(handlers) = chip_handlers
-        {
-            design_app_chip_view(&self.app_chip, viewport, handlers, motion, pal, ty)
-        } else {
-            None
-        };
-        match (chip, toggle) {
-            (None, None) => None,
-            (Some(c), None) => Some(c),
-            (None, Some(t)) => Some(t),
-            (Some(c), Some(t)) => Some(row().key("design-top-bar-controls").items_center().gap(6.0).child(c).child(t)),
-        }
+    ) -> Vec<El> {
+        handlers.map_or_else(Vec::new, |h| design_app_sheets_view(&self.app_chip, viewport, h, motion, pal, ty))
     }
 
     /// Handles window-level Design Mode shortcuts (`⌘F` / `Ctrl+F` when canvas/find owns focus,

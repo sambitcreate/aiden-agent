@@ -13,7 +13,7 @@ use aiden_theme::statics::Cascade;
 use aiden_ui::ShapeExt as _;
 use aiden_ui::pal::{CLEAR, Tone, to_color};
 use aiden_ui::{Pal, Type};
-use rune::{Color, El, col, el, icon, row, text};
+use rune::{Color, El, Shape, Span, TextStyle, canvas_with, col, el, icon, row, text};
 
 use crate::format::{COMPACTED_NEW_CHAT_HINT, CONTEXT_WINDOW_TOO_SMALL_NOTE, NEW_CHAT_HINT, context_percent_label};
 
@@ -43,7 +43,7 @@ fn category_label(id: &str) -> &'static str {
     }
 }
 
-fn chart_color(slot: u8, p: &Pal) -> Color {
+pub(super) fn chart_color(slot: u8, p: &Pal) -> Color {
     let scheme = if p.dark { Scheme::Dark } else { Scheme::Light };
     let token = match slot {
         1 => "--chart-1",
@@ -349,10 +349,62 @@ pub enum ContextBreakdownLayout {
     Panel,
 }
 
-/// Interactive state for [`context_breakdown_view`].
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct ContextBreakdownState {
-    pub deferred_open: bool,
+/// A 4-point track with `share` (0 to 1) of its width filled.
+fn share_bar(share: f32, fill: Color, p: &Pal) -> El {
+    let share = share.clamp(0.0, 1.0);
+    let mut track = row().w_full().h(4.0).radius(RADII.pill).fill(p.control);
+    if share > 0.0 {
+        track = track.child(el().h(4.0).w(0.0).grow(share).radius(RADII.pill).fill(fill));
+    }
+    if share < 1.0 {
+        track = track.child(el().h(4.0).w(0.0).grow(1.0 - share));
+    }
+    track
+}
+
+/// `RESERVED_FILL`: 2-point stripes, 5 points apart, from the lower left to the upper right.
+fn reserved_hatch(p: &Pal) -> El {
+    let ink = p.text3.alpha(p.text3.a * 0.45);
+    canvas_with(move |[w, h], _| {
+        // Along the edge a stripe is as wide as its diagonal: `sqrt(2)` times 2 and 5 points.
+        let (wide, step) = (2.0 * std::f32::consts::SQRT_2, 5.0 * std::f32::consts::SQRT_2);
+        let mut shape = Shape::new();
+        let mut from = 0.0;
+        while from < w + h {
+            let mid = from + wide / 2.0;
+            shape = shape.stroke(vec![[mid - h, h], [mid, 0.0]], 2.0, ink);
+            from += step;
+        }
+        shape
+    })
+    .w_full()
+    .h_full()
+    .a11y_hidden()
+}
+
+/// The 8-point dot before a legend row's name.
+fn swatch(fill: Color) -> El {
+    el().w(8.0).h(8.0).radius(RADII.pill).fill(fill)
+}
+
+/// `ContextStatus`: a soft pill as wide as its words, green while healthy and amber once compaction is
+/// near or running.
+pub fn context_status(key: &'static str, note: String, warning: bool, p: &Pal, t: &Type) -> El {
+    let tone = p.status(if warning { Tone::Warning } else { Tone::Green });
+    row().w_full().child(
+        row()
+            .key(format!("{key}-pill"))
+            .items_start()
+            .gap(6.0)
+            .px(10.0)
+            .py(4.0)
+            .min_w(0.0)
+            .shrink()
+            .radius(RADII.control)
+            .fill(tone.surface)
+            .child(el().w(6.0).h(6.0).mt((t.small.line_height - 6.0) / 2.0).radius(RADII.pill).fill(tone.ink))
+            .child(text(note).key(key).font(t.small).color(tone.ink).wrap().min_w(0.0).shrink()),
+    )
 }
 
 /// Renders `PromptCacheTimer` (`role="group"`, `"Prompt cache"`).
@@ -394,14 +446,7 @@ pub fn prompt_cache_timer_view(cache: &PromptCacheWindow, now_ms: f64, p: &Pal, 
                 .child(el().grow(1.0))
                 .child(text(right_label).key("prompt-cache-remaining").font(t.small).color(right_color)),
         )
-        .child(
-            row()
-                .w_full()
-                .h(4.0)
-                .radius(RADII.pill)
-                .fill(p.control)
-                .child(el().h(4.0).w((ratio * 240.0).max(0.0)).radius(RADII.pill).fill(bar_fill)),
-        )
+        .child(share_bar(ratio, bar_fill, p))
         .child(text(footnote).font(t.mini).color(p.text3).wrap())
 }
 
@@ -415,31 +460,25 @@ pub fn context_tiles_view(pressure: &ChatContextPressure, columns: usize, p: &Pa
         .role("img")
         .label(label)
         .description(format!("repeat({cols}, minmax(0, 1fr))"))
-        .w_full()
-        .gap(3.0);
+        .w_full();
 
-    let mut reserved_color = p.text3;
-    reserved_color.a *= 0.45;
+    // `gap-[3px]` as half a gap round every tile, so a row as many times wider than tall as it has
+    // tiles keeps each one square at any width.
     for (r_idx, chunk) in tiles.chunks(cols).enumerate() {
-        let mut r = row().key(format!("context-tiles-row-{r_idx}")).w_full().gap(3.0);
+        let mut r = row().key(format!("context-tiles-row-{r_idx}")).w_full().aspect_ratio(cols as f32);
         for (c_idx, tile) in chunk.iter().enumerate() {
             let idx = r_idx * cols + c_idx;
-            let fill = match tile {
-                ContextTile::Used(seg) => seg.color,
-                ContextTile::Reserved => reserved_color,
-                ContextTile::Free => p.control,
+            let mut cell =
+                el().key(format!("context-tile-{idx}")).description(tile.kind()).w_full().h_full().radius(3.0);
+            cell = match tile {
+                ContextTile::Used(seg) => cell.fill(seg.color),
+                ContextTile::Reserved => cell.clip_rounded(3.0).child(reserved_hatch(p)),
+                ContextTile::Free => cell.fill(p.control),
             };
-            let mut cell = el()
-                .key(format!("context-tile-{idx}"))
-                .description(tile.kind())
-                .grow(1.0)
-                .h(8.0)
-                .radius(3.0)
-                .fill(fill);
             if let Some(title) = tile.title() {
                 cell = cell.label(title.to_owned());
             }
-            r = r.child(cell);
+            r = r.child(el().w(0.0).grow(1.0).h_full().padding(1.5).child(cell));
         }
         grid = grid.child(r);
     }
@@ -468,21 +507,29 @@ pub fn context_breakdown_view<H: 'static>(
     let tile_tokens = format_context_token_count(js_round(pressure.context_window / 100.0));
     let headline_color = if approaching { p.support[2].fill } else { p.text };
 
+    // The figure is large and its word is not: one text, so it reads as one.
+    let figure = context_percent_label(percent, pressure.context_tokens);
+    let figure_style = match layout {
+        ContextBreakdownLayout::Panel => TextStyle { size: t.regular.size * 3.0, ..t.heading1 },
+        ContextBreakdownLayout::Card => t.heading1,
+    };
+    let word = Span::new(figure.len(), figure.len() + " used".len())
+        .size(t.regular.size)
+        .weight(t.regular.weight)
+        .color(p.text2);
     let headline = row()
         .key("context-breakdown-headline")
         .w_full()
-        .items_center()
+        .items_baseline()
         .justify_between()
         .flex_wrap()
-        .gap(8.0)
+        .gap(12.0)
         .child(
-            text(format!("{} used", context_percent_label(percent, pressure.context_tokens)))
+            text(format!("{figure} used"))
                 .key("context-breakdown-percent")
-                .font(match layout {
-                    ContextBreakdownLayout::Panel => t.heading1,
-                    ContextBreakdownLayout::Card => t.heading1,
-                })
-                .color(headline_color),
+                .font(figure_style)
+                .color(headline_color)
+                .spans(vec![word]),
         )
         .child(
             text(format!(
@@ -517,7 +564,7 @@ pub fn context_breakdown_view<H: 'static>(
             .justify_between()
             .gap(12.0)
             .child(
-                row().items_center().gap(8.0).child(el().w(8.0).h(8.0).radius(RADII.pill).fill(seg.color)).child(
+                row().items_center().gap(8.0).min_w(0.0).shrink().child(swatch(seg.color)).child(
                     text(seg.label.clone())
                         .key(format!("legend-label-{}", seg.key))
                         .font(t.regular)
@@ -530,29 +577,28 @@ pub fn context_breakdown_view<H: 'static>(
                     .items_center()
                     .gap(8.0)
                     .child(text(format_context_token_count(seg.tokens)).font(t.small).color(p.text3))
-                    .child(text(of_window).font(t.small).color(p.text2)),
+                    // `min-w-[3.2em] text-right`: the shares stand in a column of their own.
+                    .child(
+                        row()
+                            .min_w(t.small.size * 3.2)
+                            .justify_end()
+                            .child(text(of_window).font(t.small).color(p.text2)),
+                    ),
             );
-        let bar = row()
-            .w_full()
-            .h(4.0)
-            .radius(RADII.pill)
-            .fill(p.control)
-            .child(el().h(4.0).w((share * 220.0).max(4.0)).radius(RADII.pill).fill(seg.color));
+        let bar = share_bar(share, seg.color, p);
         legend = legend.child(
             col().key(format!("legend-item-{}", seg.key)).role("listitem").w_full().gap(4.0).child(top).child(bar),
         );
     }
 
-    let mut reserved_swatch = p.text3;
-    reserved_swatch.a *= 0.45;
-    let quiet_row = |key: &str, label: &str, tokens: f64, swatch: Color, not_counted: bool| {
+    let quiet_row = |key: &str, label: &str, tokens: f64, swatch: El, not_counted: bool| {
         let mut r = row()
             .key(format!("legend-item-{key}"))
             .role("listitem")
             .w_full()
             .items_center()
             .gap(8.0)
-            .child(el().w(8.0).h(8.0).radius(RADII.pill).fill(swatch))
+            .child(swatch)
             .child(text(label.to_owned()).key(format!("legend-label-{key}")).font(t.small).color(p.text3).truncate());
         if not_counted {
             r = r.child(text("not counted").font(t.mini).color(p.text3));
@@ -560,17 +606,19 @@ pub fn context_breakdown_view<H: 'static>(
         r.child(el().grow(1.0)).child(text(format_context_token_count(tokens)).font(t.small).color(p.text3))
     };
 
+    let hatched = el().w(8.0).h(8.0).clip_rounded(4.0).child(reserved_hatch(p));
     legend = legend
         .child(el().w_full().h(1.0).fill(p.separator))
-        .child(quiet_row("reserved", "Reserved for response", pressure.reserved_tokens, reserved_swatch, false))
-        .child(quiet_row("free", "Free space", free, p.control, false));
+        .child(quiet_row("reserved", "Reserved for response", pressure.reserved_tokens, hatched, false))
+        .child(quiet_row("free", "Free space", free, swatch(p.control), false));
 
     for entry in deferred {
         legend = legend.child(quiet_row(
             &format!("deferred-{}", entry.id),
             "MCP tools (deferred)",
             entry.tokens,
-            p.text3,
+            // An empty ring: these are not in the window yet.
+            el().w(8.0).h(8.0).radius(RADII.pill).border(1.5, p.text3),
             true,
         ));
     }
@@ -594,9 +642,9 @@ pub fn context_breakdown_view<H: 'static>(
             .items_center()
             .gap(8.0)
             .mt(6.0)
-            .px(6.0)
-            .py(6.0)
+            .min_h(32.0)
             .button_shape()
+            .hover_fill(p.list_hover)
             .child(
                 icon(
                     if deferred_open {
@@ -653,21 +701,10 @@ pub fn context_breakdown_view<H: 'static>(
     if !deferred.is_empty() {
         note_text.push_str(" Deferred tools load through tool search and aren't counted until used.");
     }
-    let tone = if approaching { Tone::Warning } else { Tone::Green };
-    let status_pal = p.status(tone);
-    let status = row()
+    let status = context_status("context-breakdown-note", note_text, approaching, p, t)
         .key("context-breakdown-status")
         .role("note")
-        .w_full()
-        .items_center()
-        .gap(6.0)
-        .mt(12.0)
-        .px(10.0)
-        .py(4.0)
-        .radius(RADII.control)
-        .fill(status_pal.surface)
-        .child(el().w(6.0).h(6.0).radius(RADII.pill).fill(status_pal.ink))
-        .child(text(note_text).font(t.small).color(status_pal.ink).wrap());
+        .mt(12.0);
 
     body.child(status)
 }

@@ -568,6 +568,8 @@ pub trait DevicesHost: 'static {
     }
     /// Pointer, swipe and pinch input over the 3D view.
     fn on_viewer_3d_input(&mut self, _input: Viewer3dInput, _tx: &mut Tx) {}
+    /// Reconnect: a stopped stream of the device on screen starts again.
+    fn on_stream_reconnect(&mut self, _tx: &mut Tx) {}
     /// Restore 3D view: the device turns back to face the window, upright.
     fn on_viewer_3d_reset(&mut self, _tx: &mut Tx) {}
     /// Attach or Detach Magic Keyboard.

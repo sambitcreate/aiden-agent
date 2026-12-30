@@ -1,0 +1,16 @@
+{
+  "comment": "Looked at by eye beside the Rust app: a comment open on the canvas.",
+  "story": "design-comment",
+  "path": "/chat/scene-chat",
+  "sizes": [
+    "1280x800"
+  ],
+  "case": {
+    "selector": "#root"
+  },
+  "steps": [
+    {
+      "click": "[data-design-comments] button"
+    }
+  ]
+}

@@ -412,7 +412,10 @@ pub fn view<H: SubagentsPanelHost + SubagentDetailHost + SubagentHelperChatHost>
         return panel.child(
             col()
                 .w_full()
+                .grow(1.0)
+                .min_h(0.0)
                 .items_center()
+                .justify_center()
                 .px(24.0)
                 .py(40.0)
                 .child(
@@ -436,7 +439,9 @@ pub fn view<H: SubagentsPanelHost + SubagentDetailHost + SubagentHelperChatHost>
                         .font(t.small)
                         .color(p.text2)
                         .mt(4.0)
-                        .max_w(384.0),
+                        .max_w(384.0)
+                        .wrap()
+                        .align(rune::Align::Center),
                 ),
         );
     }

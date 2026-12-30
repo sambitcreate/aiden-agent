@@ -46,7 +46,8 @@ use aiden_feature_design_mode::inspect::{InspectAsk, KEPT_MEASURE_POPOVER_KEY, K
 use aiden_rune_test::Harness;
 
 use crate::support::{
-    ComposerAndCanvasHost, FakeDesignCanvasIpc, ScriptedSaveReply, composer_and_canvas_view, test_theme,
+    ComposerAndCanvasHost, FakeDesignCanvasIpc, ScriptedSaveReply, clear_of_the_tools, composer_and_canvas_view,
+    test_theme,
 };
 
 const TEST_WORKSPACE: &str = "ws-1";
@@ -126,7 +127,7 @@ fn group_frame(id: &str, title: &str, x: f64, y: f64, w: f64, h: f64) -> DesignF
     f
 }
 
-fn app_frame(id: &str, route: &str, title: &str, x: f64, y: f64) -> DesignFrame {
+pub(super) fn app_frame(id: &str, route: &str, title: &str, x: f64, y: f64) -> DesignFrame {
     let mut f = make_frame(id, DesignFrameKind::App, title);
     f.route = Some(route.into());
     f.app_root = Some(".".into());
@@ -355,7 +356,7 @@ fn empty_canvas_invites_design_or_note() {
     let h = mount_canvas(empty_design_canvas(), false, default_backend(), BTreeMap::new());
     let tree = a11y_text(&h);
     assert!(tree.contains("Ask Aiden to design something, or add a note."));
-    assert!(h.by_key("empty-add-note").is_some());
+    assert!(h.by_role("button", "Note").is_some());
 }
 
 /// ts: the Note button places a note in the middle of the view and puts the cursor in it
@@ -416,7 +417,7 @@ fn cancelling_file_picker_adds_nothing() {
 #[test]
 fn delete_removes_selected_frame_and_cmd_z_brings_it_back() {
     let doc = doc_with_frames(vec![note_frame("n1", "Sticky", "hello", 10.0, 10.0)]);
-    let mut h = mount_canvas(doc, false, default_backend(), BTreeMap::new());
+    let mut h = clear_of_the_tools(mount_canvas(doc, false, default_backend(), BTreeMap::new()));
     // The note's words take a click in its middle, as they do in the renderer; its header selects it.
     assert!(h.click("frame-header-n1"));
     h.press("Backspace");
@@ -590,7 +591,8 @@ fn missing_visual_says_so_and_can_be_removed() {
     backend.artifacts.insert("m-gone".into(), None);
     let mut h = mount_canvas(doc_with_frames(vec![art]), false, backend, BTreeMap::new());
     assert!(a11y_text(&h).contains("Visual no longer available"));
-    assert!(h.click("remove-artifact-a3"));
+    let remove = h.by_role("button", "Remove frame").expect("Remove frame");
+    h.click_node(&remove);
     assert!(h.state().shown_doc().unwrap().frames.is_empty());
 }
 
@@ -1178,7 +1180,12 @@ fn c3_choosing_ipad_sets_768x1024_keeps_scale_and_undoes() {
     frame.w = 640.0;
     frame.h = 400.0;
     frame.scale = Some(0.5);
-    let mut h = mount_canvas(doc_with_frames(vec![frame]), true, running_app_backend(&[(".", "App")]), BTreeMap::new());
+    let mut h = clear_of_the_tools(mount_canvas(
+        doc_with_frames(vec![frame]),
+        true,
+        running_app_backend(&[(".", "App")]),
+        BTreeMap::new(),
+    ));
     assert!(h.click("app-device-a1-trigger"));
     assert!(h.click("app-device-a1-menu-tablet"));
 
@@ -1301,7 +1308,7 @@ fn c3_cmd_d_and_backspace_blocked_while_menu_or_trash_confirm_open() {
 #[test]
 fn c3_backspace_blocked_while_download_menu_open_flag_off() {
     let doc = doc_with_frames(vec![file_frame("f1", "index.html", "Home", 0.0, 0.0)]);
-    let mut h = mount_canvas(doc, false, default_backend(), BTreeMap::new());
+    let mut h = clear_of_the_tools(mount_canvas(doc, false, default_backend(), BTreeMap::new()));
     h.update(|s, _| {
         s.selection.insert("f1".into());
     });
@@ -1347,7 +1354,7 @@ fn c3_trash_dims_pages_frames_and_restores_on_failure() {
     backend.hold_trash = true;
     backend.place_components_reply =
         PlaceComponentsReply::Ok { page_id: "page-1".into(), placed: vec!["c1".into()], already: Vec::new() };
-    let mut h = mount_canvas(doc, true, backend, BTreeMap::new());
+    let mut h = clear_of_the_tools(mount_canvas(doc, true, backend, BTreeMap::new()));
     assert!(h.click("app-more-a1-trigger"));
     assert!(h.click("app-more-a1-menu-trash"));
     assert!(h.click("app-more-a1-trash-confirm"));
@@ -1359,24 +1366,6 @@ fn c3_trash_dims_pages_frames_and_restores_on_failure() {
     assert!(!h.state().is_frame_dimmed("a1"));
     assert!(!h.state().is_frame_dimmed("a2"));
     assert!(toasts_of(&h).iter().any(|t| t.title.contains("Trash")));
-}
-
-/// A file that went to the Trash while the canvas could not change, and could not be put back,
-/// says where it is.
-#[test]
-fn a_trash_that_could_not_be_restored_says_the_file_is_in_the_trash() {
-    let doc = doc_with_frames(vec![app_frame("a1", "/pricing", "Pricing", 0.0, 0.0)]);
-    let mut backend = running_app_backend(&[(".", "App")]);
-    backend.hold_trash = true;
-    let mut h = mount_canvas(doc, true, backend, BTreeMap::new());
-    h.update(|s, tx| {
-        s.trash_app_page("a1", Some(tx));
-    });
-    let req_id = *h.state().ipc.borrow().trash_req_ids.last().unwrap();
-    h.update(|s, tx| s.deliver_trash_reply(req_id, AppPageTrashReply::RestoreFailed("io".into()), Some(tx)));
-    assert!(!h.state().is_frame_dimmed("a1"));
-    let expected = "The page's file is in the Trash, but the canvas couldn't change. Put the file back from the Trash.";
-    assert!(toasts_of(&h).iter().any(|t| t.title == expected));
 }
 
 /// ts: 3c: a Trash that lands after the person moved on leaves their focus where it is
@@ -2292,7 +2281,7 @@ fn c5a_check_consistency_in_frame_more_menu_checks_only_that_frame() {
         app_frame("a1", "/pricing", "Pricing", 0.0, 0.0),
         app_frame("a2", "/docs", "Docs", 1320.0, 0.0),
     ]);
-    let mut h = mount_canvas(doc, true, running_app_backend(&[(".", "App")]), BTreeMap::new());
+    let mut h = clear_of_the_tools(mount_canvas(doc, true, running_app_backend(&[(".", "App")]), BTreeMap::new()));
     let mut p1 = None;
     let mut p2 = None;
     h.update(|s, _| {
@@ -2690,17 +2679,6 @@ fn c5b_design_system_changed_rereads_styles_frame_only_for_own_workspace() {
     assert_eq!(h.state().ipc.borrow().design_system_calls.len(), initial + 1);
 }
 
-/// ts: 5b: the Styles frame's resizer stops at 480 × 360
-#[test]
-fn c5b_styles_frame_resizer_stops_at_480x360() {
-    let doc = doc_with_frames(vec![styles_frame("st1", ".", "page-1")]);
-    let mut h = mount_canvas(doc, true, running_app_backend(&[(".", "App")]), BTreeMap::new());
-    h.update(|s, _| s.apply_resize_drag("st1", 200.0, 150.0, false));
-    let f = &h.state().shown_doc().unwrap().frames[0];
-    assert!((f.w - 480.0).abs() < 1e-6);
-    assert!((f.h - 360.0).abs() < 1e-6);
-}
-
 /// Each mount of a card asks main again, so a card that comes back uses the new answer, not the
 /// one its earlier page was admitted with.
 #[test]
@@ -2936,4 +2914,15 @@ fn v2_backup_dir_shows_one_time_toast_even_after_workspaces_changed() {
     let toasts = toasts_of(&h);
     let backup_toasts: Vec<_> = toasts.iter().filter(|t| t.title.contains("/tmp/design-v2-backup")).collect();
     assert_eq!(backup_toasts.len(), 1);
+}
+
+/// ts: 5b: the Styles frame's resizer stops at 480 × 360
+#[test]
+fn c5b_styles_frame_resizer_stops_at_480x360() {
+    let doc = doc_with_frames(vec![styles_frame("st1", ".", "page-1")]);
+    let mut h = mount_canvas(doc, true, running_app_backend(&[(".", "App")]), BTreeMap::new());
+    h.update(|s, _| s.apply_resize_drag("st1", 200.0, 150.0, false));
+    let f = &h.state().shown_doc().unwrap().frames[0];
+    assert!((f.w - 480.0).abs() < 1e-6);
+    assert!((f.h - 360.0).abs() < 1e-6);
 }

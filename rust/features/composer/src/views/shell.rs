@@ -2642,6 +2642,7 @@ pub fn composer<H: ComposerHost + 'static>(host: &H, m: &Motion, p: &Pal, t: &Ty
             state.meter_open,
             meter_compact,
             snap.quiet_context_meter,
+            host.context_details(),
             m,
             p,
             t,

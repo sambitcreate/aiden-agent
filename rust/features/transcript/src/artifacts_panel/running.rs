@@ -72,7 +72,7 @@ impl ArtifactWork {
 }
 
 /// What a failed refresh shows before its reason.
-const REFRESH_FAILED: &str = "Couldn\u{2019}t refresh: ";
+pub(super) const REFRESH_FAILED: &str = "Couldn\u{2019}t refresh: ";
 
 /// Whether `page` of `workspace` is the one on screen.
 fn on_screen(host: &dyn ArtifactsPanelHost, workspace_id: &str, artifact_id: &str) -> bool {

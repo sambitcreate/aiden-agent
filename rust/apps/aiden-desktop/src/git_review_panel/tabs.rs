@@ -9,15 +9,26 @@ use super::*;
 pub fn review_tab_body(s: &App) -> El {
     let (p, t, _) = kit(s);
     let sub = s.environment_ui.review_subtab;
+    // A segmented control: the chosen source is the raised pill in the well.
     let tab = |key: &'static str, name: &str, mode: ReviewSubtab| {
-        Button::<App>::new(key, name)
-            .variant(if sub == mode { Variant::Filled } else { Variant::Bar })
-            .size(Size::Small)
-            .on_press(move |s: &mut App, _| s.set_review_mode(mode))
-            .build(&p, &t)
+        let selected = sub == mode;
+        let label = text(name.to_owned()).font(t.button).color(if selected { p.text } else { p.text2 });
+        let button = row()
+            .key(key)
             .role("tab")
-            .focusable(sub == mode)
-            .focus_selected(sub == mode)
+            .label(name.to_owned())
+            .focusable(selected)
+            .focus_selected(selected)
+            .press_on_return()
+            .hover_group_pointer()
+            .h(28.0)
+            .items_center()
+            .px(10.0)
+            .button_shape()
+            .focus_default(&p)
+            .on_press(move |s: &mut App| s.set_review_mode(mode))
+            .child(label.group_color(p.text));
+        if selected { p.apply_shadows(button.fill(p.popover), p.elevation.control) } else { button }
     };
     let mut modes = vec![
         ("review-subtab-changes", "Changes", ReviewSubtab::Changes),
@@ -32,7 +43,10 @@ pub fn review_tab_body(s: &App) -> El {
     let tabs = row()
         .role("tablist")
         .label("Review source")
-        .gap(4.0)
+        .items_center()
+        .padding(2.0)
+        .radius(RADII.control)
+        .fill(p.well)
         .on_key(move |s: &mut App, ev, tx| {
             let at = modes.iter().position(|(.., mode)| *mode == s.environment_ui.review_subtab).unwrap_or(0);
             let next = match &ev.key {

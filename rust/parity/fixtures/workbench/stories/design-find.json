@@ -1,0 +1,229 @@
+{
+  "about": "workbench/design-find: the canvas's Find",
+  "extends": "design",
+  "channels": {
+    "app:getInfo": {
+      "name": "Aiden Agent",
+      "version": "0.0.0-reference",
+      "environment": "reference",
+      "capabilities": {
+        "platform": "darwin",
+        "subagents": true,
+        "bots": true,
+        "appUpdates": false,
+        "appUpdateNeedsPassword": false,
+        "computerUse": true,
+        "botComputers": true,
+        "hooks": true,
+        "mcpServer": true,
+        "childChats": true,
+        "dockIcon": true,
+        "badgeCount": true,
+        "accessibilityPaste": true,
+        "dictationHoldToTalk": true,
+        "dictationHoldSetup": false,
+        "dictationHoldTrigger": null,
+        "linuxPaste": false,
+        "nativeShare": true,
+        "macAppConnectors": true,
+        "appleFoundationModels": true,
+        "geminiLive": true,
+        "devices": true,
+        "createImages": true,
+        "designMode": true,
+        "designLive": true
+      }
+    },
+    "chats:list": [
+      {
+        "id": "scene-chat",
+        "workspaceId": "aiden-e2e-workspace",
+        "title": "Plan the launch checklist",
+        "createdAt": 1764000000000,
+        "updatedAt": 1764000001000,
+        "lastActivityAt": 1764000001000,
+        "designMode": true
+      },
+      {
+        "id": "scene-older",
+        "workspaceId": "aiden-e2e-workspace",
+        "title": "Summarize the notes",
+        "createdAt": 1763913600000,
+        "updatedAt": 1763913600000,
+        "lastActivityAt": 1763913600000
+      }
+    ],
+    "chats:get": {
+      "$byArg": {
+        "scene-chat": {
+          "chat": {
+            "id": "scene-chat",
+            "workspaceId": "aiden-e2e-workspace",
+            "title": "Plan the launch checklist",
+            "createdAt": 1764000000000,
+            "updatedAt": 1764000001000,
+            "messages": [
+              {
+                "id": "m1",
+                "role": "user",
+                "content": "Help me plan the launch checklist.",
+                "createdAt": 1764000000000
+              },
+              {
+                "id": "m2",
+                "role": "assistant",
+                "content": "Here is a short checklist:\n\n1. Freeze the release branch.\n2. Run the full test suite.\n3. Write the release notes.",
+                "createdAt": 1764000001000
+              }
+            ],
+            "designMode": true
+          },
+          "imageArtifactRecoveryPending": false,
+          "imageArtifactRecoveryUnavailable": false,
+          "reconciliation": null
+        }
+      },
+      "$default": {
+        "chat": null,
+        "imageArtifactRecoveryPending": false,
+        "imageArtifactRecoveryUnavailable": false,
+        "reconciliation": null
+      }
+    },
+    "designCanvas:get": {
+      "version": 3,
+      "revision": 5,
+      "pages": [
+        {
+          "id": "p1",
+          "name": "Launch page"
+        },
+        {
+          "id": "p2",
+          "name": "Ideas"
+        }
+      ],
+      "chatPages": {
+        "scene-chat": "p1"
+      },
+      "frames": [
+        {
+          "id": "f1",
+          "kind": "frame",
+          "title": "Frame",
+          "x": 40,
+          "y": 60,
+          "w": 260,
+          "h": 200,
+          "pageId": "p1",
+          "createdBy": "person"
+        },
+        {
+          "id": "f2",
+          "kind": "shape",
+          "title": "Rectangle",
+          "x": 70,
+          "y": 100,
+          "w": 120,
+          "h": 80,
+          "pageId": "p1",
+          "createdBy": "person",
+          "shape": "rect",
+          "fill": "blue",
+          "radius": 8,
+          "text": "Hero"
+        },
+        {
+          "id": "f3",
+          "kind": "note",
+          "title": "Note",
+          "x": 340,
+          "y": 60,
+          "w": 180,
+          "h": 120,
+          "pageId": "p1",
+          "createdBy": "person",
+          "text": "Try a **shorter** headline.\n\n- one line\n- no comma"
+        },
+        {
+          "id": "f4",
+          "kind": "text",
+          "title": "Text",
+          "x": 340,
+          "y": 210,
+          "w": 200,
+          "h": 40,
+          "pageId": "p1",
+          "createdBy": "person",
+          "text": "Launch in one day",
+          "size": "large"
+        },
+        {
+          "id": "f5",
+          "kind": "shape",
+          "title": "Oval",
+          "x": 200,
+          "y": 110,
+          "w": 80,
+          "h": 60,
+          "pageId": "p1",
+          "createdBy": "person",
+          "shape": "oval",
+          "fill": "green"
+        }
+      ],
+      "comments": [
+        {
+          "id": "c1",
+          "pageId": "p1",
+          "frameId": "f3",
+          "x": 380,
+          "y": 100,
+          "note": "Make this warmer",
+          "state": "open",
+          "anchorState": "anchored",
+          "createdAt": "2025-11-24T10:00:00.000Z"
+        },
+        {
+          "id": "c2",
+          "pageId": "p1",
+          "x": 300,
+          "y": 280,
+          "note": "Add a button here",
+          "state": "sent",
+          "anchorState": "anchored",
+          "createdAt": "2025-11-24T10:01:00.000Z",
+          "reply": {
+            "text": "Added one under the text.",
+            "at": "2025-11-24T10:05:00.000Z"
+          }
+        }
+      ]
+    },
+    "designCanvas:save": {
+      "ok": true,
+      "revision": 6
+    },
+    "app:designWindowCanWiden": false,
+    "designCanvas:view": null,
+    "designCanvas:grant": {
+      "grant": "g1"
+    },
+    "designCanvas:view:get": null,
+    "designApp:saveWatchOff:get": null,
+    "designCanvas:cancelComponentSnapshots": true,
+    "designCanvas:watch": null,
+    "designApp:status:get": {
+      "workspaceId": "aiden-e2e-workspace",
+      "apps": [],
+      "candidates": [],
+      "chosen": [],
+      "servers": [],
+      "targets": []
+    },
+    "designApp:boardStatus:get": {
+      "workspaceId": "aiden-e2e-workspace",
+      "boards": []
+    }
+  }
+}

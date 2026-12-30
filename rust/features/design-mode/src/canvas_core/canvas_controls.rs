@@ -70,6 +70,19 @@ pub fn canvas_tool_rail<S: 'static>(props: CanvasToolRailProps<S>, p: &Pal, t: &
     rail
 }
 
+/// A group of tools floating over the canvas (`glass-surface rounded-button p-1 shadow-control`).
+pub(crate) fn glass_group(p: &Pal) -> El {
+    // `.hit()`: a press between two buttons stays off the canvas below.
+    let group =
+        row().hit().items_center().gap(2.0).padding(4.0).fill(opaque_over(p.glass, p.window_base)).button_shape();
+    control_shadows(p).into_iter().fold(group, El::box_shadow)
+}
+
+/// The line between two groups of tools (`mx-1 h-4 w-px`).
+pub(crate) fn tool_divider(p: &Pal) -> El {
+    el().w(1.0).h(16.0).mx(4.0).fill(p.separator).a11y_hidden()
+}
+
 /// Props for [`canvas_zoom_controls`].
 pub struct CanvasZoomControlsProps<S> {
     /// Current zoom factor.
@@ -196,6 +209,8 @@ pub struct CanvasNodeChromeProps {
     pub status: Option<String>,
     /// Optional rich status element in place of plain status text.
     pub status_el: Option<El>,
+    /// The header's key, where it isn't `<key>-header`.
+    pub header_key: Option<String>,
     /// Optional trailing toolbar element.
     pub toolbar: Option<El>,
     /// Fill the node's box edge-to-edge with no body padding.
@@ -218,6 +233,7 @@ impl CanvasNodeChromeProps {
             selected,
             status: None,
             status_el: None,
+            header_key: None,
             toolbar: None,
             flush: false,
             tint: None,
@@ -258,7 +274,12 @@ pub fn canvas_node_chrome(props: CanvasNodeChromeProps, p: &Pal, t: &Type) -> El
         root = root.box_shadow(shadow);
     }
 
-    let mut header = row().key(format!("{}-header", props.key)).min_h(36.0).items_center().gap(8.0).px(12.0);
+    let mut header = row()
+        .key(props.header_key.unwrap_or_else(|| format!("{}-header", props.key)))
+        .min_h(36.0)
+        .items_center()
+        .gap(8.0)
+        .px(12.0);
 
     let title_el = props
         .title_slot

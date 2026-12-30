@@ -1,0 +1,19 @@
+{
+  "comment": "Looked at by eye beside the Rust app: an artifact's menu.",
+  "story": "artifacts-actions",
+  "path": "/chat/scene-chat",
+  "sizes": [
+    "1280x800"
+  ],
+  "case": {
+    "selector": "#root"
+  },
+  "steps": [
+    {
+      "click": "[aria-label='Workspace tools'] button:has-text('Artifacts')"
+    },
+    {
+      "click": "[aria-label='Actions for Open pull requests']"
+    }
+  ]
+}

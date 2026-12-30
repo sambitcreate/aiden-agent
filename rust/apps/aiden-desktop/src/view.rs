@@ -891,12 +891,20 @@ fn design_app_chip_handlers(s: &App) -> Option<aiden_feature_design_mode::app_ch
     })
 }
 
-fn design_top_bar_controls(s: &App, stacked: bool) -> Option<El> {
+/// The live app's status chip, which the canvas draws before its own actions.
+pub(crate) fn design_app_chip(s: &App, p: &aiden_ui::Pal, t: &aiden_ui::Type) -> Option<El> {
+    s.design_pane.app_chip_el::<App>(s.top.chat_id.as_deref(), design_app_chip_handlers(s), p, t)
+}
+
+/// The Design mode toggle, and Chat | Canvas while one of them shows (`WorkspaceToolButtons` `leading`).
+pub(crate) fn design_top_bar_controls(s: &App) -> Option<El> {
+    use aiden_feature_design_mode::panels::layout::DesignLayoutMode;
+    let stacked = crate::design::layout::resolved(s).mode == DesignLayoutMode::Stacked;
     if !s.design_mode_enabled() {
         return None;
     }
     let bar_chat_id = s.top.chat_id.as_deref()?;
-    let (p, t, m) = kit(s);
+    let (p, t, _) = kit(s);
     let platform = KeyboardPlatform::from_host(s.env.platform);
     let override_binding = s.bindings().get(aiden_keymap::CommandId::DesignToggle);
     let on_toggle: aiden_feature_design_mode::app_chrome::top_bar::DesignModeToggleHandler<App> =
@@ -905,18 +913,7 @@ fn design_top_bar_controls(s: &App, stacked: bool) -> Option<El> {
                 app.set_chat_design_mode(&chat_id, enabled, source);
             }
         });
-    let chip_handlers = design_app_chip_handlers(s);
-    let controls = s.design_pane.top_bar_controls::<App>(
-        Some(bar_chat_id),
-        s.viewport(),
-        platform,
-        override_binding,
-        on_toggle,
-        chip_handlers,
-        &p,
-        &t,
-        &m,
-    );
+    let controls = s.design_pane.mode_toggle::<App>(Some(bar_chat_id), platform, override_binding, on_toggle, &p, &t);
     let pane_switch = if stacked {
         use aiden_feature_design_mode::panels::layout::{DesignPane as LayoutPane, LAYOUT_PANE_SWITCH_KEY};
         use aiden_ui::components::controls::{Choice, segmented};
@@ -945,19 +942,14 @@ fn design_top_bar_controls(s: &App, stacked: bool) -> Option<El> {
         (None, None) => None,
         (Some(sw), None) => Some(sw),
         (None, Some(c)) => Some(c),
-        (Some(sw), Some(c)) => Some(row().key("design-top-bar-group").items_center().gap(6.0).child(sw).child(c)),
+        (Some(sw), Some(c)) => Some(row().key("design-top-bar-group").items_center().gap(2.0).child(c).child(sw)),
     }
 }
 
-/// The chat's header: the top bar with the Design controls, over the wider-window banner.
+/// The chat's header: the top bar over the wider-window banner.
 const CHAT_HEADER_KEY: &str = "chat-header";
 
-fn attach_design_top_bar(s: &App, mut top_bar: El) -> El {
-    let layout = crate::design::layout::resolved(s);
-    let stacked = layout.mode == aiden_feature_design_mode::panels::layout::DesignLayoutMode::Stacked;
-    if let Some(controls) = design_top_bar_controls(s, stacked) {
-        top_bar = top_bar.child(controls);
-    }
+fn attach_design_top_bar(s: &App, top_bar: El) -> El {
     let (p, t, _) = kit(s);
     let mut header = col().key(CHAT_HEADER_KEY).w_full().child(top_bar);
     if let Some(banner) = crate::design::layout::banner(s, &p, &t) {
@@ -1046,6 +1038,7 @@ fn wrap_chat_workspace(s: &App, cx: &Cx<App>, body: El) -> El {
         // A presentation fills the window (`presentation_overlay`); its pane waits underneath.
         return frame;
     }
+    let frame = frame.children(s.design_pane.app_sheets::<App>(s.viewport(), design_app_chip_handlers(s), &p, &t, &m));
     let canvas_el = crate::design::DesktopDesignPane::view_with::<App>(s, &p, &t, &m);
     let mut canvas = col().key("design-canvas-column").min_w(0.0).min_h(0.0).child(canvas_el);
     if let Some(logs) = design_logs_drawer_overlay(s, &p, &t) {
@@ -1159,7 +1152,10 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
             }
         }
         Route::Studio { feature: aiden_keymap::StudioFeature::CreateImages, .. } if s.create_images_enabled() => {
-            chat_shell(s, cx, aiden_feature_images::views::view(s))
+            // Its own title and buttons are the header (`canvas/studio-surface.tsx`).
+            chat_shell_with_top_bar(s, cx, |_local_top_bar| {
+                col().w_full().h_full().child(aiden_feature_images::views::view(s))
+            })
         }
         Route::NotFound { .. } | Route::Retired | Route::Studio { .. } => not_found(s),
     };

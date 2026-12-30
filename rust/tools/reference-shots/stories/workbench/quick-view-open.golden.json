@@ -1,0 +1,19 @@
+{
+  "comment": "Looked at by eye beside the Rust app: Quick View with Environment and Changes open.",
+  "story": "quick-view-open",
+  "path": "/chat/scene-chat",
+  "sizes": [
+    "1280x800"
+  ],
+  "case": {
+    "selector": "#root"
+  },
+  "steps": [
+    {
+      "click": "[data-quick-view-section=environment] button"
+    },
+    {
+      "click": "[data-quick-view-section=changes] button"
+    }
+  ]
+}

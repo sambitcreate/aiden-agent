@@ -8,9 +8,10 @@ use aiden_browser::types::BrowserTab;
 use aiden_icons::lucide;
 use aiden_ui::components::button::{Button, Size};
 use aiden_ui::{Pal, Type};
-use rune::{El, Tx, col, icon, text};
+use rune::{El, Tx, col, icon};
 
 use crate::host::{BrowserHost, BrowserPanelCommand};
+use crate::start_page::{empty_note, empty_page};
 
 /// Reloads the failed page.
 pub const BROWSER_RELOAD_PAGE_KEY: &str = "browser-reload-page-btn";
@@ -116,30 +117,30 @@ pub fn run_fault_action<H: BrowserHost>(h: &mut H, fault: &BrowserFault, tx: &mu
     h.on_browser_command(fault.action.clone(), tx);
 }
 
-/// The fault filling the page area: the host's recovery card, else the panel's own words.
+/// The fault filling the page area. A page's own failure is drawn as React draws it: what happened,
+/// why, and the step. One of the engine, which React never has, is the host's recovery card.
 pub(crate) fn fault_page<H: BrowserHost>(host: &H, fault: BrowserFault, reduced: bool, p: &Pal, t: &Type) -> El {
-    let page = col()
-        .w_full()
-        .grow(1.0)
-        .items_center()
-        .justify_center()
-        .padding(24.0)
-        .gap(8.0)
-        .child(icon(&lucide::GLOBE, 24.0).color(p.text3));
-    if let Some(card) = host.browser_fault_card(&fault) {
-        return page.child(col().w_full().max_w(420.0).child(card));
+    if fault.details.is_some()
+        && let Some(card) = host.browser_fault_card(&fault)
+    {
+        return col()
+            .w_full()
+            .grow(1.0)
+            .items_center()
+            .justify_center()
+            .padding(30.0)
+            .gap(9.0)
+            .child(icon(&lucide::GLOBE, 26.0).color(p.text3).mb(4.0).a11y_hidden())
+            .child(col().w_full().max_w(420.0).child(card));
     }
     let run = fault.clone();
-    page.child(text(fault.title).font(t.strong).color(p.text))
-        .child(text(fault.cause).font(t.small).color(p.text2).wrap())
-        .child(text(fault.preserved).font(t.small).color(p.text2).wrap())
-        .child(
-            Button::<H>::new(fault.action_key, fault.action_label)
-                .size(Size::Small)
-                .reduced(reduced)
-                .on_press(move |h: &mut H, tx: &mut Tx| run_fault_action(h, &run, tx))
-                .build(p, t),
-        )
+    empty_page(&fault.title, p, t).child(empty_note(fault.cause, p, t)).child(
+        Button::<H>::new(fault.action_key, fault.action_label)
+            .size(Size::Small)
+            .reduced(reduced)
+            .on_press(move |h: &mut H, tx: &mut Tx| run_fault_action(h, &run, tx))
+            .build(p, t),
+    )
 }
 
 #[cfg(test)]

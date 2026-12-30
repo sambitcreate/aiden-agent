@@ -27,7 +27,8 @@ use rune::{El, Family, Key, KeyEvent, ScrollSpec, TextStyle, Tx, col, el, row, t
 
 use crate::nodes::shared::{
     AddChipOutcome, CHIP_STORE_FULL_MESSAGE, ElementChipStore, FontAvailabilityProbe, FontMeasurer, FrameEvent,
-    UnavailableFontMeasurer, canvas_node_chrome, frame_skeleton, live_announcement, next_announcement, with_shadows,
+    NodeTitleRow, UnavailableFontMeasurer, canvas_node_chrome, frame_skeleton, live_announcement, next_announcement,
+    with_shadows,
 };
 
 const SAMPLE: &str = "The quick brown fox jumps over the lazy dog";
@@ -1742,7 +1743,7 @@ fn missing_body_view<S: 'static>(
 /// Rune `El` view for `StylesFrame` with explicit palette and typography (self-hosted [`StylesFrameState`]).
 pub fn styles_frame_view_with(state: &StylesFrameState, p: &Pal, t: &Type) -> El {
     let hooks = StylesFrameHooks { state: |s, _| Some(s), state_mut: |s, _| Some(s) };
-    styles_frame_view_for(state, &state.frame.id, hooks, p, t)
+    styles_frame_view_for(state, &state.frame.id, hooks, NodeTitleRow::default(), p, t)
 }
 
 /// Host-generic Rune `El` view for `StylesFrame`, registering every event handler on `S`.
@@ -1750,6 +1751,7 @@ pub fn styles_frame_view_for<S: 'static>(
     host: &S,
     frame_id: &str,
     hooks: StylesFrameHooks<S>,
+    title_row: NodeTitleRow,
     p: &Pal,
     t: &Type,
 ) -> El {
@@ -1758,12 +1760,9 @@ pub fn styles_frame_view_for<S: 'static>(
     };
     let lookup_id = frame_id.to_owned();
     let label = state.label().to_owned();
-    let state_frame_id = state.frame.id.clone();
-    let key_prefix = format!("styles-frame-{state_frame_id}");
+    let key_prefix = format!("styles-frame-{}", state.frame.id);
     let model = state.model();
-    let status_text = state.header_status_text();
-    let status_el = status_text.map(|s| text(s).font(t.small).color(p.text2).truncate());
-
+    let status_el = state.header_status_text().map(|s| text(s).font(t.small).color(p.text2).truncate());
     let more_name = if state.frame.title.is_empty() { "frame".to_owned() } else { state.frame.title.clone() };
     let lid_more = lookup_id.clone();
     let toolbar = Button::<S>::new(format!("{key_prefix}-more"), format!("More actions for {more_name}"))
@@ -1856,12 +1855,13 @@ pub fn styles_frame_view_for<S: 'static>(
     };
     region = region.child(body_content);
 
+    let title = text(label.clone()).font(t.strong_plain).color(p.text).truncate();
     let chrome = canvas_node_chrome(
         format!("{key_prefix}-chrome"),
         &label,
-        None,
+        Some(NodeTitleRow::title(title_row.title, title_row.pressable, title)),
         status_el,
-        Some(toolbar),
+        NodeTitleRow::toolbar(title_row.actions, Some(toolbar)),
         region,
         state.selected,
         false,

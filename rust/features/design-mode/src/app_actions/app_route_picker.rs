@@ -784,7 +784,6 @@ where
                         .caret(p.text, p.list_selection)
                         .color(p.text)
                         .w(128.0)
-                        .h(28.0)
                         .no_focus_ring()
                         .on_focus_change(move |s: &mut S, on: bool, _| {
                             let st = access(s);

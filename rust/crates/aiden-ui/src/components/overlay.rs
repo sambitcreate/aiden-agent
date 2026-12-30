@@ -842,6 +842,13 @@ pub enum MenuTone {
     StatusRed,
 }
 
+/// A colour shown as a dot (`size-3.5 rounded-full`): in a menu's row and on the select it opens.
+pub fn color_swatch(color: rune::Color, p: &Pal) -> El {
+    let dot = crate::ShapeExt::circle(el().size(14.0, 14.0)).fill(color).a11y_hidden();
+    // The popover's own colour, for "no colour", shows by its edge only.
+    if color == p.popover { p.apply_shadows(dot, p.elevation.control) } else { dot }
+}
+
 /// One menu item.
 #[derive(Clone, Debug)]
 pub struct MenuItem {
@@ -855,6 +862,14 @@ pub struct MenuItem {
     pub tone: MenuTone,
     pub disabled: bool,
     pub help: Option<String>,
+    /// A round sample of the colour the row picks, before its words.
+    pub swatch: Option<rune::Color>,
+    /// The row's key where it isn't `<menu key>-<id>`.
+    pub key: Option<String>,
+    /// The row's accessible name where it says more than its label.
+    pub spoken: Option<String>,
+    /// A disabled row the keyboard still reaches (`aria-disabled`), to say why it is off.
+    pub reachable: bool,
 }
 
 impl MenuItem {
@@ -868,7 +883,33 @@ impl MenuItem {
             tone: MenuTone::Default,
             disabled: false,
             help: None,
+            swatch: None,
+            key: None,
+            spoken: None,
+            reachable: false,
         }
+    }
+
+    pub fn keyed(mut self, key: impl Into<String>) -> Self {
+        self.key = Some(key.into());
+        self
+    }
+
+    pub fn spoken(mut self, name: impl Into<String>) -> Self {
+        self.spoken = Some(name.into());
+        self
+    }
+
+    /// Turns the row off and leaves it in reach of the keyboard.
+    pub fn off_but_reachable(mut self) -> Self {
+        self.disabled = true;
+        self.reachable = true;
+        self
+    }
+
+    /// The key of this row in the menu `menu`.
+    fn row_key(&self, menu: &str) -> String {
+        self.key.clone().unwrap_or_else(|| format!("{menu}-{}", self.id))
     }
 
     pub fn detail(mut self, detail: impl Into<String>) -> Self {
@@ -1046,7 +1087,7 @@ fn walk_rows<S: 'static>(
         }
         if let Some((row, item)) = state.highlighted.and_then(|row| Some((row, entries.get(row)?.row_item()?))) {
             highlight(s, Some(row));
-            tx.focus(format!("{key}-{}", item.id), true);
+            tx.focus(item.row_key(&key), true);
         }
         true
     }
@@ -1120,10 +1161,10 @@ pub fn menu<S: 'static>(
             _ => ("menuitem", None, false),
         };
         let mut row_el = row()
-            .key(format!("{key}-{}", item.id))
+            .key(item.row_key(key))
             .role(role)
-            .label(item.label.clone())
-            .focusable(!item.disabled)
+            .label(item.spoken.clone().unwrap_or_else(|| item.label.clone()))
+            .focusable(!item.disabled || item.reachable)
             .no_focus_ring()
             .items_center()
             .gap(8.0)
@@ -1146,6 +1187,9 @@ pub fn menu<S: 'static>(
                     .items_center()
                     .child(icon(&aiden_icons::lucide::CHECK, 14.0).color(ink)),
             );
+        }
+        if let Some(color) = item.swatch {
+            row_el = row_el.child(color_swatch(color, p));
         }
         if let Some(i) = item.icon {
             let glyph = icon(i, 16.0).color(ink);

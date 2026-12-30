@@ -762,3 +762,9 @@ pub fn composer_and_canvas_view(host: &ComposerAndCanvasHost, _cx: &mut Cx<Compo
         )
         .child(design_canvas_view_with(host, &pal, &ty, &motion))
 }
+
+/// Moves the page down: its first rows start under the tools floating over the canvas, as in main.
+pub fn clear_of_the_tools<S: HasDesignCanvasShell>(mut h: aiden_rune_test::Harness<S>) -> aiden_rune_test::Harness<S> {
+    h.update(|s, _| s.shell_mut().viewport.y += 80.0);
+    h
+}

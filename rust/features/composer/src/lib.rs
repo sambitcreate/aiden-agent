@@ -64,14 +64,14 @@ pub use views::callbacks::{open_picker, present_question, request_attach, submit
 pub use views::chip_popover::{CHIP_POPOVER_CLOSE_DELAY_MS, CHIP_POPOVER_OPEN_DELAY_MS, ChipPopover};
 pub use views::commands::{has_attachments_or_skill, payload_after_command};
 pub use views::context_breakdown::{
-    CONTEXT_TILE_COUNT, ContextBreakdownLayout, ContextBreakdownState, ContextSegment, ContextTile,
-    PromptCacheTimerState, compaction_note, context_approaching, context_breakdown_view, context_pips_lit,
-    context_segments, context_tiles, context_tiles_label, context_tiles_view, context_window_too_small,
-    free_context_tokens, percent_of_window_label, prompt_cache_timer_view,
+    CONTEXT_TILE_COUNT, ContextBreakdownLayout, ContextSegment, ContextTile, PromptCacheTimerState, compaction_note,
+    context_approaching, context_breakdown_view, context_pips_lit, context_segments, context_tiles,
+    context_tiles_label, context_tiles_view, context_window_too_small, free_context_tokens, percent_of_window_label,
+    prompt_cache_timer_view,
 };
 pub use views::context_panel::{
-    ChatContextDetails, RecordedChatUsage, chat_context_panel, format_usage_tokens, recorded_chat_usage,
-    resolve_context_icon_slug,
+    ChatContextDetails, ContextPanelOptions, RecordedChatUsage, chat_context_panel, format_usage_tokens,
+    recorded_chat_usage, resolve_context_icon_slug,
 };
 pub use views::design::{
     DESIGN_COMMENT_TRAY_KEY, DESIGN_COMMENT_TRAY_SEND_KEY, DESIGN_ELEMENT_CHIPS_KEY, design_element_chip_remove_key,
@@ -92,7 +92,9 @@ pub use views::history::{
 pub use views::mentions::{
     MENTION_CHIPS_KEY, MENTION_LIST_KEY, MENTION_PICKER_KEY, mention_chip_key, mention_option_key,
 };
-pub use views::meter::{METER_KEY, context_meter, context_meter_with_options, details as context_meter_details};
+pub use views::meter::{
+    METER_KEY, context_meter, context_meter_with_options, context_pips, details as context_meter_details,
+};
 pub use views::notices::{ExpiryNotice, ask_user_question_countdown, expiry_notice, spending_notice};
 pub use views::picker::{
     CLONE_DEST_KEY, CLONE_URL_KEY, PICKER_TRIGGER_KEY, close_picker, deliver_clone_outcome, deliver_clone_progress,
@@ -475,6 +477,14 @@ pub trait ComposerHost: AppEnv + AppFeedback + AppOverlays {
     /// The effective "Open folder" shortcut, pretty-printed for the platform
     /// (`useOptionalShortcutLabel("workspace.openFolder")`); `None` when unassigned.
     fn open_folder_shortcut(&self) -> Option<String> {
+        None
+    }
+    /// Opens the Context tab from the meter's "View context details" (`onViewDetails`); `None` leaves
+    /// the button out.
+    fn context_details(&self) -> Option<fn(&mut Self, &mut rune::Tx)>
+    where
+        Self: Sized,
+    {
         None
     }
     /// The view state.

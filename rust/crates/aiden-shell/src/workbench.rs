@@ -258,15 +258,15 @@ pub fn workbench_tab_strip<S: 'static>(strip: WorkbenchStrip<S>, look: &Workbenc
             .focus_selected(tab.selected)
             .focusable(!busy)
             .items_center()
-            .gap(6.0)
-            .h(28.0)
-            .px(8.0)
+            .gap(Size::Small.metrics().2)
+            .h(Size::Small.metrics().0)
+            .px(Size::Small.metrics().1)
             .button_shape()
             .focus_inset(p);
         if let Some(glyph) = tab.icon {
-            button = button.child(icon(glyph, 16.0).color(p.text2).a11y_hidden());
+            button = button.child(icon(glyph, Size::Small.metrics().3).color(p.text).a11y_hidden());
         }
-        button = button.child(text(tab.label.clone()).font(t.small).color(p.text).max_w(128.0).truncate());
+        button = button.child(text(tab.label.clone()).font(t.button).color(p.text).max_w(128.0).truncate());
         if busy {
             button = button.disabled(true).opacity(DISABLED_OPACITY);
         } else {
@@ -317,6 +317,7 @@ pub fn workbench_tab_strip<S: 'static>(strip: WorkbenchStrip<S>, look: &Workbenc
                     .variant(Variant::Transparent)
                     .size(Size::Small)
                     .icon(&lucide::X)
+                    .icon_size(12.0)
                     .icon_only()
                     .reduced(m.reduced)
                     .disabled(busy)
@@ -330,7 +331,7 @@ pub fn workbench_tab_strip<S: 'static>(strip: WorkbenchStrip<S>, look: &Workbenc
 
     let bar = |key: &str, label: &str, glyph| {
         Button::<S>::new(key.to_owned(), label.to_owned())
-            .variant(Variant::Bar)
+            .variant(Variant::Transparent)
             .size(Size::Small)
             .icon(glyph)
             .icon_only()
