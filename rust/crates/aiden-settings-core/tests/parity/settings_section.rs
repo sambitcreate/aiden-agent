@@ -556,7 +556,7 @@ fn matching_settings_sections_returns_every_match_in_priority_order() {
     }
 }
 
-/// ts: settingsPathLabel formats single-tab pages, multi-tab pages, anchors, and subpages
+/// rust-only: v0.75.0 "settingsPathLabel formats single-tab pages, multi-tab pages, anchors, and subpages"
 #[test]
 fn settings_path_label_formats_single_tab_pages_multi_tab_pages_anchors_and_subpages() {
     // Every section, as `settingsPathLabel` of 949c8031c2 answers it.

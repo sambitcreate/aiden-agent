@@ -4583,9 +4583,7 @@ fn ssh_host_editor_dialog(s: &App) -> El {
         DialogFrame {
             key: "ssh-host-dialog",
             title,
-            description: Some(
-                "Uses system ssh with BatchMode (key must be in ssh-agent or SSH config). Targets pointing to this Mac are skipped.",
-            ),
+            description: Some(aiden_feature_devices::settings::SSH_HOST_DIALOG_DESCRIPTION),
             size: DialogSize::Default,
             layer: DialogLayer::Modal,
             viewport: s.viewport(),

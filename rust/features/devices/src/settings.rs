@@ -34,6 +34,9 @@ use crate::host_diagnostics::{
     tool_version_summary,
 };
 
+/// The description of the SSH host dialog (`simulator-ssh-hosts.tsx:400`).
+pub const SSH_HOST_DIALOG_DESCRIPTION: &str = "Uses system ssh with BatchMode (key must be in ssh-agent or SSH config). Targets pointing to this Mac are skipped.";
+
 /// Display row for an SSH host in Settings → Simulators.
 #[derive(Debug, Clone)]
 pub struct SshHostRowState {

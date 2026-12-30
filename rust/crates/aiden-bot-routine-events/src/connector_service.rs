@@ -1436,13 +1436,9 @@ impl BotConnectorWatchService {
     pub async fn authorize(&self, routine: BotEventRoutine) -> Result<RunGrant, String> {
         let private = routine.connector.filter(|private| private.deleted_at.is_none() && !self.suspended());
         let Some(private) = private else { return Err("This connector watch is unavailable.".to_owned()) };
-        match self.authorize_source(&routine.bot_id, &private.binding, None).await {
-            Ok(grant) => Ok(RunGrant::new(grant.signal.clone(), move || grant.release())),
-            Err(_) => {
-                Err("This connector's access changed. Review it in Settings → Skills & Connectors → Connectors."
-                    .to_owned())
-            }
-        }
+        let changed = "This connector's access changed. Review it in Settings → Skills & Connectors → Connectors.";
+        let grant = self.authorize_source(&routine.bot_id, &private.binding, None).await.map_err(|_| changed)?;
+        Ok(RunGrant::new(grant.signal.clone(), move || grant.release()))
     }
 
     /// `rearmSources`: keeps each enabled watch's connector open, and lets the others go.

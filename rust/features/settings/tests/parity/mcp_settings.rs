@@ -773,27 +773,13 @@ fn oauth_metadata_field_labels_optional_setup_and_exposes_invalid_addresses_acce
     assert!(mcp_oauth_metadata_field_error("file:///tmp/metadata").is_some());
     assert!(mcp_oauth_metadata_field_error("http://remote.test/metadata").is_some());
 
-    struct FieldHost {
-        edit: TextEdit,
-        hint: aiden_ui::info_hint::OpenHint,
-        look: Look,
-    }
+    struct FieldHost(TextEdit, aiden_ui::info_hint::OpenHint, Look);
+    let edit = TextEdit::new("http://remote.test/metadata");
     let mut h = Harness::mount(
-        FieldHost {
-            edit: TextEdit::new("http://remote.test/metadata"),
-            hint: aiden_ui::info_hint::OpenHint::default(),
-            look: Look::fallback(false),
-        },
+        FieldHost(edit, Default::default(), Look::fallback(false)),
         |s: &FieldHost, _cx: &mut Cx<FieldHost>| {
-            mcp_oauth_metadata_field(
-                "meta",
-                &s.edit,
-                false,
-                |st: &mut FieldHost| &mut st.edit,
-                |_, _| {},
-                (&s.hint, |st: &mut FieldHost| &mut st.hint),
-                &s.look,
-            )
+            let hint = (&s.1, (|st| &mut st.1) as fn(&mut FieldHost) -> &mut aiden_ui::info_hint::OpenHint);
+            mcp_oauth_metadata_field("meta", &s.0, false, |st: &mut FieldHost| &mut st.0, |_, _| {}, hint, &s.2)
         },
         (600.0, 200.0),
         false,

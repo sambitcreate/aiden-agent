@@ -181,7 +181,8 @@ fn the_hints_say_what_the_modes_and_the_advanced_switches_leave_out() {
     ] {
         assert!(!has_text(&h, says), "{topic} starts closed");
         let trigger = h.by_role("button", &format!("About {topic}")).unwrap_or_else(|| panic!("{topic}"));
-        assert!(h.click(trigger.key()));
+        // By keyboard: the open hint lies over the buttons below it.
+        h.focus(trigger.key());
         h.settle();
         assert!(has_text(&h, says), "{topic}");
         assert_eq!(h.all_by_role("tooltip").len(), 1);

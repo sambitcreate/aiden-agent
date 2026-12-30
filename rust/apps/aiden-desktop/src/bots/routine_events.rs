@@ -974,15 +974,12 @@ impl DesktopConnectorEnvironment {
     }
 
     fn trusted_calendar_server(&self, server_id: &str) -> HostResult<McpServer> {
+        let review = "Review the saved Composio connection in Settings → Skills & Connectors → Connectors.";
         let Some(server) = (self.configured_servers)().into_iter().find(|candidate| candidate.id == server_id) else {
-            return Err(BotConnectorWatchError::unavailable(
-                "Review the saved Composio connection in Settings → Skills & Connectors → Connectors.",
-            ));
+            return Err(BotConnectorWatchError::unavailable(review));
         };
         if !server.enabled || !mcp_server_offers_tools(Some(server.exposure)) || !server.hidden_tools.is_empty() {
-            return Err(BotConnectorWatchError::unavailable(
-                "Review the saved Composio connection in Settings → Skills & Connectors → Connectors.",
-            ));
+            return Err(BotConnectorWatchError::unavailable(review));
         }
         if self.validate_presets && !aiden_composio::service_tool::is_composio_service_server(&server) {
             return Err(BotConnectorWatchError::unavailable("Restore the trusted Composio preset."));

@@ -81,6 +81,18 @@ fn shortened_descriptions_keep_the_rest_behind_their_info_button() {
             "Press Escape or the close button to hide the pinned conversation.",
         ),
         (
+            "appearance-work-details-row",
+            "work details",
+            "Choose how much tool activity to show.",
+            "Thinking stays one line until you open it.",
+        ),
+        (
+            "appearance-busy-send-row",
+            "send behavior while busy",
+            "Enter and the Send button use this default while a response runs.",
+            "Steer accepts text only.",
+        ),
+        (
             "sched-check-backs-row",
             "chat check-backs",
             "Turning this off cancels pending check-backs.",
