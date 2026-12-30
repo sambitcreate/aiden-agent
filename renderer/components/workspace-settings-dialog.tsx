@@ -987,6 +987,7 @@ function ConnectorsTab({
                           <button
                             type="button"
                             className="rounded-menu text-secondary underline-offset-2 outline-none hover:underline"
+                            aria-label={`Change ${name} in Settings`}
                             onClick={openConnectorSettings}
                           >
                             Change in Settings
@@ -998,6 +999,7 @@ function ConnectorsTab({
                           <button
                             type="button"
                             className="rounded-menu text-secondary underline-offset-2 outline-none hover:underline"
+                            aria-label={`Fix ${name} in Settings`}
                             onClick={openConnectorSettings}
                           >
                             Fix in Settings

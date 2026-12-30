@@ -380,11 +380,12 @@ function KeyStatusBadge({ provider }: { provider: ImageGenerationProviderView })
   );
 }
 
-function NoticeLine({ notice }: { notice: Notice | undefined }) {
+function NoticeLine({ id, notice }: { id?: string; notice: Notice | undefined }) {
   if (!notice) return null;
   return (
     <Text
       as="p"
+      id={id}
       variant="small"
       color={notice.tone === "error" ? "status-red" : "secondary"}
       role={notice.tone === "error" ? "alert" : "status"}
@@ -424,6 +425,7 @@ function ProviderSetupDialog({
   const [replacing, setReplacing] = React.useState(false);
   const [draft, setDraft] = React.useState("");
   const keyHeadingId = React.useId();
+  const keyNoticeId = React.useId();
   const listHeadingId = React.useId();
   const fetchHintId = React.useId();
   const stored = provider.key.source === "stored";
@@ -484,6 +486,7 @@ function ProviderSetupDialog({
                   placeholder={`Paste a ${provider.name} API key`}
                   aria-label={`${provider.name} image API key`}
                   aria-invalid={keyNotice?.tone === "error" ? true : undefined}
+                  aria-describedby={keyNotice ? keyNoticeId : undefined}
                   disabled={savingKey}
                 />
                 <Button type="submit" size="medium" disabled={savingKey || !draft.trim()}>
@@ -538,7 +541,7 @@ function ProviderSetupDialog({
               </div>
             </div>
           )}
-          <NoticeLine notice={keyNotice} />
+          <NoticeLine id={keyNoticeId} notice={keyNotice} />
         </section>
 
         <section aria-labelledby={listHeadingId} className="grid gap-2">
@@ -1014,6 +1017,7 @@ function AddModelDialog({
     onClose();
   };
 
+  const errorId = React.useId();
   const referenceOptions: readonly string[] =
     provider === "replicate" ? Object.keys(REPLICATE_REFERENCE_FIELDS) : FAL_REFERENCE_FIELDS;
 
@@ -1071,6 +1075,7 @@ function AddModelDialog({
             autoComplete="off"
             spellCheck={false}
             aria-invalid={error ? true : undefined}
+            aria-describedby={error ? errorId : undefined}
             disabled={busy}
           />
         </label>
@@ -1144,7 +1149,7 @@ function AddModelDialog({
           </div>
         ) : null}
         {error ? (
-          <Text as="p" variant="small" color="status-red" role="alert">
+          <Text as="p" id={errorId} variant="small" color="status-red" role="alert">
             {error}
           </Text>
         ) : null}
