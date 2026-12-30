@@ -70,6 +70,7 @@ mod composer_dictation;
 mod computer_use_status_probe;
 #[path = "computer_use/turn_one.rs"]
 mod computer_use_turn_one;
+mod context_limits;
 mod crash_reporting;
 mod custom_model_options;
 mod cut_off_reply;

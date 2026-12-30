@@ -1910,6 +1910,8 @@ pub struct CliRegisteredProvider {
     pub models: Vec<Model>,
     /// The headers `models.json` adds to its requests.
     headers: ProviderHeaders,
+    /// The models whose context length `models.json` sets.
+    own_lengths: BTreeSet<String>,
 }
 
 /// Credential resolution port for [`CliModelRuntime`] (`getAuth` boundary).
@@ -2393,8 +2395,7 @@ impl CliModelRuntime {
     pub fn get_model(&self, provider_id: &str, model_id: &str) -> Option<(Model, Option<String>)> {
         let guard = lock(&self.inner);
         let provider = guard.providers.iter().find(|p| p.id == provider_id)?;
-        let model = provider.models.iter().find(|m| m.id == model_id)?;
-        Some((model.clone(), provider.api_key.clone()))
+        Some((provider.working_model(model_id)?, provider.api_key.clone()))
     }
 
     /// Resolves the effective API key/token for `provider_id` through this runtime's
@@ -2511,11 +2512,8 @@ impl CliModelRuntime {
                 .find(|p| p.id == provider_id)
                 .ok_or_else(|| missing(format!("Provider {provider_id} is unavailable.")))?;
             let model = provider
-                .models
-                .iter()
-                .find(|m| m.id == model_id)
-                .ok_or_else(|| missing(format!("Model {provider_id}/{model_id} is unavailable.")))?
-                .clone();
+                .working_model(model_id)
+                .ok_or_else(|| missing(format!("Model {provider_id}/{model_id} is unavailable.")))?;
             let headers = provider.headers.of(provider_id, model_id);
             (model, provider.api_key.clone(), headers, guard.authority.clone(), Arc::clone(&guard.auth))
         };
