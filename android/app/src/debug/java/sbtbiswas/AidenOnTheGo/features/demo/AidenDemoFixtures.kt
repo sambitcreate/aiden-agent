@@ -109,7 +109,9 @@ internal object AidenDemoContent {
         addAll(baseCapabilities)
         addAll(optInCapabilities)
         if (scenario == AidenDemoScenario.AGENT_SLIDER) add("chat:agent-slider")
-        if (scenario == AidenDemoScenario.LIVE_VOICE) add("live:voice")
+        if (scenario == AidenDemoScenario.LIVE_VOICE || scenario == AidenDemoScenario.FULL) {
+            add("live:voice")
+        }
     }.distinct()
 
     val features: List<String> = listOf(

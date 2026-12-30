@@ -19,10 +19,13 @@ import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -113,6 +116,7 @@ import sbtbiswas.AidenOnTheGo.features.shared.AidenMachineIcon
 import sbtbiswas.AidenOnTheGo.features.shared.AidenMachineKind
 import sbtbiswas.AidenOnTheGo.features.shared.AidenNavIcon
 import sbtbiswas.AidenOnTheGo.features.shared.AidenNavIconGlyph
+import sbtbiswas.AidenOnTheGo.models.AidenBotSummary
 import sbtbiswas.AidenOnTheGo.models.AidenHomeActiveRunItem
 import sbtbiswas.AidenOnTheGo.models.AidenHomeBotDigestItem
 import sbtbiswas.AidenOnTheGo.models.AidenHomeBotEntry
@@ -218,6 +222,25 @@ internal fun aidenHomePrimaryActionMode(
 
 /** "See all" routes to Catch Up when items wait on the user, matching iOS `seeAllFromHome`. */
 internal fun aidenHomeSeeAllRoutesToCatchUp(needsYouTotal: Int): Boolean = needsYouTotal > 0
+
+/** Shows "See all" only when the digest capped rows or items wait on the user. */
+internal fun aidenHomeShowsSeeAll(hasMore: Boolean, needsYouTotal: Int): Boolean =
+    hasMore || needsYouTotal > 0
+
+/** TalkBack label for a Home Bot sprite, matching iOS `AidenHomeView` sprite accessibility. */
+internal fun aidenHomeSpriteContentDescription(
+    bot: AidenBotSummary,
+    online: Boolean,
+    offlineLabel: String,
+    copy: AidenHomeDigestCopy = AidenHomeDigestCopy()
+): String {
+    val status = if (online) {
+        AidenHomeDigestBuilder.attentionReason(bot, copy)
+    } else {
+        offlineLabel
+    }
+    return if (status.isNullOrBlank()) bot.name else "${bot.name}, $status"
+}
 
 /** Everything the v3 Home screen renders. Built by the shell from the session, Bots and active runs. */
 data class AidenHomeScreenState(
@@ -407,6 +430,7 @@ fun AidenHomeScreen(
                         actions.onAddComputer()
                     },
                     applySystemInsets = applyBottomSystemInsets,
+                    bottomExtraClearance = bottomExtraClearance,
                     modifier = Modifier
                         .fillMaxWidth()
                         .weight(1f)
@@ -483,6 +507,7 @@ fun AidenHomeScreen(
                                     AidenHomeSpriteRow(
                                         entries = sprites,
                                         machines = state.machines,
+                                        copy = copy,
                                         coordinator = coordinator,
                                         onOpen = actions.onOpenBotSprite
                                     )
@@ -509,6 +534,7 @@ fun AidenHomeScreen(
                             AidenHomeDigestSection(
                                 digest = digest,
                                 hasBots = visibleBots.isNotEmpty(),
+                                showsSeeAll = aidenHomeShowsSeeAll(digest.hasMore, needsYouTotal),
                                 isLoading = state.isLoadingBots,
                                 coordinator = coordinator,
                                 onOpenBot = actions.onOpenBot,
@@ -596,18 +622,28 @@ internal fun AidenShellRoundIconButton(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
     containerColor: Color = AidenTheme.palette.raised,
-    contentColor: Color = AidenTheme.palette.foreground
+    contentColor: Color = AidenTheme.palette.foreground,
+    enabled: Boolean = true
 ) {
+    val palette = AidenTheme.palette
     val haptics = LocalAidenHaptics.current
     val interaction = remember { MutableInteractionSource() }
+    val focused by interaction.collectIsFocusedAsState()
+    val iconTint = if (enabled) contentColor else contentColor.copy(alpha = 0.38f)
     Surface(
         onClick = {
             haptics.selection()
             onClick()
         },
+        enabled = enabled,
         shape = CircleShape,
         color = containerColor,
-        contentColor = contentColor,
+        contentColor = iconTint,
+        border = if (focused) {
+            BorderStroke(2.dp, palette.focusRing)
+        } else {
+            BorderStroke(0.75.dp, palette.foreground.copy(alpha = 0.08f))
+        },
         interactionSource = interaction,
         modifier = modifier
             .size(48.dp)
@@ -621,7 +657,7 @@ internal fun AidenShellRoundIconButton(
             Icon(
                 imageVector = icon,
                 contentDescription = null,
-                tint = contentColor,
+                tint = iconTint,
                 modifier = Modifier.size(22.dp)
             )
         }
@@ -678,18 +714,27 @@ private fun AidenHomeUnpairedTopBar(
 private fun AidenHomeUnpairedContent(
     onAddComputer: () -> Unit,
     applySystemInsets: Boolean,
+    bottomExtraClearance: Dp,
     modifier: Modifier = Modifier
 ) {
     val palette = AidenTheme.palette
-    Box(
+    BoxWithConstraints(
         modifier = modifier
             .then(if (applySystemInsets) Modifier.navigationBarsPadding() else Modifier)
-            .padding(horizontal = 32.dp),
-        contentAlignment = Alignment.Center
     ) {
         Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .verticalScroll(rememberScrollState())
+                .heightIn(min = maxHeight)
+                .padding(
+                    start = 32.dp,
+                    end = 32.dp,
+                    top = 24.dp,
+                    bottom = 24.dp + bottomExtraClearance
+                ),
             horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(16.dp)
+            verticalArrangement = Arrangement.spacedBy(16.dp, Alignment.CenterVertically)
         ) {
             AidenMachineIcon(
                 kind = AidenMachineKind.MACBOOK,
@@ -756,6 +801,7 @@ private fun AidenHomePairedTopBar(
             contentAlignment = Alignment.Center
         ) {
             val interaction = remember { MutableInteractionSource() }
+            val focused by interaction.collectIsFocusedAsState()
             Surface(
                 onClick = {
                     haptics.selection()
@@ -763,6 +809,11 @@ private fun AidenHomePairedTopBar(
                 },
                 shape = CircleShape,
                 color = palette.raised,
+                border = if (focused) {
+                    BorderStroke(2.dp, palette.focusRing)
+                } else {
+                    BorderStroke(0.75.dp, palette.foreground.copy(alpha = 0.08f))
+                },
                 interactionSource = interaction,
                 modifier = Modifier
                     .heightIn(min = AidenUi.MinimumTouchTarget)
@@ -823,6 +874,7 @@ private fun AidenInboxShortcut(
     val palette = AidenTheme.palette
     val haptics = LocalAidenHaptics.current
     val interaction = remember { MutableInteractionSource() }
+    val focused by interaction.collectIsFocusedAsState()
     val label = if (needsYouCount > 0) {
         stringResource(R.string.home_inbox_needs_you_cd, needsYouCount)
     } else {
@@ -841,6 +893,11 @@ private fun AidenInboxShortcut(
             },
             shape = CircleShape,
             color = palette.raised,
+            border = if (focused) {
+                BorderStroke(2.dp, palette.focusRing)
+            } else {
+                BorderStroke(0.75.dp, palette.foreground.copy(alpha = 0.08f))
+            },
             interactionSource = interaction,
             modifier = Modifier
                 .size(48.dp)
@@ -887,11 +944,13 @@ private fun AidenInboxShortcut(
 private fun AidenHomeSpriteRow(
     entries: List<AidenHomeBotEntry>,
     machines: List<AidenHomeMachineSummary>,
+    copy: AidenHomeDigestCopy,
     coordinator: AidenRemoteCoordinator?,
     onOpen: (AidenHomeBotEntry) -> Unit
 ) {
     val palette = AidenTheme.palette
     val haptics = LocalAidenHaptics.current
+    val offlineLabel = stringResource(R.string.run_on_power_offline)
     val onlineById = remember(machines) {
         machines.associate { it.instanceId to it.isConnected }
     }
@@ -903,10 +962,24 @@ private fun AidenHomeSpriteRow(
         entries.forEach { entry ->
             val online = onlineById[entry.instanceId] ?: false
             val interaction = remember(entry.instanceId, entry.bot.id) { MutableInteractionSource() }
+            val focused by interaction.collectIsFocusedAsState()
+            val description = aidenHomeSpriteContentDescription(
+                bot = entry.bot,
+                online = online,
+                offlineLabel = offlineLabel,
+                copy = copy
+            )
             Column(
                 modifier = Modifier
                     .widthIn(min = 64.dp)
                     .clip(MaterialTheme.shapes.medium)
+                    .then(
+                        if (focused) {
+                            Modifier.border(2.dp, palette.focusRing, MaterialTheme.shapes.medium)
+                        } else {
+                            Modifier
+                        }
+                    )
                     .clickable(
                         role = Role.Button,
                         interactionSource = interaction,
@@ -916,7 +989,10 @@ private fun AidenHomeSpriteRow(
                         onOpen(entry)
                     }
                     .tactilePress(interaction, targetScale = 0.95f)
-                    .semantics(mergeDescendants = true) {}
+                    .semantics {
+                        role = Role.Button
+                        contentDescription = description
+                    }
                     .padding(vertical = 4.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(8.dp)
@@ -945,7 +1021,8 @@ private fun AidenHomeSpriteRow(
                     color = palette.secondary,
                     textAlign = TextAlign.Center,
                     maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.clearAndSetSemantics {}
                 )
             }
         }
@@ -956,6 +1033,7 @@ private fun AidenHomeSpriteRow(
 private fun AidenHomeDigestSection(
     digest: AidenHomeDigest,
     hasBots: Boolean,
+    showsSeeAll: Boolean,
     isLoading: Boolean,
     coordinator: AidenRemoteCoordinator?,
     onOpenBot: (AidenHomeBotDigestItem) -> Unit,
@@ -983,8 +1061,9 @@ private fun AidenHomeDigestSection(
                     .weight(1f)
                     .semantics { heading() }
             )
-            if (digest.hasMore || hasBots) {
+            if (showsSeeAll) {
                 val interaction = remember { MutableInteractionSource() }
+                val focused by interaction.collectIsFocusedAsState()
                 Surface(
                     onClick = {
                         haptics.selection()
@@ -992,6 +1071,7 @@ private fun AidenHomeDigestSection(
                     },
                     shape = CircleShape,
                     color = Color.Transparent,
+                    border = if (focused) BorderStroke(2.dp, palette.focusRing) else null,
                     interactionSource = interaction,
                     modifier = Modifier
                         .heightIn(min = AidenUi.MinimumTouchTarget)
@@ -1152,6 +1232,11 @@ private fun AidenHomeRecentChatsSection(
         Surface(
             shape = RoundedCornerShape(20.dp),
             color = palette.raised,
+            border = if (palette.raised == palette.canvas) {
+                BorderStroke(0.75.dp, palette.foreground.copy(alpha = 0.08f))
+            } else {
+                null
+            },
             modifier = Modifier.fillMaxWidth()
         ) {
             Column(modifier = Modifier.fillMaxWidth()) {
@@ -1275,6 +1360,11 @@ private fun AidenHomeNoBotsCard(onOpenBots: () -> Unit) {
     Surface(
         shape = RoundedCornerShape(20.dp),
         color = palette.raised,
+        border = if (palette.raised == palette.canvas) {
+            BorderStroke(0.75.dp, palette.foreground.copy(alpha = 0.08f))
+        } else {
+            null
+        },
         modifier = Modifier.fillMaxWidth()
     ) {
         Column(
@@ -1532,7 +1622,9 @@ private fun AidenHomeQuickComposer(
     )
     val showTargetChip = isFocused || text.isNotEmpty()
     val voiceInteraction = remember { MutableInteractionSource() }
+    val voiceFocused by voiceInteraction.collectIsFocusedAsState()
     val primaryInteraction = remember { MutableInteractionSource() }
+    val primaryFocused by primaryInteraction.collectIsFocusedAsState()
 
     Column(
         modifier = Modifier
@@ -1571,7 +1663,7 @@ private fun AidenHomeQuickComposer(
             shape = RoundedCornerShape(28.dp),
             color = palette.raised,
             border = BorderStroke(0.75.dp, palette.foreground.copy(alpha = 0.08f)),
-            shadowElevation = 2.dp
+            shadowElevation = 1.dp
         ) {
             Row(
                 modifier = Modifier
@@ -1620,6 +1712,7 @@ private fun AidenHomeQuickComposer(
                         .size(48.dp)
                         .clip(CircleShape)
                         .tactilePress(voiceInteraction, targetScale = 0.92f)
+                        .then(if (voiceFocused) Modifier.border(2.dp, palette.focusRing, CircleShape) else Modifier)
                         .clickable(
                             interactionSource = voiceInteraction,
                             indication = ripple(bounded = true),
@@ -1659,6 +1752,7 @@ private fun AidenHomeQuickComposer(
                         .size(48.dp)
                         .clip(CircleShape)
                         .tactilePress(primaryInteraction, targetScale = 0.92f)
+                        .then(if (primaryFocused) Modifier.border(2.dp, palette.focusRing, CircleShape) else Modifier)
                         .clickable(
                             enabled = primaryEnabled,
                             interactionSource = primaryInteraction,
@@ -1763,6 +1857,7 @@ private fun AidenHomeTargetChip(
 ) {
     val palette = AidenTheme.palette
     val interaction = remember { MutableInteractionSource() }
+    val focused by interaction.collectIsFocusedAsState()
     Box(
         contentAlignment = Alignment.CenterStart,
         modifier = Modifier
@@ -1783,7 +1878,11 @@ private fun AidenHomeTargetChip(
         Surface(
             shape = CircleShape,
             color = palette.raised,
-            border = BorderStroke(0.75.dp, palette.foreground.copy(alpha = 0.08f)),
+            border = if (focused) {
+                BorderStroke(2.dp, palette.focusRing)
+            } else {
+                BorderStroke(0.75.dp, palette.foreground.copy(alpha = 0.08f))
+            },
             shadowElevation = 1.dp
         ) {
             Row(
@@ -1830,11 +1929,13 @@ private fun AidenHomeSolidPill(
 ) {
     val palette = AidenTheme.palette
     val interaction = remember { MutableInteractionSource() }
+    val focused by interaction.collectIsFocusedAsState()
     Surface(
         onClick = onClick,
         shape = CircleShape,
         color = palette.accentFill.fill,
         contentColor = palette.accentFill.content,
+        border = if (focused) BorderStroke(2.dp, palette.focusRing) else null,
         interactionSource = interaction,
         modifier = modifier
             .heightIn(min = 48.dp)

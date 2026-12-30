@@ -23,6 +23,8 @@ import sbtbiswas.AidenOnTheGo.features.shell.aidenHomeDigestDisplayLines
 import sbtbiswas.AidenOnTheGo.features.shell.aidenHomePrimaryActionMode
 import sbtbiswas.AidenOnTheGo.features.shell.aidenHomeRecentChatDisplayRows
 import sbtbiswas.AidenOnTheGo.features.shell.aidenHomeSeeAllRoutesToCatchUp
+import sbtbiswas.AidenOnTheGo.features.shell.aidenHomeShowsSeeAll
+import sbtbiswas.AidenOnTheGo.features.shell.aidenHomeSpriteContentDescription
 import sbtbiswas.AidenOnTheGo.features.shell.aidenRunningSummary
 import sbtbiswas.AidenOnTheGo.models.AidenBotAvatarColor
 import sbtbiswas.AidenOnTheGo.models.AidenBotAvatarRecipe
@@ -887,5 +889,65 @@ class AidenHomeDigestAndRunOnTest {
         assertFalse(aidenHomeSeeAllRoutesToCatchUp(0))
         assertTrue(aidenHomeSeeAllRoutesToCatchUp(1))
         assertTrue(aidenHomeSeeAllRoutesToCatchUp(6))
+    }
+
+    @Test
+    fun homeSeeAllShowsOnlyWhenDigestHasMoreOrItemsWait() {
+        assertFalse(aidenHomeShowsSeeAll(hasMore = false, needsYouTotal = 0))
+        assertTrue(aidenHomeShowsSeeAll(hasMore = true, needsYouTotal = 0))
+        assertTrue(aidenHomeShowsSeeAll(hasMore = false, needsYouTotal = 1))
+        assertTrue(aidenHomeShowsSeeAll(hasMore = true, needsYouTotal = 3))
+    }
+
+    @Test
+    fun homeSpriteContentDescriptionIncludesOfflineWorkingAndAttentionStatus() {
+        assertEquals(
+            "Scout",
+            aidenHomeSpriteContentDescription(
+                bot = bot("scout", state = AidenBotSessionState.IDLE),
+                online = true,
+                offlineLabel = "Offline"
+            )
+        )
+        assertEquals(
+            "Scout, Offline",
+            aidenHomeSpriteContentDescription(
+                bot = bot("scout", state = AidenBotSessionState.RUNNING),
+                online = false,
+                offlineLabel = "Offline"
+            )
+        )
+        assertEquals(
+            "Triage, Working",
+            aidenHomeSpriteContentDescription(
+                bot = bot("triage", state = AidenBotSessionState.RUNNING),
+                online = true,
+                offlineLabel = "Offline"
+            )
+        )
+        assertEquals(
+            "Briefing, Waiting for you",
+            aidenHomeSpriteContentDescription(
+                bot = bot("briefing", needsYou = true),
+                online = true,
+                offlineLabel = "Offline"
+            )
+        )
+        assertEquals(
+            "Scout, 2 things need you",
+            aidenHomeSpriteContentDescription(
+                bot = bot("scout", issues = 2),
+                online = true,
+                offlineLabel = "Offline"
+            )
+        )
+        assertEquals(
+            "Scout, Interrupted",
+            aidenHomeSpriteContentDescription(
+                bot = bot("scout", state = AidenBotSessionState.INTERRUPTED),
+                online = true,
+                offlineLabel = "Offline"
+            )
+        )
     }
 }
