@@ -1453,7 +1453,10 @@ class AidenHostRegistryTest {
             // Returning to foreground recovers offline host A without requiring refreshAll().
             failHostA.set(false)
             registry.onForegroundChanged(true)
-            awaitUntil(10_000) { connectionA.connectionState.value == AidenConnectionState.CONNECTED }
+            awaitUntil(10_000) {
+                connectionA.connectionState.value == AidenConnectionState.CONNECTED &&
+                    connectionA.workspaces.value.isNotEmpty()
+            }
             assertEquals("ws-a", connectionA.workspaces.value.single().id)
             assertEquals("Already-connected host B should not be refreshed on foreground", 1, serverRequestCount(requestsB))
 
