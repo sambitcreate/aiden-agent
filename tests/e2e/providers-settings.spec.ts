@@ -190,7 +190,7 @@ async function sendAgentRuntime(
 async function openAntigravitySetup(page: import("@playwright/test").Page) {
   await page.getByRole("button", { name: "Connect another AI" }).click();
   await page.getByText("Advanced connection", { exact: true }).click();
-  await page.getByRole("button", { name: "Other setup methods" }).click();
+  await page.getByRole("button", { name: "Other setup methods", exact: true }).click();
   await page.getByRole("button", { name: "Google Antigravity", exact: true }).click();
   const dialog = page.getByRole("dialog", { name: "Set up Google Antigravity" });
   await expect(dialog).toBeVisible();

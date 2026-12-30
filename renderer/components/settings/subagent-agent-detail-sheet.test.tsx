@@ -162,12 +162,14 @@ test("opens Agent detail sheet with MemoryCardIcon, adds/edits/deletes/clears me
   // Verify progressbar and Saved notes inset disclosure load.
   await screen.findByText("1 note saved");
   screen.getByRole("progressbar", { name: "Agent memory byte usage" });
-  const savedNotesSummary = screen.getByText("Saved notes").closest("summary");
-  assert.ok(savedNotesSummary, "saved notes are wrapped in an inset disclosure");
-  const savedNotesDetails = savedNotesSummary.closest("details");
-  assert.equal(savedNotesDetails?.open, false, "saved notes start collapsed");
-  fireEvent.click(savedNotesSummary);
-  assert.equal(savedNotesDetails?.open, true);
+  const savedNotesTrigger = screen.getByRole("button", { name: /^Saved notes/u });
+  assert.equal(
+    savedNotesTrigger.getAttribute("aria-expanded"),
+    "false",
+    "saved notes start collapsed",
+  );
+  fireEvent.click(savedNotesTrigger);
+  assert.equal(savedNotesTrigger.getAttribute("aria-expanded"), "true");
   await screen.findByText("Always check IPC sender validation.");
 
   // Inline edit: Escape cancels editing without closing the detail sheet.
@@ -235,12 +237,14 @@ test("opens Agent detail sheet with MemoryCardIcon, adds/edits/deletes/clears me
   });
 
   await screen.findByText("2 snapshots saved");
-  const snapshotsSummary = screen.getByText("Saved snapshots").closest("summary");
-  assert.ok(snapshotsSummary, "saved snapshots are wrapped in an inset disclosure");
-  const snapshotsDetails = snapshotsSummary.closest("details");
-  assert.equal(snapshotsDetails?.open, false, "saved snapshots start collapsed");
-  fireEvent.click(snapshotsSummary);
-  assert.equal(snapshotsDetails?.open, true);
+  const snapshotsTrigger = screen.getByRole("button", { name: /^Saved snapshots/u });
+  assert.equal(
+    snapshotsTrigger.getAttribute("aria-expanded"),
+    "false",
+    "saved snapshots start collapsed",
+  );
+  fireEvent.click(snapshotsTrigger);
+  assert.equal(snapshotsTrigger.getAttribute("aria-expanded"), "true");
 
   const rollbackBtn = await screen.findByRole("button", {
     name: /^Rollback to /u,

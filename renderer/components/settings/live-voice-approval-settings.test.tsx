@@ -34,7 +34,7 @@ test("the switch is on by default, names the languages and lists what to say in 
   within(row).getByText(
     "Works in English, Spanish, French, German, Portuguese, Italian, Hindi, Bengali, Japanese, Korean and Chinese.",
   );
-  screen.getByText("Allow and deny phrases in 11 languages");
+  fireEvent.click(screen.getByRole("button", { name: /Allow and deny phrases in 11 languages/u }));
   const hindi = screen.getByRole("group", { name: "Hindi" });
   assert.match(hindi.textContent ?? "", /“अनुमति दो”/u);
   const spanish = screen.getByRole("group", { name: "Spanish" });

@@ -73,13 +73,18 @@ test("Live may not grant browser access: the access controls and their portaled 
   assert.equal(guardOf(trigger), "you");
 
   // Open the secondary defaults disclosure to inspect Open links in.
-  const displayDisclosure = within(dialog).getByText("Display & links").closest("summary");
-  assert.ok(displayDisclosure, "secondary defaults sit in an inset disclosure");
+  const displayDisclosure = within(dialog).getByRole("button", { name: /^Display & links/u });
+  assert.equal(
+    displayDisclosure.getAttribute("aria-expanded"),
+    "false",
+    "secondary defaults sit in an inset disclosure",
+  );
   assert.ok(
     within(dialog).getByText("System · 100% · 30 fps · Ask each time"),
     "disclosure summary reflects current secondary defaults",
   );
   fireEvent.click(displayDisclosure);
+  assert.equal(displayDisclosure.getAttribute("aria-expanded"), "true");
 
   assert.equal(
     guardOf(within(dialog).getByRole("combobox", { name: "Open links in" })),
