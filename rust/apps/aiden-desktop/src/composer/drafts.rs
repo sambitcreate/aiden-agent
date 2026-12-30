@@ -8,7 +8,7 @@
 //! `rust-ui-state.json` whole, and one of them could put back words from before a save. The writes
 //! run on a [worker](Writer), one at a time.
 //!
-//! Attachments, skills and grabbed page elements stay in memory only, as in Electron. A new chat's
+//! Attachments, skills, review comments, quotes and grabbed page elements stay in memory only, as in Electron. A new chat's
 //! words come back too, as the sidebar's draft row: Electron keeps them on disk but gives every
 //! launch a new draft, so nobody sees them again.
 
@@ -152,6 +152,7 @@ impl Feature<App> for ComposerDrafts {
     }
     fn register(&self, builder: &mut KernelBuilder<App>) -> Result<(), KernelError> {
         builder.register_slot(&SAVES)?;
+        builder.register_slot(&super::chips::ASIDE)?;
         builder.add_stage(Stage::new("composer.save-drafts", Phase::React, tick))?;
         Ok(())
     }
@@ -456,7 +457,9 @@ impl App {
         crate::browser_grab::key_grabbed_to_chat(self, &previous, &owner);
         // A deleted chat's words go with it.
         let kept = !previous.is_empty() && !self.is_chat_deleted(&previous);
-        if kept && (!edit.text.is_empty() || !attachments.is_empty()) {
+        let has_chips = !self.composer.chips.is_empty();
+        super::chips::key_to_chat(self, &previous, &owner, kept);
+        if kept && (has_chips || !edit.text.is_empty() || !attachments.is_empty()) {
             self.composer_drafts.insert(previous, (edit, attachments));
         } else {
             // Left empty: words remembered for it earlier do not come back.
@@ -478,6 +481,7 @@ impl App {
         let Some(sent) = self.detached_sends.remove(chat_id) else { return };
         if refused {
             self.return_to_draft(chat_id, &sent.submitted_text, sent.was_command);
+            super::chips::give_back(self, chat_id, &sent.chips);
         }
     }
 
@@ -514,8 +518,10 @@ impl App {
             crate::turns::queue::deliver_draft(self, delivery);
             return;
         }
+        let (words, chips) = aiden_composer_core::draft_store::guidance_without_quotes(guidance);
+        super::chips::give_back(self, chat_id, &chips);
         let edit = &mut self.composer_drafts.entry(chat_id.to_owned()).or_default().0;
-        let text = aiden_composer_core::draft_store::merge_restored_guidance(&edit.text, guidance);
+        let text = aiden_composer_core::draft_store::merge_restored_guidance(&edit.text, &words);
         *edit = rune::TextEdit::new(&text);
         edit.set_caret(text.len());
     }

@@ -369,6 +369,7 @@ mod chat_renderer_mutations;
 mod chat_terminal_sync;
 mod classifier_approval;
 mod codemode_turn;
+mod composer_chips;
 mod composer_context_bar;
 mod create_images;
 mod design_app_server;

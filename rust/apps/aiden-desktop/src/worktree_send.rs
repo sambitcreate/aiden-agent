@@ -91,6 +91,9 @@ pub struct ActiveSend {
     pub draft_id: String,
     /// The message, shown at once.
     pub text: String,
+    /// The person's words in it, when it also carries review comments or quotes, and those.
+    pub words: String,
+    pub chips: aiden_composer_core::draft_store::DraftChips,
     /// Its attachments.
     pub attachments: Vec<aiden_protocol::chat::Attachment>,
     /// The explicitly chosen `$skill`, sent with the message, and whether `/visualize` was.
@@ -118,6 +121,7 @@ impl ActiveSend {
         match (&self.goal, self.visualize) {
             (Some(_), _) => (format!("/goal {}", self.text), true),
             (None, true) => (format!("/visualize {}", self.text), true),
+            (None, false) if !self.chips.is_empty() => (self.words.clone(), false),
             (None, false) => (self.text.clone(), false),
         }
     }
@@ -603,6 +607,8 @@ pub fn begin(s: &mut App, draft: &SubmittedDraft) -> Result<bool, String> {
         ActiveSend {
             draft_id: s.draft_id.clone(),
             text: draft.text.clone(),
+            words: draft.words.clone(),
+            chips: draft.chips.clone(),
             attachments: draft.attachments.clone(),
             skill: draft.skill.clone(),
             grabbed_elements: draft.grabbed_elements.clone(),
@@ -770,26 +776,36 @@ fn commit_send(s: &mut App, key: &str, workspace_id: Option<&str>) {
         }
     }
     let (typed, was_command) = send.typed();
-    let ActiveSend { text, attachments, skill, grabbed_elements, visualize, goal, .. } = send;
+    let ActiveSend { text, words, chips, attachments, skill, grabbed_elements, visualize, goal, .. } = send;
     if let Err(error) = s.set_draft_git_mode(ChatDraftGitMode::Checkout) {
         // Still in New worktree mode, the send would start another worktree: the text returns to
         // the composer instead.
         s.composer.put_back(&typed, was_command);
         s.composer.attachments = attachments;
         s.composer.grabbed_elements = grabbed_elements;
+        s.composer.chips.give_back(&chips);
         s.toast_error_now(&error.to_string(), None);
         s.sync();
         return;
     }
     s.turns.next_visualize = visualize;
     s.turns.next_goal = goal;
-    if let Err(error) = s.send_message_with_grabbed(&text, attachments.clone(), skill, &grabbed_elements) {
+    let draft = SubmittedDraft {
+        text,
+        attachments: attachments.clone(),
+        skill,
+        grabbed_elements: grabbed_elements.clone(),
+        words,
+        chips: chips.clone(),
+    };
+    if let Err(error) = s.send_draft(draft) {
         s.turns.next_visualize = false;
         s.turns.next_goal = None;
         // The send failed after the worktree was made: the text returns to the composer.
         s.composer.put_back(&typed, was_command);
         s.composer.attachments = attachments;
         s.composer.grabbed_elements = grabbed_elements;
+        s.composer.chips.give_back(&chips);
         s.toast_error_now(&error, None);
     }
     // The chat's workspace changed: its Git summary is read for the new folder.
@@ -812,6 +828,7 @@ pub fn decide(s: &mut App, decision: WorktreeSendDecision, tx: &mut Tx) {
                 &send.grabbed_elements,
                 &s.composer.grabbed_elements,
             );
+            s.composer.chips.give_back(&send.chips);
             record_cancel(s);
             s.sync();
             tx.focus(aiden_feature_composer::COMPOSER_INPUT_KEY, false);
