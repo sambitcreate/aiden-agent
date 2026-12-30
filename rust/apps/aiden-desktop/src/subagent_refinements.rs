@@ -172,17 +172,10 @@ impl RefinementProposalRuntime for ProposalRuntime {
     ) -> Result<AssistantMessage, String> {
         let options = SimpleStreamOptions {
             api_key: self.0.api_key.clone(),
-            temperature: None,
-            sampling_params: None,
             max_tokens: Some(f64::from(call.max_tokens)),
             cache_retention: Some(call.cache_retention),
-            session_id: None,
             headers: self.0.headers.clone(),
-            metadata: None,
-            tool_choice: None,
-            reasoning: None,
-            thinking_budgets: None,
-            user_agent: None,
+            ..SimpleStreamOptions::default()
         };
         let stream = self.0.streams.stream_simple(&self.0.model, &context, &options)?;
         let abort = stream.abort_handle();

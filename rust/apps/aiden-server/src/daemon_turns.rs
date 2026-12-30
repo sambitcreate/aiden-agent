@@ -59,7 +59,8 @@ use aiden_mcp::identity::mcp_tool_activity_label;
 use aiden_memory::context::{MEMORY_SYSTEM_PROMPT, format_always_on_memory, format_memory_fact_line};
 use aiden_memory::shared::shared_workspace_scope_id;
 use aiden_pi_ai::catalog::pi_default_model_for;
-use aiden_pi_ai::env_api_keys::env_api_key;
+use aiden_pi_ai::env_api_keys::{ambient_sign_in, env_api_key};
+use aiden_pi_ai::provider_env::{ProviderEnv, has_provider_env};
 use aiden_pi_ai::transport::{Client, PayloadFn, prepare_with_payload, stream_simple_with_payload};
 use aiden_pi_ai::types::{
     API_ANTHROPIC_MESSAGES, AssistantMessage, CacheRetention, Content, Context, Message, MessageContent, Model,
@@ -1929,6 +1930,14 @@ pub trait ProviderAuthPort: Send + Sync {
         self.resolve_api_key(provider_id, configured_key).ok().flatten().is_some()
     }
 
+    /// What a request to `provider_id` reads beside its key, such as an AWS profile.
+    ///
+    /// # Errors
+    /// The stored credential cannot be read.
+    fn request_env(&self, _provider_id: &str) -> Result<ProviderEnv, String> {
+        Ok(ProviderEnv::default())
+    }
+
     /// `auth.oauth.toAuth()` of the provider's stored account sign-in, as
     /// [`resolve_api_key`](Self::resolve_api_key) left it. `None` without one.
     fn account_auth(&self, _provider_id: &str) -> Option<Value> {
@@ -2215,18 +2224,23 @@ impl ProviderAuthPort for CliProviderAuth {
     }
 
     fn has_credentials(&self, provider_id: &str, configured_key: Option<&str>) -> bool {
-        if read_auth_credential(&self.agent_dir, provider_id)
-            .ok()
-            .flatten()
-            .and_then(|(_, _, cred)| extract_credential_secret(&cred))
-            .is_some()
-        {
+        let stored = read_auth_credential(&self.agent_dir, provider_id).ok().flatten();
+        if stored.is_some_and(|(_, _, cred)| stored_keys::signs_requests(provider_id, &cred)) {
             return true;
         }
         if let Some(configured) = filled_in_key(provider_id, configured_key, &self.env) {
             return configured.is_ok();
         }
-        env_api_key(provider_id, &|name| self.env.get(name).map(str::to_owned)).is_some()
+        ambient_sign_in(provider_id, &|name| self.env.get(name).map(str::to_owned), &|file| file.exists()).is_some()
+    }
+
+    fn request_env(&self, provider_id: &str) -> Result<ProviderEnv, String> {
+        if !has_provider_env(provider_id) {
+            return Ok(ProviderEnv::default());
+        }
+        let stored = read_auth_credential(&self.agent_dir, provider_id)?;
+        let own = stored.as_ref().and_then(|(_, _, credential)| credential.get("env")).and_then(Value::as_object);
+        Ok(ProviderEnv::of(provider_id, own, &|name| self.env.get(name).map(str::to_owned)))
     }
 
     fn account_auth(&self, provider_id: &str) -> Option<Value> {

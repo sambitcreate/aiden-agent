@@ -114,9 +114,12 @@ fn resolve_stored_oauth(
     Ok(Some(ProviderAuth { auth, source: "OAuth" }))
 }
 
+/// An empty key stands for a provider whose own credentials sign each request (AWS, Google Cloud).
 fn api_key_auth(key: String) -> ProviderAuth {
     let mut auth = aiden_json::Object::new();
-    auth.insert("apiKey", Value::from(key));
+    if !key.is_empty() {
+        auth.insert("apiKey", Value::from(key));
+    }
     ProviderAuth { auth: Value::Object(auth), source: "ApiKey" }
 }
 

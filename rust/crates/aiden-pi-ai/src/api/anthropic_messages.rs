@@ -1081,7 +1081,7 @@ impl ProtocolStream for Parser {
         Ok(())
     }
 
-    fn failure_message(&self, failure: &RequestFailure) -> String {
+    fn failure_message(&mut self, failure: &RequestFailure) -> String {
         match failure {
             RequestFailure::Http { status, body } => anthropic_sdk_error(*status, body),
             RequestFailure::Connection(detail) => connection_error(detail),

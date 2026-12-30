@@ -1,3 +1,5 @@
+//! port-of: main/services/bot-runtime/live-projection.test.ts
+//!
 //! Live text in steps, and a subscriber that falls behind (v0.75.0, #1198).
 
 use aiden_bot_runtime::live_projection::coalescer::{

@@ -1,9 +1,13 @@
 //! The wire protocols. Each has a pure `build_request` and a pure stream parser; the
 //! [`ProtocolStream`] trait lets [`crate::transport`] and the goldens drive any of them.
 
+use std::sync::Arc;
+use std::time::Duration;
+
 use aiden_json::{Object, Value};
 use aiden_shared::redaction::redact_registered_secrets;
 
+use crate::aws::event_stream::{EventMessage, EventStreamDecoder};
 use crate::error::RequestFailure;
 use crate::event::AssistantMessageEvent;
 use crate::models::clamp_thinking_level;
@@ -13,7 +17,11 @@ use crate::types::{
 };
 
 pub mod anthropic_messages;
+pub mod azure_openai_responses;
+pub mod bedrock_converse_stream;
 pub mod google_generative_ai;
+pub mod google_vertex;
+pub mod mistral_conversations;
 pub mod openai_codex_responses;
 pub mod openai_completions;
 pub mod openai_responses;
@@ -131,6 +139,19 @@ pub fn body_text(body: &Object) -> String {
     aiden_json::to_string(&Value::Object(body.clone()))
 }
 
+/// Finishes a request at the moment it is sent, once every hook has seen it: the headers to add, such
+/// as a signature. It can ask a service for them, so it runs where the request is sent.
+pub type Authorizer = Arc<dyn Fn(&HttpRequest) -> Result<Vec<(String, String)>, String> + Send + Sync>;
+
+/// How the messages of a response body are told apart.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Framing {
+    /// Server-sent events. The driver announces the answer as soon as there is a response.
+    Sse,
+    /// AWS's binary messages. The protocol announces the answer itself.
+    AwsEventStream,
+}
+
 /// What a protocol parser needs from the driver.
 pub trait ProtocolStream: Send {
     /// The message being built.
@@ -139,6 +160,20 @@ pub trait ProtocolStream: Send {
     fn output_mut(&mut self) -> &mut AssistantMessage;
     /// Whether the SSE body's trailing event without a blank line counts.
     fn flush_trailing_event(&self) -> bool;
+    /// How the body is written.
+    fn framing(&self) -> Framing {
+        Framing::Sse
+    }
+    /// What a request still needs when it is sent.
+    fn authorizer(&self) -> Option<Authorizer> {
+        None
+    }
+    /// The status and the headers (lower-case names) of the response, before its body.
+    fn response_head(&mut self, _status: u16, _headers: &[(String, String)]) {}
+    /// Handle one message of [`Framing::AwsEventStream`]; `Err` like [`Self::frame`].
+    fn aws_message(&mut self, _: &EventMessage, _: &mut Vec<AssistantMessageEvent>) -> Result<(), String> {
+        Ok(())
+    }
     /// The response's terminal event arrived: the rest of the body is not read.
     fn finished(&self) -> bool {
         false
@@ -147,24 +182,91 @@ pub trait ProtocolStream: Send {
     fn abort_message(&self) -> &'static str {
         "Request was aborted."
     }
+    /// How long the response headers may take, and what the turn says when they take longer.
+    fn header_timeout(&self) -> Option<(Duration, String)> {
+        None
+    }
     /// Handle one frame; `Err` is the thrown error's message.
     fn frame(&mut self, frame: &SseFrame, events: &mut Vec<AssistantMessageEvent>) -> Result<(), String>;
     /// The body ended: close blocks and validate (`Err` like `frame`).
     fn end(&mut self, events: &mut Vec<AssistantMessageEvent>) -> Result<(), String>;
     /// The `errorMessage` for a failure before or outside the stream.
-    fn failure_message(&self, failure: &RequestFailure) -> String;
+    fn failure_message(&mut self, failure: &RequestFailure) -> String;
     /// Hook for the error path (`applyStreamedReasoningDetails`).
-    fn before_error(&mut self) {}
+    fn before_error(&mut self, _aborted: bool) {}
 }
 
 /// Finish a stream that failed: pi's `catch` block.
 pub fn error_event(stream: &mut dyn ProtocolStream, message: String, aborted: bool) -> AssistantMessageEvent {
-    stream.before_error();
+    stream.before_error(aborted);
     let output = stream.output_mut();
     output.stop_reason = if aborted { StopReason::Aborted } else { StopReason::Error };
     // Provider text may repeat the key that was sent; `transport` masks an error page before it is cut.
     output.error_message = Some(redact_registered_secrets(&message, "[redacted]"));
     AssistantMessageEvent::Error { reason: output.stop_reason, error: output.clone() }
+}
+
+enum Decoder {
+    Sse(crate::sse::SseDecoder),
+    Aws(EventStreamDecoder),
+}
+
+impl Decoder {
+    fn of(stream: &dyn ProtocolStream) -> Self {
+        match stream.framing() {
+            Framing::Sse => Self::Sse(crate::sse::SseDecoder::new()),
+            Framing::AwsEventStream => Self::Aws(EventStreamDecoder::default()),
+        }
+    }
+
+    /// Hands what `bytes` complete to the parser, and its events on at once.
+    fn push(
+        &mut self,
+        bytes: &[u8],
+        stream: &mut dyn ProtocolStream,
+        events: &mut Vec<AssistantMessageEvent>,
+        sink: &mut dyn FnMut(AssistantMessageEvent),
+    ) -> Result<(), String> {
+        match self {
+            Self::Sse(decoder) => sse_frames(decoder.push(bytes), stream, events, sink),
+            Self::Aws(decoder) => {
+                decoder.push(bytes);
+                while let Some(message) = decoder.next_message()? {
+                    let result = stream.aws_message(&message, events);
+                    events.drain(..).for_each(&mut *sink);
+                    result?;
+                }
+                Ok(())
+            }
+        }
+    }
+
+    /// The body ended.
+    fn finish(
+        &mut self,
+        stream: &mut dyn ProtocolStream,
+        events: &mut Vec<AssistantMessageEvent>,
+        sink: &mut dyn FnMut(AssistantMessageEvent),
+    ) -> Result<(), String> {
+        match self {
+            Self::Sse(decoder) => sse_frames(decoder.finish(stream.flush_trailing_event()), stream, events, sink),
+            Self::Aws(decoder) => decoder.finish(),
+        }
+    }
+}
+
+fn sse_frames(
+    frames: Vec<SseFrame>,
+    stream: &mut dyn ProtocolStream,
+    events: &mut Vec<AssistantMessageEvent>,
+    sink: &mut dyn FnMut(AssistantMessageEvent),
+) -> Result<(), String> {
+    for frame in frames {
+        let result = stream.frame(&frame, events);
+        events.drain(..).for_each(&mut *sink);
+        result?;
+    }
+    Ok(())
 }
 
 /// Drive a parser over a 2xx response body arriving in `chunks`, the way pi's `stream()` does
@@ -175,28 +277,15 @@ pub fn drive_body(
     aborted: &dyn Fn() -> bool,
     sink: &mut dyn FnMut(AssistantMessageEvent),
 ) {
-    sink(AssistantMessageEvent::Start);
-    let mut decoder = crate::sse::SseDecoder::new();
-    let flush = stream.flush_trailing_event();
+    let mut decoder = Decoder::of(stream);
+    if matches!(decoder, Decoder::Sse(_)) {
+        sink(AssistantMessageEvent::Start);
+    }
     let mut events = Vec::new();
     let fail = |stream: &mut dyn ProtocolStream, message: String, sink: &mut dyn FnMut(AssistantMessageEvent)| {
         let is_aborted = aborted();
         let message = if is_aborted { "Request was aborted".to_owned() } else { message };
         sink(error_event(stream, message, is_aborted));
-    };
-    let frames_of = |stream: &mut dyn ProtocolStream,
-                     frames: Vec<SseFrame>,
-                     events: &mut Vec<AssistantMessageEvent>,
-                     sink: &mut dyn FnMut(AssistantMessageEvent)|
-     -> Result<(), String> {
-        for frame in frames {
-            let result = stream.frame(&frame, events);
-            for event in events.drain(..) {
-                sink(event);
-            }
-            result?;
-        }
-        Ok(())
     };
     for chunk in chunks {
         if aborted() {
@@ -211,7 +300,7 @@ pub fn drive_body(
                 return;
             }
         };
-        if let Err(message) = frames_of(stream, decoder.push(&bytes), &mut events, sink) {
+        if let Err(message) = decoder.push(&bytes, stream, &mut events, sink) {
             fail(stream, message, sink);
             return;
         }
@@ -219,7 +308,7 @@ pub fn drive_body(
             break;
         }
     }
-    if let Err(message) = frames_of(stream, decoder.finish(flush), &mut events, sink) {
+    if let Err(message) = decoder.finish(stream, &mut events, sink) {
         fail(stream, message, sink);
         return;
     }

@@ -31,28 +31,25 @@ fn bundled_browser_engine() -> std::path::PathBuf {
 fn crash_server(requests: Arc<AtomicUsize>) -> String {
     let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback");
     let port = listener.local_addr().expect("addr").port();
-    std::thread::spawn(move || {
-        let mut held = Vec::new();
-        for stream in listener.incoming() {
-            let Ok(mut stream) = stream else { break };
-            let mut buf = [0_u8; 4096];
-            let n = stream.read(&mut buf).unwrap_or(0);
-            let request = String::from_utf8_lossy(&buf[..n]).into_owned();
-            if !request.starts_with("GET /first ") {
-                drop(stream.write_all(b"HTTP/1.1 204 No Content\r\nconnection: close\r\n\r\n"));
-                continue;
-            }
-            if requests.fetch_add(1, Ordering::SeqCst) == 0 {
-                held.push(stream);
-                continue;
-            }
-            let body = "<!doctype html><title>Recovered first document</title>";
-            drop(write!(
-                stream,
-                "HTTP/1.1 200 OK\r\ncontent-type: text/html\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
-                body.len()
-            ));
+    let held = std::sync::Mutex::new(Vec::new());
+    crate::page_server::serve_each(listener, move |mut stream| {
+        let mut buf = [0_u8; 4096];
+        let n = stream.read(&mut buf).unwrap_or(0);
+        let request = String::from_utf8_lossy(&buf[..n]).into_owned();
+        if !request.starts_with("GET /first ") {
+            drop(stream.write_all(b"HTTP/1.1 204 No Content\r\nconnection: close\r\n\r\n"));
+            return;
         }
+        if requests.fetch_add(1, Ordering::SeqCst) == 0 {
+            held.lock().unwrap_or_else(std::sync::PoisonError::into_inner).push(stream);
+            return;
+        }
+        let body = "<!doctype html><title>Recovered first document</title>";
+        drop(write!(
+            stream,
+            "HTTP/1.1 200 OK\r\ncontent-type: text/html\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+            body.len()
+        ));
     });
     format!("http://127.0.0.1:{port}/first")
 }

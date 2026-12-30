@@ -7,6 +7,7 @@ pub mod account_sign_in;
 pub mod analytics;
 pub mod artwork;
 pub mod book;
+mod choice;
 pub mod codex;
 pub mod codex_sign_in;
 pub mod model_facts;
@@ -833,7 +834,7 @@ fn set_builtin_key(services: &ProviderServices, provider_id: &str, key: &str) ->
         .find(|provider| provider.id == provider_id)
         .ok_or("This Pi provider is no longer available.")?;
     let has_credential = services.has_pi_credential(provider_id);
-    provider.has_key = has_credential || services.env_api_key(provider_id).is_some();
+    provider.has_key = has_credential || services.env_signed_in(provider_id);
     provider.can_logout = Some(has_credential);
     Ok(provider)
 }
@@ -958,7 +959,7 @@ impl App {
             if !services::is_builtin(&provider.id) {
                 return provider_services.has_stored_key(provider);
             }
-            readable && (stored.contains_key(&provider.id) || provider_services.env_api_key(&provider.id).is_some())
+            readable && (stored.contains_key(&provider.id) || provider_services.env_signed_in(&provider.id))
         };
         let can_logout = |id: &str| {
             stored.contains_key(id)
@@ -1057,30 +1058,6 @@ impl App {
         );
         if moved {
             self.reload_settings();
-        }
-    }
-
-    /// A usable chat model: keep the saved one while its provider lists it, else the first
-    /// provider's default or first model. Only providers that can chat take part (a keyed
-    /// built-in without a key never becomes the selection).
-    fn ensure_selection(&mut self) {
-        let can_chat = |p: &Provider| !p.models.is_empty() && (!p.needs_key || p.has_key);
-        let valid = self.providers.list.iter().any(|p| {
-            can_chat(p)
-                && p.id == self.providers.selection.provider_id
-                && p.models.contains(&self.providers.selection.model)
-        });
-        if valid {
-            return;
-        }
-        if let Some((provider, model)) = self.providers.list.iter().filter(|p| can_chat(p)).find_map(|p| {
-            p.default_model
-                .clone()
-                .filter(|m| p.models.contains(m))
-                .or_else(|| p.models.first().cloned())
-                .map(|m| (p.id.clone(), m))
-        }) {
-            self.providers.selection = ModelSelection { provider_id: provider, model, thinking_level: None };
         }
     }
 
@@ -1368,7 +1345,6 @@ pub fn apply_event(s: &mut App, event: Event, tx: &mut rune::Tx) {
         )
     ) {
         s.reload_providers();
-        s.save_selection();
     }
     if matches!(request, Some(ProvidersRequest::SetVisibility { .. })) {
         s.reload_settings();
@@ -1402,9 +1378,6 @@ pub fn apply_event(s: &mut App, event: Event, tx: &mut rune::Tx) {
     aiden_feature_providers::deliver(s, id, *reply, tx);
     if refresh_status {
         s.reload_providers();
-    }
-    if saved.is_some() {
-        s.save_selection();
     }
     crate::hosts::onboarding::handle_onboarding_provider_completion(
         s,

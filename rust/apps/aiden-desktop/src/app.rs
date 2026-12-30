@@ -1361,6 +1361,11 @@ impl App {
     /// background until [`App::start`].
     pub fn new(paths: AppPaths, mut env: LaunchEnv) -> Self {
         crate::step_recaps::install();
+        // Tests have no devices but the ones they bring.
+        let in_test = env.redirect.is_some();
+        crate::launch::electron_data::take_over_view_choices(&paths, || {
+            if in_test { Vec::new() } else { crate::live::system_audio_devices() }
+        });
         let services = Services::new(&paths, &env);
         services.bots.runtime.attach_child_chats(&services.child_chats);
         crate::mcp_apps::attach(&services, &paths, Arc::clone(&env.clock), &services.worktree_setup.hooks());
@@ -1489,9 +1494,10 @@ impl App {
         // From here on the window is as large as its zoomed contents.
         let zoom = window_state.zoom.factor();
         env.viewport = (env.viewport.0 / zoom, env.viewport.1 / zoom);
-        let mut shell = ShellUi::new(host, env.viewport, false, 272.0);
-        shell.dark = env.dark;
         let saved_ui_state = crate::ui_state::load_from(&paths.user_data);
+        let (collapsed, width) = crate::ui_state::saved_split(&saved_ui_state);
+        let mut shell = ShellUi::new(host, env.viewport, collapsed, width);
+        shell.dark = env.dark;
         crate::ui_state::restore_sidebar(&mut shell, &saved_ui_state);
         let environment_ui = crate::environment_ui::EnvironmentUi::restore(&saved_ui_state);
         shell.docked_right_panel = environment_ui.is_docked(env.viewport.0);
@@ -1767,7 +1773,7 @@ impl App {
                 &app.services.remote.operations().open_or_refuse(),
             ));
         }
-        app.terminal.restore_height(&app.paths.user_data, app.viewport().1);
+        app.terminal.restore(&app.paths.user_data, app.viewport().1);
         app.reload_settings();
         {
             let pref = match app.appearance.linux_title_bar {
@@ -2937,7 +2943,7 @@ impl App {
         if self.composer_snap.workspaces != self.workspaces {
             self.composer_snap.workspaces = self.workspaces.clone();
         }
-        let model_ready = !self.providers.selection.model.is_empty();
+        let model_readiness = self.model_readiness_message();
         let chat_readiness_message = if reconciliation_required {
             Some(crate::turns::recovery::APPEND_RECONCILIATION_COMPOSER.to_owned())
         } else if image_recovery.unavailable {
@@ -2947,16 +2953,14 @@ impl App {
         } else {
             None
         };
-        self.composer_snap.ready = model_ready && !reconciliation_required && !image_recovery.blocked();
+        self.composer_snap.ready = model_readiness.is_none() && !reconciliation_required && !image_recovery.blocked();
         // NOTE O-browser5a: `visionSupported === false` (grabbed element chips say so).
         self.composer_snap.text_only_model = crate::browser_grab::text_only_model(self);
         self.composer_snap.native_pdf = self.composer_model_reads_pdfs();
-        // `modelReadinessMessage` (chat-pane.tsx).
-        self.composer_snap.readiness_message = chat_readiness_message.clone().or_else(|| {
-            (!model_ready).then(|| if self.providers.loaded { CHOOSE_MODEL } else { "Loading chat models…" }.to_owned())
-        });
         self.composer_snap.readiness_settings_section =
-            (chat_readiness_message.is_none() && !model_ready && self.providers.loaded).then(|| "providers".to_owned());
+            (chat_readiness_message.is_none() && model_readiness.is_some() && self.providers.loaded)
+                .then(|| "providers".to_owned());
+        self.composer_snap.readiness_message = chat_readiness_message.or(model_readiness);
         let mut activity: Vec<(String, i64)> = Vec::new();
         let mut activity_idx: std::collections::HashMap<&str, usize> = std::collections::HashMap::new();
         for c in &self.sidebar.chats {

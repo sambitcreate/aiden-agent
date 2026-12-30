@@ -137,7 +137,8 @@
       "rust/crates/aiden-tools/tests/parity/coding_tools_subagent.rs",
       "rust/crates/aiden-tools/tests/parity/foreground_reads.rs",
       "rust/crates/aiden-chat-orchestration/tests/parity/coding_tools_codemode.rs",
-      "rust/crates/aiden-tools/tests/parity/workspace_edits.rs"
+      "rust/crates/aiden-tools/tests/parity/workspace_edits.rs",
+      "rust/crates/aiden-tools/tests/parity/search_reach.rs"
     ],
     "excludedCases": [
       {

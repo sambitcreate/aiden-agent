@@ -195,7 +195,7 @@ impl DesktopCodex {
     /// The notifications cannot be listened to.
     pub fn session(&self, flow: String) -> Result<CodexAuthSession, String> {
         let handlers = Arc::new(Handlers { flow: flow.clone(), ui: self.ui.clone() });
-        self.sign_in.session(OPENAI_CODEX_PROVIDER_ID, flow, handlers)
+        self.sign_in.session(OPENAI_CODEX_PROVIDER_ID, aiden_providers::auth_flow::AuthType::OAuth, flow, handlers)
     }
 }
 

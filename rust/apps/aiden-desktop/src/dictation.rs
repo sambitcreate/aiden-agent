@@ -2283,16 +2283,10 @@ fn request_cleanup_with_timeout(
     let options = SimpleStreamOptions {
         api_key: runtime.api_key.clone(),
         temperature: Some(0.1),
-        sampling_params: None,
         max_tokens: Some(1024.0),
         cache_retention: Some(CacheRetention::None),
-        session_id: None,
         headers: runtime.headers.clone(),
-        metadata: None,
-        tool_choice: None,
-        reasoning: None,
-        thinking_budgets: None,
-        user_agent: None,
+        ..SimpleStreamOptions::default()
     };
     let mut stream =
         runtime.streams.stream_simple(&runtime.model, &context, &options).map_err(|_| UsageRequestStatus::Failed)?;

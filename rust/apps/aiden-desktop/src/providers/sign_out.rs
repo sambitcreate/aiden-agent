@@ -44,7 +44,7 @@ pub fn sign_out(
         sharing,
     };
     services.sign_in.logout_through(provider_id, Arc::new(account))?;
-    Ok(services.env_api_key(provider_id).is_some())
+    Ok(services.env_signed_in(provider_id))
 }
 
 /// The opt-in belongs to the removed credential. Failing to clear it undoes nothing.

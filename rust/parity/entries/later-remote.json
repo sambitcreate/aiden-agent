@@ -249,7 +249,8 @@
       "rust/crates/aiden-remote-server/tests/parity/aiden_remote_bot_session_i.rs",
       "rust/crates/aiden-remote-server/tests/parity/aiden_remote_bot_session_j.rs",
       "rust/crates/aiden-remote-server/tests/parity/aiden_remote_bot_session_k.rs",
-      "rust/crates/aiden-remote-server/tests/parity/seamless_sync/bot_session_replay.rs"
+      "rust/crates/aiden-remote-server/tests/parity/seamless_sync/bot_session_replay.rs",
+      "rust/crates/aiden-remote-server/tests/parity/seamless_sync/bot_session_stream.rs"
     ]
   },
   {
@@ -1214,7 +1215,9 @@
       "rust/apps/aiden-server/tests/serve_daemon_turns/daemon_turns_core.rs",
       "rust/apps/aiden-server/tests/serve_daemon_turns/daemon_turns_hooks_cache.rs",
       "rust/apps/aiden-server/tests/serve_daemon_turns/daemon_turns_security.rs",
-      "rust/apps/aiden-server/tests/serve_daemon_turns/npm_chats.rs"
+      "rust/apps/aiden-server/tests/serve_daemon_turns/npm_chats.rs",
+      "rust/apps/aiden-server/tests/serve_daemon_turns/on_demand_tools.rs",
+      "rust/apps/aiden-server/tests/serve_daemon_turns/spilled_output.rs"
     ],
     "portedAgainst": {
       "commit": "bdb4b26c6",

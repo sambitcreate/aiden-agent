@@ -37,7 +37,6 @@ mod serve_parity {
         pub mod setup;
         pub mod shared_store;
         pub mod tools;
-        pub mod unsupported_provider;
     }
     pub mod bots_and_subagents;
     pub mod cli_admin_and_credentials;

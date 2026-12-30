@@ -518,6 +518,11 @@ impl TranscriptHost for App {
         &self.transcript_ui
     }
     fn subagent_group_visibility_changed(&mut self, group_key: &str, slot_id: &str, on: bool) {
+        if !on {
+            // What ended while its card was on screen has been seen, also when no event came since (the
+            // tray was closed over it, or the saved reply says it ended).
+            self.sync_subagents_pill_for_open_chat();
+        }
         self.transcript_ui.set_subagent_group_on_screen(group_key, slot_id, on);
         // A settled batch whose card is back on screen has been seen (`chat-pane.tsx`).
         self.sync_subagents_pill_for_open_chat();
@@ -795,18 +800,23 @@ impl App {
         self.project_chat_context_inner(chat_id, now_ms, true)
     }
 
-    /// The messages the next request of a shortened chat starts from, and the visible ones that came
-    /// after they were read. `None` while the visible messages are the context.
-    fn compacted_history(&self, chat_id: &str) -> Option<(Arc<Vec<aiden_agent_core::AgentMessage>>, &[ChatMessage])> {
-        let context = self.chat_compacted_context(chat_id)?;
+    /// The messages the next request starts from, and the visible ones that came after they were read.
+    /// `None` while there is no journal to count: the visible messages stand in for it.
+    fn journal_history(
+        &self,
+        chat_id: &str,
+        supports_pdf: bool,
+    ) -> Option<(Arc<Vec<aiden_agent_core::AgentMessage>>, &[ChatMessage])> {
+        let context = self.chat_journal_context(chat_id)?;
+        let messages = Arc::clone(context.priced(supports_pdf));
         let visible = self.transcript.messages.as_slice();
         let read = context.through.as_deref().and_then(|id| visible.iter().rposition(|message| message.id == id));
         match read {
-            Some(at) => Some((context.messages, &visible[at + 1..])),
+            Some(at) => Some((messages, &visible[at + 1..])),
             // A go-back took the last message away: a running reply starts from what is shown, and
             // otherwise the journal is about to be read again.
             None if self.turns.live.contains_key(chat_id) => None,
-            None => Some((context.messages, &[])),
+            None => Some((messages, &[])),
         }
     }
 
@@ -820,11 +830,13 @@ impl App {
             return None;
         }
         let meta = self.services.chats.get_meta(chat_id).ok().flatten();
-        let provider_id = Some(self.providers.selection.provider_id.as_str())
+        // The composer's own selection leads the saved pair (context-pressure.ts:298-303).
+        let selection = self.chat_model_selection_for(chat_id);
+        let provider_id = Some(selection.provider_id.as_str())
             .filter(|s| !s.is_empty())
             .or_else(|| meta.as_ref().and_then(|m| m.get("providerId")).and_then(aiden_json::Value::as_str))
             .filter(|s| !s.is_empty())?;
-        let model_id = Some(self.providers.selection.model.as_str())
+        let model_id = Some(selection.model.as_str())
             .filter(|s| !s.is_empty())
             .or_else(|| meta.as_ref().and_then(|m| m.get("model")).and_then(aiden_json::Value::as_str))
             .filter(|s| !s.is_empty())?;
@@ -928,6 +940,10 @@ impl App {
             }
             built
         });
+        // `nextRequestContextOptions`: another model of the same size may have been picked since.
+        options.provider_id = Some(provider_id.to_owned());
+        options.model_id = Some(model_id.to_owned());
+        options.retains_system_updates = aiden_chat_orchestration::generation::model_retains_system_updates(&model);
         // `withRuntimeTools` (context-pressure.ts): the MCP tools this process already built for
         // the chat's enabled, tool-offering servers, never connecting. Codemode turns (a workspace
         // chat with its folder and access) declare codemode + tool_search instead of deferred MCP
@@ -956,29 +972,20 @@ impl App {
         let draft_text = if with_draft { self.composer.edit.text.as_str() } else { "" };
         let draft = pressure::draft_key(draft_text, draft_files);
         let saved_source = self.active_opened_source(chat_id);
-        let compacted = self.compacted_history(chat_id);
+        let journal = self.journal_history(chat_id, options.supports_pdf);
         let pressure = if let Some(saved) = saved_source.as_ref()
             && let Some(hit) = self.priced_context_fast(
                 saved,
                 streaming,
                 draft.as_deref(),
-                compacted.as_ref().map(|(context, _)| Arc::downgrade(context)).as_ref(),
+                journal.as_ref().map(|(context, _)| Arc::downgrade(context)).as_ref(),
                 &options,
                 now_ms as f64,
             ) {
             hit
         } else {
-            let (mut messages, unread) = match &compacted {
-                Some((context, unread)) => {
-                    let context = context.as_ref().clone();
-                    // Their text is not read on the window's thread.
-                    let context = if options.supports_pdf {
-                        context
-                    } else {
-                        aiden_agent_runtime::media::projection::estimate_pdfs(context)
-                    };
-                    (context, *unread)
-                }
+            let (mut messages, unread) = match &journal {
+                Some((context, unread)) => (context.as_ref().clone(), *unread),
                 None => (Vec::with_capacity(self.transcript.messages.len() + 2), self.transcript.messages.as_slice()),
             };
             for m in unread {
@@ -1011,7 +1018,7 @@ impl App {
                 saved,
                 streaming: streaming.map(str::to_owned),
                 draft,
-                compacted: compacted.as_ref().map(|(context, _)| Arc::downgrade(context)),
+                journal: journal.as_ref().map(|(context, _)| Arc::downgrade(context)),
             });
             self.priced_context_with_key(messages, options, now_ms as f64, fast_key)
         };

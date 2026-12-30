@@ -358,7 +358,7 @@ fn render_active_inline_auth<H: OnboardingHost + 'static>(
         body = body.child(inline_auth_choices::<H>(options, prompt_msg, look));
     } else if let Some(prompt_msg) = &auth.prompt_message {
         let placeholder = auth.prompt_placeholder.as_deref().unwrap_or_default();
-        let field_label = if auth.method_type == "api_key" { copy::API_KEY_LABEL } else { prompt_msg.as_str() };
+        let field_label = if auth.types_key() { copy::API_KEY_LABEL } else { prompt_msg.as_str() };
         let auth_input = input_submitting(
             INLINE_AUTH_INPUT_KEY,
             field_label,
@@ -419,7 +419,7 @@ fn render_active_inline_auth<H: OnboardingHost + 'static>(
     }
     let answering =
         auth.prompt_message.is_some() && !matches!(auth.question, crate::host::InlineAuthQuestion::Select(_));
-    if auth.method_type == "oauth" && !answering {
+    if !auth.types_key() && !answering {
         body = body.child(
             row().justify_end().child(
                 Button::new("onboarding-inline-auth-cancel", "Cancel")

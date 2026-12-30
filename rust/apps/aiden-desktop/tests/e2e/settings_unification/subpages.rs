@@ -1,3 +1,5 @@
+//! port-of: renderer/components/settings/settings-page.test.tsx
+//!
 //! Desktop E2E: a page that opens in place of a whole Settings page (`SettingsSubpage`, #1189) has
 //! the only heading, no tabs, starts at the top with the focus on that heading, and Back returns to
 //! the control that opened it.

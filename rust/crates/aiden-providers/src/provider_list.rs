@@ -14,7 +14,7 @@ pub const OPENAI_CODEX_BASE_URL: &str = "https://chatgpt.com/backend-api";
 /// The renderer channel for Codex sign-in status.
 pub const CODEX_PROVIDER_STATUS_CHANGED_CHANNEL: &str = "providers:auth:status-changed";
 
-use aiden_pi_ai::catalog::{is_reachable, reachable_models, without_transport};
+use aiden_pi_ai::catalog::{is_reachable, reachable_models};
 
 /// `PI_DEFAULT_MODEL_PER_PROVIDER` (Pi 1.10.0 `defaultModelPerProvider`). Never routes by price.
 /// One table, kept in aiden-pi-ai next to the pinned catalog it must agree with.
@@ -239,13 +239,13 @@ pub fn with_listed_models(mut record: Provider, models: &[aiden_pi_ai::types::Mo
     record
 }
 
-/// `providerRegistry.builtinProviders()` (minus Codex, whose subscription sign-in has its own UI,
-/// and the providers this app can't send to) as renderer records. `has_key` answers whether that
+/// `providerRegistry.builtinProviders()` (minus Codex, whose subscription sign-in has its own UI)
+/// as renderer records. `has_key` answers whether that
 /// provider's credential is available.
 pub fn builtin_provider_records(has_key: &dyn Fn(&str) -> bool) -> Vec<Provider> {
     registered_builtin_provider_ids()
         .into_iter()
-        .filter(|id| *id != OPENAI_CODEX_PROVIDER_ID && without_transport(id).is_none())
+        .filter(|id| *id != OPENAI_CODEX_PROVIDER_ID)
         .filter_map(registered_builtin_provider)
         .map(|provider| builtin_provider_record(provider, has_key(provider.id)))
         .collect()

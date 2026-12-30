@@ -178,7 +178,9 @@ pub struct ModelRuntimeDependencies {
 pub fn pi_transport_stream(client: Client) -> Arc<StreamSimple> {
     Arc::new(move |model: &Model, context: &Context, options: &RuntimeStreamOptions| {
         let abort = options.abort.clone().unwrap_or_default();
-        stream_simple_with_payload(&client, model, context, &options.options, abort, options.on_payload.as_deref())
+        let env = options.options.env.clone().with_credential(options.env.as_ref());
+        let request = SimpleStreamOptions { env, ..options.options.clone() };
+        stream_simple_with_payload(&client, model, context, &request, abort, options.on_payload.as_deref())
     })
 }
 
