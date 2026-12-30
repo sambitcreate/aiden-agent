@@ -45,8 +45,8 @@ use crate::bot_run_access::{BotRunAccess, bot_run_ended};
 use crate::bot_tool_policy::{bot_ingress_allows_tool_with_peer, bot_ingress_refusal_with_peer, bot_turn_of_request};
 use crate::durable_harness::{
     ASSISTANT_ENTRY_KIND, BeforeToolCallDecision, DurableAgentConfig, DurableConversation, DurableError,
-    DurableModelProvider, DurableModelRef, DurableRegistry, HarnessInspection, SubmissionRecord, SubmitInput,
-    WithdrawOutcome,
+    DurableModelProvider, DurableModelRef, DurableRegistry, EntryRecord, HarnessInspection, SubmissionRecord,
+    SubmitInput, WithdrawOutcome,
 };
 use crate::error::BotSignal;
 use crate::harness_host::{
@@ -59,6 +59,7 @@ mod input_origin;
 mod opening;
 mod peer_work;
 mod resuming;
+mod routine_files;
 mod sending;
 mod stop;
 
@@ -809,14 +810,19 @@ fn assistant_text(message: Option<&Value>) -> String {
     texts.filter_map(|part| part.get("text").and_then(Value::as_str)).collect()
 }
 
-/// The final answer entry a turn committed after its input was placed, when a storage failure
-/// struck before the input could be settled. A partial answer (`aborted`), a tool round
-/// (`toolUse`) or a tool result after the answer is not a final answer.
+/// The final answer a turn committed after its input was placed, when a storage failure struck before
+/// the input could be settled.
 fn committed_answer_text(conversation: &DurableConversation, record: &SubmissionRecord) -> Option<String> {
     let after = record.entry?;
     let entries = conversation.context(None).ok()?.entries;
+    final_answer_text(entries.into_iter().filter(|entry| entry.id > after))
+}
+
+/// The final answer among `entries`. A partial answer (`aborted`), a tool round (`toolUse`) or a tool
+/// result after the answer is not a final answer.
+fn final_answer_text(entries: impl IntoIterator<Item = EntryRecord>) -> Option<String> {
     let mut answer = None;
-    for entry in entries.into_iter().filter(|entry| entry.id > after) {
+    for entry in entries {
         if entry.kind == ASSISTANT_ENTRY_KIND {
             let Some(message) = entry.model.first() else { continue };
             let has_tool_calls = message.get("content").and_then(Value::as_array).is_some_and(|blocks| {
@@ -2001,17 +2007,6 @@ impl BotSessionService {
             }
         }
         Ok(placed)
-    }
-
-    /// Whether a failed routine request may be sent again: it was given up, and it never got as far as
-    /// asking for a tool, so nothing it did can happen twice. Anything unknown is `false`.
-    pub async fn can_retry_routine_request(&self, bot_id: &str, request_id: &str) -> bool {
-        let _lane = self.inner.lane(bot_id).await;
-        let Ok(conversation) = self.inner.open(bot_id).await else { return false };
-        matches!(
-            conversation.submission_by_request(request_id),
-            Ok(Some(record)) if record.sub_type == "input" && record.status == "unanswered" && !record.tools_started
-        )
     }
 
     /// Execution Resume status (`executionResumeStatus`). Without an execution hook this is the

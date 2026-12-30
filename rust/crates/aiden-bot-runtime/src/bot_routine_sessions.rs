@@ -7,7 +7,7 @@ use std::time::Duration;
 use aiden_bots::capability::abort::BotAbortSignal;
 use aiden_bots::open_work::{BotRoutineInputOrigin as IssuedOrigin, issue_bot_routine_input_origin};
 use aiden_bots::scheduled_routines::{
-    BotRoutineExecutorPorts, BotRoutineSendError, BotRoutineSendRequest, BotRoutineSendResult,
+    BotRoutineExecutorPorts, BotRoutineFiled, BotRoutineSendError, BotRoutineSendRequest, BotRoutineSendResult,
     BotRoutineSubmissionOutcome, BotSessionState as RoutineSessionState,
 };
 use tokio::runtime::Handle;
@@ -92,6 +92,11 @@ impl BotRoutineExecutorPorts for BotSessionServiceRoutinePorts {
     fn submission_for_request(&self, bot_id: &str, request_id: &str) -> Result<Option<String>, String> {
         let (service, bot_id, request_id) = (self.service.clone(), bot_id.to_owned(), request_id.to_owned());
         block_on_handle(&self.handle, async move { service.submission_for_request(&bot_id, &request_id).await })
+    }
+
+    fn filed_request(&self, bot_id: &str, request_id: &str) -> Result<BotRoutineFiled, String> {
+        let (service, bot_id, request_id) = (self.service.clone(), bot_id.to_owned(), request_id.to_owned());
+        block_on_handle(&self.handle, async move { service.filed_routine_request(&bot_id, &request_id).await })
     }
 
     fn send(

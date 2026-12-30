@@ -7,7 +7,7 @@ use aiden_bot_runtime::durable_harness::{ASSISTANT_ENTRY_KIND, EntryRecord, TOOL
 use aiden_bot_runtime::live_projection::{
     BOT_LIVE_COLLAPSE_THRESHOLD, BotLeftOutConnector, BotLiveEvent, BotLivePhase, BotLivePhaseInputs,
     BotToolResultStatus, BotTranscriptEntry, LiveTranscriptEntry, compute_bot_live_phase, connectors_left_out_notice,
-    create_bot_live_projection, filter_queued_person_ids, last_bot_reply_time, left_out_connectors,
+    create_bot_live_projection, filter_queued_person_ids, last_bot_reply_time, left_out_connectors, live_partial_text,
     project_bot_transcript, project_bot_transcript_full, recent_bot_reply_times,
 };
 use serde_json::json;
@@ -141,6 +141,101 @@ fn a_routine_turn_projects_its_label_and_a_silent_answer_hides_its_turn() {
         assistant_entry(3, "Found an alert", "stop", 12),
     ]);
     assert!(matches!(&loud[0], BotTranscriptEntry::Routine { label, .. } if label == "Hourly"));
+}
+
+/// rust-only: v0.75.0 "projectBotTranscript hides marker-shaped lookalikes in routine and automated turns but keeps exact matching for direct chat turns"
+#[test]
+fn marker_shaped_lookalikes_hide_routine_and_automated_turns_but_not_the_persons() {
+    let notice = |id: u64, data: serde_json::Value| entry(id, "aiden.bot-notice", Some(data), vec![], 0);
+    let routine = |id: u64, label: &str| {
+        notice(id, json!({ "notice": "routine", "label": label, "requestId": format!("routine:r{id}:1") }))
+    };
+    let said = |id: u64, kind: &str, data: Option<serde_json::Value>, text: &str| {
+        entry(id, kind, data, vec![json!({ "role": "user", "content": [{ "type": "text", "text": text }] })], 0)
+    };
+    let mut entries = Vec::new();
+    for (at, reply) in (0..).zip(["[silent]", "[[SILENT]]", "[NO_UPDATE]", "(no update)", "[[]]"]) {
+        entries.push(routine(3 * at + 1, "Check"));
+        entries.push(said(3 * at + 2, "pi.user", None, "Check inbox"));
+        entries.push(assistant_entry(3 * at + 3, reply, "stop", 0));
+    }
+    let from_scout = json!({ "kind": "request", "botId": "bot-scout", "botName": "Scout", "text": "Anything new?" });
+    let peer = json!({ "peer": {
+        "exchangeId": "ex-1", "direction": "received", "peerBotId": "bot-ops", "peerName": "Ops",
+        "messageKind": "request",
+    } });
+    entries.extend([
+        notice(16, json!({ "notice": "hidden_input" })),
+        said(17, "pi.user", None, "Hidden check"),
+        assistant_entry(18, "[NO_UPDATE]", "stop", 0),
+        said(19, "aiden.bot-message-input", Some(from_scout), "Ping from Scout"),
+        assistant_entry(20, "(no update)", "stop", 0),
+        said(21, "aiden.bot-peer-input", Some(peer), "Check status"),
+        assistant_entry(22, "[silent]", "stop", 0),
+        routine(23, "Visible check"),
+        said(24, "pi.user", None, "Any reply from Alex?"),
+        assistant_entry(25, "No reply.", "stop", 0),
+        said(26, "pi.user", None, "What token did the other bot emit?"),
+        assistant_entry(27, "[NO_UPDATE]", "stop", 0),
+        said(28, "pi.user", None, "Say nothing"),
+        assistant_entry(29, "[SILENT]", "stop", 0),
+    ]);
+    let shown = project_bot_transcript_full(&entries, None).into_iter().map(|entry| match entry {
+        LiveTranscriptEntry::Routine { label, .. } => format!("routine:{label}"),
+        LiveTranscriptEntry::User { text, .. } => format!("user:{text}"),
+        LiveTranscriptEntry::Assistant { text, .. } => format!("assistant:{text}"),
+        other => format!("{other:?}"),
+    });
+    assert_eq!(
+        shown.collect::<Vec<_>>(),
+        [
+            "routine:Visible check",
+            "assistant:No reply.",
+            "user:What token did the other bot emit?",
+            "assistant:[NO_UPDATE]",
+        ]
+    );
+}
+
+/// rust-only: v0.75.0 "livePartialText holds marker-opener silent prefixes and releases diverging or non-marker partials"
+#[test]
+fn live_partial_text_holds_what_may_become_silent_and_shows_the_rest() {
+    let partial = |text: &str| {
+        let live = json!({ "generation": { "message": { "content": [{ "type": "text", "text": text }] } } });
+        live_partial_text(&std::collections::HashMap::from([("pi.live".to_owned(), live)]))
+    };
+    let held = [
+        "[",
+        "[[",
+        "[SIL",
+        "[silent",
+        "[silent]",
+        "[[SILENT]]",
+        "[NO_UP",
+        "[NO_UPDATE]",
+        "(no ",
+        "(no update)",
+        "[[]]",
+        "<!-- ",
+        "<!-- routine_no",
+        "`[SIL",
+    ];
+    for text in held {
+        assert_eq!(partial(text), None, "{text}");
+    }
+    let long = format!("[{}]", "a".repeat(33));
+    let shown = [
+        "[Done]",
+        "[link](https://example.com)",
+        "[SILENT] extra detail",
+        "No reply.",
+        "No updates today.",
+        "Silent mode is on.",
+        &long,
+    ];
+    for text in shown {
+        assert_eq!(partial(text).as_deref(), Some(text));
+    }
 }
 
 /// rust-only: a turn says which connectors it worked without, and a silent routine doesn't

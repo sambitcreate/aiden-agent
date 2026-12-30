@@ -43,6 +43,7 @@ impl aiden_subagents::background_runtime::NoticePoster for DesktopSubagentNotice
                     text: payload.text,
                     wake: payload.wake,
                     reply,
+                    on_the_way: None,
                 },
             )));
             if !sent {

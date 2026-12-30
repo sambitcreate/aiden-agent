@@ -86,7 +86,8 @@ pub type JudgeCompleteFactory = Box<dyn Fn() -> Option<Arc<dyn ApprovalJudgeComp
 #[derive(Default)]
 struct TaintState {
     taint: Option<RunTaint>,
-    seen: usize,
+    /// How much of the loop's context was read; `None` before the first read.
+    seen: Option<usize>,
 }
 
 /// One run's approval state.
@@ -107,7 +108,12 @@ pub struct RunApproval {
     lead_tainted_run: AtomicBool,
     /// `!leadTaintedRequest` (`judgeTrusted()`): the Auto judge may pass a call on the request.
     lead_request_trusted: AtomicBool,
+    /// `onOutside`: outside content entered the run.
+    on_outside: Option<OnOutside>,
 }
+
+/// Hears that outside content entered a run; may be called more than once.
+pub type OnOutside = Arc<dyn Fn() + Send + Sync>;
 
 /// The run's late connection tools, read on every lookup.
 pub type LateConnectors = Arc<dyn Fn() -> HashMap<String, RunConnectorTool> + Send + Sync>;
@@ -163,16 +169,10 @@ fn user_text(message: &AgentMessage) -> Option<String> {
     }
 }
 
-fn history_of_context(messages: &[AgentMessage]) -> Vec<RunTaintHistoryEntry> {
-    let mut history: Vec<RunTaintHistoryEntry> =
-        messages.iter().map(|message| run_taint_history_entry_of(&transcript_of(message))).collect();
-    let users: Vec<RunTaintMessage> = messages
-        .iter()
-        .filter_map(user_text)
-        .map(|content| RunTaintMessage { role: "user".to_owned(), content, ..RunTaintMessage::default() })
-        .collect();
-    history.extend(run_taint_history_of_messages(&users));
-    history
+/// Whether a tool result or a summary in the context is outside content.
+fn brought_outside(message: &AgentMessage) -> bool {
+    user_text(message).is_none()
+        && RunTaint::new(&[], &[run_taint_history_entry_of(&transcript_of(message))], None, None).tainted()
 }
 
 impl RunApproval {
@@ -195,6 +195,7 @@ impl RunApproval {
             late_connectors: None,
             lead_tainted_run: AtomicBool::new(false),
             lead_request_trusted: AtomicBool::new(true),
+            on_outside: None,
         }
     }
 
@@ -219,6 +220,16 @@ impl RunApproval {
         self
     }
 
+    /// `new RunTaint({ onOutside })`, told at once when the run already starts with outside content.
+    #[must_use]
+    pub fn with_on_outside(mut self, on_outside: OnOutside) -> Self {
+        if self.tainted() {
+            on_outside();
+        }
+        self.on_outside = Some(on_outside);
+        self
+    }
+
     /// `leadChatInput`: the lead steered or queued a message into this run while its own run held
     /// outside content, so this one does too from now on, and the judge no longer takes its word.
     pub fn lead_chat_input(&self) {
@@ -234,7 +245,7 @@ impl RunApproval {
 
     /// The run's starting taint over `history` (`if (leadTaintedRun) runTaint.markOutside()`).
     fn start_taint(&self, history: &[RunTaintHistoryEntry]) -> RunTaint {
-        let mut taint = RunTaint::new(&self.person_text, history, None, None);
+        let mut taint = RunTaint::new(&self.person_text, history, None, self.on_outside.clone());
         if self.lead_tainted_run.load(Ordering::SeqCst) {
             taint.mark_outside();
         }
@@ -302,31 +313,33 @@ impl RunApproval {
     pub fn observe_context(&self, messages: &[AgentMessage]) {
         let mut guard = lock(&self.taint);
         let state = &mut *guard;
-        let Some(taint) = state.taint.as_mut() else {
-            let mut history = self.store_history.clone();
-            history.extend(history_of_context(messages));
-            state.taint = Some(self.start_taint(&history));
-            state.seen = messages.len();
-            return;
-        };
+        let taint = state.taint.get_or_insert_with(|| self.start_taint(&self.store_history));
+        // What the first read finds is history, whose person's words `person_text` holds already.
+        let steered = state.seen.is_some();
         // A compaction rewrote the context: what it folded away is outside content (a summary).
-        let start = if messages.len() < state.seen { 0 } else { state.seen };
+        let start = state.seen.filter(|seen| *seen <= messages.len()).unwrap_or(0);
         for message in &messages[start..] {
             if let Some(content) = user_text(message) {
                 let user = RunTaintMessage { role: "user".to_owned(), content, ..RunTaintMessage::default() };
                 if message_brings_outside_content(&user) {
                     taint.mark_outside();
-                } else {
+                } else if steered {
                     taint.add_person_text(&without_data_fences(&user.content));
                 }
-                continue;
-            }
-            let entry = run_taint_history_entry_of(&transcript_of(message));
-            if entry.outside || RunTaint::new(&[], &[entry], None, None).tainted() {
+            } else if brought_outside(message) {
                 taint.mark_outside();
             }
         }
-        state.seen = messages.len();
+        state.seen = Some(messages.len());
+    }
+
+    /// Reads what a model request is about to send. A run that calls no further tool is never
+    /// reviewed again, and its reply may still quote what its history or its last results brought
+    /// (`runTaintHistoryOfRun` at the start, `toolResultSaysOutside` as a call ends).
+    pub fn observe_request(&self, messages: &[AgentMessage]) {
+        if !self.tainted() && messages.iter().any(brought_outside) {
+            self.mark_outside();
+        }
     }
 
     /// `runTaint.observeRunning(taintCall)`: the call is about to run.

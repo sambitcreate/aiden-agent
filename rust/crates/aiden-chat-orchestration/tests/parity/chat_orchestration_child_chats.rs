@@ -30,6 +30,7 @@ use aiden_chat_orchestration::child_chats::service::{
 use aiden_chat_orchestration::child_chats::tool::{
     ChildChatsRuntime, ChildChatsToolOptions, create_child_chats_tool, create_submit_result_tool,
 };
+use aiden_chat_orchestration::child_chats::work_ledger::ChildChatWorkLedger;
 use aiden_chats::message_fields::parse_agent_notice_v1;
 use aiden_extensions::chat_turn_tool_policy::{
     ChatTurnAudienceOptions, ChatTurnAudienceParams, chat_turn_args_tool_refusal, chat_turn_audience_for,
@@ -40,7 +41,12 @@ use aiden_shared::child_chats::{ChildChatsSendMode, StartedChatOutcome, StartedC
 use async_trait::async_trait;
 use tokio_util::sync::CancellationToken;
 
+mod background_work;
+mod link_storage;
 mod listeners;
+
+use link_storage::MemoryLinkStorage;
+
 const LEAD: &str = "lead-1";
 const CONSEQUENTIAL_TOOL: &str = "browser_click";
 
@@ -398,30 +404,6 @@ impl ChildChatServices for FakeRemote {
     }
 }
 
-struct MemoryLinkStorage {
-    saved: Mutex<Value>,
-    saves: AtomicUsize,
-}
-
-impl MemoryLinkStorage {
-    fn new() -> Arc<Self> {
-        Arc::new(Self { saved: Mutex::new(Value::Null), saves: AtomicUsize::new(0) })
-    }
-}
-
-#[async_trait]
-impl ChatLinkStorage for MemoryLinkStorage {
-    async fn load(&self) -> Result<Value, String> {
-        Ok(self.saved.lock().unwrap().clone())
-    }
-
-    async fn save(&self, document: ChatLinkDocument) -> Result<(), String> {
-        self.saves.fetch_add(1, Ordering::SeqCst);
-        *self.saved.lock().unwrap() = document.to_value();
-        Ok(())
-    }
-}
-
 struct Harness {
     remote: Arc<FakeRemote>,
     links: Arc<ChatLinkStore>,
@@ -434,6 +416,10 @@ struct Harness {
 }
 
 fn setup() -> Harness {
+    setup_with(None)
+}
+
+fn setup_with(work: Option<ChildChatWorkLedger>) -> Harness {
     let remote = FakeRemote::new();
     let storage = MemoryLinkStorage::new();
     let links = Arc::new(ChatLinkStore::new(storage.clone()));
@@ -471,6 +457,7 @@ fn setup() -> Harness {
             Box::pin(async move { d.lock().unwrap().push(ws) })
         })),
         on_changed: Some(Arc::new(move |lead| changed_cb.lock().unwrap().push(lead.to_owned()))),
+        work,
         now: Arc::new(move || clock_cb.load(Ordering::SeqCst)),
     }));
 
@@ -1893,6 +1880,7 @@ mod bot_child_chats {
             on_run_ended: None,
             discard_worktree: None,
             on_changed: None,
+            work: None,
             now: Arc::new(|| 1_000),
         }));
         BotHarness { remote, links, child_chats, workspaces: json_map }

@@ -88,6 +88,8 @@ use super::lane_approval::LaunchApprovals;
 use super::{DesktopSupervisorHooks, DesktopTranscriptSink, RunAuthorities};
 use crate::subagent_tools::approval_cards::CardAsker;
 
+#[path = "subagent_background_host/chat_work.rs"]
+mod chat_work;
 #[path = "subagent_background_host/notices.rs"]
 mod notices;
 use notices::DesktopSubagentNoticePoster;
@@ -562,6 +564,8 @@ impl BackgroundChildDriver for DesktopBackgroundDriver {
     }
 
     fn on_terminal(&self, run: &BackgroundSubagentRunV2) {
+        // Owed before the run is let go of: whoever waits for the chat's work sees one or the other.
+        let first_of_group = self.notices.on_terminal(run);
         self.launches.lock().unwrap_or_else(PoisonError::into_inner).remove(&run.snapshot.run_id);
         if let Some(runtime) = self.runtime.upgrade() {
             publish_run(&runtime, run);
@@ -569,21 +573,19 @@ impl BackgroundChildDriver for DesktopBackgroundDriver {
         self.settled.notify_waiters();
         // TS `noticesMain.onTerminal(run)`: the group's first terminal run starts its coalescing
         // timer; the flush then delivers every owed run of the group in one notice.
-        if let Ok(handle) = tokio::runtime::Handle::try_current() {
+        if first_of_group && let Ok(handle) = tokio::runtime::Handle::try_current() {
             let (notices, run) = (Arc::clone(&self.notices), run.clone());
             drop(handle.spawn(async move {
-                if notices.on_terminal(&run).await {
-                    let group_id = run.group_id.clone().unwrap_or_else(|| run.snapshot.group_id.clone());
-                    tokio::time::sleep(std::time::Duration::from_millis(
-                        aiden_subagents::background_runtime::SUBAGENT_NOTICE_COALESCE_MS,
-                    ))
-                    .await;
-                    if let Err(error) = notices.flush_group(&run.snapshot.chat_id, &group_id).await {
-                        eprintln!(
-                            "subagents: Could not deliver a background helper completion notice: {}",
-                            aiden_shared::redaction::redact_diagnostic_text(&error.to_string())
-                        );
-                    }
+                let group_id = run.group_id.clone().unwrap_or_else(|| run.snapshot.group_id.clone());
+                tokio::time::sleep(std::time::Duration::from_millis(
+                    aiden_subagents::background_runtime::SUBAGENT_NOTICE_COALESCE_MS,
+                ))
+                .await;
+                if let Err(error) = notices.flush_group(&run.snapshot.chat_id, &group_id).await {
+                    eprintln!(
+                        "subagents: Could not deliver a background helper completion notice: {}",
+                        aiden_shared::redaction::redact_diagnostic_text(&error.to_string())
+                    );
                 }
             }));
         }
@@ -1030,6 +1032,12 @@ impl DesktopBackgroundHost {
             Arc::clone(&lifecycle),
             Arc::new(DesktopSubagentNoticePoster { ui: runtime.ui.clone() }),
         ));
+        let told = weak.clone();
+        notices.on_change(Arc::new(move |chat_id| {
+            if let Some(runtime) = told.upgrade() {
+                runtime.helper_work_changed(chat_id);
+            }
+        }));
         let driver_coordinator: Arc<std::sync::OnceLock<Weak<BackgroundSubagentCoordinatorV2>>> = Arc::default();
         let driver = Arc::new(DesktopBackgroundDriver {
             runtime: weak.clone(),
@@ -1340,7 +1348,7 @@ impl DesktopBackgroundHost {
         .await;
         // TS `chatDeleted`: the chat's retained output schemas and owed notices go with it.
         self.contracts.forget_chat(chat_id);
-        self.notices.chat_deleted(chat_id).await;
+        self.notices.chat_deleted(chat_id);
     }
 
     /// TS `backgroundSubagentMain.workspaceRevoked(workspaceId)`: stops and ends every background run
