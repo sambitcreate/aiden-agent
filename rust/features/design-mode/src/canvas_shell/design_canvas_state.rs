@@ -2871,7 +2871,9 @@ impl DesignCanvasShell {
             waited_ms: self.sync.now_ms.saturating_sub(req.at),
             max_wait_ms: FOCUS_WAIT_MS,
         });
-        if decision == CanvasFocusResolution::Wait {
+        // "Show the page" can come before the read that brings the page's first frame: it waits for that too.
+        let empty_page = nodes.is_empty() && self.sync.now_ms.saturating_sub(req.at) < FOCUS_WAIT_MS;
+        if decision == CanvasFocusResolution::Wait || empty_page {
             return;
         }
         self.pending_focus = None;
