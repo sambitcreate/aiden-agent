@@ -130,4 +130,39 @@
     <string name="scheduled_editor_issue_script_requires_full">Script tasks require Full permission.</string>
     <string name="scheduled_editor_issue_connector_scope_refresh">Refresh the enabled connectors before reviewing connector access.</string>
     <string name="scheduled_editor_issue_unavailable_connectors">Remove unavailable connectors before reviewing this task.</string>
+
+    <string name="scheduled_editor_discard_title">Discard changes?</string>
+    <string name="scheduled_editor_discard_body">Your unsaved changes to this scheduled task will be lost.</string>
+    <string name="scheduled_editor_discard_confirm">Discard changes</string>
+    <string name="scheduled_editor_keep_editing">Keep editing</string>
+
+    <string name="scheduled_editor_connectors_none">No connectors</string>
+    <string name="scheduled_editor_connectors_legacy_all">All enabled connectors (legacy)</string>
+    <plurals name="scheduled_editor_connectors_selected_count">
+        <item quantity="one">%1$d selected</item>
+        <item quantity="other">%1$d selected</item>
+    </plurals>
+    <string name="scheduled_editor_unavailable_connection_with_id">Unavailable connection: %1$s</string>
+
+    <string name="scheduled_ask_default_prompt">Let’s start a scheduled task</string>
+    <string name="scheduled_suggestion_daily_brief_title">Daily brief</string>
+    <string name="scheduled_suggestion_daily_brief_cadence">Weekdays, 8:00 AM</string>
+    <string name="scheduled_suggestion_daily_brief_subtitle">Summarize open work and important updates each weekday morning.</string>
+    <string name="scheduled_suggestion_daily_brief_prompt">Let’s start a scheduled task named \"Daily brief\". Summarize the important changes and open work each weekday at 8:00 AM.</string>
+    <string name="scheduled_suggestion_weekly_review_title">Weekly review</string>
+    <string name="scheduled_suggestion_weekly_review_cadence">Fridays, 4:00 PM</string>
+    <string name="scheduled_suggestion_weekly_review_subtitle">Review progress, risks, and next actions every Friday afternoon.</string>
+    <string name="scheduled_suggestion_weekly_review_prompt">Let’s start a scheduled task named \"Weekly review\". Review this week’s work, unresolved risks, and the best next actions every Friday at 4:00 PM.</string>
+    <string name="scheduled_suggestion_follow_up_title">Follow-up monitor</string>
+    <string name="scheduled_suggestion_follow_up_cadence">Weekdays, 9:00 AM</string>
+    <string name="scheduled_suggestion_follow_up_subtitle">Check for noteworthy updates every weekday and alert when action is needed.</string>
+    <string name="scheduled_suggestion_follow_up_prompt">Let’s start a scheduled task named \"Follow-up monitor\". Check for noteworthy updates every weekday at 9:00 AM and alert me only when action is needed.</string>
+
+    <string name="scheduled_global_title">Scheduled tasks</string>
+    <string name="scheduled_global_enabled_body">Routines and scheduled tasks can run on this computer.</string>
+    <string name="scheduled_global_disabled_body">Turned off globally — Bots cannot run routines until this is on.</string>
+
+    <!-- Bot attachment send guards -->
+    <string name="bot_attachment_failed_before_send">Retry or remove failed attachments before sending.</string>
+    <string name="bot_attachment_expired_before_send">An attachment expired before sending. Retry or remove it before sending.</string>
 </resources>

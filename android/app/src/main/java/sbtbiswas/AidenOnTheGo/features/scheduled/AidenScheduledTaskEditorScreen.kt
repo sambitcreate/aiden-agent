@@ -36,6 +36,7 @@ import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.Remove
 import androidx.compose.material.icons.outlined.Lock
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -56,11 +57,14 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.Saver
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
@@ -90,10 +94,13 @@ import sbtbiswas.AidenOnTheGo.models.AidenWorkspace
 import sbtbiswas.AidenOnTheGo.models.AidenWorkspacePermission
 import sbtbiswas.AidenOnTheGo.models.cadence
 import sbtbiswas.AidenOnTheGo.models.usesLegacyInheritedMcpAccess
+import sbtbiswas.AidenOnTheGo.ui.theme.AidenDialogConfirmButton
+import sbtbiswas.AidenOnTheGo.ui.theme.AidenDialogDismissButton
 import sbtbiswas.AidenOnTheGo.ui.theme.AidenEmptyState
 import sbtbiswas.AidenOnTheGo.ui.theme.AidenMotion
 import sbtbiswas.AidenOnTheGo.ui.theme.AidenPrimaryButton
 import sbtbiswas.AidenOnTheGo.ui.theme.AidenSegmentedPillRow
+import sbtbiswas.AidenOnTheGo.ui.theme.AidenShape
 import sbtbiswas.AidenOnTheGo.ui.theme.AidenTheme
 import sbtbiswas.AidenOnTheGo.ui.theme.AidenTonalButton
 import sbtbiswas.AidenOnTheGo.ui.theme.AidenUi
@@ -111,6 +118,11 @@ import java.time.format.DateTimeFormatterBuilder
 import java.time.format.FormatStyle
 import java.util.Locale
 import java.util.TimeZone
+
+internal val AidenScheduledTaskDraftSaver: Saver<AidenScheduledTaskDraft, String> = Saver(
+    save = { it.toSavedStateJson() },
+    restore = { AidenScheduledTaskDraft.fromSavedStateJson(it) }
+)
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -132,6 +144,7 @@ fun AidenScheduledTaskEditorScreen(
 ) {
     val palette = AidenTheme.palette
     val context = LocalContext.current
+    val resources = LocalResources.current
     val locale = LocalConfiguration.current.locales[0]
     val is24Hour = DateFormat.is24HourFormat(context)
     val haptics = LocalAidenHaptics.current
@@ -145,8 +158,18 @@ fun AidenScheduledTaskEditorScreen(
             AidenScheduledTaskDraft.newManualDefault(defaultTimezone)
         }
     }
-    var draft by remember(task?.id, task?.revision) { mutableStateOf(resolvedInitialDraft) }
-    var advancedExpanded by remember(task?.id, task?.revision) {
+    var baselineDraft by rememberSaveable(
+        task?.id,
+        task?.revision,
+        stateSaver = AidenScheduledTaskDraftSaver
+    ) { mutableStateOf(resolvedInitialDraft) }
+    var draft by rememberSaveable(
+        task?.id,
+        task?.revision,
+        stateSaver = AidenScheduledTaskDraftSaver
+    ) { mutableStateOf(resolvedInitialDraft) }
+    var appliedCatalogDefaults by rememberSaveable(task?.id, task?.revision) { mutableStateOf(false) }
+    var advancedExpanded by rememberSaveable(task?.id, task?.revision) {
         mutableStateOf(resolvedInitialDraft.cadence.kind == AidenScheduledCadence.Kind.CUSTOM)
     }
     var loadedMcpServers by remember(mcpServers, hasCurrentMcpInventory) {
@@ -157,7 +180,9 @@ fun AidenScheduledTaskEditorScreen(
     var isSaving by remember { mutableStateOf(false) }
     var actionError by remember { mutableStateOf<String?>(null) }
     var actionErrorIssue by remember { mutableStateOf<AidenScheduledTaskDraftIssue?>(null) }
-    var isReviewing by remember(task?.id, task?.revision) { mutableStateOf(false) }
+    var isReviewing by rememberSaveable(task?.id, task?.revision) { mutableStateOf(false) }
+    var showDiscardConfirmation by rememberSaveable(task?.id, task?.revision) { mutableStateOf(false) }
+    val isDirty = draft.isDirtyComparedTo(baselineDraft)
     val localIdempotencyKeys = remember(task?.id, transport) { mutableMapOf<String, String>() }
     val controllerIdempotencyKeys = idempotencyKeys ?: localIdempotencyKeys
     val fallbackErrorMessage = stringResource(R.string.scheduled_editor_save_failed)
@@ -192,16 +217,27 @@ fun AidenScheduledTaskEditorScreen(
     }
 
     LaunchedEffect(modelCatalog, canWrite) {
-        if (!canWrite) return@LaunchedEffect
+        if (!canWrite || appliedCatalogDefaults) return@LaunchedEffect
         val catalog = modelCatalog ?: return@LaunchedEffect
-        var next = draft
-        if (next.providerId == null) {
-            catalog.defaults["providerId"]?.let { next = next.copy(providerId = it) }
+        val defaultProvider = catalog.defaults["providerId"]
+        val defaultModel = catalog.defaults["modelId"]
+        var nextDraft = draft
+        var nextBaseline = baselineDraft
+        if (nextDraft.providerId == null && defaultProvider != null) {
+            nextDraft = nextDraft.copy(providerId = defaultProvider)
+            if (nextBaseline.providerId == null) {
+                nextBaseline = nextBaseline.copy(providerId = defaultProvider)
+            }
         }
-        if (next.modelId == null) {
-            catalog.defaults["modelId"]?.let { next = next.copy(modelId = it) }
+        if (nextDraft.modelId == null && defaultModel != null) {
+            nextDraft = nextDraft.copy(modelId = defaultModel)
+            if (nextBaseline.modelId == null) {
+                nextBaseline = nextBaseline.copy(modelId = defaultModel)
+            }
         }
-        if (next != draft) draft = next
+        appliedCatalogDefaults = true
+        if (nextBaseline != baselineDraft) baselineDraft = nextBaseline
+        if (nextDraft != draft) draft = nextDraft
     }
 
     val allProviders = modelCatalog?.providers.orEmpty()
@@ -298,10 +334,45 @@ fun AidenScheduledTaskEditorScreen(
         }
     }
 
-    BackHandler {
-        if (!isSaving) {
-            if (isReviewing) isReviewing = false else onDismiss()
+    fun requestClose() {
+        if (isSaving) return
+        when {
+            isReviewing -> isReviewing = false
+            isDirty -> showDiscardConfirmation = true
+            else -> onDismiss()
         }
+    }
+
+    BackHandler(enabled = isSaving || isReviewing || isDirty) {
+        requestClose()
+    }
+
+    if (showDiscardConfirmation) {
+        AlertDialog(
+            onDismissRequest = { showDiscardConfirmation = false },
+            title = { Text(stringResource(R.string.scheduled_editor_discard_title)) },
+            text = { Text(stringResource(R.string.scheduled_editor_discard_body)) },
+            confirmButton = {
+                AidenDialogConfirmButton(
+                    text = stringResource(R.string.scheduled_editor_discard_confirm),
+                    destructive = true,
+                    onClick = {
+                        showDiscardConfirmation = false
+                        onDismiss()
+                    }
+                )
+            },
+            dismissButton = {
+                AidenDialogDismissButton(
+                    text = stringResource(R.string.scheduled_editor_keep_editing),
+                    onClick = { showDiscardConfirmation = false }
+                )
+            },
+            shape = AidenShape.Dialog,
+            containerColor = palette.raised,
+            titleContentColor = palette.foreground,
+            textContentColor = palette.secondary
+        )
     }
 
     Scaffold(
@@ -323,11 +394,7 @@ fun AidenScheduledTaskEditorScreen(
                     )
                 },
                 navigationIcon = {
-                    IconButton(onClick = {
-                        if (!isSaving) {
-                            if (isReviewing) isReviewing = false else onDismiss()
-                        }
-                    }) {
+                    IconButton(onClick = ::requestClose) {
                         Icon(
                             Icons.AutoMirrored.Filled.ArrowBack,
                             contentDescription = stringResource(R.string.action_back),
@@ -406,7 +473,13 @@ fun AidenScheduledTaskEditorScreen(
                         )
                         AidenScheduledReviewRow(
                             stringResource(R.string.scheduled_editor_review_connectors_label),
-                            draft.mcpAccessReviewSummary(loadedMcpServers)
+                            draft.mcpAccessReviewSummary(
+                                currentMcpServers = loadedMcpServers,
+                                noConnectorsLabel = stringResource(R.string.scheduled_editor_connectors_none),
+                                unavailableConnectionFormat = { id ->
+                                    resources.getString(R.string.scheduled_editor_unavailable_connection_with_id, id)
+                                }
+                            )
                         )
                     } else {
                         AidenScheduledReviewRow(

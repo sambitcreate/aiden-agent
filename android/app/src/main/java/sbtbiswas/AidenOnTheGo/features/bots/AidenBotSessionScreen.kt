@@ -1,7 +1,9 @@
 package sbtbiswas.AidenOnTheGo.features.bots
 
 import android.Manifest
+import android.app.Activity
 import android.content.Context
+import android.content.ContextWrapper
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
@@ -291,12 +293,36 @@ private fun AidenBotSessionContent(
     }
     val resumePairing=coordinator.activePairing
     val attachmentsSupported = aidenBotAttachmentsSupported(serverInfo, coordinator.installationStore.activeInstallation)
-    val attachmentController = remember(botId, cl, resumePairing, attachmentTransport) {
-        AidenBotAttachmentController(
-            botId = botId,
-            transport = attachmentTransport ?: AidenRemoteBotAttachmentTransport(cl),
-            rawImages = { coordinator.serverInfo.value?.supportsRawUploads == true }
-        )
+    val attachmentCacheKey = remember(botId, cl, resumePairing, attachmentTransport) {
+        if (attachmentTransport != null) {
+            null
+        } else {
+            buildString {
+                append(resumePairing?.instanceId.orEmpty())
+                append('|')
+                append(resumePairing?.deviceId.orEmpty())
+                append('|')
+                append(resumePairing?.pairedAt?.toEpochMilli() ?: 0L)
+                append('|')
+                append(System.identityHashCode(cl))
+                append('|')
+                append(botId)
+            }
+        }
+    }
+    val attachmentController = remember(attachmentCacheKey, botId, cl, resumePairing, attachmentTransport) {
+        val create = {
+            AidenBotAttachmentController(
+                botId = botId,
+                transport = attachmentTransport ?: AidenRemoteBotAttachmentTransport(cl),
+                rawImages = { coordinator.serverInfo.value?.supportsRawUploads == true }
+            )
+        }
+        if (attachmentCacheKey != null) {
+            AidenBotAttachmentControllerCache.shared.acquire(attachmentCacheKey, create)
+        } else {
+            create()
+        }
     }
     val attachments by attachmentController.attachments.collectAsStateWithLifecycle()
     val holdsAttachments = attachmentController.holdsAttachments
@@ -398,7 +424,7 @@ private fun AidenBotSessionContent(
     val sentAttachmentsById = remember(botId) { mutableStateMapOf<String, StagedBotAttachment>() }
     fun sentAttachmentsFor(attachmentIds: List<String>): List<StagedBotAttachment> =
         attachmentIds.mapNotNull { sentAttachmentsById[it] }
-    var attachmentNotice by remember(botId) { mutableStateOf<String?>(null) }
+    var attachmentNotice by rememberSaveable(botId) { mutableStateOf<String?>(null) }
 
     val voiceInput = remember(context) { ComposerVoiceInputController(context.applicationContext) }
     val voiceStore = remember(context, voiceInputStore) {
@@ -459,19 +485,19 @@ private fun AidenBotSessionContent(
             attachmentNotice = resources.getQuantityString(R.plurals.bot_attachment_failed_many, 1, 1)
             return
         }
-        scope.launch {
+        coordinator.launchDetached {
             var readFailures = 0
             val inputs = withContext(Dispatchers.IO) {
                 picked.mapNotNull { uri ->
-                    val name = aidenBotPickedFileName(context, uri)
+                    val name = aidenBotPickedFileName(appContext, uri)
                     if (name == null) {
                         readFailures++
                         return@mapNotNull null
                     }
-                    val mime = aidenBotMimeFor(name, context.contentResolver.getType(uri))
+                    val mime = aidenBotMimeFor(name, appContext.contentResolver.getType(uri))
                     val isImage = AidenBotAttachmentPolicy.isImage(mime, name)
                     val limit = if (isImage) AidenBotAttachmentPolicy.MAX_SOURCE_IMAGE_BYTES else AidenBotAttachmentPolicy.MAX_TEXT_BYTES
-                    val bytes = aidenBotReadUriBounded(context, uri, limit)
+                    val bytes = aidenBotReadUriBounded(appContext, uri, limit)
                     if (bytes == null) {
                         readFailures++
                         return@mapNotNull null
@@ -486,9 +512,9 @@ private fun AidenBotSessionContent(
                 failures += attachmentController.upload(staged.map { it.id })
             }
             if (failures > 0) {
-                attachmentNotice = resources.getQuantityString(R.plurals.bot_attachment_failed_many, failures, failures)
+                attachmentNotice = appContext.resources.getQuantityString(R.plurals.bot_attachment_failed_many, failures, failures)
             } else if (inputs.isEmpty()) {
-                attachmentNotice = resources.getString(R.string.bot_attachment_read_failed)
+                attachmentNotice = appContext.resources.getString(R.string.bot_attachment_read_failed)
             }
         }
     }
@@ -506,10 +532,10 @@ private fun AidenBotSessionContent(
             onDismiss = { showAttachmentCamera = false },
             onCaptured = { photo ->
                 showAttachmentCamera = false
-                scope.launch {
+                coordinator.launchDetached {
                     val failed = attachmentController.stageBytes(photo.fileName, photo.mimeType, photo.bytes)
                     if (failed > 0) {
-                        attachmentNotice = resources.getQuantityString(R.plurals.bot_attachment_failed_many, failed, failed)
+                        attachmentNotice = appContext.resources.getQuantityString(R.plurals.bot_attachment_failed_many, failed, failed)
                     }
                 }
             }
@@ -519,8 +545,14 @@ private fun AidenBotSessionContent(
     LaunchedEffect(holdsAttachments) {
         onHoldsAttachmentsChange(holdsAttachments)
     }
-    DisposableEffect(attachmentController) {
+    DisposableEffect(attachmentController, attachmentCacheKey) {
         onDispose {
+            if (context.findActivity()?.isChangingConfigurations == true) {
+                return@onDispose
+            }
+            attachmentCacheKey?.let { key ->
+                AidenBotAttachmentControllerCache.shared.release(key, attachmentController)
+            }
             onHoldsAttachmentsChange(false)
             if (attachmentController.uploadedCount > 0) {
                 val leftover = attachmentController
@@ -1071,13 +1103,13 @@ private fun AidenBotSessionContent(
                 },
                 onRemoveAttachment = { attachment ->
                     attachmentNotice = null
-                    scope.launch { attachmentController.remove(attachment.id) }
+                    coordinator.launchDetached { attachmentController.remove(attachment.id) }
                 },
                 onRetryAttachment = { attachment ->
                     attachmentNotice = null
-                    scope.launch {
+                    coordinator.launchDetached {
                         if (!attachmentController.retry(attachment.id)) {
-                            attachmentNotice = resources.getQuantityString(R.plurals.bot_attachment_failed_many, 1, 1)
+                            attachmentNotice = appContext.resources.getQuantityString(R.plurals.bot_attachment_failed_many, 1, 1)
                         }
                     }
                 },
@@ -1110,7 +1142,19 @@ private fun AidenBotSessionContent(
                             if (!controller.answerHandoff(AidenBotHandoffOutcome.DONE, text) && draft.isEmpty()) draft = text
                         }
                     } else {
-                        val ready = attachments.filter {
+                        when (attachmentController.checkReadyToSend()) {
+                            AidenBotAttachmentSendBlock.BUSY -> return@send
+                            AidenBotAttachmentSendBlock.EXPIRED -> {
+                                attachmentNotice = resources.getString(R.string.bot_attachment_expired_before_send)
+                                return@send
+                            }
+                            AidenBotAttachmentSendBlock.FAILED -> {
+                                attachmentNotice = resources.getString(R.string.bot_attachment_failed_before_send)
+                                return@send
+                            }
+                            null -> Unit
+                        }
+                        val ready = attachmentController.attachments.value.filter {
                             it.status == StagedBotAttachmentStatus.UPLOADED &&
                                 it.attachmentId != null &&
                                 it.reference?.isValid() == true
@@ -1122,12 +1166,13 @@ private fun AidenBotSessionContent(
                         justSent = true
                         attachmentNotice = null
                         val attachmentIds = ready.mapNotNull { it.attachmentId }
+                        val sentIds = attachmentIds.toSet()
                         scope.launch {
                             if (!controller.send(trimmed, mode, attachmentIds)) {
                                 if (draft.isEmpty()) draft = text
                             } else {
                                 for (item in ready) item.attachmentId?.let { sentAttachmentsById[it] = item }
-                                attachmentController.clearOnSend()
+                                attachmentController.clearSent(sentIds)
                             }
                         }
                     }
@@ -2327,4 +2372,10 @@ private fun aidenBotApplyExifOrientation(bitmap: Bitmap, bytes: ByteArray): Bitm
     if (oriented === bitmap) return bitmap
     bitmap.recycle()
     return oriented
+}
+
+private tailrec fun Context.findActivity(): Activity? = when (this) {
+    is Activity -> this
+    is ContextWrapper -> baseContext.findActivity()
+    else -> null
 }

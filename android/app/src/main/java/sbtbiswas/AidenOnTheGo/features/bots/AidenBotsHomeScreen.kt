@@ -65,6 +65,8 @@ import sbtbiswas.AidenOnTheGo.models.*
 import sbtbiswas.AidenOnTheGo.ui.theme.AidenEmptyState
 import sbtbiswas.AidenOnTheGo.ui.theme.AidenPrimaryButton
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.compositeOver
+import sbtbiswas.AidenOnTheGo.config.AidenPalette
 import sbtbiswas.AidenOnTheGo.ui.theme.AidenTheme
 import sbtbiswas.AidenOnTheGo.ui.theme.AidenUi
 import sbtbiswas.AidenOnTheGo.ui.theme.aidenReadableWidth
@@ -223,41 +225,59 @@ fun aidenBotStatusSummary(
     }
 }
 
-/** The soft capsule saying what a Bot is doing. */
-@Composable
-fun AidenBotStatusChip(status: AidenBotTileStatus, modifier: Modifier = Modifier) {
-    val palette = AidenTheme.palette
-    val toneColor: Color = when (status.tone) {
+internal data class AidenBotStatusChipColors(
+    val fill: Color,
+    val ink: Color
+)
+
+internal fun aidenBotStatusChipColors(
+    palette: AidenPalette,
+    tone: AidenBotStatusTone
+): AidenBotStatusChipColors {
+    val toneColor: Color = when (tone) {
         AidenBotStatusTone.NEUTRAL -> palette.secondary
         AidenBotStatusTone.ACCENT -> palette.accent
         AidenBotStatusTone.WARNING -> palette.warning
         AidenBotStatusTone.SUCCESS -> palette.success
         AidenBotStatusTone.DANGER -> palette.danger
     }
-    val fill = if (status.tone == AidenBotStatusTone.NEUTRAL) palette.sidebar else toneColor.copy(alpha = .12f)
-    val ink: Color = when (status.tone) {
-        AidenBotStatusTone.NEUTRAL -> palette.secondary
-        AidenBotStatusTone.ACCENT -> palette.accentText
-        AidenBotStatusTone.WARNING -> palette.warningText
-        AidenBotStatusTone.SUCCESS -> palette.successText
-        AidenBotStatusTone.DANGER -> palette.dangerText
+    val fill = if (tone == AidenBotStatusTone.NEUTRAL) palette.sidebar else toneColor.copy(alpha = .12f)
+    val grounds = if (tone == AidenBotStatusTone.NEUTRAL) {
+        listOf(fill)
+    } else {
+        listOf(fill.compositeOver(palette.canvas), fill.compositeOver(palette.raised))
     }
+    val ink: Color = when (tone) {
+        AidenBotStatusTone.NEUTRAL -> palette.foreground
+        AidenBotStatusTone.ACCENT -> aidenReadableInk(palette.accentText, toward = palette.foreground, on = grounds)
+        AidenBotStatusTone.WARNING -> aidenReadableInk(palette.warningText, toward = palette.foreground, on = grounds)
+        AidenBotStatusTone.SUCCESS -> aidenReadableInk(palette.successText, toward = palette.foreground, on = grounds)
+        AidenBotStatusTone.DANGER -> aidenReadableInk(palette.dangerText, toward = palette.foreground, on = grounds)
+    }
+    return AidenBotStatusChipColors(fill = fill, ink = ink)
+}
+
+/** The soft capsule saying what a Bot is doing. */
+@Composable
+fun AidenBotStatusChip(status: AidenBotTileStatus, modifier: Modifier = Modifier) {
+    val palette = AidenTheme.palette
+    val colors = aidenBotStatusChipColors(palette, status.tone)
     Row(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(4.dp),
-        modifier = modifier.background(fill, RoundedCornerShape(50)).padding(horizontal = 8.dp, vertical = 3.dp)
+        modifier = modifier.background(colors.fill, RoundedCornerShape(50)).padding(horizontal = 8.dp, vertical = 3.dp)
     ) {
         when (status) {
-            AidenBotTileStatus.DONE -> Icon(Icons.Default.Check, contentDescription = null, tint = ink, modifier = Modifier.size(12.dp))
-            AidenBotTileStatus.FAILED -> Icon(Icons.Default.Warning, contentDescription = null, tint = ink, modifier = Modifier.size(12.dp))
-            AidenBotTileStatus.PAUSED -> Icon(Icons.Default.Pause, contentDescription = null, tint = ink, modifier = Modifier.size(12.dp))
+            AidenBotTileStatus.DONE -> Icon(Icons.Default.Check, contentDescription = null, tint = colors.ink, modifier = Modifier.size(12.dp))
+            AidenBotTileStatus.FAILED -> Icon(Icons.Default.Warning, contentDescription = null, tint = colors.ink, modifier = Modifier.size(12.dp))
+            AidenBotTileStatus.PAUSED -> Icon(Icons.Default.Pause, contentDescription = null, tint = colors.ink, modifier = Modifier.size(12.dp))
             else -> Unit
         }
         Text(
             text = stringResource(status.labelRes),
             style = MaterialTheme.typography.labelSmall,
             fontWeight = FontWeight.SemiBold,
-            color = ink,
+            color = colors.ink,
             maxLines = 1
         )
     }

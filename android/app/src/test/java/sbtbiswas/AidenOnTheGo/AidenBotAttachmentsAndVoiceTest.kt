@@ -24,8 +24,10 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import sbtbiswas.AidenOnTheGo.features.bots.AidenBotAttachmentController
+import sbtbiswas.AidenOnTheGo.features.bots.AidenBotAttachmentControllerCache
 import sbtbiswas.AidenOnTheGo.features.bots.AidenBotAttachmentInput
 import sbtbiswas.AidenOnTheGo.features.bots.AidenBotAttachmentPolicy
+import sbtbiswas.AidenOnTheGo.features.bots.AidenBotAttachmentSendBlock
 import sbtbiswas.AidenOnTheGo.features.bots.AidenBotAttachmentTransport
 import sbtbiswas.AidenOnTheGo.features.bots.AidenBotSessionController
 import sbtbiswas.AidenOnTheGo.features.bots.AidenBotSessionKey
@@ -540,5 +542,142 @@ class AidenBotAttachmentsAndVoiceTest {
         val appended = AidenBotVoiceDraft.append("a".repeat(limit - 5), "1234567890")
         assertEquals(limit, appended.length)
         assertTrue(appended.startsWith("a".repeat(limit - 5)))
+    }
+
+    @Test
+    fun checkReadyToSendBlocksOnFailedOrExpiredAttachmentsAndTransitionsExpiredToRetryableFailed() = runBlocking {
+        var currentNow = Instant.parse("2026-08-01T12:00:00Z")
+        val transport = object : AidenBotAttachmentTransport {
+            var shouldFail = false
+            var counter = 0
+            override suspend fun uploadAttachment(
+                botId: String,
+                upload: AidenAttachmentUpload,
+                rawImages: Boolean,
+                onProgress: ((Float) -> Unit)?
+            ): AidenAttachmentReference {
+                if (shouldFail) throw IOException("temporary failure")
+                counter++
+                val id = "att_" + counter.toString().padStart(12, '0') + "E".repeat(31)
+                return AidenAttachmentReference(
+                    id = id,
+                    name = upload.name,
+                    mimeType = upload.mimeType,
+                    kind = upload.kind,
+                    size = 4,
+                    expiresAt = currentNow.plusSeconds(60)
+                )
+            }
+        }
+        val controller = AidenBotAttachmentController(
+            botId = "bot_fixture_guard",
+            transport = transport,
+            now = { currentNow },
+            prepareText = { bytes, name, mimeType -> AidenAttachmentUpload.Text(name, mimeType, String(bytes, Charsets.UTF_8)) }
+        )
+
+        // Empty list is ready to send.
+        assertNull(controller.checkReadyToSend())
+
+        // One uploaded + one failed blocks send as FAILED and keeps both items.
+        assertEquals(0, controller.attach(listOf(textInput("ok.txt", "good"))))
+        transport.shouldFail = true
+        assertEquals(1, controller.attach(listOf(textInput("bad.txt", "fail"))))
+        assertEquals(AidenBotAttachmentSendBlock.FAILED, controller.checkReadyToSend())
+        assertEquals(2, controller.attachments.value.size)
+
+        // Retrying the failed attachment unblocks sending.
+        transport.shouldFail = false
+        val failedItem = controller.attachments.value.first { it.isFailed }
+        assertTrue(controller.retry(failedItem.id))
+        assertNull(controller.checkReadyToSend())
+
+        // Advancing time past expiresAt blocks send as EXPIRED and marks items FAILED so Retry works.
+        currentNow = currentNow.plusSeconds(120)
+        assertEquals(AidenBotAttachmentSendBlock.EXPIRED, controller.checkReadyToSend())
+        assertTrue(controller.attachments.value.all { it.isFailed && it.attachmentId == null && it.upload != null })
+        assertEquals(AidenBotAttachmentSendBlock.FAILED, controller.checkReadyToSend())
+
+        // Retrying expired attachments uploads fresh valid references.
+        for (item in controller.attachments.value) {
+            assertTrue(controller.retry(item.id))
+        }
+        assertNull(controller.checkReadyToSend())
+        assertEquals(2, controller.readyAttachmentIds().size)
+    }
+
+    @Test
+    fun clearSentAndClearOnSendPreserveFailedAndUnsentAttachments() = runBlocking {
+        val transport = FakeTransport()
+        transport.failuresRemaining = 1
+        val controller = AidenBotAttachmentController(
+            botId = "bot_fixture_partial_clear",
+            transport = transport,
+            prepareText = { bytes, name, mimeType -> AidenAttachmentUpload.Text(name, mimeType, String(bytes, Charsets.UTF_8)) }
+        )
+
+        // First fails, second and third succeed.
+        assertEquals(
+            1,
+            controller.attach(
+                listOf(
+                    textInput("failed.txt", "one"),
+                    textInput("sent.txt", "two"),
+                    textInput("unsent.txt", "three")
+                )
+            )
+        )
+        val failed = controller.attachments.value[0]
+        val sent = controller.attachments.value[1]
+        val unsent = controller.attachments.value[2]
+        assertTrue(failed.isFailed)
+        assertTrue(sent.isUploaded)
+        assertTrue(unsent.isUploaded)
+
+        // clearSent removes ONLY the attachment ID that was actually sent.
+        val cleared = controller.clearSent(setOf(sent.attachmentId!!))
+        assertEquals(listOf(sent.id), cleared.map { it.id })
+        assertEquals(listOf(failed.id, unsent.id), controller.attachments.value.map { it.id })
+        assertTrue(transport.removed.isEmpty())
+
+        // clearOnSend with no arguments clears uploaded items while leaving failed items intact.
+        val clearedRemainingUploaded = controller.clearOnSend()
+        assertEquals(listOf(unsent.id), clearedRemainingUploaded.map { it.id })
+        assertEquals(listOf(failed.id), controller.attachments.value.map { it.id })
+        assertTrue(controller.attachments.value.single().isFailed)
+    }
+
+    @Test
+    fun controllerCacheRetainsStagedUploadsAcrossConfigChangeAndReleasesOnTrueExit() = runBlocking {
+        val cache = AidenBotAttachmentControllerCache()
+        val transport = FakeTransport()
+        val key = "inst_1|dev_1|1000|42|bot_rotate"
+
+        val first = cache.acquire(key) {
+            AidenBotAttachmentController(
+                botId = "bot_rotate",
+                transport = transport,
+                prepareText = { bytes, name, mimeType -> AidenAttachmentUpload.Text(name, mimeType, String(bytes, Charsets.UTF_8)) }
+            )
+        }
+        assertEquals(0, first.attach(listOf(textInput("kept.txt", "survives rotation"))))
+        assertEquals(1, first.uploadedCount)
+
+        // Simulating Activity recreation: acquire returns the exact controller with its staged upload.
+        val afterRotation = cache.acquire(key) {
+            error("Should reuse cached controller across configuration change")
+        }
+        assertTrue(first === afterRotation)
+        assertEquals(1, afterRotation.uploadedCount)
+        assertEquals("kept.txt", afterRotation.attachments.value.single().filename)
+
+        // Releasing a different instance does not evict the active controller.
+        val unrelated = AidenBotAttachmentController("bot_rotate", transport)
+        assertFalse(cache.release(key, unrelated))
+        assertTrue(cache.peek(key) === first)
+
+        // True exit releases cleanly.
+        assertTrue(cache.release(key, afterRotation))
+        assertNull(cache.peek(key))
     }
 }

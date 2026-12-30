@@ -11,6 +11,8 @@ import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import sbtbiswas.AidenOnTheGo.features.scheduled.AidenScheduledTaskDraftSaver
+import sbtbiswas.AidenOnTheGo.features.scheduled.AidenScheduledTaskSuggestion
 import sbtbiswas.AidenOnTheGo.features.scheduled.aidenPreviewDateTimeFormatter
 import sbtbiswas.AidenOnTheGo.features.scheduled.aidenWorkspaceChoicesForSchedule
 import sbtbiswas.AidenOnTheGo.models.AidenScheduledCadence
@@ -32,6 +34,7 @@ import sbtbiswas.AidenOnTheGo.models.aidenScheduledTasksUpserting
 import sbtbiswas.AidenOnTheGo.models.cadence
 import sbtbiswas.AidenOnTheGo.models.canBeginEdit
 import sbtbiswas.AidenOnTheGo.models.mcpAccessSummary
+import sbtbiswas.AidenOnTheGo.models.mcpAccessSummaryText
 import sbtbiswas.AidenOnTheGo.models.nextRunInstants
 import sbtbiswas.AidenOnTheGo.models.usesLegacyInheritedMcpAccess
 import sbtbiswas.AidenOnTheGo.protocol.AidenRemoteClientException
@@ -862,6 +865,106 @@ class AidenScheduledTaskEditorTest {
         assertEquals(
             listOf("w1", "w-ask"),
             aidenWorkspaceChoicesForSchedule(choices, keeping = "w-none").map { it.id }
+        )
+    }
+
+    @Test
+    fun draftSavedStateRoundTripsAllFieldsAndTracksDirtyState() {
+        val initial = AidenScheduledTaskDraft(
+            name = "Morning check",
+            prompt = "Review PRs",
+            cadence = AidenScheduledCadence(
+                kind = AidenScheduledCadence.Kind.WEEKLY,
+                intervalMinutes = 20,
+                minute = 45,
+                hour = 16,
+                weekday = 5,
+                dayOfMonth = 12,
+                customCron = "45 16 * * 5"
+            ),
+            timezone = "America/New_York",
+            mode = AidenScheduledTaskMode.LLM,
+            permission = AidenScheduledTaskPermission.FULL,
+            workspaceId = null,
+            providerId = "anthropic",
+            modelId = "claude-sonnet",
+            mcpServerIds = setOf("mcp-linear", "mcp-github"),
+            scriptId = null,
+            notify = false,
+            hasResolvedMcpScope = true
+        )
+
+        val encoded = initial.toSavedStateJson()
+        val restored = AidenScheduledTaskDraft.fromSavedStateJson(encoded)
+        assertEquals(initial, restored)
+        assertEquals(initial, AidenScheduledTaskDraftSaver.restore(encoded))
+        assertNull(AidenScheduledTaskDraft.fromSavedStateJson("{not valid json"))
+        assertNull(AidenScheduledTaskDraftSaver.restore("corrupted"))
+
+        assertFalse(initial.isDirtyComparedTo(restored!!))
+        val edited = initial.copy(name = "Updated name")
+        assertTrue(edited.isDirtyComparedTo(initial))
+        assertFalse(edited.copy(name = "Morning check").isDirtyComparedTo(initial))
+        assertTrue(initial.copy(cadence = initial.cadence.copy(hour = 10)).isDirtyComparedTo(initial))
+        assertTrue(initial.copy(notify = true).isDirtyComparedTo(initial))
+    }
+
+    @Test
+    fun localizedConnectorSummariesAndSuggestionsUseResourceOverrides() {
+        val emptyDraft = AidenScheduledTaskDraft.newManualDefault("UTC")
+        assertEquals(
+            "Aucun connecteur",
+            emptyDraft.mcpAccessReviewSummary(
+                currentMcpServers = emptyList(),
+                noConnectorsLabel = "Aucun connecteur",
+                unavailableConnectionFormat = { id -> "Connexion indisponible : $id" }
+            )
+        )
+
+        val staleDraft = emptyDraft.copy(
+            permission = AidenScheduledTaskPermission.FULL,
+            mcpServerIds = setOf("mcp-known", "mcp-missing")
+        )
+        assertEquals(
+            "GitHub, Connexion indisponible : mcp-missing",
+            staleDraft.mcpAccessReviewSummary(
+                currentMcpServers = listOf(AidenScheduledMcpServer("mcp-known", "GitHub")),
+                noConnectorsLabel = "Aucun connecteur",
+                unavailableConnectionFormat = { id -> "Connexion indisponible : $id" }
+            )
+        )
+
+        val legacyTask = task(
+            mode = AidenScheduledTaskMode.LLM,
+            permission = AidenScheduledTaskPermission.FULL,
+            workspaceId = null,
+            mcpServerIds = null
+        )
+        assertEquals(
+            "Tous (ancien)",
+            legacyTask.mcpAccessSummaryText(
+                legacyAllLabel = "Tous (ancien)",
+                noneLabel = "Aucun",
+                selectedCountLabel = { "$it choisis" }
+            )
+        )
+        val scopedTask = legacyTask.copy(mcpServerIds = listOf("a", "b"))
+        assertEquals(
+            "2 choisis",
+            scopedTask.mcpAccessSummaryText(
+                legacyAllLabel = "Tous (ancien)",
+                noneLabel = "Aucun",
+                selectedCountLabel = { "$it choisis" }
+            )
+        )
+
+        assertNotEquals(0, AidenScheduledTaskSuggestion.DEFAULT_ASK_AIDEN_PROMPT_RES)
+        assertEquals(3, AidenScheduledTaskSuggestion.ALL.map { it.titleRes }.distinct().size)
+        assertEquals(3, AidenScheduledTaskSuggestion.ALL.map { it.prefillPromptRes }.distinct().size)
+        assertTrue(
+            AidenScheduledTaskSuggestion.ALL.all {
+                it.titleRes != 0 && it.cadenceLabelRes != 0 && it.subtitleRes != 0 && it.prefillPromptRes != 0
+            }
         )
     }
 

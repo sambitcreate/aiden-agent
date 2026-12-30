@@ -4,6 +4,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.serialization.EncodeDefault
 import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.Json
 import sbtbiswas.AidenOnTheGo.protocol.AidenRemoteFailureClassification
 import sbtbiswas.AidenOnTheGo.protocol.AidenRemoteFailurePolicy
 import java.time.Instant
@@ -106,14 +107,20 @@ val AidenScheduledTask.usesLegacyInheritedMcpAccess: Boolean
         workspaceId == null &&
         mcpServerIds == null
 
+fun AidenScheduledTask.mcpAccessSummaryText(
+    legacyAllLabel: String = "All enabled connectors (legacy)",
+    noneLabel: String = "No connectors",
+    selectedCountLabel: (Int) -> String = { count -> "$count selected" }
+): String? {
+    if (mode != AidenScheduledTaskMode.LLM) return null
+    if (usesLegacyInheritedMcpAccess) return legacyAllLabel
+    val ids = mcpServerIds.orEmpty()
+    if (ids.isEmpty()) return noneLabel
+    return selectedCountLabel(ids.size)
+}
+
 val AidenScheduledTask.mcpAccessSummary: String?
-    get() {
-        if (mode != AidenScheduledTaskMode.LLM) return null
-        if (usesLegacyInheritedMcpAccess) return "All enabled connectors (legacy)"
-        val ids = mcpServerIds.orEmpty()
-        if (ids.isEmpty()) return "No connectors"
-        return "${ids.size} selected"
-    }
+    get() = mcpAccessSummaryText()
 
 fun AidenScheduledTask.canBeginEdit(hasCurrentMcpInventory: Boolean): Boolean =
     !usesLegacyInheritedMcpAccess || hasCurrentMcpInventory
@@ -122,6 +129,7 @@ fun AidenScheduledTask.canBeginEdit(hasCurrentMcpInventory: Boolean): Boolean =
  * Draft state for creating or editing a scheduled task. Validation order and
  * messages mirror `AidenScheduledTaskDraft` in the iOS app.
  */
+@Serializable
 data class AidenScheduledTaskDraft(
     var name: String = "",
     var prompt: String = "",
@@ -228,13 +236,21 @@ data class AidenScheduledTaskDraft(
         if (workspaceId != null) mcpServerIds = emptySet()
     }
 
-    fun mcpAccessReviewSummary(currentMcpServers: List<AidenScheduledMcpServer>): String {
-        if (mcpServerIds.isEmpty()) return "No connectors"
+    fun mcpAccessReviewSummary(
+        currentMcpServers: List<AidenScheduledMcpServer>,
+        noConnectorsLabel: String = "No connectors",
+        unavailableConnectionFormat: (String) -> String = { id -> "Unavailable connection: $id" }
+    ): String {
+        if (mcpServerIds.isEmpty()) return noConnectorsLabel
         val serversById = currentMcpServers.associate { it.id to it.name }
         return mcpServerIds.sorted().joinToString(", ") { id ->
-            serversById[id] ?: "Unavailable connection: $id"
+            serversById[id] ?: unavailableConnectionFormat(id)
         }
     }
+
+    fun isDirtyComparedTo(initial: AidenScheduledTaskDraft): Boolean = this != initial
+
+    fun toSavedStateJson(): String = SavedStateJson.encodeToString(serializer(), this)
 
     val mutation: AidenScheduledTaskMutation
         get() = AidenScheduledTaskMutation(
@@ -259,6 +275,14 @@ data class AidenScheduledTaskDraft(
 
     companion object {
         const val maximumMcpServerCount = 16
+
+        private val SavedStateJson = Json {
+            encodeDefaults = true
+            ignoreUnknownKeys = true
+        }
+
+        fun fromSavedStateJson(raw: String): AidenScheduledTaskDraft? =
+            runCatching { SavedStateJson.decodeFromString(serializer(), raw) }.getOrNull()
 
         fun newManualDefault(timezone: String = ZoneId.systemDefault().id): AidenScheduledTaskDraft =
             AidenScheduledTaskDraft(
@@ -304,6 +328,7 @@ fun AidenScheduledTaskDraft.setCadence(next: AidenScheduledCadence) {
 }
 
 /** Friendly cron cadence presets; round-trips with standard five-field cron strings. */
+@Serializable
 data class AidenScheduledCadence(
     var kind: Kind = Kind.WEEKDAYS,
     var intervalMinutes: Int = 15,

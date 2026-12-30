@@ -1,6 +1,7 @@
 package sbtbiswas.AidenOnTheGo.features.scheduled
 
 import androidx.activity.compose.BackHandler
+import androidx.annotation.StringRes
 import android.Manifest
 import android.content.pm.PackageManager
 import android.os.Build
@@ -97,10 +98,16 @@ data class AidenScheduledTaskSuggestion(
     val title: String,
     val cadenceLabel: String,
     val subtitle: String,
-    val prefillPrompt: String
+    val prefillPrompt: String,
+    @param:StringRes val titleRes: Int,
+    @param:StringRes val cadenceLabelRes: Int,
+    @param:StringRes val subtitleRes: Int,
+    @param:StringRes val prefillPromptRes: Int
 ) {
     companion object {
         const val DEFAULT_ASK_AIDEN_PROMPT = "Let\u2019s start a scheduled task"
+        @StringRes
+        val DEFAULT_ASK_AIDEN_PROMPT_RES: Int = R.string.scheduled_ask_default_prompt
 
         val ALL: List<AidenScheduledTaskSuggestion> = listOf(
             AidenScheduledTaskSuggestion(
@@ -108,21 +115,33 @@ data class AidenScheduledTaskSuggestion(
                 title = "Daily brief",
                 cadenceLabel = "Weekdays, 8:00 AM",
                 subtitle = "Summarize open work and important updates each weekday morning.",
-                prefillPrompt = "Let\u2019s start a scheduled task named \"Daily brief\". Summarize the important changes and open work each weekday at 8:00 AM."
+                prefillPrompt = "Let\u2019s start a scheduled task named \"Daily brief\". Summarize the important changes and open work each weekday at 8:00 AM.",
+                titleRes = R.string.scheduled_suggestion_daily_brief_title,
+                cadenceLabelRes = R.string.scheduled_suggestion_daily_brief_cadence,
+                subtitleRes = R.string.scheduled_suggestion_daily_brief_subtitle,
+                prefillPromptRes = R.string.scheduled_suggestion_daily_brief_prompt
             ),
             AidenScheduledTaskSuggestion(
                 id = "weekly-review",
                 title = "Weekly review",
                 cadenceLabel = "Fridays, 4:00 PM",
                 subtitle = "Review progress, risks, and next actions every Friday afternoon.",
-                prefillPrompt = "Let\u2019s start a scheduled task named \"Weekly review\". Review this week\u2019s work, unresolved risks, and the best next actions every Friday at 4:00 PM."
+                prefillPrompt = "Let\u2019s start a scheduled task named \"Weekly review\". Review this week\u2019s work, unresolved risks, and the best next actions every Friday at 4:00 PM.",
+                titleRes = R.string.scheduled_suggestion_weekly_review_title,
+                cadenceLabelRes = R.string.scheduled_suggestion_weekly_review_cadence,
+                subtitleRes = R.string.scheduled_suggestion_weekly_review_subtitle,
+                prefillPromptRes = R.string.scheduled_suggestion_weekly_review_prompt
             ),
             AidenScheduledTaskSuggestion(
                 id = "follow-up-monitor",
                 title = "Follow-up monitor",
                 cadenceLabel = "Weekdays, 9:00 AM",
                 subtitle = "Check for noteworthy updates every weekday and alert when action is needed.",
-                prefillPrompt = "Let\u2019s start a scheduled task named \"Follow-up monitor\". Check for noteworthy updates every weekday at 9:00 AM and alert me only when action is needed."
+                prefillPrompt = "Let\u2019s start a scheduled task named \"Follow-up monitor\". Check for noteworthy updates every weekday at 9:00 AM and alert me only when action is needed.",
+                titleRes = R.string.scheduled_suggestion_follow_up_title,
+                cadenceLabelRes = R.string.scheduled_suggestion_follow_up_cadence,
+                subtitleRes = R.string.scheduled_suggestion_follow_up_subtitle,
+                prefillPromptRes = R.string.scheduled_suggestion_follow_up_prompt
             )
         )
     }
@@ -721,7 +740,7 @@ fun AidenScheduledTasksScreen(
                                                 leadingIcon = { Icon(Icons.Outlined.AutoAwesome, contentDescription = null) },
                                                 onClick = {
                                                     createMenuOpen = false
-                                                    onAskAiden(AidenScheduledTaskSuggestion.DEFAULT_ASK_AIDEN_PROMPT)
+                                                    onAskAiden(resources.getString(AidenScheduledTaskSuggestion.DEFAULT_ASK_AIDEN_PROMPT_RES))
                                                 },
                                                 modifier = Modifier.heightIn(min = 48.dp)
                                             )
@@ -1021,6 +1040,7 @@ internal fun AidenScheduledTaskList(
     onSelectMachine: ((String) -> Unit)? = null
 ) {
     val palette = AidenTheme.palette
+    val resources = LocalResources.current
     LazyColumn(
         modifier = modifier.fillMaxSize(),
         contentPadding = PaddingValues(bottom = 28.dp)
@@ -1039,7 +1059,7 @@ internal fun AidenScheduledTaskList(
             item(key = "scheduled-ask-aiden-banner") {
                 AidenScheduledAskAidenCard(
                     canCreateManual = canManage && onCreateManual != null && operationTaskId == null,
-                    onAskAiden = { onAskAiden(AidenScheduledTaskSuggestion.DEFAULT_ASK_AIDEN_PROMPT) },
+                    onAskAiden = { onAskAiden(resources.getString(AidenScheduledTaskSuggestion.DEFAULT_ASK_AIDEN_PROMPT_RES)) },
                     onCreateManual = { onCreateManual?.invoke() },
                     modifier = Modifier.padding(horizontal = AidenUi.ScreenGutter, vertical = 8.dp)
                 )
@@ -1084,14 +1104,16 @@ internal fun AidenScheduledTaskList(
                     ) {
                         Column(Modifier.weight(1f)) {
                             Text(
-                                "Scheduled tasks",
+                                stringResource(R.string.scheduled_global_title),
                                 style = MaterialTheme.typography.bodyMedium,
                                 fontWeight = FontWeight.Medium,
                                 color = palette.foreground
                             )
                             Text(
-                                if (scheduledSettings.enabled) "Routines and scheduled tasks can run on this computer."
-                                else "Turned off globally — Bots cannot run routines until this is on.",
+                                stringResource(
+                                    if (scheduledSettings.enabled) R.string.scheduled_global_enabled_body
+                                    else R.string.scheduled_global_disabled_body
+                                ),
                                 style = MaterialTheme.typography.bodySmall,
                                 color = palette.secondary
                             )
@@ -1182,7 +1204,7 @@ internal fun AidenScheduledTaskList(
                         },
                         index = index,
                         count = AidenScheduledTaskSuggestion.ALL.size,
-                        onClick = { onAskAiden(suggestion.prefillPrompt) },
+                        onClick = { onAskAiden(resources.getString(suggestion.prefillPromptRes)) },
                         modifier = Modifier
                             .padding(horizontal = AidenUi.ScreenGutter)
                             .padding(bottom = if (index < AidenScheduledTaskSuggestion.ALL.lastIndex) AidenShape.GroupGap else 0.dp)
@@ -1517,7 +1539,7 @@ private fun AidenScheduledSuggestionRow(
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Text(
-                    text = suggestion.title,
+                    text = stringResource(suggestion.titleRes),
                     style = MaterialTheme.typography.bodyLarge,
                     fontWeight = FontWeight.Medium,
                     color = palette.foreground,
@@ -1526,14 +1548,14 @@ private fun AidenScheduledSuggestionRow(
                     modifier = Modifier.weight(1f)
                 )
                 Text(
-                    text = suggestion.cadenceLabel,
+                    text = stringResource(suggestion.cadenceLabelRes),
                     style = MaterialTheme.typography.labelSmall,
                     color = palette.secondary,
                     maxLines = 1
                 )
             }
             Text(
-                text = suggestion.subtitle,
+                text = stringResource(suggestion.subtitleRes),
                 style = MaterialTheme.typography.bodySmall,
                 color = palette.secondary
             )
@@ -1612,7 +1634,14 @@ private fun AidenScheduledTaskDetail(
                 AidenTaskMetadataRow(stringResource(R.string.scheduled_meta_schedule), AidenScheduledTaskPresentation.schedule(task))
                 AidenTaskMetadataRow(stringResource(R.string.scheduled_meta_timezone), task.timezone)
                 AidenTaskMetadataRow(stringResource(R.string.scheduled_meta_access), task.permission.title)
-                task.mcpAccessSummary?.let { summary ->
+                val resources = LocalResources.current
+                task.mcpAccessSummaryText(
+                    legacyAllLabel = stringResource(R.string.scheduled_editor_connectors_legacy_all),
+                    noneLabel = stringResource(R.string.scheduled_editor_connectors_none),
+                    selectedCountLabel = { count ->
+                        resources.getQuantityString(R.plurals.scheduled_editor_connectors_selected_count, count, count)
+                    }
+                )?.let { summary ->
                     AidenTaskMetadataRow(stringResource(R.string.scheduled_meta_connectors), summary)
                 }
                 if (task.mode == AidenScheduledTaskMode.LLM) AidenTaskMetadataRow(stringResource(R.string.scheduled_meta_type), stringResource(R.string.scheduled_type_ask_aiden))

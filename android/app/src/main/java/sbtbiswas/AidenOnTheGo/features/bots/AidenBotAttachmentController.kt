@@ -117,6 +117,42 @@ class AidenBotAttachmentInput(
 
 enum class StagedBotAttachmentStatus { STAGED, UPLOADING, UPLOADED, FAILED }
 
+/** Why sending with the currently staged Bot attachments must pause before posting. */
+enum class AidenBotAttachmentSendBlock { BUSY, FAILED, EXPIRED }
+
+/**
+ * Retains active [AidenBotAttachmentController] instances across Activity configuration changes
+ * (rotation, dark/light theme switches) so staged and in-flight uploads survive recreation, while
+ * releasing and discarding them cleanly on true exit.
+ */
+internal class AidenBotAttachmentControllerCache {
+    private val lock = Any()
+    private val entries = LinkedHashMap<String, AidenBotAttachmentController>()
+
+    fun acquire(key: String, create: () -> AidenBotAttachmentController): AidenBotAttachmentController =
+        synchronized(lock) {
+            entries.getOrPut(key, create)
+        }
+
+    fun release(key: String, controller: AidenBotAttachmentController): Boolean =
+        synchronized(lock) {
+            if (entries[key] === controller) {
+                entries.remove(key)
+                true
+            } else {
+                false
+            }
+        }
+
+    fun peek(key: String): AidenBotAttachmentController? = synchronized(lock) { entries[key] }
+
+    fun clear() = synchronized(lock) { entries.clear() }
+
+    companion object {
+        val shared = AidenBotAttachmentControllerCache()
+    }
+}
+
 /**
  * One attachment in the Bot composer: queued, preparing into a bounded image/text upload,
  * uploading with progress, uploaded with its remote reference, or failed with a retry.
@@ -385,12 +421,84 @@ class AidenBotAttachmentController(
     }
 
     /**
-     * Clears the attachments spent by a message. Uploaded references are not deleted:
+     * Marks any uploaded attachment whose remote reference has expired as [StagedBotAttachmentStatus.FAILED]
+     * (keeping its prepared upload for retry) and returns why sending should wait, or `null` when
+     * every staged attachment is uploaded and valid.
+     */
+    fun checkReadyToSend(): AidenBotAttachmentSendBlock? {
+        val currentTime = now()
+        var hadExpired = false
+        val snapshot = synchronized(lock) {
+            val current = _attachments.value
+            val updated = current.map { item ->
+                if (item.status == StagedBotAttachmentStatus.UPLOADED &&
+                    (item.attachmentId == null || item.reference == null || !item.reference.isValid(currentTime))
+                ) {
+                    hadExpired = true
+                    item.copy(
+                        status = StagedBotAttachmentStatus.FAILED,
+                        progress = 0f,
+                        attachmentId = null,
+                        handle = null,
+                        reference = null,
+                        error = "Attachment expired"
+                    )
+                } else {
+                    item
+                }
+            }
+            if (hadExpired) {
+                _attachments.value = updated
+            }
+            updated
+        }
+        return when {
+            snapshot.any { it.isBusy } -> AidenBotAttachmentSendBlock.BUSY
+            hadExpired -> AidenBotAttachmentSendBlock.EXPIRED
+            snapshot.any { it.isFailed } -> AidenBotAttachmentSendBlock.FAILED
+            else -> null
+        }
+    }
+
+    /**
+     * Clears only the attachments whose remote [StagedBotAttachment.attachmentId] (or local
+     * [StagedBotAttachment.id]) is in [sentIds]. Uploaded references are not deleted remotely:
+     * the send spent them. Failed, pending, or unsent attachments remain staged intact.
+     */
+    fun clearSent(sentIds: Set<String>): List<StagedBotAttachment> {
+        if (sentIds.isEmpty()) return emptyList()
+        val cleared = synchronized(lock) {
+            val current = _attachments.value
+            val (spent, remaining) = current.partition { item ->
+                item.id in sentIds || (item.attachmentId != null && item.attachmentId in sentIds)
+            }
+            if (spent.isNotEmpty()) {
+                _attachments.value = remaining
+                spent.forEach {
+                    removedIds += it.id
+                    progressPercent.remove(it.id)
+                }
+            }
+            spent
+        }
+        if (cleared.isNotEmpty()) prunePreviews()
+        return cleared
+    }
+
+    /**
+     * Clears the attachments spent by a message. When [sentIds] is supplied, only those
+     * attachments are removed; otherwise only uploaded items are cleared so failed or pending
+     * attachments are never silently discarded. Uploaded references are not deleted remotely:
      * the send spends them. Returns the items that were cleared.
      */
-    fun clearOnSend(): List<StagedBotAttachment> {
-        val cleared = clearLocal()
-        return cleared
+    fun clearOnSend(sentIds: Set<String>? = null): List<StagedBotAttachment> {
+        if (sentIds != null) return clearSent(sentIds)
+        val uploadedIds = synchronized(lock) {
+            _attachments.value
+                .filter { it.status == StagedBotAttachmentStatus.UPLOADED && it.attachmentId != null }
+                .mapTo(mutableSetOf()) { it.id }
+        }
+        return clearSent(uploadedIds)
     }
 
     /** Drops every attachment and best-effort deletes any reference already uploaded. */
@@ -474,6 +582,9 @@ class AidenBotAttachmentController(
                 prepareText(bytes, initial.filename, initial.mimeType)
             }
         } catch (error: CancellationException) {
+            if (!isRemoved(id)) {
+                markFailed(id, IllegalStateException("Upload cancelled"))
+            }
             throw error
         } catch (error: Exception) {
             markFailed(id, error)
@@ -532,6 +643,9 @@ class AidenBotAttachmentController(
         val reference = try {
             transport.uploadAttachment(botId, upload, rawImages(), progress)
         } catch (error: CancellationException) {
+            if (!isRemoved(id)) {
+                markFailed(id, IllegalStateException("Upload cancelled"))
+            }
             throw error
         } catch (error: Exception) {
             if (isRemoved(id)) return UploadOutcome.SKIPPED
