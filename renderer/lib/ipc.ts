@@ -357,8 +357,14 @@ export const attachmentsApi = {
     images: Array<{ mimeType: string; bytes: Uint8Array }>,
     remainingSlots: number,
     remainingInlineBytes: number,
+    includeImages?: boolean,
   ) =>
-    window.aidenAPI.attachments.readClipboardImages(images, remainingSlots, remainingInlineBytes),
+    window.aidenAPI.attachments.readClipboardImages(
+      images,
+      remainingSlots,
+      remainingInlineBytes,
+      includeImages,
+    ),
 };
 
 export const modelsApi = {

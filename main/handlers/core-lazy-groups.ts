@@ -797,6 +797,7 @@ export type AttachmentEndpoints = {
       value: unknown,
       remainingSlots: unknown,
       remainingInlineBytes: unknown,
+      includeImages?: boolean,
     ];
     readonly result: unknown;
   };
