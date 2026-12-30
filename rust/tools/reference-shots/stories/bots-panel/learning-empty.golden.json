@@ -1,0 +1,26 @@
+{
+  "story": "learning-empty",
+  "module": "panel",
+  "fixture": "panel",
+  "path": "/bots/bot-planner?page=learning",
+  "sizes": [
+    "1280x900"
+  ],
+  "case": {
+    "selector": "#root"
+  },
+  "localStorage": {
+    "aiden-agent.bot-panel.tab": "advanced"
+  },
+  "channels": {
+    "bots:learning:get": {
+      "lessons": [],
+      "changes": [],
+      "followUps": [],
+      "budget": {
+        "requests": 0,
+        "outputTokens": 0
+      }
+    }
+  }
+}

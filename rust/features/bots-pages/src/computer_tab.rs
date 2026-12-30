@@ -11,12 +11,13 @@ use aiden_bot_computers::shared::{
 };
 use aiden_icons::lucide;
 use aiden_theme::generated::RADII;
+use aiden_ui::activity_mark::{self, ActivityMark, MarkProps};
 use aiden_ui::components::button::{Button, Size, Variant};
 use aiden_ui::components::floating_player::{FloatingPlayer, FloatingPlayerPlace, floating_player};
 use aiden_ui::components::text::{BadgeColor, badge};
 use aiden_ui::pal::Tone;
 use aiden_ui::{Pal, Type};
-use rune::{Drag, El, Key, Mods, Phase, Tx, WheelEvent, col, el, row, text};
+use rune::{Align, Drag, El, Icon, Key, Mods, Phase, Tx, WheelEvent, col, el, icon, row, text};
 
 use crate::browser_tab::BotPanelTab;
 
@@ -50,9 +51,6 @@ pub enum BotComputerInput {
 
 /// A Mac screen's shape until the first frame says otherwise (`BOT_COMPUTER_DEFAULT_SCREEN`).
 pub const BOT_COMPUTER_DEFAULT_SCREEN: (u32, u32) = (1440, 900);
-
-/// The tallest the screen is drawn.
-const MAX_SCREEN_HEIGHT: f32 = 2000.0;
 
 /// The newest frame of the live screen.
 #[derive(Debug, Clone)]
@@ -412,12 +410,47 @@ impl BotComputerTabState {
     }
 }
 
+/// What moves on a computer's views: the Bot's face where it last acted, and the working marks.
+pub struct BotComputerMarks {
+    pub avatar: El,
+    pub reduced: bool,
+    /// Seconds, for the marks' place in their motion.
+    pub clock: f64,
+}
+
+impl BotComputerMarks {
+    fn mark(&self, mark: MarkProps, p: &Pal) -> El {
+        activity_mark::view(mark, p.text, self.reduced, self.clock)
+    }
+}
+
+/// `.browser-empty`: what a panel says when it has no page or screen, in its middle.
+fn empty(key: &str, glyph: Option<&'static Icon>, p: &Pal) -> El {
+    let shown = col()
+        .key(key.to_owned())
+        .w_full()
+        .min_w(0.0)
+        .min_h(0.0)
+        .grow(1.0)
+        .items_center()
+        .justify_center()
+        .gap(9.0)
+        .padding(30.0);
+    shown.children(glyph.map(|glyph| icon(glyph, 26.0).color(p.text3).mb(4.0)))
+}
+
+/// Its small centred words (`.browser-empty p`: 34ch at most).
+fn empty_words(words: String, ink: rune::Color, t: &Type) -> El {
+    // A column as wide as it may be, for words in a plain row do not wrap.
+    col().w_full().max_w(224.0).child(text(words).font(t.small).color(ink).align(Align::Center).wrap())
+}
+
 /// Renders the Computer tab (`BotComputerTab`). While the screen floats over the chat the tab says so
-/// instead of streaming a second copy. `avatar` marks where the Bot last acted.
+/// instead of streaming a second copy.
 pub fn bot_computer_tab_view<S: 'static>(
     state: &BotComputerTabState,
     on_action: crate::ActionCallback<S, BotComputerTabAction>,
-    avatar: El,
+    marks: BotComputerMarks,
     p: &Pal,
     t: &Type,
 ) -> El {
@@ -428,39 +461,51 @@ pub fn bot_computer_tab_view<S: 'static>(
         return el();
     };
 
-    let mut panel = col().key("bot-computer-tab").w_full().gap(8.0);
+    let mut panel = col().key("bot-computer-tab").w_full().grow(1.0).min_h(0.0);
     if state.floating {
         let cb_dock_tab = on_action.clone();
         return panel.child(
-            col()
-                .key("bot-computer-floating")
-                .gap(6.0)
+            empty("bot-computer-floating", Some(&lucide::PICTURE_IN_PICTURE_2), p)
                 .child(
                     text(format!("{} is floating over the chat", state.computer_title(comp)))
                         .font(t.strong)
-                        .color(p.text),
+                        .color(p.text)
+                        .align(Align::Center)
+                        .wrap(),
                 )
                 .child(
-                    row().child(
-                        Button::new("bot-computer-dock-tab", "Dock in this tab")
-                            .size(Size::Small)
-                            .variant(Variant::Muted)
-                            .on_press(move |s: &mut S, _tx| cb_dock_tab(s, BotComputerTabAction::DockInPanel))
-                            .build(p, t),
-                    ),
+                    Button::new("bot-computer-dock-tab", "Dock in this tab")
+                        .size(Size::Small)
+                        .variant(Variant::Muted)
+                        .on_press(move |s: &mut S, _tx| cb_dock_tab(s, BotComputerTabAction::DockInPanel))
+                        .build(p, t),
                 ),
         );
     }
     if comp.state == BotComputerRunState::Running {
         let cb_float = on_action.clone();
+        let works = comp.controller != BotComputerController::Person;
         panel = panel.child(
             row()
                 .key("bot-computer-status-line")
                 .w_full()
                 .min_w(0.0)
+                .min_h(40.0)
+                .px(12.0)
+                .py(6.0)
                 .items_center()
                 .gap(8.0)
                 .child(computer_name_badge(comp, p, t))
+                .children(works.then(|| {
+                    marks.mark(
+                        MarkProps {
+                            size: 16.0,
+                            active: comp.activity.is_some(),
+                            ..MarkProps::new(ActivityMark::QuadShuffle)
+                        },
+                        p,
+                    )
+                }))
                 .child(text(status_line(state, comp)).font(t.small).color(p.text2).grow(1.0).min_w(0.0).truncate())
                 .child(control_button(state, comp, &on_action, false, p, t))
                 .child(
@@ -477,16 +522,20 @@ pub fn bot_computer_tab_view<S: 'static>(
     if let Some(message) = state.queue_message(comp) {
         let accent = p.status(Tone::Accent);
         panel = panel.child(
-            el().key("bot-computer-queue")
-                .role("status")
-                .px(12.0)
-                .py(8.0)
-                .radius(RADII.card)
-                .fill(accent.surface)
-                .child(text(message).font(t.small).color(accent.ink)),
+            col().w_full().px(12.0).pb(8.0).child(
+                col()
+                    .key("bot-computer-queue")
+                    .role("status")
+                    .w_full()
+                    .px(12.0)
+                    .py(8.0)
+                    .radius(RADII.card)
+                    .fill(accent.surface)
+                    .child(text(message).font(t.small).color(accent.ink).wrap()),
+            ),
         );
     }
-    panel.child(computer_body(state, comp, &on_action, false, avatar, p, t))
+    panel.child(computer_body(state, comp, &on_action, false, marks, p, t))
 }
 
 /// Where the floating screen sits: `[x, y, width, height]` in the window, its header's height, and
@@ -503,7 +552,7 @@ pub fn bot_computer_float_view<S: 'static>(
     state: &BotComputerTabState,
     on_action: crate::ActionCallback<S, BotComputerTabAction>,
     float: BotComputerFloatPlace<S>,
-    avatar: El,
+    marks: BotComputerMarks,
     p: &Pal,
     t: &Type,
 ) -> Option<El> {
@@ -536,7 +585,7 @@ pub fn bot_computer_float_view<S: 'static>(
         BotComputerTabAction::CloseFloating,
     ));
     let cb_escape = on_action.clone();
-    let body = computer_body(state, comp, &on_action, true, avatar, p, t);
+    let body = computer_body(state, comp, &on_action, true, marks, p, t);
     Some(floating_player(
         FloatingPlayer {
             key: format!("bot-computer-float-{}", state.bot_id),
@@ -564,15 +613,15 @@ fn computer_body<S: 'static>(
     comp: &BotComputerStatus,
     on_action: &crate::ActionCallback<S, BotComputerTabAction>,
     in_float: bool,
-    avatar: El,
+    marks: BotComputerMarks,
     p: &Pal,
     t: &Type,
 ) -> El {
     if comp.state == BotComputerRunState::Running && !state.starting {
-        return live_screen(state, comp, on_action, in_float, avatar, p, t);
+        return live_screen(state, comp, on_action, in_float, marks.avatar, p, t);
     }
-    let body = computer_state(state, comp, on_action, p, t);
-    if in_float { body.w_full().grow(1.0).min_h(0.0).px(12.0).py(12.0) } else { body }
+    let body = computer_state(state, comp, on_action, &marks, p, t);
+    if in_float { body.fill(p.well) } else { body }
 }
 
 /// Everything but the live screen: off, starting, waiting, stopping, unfinished (`ComputerState`).
@@ -580,6 +629,7 @@ fn computer_state<S: 'static>(
     state: &BotComputerTabState,
     comp: &BotComputerStatus,
     on_action: &crate::ActionCallback<S, BotComputerTabAction>,
+    marks: &BotComputerMarks,
     p: &Pal,
     t: &Type,
 ) -> El {
@@ -593,7 +643,10 @@ fn computer_state<S: 'static>(
         _ => None,
     };
     if let Some(banner) = banner {
-        return el().key("bot-computer-banner").role("status").child(text(banner).font(t.small).color(p.text2));
+        return empty("bot-computer-banner", None, p)
+            .role("status")
+            .child(marks.mark(MarkProps { size: 24.0, ..MarkProps::new(ActivityMark::Bounce) }, p))
+            .child(text(banner).font(t.strong).color(p.text).align(Align::Center).wrap());
     }
     let stale = comp.state == BotComputerRunState::Stale;
     let name_badge = computer_name_badge(comp, p, t);
@@ -605,18 +658,16 @@ fn computer_state<S: 'static>(
     } else {
         (format!("{name}'s computer is off"), format!("It starts when {name} needs it, or when you start it here."))
     };
-    let mut body = col()
-        .key("bot-computer-state")
-        .gap(6.0)
-        .child(row().child(name_badge))
-        .child(text(title).font(t.strong).color(p.text))
-        .child(text(why).font(t.small).color(p.text2));
+    let mut body = empty("bot-computer-state", None, p)
+        .child(name_badge)
+        .child(text(title).font(t.strong).color(p.text).align(Align::Center).wrap())
+        .child(empty_words(why, p.text2, t));
     if let Some(error) = &state.start_error {
-        body = body.child(
-            el().key("bot-computer-start-error")
-                .role("alert")
-                .child(text(error.clone()).font(t.small).color(p.status(Tone::Red).ink)),
-        );
+        body = body.child(el().key("bot-computer-start-error").role("alert").child(empty_words(
+            error.clone(),
+            p.status(Tone::Red).ink,
+            t,
+        )));
     }
     if !stale {
         let cb = on_action.clone();
@@ -624,6 +675,7 @@ fn computer_state<S: 'static>(
             Button::new("bot-computer-start", if state.start_error.is_some() { "Try again" } else { "Start" })
                 .size(Size::Small)
                 .variant(Variant::Filled)
+                .icon(&lucide::PLAY)
                 .on_press(move |s: &mut S, _tx| cb(s, BotComputerTabAction::StartComputer))
                 .build(p, t),
         );
@@ -662,7 +714,9 @@ fn control_button<S: 'static>(
     };
     let cb = on_action.clone();
     let mut button = Button::new(key, label).size(Size::Small).icon(glyph).disabled(state.control_busy);
-    if in_float {
+    if !in_float {
+        button = button.variant(if person_drives { Variant::Accent } else { Variant::Filled });
+    } else {
         button = button.variant(Variant::Transparent).icon_only();
         if person_drives {
             button = button.aria_label(format!("Give back to {}", state.bot_name));
@@ -765,8 +819,6 @@ fn live_screen<S: 'static>(
         .role_description("computer screen")
         .label(screen_label)
         .aspect_fit(width as f32 / height.max(1) as f32)
-        // The panel's body scrolls, so the picture needs a bound of its own; its width decides first.
-        .max_h(MAX_SCREEN_HEIGHT)
         .fill(p.well)
         .clip_rounded(if in_float { 0.0 } else { RADII.card });
     let mut screen = input_surface(screen, &state.screen_box, on_action);
@@ -827,8 +879,9 @@ fn live_screen<S: 'static>(
     } else {
         format!("{driver} is using {owner}")
     };
-    let mut stage = col().key("bot-computer-stage").w_full().items_center().justify_center().fill(p.well);
-    stage = if in_float { stage.grow(1.0).min_h(0.0) } else { stage.radius(RADII.card) };
+    let stage =
+        col().key("bot-computer-stage").w_full().grow(1.0).min_h(0.0).items_center().justify_center().fill(p.well);
+    let stage = if in_float { stage } else { stage.padding(12.0) };
     stage.child(screen).child(
         // For assistive technology only.
         el().key("bot-computer-stream-status")

@@ -13,6 +13,7 @@ aiden-ui.workspace = true
 aiden-icons.workspace = true
 aiden-theme.workspace = true
 aiden-kernel.workspace = true
+aiden-bots.workspace = true
 aiden-core.workspace = true
 aiden-shared.workspace = true
 icu_normalizer.workspace = true

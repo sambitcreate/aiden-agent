@@ -37,6 +37,7 @@ fn a_bot_whose_list_cannot_be_read_never_shows_the_last_bots_routines() {
     h.update(|s, _| {
         s.open_bot_route("bot-ui-test");
         s.bots_ui.panel_tab = "routines".to_owned();
+        crate::bots::side_panel::mark_read(s, BotPanelPart::Routines);
         s.bots_ui.routines = vec![failed_routine("bot-ui-test")];
         s.bots_ui.wake_ups = vec![failed_wake_up("bot-ui-test")];
         s.bots_ui.cancelled_wake_ups.insert("wake-2".to_owned());

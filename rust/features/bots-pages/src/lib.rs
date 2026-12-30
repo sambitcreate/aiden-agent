@@ -8,13 +8,6 @@ pub type ActionCallback<S, A> = std::rc::Rc<dyn Fn(&mut S, A)>;
 /// Shared zero-payload callback type for Bot UI views.
 pub type SimpleCallback<S> = std::rc::Rc<dyn Fn(&mut S)>;
 
-pub(crate) fn with_shadows(mut e: rune::El, layers: &[aiden_theme::ShadowSpec]) -> rune::El {
-    for s in layers {
-        e = e.box_shadow(aiden_ui::pal::to_shadow(s));
-    }
-    e
-}
-
 /// Wraps a Bot chat pane's Needs-you attention slot in a priority-ordered `BannerStack` (`#1153`).
 pub(crate) fn needs_you_banner_stack(
     key: &str,
@@ -57,6 +50,7 @@ pub mod memory_page;
 pub mod message_box;
 pub mod open_work_page;
 mod paired_bot_chat;
+pub mod panel_fields;
 pub mod panel_overview;
 pub mod peers;
 pub mod remote_bot_chat_view;

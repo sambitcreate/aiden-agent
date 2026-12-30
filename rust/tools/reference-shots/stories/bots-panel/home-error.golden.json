@@ -1,0 +1,20 @@
+{
+  "story": "home-error",
+  "module": "panel",
+  "fixture": "panel",
+  "path": "/bots",
+  "sizes": [
+    "1280x900"
+  ],
+  "case": {
+    "selector": "#root"
+  },
+  "channels": {
+    "bots:list": {
+      "$reject": "nope"
+    }
+  },
+  "expect": {
+    "alert": true
+  }
+}

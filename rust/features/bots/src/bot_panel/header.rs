@@ -8,9 +8,8 @@ use aiden_icons::lucide;
 use aiden_theme::generated::RADII;
 use aiden_ui::components::button::{Button, Size, Variant, control_shadows};
 use aiden_ui::live_guard::live_guard_you;
-use aiden_ui::typo::weight;
 use aiden_ui::{FocusExt, Pal, Type};
-use rune::{Align, El, InputBudget, Key, TextEdit, TextStyle, Tx, col, edit_access, el, row, text, text_input};
+use rune::{Align, El, InputBudget, Key, TextEdit, Tx, col, edit_access, el, row, text, text_input};
 
 use crate::bot_panel::{BOT_PANEL_PRIMARY_TABS, BotPanelTab, LIBRARY_SEARCH_BUTTON_KEY};
 
@@ -242,7 +241,7 @@ fn name_control<S: 'static>(
     if props.rename.editing {
         let access = props.access;
         let (keys, edited, blurred) = (on_action.clone(), on_action.clone(), on_action.clone());
-        let field = text_input(&props.rename.edit, t.large_strong)
+        let field = text_input(&props.rename.edit, t.button)
             .key(NAME_INPUT_KEY)
             .role("textbox")
             .label("Name")
@@ -299,13 +298,14 @@ fn name_control<S: 'static>(
         .button_shape()
         .hover_fill(p.list_hover)
         .focus_default(p)
-        .child(text(shown).font(t.large_strong).color(if cleared { p.text3 } else { p.text }).truncate().min_w(0.0))
+        .child(text(shown).font(t.button).color(if cleared { p.text3 } else { p.text }).truncate().min_w(0.0))
         .on_press(move |s: &mut S, tx: &mut Tx| start(s, tx, BotPanelHeaderAction::StartRename))
         .press_on_return()
 }
 
 fn tablist<S: 'static>(tab: BotPanelTab, on_action: &BotPanelHeaderCallback<S>, p: &Pal, t: &Type) -> El {
-    let font = TextStyle { weight: weight::MEDIUM, ..t.small };
+    // `font: inherit` on `<button>` (`styles.css:673`): its own `text-small` does nothing.
+    let font = t.button;
     let mut list = row()
         .key("bot-panel-tablist")
         .role("tablist")
