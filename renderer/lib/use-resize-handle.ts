@@ -160,6 +160,8 @@ export function useResizeHandle(options: ResizeHandleOptions) {
 
   return {
     role: "separator" as const,
+    // Its focus mark is the thickened line, not the global ring (styles.css).
+    "data-resize-divider": "",
     onMouseDown: preventMouseFocus,
     "aria-orientation": orientation,
     "aria-valuemin": Math.round(min),
