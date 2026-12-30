@@ -7,9 +7,9 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use aiden_bots::open_work::{
-    BotLinkedWorkEvidence, BotLinkedWorkExecutionPort, BotLinkedWorkInspection, BotLinkedWorkStopOutcome,
-    BotOpenWorkMutation, BotOpenWorkOrigin, BotOpenWorkService, BotOpenWorkServiceOptions, BotOpenWorkSource,
-    BotOpenWorkStore, BotOpenWorkStoreOptions, parse_bot_open_work_mutation,
+    BotLinkedInput, BotLinkedWorkEvidence, BotLinkedWorkExecutionPort, BotLinkedWorkInspection,
+    BotLinkedWorkStopOutcome, BotOpenWorkMutation, BotOpenWorkOrigin, BotOpenWorkService, BotOpenWorkServiceOptions,
+    BotOpenWorkSource, BotOpenWorkStore, BotOpenWorkStoreOptions, parse_bot_open_work_mutation,
 };
 use aiden_json::{Value, json};
 use aiden_remote_host::error::HostResult;
