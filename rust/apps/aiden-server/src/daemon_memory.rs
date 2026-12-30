@@ -18,7 +18,7 @@ use aiden_memory::context::{
 use aiden_memory::shared::{
     canonical_workspace_path, legacy_cli_workspace_scope_id, shared_memory_root, shared_workspace_scope_id,
 };
-use aiden_memory::store::{MEMORY_DATABASE_FILENAME, MemoryProvenance};
+use aiden_memory::store::{MEMORY_DATABASE_FILENAME, MemoryFact, MemoryProvenance};
 use aiden_memory::writer::{MemoryImportSource, MemoryScope, MemoryStore};
 
 use crate::daemon_turns::{DaemonTurnStartParams, load_cli_workspaces, memory_enabled_for};
@@ -61,6 +61,25 @@ pub(crate) fn memory_store(agent_dir: &Path, workspace_root: &Path, env: &EnvSna
         }
     }
     Ok(store.with_imports(vec![MemoryImportSource { file, scope_ids }]))
+}
+
+/// The facts every chat of the workspace is told, with their scope. `None` while memory is off, and
+/// before a first fact is saved: reading must not create the database.
+pub(crate) fn always_on_facts(
+    agent_dir: &Path,
+    workspace_root: &Path,
+    env: &EnvSnapshot,
+) -> Option<(MemoryScope, Vec<MemoryFact>)> {
+    if !memory_enabled_for(agent_dir, Some(workspace_root)).unwrap_or(false) {
+        return None;
+    }
+    let store = memory_store(agent_dir, workspace_root, env).ok()?;
+    if !store.file().exists() && !agent_dir.join("memory").join(MEMORY_DATABASE_FILENAME).exists() {
+        return None;
+    }
+    let scope = MemoryScope::workspace(shared_workspace_scope_id(workspace_root));
+    let facts = store.always_on(&scope, 6).ok()?;
+    Some((scope, facts))
 }
 
 /// The memory tools one turn is offered.

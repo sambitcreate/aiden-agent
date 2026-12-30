@@ -371,13 +371,14 @@ pub fn enqueue_text(provider: &FakeProvider, prompt: &str, text: &str) {
         .unwrap();
 }
 
-pub fn enqueue_list_dir_then_text(provider: &FakeProvider, prompt: &str, path: &str, final_text: &str) {
+/// The model lists `path` with `tool`, then says `final_text`.
+pub fn enqueue_listing_then_text(provider: &FakeProvider, prompt: &str, tool: &str, path: &str, final_text: &str) {
     let mut args = Object::new();
     args.insert("path", Value::from(path));
     provider
         .enqueue_tool_scenario(ToolScenario {
             prompt: prompt.to_owned(),
-            calls: vec![ScriptedCall { name: "list_dir".to_owned(), arguments: args }],
+            calls: vec![ScriptedCall { name: tool.to_owned(), arguments: args }],
             final_text: final_text.to_owned(),
         })
         .unwrap();

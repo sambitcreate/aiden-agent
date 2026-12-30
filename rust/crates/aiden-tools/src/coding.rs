@@ -47,6 +47,7 @@ mod grep_options;
 pub(crate) mod line_range;
 pub mod literals;
 mod mutation_queue;
+mod options;
 pub mod shell_output;
 mod specs;
 pub(crate) mod unsearched;
@@ -56,6 +57,7 @@ pub use confined_write::{
 };
 use line_range::{LineRange, render_file_read};
 use mutation_queue::with_file_mutation_queue;
+pub use options::{BeforeWriteCommit, CodingToolsOptions, CommandOutputObserver, CommandOutputSpill};
 use shell_output::bounded_shell_output;
 use unsearched::{MAX_SEARCH_ENTRIES, no_matches};
 
@@ -1764,42 +1766,6 @@ pub fn run_command_env(base: &[(String, String)], path_prefix: Option<&str>) -> 
     env
 }
 
-/// Called after a write's checks and before it commits (tests revoke the call here).
-pub type BeforeWriteCommit = Arc<dyn Fn() + Send + Sync>;
-
-/// What the tools need from the host.
-#[derive(Clone)]
-pub struct CodingToolsOptions {
-    /// The hardened environment (Aiden's own credentials already removed).
-    pub env: Vec<(String, String)>,
-    /// A device shim folder ahead of `PATH`, read per command so a revoke drops it from the next one.
-    pub path_prefix: Arc<dyn Fn() -> Option<String> + Send + Sync>,
-    /// Deadline per command.
-    pub timeout: Duration,
-    /// Clock.
-    pub clock: Arc<dyn Clock>,
-    /// `beforeWriteCommit`.
-    pub before_write_commit: Option<BeforeWriteCommit>,
-    /// `beforeFileWrite`, `afterFileStat` and the other observable steps.
-    pub observer: WorkspaceObserver,
-    /// The durable tool-output sink (`createDurableToolOutputs`): when set, an oversized
-    /// `run_command` result is retained and its preview carries a `read_tool_output` handle.
-    pub output_sink: Option<crate::tool_output_context::OutputSink>,
-    /// `leftovers`: hands what a command leaves running to the chat's background jobs.
-    pub leftovers: Option<Arc<dyn CommandLeftovers>>,
-    /// Whose reads these are (one stuck read per owner), with the pool and time-limit seams.
-    pub reads: ReadScope,
-    /// Test seam: the search matcher capacity (defaults to the process-wide one).
-    pub search_slots: Option<Arc<SearchSlots>>,
-    /// Caller's canonical read fence (`CodingToolOptions.assertReadPath`).
-    pub assert_read_path: Option<AssertReadPath>,
-    /// Live decoded stdout/stderr chunks from `run_command`: `(raw_tool_call_id, stream, text)`.
-    pub on_command_output: Option<CommandOutputObserver>,
-}
-
-/// Live decoded stdout/stderr observer for `run_command`.
-pub type CommandOutputObserver = Arc<dyn Fn(&str, ShellOutputStream, &str) + Send + Sync>;
-
 /// What a leftover handoff answered: a line for the tool result and whether a job now owns them.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LeftoverHandoff {
@@ -1845,26 +1811,6 @@ fn untracked_leftovers_note(group: i32) -> String {
     )
 }
 
-impl CodingToolsOptions {
-    /// Options with the default deadline and no extra `PATH` entries.
-    pub fn new(env: Vec<(String, String)>, clock: Arc<dyn Clock>) -> Self {
-        Self {
-            env,
-            path_prefix: Arc::new(|| None),
-            timeout: COMMAND_TIMEOUT,
-            clock,
-            before_write_commit: None,
-            observer: WorkspaceObserver::default(),
-            output_sink: None,
-            leftovers: None,
-            reads: ReadScope::default(),
-            search_slots: None,
-            assert_read_path: None,
-            on_command_output: None,
-        }
-    }
-}
-
 fn run_command(
     ws: &Workspace,
     options: &CodingToolsOptions,
@@ -1873,6 +1819,7 @@ fn run_command(
 ) -> Result<ToolResult, ToolError> {
     let command = string_arg(&call.arguments, "command")?;
     match call.arguments.as_object().and_then(|o| o.get("description")) {
+        _ if !options.include_run_command_description => {}
         None => {
             return Err(err(format!(
                 "Validation failed for tool \"run_command\":\n  - description: missing. {RUN_COMMAND_DESCRIPTION_GUIDANCE}"
@@ -1985,7 +1932,7 @@ fn run_with_leftovers(
     };
     if result.exit_code == Some(0) && !result.timed_out && !result.output_limit_exceeded {
         let text = if combined.is_empty() { "[no output]".to_owned() } else { combined };
-        return Ok(ToolResult::text(bounded_shell_output(&text, MAX_OUTPUT_CHARS, options.output_sink.as_ref())));
+        return Ok(ToolResult::text(bounded_shell_output(&text, MAX_OUTPUT_CHARS, options)));
     }
     let reason = if result.timed_out {
         "Command timed out.".to_owned()
@@ -1995,7 +1942,7 @@ fn run_with_leftovers(
         format!("Command exited with error (code {}).", result.exit_code.map_or("?".to_owned(), |c| c.to_string()))
     };
     let text = if combined.is_empty() { reason } else { format!("{reason}\n{combined}") };
-    Err(err(bounded_shell_output(&text, MAX_OUTPUT_CHARS, options.output_sink.as_ref())))
+    Err(err(bounded_shell_output(&text, MAX_OUTPUT_CHARS, options)))
 }
 
 /// `buildCodingTools`: the parent tool set for one workspace folder, in the TS order.
@@ -2051,19 +1998,25 @@ fn build_tools_at(workspace: Workspace, options: CodingToolsOptions) -> Vec<Tool
             )
         })
     };
+    let (search, described) = (options.include_search_tools, options.include_run_command_description);
     let run = {
         let ws = Arc::clone(&ws);
         Arc::new(move |call: &ToolCall, signal: Option<&AbortSignal>| run_command(&ws, &options, call, signal))
     };
-    vec![
-        specs::read_file(scope("read_file", read_file)),
-        specs::list_dir(scope("list_dir", list_dir)),
-        specs::glob(scope("glob", glob)),
-        specs::grep(scope("grep", grep::grep)),
+    let mut tools = vec![specs::read_file(scope("read_file", read_file))];
+    if search {
+        tools.extend([
+            specs::list_dir(scope("list_dir", list_dir)),
+            specs::glob(scope("glob", glob)),
+            specs::grep(scope("grep", grep::grep)),
+        ]);
+    }
+    tools.extend([
         specs::edit_file(bind(edit::edit_file)),
         specs::write_file(bind(write_file)),
-        specs::run_command(run),
-    ]
+        specs::run_command(run, described),
+    ]);
+    tools
 }
 
 /// The default deadline for `run_command`.

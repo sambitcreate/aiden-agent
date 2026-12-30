@@ -1357,7 +1357,7 @@ async fn daemon_chats_keep_hook_blocked_prompts_from_the_model_carry_pretooluse_
             "hooks": {
                 "UserPromptSubmit": [{ "hooks": [{ "type": "command", "command": format!("grep sk-live >/dev/null && printf '%s' '{block_prompt}' || true") }] }],
                 "PreToolUse": [{ "matcher": "Read", "hooks": [{ "type": "command", "command": format!("printf '%s' '{pre_read}'") }] }],
-                "PostToolUse": [{ "matcher": "LS", "hooks": [{ "type": "command", "command": format!("printf '%s' '{stop_after_list}'") }] }]
+                "PostToolUse": [{ "matcher": "Bash", "hooks": [{ "type": "command", "command": format!("printf '%s' '{stop_after_list}'") }] }]
             }
         }))
         .unwrap(),
@@ -1390,7 +1390,7 @@ async fn daemon_chats_keep_hook_blocked_prompts_from_the_model_carry_pretooluse_
         let sse = match idx {
             0 => openai_sse_tool_call("read-notes", "read_file", &json!({ "path": "notes.txt" })),
             1 => openai_sse_text("Read them.", "stop"),
-            2 => openai_sse_tool_call("list-folder", "list_dir", &json!({ "path": "." })),
+            2 => openai_sse_tool_call("list-folder", "run_command", &json!({ "command": "ls" })),
             3 => openai_sse_text("Forked reply.", "stop"),
             _ => openai_sse_text("Unexpected request.", "stop"),
         };
@@ -1657,12 +1657,14 @@ async fn workspace_daemon_and_scheduled_file_tools_refuse_outside_paths_and_cred
             ("read_file", json!({ "path": "alias-dir/config" })),
             ("read_file", json!({ "path": "note-alias.txt" })),
             ("read_file", json!({ "path": ".gitignore" })),
-            ("list_dir", json!({ "path": ".github" })),
-            ("list_dir", json!({ "path": "." })),
-            ("grep", json!({ "pattern": "Visible|SECRET-536" })),
-            ("glob", json!({ "pattern": "id_rsa" })),
-            ("glob", json!({ "pattern": "**/*" })),
         ];
+        // With Full access a chat has no search tools (parity.test.mjs:9371-9382).
+        let list = if lane == "daemon" { "read_file" } else { "list_dir" };
+        calls.extend([(list, json!({ "path": ".github" })), (list, json!({ "path": "." }))]);
+        if lane != "daemon" {
+            calls.push(("grep", json!({ "pattern": "Visible|SECRET-536" })));
+            calls.extend(["id_rsa", "**/*"].map(|pattern| ("glob", json!({ "pattern": pattern }))));
+        }
         if lane != "scheduled-read-only" {
             calls.push(("write_file", json!({ "path": "generated.txt", "content": "Generated note" })));
             calls.push((
@@ -1775,15 +1777,12 @@ async fn workspace_daemon_and_scheduled_file_tools_refuse_outside_paths_and_cred
             "{lane}: {}",
             tool_replies[14]
         );
-        assert!(tool_replies[15].contains("Visible workspace note"), "{lane}: {}", tool_replies[15]);
-        assert!(
-            tool_replies[16].to_lowercase().contains("no match")
-                || tool_replies[16].to_lowercase().contains("no files"),
-            "{lane}: {}",
-            tool_replies[16]
-        );
-        assert!(tool_replies[17].contains("note.txt"), "{lane}: {}", tool_replies[17]);
-        assert!(!tool_replies[17].contains(".ssh"), "{lane}: {}", tool_replies[17]);
+        if lane != "daemon" {
+            for (idx, shown) in [(15, "Visible workspace note"), (16, "no matches"), (17, "note.txt")] {
+                assert!(tool_replies[idx].contains(shown), "{lane}[{idx}]: {}", tool_replies[idx]);
+            }
+            assert!(!tool_replies[17].contains(".ssh"), "{lane}: {}", tool_replies[17]);
+        }
 
         let all_reqs_str = serde_json::to_string(&*reqs).unwrap();
         assert!(!all_reqs_str.contains("OUTSIDE-SECRET-536"), "{lane}: leaked outside secret");

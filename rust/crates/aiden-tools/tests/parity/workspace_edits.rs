@@ -403,6 +403,58 @@ fn the_guidance_for_a_command_s_description_is_short_and_offered() {
     let folder = Folder::new();
     let schema = aiden_json::to_string(&tool(&folder.tools, "run_command").parameters);
     assert!(schema.contains(RUN_COMMAND_DESCRIPTION_GUIDANCE), "{schema}");
+    let undescribed = folder.call("run_command", json!({"command": "echo no"})).unwrap_err();
+    assert!(undescribed.contains("description: missing"), "{undescribed}");
+
+    let folder = Folder::with(CodingToolsOptions { include_run_command_description: false, ..options() });
+    let schema = &tool(&folder.tools, "run_command").parameters;
+    assert_eq!(schema.get("properties"), Some(&json!({"command": {"type": "string"}})));
+    assert_eq!(schema.get("required"), Some(&json!(["command"])));
+    assert_eq!(folder.call("run_command", json!({"command": "echo ok-no-desc"})).unwrap(), "ok-no-desc");
+}
+
+/// v0.75: read_file supports offset/limit pagination, 2000-line cap, directory listing, and includeSearchTools false
+/// (its second half: the four tools, their size and where long output goes)
+#[test]
+fn four_tools_stay_small_and_long_output_is_saved_where_the_host_says() {
+    let saved: Arc<Mutex<Vec<String>>> = Arc::default();
+    let keep = Arc::clone(&saved);
+    let four = CodingToolsOptions {
+        include_search_tools: false,
+        include_run_command_description: false,
+        spill: Some(Arc::new(move |text| {
+            keep.lock().unwrap().push(text.to_owned());
+            Some(PathBuf::from("/private/spilled.log"))
+        })),
+        ..options()
+    };
+    let folder = Folder::with(four.clone());
+    let names: Vec<&str> = folder.tools.iter().map(|tool| tool.name.as_str()).collect();
+    assert_eq!(names, ["read_file", "edit_file", "write_file", "run_command"]);
+    let size = |tool: &ToolSpec| {
+        let declared = json!({"name": tool.name, "description": tool.description, "parameters": tool.parameters});
+        aiden_json::to_string(&declared).len()
+    };
+    assert!(size(&folder.tools[1]) <= 600, "{}", size(&folder.tools[1]));
+    assert!(folder.tools.iter().map(size).sum::<usize>() <= 1_700);
+
+    let command = json!({"command": "echo HEAD; seq 1 9000; echo TAIL"});
+    let text = folder.call("run_command", command.clone()).unwrap();
+    assert!(text.starts_with("HEAD\n1\n") && text.ends_with("\nTAIL"), "{text}");
+    let notice = "omitted from the middle; full output saved to /private/spilled.log (outside workspace; inspect with run_command such as sed/rg, not read_file).]";
+    assert!(text.contains(notice), "{text}");
+    folder.call("run_command", json!({"command": "echo short"})).unwrap();
+    let whole = format!("HEAD\n{}TAIL", (1..=9_000).map(|n| format!("{n}\n")).collect::<String>());
+    assert_eq!(*saved.lock().unwrap(), [whole]);
+
+    // Saving goes wrong: the command does not.
+    let folder = Folder::with(CodingToolsOptions { spill: Some(Arc::new(|_| None)), ..four.clone() });
+    assert!(folder.call("run_command", command.clone()).unwrap().contains("; no retained output available.]"));
+    // What the chat keeps for `read_tool_output` needs no file beside it.
+    let kept = CodingToolsOptions { output_sink: Some(Arc::new(|_| Ok("out_1".to_owned()))), ..four };
+    let text = Folder::with(kept).call("run_command", command).unwrap();
+    assert!(text.contains("read_tool_output handle=out_1") && !text.contains("spilled.log"), "{text}");
+    assert_eq!(saved.lock().unwrap().len(), 1);
 }
 
 /// v0.75: formatHeadTailShellOutput keeps head and tail lines on boundaries with exact omitted math

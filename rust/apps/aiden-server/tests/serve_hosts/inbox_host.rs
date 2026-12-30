@@ -15,7 +15,7 @@ use aiden_subagents::wire::{
 };
 
 use crate::support::{
-    HOST_ANALYTICS_LOCK, ServeFixture, TestServeHost, WORKSPACE_ID, create_durable_bot, enqueue_list_dir_then_text,
+    HOST_ANALYTICS_LOCK, ServeFixture, TestServeHost, WORKSPACE_ID, create_durable_bot, enqueue_listing_then_text,
     enqueue_text, fake_provider, issue_input, parse_sse_frames, start_host, wait_until, write_json,
 };
 
@@ -102,7 +102,7 @@ async fn a_bot_negotiating_phone_cannot_obtain_desktop_only_connector_watch_rout
 async fn a_desktop_paired_to_aiden_serve_reads_its_chats_inbox_state_and_answers_its_runs() {
     let _analytics_guard = HOST_ANALYTICS_LOCK.lock().await;
     let provider = fake_provider();
-    enqueue_list_dir_then_text(&provider, "List the files", ".", "Listed the folder");
+    enqueue_listing_then_text(&provider, "List the files", "list_dir", ".", "Listed the folder");
     let fixture = ServeFixture::new(Some(&provider.base_url()));
     let (first, client) = start_host(&fixture, false, EnvSnapshot::default()).await;
     let client = client.unwrap();
@@ -408,7 +408,7 @@ async fn a_desktop_paired_before_host_grants_existed_picks_them_up_without_pairi
  {
     let _analytics_guard = HOST_ANALYTICS_LOCK.lock().await;
     let provider = fake_provider();
-    enqueue_list_dir_then_text(&provider, "List the files", ".", "Listed the folder");
+    enqueue_listing_then_text(&provider, "List the files", "list_dir", ".", "Listed the folder");
     let fixture = ServeFixture::new(Some(&provider.base_url()));
     let (host, client) = start_host(&fixture, false, EnvSnapshot::default()).await;
     let client = client.unwrap();
