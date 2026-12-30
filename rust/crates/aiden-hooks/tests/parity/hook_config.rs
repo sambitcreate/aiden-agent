@@ -2,6 +2,7 @@
 
 use std::collections::HashSet;
 
+use aiden_hooks::surface::hook_tool_payload;
 use aiden_hooks::{
     HandlerValidation, HookEvent, HookScope, HookSource, HookStatus, ListingEvent, ParseHooksOptions,
     ValidateHandlerOptions, aiden_tool_input, aiden_tool_name, claude_tool_input, claude_tool_name, hook_scopes_for,
@@ -313,6 +314,34 @@ fn scopes_for_run_are_ordered_global_workspace_bot_chat() {
     assert_eq!(hook_scopes_for(None, None, None), vec![HookScope::Global]);
 }
 
+/// rust-only: every surface builds its payload through these, a script's own calls, a Bot's and those of
+/// `aiden serve` included, and there no tool prepared the arguments (main: ELECTRON-DEFECTS.md)
+#[test]
+fn an_edit_reaches_a_hook_under_the_names_it_checks_in_every_form() {
+    let pair = json!({ "old_string": "a", "new_string": "b", "replace_all": false });
+    let listed = json!({ "path": "a.ts", "file_path": "a.ts", "edits": [pair] });
+    for (sent, seen) in [
+        (
+            json!({ "path": "a.ts", "oldText": "a", "newText": "b" }),
+            json!({ "path": "a.ts", "file_path": "a.ts", "old_string": "a", "new_string": "b" }),
+        ),
+        (
+            json!({ "path": "a.ts", "old_string": "a", "newText": "b", "oldText": "not used" }),
+            json!({ "path": "a.ts", "file_path": "a.ts", "old_string": "a", "new_string": "b" }),
+        ),
+        (json!({ "path": "a.ts", "edits": { "oldText": "a", "newText": "b" } }), listed.clone()),
+        (json!({ "path": "a.ts", "edits": "[{\"oldText\":\"a\",\"newText\":\"b\"}]" }), listed),
+        // The tool refuses this one, so it stays as it was sent.
+        (json!({ "path": "a.ts", "newText": "b" }), json!({ "path": "a.ts", "file_path": "a.ts", "newText": "b" })),
+    ] {
+        let payload = hook_tool_payload(HookEvent::PreToolUse, "edit_file", &sent, None);
+        assert_eq!(payload.tool_input.map(Value::Object), Some(seen), "{sent}");
+    }
+    let other = json!({ "oldText": "a", "newText": "b" });
+    let payload = hook_tool_payload(HookEvent::PreToolUse, "docs__replace", &other, None);
+    assert_eq!(payload.tool_input.map(Value::Object), Some(other), "another tool's fields are its own");
+}
+
 /// ts: tool names and inputs translate between Aiden and Claude spellings
 #[test]
 fn tool_names_and_inputs_translate_between_aiden_and_claude() {
@@ -325,7 +354,7 @@ fn tool_names_and_inputs_translate_between_aiden_and_claude() {
 
     let orig_val = json!({ "path": "src/a.ts", "old_string": "a", "new_string": "b" });
     let orig = orig_val.as_object().expect("obj");
-    let claude = claude_tool_input(Some(orig)).expect("some");
+    let claude = claude_tool_input("edit_file", Some(orig)).expect("some");
     assert_eq!(claude.get("file_path"), Some(&json!("src/a.ts")));
     assert_eq!(orig.get("file_path"), None);
 
@@ -336,19 +365,29 @@ fn tool_names_and_inputs_translate_between_aiden_and_claude() {
     assert_eq!(claude_tool_name("generate_image"), "generate_image");
     let img_val = json!({ "prompt": "a hero", "savePath": "design/hero.png" });
     let img = img_val.as_object().expect("obj");
-    assert_eq!(claude_tool_input(Some(img)).and_then(|m| m.get("file_path").cloned()), Some(json!("design/hero.png")));
+    assert_eq!(
+        claude_tool_input("generate_image", Some(img)).and_then(|m| m.get("file_path").cloned()),
+        Some(json!("design/hero.png"))
+    );
     let no_save = json!({ "prompt": "a hero" });
-    assert_eq!(claude_tool_input(no_save.as_object()).and_then(|m| m.get("file_path").cloned()), None);
+    assert_eq!(
+        claude_tool_input("generate_image", no_save.as_object()).and_then(|m| m.get("file_path").cloned()),
+        None
+    );
     let spelled = json!({ "prompt": "a hero", "savePath": "./design//assets\\hero.png" });
     assert_eq!(
-        claude_tool_input(spelled.as_object()).and_then(|m| m.get("file_path").cloned()),
+        claude_tool_input("generate_image", spelled.as_object()).and_then(|m| m.get("file_path").cloned()),
         Some(json!("design/assets/hero.png"))
     );
     for save_path in ["../outside.png", ".git/hooks/pre-commit.png", "design/hero\u{202e}gnp.png", "notes.txt"] {
         let mut m = Map::new();
         m.insert("prompt".to_owned(), json!("a hero"));
         m.insert("savePath".to_owned(), json!(save_path));
-        assert_eq!(claude_tool_input(Some(&m)).and_then(|res| res.get("file_path").cloned()), None, "{save_path}");
+        assert_eq!(
+            claude_tool_input("generate_image", Some(&m)).and_then(|res| res.get("file_path").cloned()),
+            None,
+            "{save_path}"
+        );
     }
     let rewritten = json!({ "prompt": "a hero", "savePath": "design/hero.png", "file_path": "design/hero-2.png" });
     assert_eq!(

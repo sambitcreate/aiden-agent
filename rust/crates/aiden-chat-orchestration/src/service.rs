@@ -42,6 +42,7 @@ use aiden_generation_core::timeline::GenerationTimelineProjector;
 use aiden_json::{JsString, Object, Value};
 use aiden_pi_ai::{AssistantMessage, AssistantMessageEvent, MessageContent, Model, SystemMessage};
 use aiden_protocol::GenerationCancellationOrigin;
+use aiden_shared::tool_approval_preview::tool_approval_preview;
 use aiden_shared::tool_approval_scope::ToolApprovalScope;
 use async_trait::async_trait;
 use tokio::sync::{mpsc, oneshot};
@@ -2948,6 +2949,7 @@ impl ServiceHooks {
         if let Some(hooks) = &self.chat_hooks {
             hooks.notify(&format!("Aiden needs your permission to use {}", call.tool_call.name), "permission_prompt");
         }
+        let plain_card = ask.details.is_none();
         let approval_id = deps.ids.uuid();
         let (tx, rx) = oneshot::channel();
         let offered = ask.scopes.clone().unwrap_or_else(|| vec![ToolApprovalScope::Once]);
@@ -2964,17 +2966,18 @@ impl ServiceHooks {
                 tool_name: call.tool_call.name.clone(),
                 summary: JsString::from(ask.summary.as_str()),
                 details: ask.details.clone(),
-                preview: None,
+                // The exact command or change, for a plain card only (`llm-client.ts:9964-9971`).
+                preview: plain_card
+                    .then(|| tool_approval_preview(&call.tool_call.name, &Value::Object(call.args.clone())))
+                    .flatten()
+                    .map(|preview| preview.to_value()),
                 // `llm-client.ts` reads the command in plain words at request time, with the
                 // chat's workspace folder and the home directory as context, and only when the
                 // prompt carries no structured details (`approvalDetails ? undefined : ...`).
-                reading: if ask.details.is_some() {
-                    None
-                } else {
-                    deps.approvals
-                        .command_reading(&self.chat_id, &call.tool_call.name, call.args)
-                        .and_then(|reading| aiden_json::to_value(&reading).ok())
-                },
+                reading: plain_card
+                    .then(|| deps.approvals.command_reading(&self.chat_id, &call.tool_call.name, call.args))
+                    .flatten()
+                    .and_then(|reading| aiden_json::to_value(&reading).ok()),
                 scopes: ask.scopes.clone(),
                 // `workspaceAutoWouldJudge(...)`: the Ask card says when Auto would judge it.
                 auto_would_judge: deps.approvals.auto_would_judge(

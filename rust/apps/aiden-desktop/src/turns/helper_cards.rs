@@ -7,6 +7,9 @@ use aiden_chat_orchestration::interrupted_wait::{
 };
 use aiden_feature_approvals::{ApprovalsState, PendingApproval};
 use aiden_generation_core::contracts::{ApprovalDecision, ApprovalOutcome, ApprovalPrompt};
+use aiden_json::json;
+use aiden_shared::tool_approval_preview::{ToolApprovalPreview, parse_tool_approval_preview};
+use aiden_tools::coding::summarize_tool_call;
 
 use super::AgentCommand;
 use super::acp::BackgroundCardChange;
@@ -19,14 +22,24 @@ pub(super) fn pending_card(prompt: &ApprovalPrompt) -> PendingApproval {
     // NOTE R-hooksgoals: the card's structured details (a hook proposal's facts).
     pending.details = prompt.details.clone();
     pending.auto_would_judge = prompt.auto_would_judge;
-    pending.preview = prompt
-        .preview
-        .as_ref()
-        .or(prompt.details.as_ref())
-        .and_then(aiden_shared::tool_approval_preview::parse_tool_approval_preview);
+    pending.preview = prompt.preview.as_ref().or(prompt.details.as_ref()).and_then(parse_tool_approval_preview);
+    pending.notes.extend(hook_reason(&prompt.tool_name, prompt.summary.as_str(), pending.preview.as_ref()));
     // `commandReadingForCall(...)`: the command in plain words, as the card shows it.
     pending.reading = aiden_approvals::card_model::parse_command_reading(prompt.reading.as_ref());
     pending
+}
+
+/// Why a hook asked, which follows the summary after an empty line. A card that shows the command or
+/// the change itself leaves the summary out, so the reason stands under it (main drops it).
+fn hook_reason(tool_name: &str, summary: &str, preview: Option<&ToolApprovalPreview>) -> Option<String> {
+    let plain = match preview? {
+        ToolApprovalPreview::Command { command } => json!({ "command": command.as_str() }),
+        ToolApprovalPreview::File { path, .. } => json!({ "path": path.as_str() }),
+    };
+    let rest = summary
+        .strip_prefix(summarize_tool_call(tool_name, &plain).as_str())
+        .or_else(|| summary.strip_prefix(tool_name))?;
+    rest.strip_prefix("\n\n").filter(|reason| !reason.trim().is_empty()).map(str::to_owned)
 }
 
 impl App {

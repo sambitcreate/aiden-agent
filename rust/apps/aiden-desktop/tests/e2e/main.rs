@@ -388,6 +388,7 @@ mod design_live_viewports;
 mod design_mock_app;
 mod design_mode;
 mod design_page_host;
+mod edit_approval_card;
 mod editor_preference;
 mod environment_docked_chat_column;
 mod environment_overview;

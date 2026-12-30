@@ -253,7 +253,7 @@ pub fn hook_tool_payload(event: HookEvent, tool_name: &str, input: &Value, tool_
     let mut payload = HookPayload::new(event, "", "");
     payload.tool_name = Some(claude_tool_name(tool_name));
     payload.aiden_tool_name = Some(tool_name.to_owned());
-    payload.tool_input = Some(claude_tool_input(input.as_object()).unwrap_or_default());
+    payload.tool_input = Some(claude_tool_input(tool_name, input.as_object()).unwrap_or_default());
     if let Some(id) = tool_use_id {
         payload.extra.insert("tool_use_id".to_owned(), Value::String(id.to_owned()));
     }

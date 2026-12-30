@@ -4,6 +4,7 @@
 use indexmap::IndexSet;
 use serde_json::{Map, Value};
 
+use aiden_shared::edit_hunks::with_declared_edits;
 use aiden_tools::image_save::check_image_save_path;
 
 const SHARED_NAMES: &[(&str, &str)] = &[
@@ -108,10 +109,12 @@ pub fn tool_name_spellings(name: &str) -> Vec<String> {
 }
 
 /// Tool input as a hook sees it: Aiden's keys plus Claude aliases (`path`, or
-/// `generate_image`'s `savePath`, also as `file_path`).
-pub fn claude_tool_input(input: Option<&Map<String, Value>>) -> Option<Map<String, Value>> {
+/// `generate_image`'s `savePath`, also as `file_path`). An edit has the names Claude Code uses, whichever
+/// of its accepted forms the model sent; main's hooks get those as they are and miss the edit.
+pub fn claude_tool_input(aiden_name: &str, input: Option<&Map<String, Value>>) -> Option<Map<String, Value>> {
     let input = input?;
-    let mut result = input.clone();
+    let declared = if aiden_name == "edit_file" { declared_edit(input) } else { None };
+    let mut result = declared.unwrap_or_else(|| input.clone());
     if !input.contains_key("file_path") {
         if let Some(Value::String(p)) = input.get("path") {
             result.insert("file_path".to_owned(), Value::String(p.clone()));
@@ -122,6 +125,14 @@ pub fn claude_tool_input(input: Option<&Map<String, Value>>) -> Option<Map<Strin
         }
     }
     Some(result)
+}
+
+fn declared_edit(input: &Map<String, Value>) -> Option<Map<String, Value>> {
+    let call = serde_json::from_value(Value::Object(input.clone())).ok()?;
+    match serde_json::to_value(with_declared_edits(&call)?) {
+        Ok(Value::Object(declared)) => Some(declared),
+        _ => None,
+    }
 }
 
 /// A hook's `updatedInput` mapped back onto Aiden's keys for `aiden_name`:

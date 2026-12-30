@@ -112,7 +112,7 @@ rust/crates/aiden-chat-orchestration/src/background_jobs.rs 1968
 rust/crates/aiden-chat-orchestration/src/generation/context.rs 1921
 rust/crates/aiden-chat-orchestration/src/listening_ports.rs 1603
 rust/crates/aiden-chat-orchestration/src/mcp.rs 2965
-rust/crates/aiden-chat-orchestration/src/service.rs 3648
+rust/crates/aiden-chat-orchestration/src/service.rs 3646
 rust/crates/aiden-chat-orchestration/tests/generation_service.rs 2455
 rust/crates/aiden-chat-orchestration/tests/parity/chat_orchestration_child_chats.rs 2055
 rust/crates/aiden-chat-orchestration/tests/parity/generation_context.rs 1820
@@ -248,8 +248,8 @@ rust/crates/aiden-subagents/tests/parity/subagent_inference_process_core.rs 1534
 rust/crates/aiden-subagents/tests/parity/subagent_run_store_core.rs 2480
 rust/crates/aiden-subagents/tests/parity/subagent_supervisor.rs 5558
 rust/crates/aiden-terminal/src/vt.rs 1975
-rust/crates/aiden-tools/src/coding.rs 2186
-rust/crates/aiden-tools/tests/parity/coding_tools.rs 2628
+rust/crates/aiden-tools/src/coding.rs 2070
+rust/crates/aiden-tools/tests/parity/coding_tools.rs 2512
 rust/crates/aiden-tts/src/service.rs 1572
 rust/crates/aiden-tts/tests/parity/tts_service.rs 1608
 rust/crates/aiden-web/src/search/adapters.rs 1724

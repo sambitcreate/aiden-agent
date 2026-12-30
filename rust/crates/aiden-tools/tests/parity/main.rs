@@ -18,3 +18,4 @@ mod tool_output_store;
 mod web_extract;
 mod web_extract_core;
 mod web_fetch;
+mod workspace_edits;

@@ -23,7 +23,11 @@ function lockedPackages(lock) {
 /** Returns the mismatches as `name: installed X, locked Y` lines. */
 export function preflightProblems(extra = [], root = repoRoot) {
   const lock = JSON.parse(readFileSync(join(root, "package-lock.json"), "utf8"));
-  const names = [...new Set([...lockedPackages(lock), ...BASELINE_PACKAGES, ...extra])].sort();
+  return packageProblems([...lockedPackages(lock), ...BASELINE_PACKAGES, ...extra], root, lock);
+}
+
+function packageProblems(packages, root, lock) {
+  const names = [...new Set(packages)].sort();
   const problems = [];
   for (const name of names) {
     const locked = lock.packages?.[`node_modules/${name}`]?.version;
@@ -78,9 +82,26 @@ export function pinnedPiRoot(extra = []) {
  * node_modules must match its own package-lock.json.
  */
 export function tsRoot(extra = []) {
+  const root = tsRootFlag();
+  return checkedTsRoot(root, preflightProblems(extra, root));
+}
+
+/**
+ * The same checkout for a golden that depends on these packages alone. Only they must match its
+ * package-lock.json, so a checkout whose Pi packages are not installed yet can still be read.
+ */
+export function tsRootFor(packages) {
+  const root = tsRootFlag();
+  const lock = JSON.parse(readFileSync(join(root, "package-lock.json"), "utf8"));
+  return checkedTsRoot(root, packageProblems(packages, root, lock));
+}
+
+function tsRootFlag() {
   const flag = process.argv.indexOf("--ts-root");
-  const root = flag === -1 ? repoRoot : resolve(process.argv[flag + 1] ?? "");
-  const problems = preflightProblems(extra, root);
+  return flag === -1 ? repoRoot : resolve(process.argv[flag + 1] ?? "");
+}
+
+function checkedTsRoot(root, problems) {
   if (problems.length > 0) {
     console.error(`ts-fixtures preflight failed: node_modules of ${root} differs from its package-lock.json.`);
     for (const problem of problems) console.error(`  ${problem}`);
