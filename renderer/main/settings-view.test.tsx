@@ -122,7 +122,11 @@ function searchOptions(): HTMLElement[] {
 test("browse mode shows all 13 settings pages without listbox semantics or nested rows", async () => {
   const { searchInput } = await mountSettingsSidebar("providers");
 
-  assert.equal(searchInput.getAttribute("role"), null);
+  assert.equal(screen.getByRole("combobox", { name: "Search settings" }), searchInput);
+  assert.equal(searchInput.getAttribute("aria-autocomplete"), "list");
+  assert.equal(searchInput.getAttribute("aria-expanded"), "false");
+  assert.equal(searchInput.getAttribute("aria-controls"), null);
+  assert.equal(searchInput.getAttribute("aria-activedescendant"), null);
   assert.equal(screen.queryByRole("listbox"), null);
   const nav = screen.getByRole("navigation", { name: "Settings" });
   const buttons = nav.querySelectorAll("button");
@@ -137,12 +141,16 @@ test("searching 'open links' surfaces Links under Preferences and Enter opens it
 
   const listbox = screen.getByRole("listbox", { name: "Settings search results" });
   assert.ok(listbox);
-  assert.equal(searchInput.getAttribute("role"), null);
-  assert.equal(screen.getByRole("searchbox", { name: "Search settings" }), searchInput);
+  assert.equal(screen.getByRole("combobox", { name: "Search settings" }), searchInput);
+  assert.equal(searchInput.getAttribute("aria-autocomplete"), "list");
+  assert.equal(searchInput.getAttribute("aria-expanded"), "true");
   assert.equal(searchInput.getAttribute("aria-controls"), listbox.id);
+  assert.equal(listbox.querySelectorAll('button:not([role="option"])').length, 0);
 
   const options = searchOptions();
   assert.equal(options.length, 1);
+  assert.equal(options[0].getAttribute("tabindex"), "-1");
+  assert.equal(options[0].getAttribute("aria-label"), "Preferences: Links, Section");
   assert.match(options[0].textContent ?? "", /Links.*Section/u);
   assert.equal(options[0].getAttribute("aria-selected"), "true");
   assert.equal(searchInput.getAttribute("aria-activedescendant"), options[0].id);
@@ -169,16 +177,18 @@ test("searching 'bot' surfaces Bots, Bot computers, and Bot bubbles under Device
 
   fireEvent.change(searchInput, { target: { value: "bot" } });
 
+  const listbox = screen.getByRole("listbox");
+  assert.equal(listbox.querySelectorAll('button:not([role="option"])').length, 0);
+
   const options = searchOptions();
+  assert.ok(options.every((option) => option.getAttribute("tabindex") === "-1"));
   const labels = options.map((option) => option.textContent ?? "");
   assert.ok(labels.some((text) => /^Bots.*Tab$/u.test(text)));
   assert.ok(labels.some((text) => /Bot computers.*Tab/u.test(text)));
   assert.ok(labels.some((text) => /Bot bubbles.*Section/u.test(text)));
 
   // Matched substrings are highlighted with <mark> inside the listbox.
-  const marks = [...screen.getByRole("listbox").querySelectorAll("mark")].map(
-    (mark) => mark.textContent,
-  );
+  const marks = [...listbox.querySelectorAll("mark")].map((mark) => mark.textContent);
   assert.ok(marks.length >= 3);
   assert.ok(marks.every((text) => text?.toLocaleLowerCase() === "bot"));
 
@@ -222,13 +232,54 @@ test("searching 'bot' surfaces Bots, Bot computers, and Bot bubbles under Device
   });
   assert.equal(typeof router.state.location.state.aidenSettingsAnchor, "number");
 
-  // End jumps to the last match, Home jumps back to the first, ArrowUp wraps to the last.
-  fireEvent.keyDown(searchInput, { key: "End" });
-  assert.equal(options[options.length - 1].getAttribute("aria-selected"), "true");
-  fireEvent.keyDown(searchInput, { key: "Home" });
+  // ArrowUp steps backward through options and wraps from the first option to the last.
+  for (let step = botBubblesIndex; step > 0; step -= 1) {
+    fireEvent.keyDown(searchInput, { key: "ArrowUp" });
+  }
   assert.equal(options[0].getAttribute("aria-selected"), "true");
   fireEvent.keyDown(searchInput, { key: "ArrowUp" });
   assert.equal(options[options.length - 1].getAttribute("aria-selected"), "true");
+});
+
+test("Home and End in search input keep text editing free and do not jump listbox options", async () => {
+  const { searchInput } = await mountSettingsSidebar("providers");
+
+  fireEvent.change(searchInput, { target: { value: "bot" } });
+
+  const options = searchOptions();
+  assert.ok(options.length >= 3);
+
+  fireEvent.keyDown(searchInput, { key: "ArrowDown" });
+  assert.equal(options[1].getAttribute("aria-selected"), "true");
+  assert.equal(searchInput.getAttribute("aria-activedescendant"), options[1].id);
+
+  assert.equal(fireEvent.keyDown(searchInput, { key: "End" }), true);
+  assert.equal(options[1].getAttribute("aria-selected"), "true");
+  assert.equal(searchInput.getAttribute("aria-activedescendant"), options[1].id);
+
+  assert.equal(fireEvent.keyDown(searchInput, { key: "Home" }), true);
+  assert.equal(options[1].getAttribute("aria-selected"), "true");
+  assert.equal(searchInput.getAttribute("aria-activedescendant"), options[1].id);
+});
+
+test("pressing Enter on the Clear button clears the search query without navigating to the active option", async () => {
+  const { router, searchInput } = await mountSettingsSidebar("providers");
+
+  fireEvent.change(searchInput, { target: { value: "open links" } });
+  assert.ok(screen.getByRole("listbox"));
+
+  const clearButton = screen.getByRole("button", { name: "Clear settings search" });
+  clearButton.focus();
+
+  const enterNotPrevented = fireEvent.keyDown(clearButton, { key: "Enter" });
+  assert.equal(enterNotPrevented, true);
+  assert.equal(router.state.location.search.section, "providers");
+
+  fireEvent.click(clearButton);
+  assert.equal((searchInput as HTMLInputElement).value, "");
+  assert.equal(screen.queryByRole("listbox"), null);
+  assert.equal(searchInput.getAttribute("aria-expanded"), "false");
+  assert.equal(router.state.location.search.section, "providers");
 });
 
 test("searching 'connect' disambiguates Skills & Connectors and Connections with matching tabs", async () => {
@@ -237,52 +288,61 @@ test("searching 'connect' disambiguates Skills & Connectors and Connections with
   fireEvent.change(searchInput, { target: { value: "connect" } });
 
   const listbox = screen.getByRole("listbox");
+  assert.equal(listbox.querySelectorAll('button:not([role="option"])').length, 0);
   assert.ok(listbox.textContent?.includes("Skills, MCP connectors & hooks"));
   assert.ok(listbox.textContent?.includes("Paired devices & local apps"));
 
-  const skillsPageButton = screen.getByRole("button", { name: "Skills & Connectors" });
-  const connectionsPageButton = screen.getByRole("button", { name: "Connections" });
+  const options = searchOptions();
+  assert.ok(options.every((option) => option.getAttribute("tabindex") === "-1"));
+
+  const connectorsOption = options.find(
+    (option) => option.getAttribute("aria-label") === "Skills & Connectors: Connectors, Tab",
+  );
+  const otherAppsOption = options.find(
+    (option) => option.getAttribute("aria-label") === "Connections: Apps using Aiden, Tab",
+  );
+  assert.ok(connectorsOption);
+  assert.ok(otherAppsOption);
   assert.equal(
-    document.getElementById(skillsPageButton.getAttribute("aria-describedby") ?? "")?.textContent,
+    document.getElementById(connectorsOption.getAttribute("aria-describedby") ?? "")?.textContent,
     "Skills, MCP connectors & hooks",
   );
   assert.equal(
-    document.getElementById(connectionsPageButton.getAttribute("aria-describedby") ?? "")
-      ?.textContent,
+    document.getElementById(otherAppsOption.getAttribute("aria-describedby") ?? "")?.textContent,
     "Paired devices & local apps",
   );
 
-  const labels = searchOptions().map((option) => option.textContent ?? "");
+  const labels = options.map((option) => option.textContent ?? "");
   assert.ok(labels.some((text) => /Connectors.*Tab/u.test(text)));
   assert.ok(labels.some((text) => /Control this device.*Tab/u.test(text)));
   assert.ok(labels.some((text) => /Control other devices.*Tab/u.test(text)));
   assert.ok(labels.some((text) => /Apps using Aiden.*Tab/u.test(text)));
 
   // Clicking a nested tab opens that exact tab.
-  const otherAppsOption = searchOptions().find((option) =>
-    (option.textContent ?? "").includes("Apps using Aiden"),
-  );
-  assert.ok(otherAppsOption);
   fireEvent.click(otherAppsOption);
   await waitFor(() => {
     assert.equal(router.state.location.search.section, "otherApps");
   });
 });
 
-test("on Linux where Devices & Bots collapses to Bots, searching 'message each other' keeps Bots clickable as a button and surfaces Bot messaging", async () => {
+test("on Linux where Devices & Bots collapses to Bots, searching 'message each other' keeps Bots clickable as a presentation header and surfaces Bot messaging", async () => {
   const { router, searchInput } = await mountSettingsSidebar("providers", LINUX_CAPABILITIES);
 
   fireEvent.change(searchInput, { target: { value: "message each other" } });
 
-  const nav = screen.getByRole("navigation", { name: "Settings" });
-  const botsButton = nav.querySelector('button:not([role="option"])');
-  assert.equal(botsButton?.textContent, "Bots");
+  const listbox = screen.getByRole("listbox", { name: "Settings search results" });
+  assert.equal(listbox.querySelectorAll('button:not([role="option"])').length, 0);
+
+  const botsHeader = listbox.querySelector('[role="presentation"]');
+  assert.equal(botsHeader?.textContent, "Bots");
 
   const options = searchOptions();
   assert.equal(options.length, 1);
+  assert.equal(options[0].getAttribute("tabindex"), "-1");
+  assert.equal(options[0].getAttribute("aria-label"), "Bots: Bot messaging, Section");
   assert.match(options[0].textContent ?? "", /Bot messaging.*Section/u);
 
-  fireEvent.click(botsButton!);
+  fireEvent.click(botsHeader!);
   await waitFor(() => {
     assert.equal(router.state.location.search.section, "bots");
   });
@@ -300,6 +360,8 @@ test("pressing Escape clears the query, resets selection, blurs input, and resto
 
   assert.equal((searchInput as HTMLInputElement).value, "");
   assert.equal(screen.queryByRole("listbox"), null);
+  assert.equal(searchInput.getAttribute("aria-expanded"), "false");
+  assert.equal(searchInput.getAttribute("aria-controls"), null);
   assert.equal(searchInput.getAttribute("aria-activedescendant"), null);
   assert.notEqual(document.activeElement, searchInput);
 
@@ -307,12 +369,16 @@ test("pressing Escape clears the query, resets selection, blurs input, and resto
   assert.equal(liveRegion?.textContent, "");
 });
 
-test("no-match search announces 0 matching settings without duplicating visible empty-state text", async () => {
+test("no-match search announces 0 matching settings without mounting an empty listbox", async () => {
   const { searchInput } = await mountSettingsSidebar("providers");
 
   fireEvent.change(searchInput, { target: { value: "not-a-real-settings-section" } });
 
-  assert.equal(screen.getByRole("searchbox", { name: "Search settings" }), searchInput);
+  assert.equal(screen.getByRole("combobox", { name: "Search settings" }), searchInput);
+  assert.equal(searchInput.getAttribute("aria-expanded"), "false");
+  assert.equal(searchInput.getAttribute("aria-controls"), null);
+  assert.equal(searchInput.getAttribute("aria-activedescendant"), null);
+  assert.equal(screen.queryByRole("listbox"), null);
   assert.equal(screen.getAllByText(/No settings match “not-a-real-settings-section”/u).length, 1);
 
   const liveRegion = document.querySelector('[role="status"][aria-live="polite"]');
