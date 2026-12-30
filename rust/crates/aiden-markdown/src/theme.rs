@@ -4,7 +4,7 @@
 use aiden_theme::generated::RADII;
 use aiden_theme::statics::Cascade;
 use aiden_theme::{AppliedAppearance, Scheme};
-use aiden_ui::pal::{CLEAR, to_color};
+use aiden_ui::pal::{CLEAR, opaque_over, to_color};
 use aiden_ui::{Pal, Type};
 use rune::{Color, TextStyle};
 use rune_kit::MarkdownStyle;
@@ -142,10 +142,10 @@ impl MarkdownTheme {
         let body = self.prose_font();
         // Flatten diagram surfaces over the opaque window base so overlapping Mermaid edges never
         // brighten at intersections (`MarkdownStyle::diagram_surface` contract).
-        let diagram_surface = flatten_over(p.window_base, p.well);
-        let diagram_node = flatten_over(diagram_surface, p.popover);
-        let diagram_cluster = flatten_over(diagram_surface, p.control);
-        let diagram_note = flatten_over(diagram_surface, p.support[2].fill.alpha(if p.dark { 0.18 } else { 0.14 }));
+        let diagram_surface = opaque_over(p.well, p.window_base);
+        let diagram_node = opaque_over(p.popover, diagram_surface);
+        let diagram_cluster = opaque_over(p.control, diagram_surface);
+        let diagram_note = opaque_over(p.support[2].fill.alpha(if p.dark { 0.18 } else { 0.14 }), diagram_surface);
         let diagram_note_border = p.support[2].fill.alpha(if p.dark { 0.45 } else { 0.35 });
         let mut style = MarkdownStyle::neutral(p.dark)
             .text(p.text)
@@ -212,11 +212,4 @@ impl MarkdownTheme {
     pub fn restricted_style(&self) -> MarkdownStyle {
         self.style()
     }
-}
-
-/// Source-over composite of a translucent surface `top` onto an opaque `base`.
-pub(crate) fn flatten_over(base: Color, top: Color) -> Color {
-    let a = top.a.clamp(0.0, 1.0);
-    let mix = |under: f32, above: f32| under + (above - under) * a;
-    Color { r: mix(base.r, top.r), g: mix(base.g, top.g), b: mix(base.b, top.b), a: 1.0 }
 }

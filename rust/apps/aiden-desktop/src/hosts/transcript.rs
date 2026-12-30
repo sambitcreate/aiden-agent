@@ -18,6 +18,7 @@ use rune::{El, Tx};
 
 use crate::app::App;
 use crate::composer::chips;
+use crate::turns::rollback::TurnPlace;
 
 mod open;
 pub(crate) use open::OpenedTranscripts;
@@ -491,14 +492,14 @@ impl TranscriptActions for App {
     fn open_review_focus(&mut self, focus_path: Option<&str>, highlight_paths: &[String], tx: &mut Tx) {
         self.git_review_focus(focus_path, highlight_paths, tx);
     }
-    fn open_turn_diff(&mut self, turn_id: &str, _tx: &mut Tx) {
-        self.open_turn_diff_of_open_chat(turn_id);
+    fn open_turn_diff(&mut self, turn_id: &str, tx: &mut Tx) {
+        self.git_review_turn(turn_id, tx);
     }
     fn rollback_turn(&mut self, turn_id: &str, _tx: &mut Tx) {
-        self.rollback_turn_of_open_chat(turn_id);
+        self.rollback_turn_of_open_chat(turn_id, TurnPlace::Reply);
     }
     fn copy_reverse_patch(&mut self, turn_id: &str, _tx: &mut Tx) {
-        self.copy_reverse_patch_of_open_chat(turn_id);
+        self.copy_reverse_patch_of_open_chat(turn_id, TurnPlace::Reply);
     }
     fn open_artifacts(&mut self, tx: &mut Tx) {
         self.open_environment_tab(crate::environment_ui::EnvironmentTab::Artifacts, tx);

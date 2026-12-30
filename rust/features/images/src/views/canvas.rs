@@ -280,7 +280,7 @@ fn minimap<H: ImagesHost>(editor: &Editor, doc: &WorkflowDocV1, p: &Pal) -> El {
         .collect();
     let (x0, y0) = to_map(seen.0, seen.1);
     let (x1, y1) = to_map(seen.0 + seen.2, seen.1 + seen.3);
-    let (ink, mask) = (p.control, p.well.alpha(0.7));
+    let (ink, mask) = (p.control, p.well.alpha(p.well.a * 0.7));
     let drawing = canvas_with(move |[w, h], _| {
         let mut shape = Shape::new();
         for node in &nodes {

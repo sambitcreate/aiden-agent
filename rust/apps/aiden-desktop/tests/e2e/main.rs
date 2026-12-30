@@ -441,6 +441,7 @@ mod updates_ui;
 mod visuals {
     mod connector_apps;
     mod guest_page_engine;
+    pub(crate) mod mixed_colours;
     mod turns;
 }
 mod workspace_remove;

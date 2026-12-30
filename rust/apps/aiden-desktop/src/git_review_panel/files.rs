@@ -1,4 +1,5 @@
-//! The changed files and the selected file's diff, shared by Changes and Compare
+//! The changed files and the selected file's diff, shared by Changes, Compare
+//! and Turn
 //! (`ReviewFileContent`, `review-panel.tsx`).
 
 use super::*;
@@ -25,11 +26,15 @@ pub(super) fn view(s: &App, mut body: El, p: &Pal, t: &Type) -> El {
     if let Some(request) = filter(s).filter(|request| request.handled || !looking) {
         body = body.child(filter_notice(request, matching, p, t)).child(line(p));
     }
-    let comparing = s.environment_ui.review_subtab == ReviewSubtab::Compare;
+    let mode = s.environment_ui.review_subtab;
     let mut list = col()
         .key(REVIEW_LIST_KEY)
         .role("list")
-        .label(if comparing { "Compared files" } else { "Changed files" })
+        .label(match mode {
+            ReviewSubtab::Changes => "Changed files",
+            ReviewSubtab::Compare => "Compared files",
+            ReviewSubtab::Turn => "Files changed in this turn",
+        })
         .w_full()
         .max_h(LIST_MAX_H)
         .padding(6.0)
@@ -40,7 +45,7 @@ pub(super) fn view(s: &App, mut body: El, p: &Pal, t: &Type) -> El {
         if current {
             selected = Some(file);
         }
-        list = list.child(file_row(file, current, comparing, p, t));
+        list = list.child(file_row(file, current, mode, p, t));
     }
     body = body.child(list).child(line(p)).child(diff_header(selected, p, t)).child(line(p));
     match selected {
@@ -93,9 +98,10 @@ fn filter_notice(request: &FocusRequest, matching: usize, p: &Pal, t: &Type) -> 
 }
 
 /// `path, status, staged…, N additions, M deletions`.
-fn row_label(file: &ReviewEntry, comparing: bool) -> String {
-    let stage = match (comparing, file.staged, file.unstaged) {
-        (true, ..) => "branch comparison",
+fn row_label(file: &ReviewEntry, mode: ReviewSubtab) -> String {
+    let stage = match (mode, file.staged, file.unstaged) {
+        (ReviewSubtab::Compare, ..) => "branch comparison",
+        (ReviewSubtab::Turn, ..) => "changed in this turn",
         (_, true, true) => "staged and unstaged",
         (_, true, false) => "staged",
         _ => "unstaged",
@@ -108,7 +114,7 @@ fn row_label(file: &ReviewEntry, comparing: bool) -> String {
     label
 }
 
-fn file_row(file: &ReviewEntry, selected: bool, comparing: bool, p: &Pal, t: &Type) -> El {
+fn file_row(file: &ReviewEntry, selected: bool, mode: ReviewSubtab, p: &Pal, t: &Type) -> El {
     let [red, green, _] = &p.support;
     let letter_ink = match file.status {
         ReviewFileStatus::Added | ReviewFileStatus::Untracked => green.fill,
@@ -124,7 +130,7 @@ fn file_row(file: &ReviewEntry, selected: bool, comparing: bool, p: &Pal, t: &Ty
     let mut out = row()
         .key(format!("{REVIEW_FILE_ROW_PREFIX}{}", file.path))
         .role("button")
-        .label(row_label(file, comparing))
+        .label(row_label(file, mode))
         .focusable(true)
         .press_on_return()
         .w_full()

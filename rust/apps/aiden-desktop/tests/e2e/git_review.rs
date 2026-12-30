@@ -16,9 +16,10 @@ use aiden_desktop::git_review_ui::{
 use aiden_e2e::{AppHarness, Options};
 use rune_kit::diff::DiffMode;
 
-mod comments;
+pub(crate) mod comments;
 mod create_pull_request;
 mod held_git;
+mod surfaces;
 
 fn git(dir: &Path, args: &[&str]) -> String {
     let output = Command::new("git").arg("-C").arg(dir).args(args).output().unwrap();

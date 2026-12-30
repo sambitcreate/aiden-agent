@@ -49,6 +49,8 @@ Everything is checked twice: first in that order, then again right before the wr
 
 Where it is refused, **View turn diff** and **Copy reverse patch** are offered instead; they change nothing. A patch holds binary files as well. One over 256 KB, or with text that is not UTF-8, is not copied, and the footer says so.
 
+Review's **Turn** tab shows what one recorded turn changed, from its two checkpoints, whatever happened to the files since. It lists the open chat's turns whose refs still exist, newest first; turns are numbered from the oldest one still kept. Files that only a move of `HEAD` brought are left out and counted. **Copy reverse patch** and **Rollback turn** are the footer's two actions, with the same checks and refusals. Rolling back an older turn works once the files are back to how that turn left them.
+
 ## How a scan works
 
 `main/services/storage-usage.ts` owns the scan. A read never waits on it:
