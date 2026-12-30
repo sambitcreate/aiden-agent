@@ -1,3 +1,5 @@
+//! port-of: renderer/components/review-panel.test.tsx
+//!
 //! Review → Changes: the reply filter, the diff's actions and the pull request footer.
 
 use aiden_desktop::environment_ui::{EnvironmentTab, FILE_EDITOR_KEY, QV_ROW_CHANGES_KEY};
@@ -24,7 +26,7 @@ fn from_reply(app: &mut AppHarness, paths: &[&str]) {
     app.pump();
 }
 
-/// A turn's diff opens Review on that reply's files only, until Show all.
+/// ts: reviewRequest focuses the requested file and filters to the reply until Show all is clicked
 #[test]
 fn a_replys_changes_are_filtered_until_show_all() {
     let mut app = launch(dirty_repo);

@@ -14,7 +14,7 @@ use aiden_ui::components::button::{Button, Size, Variant};
 use aiden_ui::components::overlay::{PopupMotion, popup_motion};
 use aiden_ui::components::text::glyph;
 use aiden_ui::focus::FocusExt;
-use aiden_ui::pal::{Tone, to_shadow};
+use aiden_ui::pal::{Tone, css_mix, to_shadow};
 use aiden_ui::{Motion, Pal, Type};
 use rune::{
     Align, Color, El, HasPopup, Key, LineCap, LiveRegion, LoopSpec, Shadow, Shape, Side, Span, Tx, canvas, col, el,
@@ -520,7 +520,7 @@ fn gradient_at(stops: &[Color], at: f32) -> Color {
     let last = stops.len() - 1;
     let scaled = at.clamp(0.0, 1.0) * last as f32;
     let index = (scaled.floor() as usize).min(last.saturating_sub(1));
-    stops[index].mix(stops[(index + 1).min(last)], scaled - index as f32)
+    css_mix(stops[(index + 1).min(last)], stops[index], (scaled - index as f32) * 100.0)
 }
 
 /// Renders the wave (`LiveRibbonWave`) as it stands, both ends fading into the pill.

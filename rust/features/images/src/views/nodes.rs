@@ -7,13 +7,14 @@ use aiden_icons::lucide;
 use aiden_theme::generated::RADII;
 use aiden_ui::components::button::{Variant, control_shadows};
 use aiden_ui::components::text::{BadgeColor, badge};
+use aiden_ui::pal::opaque_over;
 use aiden_ui::{FocusExt as _, ShapeExt as _};
 use rune::{Drag, El, Key, KeyEvent, PointerButton, SurfaceFit, Tx, col, el, icon, row, text};
 
 use super::marks::{mark_view, option_mark};
 use super::picture::{Frame, Thumb, picture, with_menu};
 use super::run_panel::attempt_badge;
-use super::{Field, FieldKind, Finish as _, over, secondary, small};
+use super::{Field, FieldKind, Finish as _, secondary, small};
 use crate::core::node_dimensions::IMAGE_NODE_WIDTH;
 use crate::core::run_view::STALE_LABEL;
 use crate::host::{ImagesHost, Look, act, on};
@@ -90,7 +91,7 @@ pub fn view<H: ImagesHost>(h: &H, editor: &Editor, node: &WorkflowNode) -> El {
         .focus_default(&p)
         .absolute(x as f32, y as f32)
         .w(if node.dimensions.is_some() { width as f32 } else { IMAGE_NODE_WIDTH as f32 })
-        .fill(if selected { over(p.list_selection, p.popover) } else { p.popover })
+        .fill(if selected { opaque_over(p.list_selection, p.popover) } else { p.popover })
         .button_shape()
         .child(
             row()

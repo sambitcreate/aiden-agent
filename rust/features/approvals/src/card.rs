@@ -23,7 +23,7 @@ use aiden_theme::generated::RADII;
 use aiden_ui::components::button::{Button, Size, Variant, control_shadows, look};
 use aiden_ui::components::shell::SCROLLBAR_GUTTER;
 use aiden_ui::components::text::{BadgeColor, badge};
-use aiden_ui::pal::{Tone, to_shadow};
+use aiden_ui::pal::{Tone, css_mix, to_shadow};
 use aiden_ui::{FocusExt, Motion, Pal, ShapeExt, Type};
 use rune::{Align, Cx, El, Key, KeyEvent, LiveRegion, Side, Tx, col, el, icon, row, text};
 
@@ -470,7 +470,7 @@ fn card<H: ApprovalsHost + 'static>(host: &H, pending: &PendingApproval, p: &Pal
     };
     let workspace_note = scopes.contains(&ToolApprovalScope::Workspace);
     let tinted = state.ui.arrival_until_ms.is_some_and(|until| until > host.now_ms());
-    let fill = if tinted { p.popover.mix(p.status(Tone::Accent).ink, 0.12) } else { p.popover };
+    let fill = if tinted { css_mix(p.popover, p.status(Tone::Accent).ink, 88.0) } else { p.popover };
 
     let tile_icon = if command.is_some() {
         &lucide::SQUARE_TERMINAL

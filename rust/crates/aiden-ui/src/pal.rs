@@ -34,6 +34,30 @@ pub fn to_color(c: Rgba) -> Color {
     Color { r: linear[usize::from(c.r)], g: linear[usize::from(c.g)], b: linear[usize::from(c.b)], a: c.a }
 }
 
+/// CSS `color-mix(in srgb, a P%, b)`: premultiplied interpolation of the sRGB-encoded channels,
+/// [`aiden_theme::mixes::srgb_mix`] for colours that are already Rune's. `Color` holds linear
+/// channels and `Color::mix` interpolates those, which gives a much lighter colour in dark themes
+/// than the stylesheet and the window (both mix encoded channels).
+pub fn css_mix(a: Color, b: Color, percent_a: f32) -> Color {
+    use rune_core::color::{srgb_decode, srgb_encode};
+    let p = (percent_a / 100.0).clamp(0.0, 1.0);
+    let alpha = a.a * p + b.a * (1.0 - p);
+    if alpha <= 0.0 {
+        return CLEAR;
+    }
+    let encoded = |v: f32| srgb_encode(v.clamp(0.0, 1.0));
+    let channel = |x: f32, y: f32| srgb_decode((encoded(x) * a.a * p + encoded(y) * b.a * (1.0 - p)) / alpha);
+    Color { r: channel(a.r, b.r), g: channel(a.g, b.g), b: channel(a.b, b.b), a: alpha }
+}
+
+/// The opaque colour a translucent `top` gives on an opaque `base`, as the window and Chromium
+/// draw it ([`aiden_theme::mixes::composite`] for colours that are already Rune's). For surfaces
+/// that must not let what is under them through: sticky headers, floating bars, diagram nodes.
+pub fn opaque_over(top: Color, base: Color) -> Color {
+    let solid = top.alpha(1.0);
+    if top.a >= 1.0 { solid } else { css_mix(solid, base.alpha(1.0), top.a * 100.0) }
+}
+
 /// One CSS box-shadow layer as a Rune shadow.
 pub fn to_shadow(s: &ShadowSpec) -> Shadow {
     Shadow { x: s.x, y: s.y, blur: s.blur, spread: s.spread, color: to_color(s.color), inset: s.inset }
@@ -431,44 +455,31 @@ fn contrast_ratio(a: Color, b: Color) -> f32 {
     (hi + 0.05) / (lo + 0.05)
 }
 
-/// Linearly blends `tint` over `base` by `alpha`, clamped to an opaque colour.
-fn mix_opaque(base: Color, tint: Color, alpha: f32) -> Color {
-    let t = alpha.clamp(0.0, 1.0);
-    let inv = 1.0 - t;
-    Color {
-        r: (base.r * inv + tint.r * t).clamp(0.0, 1.0),
-        g: (base.g * inv + tint.g * t).clamp(0.0, 1.0),
-        b: (base.b * inv + tint.b * t).clamp(0.0, 1.0),
-        a: 1.0,
-    }
-}
-
 /// Tints `base` toward `tint` by up to `target_alpha` while keeping `contrast_ratio(ink, result)`
 /// at or above `min_ratio` whenever `base` itself satisfies `min_ratio`.
 fn tint_for_min_contrast(base: Color, tint: Color, ink: Color, target_alpha: f32, min_ratio: f32) -> Color {
-    let candidate = mix_opaque(base, tint, target_alpha);
-    if contrast_ratio(ink, candidate) >= min_ratio {
+    let tinted = |alpha: f32| opaque_over(tint.alpha(alpha), base);
+    let legible = |fill: Color| contrast_ratio(ink, fill) >= min_ratio;
+    let candidate = tinted(target_alpha);
+    if legible(candidate) {
         return candidate;
     }
-    let base_ratio = contrast_ratio(ink, base);
-    if base_ratio < min_ratio {
-        return if contrast_ratio(ink, candidate) > base_ratio { candidate } else { base };
+    if !legible(base) {
+        return if contrast_ratio(ink, candidate) > contrast_ratio(ink, base) { candidate } else { base };
     }
-    let l_ink = relative_luminance(ink);
-    let l_base = relative_luminance(base);
-    let l_tint = relative_luminance(tint);
-    let max_alpha = if l_ink >= l_base && l_tint > l_base {
-        let l_max = (l_ink + 0.05) / min_ratio - 0.05;
-        ((l_max - l_base) / (l_tint - l_base)).clamp(0.0, target_alpha)
-    } else if l_ink < l_base && l_tint < l_base {
-        let l_min = (l_ink + 0.05) * min_ratio - 0.05;
-        ((l_base - l_min) / (l_base - l_tint)).clamp(0.0, target_alpha)
-    } else {
-        target_alpha
-    };
-    let clamped = (max_alpha - 1e-4).max(0.0);
-    let adjusted = mix_opaque(base, tint, clamped);
-    if contrast_ratio(ink, adjusted) >= min_ratio { adjusted } else { base }
+    // Luminance is not linear in an sRGB mix's strength, so the strongest legible tint is
+    // searched for. Only a fill whose contrast was measured is ever returned.
+    let (mut best, mut weakest, mut strongest) = (base, 0.0, target_alpha);
+    for _ in 0..12 {
+        let alpha = (weakest + strongest) / 2.0;
+        let fill = tinted(alpha);
+        if legible(fill) {
+            (best, weakest) = (fill, alpha);
+        } else {
+            strongest = alpha;
+        }
+    }
+    best
 }
 
 #[cfg(test)]
@@ -501,6 +512,50 @@ mod tests {
                 assert_eq!(bits(to_color(c)), bits(via_hex(c)), "channel value {v} in {c:?}");
             }
         }
+    }
+
+    /// The 8-bit channels a window shows of `c`.
+    fn shown(c: Color) -> Rgba {
+        let channel = |v: f32| (rune_core::color::srgb_encode(v) * 255.0).round() as u8;
+        Rgba::new(channel(c.r), channel(c.g), channel(c.b), c.a)
+    }
+
+    /// Two 8-bit colours that differ by no more than the rounding of a half.
+    fn assert_same(got: Rgba, want: Rgba, what: &str) {
+        let off = got.r.abs_diff(want.r).max(got.g.abs_diff(want.g)).max(got.b.abs_diff(want.b));
+        assert!(off <= 1 && (got.a - want.a).abs() < 1e-4, "{what}: {got:?} is not {want:?}");
+    }
+
+    #[test]
+    fn layers_and_mixes_are_the_ones_of_the_stylesheet() {
+        use aiden_theme::mixes::{composite, srgb_mix};
+
+        // Dark `control` over `popover`: the linear channels gave #515359.
+        let (popover, control) = (Rgba::rgb(0x2B, 0x2E, 0x36), Rgba::new(209, 212, 218, 0.094));
+        let layered = shown(opaque_over(to_color(control), to_color(popover)));
+        assert_same(layered, Rgba::rgb(0x3B, 0x3E, 0x45), "control over popover");
+
+        for applied in appearances() {
+            let c = Cascade::applied(applied.scheme, &applied.tokens);
+            let base = composite(Rgba::rgb(0, 0, 0), c.color("--surface-popover").unwrap());
+            for name in ["--surface-control", "--surface-well", "--surface-list-selection", "--glass-fill", "--accent"]
+            {
+                let top = c.color(name).unwrap();
+                let drawn = shown(opaque_over(to_color(top), to_color(base)));
+                assert_same(drawn, composite(base, top), &format!("{:?} {name}", applied.scheme));
+                for percent in [0.0, 10.0, 88.0, 100.0] {
+                    let mixed = shown(css_mix(to_color(top), to_color(base), percent));
+                    assert_same(
+                        mixed,
+                        srgb_mix(top, base, percent),
+                        &format!("{:?} {name} {percent}%", applied.scheme),
+                    );
+                }
+            }
+        }
+        assert_eq!(css_mix(CLEAR, CLEAR, 50.0), CLEAR);
+        // An opaque layer is passed on bit for bit.
+        assert_eq!(bits(opaque_over(to_color(popover), CLEAR)), bits(to_color(popover)));
     }
 
     fn appearance(

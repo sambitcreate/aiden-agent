@@ -1,4 +1,4 @@
-//! Environment → Review's Changes and Compare panels (`ReviewPanel`, `WorkingChangesPanel`,
+//! Environment → Review's Changes, Compare and Turn panels (`ReviewPanel`, `WorkingChangesPanel`,
 //! `review-panel.tsx`): what is selected, the "From this reply" filter a turn's diff opens
 //! with, and the frozen diff that belongs to the selection.
 
@@ -7,6 +7,7 @@ mod compare;
 mod diff_read;
 mod files;
 mod tabs;
+pub(crate) mod turn;
 
 pub use tabs::review_tab_body;
 
@@ -60,6 +61,7 @@ pub struct ReviewPanel {
     diff_job: Option<diff_read::DiffJob>,
     changes: changes_read::ChangesReads,
     compare: compare::ComparePanel,
+    turn: turn::TurnPanel,
 }
 
 impl ReviewPanel {
@@ -115,12 +117,13 @@ pub(super) fn read_base_branches(s: &mut App) {
     }
 }
 
-/// `git:changed` for the shown workspace: Compare reads its branches again.
+/// `git:changed` for the shown workspace: Compare reads its branches again, and Turn its turns.
 pub(crate) fn branches_changed(s: &mut App) {
     s.git.panel.compare.stale = true;
+    turn::turns_changed(s);
 }
 
-/// Follows the workspace and the mode, and lands and starts Compare's reads.
+/// Follows the workspace and the mode, and lands and starts Compare's and Turn's reads.
 pub(super) fn poll(s: &mut App, review_visible: bool, tx: &mut Tx) -> bool {
     let mut changed = false;
     if review_visible {
@@ -128,6 +131,7 @@ pub(super) fn poll(s: &mut App, review_visible: bool, tx: &mut Tx) -> bool {
     }
     changed |= changes_read::poll(s, tx);
     changed |= compare::poll(s, review_visible, tx);
+    changed |= turn::poll(s, tx);
     changed |= diff_read::poll(s, tx);
     changed
 }
@@ -153,6 +157,7 @@ fn follow_scope(s: &mut App) -> bool {
     s.git.panel.folder = folder;
     s.git.panel.mode = Some(mode);
     compare::reset(s);
+    turn::reset(s);
     deselect(s);
     reconcile(s);
     true
@@ -170,6 +175,7 @@ fn all_files(s: &App) -> &[ReviewEntry] {
     match s.environment_ui.review_subtab {
         ReviewSubtab::Changes => s.git.review.as_ref().map(|review| review.files.as_slice()),
         ReviewSubtab::Compare => s.git.compare.as_ref().map(|comparison| comparison.files.as_slice()),
+        ReviewSubtab::Turn => Some(s.git.panel.turn.files()),
     }
     .unwrap_or_default()
 }
@@ -224,13 +230,14 @@ fn diff_id(s: &App) -> Option<String> {
     let snapshot = match s.environment_ui.review_subtab {
         ReviewSubtab::Changes => s.git.review.as_ref()?.commit.snapshot.clone().unwrap_or_default(),
         ReviewSubtab::Compare => s.git.compare.as_ref()?.snapshot.clone(),
+        ReviewSubtab::Turn => s.git.panel.turn.listed_turn()?.to_owned(),
     };
     Some(format!("{snapshot}\n{path}"))
 }
 
 /// Reads the selected file's diff out of the frozen snapshot it is listed from, off the UI thread:
 /// Git reads the whole tree or comparison again before it answers for one file. [`poll`] lands it.
-/// The same file's last diff stays drawn until then.
+/// The same file's last diff stays drawn until then. A recorded turn never changes.
 pub(super) fn load_diff(s: &mut App) {
     s.git.panel.diff_id = diff_id(s);
     s.git.panel.diff_job = None;
@@ -239,6 +246,9 @@ pub(super) fn load_diff(s: &mut App) {
     }
     s.git.diff_error = None;
     let (Some(path), Some((_, _, folder))) = (s.git.selected_path.clone(), review_folder(s)) else { return };
+    if s.environment_ui.review_subtab == ReviewSubtab::Turn {
+        return turn::load_file_diff(s, path);
+    }
     let service = git_service(s);
     if s.environment_ui.review_subtab == ReviewSubtab::Compare {
         let Some(comparison) = &s.git.compare else { return };
@@ -356,8 +366,10 @@ impl App {
 
 /// Review under its mode tabs: the panel for the chosen mode.
 fn review_body(s: &App) -> El {
-    if s.environment_ui.review_subtab == ReviewSubtab::Compare {
-        return compare::body(s);
+    match s.environment_ui.review_subtab {
+        ReviewSubtab::Changes => {}
+        ReviewSubtab::Compare => return compare::body(s),
+        ReviewSubtab::Turn => return turn::body(s),
     }
     let (p, t, _) = kit(s);
     match access(s) {
