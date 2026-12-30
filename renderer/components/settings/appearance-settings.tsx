@@ -2,10 +2,12 @@ import { handleRadioNavigation } from "./radio-navigation";
 import { InboxDockBadgeSetting, SidebarViewPicker } from "./sidebar-view-picker";
 import { LinksSettings } from "./links-settings";
 import { QuickChatSettings } from "./quick-chat-settings";
+import { SettingsAnchorContext } from "./settings-page";
 import { SettingsSaveBanner } from "./settings-save-banner";
 import * as React from "react";
 import { Check, Monitor, Moon, Sun } from "lucide-react";
 import {
+  Badge,
   Field,
   FieldSet,
   Select,
@@ -34,6 +36,7 @@ import {
   applyAppearanceConfig,
   beginAppearanceIntent,
   createNativeAppearanceRevisionTracker,
+  prefersReducedMotion,
   readCachedAppearance,
   readAppearanceIntentRevision,
   readAppliedAppearanceScheme,
@@ -62,6 +65,7 @@ import {
   type ThemePresetId,
   type ThemeVariantConfig,
 } from "../../shared/appearance";
+import { glideIntoView } from "../../lib/scroll-into-view";
 import type { NativeThemeInfo } from "../../preload";
 
 const INLINE_VISUALS_LABELS: Record<InlineVisualsMode, string> = {
@@ -457,6 +461,14 @@ export function AppearanceSettings() {
   );
 
   const mountedRef = React.useRef(true);
+  const anchor = React.useContext(SettingsAnchorContext);
+  const experimentsScrollRequest = anchor?.section === "experiments" ? anchor.request : null;
+  const chatBubblesRowRef = React.useRef<HTMLDivElement>(null);
+
+  React.useEffect(() => {
+    if (experimentsScrollRequest === null || !chatBubblesRowRef.current) return;
+    return glideIntoView(chatBubblesRowRef.current, { animate: !prefersReducedMotion() });
+  }, [experimentsScrollRequest]);
 
   React.useEffect(() => {
     mountedRef.current = true;
@@ -704,6 +716,35 @@ export function AppearanceSettings() {
               ))}
             </SelectContent>
           </Select>
+        </Field>
+        <Field
+          label={
+            <span className="inline-flex items-center gap-2">
+              <span>Chat bubbles</span>
+              <Badge size="compact">Experimental</Badge>
+            </span>
+          }
+          hint={
+            <InfoHint topic="Chat bubbles">
+              Includes a left scrubber rail, calm working bubble, opt-in Work Trace, and minimized
+              outcome pills.
+            </InfoHint>
+          }
+          description="Show one prompt and reply per magnetic card instead of the classic chat stream."
+        >
+          <div ref={chatBubblesRowRef}>
+            <Switch
+              checked={config.chatViewStyle === "cards"}
+              disabled={!hydrated}
+              onCheckedChange={(checked) =>
+                update((current) => ({
+                  ...current,
+                  chatViewStyle: checked ? "cards" : "classic",
+                }))
+              }
+              aria-label="Chat bubbles"
+            />
+          </div>
         </Field>
       </FieldSet>
       <SettingsDisclosure

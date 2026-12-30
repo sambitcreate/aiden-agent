@@ -1454,7 +1454,6 @@
         "renderer/components/settings/dictation-history-settings.test.tsx",
         "renderer/components/settings/dictation-shortcut-settings.test.tsx",
         "renderer/components/settings/dictation-vocabulary-settings.test.tsx",
-        "renderer/components/settings/experiments-settings.test.tsx",
         "renderer/components/settings/gemini-live-settings.test.tsx",
         "renderer/components/settings/gemini-voice-setup.test.tsx",
         "renderer/components/settings/harness-runtime-section.test.tsx",
