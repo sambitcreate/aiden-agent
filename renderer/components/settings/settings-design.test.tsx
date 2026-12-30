@@ -1,11 +1,14 @@
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import { registerHooks } from "node:module";
+import path from "node:path";
 import test from "node:test";
+import { fileURLToPath } from "node:url";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { Window } from "happy-dom";
+import ts from "typescript";
 import { localComputerNoun, runtimeComputerPlatform } from "../../shared/computer-noun";
 import { SETTINGS_DESCRIPTIONS, settingsDescriptions } from "../../shared/settings-descriptions";
 
@@ -143,4 +146,101 @@ test("settingsDescriptions names the host computer from the requested noun and p
   const { document } = new Window();
   document.body.innerHTML = `<p>${SETTINGS_DESCRIPTIONS.storage}</p>`;
   assert.match(document.body.textContent ?? "", /this (Mac|computer)/u);
+});
+
+function listSettingsModalFiles(): string[] {
+  const settingsDir = path.dirname(fileURLToPath(import.meta.url));
+  const files: string[] = [];
+  for (const entry of readdirSync(settingsDir, { withFileTypes: true })) {
+    if (entry.isFile() && entry.name.endsWith(".tsx") && !entry.name.endsWith(".test.tsx")) {
+      files.push(path.join(settingsDir, entry.name));
+    }
+  }
+  files.push(path.resolve(settingsDir, "../workspace-settings-dialog.tsx"));
+  return files;
+}
+
+test("every settings Dialog with confirmDisabled provides confirmDisabledReason or confirmDescribedBy", () => {
+  const missing: string[] = [];
+  for (const file of listSettingsModalFiles()) {
+    const src = readFileSync(file, "utf8");
+    const sf = ts.createSourceFile(file, src, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
+    const visit = (node: ts.Node) => {
+      if (
+        (ts.isJsxOpeningElement(node) || ts.isJsxSelfClosingElement(node)) &&
+        node.tagName.getText(sf) === "Dialog"
+      ) {
+        const names = new Set(
+          node.attributes.properties.filter(ts.isJsxAttribute).map((attr) => attr.name.getText(sf)),
+        );
+        if (
+          names.has("confirmDisabled") &&
+          !names.has("confirmDisabledReason") &&
+          !names.has("confirmDescribedBy")
+        ) {
+          const line = sf.getLineAndCharacterOfPosition(node.getStart(sf)).line + 1;
+          missing.push(`${path.basename(file)}:${line}`);
+        }
+      }
+      ts.forEachChild(node, visit);
+    };
+    visit(sf);
+  }
+  assert.deepEqual(
+    missing,
+    [],
+    `Settings Dialogs with confirmDisabled must pass confirmDisabledReason or confirmDescribedBy: ${missing.join(", ")}`,
+  );
+});
+
+test("async settings AlertDialogs stay open while settling and form modals avoid ad-hoc Enter handlers", () => {
+  const overlays = read("../ui-overlays.tsx");
+  assert.match(overlays, /function useConfirmGuard\(/u);
+  assert.doesNotMatch(overlays, /AlertDialogPrimitive\.Action/u);
+
+  const missingKeepOpen: string[] = [];
+  for (const file of listSettingsModalFiles()) {
+    const src = readFileSync(file, "utf8");
+    const sf = ts.createSourceFile(file, src, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
+    const visit = (node: ts.Node) => {
+      if (
+        (ts.isJsxOpeningElement(node) || ts.isJsxSelfClosingElement(node)) &&
+        node.tagName.getText(sf) === "AlertDialog"
+      ) {
+        const attrs = new Map<string, ts.JsxAttribute>();
+        for (const prop of node.attributes.properties) {
+          if (ts.isJsxAttribute(prop)) attrs.set(prop.name.getText(sf), prop);
+        }
+        const onConfirmAttr = attrs.get("onConfirm");
+        const isInlineAsync =
+          onConfirmAttr?.initializer &&
+          ts.isJsxExpression(onConfirmAttr.initializer) &&
+          onConfirmAttr.initializer.expression &&
+          (ts.isArrowFunction(onConfirmAttr.initializer.expression) ||
+            ts.isFunctionExpression(onConfirmAttr.initializer.expression)) &&
+          Boolean(
+            onConfirmAttr.initializer.expression.modifiers?.some(
+              (m) => m.kind === ts.SyntaxKind.AsyncKeyword,
+            ),
+          );
+        if (isInlineAsync && !attrs.has("keepOpenOnConfirm")) {
+          const line = sf.getLineAndCharacterOfPosition(node.getStart(sf)).line + 1;
+          missingKeepOpen.push(`${path.basename(file)}:${line}`);
+        }
+      }
+      ts.forEachChild(node, visit);
+    };
+    visit(sf);
+  }
+  assert.deepEqual(
+    missingKeepOpen,
+    [],
+    `Async AlertDialog confirmations in settings must pass keepOpenOnConfirm: ${missingKeepOpen.join(", ")}`,
+  );
+
+  assert.doesNotMatch(read("./builtin-provider-editor.tsx"), /event\.key === "Enter"/u);
+  assert.doesNotMatch(read("./peer-hosts-settings.tsx"), /<form\b[\s\S]*onSubmit=/u);
+  assert.match(read("./builtin-provider-editor.tsx"), /<Dialog[\s\S]*?submitOnEnter/u);
+  assert.match(read("./peer-hosts-settings.tsx"), /<Dialog[\s\S]*?submitOnEnter/u);
+  assert.doesNotMatch(read("./approval-rules-settings.tsx"), /submitOnEnter/u);
 });

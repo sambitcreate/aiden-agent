@@ -400,6 +400,9 @@ export function SshHostEditor({
       description="Uses system ssh with BatchMode (key must be in ssh-agent or SSH config). Targets pointing to this Mac are skipped."
       confirmLabel="Save host"
       confirmDisabled={check?.status === "pending"}
+      confirmDisabledReason={
+        check?.status === "pending" ? "Wait for the connection test to finish." : undefined
+      }
       busy={saving}
       submitOnEnter
       onConfirm={save}
