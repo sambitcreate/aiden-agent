@@ -9,6 +9,9 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.booleanOrNull
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import java.io.File
 import java.util.Locale
 import kotlin.math.abs
@@ -57,6 +60,30 @@ enum class AidenFontSize(val title: String, val scaleFactor: Float) {
     MEDIUM("Default", 1.0f),
     LARGE("Large", 1.15f),
     EXTRA_LARGE("Extra Large", 1.3f)
+}
+
+/** Strength of Home's bottom ambient light, matching iOS `AidenAuroraLevel`. */
+@Serializable
+enum class AidenAuroraLevel(val title: String) {
+    OFF("Off"),
+    SUBTLE("Subtle"),
+    VIVID("Vivid");
+
+    /** Nominal opacity cap before WCAG contrast clamping. */
+    val nominalOpacity: Double
+        get() = when (this) {
+            OFF -> 0.0
+            SUBTLE -> 0.35
+            VIVID -> 0.60
+        }
+
+    /** How far the ambient radial wash spreads across the bottom band. */
+    val spread: Double
+        get() = when (this) {
+            OFF -> 0.0
+            SUBTLE -> 0.70
+            VIVID -> 1.00
+        }
 }
 
 data class AidenPalette(
@@ -367,14 +394,33 @@ data class AidenAppearanceConfig(
     val showToolActivity: Boolean = false,
     /** Haptic feedback for Aiden-owned interactions; native controls keep system feedback. */
     val hapticsEnabled: Boolean = true,
-    /** Ambient background behind Home; off keeps it idle. */
-    val auroraEnabled: Boolean = true,
+    /** Ambient background intensity behind Home (Off / Subtle / Vivid). */
+    val auroraLevel: AidenAuroraLevel = AidenAuroraLevel.SUBTLE,
+    /** Whether Home's ambient light shifts with active work (off keeps it idle except listening). */
+    val auroraFollowsActivity: Boolean = true,
+    /** Device-local greeting name shown on Home (trimmed, max 40 characters). */
+    val homeGreetingName: String = "",
     /** Diff markers show +/- symbols as well as color. Color only is the default. */
     val diffMarkersSymbols: Boolean = false
-)
+) {
+    /** Backward-compatible flag derived from [auroraLevel]. */
+    val auroraEnabled: Boolean
+        get() = auroraLevel != AidenAuroraLevel.OFF
+
+    companion object {
+        const val HOME_GREETING_NAME_MAX_LENGTH = 40
+
+        fun normalizeHomeGreetingName(raw: String): String =
+            raw.trim().take(HOME_GREETING_NAME_MAX_LENGTH)
+    }
+}
 
 class AidenAppearanceStore(private val storageDir: File) {
-    private val json = Json { ignoreUnknownKeys = true; prettyPrint = true }
+    private val json = Json {
+        ignoreUnknownKeys = true
+        prettyPrint = true
+        encodeDefaults = true
+    }
     private val configFile = File(storageDir, "appearance_config.json")
 
     private val _config = MutableStateFlow(AidenAppearanceConfig())
@@ -388,8 +434,23 @@ class AidenAppearanceStore(private val storageDir: File) {
     private fun load() {
         if (!configFile.exists()) return
         try {
-            val loaded = json.decodeFromString<AidenAppearanceConfig>(configFile.readText(Charsets.UTF_8))
-            _config.value = loaded.copy(contrast = loaded.contrast.coerceIn(0, 100))
+            val rawText = configFile.readText(Charsets.UTF_8)
+            val rawObject = runCatching { json.parseToJsonElement(rawText).jsonObject }.getOrNull()
+            val loaded = json.decodeFromString<AidenAppearanceConfig>(rawText)
+            val migratedLevel = if (
+                rawObject != null &&
+                "auroraLevel" !in rawObject &&
+                rawObject["auroraEnabled"]?.jsonPrimitive?.booleanOrNull == false
+            ) {
+                AidenAuroraLevel.OFF
+            } else {
+                loaded.auroraLevel
+            }
+            _config.value = loaded.copy(
+                contrast = loaded.contrast.coerceIn(0, 100),
+                auroraLevel = migratedLevel,
+                homeGreetingName = AidenAppearanceConfig.normalizeHomeGreetingName(loaded.homeGreetingName)
+            )
         } catch (_: Exception) {}
     }
 
@@ -436,9 +497,30 @@ class AidenAppearanceStore(private val storageDir: File) {
         save()
     }
 
-    fun updateAuroraEnabled(enabled: Boolean) {
-        _config.value = _config.value.copy(auroraEnabled = enabled)
+    fun updateAuroraLevel(level: AidenAuroraLevel) {
+        _config.value = _config.value.copy(auroraLevel = level)
         save()
+    }
+
+    fun updateAuroraFollowsActivity(follows: Boolean) {
+        _config.value = _config.value.copy(auroraFollowsActivity = follows)
+        save()
+    }
+
+    fun updateHomeGreetingName(name: String) {
+        val normalized = AidenAppearanceConfig.normalizeHomeGreetingName(name)
+        if (_config.value.homeGreetingName == normalized) return
+        _config.value = _config.value.copy(homeGreetingName = normalized)
+        save()
+    }
+
+    fun updateAuroraEnabled(enabled: Boolean) {
+        val target = if (enabled) {
+            if (_config.value.auroraLevel == AidenAuroraLevel.OFF) AidenAuroraLevel.SUBTLE else _config.value.auroraLevel
+        } else {
+            AidenAuroraLevel.OFF
+        }
+        updateAuroraLevel(target)
     }
 
     fun updateDiffMarkersSymbols(symbols: Boolean) {

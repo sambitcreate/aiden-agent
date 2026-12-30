@@ -1,6 +1,11 @@
 package sbtbiswas.AidenOnTheGo.features.settings
 
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.size
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.outlined.Contrast
 import androidx.compose.material.icons.outlined.Dns
 import androidx.compose.material.icons.outlined.GraphicEq
@@ -9,7 +14,14 @@ import androidx.compose.material.icons.outlined.Laptop
 import androidx.compose.material.icons.outlined.Mic
 import androidx.compose.material.icons.outlined.Notifications
 import androidx.compose.material.icons.outlined.RecordVoiceOver
+import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.SdStorage
+import androidx.compose.material.icons.outlined.StarBorder
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -18,13 +30,17 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import sbtbiswas.AidenOnTheGo.R
 import sbtbiswas.AidenOnTheGo.config.AidenAppearanceStore
+import sbtbiswas.AidenOnTheGo.config.AidenVoiceInputMode
 import sbtbiswas.AidenOnTheGo.config.AidenVoiceInputStore
 import sbtbiswas.AidenOnTheGo.features.chat.AidenAgentSliderController
 import sbtbiswas.AidenOnTheGo.features.chat.AidenAgentSliderHostSnapshot
@@ -38,7 +54,23 @@ import sbtbiswas.AidenOnTheGo.notifications.AidenNotificationPreferences
 import sbtbiswas.AidenOnTheGo.notifications.AidenNotificationPreferencesStore
 import sbtbiswas.AidenOnTheGo.persistence.AidenInstallationStore
 import sbtbiswas.AidenOnTheGo.protocol.AidenRemoteCapability
+import sbtbiswas.AidenOnTheGo.ui.theme.AidenShape
 import sbtbiswas.AidenOnTheGo.ui.theme.AidenTheme
+import sbtbiswas.AidenOnTheGo.ui.theme.LocalAidenHaptics
+
+/** One paired computer offered in Settings' Default computer picker. */
+data class AidenSettingsComputerOption(
+    val id: String,
+    val name: String
+)
+
+/** Footer copy under Read Aloud: billing/retention disclosure when ready, setup guidance otherwise. */
+internal fun aidenReadAloudFooter(
+    ready: Boolean,
+    readyCopy: String,
+    setupCopyTemplate: String,
+    setupGuidance: String = READ_ALOUD_SETUP_GUIDANCE
+): String = if (ready) readyCopy else String.format(setupCopyTemplate, setupGuidance)
 
 /** Routes a Settings destination to its page. Every page is a full screen with its own back. */
 @Composable
@@ -73,10 +105,24 @@ fun AidenSettingsDestination(
                 coordinator = coordinator,
                 onNavigate = onNavigate,
                 onOpenInstallations = onOpenInstallations,
-                onNavigateBack = onNavigateBack
+                onNavigateBack = onNavigateBack,
+                machines = installations.map { AidenSettingsComputerOption(id = it.id, name = it.name) },
+                defaultComputerId = activeId,
+                onSelectDefaultComputer = { id ->
+                    if (coordinator != null) {
+                        coordinator.switchActiveInstallation(id)
+                    } else {
+                        installationStore.setActiveInstallation(id)
+                    }
+                }
             )
         }
-        AidenSettingsPage.APPEARANCE -> AidenAppearanceSettingsScreen(appearanceStore, onNavigateBack, showsToolActivity = active?.offersBotUx == true)
+        AidenSettingsPage.APPEARANCE -> AidenAppearanceSettingsScreen(
+            appearanceStore = appearanceStore,
+            onNavigateBack = onNavigateBack,
+            showsToolActivity = active?.offersBotUx == true,
+            notificationPreferencesStore = notificationPreferencesStore
+        )
         AidenSettingsPage.VOICE -> AidenVoiceSettingsScreen(settingsStore, voiceInputStore, onNavigateBack)
         AidenSettingsPage.PROVIDERS -> AidenProviderSettingsScreen(
             store = settingsStore,
@@ -169,14 +215,19 @@ fun AidenSettingsScreen(
     approvalSettings: AidenApprovalSettingsController? = null,
     onOpenInstallations: () -> Unit,
     onNavigateBack: () -> Unit,
-    coordinator: AidenRemoteCoordinator? = null
+    coordinator: AidenRemoteCoordinator? = null,
+    machines: List<AidenSettingsComputerOption> = emptyList(),
+    defaultComputerId: String? = null,
+    onSelectDefaultComputer: ((String) -> Unit)? = null
 ) {
     val state by store.state.collectAsStateWithLifecycle()
     val voiceMode by voiceInputStore.mode.collectAsStateWithLifecycle()
     val config = AidenTheme.config
+    val haptics = LocalAidenHaptics.current
     val agentSliderAvailability = rememberAgentSliderRootAvailability(coordinator)
     val sliderCoordinator = coordinator?.takeIf { agentSliderAvailability.offered }
     val sliderInstanceId = agentSliderAvailability.instanceId
+    var defaultComputerMenuExpanded by remember { mutableStateOf(false) }
     LifecycleEventEffect(Lifecycle.Event.ON_RESUME) { store.refresh() }
 
     AidenSettingsScaffold(
@@ -201,6 +252,58 @@ fun AidenSettingsScreen(
                         leadingIcon = Icons.Outlined.Laptop,
                         onClick = onOpenInstallations
                     )
+                }
+                if (machines.size >= 2 && onSelectDefaultComputer != null) {
+                    row {
+                        val selectedMachineName = machines.firstOrNull { it.id == defaultComputerId }?.name
+                            ?: stringResource(R.string.settings_default_computer_none)
+                        Box {
+                            AidenSettingsValueRow(
+                                headline = stringResource(R.string.settings_default_computer),
+                                value = selectedMachineName,
+                                leadingIcon = Icons.Outlined.StarBorder,
+                                onClick = {
+                                    haptics.selection()
+                                    defaultComputerMenuExpanded = true
+                                }
+                            )
+                            DropdownMenu(
+                                expanded = defaultComputerMenuExpanded,
+                                onDismissRequest = { defaultComputerMenuExpanded = false },
+                                shape = AidenShape.Snackbar,
+                                containerColor = MaterialTheme.colorScheme.surfaceContainerHighest
+                            ) {
+                                machines.forEach { machine ->
+                                    val isSelected = machine.id == defaultComputerId
+                                    DropdownMenuItem(
+                                        text = {
+                                            Text(
+                                                text = machine.name,
+                                                color = AidenTheme.palette.foreground
+                                            )
+                                        },
+                                        trailingIcon = if (isSelected) {
+                                            {
+                                                Icon(
+                                                    imageVector = Icons.Default.Check,
+                                                    contentDescription = null,
+                                                    tint = AidenTheme.palette.accentText,
+                                                    modifier = Modifier.size(18.dp)
+                                                )
+                                            }
+                                        } else {
+                                            null
+                                        },
+                                        onClick = {
+                                            haptics.selection()
+                                            defaultComputerMenuExpanded = false
+                                            onSelectDefaultComputer(machine.id)
+                                        }
+                                    )
+                                }
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -263,34 +366,59 @@ fun AidenSettingsScreen(
                         onClick = { onNavigate(AidenSettingsPage.VOICE) }
                     )
                 }
-                row {
-                    AidenSettingsNavigationRow(
-                        headline = stringResource(R.string.settings_parity_mac_transcription_title),
-                        supporting = stringResource(R.string.voice_group_desktop_model),
-                        leadingIcon = Icons.Outlined.GraphicEq,
-                        onClick = { onNavigate(AidenSettingsPage.MAC_TRANSCRIPTION) }
-                    )
+                if (voiceMode == AidenVoiceInputMode.PAIRED_MAC) {
+                    row {
+                        AidenSettingsNavigationRow(
+                            headline = stringResource(R.string.settings_parity_mac_transcription_title),
+                            supporting = stringResource(R.string.voice_group_desktop_model),
+                            leadingIcon = Icons.Outlined.GraphicEq,
+                            onClick = { onNavigate(AidenSettingsPage.MAC_TRANSCRIPTION) }
+                        )
+                    }
                 }
             }
         }
         item(key = "read-aloud") {
             val readAloud = state.readAloud
+            val ready = readAloud?.ready == true
             val supporting = when {
-                readAloud?.ready == true -> stringResource(R.string.settings_read_aloud_ready)
+                ready -> stringResource(R.string.settings_read_aloud_ready)
                 readAloud != null -> stringResource(R.string.settings_read_aloud_setup)
                 state.readAloudFailure != null || !state.isConnected -> stringResource(R.string.settings_read_aloud_unavailable)
                 else -> null
             }
+            val footer = aidenReadAloudFooter(
+                ready = ready,
+                readyCopy = stringResource(R.string.settings_read_aloud_footer_ready),
+                setupCopyTemplate = stringResource(R.string.settings_read_aloud_footer_setup)
+            )
             AidenSettingsGroup(
                 title = stringResource(R.string.settings_group_read_aloud),
-                footer = READ_ALOUD_SETUP_GUIDANCE
+                footer = footer
             ) {
                 row {
                     AidenSettingsValueRow(
                         headline = stringResource(R.string.settings_read_aloud),
                         supporting = supporting,
                         supportingLoading = state.isLoadingReadAloud,
-                        leadingIcon = Icons.Outlined.RecordVoiceOver
+                        leadingIcon = Icons.Outlined.RecordVoiceOver,
+                        onClick = {
+                            haptics.selection()
+                            store.refresh()
+                        },
+                        trailing = {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Outlined.Refresh,
+                                    contentDescription = stringResource(R.string.settings_read_aloud_recheck_description),
+                                    tint = AidenTheme.palette.secondary,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                        }
                     )
                 }
             }
@@ -389,6 +517,18 @@ private fun AidenNotificationSettingsRoute(
                 },
                 onLiveUpdatesChange = { enabled ->
                     store.update { it.copy(liveUpdatesEnabled = enabled) }
+                },
+                onRunFailedChange = { enabled ->
+                    store.update { it.copy(runFailedEnabled = enabled) }
+                },
+                onShowMessageTextChange = { enabled ->
+                    store.update { it.copy(showMessageText = enabled) }
+                },
+                onReplyTextOnLockScreenChange = { enabled ->
+                    store.update { it.copy(replyTextOnLockScreen = enabled) }
+                },
+                onQuietInOpenChatChange = { enabled ->
+                    store.update { it.copy(quietInOpenChat = enabled) }
                 }
             ),
             onNavigateBack = onNavigateBack
@@ -412,6 +552,18 @@ private fun AidenNotificationSettingsRoute(
                 },
                 onLiveUpdatesChange = { enabled ->
                     preferences = preferences.copy(liveUpdatesEnabled = enabled)
+                },
+                onRunFailedChange = { enabled ->
+                    preferences = preferences.copy(runFailedEnabled = enabled)
+                },
+                onShowMessageTextChange = { enabled ->
+                    preferences = preferences.copy(showMessageText = enabled)
+                },
+                onReplyTextOnLockScreenChange = { enabled ->
+                    preferences = preferences.copy(replyTextOnLockScreen = enabled)
+                },
+                onQuietInOpenChatChange = { enabled ->
+                    preferences = preferences.copy(quietInOpenChat = enabled)
                 }
             ),
             onNavigateBack = onNavigateBack
@@ -442,7 +594,11 @@ private fun AidenNotificationPreferences.toNotificationSettingsState(): AidenNot
         approvalsAndQuestions = approvalsAndQuestionsEnabled,
         finishedRuns = finishedRunsEnabled,
         botRoutines = botRoutinesEnabled,
-        liveUpdates = liveUpdatesEnabled
+        liveUpdates = liveUpdatesEnabled,
+        runFailedEnabled = runFailedEnabled,
+        showMessageText = showMessageText,
+        replyTextOnLockScreen = replyTextOnLockScreen,
+        quietInOpenChat = quietInOpenChat
     )
 
 private data class AidenAgentSliderRootAvailability(

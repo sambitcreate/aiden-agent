@@ -181,10 +181,12 @@ class AidenRemoteLiveNotificationManager(
         val ongoing = status != AgentRunActivityStatus.COMPLETE &&
             status != AgentRunActivityStatus.FAILED &&
             status != AgentRunActivityStatus.CANCELLED
-        val bigText = if (safeExcerpt.isNotEmpty()) "$statusLine\n\n$safeExcerpt" else statusLine
+        val shownExcerpt = if (preferences.showMessageText) safeExcerpt else ""
+        val bigText = if (shownExcerpt.isNotEmpty()) "$statusLine\n\n$shownExcerpt" else statusLine
+        val hasExpandedText = shownExcerpt.isNotEmpty()
 
         val builder = NotificationCompat.Builder(context, AidenOnTheGoApp.AGENT_RUN_CHANNEL_ID)
-            .setSmallIcon(R.mipmap.ic_launcher)
+            .setSmallIcon(SMALL_ICON_RES)
             .setContentTitle(safeTitle)
             .setContentText(statusLine)
             .setContentIntent(pendingIntent)
@@ -200,7 +202,7 @@ class AidenRemoteLiveNotificationManager(
                 .setProgress(progress.max, progress.percent, progress.indeterminate)
                 .setRequestPromotedOngoing(true)
                 .setShortCriticalText(progress.shortCriticalText)
-            if (Build.VERSION.SDK_INT >= 36) {
+            if (Build.VERSION.SDK_INT >= 36 && shouldUseProgressStyle36(Build.VERSION.SDK_INT, ongoing = true, hasExpandedText = hasExpandedText)) {
                 builder.setStyle(AidenProgressStyle36(progress))
             } else {
                 builder.setStyle(NotificationCompat.BigTextStyle().bigText(bigText))
@@ -253,7 +255,7 @@ class AidenRemoteLiveNotificationManager(
         val title = context.getString(R.string.notification_v2_redacted_title)
         val text = context.getString(R.string.notification_v2_action_sending)
         val builder = NotificationCompat.Builder(context, AidenOnTheGoApp.AGENT_RUN_CHANNEL_ID)
-            .setSmallIcon(R.mipmap.ic_launcher)
+            .setSmallIcon(SMALL_ICON_RES)
             .setContentTitle(title)
             .setContentText(text)
             .setAutoCancel(true)
@@ -263,7 +265,7 @@ class AidenRemoteLiveNotificationManager(
                 .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
                 .setPublicVersion(
                     NotificationCompat.Builder(context, AidenOnTheGoApp.AGENT_RUN_CHANNEL_ID)
-                        .setSmallIcon(R.mipmap.ic_launcher)
+                        .setSmallIcon(SMALL_ICON_RES)
                         .setContentTitle(title)
                         .setContentText(text)
                         .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
@@ -306,7 +308,7 @@ class AidenRemoteLiveNotificationManager(
         )
 
         val builder = NotificationCompat.Builder(context, AidenOnTheGoApp.AGENT_RUN_CHANNEL_ID)
-            .setSmallIcon(R.mipmap.ic_launcher)
+            .setSmallIcon(SMALL_ICON_RES)
             .setContentTitle(title)
             .setContentText(text)
             .setContentIntent(contentIntent)
@@ -336,7 +338,7 @@ class AidenRemoteLiveNotificationManager(
         contentIntent: PendingIntent,
         ongoing: Boolean
     ): Notification = NotificationCompat.Builder(context, AidenOnTheGoApp.AGENT_RUN_CHANNEL_ID)
-        .setSmallIcon(R.mipmap.ic_launcher)
+        .setSmallIcon(SMALL_ICON_RES)
         .setContentTitle(summary.title)
         .setContentText(summary.text)
         .setContentIntent(contentIntent)
@@ -392,7 +394,7 @@ class AidenRemoteLiveNotificationManager(
                 )
                 builder.addAction(
                     NotificationCompat.Action.Builder(
-                        R.mipmap.ic_launcher,
+                        SMALL_ICON_RES,
                         context.getString(R.string.notification_v2_action_approve),
                         approvePendingIntent
                     )
@@ -400,7 +402,7 @@ class AidenRemoteLiveNotificationManager(
                         .build()
                 ).addAction(
                     NotificationCompat.Action.Builder(
-                        R.mipmap.ic_launcher,
+                        SMALL_ICON_RES,
                         context.getString(R.string.notification_v2_action_deny),
                         denyPendingIntent
                     )
@@ -433,7 +435,7 @@ class AidenRemoteLiveNotificationManager(
                     .setLabel(context.getString(R.string.notification_v2_reply_hint))
                     .build()
                 val replyAction = NotificationCompat.Action.Builder(
-                    R.mipmap.ic_launcher,
+                    SMALL_ICON_RES,
                     context.getString(R.string.notification_v2_action_reply),
                     replyPendingIntent
                 )
@@ -470,5 +472,17 @@ class AidenRemoteLiveNotificationManager(
 
     companion object {
         const val ACTIVE_RUNS_NOTIFICATION_ID = 0x0A1D
+        internal val SMALL_ICON_RES: Int = R.drawable.ic_stat_aiden
+
+        /**
+         * Uses Android 16's [Notification.ProgressStyle] for ongoing runs when there is no
+         * expanded reply/prompt excerpt to show; otherwise preserves [NotificationCompat.BigTextStyle]
+         * so expanded text is never lost on API 36+.
+         */
+        internal fun shouldUseProgressStyle36(
+            sdkInt: Int,
+            ongoing: Boolean,
+            hasExpandedText: Boolean
+        ): Boolean = sdkInt >= 36 && ongoing && !hasExpandedText
     }
 }

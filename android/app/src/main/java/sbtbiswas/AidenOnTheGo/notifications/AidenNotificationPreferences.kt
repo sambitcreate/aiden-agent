@@ -32,14 +32,18 @@ data class AidenNotificationPreferences(
     val approvalsAndQuestionsEnabled: Boolean = true,
     val finishedRunsEnabled: Boolean = true,
     val botRoutinesEnabled: Boolean = true,
-    val liveUpdatesEnabled: Boolean = true
+    val liveUpdatesEnabled: Boolean = true,
+    val runFailedEnabled: Boolean = true,
+    val showMessageText: Boolean = true,
+    val replyTextOnLockScreen: Boolean = false,
+    val quietInOpenChat: Boolean = true
 ) {
     /** Whether a live run status may be posted under these category toggles. */
     fun allows(status: AgentRunActivityStatus): Boolean = when (status) {
         AgentRunActivityStatus.WAITING_FOR_APPROVAL,
         AgentRunActivityStatus.WAITING_FOR_ANSWER -> approvalsAndQuestionsEnabled
+        AgentRunActivityStatus.FAILED -> finishedRunsEnabled && runFailedEnabled
         AgentRunActivityStatus.COMPLETE,
-        AgentRunActivityStatus.FAILED,
         AgentRunActivityStatus.CANCELLED -> finishedRunsEnabled
         else -> liveUpdatesEnabled
     }

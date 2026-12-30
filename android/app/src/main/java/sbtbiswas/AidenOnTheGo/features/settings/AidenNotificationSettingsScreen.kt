@@ -11,14 +11,18 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Bolt
+import androidx.compose.material.icons.outlined.ChatBubbleOutline
 import androidx.compose.material.icons.outlined.CheckCircle
+import androidx.compose.material.icons.outlined.ErrorOutline
 import androidx.compose.material.icons.outlined.EventRepeat
 import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.Notifications
 import androidx.compose.material.icons.outlined.NotificationsOff
+import androidx.compose.material.icons.outlined.NotificationsPaused
 import androidx.compose.material.icons.outlined.Schedule
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.outlined.SmartToy
+import androidx.compose.material.icons.outlined.Visibility
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -43,7 +47,11 @@ data class AidenNotificationSettingsState(
     val liveUpdates: Boolean = true,
     val pushAlertsAvailable: Boolean = false,
     val pushAlertsEnabled: Boolean = false,
-    val pushAlertsBusy: Boolean = false
+    val pushAlertsBusy: Boolean = false,
+    val runFailedEnabled: Boolean = true,
+    val showMessageText: Boolean = true,
+    val replyTextOnLockScreen: Boolean = false,
+    val quietInOpenChat: Boolean = true
 )
 
 /** Every write the Notifications page asks its store to perform. */
@@ -53,7 +61,11 @@ data class AidenNotificationSettingsCallbacks(
     val onFinishedRunsChange: (Boolean) -> Unit = {},
     val onBotRoutinesChange: (Boolean) -> Unit = {},
     val onLiveUpdatesChange: (Boolean) -> Unit = {},
-    val onPushAlertsChange: (Boolean) -> Unit = {}
+    val onPushAlertsChange: (Boolean) -> Unit = {},
+    val onRunFailedChange: (Boolean) -> Unit = {},
+    val onShowMessageTextChange: (Boolean) -> Unit = {},
+    val onReplyTextOnLockScreenChange: (Boolean) -> Unit = {},
+    val onQuietInOpenChatChange: (Boolean) -> Unit = {}
 )
 
 enum class AidenNotificationPermissionSummary { ON, OFF }
@@ -222,6 +234,42 @@ fun AidenNotificationSettingsScreen(
                         }
                     )
                 }
+                row {
+                    AidenSettingsSwitchRow(
+                        headline = stringResource(R.string.settings_parity_notifications_show_message_text),
+                        supporting = stringResource(R.string.settings_parity_notifications_show_message_text_supporting),
+                        checked = state.showMessageText,
+                        leadingIcon = Icons.Outlined.ChatBubbleOutline,
+                        onCheckedChange = { enabled ->
+                            haptics.selection()
+                            callbacks.onShowMessageTextChange(enabled)
+                        }
+                    )
+                }
+                row {
+                    AidenSettingsSwitchRow(
+                        headline = stringResource(R.string.settings_parity_notifications_reply_lock_screen),
+                        supporting = stringResource(R.string.settings_parity_notifications_reply_lock_screen_supporting),
+                        checked = state.replyTextOnLockScreen,
+                        leadingIcon = Icons.Outlined.Visibility,
+                        onCheckedChange = { enabled ->
+                            haptics.selection()
+                            callbacks.onReplyTextOnLockScreenChange(enabled)
+                        }
+                    )
+                }
+                row {
+                    AidenSettingsSwitchRow(
+                        headline = stringResource(R.string.settings_parity_notifications_quiet_open_chat),
+                        supporting = stringResource(R.string.settings_parity_notifications_quiet_open_chat_supporting),
+                        checked = state.quietInOpenChat,
+                        leadingIcon = Icons.Outlined.NotificationsPaused,
+                        onCheckedChange = { enabled ->
+                            haptics.selection()
+                            callbacks.onQuietInOpenChatChange(enabled)
+                        }
+                    )
+                }
             }
         }
 
@@ -257,6 +305,18 @@ fun AidenNotificationSettingsScreen(
                         onCheckedChange = { enabled ->
                             haptics.selection()
                             callbacks.onFinishedRunsChange(enabled)
+                        }
+                    )
+                }
+                row {
+                    AidenSettingsSwitchRow(
+                        headline = stringResource(R.string.settings_parity_notifications_alerts_run_failed),
+                        supporting = stringResource(R.string.settings_parity_notifications_alerts_run_failed_supporting),
+                        checked = state.runFailedEnabled,
+                        leadingIcon = Icons.Outlined.ErrorOutline,
+                        onCheckedChange = { enabled ->
+                            haptics.selection()
+                            callbacks.onRunFailedChange(enabled)
                         }
                     )
                 }

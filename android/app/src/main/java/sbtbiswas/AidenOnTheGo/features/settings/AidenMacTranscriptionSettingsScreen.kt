@@ -4,22 +4,37 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.calculateEndPadding
+import androidx.compose.foundation.layout.calculateStartPadding
+import androidx.compose.foundation.layout.consumeWindowInsets
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.outlined.Download
 import androidx.compose.material.icons.outlined.GraphicEq
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.LargeTopAppBar
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.ScaffoldDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.material3.ripple
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -31,10 +46,14 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.CancellationException
@@ -49,6 +68,7 @@ import sbtbiswas.AidenOnTheGo.models.AidenInstallation
 import sbtbiswas.AidenOnTheGo.models.AidenServer
 import sbtbiswas.AidenOnTheGo.models.AidenSpeechModel
 import sbtbiswas.AidenOnTheGo.models.AidenSpeechStatus
+import sbtbiswas.AidenOnTheGo.navigation.LocalAidenShowsUpNavigation
 import sbtbiswas.AidenOnTheGo.networking.AidenRemoteClient
 import sbtbiswas.AidenOnTheGo.protocol.AidenRemoteCapability
 import sbtbiswas.AidenOnTheGo.protocol.AidenRemoteClientException
@@ -123,6 +143,7 @@ private sealed interface AidenMacSpeechLoadResult {
  * Settings → Computer Transcription: the paired computer's speech engine, models, and
  * privacy note. Input mode lives on the Voice settings page so the choice has one home.
  */
+@OptIn(ExperimentalMaterial3Api::class)
 @Suppress("UNUSED_PARAMETER")
 @Composable
 fun AidenMacTranscriptionSettingsScreen(
@@ -146,6 +167,7 @@ fun AidenMacTranscriptionSettingsScreen(
 
     var speechStatus by remember(instanceId) { mutableStateOf<AidenSpeechStatus?>(null) }
     var isLoading by remember(instanceId) { mutableStateOf(false) }
+    var isPullRefreshing by remember(instanceId) { mutableStateOf(false) }
     var hostUnsupported by remember(instanceId) { mutableStateOf(false) }
     var error by remember(instanceId) { mutableStateOf<AidenMacTranscriptionError?>(null) }
     var actionInFlight by remember(instanceId) { mutableStateOf(false) }
@@ -158,6 +180,7 @@ fun AidenMacTranscriptionSettingsScreen(
         if (activeClient == null || activeInstance == null || !connected || !hasCapability) {
             speechStatus = null
             isLoading = false
+            isPullRefreshing = false
             hostUnsupported = false
             error = null
             return@LaunchedEffect
@@ -177,7 +200,10 @@ fun AidenMacTranscriptionSettingsScreen(
             AidenMacSpeechLoadResult.Failed -> error = AidenMacTranscriptionError.LOAD_FAILED
             AidenMacSpeechLoadResult.Stale -> Unit
         }
-        if (coordinator.holdsReadAuthority(activeClient, activeInstance)) isLoading = false
+        if (coordinator.holdsReadAuthority(activeClient, activeInstance)) {
+            isLoading = false
+            isPullRefreshing = false
+        }
     }
 
     val hasActiveDownload = speechStatus?.models.orEmpty().any { it.download?.status == "downloading" }
@@ -242,11 +268,73 @@ fun AidenMacTranscriptionSettingsScreen(
         )
     }
     val loadingLabel = stringResource(R.string.settings_parity_mac_transcription_loading)
+    val palette = AidenTheme.palette
+    val showsUp = LocalAidenShowsUpNavigation.current
+    val scrollBehavior = TopAppBarDefaults.exitUntilCollapsedScrollBehavior()
+    val layoutDirection = LocalLayoutDirection.current
 
-    AidenSettingsScaffold(
-        title = stringResource(R.string.settings_parity_mac_transcription_title),
-        onNavigateBack = onNavigateBack
-    ) {
+    Scaffold(
+        modifier = Modifier.nestedScroll(scrollBehavior.nestedScrollConnection),
+        containerColor = AidenSettingsDefaults.screenColor,
+        contentWindowInsets = ScaffoldDefaults.contentWindowInsets,
+        topBar = {
+            LargeTopAppBar(
+                title = {
+                    Text(
+                        text = stringResource(R.string.settings_parity_mac_transcription_title),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                },
+                navigationIcon = {
+                    if (showsUp) {
+                        IconButton(onClick = onNavigateBack) {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                                contentDescription = stringResource(R.string.action_back)
+                            )
+                        }
+                    }
+                },
+                scrollBehavior = scrollBehavior,
+                colors = TopAppBarDefaults.topAppBarColors(
+                    containerColor = AidenSettingsDefaults.screenColor,
+                    scrolledContainerColor = MaterialTheme.colorScheme.surfaceContainer,
+                    titleContentColor = palette.foreground,
+                    navigationIconContentColor = palette.foreground,
+                    actionIconContentColor = palette.foreground
+                )
+            )
+        }
+    ) { padding ->
+        PullToRefreshBox(
+            isRefreshing = isPullRefreshing,
+            onRefresh = {
+                if (connected && hasCapability) {
+                    haptics.selection()
+                    isPullRefreshing = true
+                    error = null
+                    reloadToken += 1
+                }
+            },
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(top = padding.calculateTopPadding())
+        ) {
+            LazyColumn(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .consumeWindowInsets(padding)
+                    .imePadding()
+                    .testTag(AidenSettingsListTag),
+                contentPadding = PaddingValues(
+                    start = padding.calculateStartPadding(layoutDirection) + AidenSettingsDefaults.Gutter,
+                    end = padding.calculateEndPadding(layoutDirection) + AidenSettingsDefaults.Gutter,
+                    top = 8.dp,
+                    bottom = padding.calculateBottomPadding() + AidenSettingsDefaults.GroupSpacing
+                ),
+                verticalArrangement = Arrangement.spacedBy(AidenSettingsDefaults.GroupSpacing)
+            ) {
         item(key = "mac") {
             AidenSettingsGroup(
                 title = stringResource(R.string.settings_parity_mac_transcription_group),
@@ -375,6 +463,8 @@ fun AidenMacTranscriptionSettingsScreen(
                         }
                     }
                 }
+            }
+        }
             }
         }
     }
