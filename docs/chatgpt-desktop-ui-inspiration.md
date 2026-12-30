@@ -209,6 +209,7 @@ labels recorded usage. Appearance can hide the meter without hiding the tool.
 | Compare loading / failed | Target geometry stays stable while merge-base, divergence, file list, and diffs load. | Missing or moving refs, stale snapshots, and unrelated histories get recoverable errors; no fallback fetch occurs. |
 | Compare identical | A success state distinguishes identical history from different history with the same merge-base tree. | `↑ahead ↓behind` remains visible so empty file differences never imply identical commits. |
 | Compare diverged | Ahead/behind counts sit above merge-base-scoped files and diffs. | Files show `merge-base..HEAD`, while counts use `target...HEAD`; target-only changes are represented by behind count rather than mixed into the current-branch patch. |
+| Comment on lines | A click on a line's number opens a card under it, Shift-click or a drag takes more lines, and the lines commented on keep a light accent tint until the diff changes. | Added, removed and unchanged lines can be picked, in the unified and the split layout; a binary change has none. From the keyboard the arrows walk the lines, Return opens the card and Escape lets the lines go. |
 | Compare binary / truncated | The existing binary and bounded-diff states apply unchanged. | Per-file requests carry expected HEAD, target, and merge-base hashes so list and patch snapshots cannot mix. |
 
 ### Files panel and editor states
@@ -231,6 +232,9 @@ labels recorded usage. Appearance can hide the meter without hiding the tool.
 | Binary / invalid UTF-8 | File-unavailable state with the concrete reason. | Binary bytes are not coerced into replacement characters. |
 | Too large / too many lines | File-unavailable state names the bounded editor limitation. | The external-editor control in the main toolbar remains the escape hatch for larger files. |
 | Missing / deleted during session | Recoverable file-unavailable state and Retry. | The tree can be refreshed without discarding unrelated drafts. |
+| Comment on lines | A line number, Shift-click for more, or “Comment on selection” in the header opens a card under the text with an optional note. | Add to chat puts a chip in the message box with the lines as they are now, saved or not. The lines keep a light accent tint. With no message box to take it, the card and its note stay. |
+| Coloured preview | The eye button shows the draft read-only with syntax colours; the pencil goes back. | The choice is for one file. Colours arrive in steps, so a long file never holds the window; an unknown file type stays plain. The draft, its undo and “Edited” are kept. |
+| Markdown file | “Preview” and “Edit” in the header. | Edit is the start; the choice stays from file to file. Text selected in the preview can be quoted with the floating Quote button or the text's own menu. |
 | Narrow editor detail | Below the shell's 540px width threshold, the tree becomes a list screen; selecting a file moves to the editor with a Back control. | The authoritative panel width drives this state. Focus moves to the detail header and returns to the prior file row or search field on Back; dirty Back still requires explicit discard. |
 | Workspace or app lifecycle while dirty | Workspace changes, Settings navigation, Close, Quit, Reload, and Force Reload all preserve the current editor until the user decides. | Ordinary navigation requires save/discard first. Native close/reload gets a destructive-discard prompt; an in-progress save or Git mutation can only remain open until it reconciles. |
 
@@ -238,6 +242,7 @@ Rust app: the Files panel follows this table with four differences. Reads and wr
 before the next frame, so File loading and Saving have no state of their own. Quit and Close also ask
 about a draft that waits in another workspace. A refresh that fails before any index was read says so
 with Retry and no "last file index" line. The shortcut of Save is named in its tooltip.
+In a narrow panel “Comment on selection” is an icon with that name as its tooltip.
 
 ## Motion and transition inventory
 

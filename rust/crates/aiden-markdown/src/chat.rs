@@ -19,7 +19,7 @@ use rune_kit::Markdown;
 use rune_kit::syntax::{Highlighter, Paint};
 
 use crate::code_block::{self, CodeAction, CodeBlockModel, SvgDrawing};
-use crate::highlight::highlight_fence_packed;
+use crate::highlight::{highlight_fence_packed, highlight_grammar_packed, resolve_highlight_language_for_path};
 use crate::images::{ImageRef, Inline, Segment, segment};
 use crate::margins;
 use crate::math::MathTypesetter;
@@ -95,6 +95,19 @@ pub fn aiden_highlighter() -> Highlighter {
     .key("aiden-hljs-v2-pooled")
 }
 
+/// [`aiden_highlighter`] for the file at `path`. A file whose grammar Aiden knows by its name is
+/// always read in it; for any other the caller names the language of each piece of code.
+pub fn aiden_file_highlighter(path: &str) -> Highlighter {
+    let Some(grammar) = resolve_highlight_language_for_path(path) else { return aiden_highlighter() };
+    Highlighter::new(move |_, code| {
+        highlight_grammar_packed(grammar, code)
+            .into_iter()
+            .filter_map(|span| Some((span.range(), Paint::Kind(span.token()?.kind()))))
+            .collect()
+    })
+    .key(format!("aiden-hljs-v2-pooled:{grammar}"))
+}
+
 impl<S: 'static> ChatMarkdown<S> {
     /// Chat Markdown for `source`, keyed `key`.
     pub fn new(key: impl Into<String>, source: impl Into<String>) -> Self {
@@ -125,7 +138,8 @@ impl<S: 'static> ChatMarkdown<S> {
         self
     }
 
-    /// The source is a streamed prefix: an open fence stays plain.
+    /// The source is a streamed prefix: what is still open at its end, a fence or a formula, may
+    /// go on. An open fence has its colours already.
     pub fn streaming(mut self, on: bool) -> Self {
         self.streaming = on;
         self
