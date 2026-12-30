@@ -974,17 +974,12 @@
   overflow-wrap: anywhere;
 }
 .browser-settings {
-  display: grid;
-  gap: 24px;
-  max-height: 65vh;
-  overflow-y: auto;
-  padding-right: 4px;
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+  padding: 4px 0;
 }
-.browser-settings section {
-  display: grid;
-  gap: 10px;
-}
-.browser-setting-row {
+.browser-annotation .browser-setting-row {
   display: flex;
   min-width: 0;
   align-items: center;
@@ -1005,7 +1000,7 @@
 .browser-default-dimensions {
   display: flex;
   min-width: 0;
-  width: 58%;
+  width: 100%;
   align-items: center;
   gap: 5px;
 }
@@ -1018,10 +1013,6 @@
   display: grid;
   justify-items: start;
   gap: 10px;
-  margin-top: 5px;
-}
-.browser-import .browser-setting-row {
-  width: 100%;
 }
 .browser-annotation {
   display: flex;

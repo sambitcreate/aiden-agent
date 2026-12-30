@@ -88,7 +88,7 @@ test("Enter in a dialog text field saves, and Escape still cancels", async ({ ai
   const configure = page
     .getByText("LM Studio (local)", { exact: true })
     .locator("xpath=ancestor::div[.//button[normalize-space()='Manage']][1]")
-    .getByRole("button", { name: "Manage", exact: true });
+    .getByRole("button", { name: "Manage LM Studio (local)", exact: true });
   await configure.click();
   const dialog = page.getByRole("dialog", { name: "Configure LM Studio (local)" });
   const name = dialog.getByRole("group", { name: "Name", exact: true }).getByRole("textbox");
@@ -190,7 +190,7 @@ async function sendAgentRuntime(
 async function openAntigravitySetup(page: import("@playwright/test").Page) {
   await page.getByRole("button", { name: "Connect another AI" }).click();
   await page.getByText("Advanced connection", { exact: true }).click();
-  await page.getByRole("button", { name: "Other setup methods" }).click();
+  await page.getByRole("button", { name: "Other setup methods", exact: true }).click();
   await page.getByRole("button", { name: "Google Antigravity", exact: true }).click();
   const dialog = page.getByRole("dialog", { name: "Set up Google Antigravity" });
   await expect(dialog).toBeVisible();

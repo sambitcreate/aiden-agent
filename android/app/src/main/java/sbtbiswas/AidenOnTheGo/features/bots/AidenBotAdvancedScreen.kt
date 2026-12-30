@@ -1,5 +1,6 @@
 package sbtbiswas.AidenOnTheGo.features.bots
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
@@ -25,14 +26,18 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 import sbtbiswas.AidenOnTheGo.R
 import sbtbiswas.AidenOnTheGo.features.shared.AidenModelPickerField
+import sbtbiswas.AidenOnTheGo.features.shared.AidenModelPickerProvider
 import sbtbiswas.AidenOnTheGo.features.shared.AidenModelRoute
 import sbtbiswas.AidenOnTheGo.models.*
 import sbtbiswas.AidenOnTheGo.networking.AidenRemoteClient
 import sbtbiswas.AidenOnTheGo.protocol.AidenBotContractException
 import sbtbiswas.AidenOnTheGo.ui.theme.AidenConnectedColumn
+import sbtbiswas.AidenOnTheGo.ui.theme.AidenDialogConfirmButton
+import sbtbiswas.AidenOnTheGo.ui.theme.AidenDialogDismissButton
 import sbtbiswas.AidenOnTheGo.ui.theme.AidenGroupCard
 import sbtbiswas.AidenOnTheGo.ui.theme.AidenPrimaryButton
 import sbtbiswas.AidenOnTheGo.ui.theme.AidenSegmentedPillRow
+import sbtbiswas.AidenOnTheGo.ui.theme.AidenShape
 import sbtbiswas.AidenOnTheGo.ui.theme.AidenSkeletonBlock
 import sbtbiswas.AidenOnTheGo.ui.theme.AidenTheme
 import sbtbiswas.AidenOnTheGo.ui.theme.AidenUi
@@ -111,12 +116,45 @@ fun aidenBotAccessUpdate(
     return AidenBotAccessUpdate.custom(catalog.revision, selection)
 }
 
-/** Everything on the Advanced page: the model and what the Bot can use. */
+/** Whether a text-only primary model needs a companion Vision/Photos model (matching iOS `AidenBotPhotoModelNeed`). */
+enum class AidenBotPhotoModelNeed { NONE, CHOOSE, UNAVAILABLE }
+
+private fun AidenBotCapabilityCatalog.findModel(providerId: String, modelId: String): AidenBotModelOption? =
+    providers.firstOrNull { it.id == providerId }?.models?.firstOrNull { it.id == modelId }
+
+private fun AidenBotCapabilityCatalog.hasUsableImageModel(): Boolean =
+    providers.any { provider -> provider.available && provider.models.any { it.available && it.supportsImages == true } }
+
+/** Providers filtered to image-capable models for the Photos/Vision picker. */
+fun aidenBotVisionModelPickerProviders(catalog: AidenBotCapabilityCatalog): List<AidenModelPickerProvider> =
+    aidenBotModelPickerProviders(catalog).mapNotNull { provider ->
+        val visionModels = provider.models.filter { sbtbiswas.AidenOnTheGo.features.shared.AidenModelCapability.VISION in it.capabilities }
+        if (visionModels.isEmpty()) null else provider.copy(models = visionModels)
+    }
+
+/** Everything on the Advanced page: the model, companion Photos model, and what the Bot can use. */
 data class AidenBotAdvancedDraft(
     val usesFullAccess: Boolean,
-    val customAccess: AidenBotCustomAccessDraft
+    val customAccess: AidenBotCustomAccessDraft,
+    val visionProviderID: String? = null,
+    val visionModelID: String? = null
 ) {
     companion object {
+        private fun suggestedVisionSelection(
+            catalog: AidenBotCapabilityCatalog,
+            primary: AidenBotCustomAccessDraft
+        ): AidenBotModelSelection? {
+            if (catalog.findModel(primary.providerID, primary.modelID)?.supportsImages != false) return null
+            val preferred = catalog.providers.firstOrNull { provider ->
+                provider.id == primary.providerID && provider.available &&
+                    provider.models.any { it.available && it.supportsImages == true }
+            } ?: catalog.providers.firstOrNull { provider ->
+                provider.available && provider.models.any { it.available && it.supportsImages == true }
+            }
+            val model = preferred?.models?.firstOrNull { it.available && it.supportsImages == true } ?: return null
+            return AidenBotModelSelection(providerId = preferred.id, modelId = model.id)
+        }
+
         fun fromDetail(detail: AidenBotDetail, catalog: AidenBotCapabilityCatalog): AidenBotAdvancedDraft? {
             val custom = AidenBotCustomAccessDraft.fromAccess(detail.access, catalog) ?: return null
             detail.modelSelection?.let { saved ->
@@ -125,17 +163,66 @@ data class AidenBotAdvancedDraft(
                     custom.modelID = saved.modelId
                 }
             }
+            val vision = detail.visionModelSelection ?: suggestedVisionSelection(catalog, custom)
             return AidenBotAdvancedDraft(
                 usesFullAccess = detail.access.accessMode == AidenBotAccessMode.FULL,
-                customAccess = custom
+                customAccess = custom,
+                visionProviderID = vision?.providerId,
+                visionModelID = vision?.modelId
             )
         }
+    }
+
+    /** Whether this primary model needs a companion Photos model. */
+    fun photoModelNeed(catalog: AidenBotCapabilityCatalog): AidenBotPhotoModelNeed {
+        if (catalog.findModel(customAccess.providerID, customAccess.modelID)?.supportsImages != false) {
+            return AidenBotPhotoModelNeed.NONE
+        }
+        return if (catalog.hasUsableImageModel()) AidenBotPhotoModelNeed.CHOOSE else AidenBotPhotoModelNeed.UNAVAILABLE
+    }
+
+    /** Validated companion vision model selection, or null when the primary model handles images (or none exist). */
+    fun visionSelection(catalog: AidenBotCapabilityCatalog): AidenBotModelSelection? {
+        if (catalog.findModel(customAccess.providerID, customAccess.modelID)?.supportsImages != false) return null
+        if (!catalog.hasUsableImageModel()) return null
+        val pid = visionProviderID ?: throw AidenBotContractException.InvalidCombination("image-capable companion model")
+        val mid = visionModelID ?: throw AidenBotContractException.InvalidCombination("image-capable companion model")
+        val provider = catalog.providers.firstOrNull { it.id == pid && it.available }
+            ?: throw AidenBotContractException.InvalidCombination("image-capable companion model")
+        val model = provider.models.firstOrNull { it.id == mid && it.available && it.supportsImages == true }
+            ?: throw AidenBotContractException.InvalidCombination("image-capable companion model")
+        return AidenBotModelSelection(providerId = provider.id, modelId = model.id)
+    }
+
+    /** Picks the primary model and reconciles the companion Photos model. */
+    fun withModel(providerID: String, modelID: String, catalog: AidenBotCapabilityCatalog): AidenBotAdvancedDraft {
+        val nextCustom = customAccess.copy(providerID = providerID, modelID = modelID)
+        if (catalog.findModel(providerID, modelID)?.supportsImages != false) {
+            return copy(customAccess = nextCustom, visionProviderID = null, visionModelID = null)
+        }
+        val currentVisionValid = visionProviderID != null && visionModelID != null &&
+            catalog.containsAvailable(visionProviderID, visionModelID) &&
+            catalog.findModel(visionProviderID, visionModelID)?.supportsImages == true
+        if (currentVisionValid) return copy(customAccess = nextCustom)
+        val suggested = suggestedVisionSelection(catalog, nextCustom)
+        return copy(
+            customAccess = nextCustom,
+            visionProviderID = suggested?.providerId,
+            visionModelID = suggested?.modelId
+        )
+    }
+
+    /** Picks the companion Photos model if available and image-capable. */
+    fun withVisionModel(providerID: String, modelID: String, catalog: AidenBotCapabilityCatalog): AidenBotAdvancedDraft {
+        val provider = catalog.providers.firstOrNull { it.id == providerID && it.available } ?: return this
+        if (provider.models.none { it.id == modelID && it.available && it.supportsImages == true }) return this
+        return copy(visionProviderID = providerID, visionModelID = modelID)
     }
 
     /** The first model the Mac can run right now. */
     fun withRecommendedModel(catalog: AidenBotCapabilityCatalog): AidenBotAdvancedDraft {
         val recommended = AidenBotCustomAccessDraft.fromCatalog(catalog) ?: return this
-        return copy(customAccess = customAccess.copy(providerID = recommended.providerID, modelID = recommended.modelID))
+        return withModel(recommended.providerID, recommended.modelID, catalog)
     }
 
     fun accessUpdate(catalog: AidenBotCapabilityCatalog): AidenBotAccessUpdate =
@@ -143,15 +230,24 @@ data class AidenBotAdvancedDraft(
 
     fun changesAccess(bot: AidenBotDetail, catalog: AidenBotCapabilityCatalog): Boolean {
         val next = accessUpdate(catalog)
-        return when (next.accessMode) {
+        val accessChanged = when (next.accessMode) {
             AidenBotAccessMode.FULL -> bot.access.accessMode != AidenBotAccessMode.FULL ||
                 bot.modelSelection?.providerId != next.providerId || bot.modelSelection?.modelId != next.modelId
             AidenBotAccessMode.CUSTOM -> bot.access.accessMode != AidenBotAccessMode.CUSTOM || bot.access.custom != next.custom
         }
+        if (accessChanged) return true
+        val nextVision = visionSelection(catalog)
+        return nextVision != bot.visionModelSelection && (nextVision != null || bot.visionModelSelection != null)
     }
 
     fun isSaveable(catalog: AidenBotCapabilityCatalog): Boolean =
-        try { accessUpdate(catalog); true } catch (_: Exception) { false }
+        try {
+            accessUpdate(catalog)
+            visionSelection(catalog)
+            true
+        } catch (_: Exception) {
+            false
+        }
 }
 
 /**
@@ -160,9 +256,11 @@ data class AidenBotAdvancedDraft(
  */
 fun AidenBotAdvancedDraft.optimistic(bot: AidenBotDetail, catalog: AidenBotCapabilityCatalog): AidenBotDetail {
     val update = accessUpdate(catalog)
+    val resolvedVision = try { visionSelection(catalog) } catch (_: Exception) { null }
     return bot.copy(
         access = bot.access.copy(accessMode = update.accessMode, custom = update.custom),
         modelSelection = AidenBotModelSelection(customAccess.providerID, customAccess.modelID),
+        visionModelSelection = resolvedVision,
         sessionState = if (bot.sessionState == AidenBotSessionState.NEEDS_MODEL) AidenBotSessionState.IDLE else bot.sessionState
     )
 }
@@ -283,9 +381,30 @@ fun AidenBotAdvancedSheet(
     val showsChatActivityRow = chatActivityAvailable && chatActivityHost != null
     var catalog by remember { mutableStateOf<AidenBotCapabilityCatalog?>(null) }
     var draft by remember { mutableStateOf<AidenBotAdvancedDraft?>(null) }
+    var baselineDraft by remember { mutableStateOf<AidenBotAdvancedDraft?>(null) }
+    var confirmingDiscard by remember { mutableStateOf(false) }
     var loadError by remember { mutableStateOf<String?>(null) }
     var saveError by remember { mutableStateOf<String?>(null) }
     var isSaving by remember { mutableStateOf(false) }
+
+    val isDirty = remember(draft, baselineDraft, catalog, latestBot) {
+        val currentDraft = draft ?: return@remember false
+        val base = baselineDraft ?: return@remember false
+        if (currentDraft != base) return@remember true
+        val cat = catalog ?: return@remember false
+        try {
+            currentDraft.changesAccess(latestBot, cat)
+        } catch (_: Exception) {
+            false
+        }
+    }
+    val requestClose = {
+        if (isDirty && !isSaving) {
+            confirmingDiscard = true
+        } else {
+            close()
+        }
+    }
 
     // While the Mac connects, the sections show their placeholders; they fill in once it does (R15).
     LaunchedEffect(bot.id, client) {
@@ -294,8 +413,10 @@ fun AidenBotAdvancedSheet(
         try {
             val cat = cl.botCapabilityCatalog(bot.id)
             catalog = cat
-            draft = AidenBotAdvancedDraft.fromDetail(bot, cat)
-            if (draft == null) loadError = resources.getString(R.string.bot_advanced_needs_model)
+            val initial = AidenBotAdvancedDraft.fromDetail(bot, cat)
+            draft = initial
+            baselineDraft = initial
+            if (initial == null) loadError = resources.getString(R.string.bot_advanced_needs_model)
         } catch (error: CancellationException) {
             throw error
         } catch (_: Exception) {
@@ -303,14 +424,15 @@ fun AidenBotAdvancedSheet(
         }
     }
 
-    Dialog(onDismissRequest = close, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+    Dialog(onDismissRequest = requestClose, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+        BackHandler(enabled = isDirty && !isSaving) { confirmingDiscard = true }
         Scaffold(
             containerColor = palette.canvas,
             topBar = {
                 TopAppBar(
                     title = { Text(stringResource(R.string.bot_advanced_title), fontWeight = FontWeight.SemiBold) },
                     navigationIcon = {
-                        IconButton(onClick = close) {
+                        IconButton(onClick = requestClose) {
                             Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = stringResource(R.string.action_back), tint = palette.foreground)
                         }
                     },
@@ -319,7 +441,7 @@ fun AidenBotAdvancedSheet(
                         val current = draft
                         AidenPrimaryButton(
                             text = if (isSaving) stringResource(R.string.action_saving) else stringResource(R.string.action_save),
-                            enabled = !isSaving && cat != null && current != null && current.isSaveable(cat),
+                            enabled = !isSaving && isDirty && cat != null && current != null && current.isSaveable(cat),
                             onClick = {
                                 if (cat == null || current == null) return@AidenPrimaryButton
                                 val host = saveHost
@@ -380,14 +502,40 @@ fun AidenBotAdvancedSheet(
                                 providers = remember(cat) { aidenBotModelPickerProviders(cat) },
                                 selection = AidenModelRoute(current.customAccess.providerID, current.customAccess.modelID),
                                 onSelect = { entry ->
-                                    draft = current.copy(
-                                        customAccess = current.customAccess.copy(
-                                            providerID = entry.route.providerId,
-                                            modelID = entry.route.modelId
-                                        )
-                                    )
+                                    draft = current.withModel(entry.route.providerId, entry.route.modelId, cat)
                                 }
                             )
+                            when (current.photoModelNeed(cat)) {
+                                AidenBotPhotoModelNeed.NONE -> Unit
+                                AidenBotPhotoModelNeed.UNAVAILABLE -> Text(
+                                    text = stringResource(R.string.bot_advanced_photos_unavailable),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = palette.secondary,
+                                    modifier = Modifier.padding(horizontal = 4.dp)
+                                )
+                                AidenBotPhotoModelNeed.CHOOSE -> {
+                                    val visionProviders = remember(cat) { aidenBotVisionModelPickerProviders(cat) }
+                                    val visionSelection = current.visionProviderID?.let { pid ->
+                                        current.visionModelID?.let { mid -> AidenModelRoute(pid, mid) }
+                                    }
+                                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                        Text(
+                                            text = stringResource(R.string.bot_advanced_photos_model),
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = palette.secondary,
+                                            modifier = Modifier.padding(horizontal = 4.dp)
+                                        )
+                                        AidenModelPickerField(
+                                            title = stringResource(R.string.bot_advanced_photos_model),
+                                            providers = visionProviders,
+                                            selection = visionSelection,
+                                            onSelect = { entry ->
+                                                draft = current.withVisionModel(entry.route.providerId, entry.route.modelId, cat)
+                                            }
+                                        )
+                                    }
+                                }
+                            }
                             TextButton(onClick = { draft = current.withRecommendedModel(cat) }) {
                                 Text(stringResource(R.string.bot_advanced_use_recommended), color = palette.accent)
                             }
@@ -452,6 +600,32 @@ fun AidenBotAdvancedSheet(
                 saveError?.let { Text(it, color = aidenBotErrorTextColor(), style = MaterialTheme.typography.bodySmall) }
             }
         }
+    }
+
+    if (confirmingDiscard) {
+        AlertDialog(
+            onDismissRequest = { confirmingDiscard = false },
+            title = { Text(stringResource(R.string.bot_advanced_discard_title)) },
+            text = { Text(stringResource(R.string.bot_advanced_discard_body)) },
+            confirmButton = {
+                AidenDialogConfirmButton(
+                    text = stringResource(R.string.bot_advanced_discard_confirm),
+                    destructive = true,
+                    onClick = {
+                        confirmingDiscard = false
+                        close()
+                    }
+                )
+            },
+            dismissButton = {
+                AidenDialogDismissButton(
+                    text = stringResource(R.string.bot_advanced_keep_editing),
+                    onClick = { confirmingDiscard = false }
+                )
+            },
+            shape = AidenShape.Dialog,
+            containerColor = palette.raised
+        )
     }
 
     val controller = chatActivityController
@@ -551,17 +725,36 @@ private fun AidenBotCustomAccessSections(
                 onToggle = { id, on -> onChange(draft.copy(connectionIDs = if (on) draft.connectionIDs + id else draft.connectionIDs - id)) }
             )
         }
+        val skills = catalog.skills.filter { (catalog.skillsEnabled && it.available) || draft.skillIDs.contains(it.id) }
+        if (skills.isNotEmpty()) {
+            AidenBotToggleGroup(
+                title = stringResource(R.string.bot_advanced_skills),
+                items = skills.map { skill ->
+                    val usable = catalog.skillsEnabled && skill.available
+                    val label = if (usable) skill.label else stringResource(R.string.bot_advanced_option_unavailable, skill.label)
+                    skill.id to label
+                },
+                checked = draft.skillIDs,
+                onToggle = { id, on ->
+                    val skill = skills.firstOrNull { it.id == id }
+                    val usable = skill != null && catalog.skillsEnabled && skill.available
+                    if (skill != null && (usable || !on)) {
+                        onChange(draft.copy(skillIDs = if (on) draft.skillIDs + id else draft.skillIDs - id))
+                    }
+                }
+            )
+        }
         val other = catalog.otherCapabilities.filter {
             it.available || draft.otherCapabilityIDs.contains(it.id) || it.label == "Schedules"
         }
         if (other.isNotEmpty()) {
             AidenBotToggleGroup(
-                title = "Other",
+                title = stringResource(R.string.bot_advanced_other),
                 items = other.map { option ->
                     val label = when {
                         option.available -> option.label
-                        option.label == "Schedules" -> "${option.label} — Turn on Scheduled tasks"
-                        else -> "${option.label} — Unavailable"
+                        option.label == "Schedules" -> stringResource(R.string.bot_advanced_schedules_turn_on, option.label)
+                        else -> stringResource(R.string.bot_advanced_option_unavailable, option.label)
                     }
                     option.id to label
                 },

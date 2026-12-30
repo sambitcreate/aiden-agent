@@ -202,3 +202,43 @@ test("4c: Tidy up, Copy as image and Keep a measurement are listed only with des
   });
   assert.ok(row(found, "Copy as image"));
 });
+
+test("composer shortcuts appear under In a chat with active bindings instead of fixed Send / new line", () => {
+  const defaultSheet = shortcutSheet(defaults(), { platform: "darwin" });
+  assert.equal(row(defaultSheet, "Send / new line"), null);
+  assert.deepEqual(row(defaultSheet, "Send message"), {
+    section: "In a chat",
+    id: "composer.submit",
+    title: "Send message",
+    keys: ["Return"],
+  });
+  assert.deepEqual(row(defaultSheet, "Insert new line"), {
+    section: "In a chat",
+    id: "composer.newline",
+    title: "Insert new line",
+    keys: ["Shift+Return"],
+  });
+  assert.deepEqual(row(defaultSheet, "Alternate busy send"), {
+    section: "In a chat",
+    id: "composer.submitAlternate",
+    title: "Alternate busy send",
+    keys: ["Command+Return"],
+  });
+
+  let overrides = applyKeybindingMutation(undefined, {
+    commandId: "composer.submitAlternate",
+    binding: "Command+Shift+Return",
+  });
+  overrides = applyKeybindingMutation(overrides, {
+    commandId: "composer.submit",
+    binding: "Command+Return",
+  });
+  overrides = applyKeybindingMutation(overrides, {
+    commandId: "composer.newline",
+    binding: "Return",
+  });
+  const customSheet = shortcutSheet(effectiveBindings(overrides), { platform: "darwin" });
+  assert.deepEqual(row(customSheet, "Send message")?.keys, ["Command+Return"]);
+  assert.deepEqual(row(customSheet, "Insert new line")?.keys, ["Return"]);
+  assert.deepEqual(row(customSheet, "Alternate busy send")?.keys, ["Command+Shift+Return"]);
+});

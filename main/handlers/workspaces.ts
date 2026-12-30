@@ -47,9 +47,11 @@ import {
 import {
   listWorkspaceFiles,
   readWorkspaceFile,
+  resolveWorkspaceFileForReveal,
   WorkspaceFileError,
   writeWorkspaceFile,
 } from "../services/workspace-files.js";
+import { showItemInFolderWithFallback } from "../services/reveal-in-folder.js";
 import { rendererDocumentOwner } from "../services/renderer-document-owner.js";
 import { parseWorktreeCreateParams } from "./worktree-create-params.js";
 import { createWorkspaceIntakeHandlers } from "./workspace-intake.js";
@@ -380,6 +382,21 @@ export function registerWorkspaceHandlers(): void {
         withWorkspaceOperation(event, workspaceId, (resolved, signal) =>
           readWorkspaceFile(resolved.folderPath, asString(filePath, "path"), signal),
         ),
+    },
+    "workspaces:revealFile": {
+      decode: tupleArgs(
+        (workspaceId) => workspaceId,
+        (filePath) => filePath,
+      ),
+      handle: async (event, workspaceId, filePath) =>
+        withWorkspaceOperation(event, workspaceId, async (resolved, signal) => {
+          const target = await resolveWorkspaceFileForReveal(
+            resolved.folderPath,
+            asString(filePath, "path"),
+            signal,
+          );
+          await showItemInFolderWithFallback(target);
+        }),
     },
     "workspaces:writeFile": {
       decode: quadArgs(

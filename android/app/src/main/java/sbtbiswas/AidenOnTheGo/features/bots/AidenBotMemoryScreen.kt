@@ -3,6 +3,7 @@ package sbtbiswas.AidenOnTheGo.features.bots
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
@@ -12,6 +13,7 @@ import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.outlined.SdStorage
 import androidx.compose.material3.*
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -67,15 +69,19 @@ fun AidenBotMemoryScreen(
     LaunchedEffect(controller, cl) { controller.load() }
     val ui = controller.state.collectAsStateWithLifecycle().value
     var confirmingErase by remember { mutableStateOf(false) }
+    var isRefreshing by remember(botId) { mutableStateOf(false) }
 
     Scaffold(
         containerColor = palette.canvas,
         topBar = {
+            val showsUp = sbtbiswas.AidenOnTheGo.navigation.LocalAidenShowsUpNavigation.current
             TopAppBar(
                 title = { Text(stringResource(R.string.bot_memory_title)) },
                 navigationIcon = {
-                    IconButton(onClick = onNavigateBack) {
-                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = stringResource(R.string.action_back), tint = palette.foreground)
+                    if (showsUp) {
+                        IconButton(onClick = onNavigateBack) {
+                            Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = stringResource(R.string.action_back), tint = palette.foreground)
+                        }
                     }
                 },
                 colors = TopAppBarDefaults.topAppBarColors(containerColor = palette.canvas)
@@ -92,60 +98,77 @@ fun AidenBotMemoryScreen(
                 modifier = Modifier.fillMaxSize().padding(padding),
                 action = { AidenTonalButton(text = stringResource(R.string.action_try_again), onClick = { scope.launch { controller.load() } }) }
             )
-            else -> Column(
+            else -> PullToRefreshBox(
+                isRefreshing = isRefreshing,
+                onRefresh = {
+                    if (isRefreshing) return@PullToRefreshBox
+                    scope.launch {
+                        isRefreshing = true
+                        try {
+                            controller.load()
+                        } finally {
+                            isRefreshing = false
+                        }
+                    }
+                },
                 modifier = Modifier
                     .fillMaxSize()
                     .padding(padding)
-                    .aidenReadableWidth()
-                    .verticalScroll(rememberScrollState())
-                    .padding(horizontal = AidenUi.ScreenGutter, vertical = 8.dp),
-                verticalArrangement = Arrangement.spacedBy(24.dp)
             ) {
-                Text(
-                    stringResource(R.string.bot_memory_description, name),
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = palette.secondary
-                )
-                if (!view.readable) {
-                    AidenBotMemoryUnreadableCallout(name = name)
-                } else {
-                    AidenBotMemoryGroup(
-                        title = stringResource(R.string.bot_memory_about_you),
-                        store = view.user,
-                        empty = stringResource(R.string.bot_memory_empty_user, name),
-                        deleting = ui.deleting,
-                        onEdit = { controller.beginEdit(AidenBotMemoryTarget.USER, it) },
-                        onDelete = { scope.launch { controller.delete(AidenBotMemoryTarget.USER, it.id) } }
-                    )
-                    AidenBotMemoryGroup(
-                        title = stringResource(R.string.bot_memory_notes, name),
-                        store = view.memory,
-                        empty = stringResource(R.string.bot_memory_empty_notes, name),
-                        deleting = ui.deleting,
-                        onEdit = { controller.beginEdit(AidenBotMemoryTarget.MEMORY, it) },
-                        onDelete = { scope.launch { controller.delete(AidenBotMemoryTarget.MEMORY, it.id) } }
-                    )
-                }
-                ui.actionError?.let { error ->
+                Column(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .aidenReadableWidth()
+                        .verticalScroll(rememberScrollState())
+                        .padding(horizontal = AidenUi.ScreenGutter, vertical = 8.dp),
+                    verticalArrangement = Arrangement.spacedBy(24.dp)
+                ) {
                     Text(
-                        aidenBotMemoryActionErrorText(error),
-                        color = aidenBotErrorTextColor(),
-                        style = MaterialTheme.typography.bodySmall
+                        stringResource(R.string.bot_memory_description, name),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = palette.secondary
+                    )
+                    if (!view.readable) {
+                        AidenBotMemoryUnreadableCallout(name = name)
+                    } else {
+                        AidenBotMemoryGroup(
+                            title = stringResource(R.string.bot_memory_about_you),
+                            store = view.user,
+                            empty = stringResource(R.string.bot_memory_empty_user, name),
+                            deleting = ui.deleting,
+                            onEdit = { controller.beginEdit(AidenBotMemoryTarget.USER, it) },
+                            onDelete = { scope.launch { controller.delete(AidenBotMemoryTarget.USER, it.id) } }
+                        )
+                        AidenBotMemoryGroup(
+                            title = stringResource(R.string.bot_memory_notes, name),
+                            store = view.memory,
+                            empty = stringResource(R.string.bot_memory_empty_notes, name),
+                            deleting = ui.deleting,
+                            onEdit = { controller.beginEdit(AidenBotMemoryTarget.MEMORY, it) },
+                            onDelete = { scope.launch { controller.delete(AidenBotMemoryTarget.MEMORY, it.id) } }
+                        )
+                    }
+                    ui.actionError?.let { error ->
+                        Text(
+                            aidenBotMemoryActionErrorText(error),
+                            color = aidenBotErrorTextColor(),
+                            style = MaterialTheme.typography.bodySmall
+                        )
+                    }
+                    if (ui.eraseFailed) {
+                        Text(
+                            stringResource(R.string.bot_memory_erase_failed),
+                            color = aidenBotErrorTextColor(),
+                            style = MaterialTheme.typography.bodySmall
+                        )
+                    }
+                    AidenTonalButton(
+                        text = stringResource(R.string.bot_memory_erase),
+                        destructive = true,
+                        enabled = !ui.isErasing,
+                        onClick = { confirmingErase = true }
                     )
                 }
-                if (ui.eraseFailed) {
-                    Text(
-                        stringResource(R.string.bot_memory_erase_failed),
-                        color = aidenBotErrorTextColor(),
-                        style = MaterialTheme.typography.bodySmall
-                    )
-                }
-                AidenTonalButton(
-                    text = stringResource(R.string.bot_memory_erase),
-                    destructive = true,
-                    enabled = !ui.isErasing,
-                    onClick = { confirmingErase = true }
-                )
             }
         }
     }
@@ -254,13 +277,26 @@ private fun AidenBotMemoryGroup(
     val (used, limit) = aidenBotMemoryUsageNumbers(store)
     val usage = stringResource(R.string.bot_memory_usage_cd, used, limit)
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        Text(
-            title,
-            style = MaterialTheme.typography.titleSmall,
-            fontWeight = FontWeight.SemiBold,
-            color = palette.secondary,
-            modifier = Modifier.padding(horizontal = 4.dp)
-        )
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 4.dp)
+        ) {
+            Text(
+                title,
+                style = MaterialTheme.typography.titleSmall,
+                fontWeight = FontWeight.SemiBold,
+                color = palette.secondary,
+                modifier = Modifier.weight(1f)
+            )
+            Text(
+                text = usage,
+                style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                color = palette.secondary
+            )
+        }
         LinearProgressIndicator(
             progress = { aidenBotMemoryUsageFraction(store) },
             color = palette.secondary,
@@ -308,11 +344,13 @@ private fun AidenBotMemoryRow(
     var showMenu by remember { mutableStateOf(false) }
     ListItem(
         headlineContent = {
-            Text(
-                entry.text,
-                style = MaterialTheme.typography.bodyLarge,
-                color = if (enabled) palette.foreground else palette.secondary
-            )
+            SelectionContainer {
+                Text(
+                    entry.text,
+                    style = MaterialTheme.typography.bodyLarge,
+                    color = if (enabled) palette.foreground else palette.secondary
+                )
+            }
         },
         trailingContent = {
             Box {

@@ -1,0 +1,39 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources xmlns:tools="http://schemas.android.com/tools">
+    <!-- Home Screen widgets -->
+    <string name="widget_aiden">Aiden</string>
+    <string name="widget_quick_actions_label" tools:ignore="UnusedResources">Quick Actions</string>
+    <string name="widget_active_runs_label" tools:ignore="UnusedResources">Active Runs</string>
+    <string name="widget_quick_actions_description" tools:ignore="UnusedResources">Start a new chat, live voice, Inbox, or Bots.</string>
+    <string name="widget_active_runs_description" tools:ignore="UnusedResources">See computers online, active runs, and what needs you.</string>
+
+    <string name="widget_quick_new_chat">New Chat</string>
+    <string name="widget_quick_live_voice">Live Voice</string>
+    <string name="widget_quick_inbox">Inbox</string>
+    <string name="widget_quick_bots">Bots</string>
+
+    <string name="widget_add_computer">Add a computer in Aiden</string>
+    <string name="widget_no_computers_online">No computers online</string>
+    <string name="widget_no_active_runs">No active runs</string>
+
+    <plurals name="widget_badge_needs_you">
+        <item quantity="one">%1$d needs you</item>
+        <item quantity="other">%1$d need you</item>
+    </plurals>
+    <plurals name="widget_needs_you_items">
+        <item quantity="one">%1$d item needs you</item>
+        <item quantity="other">%1$d items need you</item>
+    </plurals>
+    <plurals name="widget_active_run_count">
+        <item quantity="one">%1$d active run</item>
+        <item quantity="other">%1$d active runs</item>
+    </plurals>
+    <plurals name="widget_computers_online">
+        <item quantity="one">%1$d computer online</item>
+        <item quantity="other">%1$d computers online</item>
+    </plurals>
+    <plurals name="widget_computers_online_partial">
+        <item quantity="one">%1$d of %2$d computers online</item>
+        <item quantity="other">%1$d of %2$d computers online</item>
+    </plurals>
+</resources>

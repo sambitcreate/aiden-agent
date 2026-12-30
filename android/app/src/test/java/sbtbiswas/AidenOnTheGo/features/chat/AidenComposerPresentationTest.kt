@@ -34,6 +34,18 @@ class AidenComposerPresentationTest {
     }
 
     @Test
+    fun composerMetricsKeepIosHitTargetsWithInsetVisualControls() {
+        assertEquals(44.dp, AidenComposerMetrics.TouchTarget)
+        assertTrue(AidenComposerMetrics.ActionVisualSize < AidenComposerMetrics.TouchTarget)
+        assertTrue(AidenComposerMetrics.ChipVisualHeight < AidenComposerMetrics.TouchTarget)
+        assertTrue(AidenComposerMetrics.RunInputVisualHeight < AidenComposerMetrics.TouchTarget)
+        assertTrue(AidenComposerMetrics.FieldMinHeight > AidenComposerMetrics.ActionVisualSize)
+        val visualSize = AidenComposerMetrics.ActionVisualSize
+        assertEquals(visualSize / 2, aidenComposerActionCornerRadius(AidenComposerActionState.READY, visualSize))
+        assertTrue(aidenComposerActionCornerRadius(AidenComposerActionState.BUSY, visualSize) < visualSize / 2)
+    }
+
+    @Test
     fun thinkingLaddersUpToFourFitOneSegmentedRowAndLongerOnesBecomeAList() {
         assertEquals(AidenComposerThinkingSelector.NONE, aidenComposerThinkingSelector(emptyList()))
         assertEquals(AidenComposerThinkingSelector.SEGMENTED, aidenComposerThinkingSelector(listOf("low", "high")))

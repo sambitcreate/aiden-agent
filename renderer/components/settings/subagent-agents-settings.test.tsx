@@ -156,9 +156,7 @@ test("review dialog displays exact frontmatter, prompt body, and SHA-256 digest 
 
   await screen.findByText("security-reviewer");
 
-  const reviewButtons = screen.getAllByRole("button", { name: "Review & approve" });
-  // Second Review & approve button belongs to project security-reviewer.
-  fireEvent.click(reviewButtons[1]!);
+  fireEvent.click(screen.getByRole("button", { name: "Review & approve security-reviewer" }));
 
   const dialog = await screen.findByRole("dialog");
   within(dialog).getByText('Approve "security-reviewer"?');
@@ -180,7 +178,7 @@ test("review dialog displays exact frontmatter, prompt body, and SHA-256 digest 
   ]);
 
   // After approval, the Revoke button appears and invokes subagents:agents:revoke.
-  const revokeButton = await screen.findByRole("button", { name: "Revoke" });
+  const revokeButton = await screen.findByRole("button", { name: "Revoke security-reviewer" });
   fireEvent.click(revokeButton);
 
   await waitFor(() => {
