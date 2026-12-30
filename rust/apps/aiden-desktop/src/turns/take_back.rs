@@ -8,7 +8,7 @@
 
 use std::sync::Arc;
 
-use aiden_composer_core::draft_store::DraftDelivery;
+use aiden_composer_core::draft_store::{DraftChips, DraftDelivery, guidance_without_quotes};
 use aiden_feature_composer::ComposerHost as _;
 use aiden_generation_core::contracts::{AgentCommand, CancelOrigin, GenerationEnd};
 use aiden_json::{Object, Value};
@@ -24,6 +24,9 @@ pub struct SubmittedPrompt {
     message_id: String,
     /// The saved message keeps only the skill's name, so its chip is kept here.
     skill: Option<SelectedSkillInvocation>,
+    /// The saved text has its review comments and quotes written into it, so they are kept here
+    /// with the words they came with.
+    chips: Option<(String, DraftChips)>,
     /// Stop asked for this prompt back (`pendingTakeBackRef`).
     asked: bool,
 }
@@ -86,12 +89,13 @@ impl App {
     /// Remembers the message `chat_id`'s live turn answers, so an early Stop can take it back.
     pub(crate) fn record_submitted_prompt(&mut self, chat_id: &str, skill: Option<SelectedSkillInvocation>) {
         self.turns.take_back.restored_source = None;
+        let chips = self.turns.next_chips.take();
         let message_id = self.services.chats.get_shared(chat_id).ok().flatten().and_then(|chat| {
             let message = trailing_user_message(&chat).filter(|message| !has_design_context(message))?;
             id_of(message).map(str::to_owned)
         });
         if let Some(live) = self.turns.live.get_mut(chat_id) {
-            live.prompt = message_id.map(|message_id| SubmittedPrompt { message_id, skill, asked: false });
+            live.prompt = message_id.map(|message_id| SubmittedPrompt { message_id, skill, chips, asked: false });
         }
     }
 
@@ -115,6 +119,7 @@ impl App {
             && composer.edit.text.trim().is_empty()
             && composer.attachments.is_empty()
             && composer.grabbed_elements.is_empty()
+            && composer.chips.is_empty()
             && composer.mentions.is_empty()
             && composer.skill_selection.selected.is_none()
             && !composer.sending
@@ -178,12 +183,17 @@ impl App {
         }
         // A message was never a command, so what Send would run as one came from an app or a visual.
         let text = message.get("content").and_then(Value::as_str).unwrap_or_default();
-        let text = aiden_slash::core::quote_submitted_command(text).into_owned();
+        let (text, chips) = prompt.chips.unwrap_or_else(|| {
+            // A queued message is only text, which still says what its quotes were.
+            let (words, chips) = guidance_without_quotes(&[text.to_owned()]);
+            (words.concat(), chips)
+        });
+        let text = aiden_slash::core::quote_submitted_command(&text).into_owned();
         let grabbed_elements = message.get("grabbedElements").and_then(Value::as_array).cloned();
         self.turns.take_back.restored_source = message.get("inputSource").and_then(Value::as_str).map(|source| {
             RestoredSource { chat_id: chat_id.to_owned(), text: text.clone(), source: source.to_owned() }
         });
-        queue::deliver_draft(self, DraftDelivery::Restored { text, attachments, grabbed_elements });
+        queue::deliver_draft(self, DraftDelivery::Restored { text, attachments, grabbed_elements, chips });
         if let Some(skill) = prompt.skill {
             self.composer.skill_selection = selected_skill_composer_reducer(
                 &self.composer.skill_selection,

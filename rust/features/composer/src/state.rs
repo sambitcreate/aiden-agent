@@ -380,6 +380,10 @@ pub struct ComposerState {
     pub grabbed_close_at: Option<i64>,
     /// `copyTimerRef`: "Copied element context" turns back at this time (ms).
     pub grabbed_copied_until: Option<i64>,
+    /// Review comments and quotes staged for the next message (`reviewComments`, `quotes`).
+    pub chips: aiden_composer_core::draft_store::DraftChips,
+    /// The open card of one of [`Self::chips`].
+    pub chip_popover: crate::views::chip_popover::ChipPopover,
     /// True while `mark_design_comments_sent` is in flight before the message sends.
     pub comment_send_pending: bool,
     /// Prepared send waiting on an asynchronous `mark_design_comments_sent` reply.
@@ -401,6 +405,16 @@ impl ComposerState {
     #[must_use]
     pub fn is_typed(&self) -> bool {
         self.typed.is_typed(&self.edit)
+    }
+
+    /// Whether the draft holds something its text does not show (the message box's `data-message-draft`).
+    #[must_use]
+    pub fn has_staged_items(&self) -> bool {
+        !self.attachments.is_empty()
+            || !self.grabbed_elements.is_empty()
+            || !self.chips.is_empty()
+            || !self.mentions.is_empty()
+            || self.skill_selection.selected.is_some()
     }
 
     /// Ends dictation with `text`, the draft with the spoken words in it. Speech starts no command,

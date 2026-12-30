@@ -1516,7 +1516,8 @@ pub fn poll(app: &mut App, tx: &mut Tx) -> bool {
     let draft_empty = app.composer.edit.text.trim().is_empty()
         && app.composer.attachments.is_empty()
         && app.composer.mentions.is_empty()
-        && app.composer.grabbed_elements.is_empty();
+        && app.composer.grabbed_elements.is_empty()
+        && app.composer.chips.is_empty();
     let running = app.open_chat_busy();
     let dictating = app.dictation.composer_recording() || app.composer_dictation.is_textbox_readonly();
     let enabled = app.live.enabled_ui;

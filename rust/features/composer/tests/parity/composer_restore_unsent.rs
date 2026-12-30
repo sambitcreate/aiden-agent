@@ -1,6 +1,6 @@
 //! port-of: renderer/components/composer-restore-unsent.test.tsx
 
-use aiden_composer_core::draft_store::{DraftStore, MemoryDraftStorage, StageOptions};
+use aiden_composer_core::draft_store::{DraftChips, DraftStore, MemoryDraftStorage, StageOptions};
 use aiden_feature_composer::fake::FakeComposerHost;
 use aiden_feature_composer::{STAGED_TEXT_NOTICE, deliver_draft};
 use aiden_protocol::{Attachment, AttachmentKind};
@@ -35,7 +35,9 @@ fn an_open_composer_takes_back_the_text_and_the_attachments_of_a_cancelled_send(
     let mut store = DraftStore::new(MemoryDraftStorage::default());
     let mut h = mount(FakeComposerHost::new());
     store.mount(CHAT);
-    let delivery = store.restore_unsent_message(CHAT, "Fix the login bug", &[notes()], &[]).expect("delivered live");
+    let delivery = store
+        .restore_unsent_message(CHAT, "Fix the login bug", &[notes()], &[], &DraftChips::default())
+        .expect("delivered live");
     h.update(|s, _| deliver_draft(s, delivery));
     h.settle();
     assert_eq!(h.state().draft(), "Fix the login bug");
@@ -67,7 +69,7 @@ fn staged_text_says_a_visual_added_it_unless_the_stager_asks_for_no_notice() {
 #[test]
 fn with_no_composer_open_the_message_waits_for_the_next_one() {
     let mut store = DraftStore::new(MemoryDraftStorage::default());
-    assert_eq!(store.restore_unsent_message(CHAT, "Fix the login bug", &[notes()], &[]), None);
+    assert_eq!(store.restore_unsent_message(CHAT, "Fix the login bug", &[notes()], &[], &DraftChips::default()), None);
     // The next composer opens on the stored draft and its attachment seed.
     let mut host = FakeComposerHost::new();
     host.state.edit = rune::TextEdit::new(&store.load(CHAT).text);
