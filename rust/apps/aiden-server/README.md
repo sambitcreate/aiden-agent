@@ -120,7 +120,22 @@ These read and write `<agentDir>` in the formats of main's `packages/cli`:
   `modelOverrides`, only `headers` and `compat` do.
 - `compaction_end` carries the summary, the token counts and what the summary cost, but no
   `firstKeptEntryId`.
-- The model's instructions do not point to engine documentation, because the Rust app ships none.
+
+## What a workspace chat is offered
+
+This holds for the chats of `aiden serve` and for `aiden run`, not for Bots, which have only their own tools.
+
+- With Full access the model gets `read_file`, `edit_file`, `write_file` and `run_command`, and a short
+  prompt. With Ask it also gets `list_dir`, `glob` and `grep`, and must describe each command for the
+  approval card. A scheduled run keeps the search tools at either permission.
+- The tools of the chat's connectors are declared from the start. `todo`, `advisor`, `render_artifact`,
+  `render_ui`, `web_search` and the memory tools wait behind `load_tools`, which never asks. A loaded tool
+  stays declared for the chat, also after a compaction. Always-on memory facts come last in the prompt, so
+  that a changed fact leaves the cached start of it alone.
+- The output of a long command is cut in the middle. With Full access the whole of it, up to 2 MiB and with
+  credentials masked, is in `aiden-cmd-output-serve-<id>.log` in the temporary folder while the turn runs,
+  and the model is told where. Only this user can read the file. A turn keeps the newest eight; they go when
+  it ends, and the next start removes what a killed server left.
 
 ## The Electron lease caveat
 

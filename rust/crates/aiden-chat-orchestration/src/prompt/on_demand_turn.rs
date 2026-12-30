@@ -21,23 +21,15 @@ use aiden_json::Value;
 use super::on_demand::{
     AdmittedTool, ON_DEMAND_DECLARED_ENTRY, OnDemandLoadNote, OnDemandTools, create_on_demand_tools,
     declare_on_demand_load_notes, declare_on_demand_summary, default_on_demand_tool_names, design_canvas_catalog_line,
-    has_on_demand_load_notes, on_demand_declared_names,
+    has_on_demand_load_notes, on_demand_declared_names, shared_catalog_line,
 };
 use crate::app_tools::app_tool_summary;
 
 const VISUALIZE_GUIDE_TOOL_NAME: &str = "visualize_guide";
 const DESIGN_MODE_TOOL_NAME: &str = "design_mode";
 
-/// main: rpiv-todo/extension.ts `createTodoExtensionRuntime`.
-const TODO_LINE: &str = "Manage multi-step task checklist (3+ checkpoints)";
 /// main: advisor-runtime.ts `createExtension`.
 const ADVISOR_LINE: &str = "Ask a stronger model";
-/// main: web-search.ts `createTool`.
-const WEB_SEARCH_LINE: &str = "Search the web";
-/// main: memory-context.ts `createMemoryExtension`.
-const RECALL_MEMORY_LINE: &str = "Search saved memory";
-const REMEMBER_FACT_LINE: &str = "Save a memory fact";
-const FORGET_FACT_LINE: &str = "Delete a memory fact";
 
 /// The tools whose extension's prompt comes with the load, and the note's key there.
 const GUIDANCE_ON_LOAD: [(&str, &str); 2] =
@@ -76,13 +68,8 @@ fn catalog_line(name: &str, render_ui: bool, inline_visuals: bool) -> Option<&'s
         VISUALIZE_GUIDE_TOOL_NAME => Some(VISUALIZE_GUIDE_PAGES_LINE),
         WORKSPACE_ARTIFACT_TOOL_NAME => Some(WORKSPACE_ARTIFACT_LINE),
         DESIGN_MODE_TOOL_NAME => Some(DESIGN_MODE_LINE),
-        TODO_TOOL_NAME => Some(TODO_LINE),
         ADVISOR_TOOL_NAME => Some(ADVISOR_LINE),
-        "web_search" => Some(WEB_SEARCH_LINE),
-        "recall_memory" => Some(RECALL_MEMORY_LINE),
-        "remember_fact" => Some(REMEMBER_FACT_LINE),
-        "forget_fact" => Some(FORGET_FACT_LINE),
-        _ => app_tool_summary(name).or_else(|| design_canvas_catalog_line(name)),
+        _ => shared_catalog_line(name).or_else(|| app_tool_summary(name)).or_else(|| design_canvas_catalog_line(name)),
     }
 }
 

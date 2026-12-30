@@ -84,13 +84,18 @@ async fn card(owner: &DaemonTurnOwnerClient) -> (String, String, String) {
     (field("approvalId"), field("toolName"), field("summary"))
 }
 
-fn offered_tools(request: &Value) -> Vec<String> {
+/// The memory tools the chat is offered: declared, or named by `load_tools`
+/// (daemon-turns.test.mjs:3988-3997).
+fn offered_tools(request: &Value) -> Vec<&'static str> {
     let tools = request.get("tools").and_then(Value::as_array).cloned().unwrap_or_default();
-    tools
-        .iter()
-        .filter_map(|tool| tool.get("function")?.get("name")?.as_str().map(str::to_owned))
-        .filter(|name| name.ends_with("_memory") || name.ends_with("_fact"))
-        .collect()
+    let offers = |name: &str| {
+        tools.iter().filter_map(|tool| tool.get("function")).any(|tool| {
+            let text = |key: &str| tool.get(key).and_then(Value::as_str).unwrap_or_default();
+            text("name") == name
+                || (text("name") == "load_tools" && text("description").contains(&format!("\n- {name}:")))
+        })
+    };
+    ["recall_memory", "remember_fact", "forget_fact"].into_iter().filter(|name| offers(name)).collect()
 }
 
 fn last_result(f: &DaemonFixture) -> String {
