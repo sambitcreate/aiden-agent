@@ -5392,10 +5392,16 @@ mod tests {
     #[test]
     fn every_bot_panel_tab_renders_real_feature_view_without_placeholders() {
         let (_dir, app) = test_app();
-        let mut h = Harness::mount(app, |s, cx| route_view(s, cx, "/bots/bot-ui-test"), (1280.0, 800.0), true);
+        let mut h = Harness::mount(
+            app,
+            |s, cx| rune::col().child(route_view(s, cx, "/bots/bot-ui-test")).children(overlays(s, cx)),
+            (1280.0, 800.0),
+            true,
+        );
+        h.update(|s, _| s.open_bot_route("bot-ui-test"));
 
         let tab_expectations: &[(&str, &str)] = &[
-            ("settings", "bot-model-picker-trigger"),
+            ("settings", "ba-delete-bot"),
             ("browser", "bot-panel-body"),
             ("computer", "bot-panel-body"),
             ("routines", "bot-routines-view"),
@@ -5412,6 +5418,7 @@ mod tests {
                     super::super::side_panel::open(s, tab);
                 }
                 if *tab == "routines" {
+                    super::super::side_panel::mark_read(s, BotPanelPart::Routines);
                     s.bots_ui.wake_ups = vec![BotWakeUpRoutine {
                         id: "wake-1".to_owned(),
                         bot_id: "bot-ui-test".to_owned(),
@@ -5425,6 +5432,20 @@ mod tests {
                         updated_at: 1,
                         order: 0,
                     }];
+                }
+            });
+            assert!(
+                h.by_key(expected_key).is_some(),
+                "tab `{tab}` should render real feature view key `{expected_key}`"
+            );
+            assert!(h.by_label(&format!("Bot panel: {tab}")).is_none(), "tab `{tab}` must not render placeholder text");
+            if *tab == "routines" {
+                assert!(h.by_key("bot-event-routines").is_some());
+                assert!(h.by_key("bot-connector-watches").is_some());
+                assert!(h.by_key("wakeup-row-wake-1").is_some());
+                // A dialog makes the page under it inert, so it comes last.
+                h.update(|s, _| {
+                    s.bots_ui.routine_model_routine_id = Some("morning".to_owned());
                     s.bots_ui.routine_model_dialog = Some(BotRoutineModelDialogState {
                         routine_name: "Morning check".to_owned(),
                         settings: None,
@@ -5441,18 +5462,9 @@ mod tests {
                         runs: Vec::new(),
                         leaving: false,
                     });
-                }
-            });
-            assert!(
-                h.by_key(expected_key).is_some(),
-                "tab `{tab}` should render real feature view key `{expected_key}`"
-            );
-            assert!(h.by_label(&format!("Bot panel: {tab}")).is_none(), "tab `{tab}` must not render placeholder text");
-            if *tab == "routines" {
-                assert!(h.by_key("bot-event-routines").is_some());
-                assert!(h.by_key("bot-connector-watches").is_some());
-                assert!(h.by_key("bot-wake-ups-list").is_some());
+                });
                 assert!(h.by_key("bot-routine-model-dialog").is_some());
+                h.update(|s, _| s.bots_ui.routine_model_dialog = None);
             }
         }
     }
@@ -5970,7 +5982,13 @@ mod tests {
         let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build().expect("rt");
         app.scheduled.runtime_handle = Some(rt.handle().clone());
         crate::bots::routine_events::ensure_desktop_bot_routines(&mut app).expect("the routine host starts");
-        let mut h = Harness::mount(app, |s, cx| route_view(s, cx, "/bots/bot-ui-test"), (1280.0, 800.0), true);
+        let mut h = Harness::mount(
+            app,
+            |s, cx| rune::col().child(route_view(s, cx, "/bots/bot-ui-test")).children(overlays(s, cx)),
+            (1280.0, 800.0),
+            true,
+        );
+        h.update(|s, _| s.open_bot_route("bot-ui-test"));
         h.update(|s, _| {
             s.bots_ui.panel_tab = "routines".to_owned();
             s.bots_ui.routines.clear();
@@ -6093,11 +6111,18 @@ mod tests {
     #[test]
     fn learning_memory_and_open_work_pages_wire_real_inputs_and_actions() {
         let (_dir, app) = test_app();
-        let mut h = Harness::mount(app, |s, cx| route_view(s, cx, "/bots/bot-ui-test"), (1280.0, 800.0), true);
+        let mut h = Harness::mount(
+            app,
+            |s, cx| rune::col().child(route_view(s, cx, "/bots/bot-ui-test")).children(overlays(s, cx)),
+            (1280.0, 800.0),
+            true,
+        );
+        h.update(|s, _| s.open_bot_route("bot-ui-test"));
 
         // Learning: real entries and Undo / Remove callbacks.
         h.update(|s, _| {
             s.bots_ui.panel_tab = "learning".to_owned();
+            super::super::side_panel::mark_read(s, BotPanelPart::Learning);
             s.bots_ui.learning_overview = BotLearningOverview {
                 lessons: vec![aiden_feature_bots_pages::learning_page::BotLearnedLesson {
                     id: "l1".to_owned(),
@@ -7125,6 +7150,7 @@ mod tests {
         assert!(!parts.contains(&BotPanelPart::Routines), "Refresh does not reload the routines above them: {parts:?}");
 
         // Clicking Model on a saved watch row while on the Routines view mounts the routine-model dialog.
+        app.open_bot_route("bot-ui-test");
         app.bots_ui.panel_open = true;
         app.bots_ui.panel_tab = "routines".to_owned();
         app.bots_ui.connector_watches.watches.push(
@@ -7148,7 +7174,12 @@ mod tests {
                 last_error: None,
             },
         );
-        let mut h = Harness::mount(app, |s, cx| route_view(s, cx, "/bots/bot-ui-test"), (1280.0, 900.0), true);
+        let mut h = Harness::mount(
+            app,
+            |s, cx| rune::col().child(route_view(s, cx, "/bots/bot-ui-test")).children(overlays(s, cx)),
+            (1280.0, 900.0),
+            true,
+        );
         let model_btn = h.by_role("button", "Model for Receipts").expect("Watch Model button on Watches tab");
         h.click_node(&model_btn);
         h.settle();

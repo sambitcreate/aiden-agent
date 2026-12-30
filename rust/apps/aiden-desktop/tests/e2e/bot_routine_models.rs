@@ -181,6 +181,7 @@ fn a_routine_model_and_its_explicit_fallback_can_be_saved_from_the_routines_tab_
     open_model_dialog(&mut app);
     // `bot-routine-models.tsx:322`.
     assert!(app.role("dialog", "Model for Morning review").is_some());
+    crate::bot_side_panel::look::snap(&mut app, "routine-model");
     let initial = read_settings(&app, &routine_id);
     assert_eq!(initial["selection"], json!({ "mode": "inherit" }));
     assert!(initial.get("lastMutationId").is_none_or(Value::is_null), "nothing was saved yet: {initial}");

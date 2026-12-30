@@ -4345,7 +4345,8 @@
     "milestone": "v0.5",
     "status": "ported",
     "rust": [
-      "rust/features/bots/tests/parity/bot_sidebar.rs"
+      "rust/features/bots/tests/parity/bot_sidebar.rs",
+      "rust/features/bots/tests/parity/bot_sidebar/bubbles_and_load_error.rs"
     ],
     "portedAgainst": {
       "commit": "7aaa78340",

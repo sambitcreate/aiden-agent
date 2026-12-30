@@ -123,6 +123,15 @@ fn quiet_hours_and_disable_a_tool_are_dialogs_over_the_window() {
     app.wait_until("the tools", |a| a.h.by_key("ba-disable-tool-dialog").is_some());
     snap(&mut app, "disable-tool");
     centred(&app, "ba-disable-tool-dialog");
+    app.press("Escape");
+    app.wait_until("no dialog", |a| a.h.by_key("ba-disable-tool-dialog").is_none());
+    app.fill("ba-subtitle-input", "Plans meals and shopping");
+    app.wait_until("Save", |a| a.role("region", "Unsaved changes").is_some());
+    app.h.settle();
+    snap(&mut app, "settings-edits");
+    let (panel, bar) = (rect(&app, "bot-side-panel"), app.role("region", "Unsaved changes").unwrap().info.rect);
+    assert!(bar[1] + bar[3] <= WINDOW.1 && bar[1] > WINDOW.1 - 90.0, "it stays at the bottom: {bar:?}");
+    assert!(bar[0] >= panel[0] && bar[0] + bar[2] <= panel[0] + panel[2]);
 }
 
 /// What the stories in `rust/tools/reference-shots/stories/bots-panel` answer `channel` with.
@@ -196,6 +205,8 @@ fn routines_are_cards_and_their_editors_dialogs() {
     app.click_key("re-cancel");
     app.resize((1280.0, 2100.0));
     press(&mut app, "er-open-add");
+    app.click_role("radio", "A page or script gives a new answer");
+    app.h.settle();
     snap(&mut app, "event-editor");
     app.click_key("er-cancel");
     press(&mut app, "cw-open-add");
@@ -316,6 +327,18 @@ fn the_bots_page_without_a_bot_offers_one() {
     }
     app.wait_until("the page", |a| a.button("Templates").is_some());
     snap(&mut app, "home-empty");
+    let bots = app.h.state().bots_ui.sidebar.bots_data.clone();
+    app.h.update(|s, _| {
+        s.bots_ui.sidebar.bots_data = None;
+        s.bots_ui.sidebar.list_error = Some("nope".to_owned());
+    });
+    app.h.settle();
+    snap(&mut app, "home-error");
+    assert_eq!(app.all("alert").len(), 2, "in the sidebar and on the page (`bots-view.tsx:83-107`)");
+    app.h.update(|s, _| {
+        s.bots_ui.sidebar.bots_data = bots;
+        s.bots_ui.sidebar.list_error = None;
+    });
     app.click_button("Templates");
     app.wait_until("the templates", |a| a.role("dialog", "Templates").is_some());
     snap(&mut app, "templates");

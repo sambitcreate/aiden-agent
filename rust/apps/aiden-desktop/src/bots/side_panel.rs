@@ -147,6 +147,9 @@ fn start_of_today(app: &App) -> f64 {
         .map_or(now, |secs| secs * 1_000) as f64
 }
 
+#[cfg(test)]
+pub(super) use overview::mark_read;
+
 /// Whether the Bot chat on screen is the panel's Bot.
 pub(crate) fn chat_open(app: &App) -> bool {
     super::chat_sync::open_chat(app).is_some()

@@ -80,6 +80,14 @@ pub(super) fn read_of(s: &App, part: BotPanelPart) -> (bool, bool) {
     (!shown && !failed, !shown && failed)
 }
 
+/// As if `part` had been read, for a test that puts what it shows there itself.
+#[cfg(test)]
+pub(in crate::bots) fn mark_read(app: &mut App, part: BotPanelPart) {
+    let overview = &mut app.bots_ui.side_panel.overview;
+    overview.shown.insert(part);
+    overview.routines_read |= part == BotPanelPart::Routines;
+}
+
 /// The person asks for `part` again after it could not be read.
 pub(in crate::bots) fn read_again(app: &mut App, part: BotPanelPart) {
     app.bots_ui.side_panel.overview.failed.remove(&part);
