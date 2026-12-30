@@ -2,8 +2,8 @@
 
 use std::time::Duration;
 
-use super::remote_bot_composer::opened;
-use super::*;
+use super::super::remote_bot_composer::opened;
+use super::super::*;
 
 /// Runs the app's `poll`: whether it asks for a new drawing.
 fn polled(h: &mut Harness<App>) -> bool {

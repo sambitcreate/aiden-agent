@@ -5397,7 +5397,6 @@ fn remote_bot_chat_route_view(s: &App, host_id: &str, bot_id: &str, header_pads:
 mod tests {
     mod bot_composer;
     mod bot_switch;
-    mod formulas;
     mod left_sends;
     mod paired_bot_look;
     mod remote_bot_composer;
