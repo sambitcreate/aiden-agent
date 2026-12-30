@@ -29,6 +29,11 @@ const MAX_NAMES_PER_CALL: usize = 20;
 pub const ON_DEMAND_TOOL_NAMES: &[&str] = &[
     "subagent",
     "advisor",
+    "todo",
+    "web_search",
+    "recall_memory",
+    "remember_fact",
+    "forget_fact",
     "schedule_task",
     "list_projects",
     "list_mcp_servers",
@@ -321,6 +326,11 @@ pub fn declare_on_demand_load_notes(mut tool: AdmittedTool, notes: Vec<OnDemandL
     tool
 }
 
+/// `hasOnDemandLoadNotes`: whether the tool's guidance comes with the `load_tools` answer that loads it.
+pub fn has_on_demand_load_notes(tool: &AdmittedTool) -> bool {
+    !tool.on_demand_load_notes.is_empty()
+}
+
 /// `onDemandDeclaredNames`: the on-demand names in `tools`, in declared order.
 pub fn on_demand_declared_names(tools: &[AdmittedTool], on_demand: &[AdmittedTool]) -> Vec<String> {
     let names: HashSet<&str> = on_demand.iter().map(AdmittedTool::name).collect();
@@ -607,12 +617,7 @@ pub fn create_on_demand_tools(tools: &[AdmittedTool], names: &HashSet<String>) -
         .map(|tool| format!("- {}: {}", tool.name(), on_demand_catalog_line(tool)))
         .collect::<Vec<_>>()
         .join("\n");
-    let description = [
-        "Load more tools by name. They can be called from your next step and stay loaded for this chat.",
-        "Load a tool before its first use, including tools your instructions mention.",
-        &catalog,
-    ]
-    .join("\n");
+    let description = format!("Load tools by name (usable next step):\n{catalog}");
     let parameters = json!({
         "type": "object",
         "properties": {

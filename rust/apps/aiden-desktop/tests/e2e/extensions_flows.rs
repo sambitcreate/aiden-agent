@@ -214,11 +214,11 @@ fn extension_turns_keep_the_prompt_prefix_byte_stable_across_turns_and_relaunch(
     assert_eq!(chat.len(), 3, "three chat turns reached the model");
     let tools = |body: &Value| aiden_json::to_string(body.get("tools").expect("tools declared"));
     let messages = |body: &Value| body.get("messages").and_then(Value::as_array).cloned().expect("messages");
-    // `display_image` and `advisor` are named by `load_tools` (main/services/on-demand-tools.ts:33,44).
-    for tool_name in ["ask_user_question", "todo", "load_tools"] {
+    // These are named by `load_tools` (on-demand-tools.ts:33-54 at v0.75.0).
+    for tool_name in ["ask_user_question", "load_tools"] {
         assert!(tools(chat[0]).contains(&format!("\"{tool_name}\"")), "{tool_name} is declared");
     }
-    for tool_name in ["display_image", "advisor"] {
+    for tool_name in ["display_image", "advisor", "todo"] {
         assert!(tools(chat[0]).contains(&format!("- {tool_name}:")), "{tool_name} is offered");
     }
     for pair in chat.windows(2) {
@@ -231,6 +231,94 @@ fn extension_turns_keep_the_prompt_prefix_byte_stable_across_turns_and_relaunch(
                 aiden_json::to_string(&later[index]),
                 "message {index} of the earlier request is the later request's prefix"
             );
+        }
+    }
+}
+
+/// v0.75 (#1246): the to-do list, web search and memory wait behind `load_tools` with one line each.
+/// The to-do guidance is in no request until its load answers with it, and from then on the chat
+/// keeps the tool while the start of the prompt does not move.
+#[test]
+fn todo_web_search_and_memory_wait_for_a_load_and_the_prompt_start_stays_put() {
+    const TODO_GUIDANCE: &str = "at least three distinct, verifiable checkpoints";
+    const HELD_BACK: [(&str, &str); 5] = [
+        ("todo", "Manage multi-step task checklist (3+ checkpoints)"),
+        ("web_search", "Search the web"),
+        ("recall_memory", "Search saved memory"),
+        ("remember_fact", "Save a memory fact"),
+        ("forget_fact", "Delete a memory fact"),
+    ];
+    let mut app = launched();
+    app.h.update(|s, _| {
+        s.services.settings.set(&json!({ "memoryEnabled": true })).expect("memory setting");
+        s.reload_settings();
+    });
+    let search = crate::helper_permissions::web_search::search_service();
+    crate::helper_permissions::web_search::turn_on(&mut app, &search, "exa", "anonymous");
+    app.pump();
+    script_reply(&app, "First on-demand turn", "Reply one.");
+    app.send("First on-demand turn");
+    app.wait_for_reply("Reply one.");
+    let arguments = json!({ "action": "create", "subject": "Ship it" }).as_object().cloned().expect("object");
+    let scenario = app
+        .provider
+        .enqueue_tool_scenario(ToolScenario {
+            prompt: "Track the on-demand work".to_owned(),
+            calls: vec![ScriptedCall { name: "todo".to_owned(), arguments }],
+            final_text: "Tracked.".to_owned(),
+        })
+        .expect("enqueue todo scenario");
+    app.send("Track the on-demand work");
+    app.wait_until("the todo scenario completed", |_| scenario.state().completed);
+    assert_eq!(scenario.state().error, None);
+    app.wait_for_reply("Tracked.");
+    script_reply(&app, "Third on-demand turn", "Reply three.");
+    app.send("Third on-demand turn");
+    app.wait_for_reply("Reply three.");
+
+    let chat: Vec<Value> = app
+        .provider
+        .requests()
+        .into_iter()
+        .map(|request| request.body)
+        .filter(|body| {
+            let text = aiden_json::to_string(body);
+            text.contains("\"load_tools\"") && text.contains("First on-demand turn")
+        })
+        .collect();
+    // One request, then the load, the call and the answer, then one more.
+    assert_eq!(chat.len(), 5);
+    let functions = |body: &Value| -> Vec<Object> {
+        let tools = body.get("tools").and_then(Value::as_array).expect("tools");
+        tools.iter().filter_map(|tool| tool.get("function").and_then(Value::as_object).cloned()).collect()
+    };
+    let field = |function: &Object, key: &str| function.get(key).and_then(Value::as_str).unwrap_or_default().to_owned();
+    let names = |body: &Value| functions(body).iter().map(|function| field(function, "name")).collect::<Vec<_>>();
+    let system = |body: &Value| -> String {
+        let messages = body.get("messages").and_then(Value::as_array).expect("messages");
+        let role = |message: &&Value| message.get("role").and_then(Value::as_str) == Some("system");
+        messages.iter().take_while(role).map(aiden_json::to_string).collect()
+    };
+
+    let first = functions(&chat[0]);
+    let loader = first.iter().find(|function| field(function, "name") == "load_tools").expect("load_tools");
+    for (name, line) in HELD_BACK {
+        assert!(!names(&chat[0]).contains(&name.to_owned()), "{name} waits");
+        let entry = format!("- {name}: {line}");
+        assert!(field(loader, "description").lines().any(|listed| listed == entry), "{entry}");
+    }
+    assert!(!aiden_json::to_string(&chat[0]).contains(TODO_GUIDANCE), "guidance comes with the load");
+    // Memory has no guidance of its own to load, so the prompt says when to save.
+    assert!(system(&chat[0]).contains("save each rule and decision with remember_fact"), "{}", system(&chat[0]));
+
+    assert_eq!(names(&chat[1]), names(&chat[0]));
+    assert!(aiden_json::to_string(&chat[2]).contains(TODO_GUIDANCE), "the load explains the tool");
+    let mut loaded = names(&chat[0]);
+    loaded.push("todo".to_owned());
+    for (index, body) in chat.iter().enumerate() {
+        assert_eq!(system(body), system(&chat[0]), "request {index}: the prompt does not move");
+        if index >= 2 {
+            assert_eq!(names(body), loaded, "request {index}: the loaded tool is added at the end and kept");
         }
     }
 }

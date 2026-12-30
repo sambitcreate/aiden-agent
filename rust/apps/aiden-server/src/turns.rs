@@ -153,10 +153,12 @@ impl TurnBook {
         // `turnLease.commit(persisted.messageId)`: the saved assistant is marked in the chat's
         // journal after the chat write (or reconciled after a journal batch failure), so
         // `syncChatMessagesToPiSession` keeps it once.
-        let marked = self
-            .sessions
-            .get()
-            .is_some_and(|sessions| sessions.mark_visible_message(&route.chat_id, &id).unwrap_or(false));
+        let held = service.as_ref().is_some_and(|service| service.holds_visible_turn(stream_id));
+        let marked = !held
+            && self
+                .sessions
+                .get()
+                .is_some_and(|sessions| sessions.mark_visible_message(&route.chat_id, &id).unwrap_or(false));
         if let Some(service) = service {
             service.commit_visible_turn(stream_id, &id, marked);
         }
