@@ -185,3 +185,33 @@ fn cloudflares_ids_are_asked_for_in_the_setup() {
     assert_eq!(sent.path, "/gateway.ai.cloudflare.com/v1/account/gateway/compat/chat/completions");
     assert_eq!(sent.header("cf-aig-authorization"), Some("Bearer entered-key"));
 }
+
+/// First-run setup asks the same questions, and goes on with the provider.
+#[test]
+fn setup_asks_cloudflares_questions_and_goes_on_with_it() {
+    use aiden_feature_onboarding::view::{
+        INLINE_AUTH_INPUT_KEY, INLINE_AUTH_SUBMIT_KEY, NAME_KEY, PROVIDER_SEARCH_KEY,
+    };
+    let (mut app, _hosted) = launch(Options::default().empty(), answer);
+    app.wait_until("onboarding panel", |a| a.h.by_key("onboarding-panel").is_some());
+    app.fill(NAME_KEY, aiden_e2e::E2E_PROFILE_NAME);
+    app.click_starting("button", "Continue");
+    app.wait_until("the connection methods", |a| a.role("heading", "Connect your AI").is_some());
+    app.click_starting("button", "More providers");
+    app.fill(PROVIDER_SEARCH_KEY, "Workers AI");
+    app.click_key("onboarding-choice-more-cloudflare-workers-ai");
+    app.wait_until("its methods", |a| a.h.by_key("onboarding-builtin-method-cloudflare-workers-ai-api_key").is_some());
+    app.click_key("onboarding-builtin-method-cloudflare-workers-ai-api_key");
+    for (question, text) in [("Enter Cloudflare API key", "entered-key"), ("Enter Cloudflare account ID", "account")] {
+        app.wait_until(question, |a| a.has_text(question));
+        app.fill(INLINE_AUTH_INPUT_KEY, text);
+        app.click_key(INLINE_AUTH_SUBMIT_KEY);
+    }
+    app.wait_until("the credential", |a| stored(a, "cloudflare-workers-ai").is_some());
+    let env = json!({ "CLOUDFLARE_ACCOUNT_ID": "account" });
+    let credential = json!({ "type": "api_key", "key": "entered-key", "env": env });
+    assert_eq!(stored(&app, "cloudflare-workers-ai"), Some(credential));
+    app.click_starting("button", "Continue");
+    app.wait_until("the next step", |a| a.role("heading", "Project folder & safety").is_some());
+    assert_eq!(app.state().providers.selection.provider_id, "cloudflare-workers-ai");
+}
