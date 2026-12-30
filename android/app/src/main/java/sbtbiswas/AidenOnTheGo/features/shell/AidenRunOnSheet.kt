@@ -29,6 +29,7 @@ import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.Devices
+import androidx.compose.material.icons.outlined.Dns
 import androidx.compose.material3.BottomSheetDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
@@ -65,6 +66,7 @@ import sbtbiswas.AidenOnTheGo.features.shared.AidenMachineIcon
 import sbtbiswas.AidenOnTheGo.features.shared.AidenMachineKind
 import sbtbiswas.AidenOnTheGo.features.shared.AidenStillBottomSheet
 import sbtbiswas.AidenOnTheGo.models.AidenHomeMachineSummary
+import sbtbiswas.AidenOnTheGo.models.AidenServerHost
 import sbtbiswas.AidenOnTheGo.ui.theme.AidenMotion
 import sbtbiswas.AidenOnTheGo.ui.theme.AidenShape
 import sbtbiswas.AidenOnTheGo.ui.theme.AidenSkeletonList
@@ -97,6 +99,7 @@ data class AidenRunOnCopy(
     val needsPairing: String = "Needs pairing",
     val revoked: String = "Access revoked",
     val platformLinux: String = "Linux",
+    val platformMac: String = "Mac",
     val botsRunningOne: String = "1 Bot running",
     val botsRunningManyFormat: String = "%1\$d Bots running",
     val chatsRunningOne: String = "1 chat running",
@@ -156,12 +159,35 @@ object AidenRunOnResolver {
         else -> AidenRunOnPower.OFFLINE
     }
 
+    /** Maps every [AidenMachineStatus] (including CONNECTING and NEEDS_PAIRING) to [AidenRunOnPower]. */
+    fun powerOf(status: AidenMachineStatus): AidenRunOnPower = when (status) {
+        AidenMachineStatus.ONLINE -> AidenRunOnPower.ONLINE
+        AidenMachineStatus.CONNECTING -> AidenRunOnPower.CONNECTING
+        AidenMachineStatus.OFFLINE -> AidenRunOnPower.OFFLINE
+        AidenMachineStatus.NEEDS_PAIRING -> AidenRunOnPower.NEEDS_PAIRING
+        AidenMachineStatus.REVOKED -> AidenRunOnPower.REVOKED
+    }
+
     /** Linux is named; a Mac running the Aiden app draws as itself and carries no label. */
     fun platformLabel(kind: AidenMachineKind, copy: AidenRunOnCopy = AidenRunOnCopy()): String? = when (kind) {
         AidenMachineKind.LINUX_MINI,
         AidenMachineKind.LINUX_WORKSTATION,
         AidenMachineKind.LINUX_DESKTOP -> copy.platformLinux
         else -> null
+    }
+
+    /**
+     * Platform label from revision 71 host metadata, matching iOS `AidenRunOnResolver.platformLabel`:
+     * Linux hosts are labeled `"Linux"` and macOS headless servers (`aiden serve`) are labeled `"Mac"`.
+     */
+    fun platformLabel(host: AidenServerHost?, copy: AidenRunOnCopy = AidenRunOnCopy()): String? {
+        if (host == null) return null
+        return when {
+            host.platform == AidenServerHost.Platform.LINUX -> copy.platformLinux
+            host.kind == AidenServerHost.Kind.SERVER && host.platform == AidenServerHost.Platform.DARWIN ->
+                copy.platformMac
+            else -> null
+        }
     }
 
     fun toneOf(power: AidenRunOnPower): AidenRunOnTone = when (power) {
@@ -216,16 +242,22 @@ object AidenRunOnResolver {
         lastConnectedAt: Map<String, Instant> = emptyMap(),
         excluding: Set<String> = emptySet(),
         now: Instant = Instant.now(),
-        copy: AidenRunOnCopy = AidenRunOnCopy()
+        copy: AidenRunOnCopy = AidenRunOnCopy(),
+        statuses: Map<String, AidenMachineStatus> = emptyMap(),
+        hosts: Map<String, AidenServerHost> = emptyMap(),
+        serverInstanceIds: Set<String> = emptySet()
     ): List<AidenRunOnComputer> {
         val effectiveSelected = selectedId ?: defaultSelection(machines)
         return machines
             .filter { it.instanceId !in excluding }
             .map { machine ->
-                val power = powerOf(machine)
+                val power = statuses[machine.instanceId]?.let(::powerOf) ?: powerOf(machine)
+                val host = hosts[machine.instanceId]
+                val isServer = host?.isHeadlessServer == true || machine.instanceId in serverInstanceIds
                 val machineActivity = activity[machine.instanceId] ?: AidenRunOnActivity()
+                val platform = platformLabel(host, copy) ?: platformLabel(machine.machineKind, copy)
                 val parts = listOfNotNull(
-                    platformLabel(machine.machineKind, copy),
+                    platform,
                     status(power, machineActivity, lastConnectedAt[machine.instanceId], now, copy)
                 )
                 AidenRunOnComputer(
@@ -237,10 +269,43 @@ object AidenRunOnResolver {
                     isSelected = machine.instanceId == effectiveSelected,
                     status = parts.joinToString(" · "),
                     tone = toneOf(power),
-                    keepAwakeActive = machine.keepAwakeActive
+                    keepAwakeActive = machine.keepAwakeActive,
+                    isServer = isServer
                 )
             }
     }
+
+    /** Turns full [AidenMachineRow]s into Run-On rows, preserving CONNECTING, NEEDS_PAIRING and headless server glyphs. */
+    fun computersFromRows(
+        rows: List<AidenMachineRow>,
+        activity: Map<String, AidenRunOnActivity> = emptyMap(),
+        keepAwakeIds: Set<String> = emptySet(),
+        excluding: Set<String> = emptySet(),
+        now: Instant = Instant.now(),
+        copy: AidenRunOnCopy = AidenRunOnCopy()
+    ): List<AidenRunOnComputer> = rows
+        .filter { it.id !in excluding }
+        .map { row ->
+            val power = powerOf(row.status)
+            val isServer = row.host?.isHeadlessServer == true
+            val platform = platformLabel(row.host, copy) ?: platformLabel(row.kind, copy)
+            val parts = listOfNotNull(
+                platform,
+                status(power, activity[row.id] ?: AidenRunOnActivity(), row.lastConnectedAt, now, copy)
+            )
+            AidenRunOnComputer(
+                id = row.id,
+                name = row.name,
+                power = power,
+                kind = row.kind,
+                finish = row.finish,
+                isSelected = row.isSelected,
+                status = parts.joinToString(" · "),
+                tone = toneOf(power),
+                keepAwakeActive = row.id in keepAwakeIds,
+                isServer = isServer
+            )
+        }
 
     private fun relativeAgo(instant: Instant, now: Instant, copy: AidenRunOnCopy): String {
         val seconds = Duration.between(instant, now).seconds.coerceAtLeast(0)
@@ -265,6 +330,7 @@ fun rememberAidenRunOnCopy(): AidenRunOnCopy = AidenRunOnCopy(
     needsPairing = stringResource(R.string.run_on_power_needs_pairing),
     revoked = stringResource(R.string.run_on_power_revoked),
     platformLinux = stringResource(R.string.run_on_platform_linux),
+    platformMac = stringResource(R.string.run_on_platform_mac),
     botsRunningOne = stringResource(R.string.run_on_running_bots_one),
     botsRunningManyFormat = stringResource(R.string.run_on_running_bots_many),
     chatsRunningOne = stringResource(R.string.run_on_running_chats_one),
@@ -420,16 +486,18 @@ private fun AidenRunOnSheetContent(
             },
             modifier = Modifier.testTag("aiden.runOn.add")
         )
-        AidenRunOnActionRow(
-            icon = Icons.Outlined.Devices,
-            title = stringResource(R.string.run_on_manage),
-            subtitle = null,
-            onClick = {
-                haptics.selection()
-                onManageComputers()
-            },
-            modifier = Modifier.testTag("aiden.runOn.manage")
-        )
+        if (computers.isNotEmpty()) {
+            AidenRunOnActionRow(
+                icon = Icons.Outlined.Devices,
+                title = stringResource(R.string.run_on_manage),
+                subtitle = null,
+                onClick = {
+                    haptics.selection()
+                    onManageComputers()
+                },
+                modifier = Modifier.testTag("aiden.runOn.manage")
+            )
+        }
     }
 }
 
@@ -486,13 +554,27 @@ private fun AidenRunOnRow(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        Box(Modifier.clearAndSetSemantics {}) {
-            AidenMachineIcon(
-                kind = computer.kind,
-                finish = computer.finish,
-                size = 32.dp,
-                isOnline = computer.power == AidenRunOnPower.ONLINE
-            )
+        Box(
+            contentAlignment = Alignment.Center,
+            modifier = Modifier
+                .size(32.dp)
+                .clearAndSetSemantics {}
+        ) {
+            if (computer.isServer) {
+                Icon(
+                    imageVector = Icons.Outlined.Dns,
+                    contentDescription = null,
+                    tint = if (computer.canBeChosen) palette.foreground else palette.secondary,
+                    modifier = Modifier.size(22.dp)
+                )
+            } else {
+                AidenMachineIcon(
+                    kind = computer.kind,
+                    finish = computer.finish,
+                    size = 32.dp,
+                    isOnline = computer.power == AidenRunOnPower.ONLINE
+                )
+            }
         }
         Column(
             modifier = Modifier

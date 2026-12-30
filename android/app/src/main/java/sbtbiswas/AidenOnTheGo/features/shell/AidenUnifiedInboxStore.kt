@@ -13,6 +13,7 @@ import sbtbiswas.AidenOnTheGo.features.remote.AidenPendingPromptSettlement
 import sbtbiswas.AidenOnTheGo.features.remote.AidenPendingPromptSnapshot
 import sbtbiswas.AidenOnTheGo.features.remote.AidenPendingPromptSource
 import sbtbiswas.AidenOnTheGo.features.workspaces.AidenInboxApprovalChoice
+import sbtbiswas.AidenOnTheGo.features.workspaces.AidenInboxNotice
 import sbtbiswas.AidenOnTheGo.features.workspaces.AidenInboxPromptAccess
 import sbtbiswas.AidenOnTheGo.features.workspaces.AidenInboxPromptCardState
 import sbtbiswas.AidenOnTheGo.features.workspaces.AidenInboxPromptCopy
@@ -23,6 +24,9 @@ import sbtbiswas.AidenOnTheGo.models.AidenApprovalScope
 import sbtbiswas.AidenOnTheGo.models.AidenCatchUpEnding
 import sbtbiswas.AidenOnTheGo.models.AidenCatchUpQueue
 import sbtbiswas.AidenOnTheGo.models.AidenChatRowState
+import sbtbiswas.AidenOnTheGo.models.AidenChatSummary
+import sbtbiswas.AidenOnTheGo.models.AidenChatTriageChange
+import sbtbiswas.AidenOnTheGo.models.AidenInbox
 import sbtbiswas.AidenOnTheGo.models.AidenInboxSegment
 import sbtbiswas.AidenOnTheGo.models.AidenQuestionAnswer
 import sbtbiswas.AidenOnTheGo.models.AidenQuestionRespondRequest
@@ -35,6 +39,16 @@ import sbtbiswas.AidenOnTheGo.networking.AidenRemoteClient
 import sbtbiswas.AidenOnTheGo.protocol.AidenRemoteClientException
 import java.time.Instant
 import java.util.UUID
+
+/** Transient Undo/status notice emitted after an Inbox triage action. */
+data class AidenUnifiedInboxNotice(
+    val instanceId: String,
+    val deviceId: String,
+    val chatId: String,
+    val notice: AidenInboxNotice,
+    val beforeSummary: AidenChatSummary? = null,
+    val id: UUID = notice.id
+)
 
 /** Everything the Unified Inbox screen draws, derived from all connected hosts. */
 data class AidenUnifiedInboxState(
@@ -60,7 +74,9 @@ data class AidenUnifiedInboxState(
     val promptEntries: Map<AidenPendingPromptKey, AidenInboxPromptCardState> = emptyMap(),
     val promptFailures: Map<AidenPendingPromptKey, String> = emptyMap(),
     val answeredPromptKeys: Set<AidenPendingPromptKey> = emptySet(),
-    val hosts: List<AidenUnifiedInboxHostInput> = emptyList()
+    val hosts: List<AidenUnifiedInboxHostInput> = emptyList(),
+    val isLoading: Boolean = false,
+    val notice: AidenUnifiedInboxNotice? = null
 ) {
     /** Whether the prominent Catch Up entry has rows waiting on the person. */
     val showsCatchUp: Boolean get() = needsYouCount > 0
@@ -116,6 +132,8 @@ class AidenUnifiedInboxStore(
     private var selectedMachineId: String? = null
     private var catchUpQueue: AidenCatchUpQueue? = null
     private var catchUpEnding: AidenCatchUpEnding? = null
+    private var isLoading: Boolean = false
+    private var activeNotice: AidenUnifiedInboxNotice? = null
 
     private val _state = MutableStateFlow(AidenUnifiedInboxState())
     val state: StateFlow<AidenUnifiedInboxState> = _state.asStateFlow()
@@ -139,8 +157,16 @@ class AidenUnifiedInboxStore(
     @Synchronized
     fun setHosts(hosts: List<AidenUnifiedInboxHostInput>) {
         _hosts.value = hosts.toList()
+        if (hosts.isNotEmpty()) isLoading = false
         settleCatchUpHost()
         syncPrompts()
+        publishState()
+    }
+
+    @Synchronized
+    fun setLoading(loading: Boolean) {
+        if (isLoading == loading) return
+        isLoading = loading
         publishState()
     }
 
@@ -181,6 +207,174 @@ class AidenUnifiedInboxStore(
 
     fun stopReading() {
         promptLoader.stopReading()
+    }
+
+    // MARK: Optimistic triage, read state, delete & undo
+
+    /** Optimistically marks [entry] read on its host snapshot. Returns true when changed. */
+    @Synchronized
+    fun markRead(entry: AidenUnifiedInboxEntry): Boolean {
+        if (entry.isBot || !entry.offer.markRead) return false
+        val updated = updateHostChat(entry.instanceId, entry.deviceId, entry.id) { before ->
+            before.copy(unread = false).withoutHostPlacement()
+        } ?: return false
+        if (!updated.first.unread) return false
+        syncPrompts()
+        publishState()
+        return true
+    }
+
+    /** Optimistically toggles Done / Not done on [entry] and posts a transient Undo notice. */
+    @Synchronized
+    fun toggleDone(entry: AidenUnifiedInboxEntry): AidenUnifiedInboxNotice? {
+        if (entry.isBot || (!entry.offer.done && !entry.offer.undone)) return null
+        val change = AidenChatTriageChange(done = !entry.offer.undone)
+        return applyLocalTriage(entry, change)
+    }
+
+    /** Optimistically snoozes [entry] until [until] and posts a transient Undo notice. */
+    @Synchronized
+    fun snooze(entry: AidenUnifiedInboxEntry, until: Instant): AidenUnifiedInboxNotice? {
+        if (entry.isBot || !entry.offer.snooze) return null
+        val change = AidenChatTriageChange(snooze = AidenChatTriageChange.Snooze.Until(until))
+        return applyLocalTriage(entry, change)
+    }
+
+    /** Optimistically wakes a snoozed [entry] and posts a transient Undo notice. */
+    @Synchronized
+    fun wake(entry: AidenUnifiedInboxEntry): AidenUnifiedInboxNotice? {
+        if (entry.isBot || !entry.offer.wake) return null
+        val change = AidenChatTriageChange(snooze = AidenChatTriageChange.Snooze.Wake)
+        return applyLocalTriage(entry, change)
+    }
+
+    /** Optimistically removes an online chat row from its host snapshot. */
+    @Synchronized
+    fun deleteChat(entry: AidenUnifiedInboxEntry): Boolean {
+        if (entry.isBot || !entry.isOnline) return false
+        val currentHosts = _hosts.value
+        val hostIndex = currentHosts.indexOfFirst {
+            it.instanceId == entry.instanceId && it.deviceId == entry.deviceId
+        }
+        if (hostIndex < 0) return false
+        val host = currentHosts[hostIndex]
+        val remainingChats = host.chats.filterNot { it.id == entry.id }
+        if (remainingChats.size == host.chats.size) return false
+        val nextHosts = currentHosts.toMutableList()
+        nextHosts[hostIndex] = host.copy(chats = remainingChats)
+        _hosts.value = nextHosts
+        if (activeNotice?.instanceId == entry.instanceId &&
+            activeNotice?.deviceId == entry.deviceId &&
+            activeNotice?.chatId == entry.id
+        ) {
+            activeNotice = null
+        }
+        settleCatchUpHost()
+        syncPrompts()
+        publishState()
+        return true
+    }
+
+    /** Reverses the optimistic triage change described by [target] (defaults to the active notice). */
+    @Synchronized
+    fun undoNotice(target: AidenUnifiedInboxNotice? = activeNotice): Boolean {
+        val current = target ?: return false
+        val changed = current.notice as? AidenInboxNotice.Changed ?: return false
+        val undoChange = changed.undo ?: return false
+        val at = now()
+        val restored = updateHostChat(current.instanceId, current.deviceId, current.chatId) { latest ->
+            current.beforeSummary ?: AidenInbox.applyingOptimisticTriage(
+                change = undoChange,
+                summary = latest,
+                now = at,
+                alsoMarkRead = false
+            )
+        }
+        if (activeNotice?.id == current.id) {
+            activeNotice = null
+        }
+        if (restored != null) {
+            syncPrompts()
+        }
+        publishState()
+        return restored != null
+    }
+
+    /** Dismisses the active transient notice banner (or only when its id matches [id]). */
+    @Synchronized
+    fun dismissNotice(id: UUID? = null) {
+        if (activeNotice == null) return
+        if (id != null && activeNotice?.id != id) return
+        activeNotice = null
+        publishState()
+    }
+
+    /** Publishes an externally produced notice banner (for callers supplying custom triage handlers). */
+    @Synchronized
+    fun showNotice(notice: AidenUnifiedInboxNotice?) {
+        activeNotice = notice
+        publishState()
+    }
+
+    private fun applyLocalTriage(
+        entry: AidenUnifiedInboxEntry,
+        change: AidenChatTriageChange
+    ): AidenUnifiedInboxNotice? {
+        val at = now()
+        val updated = updateHostChat(entry.instanceId, entry.deviceId, entry.id) { before ->
+            val alsoMarkRead = change.hidesRow && AidenInbox.alsoMarksRead(before, isOpen = false)
+            AidenInbox.applyingOptimisticTriage(
+                change = change,
+                summary = before,
+                now = at,
+                alsoMarkRead = alsoMarkRead
+            )
+        } ?: return null
+        val before = updated.first
+        val undo = AidenInbox.undo(change, before, at)
+        val revision = (before.triageRevision ?: 0) + 1
+        val inboxNotice = AidenInboxNotice.Changed(
+            change = change,
+            chatId = before.id,
+            undo = undo,
+            revision = revision,
+            postedAt = at
+        )
+        val notice = AidenUnifiedInboxNotice(
+            instanceId = entry.instanceId,
+            deviceId = entry.deviceId,
+            chatId = before.id,
+            notice = inboxNotice,
+            beforeSummary = before
+        )
+        activeNotice = notice
+        syncPrompts()
+        publishState()
+        return notice
+    }
+
+    private fun updateHostChat(
+        instanceId: String,
+        deviceId: String,
+        chatId: String,
+        transform: (AidenChatSummary) -> AidenChatSummary
+    ): Pair<AidenChatSummary, AidenChatSummary>? {
+        val currentHosts = _hosts.value
+        val hostIndex = currentHosts.indexOfFirst {
+            it.instanceId == instanceId && it.deviceId == deviceId
+        }
+        if (hostIndex < 0) return null
+        val host = currentHosts[hostIndex]
+        val chatIndex = host.chats.indexOfFirst { it.id == chatId }
+        if (chatIndex < 0) return null
+        val before = host.chats[chatIndex]
+        val after = transform(before)
+        val nextChats = host.chats.toMutableList()
+        nextChats[chatIndex] = after
+        val nextHosts = currentHosts.toMutableList()
+        nextHosts[hostIndex] = host.copy(chats = nextChats)
+        _hosts.value = nextHosts
+        return before to after
     }
 
     // MARK: Prompt cards
@@ -401,7 +595,9 @@ class AidenUnifiedInboxStore(
             promptEntries = promptEntries,
             promptFailures = promptFailures,
             answeredPromptKeys = promptLoader.answeredIDs,
-            hosts = hosts
+            hosts = hosts,
+            isLoading = isLoading,
+            notice = activeNotice
         )
     }
 

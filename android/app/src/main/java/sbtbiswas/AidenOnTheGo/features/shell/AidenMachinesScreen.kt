@@ -1,11 +1,23 @@
 package sbtbiswas.AidenOnTheGo.features.shell
 
 import androidx.annotation.StringRes
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.Crossfade
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.snap
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -81,6 +93,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
@@ -143,6 +156,7 @@ import sbtbiswas.AidenOnTheGo.ui.theme.AidenDialogConfirmButton
 import sbtbiswas.AidenOnTheGo.ui.theme.AidenDialogDismissButton
 import sbtbiswas.AidenOnTheGo.ui.theme.AidenEmptyState
 import sbtbiswas.AidenOnTheGo.ui.theme.AidenGroupCard
+import sbtbiswas.AidenOnTheGo.ui.theme.AidenMotion
 import sbtbiswas.AidenOnTheGo.ui.theme.AidenPrimaryButton
 import sbtbiswas.AidenOnTheGo.ui.theme.AidenShape
 import sbtbiswas.AidenOnTheGo.ui.theme.AidenTheme
@@ -152,6 +166,7 @@ import sbtbiswas.AidenOnTheGo.ui.theme.aidenReadableWidth
 import sbtbiswas.AidenOnTheGo.ui.theme.aidenReduceMotion
 import sbtbiswas.AidenOnTheGo.ui.theme.aidenTextFieldColors
 import sbtbiswas.AidenOnTheGo.ui.theme.rememberAidenFullSheetState
+import sbtbiswas.AidenOnTheGo.ui.theme.tactilePress
 import java.time.Duration
 import java.time.Instant
 import java.util.Locale
@@ -509,7 +524,8 @@ enum class AidenMachineCapability(@param:StringRes val titleRes: Int) {
     GIT(R.string.machines_cap_git),
     CHANGE_GIT(R.string.machines_cap_change_git),
     SCHEDULES(R.string.machines_cap_schedules),
-    CHANGE_SCHEDULES(R.string.machines_cap_change_schedules)
+    CHANGE_SCHEDULES(R.string.machines_cap_change_schedules),
+    LIVE_VOICE(R.string.machines_cap_live_voice)
 }
 
 fun aidenMachineCapabilities(installation: AidenInstallation): List<AidenMachineCapability> = buildList {
@@ -525,6 +541,7 @@ fun aidenMachineCapabilities(installation: AidenInstallation): List<AidenMachine
     if (installation.hasNegotiatedAccess(AidenRemoteCapability.GIT_WRITE)) add(AidenMachineCapability.CHANGE_GIT)
     if (installation.hasNegotiatedAccess(AidenRemoteCapability.SCHEDULE_READ)) add(AidenMachineCapability.SCHEDULES)
     if (installation.hasNegotiatedAccess(AidenRemoteCapability.SCHEDULE_WRITE)) add(AidenMachineCapability.CHANGE_SCHEDULES)
+    if (installation.hasNegotiatedAccess(AidenRemoteCapability.LIVE_VOICE)) add(AidenMachineCapability.LIVE_VOICE)
 }
 
 /** Where the first-seen finish comes from: the least-worn finish in assignment order. */
@@ -1830,26 +1847,41 @@ fun AidenMachineDetailScreen(
             }
         }
         item(key = "hidden") {
-            AidenSettingsGroup(title = null, footer = stringResource(R.string.machines_hide_inbox_footer)) {
-                row(dividerInset = AidenSettingsDefaults.DividerInset) {
-                    AidenSettingsSwitchRow(
-                        headline = stringResource(R.string.machines_hide_inbox),
-                        checked = row.isHidden,
-                        onCheckedChange = { hidden -> preferences.update(row.id) { it.copy(isHidden = hidden) } }
-                    )
-                }
-            }
-        }
-        if (keepAwakeState.showsRow) {
-            item(key = "keep-awake") {
-                AidenSettingsGroup(title = null) {
-                    row(dividerInset = 0.dp) {
-                        AidenKeepAwakeRow(
-                            state = keepAwakeState,
-                            onEnabledChange = { enabled -> keepAwake.setEnabled(enabled, keepAwakeTransport) },
-                            enabled = canChangeKeepAwake,
-                            disabledReason = keepAwakeDisabledReason
+            val reduceMotion = aidenReduceMotion()
+            Column(modifier = Modifier.fillMaxWidth()) {
+                AidenSettingsGroup(title = null, footer = stringResource(R.string.machines_hide_inbox_footer)) {
+                    row(dividerInset = AidenSettingsDefaults.DividerInset) {
+                        AidenSettingsSwitchRow(
+                            headline = stringResource(R.string.machines_hide_inbox),
+                            checked = row.isHidden,
+                            onCheckedChange = { hidden -> preferences.update(row.id) { it.copy(isHidden = hidden) } }
                         )
+                    }
+                }
+                AnimatedVisibility(
+                    visible = keepAwakeState.showsRow,
+                    enter = if (reduceMotion) {
+                        fadeIn(snap())
+                    } else {
+                        fadeIn(AidenMotion.short(false)) + expandVertically(AidenMotion.spatial(false))
+                    },
+                    exit = if (reduceMotion) {
+                        fadeOut(snap())
+                    } else {
+                        fadeOut(AidenMotion.short(false)) + shrinkVertically(AidenMotion.spatial(false))
+                    }
+                ) {
+                    Box(modifier = Modifier.padding(top = AidenSettingsDefaults.GroupSpacing)) {
+                        AidenSettingsGroup(title = null) {
+                            row(dividerInset = 0.dp) {
+                                AidenKeepAwakeRow(
+                                    state = keepAwakeState,
+                                    onEnabledChange = { enabled -> keepAwake.setEnabled(enabled, keepAwakeTransport) },
+                                    enabled = canChangeKeepAwake,
+                                    disabledReason = keepAwakeDisabledReason
+                                )
+                            }
+                        }
                     }
                 }
             }
@@ -2122,13 +2154,25 @@ private fun AidenMachineEditSheetBody(
                     .fillMaxWidth()
                     .padding(top = 4.dp)
             ) {
-                AidenMachineIcon(
-                    kind = previewLook.kind,
-                    finish = previewLook.finish,
-                    size = 64.dp,
-                    isOnline = null,
-                    contentDescription = if (draft.look == null) previewLabel else null
+                val reduceMotion = aidenReduceMotion()
+                val animatedFinishInk by animateColorAsState(
+                    targetValue = finishTextColor(previewLook.finish, palette),
+                    animationSpec = AidenMotion.nonSpatial(reduceMotion),
+                    label = "machine_edit_preview_finish_ink"
                 )
+                Crossfade(
+                    targetState = previewLook,
+                    animationSpec = AidenMotion.short(reduceMotion),
+                    label = "machine_edit_preview_icon"
+                ) { targetLook ->
+                    AidenMachineIcon(
+                        kind = targetLook.kind,
+                        finish = targetLook.finish,
+                        size = 64.dp,
+                        isOnline = null,
+                        contentDescription = if (draft.look == null) previewLabel else null
+                    )
+                }
                 if (draft.look != null) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
@@ -2152,7 +2196,7 @@ private fun AidenMachineEditSheetBody(
                             text = stringResource(previewLook.finish.titleRes),
                             style = MaterialTheme.typography.bodyLarge,
                             fontWeight = FontWeight.SemiBold,
-                            color = finishTextColor(previewLook.finish, palette)
+                            color = animatedFinishInk
                         )
                     }
                 }
@@ -2290,13 +2334,41 @@ private fun AidenMachineKindTile(
     modifier: Modifier = Modifier
 ) {
     val palette = AidenTheme.palette
+    val reduceMotion = aidenReduceMotion()
+    val interaction = remember { MutableInteractionSource() }
     val title = stringResource(kind.titleRes)
+    val tileFill by animateColorAsState(
+        targetValue = if (selected) palette.accent.copy(alpha = 0.14f) else Color.Transparent,
+        animationSpec = AidenMotion.nonSpatial(reduceMotion),
+        label = "machine_kind_tile_fill"
+    )
+    val labelColor by animateColorAsState(
+        targetValue = if (selected) palette.foreground else palette.secondary,
+        animationSpec = AidenMotion.nonSpatial(reduceMotion),
+        label = "machine_kind_tile_label"
+    )
+    val tileScale by animateFloatAsState(
+        targetValue = if (selected && !reduceMotion) 1.03f else 1f,
+        animationSpec = AidenMotion.snappy(reduceMotion),
+        label = "machine_kind_tile_scale"
+    )
     Surface(
         shape = RoundedCornerShape(12.dp),
-        color = if (selected) palette.accent.copy(alpha = 0.14f) else Color.Transparent,
+        color = tileFill,
         modifier = modifier
             .heightIn(min = 84.dp)
-            .selectable(selected = selected, role = Role.RadioButton, onClick = onClick)
+            .graphicsLayer {
+                scaleX = tileScale
+                scaleY = tileScale
+            }
+            .tactilePress(interaction, targetScale = 0.96f)
+            .selectable(
+                selected = selected,
+                role = Role.RadioButton,
+                interactionSource = interaction,
+                indication = null,
+                onClick = onClick
+            )
             .semantics { contentDescription = title }
     ) {
         Column(
@@ -2316,7 +2388,7 @@ private fun AidenMachineKindTile(
                 text = title,
                 style = MaterialTheme.typography.labelSmall,
                 fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
-                color = if (selected) palette.foreground else palette.secondary,
+                color = labelColor,
                 textAlign = TextAlign.Center,
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis
@@ -2368,16 +2440,35 @@ private fun AidenMachineFinishTile(
     modifier: Modifier = Modifier
 ) {
     val palette = AidenTheme.palette
+    val reduceMotion = aidenReduceMotion()
+    val interaction = remember { MutableInteractionSource() }
     val tones = finish.tones
     val body = Color(0xFF000000.toInt() or tones.body)
     val accent = Color(0xFF000000.toInt() or tones.accent)
     val title = stringResource(finish.titleRes)
+    val swatchScale by animateFloatAsState(
+        targetValue = if (selected && !reduceMotion) 1.06f else 1f,
+        animationSpec = AidenMotion.snappy(reduceMotion),
+        label = "machine_finish_swatch_scale"
+    )
+    val labelColor by animateColorAsState(
+        targetValue = if (selected) palette.foreground else palette.secondary,
+        animationSpec = AidenMotion.nonSpatial(reduceMotion),
+        label = "machine_finish_label_color"
+    )
     Column(
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(4.dp),
         modifier = modifier
             .heightIn(min = 72.dp)
-            .selectable(selected = selected, role = Role.RadioButton, onClick = onClick)
+            .tactilePress(interaction, targetScale = 0.95f)
+            .selectable(
+                selected = selected,
+                role = Role.RadioButton,
+                interactionSource = interaction,
+                indication = null,
+                onClick = onClick
+            )
             .semantics { contentDescription = title }
     ) {
         Box(
@@ -2385,6 +2476,10 @@ private fun AidenMachineFinishTile(
             modifier = Modifier
                 .clearAndSetSemantics { }
                 .size(44.dp)
+                .graphicsLayer {
+                    scaleX = swatchScale
+                    scaleY = swatchScale
+                }
                 .clip(CircleShape)
                 .background(body)
         ) {
@@ -2395,7 +2490,19 @@ private fun AidenMachineFinishTile(
                     .clip(CircleShape)
                     .background(accent)
             ) {
-                if (selected) {
+                androidx.compose.animation.AnimatedVisibility(
+                    visible = selected,
+                    enter = if (reduceMotion) {
+                        fadeIn(snap())
+                    } else {
+                        fadeIn(AidenMotion.short(false)) + scaleIn(AidenMotion.snappy(false), initialScale = 0.65f)
+                    },
+                    exit = if (reduceMotion) {
+                        fadeOut(snap())
+                    } else {
+                        fadeOut(AidenMotion.short(false)) + scaleOut(AidenMotion.snappy(false), targetScale = 0.65f)
+                    }
+                ) {
                     Icon(
                         Icons.Filled.Check,
                         contentDescription = null,
@@ -2409,7 +2516,7 @@ private fun AidenMachineFinishTile(
             text = title,
             style = MaterialTheme.typography.labelSmall,
             fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
-            color = if (selected) palette.foreground else palette.secondary,
+            color = labelColor,
             textAlign = TextAlign.Center,
             maxLines = 2,
             overflow = TextOverflow.Ellipsis,

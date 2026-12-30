@@ -30,6 +30,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ChatBubble
 import androidx.compose.material.icons.outlined.ChatBubbleOutline
+import androidx.compose.material.icons.outlined.Folder
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.SmartToy
 import androidx.compose.material.icons.rounded.Add
@@ -87,13 +88,16 @@ import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import sbtbiswas.AidenOnTheGo.R
+import sbtbiswas.AidenOnTheGo.features.bots.AidenBotSemanticAvatarView
 import sbtbiswas.AidenOnTheGo.features.shared.AidenNavIcon
 import sbtbiswas.AidenOnTheGo.features.shared.AidenNavIconGlyph
 import sbtbiswas.AidenOnTheGo.models.AidenAppTabV3
 import sbtbiswas.AidenOnTheGo.models.AidenDockRecentItem
+import sbtbiswas.AidenOnTheGo.models.AidenDockRecentKind
 import sbtbiswas.AidenOnTheGo.models.AidenDockRecents
 import sbtbiswas.AidenOnTheGo.ui.theme.AidenAnimatedPopover
 import sbtbiswas.AidenOnTheGo.ui.theme.AidenTheme
+import sbtbiswas.AidenOnTheGo.ui.theme.AidenWorkingIndicator
 import sbtbiswas.AidenOnTheGo.ui.theme.LocalAidenHaptics
 import sbtbiswas.AidenOnTheGo.ui.theme.LocalAidenModalDismiss
 import sbtbiswas.AidenOnTheGo.ui.theme.aidenReduceMotion
@@ -116,11 +120,30 @@ internal fun aidenBadgeCountLabel(count: Int): String {
     return if (safe > 99) stringResource(R.string.dock_badge_overflow) else safe.toString()
 }
 
-/** Tabs whose long-press opens the dock's recents popover: Chats, Bots and Workspaces on iOS. */
+/** Bar tabs that sit directly on the 3-slot dock and support long-press recents. */
 internal fun aidenDockSupportsRecents(tab: AidenAppTabV3): Boolean = when (tab) {
     AidenAppTabV3.CHATS, AidenAppTabV3.BOTS, AidenAppTabV3.WORKSPACES -> true
     AidenAppTabV3.INBOX -> false
 }
+
+/** Whether a tab's recents popover is supported (all four shell tabs including INBOX, matching iOS). */
+internal fun aidenDockRecentsPopoverEnabled(tab: AidenAppTabV3): Boolean = when (tab) {
+    AidenAppTabV3.CHATS, AidenAppTabV3.BOTS, AidenAppTabV3.WORKSPACES, AidenAppTabV3.INBOX -> true
+}
+
+/**
+ * Resolves which recents list should open when [tappedBarTab] is re-tapped or long-pressed while
+ * [selection] is active: when the Inbox filter is active under the Chats slot, opens INBOX recents.
+ */
+internal fun aidenDockRecentsTabFor(
+    tappedBarTab: AidenAppTabV3,
+    selection: AidenAppTabV3
+): AidenAppTabV3 =
+    if (tappedBarTab == AidenAppTabV3.CHATS && selection == AidenAppTabV3.INBOX) {
+        AidenAppTabV3.INBOX
+    } else {
+        tappedBarTab
+    }
 
 /**
  * Pure geometry and loupe-sizing helpers for horizontal scrubbing across the 3-slot dock,
@@ -132,6 +155,8 @@ object AidenDockScrubbing {
     const val RESTING_PILL_HEIGHT_DP: Float = 41f
     const val RUBBER_BAND_FACTOR: Float = 0.25f
     const val POST_SCRUB_TAP_SUPPRESSION_MILLIS: Long = 260L
+    /** iOS-aligned 300ms post-scrub tap suppression window used by [AidenDockTrack]. */
+    const val IOS_POST_SCRUB_TAP_SUPPRESSION_MILLIS: Long = 300L
 
     /** Resolves the bar tab whose slot center is nearest to [x]. */
     fun tabAtX(x: Float, slotCentersX: Map<AidenAppTabV3, Float>): AidenAppTabV3? =
@@ -208,8 +233,12 @@ object AidenDockScrubbing {
     }
 
     /** True when a tap arrives inside the post-scrub suppression window. */
-    fun shouldSuppressTap(nowMillis: Long, lastScrubEndedMillis: Long): Boolean =
-        lastScrubEndedMillis > 0L && (nowMillis - lastScrubEndedMillis) in 0 until POST_SCRUB_TAP_SUPPRESSION_MILLIS
+    fun shouldSuppressTap(
+        nowMillis: Long,
+        lastScrubEndedMillis: Long,
+        windowMillis: Long = POST_SCRUB_TAP_SUPPRESSION_MILLIS
+    ): Boolean =
+        lastScrubEndedMillis > 0L && (nowMillis - lastScrubEndedMillis) in 0 until windowMillis
 }
 
 /**
@@ -240,6 +269,26 @@ fun AidenDock(
     var recentsTab by remember { mutableStateOf<AidenAppTabV3?>(null) }
     val selectedBarTab = selection.barTab
     val showsAux = showAuxiliaryActions && (onSearchClick != null || onNewWorkClick != null)
+    val handleTabTap: (AidenAppTabV3) -> Unit = { tab ->
+        if (tab.barTab == selectedBarTab) {
+            val targetRecentsTab = aidenDockRecentsTabFor(tab, selection)
+            if (aidenDockRecentsPopoverEnabled(targetRecentsTab)) {
+                haptics.selection()
+                recentsTab = if (recentsTab == targetRecentsTab) null else targetRecentsTab
+            }
+        } else {
+            recentsTab = null
+            haptics.selection()
+            onSelect(tab)
+        }
+    }
+    val handleTabLongPress: (AidenAppTabV3) -> Unit = { tab ->
+        val targetRecentsTab = aidenDockRecentsTabFor(tab, selection)
+        if (aidenDockRecentsPopoverEnabled(targetRecentsTab)) {
+            haptics.selection()
+            recentsTab = targetRecentsTab
+        }
+    }
 
     Box(
         contentAlignment = Alignment.Center,
@@ -261,14 +310,8 @@ fun AidenDock(
                     AidenDockTrack(
                         selection = selectedBarTab,
                         needsYouCount = needsYouCount,
-                        onSelect = { tab ->
-                            recentsTab = null
-                            if (tab.barTab != selectedBarTab) haptics.selection()
-                            onSelect(tab)
-                        },
-                        onLongPress = { tab ->
-                            if (aidenDockSupportsRecents(tab)) recentsTab = tab
-                        }
+                        onSelect = handleTabTap,
+                        onLongPress = handleTabLongPress
                     )
                 }
                 if (onSearchClick != null) {
@@ -292,20 +335,15 @@ fun AidenDock(
             AidenDockTrack(
                 selection = selectedBarTab,
                 needsYouCount = needsYouCount,
-                onSelect = { tab ->
-                    recentsTab = null
-                    if (tab.barTab != selectedBarTab) haptics.selection()
-                    onSelect(tab)
-                },
-                onLongPress = { tab ->
-                    if (aidenDockSupportsRecents(tab)) recentsTab = tab
-                }
+                onSelect = handleTabTap,
+                onLongPress = handleTabLongPress
             )
         }
     }
 
     val openTab = recentsTab
     if (openTab != null) {
+        val supportsFooter = openTab == AidenAppTabV3.CHATS || openTab == AidenAppTabV3.WORKSPACES
         AidenDockRecentsPopover(
             tab = openTab,
             recents = AidenDockRecents.forTab(openTab, recents),
@@ -314,11 +352,15 @@ fun AidenDock(
                 onOpenRecent(item)
             },
             onDismiss = { recentsTab = null },
-            onNewChat = onNewChatFooter?.let { footer ->
-                {
-                    recentsTab = null
-                    footer()
+            onNewChat = if (supportsFooter) {
+                onNewChatFooter?.let { footer ->
+                    {
+                        recentsTab = null
+                        footer()
+                    }
                 }
+            } else {
+                null
             }
         )
     }
@@ -592,11 +634,18 @@ private fun AidenDockTrack(
                     highlighted = tab == activeVisualTab,
                     needsYouCount = if (tab == AidenAppTabV3.CHATS) needsYouCount else 0,
                     onClick = {
-                        if (!isScrubbing && !AidenDockScrubbing.shouldSuppressTap(SystemClock.uptimeMillis(), lastScrubEndedAtMs)) {
+                        if (
+                            !isScrubbing &&
+                            !AidenDockScrubbing.shouldSuppressTap(
+                                nowMillis = SystemClock.uptimeMillis(),
+                                lastScrubEndedMillis = lastScrubEndedAtMs,
+                                windowMillis = AidenDockScrubbing.IOS_POST_SCRUB_TAP_SUPPRESSION_MILLIS
+                            )
+                        ) {
                             onSelect(tab)
                         }
                     },
-                    onLongClick = if (aidenDockSupportsRecents(tab)) {
+                    onLongClick = if (aidenDockRecentsPopoverEnabled(tab)) {
                         {
                             if (!isScrubbing) {
                                 onLongPress(tab)
@@ -794,7 +843,13 @@ fun AidenDockRecentsPopover(
     val title = stringResource(aidenRecentsTitleRes(tab))
     val emptyText = stringResource(aidenRecentsEmptyRes(tab))
     val closeDescription = stringResource(R.string.dock_recents_close_cd)
-    val newChatLabel = stringResource(R.string.dock_recents_new_chat)
+    val newChatLabel = stringResource(
+        if (tab == AidenAppTabV3.WORKSPACES) {
+            R.string.dock_recents_new_workspace_chat
+        } else {
+            R.string.dock_recents_new_chat
+        }
+    )
     val alignment = when (tab) {
         AidenAppTabV3.WORKSPACES -> Alignment.BottomEnd
         AidenAppTabV3.BOTS -> Alignment.BottomCenter
@@ -948,6 +1003,20 @@ private fun AidenDockRecentRow(
     val interaction = remember { MutableInteractionSource() }
     val focused by interaction.collectIsFocusedAsState()
     val shape = MaterialTheme.shapes.medium
+    val needsYouCd = stringResource(R.string.dock_recents_needs_you_cd)
+    val runningCd = stringResource(R.string.dock_recents_running_cd)
+    val statusDescription = when {
+        item.needsYou -> needsYouCd
+        item.isRunning -> runningCd
+        else -> null
+    }
+    val rowDescription = buildList {
+        add(item.title)
+        item.subtitle?.takeIf { it.isNotBlank() }?.let(::add)
+        item.machineName?.takeIf { it.isNotBlank() }?.let(::add)
+        statusDescription?.let(::add)
+    }.joinToString(", ")
+
     Row(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -965,15 +1034,51 @@ private fun AidenDockRecentRow(
                 role = Role.Button,
                 onClick = onClick
             )
+            .semantics(mergeDescendants = true) {
+                contentDescription = rowDescription
+            }
             .padding(horizontal = 16.dp, vertical = 9.dp)
     ) {
-        Icon(
-            imageVector = if (item.isBot) Icons.Outlined.SmartToy else Icons.Outlined.ChatBubbleOutline,
-            contentDescription = null,
-            tint = palette.foreground,
-            modifier = Modifier.size(20.dp)
-        )
-        Column(modifier = Modifier.weight(1f)) {
+        Box(
+            contentAlignment = Alignment.Center,
+            modifier = Modifier
+                .size(24.dp)
+                .clearAndSetSemantics {}
+        ) {
+            when {
+                item.resolvedKind == AidenDockRecentKind.BOT && item.botAvatar != null -> {
+                    AidenBotSemanticAvatarView(
+                        avatar = item.botAvatar,
+                        name = item.title,
+                        size = 24.dp,
+                        working = item.isRunning
+                    )
+                }
+                item.resolvedKind == AidenDockRecentKind.BOT -> Icon(
+                    imageVector = Icons.Outlined.SmartToy,
+                    contentDescription = null,
+                    tint = palette.foreground,
+                    modifier = Modifier.size(20.dp)
+                )
+                item.resolvedKind == AidenDockRecentKind.WORKSPACE -> Icon(
+                    imageVector = Icons.Outlined.Folder,
+                    contentDescription = null,
+                    tint = palette.foreground,
+                    modifier = Modifier.size(20.dp)
+                )
+                else -> Icon(
+                    imageVector = Icons.Outlined.ChatBubbleOutline,
+                    contentDescription = null,
+                    tint = palette.foreground,
+                    modifier = Modifier.size(20.dp)
+                )
+            }
+        }
+        Column(
+            modifier = Modifier
+                .weight(1f)
+                .clearAndSetSemantics {}
+        ) {
             Text(
                 text = item.title,
                 style = MaterialTheme.typography.bodyMedium,
@@ -999,7 +1104,25 @@ private fun AidenDockRecentRow(
                 color = palette.secondary,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.widthIn(max = 96.dp)
+                modifier = Modifier
+                    .widthIn(max = 96.dp)
+                    .clearAndSetSemantics {}
+            )
+        }
+        // Waiting on the person outranks running, matching iOS `AidenDockRecent.Status`.
+        if (item.needsYou) {
+            Box(
+                modifier = Modifier
+                    .size(8.dp)
+                    .clip(CircleShape)
+                    .background(palette.danger)
+                    .clearAndSetSemantics {}
+            )
+        } else if (item.isRunning) {
+            AidenWorkingIndicator(
+                size = 12.dp,
+                color = palette.accent,
+                modifier = Modifier.clearAndSetSemantics {}
             )
         }
     }

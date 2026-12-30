@@ -2,9 +2,11 @@ package sbtbiswas.AidenOnTheGo.features.shell
 
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.interaction.collectIsPressedAsState
@@ -31,10 +33,15 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.BarChart
 import androidx.compose.material.icons.outlined.Bolt
 import androidx.compose.material.icons.outlined.Devices
+import androidx.compose.material.icons.outlined.Folder
+import androidx.compose.material.icons.outlined.PushPin
 import androidx.compose.material.icons.outlined.Schedule
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.Settings
+import androidx.compose.material.icons.outlined.SmartToy
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -44,7 +51,9 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.ripple
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -54,9 +63,11 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
@@ -65,14 +76,22 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import sbtbiswas.AidenOnTheGo.R
 import sbtbiswas.AidenOnTheGo.config.AidenPalette
+import sbtbiswas.AidenOnTheGo.features.bots.AidenBotCanonicalAvatarView
+import sbtbiswas.AidenOnTheGo.features.remote.AidenRemoteCoordinator
 import sbtbiswas.AidenOnTheGo.features.shared.AidenMachineIcon
 import sbtbiswas.AidenOnTheGo.models.AidenAppTabV3
 import sbtbiswas.AidenOnTheGo.models.AidenDockRecentItem
 import sbtbiswas.AidenOnTheGo.models.AidenDockRecents
 import sbtbiswas.AidenOnTheGo.models.AidenDrawerMachineItem
+import sbtbiswas.AidenOnTheGo.models.AidenDrawerPin
+import sbtbiswas.AidenOnTheGo.models.AidenDrawerPinKind
+import sbtbiswas.AidenOnTheGo.models.AidenDrawerPinRow
 import sbtbiswas.AidenOnTheGo.ui.theme.AidenMotion
 import sbtbiswas.AidenOnTheGo.ui.theme.AidenShape
+import sbtbiswas.AidenOnTheGo.ui.theme.AidenSkeletonList
 import sbtbiswas.AidenOnTheGo.ui.theme.AidenTheme
+import sbtbiswas.AidenOnTheGo.ui.theme.AidenUi
+import sbtbiswas.AidenOnTheGo.ui.theme.LocalAidenHaptics
 import sbtbiswas.AidenOnTheGo.ui.theme.aidenReduceMotion
 import sbtbiswas.AidenOnTheGo.ui.theme.exponentialVerticalScrim
 import sbtbiswas.AidenOnTheGo.ui.theme.tactilePress
@@ -108,7 +127,12 @@ fun AidenDrawerSheet(
     onOpenRecent: ((AidenDockRecentItem) -> Unit)? = null,
     onShowAllChats: (() -> Unit)? = null,
     onNewChat: (() -> Unit)? = null,
-    onOpenComputersSheet: (() -> Unit)? = null
+    onOpenComputersSheet: (() -> Unit)? = null,
+    pinnedItems: List<AidenDrawerPinRow> = emptyList(),
+    onOpenPin: ((AidenDrawerPinRow) -> Unit)? = null,
+    onUnpin: ((AidenDrawerPin) -> Unit)? = null,
+    isLoadingRecents: Boolean = false,
+    coordinator: AidenRemoteCoordinator? = null
 ) {
     val palette = AidenTheme.palette
     ModalDrawerSheet(
@@ -140,7 +164,12 @@ fun AidenDrawerSheet(
             onOpenRecent = onOpenRecent,
             onShowAllChats = onShowAllChats,
             onNewChat = onNewChat,
-            onOpenComputersSheet = onOpenComputersSheet
+            onOpenComputersSheet = onOpenComputersSheet,
+            pinnedItems = pinnedItems,
+            onOpenPin = onOpenPin,
+            onUnpin = onUnpin,
+            isLoadingRecents = isLoadingRecents,
+            coordinator = coordinator
         )
     }
 }
@@ -168,11 +197,21 @@ fun AidenDrawerContent(
     onOpenRecent: ((AidenDockRecentItem) -> Unit)? = null,
     onShowAllChats: (() -> Unit)? = null,
     onNewChat: (() -> Unit)? = null,
-    onOpenComputersSheet: (() -> Unit)? = null
+    onOpenComputersSheet: (() -> Unit)? = null,
+    pinnedItems: List<AidenDrawerPinRow> = emptyList(),
+    onOpenPin: ((AidenDrawerPinRow) -> Unit)? = null,
+    onUnpin: ((AidenDrawerPin) -> Unit)? = null,
+    isLoadingRecents: Boolean = false,
+    coordinator: AidenRemoteCoordinator? = null
 ) {
     val palette = AidenTheme.palette
     val visibleRecents = remember(recentChats) {
         AidenDockRecents.merge(recentChats, AidenDockRecents.DRAWER_LIMIT)
+    }
+    val offlineInstanceIds = remember(machines) {
+        machines
+            .filter { !it.isOnline || it.isRevoked }
+            .mapTo(HashSet()) { it.instanceId }
     }
     val openComputers = onOpenComputersSheet ?: onManageComputers
     val showAllChats = onShowAllChats ?: { onSelectTab(AidenAppTabV3.CHATS) }
@@ -217,7 +256,7 @@ fun AidenDrawerContent(
                 )
             }
 
-            // Calm scrollable middle section: typography-led Recents and compact Computers.
+            // Calm scrollable middle section: Pinned, typography-led Recents, and compact Computers.
             Column(
                 modifier = Modifier
                     .weight(1f)
@@ -226,12 +265,46 @@ fun AidenDrawerContent(
                     .navigationBarsPadding()
                     .padding(bottom = 96.dp)
             ) {
-                if (visibleRecents.isNotEmpty() || machines.isEmpty()) {
+                if (pinnedItems.isNotEmpty()) {
                     AidenDrawerSectionHeader(
-                        title = stringResource(R.string.drawer_section_recents),
+                        title = stringResource(R.string.drawer_section_pinned),
                         topPadding = 8.dp
                     )
-                    if (visibleRecents.isEmpty()) {
+                    pinnedItems.forEach { item ->
+                        AidenDrawerPinnedRow(
+                            item = item,
+                            coordinator = coordinator,
+                            onOpen = {
+                                if (onOpenPin != null) {
+                                    onOpenPin(item)
+                                } else {
+                                    onSelectTab(
+                                        when (item.pin.kind) {
+                                            AidenDrawerPinKind.BOT -> AidenAppTabV3.BOTS
+                                            AidenDrawerPinKind.WORKSPACE -> AidenAppTabV3.WORKSPACES
+                                        }
+                                    )
+                                }
+                            },
+                            onUnpin = onUnpin?.let { callback -> { callback(item.pin) } }
+                        )
+                    }
+                }
+
+                if (visibleRecents.isNotEmpty() || isLoadingRecents || machines.isEmpty()) {
+                    AidenDrawerSectionHeader(
+                        title = stringResource(R.string.drawer_section_recents),
+                        topPadding = if (pinnedItems.isNotEmpty()) 20.dp else 8.dp
+                    )
+                    if (visibleRecents.isEmpty() && isLoadingRecents) {
+                        AidenSkeletonList(
+                            count = 4,
+                            leading = false,
+                            supporting = false,
+                            loadingDescription = stringResource(R.string.drawer_loading_chats),
+                            modifier = Modifier.padding(horizontal = 8.dp)
+                        )
+                    } else if (visibleRecents.isEmpty()) {
                         Text(
                             text = stringResource(R.string.drawer_no_chats_yet),
                             style = MaterialTheme.typography.bodyMedium,
@@ -239,9 +312,12 @@ fun AidenDrawerContent(
                             modifier = Modifier.padding(horizontal = 24.dp, vertical = 8.dp)
                         )
                     } else {
+                        val offlineDetail = stringResource(R.string.drawer_machine_offline_detail)
                         visibleRecents.forEach { recent ->
+                            val isOffline = !recent.isOnline || recent.instanceId in offlineInstanceIds
                             AidenDrawerRecentRow(
                                 title = recent.title,
+                                trailingCaption = if (isOffline) offlineDetail else null,
                                 onClick = {
                                     if (onOpenRecent != null) {
                                         onOpenRecent(recent)
@@ -262,7 +338,7 @@ fun AidenDrawerContent(
                 if (machines.isNotEmpty()) {
                     AidenDrawerSectionHeader(
                         title = stringResource(R.string.drawer_section_computers),
-                        topPadding = if (visibleRecents.isNotEmpty()) 20.dp else 8.dp
+                        topPadding = if (visibleRecents.isNotEmpty() || pinnedItems.isNotEmpty() || isLoadingRecents) 20.dp else 8.dp
                     )
                     machines.forEach { machine ->
                         AidenDrawerMachineRow(
@@ -380,12 +456,157 @@ private fun AidenDrawerSectionHeader(
     )
 }
 
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun AidenDrawerPinnedRow(
+    item: AidenDrawerPinRow,
+    coordinator: AidenRemoteCoordinator?,
+    onOpen: () -> Unit,
+    onUnpin: (() -> Unit)?,
+    modifier: Modifier = Modifier
+) {
+    val palette = AidenTheme.palette
+    val haptics = LocalAidenHaptics.current
+    val interaction = remember { MutableInteractionSource() }
+    val focused by interaction.collectIsFocusedAsState()
+    var menuExpanded by remember(item.pin) { mutableStateOf(false) }
+    val shape = MaterialTheme.shapes.medium
+    val offlineDetail = stringResource(R.string.drawer_machine_offline_detail)
+    val needsYouCd = stringResource(R.string.drawer_pin_needs_you_cd)
+    val unpinLabel = stringResource(R.string.drawer_pin_unpin)
+    val description = buildList {
+        add(item.name)
+        if (item.needsYou) add(needsYouCd)
+        if (!item.isOnline) add(offlineDetail)
+    }.joinToString(", ")
+
+    Box(modifier = modifier.fillMaxWidth()) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp)
+                .heightIn(min = 48.dp)
+                .clip(shape)
+                .tactilePress(interaction, targetScale = 0.985f)
+                .then(if (focused) Modifier.border(2.dp, palette.focusRing, shape) else Modifier)
+                .combinedClickable(
+                    interactionSource = interaction,
+                    indication = ripple(),
+                    role = Role.Button,
+                    onClick = {
+                        haptics.selection()
+                        onOpen()
+                    },
+                    onLongClick = onUnpin?.let {
+                        {
+                            haptics.selection()
+                            menuExpanded = true
+                        }
+                    }
+                )
+                .semantics(mergeDescendants = true) {
+                    contentDescription = description
+                    if (onUnpin != null) {
+                        customActions = listOf(
+                            CustomAccessibilityAction(unpinLabel) {
+                                onUnpin()
+                                true
+                            }
+                        )
+                    }
+                }
+                .padding(horizontal = 12.dp, vertical = 8.dp)
+        ) {
+            Box(
+                contentAlignment = Alignment.Center,
+                modifier = Modifier
+                    .size(26.dp)
+                    .clearAndSetSemantics {}
+            ) {
+                when {
+                    item.pin.kind == AidenDrawerPinKind.BOT && item.botAvatar != null -> {
+                        AidenBotCanonicalAvatarView(
+                            avatar = item.botAvatar,
+                            botId = item.pin.objectId,
+                            coordinator = coordinator,
+                            name = item.name,
+                            size = 24.dp
+                        )
+                    }
+                    item.pin.kind == AidenDrawerPinKind.BOT -> Icon(
+                        imageVector = Icons.Outlined.SmartToy,
+                        contentDescription = null,
+                        tint = palette.foreground,
+                        modifier = Modifier.size(20.dp)
+                    )
+                    else -> Icon(
+                        imageVector = Icons.Outlined.Folder,
+                        contentDescription = null,
+                        tint = palette.foreground,
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
+            }
+            Text(
+                text = item.name,
+                style = MaterialTheme.typography.bodyLarge,
+                color = palette.foreground,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier
+                    .weight(1f)
+                    .clearAndSetSemantics {}
+            )
+            if (item.needsYou) {
+                Box(
+                    modifier = Modifier
+                        .size(8.dp)
+                        .clip(CircleShape)
+                        .background(palette.danger)
+                        .clearAndSetSemantics {}
+                )
+            }
+            if (!item.isOnline) {
+                Text(
+                    text = offlineDetail,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = aidenSidebarSecondaryInk(palette),
+                    maxLines = 1,
+                    modifier = Modifier.clearAndSetSemantics {}
+                )
+            }
+        }
+        if (onUnpin != null) {
+            DropdownMenu(
+                expanded = menuExpanded,
+                onDismissRequest = { menuExpanded = false },
+                containerColor = palette.raised
+            ) {
+                DropdownMenuItem(
+                    text = { Text(unpinLabel, color = palette.foreground) },
+                    leadingIcon = {
+                        Icon(Icons.Outlined.PushPin, contentDescription = null, tint = palette.foreground)
+                    },
+                    onClick = {
+                        menuExpanded = false
+                        onUnpin()
+                    },
+                    modifier = Modifier.heightIn(min = AidenUi.MinimumTouchTarget)
+                )
+            }
+        }
+    }
+}
+
 @Composable
 private fun AidenDrawerRecentRow(
     title: String,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
-    isSecondary: Boolean = false
+    isSecondary: Boolean = false,
+    trailingCaption: String? = null
 ) {
     val palette = AidenTheme.palette
     val interaction = remember { MutableInteractionSource() }
@@ -393,6 +614,7 @@ private fun AidenDrawerRecentRow(
     val shape = MaterialTheme.shapes.medium
     Row(
         verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
         modifier = modifier
             .fillMaxWidth()
             .padding(horizontal = 12.dp)
@@ -418,6 +640,14 @@ private fun AidenDrawerRecentRow(
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier.weight(1f)
         )
+        if (!trailingCaption.isNullOrBlank()) {
+            Text(
+                text = trailingCaption,
+                style = MaterialTheme.typography.bodySmall,
+                color = aidenSidebarSecondaryInk(palette),
+                maxLines = 1
+            )
+        }
     }
 }
 

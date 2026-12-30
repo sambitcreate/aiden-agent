@@ -5,6 +5,7 @@ import androidx.annotation.StringRes
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -62,8 +63,13 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
@@ -83,6 +89,9 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.launch
 import sbtbiswas.AidenOnTheGo.R
 import sbtbiswas.AidenOnTheGo.config.AidenPalette
+import sbtbiswas.AidenOnTheGo.features.bots.AidenBotCanonicalAvatarView
+import sbtbiswas.AidenOnTheGo.features.remote.AidenRemoteCoordinator
+import sbtbiswas.AidenOnTheGo.models.AidenBotAvatarView
 import sbtbiswas.AidenOnTheGo.models.AidenInboxDuration
 import sbtbiswas.AidenOnTheGo.models.AidenRecentSearchesStore
 import sbtbiswas.AidenOnTheGo.models.AidenSearchCategory
@@ -96,6 +105,7 @@ import sbtbiswas.AidenOnTheGo.ui.theme.AidenReadableMaxWidth
 import sbtbiswas.AidenOnTheGo.ui.theme.AidenShape
 import sbtbiswas.AidenOnTheGo.ui.theme.AidenTheme
 import sbtbiswas.AidenOnTheGo.ui.theme.AidenUi
+import sbtbiswas.AidenOnTheGo.ui.theme.tactilePress
 import java.time.Duration
 import java.time.Instant
 import java.time.ZoneId
@@ -111,6 +121,15 @@ const val AidenSearchResultsTag = "aiden.search.results"
 
 private val AidenSearchMaxWidth = 640.dp
 
+/** Resolves a Bot result's avatar from a host-scoped (`"$instanceId:$botId"` / `result.key`) or id map. */
+internal fun aidenSearchBotAvatar(
+    result: AidenSearchResult.BotResult,
+    botAvatars: Map<String, AidenBotAvatarView>
+): AidenBotAvatarView? =
+    botAvatars["${result.instanceId}:${result.botId}"]
+        ?: botAvatars[result.key]
+        ?: botAvatars[result.botId]
+
 /**
  * Full-screen cross-machine Search. It keeps the query and scope in saveable state,
  * records submitted queries in [recentSearchesStore], and hands a tapped result to
@@ -124,7 +143,9 @@ fun AidenSearchScreen(
     onBack: () -> Unit,
     modifier: Modifier = Modifier,
     initialQuery: String = "",
-    initialScope: AidenSearchScope = AidenSearchScope.ALL
+    initialScope: AidenSearchScope = AidenSearchScope.ALL,
+    botAvatars: Map<String, AidenBotAvatarView> = emptyMap(),
+    coordinator: AidenRemoteCoordinator? = null
 ) {
     var query by rememberSaveable { mutableStateOf(initialQuery) }
     var scope by rememberSaveable { mutableStateOf(initialScope) }
@@ -147,6 +168,8 @@ fun AidenSearchScreen(
             onOpenResult(result)
         },
         onBack = onBack,
+        botAvatars = botAvatars,
+        coordinator = coordinator,
         modifier = modifier
     )
 }
@@ -169,12 +192,26 @@ fun AidenSearchContent(
     onOpenResult: (AidenSearchResult) -> Unit,
     onBack: () -> Unit,
     modifier: Modifier = Modifier,
-    onSubmitQuery: (String) -> Unit = {}
+    onSubmitQuery: (String) -> Unit = {},
+    botAvatars: Map<String, AidenBotAvatarView> = emptyMap(),
+    coordinator: AidenRemoteCoordinator? = null
 ) {
     val palette = AidenTheme.palette
     val trimmedQuery = query.trim()
     val focusRequester = remember { FocusRequester() }
     val focusManager = LocalFocusManager.current
+    val keyboardController = LocalSoftwareKeyboardController.current
+    val dismissKeyboardOnDrag = remember(focusManager, keyboardController) {
+        object : NestedScrollConnection {
+            override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
+                if (source == NestedScrollSource.UserInput && available.y != 0f) {
+                    keyboardController?.hide()
+                    focusManager.clearFocus()
+                }
+                return Offset.Zero
+            }
+        }
+    }
     val searchLabel = stringResource(R.string.search_field_label)
     val results = remember(trimmedQuery, scope, index) {
         AidenSearchEngine.search(trimmedQuery, scope, index)
@@ -211,13 +248,16 @@ fun AidenSearchContent(
                     .fillMaxWidth()
                     .padding(horizontal = AidenUi.ScreenGutter)
             ) {
+                val backInteraction = remember { MutableInteractionSource() }
                 Surface(
                     onClick = onBack,
                     shape = CircleShape,
                     color = palette.raised,
                     shadowElevation = 2.dp,
+                    interactionSource = backInteraction,
                     modifier = Modifier
                         .size(48.dp)
+                        .tactilePress(backInteraction, targetScale = 0.92f)
                         .testTag(AidenSearchBackTag)
                 ) {
                     Box(contentAlignment = Alignment.Center) {
@@ -320,6 +360,7 @@ fun AidenSearchContent(
                     modifier = Modifier
                         .fillMaxWidth()
                         .weight(1f)
+                        .nestedScroll(dismissKeyboardOnDrag)
                 )
             } else {
                 AidenSearchResultsList(
@@ -327,10 +368,13 @@ fun AidenSearchContent(
                     scope = scope,
                     results = results,
                     showMachineAttribution = index.hasMultipleMachines,
+                    botAvatars = botAvatars,
+                    coordinator = coordinator,
                     onOpenResult = onOpenResult,
                     modifier = Modifier
                         .fillMaxWidth()
                         .weight(1f)
+                        .nestedScroll(dismissKeyboardOnDrag)
                 )
             }
         }
@@ -520,6 +564,8 @@ private fun AidenSearchResultsList(
     scope: AidenSearchScope,
     results: List<AidenSearchResult>,
     showMachineAttribution: Boolean,
+    botAvatars: Map<String, AidenBotAvatarView>,
+    coordinator: AidenRemoteCoordinator?,
     onOpenResult: (AidenSearchResult) -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -573,11 +619,16 @@ private fun AidenSearchResultsList(
                 key = { _, result -> result.key }
             ) { index, result ->
                 val showMachine = showMachineAttribution && category != AidenSearchCategory.MACHINE
+                val botAvatar = (result as? AidenSearchResult.BotResult)?.let { botResult ->
+                    aidenSearchBotAvatar(botResult, botAvatars)
+                }
                 AidenSearchResultRow(
                     result = result,
                     index = index,
                     count = items.size,
                     showMachineAttribution = showMachine,
+                    botAvatar = botAvatar,
+                    coordinator = coordinator,
                     now = now,
                     onClick = { onOpenResult(result) }
                 )
@@ -592,6 +643,8 @@ private fun AidenSearchResultRow(
     index: Int,
     count: Int,
     showMachineAttribution: Boolean,
+    botAvatar: AidenBotAvatarView?,
+    coordinator: AidenRemoteCoordinator?,
     now: Instant,
     onClick: () -> Unit
 ) {
@@ -627,18 +680,29 @@ private fun AidenSearchResultRow(
         horizontalArrangement = Arrangement.spacedBy(12.dp),
         modifier = Modifier.semantics { contentDescription = accessibilityLabel }
     ) {
-        Surface(
-            shape = CircleShape,
-            color = palette.foreground.copy(alpha = 0.06f),
-            modifier = Modifier.size(36.dp)
-        ) {
-            Box(contentAlignment = Alignment.Center) {
-                Icon(
-                    imageVector = result.category.icon,
-                    contentDescription = null,
-                    tint = palette.secondary,
-                    modifier = Modifier.size(20.dp)
-                )
+        if (result is AidenSearchResult.BotResult && botAvatar != null) {
+            AidenBotCanonicalAvatarView(
+                avatar = botAvatar,
+                botId = result.botId,
+                coordinator = coordinator,
+                name = result.title,
+                size = 36.dp,
+                modifier = Modifier.clearAndSetSemantics {}
+            )
+        } else {
+            Surface(
+                shape = CircleShape,
+                color = palette.foreground.copy(alpha = 0.06f),
+                modifier = Modifier.size(36.dp)
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Icon(
+                        imageVector = result.category.icon,
+                        contentDescription = null,
+                        tint = palette.secondary,
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
             }
         }
         Column(

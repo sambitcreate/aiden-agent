@@ -279,6 +279,19 @@ data class AidenAppRouteV3(
     }
 }
 
+/** What kind of destination one recent item represents in the dock recents popover. */
+@Serializable
+enum class AidenDockRecentKind {
+    @SerialName("chat")
+    CHAT,
+
+    @SerialName("bot")
+    BOT,
+
+    @SerialName("workspace")
+    WORKSPACE
+}
+
 /**
  * One recent destination row for the drawer and the dock's recents popover.
  * The id is the host-scoped destination id; [machineName] names the computer it
@@ -291,8 +304,20 @@ data class AidenDockRecentItem(
     val subtitle: String? = null,
     val isBot: Boolean = false,
     val instanceId: String,
-    val machineName: String? = null
+    val machineName: String? = null,
+    val kind: AidenDockRecentKind? = null,
+    val isRunning: Boolean = false,
+    val needsYou: Boolean = false,
+    val isOnline: Boolean = true,
+    val botAvatar: AidenBotSemanticAvatar? = null
 ) {
+    /** Effective item kind, inferring BOT/CHAT from [isBot] when [kind] is omitted. */
+    val resolvedKind: AidenDockRecentKind
+        get() = kind ?: if (isBot) AidenDockRecentKind.BOT else AidenDockRecentKind.CHAT
+
+    val isWorkspace: Boolean
+        get() = resolvedKind == AidenDockRecentKind.WORKSPACE
+
     fun isValid(): Boolean = id.isNotBlank() && id.length <= 300 && title.length <= 300
 
     fun bounded(): AidenDockRecentItem = copy(
@@ -330,15 +355,36 @@ object AidenDockRecents {
         return result
     }
 
-    /** The rows a tab's recents popover shows: Chats and Inbox omit Bots; Bots keeps them. */
+    /**
+     * The rows a tab's recents popover shows:
+     * - Chats keeps chat rows only (omitting Bots and workspaces).
+     * - Bots keeps Bot rows only.
+     * - Workspaces keeps workspace rows whenever any item specifies [AidenDockRecentItem.kind].
+     * - Inbox keeps chats and Bots, prioritizing rows marked [AidenDockRecentItem.needsYou].
+     */
     fun forTab(
         tab: AidenAppTabV3,
         items: List<AidenDockRecentItem>,
         cap: Int = CAP
     ): List<AidenDockRecentItem> = when (tab) {
-        AidenAppTabV3.CHATS, AidenAppTabV3.INBOX -> merge(items.filter { !it.isBot }, cap)
-        AidenAppTabV3.BOTS -> merge(items.filter { it.isBot }, cap)
-        AidenAppTabV3.WORKSPACES -> merge(items, cap)
+        AidenAppTabV3.CHATS -> merge(
+            items.filter { it.resolvedKind == AidenDockRecentKind.CHAT },
+            cap
+        )
+        AidenAppTabV3.BOTS -> merge(
+            items.filter { it.resolvedKind == AidenDockRecentKind.BOT },
+            cap
+        )
+        AidenAppTabV3.WORKSPACES -> if (items.any { it.kind != null }) {
+            merge(items.filter { it.resolvedKind == AidenDockRecentKind.WORKSPACE }, cap)
+        } else {
+            merge(items, cap)
+        }
+        AidenAppTabV3.INBOX -> {
+            val inboxItems = items.filter { it.resolvedKind != AidenDockRecentKind.WORKSPACE }
+            val ordered = inboxItems.filter { it.needsYou } + inboxItems.filterNot { it.needsYou }
+            merge(ordered, cap)
+        }
     }
 }
 

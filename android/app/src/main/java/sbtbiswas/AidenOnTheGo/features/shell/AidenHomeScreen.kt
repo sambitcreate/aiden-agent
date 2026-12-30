@@ -1,5 +1,6 @@
 package sbtbiswas.AidenOnTheGo.features.shell
 
+import android.view.accessibility.AccessibilityManager
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.EnterTransition
@@ -58,11 +59,13 @@ import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.outlined.WifiOff
 import androidx.compose.material.icons.rounded.ArrowUpward
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.material3.ripple
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -89,6 +92,7 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.pluralStringResource
@@ -107,6 +111,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.compose.currentStateAsState
 import kotlinx.coroutines.delay
 import sbtbiswas.AidenOnTheGo.R
 import sbtbiswas.AidenOnTheGo.features.bots.AidenBotCanonicalAvatarView
@@ -127,6 +134,7 @@ import sbtbiswas.AidenOnTheGo.models.AidenHomeDigestStatus
 import sbtbiswas.AidenOnTheGo.models.AidenHomeFeedEntry
 import sbtbiswas.AidenOnTheGo.models.AidenHomeMachineSummary
 import sbtbiswas.AidenOnTheGo.ui.theme.AidenMotion
+import sbtbiswas.AidenOnTheGo.ui.theme.AidenSkeletonBlock
 import sbtbiswas.AidenOnTheGo.ui.theme.AidenSkeletonList
 import sbtbiswas.AidenOnTheGo.ui.theme.AidenTheme
 import sbtbiswas.AidenOnTheGo.ui.theme.AidenUi
@@ -179,6 +187,24 @@ internal fun aidenHomeDigestDisplayLines(summaryText: String): AidenHomeDigestDi
     }
 }
 
+/** Pure 24-hour news cutoff for Home's Bot digest, matching iOS `AidenHomeDigest.newsWindow`. */
+internal fun aidenHomeDigestCutoff(now: Instant): Instant = now.minusSeconds(86_400L)
+
+/** What the "From your Bots" digest renders when it has no rows, matching iOS `AidenHomeFeedState`. */
+internal enum class AidenHomeDigestEmptyMode { LOADING, OFFLINE, NO_BOTS, PARTIAL, QUIET }
+
+internal fun aidenHomeDigestEmptyMode(
+    hasBots: Boolean,
+    isLoading: Boolean,
+    machines: List<AidenHomeMachineSummary>
+): AidenHomeDigestEmptyMode = when {
+    isLoading -> AidenHomeDigestEmptyMode.LOADING
+    machines.isNotEmpty() && machines.none { it.isConnected } -> AidenHomeDigestEmptyMode.OFFLINE
+    !hasBots -> AidenHomeDigestEmptyMode.NO_BOTS
+    machines.any { !it.isConnected } && machines.any { it.isConnected } -> AidenHomeDigestEmptyMode.PARTIAL
+    else -> AidenHomeDigestEmptyMode.QUIET
+}
+
 /** Pure cycling timing and index progression for Home's composer placeholder prompts. */
 internal object AidenHomePlaceholderCycle {
     const val HOLD_DURATION_MILLIS = 3_600L
@@ -190,8 +216,16 @@ internal object AidenHomePlaceholderCycle {
         promptCount: Int,
         isFocused: Boolean,
         text: String,
-        reduceMotion: Boolean
-    ): Boolean = promptCount > 1 && !isFocused && text.isEmpty() && !reduceMotion
+        reduceMotion: Boolean,
+        isResumed: Boolean = true,
+        isTalkBackEnabled: Boolean = false
+    ): Boolean =
+        promptCount > 1 &&
+            !isFocused &&
+            text.isEmpty() &&
+            !reduceMotion &&
+            isResumed &&
+            !isTalkBackEnabled
 
     fun nextIndex(currentIndex: Int, promptCount: Int): Int {
         if (promptCount <= 0) return 0
@@ -250,6 +284,7 @@ data class AidenHomeScreenState(
     val activeRuns: List<AidenHomeActiveRunItem> = emptyList(),
     val selectedMachineId: String? = null,
     val name: String? = null,
+    val greetingName: String = "",
     val lastVisit: Instant? = null,
     val now: Instant = Instant.now(),
     /** Chats waiting on an approval or question, counted for Inbox and See-all routing. */
@@ -328,6 +363,7 @@ fun rememberAidenHomeDigestCopy(): AidenHomeDigestCopy = AidenHomeDigestCopy(
  * the clean greeting, Bot sprites, flat hairline "From your Bots" digest, grouped
  * Recent chats card, progressive bottom fade, and single-line cycling quick composer.
  */
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun AidenHomeScreen(
     state: AidenHomeScreenState,
@@ -340,7 +376,9 @@ fun AidenHomeScreen(
     liveVoiceAvailable: Boolean = false,
     onStartLiveVoice: (() -> Unit)? = null,
     onComposerFocusedChange: ((Boolean) -> Unit)? = null,
-    bottomExtraClearance: Dp = 0.dp
+    bottomExtraClearance: Dp = 0.dp,
+    isRefreshing: Boolean = false,
+    onRefresh: (() -> Unit)? = null
 ) {
     val palette = AidenTheme.palette
     val fontScale = AidenTheme.config.fontSize.scaleFactor
@@ -352,18 +390,20 @@ fun AidenHomeScreen(
     val visibleBots = remember(state.bots, state.hiddenMachineIds) {
         state.bots.filter { it.instanceId !in state.hiddenMachineIds }
     }
-    val digest = remember(visibleBots, state.feed, state.machines, state.now, state.lastVisit, copy) {
+    val digestCutoff = remember(state.now) { aidenHomeDigestCutoff(state.now) }
+    val digest = remember(visibleBots, state.feed, state.machines, state.now, digestCutoff, copy) {
         AidenHomeDigestBuilder.buildDigest(
             bots = visibleBots,
             feed = state.feed,
             machines = state.machines,
             now = state.now,
-            since = state.lastVisit,
+            since = digestCutoff,
             copy = copy
         )
     }
-    val greeting = remember(state.now, state.name, copy) {
-        AidenHomeDigestBuilder.greeting(state.now, state.name, copy = copy)
+    val effectiveGreetingName = state.greetingName.takeIf { it.isNotBlank() } ?: state.name
+    val greeting = remember(state.now, effectiveGreetingName, copy) {
+        AidenHomeDigestBuilder.greeting(state.now, effectiveGreetingName, copy = copy)
     }
     val needsYouBots = digest.needsYouCount
     val needsYouTotal = state.inboxNeedsYouCount ?: (needsYouBots + state.waitingChats)
@@ -466,96 +506,91 @@ fun AidenHomeScreen(
                         .weight(1f)
                         .fillMaxWidth()
                 ) {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .aidenReadableWidth()
-                            .verticalScroll(rememberScrollState())
+                    PullToRefreshBox(
+                        isRefreshing = isRefreshing,
+                        onRefresh = { onRefresh?.invoke() },
+                        modifier = Modifier.fillMaxSize()
                     ) {
                         Column(
                             modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(
-                                    start = AidenUi.ScreenGutter,
-                                    end = AidenUi.ScreenGutter,
-                                    top = 12.dp
-                                ),
-                            verticalArrangement = Arrangement.spacedBy(24.dp)
+                                .fillMaxSize()
+                                .aidenReadableWidth()
+                                .verticalScroll(rememberScrollState())
                         ) {
-                            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                Text(
-                                    text = greeting,
-                                    style = MaterialTheme.typography.headlineLarge.copy(
-                                        fontSize = (34f * fontScale).sp,
-                                        lineHeight = (40f * fontScale).sp,
-                                        fontWeight = FontWeight.Bold,
-                                        letterSpacing = (-0.5).sp
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(
+                                        start = AidenUi.ScreenGutter,
+                                        end = AidenUi.ScreenGutter,
+                                        top = 12.dp
                                     ),
-                                    color = palette.foreground,
-                                    modifier = Modifier.semantics { heading() }
-                                )
-                                if (workedWhileAway) {
+                                verticalArrangement = Arrangement.spacedBy(24.dp)
+                            ) {
+                                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                                     Text(
-                                        text = stringResource(R.string.home_away_working),
-                                        style = MaterialTheme.typography.bodyMedium,
-                                        color = palette.secondary
+                                        text = greeting,
+                                        style = MaterialTheme.typography.headlineLarge.copy(
+                                            fontSize = (34f * fontScale).sp,
+                                            lineHeight = (40f * fontScale).sp,
+                                            fontWeight = FontWeight.Bold,
+                                            letterSpacing = (-0.5).sp
+                                        ),
+                                        color = palette.foreground,
+                                        modifier = Modifier.semantics { heading() }
                                     )
+                                    if (workedWhileAway) {
+                                        Text(
+                                            text = stringResource(R.string.home_away_working),
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            color = palette.secondary
+                                        )
+                                    }
                                 }
-                            }
-                            if (sprites.isNotEmpty()) {
-                                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                                    AidenHomeSpriteRow(
-                                        entries = sprites,
-                                        machines = state.machines,
-                                        copy = copy,
-                                        coordinator = coordinator,
-                                        onOpen = actions.onOpenBotSprite
-                                    )
-                                    if (state.machines.none { it.isConnected }) {
-                                        Row(
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.spacedBy(6.dp)
-                                        ) {
-                                            Icon(
-                                                imageVector = Icons.Outlined.WifiOff,
-                                                contentDescription = null,
-                                                tint = palette.secondary,
-                                                modifier = Modifier.size(15.dp)
-                                            )
-                                            Text(
-                                                text = stringResource(R.string.home_offline_bots),
-                                                style = MaterialTheme.typography.bodySmall,
-                                                color = palette.secondary
-                                            )
+                                when {
+                                    sprites.isNotEmpty() -> Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                        AidenHomeSpriteRow(
+                                            entries = sprites,
+                                            machines = state.machines,
+                                            copy = copy,
+                                            coordinator = coordinator,
+                                            onOpen = actions.onOpenBotSprite
+                                        )
+                                        if (state.machines.none { it.isConnected }) {
+                                            AidenHomeOfflineBotsNote(text = stringResource(R.string.home_offline_bots))
                                         }
                                     }
+                                    state.isLoadingBots -> AidenHomeSpriteSkeletonRow()
+                                    state.machines.none { it.isConnected } ->
+                                        AidenHomeOfflineBotsNote(text = stringResource(R.string.home_bots_offline_empty))
+                                }
+                                AidenHomeDigestSection(
+                                    digest = digest,
+                                    hasBots = visibleBots.isNotEmpty(),
+                                    machines = state.machines,
+                                    showsSeeAll = aidenHomeShowsSeeAll(digest.hasMore, needsYouTotal),
+                                    isLoading = state.isLoadingBots,
+                                    coordinator = coordinator,
+                                    onOpenBot = actions.onOpenBot,
+                                    onSeeAll = {
+                                        if (aidenHomeSeeAllRoutesToCatchUp(needsYouTotal)) {
+                                            actions.onCatchUp()
+                                        } else {
+                                            actions.onSeeAllBots()
+                                        }
+                                    },
+                                    onOpenBots = actions.onOpenBots
+                                )
+                                if (state.recentChats.isNotEmpty()) {
+                                    AidenHomeRecentChatsSection(
+                                        chats = state.recentChats,
+                                        showMachine = state.showsMachineBadges,
+                                        onOpenChat = actions.onOpenChat
+                                    )
                                 }
                             }
-                            AidenHomeDigestSection(
-                                digest = digest,
-                                hasBots = visibleBots.isNotEmpty(),
-                                showsSeeAll = aidenHomeShowsSeeAll(digest.hasMore, needsYouTotal),
-                                isLoading = state.isLoadingBots,
-                                coordinator = coordinator,
-                                onOpenBot = actions.onOpenBot,
-                                onSeeAll = {
-                                    if (aidenHomeSeeAllRoutesToCatchUp(needsYouTotal)) {
-                                        actions.onCatchUp()
-                                    } else {
-                                        actions.onSeeAllBots()
-                                    }
-                                },
-                                onOpenBots = actions.onOpenBots
-                            )
-                            if (state.recentChats.isNotEmpty()) {
-                                AidenHomeRecentChatsSection(
-                                    chats = state.recentChats,
-                                    showMachine = state.showsMachineBadges,
-                                    onOpenChat = actions.onOpenChat
-                                )
-                            }
+                            Spacer(Modifier.height(bottomOverlayClearance))
                         }
-                        Spacer(Modifier.height(bottomOverlayClearance))
                     }
 
                     AidenHomeBottomArea(
@@ -1009,9 +1044,7 @@ private fun AidenHomeSpriteRow(
                         name = entry.bot.name,
                         size = 56.dp,
                         working = online && AidenHomeDigestBuilder.isRunning(entry.bot),
-                        modifier = Modifier
-                            .clip(CircleShape)
-                            .clearAndSetSemantics {}
+                        modifier = Modifier.clearAndSetSemantics {}
                     )
                 }
                 Text(
@@ -1030,9 +1063,57 @@ private fun AidenHomeSpriteRow(
 }
 
 @Composable
+private fun AidenHomeOfflineBotsNote(text: String) {
+    val palette = AidenTheme.palette
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp)
+    ) {
+        Icon(
+            imageVector = Icons.Outlined.WifiOff,
+            contentDescription = null,
+            tint = palette.secondary,
+            modifier = Modifier.size(15.dp)
+        )
+        Text(
+            text = text,
+            style = MaterialTheme.typography.bodySmall,
+            color = palette.secondary
+        )
+    }
+}
+
+@Composable
+private fun AidenHomeSpriteSkeletonRow() {
+    val loadingDescription = stringResource(R.string.home_bots_loading)
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clearAndSetSemantics { contentDescription = loadingDescription },
+        horizontalArrangement = Arrangement.spacedBy(20.dp),
+        verticalAlignment = Alignment.Top
+    ) {
+        repeat(3) {
+            Box(
+                modifier = Modifier.widthIn(min = 64.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                AidenSkeletonBlock(
+                    modifier = Modifier.size(56.dp),
+                    width = 56.dp,
+                    height = 56.dp,
+                    shape = CircleShape
+                )
+            }
+        }
+    }
+}
+
+@Composable
 private fun AidenHomeDigestSection(
     digest: AidenHomeDigest,
     hasBots: Boolean,
+    machines: List<AidenHomeMachineSummary>,
     showsSeeAll: Boolean,
     isLoading: Boolean,
     coordinator: AidenRemoteCoordinator?,
@@ -1090,12 +1171,8 @@ private fun AidenHomeDigestSection(
                 }
             }
         }
-        when {
-            isLoading && digest.rows.isEmpty() -> AidenSkeletonList(
-                count = 2,
-                loadingDescription = stringResource(R.string.home_loading_bots)
-            )
-            digest.rows.isNotEmpty() -> Column(modifier = Modifier.fillMaxWidth()) {
+        if (digest.rows.isNotEmpty()) {
+            Column(modifier = Modifier.fillMaxWidth()) {
                 digest.rows.forEachIndexed { index, item ->
                     AidenHomeDigestRow(
                         item = item,
@@ -1111,13 +1188,32 @@ private fun AidenHomeDigestSection(
                     }
                 }
             }
-            !hasBots -> AidenHomeNoBotsCard(onOpenBots = onOpenBots)
-            else -> Text(
-                text = stringResource(R.string.home_digest_quiet),
-                style = MaterialTheme.typography.bodyMedium,
-                color = palette.secondary,
-                modifier = Modifier.padding(vertical = 8.dp)
-            )
+        } else {
+            when (aidenHomeDigestEmptyMode(hasBots = hasBots, isLoading = isLoading, machines = machines)) {
+                AidenHomeDigestEmptyMode.LOADING -> AidenSkeletonList(
+                    count = 2,
+                    loadingDescription = stringResource(R.string.home_loading_bots)
+                )
+                AidenHomeDigestEmptyMode.OFFLINE -> Text(
+                    text = stringResource(R.string.home_digest_offline),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = palette.secondary,
+                    modifier = Modifier.padding(vertical = 8.dp)
+                )
+                AidenHomeDigestEmptyMode.NO_BOTS -> AidenHomeNoBotsCard(onOpenBots = onOpenBots)
+                AidenHomeDigestEmptyMode.PARTIAL -> Text(
+                    text = stringResource(R.string.home_digest_partial),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = palette.secondary,
+                    modifier = Modifier.padding(vertical = 8.dp)
+                )
+                AidenHomeDigestEmptyMode.QUIET -> Text(
+                    text = stringResource(R.string.home_digest_quiet),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = palette.secondary,
+                    modifier = Modifier.padding(vertical = 8.dp)
+                )
+            }
         }
     }
 }
@@ -1161,9 +1257,7 @@ private fun AidenHomeDigestRow(
                 name = item.botName,
                 size = 36.dp,
                 working = item.statusKind == AidenHomeDigestStatus.WORKING,
-                modifier = Modifier
-                    .clip(CircleShape)
-                    .clearAndSetSemantics {}
+                modifier = Modifier.clearAndSetSemantics {}
             )
         }
         Column(
@@ -1558,6 +1652,9 @@ private fun AidenHomeQuickComposer(
     val palette = AidenTheme.palette
     val haptics = LocalAidenHaptics.current
     val reduceMotion = aidenReduceMotion()
+    val lifecycleState by LocalLifecycleOwner.current.lifecycle.currentStateAsState()
+    val isResumed = lifecycleState.isAtLeast(Lifecycle.State.RESUMED)
+    val isTalkBackEnabled = rememberHomeTalkBackEnabled()
 
     val defaultPlaceholder = starterSuggestions.firstOrNull().orEmpty()
     var placeholderIndex by rememberSaveable { mutableIntStateOf(0) }
@@ -1566,7 +1663,9 @@ private fun AidenHomeQuickComposer(
         promptCount = starterSuggestions.size,
         isFocused = isFocused,
         text = text,
-        reduceMotion = reduceMotion
+        reduceMotion = reduceMotion,
+        isResumed = isResumed,
+        isTalkBackEnabled = isTalkBackEnabled
     )
 
     LaunchedEffect(shouldCycle, starterSuggestions.size) {
@@ -1848,6 +1947,20 @@ private fun AidenHomeQuickComposer(
             )
         }
     }
+}
+
+@Composable
+private fun rememberHomeTalkBackEnabled(): Boolean {
+    val context = LocalContext.current
+    val manager = remember(context) { context.getSystemService(AccessibilityManager::class.java) }
+    var enabled by remember(manager) { mutableStateOf(manager?.isTouchExplorationEnabled == true) }
+    DisposableEffect(manager) {
+        val listener = AccessibilityManager.TouchExplorationStateChangeListener { enabled = it }
+        manager?.addTouchExplorationStateChangeListener(listener)
+        enabled = manager?.isTouchExplorationEnabled == true
+        onDispose { manager?.removeTouchExplorationStateChangeListener(listener) }
+    }
+    return enabled
 }
 
 @Composable

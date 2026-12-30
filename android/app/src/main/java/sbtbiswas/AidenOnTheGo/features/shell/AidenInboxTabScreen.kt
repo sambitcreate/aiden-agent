@@ -1,11 +1,24 @@
 package sbtbiswas.AidenOnTheGo.features.shell
 
+import android.view.accessibility.AccessibilityManager
 import androidx.annotation.StringRes
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.snap
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.gestures.Orientation
+import androidx.compose.foundation.gestures.draggable
+import androidx.compose.foundation.gestures.rememberDraggableState
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.layout.Arrangement
@@ -20,6 +33,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -32,35 +46,56 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.CallSplit
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.outlined.CheckCircle
+import androidx.compose.material.icons.outlined.Close
+import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Devices
 import androidx.compose.material.icons.outlined.Laptop
 import androidx.compose.material.icons.outlined.Layers
+import androidx.compose.material.icons.outlined.MarkEmailRead
+import androidx.compose.material.icons.outlined.Schedule
+import androidx.compose.material.icons.outlined.WifiOff
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.material3.ripple
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.CustomAccessibilityAction
+import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.selected
@@ -69,15 +104,24 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import sbtbiswas.AidenOnTheGo.R
 import sbtbiswas.AidenOnTheGo.features.shared.AidenMachineFinish
 import sbtbiswas.AidenOnTheGo.features.shared.AidenMachineKind
 import sbtbiswas.AidenOnTheGo.features.workspaces.AidenInboxApprovalChoice
+import sbtbiswas.AidenOnTheGo.features.workspaces.AidenInboxNotice
+import sbtbiswas.AidenOnTheGo.features.workspaces.AidenInboxNoticeText
 import sbtbiswas.AidenOnTheGo.features.workspaces.AidenInboxPromptCard
 import sbtbiswas.AidenOnTheGo.features.workspaces.AidenInboxPromptCardState
 import sbtbiswas.AidenOnTheGo.features.workspaces.AidenInboxQuestionReply
+import sbtbiswas.AidenOnTheGo.features.workspaces.AidenInboxSnoozeSheet
+import sbtbiswas.AidenOnTheGo.features.workspaces.AidenInboxSwipeAction
+import sbtbiswas.AidenOnTheGo.features.workspaces.AidenInboxSwipeState
 import sbtbiswas.AidenOnTheGo.features.workspaces.AidenInboxTimeText
 import sbtbiswas.AidenOnTheGo.models.AidenBotSessionState
 import sbtbiswas.AidenOnTheGo.models.AidenBotSummary
@@ -87,6 +131,7 @@ import sbtbiswas.AidenOnTheGo.models.AidenInboxDuration
 import sbtbiswas.AidenOnTheGo.models.AidenInboxSection
 import sbtbiswas.AidenOnTheGo.models.AidenInboxSegment
 import sbtbiswas.AidenOnTheGo.models.AidenUnifiedInboxEntry
+import sbtbiswas.AidenOnTheGo.models.AidenUnifiedInboxHostInput
 import sbtbiswas.AidenOnTheGo.models.AidenUnifiedInboxRowState
 import sbtbiswas.AidenOnTheGo.models.AidenUnifiedInboxSection
 import sbtbiswas.AidenOnTheGo.models.AidenUnifiedInboxSectionKind
@@ -96,6 +141,7 @@ import sbtbiswas.AidenOnTheGo.ui.theme.AidenEmptyState
 import sbtbiswas.AidenOnTheGo.ui.theme.AidenMotion
 import sbtbiswas.AidenOnTheGo.ui.theme.AidenPrimaryButton
 import sbtbiswas.AidenOnTheGo.ui.theme.AidenShape
+import sbtbiswas.AidenOnTheGo.ui.theme.AidenSkeletonList
 import sbtbiswas.AidenOnTheGo.ui.theme.AidenTheme
 import sbtbiswas.AidenOnTheGo.ui.theme.AidenUi
 import sbtbiswas.AidenOnTheGo.ui.theme.AidenWorkingIndicator
@@ -103,9 +149,12 @@ import sbtbiswas.AidenOnTheGo.ui.theme.LocalAidenHaptics
 import sbtbiswas.AidenOnTheGo.ui.theme.aidenReadableWidth
 import sbtbiswas.AidenOnTheGo.ui.theme.aidenReduceMotion
 import sbtbiswas.AidenOnTheGo.ui.theme.tactilePress
+import java.time.Duration
 import java.time.Instant
 import java.time.ZoneId
 import java.util.Locale
+import kotlin.math.roundToInt
+import kotlin.math.sign
 
 private enum class UnifiedRowTone { WARNING, DANGER, WORKING, PLAIN }
 
@@ -192,11 +241,62 @@ fun aidenInboxDisplaySections(
     }
 }
 
+/** Position of one regular Inbox row inside its contiguous card run (matching iOS `AidenListCardPosition`). */
+internal enum class AidenInboxCardPosition { ONLY, TOP, MIDDLE, BOTTOM }
+
+/**
+ * Computes grouped rounded-corner positions for contiguous non-prompt rows in [rows] so each row
+ * can be emitted as its own keyed `LazyColumn` item and animate individually with `animateItem()`.
+ */
+internal fun aidenInboxCardPositions(
+    rows: List<AidenUnifiedInboxEntry>,
+    isPromptRow: (AidenUnifiedInboxEntry) -> Boolean
+): Map<String, AidenInboxCardPosition> {
+    val result = HashMap<String, AidenInboxCardPosition>(rows.size)
+    var index = 0
+    while (index < rows.size) {
+        if (isPromptRow(rows[index])) {
+            index += 1
+            continue
+        }
+        val runStart = index
+        while (index < rows.size && !isPromptRow(rows[index])) {
+            index += 1
+        }
+        val runSize = index - runStart
+        for (offset in 0 until runSize) {
+            val row = rows[runStart + offset]
+            result[row.key] = when {
+                runSize == 1 -> AidenInboxCardPosition.ONLY
+                offset == 0 -> AidenInboxCardPosition.TOP
+                offset == runSize - 1 -> AidenInboxCardPosition.BOTTOM
+                else -> AidenInboxCardPosition.MIDDLE
+            }
+        }
+    }
+    return result
+}
+
+/** Non-blocked offline hosts visible under [selectedMachineId], deduplicated by `instanceId`. */
+internal fun aidenInboxOfflineHosts(
+    hosts: List<AidenUnifiedInboxHostInput>,
+    selectedMachineId: String?
+): List<AidenUnifiedInboxHostInput> {
+    val seen = HashSet<String>()
+    return hosts.filter { host ->
+        !host.isBlocked &&
+            !host.isOnline &&
+            (selectedMachineId == null || host.instanceId == selectedMachineId) &&
+            seen.add(host.instanceId)
+    }
+}
+
 /**
  * The Unified Inbox across every paired computer: machine filter strip when
  * multiple computers are connected, a calm 3-pill capsule selector
  * (`All | Needs you · N | Done`), a raised Catch Up card, inline approval and
- * question cards, and clean section groups.
+ * question cards, swipe & long-press triage actions with Undo, and individually
+ * keyed rows that animate cleanly when cleared.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -215,11 +315,41 @@ fun AidenInboxTabScreen(
     onRefresh: (() -> Unit)? = null,
     now: Instant = Instant.now(),
     bottomContentPadding: Dp = 0.dp,
-    includeRunningInAll: Boolean = true
+    includeRunningInAll: Boolean = true,
+    isInitialLoading: Boolean = false,
+    onMarkRead: ((AidenUnifiedInboxEntry) -> Unit)? = null,
+    onDone: ((AidenUnifiedInboxEntry) -> Unit)? = null,
+    onSnooze: ((AidenUnifiedInboxEntry, Instant) -> Unit)? = null,
+    onWake: ((AidenUnifiedInboxEntry) -> Unit)? = null,
+    onDelete: ((AidenUnifiedInboxEntry) -> Unit)? = null,
+    onUndoNotice: ((AidenUnifiedInboxNotice) -> Unit)? = null,
+    onReconnectMachine: ((String) -> Unit)? = null
 ) {
     val state by store.state.collectAsStateWithLifecycle()
     val palette = AidenTheme.palette
     val haptics = LocalAidenHaptics.current
+    var snoozeCandidate by remember { mutableStateOf<AidenUnifiedInboxEntry?>(null) }
+    var deleteCandidate by remember { mutableStateOf<AidenUnifiedInboxEntry?>(null) }
+    val handleMarkRead: (AidenUnifiedInboxEntry) -> Unit = { entry ->
+        haptics.selection()
+        if (onMarkRead != null) onMarkRead(entry) else store.markRead(entry)
+    }
+    val handleDone: (AidenUnifiedInboxEntry) -> Unit = { entry ->
+        haptics.success()
+        if (onDone != null) onDone(entry) else store.toggleDone(entry)
+    }
+    val handleSnoozePick: (AidenUnifiedInboxEntry, Instant) -> Unit = { entry, until ->
+        haptics.selection()
+        if (onSnooze != null) onSnooze(entry, until) else store.snooze(entry, until)
+    }
+    val handleWake: (AidenUnifiedInboxEntry) -> Unit = { entry ->
+        haptics.selection()
+        if (onWake != null) onWake(entry) else store.wake(entry)
+    }
+    val handleDelete: (AidenUnifiedInboxEntry) -> Unit = { entry ->
+        haptics.warning()
+        if (onDelete != null) onDelete(entry) else store.deleteChat(entry)
+    }
     val startCatchUp: () -> Unit = {
         haptics.selection()
         if (onCatchUp != null) {
@@ -228,6 +358,9 @@ fun AidenInboxTabScreen(
             val first = store.startCatchUp()
             if (first != null) onOpenEntry(first)
         }
+    }
+    val unreachableCatchUpCount = remember(state.needsYou) {
+        state.needsYou.count { !it.isOnline }
     }
     Column(
         modifier = modifier
@@ -240,6 +373,7 @@ fun AidenInboxTabScreen(
         if (ending != null && state.catchUpQueue == null) {
             AidenCatchUpFinishedScreen(
                 ending = ending,
+                unreachableCount = unreachableCatchUpCount,
                 onDone = {
                     store.dismissCatchUpEnding()
                     onCatchUpFinishedDone?.invoke()
@@ -247,6 +381,20 @@ fun AidenInboxTabScreen(
                 modifier = Modifier.fillMaxSize()
             )
         } else {
+            UnifiedInboxNoticeBannerHost(
+                notice = state.notice,
+                now = now,
+                onUndo = { active ->
+                    haptics.selection()
+                    if (onUndoNotice != null) {
+                        onUndoNotice(active)
+                        store.dismissNotice(active.id)
+                    } else {
+                        store.undoNotice(active)
+                    }
+                },
+                onDismiss = { id -> store.dismissNotice(id) }
+            )
             PullToRefreshBox(
                 isRefreshing = isRefreshing,
                 onRefresh = { onRefresh?.invoke() },
@@ -256,6 +404,7 @@ fun AidenInboxTabScreen(
             ) {
                 UnifiedInboxFeed(
                     state = state,
+                    isLoading = isInitialLoading || state.isLoading,
                     onSelectPill = { pill ->
                         haptics.selection()
                         store.setSegment(aidenInboxSegmentForPill(pill))
@@ -265,6 +414,13 @@ fun AidenInboxTabScreen(
                     onOpenEntry = onOpenEntry,
                     onApprovalChoice = { entry, choice -> store.answerApproval(entry, choice) },
                     onQuestionReply = { entry, reply -> store.answerQuestion(entry, reply) },
+                    onMarkRead = handleMarkRead,
+                    onDone = handleDone,
+                    onRequestSnooze = { entry ->
+                        if (entry.offer.wake) handleWake(entry) else snoozeCandidate = entry
+                    },
+                    onRequestDelete = { entry -> deleteCandidate = entry },
+                    onReconnectMachine = onReconnectMachine,
                     onAddComputer = onAddComputer,
                     now = now,
                     bottomContentPadding = bottomContentPadding,
@@ -274,6 +430,176 @@ fun AidenInboxTabScreen(
             }
         }
     }
+
+    snoozeCandidate?.let { candidate ->
+        AidenInboxSnoozeSheet(
+            now = now,
+            onPick = { until ->
+                snoozeCandidate = null
+                handleSnoozePick(candidate, until)
+            },
+            onDismiss = { snoozeCandidate = null }
+        )
+    }
+
+    deleteCandidate?.let { candidate ->
+        AlertDialog(
+            onDismissRequest = { deleteCandidate = null },
+            shape = AidenShape.Dialog,
+            containerColor = palette.raised,
+            titleContentColor = palette.foreground,
+            textContentColor = palette.secondary,
+            title = {
+                Text(
+                    text = stringResource(R.string.unified_inbox_delete_title),
+                    style = MaterialTheme.typography.titleLarge,
+                    fontWeight = FontWeight.Bold
+                )
+            },
+            text = {
+                Text(
+                    text = stringResource(R.string.unified_inbox_delete_body),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = palette.secondary
+                )
+            },
+            confirmButton = {
+                AidenDialogConfirmButton(
+                    text = stringResource(R.string.unified_inbox_delete_confirm),
+                    destructive = true,
+                    onClick = {
+                        deleteCandidate = null
+                        handleDelete(candidate)
+                    }
+                )
+            },
+            dismissButton = {
+                AidenDialogDismissButton(
+                    text = stringResource(R.string.action_cancel),
+                    onClick = { deleteCandidate = null }
+                )
+            },
+            modifier = Modifier.testTag("unified_inbox_delete_dialog")
+        )
+    }
+}
+
+@Composable
+private fun UnifiedInboxNoticeBannerHost(
+    notice: AidenUnifiedInboxNotice?,
+    now: Instant,
+    onUndo: (AidenUnifiedInboxNotice) -> Unit,
+    onDismiss: (java.util.UUID) -> Unit
+) {
+    val palette = AidenTheme.palette
+    val reduceMotion = aidenReduceMotion()
+    val resources = LocalResources.current
+    val talkBack = rememberUnifiedInboxTalkBackEnabled()
+
+    LaunchedEffect(notice?.id, talkBack) {
+        val active = notice ?: return@LaunchedEffect
+        val changed = active.notice as? AidenInboxNotice.Changed ?: return@LaunchedEffect
+        if (talkBack) return@LaunchedEffect
+        val remainingMs = Duration.between(Instant.now(), changed.staleAt).toMillis().coerceAtLeast(0L)
+        if (remainingMs == 0L) {
+            onDismiss(active.id)
+            return@LaunchedEffect
+        }
+        delay(remainingMs)
+        onDismiss(active.id)
+    }
+
+    AnimatedVisibility(
+        visible = notice != null,
+        enter = if (reduceMotion) {
+            fadeIn(snap())
+        } else {
+            fadeIn(AidenMotion.short(false)) + slideInVertically(AidenMotion.spatial(false)) { -it / 2 }
+        },
+        exit = if (reduceMotion) {
+            fadeOut(snap())
+        } else {
+            fadeOut(AidenMotion.short(false)) + slideOutVertically(AidenMotion.spatial(false)) { -it / 2 }
+        }
+    ) {
+        val active = notice ?: return@AnimatedVisibility
+        val message = remember(active.id, active.notice, now, resources) {
+            AidenInboxNoticeText.message(resources, active.notice, now)
+        }
+        val canUndo = (active.notice as? AidenInboxNotice.Changed)?.undo != null
+        Surface(
+            color = palette.raised,
+            shape = MaterialTheme.shapes.large,
+            border = BorderStroke(0.75.dp, palette.foreground.copy(alpha = 0.08f)),
+            shadowElevation = 2.dp,
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = AidenUi.ScreenGutter, vertical = 6.dp)
+                .testTag("unified_inbox_notice_banner")
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 48.dp)
+                    .padding(start = 14.dp, end = 6.dp, top = 4.dp, bottom = 4.dp)
+            ) {
+                Text(
+                    text = message,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = palette.foreground,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier
+                        .weight(1f)
+                        .semantics { liveRegion = LiveRegionMode.Polite }
+                )
+                if (canUndo) {
+                    TextButton(
+                        onClick = { onUndo(active) },
+                        modifier = Modifier
+                            .heightIn(min = AidenUi.MinimumTouchTarget)
+                            .testTag("unified_inbox_notice_undo")
+                    ) {
+                        Text(
+                            text = stringResource(R.string.inbox_action_undo),
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.SemiBold,
+                            color = palette.accentText
+                        )
+                    }
+                }
+                IconButton(
+                    onClick = { onDismiss(active.id) },
+                    modifier = Modifier
+                        .size(AidenUi.MinimumTouchTarget)
+                        .testTag("unified_inbox_notice_dismiss")
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.Close,
+                        contentDescription = stringResource(R.string.unified_inbox_notice_dismiss_cd),
+                        tint = palette.secondary,
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun rememberUnifiedInboxTalkBackEnabled(): Boolean {
+    val context = LocalContext.current
+    val manager = remember(context) { context.getSystemService(AccessibilityManager::class.java) }
+    var enabled by remember(manager) { mutableStateOf(manager?.isTouchExplorationEnabled == true) }
+    DisposableEffect(manager) {
+        val listener = AccessibilityManager.TouchExplorationStateChangeListener { enabled = it }
+        manager?.addTouchExplorationStateChangeListener(listener)
+        enabled = manager?.isTouchExplorationEnabled == true
+        onDispose { manager?.removeTouchExplorationStateChangeListener(listener) }
+    }
+    return enabled
 }
 
 @Composable
@@ -497,12 +823,18 @@ private fun UnifiedInboxCatchUpCard(
 @Composable
 private fun UnifiedInboxFeed(
     state: AidenUnifiedInboxState,
+    isLoading: Boolean,
     onSelectPill: (AidenInboxDisplayPill) -> Unit,
     onSelectMachine: (String?) -> Unit,
     onCatchUp: () -> Unit,
     onOpenEntry: (AidenUnifiedInboxEntry) -> Unit,
     onApprovalChoice: (AidenUnifiedInboxEntry, AidenInboxApprovalChoice) -> Unit,
     onQuestionReply: (AidenUnifiedInboxEntry, AidenInboxQuestionReply) -> Unit,
+    onMarkRead: (AidenUnifiedInboxEntry) -> Unit,
+    onDone: (AidenUnifiedInboxEntry) -> Unit,
+    onRequestSnooze: (AidenUnifiedInboxEntry) -> Unit,
+    onRequestDelete: (AidenUnifiedInboxEntry) -> Unit,
+    onReconnectMachine: ((String) -> Unit)?,
     onAddComputer: (() -> Unit)?,
     now: Instant,
     bottomContentPadding: Dp,
@@ -510,6 +842,7 @@ private fun UnifiedInboxFeed(
     modifier: Modifier = Modifier
 ) {
     val reduceMotion = aidenReduceMotion()
+    val swipeState = remember { AidenInboxSwipeState() }
     val displayPill = aidenInboxDisplayPill(state.segment)
     val displaySections = remember(state, includeRunningInAll) {
         aidenInboxDisplaySections(state, includeRunningInAll = includeRunningInAll)
@@ -535,6 +868,9 @@ private fun UnifiedInboxFeed(
             .filter { !it.isBlocked && !it.isOnline }
             .mapTo(HashSet()) { it.instanceId }
     }
+    val offlineHosts = remember(state.hosts, state.selectedMachineId) {
+        aidenInboxOfflineHosts(state.hosts, state.selectedMachineId)
+    }
     val machineFilter = state.selectedMachineId
         ?.let(AidenUnifiedMachineFilter::Machine)
         ?: AidenUnifiedMachineFilter.All
@@ -551,6 +887,15 @@ private fun UnifiedInboxFeed(
                     filter = machineFilter,
                     onFilterChange = { next -> onSelectMachine(next.machineId) },
                     modifier = Modifier.padding(top = 2.dp, bottom = 4.dp)
+                )
+            }
+        }
+        offlineHosts.forEach { offlineHost ->
+            item(key = "unified_inbox_offline_${offlineHost.instanceId}") {
+                UnifiedInboxOfflineMachineCard(
+                    machineName = offlineHost.machineName,
+                    onReconnect = onReconnectMachine?.let { callback -> { callback(offlineHost.instanceId) } },
+                    modifier = if (!reduceMotion) Modifier.animateItem() else Modifier
                 )
             }
         }
@@ -572,7 +917,17 @@ private fun UnifiedInboxFeed(
                 )
             }
         }
-        if (displaySections.isEmpty()) {
+        if (displaySections.isEmpty() && isLoading) {
+            item(key = "unified_inbox_skeleton") {
+                AidenSkeletonList(
+                    count = 6,
+                    loadingDescription = stringResource(R.string.unified_inbox_loading),
+                    modifier = Modifier
+                        .padding(top = 8.dp)
+                        .testTag("unified_inbox_skeleton")
+                )
+            }
+        } else if (displaySections.isEmpty()) {
             item(key = "unified_inbox_empty") {
                 UnifiedInboxEmptyState(
                     state = state,
@@ -589,10 +944,11 @@ private fun UnifiedInboxFeed(
                         modifier = if (!reduceMotion) Modifier.animateItem() else Modifier
                     )
                 }
-                var index = 0
                 val rows = section.entries
-                while (index < rows.size) {
-                    val entry = rows[index]
+                val cardPositions = aidenInboxCardPositions(rows) { entry ->
+                    state.promptFor(entry) != null
+                }
+                rows.forEach { entry ->
                     val prompt = state.promptFor(entry)
                     if (prompt != null) {
                         item(key = "unified_inbox_prompt_${entry.key}") {
@@ -607,24 +963,83 @@ private fun UnifiedInboxFeed(
                                 modifier = if (!reduceMotion) Modifier.animateItem() else Modifier
                             )
                         }
-                        index += 1
                     } else {
-                        val group = ArrayList<AidenUnifiedInboxEntry>()
-                        while (index < rows.size && state.promptFor(rows[index]) == null) {
-                            group += rows[index]
-                            index += 1
-                        }
-                        if (group.isNotEmpty()) {
-                            item(key = "unified_inbox_card_${section.kind.name}_${group.first().key}") {
-                                UnifiedInboxRowCard(
-                                    entries = group,
-                                    now = now,
-                                    onOpenEntry = onOpenEntry,
-                                    modifier = if (!reduceMotion) Modifier.animateItem() else Modifier
-                                )
-                            }
+                        val position = cardPositions[entry.key] ?: AidenInboxCardPosition.ONLY
+                        item(key = "unified_inbox_row_${section.kind.name}_${entry.key}") {
+                            UnifiedInboxRowCardItem(
+                                entry = entry,
+                                position = position,
+                                now = now,
+                                swipe = swipeState,
+                                onOpenEntry = onOpenEntry,
+                                onMarkRead = onMarkRead,
+                                onDone = onDone,
+                                onRequestSnooze = onRequestSnooze,
+                                onRequestDelete = onRequestDelete,
+                                modifier = if (!reduceMotion) Modifier.animateItem() else Modifier
+                            )
                         }
                     }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun UnifiedInboxOfflineMachineCard(
+    machineName: String,
+    onReconnect: (() -> Unit)?,
+    modifier: Modifier = Modifier
+) {
+    val palette = AidenTheme.palette
+    val haptics = LocalAidenHaptics.current
+    Surface(
+        shape = MaterialTheme.shapes.large,
+        color = palette.raised,
+        border = if (palette.raised == palette.canvas) {
+            BorderStroke(0.75.dp, palette.foreground.copy(alpha = 0.08f))
+        } else {
+            null
+        },
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(horizontal = AidenUi.ScreenGutter, vertical = 4.dp)
+            .testTag("unified_inbox_offline_card_$machineName")
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 10.dp)
+        ) {
+            Icon(
+                imageVector = Icons.Outlined.WifiOff,
+                contentDescription = null,
+                tint = palette.secondary,
+                modifier = Modifier.size(18.dp)
+            )
+            Text(
+                text = stringResource(R.string.unified_inbox_offline_card_body, machineName),
+                style = MaterialTheme.typography.bodySmall,
+                color = palette.secondary,
+                modifier = Modifier.weight(1f)
+            )
+            if (onReconnect != null) {
+                TextButton(
+                    onClick = {
+                        haptics.selection()
+                        onReconnect()
+                    },
+                    modifier = Modifier.heightIn(min = AidenUi.MinimumTouchTarget)
+                ) {
+                    Text(
+                        text = stringResource(R.string.unified_inbox_reconnect),
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.SemiBold,
+                        color = palette.accentText
+                    )
                 }
             }
         }
@@ -730,17 +1145,108 @@ private fun UnifiedInboxSectionHeader(
     }
 }
 
+private val UnifiedSwipeActionWidth = 84.dp
+
+private fun unifiedInboxCardShape(position: AidenInboxCardPosition): Shape {
+    val outer = AidenShape.GroupOuter
+    return when (position) {
+        AidenInboxCardPosition.ONLY -> RoundedCornerShape(outer)
+        AidenInboxCardPosition.TOP -> RoundedCornerShape(topStart = outer, topEnd = outer, bottomStart = 0.dp, bottomEnd = 0.dp)
+        AidenInboxCardPosition.MIDDLE -> RoundedCornerShape(0.dp)
+        AidenInboxCardPosition.BOTTOM -> RoundedCornerShape(topStart = 0.dp, topEnd = 0.dp, bottomStart = outer, bottomEnd = outer)
+    }
+}
+
 @Composable
-private fun UnifiedInboxRowCard(
-    entries: List<AidenUnifiedInboxEntry>,
+private fun UnifiedInboxRowCardItem(
+    entry: AidenUnifiedInboxEntry,
+    position: AidenInboxCardPosition,
     now: Instant,
+    swipe: AidenInboxSwipeState,
     onOpenEntry: (AidenUnifiedInboxEntry) -> Unit,
+    onMarkRead: (AidenUnifiedInboxEntry) -> Unit,
+    onDone: (AidenUnifiedInboxEntry) -> Unit,
+    onRequestSnooze: (AidenUnifiedInboxEntry) -> Unit,
+    onRequestDelete: (AidenUnifiedInboxEntry) -> Unit,
     modifier: Modifier = Modifier
 ) {
     val palette = AidenTheme.palette
+    val shape = unifiedInboxCardShape(position)
+    val topPadding = if (position == AidenInboxCardPosition.ONLY || position == AidenInboxCardPosition.TOP) 4.dp else 0.dp
+    val bottomPadding = if (position == AidenInboxCardPosition.ONLY || position == AidenInboxCardPosition.BOTTOM) 4.dp else 0.dp
+    val showTopDivider = position == AidenInboxCardPosition.MIDDLE || position == AidenInboxCardPosition.BOTTOM
+
+    val markReadLabel = stringResource(R.string.inbox_action_mark_read)
+    val doneLabel = stringResource(if (entry.offer.undone) R.string.inbox_action_undone else R.string.inbox_action_done)
+    val snoozeLabel = stringResource(if (entry.offer.wake) R.string.inbox_action_wake else R.string.inbox_action_snooze)
+    val deleteLabel = stringResource(R.string.unified_inbox_action_delete)
+
+    val leading = if (entry.isBot) {
+        emptyList()
+    } else {
+        buildList {
+            if (entry.offer.markRead) {
+                add(
+                    AidenInboxSwipeAction(
+                        label = markReadLabel,
+                        icon = Icons.Outlined.MarkEmailRead,
+                        tint = palette.accent,
+                        ink = palette.accentText,
+                        testTag = "unified_inbox_mark_read_${entry.key}",
+                        onClick = { onMarkRead(entry) }
+                    )
+                )
+            }
+        }
+    }
+    val trailing = if (entry.isBot) {
+        emptyList()
+    } else {
+        buildList {
+            if (entry.offer.done || entry.offer.undone) {
+                add(
+                    AidenInboxSwipeAction(
+                        label = doneLabel,
+                        icon = Icons.Outlined.CheckCircle,
+                        tint = palette.success,
+                        ink = palette.successText,
+                        testTag = "unified_inbox_done_${entry.key}",
+                        onClick = { onDone(entry) }
+                    )
+                )
+            }
+            if (entry.offer.snooze || entry.offer.wake) {
+                add(
+                    AidenInboxSwipeAction(
+                        label = snoozeLabel,
+                        icon = Icons.Outlined.Schedule,
+                        tint = palette.warning,
+                        ink = palette.warningText,
+                        testTag = "unified_inbox_snooze_${entry.key}",
+                        onClick = { onRequestSnooze(entry) }
+                    )
+                )
+            }
+        }
+    }
+    val accessibilityActions = if (entry.isBot) {
+        emptyList()
+    } else {
+        buildList {
+            (leading + trailing).forEach { action ->
+                add(CustomAccessibilityAction(action.label) { action.onClick(); true })
+            }
+            if (entry.isOnline) {
+                add(CustomAccessibilityAction(deleteLabel) { onRequestDelete(entry); true })
+            }
+        }
+    }
+
+    var menuExpanded by remember(entry.key) { mutableStateOf(false) }
+
     Surface(
         color = palette.raised,
-        shape = MaterialTheme.shapes.large,
+        shape = shape,
         border = if (palette.raised == palette.canvas) {
             BorderStroke(0.75.dp, palette.foreground.copy(alpha = 0.08f))
         } else {
@@ -748,19 +1254,218 @@ private fun UnifiedInboxRowCard(
         },
         modifier = modifier
             .fillMaxWidth()
-            .padding(horizontal = AidenUi.ScreenGutter, vertical = 4.dp)
+            .padding(start = AidenUi.ScreenGutter, end = AidenUi.ScreenGutter, top = topPadding, bottom = bottomPadding)
+            .clip(shape)
+            .testTag("unified_inbox_row_${entry.key}")
     ) {
         Column(Modifier.fillMaxWidth()) {
-            entries.forEachIndexed { index, entry ->
-                if (index > 0) {
-                    HorizontalDivider(
-                        color = MaterialTheme.colorScheme.outlineVariant,
-                        modifier = Modifier.padding(start = 42.dp, end = 12.dp)
+            if (showTopDivider) {
+                HorizontalDivider(
+                    color = MaterialTheme.colorScheme.outlineVariant,
+                    modifier = Modifier.padding(start = 42.dp, end = 12.dp)
+                )
+            }
+            Box(Modifier.fillMaxWidth()) {
+                UnifiedInboxSwipeContainer(
+                    key = entry.key,
+                    swipe = swipe,
+                    leading = leading,
+                    trailing = trailing,
+                    surfaceColor = palette.raised
+                ) {
+                    UnifiedInboxRow(
+                        entry = entry,
+                        now = now,
+                        onOpenEntry = onOpenEntry,
+                        onLongClick = if (entry.isBot) null else { { menuExpanded = true } },
+                        accessibilityActions = accessibilityActions
                     )
                 }
-                UnifiedInboxRow(entry = entry, now = now, onOpenEntry = onOpenEntry)
+                if (!entry.isBot) {
+                    DropdownMenu(
+                        expanded = menuExpanded,
+                        onDismissRequest = { menuExpanded = false },
+                        containerColor = palette.raised
+                    ) {
+                        if (entry.offer.markRead) {
+                            DropdownMenuItem(
+                                text = { Text(markReadLabel, color = palette.foreground) },
+                                leadingIcon = {
+                                    Icon(Icons.Outlined.MarkEmailRead, contentDescription = null, tint = palette.foreground)
+                                },
+                                onClick = {
+                                    menuExpanded = false
+                                    onMarkRead(entry)
+                                },
+                                modifier = Modifier.heightIn(min = AidenUi.MinimumTouchTarget)
+                            )
+                        }
+                        if (entry.offer.done || entry.offer.undone) {
+                            DropdownMenuItem(
+                                text = { Text(doneLabel, color = palette.foreground) },
+                                leadingIcon = {
+                                    Icon(Icons.Outlined.CheckCircle, contentDescription = null, tint = palette.foreground)
+                                },
+                                onClick = {
+                                    menuExpanded = false
+                                    onDone(entry)
+                                },
+                                modifier = Modifier.heightIn(min = AidenUi.MinimumTouchTarget)
+                            )
+                        }
+                        if (entry.offer.snooze || entry.offer.wake) {
+                            DropdownMenuItem(
+                                text = { Text(snoozeLabel, color = palette.foreground) },
+                                leadingIcon = {
+                                    Icon(Icons.Outlined.Schedule, contentDescription = null, tint = palette.foreground)
+                                },
+                                onClick = {
+                                    menuExpanded = false
+                                    onRequestSnooze(entry)
+                                },
+                                modifier = Modifier.heightIn(min = AidenUi.MinimumTouchTarget)
+                            )
+                        }
+                        DropdownMenuItem(
+                            text = {
+                                Text(
+                                    text = deleteLabel,
+                                    color = if (entry.isOnline) palette.dangerText else palette.secondary
+                                )
+                            },
+                            leadingIcon = {
+                                Icon(
+                                    Icons.Outlined.DeleteOutline,
+                                    contentDescription = null,
+                                    tint = if (entry.isOnline) palette.dangerText else palette.secondary
+                                )
+                            },
+                            enabled = entry.isOnline,
+                            onClick = {
+                                menuExpanded = false
+                                onRequestDelete(entry)
+                            },
+                            modifier = Modifier.heightIn(min = AidenUi.MinimumTouchTarget)
+                        )
+                    }
+                }
             }
         }
+    }
+}
+
+@Composable
+private fun UnifiedInboxSwipeContainer(
+    key: String,
+    swipe: AidenInboxSwipeState,
+    leading: List<AidenInboxSwipeAction>,
+    trailing: List<AidenInboxSwipeAction>,
+    surfaceColor: Color,
+    content: @Composable () -> Unit
+) {
+    val density = LocalDensity.current
+    val direction = if (LocalLayoutDirection.current == LayoutDirection.Rtl) -1f else 1f
+    val leadingPx = with(density) { (UnifiedSwipeActionWidth * leading.size).toPx() }
+    val trailingPx = with(density) { (UnifiedSwipeActionWidth * trailing.size).toPx() }
+    val offset = remember(key) { Animatable(0f) }
+    val scope = rememberCoroutineScope()
+    val reduceMotion = aidenReduceMotion()
+
+    fun settle(target: Float) {
+        if (target != 0f) swipe.openKey = key
+        else if (swipe.openKey == key) swipe.openKey = null
+        scope.launch { offset.animateTo(target, AidenMotion.spatial(reduceMotion)) }
+    }
+
+    LaunchedEffect(swipe.openKey) {
+        if (swipe.openKey != key && offset.value != 0f) {
+            offset.animateTo(0f, AidenMotion.spatial(reduceMotion))
+        }
+    }
+    LaunchedEffect(leadingPx, trailingPx) {
+        if (offset.value > leadingPx || offset.value < -trailingPx) {
+            offset.snapTo(0f)
+            if (swipe.openKey == key) swipe.openKey = null
+        }
+    }
+
+    val dragState = rememberDraggableState { delta ->
+        scope.launch {
+            offset.snapTo((offset.value + delta * direction).coerceIn(-trailingPx, leadingPx))
+        }
+    }
+    val shown by remember { derivedStateOf { sign(offset.value) } }
+
+    Box(Modifier.fillMaxWidth().height(IntrinsicSize.Min)) {
+        if (shown > 0f) {
+            Row(Modifier.fillMaxHeight().fillMaxWidth(), horizontalArrangement = Arrangement.Start) {
+                leading.forEach { action ->
+                    UnifiedInboxSwipeActionButton(action) {
+                        settle(0f)
+                        action.onClick()
+                    }
+                }
+            }
+        } else if (shown < 0f) {
+            Row(Modifier.fillMaxHeight().fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                trailing.forEach { action ->
+                    UnifiedInboxSwipeActionButton(action) {
+                        settle(0f)
+                        action.onClick()
+                    }
+                }
+            }
+        }
+        Box(
+            Modifier
+                .offset { IntOffset((offset.value * direction).roundToInt(), 0) }
+                .draggable(
+                    state = dragState,
+                    orientation = Orientation.Horizontal,
+                    enabled = leading.isNotEmpty() || trailing.isNotEmpty(),
+                    onDragStarted = { swipe.openKey = key },
+                    onDragStopped = { velocity ->
+                        val logicalVelocity = velocity * direction
+                        val value = offset.value
+                        val target = when {
+                            value > 0f && (value > leadingPx / 2 || logicalVelocity > 1200f) -> leadingPx
+                            value < 0f && (value < -trailingPx / 2 || logicalVelocity < -1200f) -> -trailingPx
+                            else -> 0f
+                        }
+                        settle(target)
+                    }
+                )
+                .background(surfaceColor)
+        ) {
+            content()
+        }
+    }
+}
+
+@Composable
+private fun UnifiedInboxSwipeActionButton(action: AidenInboxSwipeAction, onClick: () -> Unit) {
+    val ink = action.ink
+    Column(
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center,
+        modifier = Modifier
+            .width(UnifiedSwipeActionWidth)
+            .heightIn(min = AidenUi.MinimumTouchTarget)
+            .fillMaxHeight()
+            .background(action.tint.copy(alpha = 0.14f))
+            .clickable(onClickLabel = action.label, role = Role.Button, onClick = onClick)
+            .testTag(action.testTag)
+    ) {
+        Icon(action.icon, contentDescription = null, tint = ink, modifier = Modifier.size(20.dp))
+        Spacer(Modifier.height(2.dp))
+        Text(
+            text = action.label,
+            style = MaterialTheme.typography.labelSmall,
+            fontWeight = FontWeight.SemiBold,
+            color = ink,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
     }
 }
 
@@ -804,11 +1509,14 @@ private fun UnifiedInboxPromptItem(
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun UnifiedInboxRow(
     entry: AidenUnifiedInboxEntry,
     now: Instant,
-    onOpenEntry: (AidenUnifiedInboxEntry) -> Unit
+    onOpenEntry: (AidenUnifiedInboxEntry) -> Unit,
+    onLongClick: (() -> Unit)? = null,
+    accessibilityActions: List<CustomAccessibilityAction> = emptyList()
 ) {
     val palette = AidenTheme.palette
     val haptics = LocalAidenHaptics.current
@@ -848,13 +1556,25 @@ private fun UnifiedInboxRow(
         modifier = Modifier
             .fillMaxWidth()
             .heightIn(min = AidenUi.MinimumTouchTarget)
-            .clickable(role = Role.Button, onClick = open)
+            .combinedClickable(
+                role = Role.Button,
+                onClick = open,
+                onLongClick = onLongClick?.let { trigger ->
+                    {
+                        haptics.selection()
+                        trigger()
+                    }
+                }
+            )
             .clearAndSetSemantics {
                 contentDescription = accessibilityName
                 role = Role.Button
                 onClick(label = openLabel) {
                     open()
                     true
+                }
+                if (accessibilityActions.isNotEmpty()) {
+                    customActions = accessibilityActions
                 }
             }
             .padding(horizontal = 12.dp, vertical = 8.dp)
@@ -1122,13 +1842,15 @@ private fun unifiedRowStatus(
 
 /**
  * Calm end of a Catch Up run: All caught up after the last row, or a note that
- * unvisited rows are still waiting when the run was left early.
+ * unvisited rows are still waiting when the run was left early. When
+ * [unreachableCount] > 0, also notes chats waiting on offline computers.
  */
 @Composable
 fun AidenCatchUpFinishedScreen(
     ending: AidenCatchUpEnding,
     onDone: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    unreachableCount: Int = 0
 ) {
     val palette = AidenTheme.palette
     val haptics = LocalAidenHaptics.current
@@ -1141,6 +1863,7 @@ fun AidenCatchUpFinishedScreen(
         if (caughtUp) R.string.unified_inbox_catchup_finished_all_body
         else R.string.unified_inbox_catchup_finished_left_body
     )
+    val safeUnreachable = unreachableCount.coerceAtLeast(0)
     Column(
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center,
@@ -1179,6 +1902,20 @@ fun AidenCatchUpFinishedScreen(
             color = palette.secondary,
             textAlign = TextAlign.Center
         )
+        if (safeUnreachable > 0) {
+            Spacer(Modifier.height(8.dp))
+            Text(
+                text = pluralStringResource(
+                    R.plurals.unified_inbox_catchup_unreachable,
+                    safeUnreachable,
+                    safeUnreachable
+                ),
+                style = MaterialTheme.typography.bodySmall,
+                color = palette.secondary,
+                textAlign = TextAlign.Center,
+                modifier = Modifier.testTag("unified_inbox_catchup_unreachable")
+            )
+        }
         Spacer(Modifier.height(24.dp))
         AidenPrimaryButton(
             text = stringResource(R.string.unified_inbox_catchup_finished_done),
