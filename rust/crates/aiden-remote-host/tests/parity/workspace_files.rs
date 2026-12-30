@@ -4,7 +4,7 @@
 //! steps are the reader's and the index's own interleaving points.
 
 use std::collections::BTreeSet;
-use std::fs::{self, File};
+use std::fs::{self, File, OpenOptions};
 use std::io::{Seek as _, SeekFrom, Write as _};
 use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _, symlink};
 use std::path::{Path, PathBuf};
@@ -347,7 +347,52 @@ fn linux_recovery_inspection_detects_current_user_open_descriptors() {
     let handle = File::open(&file).expect("a descriptor");
     assert_eq!(linux_recovery_use(&file, Path::new("/proc")), RecoveryUse::Open);
     drop(handle);
-    assert_ne!(linux_recovery_use(&file, Path::new("/proc")), RecoveryUse::Open);
+    assert_eq!(linux_recovery_use(&file, Path::new("/proc")), RecoveryUse::Clear);
+}
+
+/// rust-only: v0.75.0: workspace editor uses native recovery probe to clean clear saves and retain open handles
+#[test]
+fn workspace_editor_uses_native_recovery_probe_to_clean_clear_saves_and_retain_open_handles() {
+    let (_root, root) = workspace();
+    write(&root, "native-probe.txt", "initial\n");
+    let opened = read(&root, "native-probe.txt");
+    let save = |content: &str, version: &str| {
+        save(&root, "native-probe.txt", content, version, WorkspaceFileWriteHooks::default()).expect("a save")
+    };
+    let clean = save("clean\n", &opened.version);
+    assert_eq!(clean.warning, None);
+    assert_eq!(names(&root).iter().filter(|name| name.starts_with('.')).count(), 0, "{:?}", names(&root));
+
+    let held = OpenOptions::new().read(true).write(true).open(root.join("native-probe.txt")).expect("a handle");
+    let kept = save("updated\n", &clean.version);
+    let warning = kept.warning.expect("a warning");
+    assert!(warning.contains("still had the previous file open"), "{warning}");
+    assert_eq!(fs::read_to_string(root.join("native-probe.txt")).expect("the file"), "updated\n");
+    assert_eq!(recovery_files(&root).len(), 1);
+    drop(held);
+}
+
+/// rust-only: v0.75.0: macOS native --check-open probe detects clear and open files, fails closed on symlinks and exit 11, and falls back on exit 12
+///
+/// Here without the helper, as in a development build; the helper and its exit codes are in
+/// `workspace_files/recovery_use.rs`.
+#[test]
+#[cfg(target_os = "macos")]
+fn macos_open_probe_detects_clear_and_open_files_and_fails_closed_on_symlinks_and_folders() {
+    use aiden_remote_host::workspace_files::system_recovery_use;
+    let (_root, root) = workspace();
+    write(&root, "recovery.txt", "original\n");
+    let file = root.join("recovery.txt");
+    assert_eq!(system_recovery_use(&file), RecoveryUse::Clear);
+    let handle = OpenOptions::new().read(true).write(true).open(&file).expect("a handle");
+    assert_eq!(system_recovery_use(&file), RecoveryUse::Open);
+    drop(handle);
+    assert_eq!(system_recovery_use(&file), RecoveryUse::Clear);
+
+    symlink(&file, root.join("recovery-link.txt")).expect("a link");
+    assert_eq!(system_recovery_use(&root.join("recovery-link.txt")), RecoveryUse::Unknown);
+    fs::create_dir(root.join("subdir")).expect("a folder");
+    assert_eq!(system_recovery_use(&root.join("subdir")), RecoveryUse::Unknown);
 }
 
 /// ts: workspace indexing overlaps at most four stats and preserves numeric tree ordering

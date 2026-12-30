@@ -103,7 +103,9 @@ fn close_for_give_back(app: &mut App) {
 fn blocked(app: &App) -> bool {
     match open_box(app) {
         Some(DesktopBotsRoute::Bot { .. }) => app.bots_ui.chat_pane.voice_state != BotVoiceInputState::Idle,
-        Some(DesktopBotsRoute::RemoteBot { .. }) => false,
+        Some(DesktopBotsRoute::RemoteBot { .. }) => {
+            app.bots_ui.remote_bot.as_ref().is_none_or(|active| active.state.voice_state != BotVoiceInputState::Idle)
+        }
         _ => true,
     }
 }
@@ -178,13 +180,13 @@ fn apply(app: &mut App, next: HistoryMove, keep: bool) {
     let text = next.text;
     app.bots_ui.composer_history.state = next.state;
     match open_box(app) {
-        Some(DesktopBotsRoute::RemoteBot { host_id, bot_id }) => {
+        Some(DesktopBotsRoute::RemoteBot { .. }) => {
             if let Some(active) = &mut app.bots_ui.remote_bot {
                 active.state.draft.clone_from(&text);
                 active.edits.composer.replace_text(text);
             }
             if keep {
-                super::ui::save_remote_draft(app, &host_id, &bot_id);
+                super::ui::save_remote_draft(app);
             }
         }
         _ => {
@@ -208,8 +210,8 @@ pub(super) fn detach(app: &mut App) {
         return;
     }
     app.bots_ui.composer_history.state = CLOSED_COMPOSER_HISTORY;
-    if let Some(DesktopBotsRoute::RemoteBot { host_id, bot_id }) = open_box(app) {
-        super::ui::save_remote_draft(app, &host_id, &bot_id);
+    if let Some(DesktopBotsRoute::RemoteBot { .. }) = open_box(app) {
+        super::ui::save_remote_draft(app);
     }
 }
 
@@ -308,5 +310,27 @@ pub(super) fn extras(
         on_width: Some(Rc::new(|app: &mut App, width: f32| app.bots_ui.composer_history.composer_width = width)),
         on_files: Some(Rc::new(super::message_files::receive)),
         active_option: highlighted.map(|entry| (HISTORY_LIST_KEY.to_owned(), history_option_key(&entry.id))),
+        thumbnails: thumbnails(s),
+    }
+}
+
+/// Small pictures of the files in the open Bot's message box, in their order.
+fn thumbnails(s: &App) -> Vec<Option<rune::Image>> {
+    let picture = |mime: &str, name: &str, data: Option<&str>| {
+        let data = data.filter(|_| mime.starts_with("image/"))?;
+        // A paired Bot's files have no id: the end of the data tells two files of one name apart.
+        let tail = data.get(data.len().saturating_sub(48)..).unwrap_or_default();
+        crate::turns::queue::thumbnail(s, &format!("bot/{name}/{}/{tail}", data.len()), data)
+    };
+    match open_box(s) {
+        Some(DesktopBotsRoute::Bot { .. }) => {
+            let files = s.bots_ui.chat_pane.attachments.iter();
+            files.map(|file| picture(&file.mime_type, &file.name, file.data.as_deref())).collect()
+        }
+        Some(DesktopBotsRoute::RemoteBot { .. }) => {
+            let files = s.bots_ui.remote_bot.iter().flat_map(|active| &active.state.attachments);
+            files.map(|file| picture(&file.mime_type, &file.name, Some(&file.data))).collect()
+        }
+        _ => Vec::new(),
     }
 }

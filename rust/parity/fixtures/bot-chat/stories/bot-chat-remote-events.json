@@ -1,0 +1,199 @@
+{
+ "about": "bot-chat/bot-chat-remote-events: main's chat with a paired computer's Bot, state events.",
+ "now": 1767225660000,
+ "channels": {
+  "profile:get": {
+   "name": "E2E Local User"
+  },
+  "mcp:list": [],
+  "mcp:presets": [],
+  "botComputers:status": {
+   "setup": {
+    "kind": "not_set_up"
+   },
+   "settings": {
+    "maxRunning": 2,
+    "idleStopMinutes": 10,
+    "defaultComputerMode": "shared"
+   },
+   "diskUsedBytes": 0,
+   "vms": [],
+   "computers": [],
+   "requirements": {
+    "downloadBytes": 1,
+    "baseDiskBytes": 1,
+    "setupFreeBytes": 1,
+    "memoryPerComputerBytes": 1,
+    "baseVersion": "13",
+    "maxRunningLimit": 2
+   }
+  },
+  "providers:list": [
+   {
+    "id": "custom:lmstudio",
+    "kind": "openai",
+    "label": "LM Studio (local)",
+    "baseUrl": "http://127.0.0.1:1234/v1",
+    "deployment": "local",
+    "models": [
+     "aiden-e2e-vision"
+    ],
+    "defaultModel": "aiden-e2e-vision",
+    "needsKey": false,
+    "hasKey": false
+   }
+  ],
+  "providers:refreshIfStale": {
+   "providers": [],
+   "errors": []
+  },
+  "bots:list": [],
+  "remote:peersList": [
+   {
+    "id": "host-studio",
+    "name": "Studio",
+    "enabled": true,
+    "state": "connected",
+    "features": [
+     "bot-durable-session-v1",
+     "bot-activity-v1",
+     "bot-attachments-v1",
+     "bot-connection-requests-v1"
+    ],
+    "capabilities": [
+     "bot:read",
+     "bot:write",
+     "chat:read",
+     "chat:write",
+     "bot:handoffs",
+     "bot:activity",
+     "bot:images",
+     "approval:respond",
+     "bot:cards",
+     "bot:access-requests",
+     "bot:plans"
+    ]
+   }
+  ],
+  "remote:peerHostStatuses": [
+   {
+    "hostId": "host-studio",
+    "generation": 1,
+    "state": {
+     "kind": "connected",
+     "since": 1
+    },
+    "feed": "live",
+    "stale": false
+   }
+  ],
+  "remote:peerHostFeed": {
+   "hostId": "host-studio",
+   "epoch": "feed-1",
+   "sequence": 1,
+   "stale": false,
+   "summaries": [],
+   "workspaces": [],
+   "bots": [
+    {
+     "id": "bot-planner",
+     "name": "Planner",
+     "avatar": {
+      "kind": "semantic",
+      "semantic": {
+       "version": 2,
+       "shape": "sprite",
+       "color": "violet"
+      }
+     }
+    }
+   ],
+   "runs": []
+  },
+  "remote:peerBotSessionSubscribe": {
+   "subscriptionId": "bot_sub_1",
+   "state": "streaming"
+  },
+  "remote:peerBotSessionUnsubscribe": true,
+  "bots:getCanonicalPhoto": null,
+  "remote:peerCall": {
+   "ok": true,
+   "value": {
+    "botId": "bot-planner",
+    "epoch": "epoch-1",
+    "seq": 0,
+    "state": "idle",
+    "interrupted": false,
+    "hasOlder": false,
+    "entries": [
+     {
+      "type": "message",
+      "id": "s1",
+      "role": "user",
+      "text": "Every Monday, send me the plan at 8.",
+      "createdAt": "2026-01-01T00:00:00.000Z"
+     },
+     {
+      "type": "routine_proposal",
+      "id": "p1",
+      "proposalId": "prop-1",
+      "name": "Monday meal plan",
+      "prompt": "Plan dinners for the week and post them here.",
+      "label": "Every Monday at 8:00 AM",
+      "status": "pending",
+      "createdAt": "2026-01-01T00:00:00.000Z"
+     },
+     {
+      "type": "memory_update",
+      "id": "m1",
+      "createdAt": "2026-01-01T00:00:00.000Z"
+     },
+     {
+      "type": "connect_card",
+      "id": "cc",
+      "pluginId": "notion",
+      "name": "Notion",
+      "reason": "Your recipes are in Notion, and I can’t read them yet.",
+      "status": "pending"
+     },
+     {
+      "type": "message",
+      "id": "rep",
+      "role": "user",
+      "label": "Pantry check",
+      "text": "Rice and eggs are running low. I added both to the list.",
+      "createdAt": "2026-01-01T00:00:00.000Z"
+     },
+     {
+      "type": "notice",
+      "id": "n1",
+      "notice": "session_reset"
+     },
+     {
+      "id": "peer",
+      "type": "peer",
+      "exchangeId": "ex-1",
+      "direction": "sent",
+      "peerBotId": "bot-inbox",
+      "peerName": "Inbox Helper",
+      "messageKind": "question",
+      "createdAt": "2026-01-01T00:00:00.000Z"
+     },
+     {
+      "type": "failed_turn",
+      "id": "fail",
+      "retryText": "Try the shop again",
+      "createdAt": "2026-01-01T00:00:00.000Z"
+     }
+    ],
+    "question": null,
+    "handoff": null,
+    "accessRequest": null,
+    "plan": null,
+    "queued": [],
+    "activity": null,
+    "approval": null
+   }
+  }
+ }
+}

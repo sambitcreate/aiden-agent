@@ -804,11 +804,12 @@ pub fn view(qc: &QuickChatWindow, cx: &mut rune::Cx<QuickChatWindow>) -> El {
     if !qc.state.visible {
         return el().key("quick-chat-hidden").w_full().h_full();
     }
+    let (p, t, m) = QuickChatHost::qc_look(qc);
+    cx.help_look(aiden_ui::tooltip::help_look(&p, &t));
     let stage = crate::quick_chat::view::floating_chat_view(qc);
     if qc.toasts.ids().is_empty() {
         return stage;
     }
-    let (p, t, m) = QuickChatHost::qc_look(qc);
     let on_action: aiden_ui::components::ToastActionHandler<QuickChatWindow> =
         std::rc::Rc::new(|qc: &mut QuickChatWindow, id, _action: &str, _: &mut Tx| {
             let now = qc.bridge.now() as f64;

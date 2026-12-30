@@ -5,23 +5,21 @@
 use std::path::Path;
 
 use aiden_kernel::{Feature, KernelBuilder, KernelError, OverlayRegistration, Slot};
-use aiden_remote_host::workspace_files::{
-    WorkspaceFileErrorCode, WorkspaceFileKind, read_workspace_file, write_workspace_file_installing,
-};
+use aiden_remote_host::workspace_files::{WorkspaceFileKind, read_workspace_file};
 use aiden_shell_core::route::Route;
 use aiden_ui::components::overlay::{AlertFrame, DialogActions, DialogLayer, DialogState, alert_dialog, dialog_footer};
 use rune::{El, TextEdit, Tx};
 
 use super::tree::{FILES_SEARCH_INPUT_KEY, file_row_key};
 use crate::app::{App, ToastKind};
-use crate::environment_ui::{FILE_BACK_KEY, FILE_EDITOR_KEY, FileSaveError, expand_file_ancestors};
+use crate::environment_ui::{FILE_BACK_KEY, FILE_EDITOR_KEY, expand_file_ancestors};
 use crate::kernel_features::{self, DIALOG_LAYER, slots};
 use aiden_feature_models::ModelsHost as _;
 
 /// Why Files holds still while Git works (`interactionBlockedReason`).
 pub(in crate::environment_ui) const GIT_BUSY_REASON: &str = "Wait for the current Git operation to finish.";
-/// How long "Saved" stays in the header.
-const SAVED_NOTICE_MS: i64 = 1_600;
+/// `savingRef.current`.
+const SAVING_REASON: &str = "Wait for the current save to finish before opening another file.";
 
 /// The overlay id of both questions, and the discard question's key (`AlertDialog`).
 pub const DISCARD_FILE_EDITS_KEY: &str = "discard-file-edits";
@@ -130,6 +128,10 @@ impl App {
             self.toast_now(ToastKind::Info, GIT_BUSY_REASON, None);
             return;
         }
+        if ui.file_saving() {
+            self.toast_now(ToastKind::Info, SAVING_REASON, None);
+            return;
+        }
         if ui.file_dirty {
             // The control that asked may leave with its panel (Review's Open file).
             let row = tx.focused().filter(|key| key.starts_with("file-row-"));
@@ -215,7 +217,7 @@ impl App {
     /// be opened. Unsaved edits stay; a read that fails keeps what is shown.
     pub(crate) fn refresh_open_workspace_file(&mut self, folder: &Path) {
         let ui = &mut self.environment_ui;
-        if ui.file_dirty {
+        if ui.file_dirty || ui.file_saving() {
             return;
         }
         let Some(path) = &ui.open_file else { return };
@@ -230,53 +232,10 @@ impl App {
         ui.measure_editor();
     }
 
-    /// `saveFile`: writes the editor over the version it was opened on, in the folder it was opened
-    /// in.
-    pub fn save_open_workspace_file(&mut self) {
-        let ui = &self.environment_ui;
-        if ui.git_busy {
-            self.toast_now(ToastKind::Info, GIT_BUSY_REASON, None);
-            return;
-        }
-        if ui.file_load_error.is_some() || ui.file_editor.text == ui.file_saved_content {
-            return;
-        }
-        let (Some(folder), Some(name)) = (ui.files_workspace_folder.clone(), ui.open_file.clone()) else { return };
-        let written =
-            write_workspace_file_installing(&folder, &name, &ui.file_editor.text, &ui.file_version, None, None);
-        match written {
-            Ok((document, _)) => {
-                let until = self.now() + SAVED_NOTICE_MS;
-                let ui = &mut self.environment_ui;
-                ui.file_saved_content = document.content;
-                ui.file_version = document.version;
-                ui.file_save_error = None;
-                ui.file_saved_notice = true;
-                ui.files.saved_until = Some(until);
-                ui.measure_editor();
-                self.toast_now(ToastKind::Success, &format!("Saved {name}"), None);
-                if let Some(warning) = document.warning {
-                    self.toast_now(ToastKind::Warning, &warning, None);
-                }
-                // The tree, Review and the branch chip read the folder again.
-                if let Some(workspace_id) = self.top_bar_workspace_entry().map(|ws| ws.id.clone()) {
-                    self.workspace_files_touched(&workspace_id);
-                }
-            }
-            Err(error) => {
-                self.environment_ui.file_saved_notice = false;
-                self.environment_ui.file_save_error = Some(FileSaveError {
-                    changed_on_disk: error.code == WorkspaceFileErrorCode::ChangedOnDisk,
-                    message: error.message,
-                });
-            }
-        }
-    }
-
     /// Whether ⌘S has an open file to write (`useCommandHandler("file.save", …)`).
     pub(crate) fn can_save_open_file(&self) -> bool {
         let ui = &self.environment_ui;
-        ui.open_file.is_some() && ui.file_load_error.is_none() && !ui.git_busy
+        ui.open_file.is_some() && ui.file_load_error.is_none() && !ui.git_busy && !ui.file_saving()
     }
 
     /// Whether the open file's edits keep the person where they are: only where the editor, with its

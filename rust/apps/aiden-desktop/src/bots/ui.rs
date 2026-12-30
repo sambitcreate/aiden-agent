@@ -44,8 +44,9 @@ use aiden_feature_bots_pages::chat_header::{
 use aiden_feature_bots_pages::chat_mode::{BOT_CHAT_COMPOSER_SURFACES, bot_mode_composer_bar};
 use aiden_feature_bots_pages::chat_pane::{
     BotChatEffect, BotChatPaneAction, BotChatPaneEdits, BotChatPaneState, BotPaneText, BotQuestionResponse,
+    BotStatusKind,
 };
-use aiden_feature_bots_pages::chat_pane_view::{BotChatPaneViewHooks, bot_chat_pane_view_with_hooks_and_composer};
+use aiden_feature_bots_pages::chat_pane_view::{BotChatPaneHooks, bot_chat_pane_view_with_hooks_and_composer};
 use aiden_feature_bots_pages::chat_pause::{
     BotChatPauseAction, BotChatPauseState, BotSessionState, bot_chat_pause_slot,
 };
@@ -75,7 +76,7 @@ use aiden_feature_bots_pages::peers::{
     bot_peer_exchange_dialog,
 };
 use aiden_feature_bots_pages::remote_bot_chat_view::{
-    RemoteBotAttachment, RemoteBotChatAction, RemoteBotChatEffect, RemoteBotChatViewHooks, RemoteBotChatViewState,
+    RemoteBotAttachment, RemoteBotChatAction, RemoteBotChatEffect, RemoteBotChatHooks, RemoteBotChatViewState,
     RemoteBotSeen, remote_bot_chat_view_with_composer, remote_bot_chat_view_with_hooks,
 };
 use aiden_feature_bots_pages::remote_bot_session::{
@@ -516,7 +517,8 @@ pub struct BotsUiState {
     pub last_views: super::live::LastViews,
     /// Text waiting for the clipboard, which only the event loop can reach.
     pub copy_next: Option<String>,
-    /// The Bot whose composer dictation writes to; `None` while it writes to the main one.
+    /// The Bot whose composer dictation writes to; `None` while it writes to the main one. A Bot of a
+    /// paired computer is named by the computer's id, `/` and its own.
     pub voice_bot: Option<String>,
     /// The Bot waiting for the file dialog, which only the event loop can open.
     pub pick_files_for: Option<String>,
@@ -1148,7 +1150,7 @@ pub(crate) fn route_view_with_inset(s: &App, cx: &Cx<App>, pathname: &str, colla
     };
     let dark = cx.system_dark();
     let look = host_look(s, dark);
-    match route {
+    let page = match route {
         DesktopBotsRoute::Home => bots_home_index_view(s, &look),
         DesktopBotsRoute::Create => bots_create_page(s, &look, s.viewport()),
         DesktopBotsRoute::Bot { .. } => {
@@ -1157,8 +1159,11 @@ pub(crate) fn route_view_with_inset(s: &App, cx: &Cx<App>, pathname: &str, colla
             }
             bot_chat_pane_route_view(s, collapsed_header_inset)
         }
-        DesktopBotsRoute::RemoteBot { host_id, bot_id } => remote_bot_chat_route_view(s, &host_id, &bot_id),
-    }
+        DesktopBotsRoute::RemoteBot { host_id, bot_id } => {
+            remote_bot_chat_route_view(s, &host_id, &bot_id, header_pads(s, collapsed_header_inset, false))
+        }
+    };
+    super::approval_keys::heard_first(page)
 }
 
 /// `/bots` index content (`BotsIndex` in `renderer/main/bots-view.tsx`): while Bots exist it
@@ -1280,13 +1285,27 @@ fn connector_apps(s: &App) -> HashMap<String, Vec<El>> {
     rows.collect()
 }
 
+/// Room at the left and right of a Bot chat's header (`scroll-area-header`): the window's buttons
+/// stay free, except beside a docked panel, whose own header has them.
+fn header_pads(s: &App, collapsed_header_inset: Option<f32>, beside_a_panel: bool) -> (f32, f32) {
+    let controls = if beside_a_panel {
+        0.0
+    } else {
+        aiden_shell::look::window_controls_inset(s.window_chrome, s.shell_cores.window.full_screen)
+    };
+    (collapsed_header_inset.unwrap_or(16.0) + 12.0, 16.0 + controls)
+}
+
 pub(super) fn bot_chat_pane_route_view(s: &App, collapsed_header_inset: Option<f32>) -> El {
     let (p, t, _) = kit(s);
-    let hooks = BotChatPaneViewHooks::<App> {
+    let scope = aiden_shared::mcp_apps::mcp_app_bot_chat_id(&s.bots_ui.chat_pane.bot_id);
+    let hooks = BotChatPaneHooks::<App> {
         moves: !kit(s).2.reduced,
         over_transcript: Some(super::find::over_transcript(s, &p, &t)),
         connector_apps: connector_apps(s),
-        ..BotChatPaneViewHooks::default()
+        face: super::chat_face::on_cards(s, &p),
+        prose: Some(super::chat_face::prose(s, scope, super::find::is_open(s))),
+        ..BotChatPaneHooks::default()
     };
     let slash_options = open_slash_options(s);
     let slash_open = !slash_options.is_empty()
@@ -1394,6 +1413,7 @@ pub(super) fn bot_chat_pane_route_view(s: &App, collapsed_header_inset: Option<f
         let header_state = &s.bots_ui.chat_header;
         let name_pill = bot_chat_name_pill(
             &s.bots_ui.chat_pane.bot_name,
+            super::chat_face::in_header(s, &p),
             |app: &mut App, _| {
                 open_bot_settings_panel(app);
             },
@@ -1419,21 +1439,24 @@ pub(super) fn bot_chat_pane_route_view(s: &App, collapsed_header_inset: Option<f
             &p,
             &t,
         );
+        let beside_a_panel = s.bots_ui.panel_open && bot_panel_layout(s).inline;
+        let (left, right) = header_pads(s, collapsed_header_inset, beside_a_panel);
         let header_row = row()
             .key("bot-chat-top-header")
             .items_center()
-            .pl(collapsed_header_inset.map_or(12.0, |inset| inset + 12.0))
-            .pr(12.0)
-            .py(6.0)
-            .gap(8.0)
-            .child(name_pill)
-            .child(actions)
-            .child(super::side_panel::toggle_button(s, &p, &t));
+            .min_h(aiden_shell::look::HEADER_BAND)
+            .pl(left)
+            .pr(right)
+            .gap(12.0)
+            .child(row().grow(1.0).min_w(0.0).child(name_pill))
+            .window_drag()
+            .child(row().items_center().gap(8.0).child(super::side_panel::toggle_button(s, &p, &t)).child(actions));
         main_col = main_col.child(header_row);
     }
 
-    // Pause banner (`aiden_feature_bots_pages::chat_pause`).
-    if s.bots_ui.chat_pause.session_state.is_paused() {
+    // Pause banner (`aiden_feature_bots_pages::chat_pause`), until the conversation shows its own card.
+    let card_on_show = s.bots_ui.chat_pane.status_card() == Some(BotStatusKind::Paused);
+    if s.bots_ui.chat_pause.session_state.is_paused() && !card_on_show {
         main_col = main_col.child(bot_chat_pause_slot::<App>(
             &s.bots_ui.chat_pause,
             Rc::new(|app: &mut App, action: BotChatPauseAction| {
@@ -3890,10 +3913,11 @@ fn confirm_delete_bot(app: &mut App) {
 pub fn overlays(s: &App, cx: &Cx<App>) -> Vec<El> {
     let mut out = Vec::new();
     // The workspace transcript draws these for its own chat; it is not on screen under a Bot's.
-    if super::chat_sync::open_chat(s).is_some() {
+    if super::chat_sync::open_chat(s).is_some() || s.bots_ui.remote_bot.is_some() {
         let theme = aiden_markdown::MarkdownTheme::new(&s.applied, s.applied.reduce_motion);
         out.extend(mcp_app_view::expanded_overlay(s, &theme, s.viewport()));
         out.extend(aiden_feature_transcript::link_open::link_open_overlay(s, &theme, s.viewport()));
+        out.extend(super::chat_face::link_menu(s, &theme));
     }
     let look = host_look(s, cx.system_dark());
     // `/bots/new` shows its own dialogs.
@@ -4294,22 +4318,39 @@ pub(super) fn remote_bot_draft_key(host_id: &str, bot_id: &str) -> String {
     format!("remote-bot:{host_id}:{bot_id}")
 }
 
+/// Saves the box's words, and beside them those of a message the computer has not taken yet
+/// (`markComposerSubmission`, `settleComposerSubmission`): when Aiden closes before the answer, they
+/// are in the box again.
+pub(super) fn save_remote_bot_words(
+    drafts: &mut aiden_composer_core::draft_store::DraftStore<UiStateDraftStorage>,
+    state: &RemoteBotChatViewState,
+    now_ms: i64,
+) {
+    let key = remote_bot_draft_key(&state.host_id, &state.bot_id);
+    let on_the_way = state.words_on_their_way();
+    match &on_the_way {
+        // Without room on the disk the message goes all the same.
+        Some(words) if drafts.load(&key).unresolved_text.as_ref() != Some(words) => {
+            drafts.mark_submission(&key, words).ok();
+        }
+        Some(_) => {}
+        None => drafts.settle_submission(&key, false, &state.draft),
+    }
+    if on_the_way.is_some() {
+        drafts.save_text(&key, &state.draft, now_ms as f64);
+        drafts.flush(&key);
+    }
+}
+
 pub(super) fn save_remote_bot_draft(
     drafts: &mut aiden_composer_core::draft_store::DraftStore<UiStateDraftStorage>,
     staged: &mut HashMap<String, Vec<RemoteBotAttachment>>,
-    host_id: &str,
-    bot_id: &str,
-    text: &str,
-    attachments: &[RemoteBotAttachment],
+    state: &RemoteBotChatViewState,
     now_ms: i64,
 ) {
-    let key = remote_bot_draft_key(host_id, bot_id);
-    if text.is_empty() {
-        drafts.discard(&key);
-    } else {
-        drafts.save_text(&key, text, now_ms as f64);
-        drafts.flush(&key);
-    }
+    save_remote_bot_words(drafts, state, now_ms);
+    let key = remote_bot_draft_key(&state.host_id, &state.bot_id);
+    let attachments = &state.attachments;
     if attachments.is_empty() {
         staged.remove(&key);
     } else {
@@ -4402,14 +4443,18 @@ pub(super) fn open_remote_bot(app: &mut App, host_id: &str, bot_id: &str) {
     let mut state = build_remote_bot_state(app, host_id, bot_id);
     let draft_key = remote_bot_draft_key(host_id, bot_id);
     app.bots_ui.remote_drafts.mount(&draft_key);
-    let stored = app.bots_ui.remote_drafts.load(&draft_key);
-    if !stored.text.is_empty() {
-        state.draft = stored.text;
-    }
+    let left = app.bots_ui.left_sends.take(&draft_key);
+    // Words still on their way show as a message, not in the box; those of an Aiden that closed
+    // before the answer come back.
+    state.draft = if left.as_ref().is_some_and(|left| left.words_on_their_way().is_some()) {
+        app.bots_ui.remote_drafts.typed_text(&draft_key)
+    } else {
+        app.bots_ui.remote_drafts.load(&draft_key).text
+    };
     if let Some(saved_attachments) = app.bots_ui.remote_staged_attachments.get(&draft_key) {
         state.attachments = saved_attachments.clone();
     }
-    if let Some(left) = app.bots_ui.left_sends.take(&draft_key) {
+    if let Some(left) = left {
         state.return_sends(left);
     }
     let mut edits = BotChatPaneEdits::default();
@@ -4437,10 +4482,7 @@ pub(super) fn close_remote_bot(app: &mut App) {
     save_remote_bot_draft(
         &mut app.bots_ui.remote_drafts,
         &mut app.bots_ui.remote_staged_attachments,
-        &active.state.host_id,
-        &active.state.bot_id,
-        &active.state.draft,
-        &active.state.attachments,
+        &active.state,
         now_ms,
     );
     app.bots_ui.remote_drafts.unmount(&draft_key);
@@ -4877,6 +4919,10 @@ fn run_remote_bot_effects(app: &mut App, generation: u64, effects: Vec<RemoteBot
         #[cfg(test)]
         app.bots_ui.remote_bot_transport.recorded_effects.push(effect.clone());
         match effect {
+            RemoteBotChatEffect::VoiceInput { host_id, bot_id, listening: true } => {
+                super::chat_sync::start_voice(app, &super::chat_sync::paired_voice_bot(&host_id, &bot_id));
+            }
+            RemoteBotChatEffect::VoiceInput { listening: false, .. } => super::chat_sync::stop_voice(app),
             RemoteBotChatEffect::Subscribe { host_id, bot_id } => {
                 let streams = ensure_remote_bot_streams(app);
                 let inbox = Arc::clone(&app.bots_ui.remote_bot_transport.inbox);
@@ -5225,7 +5271,7 @@ pub(crate) fn handle_remote_bot_action(app: &mut App, host_id: &str, bot_id: &st
     };
     let generation = active.generation;
     let effects = active.state.dispatch(action, &mut active.edits);
-    save_remote_draft(app, host_id, bot_id);
+    save_remote_draft(app);
     run_remote_bot_effects(app, generation, effects);
     show_remote_bot_notices(app);
     app.sync();
@@ -5236,21 +5282,18 @@ fn handle_remote_bot_text(app: &mut App, host_id: &str, bot_id: &str, text: BotP
     super::composer_sync::detach(app);
     if let Some(active) = &mut app.bots_ui.remote_bot {
         active.state.on_text(text);
-        save_remote_draft(app, host_id, bot_id);
+        save_remote_draft(app);
     }
 }
 
 /// Saves what is in the open paired Bot's message box, so leaving the chat keeps it.
-pub(super) fn save_remote_draft(app: &mut App, host_id: &str, bot_id: &str) {
+pub(super) fn save_remote_draft(app: &mut App) {
     let now_ms = app.env.clock.now_ms();
     let Some(active) = &app.bots_ui.remote_bot else { return };
     save_remote_bot_draft(
         &mut app.bots_ui.remote_drafts,
         &mut app.bots_ui.remote_staged_attachments,
-        host_id,
-        bot_id,
-        &active.state.draft,
-        &active.state.attachments,
+        &active.state,
         now_ms,
     );
 }
@@ -5262,7 +5305,7 @@ fn remote_bot_edits_mut(app: &mut App) -> &mut BotChatPaneEdits {
     }
 }
 
-fn remote_bot_chat_route_view(s: &App, host_id: &str, bot_id: &str) -> El {
+fn remote_bot_chat_route_view(s: &App, host_id: &str, bot_id: &str, header_pads: (f32, f32)) -> El {
     let (p, t, _) = kit(s);
     let host_a = host_id.to_owned();
     let bot_a = bot_id.to_owned();
@@ -5299,28 +5342,22 @@ fn remote_bot_chat_route_view(s: &App, host_id: &str, bot_id: &str) -> El {
             .filter(|(rev, _)| rev == &photo.revision)
             .map(|(_, pixels)| pixels.clone())
     });
-    let avatar_bot_id = bot_id.to_owned();
-    let avatar_pal = p;
-    let md_theme = aiden_markdown::MarkdownTheme::new(&s.applied, s.applied.reduce_motion);
-    let hooks = RemoteBotChatViewHooks {
+    let face = super::chat_face::remote(&semantic_avatar, &bot_display_name, bot_id, photo_url, photo_pixels);
+    let (face_on_cards, pal) = (face.clone(), p);
+    let searched = s.bots_ui.remote_bot.as_ref().is_some_and(|open| open.state.find_open);
+    let prose = super::chat_face::prose(s, remote_bot_draft_key(host_id, bot_id), searched);
+    let hooks = RemoteBotChatHooks {
         render_avatar: Some(Rc::new(move |working: bool| {
-            let mut props =
-                aiden_feature_bots::bot_avatar::BotAvatarProps::new(semantic_avatar.clone(), bot_display_name.clone())
-                    .bot_id(avatar_bot_id.clone())
-                    .size(aiden_feature_bots::bot_avatar::BotAvatarSize::Small)
-                    .working(working);
-            if let Some(url) = &photo_url {
-                props = props
-                    .photo_loading(aiden_feature_bots::bot_avatar::PhotoLoading::Visible)
-                    .photo(url.clone(), photo_pixels.clone());
-            }
-            aiden_feature_bots::bot_avatar::bot_avatar(&props, &avatar_pal)
+            let small = aiden_feature_bots::bot_avatar::BotAvatarSize::Small;
+            aiden_feature_bots::bot_avatar::bot_avatar(&face.clone().size(small).working(working), &pal)
         })),
         render_markdown: Some(Rc::new(
-            move |row_key: &str, body: &str, _pal: &aiden_ui::Pal, _typo: &aiden_ui::Type| {
-                aiden_markdown::ChatMarkdown::<App>::new(row_key.to_owned(), body.to_owned()).build(&md_theme)
-            },
+            move |row_key: &str, body: &str, _pal: &aiden_ui::Pal, _typo: &aiden_ui::Type| prose(row_key, body),
         )),
+        face: Some(super::chat_face::card_face(face_on_cards, &p)),
+        moves: !kit(s).2.reduced,
+        header_pads: Some(header_pads),
+        host_answers_keys: true,
     };
     let inner = match s
         .bots_ui
@@ -5362,6 +5399,7 @@ mod tests {
     mod bot_switch;
     mod formulas;
     mod left_sends;
+    mod paired_bot_look;
     mod remote_bot_composer;
     mod remote_bot_offline;
     mod window_commands;

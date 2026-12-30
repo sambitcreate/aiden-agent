@@ -620,14 +620,36 @@ fn capitalize(s: &str) -> String {
     c.next().map_or_else(String::new, |f| f.to_uppercase().chain(c).collect())
 }
 
-/// A reply's prose (`MessageBubble` for the assistant): chat Markdown with code-block actions,
-/// external image consent scoped to `scope`, and links through the host's opener.
+/// How a reply's prose is on show.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct ProseState {
+    /// More of it comes: new words fade in.
+    pub fading: bool,
+    /// Find in chat is open over it, and paints the words it finds.
+    pub searched: bool,
+}
+
+/// [`assistant_prose`] in the workspace chat, where Find is the transcript's own.
 pub fn assistant_text<H: TranscriptHost + 'static>(
     host: &H,
     doc_key: &str,
     scope: &str,
     source: &str,
     fading: bool,
+    theme: &MarkdownTheme,
+) -> El {
+    let state = ProseState { fading, searched: host.transcript_ui().find.open };
+    assistant_prose(host, doc_key, scope, source, state, theme)
+}
+
+/// A reply's prose (`MessageBubble` for the assistant): chat Markdown with code-block actions,
+/// external image consent scoped to `scope`, and links through the host's opener.
+pub fn assistant_prose<H: TranscriptHost + 'static>(
+    host: &H,
+    doc_key: &str,
+    scope: &str,
+    source: &str,
+    ProseState { fading, searched }: ProseState,
     theme: &MarkdownTheme,
 ) -> El {
     let source = if fading { crate::visuals::holdback_streaming_ui_fence(source) } else { source };
@@ -652,6 +674,7 @@ pub fn assistant_text<H: TranscriptHost + 'static>(
     let image_scope = scope.to_owned();
     let md = ChatMarkdown::<H>::new(doc_key.to_owned(), source.to_owned())
         .streaming(fading)
+        .searched(searched)
         .previews(previews)
         .copied(copied)
         .images(move |src| images.iter().find(|(s, _)| s == src).map(|(_, v)| v.clone()).unwrap_or_default())

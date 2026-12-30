@@ -84,7 +84,7 @@ A chat with a working goal can't be moved to another workspace; pause or clear t
 
 When a goal finishes on its own (Done, Needs you, or paused by Aiden), Aiden shows one desktop notification, unless the chat is already open in a focused window. The notification comes from Aiden itself rather than a window, so it still appears when every window is closed and Aiden Remote keeps the app running. Clicking it opens the chat. Your own Pause or Clear doesn't notify.
 
-**Rust app:** clicking the notification does not open the chat yet. With **Settings → Notifications → Message previews** off, it shows only a fixed phrase instead of the reviewer's reason.
+A click opens the chat only in the installed app; a program started from the source shows banners through the system's own tools, which report no clicks. With **Settings → Notifications → Message previews** off, it shows only a fixed phrase instead of the reviewer's reason.
 
 ## Privacy
 

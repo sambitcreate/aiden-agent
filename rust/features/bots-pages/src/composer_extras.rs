@@ -20,9 +20,11 @@ pub enum BotIncomingFiles<'a> {
 /// Takes the files that were dropped or pasted.
 pub type IncomingFiles<S> = Rc<dyn Fn(&mut S, BotIncomingFiles<'_>)>;
 
-/// Whether this press is an approval card's: ⌘↩ allows once (`true`), ⌘⌫ denies (`false`).
+/// Whether this press is an approval card's: ⌘↩ allows once (`true`), ⌘⌫ denies (`false`); with Ctrl
+/// elsewhere, which Rune reports as `cmd` too. Never Ctrl on a Mac, nor both keys at once
+/// (`approvalShortcutForKey`).
 pub(crate) fn approval_key(ev: &KeyEvent) -> Option<bool> {
-    if !(ev.mods.cmd || ev.mods.ctrl) || ev.mods.alt || ev.mods.shift {
+    if !ev.mods.cmd || (ev.mods.ctrl && ev.mods.logo) || ev.mods.alt || ev.mods.shift {
         return None;
     }
     match ev.key {
@@ -63,11 +65,21 @@ pub struct BotComposerExtras<S> {
     pub active_option: Option<(String, String)>,
     /// Takes pasted and dropped files; without it a paste is plain text only.
     pub on_files: Option<IncomingFiles<S>>,
+    /// Small pictures of the attached files, in their order; `None` for one that is no picture.
+    pub thumbnails: Vec<Option<rune::Image>>,
 }
 
 impl<S> Default for BotComposerExtras<S> {
     fn default() -> Self {
-        Self { palette: None, on_key_preview: None, on_blur: None, on_width: None, active_option: None, on_files: None }
+        Self {
+            palette: None,
+            on_key_preview: None,
+            on_blur: None,
+            on_width: None,
+            active_option: None,
+            on_files: None,
+            thumbnails: Vec::new(),
+        }
     }
 }
 

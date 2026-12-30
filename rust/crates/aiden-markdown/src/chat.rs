@@ -10,8 +10,8 @@ use std::rc::Rc;
 use aiden_ui::Type;
 use aiden_ui::components::button::{Button, Size, Variant};
 use rune::{El, Tx, col, el, row, text};
-use rune_kit::Markdown;
 use rune_kit::syntax::{Highlighter, Paint};
+use rune_kit::{InlineDecorations, Markdown};
 
 use crate::code_block::{self, CodeAction, CodeBlockModel, SvgDrawing};
 use crate::highlight::{highlight_fence_packed, highlight_grammar_packed, resolve_highlight_language_for_path};
@@ -67,6 +67,7 @@ pub struct ChatMarkdown<S> {
     restricted: bool,
     inline: bool,
     streaming: bool,
+    searched: bool,
     previews: Rc<BTreeSet<usize>>,
     copied: Option<usize>,
     images: Rc<dyn Fn(&str) -> ImageView>,
@@ -109,6 +110,7 @@ impl<S: 'static> ChatMarkdown<S> {
             restricted: false,
             inline: false,
             streaming: false,
+            searched: false,
             previews: Rc::new(BTreeSet::new()),
             copied: None,
             images: Rc::new(|_| ImageView::default()),
@@ -133,6 +135,13 @@ impl<S: 'static> ChatMarkdown<S> {
     /// go on. An open fence has its colours already.
     pub fn streaming(mut self, on: bool) -> Self {
         self.streaming = on;
+        self
+    }
+
+    /// Someone looks for words in the document. The kit keeps a settled block's drawing between
+    /// frames, and `El::highlight_texts` leaves a kept drawing alone, so every block is drawn anew.
+    pub fn searched(mut self, on: bool) -> Self {
+        self.searched = on;
         self
     }
 
@@ -205,6 +214,14 @@ impl<S: 'static> ChatMarkdown<S> {
         }
         if self.streaming && !theme.reduced_motion {
             md = md.reveal(REVEAL_WORD_FADE);
+        }
+        if self.searched {
+            // A hook that holds something and has no key is what keeps the kit from keeping blocks.
+            let held = Rc::clone(&self.previews);
+            md = md.on_inline_text(move |_, _| {
+                let _ = &held;
+                InlineDecorations::default()
+            });
         }
         let key = format!("{}{part}", self.key);
         let previewable = !self.restricted;
@@ -395,6 +412,7 @@ impl<S: 'static> ChatMarkdown<S> {
             restricted: self.restricted,
             inline: self.inline,
             streaming: self.streaming,
+            searched: self.searched,
             previews: self.previews.clone(),
             copied: self.copied,
             images: self.images.clone(),

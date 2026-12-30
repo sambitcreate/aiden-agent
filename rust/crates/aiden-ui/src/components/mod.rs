@@ -3,6 +3,7 @@
 //! in hooks (open menus, highlighted items, tooltip clocks) is a plain value the app owns.
 
 pub mod banner_stack;
+pub mod bot_cards;
 pub mod button;
 pub mod command;
 pub mod controls;
