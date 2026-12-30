@@ -286,7 +286,7 @@ test("every Settings destination renders and a one-model local inventory stays u
 
     await settingsNavigation.getByRole("button", { name: "Voice & Speech", exact: true }).click();
     await expect(page.getByText("Accessibility access", { exact: true })).toHaveCount(0);
-    await page.getByRole("combobox").first().click();
+    await page.getByRole("combobox", { name: "Voice provider" }).click();
     await page.getByRole("option", { name: "On this computer · Private", exact: true }).click();
     // Linux dictation pastes through a detected key tool, with a method the person can change.
     await expect(page.getByRole("combobox", { name: "Dictation paste method" })).toBeVisible();
