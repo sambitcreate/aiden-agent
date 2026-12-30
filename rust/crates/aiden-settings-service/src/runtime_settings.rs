@@ -245,7 +245,7 @@ pub fn runtime_settings_from(settings: &Object) -> Object {
     if settings.contains_key("quickChatDefaultPersistence") {
         retain_known(settings, &mut runtime, "quickChatDefaultPersistence", &QUICK_CHAT_DEFAULT_PERSISTENCE_VALUES);
     }
-    for key in ["quickChatKeepOpenOnBlur", "botBubblesEnabled", "botBubblesFloatOverApps"] {
+    for key in ["quickChatKeepOpenOnBlur", "botBubblesEnabled", "botBubblesFloatOverApps", "notificationPreviews"] {
         if settings.get(key).is_some_and(|v| v.as_bool().is_none()) {
             runtime.remove(key);
         }

@@ -1856,9 +1856,24 @@ fn script_handoff_block(tool_name: &str) -> String {
 }
 
 /// Pi Durable rejects a schema-less nested call whose result is an error; the VM prelude resolves every
-/// result object, so wrap `tools` to restore that rejection for scripts.
+/// result object, so a `tools` of the script's own, over the prelude's, restores that rejection. A name
+/// the prelude finds by another spelling or through a namespace goes the same way.
 fn wrap_codemode_error_results(mut args: Value) -> Value {
-    const PREAMBLE: &str = "(function(){ const raw = tools; const wrapped = Object.create(null); for (const tool of ALL_TOOLS) { const name = tool.name; const fn = raw[name]; if (typeof fn === 'function') { wrapped[name] = (...callArgs) => Promise.resolve(fn(...callArgs)).then((result) => { if (result && result.isError === true && result.structuredContent === undefined) { const text = Array.isArray(result.content) ? result.content.filter((block) => block && block.type === 'text').map((block) => block.text).join('\\n') : ''; throw new Error(text || ('Tool ' + name + ' failed')); } return result; }); } } tools = wrapped; })();\n";
+    const PREAMBLE: &str = "const tools = ((raw) => { \
+        const checked = (name, result) => { \
+            if (!result || result.isError !== true || result.structuredContent !== undefined) return result; \
+            const text = Array.isArray(result.content) ? result.content.filter((block) => block && block.type === 'text').map((block) => block.text).join('\\n') : ''; \
+            throw new Error(text || ('Tool ' + name + ' failed')); \
+        }; \
+        const wrap = (name, fn) => typeof fn !== 'function' ? fn : new Proxy(() => {}, { \
+            has: (_, key) => key in fn, \
+            get: (_, key) => typeof key !== 'string' || key in Function.prototype ? fn[key] : wrap(name + '.' + key, fn[key]), \
+            apply: (_, self, callArgs) => Promise.resolve(fn(...callArgs)).then((result) => checked(name, result)), \
+        }); \
+        const known = Object.create(null); \
+        for (const { name } of ALL_TOOLS) known[name] = wrap(name, raw[name]); \
+        return new Proxy(known, { get: (_, key) => key in known || typeof key !== 'string' ? known[key] : wrap(key, raw[key]) }); \
+    })(globalThis.tools);\n";
     if let Some(code) = args.get("code").and_then(Value::as_str) {
         let wrapped = format!("{PREAMBLE}{code}");
         if let Some(object) = args.as_object_mut() {

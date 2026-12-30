@@ -1,6 +1,9 @@
 //! Desktop notification delivery for finished scheduled task runs.
 //!
-//! 1:1 port of `main/services/schedule-notification.ts`.
+//! Port of `main/services/schedule-notification.ts`: the text goes through the one rule for
+//! private text (`aiden_shared::notification_preview`, #1197).
+
+use aiden_shared::notification_preview::{NotificationCategory, format_notification};
 
 use crate::types::ScheduledTask;
 
@@ -22,15 +25,11 @@ pub trait ScheduledNotificationDependencies {
     fn is_supported(&self) -> Result<bool, String>;
     fn create(&self, title: &str, body: &str) -> Result<Box<dyn ScheduledNotificationHandle>, String>;
     fn open_chat(&self, chat_id: &str) -> Result<(), String>;
+    /// Whether the banner may show the text (`previewsEnabled`); `false` when that is not known.
+    fn previews_enabled(&self) -> bool;
     fn on_error(&self, _stage: ScheduledNotificationErrorStage, _error: &str) -> Result<(), String> {
         Ok(())
     }
-}
-
-/// Collapse whitespace and truncate notification body to 120 characters.
-pub fn format_notification_body(body: &str) -> String {
-    let collapsed: String = body.split_whitespace().collect::<Vec<_>>().join(" ");
-    collapsed.chars().take(120).collect()
 }
 
 /// TS `showScheduledNotification(task, body, chatId, dependencies)`: a click opens the run's chat
@@ -94,8 +93,14 @@ where
     if !supported {
         return false;
     }
-    let formatted_body = format_notification_body(body);
-    let mut handle = match deps.create(&task.name, &formatted_body) {
+    let banner = format_notification(
+        &task.name,
+        "Scheduled task",
+        body,
+        NotificationCategory::ScheduledTask,
+        deps.previews_enabled(),
+    );
+    let mut handle = match deps.create(&banner.title, &banner.body) {
         Ok(h) => h,
         Err(err) => {
             report(ScheduledNotificationErrorStage::Delivery, &err);
@@ -136,6 +141,10 @@ impl<D: ScheduledNotificationDependencies> ScheduledNotificationDependencies for
 
     fn open_chat(&self, chat_id: &str) -> Result<(), String> {
         self.deps.open_chat(chat_id)
+    }
+
+    fn previews_enabled(&self) -> bool {
+        self.deps.previews_enabled()
     }
 
     fn on_error(&self, stage: ScheduledNotificationErrorStage, error: &str) -> Result<(), String> {

@@ -919,6 +919,22 @@
     }
   },
   {
+    "ts": "renderer/components/settings/notifications-settings.test.tsx",
+    "area": "settings",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "unit",
+    "milestone": "v0.7",
+    "status": "ts-ahead",
+    "rust": [
+      "rust/features/settings/tests/parity/notifications_settings.rs"
+    ],
+    "reason": "v0.75.0; this checkout does not have the TS file yet. #1197: Settings > Notifications.",
+    "portedAgainst": {
+      "commit": "c99113fb02",
+      "sha256": "5626c07e8661e50c25904abb58d60b24924bcf4dbfe3a4f4516423885d98e1a3"
+    }
+  },
+  {
     "ts": "renderer/components/settings/quick-chat-settings.test.tsx",
     "area": "settings",
     "spec": "docs/plans/rust-rune-port/settings.md",

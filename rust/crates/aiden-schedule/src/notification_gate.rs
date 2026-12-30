@@ -5,7 +5,8 @@ use std::collections::VecDeque;
 
 use time::{Duration, PrimitiveDateTime, Time};
 
-use crate::notification::format_notification_body;
+use aiden_shared::notification_preview::plain_notification_line;
+
 use crate::settings::SCHEDULED_DAILY_NOTIFICATION_LIMIT_MAX;
 use crate::types::ScheduledTaskQuietHours;
 use crate::tz::{to_local_datetime, utc_offset_secs};
@@ -186,15 +187,15 @@ pub fn decide_scheduled_notification(
     ScheduledNotificationDecision::DeliverNow
 }
 
-/// Format a concise digest body (<= 120 chars) for deferred quiet-hours notifications.
+/// The text of a digest for deferred quiet-hours notifications, whole: the banner cuts it, after it
+/// has hidden credentials. (Main cuts here, so the start of a key could stay readable.)
 pub fn format_scheduled_digest_body(items: &[DeferredScheduledNotification]) -> String {
     if items.is_empty() {
         return String::new();
     }
     if let [one] = items {
-        let body = format_notification_body(&one.body);
-        let raw = if body.is_empty() { one.task_name.clone() } else { format!("{}: {body}", one.task_name) };
-        return format_notification_body(&raw);
+        let body = plain_notification_line(&one.body);
+        return if body.is_empty() { one.task_name.clone() } else { format!("{}: {body}", one.task_name) };
     }
     let mut unique_names: Vec<&str> = Vec::new();
     for item in items {
@@ -204,12 +205,11 @@ pub fn format_scheduled_digest_body(items: &[DeferredScheduledNotification]) -> 
         }
     }
     let preview: String = unique_names.into_iter().take(3).collect::<Vec<_>>().join(", ");
-    let raw = if preview.is_empty() {
+    if preview.is_empty() {
         format!("{} task updates while you were away", items.len())
     } else {
         format!("{} task updates while you were away ({preview})", items.len())
-    };
-    format_notification_body(&raw)
+    }
 }
 
 /// Stateful notification gate tracking local-day count, quiet-hours deferral queue (max 50),
@@ -294,11 +294,7 @@ impl ScheduledNotificationGate {
             }
             ScheduledNotificationDecision::DeliverNow => {
                 self.sent_today = self.sent_today.saturating_add(1);
-                NotificationGateAction::Deliver {
-                    title: task_name.to_owned(),
-                    body: format_notification_body(body),
-                    chat_id,
-                }
+                NotificationGateAction::Deliver { title: task_name.to_owned(), body: body.to_owned(), chat_id }
             }
         }
     }

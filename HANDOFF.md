@@ -19,7 +19,7 @@ Written 2026-12-24, 00:22 UTC. All work was stopped at 00:16 UTC on 2026-12-24. 
 | Branch | `claude/aiden-rust-rune-port-9800d4` (pushed to GitHub) |
 | Last commit | The tip of the branch, a work-in-progress commit. Its parent, `29ecc21cda`, is the last commit that passed the static checks |
 | GitHub repository (private) | `https://github.com/sambitcreate/aiden-agent` |
-| Version of `main` being matched | `f50cd3847e` (v0.74). `main` has since moved to `fd52ad2a0e` |
+| Version of `main` being matched | The tag `v0.75.0`, `c99113fb02`, since 2026-12-30 (Pi 1.10.0, Remote API revision 77). When this document was written it was `f50cd3847e` (v0.74) |
 | Common ancestor with `main` | `bdb4b26c6e` (v0.72.0). The branch is 43 commits ahead of `f50cd3847e` and 1,066 behind it |
 
 Paths below are relative to the worktree.
@@ -146,7 +146,7 @@ This code was held back until the packages above were finished. Many new files a
 | `aiden run` command | B-22 | Compiled at 23:02 UTC, tests never run |
 | Push alerts, revision 76 | B-19 | Service and routes connected; desktop and server hosts not |
 | Bot computers on Linux | B-04, UI-24 | Drafted, never compiled. Scripts in `drafts/linux-bot-computers/` |
-| Pi 1.8.0 models and providers | B-26 | Code complete, final checks remain |
+| Pi 1.10.0 models and providers | B-26, V75-PIN | Done on 2026-12-30: version, model lists, default models and goldens. This row said 1.8.0 before |
 | Orderly quit | B-36 | Drafted. Script in `drafts/security-pi180-quit-fence/` |
 
 The draft scripts edit files by matching exact text. Read them before running; some may no longer match.

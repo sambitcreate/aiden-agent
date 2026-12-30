@@ -673,6 +673,22 @@
     }
   },
   {
+    "ts": "main/services/notification-preview.test.ts",
+    "area": "unassigned",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "unit",
+    "milestone": "v0.7",
+    "status": "ts-ahead",
+    "rust": [
+      "rust/crates/aiden-shared/tests/parity/notification_preview.rs"
+    ],
+    "reason": "v0.75.0; this checkout does not have the TS file yet. #1197: one rule for banner text; expected values printed by main's own function.",
+    "portedAgainst": {
+      "commit": "c99113fb02",
+      "sha256": "f922b12829cde793a6dea4bd373f4a0cf650e25862b910bd28b15e6c213231ea"
+    }
+  },
+  {
     "ts": "main/services/opencode-session-attribution.test.ts",
     "area": "unassigned",
     "spec": "docs/plans/rust-rune-port-plan.md",
@@ -686,6 +702,22 @@
     "portedAgainst": {
       "commit": "2e21b8587",
       "sha256": "75aaafc83f7c9375932eb2377d480138c335f28c09029a9f25d710885f4bc466"
+    }
+  },
+  {
+    "ts": "main/services/os-notification-main.test.ts",
+    "area": "unassigned",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "unit",
+    "milestone": "v0.7",
+    "status": "ts-ahead",
+    "rust": [
+      "rust/apps/aiden-desktop/src/notifications/banner_tests.rs"
+    ],
+    "reason": "v0.75.0; this checkout does not have the TS file yet. #1197: post_banner and message_previews, which the goal, Bot and hand-off banners go through; Rust banners report no clicks (DECISIONS 13c), so the click half of that case has no Rust counterpart.",
+    "portedAgainst": {
+      "commit": "c99113fb02",
+      "sha256": "e9988f77ecb6d823a19dc8ab49e096e0ef14b01939ad1ac2f0dae00c8113fb4d"
     }
   },
   {
@@ -864,7 +896,7 @@
       "commit": "c72afd766",
       "sha256": "01e59a75d860482dcbe0a8dccb4bd046a33ade9f921fd2f3829ecca2ba022af6"
     },
-    "reason": "DS-sched + H1-webhooks: all 12 cases ported (the 2 Bot-routine delivery cases in v0.5, over bot_routine.rs); the 4 real-execution cases now run the real ScheduledTaskExecution (aiden-schedule/src/execution.rs, TS createScheduleExecution): per-task controller, run record, scheduled_task_ran count, notification with its contained delivery warning, schedule:updated broadcast. Reached by the desktop: schedule_runtime::DesktopScheduleExecution delegates every run to it (DesktopRunDelivery over TaskRunChatDelivery, DesktopExecutionSink over ScheduleStore + aiden_analytics + the Notify/Finished UI events)."
+    "reason": "DS-sched + H1-webhooks: all 12 cases ported (the 2 Bot-routine delivery cases in v0.5, over bot_routine.rs); the 4 real-execution cases now run the real ScheduledTaskExecution (aiden-schedule/src/execution.rs, TS createScheduleExecution): per-task controller, run record, scheduled_task_ran count, notification with its contained delivery warning, schedule:updated broadcast. Reached by the desktop: schedule_runtime::DesktopScheduleExecution delegates every run to it (DesktopRunDelivery over TaskRunChatDelivery, DesktopExecutionSink over ScheduleStore + aiden_analytics + the Notify/Finished UI events). v0.75.0 (#1197): the banner cuts between words, hides its text with previews off, and hides keys; the two new cases are here and in the desktop e2e settings_unification/notification_previews.rs."
   },
   {
     "ts": "main/services/schedule-script.test.ts",

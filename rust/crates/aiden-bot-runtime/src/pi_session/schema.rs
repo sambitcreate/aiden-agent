@@ -1,5 +1,5 @@
 //! Pi Durable's SQLite schema: created, brought up to date and recognised exactly as Pi does it
-//! (`createSqliteMigrations` in pi-durable 1.8.0), so either app can be the one that opens a file first.
+//! (`createSqliteMigrations` in pi-durable 1.10.0), so either app can be the one that opens a file first.
 
 use std::path::Path;
 

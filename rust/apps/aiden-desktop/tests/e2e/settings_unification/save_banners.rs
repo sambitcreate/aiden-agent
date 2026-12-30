@@ -88,6 +88,20 @@ fn a_voice_change_that_does_not_save_waits_in_the_engine_banner_for_retry() {
 }
 
 #[test]
+fn a_message_previews_change_that_does_not_save_waits_in_the_page_banner_for_retry() {
+    let mut app = launched();
+    open_settings_section(&mut app, SettingsSection::Notifications);
+    fails_then_retries(
+        &mut app,
+        "notifications-previews",
+        "settings-save-banner-notifications",
+        "Couldn't save the notification previews setting.",
+        "notificationPreviews",
+        &json!(false),
+    );
+}
+
+#[test]
 fn a_live_change_that_does_not_save_waits_in_the_page_banner_for_retry() {
     let mut app = launched();
     open_settings_section(&mut app, SettingsSection::GeminiLive);

@@ -473,9 +473,9 @@
     "rust": [
       "rust/apps/aiden-desktop/src/bots/routine_events/tests/connector_discovery.rs"
     ],
-    "reason": "ported from main at 949c8031c2; this checkout does not have the TS file yet. The Bot source search runs over the real desktop host with real loopback MCP servers; the task source search shares ask_servers with it.",
+    "reason": "v0.75.0; this checkout does not have the TS file yet. The Bot source search runs over the real desktop host with real loopback MCP servers; the task source search shares ask_servers with it.",
     "portedAgainst": {
-      "commit": "949c8031c2",
+      "commit": "c99113fb02",
       "sha256": "e592ea1206078789b9f7644e767e58eb729802ff3748f8ac9ef3a05969d4221a"
     }
   },
@@ -687,9 +687,9 @@
     "rust": [
       "rust/crates/aiden-chats/tests/parity/checkpoint_restore_safety.rs"
     ],
-    "reason": "ported from main at 949c8031c2; this checkout does not have the TS file yet.",
+    "reason": "v0.75.0; this checkout does not have the TS file yet.",
     "portedAgainst": {
-      "commit": "949c8031c2",
+      "commit": "c99113fb02",
       "sha256": "da6827f7329f6977d8a7726b9f604a5208dc5db8cab977d7d65f41c55374d15e"
     }
   },
@@ -1035,9 +1035,9 @@
     "rust": [
       "rust/crates/aiden-git/tests/parity/turn_checkpoints.rs"
     ],
-    "reason": "ported from main at 949c8031c2; this checkout does not have the TS file yet. Case 8 is ported at the restore, and rollbackChatTurnCheckpoint is run through the app in turn_rollback.rs.",
+    "reason": "v0.75.0; this checkout does not have the TS file yet. Case 8 is ported at the restore, and rollbackChatTurnCheckpoint is run through the app in turn_rollback.rs.",
     "portedAgainst": {
-      "commit": "949c8031c2",
+      "commit": "c99113fb02",
       "sha256": "ce5c06db8e81f6583eba9956cf153217dff979158e96d82957b4fce563be77a4"
     }
   },
@@ -1541,9 +1541,9 @@
     "rust": [
       "rust/crates/aiden-bot-runtime/tests/parity/mcp/apps_bot.rs"
     ],
-    "reason": "ported from main at f50cd3847e; this checkout does not have the TS file yet",
+    "reason": "v0.75.0; this checkout does not have the TS file yet.",
     "portedAgainst": {
-      "commit": "f50cd3847e",
+      "commit": "c99113fb02",
       "sha256": "f4907d99bbec52d77e3197ab89efd5b3ee7d965794bfc85baf126c25d995f401"
     }
   },
@@ -1558,9 +1558,9 @@
       "rust/crates/aiden-chat-orchestration/tests/mcp_manager/apps_handshake.rs",
       "rust/crates/aiden-chat-orchestration/tests/parity/mcp/apps_core.rs"
     ],
-    "reason": "ported from main at f50cd3847e; this checkout does not have the TS file yet",
+    "reason": "v0.75.0; this checkout does not have the TS file yet.",
     "portedAgainst": {
-      "commit": "f50cd3847e",
+      "commit": "c99113fb02",
       "sha256": "9b63717a5d5d3e62f3496eb42c5e949c95de0e4c80e6951091a76ceb653a7140"
     }
   },
@@ -1574,9 +1574,9 @@
     "rust": [
       "rust/crates/aiden-chat-orchestration/tests/mcp_manager/connector_apps.rs"
     ],
-    "reason": "ported from main at f50cd3847e; this checkout does not have the TS file yet",
+    "reason": "v0.75.0; this checkout does not have the TS file yet.",
     "portedAgainst": {
-      "commit": "f50cd3847e",
+      "commit": "c99113fb02",
       "sha256": "871508555436696ad88deca8e6fbd49aaea64585642ec4f4e2bad429140ed378"
     }
   },
@@ -1590,9 +1590,9 @@
     "rust": [
       "rust/crates/aiden-mcp/tests/parity/apps_store.rs"
     ],
-    "reason": "ported from main at f50cd3847e; this checkout does not have the TS file yet",
+    "reason": "v0.75.0; this checkout does not have the TS file yet.",
     "portedAgainst": {
-      "commit": "f50cd3847e",
+      "commit": "c99113fb02",
       "sha256": "5c2715c445ef8e287b615760316df65e672c077d5041693b361f37530b03e9aa"
     }
   },
@@ -1883,9 +1883,9 @@
     "rust": [
       "rust/crates/aiden-schedule/tests/parity/mcp_push_events.rs"
     ],
-    "reason": "ported from main at 949c8031c2; this checkout does not have the TS file yet. The codemode watches and event subscriptions run in codemode/triggers.rs, and the stop of a listing in the desktop: a_stopped_listing_ends_at_once_and_asks_no_further_server.",
+    "reason": "v0.75.0; this checkout does not have the TS file yet. The codemode watches and event subscriptions run in codemode/triggers.rs, and the stop of a listing in the desktop: a_stopped_listing_ends_at_once_and_asks_no_further_server.",
     "portedAgainst": {
-      "commit": "949c8031c2",
+      "commit": "c99113fb02",
       "sha256": "14d316efd1ece14fa1fd998eb2196e58a7c7d91958143578d65b1f3a3cda8326"
     }
   },
@@ -3057,9 +3057,9 @@
     "rust": [
       "rust/crates/aiden-schedule/tests/parity/server_requests.rs"
     ],
-    "reason": "ported from main at 949c8031c2; this checkout does not have the TS file yet. mapWithConcurrency is aiden_schedule::server_requests::ask_servers with its one limit, 4: the limit, the order and an empty list are ported. A limit of 0, a fraction or NaN does not exist for a const usize; a failure is an answer (Result), and a stop is checked by each question.",
+    "reason": "v0.75.0; this checkout does not have the TS file yet. mapWithConcurrency is aiden_schedule::server_requests::ask_servers with its one limit, 4: the limit, the order and an empty list are ported. A limit of 0, a fraction or NaN does not exist for a const usize; a failure is an answer (Result), and a stop is checked by each question.",
     "portedAgainst": {
-      "commit": "949c8031c2",
+      "commit": "c99113fb02",
       "sha256": "0fe1ff0c98c1e767c46accb0a8f2fe13ccf7941baecd2a88a19a79d850466ad3"
     }
   },

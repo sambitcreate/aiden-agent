@@ -7,6 +7,7 @@ use std::rc::Rc;
 
 use aiden_composer_core::text_quotes::TextQuoteInput;
 use aiden_markdown::ImageView;
+use aiden_protocol::Attachment;
 use aiden_transcript_core::effects::TranscriptImageConsent;
 use aiden_transcript_core::reasoning::{
     ReasoningDisclosureEvent, ReasoningDisclosurePhase, reduce_reasoning_disclosure,
@@ -44,18 +45,26 @@ pub struct RevealUi {
     pub wake: Option<f64>,
 }
 
-/// One image item inside a full-size image preview session.
+/// What the full view draws for one attachment.
+#[derive(Clone)]
+pub enum FullViewBody {
+    Image(rune::Image),
+    /// A PDF, drawn by the host ([`crate::host::TranscriptHost::document_surface`]).
+    Document(Rc<Attachment>),
+}
+
+/// One image or PDF inside a full-size preview session.
 #[derive(Clone)]
 pub struct ExpandedImageItem {
     pub attachment_id: String,
     pub name: String,
     /// Bytes, for the dialog's description (`fileSize(preview.size)`).
     pub size: f64,
-    pub image: rune::Image,
+    pub body: FullViewBody,
 }
 
-/// Full-size image preview state (`message-attachments.tsx` Dialog lightbox), supporting both a
-/// single image and a multi-image gallery carousel (`#1128`).
+/// Full-size preview state (`message-attachments.tsx` Dialog lightbox), supporting both a
+/// single attachment and a gallery of images and PDFs (`#1128`, `#1202`).
 #[derive(Clone)]
 pub struct ExpandedImage {
     pub chat_id: Option<String>,
@@ -63,7 +72,7 @@ pub struct ExpandedImage {
     pub name: String,
     /// Bytes, for the dialog's description (`fileSize(preview.size)`).
     pub size: f64,
-    pub image: rune::Image,
+    pub body: FullViewBody,
     /// Deduplicated gallery items when opened from a multi-image message or turn.
     pub gallery: Vec<ExpandedImageItem>,
     /// Index into `gallery` of the active image.
@@ -78,7 +87,7 @@ impl ExpandedImage {
             attachment_id: item.attachment_id.clone(),
             name: item.name.clone(),
             size: item.size,
-            image: item.image.clone(),
+            body: item.body.clone(),
             gallery: vec![item],
             active_index: 0,
         }
@@ -103,7 +112,7 @@ impl ExpandedImage {
             attachment_id: active.attachment_id.clone(),
             name: active.name.clone(),
             size: active.size,
-            image: active.image.clone(),
+            body: active.body.clone(),
             gallery: unique,
             active_index,
         })
@@ -121,7 +130,7 @@ impl ExpandedImage {
         self.attachment_id = active.attachment_id.clone();
         self.name = active.name.clone();
         self.size = active.size;
-        self.image = active.image.clone();
+        self.body = active.body.clone();
     }
 }
 

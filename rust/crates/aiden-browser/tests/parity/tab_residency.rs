@@ -1,4 +1,6 @@
-//! Rust-only: hidden browser tabs freeze and hibernate, whatever goes on in a tab stops that, a
+//! port-of: main/services/browser/idle-lifecycle.test.ts
+//!
+//! Hidden browser tabs freeze and hibernate, whatever goes on in a tab stops that, a
 //! hibernated tab comes back as it was, and no background-throttling lease outlives its operation.
 
 use std::collections::HashMap;
@@ -244,6 +246,10 @@ impl Fixture {
     }
 }
 
+/// ts: freezes eligible hidden tabs after 2 minutes without double-freezing
+///
+/// With main's "unloads eligible tabs after 15 minutes by default"; the memory check outside 5 to 15
+/// minutes is in [`an_idle_tab_closes_after_five_minutes_when_memory_is_short`].
 #[test]
 fn a_hidden_tab_drops_its_frame_then_freezes_then_hibernates_and_keeps_its_place() {
     let f = Fixture::new();
@@ -262,8 +268,7 @@ fn a_hidden_tab_drops_its_frame_then_freezes_then_hibernates_and_keeps_its_place
     assert_eq!((kept.url.as_str(), kept.loading, kept.error), (PAGE, false, None));
 }
 
-/// main: main/services/browser/idle-lifecycle.test.ts:161 (v0.75.0) "enforces global 3-tab awake LRU
-/// cap after the 2-minute grace period"
+/// ts: enforces global 3-tab awake LRU cap after the 2-minute grace period
 #[test]
 fn beyond_three_idle_tabs_the_ones_used_longest_ago_close_after_two_minutes() {
     let f = Fixture::new();
@@ -345,9 +350,7 @@ fn a_local_preview_freezes_but_never_closes() {
     files.shutdown();
 }
 
-/// main: main/services/browser/idle-lifecycle.test.ts:129 and :141 (v0.75.0) "… skips memory check
-/// outside 5-15m window" and "checks host memory lazily for 5-15m idle tabs and accelerates unload to
-/// 5 minutes when low"
+/// ts: checks host memory lazily for 5-15m idle tabs and accelerates unload to 5 minutes when low
 #[test]
 fn an_idle_tab_closes_after_five_minutes_when_memory_is_short() {
     let f = Fixture::new();

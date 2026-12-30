@@ -318,7 +318,7 @@ mod tests {
 
     use super::*;
 
-    /// The expected objects are Pi 1.8.0's (`mergeCompat`, `applyModelsJson`, `applyModelOverride`),
+    /// The expected objects are Pi 1.10.0's (`mergeCompat`, `applyModelsJson`, `applyModelOverride`),
     /// with this app's own `supportsMessageThreads`.
     #[test]
     fn compat_is_merged_from_the_provider_to_the_model() {

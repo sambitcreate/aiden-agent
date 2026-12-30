@@ -63,7 +63,8 @@ mod tests {
 
     use super::*;
 
-    /// The sum is of main's own text at f50cd3847e, evaluated from `workspace-artifacts/skill.ts`.
+    /// The sum is of main's own text at v0.75.0 (the same since f50cd3847e), evaluated from
+    /// `workspace-artifacts/skill.ts`.
     #[test]
     fn the_skill_is_mains_text() {
         let text = format!("{AIDEN_ARTIFACTS_SKILL_DESCRIPTION}\n{}", *AIDEN_ARTIFACTS_SKILL_INSTRUCTIONS);

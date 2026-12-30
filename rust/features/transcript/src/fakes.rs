@@ -48,6 +48,8 @@ pub struct FakeHost {
     pub read_aloud_presses: Vec<String>,
     /// Decoded attachment images by id (absent: still decoding).
     pub images: BTreeMap<String, Option<rune::Image>>,
+    /// Whether this host opens PDFs.
+    pub opens_documents: bool,
     /// Every attachment the view asked to decode, in order (what the picture loads from).
     pub image_requests: std::cell::RefCell<Vec<Attachment>>,
     /// SVG sources the drawer cannot draw.
@@ -418,6 +420,12 @@ impl TranscriptHost for FakeHost {
             None => AttachmentImage::Pending,
         }
     }
+    fn document_opens(&self, attachment: &Attachment) -> bool {
+        self.opens_documents && aiden_transcript_core::stored_attachments::has_document_source(attachment)
+    }
+    fn document_surface(&self, attachment: &Attachment) -> Option<rune::El> {
+        Some(rune::text(format!("the pages of {}", attachment.name)))
+    }
     fn window_hidden(&self) -> bool {
         self.hidden
     }
@@ -538,6 +546,12 @@ macro_rules! delegate_transcript_host {
             }
             fn attachment_image(&self, attachment: &aiden_protocol::Attachment) -> $crate::host::AttachmentImage {
                 $crate::host::TranscriptHost::attachment_image(&self.$field, attachment)
+            }
+            fn document_opens(&self, attachment: &aiden_protocol::Attachment) -> bool {
+                $crate::host::TranscriptHost::document_opens(&self.$field, attachment)
+            }
+            fn document_surface(&self, attachment: &aiden_protocol::Attachment) -> Option<rune::El> {
+                $crate::host::TranscriptHost::document_surface(&self.$field, attachment)
             }
             fn window_hidden(&self) -> bool {
                 $crate::host::TranscriptHost::window_hidden(&self.$field)

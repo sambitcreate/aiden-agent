@@ -1,11 +1,11 @@
 {
   "pictures": {
     "aiden-dark-14-1280x800": {
-      "react": "59d3908119634e51",
+      "react": "0013d51962814026",
       "reason": "Same layout, colours and text; only the smoothing of the theme tiles, icons and card corners differs by a pixel. The page title is 32.375 px high, so everything below it starts on a fraction of a pixel, and Chromium and Rune round some of those edges to different rows."
     },
     "aiden-light-14-1280x800": {
-      "react": "465e85e45d321d94",
+      "react": "27fd42f60f0be0a0",
       "reason": "Same layout, colours and text; only the smoothing of the theme tiles, icons and card corners differs by a pixel. The page title is 32.375 px high, so everything below it starts on a fraction of a pixel, and Chromium and Rune round some of those edges to different rows."
     }
   }

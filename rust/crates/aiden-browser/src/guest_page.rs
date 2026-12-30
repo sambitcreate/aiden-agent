@@ -135,6 +135,37 @@ impl GuestPage {
     }
 }
 
+/// One PDF to show in the browser engine's own PDF viewer. The engine gets the bytes, so the page
+/// reaches no file and no network, and scripts inside the PDF do not run.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PdfPage {
+    /// The engine tab.
+    pub tab_id: String,
+    /// The file's name, which the viewer shows.
+    pub name: String,
+    /// The PDF.
+    pub bytes: Vec<u8>,
+    /// The slot's size in CSS px.
+    pub width: f32,
+    pub height: f32,
+    /// Device pixels for each CSS px.
+    pub scale: f32,
+}
+
+impl PdfPage {
+    /// The engine's `create_pdf_page` request for this page.
+    pub(crate) fn params(&self) -> Value {
+        serde_json::json!({
+            "tabId": self.tab_id,
+            "name": self.name,
+            "scale": self.scale,
+            "data": base64::engine::general_purpose::STANDARD.encode(&self.bytes),
+            "width": self.width,
+            "height": self.height,
+        })
+    }
+}
+
 /// The host page: one empty sandboxed frame, the relay of what its own window posts, and the
 /// calls the app makes into it.
 fn host_page(csp: &str, title: &str, frame_attributes: &str, background: &str) -> String {

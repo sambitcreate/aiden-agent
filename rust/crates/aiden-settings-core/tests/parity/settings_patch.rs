@@ -68,6 +68,7 @@ fn copies_valid_simple_fields() {
         "quickChatKeepOpenOnBlur": true,
         "botBubblesEnabled": false,
         "botBubblesFloatOverApps": true,
+        "notificationPreviews": false,
         "skillsEnabled": true,
         "dictationAccelerator": "F5",
         "chatTitleProviderId": "chat-model"
@@ -102,7 +103,7 @@ fn ignores_wrong_type_on_lenient_fields() {
 /// ts: throws a field-specific error on a wrong type for strict fields
 #[test]
 fn strict_fields_throw_field_specific_errors() {
-    let cases: [(&str, Value, &str); 19] = [
+    let cases: [(&str, Value, &str); 20] = [
         ("remoteAppControlsEnabled", json!("yes"), "Invalid paired controls setting."),
         ("appControlPolicy", json!("always"), "Invalid app controls policy."),
         ("compactionEngine", json!("other"), "Invalid compaction engine."),
@@ -121,6 +122,7 @@ fn strict_fields_throw_field_specific_errors() {
         ("quickChatKeepOpenOnBlur", json!("x"), "Invalid Quick Chat blur setting."),
         ("botBubblesEnabled", json!(1), "Invalid Bot bubbles setting."),
         ("botBubblesFloatOverApps", json!("x"), "Invalid Bot bubbles setting."),
+        ("notificationPreviews", json!("no"), "Invalid notification previews setting."),
         ("skillsEnabled", json!("x"), "Invalid skills enabled setting."),
     ];
     for (key, value, expected) in cases {

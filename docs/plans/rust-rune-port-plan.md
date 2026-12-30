@@ -196,6 +196,12 @@ deviations are in section 8.9 (earlier: 8.4–8.8).
   all 8 stories (`R-S-sweep`); transcript `long-chat`/`long-markdown` still fail on tree.
 - Known gaps: see sections 8.4 (v0.2), 8.5 (v0.3), 8.6 (v0.4), 8.7 (v0.5), 8.8 (v0.6) and 8.9 (v0.7/v0.8).
 
+**Reference since 2026-12-30: `main` at the tag `v0.75.0` (`c99113fb02`)**, with Pi 1.10.0 and Remote API
+revision 77. This branch still carries the TypeScript of `bdb4b26c6` (v0.72.0), which the parity ledger
+reads; tests that `v0.75.0` added are `ts-ahead` entries with the tag's commit and the file's checksum, and
+new cases of older files are named in plain comments. Merging `main`'s TypeScript belongs to the final pull
+request.
+
 **Paused 2026-12-25; resume here first.** The port was measured again against `main` at `f50cd3847e`
 (v0.74.1), which gave 60 work packages. 35 of them are merged on `claude/aiden-rust-rune-handoff-6ad7ea`
 (local, not pushed). 13 are half done on the local branches `claude/rust-port-lane-N`, 12 are not started,
@@ -366,7 +372,7 @@ Owner = the build package (section 9) that writes the crate in v0.1.
 | `aiden-chats` | crates/aiden-chats | headless | w1-storage | Chat store, image CAS, read markers, triage (read), summary revisions, in-read migrations |
 | `aiden-memory` | crates/aiden-memory | headless | w1-storage | Read-only SQLite memory facts and policy |
 | `aiden-secrets` | crates/aiden-secrets | headless | w1-provider-protocol | Electron `safeStorage` codec (v10/v11), Keychain/Secret Service key lookup, provider key map with bindings, Pi credential store, legacy migration (storage's `aiden-secure-storage` is merged here) |
-| `aiden-pi-ai` | crates/aiden-pi-ai | headless | w1-provider-protocol | Port of the pi-ai 1.8.0 subset (main's pin; see `rust-rune-port/providers.md`): messages, `Model`, `ModelStream`, three protocols (anthropic-messages, openai-responses, openai-completions), auth, bundled catalog. Plays the role agent.md calls `aiden-ai` |
+| `aiden-pi-ai` | crates/aiden-pi-ai | headless | w1-provider-protocol | Port of the pi-ai 1.10.0 subset (main's pin; see `rust-rune-port/providers.md`): messages, `Model`, `ModelStream`, three protocols (anthropic-messages, openai-responses, openai-completions), auth, bundled catalog. Plays the role agent.md calls `aiden-ai` |
 | `aiden-provider-prefs` | crates/aiden-provider-prefs | headless | w1-provider-protocol | Renderer-side model logic: picker data, model display, provider display names, model selection, catalog revalidation, model preferences, per-provider thinking levels |
 | `aiden-fake-provider` | crates/aiden-fake-provider | dev | w1-provider-protocol | Loopback LM Studio/OpenAI-compatible fake with scenario API (port of `tests/e2e/fixtures.ts` mock) |
 | `aiden-theme` | crates/aiden-theme | headless | w1-design | Appearance types, presets, normalize, strict parse (same error strings), 69-token resolver, sRGB mixes, statics, intent |
