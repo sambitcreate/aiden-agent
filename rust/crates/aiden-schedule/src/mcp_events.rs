@@ -20,6 +20,7 @@ use crate::codemode_triggers::{
 };
 use crate::failure_text::mask_failure_text;
 use crate::mcp_push::{McpPushEventEnvelope, McpPushEventSubscription, ScheduledTaskMcpEvent};
+use crate::server_requests::ask_servers;
 use crate::trigger::ScheduledTaskTrigger;
 use crate::trigger_book::{CodemodeStateCommit, TaskTriggerRoutine};
 use crate::triggers_runtime::{Inner, guard, schedule_later, spawn_tracked};
@@ -160,44 +161,42 @@ impl Inner {
         });
     }
 
-    /// `reconcileMcpEventSubscriptions`: one stream per enabled task, none for the rest.
+    /// `reconcileMcpEventSubscriptions`: one stream per enabled task, none for the rest. Each step asks
+    /// several servers at once and ends before the next one begins.
     pub(crate) async fn reconcile_mcp_events(self: &Arc<Self>, epoch: u64) -> Result<(), String> {
         let subscribed = |inner: &Self| guard(&inner.mcp_events.subscriptions).keys().cloned().collect::<Vec<_>>();
         if !self.is_live(epoch) || !self.deps.is_active() {
-            for task_id in subscribed(self) {
-                self.unsubscribe_mcp_task(&task_id).await;
-            }
+            let all = subscribed(self);
+            ask_servers(&all, |task_id| self.unsubscribe_mcp_task(task_id)).await;
             return Ok(());
         }
         let active = self.store.active_mcp_events().await?;
         let now = self.deps.now_ms();
-        let mut wanted: Vec<TaskTriggerRoutine> = Vec::new();
-        for routine in active {
-            if !self.is_live(epoch) {
-                return Ok(());
+        let (expired, wanted): (Vec<_>, Vec<_>) = active.into_iter().partition(|routine| is_expired(routine, now));
+        ask_servers(&expired, |routine| async move {
+            if self.is_live(epoch) {
+                self.expire_mcp_task(routine).await;
             }
-            if is_expired(&routine, now) {
-                self.expire_mcp_task(&routine).await;
-            } else {
-                wanted.push(routine);
-            }
-        }
+        })
+        .await;
         let keep: HashSet<(String, String)> =
             wanted.iter().map(|routine| (routine.id.clone(), subscription_key(routine))).collect();
-        for task_id in subscribed(self) {
-            if self.mcp_events.get(&task_id).is_some_and(|entry| !keep.contains(&(task_id.clone(), entry.key.clone())))
-            {
-                self.unsubscribe_mcp_task(&task_id).await;
+        let mut stale = subscribed(self);
+        stale.retain(|task_id| {
+            self.mcp_events.get(task_id).is_some_and(|entry| !keep.contains(&(task_id.clone(), entry.key.clone())))
+        });
+        ask_servers(&stale, |task_id| async move {
+            if self.is_live(epoch) {
+                self.unsubscribe_mcp_task(task_id).await;
             }
-        }
-        for routine in wanted {
-            if !self.is_live(epoch) {
-                return Ok(());
-            }
-            if self.mcp_events.get(&routine.id).is_none() {
+        })
+        .await;
+        ask_servers(wanted, |routine| async move {
+            if self.is_live(epoch) && self.mcp_events.get(&routine.id).is_none() {
                 self.subscribe_mcp_task(routine, epoch).await;
             }
-        }
+        })
+        .await;
         Ok(())
     }
 

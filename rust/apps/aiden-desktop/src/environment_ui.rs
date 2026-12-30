@@ -1272,6 +1272,9 @@ impl App {
         self.environment_ui.front_surface = FrontSurface::Tools;
         self.shell.docked_right_panel = self.environment_ui.is_docked(self.environment_container_width());
         self.persist_environment_state();
+        if is_artifacts && tokio::runtime::Handle::try_current().is_err() {
+            crate::artifacts_ui::sync_artifacts(self);
+        }
         let key = if is_artifacts { selected_strip_key(self) } else { EnvironmentTab::NewTab.tab_key().to_owned() };
         tx.focus(key, true);
     }

@@ -36,6 +36,8 @@ use serde_json::{Value, json};
 use uuid::Uuid;
 
 mod cards;
+pub mod coalescer;
+mod sending;
 mod turns;
 
 use turns::{
@@ -58,6 +60,7 @@ use crate::durable_harness::{
     ASSISTANT_ENTRY_KIND, DurableConversation, DurableError, EntryPage, EntryRecord, EntryScanOrder,
     TOOL_RESULT_ENTRY_KIND, USER_ENTRY_KIND, WatchEnd,
 };
+use crate::live_projection::coalescer::{BOT_LIVE_DEFAULT_COALESCE_WINDOW_MS, LiveUpdateCoalescer};
 
 /// Status of a projected tool result.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -953,6 +956,8 @@ pub const BOT_PEER_MESSAGE_ENTRY_KIND: &str = "aiden.peer-message";
 pub const BOT_MEMORY_TIDY_ENTRY_KIND: &str = "aiden.memory-tidy";
 /// Maximum undelivered events before collapsing to a fresh snapshot (`BOT_LIVE_MAX_PENDING_EVENTS`).
 pub const BOT_LIVE_MAX_PENDING_EVENTS: usize = 100;
+/// Bytes those events may hold per subscriber (`BOT_LIVE_MAX_PENDING_BYTES`).
+pub const BOT_LIVE_MAX_PENDING_BYTES: usize = 8 * 1024 * 1024;
 /// Maximum recent reply timestamps returned in summaries (`BOT_RECENT_REPLY_LIMIT`).
 pub const BOT_RECENT_REPLY_LIMIT: usize = 100;
 /// Maximum chars for Bot message request/reply display (`BOT_MESSAGE_LIMITS`).
@@ -3935,6 +3940,10 @@ pub struct SessionLiveProjectionDeps {
     >,
     pub schedule: Option<Arc<dyn Fn(Box<dyn FnOnce() + Send + 'static>) + Send + Sync>>,
     pub max_pending: Option<usize>,
+    /// Bytes one subscriber may leave waiting before it gets a snapshot instead.
+    pub max_pending_bytes: Option<usize>,
+    /// How long live text and activity are held; 0 sends them at once.
+    pub coalesce_window_ms: Option<u64>,
     pub classify_retry_ms: Option<i64>,
     pub new_epoch: Option<Arc<dyn Fn() -> String + Send + Sync>>,
     pub on_run_settled: Option<Arc<dyn Fn(String, BotLiveSessionState) + Send + Sync>>,
@@ -3999,9 +4008,22 @@ struct LiveSubscriber {
     id: u64,
     sink: Arc<dyn SessionBotLiveSink>,
     pending: Vec<SessionBotLiveEvent>,
+    pending_bytes: usize,
     overflowed: bool,
     scheduled: bool,
     closed: bool,
+}
+
+impl LiveSubscriber {
+    fn drop_pending(&mut self) {
+        self.pending = Vec::new();
+        self.pending_bytes = 0;
+    }
+
+    fn close(&mut self) {
+        self.closed = true;
+        self.drop_pending();
+    }
 }
 
 struct FailedOpening {
@@ -4060,6 +4082,15 @@ struct FeedState {
     settled: bool,
     run_key: Option<String>,
     ended: bool,
+    /// Text and activity that have no `seq` yet; `partial` and `activity` are what was sent.
+    updates: LiveUpdateCoalescer<Option<String>, Option<BotLiveActivity>>,
+}
+
+impl FeedState {
+    fn end(&mut self) {
+        self.ended = true;
+        self.updates.clear();
+    }
 }
 
 struct Feed {
@@ -4067,6 +4098,9 @@ struct Feed {
     classifier: QueuedInputClassifier,
     watch: Box<dyn LiveConversationWatch>,
     inner: Mutex<FeedState>,
+    /// Held while events get their `seq` and are queued: the window's timer sends beside the feed's
+    /// own work, and every subscriber gets events in `seq` order.
+    sending: Mutex<()>,
     work_tx: tokio::sync::mpsc::UnboundedSender<(FeedWork, Option<tokio::sync::oneshot::Sender<()>>)>,
 }
 
@@ -4116,6 +4150,8 @@ fn same_arc_entry(left: &Arc<LiveTranscriptEntry>, right: &Arc<LiveTranscriptEnt
 struct ProjectionCore {
     deps: SessionLiveProjectionDeps,
     max_pending: usize,
+    max_pending_bytes: usize,
+    coalesce_window_ms: u64,
     classify_retry_ms: i64,
     run_starts: BotRunStarts,
     resuming_bots: Mutex<HashSet<String>>,
@@ -4177,6 +4213,7 @@ impl ProjectionCore {
                 }
                 let overflowed = s.overflowed;
                 s.overflowed = false;
+                s.pending_bytes = 0;
                 let events = std::mem::take(&mut s.pending);
                 (false, overflowed, events, Arc::clone(&s.sink))
             };
@@ -4221,81 +4258,6 @@ impl ProjectionCore {
         }
     }
 
-    fn enqueue_event(self: &Arc<Self>, sub: &Arc<Mutex<LiveSubscriber>>, bot_id: &str, event: SessionBotLiveEvent) {
-        let should_schedule = {
-            let mut s = sub.lock().unwrap_or_else(|e| e.into_inner());
-            if s.closed || s.overflowed {
-                return;
-            }
-            s.pending.push(event);
-            if s.pending.len() > self.max_pending {
-                s.overflowed = true;
-                s.pending.clear();
-            }
-            if !s.scheduled {
-                s.scheduled = true;
-                true
-            } else {
-                false
-            }
-        };
-        if should_schedule {
-            self.schedule_flush(Arc::clone(sub), bot_id.to_owned());
-        }
-    }
-
-    fn emit(self: &Arc<Self>, feed: &Feed, body: SessionBotLiveEventBody) {
-        let (epoch, seq) = {
-            let mut s = feed.inner.lock().unwrap_or_else(|e| e.into_inner());
-            s.seq += 1;
-            let seq = s.seq;
-            let epoch = s.epoch.clone();
-            self.last_seq.lock().unwrap_or_else(|e| e.into_inner()).insert(feed.bot_id.clone(), seq);
-            (epoch, seq)
-        };
-        let event = SessionBotLiveEvent { bot_id: feed.bot_id.clone(), epoch, seq, body };
-        let subs: Vec<_> =
-            self.subscribers.lock().unwrap_or_else(|e| e.into_inner()).get(&feed.bot_id).cloned().unwrap_or_default();
-        for sub in &subs {
-            self.enqueue_event(sub, &feed.bot_id, event.clone());
-        }
-        self.notify_run_observers(feed);
-    }
-
-    fn emit_snapshot(self: &Arc<Self>, feed: &Feed) {
-        let snapshot = {
-            let mut s = feed.inner.lock().unwrap_or_else(|e| e.into_inner());
-            s.seq += 1;
-            self.last_seq.lock().unwrap_or_else(|e| e.into_inner()).insert(feed.bot_id.clone(), s.seq);
-            BotLiveSnapshot {
-                bot_id: feed.bot_id.clone(),
-                epoch: s.epoch.clone(),
-                seq: s.seq,
-                entries: s.entries.clone(),
-                partial: s.partial.clone(),
-                state: s.state.clone(),
-                question: s.question.clone(),
-                handoff: s.handoff.clone(),
-                access_request: s.access_request.clone(),
-                plan: s.plan.clone(),
-                activity: s.activity.clone(),
-                queued: s.queued.clone(),
-            }
-        };
-        let event = SessionBotLiveEvent {
-            bot_id: feed.bot_id.clone(),
-            epoch: snapshot.epoch.clone(),
-            seq: snapshot.seq,
-            body: SessionBotLiveEventBody::Snapshot { snapshot: Box::new(snapshot) },
-        };
-        let subs: Vec<_> =
-            self.subscribers.lock().unwrap_or_else(|e| e.into_inner()).get(&feed.bot_id).cloned().unwrap_or_default();
-        for sub in &subs {
-            self.enqueue_event(sub, &feed.bot_id, event.clone());
-        }
-        self.notify_run_observers(feed);
-    }
-
     fn waiting_on(&self, s: &FeedState, bot_id: &str) -> bool {
         s.question.is_some()
             || s.handoff.is_some()
@@ -4331,22 +4293,23 @@ impl ProjectionCore {
         }))
     }
 
-    fn update_activity(self: &Arc<Self>, feed: &Feed) {
-        let changed = {
+    fn update_activity(self: &Arc<Self>, feed: &Arc<Feed>) {
+        let hold = {
             let mut s = feed.inner.lock().unwrap_or_else(|e| e.into_inner());
             let next = self.compute_activity(&s, &feed.bot_id);
             if next.as_ref().is_some_and(|a| a.phase != BotActivityPhase::Resuming) {
                 s.resuming = false;
             }
-            if next == s.activity {
+            if &next == s.updates.held_activity().unwrap_or(&s.activity) {
                 None
             } else {
-                s.activity = next.clone();
-                Some(next)
+                // The end of a run is told at once.
+                let ended = next.is_none();
+                Some(s.updates.hold_activity(next, ended))
             }
         };
-        if let Some(activity) = changed {
-            self.emit(feed, SessionBotLiveEventBody::Activity { activity });
+        if let Some(hold) = hold {
+            self.after_hold(feed, hold);
         }
     }
 
@@ -4359,7 +4322,7 @@ impl ProjectionCore {
             if s.resuming { s.frame_docs.get("pi.live").and_then(|v| serde_json::to_string(v).ok()) } else { None };
     }
 
-    fn set_state(self: &Arc<Self>, feed: &Feed, state: BotLiveSessionState) {
+    fn set_state(self: &Arc<Self>, feed: &Arc<Feed>, state: BotLiveSessionState) {
         let changed = {
             let mut s = feed.inner.lock().unwrap_or_else(|e| e.into_inner());
             if s.state == state {
@@ -4442,18 +4405,18 @@ impl ProjectionCore {
         }
 
         let partial = live_partial_text(&docs);
-        let partial_changed = {
+        let hold = {
             let mut s = feed.inner.lock().unwrap_or_else(|e| e.into_inner());
-            if s.partial != partial {
-                s.partial = partial.clone();
-                true
+            if &partial == s.updates.held_partial().unwrap_or(&s.partial) {
+                None
             } else {
-                false
+                let cleared = partial.as_ref().is_none_or(String::is_empty);
+                Some(s.updates.hold_partial(partial, cleared))
             }
         };
-        if partial_changed {
+        if let Some(hold) = hold {
             unwatched_entry_progress = false;
-            self.emit(&feed, SessionBotLiveEventBody::Partial { text: partial });
+            self.after_hold(&feed, hold);
         }
 
         let queued = self.queued_for(&feed, &docs).await;
@@ -4531,7 +4494,7 @@ impl ProjectionCore {
     }
 
     async fn stop_feed(&self, feed: &Arc<Feed>) {
-        feed.inner.lock().unwrap_or_else(|e| e.into_inner()).ended = true;
+        feed.inner.lock().unwrap_or_else(|e| e.into_inner()).end();
         feed.classifier.close();
         {
             let mut feeds = self.feeds.lock().unwrap_or_else(|e| e.into_inner());
@@ -4609,20 +4572,8 @@ impl ProjectionCore {
         res: Result<Arc<Feed>, Arc<FailedOpening>>,
     ) {
         if let Ok(feed) = &res {
-            let subs: Vec<_> =
-                self.subscribers.lock().unwrap_or_else(|e| e.into_inner()).get(bot_id).cloned().unwrap_or_default();
-            if !subs.is_empty() {
-                let snapshot = feed.snapshot();
-                let ev = SessionBotLiveEvent {
-                    bot_id: bot_id.to_owned(),
-                    epoch: snapshot.epoch.clone(),
-                    seq: snapshot.seq,
-                    body: SessionBotLiveEventBody::Snapshot { snapshot: Box::new(snapshot) },
-                };
-                for sub in &subs {
-                    self.enqueue_event(sub, bot_id, ev.clone());
-                }
-            }
+            let _sending = feed.sending.lock().unwrap_or_else(|e| e.into_inner());
+            self.queue_snapshot(feed);
         }
         {
             let mut opening = self.opening.lock().unwrap_or_else(|e| e.into_inner());
@@ -4746,7 +4697,9 @@ impl ProjectionCore {
                 settled: false,
                 run_key: live_run_key(&initial_docs),
                 ended: false,
+                updates: LiveUpdateCoalescer::new(self.coalesce_window_ms),
             }),
+            sending: Mutex::new(()),
         });
         *feed_holder.lock().unwrap_or_else(|e| e.into_inner()) = Some(Arc::downgrade(&feed));
 
@@ -4778,7 +4731,7 @@ impl ProjectionCore {
         let feed_end = Arc::clone(&feed);
         tokio::spawn(async move {
             let _ = closed_fut.await;
-            feed_end.inner.lock().unwrap_or_else(|e| e.into_inner()).ended = true;
+            feed_end.inner.lock().unwrap_or_else(|e| e.into_inner()).end();
             let mut feeds = core_end.feeds.lock().unwrap_or_else(|e| e.into_inner());
             if feeds.get(&feed_end.bot_id).is_some_and(|f| Arc::ptr_eq(f, &feed_end)) {
                 feeds.remove(&feed_end.bot_id);
@@ -4802,7 +4755,7 @@ impl ProjectionCore {
                 let _ = rx.await;
             })
         })) {
-            feed.inner.lock().unwrap_or_else(|e| e.into_inner()).ended = true;
+            feed.inner.lock().unwrap_or_else(|e| e.into_inner()).end();
             let mut feeds = self.feeds.lock().unwrap_or_else(|e| e.into_inner());
             if feeds.get(bot_id).is_some_and(|f| Arc::ptr_eq(f, &feed)) {
                 feeds.remove(bot_id);
@@ -5042,12 +4995,16 @@ pub struct SessionBotLiveProjection {
 /// Construct a [`SessionBotLiveProjection`] (`createBotLiveProjection`).
 pub fn create_session_live_projection(deps: SessionLiveProjectionDeps) -> SessionBotLiveProjection {
     let max_pending = deps.max_pending.unwrap_or(BOT_LIVE_MAX_PENDING_EVENTS);
+    let max_pending_bytes = deps.max_pending_bytes.unwrap_or(BOT_LIVE_MAX_PENDING_BYTES);
+    let coalesce_window_ms = deps.coalesce_window_ms.unwrap_or(BOT_LIVE_DEFAULT_COALESCE_WINDOW_MS);
     let classify_retry_ms = deps.classify_retry_ms.unwrap_or(1_000);
     let run_starts = deps.run_starts.clone().unwrap_or_else(create_bot_run_starts);
     SessionBotLiveProjection {
         core: Arc::new(ProjectionCore {
             deps,
             max_pending,
+            max_pending_bytes,
+            coalesce_window_ms,
             classify_retry_ms,
             run_starts,
             resuming_bots: Mutex::new(HashSet::new()),
@@ -5089,6 +5046,7 @@ impl SessionBotLiveProjection {
             id: sub_id,
             sink,
             pending: Vec::new(),
+            pending_bytes: 0,
             overflowed: false,
             scheduled: false,
             closed: false,
@@ -5128,6 +5086,7 @@ impl SessionBotLiveProjection {
         self.core.sync_handoff(&feed).await;
         self.core.sync_access_request(&feed).await;
         self.core.sync_plan(&feed).await;
+        self.core.flush_held(&feed, None);
 
         self.core
             .subscribers
@@ -5144,7 +5103,7 @@ impl SessionBotLiveProjection {
         Ok(BotLiveSubscription {
             snapshot,
             unsub: Some(Box::new(move || {
-                sub_unsub.lock().unwrap_or_else(|e| e.into_inner()).closed = true;
+                sub_unsub.lock().unwrap_or_else(|e| e.into_inner()).close();
                 {
                     let mut map = core_unsub.subscribers.lock().unwrap_or_else(|e| e.into_inner());
                     if let Some(list) = map.get_mut(&bot_id_owned) {
@@ -5325,6 +5284,7 @@ impl SessionBotLiveProjection {
                     s.stopping = true;
                 }
                 core.update_activity(&feed_c);
+                core.flush_held(&feed_c, None);
             })
         }));
     }
@@ -5348,6 +5308,7 @@ impl SessionBotLiveProjection {
             Box::pin(async move {
                 feed_c.inner.lock().unwrap_or_else(|e| e.into_inner()).stopping = false;
                 core.update_activity(&feed_c);
+                core.flush_held(&feed_c, None);
             })
         }));
     }
@@ -5365,6 +5326,7 @@ impl SessionBotLiveProjection {
         let rx = feed.enqueue(Box::new(move || {
             Box::pin(async move {
                 core.update_activity(&feed_c);
+                core.flush_held(&feed_c, None);
             })
         }));
         let _ = rx.await;
@@ -5503,7 +5465,7 @@ impl SessionBotLiveProjection {
     /// Lets go of every feed without waiting for its session, as a crash would.
     pub fn abandon(&self) {
         for (_, feed) in std::mem::take(&mut *self.core.feeds.lock().unwrap_or_else(|e| e.into_inner())) {
-            feed.inner.lock().unwrap_or_else(|e| e.into_inner()).ended = true;
+            feed.inner.lock().unwrap_or_else(|e| e.into_inner()).end();
             feed.classifier.close();
         }
     }
@@ -5527,7 +5489,7 @@ impl SessionBotLiveProjection {
                 }
                 if let Some(list) = subs.remove(&key) {
                     for sub in list {
-                        sub.lock().unwrap_or_else(|e| e.into_inner()).closed = true;
+                        sub.lock().unwrap_or_else(|e| e.into_inner()).close();
                     }
                 }
                 last_seq.remove(&key);
