@@ -240,11 +240,11 @@ import { decideRendererRecovery } from "./services/renderer-crash-recovery.js";
 import { mainWindowState } from "./services/main-window-state.js";
 import {
   createLifecycleCheck,
+  createShutdownReactivationController,
   createUpdateInstallIntent,
   hasShutdownBegun,
   isTerminalShutdownState,
   settleUpdateInstallQuit,
-  shouldAllowMainWindowClose,
   shouldQuitAfterAllWindowsClose,
   shouldReleaseAuxiliaryWindows,
   whenLifecycleCheckFree,
@@ -265,7 +265,7 @@ import { goalTurnHooks, installGoalTurnHooks } from "./services/goal/goal-turn-h
 
 const terminalOutputTails = new Map<string, string>();
 function observeTerminalOutputForBrowser(workspaceId: string, data: string): void {
-  if (shutdownHasBegun()) return;
+  if (isTerminalShutdown()) return;
   const loadedBrowser = peekLoadedSubsystem("browserService");
   if (loadedBrowser) {
     loadedBrowser.observeTerminalOutput(workspaceId, data);
@@ -278,11 +278,11 @@ function observeTerminalOutputForBrowser(workspaceId: string, data: string): voi
   }
   if (!tail.slice(-(data.length + 256)).includes("://")) return;
   if (browserLocalServers(tail).length === 0) return;
-  if (shutdownHasBegun()) return;
+  if (isTerminalShutdown()) return;
   void browserModule
     .load()
     .then(({ browserService }) => {
-      if (shutdownHasBegun()) return;
+      if (isTerminalShutdown()) return;
       browserService.observeTerminalOutput(workspaceId, tail);
     })
     .catch(() => undefined);
@@ -627,13 +627,32 @@ function shutdownHasBegun(): boolean {
   });
 }
 
-function isTerminalShutdown(): boolean {
-  return isTerminalShutdownState({
+function terminalShutdownState() {
+  return {
     forceAppQuit,
     shutdownCommitted: isShutdownCommitted(),
     cleanupStarted,
-  });
+  };
 }
+
+function isTerminalShutdown(): boolean {
+  return isTerminalShutdownState(terminalShutdownState());
+}
+
+let activeDeepLinkCoordinator: ReturnType<typeof createDeepLinkCoordinator> | null = null;
+const shutdownReactivation = createShutdownReactivationController<BrowserWindow>({
+  getTerminalShutdownState: terminalShutdownState,
+  getProtectedAction: () => protectedAction,
+  getMainWindow: () => mainWindow,
+  refreshFoundationModelsStatus: () => refreshFoundationModelsStatus(),
+  showMainWindow: () => showMainWindow(),
+  handleIncomingUrl: (url) => activeDeepLinkCoordinator?.handleIncomingUrl(url) ?? "rejected",
+  handleArgv: (argv) => activeDeepLinkCoordinator?.handleArgv(argv) ?? "none",
+  requestWindowClose: (window) => {
+    void requestWindowClose(window);
+  },
+  disposeRendererReadiness: () => rendererReadiness.dispose(),
+});
 
 let registeredLazyHandlerGroups: LazyIpcGroup[] = [];
 let disposeScheduleResumeWake: (() => void) | undefined;
@@ -776,8 +795,7 @@ async function runShutdownAndQuit(settingsPrepared: boolean): Promise<void> {
     );
     return;
   }
-  rendererReadiness.dispose();
-  if (mainWindow && !mainWindow.isDestroyed()) mainWindow.destroy();
+  shutdownReactivation.onTerminalShutdownCommitted();
   const disarmShutdownCeiling = armShutdownCeiling();
   processTeardownRegistry.setHooks({
     onStepStart: (step) => {
@@ -1784,10 +1802,10 @@ async function requestWindowReload(
   window: BrowserWindow,
   options: { ignoreCache?: boolean } = {},
 ): Promise<void> {
-  if (shutdownHasBegun() || window.isDestroyed() || !lifecycleCheck.tryBegin()) return;
+  if (isTerminalShutdown() || window.isDestroyed() || !lifecycleCheck.tryBegin()) return;
   try {
     if (!(await authorizeProtectedAction(window, "reload"))) return;
-    if (shutdownHasBegun() || window.isDestroyed()) return;
+    if (isTerminalShutdown() || window.isDestroyed()) return;
     closeGuard = { ...EMPTY_CLOSE_GUARD };
     protectedAction = "reload";
     if (options.ignoreCache) window.webContents.reloadIgnoringCache();
@@ -2144,7 +2162,7 @@ mainTrustedIpc.handle("app:getUpdateState", {
 mainTrustedIpc.handle("app:checkForUpdates", {
   policy: "main-window",
   handle: async (event): Promise<AppUpdateCheckResult> => {
-    if (shutdownHasBegun()) {
+    if (isTerminalShutdown()) {
       return { outcome: "unavailable" };
     }
     if (!mainWindowFor(event)) {
@@ -2308,16 +2326,16 @@ function openExternalUrl(value: string): void {
  * or app switch spawns the native helper.
  */
 function refreshFoundationModelsStatus(): void {
-  if (shutdownHasBegun()) return;
+  if (isTerminalShutdown()) return;
   if (!hostPlatformCapabilities().appleFoundationModels) return;
   void foundationModelsModule
     .load()
     .then(({ foundationModelsConnection }) => {
-      if (shutdownHasBegun()) return;
+      if (isTerminalShutdown()) return;
       return foundationModelsConnection.status();
     })
     .catch((error: unknown) => {
-      if (shutdownHasBegun()) return;
+      if (isTerminalShutdown()) return;
       logger.warn("foundation-models", "Could not refresh Apple Foundation Models status.", error);
     });
 }
@@ -2328,10 +2346,10 @@ function refreshFoundationModelsStatus(): void {
  * the failure would reject every later Dock click and leave a blank window.
  */
 async function revealExistingMainWindow(existingWindow: BrowserWindow): Promise<void> {
-  if (shutdownHasBegun()) return;
+  if (isTerminalShutdown()) return;
   mainWindowLoads.retryFailed(() => existingWindow.loadURL(getWindowUrl("main-window.html")));
   await mainWindowLoads.wait();
-  if (shutdownHasBegun() || existingWindow.isDestroyed() || mainWindow !== existingWindow) return;
+  if (isTerminalShutdown() || existingWindow.isDestroyed() || mainWindow !== existingWindow) return;
   existingWindow.show();
   existingWindow.focus();
   linuxBackgroundTray.hide();
@@ -2373,7 +2391,7 @@ async function createMainWindow(
     preloadedWindowState?: Awaited<ReturnType<typeof mainWindowState.restore>>;
   } = {},
 ): Promise<void> {
-  if (shutdownHasBegun()) return;
+  if (isTerminalShutdown()) return;
   let rendererCrashTimes: number[] = [];
   // macOS activate, a second-instance event, or a newly registered global
   // shortcut can all arrive while whenReady is still initializing. Never let
@@ -2381,7 +2399,7 @@ async function createMainWindow(
   // The startup window may skip the wait: the startup IPC admission holds its
   // renderer's invokes until shortcuts and reconciliation have finished.
   if (!options.startupAdmissionHeld) await shortcutInitializationPromise;
-  if (shutdownHasBegun()) return;
+  if (isTerminalShutdown()) return;
   if (mainWindow && !mainWindow.isDestroyed()) {
     await revealExistingMainWindow(mainWindow);
     return;
@@ -2389,14 +2407,14 @@ async function createMainWindow(
 
   const restoredWindowState =
     options.preloadedWindowState ?? (await mainWindowState.restore(mainWindowDisplayWorkAreas()));
-  if (shutdownHasBegun()) return;
+  if (isTerminalShutdown()) return;
   if (mainWindow && !mainWindow.isDestroyed()) {
     await revealExistingMainWindow(mainWindow);
     return;
   }
 
   const settings = options.preloadedSettings ?? (await configStore.getSettings());
-  if (shutdownHasBegun()) return;
+  if (isTerminalShutdown()) return;
   const appearance = appearancePreview.effective(normalizeAppearanceConfig(settings.appearance));
   lastMainWindowAppearance = appearance;
   const windowChrome = resolveWindowChrome({
@@ -2434,7 +2452,7 @@ async function createMainWindow(
   const createdWindow = mainWindow;
   linuxBackgroundTray.hide();
   const windowGone = (): boolean =>
-    shutdownHasBegun() || createdWindow.isDestroyed() || mainWindow !== createdWindow;
+    isTerminalShutdown() || createdWindow.isDestroyed() || mainWindow !== createdWindow;
   // Aiden never uses WebRTC, but a live design canvas frame or a chat's
   // generated UI runs its own script here, and Electron ignores the guest CSP's
   // `webrtc 'block'`, so such a page could send STUN or TURN over UDP to a host
@@ -2489,7 +2507,7 @@ async function createMainWindow(
       cleanupStarted,
       shutdownStarted,
     });
-    if (shutdownHasBegun()) rendererReadiness.dispose();
+    if (isTerminalShutdown()) rendererReadiness.dispose();
     else rendererReadiness.reset();
     const terminalService = peekLoadedSubsystem("terminalService");
     if (terminalService) terminalService.detachForWebContents(createdWebContentsId);
@@ -2632,17 +2650,7 @@ async function createMainWindow(
     createdWindow.show();
   });
   createdWindow.on("close", (event) => {
-    if (
-      shouldAllowMainWindowClose({
-        protectedAction,
-        forceAppQuit,
-        shutdownCommitted: isShutdownCommitted(),
-        cleanupStarted,
-      })
-    )
-      return;
-    event.preventDefault();
-    void requestWindowClose(createdWindow);
+    shutdownReactivation.onWindowClose(createdWindow, event);
   });
   createdWindow.on("closed", () => {
     peekLoadedSubsystem("terminalService")?.detachForWebContents(createdWebContentsId);
@@ -2658,42 +2666,40 @@ async function createMainWindow(
   });
 
   createdWindow.webContents.on("will-prevent-unload", (event) => {
-    if (isTerminalShutdown()) {
-      event.preventDefault();
-      return;
-    }
-    // Never override a newer renderer veto. The approved lifecycle action is
-    // retried against a fresh guard revision instead.
-    const interruptedAction = protectedAction;
-    protectedAction = null;
-    // The renderer vetoed the unload: the close that was confirmed is retried and asks again.
-    imageQuitCoverage.clear();
-    if (interruptedAction === "onboarding-reset") {
-      setImmediate(() => void requestOnboardingReset(createdWindow));
-    } else if (interruptedAction === "quit") {
-      forceAppQuit = false;
-      shutdownStarted = false;
-      updateInstall.retryScheduled();
-      setImmediate(() =>
-        continueApplicationQuit(createdWindow, () => {
-          updateInstall.retryBegan();
-          return true;
-        }),
-      );
-    } else if (interruptedAction === "close") {
-      setImmediate(() => void requestWindowClose(createdWindow));
-    } else if (interruptedAction === "reload") {
-      setImmediate(() => void requestWindowReload(createdWindow));
-    } else {
-      // No Aiden action was interrupted (for example a crash-recovery load or
-      // a close outside the app's own paths). Keeping the window as it is
-      // matches what the renderer asked for; turning it into a reload prompt
-      // would ask about an action the person never took.
-      logger.info(
-        "main",
-        "The renderer kept the window open during an unload Aiden did not start.",
-      );
-    }
+    shutdownReactivation.onWillPreventUnload(event, () => {
+      // Never override a newer renderer veto. The approved lifecycle action is
+      // retried against a fresh guard revision instead.
+      const interruptedAction = protectedAction;
+      protectedAction = null;
+      // The renderer vetoed the unload: the close that was confirmed is retried and asks again.
+      imageQuitCoverage.clear();
+      if (interruptedAction === "onboarding-reset") {
+        setImmediate(() => void requestOnboardingReset(createdWindow));
+      } else if (interruptedAction === "quit") {
+        forceAppQuit = false;
+        shutdownStarted = false;
+        updateInstall.retryScheduled();
+        setImmediate(() =>
+          continueApplicationQuit(createdWindow, () => {
+            updateInstall.retryBegan();
+            return true;
+          }),
+        );
+      } else if (interruptedAction === "close") {
+        setImmediate(() => void requestWindowClose(createdWindow));
+      } else if (interruptedAction === "reload") {
+        setImmediate(() => void requestWindowReload(createdWindow));
+      } else {
+        // No Aiden action was interrupted (for example a crash-recovery load or
+        // a close outside the app's own paths). Keeping the window as it is
+        // matches what the renderer asked for; turning it into a reload prompt
+        // would ask about an action the person never took.
+        logger.info(
+          "main",
+          "The renderer kept the window open during an unload Aiden did not start.",
+        );
+      }
+    });
   });
   createdWindow.webContents.on("did-finish-load", () => {
     protectedAction = null;
@@ -2777,14 +2783,14 @@ async function deliverMainWindowNotification(
   channel: NotificationChannel,
   payload: Record<string, unknown>,
 ): Promise<void> {
-  if (shutdownHasBegun()) return;
+  if (isTerminalShutdown()) return;
   await createMainWindow();
-  if (shutdownHasBegun()) return;
+  if (isTerminalShutdown()) return;
   if (!(await waitForRendererReady())) {
-    if (shutdownHasBegun()) return;
+    if (isTerminalShutdown()) return;
     throw new Error("The main window did not become ready in time.");
   }
-  if (shutdownHasBegun() || !mainWindow || mainWindow.isDestroyed()) return;
+  if (isTerminalShutdown() || !mainWindow || mainWindow.isDestroyed()) return;
   showAndFocus(mainWindow);
   switch (channel) {
     case "app:command":
@@ -2802,15 +2808,15 @@ async function deliverMainWindowNotification(
 }
 
 async function navigateMainWindowAndWait(path: string): Promise<void> {
-  if (shutdownHasBegun()) {
+  if (isTerminalShutdown()) {
     throw new Error("Aiden is shutting down.");
   }
   await createMainWindow();
-  if (shutdownHasBegun()) {
+  if (isTerminalShutdown()) {
     throw new Error("Aiden is shutting down.");
   }
   const ready = await waitForRendererReady();
-  if (shutdownHasBegun()) {
+  if (isTerminalShutdown()) {
     throw new Error("Aiden is shutting down.");
   }
   if (!ready) {
@@ -2835,15 +2841,15 @@ function deliverMainWindowNotificationSafely(
   payload: Record<string, unknown>,
 ): void {
   void deliverMainWindowNotification(channel, payload).catch((error: unknown) => {
-    if (shutdownHasBegun()) return;
+    if (isTerminalShutdown()) return;
     logger.warn("main", `Could not deliver renderer command "${channel}".`, error);
   });
 }
 
 function showMainWindow(): void {
-  if (shutdownHasBegun()) return;
+  if (isTerminalShutdown()) return;
   void createMainWindow().catch((error: unknown) => {
-    if (shutdownHasBegun()) return;
+    if (isTerminalShutdown()) return;
     logger.warn("main", "Could not show the main window.", error);
   });
 }
@@ -3027,7 +3033,7 @@ function setupApplicationMenu(settings: AppSettings, acceleratorsEnabled = true)
       available: applicationMenuAvailable,
       actions: {
         checkForUpdates: () => {
-          if (shutdownHasBegun()) return;
+          if (isTerminalShutdown()) return;
           void appUpdateService.checkNow(true);
         },
         deliverCommand: (commandId) =>
@@ -3103,6 +3109,7 @@ if (!ownsSingleInstanceLock) {
       deliverMainWindowNotification("app:navigate", { path: targetPath }),
     logWarn: (message, details) => logger.warn("deep-link", message, details),
   });
+  activeDeepLinkCoordinator = deepLinkCoordinator;
 
   if (shouldRegisterDeepLinkProtocol(isPackagedRuntime(), process.env)) {
     try {
@@ -3120,18 +3127,15 @@ if (!ownsSingleInstanceLock) {
 
   app.on("open-url", (event, url) => {
     event.preventDefault();
-    if (shutdownHasBegun()) return;
-    if (deepLinkCoordinator.handleIncomingUrl(url) === "rejected") showMainWindow();
+    shutdownReactivation.onOpenUrl(url);
   });
 
   deepLinkCoordinator.handleArgv(process.argv.slice(1));
 
   app.on("second-instance", (_event, commandLine) => {
-    if (shutdownHasBegun()) return;
-    const outcome = deepLinkCoordinator.handleArgv(commandLine.slice(1));
     // A dispatched deep link focuses the window through its navigation
     // delivery; a rejected/malformed link must still bring Aiden forward.
-    if (outcome !== "dispatched") showMainWindow();
+    shutdownReactivation.onSecondInstance(commandLine.slice(1));
   });
   // A hidden snapshot window must not keep a closing app alive.
   app.on("browser-window-created", (_event, created) => {
@@ -3180,9 +3184,7 @@ if (!ownsSingleInstanceLock) {
   });
 
   app.on("activate", () => {
-    if (shutdownHasBegun()) return;
-    refreshFoundationModelsStatus();
-    showMainWindow();
+    shutdownReactivation.onActivate();
   });
 
   app.on("before-quit", (event) => {
@@ -3235,7 +3237,13 @@ if (!ownsSingleInstanceLock) {
     portableCredentialSnapshot,
     reloadPortableConfig,
     async (previous, next) => {
-      if (shutdownHasBegun()) return;
+      // Throw rather than returning cleanly if terminal shutdown committed: a
+      // clean return would advance the last-safe snapshot without removing
+      // retired keychain credentials. Pre-commit shutdown still runs normally
+      // so a cancelled quit never skips credential cleanup.
+      if (isTerminalShutdown()) {
+        throw new Error("Portable credential reconciliation refused after shutdown committed.");
+      }
       const [
         { reconcileExternalProviderCredentialChanges },
         { reconcileExternalMcpCredentialChanges },
@@ -3243,7 +3251,9 @@ if (!ownsSingleInstanceLock) {
         providerCredentialRotationModule.load(),
         mcpCredentialCleanupModule.load(),
       ]);
-      if (shutdownHasBegun()) return;
+      if (isTerminalShutdown()) {
+        throw new Error("Portable credential reconciliation refused after shutdown committed.");
+      }
       await Promise.all([
         reconcileExternalProviderCredentialChanges(previous.providers, next.providers),
         reconcileExternalMcpCredentialChanges(
@@ -3259,7 +3269,7 @@ if (!ownsSingleInstanceLock) {
   const portableConfigWatcher = createPortableConfigWatcher(
     reloadAndReconcilePortableConfig,
     () => {
-      if (shutdownHasBegun()) return;
+      if (isTerminalShutdown()) return;
       peekLoadedSubsystem("skillRegistry")?.invalidate();
       // Values typed into config.json by hand move into the keychain before
       // Settings re-reads it, so the renderer never holds (and later re-saves)
@@ -3267,26 +3277,26 @@ if (!ownsSingleInstanceLock) {
       void mcpServerSaveModule
         .load()
         .then(({ sealPlaintextMcpServerFields }) => {
-          if (shutdownHasBegun()) return;
+          if (isTerminalShutdown()) return;
           return sealPlaintextMcpServerFields();
         })
         .catch((error: unknown) => {
-          if (shutdownHasBegun()) return;
+          if (isTerminalShutdown()) return;
           logger.warn("mcp", "Could not move MCP env and header values into the keychain.", error);
         })
         .finally(() => {
-          if (shutdownHasBegun()) return;
+          if (isTerminalShutdown()) return;
           // Covers initial repair from an unsafe config (when no prior safe
           // snapshot existed to diff) as well as post-seal external reloads.
           void peekLoadedSubsystem("botSessionRuntime")?.refreshConnectCards?.();
           ipcMain.broadcast("app:config-externally-changed", {});
           // Prewarm newly enabled, non-provider-auth HTTP MCP servers that are not
           // already connected, even on a cold start where mcpModule wasn't loaded yet.
-          if (!shutdownHasBegun()) {
+          if (!isTerminalShutdown()) {
             void configStore
               .listMcpServers()
               .then(async (servers) => {
-                if (shutdownHasBegun()) return;
+                if (isTerminalShutdown()) return;
                 const httpCandidates = servers.filter(
                   (server) =>
                     server.enabled &&
@@ -3294,9 +3304,9 @@ if (!ownsSingleInstanceLock) {
                     !server.authProvider &&
                     mcpServerOffersTools(server),
                 );
-                if (httpCandidates.length === 0 || shutdownHasBegun()) return;
+                if (httpCandidates.length === 0 || isTerminalShutdown()) return;
                 const { mcpManager, prewarmMcpServers } = await mcpModule.load();
-                if (shutdownHasBegun()) return;
+                if (isTerminalShutdown()) return;
                 const toPrewarm = httpCandidates.filter(
                   (server) => !mcpManager.hasExistingConnector(server.id),
                 );
@@ -3316,8 +3326,10 @@ if (!ownsSingleInstanceLock) {
             .catch(() => undefined);
         });
     },
-    (error: unknown) =>
-      logger.warn("portable-config", "Failed to re-read the portable config", error),
+    (error: unknown) => {
+      if (isTerminalShutdown()) return;
+      logger.warn("portable-config", "Failed to re-read the portable config", error);
+    },
   );
 
   let initialMainWindow: Promise<void> = Promise.resolve();
@@ -4084,37 +4096,37 @@ if (!ownsSingleInstanceLock) {
       initShortcutBindingsChanged(setupApplicationMenu);
 
       initShortcut(() => {
-        if (shutdownHasBegun()) return;
+        if (isTerminalShutdown()) return;
         void deliverMainWindowNotification("app:command", {
           commandId: "composer.focus",
         }).catch((error: unknown) => {
-          if (shutdownHasBegun()) return;
+          if (isTerminalShutdown()) return;
           logger.warn("shortcut", "Could not focus the composer from the global shortcut", error);
         });
       });
       initDictationShortcut(() => {
-        if (shutdownHasBegun()) return;
+        if (isTerminalShutdown()) return;
         void dictationModule
           .load()
           .then(({ toggleDictation }) => {
-            if (shutdownHasBegun()) return;
+            if (isTerminalShutdown()) return;
             return toggleDictation();
           })
           .catch((error: unknown) => {
-            if (shutdownHasBegun()) return;
+            if (isTerminalShutdown()) return;
             logger.warn("dictation", "Could not toggle Dictation from the global shortcut", error);
           });
       });
       initQuickChatShortcut(() => {
-        if (shutdownHasBegun()) return;
+        if (isTerminalShutdown()) return;
         void quickChatModule
           .load()
           .then(({ toggleQuickChat }) => {
-            if (shutdownHasBegun()) return;
+            if (isTerminalShutdown()) return;
             return toggleQuickChat("hotkey");
           })
           .catch((error: unknown) => {
-            if (shutdownHasBegun()) return;
+            if (isTerminalShutdown()) return;
             logger.warn(
               "quick-chat",
               "Could not toggle Quick Chat from the global shortcut",
@@ -4123,11 +4135,11 @@ if (!ownsSingleInstanceLock) {
           });
       });
       initAssistantShortcut(() => {
-        if (shutdownHasBegun()) return;
+        if (isTerminalShutdown()) return;
         void deliverMainWindowNotification("app:command", {
           commandId: "assistant.open",
         }).catch((error: unknown) => {
-          if (shutdownHasBegun()) return;
+          if (isTerminalShutdown()) return;
           logger.warn("assistant", "Could not open Aiden from the global shortcut", error);
         });
       });
@@ -4174,15 +4186,15 @@ if (!ownsSingleInstanceLock) {
       // remote caller can start work and write this launch’s records.
       if (shutdownHasBegun()) return;
       const focusConfigRefresh = createThrottledTrigger(() => {
-        if (shutdownHasBegun()) return;
+        if (isTerminalShutdown()) return;
         void portableConfigWatcher.refresh();
       }, 2_000);
       const onBrowserWindowFocusRefresh = () => {
-        if (shutdownHasBegun()) return;
+        if (isTerminalShutdown()) return;
         focusConfigRefresh.trigger();
       };
       const onPowerResumeRefresh = () => {
-        if (shutdownHasBegun()) return;
+        if (isTerminalShutdown()) return;
         void portableConfigWatcher.refresh();
       };
       app.on("browser-window-focus", onBrowserWindowFocusRefresh);
@@ -4190,7 +4202,7 @@ if (!ownsSingleInstanceLock) {
       const portableFsWatch = startPortableConfigFsWatch({
         filePath: path.join(aidenConfigDir(), PORTABLE_CONFIG_FILENAME),
         onChange: () => {
-          if (shutdownHasBegun()) return;
+          if (isTerminalShutdown()) return;
           void portableConfigWatcher.refresh();
         },
         onError: (error) =>
@@ -4259,7 +4271,7 @@ if (!ownsSingleInstanceLock) {
       // moved while nobody looked. These nudges are debounced and read a
       // follow at most every five minutes, so repeated focus costs nothing extra.
       const nudgeFollows = () => {
-        if (shutdownHasBegun()) return;
+        if (isTerminalShutdown()) return;
         void pullRequestFollows.nudgeAll("ambient");
       };
       app.on("browser-window-focus", nudgeFollows);
@@ -4268,7 +4280,7 @@ if (!ownsSingleInstanceLock) {
       // A check-back due while the computer slept fires now (or leaves a
       // "Missed" card when it is over 2 hours late); the timer re-arms.
       const rearmCheckBacks = () => {
-        if (shutdownHasBegun()) return;
+        if (isTerminalShutdown()) return;
         checkBacks.rearm();
       };
       powerMonitor.on("resume", rearmCheckBacks);
@@ -4316,11 +4328,11 @@ if (!ownsSingleInstanceLock) {
               startBotBubbles({
                 current: () => (mainWindow && !mainWindow.isDestroyed() ? mainWindow : null),
                 reveal: async () => {
-                  if (shutdownHasBegun()) return null;
+                  if (isTerminalShutdown()) return null;
                   await createMainWindow();
-                  if (shutdownHasBegun() || !(await waitForRendererReady())) return null;
+                  if (isTerminalShutdown() || !(await waitForRendererReady())) return null;
                   const window = mainWindow;
-                  if (shutdownHasBegun() || !window || window.isDestroyed()) return null;
+                  if (isTerminalShutdown() || !window || window.isDestroyed()) return null;
                   showAndFocus(window);
                   return window;
                 },
