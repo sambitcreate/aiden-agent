@@ -202,7 +202,6 @@ mod analytics_save_events;
 mod chat_transition_v0_3;
 mod chats_that_run_chats;
 mod quick_chat_approval;
-mod quick_chat_handoff;
 mod subagent_background;
 mod subagent_helper_chat;
 mod subagent_pill;

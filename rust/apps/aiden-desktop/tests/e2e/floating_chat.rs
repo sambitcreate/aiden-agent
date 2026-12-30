@@ -1,5 +1,7 @@
 //! port-of: tests/e2e/floating-chat.spec.ts
 
+mod handoff;
+
 use aiden_desktop::quick_chat::state::QuickChatAttachment;
 use aiden_desktop::quick_chat::view::{
     ATTACH_DIALOG_KEY, ATTACH_WORKSPACE_BTN_KEY, ATTACHED_WORKSPACE_KEY, EXPAND_MODAL_KEY, INPUT_KEY, MINI_MODAL_KEY,
