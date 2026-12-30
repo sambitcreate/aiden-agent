@@ -185,6 +185,10 @@ pub fn safe_file_name_stem(name: &str, fallback: &str) -> String {
 
 /// `safeImageFileStem`: strip a trailing extension, then make the stem safe.
 pub fn safe_image_file_stem(name: &str) -> String {
+    stem_of(name, "Image")
+}
+
+fn stem_of(name: &str, fallback: &str) -> String {
     let bytes = name.as_bytes();
     let mut cut = name.len();
     if let Some(dot) = name.rfind('.') {
@@ -193,7 +197,7 @@ pub fn safe_image_file_stem(name: &str) -> String {
             cut = dot;
         }
     }
-    safe_file_name_stem(&name[..cut], "Image")
+    safe_file_name_stem(&name[..cut], fallback)
 }
 
 struct FoundImage {
@@ -252,12 +256,22 @@ impl ChatImageActions {
 
     /// `saveToDownloads(input)`: a new file in Downloads, never overwriting.
     pub fn save_to_downloads(&self, input: &Value) -> Result<PathBuf, String> {
+        const FAILED: &str = "Aiden couldn't save the image to Downloads.";
         let image = self.image(input)?;
-        let directory = (self.deps.downloads_dir)();
-        std::fs::create_dir_all(&directory).map_err(|_| "Aiden couldn't save the image to Downloads.".to_owned())?;
         let stem = safe_image_file_stem(image.attachment.get("name").and_then(Value::as_str).unwrap_or("Image"));
-        let extension =
-            extension_for(&image.mime_type).ok_or_else(|| "Aiden couldn't save the image to Downloads.".to_owned())?;
+        let extension = extension_for(&image.mime_type).ok_or_else(|| FAILED.to_owned())?;
+        self.save_new(&stem, extension, &image.bytes, FAILED)
+    }
+
+    /// Saves a PDF that the full view shows, the way an image is saved (`rust-only`: main's viewer has
+    /// a download button of its own).
+    pub fn save_pdf_to_downloads(&self, name: &str, bytes: &[u8]) -> Result<PathBuf, String> {
+        self.save_new(&stem_of(name, "Document"), "pdf", bytes, "Aiden couldn't save the PDF to Downloads.")
+    }
+
+    fn save_new(&self, stem: &str, extension: &str, bytes: &[u8], failed: &str) -> Result<PathBuf, String> {
+        let directory = (self.deps.downloads_dir)();
+        std::fs::create_dir_all(&directory).map_err(|_| failed.to_owned())?;
         for attempt in 0..MAX_UNIQUE_ATTEMPTS {
             let file_name =
                 if attempt == 0 { format!("{stem}.{extension}") } else { format!("{stem} ({attempt}).{extension}") };
@@ -265,12 +279,12 @@ impl ChatImageActions {
             let mut file = match OpenOptions::new().write(true).create_new(true).mode(0o644).open(&path) {
                 Ok(file) => file,
                 Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
-                Err(_) => return Err("Aiden couldn't save the image to Downloads.".to_owned()),
+                Err(_) => return Err(failed.to_owned()),
             };
-            if file.write_all(&image.bytes).is_err() {
+            if file.write_all(bytes).is_err() {
                 drop(file);
                 std::fs::remove_file(&path).ok();
-                return Err("Aiden couldn't save the image to Downloads.".to_owned());
+                return Err(failed.to_owned());
             }
             drop(file);
             self.saved.lock().unwrap_or_else(PoisonError::into_inner).insert(path.display().to_string());

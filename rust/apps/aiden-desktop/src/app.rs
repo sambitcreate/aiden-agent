@@ -4315,8 +4315,8 @@ pub fn poll(s: &mut App, _now: f64, tx: &mut rune::Tx) -> bool {
     // NOTE G-browser2: pump live CEF BGRA frames into per-tab Rune NativeSurfaces.
     // NOTE O-browser3: plus engine tab_update events and a ~30 fps wake while the sidecar runs.
     changed |= s.browser_live_tick(tx);
-    // NOTE O-browser7b: inline HTML visual guest pages (sizes, paints, bridge messages).
     changed |= crate::html_guests::tick(s, tx);
+    crate::artifacts_ui::poll_interval(s, tx);
     // NOTE Gate-rest: notice deliveries waiting for a chat to go idle.
     changed |= crate::notice_delivery::tick(s);
     // NOTE Gate-rest2: the open chat's follow-through (jobs, followed PRs, check-backs) for its chips.
