@@ -167,7 +167,7 @@ test("a reply draws native and HTML visuals inline, and both get snapshots for p
     timeout: 15_000,
   });
   const frame = reopened.locator('iframe[title="Weekly total"]');
-  const scroller = reopened.locator("[data-scroll-top]").first();
+  const scroller = reopened.locator("[data-follow]").first();
   await expect
     .poll(
       async () => {
