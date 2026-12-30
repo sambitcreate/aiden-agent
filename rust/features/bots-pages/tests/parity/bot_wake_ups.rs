@@ -1,13 +1,14 @@
 //! port-of: renderer/main/bots/bot-wake-ups.test.tsx
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
+use aiden_feature_bots_pages::panel_overview::BotOverviewRoutines;
+use aiden_feature_bots_pages::routines::{BotRoutinesAction, BotRoutinesHandlers, BotRoutinesProps, bot_routines_view};
 use aiden_feature_bots_pages::wake_ups::{
-    BotWakeUpRoutine, bot_chat_wake_up_row, bot_self_wake_ups_switch, bot_wake_up_when, bot_wake_ups_list,
+    BotWakeUpRoutine, bot_chat_wake_up_row, bot_self_wake_ups_switch, bot_wake_up_when,
 };
-use aiden_ui::components::button::Button;
-use rune::{Cx, El, col};
+use rune::{Cx, El};
 
 use super::{all_text, has_role_name, kit, mount_with, role_names, states};
 
@@ -85,20 +86,29 @@ struct ListState {
 
 fn list_view(s: &ListState, _: &mut Cx<ListState>) -> El {
     let (p, t, _) = kit();
-    let add = Button::new("bot-routines-add", "Add routine").on_press(|_: &mut ListState, _tx| {}).build(&p, &t);
-    col().child(add).children(bot_wake_ups_list(
-        &s.routines,
-        NOW,
-        &s.cancelled,
-        &s.asked,
-        Rc::new(|st: &mut ListState, id: String| {
+    let wake_ups: Vec<BotWakeUpRoutine> =
+        s.routines.iter().filter(|wake_up| !s.cancelled.contains(&wake_up.id)).cloned().collect();
+    let (running, toggling) = (HashMap::new(), HashMap::new());
+    let props = BotRoutinesProps {
+        bot_name: "Ada",
+        routines: BotOverviewRoutines::Ready { routines: &[], wake_ups: &wake_ups, toggling: &toggling },
+        fixing: &s.asked,
+        running: &running,
+        now: NOW,
+        to_local: &|ms| ms,
+    };
+    let handlers = BotRoutinesHandlers {
+        on_action: Rc::new(|st: &mut ListState, action| match action {
+            BotRoutinesAction::FixWithAiden(id) => assert!(st.asked.insert(id), "asked twice"),
+            other => panic!("a wake-up offers no {other:?}"),
+        }),
+        on_model: Rc::new(|_, _| {}),
+        on_cancel_wake_up: Rc::new(|st: &mut ListState, id: String| {
             st.deleted.push(id.clone());
             st.cancelled.insert(id);
         }),
-        Rc::new(|st: &mut ListState, id: String| assert!(st.asked.insert(id), "asked twice")),
-        &p,
-        &t,
-    ))
+    };
+    bot_routines_view(&props, &handlers, &p, &t)
 }
 
 /// ts: the Routines tab lists a wake-up with its note and when, and Cancel removes it without opening the editor
@@ -187,6 +197,7 @@ struct SwitchState {
 fn switch_view(s: &SwitchState, _: &mut Cx<SwitchState>) -> El {
     let (p, t, _) = kit();
     bot_self_wake_ups_switch(
+        "Ada",
         s.enabled,
         Rc::new(|st: &mut SwitchState, next: bool| {
             st.enabled = next;

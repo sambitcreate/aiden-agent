@@ -1,0 +1,15 @@
+{
+  "story": "home-empty",
+  "module": "panel",
+  "fixture": "panel",
+  "path": "/bots",
+  "sizes": [
+    "1280x900"
+  ],
+  "case": {
+    "selector": "#root"
+  },
+  "channels": {
+    "bots:list": []
+  }
+}

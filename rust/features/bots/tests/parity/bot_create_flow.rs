@@ -464,6 +464,23 @@ fn a_templates_detail_shows_what_it_adds_paused_and_the_apps_it_works_with_creat
     );
 }
 
+/// rust-only: a template says what its Bot may reach before it is made (`bot-templates-dialog.tsx:206-212`)
+#[test]
+fn a_template_says_what_its_bot_may_reach() {
+    for (decision, says) in [
+        (None, "Starts with Full access. You can narrow what it may reach any time in its Settings tab."),
+        (Some("customize_first"), "so it starts with only its model: it can talk, nothing more"),
+    ] {
+        let mut catalog = catalog_fixture(true);
+        catalog.notice.accepted_decision = decision.map(str::to_owned);
+        let mut h = mount(TestHost::new(Some(catalog)));
+        click_role(&mut h, "button", "Templates");
+        h.update(|host, _| host.create_ui_mut().templates_chosen = Some("meal-planner".to_owned()));
+        h.settle();
+        assert!(has_text(&h, says), "{decision:?}");
+    }
+}
+
 /// ts: a template whose Bot exists offers Open, which opens that Bot without making another
 #[test]
 fn a_template_whose_bot_exists_offers_open_which_opens_that_bot_without_making_another() {

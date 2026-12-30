@@ -1284,6 +1284,7 @@ pub fn popover<S: 'static>(
             .fill(p.popover)
             .padding(padding)
             .anchored(anchor.to_owned(), Side::Bottom, Align::Center, 6.0)
+            .raise()
             .modal_tx(true, returning_dismiss(anchor, ClosingFocus::default(), dismiss))
             .child(body),
         p,

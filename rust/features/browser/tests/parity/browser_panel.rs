@@ -62,7 +62,7 @@ impl BrowserHost for PanelHarness {
 }
 
 /// The TS fixture tab: a responsive 375 × 667 page at `http://localhost:3000`.
-fn tab() -> BrowserTab {
+pub(super) fn tab() -> BrowserTab {
     use aiden_browser::types::{BrowserAppearance, BrowserViewport, BrowserViewportMode};
     BrowserTab {
         presentation_chat_id: None,

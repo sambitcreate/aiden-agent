@@ -1,11 +1,11 @@
 //! Bot Profile → Spending section (`renderer/main/bots/bot-spending-section.tsx`).
 
-use aiden_icons::lucide;
-use aiden_theme::generated::RADII;
-use aiden_ui::components::settings::{Chrome, FieldLayout, field, field_set};
-use aiden_ui::{Pal, Type};
-use rune::{Align, El, Side, col, el, icon, row, text};
+use std::rc::Rc;
+
+use rune::El;
 use serde::{Deserialize, Serialize};
+
+use crate::panel_fields::{PanelLook, SelectAccess, SelectField, group, select, stacked};
 
 /// Dollar presets offered by `SpendingAmountSelect` (`SPENDING_LIMIT_PRESETS_USD`).
 pub const SPENDING_LIMIT_PRESETS_USD: &[f64] = &[1.0, 2.0, 5.0, 10.0, 25.0, 50.0, 100.0, 250.0, 500.0];
@@ -163,157 +163,50 @@ fn choice_option_label(choice: &BotSpendingLimitChoice, defaults: &SpendingDefau
     choice_display(Some(choice), defaults)
 }
 
-/// Controlled `BotSpendingSection` with its open selector and change callback.
-#[allow(clippy::too_many_arguments, reason = "mirrors the React props one to one")]
-pub fn bot_spending_section_controlled<S: 'static>(
-    input: &BotSpendingSectionInput,
-    open: bool,
-    on_toggle: crate::SimpleCallback<S>,
-    on_change: crate::ActionCallback<S, BotSpendingLimitChoice>,
-    p: &Pal,
-    t: &Type,
-) -> El {
-    if !should_show_bot_spending_section(input) {
-        return el();
+fn choice_id(choice: Option<&BotSpendingLimitChoice>) -> String {
+    match choice {
+        None | Some(BotSpendingLimitChoice::Default) => "default".to_owned(),
+        Some(BotSpendingLimitChoice::None) => "none".to_owned(),
+        Some(BotSpendingLimitChoice::Amount { usd }) => usd.to_string(),
     }
-    let start_day = ordinal_day(if input.defaults.month_start_day == 0 { 1 } else { input.defaults.month_start_day });
-    let spent = input.spent_usd.map(|u| format!("{} spent this month. ", format_usd(u))).unwrap_or_default();
-    let desc = format!("{spent}The month starts over on the {start_day}. Routines count too.");
-    let label = format!("{}’s monthly spending limit", input.bot_name);
-    let current = choice_display(input.choice.as_ref(), &input.defaults);
-    let disabled = input.choice.is_none();
-
-    let cb_toggle = on_toggle.clone();
-    let trigger = row()
-        .key("bot-spending-limit-select")
-        .role("combobox")
-        .label(label.clone())
-        .items_center()
-        .gap(6.0)
-        .px(10.0)
-        .py(6.0)
-        .radius(RADII.control)
-        .fill(p.input)
-        .border(1.0, p.border_field)
-        .hover_fill(p.control_hover)
-        .disabled(disabled)
-        .focusable(!disabled)
-        .child(text(current).font(t.small).color(p.text))
-        .child(icon(&lucide::CHEVRON_DOWN, 14.0).color(p.text3).a11y_hidden());
-    let trigger = if disabled { trigger } else { trigger.on_press(move |s: &mut S| cb_toggle(s)) };
-    let mut control = col().gap(4.0).child(trigger);
-    if open && !disabled {
-        let mut list = crate::with_shadows(
-            col()
-                .key("bot-spending-limit-options")
-                .role("listbox")
-                .label(label)
-                .gap(2.0)
-                .padding(4.0)
-                .radius(RADII.popover)
-                .fill(p.popover)
-                .border(1.0, p.border_field)
-                .anchored("bot-spending-limit-select".to_owned(), Side::Bottom, Align::End, 4.0)
-                .raise(),
-            p.elevation.popover,
-        );
-        for choice in spending_choice_values(input.choice.as_ref()) {
-            let option_label = choice_option_label(&choice, &input.defaults);
-            let selected = match (&choice, input.choice.as_ref()) {
-                (BotSpendingLimitChoice::Default, None | Some(BotSpendingLimitChoice::Default)) => true,
-                (BotSpendingLimitChoice::None, Some(BotSpendingLimitChoice::None)) => true,
-                (BotSpendingLimitChoice::Amount { usd: a }, Some(BotSpendingLimitChoice::Amount { usd: b })) => {
-                    (a - b).abs() < 1e-9
-                }
-                _ => false,
-            };
-            let cb = on_change.clone();
-            let choice_for_press = choice.clone();
-            let mut opt = row()
-                .key(format!("bot-spending-limit-option-{}", option_label.replace(['$', ',', ' ', '(', ')'], "-")))
-                .role("option")
-                .label(option_label.clone())
-                .items_center()
-                .justify_between()
-                .gap(8.0)
-                .px(8.0)
-                .py(6.0)
-                .radius(RADII.control)
-                .hover_fill(p.list_hover)
-                .checked(selected)
-                .focusable(true)
-                .on_press(move |s: &mut S| cb(s, choice_for_press.clone()))
-                .child(text(option_label).font(t.small).color(p.text));
-            if selected {
-                opt = opt.child(icon(&lucide::CHECK, 14.0).color(p.accent).a11y_hidden());
-            }
-            list = list.child(opt);
-        }
-        control = control.child(list);
-    }
-
-    field_set(
-        "bot-spending-section",
-        "Spending",
-        None,
-        vec![field(
-            "bot-spending-monthly-limit",
-            "Monthly limit",
-            Some(&desc),
-            control,
-            FieldLayout::Trailing,
-            Chrome::Settings,
-            p,
-            t,
-        )],
-        Chrome::Settings,
-        p,
-        t,
-    )
 }
 
-/// Renders `BotSpendingSection` (`bot-spending-section.tsx`). Returns an empty element when hidden.
-pub fn bot_spending_section(input: &BotSpendingSectionInput, p: &Pal, t: &Type) -> El {
+/// `BotSpendingSection`: "Monthly limit" with its list of amounts, or nothing while nothing here
+/// can cost money.
+pub fn bot_spending_section<S: 'static>(
+    input: &BotSpendingSectionInput,
+    select_access: SelectAccess<'_, S>,
+    on_change: crate::ActionCallback<S, BotSpendingLimitChoice>,
+    look: PanelLook<'_>,
+) -> Option<El> {
     if !should_show_bot_spending_section(input) {
-        return el();
+        return None;
     }
     let start_day = ordinal_day(if input.defaults.month_start_day == 0 { 1 } else { input.defaults.month_start_day });
     let spent = input.spent_usd.map(|u| format!("{} spent this month. ", format_usd(u))).unwrap_or_default();
-    let desc = format!("{spent}The month starts over on the {start_day}. Routines count too.");
-    let label = format!("{}’s monthly spending limit", input.bot_name);
-    let current = choice_display(input.choice.as_ref(), &input.defaults);
-
-    let combobox = row()
-        .key("bot-spending-limit-select")
-        .role("combobox")
-        .label(label)
-        .items_center()
-        .gap(6.0)
-        .px(10.0)
-        .py(6.0)
-        .radius(RADII.control)
-        .fill(p.input)
-        .border(1.0, p.border_field)
-        .disabled(input.choice.is_none())
-        .child(text(current).font(t.small).color(p.text))
-        .child(icon(&lucide::CHEVRON_DOWN, 14.0).color(p.text3).a11y_hidden());
-
-    field_set(
-        "bot-spending-section",
-        "Spending",
-        None,
-        vec![field(
-            "bot-spending-monthly-limit",
-            "Monthly limit",
-            Some(&desc),
-            combobox,
-            FieldLayout::Trailing,
-            Chrome::Settings,
-            p,
-            t,
-        )],
-        Chrome::Settings,
-        p,
-        t,
-    )
+    let about = format!("{spent}The month starts over on the {start_day}. Routines count too.");
+    let values = spending_choice_values(input.choice.as_ref());
+    let choices =
+        values.iter().map(|value| (choice_id(Some(value)), choice_option_label(value, &input.defaults))).collect();
+    let control = select(
+        SelectField {
+            key: "bot-spending-limit-select",
+            label: &format!("{}’s monthly spending limit", input.bot_name),
+            value: &choice_id(input.choice.as_ref()),
+            choices,
+            unavailable: Vec::new(),
+            placeholder: "",
+            small: false,
+            disabled: input.choice.is_none(),
+        },
+        select_access,
+        Rc::new(move |s: &mut S, id: &str| {
+            if let Some(value) = values.iter().find(|value| choice_id(Some(value)) == id) {
+                on_change(s, value.clone());
+            }
+        }),
+        look,
+    );
+    let limit = stacked("bot-spending-monthly-limit", "Monthly limit", Some(&about), control, look.p, look.t);
+    Some(group("bot-spending-section", "Spending", None, vec![limit], look.p, look.t))
 }

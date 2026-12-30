@@ -537,7 +537,7 @@ pub fn workbench_surface<S: 'static>(
 ) -> El {
     let body = body.w_full().h_full().min_h(0.0);
     if inline {
-        return surface.child(body).fill(p.window_base).h_full();
+        return surface.child(body).fill(p.popover).h_full();
     }
     // The sheet lies over the chat: a press on its blank space stays on it.
     let sheet = if open { surface.on_background_press(|_: &mut S| {}) } else { surface };
