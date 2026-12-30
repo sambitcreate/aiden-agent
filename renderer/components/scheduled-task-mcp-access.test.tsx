@@ -377,6 +377,7 @@ test("Scheduled settings turn on default MCP access together with Full permissio
     "mcp:list": () => [mail],
   });
   await mountWithBotRouter(<ScheduledTasksSettings />, { initialPath: "/settings" });
+  fireEvent.click(await screen.findByRole("button", { name: /^New task defaults/u }));
   const toggle = (await screen.findByRole("switch", {
     name: "Enable connector access for new scheduled tasks",
   })) as HTMLButtonElement;
