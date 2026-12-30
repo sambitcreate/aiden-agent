@@ -133,6 +133,7 @@ impl GoalsState {
             &engine.links,
             env.clock.clone(),
         );
+        services.child_chats.work.connect(&services.background_jobs, &services.subagents);
         // Connect running server… never lists what a chat's own job serves.
         let chat_jobs = Arc::downgrade(&services.background_jobs);
         services

@@ -23,8 +23,11 @@ use super::links::{ChatLink, ChatLinkRunEnd, ChatLinkStore};
 use super::result_schema::{check_result, compile_result_schema};
 use super::run_core::{
     ChatRunCore, ChatRunCoreServices, ChatRunDoneOutcome, ChatRunFailureReason, ChatRunSnapshot, RunCoreError,
-    StreamState, WatchEvent, project_run_message,
+    StreamState, WatchEvent, last_assistant_message, project_run_message,
 };
+use super::settlement::Settlement;
+use super::work_ledger::ChildChatWorkLedger;
+use crate::host_runs::HostRunState;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CreatedChildChat {
@@ -337,6 +340,7 @@ pub type DiscardWorktreeFn = Arc<dyn Fn(String) -> Pin<Box<dyn Future<Output = (
 
 pub type AnswerInFn = Arc<dyn Fn() -> Pin<Box<dyn Future<Output = String> + Send>> + Send + Sync>;
 pub type OnChangedFn = Arc<dyn Fn(&str) + Send + Sync>;
+pub type OnRunEndedFn = Arc<dyn Fn(ChildChatRunEnded) + Send + Sync>;
 
 pub struct ChildChatsDeps {
     pub services: ServicesProvider,
@@ -344,9 +348,12 @@ pub struct ChildChatsDeps {
     pub lead: LeadProvider,
     pub place: Option<PlaceProvider>,
     pub answer_in: AnswerInFn,
-    pub on_run_ended: Option<Arc<dyn Fn(ChildChatRunEnded) + Send + Sync>>,
+    /// A turn the lead started ended, and so did what it left running in the background.
+    pub on_run_ended: Option<OnRunEndedFn>,
     pub discard_worktree: Option<DiscardWorktreeFn>,
     pub on_changed: Option<OnChangedFn>,
+    /// The background work of started chats. Without it a chat is done when its turn is.
+    pub work: Option<ChildChatWorkLedger>,
     pub now: Arc<dyn Fn() -> u64 + Send + Sync>,
 }
 
@@ -354,6 +361,7 @@ pub struct ChildChats {
     deps: ChildChatsDeps,
     core: ChatRunCore,
     followed: Arc<Mutex<HashSet<String>>>,
+    settlement: Arc<Settlement>,
 }
 
 impl ChildChats {
@@ -363,7 +371,19 @@ impl ChildChats {
             answer_in,
             Arc::new(|| "Aiden no longer tracks that turn. Read the chat for its result.".to_owned()),
         );
-        Self { deps, core, followed: Arc::new(Mutex::new(HashSet::new())) }
+        let settlement = Settlement::new(
+            deps.work.clone(),
+            Arc::clone(&deps.links),
+            deps.on_run_ended.clone(),
+            deps.on_changed.clone(),
+        );
+        Self { deps, core, followed: Arc::new(Mutex::new(HashSet::new())), settlement }
+    }
+
+    /// The person wrote in a started chat, and its link says so: a turn of it that waits for its
+    /// background work reads as ended now, and the lead follows no more of that work.
+    pub fn person_took_over(&self, chat_id: &str) {
+        self.settlement.person_took_over(chat_id);
     }
 
     pub async fn start(
@@ -651,8 +671,9 @@ impl ChildChats {
         stop.cancel();
 
         let mut views = Vec::with_capacity(links.len());
-        for link in &links {
-            let view = self.view(&services, &audience, link, true).await;
+        for link in links {
+            let link = self.deps.links.get(&link.child_chat_id).unwrap_or(link);
+            let view = self.view(&services, &audience, &link, true).await;
             if let Some(run_id) = &view.run_id
                 && matches!(view.state, StartedChatState::Done | StartedChatState::Failed)
             {
@@ -716,17 +737,57 @@ impl ChildChats {
                 link.title
             )));
         }
-        let Some(run_id) = link.run_id.as_deref() else {
-            return Ok(ChildChatStopOutcome { chat_id: chat_id.to_owned(), stopped: false });
-        };
-        let services = (self.deps.services)().await?;
-        let audience = chat_audience(lead_chat_id).map_err(ChildChatError::refusal)?;
-        if !self.live(&services, &audience, run_id) {
+        let hold = self.settlement.take(chat_id);
+        let held_run = hold.as_ref().map(|hold| hold.run_id.clone());
+        let work = self.deps.work.as_ref();
+        let active = work.and_then(|work| work.active_run(chat_id)).map(|run| run.run_id);
+        let current = active.clone().or_else(|| held_run.clone()).or_else(|| link.run_id.clone());
+        let mut runs: Vec<String> = Vec::new();
+        for run in [link.run_id, held_run, active].into_iter().flatten() {
+            if !runs.contains(&run) {
+                runs.push(run);
+            }
+        }
+
+        let mut stopped = false;
+        if let Err(error) = self.stop_turns(lead_chat_id, chat_id, &runs, &mut stopped).await {
+            if let Some(hold) = hold {
+                self.settlement.put_back(chat_id, hold);
+            }
+            return Err(error);
+        }
+        if let Some(work) = work {
+            stopped |= work.stop_chat_work(chat_id, current.as_deref()).await;
+        }
+        if !stopped && hold.is_none() {
             return Ok(ChildChatStopOutcome { chat_id: chat_id.to_owned(), stopped: false });
         }
-        services.cancel_stream(&audience, &link.child_chat_id, run_id, &format!("agent-chat-stop:{run_id}")).await?;
-        self.mark_told(&link.child_chat_id, run_id).await;
+        // The lead stopped it, so its end is no news to the lead.
+        for run_id in &runs {
+            self.mark_told(chat_id, run_id).await;
+        }
+        self.settlement.wake(chat_id);
+        self.settlement.changed(lead_chat_id);
         Ok(ChildChatStopOutcome { chat_id: chat_id.to_owned(), stopped: true })
+    }
+
+    /// Cancels the turns among `runs` that still stream to the lead. Each counts as told once its
+    /// stop went through: a failed one leaves the turn running, and its real end must be told.
+    async fn stop_turns(
+        &self,
+        lead_chat_id: &str,
+        chat_id: &str,
+        runs: &[String],
+        stopped: &mut bool,
+    ) -> Result<(), ChildChatError> {
+        let services = (self.deps.services)().await?;
+        let audience = chat_audience(lead_chat_id).map_err(ChildChatError::refusal)?;
+        for run_id in runs.iter().filter(|run_id| self.live(&services, &audience, run_id)) {
+            services.cancel_stream(&audience, chat_id, run_id, &format!("agent-chat-stop:{run_id}")).await?;
+            self.mark_told(chat_id, run_id).await;
+            *stopped = true;
+        }
+        Ok(())
     }
 
     pub async fn stop_all(&self, lead_chat_id: &str, strict: bool) -> Result<Vec<String>, ChildChatError> {
@@ -809,7 +870,17 @@ impl ChildChats {
         text: &str,
     ) -> Result<String, ChildChatError> {
         let audience = chat_audience(&link.lead_chat_id).map_err(ChildChatError::refusal)?;
-        let turn = services.start_turn(&audience, &link.child_chat_id, key, text).await?;
+        // The new turn's end answers for the one before it.
+        let hold = self.settlement.take(&link.child_chat_id);
+        let turn = match services.start_turn(&audience, &link.child_chat_id, key, text).await {
+            Ok(turn) => turn,
+            Err(error) => {
+                if let Some(hold) = hold {
+                    self.settlement.put_back(&link.child_chat_id, hold);
+                }
+                return Err(error.into());
+            }
+        };
         self.core.track(&audience, &turn.stream_id);
         let now = (self.deps.now)();
         drop(
@@ -822,9 +893,7 @@ impl ChildChats {
                 .await,
         );
         self.follow(services.clone(), link.clone(), turn.stream_id.clone());
-        if let Some(on_changed) = &self.deps.on_changed {
-            on_changed(&link.lead_chat_id);
-        }
+        self.settlement.changed(&link.lead_chat_id);
         Ok(turn.stream_id)
     }
 
@@ -839,8 +908,7 @@ impl ChildChats {
             self.followed.lock().unwrap_or_else(std::sync::PoisonError::into_inner).remove(&run_id);
             return;
         };
-        let on_run_ended = self.deps.on_run_ended.clone();
-        let on_changed = self.deps.on_changed.clone();
+        let settlement = Arc::clone(&self.settlement);
         let followed = self.followed.clone();
         let waiting_state = Arc::new(Mutex::new(None::<bool>));
         let done_flag = Arc::new(Mutex::new(false));
@@ -872,27 +940,20 @@ impl ChildChats {
                     // The listener may read the run again, which comes back here: hold no lock.
                     let before =
                         waiting_state.lock().unwrap_or_else(std::sync::PoisonError::into_inner).replace(now_waiting);
-                    if before.is_some_and(|before| before != now_waiting)
-                        && let Some(cb) = &on_changed
-                    {
-                        cb(&link.lead_chat_id);
+                    if before.is_some_and(|before| before != now_waiting) {
+                        settlement.changed(&link.lead_chat_id);
                     }
                     return;
                 };
                 *done_flag.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = true;
                 followed.lock().unwrap_or_else(std::sync::PoisonError::into_inner).remove(&run_id);
                 guard_slot.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take();
-                if let Some(cb) = &on_run_ended {
-                    cb(ChildChatRunEnded {
-                        lead_chat_id: link.lead_chat_id.clone(),
-                        chat_id: link.child_chat_id.clone(),
-                        run_id: run_id.clone(),
-                        end,
-                    });
-                }
-                if let Some(cb) = &on_changed {
-                    cb(&link.lead_chat_id);
-                }
+                settlement.turn_ended(ChildChatRunEnded {
+                    lead_chat_id: link.lead_chat_id.clone(),
+                    chat_id: link.child_chat_id.clone(),
+                    run_id: run_id.clone(),
+                    end,
+                });
             })
         };
 
@@ -907,6 +968,8 @@ impl ChildChats {
         }
     }
 
+    /// The end of the chat's turn and of what it left running; `None` once `signal` fired or
+    /// nothing follows the turn any more.
     async fn until_ended(
         &self,
         services: &Arc<dyn ChildChatServices>,
@@ -914,38 +977,88 @@ impl ChildChats {
         link: &ChatLink,
         signal: CancellationToken,
     ) -> Option<ChatRunSnapshot> {
-        let run_id = link.run_id.as_deref()?;
-        let first = self.core.snapshot(services.as_ref(), audience, &link.child_chat_id, run_id, true).await.ok()?;
-        if first.is_ended() || signal.is_cancelled() {
-            return Some(first);
-        }
-        let (tx, mut rx) = broadcast::channel::<WatchEvent>(16);
-        let _guard = services
-            .watch_stream(
-                audience,
-                run_id,
-                Arc::new(move |ev| {
-                    drop(tx.send(ev));
-                }),
-            )
-            .ok()?;
+        let chat_id = link.child_chat_id.as_str();
+        let mut changes = self.settlement.changes();
+        let waker = self.settlement.waker(chat_id);
+        let mut watched = None;
         loop {
-            let snap = self.core.snapshot(services.as_ref(), audience, &link.child_chat_id, run_id, true).await.ok()?;
-            if snap.is_ended() {
-                return Some(snap);
+            let latest = self.deps.links.get(chat_id).unwrap_or_else(|| link.clone());
+            let held = self.settlement.held_run(chat_id);
+            let holding = held.is_some() && !person_took_over(&latest);
+            let run_id = held.or_else(|| latest.run_id.clone())?;
+            if watched.as_ref().is_none_or(|(run, _)| *run != run_id) {
+                // A turn Aiden woke has no stream of the lead's: the ledger tells of it instead.
+                let guard = services.watch_stream(audience, &run_id, waker.clone()).ok();
+                watched = Some((run_id.clone(), guard));
             }
-            tokio::select! {
-                _ = signal.cancelled() => return None,
-                ev = rx.recv() => {
-                    match ev {
-                        Ok(WatchEvent::Change | WatchEvent::Close) | Err(broadcast::error::RecvError::Lagged(_)) => continue,
-                        Err(broadcast::error::RecvError::Closed) => {
-                            return self.core.snapshot(services.as_ref(), audience, &link.child_chat_id, run_id, true).await.ok();
-                        }
+            if !holding {
+                let snapshot = self.snapshot_for_run(services, audience, chat_id, &run_id, true).await?;
+                if snapshot.is_ended() && !self.still_working(&latest, &snapshot).await {
+                    return Some(snapshot);
+                }
+                if self.deps.work.is_none() && watched.as_ref().is_none_or(|(_, guard)| guard.is_none()) {
+                    return None;
+                }
+            }
+            loop {
+                tokio::select! {
+                    () = signal.cancelled() => return None,
+                    changed = changes.recv() => match changed {
+                        Ok(changed) if changed != chat_id => {}
+                        Ok(_) | Err(broadcast::error::RecvError::Lagged(_)) => break,
+                        Err(broadcast::error::RecvError::Closed) => return None,
                     }
                 }
             }
         }
+    }
+
+    /// Whether a chat whose turn is done still has work in the background.
+    async fn still_working(&self, link: &ChatLink, snapshot: &ChatRunSnapshot) -> bool {
+        let done = matches!(snapshot, ChatRunSnapshot::Done { outcome: ChatRunDoneOutcome::Completed, .. });
+        match &self.deps.work {
+            Some(work) if done && !person_took_over(link) => work.has_blocking_work(&link.child_chat_id).await,
+            _ => false,
+        }
+    }
+
+    /// The run as the lead follows it, or, for a turn Aiden woke in the chat, as Aiden's own run
+    /// registry knows it.
+    async fn snapshot_for_run(
+        &self,
+        services: &Arc<dyn ChildChatServices>,
+        audience: &str,
+        chat_id: &str,
+        run_id: &str,
+        with_reply: bool,
+    ) -> Option<ChatRunSnapshot> {
+        if let Ok(snapshot) = self.core.snapshot(services.as_ref(), audience, chat_id, run_id, with_reply).await {
+            return Some(snapshot);
+        }
+        let run = self.deps.work.as_ref()?.run_summary(run_id).filter(|run| run.chat_id == chat_id)?;
+        let (chat_id, run_id) = (chat_id.to_owned(), run_id.to_owned());
+        Some(match run.state {
+            HostRunState::Working => ChatRunSnapshot::Running { chat_id, run_id },
+            HostRunState::NeedsInput => {
+                ChatRunSnapshot::WaitingForInput { chat_id, run_id, answer_in: (self.deps.answer_in)().await }
+            }
+            HostRunState::NeedsApproval => ChatRunSnapshot::WaitingForApproval {
+                chat_id,
+                run_id,
+                approve_in: (self.deps.answer_in)().await,
+                approval: None,
+            },
+            HostRunState::Done | HostRunState::Cancelled => {
+                let reply = if with_reply { last_assistant_message(services.as_ref(), &chat_id).await } else { None };
+                let outcome = if run.state == HostRunState::Cancelled {
+                    ChatRunDoneOutcome::Stopped
+                } else {
+                    ChatRunDoneOutcome::Completed
+                };
+                ChatRunSnapshot::Done { chat_id, run_id, outcome, reply }
+            }
+            HostRunState::Failed => ChatRunSnapshot::Failed { chat_id, run_id, reason: ChatRunFailureReason::Error },
+        })
     }
 
     async fn view(
@@ -956,46 +1069,11 @@ impl ChildChats {
         with_reply: bool,
     ) -> ChildChatView {
         let took_over = person_took_over(link);
-        let Some(run_id) = link.run_id.as_deref() else {
-            return ChildChatView {
-                chat_id: link.child_chat_id.clone(),
-                title: link.title.clone(),
-                state: StartedChatState::Idle,
-                run_id: None,
-                took_over,
-                answer_in: None,
-                approval: None,
-                outcome: None,
-                reason: None,
-                reply: None,
-                result: link.result.as_ref().map(|r| r.value.clone()),
-                branch: link.branch.clone(),
-            };
-        };
-        let Ok(snapshot) =
-            self.core.snapshot(services.as_ref(), audience, &link.child_chat_id, run_id, with_reply).await
-        else {
-            return ChildChatView {
-                chat_id: link.child_chat_id.clone(),
-                title: link.title.clone(),
-                state: StartedChatState::Idle,
-                run_id: None,
-                took_over,
-                answer_in: None,
-                approval: None,
-                outcome: None,
-                reason: None,
-                reply: None,
-                result: None,
-                branch: link.branch.clone(),
-            };
-        };
-
         let mut view = ChildChatView {
             chat_id: link.child_chat_id.clone(),
             title: link.title.clone(),
             state: StartedChatState::Idle,
-            run_id: Some(run_id.to_owned()),
+            run_id: None,
             took_over,
             answer_in: None,
             approval: None,
@@ -1005,6 +1083,31 @@ impl ChildChats {
             result: link.result.as_ref().map(|r| r.value.clone()),
             branch: link.branch.clone(),
         };
+        let held = self.settlement.held_run(&link.child_chat_id);
+        let holding = held.is_some() && !took_over;
+        let Some(run_id) = held.or_else(|| link.run_id.clone()) else {
+            return view;
+        };
+        let snapshot = self.snapshot_for_run(services, audience, &link.child_chat_id, &run_id, with_reply).await;
+        let holding = holding
+            || match &snapshot {
+                Some(snapshot) => self.still_working(link, snapshot).await,
+                None => false,
+            };
+        if holding
+            && !matches!(
+                snapshot,
+                Some(ChatRunSnapshot::WaitingForInput { .. } | ChatRunSnapshot::WaitingForApproval { .. })
+            )
+        {
+            view.state = StartedChatState::Running;
+            view.run_id = Some(run_id);
+            return view;
+        }
+        let Some(snapshot) = snapshot else {
+            return view;
+        };
+        view.run_id = Some(run_id);
 
         match snapshot {
             ChatRunSnapshot::Running { .. } => {

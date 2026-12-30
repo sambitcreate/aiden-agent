@@ -13,7 +13,7 @@ use aiden_chat_orchestration::background_jobs::{BackgroundJobView, BackgroundJob
 use aiden_chat_orchestration::chat_settlement::{ChatSettlement, ChatSettlementOptions};
 use aiden_chat_orchestration::follow_through::BACKGROUND_JOB_MARKER;
 use aiden_chat_orchestration::host_runs::{HostRunRegistry, HostRunSummary};
-use aiden_chat_orchestration::notice_delivery::NoticeDelivery;
+use aiden_chat_orchestration::notice_delivery::{NoticeDelivery, NoticesOnTheWay};
 use aiden_core::{Clock, EnvSnapshot};
 use aiden_github::follow_through::{AgentNoticeSource, AgentNoticeTone, AgentNoticeV1, agent_notice};
 use aiden_goals::{CheckRunError, DONE_WHEN_TIMEOUT, DoneWhenRunResult, GoalCheckInput, GoalCheckRunnerDeps};
@@ -75,7 +75,7 @@ pub fn job_ended_notice(job: &BackgroundJobView, tail: &str, now: i64) -> Result
 }
 
 /// `onEnded`: hands the ended job's notice to the window's delivery, which wakes the chat.
-pub fn on_job_ended(ui: UiSender, clock: Arc<dyn Clock>) -> OnJobEnded {
+pub fn on_job_ended(ui: UiSender, clock: Arc<dyn Clock>, notices: Arc<NoticesOnTheWay>) -> OnJobEnded {
     Arc::new(move |job, tail| {
         let Ok((notice, text)) = job_ended_notice(job, tail, clock.now_ms()) else { return };
         // Nobody waits for the outcome: the delivery keeps and logs what it could not post.
@@ -86,6 +86,7 @@ pub fn on_job_ended(ui: UiSender, clock: Arc<dyn Clock>) -> OnJobEnded {
             text,
             wake: true,
             reply,
+            on_the_way: Some(notices.begin(&job.chat_id)),
         })));
     })
 }

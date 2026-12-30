@@ -166,6 +166,63 @@ pub trait NoticeDeliveryDeps: Send + Sync {
     fn on_error(&self, _message: &str) {}
 }
 
+type NoticeListener = Arc<dyn Fn(&str) + Send + Sync>;
+
+/// Notices from the moment something ended until their delivery is over, per chat (`hasPending`
+/// and `onChange` for who waits for a chat's work). [`NoticeDelivery::has_pending`] starts only
+/// once the delivery took the notice; one that still has to reach it counts here too.
+#[derive(Default)]
+pub struct NoticesOnTheWay {
+    chats: Mutex<HashMap<String, usize>>,
+    listeners: Mutex<Vec<NoticeListener>>,
+}
+
+impl std::fmt::Debug for NoticesOnTheWay {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("NoticesOnTheWay").finish_non_exhaustive()
+    }
+}
+
+/// One notice on its way, until dropped.
+#[derive(Debug)]
+pub struct NoticeOnTheWay {
+    notices: Arc<NoticesOnTheWay>,
+    chat_id: String,
+}
+
+impl NoticesOnTheWay {
+    pub fn begin(self: &Arc<Self>, chat_id: &str) -> NoticeOnTheWay {
+        *self.chats.lock().unwrap_or_else(PoisonError::into_inner).entry(chat_id.to_owned()).or_default() += 1;
+        NoticeOnTheWay { notices: Arc::clone(self), chat_id: chat_id.to_owned() }
+    }
+
+    pub fn has_pending(&self, chat_id: &str) -> bool {
+        self.chats.lock().unwrap_or_else(PoisonError::into_inner).contains_key(chat_id)
+    }
+
+    /// `listener` hears the chat's id when its last notice is over.
+    pub fn on_change(&self, listener: NoticeListener) {
+        self.listeners.lock().unwrap_or_else(PoisonError::into_inner).push(listener);
+    }
+}
+
+impl Drop for NoticeOnTheWay {
+    fn drop(&mut self) {
+        {
+            let mut chats = self.notices.chats.lock().unwrap_or_else(PoisonError::into_inner);
+            if let Some(count) = chats.get_mut(&self.chat_id).filter(|count| **count > 1) {
+                *count -= 1;
+                return;
+            }
+            chats.remove(&self.chat_id);
+        }
+        let listeners = self.notices.listeners.lock().unwrap_or_else(PoisonError::into_inner).clone();
+        for listener in listeners {
+            listener(&self.chat_id);
+        }
+    }
+}
+
 #[derive(Default)]
 struct State {
     /// Posts (and `in_order` work) still on their way, per chat.

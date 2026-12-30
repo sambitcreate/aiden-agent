@@ -1121,3 +1121,58 @@ async fn without_a_way_to_tell_bots_a_bots_ending_stays_owed() {
     assert!(lead.recorded.lock().unwrap().is_empty());
     assert_eq!(links.get("b1").unwrap().owed.unwrap().run_id, "run-b1");
 }
+
+/// rust-only: v0.75.0 "a schema-bound child chat that submits its result during a wake-up turn delivers the JSON result once to lead chat and Bot"
+#[tokio::test]
+async fn a_result_submitted_in_a_woken_turn_is_delivered_once_with_that_turns_end() {
+    let done = |lead: &str, chat: &str, run: &str| ChildChatRunEnded {
+        lead_chat_id: lead.to_owned(),
+        chat_id: chat.to_owned(),
+        run_id: run.to_owned(),
+        end: ChatLinkRunEnd::Done,
+    };
+    let (lead, links, completions, _) = setup(true, &["c1"]).await;
+    links
+        .update("c1", |link| {
+            link.result_schema = Some(aiden_json::json!({ "type": "object", "required": ["summary"] }));
+            link.run_id = Some("followup-wake-1".to_owned());
+            link.result =
+                Some(ChatLinkResult { value: aiden_json::json!({ "summary": "all checks green" }), at: 2_500 });
+        })
+        .await
+        .unwrap();
+    // The turn before it is no news any more.
+    completions.run_ended(done(LEAD, "c1", "run-c1")).await;
+    completions.flush(LEAD).await;
+    assert!(lead.queued.lock().unwrap().is_empty());
+    completions.run_ended(done(LEAD, "c1", "followup-wake-1")).await;
+    completions.flush(LEAD).await;
+    {
+        let queued = lead.queued.lock().unwrap();
+        assert_eq!(queued.len(), 1);
+        assert!(queued[0].text.contains("\"summary\": \"all checks green\""), "{}", queued[0].text);
+        assert!(!queued[0].text.contains("It hasn't submitted a result yet."));
+    }
+    assert_eq!(links.get("c1").unwrap().delivered, ["followup-wake-1"]);
+
+    let (_, links, completions, told, _) = setup_bot(
+        Arc::new(AtomicU64::new(2_000)),
+        Arc::new(|_| Box::pin(async { CompletionNoticeOutcome::Queued { message_id: "s1".to_owned() } })),
+    )
+    .await;
+    links
+        .update("b1", |link| {
+            link.result_schema = Some(aiden_json::json!({ "type": "object", "required": ["status"] }));
+            link.run_id = Some("followup-bot-wake-1".to_owned());
+            link.result = Some(ChatLinkResult { value: aiden_json::json!({ "status": "verified" }), at: 3_000 });
+        })
+        .await
+        .unwrap();
+    completions.run_ended(done("bot-chat-1", "b1", "followup-bot-wake-1")).await;
+    completions.flush("bot-chat-1").await;
+    let told = told.lock().unwrap();
+    assert_eq!(told.len(), 1);
+    assert!(told[0].text.contains("\"status\": \"verified\""), "{}", told[0].text);
+    assert!(!told[0].text.contains("It hasn't submitted a result yet."));
+    assert_eq!(links.get("b1").unwrap().delivered, ["followup-bot-wake-1"]);
+}

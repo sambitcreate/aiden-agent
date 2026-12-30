@@ -47,6 +47,7 @@ async fn a_listener_may_touch_the_run_that_told_it() {
                 listener.set_state(&run, StreamState::Streaming);
             }
         })),
+        work: None,
         now: Arc::new(|| 1_000),
     }));
     let started = child_chats

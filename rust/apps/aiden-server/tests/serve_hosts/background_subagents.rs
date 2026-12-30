@@ -822,7 +822,7 @@ async fn aiden_serve_background_subagents_post_coalesced_notices_via_post_notice
     terminal_done.notified().await;
     // Wait briefly so the spawned `notices.on_terminal` registers the group, then flush immediately.
     let notices = first.notices.as_ref().unwrap();
-    wait_until("group queued in notices", || async { notices.pending_group_count().await }, |n| *n >= 1).await;
+    wait_until("group queued in notices", || async { notices.pending_group_count() }, |n| *n >= 1).await;
     notices.flush_group("chat-cli-n1", "group-cli-n1").await.unwrap();
     {
         let p = posted.lock().unwrap();

@@ -26,6 +26,7 @@ use aiden_chat_orchestration::child_chats::service::{
     ChildChatError, ChildChatLead, ChildChatServices, ChildChats, ChildChatsDeps, ChildWorktreeOptions,
     CreatedChildChat, MovedWorktreeChat, StartedChildTurn, SubmitInputOutcome,
 };
+use aiden_chat_orchestration::child_chats::work_ledger::{ChildChatWorkLedger, ChildChatWorkPorts};
 use aiden_chats::{ChatStore, NewChat};
 use aiden_config::PortableConfigStores;
 use aiden_extensions::chat_turn_tool_policy::chat_turn_args_tool_refusal;
@@ -39,6 +40,10 @@ use tokio::sync::oneshot;
 use crate::app::{App, AppEvent, UiEvent, UiSender};
 use crate::worktree_delete::discard_unused_worktree;
 use crate::worktree_send::WorktreeMaker;
+
+pub mod work;
+
+use work::DesktopChildWork;
 
 /// Events posted from async `ChildChats` / `ChildChatCompletions` work onto the desktop UI loop.
 #[derive(Debug)]
@@ -558,6 +563,8 @@ pub struct DesktopChildChats {
     pub child_chats: Arc<ChildChats>,
     pub completions: Arc<ChildChatCompletions>,
     pub runs: Arc<DesktopChildRuns>,
+    /// What started chats leave running after their turns.
+    pub work: Arc<DesktopChildWork>,
     chats: Arc<ChatStore>,
     rt_handle: Arc<Mutex<Option<tokio::runtime::Handle>>>,
     /// Chat index listener: a deleted chat's links go with it (`deleteChatLinks`).
@@ -571,15 +578,27 @@ pub struct DesktopChildChats {
 
 /// `leadRunTaint.tainted`: chat id → whether its live run holds outside content now. A run that
 /// ended reads as gone (its approval state dropped), and the saved history answers instead.
-#[derive(Default)]
 pub struct LiveRunTaints {
     runs: Mutex<HashMap<String, Arc<dyn Fn() -> bool + Send + Sync>>>,
+    links: Arc<ChatLinkStore>,
+    rt_handle: Arc<Mutex<Option<tokio::runtime::Handle>>>,
 }
 
 impl LiveRunTaints {
     /// The run of `chat_id` that just started reads its taint through `tainted`.
     pub fn register(&self, chat_id: &str, tainted: Arc<dyn Fn() -> bool + Send + Sync>) {
         self.runs.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(chat_id.to_owned(), tainted);
+    }
+
+    /// `onOutside`: a run of `chat_id` holds outside content. A chat that another one started has
+    /// it on its link from here on, so whatever its lead reads of it says so.
+    pub fn run_holds_outside(&self, chat_id: &str) {
+        let runtime = tokio::runtime::Handle::try_current()
+            .ok()
+            .or_else(|| self.rt_handle.lock().unwrap_or_else(PoisonError::into_inner).clone());
+        if let Some(runtime) = runtime {
+            self.links.mark_child_tainted_now(chat_id, &runtime);
+        }
     }
 
     /// Whether `chat_id`'s run holds outside content: its live run's taint, else its saved history.
@@ -660,10 +679,11 @@ impl DesktopChildChats {
         git: Arc<aiden_git::GitService>,
         setup: crate::worktree_delete::setup::WorktreeSetup,
         ui: UiSender,
+        work: Arc<DesktopChildWork>,
     ) -> Arc<Self> {
         let links = Arc::new(ChatLinkStore::new(Arc::new(FileChatLinkStorage::new(user_data))));
         let runs = Arc::new(DesktopChildRuns::default());
-        let rt_handle: Arc<Mutex<Option<tokio::runtime::Handle>>> = Arc::new(Mutex::new(None));
+        let rt_handle = Arc::clone(&work.runtime);
         let worktrees = Arc::new(aiden_worktrees::create_remote_new_worktrees(WorktreeMaker {
             stores: Arc::clone(&stores),
             git,
@@ -835,20 +855,27 @@ impl DesktopChildChats {
                         lead_chat_id: lead_chat_id.to_owned(),
                     })));
                 })),
+                work: Some(ChildChatWorkLedger::new(Arc::clone(&work) as Arc<dyn ChildChatWorkPorts>)),
                 now: Arc::new(move || clock_c.now_ms().max(0) as u64),
             }))
         };
 
+        let live_taints = Arc::new(LiveRunTaints {
+            runs: Mutex::default(),
+            links: Arc::clone(&links),
+            rt_handle: Arc::clone(&rt_handle),
+        });
         Arc::new(Self {
             links,
             child_chats,
             completions,
             runs,
+            work,
             chats,
             rt_handle,
             deletions: Mutex::new(None),
             ui,
-            live_taints: Arc::new(LiveRunTaints::default()),
+            live_taints,
             bots,
         })
     }
@@ -904,12 +931,16 @@ impl DesktopChildChats {
     /// `personTookOverStartedChat`: the lead's `send` and Stop leave a started chat the person
     /// wrote in alone.
     pub fn on_person_steered(&self, chat_id: String, now_ms: u64, rt: &tokio::runtime::Handle) {
+        // Before the person's turn starts, which is not one the lead follows.
+        self.child_chats.person_took_over(&chat_id);
         let links = Arc::clone(&self.links);
+        let child_chats = Arc::clone(&self.child_chats);
         let ui = self.ui.clone();
         rt.spawn(async move {
             links.restore().await;
             if let Some(link) = links.get(&chat_id) {
                 drop(links.update(&chat_id, |d| d.took_over_at = Some(now_ms)).await);
+                child_chats.person_took_over(&chat_id);
                 ui.send(UiEvent::App(AppEvent::ChildChats(ChildChatEvent::Changed {
                     lead_chat_id: link.lead_chat_id,
                 })));
