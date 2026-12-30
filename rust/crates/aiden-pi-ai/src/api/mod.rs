@@ -1,6 +1,8 @@
 //! The wire protocols. Each has a pure `build_request` and a pure stream parser; the
 //! [`ProtocolStream`] trait lets [`crate::transport`] and the goldens drive any of them.
 
+use std::time::Duration;
+
 use aiden_json::{Object, Value};
 use aiden_shared::redaction::redact_registered_secrets;
 
@@ -14,6 +16,7 @@ use crate::types::{
 
 pub mod anthropic_messages;
 pub mod google_generative_ai;
+pub mod mistral_conversations;
 pub mod openai_codex_responses;
 pub mod openai_completions;
 pub mod openai_responses;
@@ -146,6 +149,10 @@ pub trait ProtocolStream: Send {
     /// The `errorMessage` of a request aborted before its body started.
     fn abort_message(&self) -> &'static str {
         "Request was aborted."
+    }
+    /// How long the response headers may take, and what the turn says when they take longer.
+    fn header_timeout(&self) -> Option<(Duration, String)> {
+        None
     }
     /// Handle one frame; `Err` is the thrown error's message.
     fn frame(&mut self, frame: &SseFrame, events: &mut Vec<AssistantMessageEvent>) -> Result<(), String>;

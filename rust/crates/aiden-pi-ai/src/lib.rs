@@ -1,7 +1,6 @@
 //! Port of the pi-ai 1.10.0 subset Aiden uses: messages, `Model`, usage and cost, the
-//! `AssistantMessageEvent` stream, the anthropic-messages, openai-responses,
-//! openai-completions and google-generative-ai protocols, the faux provider, Anthropic OAuth
-//! refresh and the bundled Anthropic and OpenAI catalog.
+//! `AssistantMessageEvent` stream, the protocols of [`api`], the faux provider, Anthropic OAuth
+//! refresh and the bundled catalog.
 //!
 //! Tier 3 headless crate (docs/plans/rust-rune-port-plan.md, section 2.2). Each protocol is
 //! split into a pure request builder (`build_request`) and a pure stream parser fed with SSE
@@ -24,6 +23,7 @@ pub mod json_parse;
 pub mod models;
 pub mod options;
 pub mod prompt_cache_lifetimes;
+pub mod provider_env;
 pub mod sse;
 pub mod streaming_json;
 pub mod transcript;

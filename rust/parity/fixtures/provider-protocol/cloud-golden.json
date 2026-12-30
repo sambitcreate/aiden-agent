@@ -1,0 +1,1871 @@
+{
+  "generated": {
+    "by": "rust/tools/ts-fixtures/provider-protocol/cloud-golden.mjs",
+    "tsCommit": "949c8031c",
+    "node": "v22.23.4",
+    "note": "Generated; do not edit. Regenerate with `cargo xtask parity fixtures provider-protocol`."
+  },
+  "piAi": "1.10.0",
+  "now": 1767225600000,
+  "eventStreams": [],
+  "cases": [
+    {
+      "name": "mistral-text",
+      "model": {
+        "id": "mistral-large-4",
+        "name": "Mistral Large 4",
+        "api": "mistral-conversations",
+        "provider": "mistral",
+        "baseUrl": "https://offline.invalid/gateway//",
+        "reasoning": false,
+        "input": [
+          "text",
+          "image"
+        ],
+        "cost": {
+          "input": 2,
+          "output": 6,
+          "cacheRead": 0.2,
+          "cacheWrite": 0
+        },
+        "contextWindow": 262144,
+        "maxTokens": 65536,
+        "headers": {
+          "x-team": "blue"
+        }
+      },
+      "context": {
+        "systemPrompt": "You are Aiden.",
+        "messages": [
+          {
+            "role": "user",
+            "content": "Say hello.",
+            "timestamp": 1
+          }
+        ]
+      },
+      "options": {
+        "apiKey": "mistral-key",
+        "sessionId": "session-1",
+        "temperature": 0.2,
+        "maxTokens": 100,
+        "headers": {
+          "x-extra": "1",
+          "accept": null
+        }
+      },
+      "env": {},
+      "ambient": {},
+      "request": {
+        "url": "https://offline.invalid/gateway/v1/chat/completions",
+        "method": "POST",
+        "headers": {
+          "authorization": "Bearer mistral-key",
+          "content-type": "application/json",
+          "user-agent": "pi/1.10.0 (darwin; node/v22.23.4; arm64)",
+          "x-affinity": "session-1",
+          "x-extra": "1",
+          "x-team": "blue"
+        },
+        "body": "{\"model\":\"mistral-large-4\",\"stream\":true,\"messages\":[{\"role\":\"system\",\"content\":\"You are Aiden.\"},{\"role\":\"user\",\"content\":\"Say hello.\"}],\"temperature\":0.2,\"max_tokens\":100,\"prompt_cache_key\":\"session-1\"}"
+      },
+      "response": {
+        "status": 200,
+        "chunksBase64": [
+          "ZGF0YTogeyJpZCI6ImNtcGwtMSIsIm9iamVjdCI6Ig==",
+          "Y2hhdC5jb21wbGV0aW9uLmNodW5rIiwibW9kZWwiOg==",
+          "Im1pc3RyYWwtbGFyZ2UtNCIsImNob2ljZXMiOlt7Ig==",
+          "aW5kZXgiOjAsImRlbHRhIjp7InJvbGUiOiJhc3Npcw==",
+          "dGFudCIsImNvbnRlbnQiOiIifSwiZmluaXNoX3JlYQ==",
+          "c29uIjpudWxsfV19CgpkYXRhOiB7ImlkIjoiY21wbA==",
+          "LTEiLCJvYmplY3QiOiJjaGF0LmNvbXBsZXRpb24uYw==",
+          "aHVuayIsIm1vZGVsIjoibWlzdHJhbC1sYXJnZS00Ig==",
+          "LCJjaG9pY2VzIjpbeyJpbmRleCI6MCwiZGVsdGEiOg==",
+          "eyJjb250ZW50IjoiSGVsIn0sImZpbmlzaF9yZWFzbw==",
+          "biI6bnVsbH1dfQoKZGF0YTogeyJpZCI6ImNtcGwtMQ==",
+          "Iiwib2JqZWN0IjoiY2hhdC5jb21wbGV0aW9uLmNodQ==",
+          "bmsiLCJtb2RlbCI6Im1pc3RyYWwtbGFyZ2UtNCIsIg==",
+          "Y2hvaWNlcyI6W3siaW5kZXgiOjAsImRlbHRhIjp7Ig==",
+          "Y29udGVudCI6ImxvIOKckyDwn5iAIn0sImZpbmlzaA==",
+          "X3JlYXNvbiI6bnVsbH1dfQoKZGF0YTogeyJpZCI6Ig==",
+          "Y21wbC0xIiwiY2hvaWNlcyI6W3siaW5kZXgiOjAsIg==",
+          "ZGVsdGEiOnsiY29udGVudCI6IiJ9LCJmaW5pc2hfcg==",
+          "ZWFzb24iOiJzdG9wIn1dLCJ1c2FnZSI6eyJwcm9tcA==",
+          "dF90b2tlbnMiOjEyMCwiY29tcGxldGlvbl90b2tlbg==",
+          "cyI6OSwidG90YWxfdG9rZW5zIjoxMjksInByb21wdA==",
+          "X3Rva2Vuc19kZXRhaWxzIjp7ImNhY2hlZF90b2tlbg==",
+          "cyI6MTAwfX19CgpkYXRhOiBbRE9ORV0KCmRhdGE6IA==",
+          "eyJpZCI6ImNtcGwtMSIsIm9iamVjdCI6ImNoYXQuYw==",
+          "b21wbGV0aW9uLmNodW5rIiwibW9kZWwiOiJtaXN0cg==",
+          "YWwtbGFyZ2UtNCIsImNob2ljZXMiOlt7ImluZGV4Ig==",
+          "OjAsImRlbHRhIjp7ImNvbnRlbnQiOiJuZXZlciByZQ==",
+          "YWQifSwiZmluaXNoX3JlYXNvbiI6bnVsbH1dfQoK"
+        ]
+      },
+      "events": [
+        {
+          "type": "start"
+        },
+        {
+          "type": "text_start",
+          "contentIndex": 0
+        },
+        {
+          "type": "text_delta",
+          "contentIndex": 0,
+          "delta": "Hel"
+        },
+        {
+          "type": "text_delta",
+          "contentIndex": 0,
+          "delta": "lo ✓ 😀"
+        },
+        {
+          "type": "text_end",
+          "contentIndex": 0,
+          "content": "Hello ✓ 😀"
+        },
+        {
+          "type": "done",
+          "reason": "stop",
+          "message": {
+            "role": "assistant",
+            "content": [
+              {
+                "type": "text",
+                "text": "Hello ✓ 😀"
+              }
+            ],
+            "api": "mistral-conversations",
+            "provider": "mistral",
+            "model": "mistral-large-4",
+            "usage": {
+              "input": 20,
+              "output": 9,
+              "cacheRead": 100,
+              "cacheWrite": 0,
+              "totalTokens": 129,
+              "cost": {
+                "input": 0.000039999999999999996,
+                "output": 0.000054,
+                "cacheRead": 0.00002,
+                "cacheWrite": 0,
+                "total": 0.00011399999999999999,
+                "totalFromProvider": false
+              }
+            },
+            "stopReason": "stop",
+            "timestamp": 1767225600000,
+            "responseId": "cmpl-1",
+            "rawStopReason": "stop"
+          }
+        }
+      ]
+    },
+    {
+      "name": "mistral-tools",
+      "model": {
+        "id": "mistral-large-4",
+        "name": "Mistral Large 4",
+        "api": "mistral-conversations",
+        "provider": "mistral",
+        "baseUrl": "https://offline.invalid",
+        "reasoning": false,
+        "input": [
+          "text",
+          "image"
+        ],
+        "cost": {
+          "input": 2,
+          "output": 6,
+          "cacheRead": 0.2,
+          "cacheWrite": 0
+        },
+        "contextWindow": 262144,
+        "maxTokens": 65536
+      },
+      "context": {
+        "systemPrompt": "Use tools.",
+        "tools": [
+          {
+            "name": "read_file",
+            "description": "Read a file from the workspace.",
+            "parameters": {
+              "type": "object",
+              "properties": {
+                "path": {
+                  "type": "string",
+                  "description": "Workspace-relative path"
+                },
+                "limit": {
+                  "type": "number"
+                }
+              },
+              "required": [
+                "path"
+              ],
+              "additionalProperties": false
+            }
+          },
+          {
+            "name": "bash",
+            "description": "Run a shell command.",
+            "parameters": {
+              "type": "object",
+              "properties": {
+                "command": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "command"
+              ]
+            }
+          }
+        ],
+        "messages": [
+          {
+            "role": "user",
+            "content": [
+              {
+                "type": "text",
+                "text": "Look at this. Ünïcödé"
+              },
+              {
+                "type": "image",
+                "data": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==",
+                "mimeType": "image/png"
+              }
+            ],
+            "timestamp": 1
+          },
+          {
+            "role": "assistant",
+            "content": [
+              {
+                "type": "thinking",
+                "thinking": "Need the file."
+              },
+              {
+                "type": "text",
+                "text": "Reading it now."
+              },
+              {
+                "type": "toolCall",
+                "id": "abc123XYZ",
+                "name": "read_file",
+                "arguments": {
+                  "path": "README.md"
+                }
+              },
+              {
+                "type": "toolCall",
+                "id": "abc123XYY",
+                "name": "bash",
+                "arguments": {}
+              },
+              {
+                "type": "toolCall",
+                "id": "abc123XYX",
+                "name": "bash",
+                "arguments": {
+                  "command": "false"
+                }
+              }
+            ],
+            "api": "mistral-conversations",
+            "provider": "mistral",
+            "model": "mistral-large-4",
+            "usage": {
+              "input": 10,
+              "output": 5,
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "totalTokens": 15,
+              "cost": {
+                "input": 0,
+                "output": 0,
+                "cacheRead": 0,
+                "cacheWrite": 0,
+                "total": 0
+              }
+            },
+            "stopReason": "toolUse",
+            "timestamp": 2
+          },
+          {
+            "role": "toolResult",
+            "toolCallId": "abc123XYZ",
+            "toolName": "read_file",
+            "content": [
+              {
+                "type": "text",
+                "text": "  # Aiden\n"
+              },
+              {
+                "type": "image",
+                "data": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==",
+                "mimeType": "image/png"
+              }
+            ],
+            "isError": false,
+            "timestamp": 3
+          },
+          {
+            "role": "toolResult",
+            "toolCallId": "abc123XYY",
+            "toolName": "bash",
+            "content": [
+              {
+                "type": "image",
+                "data": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==",
+                "mimeType": "image/png"
+              }
+            ],
+            "isError": true,
+            "timestamp": 3
+          },
+          {
+            "role": "toolResult",
+            "toolCallId": "abc123XYX",
+            "toolName": "bash",
+            "content": [],
+            "isError": true,
+            "timestamp": 3
+          }
+        ]
+      },
+      "options": {
+        "apiKey": "mistral-key",
+        "sessionId": "session-1",
+        "cacheRetention": "none",
+        "toolChoice": "auto"
+      },
+      "env": {},
+      "ambient": {},
+      "request": {
+        "url": "https://offline.invalid/v1/chat/completions",
+        "method": "POST",
+        "headers": {
+          "accept": "text/event-stream",
+          "authorization": "Bearer mistral-key",
+          "content-type": "application/json",
+          "user-agent": "pi/1.10.0 (darwin; node/v22.23.4; arm64)"
+        },
+        "body": "{\"model\":\"mistral-large-4\",\"stream\":true,\"messages\":[{\"role\":\"system\",\"content\":\"Use tools.\"},{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"Look at this. Ünïcödé\"},{\"type\":\"image_url\",\"image_url\":\"data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==\"}]},{\"role\":\"assistant\",\"prefix\":false,\"content\":[{\"type\":\"thinking\",\"thinking\":[{\"type\":\"text\",\"text\":\"Need the file.\"}]},{\"type\":\"text\",\"text\":\"Reading it now.\"}],\"tool_calls\":[{\"id\":\"abc123XYZ\",\"type\":\"function\",\"function\":{\"name\":\"read_file\",\"arguments\":\"{\\\"path\\\":\\\"README.md\\\"}\"},\"index\":0},{\"id\":\"abc123XYY\",\"type\":\"function\",\"function\":{\"name\":\"bash\",\"arguments\":\"{}\"},\"index\":0},{\"id\":\"abc123XYX\",\"type\":\"function\",\"function\":{\"name\":\"bash\",\"arguments\":\"{\\\"command\\\":\\\"false\\\"}\"},\"index\":0}]},{\"role\":\"tool\",\"name\":\"read_file\",\"content\":[{\"type\":\"text\",\"text\":\"# Aiden\"},{\"type\":\"image_url\",\"image_url\":\"data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==\"}],\"tool_call_id\":\"abc123XYZ\"},{\"role\":\"tool\",\"name\":\"bash\",\"content\":[{\"type\":\"text\",\"text\":\"[tool error] (see attached image)\"},{\"type\":\"image_url\",\"image_url\":\"data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==\"}],\"tool_call_id\":\"abc123XYY\"},{\"role\":\"tool\",\"name\":\"bash\",\"content\":[{\"type\":\"text\",\"text\":\"[tool error] (no tool output)\"}],\"tool_call_id\":\"abc123XYX\"}],\"tools\":[{\"type\":\"function\",\"function\":{\"name\":\"read_file\",\"description\":\"Read a file from the workspace.\",\"parameters\":{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\",\"description\":\"Workspace-relative path\"},\"limit\":{\"type\":\"number\"}},\"required\":[\"path\"],\"additionalProperties\":false},\"strict\":false}},{\"type\":\"function\",\"function\":{\"name\":\"bash\",\"description\":\"Run a shell command.\",\"parameters\":{\"type\":\"object\",\"properties\":{\"command\":{\"type\":\"string\"}},\"required\":[\"command\"]},\"strict\":false}}],\"max_tokens\":65536,\"tool_choice\":\"auto\"}"
+      },
+      "response": {
+        "status": 200,
+        "chunksBase64": [
+          "ZGF0YTogeyJpZCI6ImNtcGwtMSIsIm9iamVjdCI6Ig==",
+          "Y2hhdC5jb21wbGV0aW9uLmNodW5rIiwibW9kZWwiOg==",
+          "Im1pc3RyYWwtbGFyZ2UtNCIsImNob2ljZXMiOlt7Ig==",
+          "aW5kZXgiOjAsImRlbHRhIjp7ImNvbnRlbnQiOlt7Ig==",
+          "dHlwZSI6InRoaW5raW5nIiwidGhpbmtpbmciOlt7Ig==",
+          "dHlwZSI6InRleHQiLCJ0ZXh0IjoiVHdvICJ9LHsidA==",
+          "eXBlIjoidGV4dCIsInRleHQiOiJjYWxscy4ifV19XQ==",
+          "fSwiZmluaXNoX3JlYXNvbiI6bnVsbH1dfQoKZGF0YQ==",
+          "OiB7ImlkIjoiY21wbC0xIiwib2JqZWN0IjoiY2hhdA==",
+          "LmNvbXBsZXRpb24uY2h1bmsiLCJtb2RlbCI6Im1pcw==",
+          "dHJhbC1sYXJnZS00IiwiY2hvaWNlcyI6W3siaW5kZQ==",
+          "eCI6MCwiZGVsdGEiOnsiY29udGVudCI6W3sidHlwZQ==",
+          "IjoidGV4dCIsInRleHQiOiJDYWxsaW5nICJ9LHsidA==",
+          "eXBlIjoicmVmZXJlbmNlIiwicmVmZXJlbmNlX2lkcw==",
+          "IjpbMV19XX0sImZpbmlzaF9yZWFzb24iOm51bGx9XQ==",
+          "fQoKZGF0YTogeyJpZCI6ImNtcGwtMSIsIm9iamVjdA==",
+          "IjoiY2hhdC5jb21wbGV0aW9uLmNodW5rIiwibW9kZQ==",
+          "bCI6Im1pc3RyYWwtbGFyZ2UtNCIsImNob2ljZXMiOg==",
+          "W3siaW5kZXgiOjAsImRlbHRhIjp7InRvb2xfY2FsbA==",
+          "cyI6W3siaWQiOiJjYWxsMDAwMDEiLCJpbmRleCI6MA==",
+          "LCJmdW5jdGlvbiI6eyJuYW1lIjoiYmFzaCIsImFyZw==",
+          "dW1lbnRzIjoie1wiY29tbWFuZFwiOiJ9fV19LCJmaQ==",
+          "bmlzaF9yZWFzb24iOm51bGx9XX0KCmRhdGE6IHsiaQ==",
+          "ZCI6ImNtcGwtMSIsIm9iamVjdCI6ImNoYXQuY29tcA==",
+          "bGV0aW9uLmNodW5rIiwibW9kZWwiOiJtaXN0cmFsLQ==",
+          "bGFyZ2UtNCIsImNob2ljZXMiOlt7ImluZGV4IjowLA==",
+          "ImRlbHRhIjp7InRvb2xfY2FsbHMiOlt7ImlkIjoibg==",
+          "dWxsIiwiaW5kZXgiOjEsImZ1bmN0aW9uIjp7Im5hbQ==",
+          "ZSI6InJlYWRfZmlsZSIsImFyZ3VtZW50cyI6eyJwYQ==",
+          "dGgiOiJhLnRzIn19fV19LCJmaW5pc2hfcmVhc29uIg==",
+          "Om51bGx9XX0KCmRhdGE6IHsiaWQiOiJjbXBsLTEiLA==",
+          "Im9iamVjdCI6ImNoYXQuY29tcGxldGlvbi5jaHVuaw==",
+          "IiwibW9kZWwiOiJtaXN0cmFsLWxhcmdlLTQiLCJjaA==",
+          "b2ljZXMiOlt7ImluZGV4IjowLCJkZWx0YSI6eyJ0bw==",
+          "b2xfY2FsbHMiOlt7ImlkIjoiY2FsbDAwMDAxIiwiaQ==",
+          "bmRleCI6MCwiZnVuY3Rpb24iOnsibmFtZSI6IiIsIg==",
+          "YXJndW1lbnRzIjoiXCJsc1wifSJ9fV19LCJmaW5pcw==",
+          "aF9yZWFzb24iOm51bGx9XX0KCmRhdGE6IHsiaWQiOg==",
+          "ImNtcGwtMSIsImNob2ljZXMiOlt7ImluZGV4IjowLA==",
+          "ImRlbHRhIjp7ImNvbnRlbnQiOiIifSwiZmluaXNoXw==",
+          "cmVhc29uIjoidG9vbF9jYWxscyJ9XSwidXNhZ2UiOg==",
+          "eyJwcm9tcHRfdG9rZW5zIjozMCwiY29tcGxldGlvbg==",
+          "X3Rva2VucyI6NCwidG90YWxfdG9rZW5zIjozNCwibg==",
+          "dW1fY2FjaGVkX3Rva2VucyI6NTB9fQoKZGF0YTogWw==",
+          "RE9ORV0KCg=="
+        ]
+      },
+      "events": [
+        {
+          "type": "start"
+        },
+        {
+          "type": "thinking_start",
+          "contentIndex": 0
+        },
+        {
+          "type": "thinking_delta",
+          "contentIndex": 0,
+          "delta": "Two calls."
+        },
+        {
+          "type": "thinking_end",
+          "contentIndex": 0,
+          "content": "Two calls."
+        },
+        {
+          "type": "text_start",
+          "contentIndex": 1
+        },
+        {
+          "type": "text_delta",
+          "contentIndex": 1,
+          "delta": "Calling "
+        },
+        {
+          "type": "text_end",
+          "contentIndex": 1,
+          "content": "Calling "
+        },
+        {
+          "type": "toolcall_start",
+          "contentIndex": 2
+        },
+        {
+          "type": "toolcall_delta",
+          "contentIndex": 2,
+          "delta": "{\"command\":"
+        },
+        {
+          "type": "toolcall_start",
+          "contentIndex": 3
+        },
+        {
+          "type": "toolcall_delta",
+          "contentIndex": 3,
+          "delta": "{\"path\":\"a.ts\"}"
+        },
+        {
+          "type": "toolcall_delta",
+          "contentIndex": 2,
+          "delta": "\"ls\"}"
+        },
+        {
+          "type": "toolcall_end",
+          "contentIndex": 2,
+          "toolCall": {
+            "type": "toolCall",
+            "id": "call00001",
+            "name": "bash",
+            "arguments": {
+              "command": "ls"
+            }
+          }
+        },
+        {
+          "type": "toolcall_end",
+          "contentIndex": 3,
+          "toolCall": {
+            "type": "toolCall",
+            "id": "toolcall1",
+            "name": "read_file",
+            "arguments": {
+              "path": "a.ts"
+            }
+          }
+        },
+        {
+          "type": "done",
+          "reason": "toolUse",
+          "message": {
+            "role": "assistant",
+            "content": [
+              {
+                "type": "thinking",
+                "thinking": "Two calls."
+              },
+              {
+                "type": "text",
+                "text": "Calling "
+              },
+              {
+                "type": "toolCall",
+                "id": "call00001",
+                "name": "bash",
+                "arguments": {
+                  "command": "ls"
+                }
+              },
+              {
+                "type": "toolCall",
+                "id": "toolcall1",
+                "name": "read_file",
+                "arguments": {
+                  "path": "a.ts"
+                }
+              }
+            ],
+            "api": "mistral-conversations",
+            "provider": "mistral",
+            "model": "mistral-large-4",
+            "usage": {
+              "input": 0,
+              "output": 4,
+              "cacheRead": 30,
+              "cacheWrite": 0,
+              "totalTokens": 34,
+              "cost": {
+                "input": 0,
+                "output": 0.000024,
+                "cacheRead": 0.000006,
+                "cacheWrite": 0,
+                "total": 0.00003,
+                "totalFromProvider": false
+              }
+            },
+            "stopReason": "toolUse",
+            "timestamp": 1767225600000,
+            "responseId": "cmpl-1",
+            "rawStopReason": "tool_calls"
+          }
+        }
+      ]
+    },
+    {
+      "name": "mistral-foreign-history",
+      "model": {
+        "id": "mistral-large-4",
+        "name": "Mistral Large 4",
+        "api": "mistral-conversations",
+        "provider": "mistral",
+        "baseUrl": "https://offline.invalid",
+        "reasoning": false,
+        "input": [
+          "text"
+        ],
+        "cost": {
+          "input": 2,
+          "output": 6,
+          "cacheRead": 0.2,
+          "cacheWrite": 0
+        },
+        "contextWindow": 262144,
+        "maxTokens": 65536
+      },
+      "context": {
+        "systemPrompt": "Use tools.",
+        "tools": [
+          {
+            "name": "bash",
+            "description": "Run a shell command.",
+            "parameters": {
+              "type": "object",
+              "properties": {
+                "command": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "command"
+              ]
+            }
+          }
+        ],
+        "messages": [
+          {
+            "role": "user",
+            "content": [
+              {
+                "type": "image",
+                "data": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==",
+                "mimeType": "image/png"
+              }
+            ],
+            "timestamp": 1
+          },
+          {
+            "role": "assistant",
+            "content": [
+              {
+                "type": "thinking",
+                "thinking": "hidden",
+                "thinkingSignature": "{}"
+              },
+              {
+                "type": "toolCall",
+                "id": "call_ab|fc_01",
+                "name": "bash",
+                "arguments": {
+                  "command": "ls"
+                }
+              },
+              {
+                "type": "toolCall",
+                "id": "call-12345",
+                "name": "bash",
+                "arguments": {
+                  "command": "pwd"
+                }
+              }
+            ],
+            "api": "openai-responses",
+            "provider": "openai",
+            "model": "gpt-5",
+            "usage": {
+              "input": 10,
+              "output": 5,
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "totalTokens": 15,
+              "cost": {
+                "input": 0,
+                "output": 0,
+                "cacheRead": 0,
+                "cacheWrite": 0,
+                "total": 0
+              }
+            },
+            "stopReason": "toolUse",
+            "timestamp": 2
+          },
+          {
+            "role": "toolResult",
+            "toolCallId": "call_ab|fc_01",
+            "toolName": "bash",
+            "content": [
+              {
+                "type": "text",
+                "text": "a.ts"
+              },
+              {
+                "type": "image",
+                "data": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==",
+                "mimeType": "image/png"
+              }
+            ],
+            "isError": false,
+            "timestamp": 3
+          },
+          {
+            "role": "toolResult",
+            "toolCallId": "call-12345",
+            "toolName": "bash",
+            "content": [
+              {
+                "type": "text",
+                "text": " "
+              }
+            ],
+            "isError": false,
+            "timestamp": 3
+          },
+          {
+            "role": "system",
+            "content": "Be brief.",
+            "sections": {
+              "memory": "Likes tea."
+            },
+            "timestamp": 5
+          },
+          {
+            "role": "user",
+            "content": "Go on.",
+            "timestamp": 6
+          }
+        ]
+      },
+      "options": {
+        "apiKey": "mistral-key",
+        "toolChoice": "none"
+      },
+      "env": {},
+      "ambient": {},
+      "request": {
+        "url": "https://offline.invalid/v1/chat/completions",
+        "method": "POST",
+        "headers": {
+          "accept": "text/event-stream",
+          "authorization": "Bearer mistral-key",
+          "content-type": "application/json",
+          "user-agent": "pi/1.10.0 (darwin; node/v22.23.4; arm64)"
+        },
+        "body": "{\"model\":\"mistral-large-4\",\"stream\":true,\"messages\":[{\"role\":\"system\",\"content\":\"Use tools.\\n\\nBe brief.\\n\\nLikes tea.\"},{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"(image omitted: model does not support images)\"}]},{\"role\":\"assistant\",\"prefix\":false,\"tool_calls\":[{\"id\":\"1cyomzhal\",\"type\":\"function\",\"function\":{\"name\":\"bash\",\"arguments\":\"{\\\"command\\\":\\\"ls\\\"}\"},\"index\":0},{\"id\":\"call12345\",\"type\":\"function\",\"function\":{\"name\":\"bash\",\"arguments\":\"{\\\"command\\\":\\\"pwd\\\"}\"},\"index\":0}]},{\"role\":\"tool\",\"name\":\"bash\",\"content\":[{\"type\":\"text\",\"text\":\"a.ts\\n(tool image omitted: model does not support images)\"}],\"tool_call_id\":\"1cyomzhal\"},{\"role\":\"tool\",\"name\":\"bash\",\"content\":[{\"type\":\"text\",\"text\":\"(no tool output)\"}],\"tool_call_id\":\"call12345\"},{\"role\":\"user\",\"content\":\"Go on.\"}],\"tools\":[{\"type\":\"function\",\"function\":{\"name\":\"bash\",\"description\":\"Run a shell command.\",\"parameters\":{\"type\":\"object\",\"properties\":{\"command\":{\"type\":\"string\"}},\"required\":[\"command\"]},\"strict\":false}}],\"max_tokens\":65536,\"tool_choice\":\"none\"}"
+      },
+      "response": {
+        "status": 200,
+        "chunksBase64": [
+          "ZGF0YTogeyJpZCI6ImNtcGwtMSIsIm9iamVjdCI6Ig==",
+          "Y2hhdC5jb21wbGV0aW9uLmNodW5rIiwibW9kZWwiOg==",
+          "Im1pc3RyYWwtbGFyZ2UtNCIsImNob2ljZXMiOlt7Ig==",
+          "aW5kZXgiOjAsImRlbHRhIjp7InJvbGUiOiJhc3Npcw==",
+          "dGFudCIsImNvbnRlbnQiOiJIaSJ9LCJmaW5pc2hfcg==",
+          "ZWFzb24iOm51bGx9XX0KCmRhdGE6IHsiaWQiOiJjbQ==",
+          "cGwtMSIsImNob2ljZXMiOlt7ImluZGV4IjowLCJkZQ==",
+          "bHRhIjp7ImNvbnRlbnQiOiIifSwiZmluaXNoX3JlYQ==",
+          "c29uIjoic3RvcCJ9XSwidXNhZ2UiOnsicHJvbXB0Xw==",
+          "dG9rZW5zIjoxMjAsImNvbXBsZXRpb25fdG9rZW5zIg==",
+          "OjksInRvdGFsX3Rva2VucyI6MTI5LCJwcm9tcHRfdA==",
+          "b2tlbnNfZGV0YWlscyI6eyJjYWNoZWRfdG9rZW5zIg==",
+          "OjEwMH19fQoKZGF0YTogW0RPTkVdCgo="
+        ]
+      },
+      "events": [
+        {
+          "type": "start"
+        },
+        {
+          "type": "text_start",
+          "contentIndex": 0
+        },
+        {
+          "type": "text_delta",
+          "contentIndex": 0,
+          "delta": "Hi"
+        },
+        {
+          "type": "text_end",
+          "contentIndex": 0,
+          "content": "Hi"
+        },
+        {
+          "type": "done",
+          "reason": "stop",
+          "message": {
+            "role": "assistant",
+            "content": [
+              {
+                "type": "text",
+                "text": "Hi"
+              }
+            ],
+            "api": "mistral-conversations",
+            "provider": "mistral",
+            "model": "mistral-large-4",
+            "usage": {
+              "input": 20,
+              "output": 9,
+              "cacheRead": 100,
+              "cacheWrite": 0,
+              "totalTokens": 129,
+              "cost": {
+                "input": 0.000039999999999999996,
+                "output": 0.000054,
+                "cacheRead": 0.00002,
+                "cacheWrite": 0,
+                "total": 0.00011399999999999999,
+                "totalFromProvider": false
+              }
+            },
+            "stopReason": "stop",
+            "timestamp": 1767225600000,
+            "responseId": "cmpl-1",
+            "rawStopReason": "stop"
+          }
+        }
+      ]
+    },
+    {
+      "name": "mistral-mid-conversation-system",
+      "model": {
+        "id": "mistral-large-4",
+        "name": "Mistral Large 4",
+        "api": "mistral-conversations",
+        "provider": "mistral",
+        "baseUrl": "https://offline.invalid",
+        "reasoning": false,
+        "input": [
+          "text",
+          "image"
+        ],
+        "cost": {
+          "input": 2,
+          "output": 6,
+          "cacheRead": 0.2,
+          "cacheWrite": 0
+        },
+        "contextWindow": 262144,
+        "maxTokens": 65536,
+        "compat": {
+          "supportsMidConvoSystemMessages": true
+        }
+      },
+      "context": {
+        "systemPrompt": "Be Aiden.",
+        "messages": [
+          {
+            "role": "user",
+            "content": "One.",
+            "timestamp": 1
+          },
+          {
+            "role": "assistant",
+            "content": [
+              {
+                "type": "text",
+                "text": "Two."
+              }
+            ],
+            "api": "mistral-conversations",
+            "provider": "mistral",
+            "model": "mistral-large-4",
+            "usage": {
+              "input": 10,
+              "output": 5,
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "totalTokens": 15,
+              "cost": {
+                "input": 0,
+                "output": 0,
+                "cacheRead": 0,
+                "cacheWrite": 0,
+                "total": 0
+              }
+            },
+            "stopReason": "stop",
+            "timestamp": 2
+          },
+          {
+            "role": "system",
+            "content": "",
+            "sections": {
+              "memory": "Likes tea.",
+              "rules": null
+            },
+            "timestamp": 5
+          },
+          {
+            "role": "user",
+            "content": "Three.",
+            "timestamp": 6
+          }
+        ]
+      },
+      "options": {
+        "apiKey": "mistral-key"
+      },
+      "env": {},
+      "ambient": {},
+      "request": {
+        "url": "https://offline.invalid/v1/chat/completions",
+        "method": "POST",
+        "headers": {
+          "accept": "text/event-stream",
+          "authorization": "Bearer mistral-key",
+          "content-type": "application/json",
+          "user-agent": "pi/1.10.0 (darwin; node/v22.23.4; arm64)"
+        },
+        "body": "{\"model\":\"mistral-large-4\",\"stream\":true,\"messages\":[{\"role\":\"system\",\"content\":\"Be Aiden.\"},{\"role\":\"user\",\"content\":\"One.\"},{\"role\":\"assistant\",\"prefix\":false,\"content\":[{\"type\":\"text\",\"text\":\"Two.\"}]},{\"role\":\"system\",\"content\":\"Updated system prompt section \\\"memory\\\":\\n\\nLikes tea.\\n\\nRemoved system prompt section \\\"rules\\\".\"},{\"role\":\"user\",\"content\":\"Three.\"}],\"max_tokens\":65536}"
+      },
+      "response": {
+        "status": 200,
+        "chunksBase64": [
+          "ZGF0YTogeyJpZCI6ImNtcGwtMSIsIm9iamVjdCI6Ig==",
+          "Y2hhdC5jb21wbGV0aW9uLmNodW5rIiwibW9kZWwiOg==",
+          "Im1pc3RyYWwtbGFyZ2UtNCIsImNob2ljZXMiOlt7Ig==",
+          "aW5kZXgiOjAsImRlbHRhIjp7InJvbGUiOiJhc3Npcw==",
+          "dGFudCIsImNvbnRlbnQiOiJIaSJ9LCJmaW5pc2hfcg==",
+          "ZWFzb24iOm51bGx9XX0KCmRhdGE6IHsiaWQiOiJjbQ==",
+          "cGwtMSIsImNob2ljZXMiOlt7ImluZGV4IjowLCJkZQ==",
+          "bHRhIjp7ImNvbnRlbnQiOiIifSwiZmluaXNoX3JlYQ==",
+          "c29uIjoic3RvcCJ9XSwidXNhZ2UiOnsicHJvbXB0Xw==",
+          "dG9rZW5zIjoxMjAsImNvbXBsZXRpb25fdG9rZW5zIg==",
+          "OjksInRvdGFsX3Rva2VucyI6MTI5LCJwcm9tcHRfdA==",
+          "b2tlbnNfZGV0YWlscyI6eyJjYWNoZWRfdG9rZW5zIg==",
+          "OjEwMH19fQoKZGF0YTogW0RPTkVdCgo="
+        ]
+      },
+      "events": [
+        {
+          "type": "start"
+        },
+        {
+          "type": "text_start",
+          "contentIndex": 0
+        },
+        {
+          "type": "text_delta",
+          "contentIndex": 0,
+          "delta": "Hi"
+        },
+        {
+          "type": "text_end",
+          "contentIndex": 0,
+          "content": "Hi"
+        },
+        {
+          "type": "done",
+          "reason": "stop",
+          "message": {
+            "role": "assistant",
+            "content": [
+              {
+                "type": "text",
+                "text": "Hi"
+              }
+            ],
+            "api": "mistral-conversations",
+            "provider": "mistral",
+            "model": "mistral-large-4",
+            "usage": {
+              "input": 20,
+              "output": 9,
+              "cacheRead": 100,
+              "cacheWrite": 0,
+              "totalTokens": 129,
+              "cost": {
+                "input": 0.000039999999999999996,
+                "output": 0.000054,
+                "cacheRead": 0.00002,
+                "cacheWrite": 0,
+                "total": 0.00011399999999999999,
+                "totalFromProvider": false
+              }
+            },
+            "stopReason": "stop",
+            "timestamp": 1767225600000,
+            "responseId": "cmpl-1",
+            "rawStopReason": "stop"
+          }
+        }
+      ]
+    },
+    {
+      "name": "mistral-reasoning-effort",
+      "model": {
+        "id": "mistral-medium-latest",
+        "name": "Mistral Medium",
+        "api": "mistral-conversations",
+        "provider": "mistral",
+        "baseUrl": "https://offline.invalid",
+        "reasoning": true,
+        "input": [
+          "text",
+          "image"
+        ],
+        "cost": {
+          "input": 2,
+          "output": 6,
+          "cacheRead": 0.2,
+          "cacheWrite": 0
+        },
+        "contextWindow": 262144,
+        "maxTokens": 65536,
+        "thinkingLevelMap": {
+          "off": "none",
+          "minimal": null,
+          "low": null,
+          "medium": null,
+          "high": "high"
+        }
+      },
+      "context": {
+        "messages": [
+          {
+            "role": "user",
+            "content": "2+2?",
+            "timestamp": 1
+          }
+        ]
+      },
+      "options": {
+        "apiKey": "mistral-key",
+        "reasoning": "low"
+      },
+      "env": {},
+      "ambient": {},
+      "request": {
+        "url": "https://offline.invalid/v1/chat/completions",
+        "method": "POST",
+        "headers": {
+          "accept": "text/event-stream",
+          "authorization": "Bearer mistral-key",
+          "content-type": "application/json",
+          "user-agent": "pi/1.10.0 (darwin; node/v22.23.4; arm64)"
+        },
+        "body": "{\"model\":\"mistral-medium-latest\",\"stream\":true,\"messages\":[{\"role\":\"user\",\"content\":\"2+2?\"}],\"max_tokens\":65536,\"reasoning_effort\":\"high\"}"
+      },
+      "response": {
+        "status": 200,
+        "chunksBase64": [
+          "ZGF0YTogeyJpZCI6ImNtcGwtMSIsIm9iamVjdCI6Ig==",
+          "Y2hhdC5jb21wbGV0aW9uLmNodW5rIiwibW9kZWwiOg==",
+          "Im1pc3RyYWwtbGFyZ2UtNCIsImNob2ljZXMiOlt7Ig==",
+          "aW5kZXgiOjAsImRlbHRhIjp7ImNvbnRlbnQiOiI0Ig==",
+          "fSwiZmluaXNoX3JlYXNvbiI6bnVsbH1dfQoKZGF0YQ==",
+          "OiB7ImlkIjoiY21wbC0xIiwiY2hvaWNlcyI6W3siaQ==",
+          "bmRleCI6MCwiZGVsdGEiOnsiY29udGVudCI6IiJ9LA==",
+          "ImZpbmlzaF9yZWFzb24iOiJtb2RlbF9sZW5ndGgifQ==",
+          "XSwidXNhZ2UiOnsicHJvbXB0X3Rva2VucyI6MTIwLA==",
+          "ImNvbXBsZXRpb25fdG9rZW5zIjo5LCJ0b3RhbF90bw==",
+          "a2VucyI6MTI5LCJwcm9tcHRfdG9rZW5zX2RldGFpbA==",
+          "cyI6eyJjYWNoZWRfdG9rZW5zIjoxMDB9fX0KCmRhdA==",
+          "YTogW0RPTkVdCgo="
+        ]
+      },
+      "events": [
+        {
+          "type": "start"
+        },
+        {
+          "type": "text_start",
+          "contentIndex": 0
+        },
+        {
+          "type": "text_delta",
+          "contentIndex": 0,
+          "delta": "4"
+        },
+        {
+          "type": "text_end",
+          "contentIndex": 0,
+          "content": "4"
+        },
+        {
+          "type": "done",
+          "reason": "length",
+          "message": {
+            "role": "assistant",
+            "content": [
+              {
+                "type": "text",
+                "text": "4"
+              }
+            ],
+            "api": "mistral-conversations",
+            "provider": "mistral",
+            "model": "mistral-medium-latest",
+            "usage": {
+              "input": 20,
+              "output": 9,
+              "cacheRead": 100,
+              "cacheWrite": 0,
+              "totalTokens": 129,
+              "cost": {
+                "input": 0.000039999999999999996,
+                "output": 0.000054,
+                "cacheRead": 0.00002,
+                "cacheWrite": 0,
+                "total": 0.00011399999999999999,
+                "totalFromProvider": false
+              }
+            },
+            "stopReason": "length",
+            "timestamp": 1767225600000,
+            "responseId": "cmpl-1",
+            "rawStopReason": "model_length"
+          }
+        }
+      ]
+    },
+    {
+      "name": "mistral-reasoning-off",
+      "model": {
+        "id": "mistral-medium-latest",
+        "name": "Mistral Medium",
+        "api": "mistral-conversations",
+        "provider": "mistral",
+        "baseUrl": "https://offline.invalid",
+        "reasoning": true,
+        "input": [
+          "text",
+          "image"
+        ],
+        "cost": {
+          "input": 2,
+          "output": 6,
+          "cacheRead": 0.2,
+          "cacheWrite": 0
+        },
+        "contextWindow": 262144,
+        "maxTokens": 65536,
+        "thinkingLevelMap": {
+          "off": "none",
+          "minimal": null,
+          "low": null,
+          "medium": null,
+          "high": "high"
+        }
+      },
+      "context": {
+        "messages": [
+          {
+            "role": "user",
+            "content": "2+2?",
+            "timestamp": 1
+          }
+        ]
+      },
+      "options": {
+        "apiKey": "mistral-key"
+      },
+      "env": {},
+      "ambient": {},
+      "request": {
+        "url": "https://offline.invalid/v1/chat/completions",
+        "method": "POST",
+        "headers": {
+          "accept": "text/event-stream",
+          "authorization": "Bearer mistral-key",
+          "content-type": "application/json",
+          "user-agent": "pi/1.10.0 (darwin; node/v22.23.4; arm64)"
+        },
+        "body": "{\"model\":\"mistral-medium-latest\",\"stream\":true,\"messages\":[{\"role\":\"user\",\"content\":\"2+2?\"}],\"max_tokens\":65536,\"reasoning_effort\":\"none\"}"
+      },
+      "response": {
+        "status": 200,
+        "chunksBase64": [
+          "ZGF0YTogeyJpZCI6ImNtcGwtMSIsIm9iamVjdCI6Ig==",
+          "Y2hhdC5jb21wbGV0aW9uLmNodW5rIiwibW9kZWwiOg==",
+          "Im1pc3RyYWwtbGFyZ2UtNCIsImNob2ljZXMiOlt7Ig==",
+          "aW5kZXgiOjAsImRlbHRhIjp7InJvbGUiOiJhc3Npcw==",
+          "dGFudCIsImNvbnRlbnQiOiJIaSJ9LCJmaW5pc2hfcg==",
+          "ZWFzb24iOm51bGx9XX0KCmRhdGE6IHsiaWQiOiJjbQ==",
+          "cGwtMSIsImNob2ljZXMiOlt7ImluZGV4IjowLCJkZQ==",
+          "bHRhIjp7ImNvbnRlbnQiOiIifSwiZmluaXNoX3JlYQ==",
+          "c29uIjoic3RvcCJ9XSwidXNhZ2UiOnsicHJvbXB0Xw==",
+          "dG9rZW5zIjoxMjAsImNvbXBsZXRpb25fdG9rZW5zIg==",
+          "OjksInRvdGFsX3Rva2VucyI6MTI5LCJwcm9tcHRfdA==",
+          "b2tlbnNfZGV0YWlscyI6eyJjYWNoZWRfdG9rZW5zIg==",
+          "OjEwMH19fQoKZGF0YTogW0RPTkVdCgo="
+        ]
+      },
+      "events": [
+        {
+          "type": "start"
+        },
+        {
+          "type": "text_start",
+          "contentIndex": 0
+        },
+        {
+          "type": "text_delta",
+          "contentIndex": 0,
+          "delta": "Hi"
+        },
+        {
+          "type": "text_end",
+          "contentIndex": 0,
+          "content": "Hi"
+        },
+        {
+          "type": "done",
+          "reason": "stop",
+          "message": {
+            "role": "assistant",
+            "content": [
+              {
+                "type": "text",
+                "text": "Hi"
+              }
+            ],
+            "api": "mistral-conversations",
+            "provider": "mistral",
+            "model": "mistral-medium-latest",
+            "usage": {
+              "input": 20,
+              "output": 9,
+              "cacheRead": 100,
+              "cacheWrite": 0,
+              "totalTokens": 129,
+              "cost": {
+                "input": 0.000039999999999999996,
+                "output": 0.000054,
+                "cacheRead": 0.00002,
+                "cacheWrite": 0,
+                "total": 0.00011399999999999999,
+                "totalFromProvider": false
+              }
+            },
+            "stopReason": "stop",
+            "timestamp": 1767225600000,
+            "responseId": "cmpl-1",
+            "rawStopReason": "stop"
+          }
+        }
+      ]
+    },
+    {
+      "name": "mistral-prompt-mode",
+      "model": {
+        "id": "magistral-medium-latest",
+        "name": "Magistral Medium",
+        "api": "mistral-conversations",
+        "provider": "mistral",
+        "baseUrl": "https://offline.invalid",
+        "reasoning": true,
+        "input": [
+          "text",
+          "image"
+        ],
+        "cost": {
+          "input": 2,
+          "output": 6,
+          "cacheRead": 0.2,
+          "cacheWrite": 0
+        },
+        "contextWindow": 262144,
+        "maxTokens": 65536
+      },
+      "context": {
+        "messages": [
+          {
+            "role": "user",
+            "content": "2+2?",
+            "timestamp": 1
+          }
+        ]
+      },
+      "options": {
+        "apiKey": "mistral-key",
+        "reasoning": "high",
+        "sessionId": "session-1",
+        "headers": {
+          "X-Affinity": "mine"
+        }
+      },
+      "env": {},
+      "ambient": {},
+      "request": {
+        "url": "https://offline.invalid/v1/chat/completions",
+        "method": "POST",
+        "headers": {
+          "accept": "text/event-stream",
+          "authorization": "Bearer mistral-key",
+          "content-type": "application/json",
+          "user-agent": "pi/1.10.0 (darwin; node/v22.23.4; arm64)",
+          "x-affinity": "mine"
+        },
+        "body": "{\"model\":\"magistral-medium-latest\",\"stream\":true,\"messages\":[{\"role\":\"user\",\"content\":\"2+2?\"}],\"max_tokens\":65536,\"prompt_mode\":\"reasoning\",\"prompt_cache_key\":\"session-1\"}"
+      },
+      "response": {
+        "status": 200,
+        "chunksBase64": [
+          "ZGF0YTogeyJpZCI6ImNtcGwtMSIsIm9iamVjdCI6Ig==",
+          "Y2hhdC5jb21wbGV0aW9uLmNodW5rIiwibW9kZWwiOg==",
+          "Im1pc3RyYWwtbGFyZ2UtNCIsImNob2ljZXMiOlt7Ig==",
+          "aW5kZXgiOjAsImRlbHRhIjp7InJvbGUiOiJhc3Npcw==",
+          "dGFudCIsImNvbnRlbnQiOiJIaSJ9LCJmaW5pc2hfcg==",
+          "ZWFzb24iOm51bGx9XX0KCmRhdGE6IHsiaWQiOiJjbQ==",
+          "cGwtMSIsImNob2ljZXMiOlt7ImluZGV4IjowLCJkZQ==",
+          "bHRhIjp7ImNvbnRlbnQiOiIifSwiZmluaXNoX3JlYQ==",
+          "c29uIjoic3RvcCJ9XSwidXNhZ2UiOnsicHJvbXB0Xw==",
+          "dG9rZW5zIjoxMjAsImNvbXBsZXRpb25fdG9rZW5zIg==",
+          "OjksInRvdGFsX3Rva2VucyI6MTI5LCJwcm9tcHRfdA==",
+          "b2tlbnNfZGV0YWlscyI6eyJjYWNoZWRfdG9rZW5zIg==",
+          "OjEwMH19fQoKZGF0YTogW0RPTkVdCgo="
+        ]
+      },
+      "events": [
+        {
+          "type": "start"
+        },
+        {
+          "type": "text_start",
+          "contentIndex": 0
+        },
+        {
+          "type": "text_delta",
+          "contentIndex": 0,
+          "delta": "Hi"
+        },
+        {
+          "type": "text_end",
+          "contentIndex": 0,
+          "content": "Hi"
+        },
+        {
+          "type": "done",
+          "reason": "stop",
+          "message": {
+            "role": "assistant",
+            "content": [
+              {
+                "type": "text",
+                "text": "Hi"
+              }
+            ],
+            "api": "mistral-conversations",
+            "provider": "mistral",
+            "model": "magistral-medium-latest",
+            "usage": {
+              "input": 20,
+              "output": 9,
+              "cacheRead": 100,
+              "cacheWrite": 0,
+              "totalTokens": 129,
+              "cost": {
+                "input": 0.000039999999999999996,
+                "output": 0.000054,
+                "cacheRead": 0.00002,
+                "cacheWrite": 0,
+                "total": 0.00011399999999999999,
+                "totalFromProvider": false
+              }
+            },
+            "stopReason": "stop",
+            "timestamp": 1767225600000,
+            "responseId": "cmpl-1",
+            "rawStopReason": "stop"
+          }
+        }
+      ]
+    },
+    {
+      "name": "mistral-stopped",
+      "model": {
+        "id": "mistral-large-4",
+        "name": "Mistral Large 4",
+        "api": "mistral-conversations",
+        "provider": "mistral",
+        "baseUrl": "https://offline.invalid",
+        "reasoning": false,
+        "input": [
+          "text",
+          "image"
+        ],
+        "cost": {
+          "input": 2,
+          "output": 6,
+          "cacheRead": 0.2,
+          "cacheWrite": 0
+        },
+        "contextWindow": 262144,
+        "maxTokens": 65536
+      },
+      "context": {
+        "messages": [
+          {
+            "role": "user",
+            "content": "Hi",
+            "timestamp": 1
+          }
+        ]
+      },
+      "options": {
+        "apiKey": "mistral-key"
+      },
+      "env": {},
+      "ambient": {},
+      "request": {
+        "url": "https://offline.invalid/v1/chat/completions",
+        "method": "POST",
+        "headers": {
+          "accept": "text/event-stream",
+          "authorization": "Bearer mistral-key",
+          "content-type": "application/json",
+          "user-agent": "pi/1.10.0 (darwin; node/v22.23.4; arm64)"
+        },
+        "body": "{\"model\":\"mistral-large-4\",\"stream\":true,\"messages\":[{\"role\":\"user\",\"content\":\"Hi\"}],\"max_tokens\":65536}"
+      },
+      "response": {
+        "status": 200,
+        "chunksBase64": [
+          "ZGF0YTogeyJpZCI6ImNtcGwtMSIsIm9iamVjdCI6Ig==",
+          "Y2hhdC5jb21wbGV0aW9uLmNodW5rIiwibW9kZWwiOg==",
+          "Im1pc3RyYWwtbGFyZ2UtNCIsImNob2ljZXMiOlt7Ig==",
+          "aW5kZXgiOjAsImRlbHRhIjp7ImNvbnRlbnQiOiJJIg==",
+          "fSwiZmluaXNoX3JlYXNvbiI6bnVsbH1dfQoKZGF0YQ==",
+          "OiB7ImlkIjoiY21wbC0xIiwiY2hvaWNlcyI6W3siaQ==",
+          "bmRleCI6MCwiZGVsdGEiOnsiY29udGVudCI6IiJ9LA==",
+          "ImZpbmlzaF9yZWFzb24iOiJlcnJvciJ9XSwidXNhZw==",
+          "ZSI6eyJwcm9tcHRfdG9rZW5zIjoxMjAsImNvbXBsZQ==",
+          "dGlvbl90b2tlbnMiOjksInRvdGFsX3Rva2VucyI6MQ==",
+          "MjksInByb21wdF90b2tlbnNfZGV0YWlscyI6eyJjYQ==",
+          "Y2hlZF90b2tlbnMiOjEwMH19fQoKZGF0YTogW0RPTg==",
+          "RV0KCg=="
+        ]
+      },
+      "events": [
+        {
+          "type": "start"
+        },
+        {
+          "type": "text_start",
+          "contentIndex": 0
+        },
+        {
+          "type": "text_delta",
+          "contentIndex": 0,
+          "delta": "I"
+        },
+        {
+          "type": "text_end",
+          "contentIndex": 0,
+          "content": "I"
+        },
+        {
+          "type": "error",
+          "reason": "error",
+          "error": {
+            "role": "assistant",
+            "content": [
+              {
+                "type": "text",
+                "text": "I"
+              }
+            ],
+            "api": "mistral-conversations",
+            "provider": "mistral",
+            "model": "mistral-large-4",
+            "usage": {
+              "input": 20,
+              "output": 9,
+              "cacheRead": 100,
+              "cacheWrite": 0,
+              "totalTokens": 129,
+              "cost": {
+                "input": 0.000039999999999999996,
+                "output": 0.000054,
+                "cacheRead": 0.00002,
+                "cacheWrite": 0,
+                "total": 0.00011399999999999999,
+                "totalFromProvider": false
+              }
+            },
+            "stopReason": "error",
+            "timestamp": 1767225600000,
+            "responseId": "cmpl-1",
+            "rawStopReason": "error",
+            "errorMessage": "Provider stopped with: error"
+          }
+        }
+      ]
+    },
+    {
+      "name": "mistral-cut-off",
+      "model": {
+        "id": "mistral-large-4",
+        "name": "Mistral Large 4",
+        "api": "mistral-conversations",
+        "provider": "mistral",
+        "baseUrl": "https://offline.invalid",
+        "reasoning": false,
+        "input": [
+          "text",
+          "image"
+        ],
+        "cost": {
+          "input": 2,
+          "output": 6,
+          "cacheRead": 0.2,
+          "cacheWrite": 0
+        },
+        "contextWindow": 262144,
+        "maxTokens": 65536
+      },
+      "context": {
+        "messages": [
+          {
+            "role": "user",
+            "content": "Hi",
+            "timestamp": 1
+          }
+        ]
+      },
+      "options": {
+        "apiKey": "mistral-key"
+      },
+      "env": {},
+      "ambient": {},
+      "request": {
+        "url": "https://offline.invalid/v1/chat/completions",
+        "method": "POST",
+        "headers": {
+          "accept": "text/event-stream",
+          "authorization": "Bearer mistral-key",
+          "content-type": "application/json",
+          "user-agent": "pi/1.10.0 (darwin; node/v22.23.4; arm64)"
+        },
+        "body": "{\"model\":\"mistral-large-4\",\"stream\":true,\"messages\":[{\"role\":\"user\",\"content\":\"Hi\"}],\"max_tokens\":65536}"
+      },
+      "response": {
+        "status": 200,
+        "chunksBase64": [
+          "ZGF0YTogeyJpZCI6ImNtcGwtMSIsIm9iamVjdCI6Ig==",
+          "Y2hhdC5jb21wbGV0aW9uLmNodW5rIiwibW9kZWwiOg==",
+          "Im1pc3RyYWwtbGFyZ2UtNCIsImNob2ljZXMiOlt7Ig==",
+          "aW5kZXgiOjAsImRlbHRhIjp7ImNvbnRlbnQiOiJJIg==",
+          "fSwiZmluaXNoX3JlYXNvbiI6bnVsbH1dfQoK"
+        ]
+      },
+      "events": [
+        {
+          "type": "start"
+        },
+        {
+          "type": "text_start",
+          "contentIndex": 0
+        },
+        {
+          "type": "text_delta",
+          "contentIndex": 0,
+          "delta": "I"
+        },
+        {
+          "type": "text_end",
+          "contentIndex": 0,
+          "content": "I"
+        },
+        {
+          "type": "error",
+          "reason": "error",
+          "error": {
+            "role": "assistant",
+            "content": [
+              {
+                "type": "text",
+                "text": "I"
+              }
+            ],
+            "api": "mistral-conversations",
+            "provider": "mistral",
+            "model": "mistral-large-4",
+            "usage": {
+              "input": 0,
+              "output": 0,
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "totalTokens": 0,
+              "cost": {
+                "input": 0,
+                "output": 0,
+                "cacheRead": 0,
+                "cacheWrite": 0,
+                "total": 0
+              }
+            },
+            "stopReason": "error",
+            "timestamp": 1767225600000,
+            "responseId": "cmpl-1",
+            "errorMessage": "Mistral stream ended without a finish reason"
+          }
+        }
+      ]
+    },
+    {
+      "name": "mistral-invalid-event",
+      "model": {
+        "id": "mistral-large-4",
+        "name": "Mistral Large 4",
+        "api": "mistral-conversations",
+        "provider": "mistral",
+        "baseUrl": "https://offline.invalid",
+        "reasoning": false,
+        "input": [
+          "text",
+          "image"
+        ],
+        "cost": {
+          "input": 2,
+          "output": 6,
+          "cacheRead": 0.2,
+          "cacheWrite": 0
+        },
+        "contextWindow": 262144,
+        "maxTokens": 65536
+      },
+      "context": {
+        "messages": [
+          {
+            "role": "user",
+            "content": "Hi",
+            "timestamp": 1
+          }
+        ]
+      },
+      "options": {
+        "apiKey": "mistral-key"
+      },
+      "env": {},
+      "ambient": {},
+      "request": {
+        "url": "https://offline.invalid/v1/chat/completions",
+        "method": "POST",
+        "headers": {
+          "accept": "text/event-stream",
+          "authorization": "Bearer mistral-key",
+          "content-type": "application/json",
+          "user-agent": "pi/1.10.0 (darwin; node/v22.23.4; arm64)"
+        },
+        "body": "{\"model\":\"mistral-large-4\",\"stream\":true,\"messages\":[{\"role\":\"user\",\"content\":\"Hi\"}],\"max_tokens\":65536}"
+      },
+      "response": {
+        "status": 200,
+        "chunksBase64": [
+          "ZGF0YTogeyJpZCI6ImNtcGwtMSIsIm9iamVjdCI6Ig==",
+          "Y2hhdC5jb21wbGV0aW9uLmNodW5rIiwibW9kZWwiOg==",
+          "Im1pc3RyYWwtbGFyZ2UtNCIsImNob2ljZXMiOlt7Ig==",
+          "aW5kZXgiOjAsImRlbHRhIjp7ImNvbnRlbnQiOiJJIg==",
+          "fSwiZmluaXNoX3JlYXNvbiI6bnVsbH1dfQoKZGF0YQ==",
+          "OiB7Im9iamVjdCI6ImVycm9yIiwibWVzc2FnZSI6Ig==",
+          "b3ZlcmxvYWRlZCJ9Cgo="
+        ]
+      },
+      "events": [
+        {
+          "type": "start"
+        },
+        {
+          "type": "text_start",
+          "contentIndex": 0
+        },
+        {
+          "type": "text_delta",
+          "contentIndex": 0,
+          "delta": "I"
+        },
+        {
+          "type": "error",
+          "reason": "error",
+          "error": {
+            "role": "assistant",
+            "content": [
+              {
+                "type": "text",
+                "text": "I"
+              }
+            ],
+            "api": "mistral-conversations",
+            "provider": "mistral",
+            "model": "mistral-large-4",
+            "usage": {
+              "input": 0,
+              "output": 0,
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "totalTokens": 0,
+              "cost": {
+                "input": 0,
+                "output": 0,
+                "cacheRead": 0,
+                "cacheWrite": 0,
+                "total": 0
+              }
+            },
+            "stopReason": "error",
+            "timestamp": 1767225600000,
+            "responseId": "cmpl-1",
+            "errorMessage": "Invalid Mistral streaming event"
+          }
+        }
+      ]
+    },
+    {
+      "name": "mistral-http-401",
+      "model": {
+        "id": "mistral-large-4",
+        "name": "Mistral Large 4",
+        "api": "mistral-conversations",
+        "provider": "mistral",
+        "baseUrl": "https://offline.invalid",
+        "reasoning": false,
+        "input": [
+          "text",
+          "image"
+        ],
+        "cost": {
+          "input": 2,
+          "output": 6,
+          "cacheRead": 0.2,
+          "cacheWrite": 0
+        },
+        "contextWindow": 262144,
+        "maxTokens": 65536
+      },
+      "context": {
+        "messages": [
+          {
+            "role": "user",
+            "content": "Hi",
+            "timestamp": 1
+          }
+        ]
+      },
+      "options": {
+        "apiKey": "mistral-key"
+      },
+      "env": {},
+      "ambient": {},
+      "request": {
+        "url": "https://offline.invalid/v1/chat/completions",
+        "method": "POST",
+        "headers": {
+          "accept": "text/event-stream",
+          "authorization": "Bearer mistral-key",
+          "content-type": "application/json",
+          "user-agent": "pi/1.10.0 (darwin; node/v22.23.4; arm64)"
+        },
+        "body": "{\"model\":\"mistral-large-4\",\"stream\":true,\"messages\":[{\"role\":\"user\",\"content\":\"Hi\"}],\"max_tokens\":65536}"
+      },
+      "response": {
+        "status": 401,
+        "chunksBase64": [
+          "IHsiZGV0YWlsIjoiVW5hdXRob3JpemVkIn0K"
+        ]
+      },
+      "events": [
+        {
+          "type": "error",
+          "reason": "error",
+          "error": {
+            "role": "assistant",
+            "content": [],
+            "api": "mistral-conversations",
+            "provider": "mistral",
+            "model": "mistral-large-4",
+            "usage": {
+              "input": 0,
+              "output": 0,
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "totalTokens": 0,
+              "cost": {
+                "input": 0,
+                "output": 0,
+                "cacheRead": 0,
+                "cacheWrite": 0,
+                "total": 0
+              }
+            },
+            "stopReason": "error",
+            "timestamp": 1767225600000,
+            "errorMessage": "Mistral API error (401): {\"detail\":\"Unauthorized\"}"
+          }
+        }
+      ]
+    },
+    {
+      "name": "mistral-http-503-empty",
+      "model": {
+        "id": "mistral-large-4",
+        "name": "Mistral Large 4",
+        "api": "mistral-conversations",
+        "provider": "mistral",
+        "baseUrl": "https://offline.invalid",
+        "reasoning": false,
+        "input": [
+          "text",
+          "image"
+        ],
+        "cost": {
+          "input": 2,
+          "output": 6,
+          "cacheRead": 0.2,
+          "cacheWrite": 0
+        },
+        "contextWindow": 262144,
+        "maxTokens": 65536
+      },
+      "context": {
+        "messages": [
+          {
+            "role": "user",
+            "content": "Hi",
+            "timestamp": 1
+          }
+        ]
+      },
+      "options": {
+        "apiKey": "mistral-key"
+      },
+      "env": {},
+      "ambient": {},
+      "request": {
+        "url": "https://offline.invalid/v1/chat/completions",
+        "method": "POST",
+        "headers": {
+          "accept": "text/event-stream",
+          "authorization": "Bearer mistral-key",
+          "content-type": "application/json",
+          "user-agent": "pi/1.10.0 (darwin; node/v22.23.4; arm64)"
+        },
+        "body": "{\"model\":\"mistral-large-4\",\"stream\":true,\"messages\":[{\"role\":\"user\",\"content\":\"Hi\"}],\"max_tokens\":65536}"
+      },
+      "response": {
+        "status": 503,
+        "chunksBase64": []
+      },
+      "events": [
+        {
+          "type": "error",
+          "reason": "error",
+          "error": {
+            "role": "assistant",
+            "content": [],
+            "api": "mistral-conversations",
+            "provider": "mistral",
+            "model": "mistral-large-4",
+            "usage": {
+              "input": 0,
+              "output": 0,
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "totalTokens": 0,
+              "cost": {
+                "input": 0,
+                "output": 0,
+                "cacheRead": 0,
+                "cacheWrite": 0,
+                "total": 0
+              }
+            },
+            "stopReason": "error",
+            "timestamp": 1767225600000,
+            "errorMessage": "Mistral API error (503): Service Unavailable"
+          }
+        }
+      ]
+    },
+    {
+      "name": "mistral-no-key",
+      "model": {
+        "id": "mistral-large-4",
+        "name": "Mistral Large 4",
+        "api": "mistral-conversations",
+        "provider": "mistral",
+        "baseUrl": "https://offline.invalid",
+        "reasoning": false,
+        "input": [
+          "text",
+          "image"
+        ],
+        "cost": {
+          "input": 2,
+          "output": 6,
+          "cacheRead": 0.2,
+          "cacheWrite": 0
+        },
+        "contextWindow": 262144,
+        "maxTokens": 65536
+      },
+      "context": {
+        "messages": [
+          {
+            "role": "user",
+            "content": "Hi",
+            "timestamp": 1
+          }
+        ]
+      },
+      "options": {},
+      "env": {},
+      "ambient": {},
+      "thrown": "No API key for provider: mistral",
+      "response": {
+        "status": 200,
+        "chunksBase64": []
+      },
+      "events": []
+    }
+  ]
+}
