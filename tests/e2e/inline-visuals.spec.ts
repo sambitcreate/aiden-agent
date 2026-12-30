@@ -163,7 +163,24 @@ test("a reply draws native and HTML visuals inline, and both get snapshots for p
       .find((window) => window.isVisible())!
       .setSize(1800, 1100),
   );
+  await expect(reopened.getByText("Later history 63.", { exact: true })).toBeVisible({
+    timeout: 15_000,
+  });
   const frame = reopened.locator('iframe[title="Weekly total"]');
+  const scroller = reopened.locator("[data-scroll-top]").first();
+  await expect
+    .poll(
+      async () => {
+        if ((await frame.count()) > 0) return true;
+        await scroller.evaluate((element) => {
+          element.scrollTop = 0;
+          element.dispatchEvent(new Event("scroll"));
+        });
+        return (await frame.count()) > 0;
+      },
+      { timeout: 15_000 },
+    )
+    .toBe(true);
   await frame.scrollIntoViewIfNeeded();
   await expect(frame).toBeInViewport();
   const outerEdgeVisible = await frame.evaluate((element) => {
