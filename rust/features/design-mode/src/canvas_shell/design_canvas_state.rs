@@ -5171,6 +5171,7 @@ impl DesignCanvasShell {
 
     /// Opens `Add ▸ Component cards…` and discovers the workspace's cards.
     pub fn open_component_picker(&mut self, opener: Option<&str>) {
+        self.toolbar.picker.can_ask_aiden = true;
         let seq = self.toolbar.picker.open_and_begin_load(opener);
         self.load_component_cards(seq, None);
     }

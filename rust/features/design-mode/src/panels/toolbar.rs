@@ -585,7 +585,7 @@ pub fn design_toolbar_view_with<S: 'static>(
                 state_mut: Rc::new(move |s: &mut S| &mut sm_fn(s).picker),
                 on_close: Rc::new(move |s: &mut S, tx: &mut Tx| {
                     sm_fn(s).picker.close();
-                    tx.focus(TOOLBAR_ADD_KEY, true);
+                    tx.focus(TOOLBAR_ADD_KEY, tx.focus_visible());
                 }),
                 on_place: Rc::new(move |s: &mut S, req, tx| place_fn(s, req, tx)),
                 on_switch_app: Rc::new(move |s: &mut S, root, tx| switch_fn(s, root, tx)),

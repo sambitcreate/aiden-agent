@@ -925,4 +925,13 @@ pub trait ComposerHost: AppEnv + AppFeedback + AppOverlays {
     ) -> Option<std::rc::Rc<std::cell::RefCell<crate::design::DesignElementChipStore>>> {
         None
     }
+    /// Whether a host that keeps the chips itself has some for this chat. They make a message on
+    /// their own, and [`ComposerHost::send`] puts them on it.
+    fn has_host_design_chips(&self) -> bool {
+        false
+    }
+    /// The chips of [`ComposerHost::has_host_design_chips`], drawn where the composer shows its own.
+    fn host_design_chips(&self, _p: &aiden_ui::Pal, _t: &aiden_ui::Type) -> Option<rune::El> {
+        None
+    }
 }

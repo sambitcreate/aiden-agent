@@ -1,0 +1,224 @@
+{
+  "about": "workbench/design-frames: frames of an app that does not run, and comments waiting to be sent",
+  "extends": "design",
+  "channels": {
+    "app:getInfo": {
+      "name": "Aiden Agent",
+      "version": "0.0.0-reference",
+      "environment": "reference",
+      "capabilities": {
+        "platform": "darwin",
+        "subagents": true,
+        "bots": true,
+        "appUpdates": false,
+        "appUpdateNeedsPassword": false,
+        "computerUse": true,
+        "botComputers": true,
+        "hooks": true,
+        "mcpServer": true,
+        "childChats": true,
+        "dockIcon": true,
+        "badgeCount": true,
+        "accessibilityPaste": true,
+        "dictationHoldToTalk": true,
+        "dictationHoldSetup": false,
+        "dictationHoldTrigger": null,
+        "linuxPaste": false,
+        "nativeShare": true,
+        "macAppConnectors": true,
+        "appleFoundationModels": true,
+        "geminiLive": true,
+        "devices": true,
+        "createImages": true,
+        "designMode": true,
+        "designLive": true
+      }
+    },
+    "chats:list": [
+      {
+        "id": "scene-chat",
+        "workspaceId": "aiden-e2e-workspace",
+        "title": "Plan the launch checklist",
+        "createdAt": 1764000000000,
+        "updatedAt": 1764000001000,
+        "lastActivityAt": 1764000001000,
+        "designMode": true
+      },
+      {
+        "id": "scene-older",
+        "workspaceId": "aiden-e2e-workspace",
+        "title": "Summarize the notes",
+        "createdAt": 1763913600000,
+        "updatedAt": 1763913600000,
+        "lastActivityAt": 1763913600000
+      }
+    ],
+    "chats:get": {
+      "$byArg": {
+        "scene-chat": {
+          "chat": {
+            "id": "scene-chat",
+            "workspaceId": "aiden-e2e-workspace",
+            "title": "Plan the launch checklist",
+            "createdAt": 1764000000000,
+            "updatedAt": 1764000001000,
+            "messages": [
+              {
+                "id": "m1",
+                "role": "user",
+                "content": "Help me plan the launch checklist.",
+                "createdAt": 1764000000000
+              },
+              {
+                "id": "m2",
+                "role": "assistant",
+                "content": "Here is a short checklist:\n\n1. Freeze the release branch.\n2. Run the full test suite.\n3. Write the release notes.",
+                "createdAt": 1764000001000
+              }
+            ],
+            "designMode": true
+          },
+          "imageArtifactRecoveryPending": false,
+          "imageArtifactRecoveryUnavailable": false,
+          "reconciliation": null
+        }
+      },
+      "$default": {
+        "chat": null,
+        "imageArtifactRecoveryPending": false,
+        "imageArtifactRecoveryUnavailable": false,
+        "reconciliation": null
+      }
+    },
+    "designCanvas:get": {
+      "version": 3,
+      "revision": 5,
+      "pages": [
+        {
+          "id": "p1",
+          "name": "Launch page"
+        },
+        {
+          "id": "p2",
+          "name": "Ideas"
+        }
+      ],
+      "chatPages": {
+        "scene-chat": "p1"
+      },
+      "frames": [
+        {
+          "id": "g1",
+          "kind": "app",
+          "title": "Pricing",
+          "x": 30,
+          "y": 90,
+          "w": 240,
+          "h": 190,
+          "pageId": "p1",
+          "createdBy": "person",
+          "route": "/pricing",
+          "appRoot": "."
+        },
+        {
+          "id": "g2",
+          "kind": "component",
+          "title": "Primary",
+          "x": 300,
+          "y": 90,
+          "w": 220,
+          "h": 190,
+          "pageId": "p1",
+          "createdBy": "person",
+          "componentFile": "src/Button.canvas.tsx",
+          "exportName": "Primary",
+          "appRoot": "."
+        },
+        {
+          "id": "g3",
+          "kind": "styles",
+          "title": "Styles",
+          "x": 30,
+          "y": 340,
+          "w": 240,
+          "h": 220,
+          "pageId": "p1",
+          "createdBy": "person",
+          "appRoot": "."
+        },
+        {
+          "id": "g4",
+          "kind": "image",
+          "title": "logo.png",
+          "x": 300,
+          "y": 340,
+          "w": 220,
+          "h": 190,
+          "pageId": "p1",
+          "createdBy": "person",
+          "path": "logo.png"
+        }
+      ],
+      "comments": [
+        {
+          "id": "c1",
+          "pageId": "p1",
+          "frameId": "g1",
+          "x": 240,
+          "y": 120,
+          "note": "Make this warmer",
+          "state": "open",
+          "queued": true,
+          "chatId": "scene-chat",
+          "anchorState": "anchored",
+          "createdAt": "2025-11-24T10:00:00.000Z"
+        },
+        {
+          "id": "c2",
+          "pageId": "p1",
+          "x": 280,
+          "y": 300,
+          "note": "Add a button here",
+          "state": "open",
+          "queued": true,
+          "chatId": "scene-chat",
+          "anchorState": "anchored",
+          "createdAt": "2025-11-24T10:01:00.000Z"
+        }
+      ]
+    },
+    "designCanvas:save": {
+      "ok": true,
+      "revision": 6
+    },
+    "app:designWindowCanWiden": false,
+    "designCanvas:view": null,
+    "designCanvas:grant": {
+      "grant": "g1"
+    },
+    "designCanvas:view:get": null,
+    "designApp:saveWatchOff:get": null,
+    "designCanvas:cancelComponentSnapshots": true,
+    "designCanvas:watch": null,
+    "designApp:status:get": {
+      "workspaceId": "aiden-e2e-workspace",
+      "apps": [],
+      "candidates": [],
+      "chosen": [],
+      "servers": [],
+      "targets": []
+    },
+    "designApp:boardStatus:get": {
+      "workspaceId": "aiden-e2e-workspace",
+      "boards": []
+    },
+    "designCanvas:stylesWatch": {
+      "failed": []
+    },
+    "designCanvas:designSystem": {
+      "status": "missing",
+      "appRoot": ".",
+      "target": "DESIGN.md"
+    }
+  }
+}

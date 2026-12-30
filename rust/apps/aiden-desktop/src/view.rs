@@ -147,22 +147,6 @@ fn composer_dock(s: &App, cx: &Cx<App>) -> El {
     // Tailwind's `sm:` is the viewport width.
     let bottom = if s.viewport().0 >= 640.0 { 20.0 } else { 16.0 };
     let mut column = col().key("chat-footer-column").shrink().min_h(0.0).justify_end().pt(12.0).pb(bottom);
-    if s.is_open_chat_design_mode_on()
-        && s.open_chat_id().is_some_and(|cid| !s.design_pane.composer_chips(cid).chips.is_empty())
-    {
-        column = column.child(aiden_feature_design_mode::panels::element_chips::design_element_chips_view::<App>(
-            s,
-            aiden_feature_design_mode::panels::element_chips::DesignElementChipsHooks {
-                state: |app: &App| &app.design_pane.shell.element_chips_ui,
-                state_mut: |app: &mut App| &mut app.design_pane.shell.element_chips_ui,
-                on_focus_composer: |_app: &mut App, tx: &mut Tx| {
-                    tx.focus(COMPOSER_INPUT_KEY, true);
-                },
-            },
-            &p,
-            &t,
-        ));
-    }
     // Post-onboarding `Get started` strip (`OnboardingGetStartedStrip`, `#1047`): shown above the
     // composer on empty new chats once onboarding is closed and until dismissed.
     let show_get_started = matches!(s.route(), Route::Home)

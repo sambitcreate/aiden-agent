@@ -62,7 +62,7 @@ fn changed_repository(dir: &Path) {
 }
 
 fn launch(options: Options) -> AppHarness {
-    let mut app = AppHarness::launch(Options { viewport: (1280.0, 800.0), ..options }.golden());
+    let mut app = AppHarness::launch(options.golden());
     changed_repository(app.workspace_dir());
     app.finish_lm_studio_onboarding();
     app.wait_for_toasts_to_clear();
@@ -70,7 +70,7 @@ fn launch(options: Options) -> AppHarness {
 }
 
 fn workspace() -> Options {
-    Options::default().with_workspace("Aiden E2E workspace")
+    Options { viewport: (1280.0, 800.0), ..Options::default().with_workspace("Aiden E2E workspace") }
 }
 
 /// Writes the state in both themes when `AIDEN_SNAP_DIR` is set.
@@ -160,12 +160,30 @@ fn quick_view_as_main_draws_it() {
     snap(&mut app, "push-dialog");
 }
 
-/// The canvas page of the reference story `design`, with this chat in the place of the story's.
-fn story_canvas(chat_id: &str) -> aiden_design_core::schema::DesignCanvas {
-    let story = include_str!("../../../../parity/fixtures/workbench/stories/design.json");
+/// The canvas page of a reference story, with this chat in the place of the story's.
+fn story_canvas(story: &str, chat_id: &str) -> aiden_design_core::schema::DesignCanvas {
     let story: serde_json::Value = serde_json::from_str(story).expect("the story");
     let doc = story["channels"]["designCanvas:get"].to_string().replace("scene-chat", chat_id);
     serde_json::from_str(&doc).expect("the story's canvas")
+}
+
+/// Words that are wider than the Styles card must wrap: nothing in it stands right of its edge.
+fn stays_in_the_styles_card(app: &AppHarness) {
+    let card = app.role("region", "Styles for Styles").expect("the Styles frame");
+    let (right, inside) = (card.info.rect[0] + card.info.rect[2], format!("{}/", card.info.path));
+    for part in app.h.elements().into_iter().filter(|e| e.path.starts_with(&inside)) {
+        assert!(part.rect[0] + part.rect[2] <= right + 0.5, "{:?} {:?} leaves {right}", part.path, part.rect);
+    }
+}
+
+fn show_canvas(app: &mut AppHarness, story: &'static str) {
+    app.h.update(move |s, _| {
+        let shell = &mut s.design_pane.shell;
+        let doc = story_canvas(story, &shell.chat_id);
+        shell.sync.change(std::rc::Rc::new(move |_| doc.clone()), true);
+        shell.sync_effects();
+        shell.show_page("p1");
+    });
 }
 
 /// The design canvas: its tools, menus, side panel and comments.
@@ -180,13 +198,13 @@ fn the_design_canvas_as_main_draws_it() {
     app.wait_for_toasts_to_clear();
     snap(&mut app, "design-empty");
 
-    app.h.update(|s, _| {
-        let shell = &mut s.design_pane.shell;
-        let doc = story_canvas(&shell.chat_id);
-        shell.sync.change(std::rc::Rc::new(move |_| doc.clone()), true);
-        shell.sync_effects();
-        shell.show_page("p1");
-    });
+    show_canvas(&mut app, include_str!("../../../../../parity/fixtures/workbench/stories/design-frames.json"));
+    app.wait_until("the waiting comments", |a| a.h.by_key(aiden_feature_composer::DESIGN_COMMENT_TRAY_KEY).is_some());
+    stays_in_the_styles_card(&app);
+    snap(&mut app, "design-frames");
+    app.click_button("2 comments for Aiden");
+    snap(&mut app, "design-frames-tray");
+    show_canvas(&mut app, include_str!("../../../../../parity/fixtures/workbench/stories/design.json"));
     app.wait_until("the story's page", |a| a.button("Page: Launch page").is_some());
     snap(&mut app, "design");
 
@@ -245,6 +263,86 @@ fn the_design_canvas_as_main_draws_it() {
     app.click_button("Present this page");
     app.wait_until("the presentation", |a| a.role("toolbar", "Presentation").is_some());
     snap(&mut app, "design-present");
+}
+
+/// A Styles frame with every section of a DESIGN.md. Nothing of it stands outside the card.
+#[test]
+fn a_styles_frame_as_main_draws_it() {
+    let mut app = launch(Options { viewport: (1280.0, 2000.0), ..workspace() });
+    let root = app.workspace_dir().to_path_buf();
+    std::fs::write(root.join("package.json"), r#"{ "name": "demo", "devDependencies": { "vite": "^8.0.2" } }"#)
+        .expect("write package.json");
+    crate::design_live_styles::helpers::seed_design_md(&root, ".");
+    crate::design_mode::choose_workspace(&mut app, crate::design_mode::WORKSPACE_NAME);
+    crate::design_mode::send_first_message(&mut app, "Help me plan the launch checklist.");
+    crate::design_mode::type_slash_command(&mut app, "/design");
+    app.wait_until("the empty canvas", |a| a.has_text("Ask Aiden to design something, or add a note."));
+    app.wait_for_toasts_to_clear();
+    show_canvas(&mut app, include_str!("../../../../../parity/fixtures/workbench/stories/design-styles.json"));
+    app.wait_until("the last section", |a| a.has_text("Findings"));
+    stays_in_the_styles_card(&app);
+    snap(&mut app, "design-styles");
+}
+
+/// The picker of component cards in a workspace with two apps. No app is started to list them.
+#[test]
+fn the_picker_of_component_cards_as_main_draws_it() {
+    use aiden_feature_design_mode::panels::component_card_picker::{
+        PICKER_APP_SELECT_KEY, PICKER_FILTER_KEY, picker_app_option_key,
+    };
+    let mut app = launch(workspace());
+    let package = r#"{ "name": "demo", "dependencies": { "react": "^19.1.1" }, "devDependencies": { "vite": "^8.0.2" }, "scripts": { "dev": "vite" } }"#;
+    let button = "export const Primary = () => null;\nexport const Disabled = () => null;\nexport const Loading = () \
+                  => null;\nLoading.meta = { title: \"Waiting for an answer\" };\n";
+    for (file, text) in [
+        ("package.json", r#"{ "name": "demo", "private": true, "workspaces": ["apps/*"] }"#),
+        ("apps/web/package.json", package),
+        ("apps/web/vite.config.ts", "export default {};\n"),
+        ("apps/web/src/Button.canvas.tsx", button),
+        ("apps/web/src/Badge.canvas.tsx", "export const Count = () => null;\n"),
+        ("apps/worker/package.json", package),
+        ("apps/worker/vite.config.ts", "export default {};\n"),
+    ] {
+        let path = app.workspace_dir().join(file);
+        std::fs::create_dir_all(path.parent().expect("its folder")).expect("make the folder");
+        std::fs::write(path, text).expect("write the file");
+    }
+    crate::design_mode::choose_workspace(&mut app, crate::design_mode::WORKSPACE_NAME);
+    crate::design_mode::send_first_message(&mut app, "Help me plan the launch checklist.");
+    crate::design_mode::type_slash_command(&mut app, "/design");
+    app.wait_until("the empty canvas", |a| a.has_text("Ask Aiden to design something, or add a note."));
+    app.wait_for_toasts_to_clear();
+    app.click_button("Add");
+    app.click_role("menuitem", "Component cards…");
+    app.wait_until("the cards", |a| a.role("listbox", "Component cards").is_some());
+    snap(&mut app, "design-components");
+    app.wait_until("the filter to have the focus", |a| a.h.focused().as_deref() == Some(PICKER_FILTER_KEY));
+    // The other apps open over the rows under the select and push nothing down.
+    let [_, filter_y, _, filter_h] = app.h.by_key(PICKER_FILTER_KEY).expect("the filter").info.rect;
+    app.click_key(PICKER_APP_SELECT_KEY);
+    app.wait_until("the apps", |a| a.h.by_key(&picker_app_option_key("apps/worker")).is_some());
+    snap(&mut app, "design-components-apps");
+    let first = app.h.by_key(&picker_app_option_key("apps/web")).expect("the first app").info.rect;
+    assert!(first[1] < filter_y + filter_h, "{first:?}");
+    // An app without cards offers to have them made.
+    app.click_key(&picker_app_option_key("apps/worker"));
+    app.wait_until("no cards", |a| a.has_text("No *.canvas.tsx files found in this app yet."));
+    snap(&mut app, "design-components-none");
+    app.click_button("Ask Aiden to create cards");
+    app.wait_until("the picker to close", |a| a.role("dialog", "Add component cards").is_none());
+    app.wait_until("the chip in the composer", |a| a.role("list", "Design elements for Aiden").is_some());
+    snap(&mut app, "design-components-chip");
+    // The chip stands in the message box and is a message on its own.
+    let rect = |app: &AppHarness, key: &str| app.h.by_key(key).unwrap_or_else(|| panic!("{key}")).info.rect;
+    let (chips, input) = (
+        app.role("list", "Design elements for Aiden").expect("the chips").info.rect,
+        rect(&app, aiden_feature_composer::COMPOSER_INPUT_KEY),
+    );
+    let bar = app.button("Send message").expect("Send, with only a chip").info.rect;
+    assert!(chips[1] < input[1] && input[1] - chips[1] < 60.0, "chips {chips:?} input {input:?} send {bar:?}");
+    app.click_button("Send message");
+    app.wait_until("the message", |a| a.has_text("Please create component cards for this app."));
+    app.wait_until("the chip to go", |a| a.role("list", "Design elements for Aiden").is_none());
 }
 
 /// The chat's context: the meter's details, the tab they open, and Quick View's card.

@@ -112,7 +112,9 @@ pub(crate) fn has_active_design_comments(h: &dyn ComposerHost) -> bool {
 
 pub(crate) fn has_active_design_element_chips(h: &dyn ComposerHost) -> bool {
     element_chips_live(h)
-        && h.design_element_chip_store().is_some_and(|store| !store.borrow().chips(&h.snapshot().chat_id).is_empty())
+        && (h.has_host_design_chips()
+            || h.design_element_chip_store()
+                .is_some_and(|store| !store.borrow().chips(&h.snapshot().chat_id).is_empty()))
 }
 
 pub(super) fn active_skill_catalog(h: &dyn ComposerHost) -> (Option<String>, Vec<SkillCatalogEntry>) {
@@ -918,6 +920,7 @@ pub(super) fn submit_with_alternate(
     }
     if tray_comments.is_none()
         && peeked_chips.is_none()
+        && (mode == SendMode::Steer || !h.has_host_design_chips())
         && send_text.trim().is_empty()
         && draft_attachments.is_empty()
         && grabbed_elements.is_empty()

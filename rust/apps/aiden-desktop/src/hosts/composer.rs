@@ -933,6 +933,21 @@ impl ComposerHost for App {
         self.design_pane.queued_comment_tray(chat_id)
     }
 
+    fn has_host_design_chips(&self) -> bool {
+        self.is_open_chat_design_mode_on()
+            && self.open_chat_id().is_some_and(|chat_id| !self.design_pane.composer_chips(chat_id).chips.is_empty())
+    }
+
+    fn host_design_chips(&self, p: &Pal, t: &Type) -> Option<El> {
+        use aiden_feature_design_mode::panels::element_chips::{DesignElementChipsHooks, design_element_chips_view};
+        let hooks = DesignElementChipsHooks {
+            state: |app: &App| &app.design_pane.shell.element_chips_ui,
+            state_mut: |app: &mut App| &mut app.design_pane.shell.element_chips_ui,
+            on_focus_composer: |_app: &mut App, tx: &mut Tx| tx.focus(aiden_feature_composer::COMPOSER_INPUT_KEY, true),
+        };
+        self.has_host_design_chips().then(|| design_element_chips_view(self, hooks, p, t))
+    }
+
     fn mark_design_comments_sent(
         &mut self,
         chat_id: &str,

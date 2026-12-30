@@ -1518,7 +1518,9 @@ pub fn poll(app: &mut App, tx: &mut Tx) -> bool {
         && app.composer.attachments.is_empty()
         && app.composer.mentions.is_empty()
         && app.composer.grabbed_elements.is_empty()
-        && app.composer.chips.is_empty();
+        && app.composer.chips.is_empty()
+        && !aiden_feature_composer::ComposerHost::has_host_design_chips(app)
+        && aiden_feature_composer::ComposerHost::design_comment_tray(app).is_none();
     let running = app.open_chat_busy();
     let dictating = app.dictation.composer_recording() || app.composer_dictation.is_textbox_readonly();
     let enabled = app.live.enabled_ui;

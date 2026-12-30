@@ -6,6 +6,7 @@
 //! focusable with `aria-disabled` semantics.
 
 use aiden_icons::lucide;
+use aiden_theme::generated::RADII;
 use aiden_ui::components::DISABLED_OPACITY;
 use aiden_ui::components::button::{Button, Size, Variant, control_shadows, opaque_over};
 use aiden_ui::{Pal, ShapeExt, Type};
@@ -258,7 +259,7 @@ pub fn canvas_node_chrome(props: CanvasNodeChromeProps, p: &Pal, t: &Type) -> El
         .description(if props.selected { "selected" } else { "unselected" })
         .focus_selected(props.selected)
         .fill(bg)
-        .button_shape();
+        .radius(RADII.button);
 
     if props.flush {
         root = root.w_full().h_full().min_w(0.0);
@@ -305,7 +306,7 @@ pub fn canvas_node_chrome(props: CanvasNodeChromeProps, p: &Pal, t: &Type) -> El
 
     let mut body_wrap = el().min_h(0.0).grow(1.0);
     if props.flush {
-        body_wrap = body_wrap.clip_rounded(0.0);
+        body_wrap = body_wrap.clip_corners([0.0, 0.0, RADII.button, RADII.button]);
     } else {
         body_wrap = body_wrap.px(12.0).pb(12.0);
     }

@@ -1,0 +1,315 @@
+{
+  "about": "workbench/design-styles: a Styles frame with every section of a DESIGN.md",
+  "extends": "design",
+  "channels": {
+    "app:getInfo": {
+      "name": "Aiden Agent",
+      "version": "0.0.0-reference",
+      "environment": "reference",
+      "capabilities": {
+        "platform": "darwin",
+        "subagents": true,
+        "bots": true,
+        "appUpdates": false,
+        "appUpdateNeedsPassword": false,
+        "computerUse": true,
+        "botComputers": true,
+        "hooks": true,
+        "mcpServer": true,
+        "childChats": true,
+        "dockIcon": true,
+        "badgeCount": true,
+        "accessibilityPaste": true,
+        "dictationHoldToTalk": true,
+        "dictationHoldSetup": false,
+        "dictationHoldTrigger": null,
+        "linuxPaste": false,
+        "nativeShare": true,
+        "macAppConnectors": true,
+        "appleFoundationModels": true,
+        "geminiLive": true,
+        "devices": true,
+        "createImages": true,
+        "designMode": true,
+        "designLive": true
+      }
+    },
+    "chats:list": [
+      {
+        "id": "scene-chat",
+        "workspaceId": "aiden-e2e-workspace",
+        "title": "Plan the launch checklist",
+        "createdAt": 1764000000000,
+        "updatedAt": 1764000001000,
+        "lastActivityAt": 1764000001000,
+        "designMode": true
+      },
+      {
+        "id": "scene-older",
+        "workspaceId": "aiden-e2e-workspace",
+        "title": "Summarize the notes",
+        "createdAt": 1763913600000,
+        "updatedAt": 1763913600000,
+        "lastActivityAt": 1763913600000
+      }
+    ],
+    "chats:get": {
+      "$byArg": {
+        "scene-chat": {
+          "chat": {
+            "id": "scene-chat",
+            "workspaceId": "aiden-e2e-workspace",
+            "title": "Plan the launch checklist",
+            "createdAt": 1764000000000,
+            "updatedAt": 1764000001000,
+            "messages": [
+              {
+                "id": "m1",
+                "role": "user",
+                "content": "Help me plan the launch checklist.",
+                "createdAt": 1764000000000
+              },
+              {
+                "id": "m2",
+                "role": "assistant",
+                "content": "Here is a short checklist:\n\n1. Freeze the release branch.\n2. Run the full test suite.\n3. Write the release notes.",
+                "createdAt": 1764000001000
+              }
+            ],
+            "designMode": true
+          },
+          "imageArtifactRecoveryPending": false,
+          "imageArtifactRecoveryUnavailable": false,
+          "reconciliation": null
+        }
+      },
+      "$default": {
+        "chat": null,
+        "imageArtifactRecoveryPending": false,
+        "imageArtifactRecoveryUnavailable": false,
+        "reconciliation": null
+      }
+    },
+    "designCanvas:get": {
+      "version": 3,
+      "revision": 5,
+      "pages": [
+        {
+          "id": "p1",
+          "name": "Launch page"
+        },
+        {
+          "id": "p2",
+          "name": "Ideas"
+        }
+      ],
+      "chatPages": {
+        "scene-chat": "p1"
+      },
+      "frames": [
+        {
+          "id": "g3",
+          "kind": "styles",
+          "title": "Styles",
+          "x": 40,
+          "y": 100,
+          "w": 540,
+          "h": 1760,
+          "pageId": "p1",
+          "createdBy": "person",
+          "appRoot": "."
+        }
+      ],
+      "comments": []
+    },
+    "designCanvas:save": {
+      "ok": true,
+      "revision": 6
+    },
+    "app:designWindowCanWiden": false,
+    "designCanvas:view": null,
+    "designCanvas:grant": {
+      "grant": "g1"
+    },
+    "designCanvas:view:get": null,
+    "designApp:saveWatchOff:get": null,
+    "designCanvas:cancelComponentSnapshots": true,
+    "designCanvas:watch": null,
+    "designApp:status:get": {
+      "workspaceId": "aiden-e2e-workspace",
+      "apps": [],
+      "candidates": [],
+      "chosen": [],
+      "servers": [],
+      "targets": []
+    },
+    "designApp:boardStatus:get": {
+      "workspaceId": "aiden-e2e-workspace",
+      "boards": []
+    },
+    "designCanvas:stylesWatch": {
+      "failed": []
+    },
+    "designCanvas:designSystem": {
+      "status": "ok",
+      "appRoot": ".",
+      "path": "DESIGN.md",
+      "hash": "6ba6826a340cfd760aa4d087076ef4de8bb1a817e3922abc3bc84ccdfa753233",
+      "tokens": [
+        {
+          "path": "colors.accent",
+          "kind": "color",
+          "value": "#3366ff"
+        },
+        {
+          "path": "colors.dark.primary",
+          "kind": "color",
+          "value": "#f5f5f5"
+        },
+        {
+          "path": "colors.light.primary",
+          "kind": "color",
+          "value": "#1a1c1e"
+        },
+        {
+          "path": "colors.overlay",
+          "kind": "color",
+          "value": "#1a1c1e80"
+        },
+        {
+          "path": "rounded.md",
+          "kind": "dimension",
+          "value": "8px"
+        },
+        {
+          "path": "spacing.md",
+          "kind": "dimension",
+          "value": "16px"
+        },
+        {
+          "path": "typography.body",
+          "kind": "typography",
+          "value": "fontFamily: sans-serif; fontSize: 16px; lineHeight: 1.5",
+          "parts": {
+            "fontFamily": "sans-serif",
+            "fontSize": "16px",
+            "lineHeight": "1.5"
+          }
+        },
+        {
+          "path": "typography.hostile",
+          "kind": "typography",
+          "value": "fontFamily: x; color: red; fontSize: 14px",
+          "parts": {
+            "fontFamily": "x; color: red",
+            "fontSize": "14px"
+          }
+        },
+        {
+          "path": "typography.missing",
+          "kind": "typography",
+          "value": "fontFamily: Aiden Missing Font Zz; fontSize: 20px",
+          "parts": {
+            "fontFamily": "Aiden Missing Font Zz",
+            "fontSize": "20px"
+          }
+        }
+      ],
+      "components": [
+        {
+          "name": "button-primary",
+          "properties": [
+            {
+              "name": "backgroundColor",
+              "kind": "color",
+              "value": "#3366ff"
+            },
+            {
+              "name": "borderColor",
+              "kind": "unresolved",
+              "value": "{colors.missing}"
+            }
+          ]
+        }
+      ],
+      "prose": {
+        "overview": [
+          {
+            "type": "p",
+            "text": "A small design system for the fixture app. Read the link for more, and keep it bold but calm."
+          }
+        ],
+        "dosAndDonts": [
+          {
+            "type": "li",
+            "text": "Do use the accent for one action per screen."
+          },
+          {
+            "type": "li",
+            "text": "Don't set text in the missing font."
+          }
+        ]
+      },
+      "componentRefs": [],
+      "summary": {
+        "errors": 1,
+        "warnings": 6,
+        "infos": 1
+      },
+      "sections": [
+        "Overview",
+        "Colors",
+        "Do's and Don'ts"
+      ],
+      "findings": [
+        {
+          "severity": "error",
+          "message": "Reference {colors.missing} does not resolve to any defined token.",
+          "rule": "broken-ref",
+          "path": "components.button-primary"
+        },
+        {
+          "severity": "warning",
+          "message": "'borderColor' is not a recognized component sub-token. Valid sub-tokens: backgroundColor, textColor, typography, rounded, padding, size, height, width.",
+          "rule": "broken-ref",
+          "path": "components.button-primary.borderColor"
+        },
+        {
+          "severity": "warning",
+          "message": "No 'primary' color defined. The agent will auto-generate key colors, reducing your control over the palette.",
+          "rule": "missing-primary",
+          "path": "colors"
+        },
+        {
+          "severity": "warning",
+          "message": "'light.primary' is defined but never referenced by any component.",
+          "rule": "orphaned-tokens",
+          "path": "colors.light.primary"
+        },
+        {
+          "severity": "warning",
+          "message": "'dark.primary' is defined but never referenced by any component.",
+          "rule": "orphaned-tokens",
+          "path": "colors.dark.primary"
+        },
+        {
+          "severity": "warning",
+          "message": "'overlay' is defined but never referenced by any component.",
+          "rule": "orphaned-tokens",
+          "path": "colors.overlay"
+        },
+        {
+          "severity": "info",
+          "message": "Design system defines 4 colors, 3 typography scales, 1 rounding level, 1 spacing token, 1 component.",
+          "rule": "token-summary"
+        },
+        {
+          "severity": "warning",
+          "message": "\"motion\" looks like a design-token map but is not a recognized schema key (colors, typography, spacing, rounded, components). It will be silently ignored by export commands. Rename it to a supported key or move its values under a recognized section.",
+          "rule": "token-like-ignored",
+          "path": "motion"
+        }
+      ]
+    }
+  }
+}

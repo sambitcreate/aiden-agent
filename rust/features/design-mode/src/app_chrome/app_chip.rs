@@ -1146,8 +1146,8 @@ pub fn design_app_chip_view<S: 'static>(
                 .child(
                     text(rendered.chip.label.clone())
                         .key("design-app-chip-label")
-                        .font(t.small)
-                        .color(p.text)
+                        .font(t.button)
+                        .color(p.text2)
                         .max_w(144.0)
                         .truncate(),
                 ),

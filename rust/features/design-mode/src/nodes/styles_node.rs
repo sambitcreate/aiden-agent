@@ -11,16 +11,14 @@ use aiden_design_core::design_tokens::AppCssVar;
 use aiden_design_core::element_chips::{DesignChip, DesignDraftChip, DesignTokenChip, design_chip_label};
 use aiden_design_core::schema::{DesignFrame, DesignFrameKind};
 use aiden_design_core::styles_frame::{
-    CssVarSnapshot, StylesColor, StylesComponentRef, StylesComponentRefStatus, StylesFindingSeverity, StylesFontFamily,
-    StylesLengthRow, StylesModel, StylesProseBlock, StylesProseBlockType, StylesTypeLevel, css_var_snapshot,
-    is_generic_font_family, styles_model,
+    CssVarSnapshot, StylesColor, StylesComponentRef, StylesComponentRefStatus, StylesFontFamily, StylesLengthRow,
+    StylesModel, StylesTypeLevel, css_var_snapshot, is_generic_font_family, styles_model,
 };
 use aiden_icons::lucide;
 use aiden_json::Value;
 use aiden_theme::generated::RADII;
 use aiden_ui::components::DISABLED_OPACITY;
 use aiden_ui::components::button::{Button, Size, Variant};
-use aiden_ui::pal::Tone;
 use aiden_ui::space;
 use aiden_ui::{Pal, ShapeExt as _, Type};
 use rune::{El, Family, Key, KeyEvent, ScrollSpec, TextStyle, Tx, col, el, row, text};
@@ -30,6 +28,10 @@ use crate::nodes::shared::{
     NodeTitleRow, UnavailableFontMeasurer, canvas_node_chrome, frame_skeleton, live_announcement, next_announcement,
     with_shadows,
 };
+
+mod plain_sections;
+
+use plain_sections::{findings_section_view, guidance_section_view, live_variables_view, section_counts_view};
 
 const SAMPLE: &str = "The quick brown fox jumps over the lazy dog";
 const ALREADY: &str = "Already in your message";
@@ -1096,12 +1098,30 @@ fn section_el(key_prefix: &str, title: &str, body: El, p: &Pal, t: &Type) -> El 
         .label(title.to_owned())
         .w_full()
         .gap(space::S2)
-        .child(text(title.to_owned()).role("heading").level(3).font(t.small_strong_plain).color(p.text2))
+        .child(text(title.to_owned()).role("heading").level(3).font(t.small_strong_plain).color(p.text2).px(space::S1))
         .child(body)
 }
 
+/// `grid-cols-[repeat(auto-fill,minmax(180px,1fr))] gap-1 rounded-lg bg-well p-2`: as many equal
+/// columns of at least 180 pt as fit a frame of `frame_w`.
+fn color_grid(items: Vec<El>, frame_w: f64, p: &Pal) -> El {
+    let inner = frame_w as f32 - 2.0 * space::S4 - 2.0 * space::S2;
+    let columns = ((inner + space::S1) / (180.0 + space::S1)).floor().max(1.0) as usize;
+    let mut grid = col().w_full().gap(space::S1).padding(space::S2).radius(RADII.menu).fill(p.well);
+    let mut items = items.into_iter().peekable();
+    while items.peek().is_some() {
+        let mut line = row().w_full().gap(space::S1);
+        for _ in 0..columns {
+            let cell = items.next().unwrap_or_else(el);
+            line = line.child(cell.grow(1.0).flex_basis(0.0).min_w(0.0));
+        }
+        grid = grid.child(line);
+    }
+    grid
+}
+
 fn empty_line(msg: &str, p: &Pal, t: &Type) -> El {
-    text(msg.to_owned()).font(t.small).color(p.text3)
+    text(msg.to_owned()).font(t.small).color(p.text3).wrap().px(space::S1)
 }
 
 fn colors_section_view<S: 'static>(
@@ -1151,14 +1171,10 @@ fn colors_section_view<S: 'static>(
         inner = inner.child(empty_line("No color tokens in DESIGN.md.", p, t));
     }
     if !model.colors.base.is_empty() {
-        let mut grid = col().w_full().gap(space::S1).padding(space::S2).radius(RADII.button).fill(p.well);
-        for color in &model.colors.base {
-            grid = grid.child(make_item(color));
-        }
-        inner = inner.child(grid);
+        inner = inner.child(color_grid(model.colors.base.iter().map(make_item).collect(), state.frame.w, p));
     }
     if !model.colors.schemes.is_empty() {
-        let mut schemes = col().w_full().gap(space::S1).padding(space::S2).radius(RADII.button).fill(p.well).child(
+        let mut schemes = col().w_full().gap(space::S1).padding(space::S2).radius(RADII.menu).fill(p.well).child(
             row()
                 .w_full()
                 .gap(space::S2)
@@ -1201,7 +1217,7 @@ fn type_section_view<S: 'static>(
     let body = if model.type_levels.is_empty() {
         empty_line("No typography tokens in DESIGN.md.", p, t)
     } else {
-        let mut list = col().w_full().gap(space::S1).padding(space::S2).radius(RADII.button).fill(p.well);
+        let mut list = col().w_full().gap(space::S1).padding(space::S2).radius(RADII.menu).fill(p.well);
         for level in &model.type_levels {
             let note = state.type_level_note(level);
             let label = match note {
@@ -1268,7 +1284,7 @@ fn length_section_view<S: 'static>(
     let body = if rows.is_empty() {
         empty_line(empty_msg, p, t)
     } else {
-        let mut list = col().w_full().gap(space::S1).padding(space::S2).radius(RADII.button).fill(p.well);
+        let mut list = col().w_full().gap(space::S1).padding(space::S2).radius(RADII.menu).fill(p.well);
         for row_item in rows {
             let is_stop = stop.as_deref() == Some(row_item.token.as_str());
             let mut content = row().items_center().gap(space::S2);
@@ -1276,12 +1292,12 @@ fn length_section_view<S: 'static>(
                 let rad = row_item.px.unwrap_or(0.0) as f32;
                 content = content.child(el().w(48.0).h(48.0).radius(rad).fill(p.control).a11y_hidden());
             }
-            content = content.child(
-                col()
-                    .min_w(0.0)
-                    .child(text(row_item.token.clone()).font(t.code).color(p.text).truncate())
-                    .child(text(row_item.text.clone()).font(t.code).color(p.text2).truncate()),
-            );
+            let words = col()
+                .min_w(0.0)
+                .child(text(row_item.token.clone()).font(t.code).color(p.text).truncate())
+                .child(text(row_item.text.clone()).font(t.code).color(p.text2).truncate());
+            // `w-44` for spacing, so the bars start on one line.
+            content = content.child(if is_radius { words } else { words.w(176.0) });
             if !is_radius {
                 let bar_w = row_item.px.unwrap_or(0.0) as f32;
                 content = content.child(el().w(bar_w).h(8.0).radius(RADII.pill).fill(p.accent).a11y_hidden());
@@ -1428,12 +1444,12 @@ fn components_section_view<S: 'static>(
             let mut group = col()
                 .w_full()
                 .gap(space::S1)
-                .child(text(comp.name.clone()).role("heading").level(4).font(t.code).color(p.text3));
+                .child(text(comp.name.clone()).role("heading").level(4).font(t.code).color(p.text3).px(space::S1));
             let matched = refs_by_comp.get(&comp.name);
             if let Some(list) = matched
                 && !list.is_empty()
             {
-                let mut ref_box = col().w_full().gap(space::S1).padding(space::S1_5).radius(RADII.button).fill(p.well);
+                let mut ref_box = col().w_full().gap(space::S1).padding(space::S1_5).radius(RADII.menu).fill(p.well);
                 for r in list {
                     ref_box =
                         ref_box.child(component_ref_row_view(state, lookup_id, hooks, r, false, stop.as_deref(), p, t));
@@ -1445,19 +1461,19 @@ fn components_section_view<S: 'static>(
                     group = group.child(empty_line("No properties.", p, t));
                 }
             } else {
-                let mut props_box = col().w_full().gap(space::S1).padding(space::S2).radius(RADII.button).fill(p.well);
+                let mut props_box = col().w_full().gap(space::S1).padding(space::S2).radius(RADII.menu).fill(p.well);
                 for prop in &comp.properties {
                     let token = format!("components.{}.{}", comp.name, prop.name);
                     let unresolved = prop.kind == "unresolved";
                     let label =
                         format!("Change {token}, {}{}", prop.value, if unresolved { ", not found" } else { "" });
                     let is_stop = stop.as_deref() == Some(token.as_str());
-                    let mut content = row().items_center().gap(space::S2);
+                    let mut content = row().grow(1.0).min_w(0.0).items_center().gap(space::S2);
                     if let Some(hex) = &prop.hex {
                         content = content.child(swatch_el(hex, true, p));
                     }
                     content = content
-                        .child(text(prop.name.clone()).font(t.code).color(p.text).truncate())
+                        .child(text(prop.name.clone()).font(t.code).color(p.text).truncate().grow(1.0).min_w(0.0))
                         .child(text(prop.value.clone()).font(t.code).color(p.text2).truncate());
                     if unresolved {
                         content = content.child(text("not found").font(t.small).color(p.text3));
@@ -1488,7 +1504,7 @@ fn components_section_view<S: 'static>(
             inner = inner.child(group);
         }
         if !unmatched.is_empty() {
-            let mut u_box = col().w_full().gap(space::S1).padding(space::S1_5).radius(RADII.button).fill(p.well);
+            let mut u_box = col().w_full().gap(space::S1).padding(space::S1_5).radius(RADII.menu).fill(p.well);
             for r in &unmatched {
                 u_box = u_box.child(component_ref_row_view(state, lookup_id, hooks, r, true, stop.as_deref(), p, t));
             }
@@ -1505,182 +1521,6 @@ fn components_section_view<S: 'static>(
     section_el(&format!("styles-{}", state.frame.id), "Components", body, p, t)
 }
 
-fn prose_view(blocks: &[StylesProseBlock], p: &Pal, t: &Type) -> El {
-    let mut out = col().w_full().gap(space::S2);
-    for block in blocks {
-        let item = match block.block_type {
-            StylesProseBlockType::P => text(block.text.clone()).font(t.regular).color(p.text).wrap(),
-            StylesProseBlockType::Li => row()
-                .role("listitem")
-                .gap(space::S1_5)
-                .child(text(block.text.clone()).font(t.regular).color(p.text).wrap()),
-        };
-        out = out.child(item);
-    }
-    out
-}
-
-fn guidance_section_view(state: &StylesFrameState, model: &StylesModel, p: &Pal, t: &Type) -> El {
-    let mut body = col().w_full().gap(space::S2);
-    if model.prose.overview.is_empty() && model.prose.dos_and_donts.is_empty() {
-        body = body.child(empty_line("No Overview or Do's and Don'ts in DESIGN.md.", p, t));
-    }
-    if !model.prose.overview.is_empty() {
-        body = body.child(
-            col()
-                .w_full()
-                .gap(space::S1)
-                .padding(space::S3)
-                .radius(RADII.button)
-                .fill(p.well)
-                .child(text("Overview").role("heading").level(4).font(t.small_strong_plain).color(p.text2))
-                .child(prose_view(&model.prose.overview, p, t)),
-        );
-    }
-    if !model.prose.dos_and_donts.is_empty() {
-        body = body.child(
-            col()
-                .w_full()
-                .gap(space::S1)
-                .padding(space::S3)
-                .radius(RADII.button)
-                .fill(p.well)
-                .child(text("Do's and Don'ts").role("heading").level(4).font(t.small_strong_plain).color(p.text2))
-                .child(prose_view(&model.prose.dos_and_donts, p, t)),
-        );
-    }
-    section_el(&format!("styles-{}", state.frame.id), "Guidance", body, p, t)
-}
-
-fn findings_section_view(state: &StylesFrameState, model: &StylesModel, p: &Pal, t: &Type) -> El {
-    let body = if model.findings.is_empty() {
-        empty_line("No findings.", p, t)
-    } else {
-        let mut list = col().role("list").w_full().radius(RADII.button).fill(p.well);
-        for (idx, finding) in model.findings.iter().enumerate() {
-            let (word, tone) = match finding.severity {
-                StylesFindingSeverity::Error => ("Error", Tone::Red),
-                StylesFindingSeverity::Warning => ("Warning", Tone::Warning),
-                StylesFindingSeverity::Info => ("Info", Tone::Accent),
-            };
-            let st = p.status(tone);
-            let badge =
-                row().px(space::S1).radius(RADII.control).fill(st.surface).child(text(word).font(t.mini).color(st.ink));
-            let mut detail =
-                col().gap(space::S0_5).child(text(finding.message.clone()).font(t.small).color(p.text).wrap());
-            if finding.rule.is_some() || finding.path.is_some() {
-                let mut meta = row().gap(space::S2);
-                if let Some(rule) = &finding.rule {
-                    meta = meta.child(text(rule.clone()).font(t.code).color(p.text3));
-                }
-                if let Some(path) = &finding.path {
-                    meta = meta.child(text(path.clone()).font(t.code).color(p.text3));
-                }
-                detail = detail.child(meta);
-            }
-            list = list.child(
-                row()
-                    .key(format!("styles-finding-{idx}"))
-                    .role("listitem")
-                    .w_full()
-                    .gap(space::S2)
-                    .px(space::S3)
-                    .py(space::S2)
-                    .child(badge)
-                    .child(detail),
-            );
-        }
-        list
-    };
-    section_el(&format!("styles-{}", state.frame.id), "Findings", body, p, t)
-}
-
-fn section_counts_view(model: &StylesModel, p: &Pal, t: &Type) -> El {
-    let comp_names: HashSet<String> = model.components.iter().map(|c| c.name.to_lowercase()).collect();
-    let unmatched_refs = model
-        .component_refs
-        .iter()
-        .filter(|r| r.component_name.as_ref().is_none_or(|n| !comp_names.contains(&n.to_lowercase())))
-        .count();
-    let rows: [(&str, usize); 7] = [
-        ("Colors", color_keys(model).len()),
-        ("Typography", model.type_levels.len()),
-        ("Rounded", model.rounded.len()),
-        ("Spacing", model.spacing.len()),
-        ("Components", model.components.len() + unmatched_refs),
-        ("Guidance", model.prose.overview.len() + model.prose.dos_and_donts.len()),
-        ("Findings", model.findings.len()),
-    ];
-    let mut list = col().role("list").w_full().gap(space::S2);
-    for (name, count) in rows {
-        list = list.child(
-            row()
-                .key(format!("styles-count-{name}"))
-                .role("listitem")
-                .w_full()
-                .gap(space::S4)
-                .child(text(name).font(t.heading1).color(p.text).grow(1.0))
-                .child(text(count.to_string()).font(t.heading1).color(p.text2)),
-        );
-    }
-    list
-}
-
-fn live_variables_view(snapshot: &CssVarSnapshot, p: &Pal, t: &Type) -> El {
-    if snapshot.colors.is_empty() && snapshot.lengths.is_empty() && snapshot.fonts.is_empty() && snapshot.other == 0 {
-        return empty_line("No CSS variables on this page.", p, t);
-    }
-    let mut out = col().w_full().gap(space::S3);
-    if !snapshot.colors.is_empty() {
-        let mut grid = col().w_full().gap(space::S1).padding(space::S2).radius(RADII.button).fill(p.well);
-        for color in &snapshot.colors {
-            grid = grid.child(
-                row()
-                    .items_center()
-                    .gap(space::S2)
-                    .px(space::S2)
-                    .py(space::S1_5)
-                    .child(swatch_el(&color.hex, false, p))
-                    .child(color_text_el(color, p, t)),
-            );
-        }
-        out = out.child(grid);
-    }
-    if !snapshot.lengths.is_empty() {
-        let mut list = col().role("list").w_full().px(space::S3).py(space::S1).radius(RADII.button).fill(p.well);
-        for len in &snapshot.lengths {
-            let px_text = if len.px.fract() == 0.0 { format!("{}px", len.px as i64) } else { format!("{}px", len.px) };
-            list = list.child(
-                row()
-                    .role("listitem")
-                    .w_full()
-                    .gap(space::S2)
-                    .py(space::S1)
-                    .child(text(len.name.clone()).font(t.code).color(p.text).grow(1.0))
-                    .child(text(px_text).font(t.code).color(p.text2)),
-            );
-        }
-        out = out.child(list);
-    }
-    if !snapshot.fonts.is_empty() {
-        let mut list = col().role("list").w_full().px(space::S3).py(space::S1).radius(RADII.button).fill(p.well);
-        for f in &snapshot.fonts {
-            list = list.child(
-                row()
-                    .role("listitem")
-                    .py(space::S1)
-                    .child(text(format!("{}: {}", f.name, f.text)).font(t.code).color(p.text)),
-            );
-        }
-        out = out.child(list);
-    }
-    if snapshot.other > 0 {
-        let unit = if snapshot.other == 1 { "variable" } else { "variables" };
-        out = out.child(text(format!("and {} other {unit}", snapshot.other)).font(t.small).color(p.text3));
-    }
-    out
-}
-
 fn missing_body_view<S: 'static>(
     state: &StylesFrameState,
     lookup_id: &str,
@@ -1690,12 +1530,20 @@ fn missing_body_view<S: 'static>(
 ) -> El {
     let mut banner = row()
         .w_full()
+        .flex_wrap()
         .items_center()
+        .justify_between()
         .gap(space::S2)
         .padding(space::S3)
-        .radius(RADII.button)
+        .radius(RADII.menu)
         .fill(p.well)
-        .child(text("This app has no DESIGN.md yet.").font(t.regular).color(p.text).grow(1.0));
+        .child(
+            text("This app has no DESIGN.md yet.")
+                .font(t.regular)
+                .color(p.text)
+                .wrap()
+                .max_w(state.frame.w as f32 - 2.0 * (space::S4 + space::S3)),
+        );
 
     if let Some(target) = state.draft_target() {
         if state.entered {
@@ -1719,9 +1567,9 @@ fn missing_body_view<S: 'static>(
                 row()
                     .px(space::S3)
                     .py(space::S1)
-                    .radius(RADII.button)
+                    .button_shape()
                     .fill(p.control.alpha(p.control.a * 0.5))
-                    .child(text("Draft DESIGN.md").font(t.small_strong).color(p.text)),
+                    .child(text("Draft DESIGN.md").font(t.button).color(p.text)),
             );
         }
     }
@@ -1734,7 +1582,7 @@ fn missing_body_view<S: 'static>(
             p,
         ),
         (Some(_), LiveVarsState::Failed) => empty_line("The app's CSS variables couldn't be read.", p, t),
-        (Some(_), LiveVarsState::Snapshot(snap)) => live_variables_view(snap, p, t),
+        (Some(_), LiveVarsState::Snapshot(snap)) => live_variables_view(snap, state.frame.w, p, t),
     };
 
     col().w_full().gap(space::S3).child(banner).child(vars_body)
@@ -1762,7 +1610,7 @@ pub fn styles_frame_view_for<S: 'static>(
     let label = state.label().to_owned();
     let key_prefix = format!("styles-frame-{}", state.frame.id);
     let model = state.model();
-    let status_el = state.header_status_text().map(|s| text(s).font(t.small).color(p.text2).truncate());
+    let status_el = state.header_status_text().map(|s| text(s).font(t.regular).color(p.text2).truncate());
     let more_name = if state.frame.title.is_empty() { "frame".to_owned() } else { state.frame.title.clone() };
     let lid_more = lookup_id.clone();
     let toolbar = Button::<S>::new(format!("{key_prefix}-more"), format!("More actions for {more_name}"))
@@ -1788,6 +1636,7 @@ pub fn styles_frame_view_for<S: 'static>(
         .gap(space::S4)
         .padding(space::S4)
         .fill(p.popover)
+        .clip_corners([0.0, 0.0, RADII.button, RADII.button])
         .on_key(move |host: &mut S, ev: &KeyEvent, tx: &mut Tx| {
             (hooks.state_mut)(host, &lid_region_key).is_some_and(|s| s.handle_region_key(ev, tx))
         });
@@ -1796,7 +1645,7 @@ pub fn styles_frame_view_for<S: 'static>(
     }
 
     if state.watch_failed {
-        region = region.child(text(REOPEN).font(t.small).color(p.text3));
+        region = region.child(text(REOPEN).font(t.small).color(p.text3).wrap());
     }
 
     let body_content = match (&state.read, &model) {
@@ -1842,7 +1691,7 @@ pub fn styles_frame_view_for<S: 'static>(
             Some("missing") => missing_body_view(state, &lookup_id, hooks, p, t),
             other => {
                 let words = other.and_then(design_md_status_words).unwrap_or(CANT_SHOW);
-                let mut c = col().w_full().gap(space::S4).child(text(words).font(t.regular).color(p.text));
+                let mut c = col().w_full().gap(space::S4).child(text(words).font(t.regular).color(p.text).wrap());
                 if !m.component_refs.is_empty() && !state.zoomed_out {
                     c = c.child(components_section_view(state, &lookup_id, hooks, m, p, t));
                 }
