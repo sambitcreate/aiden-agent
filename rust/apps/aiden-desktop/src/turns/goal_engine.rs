@@ -29,7 +29,8 @@ use aiden_goals::{
     GoalWindowRoundRequest, GoalWindowRoundResult, GoalWindowRoundSettle, GoalWindowRounds, GoalWindowRoundsDeps,
     GoalWindowView, OwedTurnContext, OwedTurnStartOptions, OwedTurnStartParams, ReviewCallRequest, ReviewModelInfo,
     ReviewProviderInfo, ReviewUsageRecord, RoundStillCurrent, SideCallPrefix, StartTurnResult, TimerCancel,
-    WindowRoundOwner, WindowRoundPayload, goal_chat_refusal, goal_view, review_goal, settled_goal_notification,
+    WindowRoundOwner, WindowRoundPayload, goal_chat_refusal, goal_notification_category, goal_view, review_goal,
+    settled_goal_notification,
 };
 use aiden_json::{JsString, Object, Value};
 use aiden_limits::spending_core::SpendingOwner;
@@ -40,6 +41,7 @@ use tokio::sync::oneshot;
 use tokio_util::sync::CancellationToken;
 
 use crate::app::{App, UiEvent, UiSender};
+use crate::notifications::{BannerText, message_previews, post_banner};
 use crate::turns::generation::ProviderBook;
 use crate::turns::limits::Limits;
 use crate::turns::{DesktopGenerationStart, Event, LeaseGuard, LiveTurn, block_on_ready};
@@ -290,12 +292,21 @@ impl GoalLoopDeps for LoopDeps {
     /// `goalLoop.settled`: posted by the loop, so a goal that settles while no window is open
     /// (Aiden Remote keeping the app alive) still says so.
     fn settled(&self, goal: &GoalRecordV1) {
-        if self.0.window_rounds().is_some_and(|rounds| rounds.shows_focused(&goal.chat_id)) {
-            return;
-        }
-        if let Some(notice) = settled_goal_notification(&goal_view(goal)) {
+        let view = goal_view(goal);
+        let Some(notice) = settled_goal_notification(&view) else { return };
+        let text = BannerText {
+            title: &notice.title,
+            fallback: "Goal update",
+            body: &notice.body,
+            category: goal_notification_category(view.status),
+        };
+        let in_front = || self.0.window_rounds().is_some_and(|rounds| rounds.shows_focused(&goal.chat_id));
+        let shown = post_banner(text, &in_front, &|| message_previews(&self.0.stores), |banner| {
+            let notice = GoalNotification { title: banner.title, body: banner.body };
             self.0.show_notice(Route::Chat { chat_id: goal.chat_id.clone() }, notice);
-        }
+            Ok(())
+        });
+        drop(shown);
     }
 
     async fn eligibility(&self, chat_id: &str) -> Option<String> {

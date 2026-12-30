@@ -1,8 +1,8 @@
 //! Desktop settle notification helpers (`renderer/lib/goal-notification.ts`), read by the goal loop's owner.
 
-use crate::types::{GoalCause, GoalStatus, GoalView};
+use aiden_shared::notification_preview::NotificationCategory;
 
-const BODY_MAX_CHARS: usize = 120;
+use crate::types::{GoalCause, GoalStatus, GoalView};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GoalNotification {
@@ -10,7 +10,18 @@ pub struct GoalNotification {
     pub body: String,
 }
 
+/// `categoryForGoalStatus` (`main/services/goal/goal-main.ts`).
+pub fn goal_notification_category(status: GoalStatus) -> NotificationCategory {
+    match status {
+        GoalStatus::NeedsYou => NotificationCategory::NeedsInput,
+        GoalStatus::Done => NotificationCategory::GoalDone,
+        GoalStatus::Paused | GoalStatus::Active => NotificationCategory::GoalPaused,
+    }
+}
+
 /// What to say for a goal that has just left active, or `None` for nothing (`#1080`).
+/// The detail is whole and as it was written: the banner makes it one short line, after it has hidden
+/// credentials. (Main cuts it here, so the start of a key could stay readable.)
 pub fn settled_goal_notification(goal: &GoalView) -> Option<GoalNotification> {
     if goal.status == GoalStatus::Active {
         return None;
@@ -23,18 +34,9 @@ pub fn settled_goal_notification(goal: &GoalView) -> Option<GoalNotification> {
         GoalStatus::NeedsYou => "Goal needs you",
         GoalStatus::Paused | GoalStatus::Active => "Goal paused",
     };
-    let raw_detail = match goal.reason.as_deref() {
+    let detail = match goal.reason.as_deref() {
         Some(r) if !r.is_empty() && r != "Done" && r != "Needs you" => r,
         _ => goal.objective.as_str(),
     };
-    let detail = raw_detail.split_whitespace().collect::<Vec<_>>().join(" ");
-    let chars: Vec<char> = detail.chars().collect();
-    let body = if chars.len() > BODY_MAX_CHARS {
-        let mut s: String = chars[..BODY_MAX_CHARS - 1].iter().collect();
-        s.push('…');
-        s
-    } else {
-        detail
-    };
-    Some(GoalNotification { title: title.to_owned(), body })
+    Some(GoalNotification { title: title.to_owned(), body: detail.to_owned() })
 }

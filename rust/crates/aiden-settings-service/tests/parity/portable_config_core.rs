@@ -71,6 +71,9 @@ fn runtime_settings_keep_the_bot_bubble_switches_only_when_they_are_booleans() {
     let hand_edited = runtime(json!({ "botBubblesEnabled": "no", "botBubblesFloatOverApps": 0 }));
     assert_eq!(hand_edited.get("botBubblesEnabled"), None, "a non-boolean reads as unset, which means on");
     assert_eq!(hand_edited.get("botBubblesFloatOverApps"), None);
+    let quiet = runtime(json!({ "notificationPreviews": false }));
+    assert_eq!(quiet.get("notificationPreviews"), Some(&json!(false)));
+    assert_eq!(runtime(json!({ "notificationPreviews": "no" })).get("notificationPreviews"), None);
 }
 
 // ── C-fs-seams: the ConfigStore-level cases of the same TS file ─────────────────────────────

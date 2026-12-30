@@ -2744,7 +2744,8 @@
     },
     "rust": [
       "rust/crates/aiden-bot-runtime/tests/parity/bot_handoff_notifications.rs"
-    ]
+    ],
+    "reason": "v0.75.0 (#1197): the two new previews cases are ported beside the old ones."
   },
   {
     "ts": "main/services/bot-runtime/bot-handoff-open.test.ts",

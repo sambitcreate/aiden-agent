@@ -217,6 +217,7 @@ pub(crate) const PORTED_SETTINGS_SECTIONS: &[aiden_settings_core::SettingsSectio
         S::Appearance,
         S::Links,
         S::Shortcut,
+        S::Notifications,
         S::Experiments,
         S::About,
         S::Memory,

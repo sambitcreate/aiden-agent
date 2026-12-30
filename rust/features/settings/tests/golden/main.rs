@@ -72,7 +72,8 @@ fn shell(s: &FakeSettingsHost, cx: &mut Cx<FakeSettingsHost>) -> El {
 
 /// `app:getInfo` as the reference stub answers it (`ipc-defaults.mjs` `APP_INFO`), plus the
 /// sections the desktop ships (`kernel_features` `PORTED_SETTINGS_SECTIONS`; the references are
-/// captured with `--milestone v1.0`, whose `V10_SETTINGS_PAGES` mirrors the same list).
+/// captured with `--milestone v1.0`, whose `V10_SETTINGS_PAGES` mirrors the same list, except
+/// Notifications: #1197 of v0.75.0 adds it, and the references are v0.74.1's).
 fn reference_app(host: &mut FakeSettingsHost) {
     host.capabilities = SettingsCapabilities {
         ported: SectionSet::of(&[

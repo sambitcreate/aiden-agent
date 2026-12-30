@@ -9,7 +9,7 @@ use aiden_rune_test::Node;
 const MODES: [&str; 3] = ["system", "light", "dark"];
 
 /// `SETTINGS_SECTIONS`: the pages of the Settings navigation, in its order.
-fn sections() -> [&'static str; 12] {
+fn sections() -> [&'static str; 13] {
     [
         "Models & Providers",
         "Subagents",
@@ -21,6 +21,7 @@ fn sections() -> [&'static str; 12] {
         if cfg!(target_os = "macos") { "Devices & Bots" } else { "Bots" },
         "Connections",
         "Preferences",
+        "Notifications",
         "Experiments",
         "Storage & About",
     ]
@@ -113,6 +114,7 @@ fn assert_rendered(app: &mut AppHarness, page: &str) {
             open_tab(app, page, "Keyboard shortcuts");
             open_tab(app, page, "Appearance");
         }
+        "Notifications" => assert!(app.has_state("switch", "Message previews", "checked")),
         "Experiments" => assert!(app.role("switch", "Chat bubbles").is_some()),
         "Storage & About" => open_tab(app, page, "About"),
         _ => {}

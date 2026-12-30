@@ -88,6 +88,7 @@ pub fn nav_icon(page: SettingsPageId) -> &'static rune::Icon {
         SettingsPageId::DevicesBots => &l::MONITOR_SMARTPHONE,
         SettingsPageId::Connections => &l::LINK_2,
         SettingsPageId::Preferences => &l::SETTINGS,
+        SettingsPageId::Notifications => &l::BELL,
         SettingsPageId::Experiments => &l::FLASK_CONICAL,
         SettingsPageId::StorageAbout => &l::INFO,
     }
@@ -993,7 +994,7 @@ pub fn settings_page<H: SettingsHost + 'static>(
     column.children(crate::reveal::light(host, look))
 }
 
-/// The active section's page (`origin/main` 12-page consolidated dispatch).
+/// The active section's page (`origin/main` 13-page dispatch).
 pub fn section_body<H: SettingsHost + 'static>(
     host: &H,
     page: &SettingsPage,
@@ -1049,6 +1050,7 @@ pub fn section_body<H: SettingsHost + 'static>(
             SettingsSection::Shortcut => crate::shortcuts::page(host, look),
             _ => crate::appearance::page(host, look),
         },
+        SettingsPageId::Notifications => crate::notifications::page(host, look),
         SettingsPageId::Experiments => {
             from_registry(SettingsPageId::Experiments).unwrap_or_else(|| crate::experiments::page(host, look))
         }

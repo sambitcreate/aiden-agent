@@ -219,6 +219,7 @@ pub fn parse_settings_patch(
     x.strict("quickChatKeepOpenOnBlur", as_boolean, "Invalid Quick Chat blur setting.")?;
     x.strict("botBubblesEnabled", as_boolean, "Invalid Bot bubbles setting.")?;
     x.strict("botBubblesFloatOverApps", as_boolean, "Invalid Bot bubbles setting.")?;
+    x.strict("notificationPreviews", as_boolean, "Invalid notification previews setting.")?;
     x.assign(subparsers::parse_aiden_live_settings_patch(p)?);
     x.strict("skillsEnabled", as_boolean, "Invalid skills enabled setting.")?;
     x.lenient("dictationAccelerator", as_text);

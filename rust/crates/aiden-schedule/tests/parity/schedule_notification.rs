@@ -87,6 +87,7 @@ impl ScheduledNotificationHandle for FakeHandle {
 
 struct FakeDeps {
     supported: bool,
+    previews: bool,
     fail_on: Option<&'static str>,
     fail_on_error: bool,
     probes: Arc<Mutex<usize>>,
@@ -107,6 +108,7 @@ impl FakeDeps {
     fn new() -> Self {
         Self {
             supported: true,
+            previews: true,
             fail_on: None,
             fail_on_error: false,
             probes: Arc::new(Mutex::new(0)),
@@ -145,6 +147,9 @@ impl ScheduledNotificationDependencies for FakeDeps {
             calls: Arc::clone(&self.calls),
         }))
     }
+    fn previews_enabled(&self) -> bool {
+        self.previews
+    }
     fn open_chat(&self, _chat_id: &str) -> Result<(), String> {
         match self.navigation {
             Some("throw") => panic!("synthetic navigation throw"),
@@ -179,9 +184,32 @@ fn notification_truncates_output_and_opens_chat_on_click() {
     assert!(ok);
     let (title, shown_body) = deps.captured.lock().unwrap().clone().unwrap();
     assert_eq!(title, "Daily brief");
-    assert_eq!(shown_body.len(), 120);
+    // Cut between words since #1197 (schedule-notification.test.ts:64-68 at 949c8031c2).
+    assert!(shown_body.chars().count() <= 120 && shown_body.ends_with("result…"), "{shown_body}");
     deps.clicks.lock().unwrap()[0]();
     assert_eq!(*opened.lock().unwrap(), vec!["chat-1"]);
+}
+
+/// rust-only (a main v0.75 title): notification hides body text when previewsEnabled is false
+#[test]
+fn notification_hides_its_text_with_previews_off() {
+    let deps = FakeDeps { previews: false, ..FakeDeps::new() };
+    let payroll = ScheduledTask { name: "Payroll sync".into(), ..sample_task(true) };
+    assert!(show_scheduled_notification(&payroll, "Transferred $48,000 to account 9912", Some("chat-1"), &deps, None));
+    let shown = deps.captured.lock().unwrap().clone().unwrap();
+    assert_eq!(shown, ("Payroll sync".to_owned(), "New update in chat".to_owned()));
+}
+
+/// rust-only: a key in the task's name or in its result never reaches the banner
+#[test]
+fn a_key_in_the_name_or_the_result_never_reaches_the_banner() {
+    let deps = FakeDeps::new();
+    let key = "ghp_1234567890abcdef1234567890abcdef1234";
+    let named = ScheduledTask { name: format!("Deploy {key}"), ..sample_task(true) };
+    assert!(show_scheduled_notification(&named, &format!("**Done** with `{key}`"), None, &deps, None));
+    let (title, body) = deps.captured.lock().unwrap().clone().unwrap();
+    assert!(!title.contains("1234567890") && title.starts_with("Deploy ["), "{title}");
+    assert!(!body.contains("1234567890") && body.starts_with("Done with ["), "{body}");
 }
 
 /// ts: notification honors task opt-out and platform support
@@ -370,6 +398,9 @@ impl ScheduledNotificationDependencies for FailingNotification {
             Some("create") => Err("synthetic notification failure: PRIVATE_DETAIL".to_owned()),
             _ => Ok(Box::new(FailingHandle { failure: self.failure })),
         }
+    }
+    fn previews_enabled(&self) -> bool {
+        true
     }
     fn open_chat(&self, _chat_id: &str) -> Result<(), String> {
         Ok(())
@@ -623,6 +654,9 @@ impl ScheduledNotificationDependencies for NotificationDeps {
     }
     fn create(&self, _title: &str, _body: &str) -> Result<Box<dyn ScheduledNotificationHandle>, String> {
         Ok(Box::new(NotificationHandle { clicks: Arc::clone(&self.clicks) }))
+    }
+    fn previews_enabled(&self) -> bool {
+        true
     }
     fn open_chat(&self, chat_id: &str) -> Result<(), String> {
         self.navigations.lock().unwrap().push(bot_chat_path(chat_id));

@@ -80,6 +80,7 @@ const SETTINGS_BOOLEANS: &[&str] = &[
     "quickChatKeepOpenOnBlur",
     "botBubblesEnabled",
     "botBubblesFloatOverApps",
+    "notificationPreviews",
     "aidenLiveChatAccess",
     "aidenLiveChatAccessNoticeShown",
     "aidenLiveVoiceApprovals",

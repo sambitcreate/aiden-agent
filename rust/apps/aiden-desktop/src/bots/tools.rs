@@ -198,6 +198,7 @@ use aiden_generation_core::contracts::UsageOwner;
 use aiden_limits::spending_core::SpendingOwner;
 use aiden_mcp::identity::McpAgentTool;
 use aiden_schedule::tz::system_timezone;
+use aiden_shared::notification_preview::NotificationCategory;
 use aiden_shared::provider_failure::provider_error_log_label;
 use aiden_skills::WorkspacePermission;
 use aiden_skills::host::{HostSkills, SkillHostSources};
@@ -226,6 +227,7 @@ use super::self_readout::self_readout_candidates;
 use super::skill_files;
 use super::skill_reviews::HomeSkillReviews;
 use crate::bot_computers::DesktopBotComputers;
+use crate::notifications::{BannerText, message_previews, post_banner};
 use crate::quit::LateSlot;
 use crate::turns::generation::{PiRuntime, ProviderBook};
 
@@ -401,10 +403,17 @@ impl BannerHub {
     }
 }
 
-fn banner_line(text: &str) -> String {
-    let line: String = text.split_whitespace().collect::<Vec<_>>().join(" ");
-    let chars: Vec<char> = line.chars().collect();
-    if chars.len() > 120 { format!("{}…", chars.into_iter().take(119).collect::<String>().trim_end()) } else { line }
+/// `categoryForBotDelivery`: which fixed phrase stands for this message with previews off.
+fn delivery_category(input: &BotDeliveryInput) -> NotificationCategory {
+    if input.required_capability.as_deref() == Some("bot:access-requests") {
+        NotificationCategory::NeedsInput
+    } else if input.class == BotDeliveryClass::Issue || input.status == "failed" {
+        NotificationCategory::Error
+    } else if input.class == BotDeliveryClass::RoutineResult {
+        NotificationCategory::ScheduledTask
+    } else {
+        NotificationCategory::BotUpdate
+    }
 }
 
 /// Attention broadcasts (`bots:attention`) fanned out to subscribers.
@@ -1755,6 +1764,7 @@ impl DesktopBotServices {
         let bots_for_delivery_name = Arc::clone(&ctx.bot_store);
         let mac_banners = Arc::clone(&banner_hub);
         let mac_focused = Arc::clone(&window_focused);
+        let mac_stores = Arc::clone(&ctx.stores);
         let mac_navigation = Arc::clone(&navigation);
         let (front_focused, front_chat) = (Arc::clone(&window_focused), Arc::clone(&chat_in_front));
         let push_sink = crate::remote_api::push::BotPushSink::default();
@@ -1769,19 +1779,26 @@ impl DesktopBotServices {
             mac: Arc::new(move |input: &BotDeliveryInput| {
                 // A routine keeps its own banner; everything else waits while a window has focus.
                 let routine = input.routine_task.as_ref().filter(|_| input.class == BotDeliveryClass::RoutineResult);
-                if routine.map_or_else(|| mac_focused.load(Ordering::SeqCst), |task| !task.notify) {
-                    return Ok(());
-                }
-                let (navigation, bot_id) = (Arc::clone(&mac_navigation), input.bot_id.clone());
-                mac_banners.show(
-                    DesktopBannerRecord {
-                        title: input.title.clone(),
-                        body: banner_line(&input.body),
-                        bot_id: Some(input.bot_id.clone()),
-                        kind: input.class.as_str().to_owned(),
-                    },
-                    Some(Arc::new(move || navigation.ask(BotNavigation::Chat(bot_id.clone())))),
-                )
+                let text = BannerText {
+                    title: &input.title,
+                    fallback: if routine.is_some() { "Scheduled task" } else { "Your Bot" },
+                    body: &input.body,
+                    category: delivery_category(input),
+                };
+                let suppressed = || routine.map_or_else(|| mac_focused.load(Ordering::SeqCst), |task| !task.notify);
+                post_banner(text, &suppressed, &|| message_previews(&mac_stores), |banner| {
+                    let (navigation, bot_id) = (Arc::clone(&mac_navigation), input.bot_id.clone());
+                    mac_banners.show(
+                        DesktopBannerRecord {
+                            title: banner.title,
+                            body: banner.body,
+                            bot_id: Some(input.bot_id.clone()),
+                            kind: input.class.as_str().to_owned(),
+                        },
+                        Some(Arc::new(move || navigation.ask(BotNavigation::Chat(bot_id.clone())))),
+                    )
+                })
+                .map(drop)
             }),
             now: Arc::new(move || clock_for_delivery.now_ms()),
             owns_peer_final: Some({
@@ -1974,6 +1991,10 @@ impl DesktopBotServices {
                 notifier_navigation.ask(BotNavigation::Chat(bot_id.to_owned()));
                 Box::pin(async { Ok(()) })
             }),
+            previews_enabled: {
+                let stores = Arc::clone(&ctx.stores);
+                Arc::new(move || message_previews(&stores))
+            },
             is_pending: Some({
                 let handoffs = Arc::clone(&ctx.handoffs);
                 Arc::new(move |bot_id, wait_id| handoffs.get(bot_id, wait_id).is_some())

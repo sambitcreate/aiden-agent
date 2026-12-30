@@ -93,6 +93,7 @@ pub const LIVE_USER_ONLY_SECTIONS: &[SettingsSection] = &[
     S::Subagents,
     S::SubagentWatchdog,
     S::Hooks,
+    S::Notifications,
     S::Experiments,
     S::Storage,
 ];
@@ -1042,6 +1043,7 @@ mod tests {
             S::Subagents,
             S::SubagentWatchdog,
             S::Hooks,
+            S::Notifications,
             S::Experiments,
             S::Storage,
         ] {

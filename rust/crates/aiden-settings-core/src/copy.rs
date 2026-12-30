@@ -71,6 +71,7 @@ pub fn settings_description(section: SettingsSection, platform: Platform) -> Str
         S::Links => "Choose where links you click open.".into(),
         S::Shortcut => "One command map powers the app, command palette, menus, and these controls. Global shortcuts work while Aiden is in the background.".into(),
         S::Appearance => "Pick a theme, choose when Aiden uses its light or dark look, and set how wide conversations read.".into(),
+        S::Notifications => "Control what desktop notification banners show when Aiden runs in the background.".into(),
         S::Storage => format!("See how much disk Aiden uses on this {computer}, and clear out what you no longer need."),
         S::Experiments => "Opt-in early features you can turn on and test.".into(),
         S::About => "App information, updates, and diagnostics.".into(),

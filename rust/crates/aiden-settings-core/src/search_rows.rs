@@ -282,6 +282,9 @@ pub static SETTINGS_ROWS: &[SettingsRow] = &[
     r(S::Appearance, "appearance-sidebar-section", "Sidebar", "Sidebar", "Choose how the sidebar lists chats.", &["by workspace", "recent only", "inbox", "organize"]),
     r(S::Appearance, "appearance-sidebar-badge-row", "Show Needs you count", "Sidebar", "Show how many chats need you on the app icon.", &["dock badge", "notification", "inbox"]).or("appearance-sidebar-section"),
     r(S::Appearance, "appearance-system-title-bar-row", "Use system title bar", "Window", "Show your desktop's own title bar and menu bar instead of Aiden's window buttons.", &["decorations", "frame", "gnome", "kde"]).under(WINDOW).only(Platform::Linux),
+    // Notifications
+    r(S::Notifications, "notifications-previews-row", "Message previews", "Privacy", "Show a single-line summary in notification banners.", &["notifications", "banners", "alerts", "screen share", "lock screen", "hide"]),
+    r(S::Notifications, "notifications-banner-preview-row", "Banner preview", "Privacy", "See how banners appear right now.", &["notifications", "sample"]),
     // Experiments
     r(S::Experiments, "experiments-chat-bubbles-field", "Chat bubbles", "Experiments", "Try the experimental turn-card deck layout in chats.", &["experimental", "beta", "cards", "turn deck", "bubbles"]),
     // Storage
