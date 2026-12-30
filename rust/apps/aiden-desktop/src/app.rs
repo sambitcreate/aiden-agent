@@ -123,6 +123,8 @@ pub enum AppEvent {
     },
     /// `/logout`'s provider was signed out, or was not (`crate::composer::session_dialogs`).
     ProviderSignedOut { provider_id: String, result: Result<bool, String> },
+    /// A banner was clicked (`crate::notifications`).
+    BannerClicked(crate::notifications::BannerPlace),
     /// Background external editor discovery finished (`workspaces:externalEditors`).
     ExternalEditorsLoaded { editors: Vec<ResolvedExternalEditor> },
     /// NOTE V7-6: a folder could not be opened in an editor (`workspaces:openInEditor` rejected).
@@ -371,6 +373,8 @@ pub type InterruptedWaits = aiden_chat_orchestration::interrupted_wait::Interrup
 pub type TodoSnapshots = Arc<dyn Fn(&str) -> Option<aiden_json::Value> + Send + Sync>;
 
 pub struct Services {
+    /// Every system notification is shown from here (`os-notification-main.ts`).
+    pub banners: Arc<crate::notifications::Banners>,
     pub stores: Arc<PortableConfigStores>,
     /// What paired devices may be showing that changed (`crate::remote_api::inbox_hints`).
     pub remote_changes: crate::remote_api::inbox_hints::RemoteChanges,
@@ -1132,6 +1136,8 @@ impl Services {
             ui.clone(),
         );
         bots.set_opener(Arc::clone(&env.opener));
+        let banners = Arc::new(crate::notifications::Banners::for_launch(env, ui.clone()));
+        bots.runtime.services.set_banner_sink(Some(banners.clone()));
         let late_ui = ui.clone();
         env.opener
             .on_late_failure(Box::new(move |message| late_ui.send(UiEvent::App(AppEvent::OpenFailed { message }))));
@@ -1251,19 +1257,13 @@ impl Services {
                 Arc::new(aiden_core::RandomIds),
             )),
             display_image_artifacts,
-            remote: Arc::new(crate::remote_access::DesktopRemoteHost::new(crate::remote_access::DesktopRemoteConfig {
-                user_data: paths.user_data.clone(),
-                app_version: env.version.clone(),
-                platform: env.platform,
-                clock: env.clock.clone(),
-                profile: if aiden_profile::is_development_runtime(&env.env_snapshot, !cfg!(debug_assertions)) {
-                    aiden_profile::RuntimeProfileId::Development
-                } else {
-                    aiden_profile::RuntimeProfileId::Production
-                },
-                loopback_only: env.env_snapshot.get("AIDEN_REMOTE_LOOPBACK_ONLY") == Some("1"),
-                diagnostics: Some(remote_diagnostics),
-            })),
+            banners: Arc::clone(&banners),
+            remote: Arc::new(crate::remote_access::DesktopRemoteHost::for_launch(
+                env,
+                paths.user_data.clone(),
+                remote_diagnostics,
+                Arc::clone(&banners),
+            )),
             skills,
             mcp,
             credential_snapshot,
@@ -1311,6 +1311,7 @@ impl Services {
                     Arc::clone(&subagent_tools),
                 )
                 .with_core(&subagents_core)
+                .with_banners(Arc::clone(&banners))
                 .with_phone_progress(Arc::clone(&progress_events)),
             ),
             subagents_core,
@@ -1407,10 +1408,6 @@ impl App {
             let environment: HashMap<String, String> =
                 env.env_snapshot.iter().map(|(k, v)| (k.to_owned(), v.to_owned())).collect();
             services.remote.configure_live_voice(environment, settings_reader, credential_reader);
-        }
-        // NOTE Gate-sub-b: background helper notifications reach the system outside tests.
-        if env.redirect.is_none() {
-            services.subagents.notifications.enable_system_notifications();
         }
         // Turn connections resolve sealed connector values from the same secure store Settings
         // writes them to; discovery failures reach the diagnostics journal (`mcpDiagnostics`).
@@ -2247,6 +2244,7 @@ impl App {
             self.services.ui.clone(),
             runtime.handle().clone(),
         );
+        self.services.banners.run_clicks_on(runtime.handle().clone());
         self.services.background = Some(Background {
             context_lifecycle,
             files_touched,
@@ -3851,6 +3849,7 @@ impl App {
                     }
                 }
                 AppEvent::Subagents(event) => self.handle_subagents_event(event),
+                AppEvent::BannerClicked(place) => crate::notifications::open(self, place),
                 AppEvent::Scheduled(event) => crate::schedule_runtime::apply_ui_event(self, event),
                 AppEvent::KeepAwakeChanged => crate::keep_awake::refresh_view(self),
                 AppEvent::CloseWorkspacePanes { workspace_id } => self.close_workspace_panes(&workspace_id),

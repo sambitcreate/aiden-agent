@@ -25,6 +25,7 @@ aiden-image-generation.workspace = true
 rune = { workspace = true, features = ["native-file-dialog", "hunspell", "tooling"] }
 rune-kit.workspace = true
 rune-core.workspace = true
+rune-notify.workspace = true
 aiden-core.workspace = true
 aiden-json.workspace = true
 aiden-keep-awake.workspace = true

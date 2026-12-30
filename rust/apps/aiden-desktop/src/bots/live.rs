@@ -369,6 +369,11 @@ fn poll_mail(app: &mut App, tx: &mut rune::Tx) -> bool {
     let asked = app.services.bots.runtime.services.take_navigation();
     let moved = !asked.is_empty();
     for place in asked {
+        // A clicked banner, a phone or a card's page asked for the chat: Aiden may be behind
+        // another app, or its window closed.
+        if matches!(place, BotNavigation::Chat(_)) {
+            app.come_forward_for_banner();
+        }
         if app.held_by_open_work() {
             break;
         }

@@ -141,6 +141,13 @@ impl MainWindowHandle {
         }
     }
 
+    /// Lets the window take the focus with a token the desktop gave Aiden for it (Wayland).
+    pub(crate) fn activate(&self, token: String) {
+        if let Some(handle) = &self.handle {
+            handle.activate(token);
+        }
+    }
+
     /// Whether the window is minimized, or `None` before the app runs in a window.
     pub(crate) fn minimized(&self) -> Option<bool> {
         self.handle.as_ref().map(|handle| handle.is_minimized().unwrap_or(false))

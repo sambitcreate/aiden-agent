@@ -1091,13 +1091,14 @@ pub(crate) fn show_run_notification(app: &mut App, task: &ScheduledTask, body: &
 /// `deliverOsNotification`: `showScheduledNotification` with the delivery warning
 /// `schedule-execution.ts` logs (`logger.warn("schedule", "Scheduled notification ... failed.")`).
 pub(crate) fn deliver_notification(app: &mut App, task: &ScheduledTask, body: &str, chat_id: Option<&str>) {
-    let deps = NotificationDeps {
-        system: app.env.redirect.is_none(),
+    let deps = Arc::new(NotificationDeps {
+        banners: Arc::clone(&app.services.banners),
         previews: crate::notifications::message_previews(&app.services.stores),
-        shown: Vec::new().into(),
-    };
-    aiden_schedule::notify_scheduled_run(task, body, chat_id, &deps, &|m: &str| eprintln!("schedule: {m}"));
-    app.scheduled.runtime.notifications.extend(deps.shown.into_inner());
+        shown: Mutex::default(),
+    });
+    let warn = Arc::new(|message: &str| eprintln!("schedule: {message}"));
+    aiden_schedule::notify_scheduled_run(task, body, chat_id, Arc::clone(&deps), warn);
+    app.scheduled.runtime.notifications.append(&mut lock(&deps.shown));
 }
 
 impl App {
@@ -1108,36 +1109,27 @@ impl App {
 }
 
 struct NotificationDeps {
-    /// Post a system notification (off in tests, which use loopback fakes only).
-    system: bool,
+    banners: Arc<crate::notifications::Banners>,
     /// Whether banners may show message text.
     previews: bool,
-    shown: std::cell::RefCell<Vec<(String, String)>>,
+    shown: Mutex<Vec<(String, String)>>,
 }
 
 struct NotificationHandle {
     title: String,
     body: String,
-    system: bool,
+    banners: Arc<crate::notifications::Banners>,
+    click: crate::notifications::BannerClick,
 }
 
 impl aiden_schedule::ScheduledNotificationHandle for NotificationHandle {
-    fn on_click(&mut self, _listener: Box<dyn Fn() + Send + Sync>) -> Result<(), String> {
+    fn on_click(&mut self, listener: Box<dyn Fn() + Send + Sync>) -> Result<(), String> {
+        self.click = Arc::from(listener);
         Ok(())
     }
 
     fn show(&mut self) -> Result<(), String> {
-        if self.system {
-            use aiden_remote_host::pairing_requests::{
-                PairingRequestNotificationContent, PairingRequestNotifierSystem,
-            };
-            let system = crate::notifications::SystemNotifications::new();
-            if system.is_supported() {
-                let content = PairingRequestNotificationContent { title: self.title.clone(), body: self.body.clone() };
-                system.notify(&content, Arc::new(|| {})).map_err(|()| "notification failed".to_owned())?;
-            }
-        }
-        Ok(())
+        self.banners.show(&self.title, &self.body, Arc::clone(&self.click))
     }
 }
 
@@ -1147,11 +1139,17 @@ impl aiden_schedule::ScheduledNotificationDependencies for NotificationDeps {
     }
 
     fn create(&self, title: &str, body: &str) -> Result<Box<dyn aiden_schedule::ScheduledNotificationHandle>, String> {
-        self.shown.borrow_mut().push((title.to_owned(), body.to_owned()));
-        Ok(Box::new(NotificationHandle { title: title.to_owned(), body: body.to_owned(), system: self.system }))
+        lock(&self.shown).push((title.to_owned(), body.to_owned()));
+        Ok(Box::new(NotificationHandle {
+            title: title.to_owned(),
+            body: body.to_owned(),
+            banners: Arc::clone(&self.banners),
+            click: Arc::new(|| {}),
+        }))
     }
 
-    fn open_chat(&self, _chat_id: &str) -> Result<(), String> {
+    fn open_chat(&self, chat_id: &str) -> Result<(), String> {
+        self.banners.opening(crate::notifications::BannerPlace::Chat(chat_id.to_owned()))();
         Ok(())
     }
 

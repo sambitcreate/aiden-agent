@@ -11,6 +11,7 @@ use aiden_chats::NewChat;
 use aiden_core::Platform;
 use aiden_desktop::app::{AppEvent, UiEvent};
 use aiden_desktop::environment_ui::{EnvironmentTab, ReviewSubtab};
+use aiden_desktop::notifications::BannerPlace;
 use aiden_desktop::subagents_ui::{ENVIRONMENT_SUBAGENTS_PANEL_KEY, SubagentsEvent};
 use aiden_desktop::ui_state::RUST_UI_STATE_FILE;
 use aiden_e2e::{AppHarness, Options, ScriptedCall, ToolScenario};
@@ -385,8 +386,8 @@ fn a_notified_run_opens_in_its_chat_once_it_is_known() {
     let mut app = launch(options(), &["chat-a", "chat-b", "chat-c", "chat-d"]);
     open(&mut app, Some("chat-a"));
     // The notification names a run of a chat that is not in front and has no saved runs read yet.
-    let link = SubagentsEvent::OpenRun { chat_id: "chat-b".to_owned(), run_id: "run-bg-b".to_owned() };
-    app.h.update(|s, tx| s.apply_event(UiEvent::App(AppEvent::Subagents(link)), tx));
+    let link = BannerPlace::Helper { chat_id: "chat-b".to_owned(), run_id: "run-bg-b".to_owned() };
+    app.h.update(|s, tx| s.apply_event(UiEvent::App(AppEvent::BannerClicked(link)), tx));
     app.pump();
     assert_eq!(app.state().open_chat_id(), Some("chat-b"));
     assert!(app.state().environment_ui.tools_open);
