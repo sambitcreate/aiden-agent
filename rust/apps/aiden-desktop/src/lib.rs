@@ -158,6 +158,9 @@ pub fn on_key(s: &mut App, ev: &rune::KeyEvent, tx: &mut rune::Tx) -> bool {
         crate::live::user_input::user_key(s, ev, false);
     }
     html_guests::note_keydown(s, &ev.key);
+    if aiden_feature_transcript::selection_quote::handle_key(s, ev, tx) {
+        return true;
+    }
     if matches!(ev.key, rune::Key::Modifier { .. }) {
         aiden_shell::sidebar::modifiers_changed(s, ev.mods, tx);
         return false;

@@ -40,9 +40,12 @@ use crate::image_generation::ImageGenerationSlot;
 use crate::reasoning::{self, ReasoningProps};
 use crate::recap;
 use crate::reveal::reveal_source;
-use crate::ui::TranscriptUi;
+use crate::ui::{ForkContextMenu, TranscriptUi};
 
+mod message_menu;
 mod row_heights;
+pub use message_menu::FORK_CONTEXT_MENU_KEY;
+pub(crate) use message_menu::open_selected_text_menu;
 pub use row_heights::RowHeightRecall;
 
 /// The transcript's root key.
@@ -837,17 +840,17 @@ fn settled_row<H: TranscriptHost + 'static>(
             ));
         }
     }
-    if let Some(offer) = offer {
-        let menu_message_id = offer.message_id;
-        let position = offer.position;
-        let can_summarize = offer.can_summarize;
+    let selected_here = host.transcript_ui().selected_quote.as_ref().is_some_and(|selected| selected.row_key == key);
+    if offer.is_some() || selected_here {
+        let fork = offer.as_ref().map(ForkOffer::menu_target);
         let anchor_key = format!("{key}-fork-menu-anchor");
         let menu_anchor = anchor_key.clone();
+        let row_key = key.to_owned();
         row_el = row_el.on_secondary_press_local(move |h: &mut H, at: rune::PointerEvent, tx: &mut rune::Tx| {
-            h.transcript_ui_mut().fork_context_menu = Some(crate::ui::ForkContextMenu {
-                message_id: menu_message_id.clone(),
-                position,
-                can_summarize,
+            let selected = crate::selection_quote::selected_in(h, &row_key, tx);
+            h.transcript_ui_mut().fork_context_menu = Some(ForkContextMenu {
+                selected,
+                fork: fork.clone(),
                 anchor_key: menu_anchor.clone(),
                 x: at.x,
                 y: at.y,
@@ -1317,6 +1320,7 @@ pub fn view_with_chrome<H: TranscriptHost + 'static>(host: &H, cx: &Cx<H>, chrom
         .items_center()
         .role("log")
         .on_key(|h: &mut H, ev, tx| handle_edge_key(h, ev, tx))
+        .on_selection_change(crate::selection_quote::selection_changed::<H>)
         // `.scroll-edge-mask`: a 14 px linear fade on each edge while content is hidden under
         // it (the mask a scroll listener toggles on in React), none at the edge it rests on.
         // The viewport runs under the toolbar and the composer, so the fade sits under them.
@@ -1342,7 +1346,13 @@ pub fn view_with_chrome<H: TranscriptHost + 'static>(host: &H, cx: &Cx<H>, chrom
     if covered {
         scroll = scroll.inert().a11y_hidden();
     }
-    let mut root = col().key(TRANSCRIPT_KEY).w_full().h_full().min_h(0.0).fill(theme.pal.window_base);
+    let mut root = col()
+        .key(TRANSCRIPT_KEY)
+        .w_full()
+        .h_full()
+        .min_h(0.0)
+        .fill(theme.pal.window_base)
+        .on_key(crate::selection_quote::handle_key::<H>);
     // React renders the chat `<header>` before the transcript and the composer, so the toolbar
     // comes first in tree (accessibility and Tab) order and paints over the scrollport by
     // `paint_order`, as its `z-index` does; the overlays below paint over it in turn.
@@ -1419,7 +1429,13 @@ pub fn view_with_chrome<H: TranscriptHost + 'static>(host: &H, cx: &Cx<H>, chrom
             find_bar.pin(None, Some(toolbar_h + 8.0), Some(gutter + 12.0), None).paint_order(OVERLAY_PAINT_ORDER),
         );
     }
-    if let Some(fork_menu) = fork_context_menu_overlay(host, &theme) {
+    if !covered && let Some(bar) = crate::selection_quote::toolbar(host, cx, &theme, [toolbar_h, footer_h]) {
+        root = root.child(bar.paint_order(OVERLAY_PAINT_ORDER));
+    }
+    if !covered && let Some(quote) = crate::quote_cards::open_quote_overlay(host, &theme) {
+        root = root.child(quote.paint_order(OVERLAY_PAINT_ORDER));
+    }
+    if let Some(fork_menu) = message_menu::overlay(host, &theme) {
         root = root.child(fork_menu.paint_order(OVERLAY_PAINT_ORDER));
     }
     if let Some(menu) = crate::attachments::image_context_menu_overlay(host, &theme) {
@@ -1800,79 +1816,6 @@ pub fn sync_with_tx<H: TranscriptHost + 'static>(host: &mut H, mut tx: Option<&m
         next = Some(next.map_or(due, |n| n.min(due)));
     }
     next
-}
-
-/// The message fork context menu's key (`MessageForkContextMenu`).
-pub const FORK_CONTEXT_MENU_KEY: &str = "message-fork-context-menu";
-
-/// Renders the right-click / Shift+F10 context menu for a settled message (`MessageForkContextMenu`).
-fn fork_context_menu_overlay<H: TranscriptHost + 'static>(host: &H, theme: &MarkdownTheme) -> Option<El> {
-    let ctx = host.transcript_ui().fork_context_menu.clone()?;
-    let disabled = host.transcript().fork_busy_reason.is_some();
-    let (fork_label, fork_icon) = match ctx.position {
-        ForkPosition::At => (crate::strings::FORK_FROM_HERE, &aiden_icons::lucide::GIT_FORK),
-        ForkPosition::Before => (crate::strings::EDIT_IN_FORK, &aiden_icons::lucide::SQUARE_PEN),
-    };
-    let mut entries = vec![aiden_ui::components::overlay::MenuEntry::Item(
-        aiden_ui::components::overlay::MenuItem::new("fork", fork_label).icon(fork_icon).disabled(disabled),
-    )];
-    if ctx.can_summarize {
-        let summary_label = match ctx.position {
-            ForkPosition::At => "Fork with summary…",
-            ForkPosition::Before => "Edit in fork with summary…",
-        };
-        entries.push(aiden_ui::components::overlay::MenuEntry::Item(
-            aiden_ui::components::overlay::MenuItem::new("fork-with-summary", summary_label)
-                .icon(&aiden_icons::lucide::LIST_COLLAPSE)
-                .disabled(disabled),
-        ));
-    }
-    let message_id = ctx.message_id.clone();
-    let position = ctx.position;
-    let motion = aiden_ui::Motion::new(host.reduced_motion());
-    let handlers = aiden_ui::components::overlay::MenuHandlers {
-        select: Rc::new(move |h: &mut H, id: &str, tx: &mut rune::Tx| {
-            h.transcript_ui_mut().fork_context_menu = None;
-            let chat_id = h.transcript().chat_id.clone();
-            match id {
-                "fork" => h.transcript_effect(
-                    aiden_transcript_core::effects::TranscriptEffect::Fork {
-                        chat_id,
-                        message_id: message_id.clone(),
-                        position,
-                    },
-                    tx,
-                ),
-                "fork-with-summary" => h.transcript_effect(
-                    aiden_transcript_core::effects::TranscriptEffect::ForkWithSummary {
-                        chat_id,
-                        message_id: message_id.clone(),
-                        position,
-                    },
-                    tx,
-                ),
-                _ => {}
-            }
-        }),
-        highlight: Rc::new(|h: &mut H, row: Option<usize>| {
-            if let Some(m) = &mut h.transcript_ui_mut().fork_context_menu {
-                m.highlighted = row;
-            }
-        }),
-        dismiss: Box::new(|h: &mut H, _tx: &mut rune::Tx| {
-            h.transcript_ui_mut().fork_context_menu = None;
-        }),
-    };
-    Some(aiden_ui::components::overlay::menu(
-        FORK_CONTEXT_MENU_KEY,
-        &ctx.anchor_key,
-        &entries,
-        ctx.highlighted,
-        handlers,
-        &motion,
-        &theme.pal,
-        &theme.ty,
-    ))
 }
 
 /// Handles `Home` / `End` jumps on the conversation scrollport (`#1158`): jumps to the oldest

@@ -30,10 +30,12 @@ pub mod mcp_app;
 pub mod mermaid;
 // NOTE S-final2: `AgentNoticeCard`.
 pub mod notice_card;
+pub mod quote_cards;
 pub mod reasoning;
 pub mod recap;
 pub mod reveal;
 pub mod rich_links;
+pub mod selection_quote;
 pub mod shimmer;
 mod stamp_cache;
 pub mod sticky;

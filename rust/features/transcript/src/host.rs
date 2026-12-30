@@ -4,6 +4,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 
+use aiden_composer_core::text_quotes::TextQuoteInput;
 use aiden_genui_core::aiden_ui::ChatUiVisualV1;
 use aiden_markdown::{MarkdownTheme, SvgDrawing};
 use aiden_protocol::{Attachment, ChatMessage, GenerationTimeline};
@@ -262,6 +263,13 @@ pub struct HtmlArtifactPreview {
 pub trait TranscriptActions {
     /// Runs a transcript effect (open a link, copy, load an image, fork, resume).
     fn transcript_effect(&mut self, effect: TranscriptEffect, tx: &mut Tx);
+    /// Adds a quote of this chat to its next message (`textQuoteDelivery`). The host says so when no
+    /// message box can take it.
+    fn quote_selection(&mut self, _quote: TextQuoteInput, _tx: &mut Tx) {}
+    /// Copies the whole text of a sent message's quote, and says so when that fails.
+    fn copy_quoted_text(&mut self, text: &str, tx: &mut Tx) {
+        self.transcript_effect(TranscriptEffect::CopyText(text.to_owned()), tx);
+    }
     /// The latest failed reply's action.
     fn provider_failure_action(&mut self, message_id: &str, action: ProviderFailureAction, tx: &mut Tx);
     /// Switch model from a failure card.
