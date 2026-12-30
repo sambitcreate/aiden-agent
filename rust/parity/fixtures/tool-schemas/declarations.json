@@ -7490,7 +7490,7 @@
     "read_file": {
       "helper": {
         "label": "Read File",
-        "description": "Read a UTF-8 text file from the workspace folder. Paths are relative to the folder root. For part of a large file, pass offset and limit; those lines come back as `<line number><tab><text>`.",
+        "description": "Read a UTF-8 text file or extract text from a PDF file in the workspace folder. Paths are relative to the folder root. For part of a large file, pass offset and limit; those lines come back as `<line number><tab><text>`.",
         "parameters": {
           "type": "object",
           "required": [
@@ -7516,7 +7516,7 @@
       },
       "implementer": {
         "label": "Read File",
-        "description": "Read a UTF-8 text file from the workspace folder. Paths are relative to the folder root. For part of a large file, pass offset and limit; those lines come back as `<line number><tab><text>`.",
+        "description": "Read a UTF-8 text file or extract text from a PDF file in the workspace folder. Paths are relative to the folder root. For part of a large file, pass offset and limit; those lines come back as `<line number><tab><text>`.",
         "parameters": {
           "type": "object",
           "required": [

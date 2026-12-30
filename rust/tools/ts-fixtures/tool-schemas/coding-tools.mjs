@@ -1,7 +1,8 @@
 // The parent's workspace tools in the three declaration goldens, taken from one checkout without
 // building every other tool: `buildCodingTools` for `tool-schemas/declarations.json` (its
 // `workspace` variant) and `approvals-tools/tools/coding-tools.json`, `buildBotFileTools` for
-// `tool-schemas/bot-file-tools.json`. The helpers' variants stay as they are.
+// `tool-schemas/bot-file-tools.json`, `buildSubagentCodingTools` for the helpers' `read_file`. The
+// helpers' other tools stay as they are.
 //
 // The schemas depend on typebox alone, so only it must match the checkout's package-lock.json.
 // Run with `--ts-root <checkout> --ts-commit <sha>`. Nothing is executed: no network, no files
@@ -17,7 +18,7 @@ import { updateFixture } from "../lib/fixture.mjs";
 const script = fileURLToPath(import.meta.url);
 const ts = tsRootFor(["typebox", "tsx"]);
 const load = (path) => import(join(ts, "main/services", path));
-const { buildCodingTools } = await load("coding-tools.ts");
+const { buildCodingTools, buildSubagentCodingTools } = await load("coding-tools.ts");
 const { buildBotFileTools } = await load("bot-file-tool-router.ts");
 
 // The JSON round trip drops TypeBox's symbol keys, as a request does.
@@ -46,6 +47,9 @@ try {
           delete variants.default;
         }
         if (!variants.default) variants.workspace = entry;
+      }
+      for (const { name, ...entry } of buildSubagentCodingTools(home, ["read_file"]).map(declaration)) {
+        for (const variant of HELPER_VARIANTS) golden.tools[name][variant] = entry;
       }
     }),
   ];

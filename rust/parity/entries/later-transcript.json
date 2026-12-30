@@ -270,9 +270,10 @@
       "rust/crates/aiden-chat-orchestration/tests/parity/attachments/pdf.rs",
       "rust/crates/aiden-chat-orchestration/tests/parity/attachments/pdf_models.rs",
       "rust/crates/aiden-pdf/tests/parity/pdf_extract.rs",
-      "rust/crates/aiden-providers/tests/parity/pdf_models.rs"
+      "rust/crates/aiden-providers/tests/parity/pdf_models.rs",
+      "rust/crates/aiden-tools/tests/parity/read_pdf.rs"
     ],
-    "reason": "ported from main at 949c8031c2; this checkout does not have the TS file yet. Cases 1 to 3 are in attachments/pdf.rs, case 4 (the chat store) is covered by newer_electron_chats.rs of aiden-chats, cases 5, 8 and 9 are in attachments/pdf_models.rs, case 7 in pdf_models.rs of aiden-providers without Vertex, which this app does not offer; case 6 (read_file) belongs to V75-PDF-READ-AND-PREVIEW.",
+    "reason": "ported from main at 949c8031c2; this checkout does not have the TS file yet. Cases 1 to 3 are in attachments/pdf.rs, case 4 (the chat store) is covered by newer_electron_chats.rs of aiden-chats, cases 5, 8 and 9 are in attachments/pdf_models.rs, case 7 in pdf_models.rs of aiden-providers without Vertex, which this app does not offer; case 6 (read_file) is in read_pdf.rs of aiden-tools, a Bot's in bot_file_tool_router.rs of aiden-bots.",
     "portedAgainst": {
       "commit": "949c8031c2",
       "sha256": "c60b9a0fea93bae4c16b7c886965cca5767dcbc9a591453225a88be35518768c"

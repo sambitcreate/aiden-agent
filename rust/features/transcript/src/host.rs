@@ -464,6 +464,14 @@ pub trait TranscriptHost: TranscriptSource + TranscriptActions + TranscriptClock
     fn attachment_image(&self, _attachment: &Attachment) -> AttachmentImage {
         AttachmentImage::Pending
     }
+    /// Whether this host can open a PDF of the chat in the full view (`inlineDocumentSource`).
+    fn document_opens(&self, _attachment: &Attachment) -> bool {
+        false
+    }
+    /// The PDF open in the full view (`<iframe src=…>`), filling its place in the dialog.
+    fn document_surface(&self, _attachment: &Attachment) -> Option<rune::El> {
+        None
+    }
     /// Why guest HTML visuals cannot load in this build (`HtmlArtifactFrame`'s preview `error`),
     /// e.g. the browser engine that draws guest pages is not installed. `None` (the default) keeps
     /// the loading well until a preview arrives.

@@ -664,6 +664,12 @@ pub trait BrowserEngine: Send + Sync {
         Err(BrowserEngineError::SidecarUnavailable("This browser engine cannot draw guest pages.".to_owned()))
     }
 
+    /// Open a PDF in the engine's own viewer; starts the engine. The page is closed, sized and
+    /// given input like any other tab.
+    fn create_pdf_page(&self, _page: &crate::guest_page::PdfPage) -> Result<(), BrowserEngineError> {
+        Err(BrowserEngineError::SidecarUnavailable("This browser engine cannot show PDFs.".to_owned()))
+    }
+
     /// Open one live design canvas frame ([`crate::design_page`]); starts the engine. Returns once
     /// the page is loading; everything it asks and reports goes to the design page handler.
     fn create_design_page(&self, _page: &crate::design_page::DesignPage) -> Result<(), BrowserEngineError> {
@@ -1682,6 +1688,17 @@ impl BrowserEngine for SidecarBrowserEngine {
         self.rpc("create_page", page.create_params())?;
         self.interact(&page.tab_id, "evaluate", serde_json::json!({ "expression": page.open_expression() }))?;
         Ok(())
+    }
+
+    fn create_pdf_page(&self, page: &crate::guest_page::PdfPage) -> Result<(), BrowserEngineError> {
+        self.rpc("create_pdf_page", page.params()).map(drop).map_err(|error| match error {
+            BrowserEngineError::CommandFailed(message) if message.starts_with("Unknown sidecar method") => {
+                BrowserEngineError::CommandFailed(
+                    "The browser engine on this computer is too old to show PDFs.".to_owned(),
+                )
+            }
+            other => other,
+        })
     }
 
     fn create_design_page(&self, page: &crate::design_page::DesignPage) -> Result<(), BrowserEngineError> {
