@@ -9,6 +9,7 @@ use std::process::Command;
 use std::rc::Rc;
 
 mod branches;
+pub mod comment_card;
 pub mod files;
 pub mod launcher;
 pub(crate) mod operations;
@@ -1548,6 +1549,9 @@ impl App {
 
 /// Handles Escape at the window level for branch picker, Environment tools, and Quick View.
 pub fn handle_escape(s: &mut App, tx: &mut Tx) -> bool {
+    if files::markdown_preview::dismiss_quote(s) {
+        return true;
+    }
     if s.environment_ui.branch_picker_open {
         if s.environment_ui.create_worktree_open || s.environment_ui.create_branch_open {
             s.back_to_branch_list(tx);
@@ -1602,6 +1606,7 @@ pub fn environment_surfaces(s: &App, cx: &rune::Cx<App>) -> Vec<El> {
     if s.environment_ui.tools_open && (!s.environment_ui.is_docked(cw) || s.is_open_chat_design_mode_on()) {
         out.push(tools_surface(s, cw, false));
     }
+    out.extend(files::markdown_preview::quote_toolbar(s, cx));
     if s.environment_ui.quick_view_visible(cw) {
         out.push(quick_view_surface(s, cx, cw));
     }
@@ -1943,7 +1948,9 @@ fn tools_surface(s: &App, vw: f32, docked: bool) -> El {
     };
     workbench_panel(panel, &look).children(open_device_tab_menu(s, &p, &t)).on_key(|s: &mut App, ev, tx| {
         if ev.key == Key::Escape {
-            s.close_environment_panel(tx);
+            if !files::markdown_preview::dismiss_quote(s) {
+                s.close_environment_panel(tx);
+            }
             return true;
         }
         false

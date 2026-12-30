@@ -2,6 +2,8 @@
 //! (virtualised rows, unified or split, word-level emphasis, Aiden's syntax colours and type),
 //! and the few parsed patches kept so switching between reviewed files does not parse again.
 
+pub mod comments;
+
 use std::collections::VecDeque;
 use std::hash::{DefaultHasher, Hash, Hasher};
 
@@ -12,7 +14,7 @@ use aiden_ui::components::skeleton::pulsing;
 use aiden_ui::focus::FocusExt as _;
 use aiden_ui::{Pal, Type};
 use rune::{Color, El, Key, KeyEvent, Live, Tx, col, el, row, text};
-use rune_kit::diff::{DiffMode, DiffRowMeta, DiffState, DiffView, FileDiff, FoldRow, LineKind};
+use rune_kit::diff::{Annotation, DiffAction, DiffMode, DiffRowMeta, DiffState, DiffView, FileDiff, FoldRow, LineKind};
 use rune_kit::syntax::{Syntax, SyntaxTheme};
 
 use super::{Button, REVIEW_DIFF_KEY, Size};
@@ -23,6 +25,8 @@ use crate::hosts::kit;
 pub const REVIEW_DIFF_VIEW_KEY: &str = "git-review-diff-view";
 /// The Unified / Split choice above the diff.
 pub const REVIEW_DIFF_MODE_KEY: &str = "git-review-diff-mode";
+/// The diff's focus stop: its keys work while it has focus.
+const REVIEW_DIFF_BODY_KEY: &str = "git-review-diff-body";
 /// Reads a diff that failed again.
 const REVIEW_DIFF_RETRY_KEY: &str = "git-review-diff-retry";
 /// How many parsed patches Review keeps while it is open (the shown one included).
@@ -86,20 +90,21 @@ pub struct ReviewDiffView {
     /// The width the diff was last laid out at: where the new side starts in the split layout.
     width: f32,
     shown: Option<PatchId>,
+    /// The comment being written about lines of the shown diff, and the lines commented on.
+    comments: comments::DiffComments,
     /// Most recent first; at most [`PARSED_DIFF_CAPACITY`].
     parsed: VecDeque<(PatchId, Vec<FileDiff>)>,
 }
 
 impl Default for ReviewDiffView {
     fn default() -> Self {
-        let mut state = DiffState::default();
-        state.set_highlighter(aiden_markdown::chat::aiden_highlighter());
         ReviewDiffView {
-            state,
+            state: DiffState::default(),
             changed: Vec::new(),
             shift: Live::new([0.0, 0.0]),
             width: 0.0,
             shown: None,
+            comments: comments::DiffComments::default(),
             parsed: VecDeque::new(),
         }
     }
@@ -118,6 +123,7 @@ impl ReviewDiffView {
 
     pub fn set_mode(&mut self, mode: DiffMode) {
         self.state.set_mode(mode);
+        self.relabel_comment();
     }
 
     /// How many parsed patches are kept.
@@ -129,6 +135,7 @@ impl ReviewDiffView {
     /// now. A binary file has nothing to parse and leaves the view as it was.
     fn show(&mut self, diff: &GitFileDiff) {
         if diff.binary {
+            self.drop_comments(&diff.path);
             return;
         }
         let id = PatchId::of(diff);
@@ -152,6 +159,8 @@ impl ReviewDiffView {
             }
         };
         self.changed = files.iter().map(ChangedLines::of).collect();
+        self.drop_comments(&id.path);
+        self.state.set_highlighter(aiden_markdown::chat::aiden_file_highlighter(&id.path));
         self.state.set_files(files);
         self.shown = Some(id);
     }
@@ -313,34 +322,48 @@ pub(super) fn diff_pane(s: &App) -> El {
     }
     let markdown = aiden_markdown::MarkdownTheme::new(&s.applied, s.applied.reduce_motion);
     let code_font = markdown.code_font();
+    // Where the new side starts when both sides show.
+    let new_side = (view.width > 0.0).then(|| (view.width - 1.0) / 2.0 + 1.0);
+    let tint = comments::Tint {
+        fill: crate::environment_ui::comment_card::commented_fill(&p),
+        height: code_font.line_height,
+        new_side,
+    };
     let mut diff_view = DiffView::new(|s: &App| &s.git.diff_view.state, |s: &mut App| &mut s.git.diff_view.state)
         .key(REVIEW_DIFF_VIEW_KEY)
         .fold_row(FoldRow::LineInfo)
         .syntax_theme(syntax_theme(&markdown))
         .code_font(code_font)
+        .on_select(comments::on_select)
+        .annotation(|s: &App, _: &Annotation| comments::card(s))
         .scroll_bar(true);
-    if s.appearance.diff_markers == aiden_theme::DiffMarkers::Symbols {
-        let markers = LineMarkers {
-            font: rune::TextStyle { size: code_font.size.min(MARKER_MAX_SIZE), weight: 700.0, ..code_font },
-            added: p.support[1].fill,
-            removed: p.support[0].fill,
-            shift: view.shift.clone(),
-            gutters: (0..view.state.files().len())
-                .map(|file| diff_view.annotation_gutter_w(&view.state, file))
-                .collect(),
-            new_side: (view.width > 0.0).then(|| (view.width - 1.0) / 2.0 + 1.0),
-        };
+    let markers = (s.appearance.diff_markers == aiden_theme::DiffMarkers::Symbols).then(|| LineMarkers {
+        font: rune::TextStyle { size: code_font.size.min(MARKER_MAX_SIZE), weight: 700.0, ..code_font },
+        added: p.support[1].fill,
+        removed: p.support[0].fill,
+        shift: view.shift.clone(),
+        gutters: (0..view.state.files().len()).map(|file| diff_view.annotation_gutter_w(&view.state, file)).collect(),
+        new_side,
+    });
+    if markers.is_some() || view.has_commented() {
         let shift = view.shift.clone();
         diff_view = diff_view
             .on_scroll_offset(move |at| {
                 shift.set([-at.offset[0], 0.0]);
             })
-            .decorate_row(move |s: &App, meta, line| markers.draw(&s.git.diff_view, &meta, line));
+            .decorate_row(move |s: &App, meta, line| {
+                let view = &s.git.diff_view;
+                let line = tint.draw(view, &meta, line);
+                match &markers {
+                    Some(markers) => markers.draw(view, &meta, line),
+                    None => line,
+                }
+            });
     }
     let diff_view = diff_view.build(s, &diff_kit(&p, &t, s.shell.docked_right_panel));
     pane.child(row().w_full().items_center().child(el().grow(1.0)).child(modes)).child(
         col()
-            .key("git-review-diff-body")
+            .key(REVIEW_DIFF_BODY_KEY)
             .w_full()
             .grow(1.0)
             .min_h(0.0)
@@ -362,7 +385,8 @@ pub(super) fn diff_pane(s: &App) -> El {
 }
 
 /// Keys while the diff has focus: `j`/`k` next and previous hunk, `]`/`[` next and previous
-/// file, Escape clears a line selection and Cmd-C copies it.
+/// file, the arrows walk its lines, Return comments on the line or the picked lines, Escape lets
+/// them go and Cmd-C copies them.
 fn diff_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
     let state = &mut s.git.diff_view.state;
     match &ev.key {
@@ -374,10 +398,21 @@ fn diff_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
             _ => false,
         },
         Key::Escape if state.selection().is_some() => {
-            state.set_selection(None);
+            comments::cancel(s, tx);
             true
         }
-        _ => state.key(ev, tx),
+        _ => match state.handle_key(ev, tx) {
+            DiffAction::Handled => true,
+            DiffAction::Select(lines) => {
+                s.git.diff_view.follow_selection(lines);
+                true
+            }
+            DiffAction::Comment(lines) => {
+                comments::on_select(s, Some(lines), tx);
+                true
+            }
+            _ => false,
+        },
     }
 }
 
@@ -463,5 +498,27 @@ mod tests {
         view.release_one();
         view.release_one();
         assert_eq!(view.parsed_count(), 0);
+    }
+
+    /// Files Rune's own table reads in another language, or not at all, have the colours of the
+    /// chat's code cards; a file only Rune knows keeps going through its table.
+    #[test]
+    fn files_are_coloured_by_their_name() {
+        for (path, line) in [
+            ("include/limits.h", "int keep(void);"),
+            ("settings.ini", "[section]"),
+            ("ios/Podfile", "platform = 'ios'"),
+            ("src/lib.rs", "fn alpha() {}"),
+        ] {
+            let mut view = ReviewDiffView::default();
+            view.show(&GitFileDiff {
+                path: path.to_owned(),
+                patch: format!("--- a/{path}\n+++ b/{path}\n@@ -0,0 +1 @@\n+{line}\n"),
+                binary: false,
+                truncated: false,
+            });
+            let at = rune_kit::diff::LineRef::new(rune_kit::diff::Side::New, 1);
+            assert!(!view.state().line_highlights(0, at, line).runs.is_empty(), "{path}");
+        }
     }
 }
