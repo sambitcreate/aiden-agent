@@ -19,6 +19,7 @@ mod media;
 pub mod transcription;
 pub mod user_input;
 
+pub(crate) use audio_devices::system_audio_devices;
 pub use audio_devices::{LiveAudioDevice, LiveAudioHost};
 
 use std::collections::HashMap;

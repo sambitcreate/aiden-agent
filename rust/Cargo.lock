@@ -1010,6 +1010,7 @@ dependencies = [
  "rustls",
  "serde",
  "serde_json",
+ "sha2",
  "tempfile",
  "thiserror",
  "tokio",
@@ -2820,6 +2821,7 @@ version = "0.1.0"
 dependencies = [
  "aiden-core",
  "aiden-json",
+ "base64",
  "pretty_assertions",
  "serde_json",
  "tempfile",

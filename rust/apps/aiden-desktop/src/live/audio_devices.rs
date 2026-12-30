@@ -82,6 +82,11 @@ impl LiveAudioHost for SystemAudio {
     }
 }
 
+/// This computer's microphones and speakers now. Listing them asks for no permission.
+pub(crate) fn system_audio_devices() -> Vec<LiveAudioDevice> {
+    SystemAudio.devices().unwrap_or_default()
+}
+
 /// The window's saved layout as the `localStorage` the Live device choice is kept in.
 struct UiStateDevices<'a>(&'a Object);
 
