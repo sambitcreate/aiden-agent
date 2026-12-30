@@ -17,6 +17,7 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxHeight
@@ -57,6 +58,9 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
 import sbtbiswas.AidenOnTheGo.R
@@ -151,8 +155,21 @@ fun AidenNavigationHost(
     val settledAdaptiveLayout = remember { arrayOf(adaptiveLayout) }
     LaunchedEffect(scene) {
         // A live back gesture owns the transitions and settles them itself; animating
-        // here would retarget a transition away from the screen it is revealing.
-        if (gesture.ownsTransition) return@LaunchedEffect
+        // here would retarget a transition away from the screen it is revealing. If a
+        // cancelled gesture is still settling back to its origin and a new committed
+        // scene supersedes it, cancel the settle cleanly instead of racing.
+        if (gesture.ownsTransition) {
+            if (gesture.isSettlingCancel && scene.key != gesture.originSceneKey) {
+                val wasInDetailPane = gesture.inDetailPane
+                gesture.cancelPendingSettle()
+                gesture.progress.snapTo(0f)
+                if (wasInDetailPane) {
+                    detailState.snapTo(detailState.currentState)
+                }
+            } else {
+                return@LaunchedEffect
+            }
+        }
         // A resized window (a fold opening, split screen) relayouts in place rather
         // than sliding as if the user had navigated.
         val resized = settledAdaptiveLayout[0] != adaptiveLayout
@@ -164,7 +181,19 @@ fun AidenNavigationHost(
     }
     val listDetail = scene as? AidenNavigationScene.ListDetail
     LaunchedEffect(listDetail) {
-        if (listDetail == null || gesture.ownsTransition) return@LaunchedEffect
+        if (listDetail == null) return@LaunchedEffect
+        if (gesture.ownsTransition) {
+            if (
+                gesture.isSettlingCancel &&
+                gesture.inDetailPane &&
+                listDetail.detail?.stateKey != gesture.originDetailKey
+            ) {
+                gesture.cancelPendingSettle()
+                gesture.progress.snapTo(0f)
+            } else {
+                return@LaunchedEffect
+            }
+        }
         // Entering the layout (a pop back to it, or the window widening) shows the
         // chat at once; only changes within the layout animate in the pane.
         val entering = sceneState.currentState !is AidenNavigationScene.ListDetail
@@ -190,6 +219,7 @@ fun AidenNavigationHost(
                 if (to == null || currentReduceMotion) return@collect
                 if (!seeking) {
                     seeking = true
+                    gesture.cancelPendingSettle()
                     gesture.ownsTransition = true
                     // A gesture can start before the push that opened this screen has
                     // finished (or even started) animating. Land that push first so the
@@ -197,7 +227,13 @@ fun AidenNavigationHost(
                     sceneState.landOn(from)
                     if (inPane) detailState.landOn(fromDetail)
                     val leavingKey = if (inPane) fromDetail?.stateKey ?: from.key else from.key
-                    gesture.begin(leavingKey, event.swipeEdge, detailPane = inPane)
+                    gesture.begin(
+                        key = leavingKey,
+                        edge = event.swipeEdge,
+                        detailPane = inPane,
+                        originSceneKey = from.key,
+                        originDetailKey = if (inPane) fromDetail?.stateKey else null
+                    )
                 }
                 gesture.progress.snapTo(event.progress)
                 val fraction = predictiveBackSeekFraction(event.progress)
@@ -218,19 +254,22 @@ fun AidenNavigationHost(
                 }
             }
         } catch (cancelled: CancellationException) {
-            gesture.inProgress = false
-            gesture.ownsTransition = false
             if (seeking && to != null) {
-                // The handler's own job is cancelled with the gesture, so settle on the host's scope.
-                scope.launch {
-                    if (inPane) {
-                        gesture.settleCancelled(detailState, toDetail) {
-                            (aidenNavigationScene(navigator.stack, currentAdaptiveLayout) as? AidenNavigationScene.ListDetail)?.detail
-                        }
-                    } else {
-                        gesture.settleCancelled(sceneState, to) { aidenNavigationScene(navigator.stack, currentAdaptiveLayout) }
+                // Keep gesture.inProgress and gesture.ownsTransition true until settleCancelled
+                // finishes so layer visuals/style stay oriented and later navigations supersede
+                // rather than racing. The handler's job is cancelled, so settle on the host scope.
+                if (inPane) {
+                    gesture.launchSettleCancelled(scope, detailState, toDetail) {
+                        (aidenNavigationScene(navigator.stack, currentAdaptiveLayout) as? AidenNavigationScene.ListDetail)?.detail
+                    }
+                } else {
+                    gesture.launchSettleCancelled(scope, sceneState, to) {
+                        aidenNavigationScene(navigator.stack, currentAdaptiveLayout)
                     }
                 }
+            } else {
+                gesture.inProgress = false
+                gesture.ownsTransition = false
             }
             throw cancelled
         }
@@ -248,7 +287,7 @@ fun AidenNavigationHost(
     }
 
     sceneTransition.AnimatedContent(
-        modifier = modifier,
+        modifier = modifier.background(AidenTheme.palette.canvas),
         contentKey = { it.key },
         transitionSpec = {
             val isBack = navigator.isNavigatingBack || (gesture.inProgress && !gesture.inDetailPane)
@@ -273,7 +312,10 @@ fun AidenNavigationHost(
                     style = sceneStyle,
                     isBack = isSceneBack,
                     isTarget = shown.key == target.key,
-                    reduceMotion = reduceMotion
+                    reduceMotion = reduceMotion,
+                    suppressLeadingEdgeShadow = {
+                        gesture.leavingKey == shown.key && gesture.progress.value > 0f
+                    }
                 )
                 .predictiveBackDepth(gesture, shown.key, reduceMotion),
             propagateMinConstraints = true
@@ -334,7 +376,10 @@ fun AidenNavigationHost(
                                         style = AidenScreenTransitionStyle.PUSH,
                                         isBack = isPaneBack,
                                         isTarget = detailShownKey == detailTargetKey,
-                                        reduceMotion = reduceMotion
+                                        reduceMotion = reduceMotion,
+                                        suppressLeadingEdgeShadow = {
+                                            gesture.leavingKey == detail.stateKey && gesture.progress.value > 0f
+                                        }
                                     )
                                     .predictiveBackDepth(gesture, detail.stateKey, reduceMotion),
                                 propagateMinConstraints = true
@@ -621,7 +666,8 @@ internal fun aidenNavigationLayerVisuals(
     isBack: Boolean,
     isTarget: Boolean,
     fraction: Float,
-    reduceMotion: Boolean
+    reduceMotion: Boolean,
+    suppressLeadingEdgeShadow: Boolean = false
 ): AidenNavigationLayerVisuals {
     if (reduceMotion) return AidenNavigationLayerVisuals()
     val p = fraction.coerceIn(0f, 1f)
@@ -630,10 +676,14 @@ internal fun aidenNavigationLayerVisuals(
     val isTopLayer = if (isBack) !isTarget else isTarget
     return when (style) {
         AidenScreenTransitionStyle.PUSH -> if (isTopLayer) {
-            val shadowStrength = if (isBack) 1f - p else 1f - (p * 0.55f)
-            AidenNavigationLayerVisuals(
-                leadingEdgeShadowAlpha = (0.14f * shadowStrength).coerceIn(0f, 0.14f)
-            )
+            if (suppressLeadingEdgeShadow) {
+                AidenNavigationLayerVisuals()
+            } else {
+                val shadowStrength = if (isBack) 1f - p else 1f - (p * 0.55f)
+                AidenNavigationLayerVisuals(
+                    leadingEdgeShadowAlpha = (0.14f * shadowStrength).coerceIn(0f, 0.14f)
+                )
+            }
         } else {
             val dimProgress = if (isBack) 1f - p else p
             AidenNavigationLayerVisuals(scrimAlpha = PushUnderlyingDimAlpha * dimProgress)
@@ -659,7 +709,8 @@ private fun <S> Modifier.navigationTransitionLayerVisuals(
     style: AidenScreenTransitionStyle,
     isBack: Boolean,
     isTarget: Boolean,
-    reduceMotion: Boolean
+    reduceMotion: Boolean,
+    suppressLeadingEdgeShadow: () -> Boolean = { false }
 ): Modifier = drawWithContent {
     val visuals = if (transitionState.currentState == transitionState.targetState) {
         AidenNavigationLayerVisuals()
@@ -669,7 +720,8 @@ private fun <S> Modifier.navigationTransitionLayerVisuals(
             isBack = isBack,
             isTarget = isTarget,
             fraction = transitionState.fraction,
-            reduceMotion = reduceMotion
+            reduceMotion = reduceMotion,
+            suppressLeadingEdgeShadow = suppressLeadingEdgeShadow()
         )
     }
     if (visuals.leadingEdgeShadowAlpha > 0f) {
@@ -699,7 +751,7 @@ private fun <S> Modifier.navigationTransitionLayerVisuals(
 
 /** Gesture-driven visuals for the screen a predictive back gesture is pulling away. */
 @Stable
-private class PredictiveBackGestureState {
+internal class PredictiveBackGestureState {
     val progress = Animatable(0f)
     var leavingKey by mutableStateOf<String?>(null)
         private set
@@ -714,20 +766,85 @@ private class PredictiveBackGestureState {
     var inDetailPane by mutableStateOf(false)
         private set
 
-    fun begin(key: String, edge: Int, detailPane: Boolean) {
+    /** Origin scene key when the active or settling gesture began. */
+    var originSceneKey: String? = null
+        private set
+
+    /** Origin detail key when a detail-pane gesture began. */
+    var originDetailKey: String? = null
+        private set
+
+    private var cancelSettleJob: Job? = null
+
+    val isSettlingCancel: Boolean
+        get() = cancelSettleJob?.isActive == true
+
+    fun cancelPendingSettle() {
+        val job = cancelSettleJob
+        cancelSettleJob = null
+        job?.cancel()
+        inProgress = false
+        ownsTransition = false
+        leavingKey = null
+        originSceneKey = null
+        originDetailKey = null
+    }
+
+    fun begin(
+        key: String,
+        edge: Int,
+        detailPane: Boolean,
+        originSceneKey: String = key,
+        originDetailKey: String? = if (detailPane) key else null
+    ) {
+        cancelPendingSettle()
         leavingKey = key
         swipeEdge = edge
         inDetailPane = detailPane
+        this.originSceneKey = originSceneKey
+        this.originDetailKey = originDetailKey
         inProgress = true
+        ownsTransition = true
     }
 
     suspend fun reset() {
+        cancelPendingSettle()
         progress.snapTo(0f)
         leavingKey = null
+        originSceneKey = null
+        originDetailKey = null
+    }
+
+    /** Launches [settleCancelled] on [scope], retaining gesture ownership until settled or superseded. */
+    fun <S> launchSettleCancelled(
+        scope: CoroutineScope,
+        transitionState: SeekableTransitionState<S>,
+        previous: S,
+        current: () -> S
+    ): Job {
+        cancelSettleJob?.cancel()
+        lateinit var job: Job
+        job = scope.launch(start = CoroutineStart.LAZY) {
+            try {
+                settleCancelled(transitionState, previous, current)
+            } finally {
+                if (cancelSettleJob === job) {
+                    cancelSettleJob = null
+                    inProgress = false
+                    ownsTransition = false
+                    leavingKey = null
+                    originSceneKey = null
+                    originDetailKey = null
+                }
+            }
+        }
+        cancelSettleJob = job
+        job.start()
+        return job
     }
 
     /** Scrubs a cancelled gesture back to rest, then drops the revealed screen. */
-    suspend fun <S> settleCancelled(
+    private suspend fun <S> settleCancelled(
         transitionState: SeekableTransitionState<S>,
         previous: S,
         current: () -> S
@@ -742,7 +859,6 @@ private class PredictiveBackGestureState {
             scrub.cancel()
         }
         transitionState.snapTo(current())
-        leavingKey = null
     }
 }
 

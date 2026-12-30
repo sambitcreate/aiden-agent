@@ -56,6 +56,7 @@ import sbtbiswas.AidenOnTheGo.ui.theme.AidenTheme
 import sbtbiswas.AidenOnTheGo.ui.theme.AidenTonalButton
 import sbtbiswas.AidenOnTheGo.ui.theme.LocalAidenHaptics
 import sbtbiswas.AidenOnTheGo.ui.theme.LocalAidenModalDismiss
+import sbtbiswas.AidenOnTheGo.ui.theme.LocalAidenModalIsDismissing
 import sbtbiswas.AidenOnTheGo.ui.theme.aidenFilledButtonColors
 import sbtbiswas.AidenOnTheGo.ui.theme.aidenReduceMotion
 import sbtbiswas.AidenOnTheGo.ui.theme.aidenTextFieldColors
@@ -188,8 +189,19 @@ fun AidenChatRenameDialog(
         )
     ) {
         val dismissModal = LocalAidenModalDismiss.current ?: onDismissRequest
+        val isModalDismissing = LocalAidenModalIsDismissing.current
+        var localDismissing by remember { mutableStateOf(false) }
+        LaunchedEffect(isModalDismissing) {
+            if (!isModalDismissing) localDismissing = false
+        }
+        val isDismissing = isModalDismissing || localDismissing
+        fun requestClose() {
+            if (isSaving || isDismissing) return
+            localDismissing = true
+            dismissModal()
+        }
         fun submit() {
-            if (!validation.isValid || isSaving) return
+            if (!validation.isValid || isSaving || isDismissing) return
             isSaving = true
             errorMessage = null
             scope.launch {
@@ -197,6 +209,7 @@ fun AidenChatRenameDialog(
                     onRename(validation.cleanedTitle)
                     haptics.success()
                     isSaving = false
+                    localDismissing = true
                     dismissModal()
                 } catch (error: CancellationException) {
                     isSaving = false
@@ -287,13 +300,13 @@ fun AidenChatRenameDialog(
                 ) {
                     AidenTonalButton(
                         text = stringResource(R.string.action_cancel),
-                        onClick = dismissModal,
-                        enabled = !isSaving,
+                        onClick = ::requestClose,
+                        enabled = !isSaving && !isDismissing,
                         modifier = Modifier.heightIn(min = 48.dp)
                     )
                     Button(
                         onClick = { submit() },
-                        enabled = canSave,
+                        enabled = canSave && !isDismissing,
                         shape = AidenShape.Button,
                         colors = aidenFilledButtonColors(),
                         modifier = Modifier.heightIn(min = 48.dp)

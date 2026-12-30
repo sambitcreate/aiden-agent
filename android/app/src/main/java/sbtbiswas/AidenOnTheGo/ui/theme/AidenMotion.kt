@@ -2,6 +2,8 @@ package sbtbiswas.AidenOnTheGo.ui.theme
 
 import android.provider.Settings
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.Easing
 import androidx.compose.animation.core.FiniteAnimationSpec
@@ -29,10 +31,12 @@ import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.MonotonicFrameClock
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
@@ -52,6 +56,8 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -66,8 +72,11 @@ import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.window.DialogWindowProvider
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.coroutines.yield
+import kotlin.coroutines.coroutineContext
 import kotlin.math.pow
 
 /**
@@ -298,6 +307,13 @@ fun exponentialScrimColors(
  */
 val LocalAidenModalDismiss = compositionLocalOf<(() -> Unit)?> { null }
 
+/**
+ * True while the enclosing [AidenAnimatedDialog], [AidenAnimatedFullScreenModal], or
+ * [AidenAnimatedPopover] is running its exit transition. Content inside animated modals
+ * can read this to guard non-pointer triggers such as IME actions against firing mid-exit.
+ */
+val LocalAidenModalIsDismissing = compositionLocalOf { false }
+
 /** Reusable animated modal scrim with reduce-motion support and optional tap-to-dismiss. */
 @Composable
 fun AidenModalScrim(
@@ -332,29 +348,49 @@ fun AidenModalScrim(
     }
 }
 
-private class AidenAnimatedModalController(
+private suspend fun awaitModalDismissRecoveryFrame() {
+    val frameClock = coroutineContext[MonotonicFrameClock]
+    if (frameClock != null) {
+        // Wait two frames so a host state update inside onDismissRequest() has a full
+        // recomposition/disposal pass to unmount the Dialog and cancel this scope.
+        frameClock.withFrameNanos {}
+        frameClock.withFrameNanos {}
+    } else {
+        yield()
+    }
+}
+
+internal class AidenAnimatedModalController(
     initialVisible: Boolean,
     private val scope: CoroutineScope,
     private val exitDurationMillis: () -> Long,
-    private val onDismissRequest: () -> Unit
+    private val onDismissRequest: () -> Unit,
+    private val awaitDismissRecovery: suspend () -> Unit = { awaitModalDismissRecoveryFrame() }
 ) {
     val visibleState = MutableTransitionState(initialVisible)
-    var dismissing by mutableStateOf(false)
+    var isDismissing by mutableStateOf(false)
         private set
 
     fun enter() {
-        if (!dismissing) {
+        if (!isDismissing) {
             visibleState.targetState = true
         }
     }
 
     fun requestDismiss() {
-        if (dismissing) return
-        dismissing = true
+        if (isDismissing) return
+        isDismissing = true
         val exitMs = exitDurationMillis()
         visibleState.targetState = false
         if (exitMs <= 0L) {
             onDismissRequest()
+            scope.launch {
+                awaitDismissRecovery()
+                if (isActive && isDismissing) {
+                    isDismissing = false
+                    visibleState.targetState = true
+                }
+            }
             return
         }
         scope.launch {
@@ -363,6 +399,11 @@ private class AidenAnimatedModalController(
                     .first { it }
             }
             onDismissRequest()
+            awaitDismissRecovery()
+            if (isActive && isDismissing) {
+                isDismissing = false
+                visibleState.targetState = true
+            }
         }
     }
 }
@@ -384,6 +425,22 @@ private fun Modifier.consumeModalSurfaceTaps(): Modifier = pointerInput(Unit) {
         waitForUpOrCancellation()?.consume()
     }
 }
+
+/** Consumes all pointer and key input on modal content while it is animating out. */
+private fun Modifier.blockInputWhileDismissing(isDismissing: Boolean): Modifier =
+    if (!isDismissing) {
+        this
+    } else {
+        this
+            .pointerInput(Unit) {
+                awaitPointerEventScope {
+                    while (true) {
+                        awaitPointerEvent(PointerEventPass.Initial).changes.forEach { it.consume() }
+                    }
+                }
+            }
+            .onPreviewKeyEvent { true }
+    }
 
 /**
  * Animated modal dialog with smooth scrim fade, subtle scale (`0.94f -> 1f`), and `12.dp`
@@ -428,53 +485,64 @@ fun AidenAnimatedDialog(
         properties = hostProperties
     ) {
         AidenClearDialogWindowChrome()
-        CompositionLocalProvider(LocalAidenModalDismiss provides controller::requestDismiss) {
-            Box(
-                modifier = Modifier.fillMaxSize(),
-                contentAlignment = Alignment.Center
-            ) {
+        CompositionLocalProvider(
+            LocalAidenModalDismiss provides controller::requestDismiss,
+            LocalAidenModalIsDismissing provides controller.isDismissing
+        ) {
+            Box(modifier = Modifier.fillMaxSize()) {
                 AidenModalScrim(
                     visible = controller.visibleState.targetState,
                     onClick = if (properties.dismissOnClickOutside) controller::requestDismiss else null
                 )
-                AnimatedVisibility(
-                    visibleState = controller.visibleState,
-                    enter = if (reduceMotion) {
-                        fadeIn(snap())
-                    } else {
-                        fadeIn(tween(AidenMotion.TabCrossfadeDurationMillis, easing = AidenMotion.StandardEasing)) +
-                            scaleIn(
-                                initialScale = 0.94f,
-                                animationSpec = AidenMotion.modalEnterSpring()
-                            ) +
-                            slideInVertically(
-                                animationSpec = AidenMotion.modalEnterSpring(),
-                                initialOffsetY = { risePx }
-                            )
-                    },
-                    exit = if (reduceMotion) {
-                        fadeOut(snap())
-                    } else {
-                        fadeOut(tween(AidenMotion.TabCrossfadeDurationMillis, easing = AidenMotion.StandardEasing)) +
-                            scaleOut(
-                                targetScale = 0.96f,
-                                animationSpec = tween(180, easing = AidenMotion.StandardEasing)
-                            ) +
-                            slideOutVertically(
-                                animationSpec = tween(180, easing = AidenMotion.StandardEasing),
-                                targetOffsetY = { risePx }
-                            )
-                    }
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .safeDrawingPadding(),
+                    contentAlignment = Alignment.Center
                 ) {
-                    val containerModifier = if (properties.usePlatformDefaultWidth) {
-                        Modifier
-                            .padding(horizontal = 24.dp)
-                            .widthIn(min = 280.dp, max = 560.dp)
-                    } else {
-                        Modifier
-                    }
-                    Box(modifier = containerModifier.consumeModalSurfaceTaps()) {
-                        content()
+                    AnimatedVisibility(
+                        visibleState = controller.visibleState,
+                        enter = if (reduceMotion) {
+                            EnterTransition.None
+                        } else {
+                            fadeIn(tween(AidenMotion.TabCrossfadeDurationMillis, easing = AidenMotion.StandardEasing)) +
+                                scaleIn(
+                                    initialScale = 0.94f,
+                                    animationSpec = AidenMotion.modalEnterSpring()
+                                ) +
+                                slideInVertically(
+                                    animationSpec = AidenMotion.modalEnterSpring(),
+                                    initialOffsetY = { risePx }
+                                )
+                        },
+                        exit = if (reduceMotion) {
+                            ExitTransition.None
+                        } else {
+                            fadeOut(tween(AidenMotion.TabCrossfadeDurationMillis, easing = AidenMotion.StandardEasing)) +
+                                scaleOut(
+                                    targetScale = 0.96f,
+                                    animationSpec = tween(180, easing = AidenMotion.StandardEasing)
+                                ) +
+                                slideOutVertically(
+                                    animationSpec = tween(180, easing = AidenMotion.StandardEasing),
+                                    targetOffsetY = { risePx }
+                                )
+                        }
+                    ) {
+                        val containerModifier = if (properties.usePlatformDefaultWidth) {
+                            Modifier
+                                .padding(horizontal = 24.dp)
+                                .widthIn(min = 280.dp, max = 560.dp)
+                        } else {
+                            Modifier
+                        }
+                        Box(
+                            modifier = containerModifier
+                                .blockInputWhileDismissing(controller.isDismissing)
+                                .consumeModalSurfaceTaps()
+                        ) {
+                            content()
+                        }
                     }
                 }
             }
@@ -484,7 +552,8 @@ fun AidenAnimatedDialog(
 
 /**
  * Full-screen modal cover rising smoothly from the bottom (`slideInVertically { it } + fadeIn(120ms)`),
- * with a matching slide-down exit on dismiss (fade-only under [aidenReduceMotion]).
+ * with a matching slide-down exit on dismiss. Collapses to instant visibility under
+ * [aidenReduceMotion].
  */
 @Composable
 fun AidenAnimatedFullScreenModal(
@@ -501,14 +570,10 @@ fun AidenAnimatedFullScreenModal(
     val scope = rememberCoroutineScope()
     val controller = remember(scope) {
         AidenAnimatedModalController(
-            initialVisible = false,
+            initialVisible = currentReduceMotion,
             scope = scope,
             exitDurationMillis = {
-                if (currentReduceMotion) {
-                    AidenMotion.TabCrossfadeDurationMillis.toLong()
-                } else {
-                    AidenMotion.ModalDurationMillis.toLong()
-                }
+                if (currentReduceMotion) 0L else AidenMotion.ModalDurationMillis.toLong()
             },
             onDismissRequest = { currentOnDismiss() }
         )
@@ -518,7 +583,7 @@ fun AidenAnimatedFullScreenModal(
     }
     val hostProperties = DialogProperties(
         dismissOnBackPress = properties.dismissOnBackPress,
-        dismissOnClickOutside = properties.dismissOnClickOutside,
+        dismissOnClickOutside = false,
         securePolicy = properties.securePolicy,
         usePlatformDefaultWidth = false,
         decorFitsSystemWindows = properties.decorFitsSystemWindows
@@ -531,18 +596,21 @@ fun AidenAnimatedFullScreenModal(
         properties = hostProperties
     ) {
         AidenClearDialogWindowChrome()
-        CompositionLocalProvider(LocalAidenModalDismiss provides controller::requestDismiss) {
+        CompositionLocalProvider(
+            LocalAidenModalDismiss provides controller::requestDismiss,
+            LocalAidenModalIsDismissing provides controller.isDismissing
+        ) {
             Box(modifier = Modifier.fillMaxSize()) {
                 AidenModalScrim(
                     visible = controller.visibleState.targetState,
-                    onClick = null,
+                    onClick = if (properties.dismissOnClickOutside) controller::requestDismiss else null,
                     color = Color.Black.copy(alpha = 0.28f)
                 )
                 AnimatedVisibility(
                     visibleState = controller.visibleState,
                     modifier = Modifier.fillMaxSize(),
                     enter = if (reduceMotion) {
-                        fadeIn(tween(AidenMotion.TabCrossfadeDurationMillis, easing = AidenMotion.StandardEasing))
+                        EnterTransition.None
                     } else {
                         slideInVertically(
                             animationSpec = tween(AidenMotion.ModalDurationMillis, easing = AidenMotion.SmoothEasing),
@@ -550,7 +618,7 @@ fun AidenAnimatedFullScreenModal(
                         ) + fadeIn(tween(120, easing = AidenMotion.StandardEasing))
                     },
                     exit = if (reduceMotion) {
-                        fadeOut(tween(AidenMotion.TabCrossfadeDurationMillis, easing = AidenMotion.StandardEasing))
+                        ExitTransition.None
                     } else {
                         slideOutVertically(
                             animationSpec = tween(AidenMotion.ModalDurationMillis, easing = AidenMotion.SmoothEasing),
@@ -558,7 +626,12 @@ fun AidenAnimatedFullScreenModal(
                         ) + fadeOut(tween(180, easing = AidenMotion.StandardEasing))
                     }
                 ) {
-                    Box(modifier = Modifier.fillMaxSize()) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .blockInputWhileDismissing(controller.isDismissing)
+                            .consumeModalSurfaceTaps()
+                    ) {
                         content()
                     }
                 }
@@ -569,8 +642,8 @@ fun AidenAnimatedFullScreenModal(
 
 /**
  * Animated popover modal with a fading scrim, spring scale (`0.92f -> 1f` from [transformOrigin]),
- * `16.dp` vertical rise, and smooth exit before invoking [onDismissRequest]. Falls back to a
- * gentle fade under [aidenReduceMotion].
+ * `16.dp` vertical rise, and smooth exit before invoking [onDismissRequest]. Collapses to
+ * instant visibility under [aidenReduceMotion].
  */
 @Composable
 fun AidenAnimatedPopover(
@@ -586,10 +659,10 @@ fun AidenAnimatedPopover(
     val scope = rememberCoroutineScope()
     val controller = remember(scope) {
         AidenAnimatedModalController(
-            initialVisible = false,
+            initialVisible = currentReduceMotion,
             scope = scope,
             exitDurationMillis = {
-                if (currentReduceMotion) AidenMotion.TabCrossfadeDurationMillis.toLong() else 180L
+                if (currentReduceMotion) 0L else 180L
             },
             onDismissRequest = { currentOnDismiss() }
         )
@@ -613,7 +686,10 @@ fun AidenAnimatedPopover(
         properties = hostProperties
     ) {
         AidenClearDialogWindowChrome()
-        CompositionLocalProvider(LocalAidenModalDismiss provides controller::requestDismiss) {
+        CompositionLocalProvider(
+            LocalAidenModalDismiss provides controller::requestDismiss,
+            LocalAidenModalIsDismissing provides controller.isDismissing
+        ) {
             Box(
                 modifier = Modifier.fillMaxSize(),
                 contentAlignment = alignment
@@ -626,7 +702,7 @@ fun AidenAnimatedPopover(
                 AnimatedVisibility(
                     visibleState = controller.visibleState,
                     enter = if (reduceMotion) {
-                        fadeIn(tween(AidenMotion.TabCrossfadeDurationMillis, easing = AidenMotion.StandardEasing))
+                        EnterTransition.None
                     } else {
                         fadeIn(tween(140, easing = AidenMotion.StandardEasing)) +
                             scaleIn(
@@ -640,7 +716,7 @@ fun AidenAnimatedPopover(
                             )
                     },
                     exit = if (reduceMotion) {
-                        fadeOut(tween(AidenMotion.TabCrossfadeDurationMillis, easing = AidenMotion.StandardEasing))
+                        ExitTransition.None
                     } else {
                         fadeOut(tween(AidenMotion.TabCrossfadeDurationMillis, easing = AidenMotion.StandardEasing)) +
                             scaleOut(
@@ -654,7 +730,11 @@ fun AidenAnimatedPopover(
                             )
                     }
                 ) {
-                    Box(modifier = Modifier.consumeModalSurfaceTaps()) {
+                    Box(
+                        modifier = Modifier
+                            .blockInputWhileDismissing(controller.isDismissing)
+                            .consumeModalSurfaceTaps()
+                    ) {
                         content()
                     }
                 }
