@@ -32,8 +32,13 @@ import {
   toast,
 } from "../ui";
 import { AgentSlider } from "../agent-slider";
+import { SettingsSaveBanner } from "./settings-save-banner";
 import { ModelListPanel } from "../model-list-panel";
 import { ProviderIcon } from "../provider-icon";
+import {
+  useSettingsSaveQueue,
+  type SettingsSaveQueueController,
+} from "../../lib/use-settings-save";
 import {
   createModelEntries,
   encodeSelection,
@@ -121,6 +126,7 @@ function newChatEntry(
 export function AgentSliderSettings() {
   const settings = useSettings();
   const providersQuery = useProviders();
+  const saveQueue = useSettingsSaveQueue();
   const providers = React.useMemo(() => providersQuery.data ?? [], [providersQuery.data]);
   const catalog = useProvidersModelInfo(providers);
   const hidden = settings.data?.hiddenModelsByProvider;
@@ -140,27 +146,35 @@ export function AgentSliderSettings() {
       </Text>
     );
   }
-  if (settings.data.agentSliderUnreadable) {
-    return <UnreadableSlider providers={providers} entries={entries} hidden={hidden} />;
-  }
-  if (!settings.data.agentSlider) {
-    return (
-      <AbsentSlider
-        providers={providers}
-        entries={entries}
-        hidden={hidden}
-        catalogLoading={catalog.isLoading}
-      />
-    );
-  }
   return (
-    <SliderEditor
-      slider={settings.data.agentSlider}
-      providers={providers}
-      allEntries={allEntries}
-      entries={entries}
-      hidden={hidden}
-    />
+    <div aria-busy={saveQueue.saving}>
+      <SettingsSaveBanner save={saveQueue} />
+      {settings.data.agentSliderUnreadable ? (
+        <UnreadableSlider
+          providers={providers}
+          entries={entries}
+          hidden={hidden}
+          saveQueue={saveQueue}
+        />
+      ) : !settings.data.agentSlider ? (
+        <AbsentSlider
+          providers={providers}
+          entries={entries}
+          hidden={hidden}
+          catalogLoading={catalog.isLoading}
+          saveQueue={saveQueue}
+        />
+      ) : (
+        <SliderEditor
+          slider={settings.data.agentSlider}
+          providers={providers}
+          allEntries={allEntries}
+          entries={entries}
+          hidden={hidden}
+          saveQueue={saveQueue}
+        />
+      )}
+    </div>
   );
 }
 
@@ -174,7 +188,11 @@ function newChatSeed(
   hidden: AppSettings["hiddenModelsByProvider"],
 ):
   | {
-      selection: { providerId: string; model: string; thinkingLevel?: GenerationThinkingLevel };
+      selection: {
+        providerId: string;
+        model: string;
+        thinkingLevel?: GenerationThinkingLevel;
+      };
       levels: GenerationThinkingLevel[];
     }
   | undefined {
@@ -198,32 +216,30 @@ function AbsentSlider({
   entries,
   hidden,
   catalogLoading,
+  saveQueue,
 }: {
   providers: Provider[];
   entries: readonly ModelEntry[];
   hidden: AppSettings["hiddenModelsByProvider"];
   catalogLoading: boolean;
+  saveQueue: SettingsSaveQueueController;
 }) {
   const queryClient = useQueryClient();
-  const [busy, setBusy] = React.useState(false);
   const reasonId = React.useId();
   const reason = catalogLoading
     ? "Loading your models…"
     : entries.length === 0
       ? `Connect a provider in ${settingsPathLabel("providers")} first.`
       : undefined;
-  const setUp = async () => {
-    if (reason || busy) return;
+  const setUp = () => {
+    if (reason) return;
     const seed = newChatSeed(providers, entries, hidden);
     if (!seed) return;
-    setBusy(true);
-    try {
-      await seedAgentSliderIfAbsent(seed.selection, seed.levels, queryClient);
-    } catch {
-      toast.error(SAVE_ERROR_MESSAGE);
-    } finally {
-      setBusy(false);
-    }
+    void saveQueue.enqueue({
+      key: "agentSlider",
+      failure: SAVE_ERROR_MESSAGE,
+      write: () => seedAgentSliderIfAbsent(seed.selection, seed.levels, queryClient),
+    });
   };
   return (
     <FieldSet title="Agent Slider">
@@ -235,9 +251,9 @@ function AbsentSlider({
         <Button
           variant="accent"
           size="small"
-          aria-disabled={reason || busy ? true : undefined}
+          aria-disabled={reason ? true : undefined}
           aria-describedby={reason ? reasonId : undefined}
-          onClick={() => void setUp()}
+          onClick={setUp}
         >
           Set up the Agent Slider
         </Button>
@@ -255,10 +271,12 @@ function UnreadableSlider({
   providers,
   entries,
   hidden,
+  saveQueue,
 }: {
   providers: Provider[];
   entries: readonly ModelEntry[];
   hidden: AppSettings["hiddenModelsByProvider"];
+  saveQueue: SettingsSaveQueueController;
 }) {
   const queryClient = useQueryClient();
   const [confirming, setConfirming] = React.useState(false);
@@ -268,11 +286,15 @@ function UnreadableSlider({
     if (!seed) return;
     setBusy(true);
     try {
-      const saved = await settingsApi.setAgentSlider(seedAgentSlider(seed.selection, seed.levels));
-      queryClient.setQueryData<AppSettings>(queryKeys.settings, saved);
-      setConfirming(false);
-    } catch {
-      toast.error(SAVE_ERROR_MESSAGE);
+      const ok = await saveQueue.enqueue({
+        key: "agentSlider",
+        failure: SAVE_ERROR_MESSAGE,
+        write: () => settingsApi.setAgentSlider(seedAgentSlider(seed.selection, seed.levels)),
+        onSuccess: (saved) => {
+          queryClient.setQueryData<AppSettings>(queryKeys.settings, saved);
+        },
+      });
+      if (ok) setConfirming(false);
     } finally {
       setBusy(false);
     }
@@ -319,9 +341,17 @@ interface SliderEditorProps {
   allEntries: readonly ModelEntry[];
   entries: readonly ModelEntry[];
   hidden: AppSettings["hiddenModelsByProvider"];
+  saveQueue: SettingsSaveQueueController;
 }
 
-function SliderEditor({ slider, providers, allEntries, entries, hidden }: SliderEditorProps) {
+function SliderEditor({
+  slider,
+  providers,
+  allEntries,
+  entries,
+  hidden,
+  saveQueue,
+}: SliderEditorProps) {
   const queryClient = useQueryClient();
   const entryByValue = React.useMemo(
     () => new Map(allEntries.map((entry) => [entry.value, entry])),
@@ -342,9 +372,14 @@ function SliderEditor({ slider, providers, allEntries, entries, hidden }: Slider
   const labelTimerRef = React.useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   // Bumped by every action and Undo; an older action's Undo is stale.
   const generationRef = React.useRef(0);
-  const writeChainRef = React.useRef<Promise<void>>(Promise.resolve());
   // The newest queued write; only it settles the cache or reports a failure.
   const latestWriteRef = React.useRef(0);
+  const confirmedSliderRef = React.useRef<Slider>(slider);
+  React.useEffect(() => {
+    if (!saveQueue.saving) {
+      confirmedSliderRef.current = slider;
+    }
+  }, [slider, saveQueue.saving]);
   const mountedRef = React.useRef(false);
   const [announcement, setAnnouncement] = React.useState("");
   const [chooserStopId, setChooserStopId] = React.useState<string>();
@@ -369,35 +404,37 @@ function SliderEditor({ slider, providers, allEntries, entries, hidden }: Slider
    * Save in order; the query shows the slider at once and settles on main's
    * copy. Each write carries the whole slider, so an older write that fails
    * while a newer one is queued is simply superseded: only the newest write
-   * refetches and reports a failure, and an older one never repaints over it.
+   * rolls back and reports a failure, and an older one never repaints over it.
    */
   const write = React.useCallback(
-    (next: Slider): Promise<void> => {
-      queryClient.setQueryData<AppSettings>(queryKeys.settings, (settings) =>
-        settings ? { ...settings, agentSlider: next } : settings,
-      );
+    (next: Slider): Promise<boolean> => {
       const writeId = ++latestWriteRef.current;
       const isLatest = () => writeId === latestWriteRef.current;
-      const run = writeChainRef.current.then(() => settingsApi.setAgentSlider(next));
-      writeChainRef.current = run.then(
-        () => undefined,
-        () => undefined,
-      );
-      return run.then(
-        (saved) => {
+      return saveQueue.enqueue({
+        key: "agentSlider",
+        failure: SAVE_ERROR_MESSAGE,
+        optimistic: () => {
+          queryClient.setQueryData<AppSettings>(queryKeys.settings, (settings) =>
+            settings ? { ...settings, agentSlider: next } : settings,
+          );
+        },
+        write: () => settingsApi.setAgentSlider(next),
+        onSuccess: (saved) => {
+          if (saved.agentSlider) confirmedSliderRef.current = saved.agentSlider;
           if (!isLatest()) return;
           // A refetch from an earlier failure must not land after main's copy.
           void queryClient.cancelQueries({ queryKey: queryKeys.settings });
           cacheAgentSlider(queryClient, saved);
         },
-        (error: unknown) => {
-          if (!isLatest()) return;
+        onRollback: () => {
+          queryClient.setQueryData<AppSettings>(queryKeys.settings, (settings) =>
+            settings ? { ...settings, agentSlider: confirmedSliderRef.current } : settings,
+          );
           void queryClient.invalidateQueries({ queryKey: queryKeys.settings });
-          throw error;
         },
-      );
+      });
     },
-    [queryClient],
+    [queryClient, saveQueue],
   );
 
   const undo = React.useCallback(
@@ -410,7 +447,7 @@ function SliderEditor({ slider, providers, allEntries, entries, hidden }: Slider
         toast(STALE_UNDO_MESSAGE, { id: ACTION_TOAST_ID, action: undefined });
         return;
       }
-      write(before).catch(() => toast.error(SAVE_ERROR_MESSAGE));
+      void write(before);
     },
     [current, write],
   );
@@ -424,21 +461,18 @@ function SliderEditor({ slider, providers, allEntries, entries, hidden }: Slider
       if (next === before || sameAgentSlider(before, next)) return;
       const generation = ++generationRef.current;
       const text = message(next);
-      write(next).then(
-        () => {
-          if (!text || generation !== generationRef.current || !mountedRef.current) return;
-          toast(text, {
-            id: ACTION_TOAST_ID,
-            action: {
-              label: "Undo",
-              onClick: () => {
-                if (generation === generationRef.current) undo(before, next);
-              },
+      void write(next).then((ok) => {
+        if (!ok || !text || generation !== generationRef.current || !mountedRef.current) return;
+        toast(text, {
+          id: ACTION_TOAST_ID,
+          action: {
+            label: "Undo",
+            onClick: () => {
+              if (generation === generationRef.current) undo(before, next);
             },
-          });
-        },
-        () => toast.error(SAVE_ERROR_MESSAGE),
-      );
+          },
+        });
+      });
     },
     [current, undo, write],
   );
@@ -466,7 +500,7 @@ function SliderEditor({ slider, providers, allEntries, entries, hidden }: Slider
       const latest = queryClient.getQueryData<AppSettings>(queryKeys.settings)?.agentSlider;
       if (pending && latest) {
         const next = renameAgentSliderStop(latest, pending.stopId, pending.value);
-        if (next !== latest) write(next).catch(() => toast.error(SAVE_ERROR_MESSAGE));
+        if (next !== latest) void write(next);
       }
       toast.dismiss(ACTION_TOAST_ID);
     };
@@ -1050,7 +1084,11 @@ function ModelChooser({
           onPreviewChange={setPreviewValue}
           onChoose={(chosen) => {
             const { levels, defaultLevel } = levelsFor(providers, chosen);
-            onChoose({ entry: chosen, levels, ...(defaultLevel ? { defaultLevel } : {}) });
+            onChoose({
+              entry: chosen,
+              levels,
+              ...(defaultLevel ? { defaultLevel } : {}),
+            });
           }}
           searchRef={searchRef}
           pageKey={`${showing}`}

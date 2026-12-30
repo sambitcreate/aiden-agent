@@ -1195,10 +1195,22 @@ function McpEditor({
       size="large"
       confirmLabel={saving ? "Saving…" : "Save"}
       busy={saving}
+      submitOnEnter
       confirmDisabled={
         Boolean(metadataError) ||
         !name.trim() ||
         (transport === "stdio" ? !command.trim() : !url.trim())
+      }
+      confirmDisabledReason={
+        metadataError
+          ? metadataError
+          : !name.trim()
+            ? "Enter a name to save."
+            : transport === "stdio" && !command.trim()
+              ? "Enter a command to save."
+              : transport !== "stdio" && !url.trim()
+                ? "Enter a server URL to save."
+                : undefined
       }
       onConfirm={async () => {
         setSaving(true);
@@ -1232,7 +1244,7 @@ function McpEditor({
         </Callout>
       ) : null}
       <FieldSet>
-        <Field label="Name">
+        <Field label="Name" description="Required.">
           <Input
             aria-label="Name"
             value={name}
@@ -1274,7 +1286,7 @@ function McpEditor({
 
         {transport === "stdio" ? (
           <>
-            <Field label="Command">
+            <Field label="Command" description="Required.">
               <Input
                 aria-label="Command"
                 value={command}
@@ -1306,7 +1318,7 @@ function McpEditor({
           </>
         ) : (
           <>
-            <Field label="Server URL">
+            <Field label="Server URL" description="Required.">
               <Input
                 aria-label="Server URL"
                 value={url}

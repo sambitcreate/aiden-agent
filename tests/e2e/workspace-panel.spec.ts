@@ -13,6 +13,7 @@ import {
 } from "./fixtures";
 
 import { observeNextBrowserMenu } from "./browser-native-menu";
+import { probeDividerEdge } from "./panel-divider-edge";
 
 test.use({ workspaceSeed: true });
 
@@ -874,6 +875,78 @@ test("browser pages share the tool tab strip and the launcher hides the native p
     await expect(panel.locator("#environment-browser-panel")).toBeVisible();
     await panel.getByRole("button", { name: "Close Panel fixture tab" }).click();
     await expect(panel.getByRole("tab", { name: "Panel fixture", exact: true })).toHaveCount(0);
+  } finally {
+    server.closeAllConnections();
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
+});
+
+test("the Environment panel resizes from anywhere along its edge, beside a browser page too", async ({
+  aiden,
+}) => {
+  const server = createServer((_request, response) => {
+    response.writeHead(200, { "content-type": "text/html" });
+    response.end("<title>Edge fixture</title><h1>Edge fixture page</h1>");
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  try {
+    const { app, page } = aiden;
+    await finishLmStudioOnboarding(page);
+    const resize = (width: number) =>
+      app.evaluate(
+        ({ BrowserWindow }, width) => BrowserWindow.getAllWindows()[0].setSize(width, 900),
+        width,
+      );
+    await resize(1600);
+    await page.locator("[data-environment-toggle]").click();
+    const aside = page.locator("#environment-panel");
+    const panel = page.getByRole("complementary", { name: "Environment work surface" });
+    const separator = panel.getByRole("separator", { name: "Resize environment panel" });
+    await expect(aside).toHaveAttribute("data-state", "open");
+    await expect(aside).toHaveAttribute("data-surface-mode", "tools-pinned");
+    const address = panel.getByRole("textbox", { name: "Open a URL" });
+    await address.fill(`http://127.0.0.1:${(server.address() as AddressInfo).port}`);
+    await address.press("Enter");
+    await expect(panel.getByRole("tab", { name: "Edge fixture", exact: true })).toBeVisible();
+    await expect(panel.locator("#environment-browser-panel")).toBeVisible();
+
+    const edge = () => probeDividerEdge(page, "#environment-panel");
+    const pinned = await edge();
+    // The target straddles the edge, so part of it is over the chat, clear of
+    // the native browser page, which covers only the panel's content.
+    expect(pinned.left).toBeLessThanOrEqual(pinned.panelLeft - 3);
+    expect(pinned.pageLeft).not.toBeNull();
+    expect(pinned.pageLeft!).toBeGreaterThanOrEqual(pinned.panelLeft);
+    expect(pinned.misses).toEqual([]);
+    expect(pinned.narrowestRow).toBeGreaterThanOrEqual(4);
+
+    // A drag that starts over the chat, beside the tab strip and beside the page, resizes.
+    await expect(separator).toHaveAttribute("aria-valuenow", "560");
+    const outside = pinned.panelLeft - 2;
+    const [top, middle] = pinned.rows;
+    await page.mouse.move(outside, top);
+    await page.mouse.down();
+    await page.mouse.move(outside - 30, top, { steps: 4 });
+    await page.mouse.move(outside - 40, top, { steps: 2 });
+    await page.mouse.up();
+    await expect(separator).toHaveAttribute("aria-valuenow", "600");
+    const moved = (await edge()).panelLeft - 2;
+    await page.mouse.move(moved, middle);
+    await page.mouse.down();
+    await page.mouse.move(moved + 30, middle, { steps: 4 });
+    await page.mouse.move(moved + 40, middle, { steps: 2 });
+    await page.mouse.up();
+    await expect(separator).toHaveAttribute("aria-valuenow", "560");
+
+    // Floating over a narrow window, the whole rounded edge still takes a press.
+    await resize(1000);
+    await expect(aside).toHaveAttribute("data-surface-mode", "tools-floating");
+    await expect
+      .poll(async () => {
+        const floating = await edge();
+        return floating.misses.length === 0 && floating.narrowestRow >= 4;
+      })
+      .toBe(true);
   } finally {
     server.closeAllConnections();
     await new Promise<void>((resolve) => server.close(() => resolve()));

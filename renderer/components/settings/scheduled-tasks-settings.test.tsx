@@ -216,5 +216,49 @@ test("a timezone change made while another scheduled save is in flight queues in
   releaseFirst();
   await waitFor(() => assert.equal(patches.length, 2));
   assert.deepEqual(patches, [{ enabled: false }, { defaultTimezone: "America/New_York" }]);
-  await waitFor(() => assert.equal(screen.queryByRole("alert"), null));
+  await waitFor(() => assert.equal(screen.queryByRole("alert") === null, true));
+});
+
+test("Delete scheduled task AlertDialog stays open while deleting and surfaces an inline alert on failure", async () => {
+  let rejectRemove!: (error: Error) => void;
+  installBotTestIpc({
+    "schedule:settings": () => ({
+      enabled: true,
+      defaultMode: "llm",
+      defaultPermission: "read-only",
+      defaultMcpEnabled: false,
+      defaultNotify: true,
+      defaultTimezone: "UTC",
+      keepAwakeWhileWorking: true,
+    }),
+    "schedule:keepAwakeStatus": () => idle,
+    "schedule:list": () => [
+      {
+        id: "task-1",
+        name: "Nightly summary",
+        prompt: "Summarize",
+        enabled: true,
+        schedule: { kind: "interval", everyMinutes: 60 },
+        updatedAt: 100,
+      },
+    ],
+    "schedule:remove": () =>
+      new Promise<void>((_, reject) => {
+        rejectRemove = reject;
+      }),
+    "mcp:list": () => [],
+  });
+  await mountWithBotRouter(<ScheduledTasksSettings />, { initialPath: "/settings" });
+
+  await screen.findByText("Nightly summary");
+  fireEvent.click(screen.getByRole("button", { name: "Delete Nightly summary" }));
+  const confirm = await screen.findByRole("alertdialog", { name: "Delete this scheduled task?" });
+  fireEvent.click(screen.getByRole("button", { name: "Delete" }));
+  assert.equal(confirm.getAttribute("aria-busy"), "true");
+
+  rejectRemove(new Error("Schedule locked"));
+  const alert = await screen.findByRole("alert");
+  assert.match(alert.textContent ?? "", /Schedule locked/u);
+  assert.ok(screen.getByRole("alertdialog", { name: "Delete this scheduled task?" }));
+  assert.ok(screen.getByRole("button", { name: "Try again" }));
 });

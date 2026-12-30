@@ -73,9 +73,15 @@ import {
   isToolStep,
   isTerminalAgentStep,
   latestActiveAgentStep,
+  type GenerationTimeline,
 } from "../shared/generation-timeline";
+import type { ChatUiVisualV1 } from "../shared/aiden-ui/types";
 import type { GuestPromptHandler } from "../lib/html-artifact-preview-cache";
-import { isChatHtmlArtifact, isChatImageArtifact } from "../shared/chat-artifacts";
+import {
+  isChatHtmlArtifact,
+  isChatImageArtifact,
+  type ChatArtifactV1,
+} from "../shared/chat-artifacts";
 import type { ActiveWorktreeSend } from "../lib/draft-worktree-send";
 import type { Attachment, ChatMessage } from "../lib/types";
 import type { GrabbedElementContextV1 } from "../shared/browser-element-grab";
@@ -86,6 +92,9 @@ import type { SubagentRunSnapshot } from "../shared/subagent-runs";
 const LazyAppControlsPanel = React.lazy(() =>
   import("./app-controls-panel").then((module) => ({ default: module.AppControlsPanel })),
 );
+
+const EMPTY_LIVE_ARTIFACTS: readonly ChatArtifactV1[] = [];
+const EMPTY_LIVE_UI_VISUALS: readonly ChatUiVisualV1[] = [];
 
 export interface TurnDeckProps {
   chatId: string;
@@ -1045,6 +1054,28 @@ export const TurnDeck = React.memo(function TurnDeck({
     if (liveGroupingRef) liveGroupingRef.current = liveGrouping;
   }, [liveGrouping, liveGroupingRef]);
 
+  const cards = React.useMemo<TurnCard[]>(
+    () =>
+      buildTurnCardsWithLiveGrouping(messages, liveGrouping, {
+        liveActive,
+        handoffMessageId,
+      }),
+    [handoffMessageId, liveActive, liveGrouping, messages],
+  );
+
+  const findCardsCacheRef = React.useRef<{
+    baseCards: readonly TurnCard[] | null;
+    messages: readonly ChatMessage[];
+    active: boolean;
+    handoffId: string | null;
+    grouping: TurnDeckLiveGroupingState;
+    liveContent: string;
+    liveTimeline: GenerationTimeline | null;
+    liveArtifacts: readonly ChatArtifactV1[];
+    liveUiVisuals: readonly ChatUiVisualV1[];
+    result: readonly TurnCard[];
+  } | null>(null);
+
   const getFindCards = useStableCallback((): readonly TurnCard[] => {
     const store = liveTurnStore;
     const liveSnap = store?.getSnapshot();
@@ -1071,23 +1102,90 @@ export const TurnDeck = React.memo(function TurnDeck({
     const liveArtifacts =
       liveSnap && liveSnap.streamingArtifacts.length > 0
         ? liveSnap.streamingArtifacts
-        : (liveTurnContext?.detachedArtifacts ?? []);
+        : (liveTurnContext?.detachedArtifacts ?? EMPTY_LIVE_ARTIFACTS);
     const liveUiVisuals =
       liveSnap && liveSnap.streamingUiVisuals.length > 0
         ? liveSnap.streamingUiVisuals
-        : (liveTurnContext?.detachedUiVisuals ?? []);
-    return buildTurnCardsWithLiveGrouping(messages, grouping, {
-      liveActive: active,
-      handoffMessageId: handoffId,
-      liveSearch: active
-        ? {
+        : (liveTurnContext?.detachedUiVisuals ?? EMPTY_LIVE_UI_VISUALS);
+
+    const baseCards =
+      active === liveActive && handoffId === handoffMessageId && grouping === liveGrouping
+        ? cards
+        : null;
+    const cached = findCardsCacheRef.current;
+    if (
+      cached &&
+      cached.baseCards === baseCards &&
+      cached.messages === messages &&
+      cached.active === active &&
+      cached.handoffId === handoffId &&
+      cached.grouping === grouping &&
+      cached.liveContent === liveContent &&
+      cached.liveTimeline === liveTimeline &&
+      cached.liveArtifacts === liveArtifacts &&
+      cached.liveUiVisuals === liveUiVisuals
+    ) {
+      return cached.result;
+    }
+
+    let result: readonly TurnCard[];
+    if (!active) {
+      result =
+        baseCards ??
+        buildTurnCardsWithLiveGrouping(messages, grouping, {
+          liveActive: false,
+          handoffMessageId: handoffId,
+        });
+    } else {
+      const liveHtmlArtifacts = liveArtifacts.filter(isChatHtmlArtifact);
+      if (baseCards) {
+        let liveIndex = -1;
+        for (let i = baseCards.length - 1; i >= 0; i -= 1) {
+          if (baseCards[i]!.isLive) {
+            liveIndex = i;
+            break;
+          }
+        }
+        if (liveIndex >= 0) {
+          const patched = baseCards.slice();
+          patched[liveIndex] = {
+            ...baseCards[liveIndex]!,
+            liveContent,
+            liveTimeline,
+            liveUiVisuals,
+            liveHtmlArtifacts,
+          };
+          result = patched;
+        } else {
+          result = baseCards;
+        }
+      } else {
+        result = buildTurnCardsWithLiveGrouping(messages, grouping, {
+          liveActive: active,
+          handoffMessageId: handoffId,
+          liveSearch: {
             content: liveContent,
             timeline: liveTimeline,
             uiVisuals: liveUiVisuals,
-            htmlArtifacts: liveArtifacts.filter(isChatHtmlArtifact),
-          }
-        : undefined,
-    });
+            htmlArtifacts: liveHtmlArtifacts,
+          },
+        });
+      }
+    }
+
+    findCardsCacheRef.current = {
+      baseCards,
+      messages,
+      active,
+      handoffId,
+      grouping,
+      liveContent,
+      liveTimeline,
+      liveArtifacts,
+      liveUiVisuals,
+      result,
+    };
+    return result;
   });
 
   React.useLayoutEffect(() => {
@@ -1097,15 +1195,6 @@ export const TurnDeck = React.memo(function TurnDeck({
       if (findCardsRef.current === getFindCards) findCardsRef.current = null;
     };
   }, [findCardsRef, getFindCards]);
-
-  const cards = React.useMemo<TurnCard[]>(
-    () =>
-      buildTurnCardsWithLiveGrouping(messages, liveGrouping, {
-        liveActive,
-        handoffMessageId,
-      }),
-    [handoffMessageId, liveActive, liveGrouping, messages],
-  );
 
   const [nav, setNav] = React.useState<TurnNavState>(() => ({
     index: Math.max(0, cards.length - 1),
