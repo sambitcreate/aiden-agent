@@ -196,8 +196,7 @@ mod tests {
     #[test]
     fn vertex_needs_a_key_or_a_credentials_file_with_its_project_and_location() {
         let adc = "/home/pat/.config/gcloud/application_default_credentials.json";
-        let all =
-            [("HOME", "/home/pat"), ("GCLOUD_PROJECT", "project"), ("GOOGLE_CLOUD_LOCATION", "europe-west4")];
+        let all = [("HOME", "/home/pat"), ("GCLOUD_PROJECT", "project"), ("GOOGLE_CLOUD_LOCATION", "europe-west4")];
         if cfg!(not(windows)) {
             assert_eq!(found("google-vertex", &all, adc), Some(None));
         }
@@ -219,7 +218,8 @@ mod tests {
     #[test]
     fn a_stored_key_comes_first_and_only_cloudflare_and_vertex_fill_in_a_missing_one() {
         let environment = env(&[("CLOUDFLARE_API_KEY", "ambient"), ("MISTRAL_API_KEY", "ambient")]);
-        let key = |provider: &str, credential: aiden_json::Value| credential_api_key(provider, &credential, &environment);
+        let key =
+            |provider: &str, credential: aiden_json::Value| credential_api_key(provider, &credential, &environment);
         let ids = aiden_json::json!({ "type": "api_key", "env": { "CLOUDFLARE_ACCOUNT_ID": "account" } });
         assert_eq!(key("cloudflare-workers-ai", ids).as_deref(), Some("ambient"));
         let own = aiden_json::json!({ "type": "api_key", "key": "own" });

@@ -19,17 +19,6 @@ use sha1::Digest as _;
 
 const NOW: i64 = 1_767_225_600_000;
 
-/// The answer that was recorded for `bedrock-text`.
-fn answer() -> Vec<u8> {
-    let text = aiden_testkit::repo_file("rust/parity/fixtures/provider-protocol/cloud-golden.json");
-    let fixture = aiden_json::parse(&text).unwrap();
-    let cases = fixture.get("cases").and_then(Value::as_array).unwrap();
-    let case = cases.iter().find(|case| case.get("name").and_then(Value::as_str) == Some("bedrock-text")).unwrap();
-    let chunks = case.get("response").and_then(|response| response.get("chunksBase64")).and_then(Value::as_array);
-    let decode = |chunk: &Value| base64::engine::general_purpose::STANDARD.decode(chunk.as_str().unwrap()).unwrap();
-    chunks.unwrap().iter().flat_map(decode).collect()
-}
-
 /// A person's home folder and the server that plays every service of AWS.
 struct Aws {
     home: tempfile::TempDir,
@@ -40,14 +29,10 @@ struct Aws {
 impl Aws {
     /// `services` answers everything but the model request.
     fn new(services: impl Fn(&Request) -> Response + Send + Sync + 'static) -> Self {
-        let body = answer();
+        let body = Response::recorded("bedrock-text");
         let server = FakeHttp::start(move |request| {
             if request.path.ends_with("/converse-stream") {
-                return Response {
-                    status: 200,
-                    headers: Vec::new(),
-                    chunks: vec![body.clone()],
-                };
+                return body.clone();
             }
             services(request)
         });

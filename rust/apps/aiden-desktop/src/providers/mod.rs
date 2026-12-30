@@ -833,7 +833,7 @@ fn set_builtin_key(services: &ProviderServices, provider_id: &str, key: &str) ->
         .find(|provider| provider.id == provider_id)
         .ok_or("This Pi provider is no longer available.")?;
     let has_credential = services.has_pi_credential(provider_id);
-    provider.has_key = has_credential || services.env_api_key(provider_id).is_some();
+    provider.has_key = has_credential || services.env_signed_in(provider_id);
     provider.can_logout = Some(has_credential);
     Ok(provider)
 }
@@ -958,7 +958,7 @@ impl App {
             if !services::is_builtin(&provider.id) {
                 return provider_services.has_stored_key(provider);
             }
-            readable && (stored.contains_key(&provider.id) || provider_services.env_api_key(&provider.id).is_some())
+            readable && (stored.contains_key(&provider.id) || provider_services.env_signed_in(&provider.id))
         };
         let can_logout = |id: &str| {
             stored.contains_key(id)

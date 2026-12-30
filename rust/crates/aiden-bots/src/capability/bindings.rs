@@ -648,7 +648,7 @@ pub fn assert_bound_bot_provider_model_current(
 ) -> CapResult<()> {
     let issues = bot_provider_model_drift(binding, current)?;
     if !issues.is_empty() {
-        return Err(CapabilityError::Drift(BotCapabilityBindingDriftError::of_model(issues, binding, current)));
+        return Err(CapabilityError::Drift(BotCapabilityBindingDriftError::new(issues)));
     }
     Ok(())
 }
@@ -1535,11 +1535,7 @@ pub fn assert_bound_bot_custom_selection_current(
 ) -> CapResult<()> {
     let issues = bot_custom_selection_drift(binding, current, skills_enabled)?;
     if !issues.is_empty() {
-        return Err(CapabilityError::Drift(BotCapabilityBindingDriftError::of_model(
-            issues,
-            &binding.provider,
-            current,
-        )));
+        return Err(CapabilityError::Drift(BotCapabilityBindingDriftError::new(issues)));
     }
     Ok(())
 }

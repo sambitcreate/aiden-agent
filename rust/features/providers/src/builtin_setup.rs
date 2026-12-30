@@ -1,6 +1,7 @@
 //! Pi's own setup of a built-in provider (`BuiltinProviderEditor`): the choice of method, the API
 //! key, and a sign-in's questions, links and progress.
 
+use aiden_provider_prefs::helpers::asks_more_than_a_key;
 use aiden_provider_prefs::types::Provider;
 use aiden_ui::components::button::{Button, Size, Variant};
 use aiden_ui::components::controls::switch;
@@ -76,6 +77,16 @@ fn interactive_methods(provider: &Provider, chosen: Option<&str>) -> Vec<(String
         .collect()
 }
 
+const CONTINUING: &str = "Continuing native provider setup…";
+
+impl BuiltinSetupUi {
+    /// Whether the key is typed right here. A provider that needs more than a key asks for it with the
+    /// questions of a sign-in.
+    fn types_key(&self) -> bool {
+        self.method == "api_key" && !asks_more_than_a_key(&self.provider.id)
+    }
+}
+
 /// `respond`: answers the sign-in's question with `value`.
 fn respond<H: ProvidersHost>(s: &mut H, value: String) {
     let Some(d) = s.providers_ui_mut().builtin.as_mut() else { return };
@@ -84,7 +95,7 @@ fn respond<H: ProvidersHost>(s: &mut H, value: String) {
     }
     let provider_id = d.provider.id.clone();
     d.auth_answer = TextEdit::default();
-    d.auth_status = Some("Continuing native provider setup…".to_owned());
+    d.auth_status = Some(CONTINUING.to_owned());
     // The app puts the question back when the answer did not reach the sign-in.
     let _ = s.request(ProvidersRequest::RespondBuiltinAuth { provider_id, value });
 }
@@ -102,7 +113,7 @@ fn save_builtin<H: ProvidersHost>(s: &mut H) {
     if d.pending.is_some() {
         return;
     }
-    let key_method = d.method == "api_key";
+    let key_method = d.types_key();
     let request = if key_method {
         let key = d.key.text.trim().to_owned();
         if key.is_empty() {
@@ -126,7 +137,7 @@ fn close_builtin<H: ProvidersHost>(s: &mut H) {
         .providers_ui()
         .builtin
         .as_ref()
-        .filter(|d| d.pending.is_some() && d.method != "api_key")
+        .filter(|d| d.pending.is_some() && !d.types_key())
         .map(|d| d.provider.id.clone());
     s.providers_ui_mut().builtin = None;
     if let Some(provider_id) = cancel_provider {
@@ -152,7 +163,10 @@ pub fn deliver_builtin_auth_event<H: ProvidersHost>(s: &mut H, event: BuiltinAut
             if prompt.question != BuiltinAuthQuestion::ManualCode {
                 d.auth_url = None;
             }
-            d.auth_status = None;
+            // What to have ready for the questions of a set-up with a key stays beside them.
+            if d.method != "api_key" || d.auth_status.as_deref() == Some(CONTINUING) {
+                d.auth_status = None;
+            }
             d.auth_answer = prompt.answer_edit();
             let focus = if matches!(prompt.question, BuiltinAuthQuestion::Select(_)) {
                 auth_option_key(0)
@@ -173,7 +187,7 @@ fn reset_auth(d: &mut BuiltinSetupUi) {
     d.auth_url = None;
     d.auth_prompt = None;
     d.auth_answer = TextEdit::default();
-    if d.method != "api_key" {
+    if !d.types_key() {
         d.started = false;
     }
 }
@@ -308,7 +322,7 @@ fn start<H: ProvidersHost>(s: &mut H, method: &str, tx: &mut Tx) {
     method.clone_into(&mut d.method);
     d.started = true;
     d.error = None;
-    if method == "api_key" {
+    if d.types_key() {
         tx.focus(BUILTIN_KEY_INPUT, false);
     } else {
         save_builtin(s);
@@ -324,7 +338,7 @@ pub(crate) fn builtin_view<H: ProvidersHost + 'static>(
 ) -> El {
     let (p, t) = (&look.p, &look.t);
     let busy = d.pending.is_some();
-    let key_method = d.method == "api_key";
+    let key_method = d.types_key();
     let is_harness = aiden_acp::shared::is_acp_harness_provider(&d.provider.id);
     let harness_status = d.harness.status.as_ref();
     let harness_ready = !is_harness

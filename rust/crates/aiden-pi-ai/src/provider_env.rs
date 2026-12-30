@@ -74,6 +74,11 @@ pub fn provider_env_names() -> impl Iterator<Item = &'static str> {
     PROVIDER_ENV_NAMES.iter().flat_map(|(_, names)| names.iter().copied())
 }
 
+/// Whether a request to `provider` reads more than a key.
+pub fn has_provider_env(provider: &str) -> bool {
+    PROVIDER_ENV_NAMES.iter().any(|(id, _)| *id == provider)
+}
+
 fn text(value: &str) -> Option<&str> {
     (!value.is_empty()).then_some(value)
 }

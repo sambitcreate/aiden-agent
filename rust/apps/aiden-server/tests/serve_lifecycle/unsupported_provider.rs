@@ -8,9 +8,9 @@ use serde_json::{Value, json};
 use crate::e2e::{FakeOpenAiServer, pair_phone, remote_https_post_with_headers};
 use crate::support::{Sandbox, parse_cli_json};
 
-const WHY: &str = "Mistral doesn't work in this version of Aiden yet. Choose another provider.";
+const WHY: &str = "odd-gateway doesn't work in this version of Aiden yet. Choose another provider.";
 
-/// The id alone does not decide: with an address of its own, `mistral` answers.
+/// `models.json` can name a protocol that this app doesn't speak.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_phone_is_told_that_the_provider_of_its_chat_does_not_work_here() {
     let model = FakeOpenAiServer::start("Through a gateway.").await;
@@ -21,9 +21,9 @@ async fn a_phone_is_told_that_the_provider_of_its_chat_does_not_work_here() {
     };
     let gateway = json!({
         "api": "openai-completions", "baseUrl": format!("http://127.0.0.1:{}/v1", model.port), "apiKey": "gateway-key",
-        "models": [{ "id": "mistral-medium-latest" }]
+        "models": [{ "id": "house-model" }]
     });
-    save(json!({ "mistral": gateway }));
+    save(json!({ "odd-gateway": gateway }));
     let _server =
         sandbox.start_foreground(&["serve", "--no-pair", "--no-bonjour"], None, "Aiden Remote listening").await;
     let project = sandbox.root_path.join("project");
@@ -40,27 +40,28 @@ async fn a_phone_is_told_that_the_provider_of_its_chat_does_not_work_here() {
             remote_https_post_with_headers(&sandbox.agent_dir, port, &path, Some(&phone), &headers, &body).await;
         (status, serde_json::from_str::<Value>(&answer).unwrap())
     };
-    let new_chat =
-        json!({ "workspaceId": workspace["id"], "providerId": "mistral", "modelId": "mistral-medium-latest" });
+    let new_chat = json!({ "workspaceId": workspace["id"], "providerId": "odd-gateway", "modelId": "house-model" });
     let (status, chat) = post("/chats", "unsupported-chat-0001", new_chat).await;
     assert_eq!(status, 201, "{chat}");
     let turns = format!("/chats/{}/turns", chat["id"].as_str().unwrap());
 
-    save(json!({ "mistral": { "apiKey": "mistral-key" } }));
+    let mut odd = gateway.clone();
+    odd["api"] = json!("some-other-protocol");
+    save(json!({ "odd-gateway": odd }));
     let (status, refused) = post(&turns, "unsupported-turn-0001", json!({ "text": "Hello" })).await;
     assert_eq!(status, 400, "{refused}");
     assert!(refused.to_string().contains(WHY), "{refused}");
 
     // Beside a model that works it is the chat's model that doesn't. One that nobody knows is only missing.
-    let mut other = gateway.clone();
-    other["models"] = json!([{ "id": "another-model" }]);
-    save(json!({ "mistral": other }));
-    let unknown = json!({ "text": "Hello", "providerId": "mistral", "modelId": "no-such-model" });
+    let mut mixed = gateway.clone();
+    mixed["models"] = json!([{ "id": "another-model" }, { "id": "house-model", "api": "some-other-protocol" }]);
+    save(json!({ "odd-gateway": mixed }));
+    let unknown = json!({ "text": "Hello", "providerId": "odd-gateway", "modelId": "no-such-model" });
     for (key, body, why) in [
         (
             "unsupported-turn-0002",
             json!({ "text": "Hello" }),
-            "from Mistral doesn't work in this version of Aiden yet.",
+            "from odd-gateway doesn't work in this version of Aiden yet.",
         ),
         ("unsupported-turn-0003", unknown, "Choose a configured Aiden provider and model"),
     ] {
@@ -69,7 +70,7 @@ async fn a_phone_is_told_that_the_provider_of_its_chat_does_not_work_here() {
         assert!(refused.to_string().contains(why), "{refused}");
     }
 
-    save(json!({ "mistral": gateway }));
+    save(json!({ "odd-gateway": gateway }));
     let (status, started) = post(&turns, "unsupported-turn-0004", json!({ "text": "Hello" })).await;
     assert_eq!(status, 202, "{started}");
 }

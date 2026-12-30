@@ -1021,10 +1021,7 @@ fn start_turn(
         let provider = crate::providers::load_providers(&app.services.stores, &|_| false)?
             .into_iter()
             .find(|provider| provider.id == id)
-            .ok_or_else(|| {
-                aiden_pi_ai::catalog::without_transport(id)
-                    .unwrap_or_else(|| "The scheduled task's provider is no longer available.".to_owned())
-            })?;
+            .ok_or("The scheduled task's provider is no longer available.")?;
         aiden_schedule::assert_scheduled_generation_provider(
             policy.mode,
             &aiden_schedule::ProviderBindingInput {

@@ -16,6 +16,7 @@ use aiden_pi_ai::catalog::{
     pinned_models, provider,
 };
 use aiden_pi_ai::catalog_generated::provider_data;
+use aiden_pi_ai::provider_env::ProviderEnv;
 use aiden_pi_ai::{Context, Message, MessageContent, SimpleStreamOptions, SystemMessage, Tool, UserMessage};
 use aiden_providers::pi_metadata::pi_model_metadata_for;
 use aiden_providers::provider_list::builtin_provider_records;
@@ -206,9 +207,16 @@ fn unknown_local_openai_compatible_endpoints_omit_strict_tool_mode_by_default() 
 const ACCOUNT_KEY: &str =
     "e30.eyJodHRwczovL2FwaS5vcGVuYWkuY29tL2F1dGgiOnsiY2hhdGdwdF9hY2NvdW50X2lkIjoiYWNjb3VudCJ9fQ.signature";
 
+/// What a sign-in or the environment says beside the key.
+fn setting(name: &str) -> Option<String> {
+    let known = ["AZURE_OPENAI_RESOURCE_NAME", "CLOUDFLARE_ACCOUNT_ID", "CLOUDFLARE_GATEWAY_ID"];
+    known.contains(&name).then(|| "entered".to_owned())
+}
+
 /// Why nothing can answer for `model`, found by building a request for it.
 fn cannot_answer(model: &aiden_pi_ai::Model) -> Option<String> {
-    let options = SimpleStreamOptions { api_key: Some(ACCOUNT_KEY.to_owned()), ..SimpleStreamOptions::default() };
+    let env = ProviderEnv::of(&model.provider, None, &setting);
+    let options = SimpleStreamOptions { api_key: Some(ACCOUNT_KEY.to_owned()), env, ..SimpleStreamOptions::default() };
     match aiden_pi_ai::transport::prepare(model, &context("Prompt"), &options, 0.0) {
         Err(refused) => Some(refused),
         Ok((request, _)) if !request.url.starts_with("https://") || request.url.contains('{') => {

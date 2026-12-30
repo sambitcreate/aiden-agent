@@ -655,6 +655,9 @@ impl PiRuntime {
         let native_stream: Arc<StreamSimple> =
             Arc::new(move |model: &Model, context: &Context, options: &RuntimeStreamOptions| {
                 let mut opts = options.clone();
+                if native_providers.get(&model.provider).is_some_and(|provider| provider.is_builtin == Some(true)) {
+                    opts.options.env = native_providers.request_env(&model.provider)?;
+                }
                 if opts.options.api_key.is_none()
                     && let Some(provider) = native_providers.get(&model.provider)
                 {
