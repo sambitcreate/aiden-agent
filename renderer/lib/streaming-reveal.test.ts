@@ -539,3 +539,216 @@ test("IncrementalMarkdownBlockSplitter matches full splits across prefixes and p
   assert.equal(splitter.parse(`${response}\n\n[ref]: https://example.com`), null);
   assert.deepEqual(splitter.parse("Fresh.\n\nSecond."), splitMarkdownBlocks("Fresh.\n\nSecond."));
 });
+
+/** Reference inline-balance check used to verify exact parity of incremental prose parsing. */
+function referenceInlineMarkupBalanced(value: string): boolean {
+  let candidate = "";
+  let index = 0;
+  while (index < value.length) {
+    const character = value[index]!;
+    if (character === "\\") {
+      candidate += "  ";
+      index += Math.min(2, value.length - index);
+      continue;
+    }
+    if (character === "`") {
+      let runLength = 1;
+      while (value[index + runLength] === "`") runLength += 1;
+      const marker = "`".repeat(runLength);
+      const closing = value.indexOf(marker, index + runLength);
+      if (closing < 0) return false;
+      candidate += " ".repeat(closing + runLength - index);
+      index = closing + runLength;
+      continue;
+    }
+    if (character === "$") {
+      const runLength = value[index + 1] === "$" ? 2 : 1;
+      const marker = "$".repeat(runLength);
+      const closing = value.indexOf(marker, index + runLength);
+      if (closing >= 0) {
+        candidate += " ".repeat(closing + runLength - index);
+        index = closing + runLength;
+        continue;
+      }
+      if (runLength === 2) return false;
+    }
+    candidate += character;
+    index += 1;
+  }
+  candidate = candidate.replace(/(?<=[\p{L}\p{N}])[*_](?=[\p{L}\p{N}])/gu, "");
+  for (const token of ["**", "__", "~~"]) {
+    const pieces = candidate.split(token);
+    if ((pieces.length - 1) % 2 !== 0) return false;
+    candidate = pieces.join("");
+  }
+  for (const token of ["*", "_"]) {
+    if ((candidate.split(token).length - 1) % 2 !== 0) return false;
+  }
+  if (candidate.split("[").length - 1 !== candidate.split("]").length - 1) return false;
+  if (candidate.includes("](")) {
+    if (candidate.split("(").length - 1 !== candidate.split(")").length - 1) return false;
+  }
+  return true;
+}
+
+function referenceProseUnits(text: string, complete: boolean) {
+  const sentenceEnders = new Set([".", "!", "?", "…"]);
+  const trailingClosers = new Set(['"', "'", ")", "]", "”", "’"]);
+  const result: { id: string; text: string; end: number }[] = [];
+  let currentStart = 0;
+  let pendingSentenceEnd = false;
+  const emit = (end: number, force = false) => {
+    if (end <= currentStart) return;
+    const value = text.slice(currentStart, end);
+    if (!force && !referenceInlineMarkupBalanced(value)) return;
+    result.push({ id: `prose-${currentStart}-${end}`, text: value, end });
+    currentStart = end;
+    pendingSentenceEnd = false;
+  };
+  for (let index = 0; index < text.length; index += 1) {
+    const character = text[index]!;
+    if (character === "\n") {
+      emit(index + 1);
+      continue;
+    }
+    if (/\s/u.test(character) && index + 1 - currentStart >= 72) {
+      emit(index + 1);
+      continue;
+    }
+    if (/\s/u.test(character) && pendingSentenceEnd) {
+      emit(index + 1);
+      continue;
+    }
+    if (sentenceEnders.has(character)) {
+      pendingSentenceEnd = true;
+    } else if (!(pendingSentenceEnd && trailingClosers.has(character))) {
+      pendingSentenceEnd = false;
+    }
+  }
+  if (complete && currentStart < text.length) emit(text.length, complete);
+  return result;
+}
+
+test("incremental prose inline-balance matches reference semantics across tricky Markdown and streaming prefixes", () => {
+  const handCrafted = [
+    "Consider files matching *.ts where the module exports a helper function that validates inputs and returns normalized state.",
+    "Calculate 2 * 3 = 6 and then keep writing a very long sentence without another asterisk so it stays unbalanced until the end.",
+    "Use foo_bar_baz and a*b*c and café_résumé and 𝐀*𝐁 and 𝐀_𝐁 in one long sentence that crosses seventy two characters cleanly.",
+    "Escaped \\*star\\* and \\_under\\_ and \\`tick\\` and \\\\ double slash and \\$dollar and trailing \\",
+    "Multi-backtick ``a`b`` and ``a``` and ``a```b` and `a`` and ```` and `a*b_c[d](e` done.",
+    "Math $5 and *open $10 and $x_1$ and $$E = mc^2$$ and $$unclosed and $foo$$ and $foo$$bar$$ and $a$$$b$$ and $$$ and $$$$.",
+    "Single dollar with backtick $5 and `code $10` and `more` and $a\\$b and $a\\$b*c.",
+    "Cross-token merges: [a]__(__ and [a]_(_ and _**_**__ and ]**(** and ~**~** and ~__~__ and ]~~(~~ and ***foo**bar* and ****.",
+    "Brackets and parens: ][ and )( and [text](https://example.com/a_(b)_c) and [text](unclosed and [a] (b and [a](b)(c.",
+    "Surrogates: \\𝐀*b and 𝐀*\\b and 😀*😀 and 𝐀*b and a*𝐀 in one sentence.",
+    'Sentence enders: Hello! "World." (Wait?) [Ok]… Next line\nwith *multiline\nemphasis* and ~~strike\nthrough~~.',
+    "Non-ASCII whitespace:\u00a0word\u2003another\u3000sentence. Next\u00a0one\u00a0with\u00a0lots\u00a0of\u00a0words\u00a0to\u00a0cross\u00a0seventy\u00a0two\u00a0characters\u00a0here.",
+  ];
+
+  // Check every 1-character streaming prefix on every hand-crafted single-paragraph sample.
+  for (const sample of handCrafted) {
+    const parser = new StreamingRevealParser();
+    for (let end = 1; end <= sample.length; end += 1) {
+      const prefix = sample.slice(0, end);
+      for (const complete of [false, true]) {
+        const expected = referenceProseUnits(prefix, complete);
+        const actual = parseStreamingReveal(prefix, complete).flatMap((block) => block.units);
+        assert.deepEqual(
+          actual,
+          expected,
+          `prefix mismatch (complete=${complete}): ${JSON.stringify(prefix)}`,
+        );
+      }
+      assert.deepEqual(
+        parser.parse(prefix, false).flatMap((block) => block.units),
+        referenceProseUnits(prefix, false),
+        `streaming mismatch: ${JSON.stringify(prefix)}`,
+      );
+    }
+  }
+
+  // Deterministic differential fuzz over 250 single-line prose strings with dense inline syntax.
+  let seed = 0x51a7f00d;
+  const nextRand = () => {
+    seed = (seed * 1664525 + 1013904223) >>> 0;
+    return seed / 0x100000000;
+  };
+  const alphabet = [
+    "a",
+    "b",
+    "1",
+    " ",
+    " ",
+    " ",
+    ".",
+    "!",
+    ")",
+    '"',
+    "\\",
+    "`",
+    "$",
+    "*",
+    "_",
+    "~",
+    "[",
+    "]",
+    "(",
+    "é",
+    "𝐀",
+    "\u00a0",
+  ];
+  for (let trial = 0; trial < 250; trial += 1) {
+    const length = 20 + Math.floor(nextRand() * 140);
+    let sample = "Prose ";
+    for (let i = 0; i < length; i += 1) {
+      sample += alphabet[Math.floor(nextRand() * alphabet.length)]!;
+    }
+    for (const complete of [false, true]) {
+      const expected = referenceProseUnits(sample, complete);
+      const actual = parseStreamingReveal(sample, complete).flatMap((block) => block.units);
+      assert.deepEqual(
+        actual,
+        expected,
+        `fuzz trial ${trial} (complete=${complete}): ${JSON.stringify(sample)}`,
+      );
+    }
+  }
+});
+
+test("open paragraphs with unmatched inline markers parse linearly across streaming releases", () => {
+  const filler =
+    "the module exports a helper function that validates inputs and returns normalized state ";
+  const makeParagraph = (prefix: string, targetLength: number) =>
+    (prefix + filler.repeat(Math.ceil(targetLength / filler.length))).slice(0, targetLength);
+
+  const unbalancedCases = [
+    makeParagraph("Consider files matching *.ts where ", 10_000),
+    makeParagraph("Consider files matching *.ts where ", 20_000),
+    makeParagraph("Calculate 2 * 3 = 6 while explaining how ", 10_000),
+    makeParagraph("Open inline code `const value = 1 and ", 10_000),
+    makeParagraph("Open display math $$E = mc^2 where ", 10_000),
+    makeParagraph("Open link [documentation](https://example.com/path where ", 10_000),
+  ];
+
+  const startedAt = performance.now();
+  for (const sample of unbalancedCases) {
+    assert.deepEqual(parseStreamingReveal(sample, false), []);
+    const completed = parseStreamingReveal(sample, true).flatMap((block) => block.units);
+    assert.equal(completed.map((unit) => unit.text).join(""), sample);
+  }
+
+  // 50 incremental streaming releases of a 10 KB paragraph with an unmatched `*.ts` asterisk.
+  const streamed = makeParagraph("Consider files matching *.ts where ", 10_000);
+  const parser = new StreamingRevealParser();
+  for (let end = 200; end <= streamed.length; end += 200) {
+    assert.deepEqual(parser.parse(streamed.slice(0, end), false), []);
+  }
+  const finalUnits = parser.parse(streamed, true).flatMap((block) => block.units);
+  assert.equal(finalUnits.map((unit) => unit.text).join(""), streamed);
+
+  const elapsedMs = performance.now() - startedAt;
+  assert.ok(
+    elapsedMs < 500,
+    `expected linear-time parsing (<500ms) for 10KB/20KB unbalanced prose and 50 streaming releases, took ${elapsedMs.toFixed(1)}ms`,
+  );
+});
