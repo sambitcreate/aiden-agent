@@ -10,7 +10,7 @@ use serde_json::Value;
 use crate::chat_pane::BotPendingQuestion;
 use crate::chat_pause::BotSessionState;
 use crate::transcript_rows::{BotQueuedMessage, BotQueuedMode};
-use crate::turns::{BotNoticeKind, BotPeerDirection, BotPeerMessageKind, BotTranscriptEntry};
+use crate::turns::{BotNoticeKind, BotPeerDirection, BotPeerMessageKind, BotRoutineReportEntry, BotTranscriptEntry};
 
 /// Known Bot activity phases (unknown phases map to `"working"`).
 const KNOWN_PHASES: &[&str] = &[
@@ -406,7 +406,10 @@ pub fn remote_bot_transcript_entry(entry: &RemoteBotSessionEntry) -> Option<BotT
         }),
         RemoteBotSessionEntry::Message { id, role, text, label, interrupted, created_at } => {
             let at = parse_created_at(created_at.as_deref());
-            if role == "assistant" {
+            if let ("assistant", Some(name)) = (role.as_str(), label) {
+                let report = BotRoutineReportEntry::from_message(name, text, at);
+                Some(BotTranscriptEntry::RoutineReport { id: id.clone(), report })
+            } else if role == "assistant" {
                 Some(BotTranscriptEntry::Assistant {
                     id: id.clone(),
                     text: text.clone(),

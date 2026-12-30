@@ -24,6 +24,7 @@ fn conversation(seq: u64) -> RuntimeSnapshot {
         plan: None,
         activity: None,
         queued: Vec::new(),
+        active_routines: Vec::new(),
     }
 }
 

@@ -24,6 +24,7 @@ use crate::composer_extras::approval_key;
 pub use crate::composer_extras::{BotComposerExtras, ComposerKeyPreview};
 use crate::remote_bot_session::{BotPendingAccessRequest, BotPlanView, RemoteBotHandoff};
 use crate::routine_change_card::{routine_change_card, suggestion_words};
+use crate::running_routines::{routine_report_card, running_routines_line};
 use crate::shared_computers::{held_change_lines, held_title, opens_on_computer, widens_reason};
 use crate::transcript_rows::BotTranscriptRow;
 use crate::turns::BotSkippedRoutineEntry;
@@ -1791,6 +1792,12 @@ pub fn bot_chat_pane_view_with_hooks_and_composer<S: 'static>(
                 }
                 transcript = transcript.child(note);
             }
+            BotTranscriptRow::RoutineReport { id, report } => {
+                let (key, cb) = (format!("bcp-routine-report-open-{id}"), on_action.clone());
+                let open = BotChatPaneAction::OpenRoutines;
+                let open = button(key, "Routines", Variant::Transparent, Size::Small, false, cb, open, p, t);
+                transcript = transcript.child(routine_report_card(id, report, vec![open], p, t));
+            }
             BotTranscriptRow::RoutinesSkipped { id, routines, .. } => {
                 let count = routines.len();
                 let title = format!("{count} {} skipped while paused", if count == 1 { "routine" } else { "routines" });
@@ -1864,6 +1871,15 @@ pub fn bot_chat_pane_view_with_hooks_and_composer<S: 'static>(
             root = root.child(el().key("bcp-still-going").role("note").child(text(note.to_owned(), t.small, p.text3)));
         }
     }
+
+    // ---- Running routines ----------------------------------------------------------------
+    let stopping = |id: &str| state.card_busy(&BotCard::RunningRoutine { routine_id: id.to_owned() }).is_some();
+    let cb_stop = on_action.clone();
+    let on_stop = Rc::new(move |s: &mut S, routine_id: String| {
+        let (card, decision) = (BotCard::RunningRoutine { routine_id }, "stop".to_owned());
+        cb_stop(s, BotChatPaneAction::AnswerCard { card, decision });
+    });
+    root = root.children(running_routines_line(state.running_routines(), stopping, on_stop, p, t));
 
     // ---- Status slot card ----------------------------------------------------------------
     if let Some(kind) = state.status_card() {

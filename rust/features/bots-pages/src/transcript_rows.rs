@@ -8,8 +8,8 @@ use serde::{Deserialize, Serialize};
 use crate::activity_steps::{BotRecapStep, BotRecapStepStatus, BotToolPhase, bot_recap_issues, bot_settle_steps};
 use crate::turns::{
     BotFileOperation, BotHandoffKind, BotHandoffOutcome, BotLeftOutConnector, BotNoticeKind, BotPeerDirection,
-    BotPeerMessageKind, BotSkippedRoutineEntry, BotTranscriptEntry, BotTurn, BotTurnVisitor, bot_handoff_result_line,
-    bot_message_row_label, bot_message_status_line, walk_bot_turns,
+    BotPeerMessageKind, BotRoutineReportEntry, BotSkippedRoutineEntry, BotTranscriptEntry, BotTurn, BotTurnVisitor,
+    bot_handoff_result_line, bot_message_row_label, bot_message_status_line, walk_bot_turns,
 };
 
 /// Chat activity visibility level (`BotChatActivityLevel`).
@@ -184,6 +184,10 @@ pub enum BotTranscriptRow {
         id: String,
         connectors: Vec<BotLeftOutConnector>,
     },
+    RoutineReport {
+        id: String,
+        report: BotRoutineReportEntry,
+    },
 }
 
 impl BotTranscriptRow {
@@ -215,6 +219,7 @@ impl BotTranscriptRow {
             Self::WakeUp { .. } => "wake_up",
             Self::RoutinesSkipped { .. } => "routines_skipped",
             Self::ConnectorsLeftOut { .. } => "connectors_left_out",
+            Self::RoutineReport { .. } => "routine_report",
         }
     }
 }
@@ -228,6 +233,7 @@ fn bot_retryable_failed_turn_id(entries: &[BotTranscriptEntry]) -> Option<&str> 
             }
             BotTranscriptEntry::Notice { .. }
             | BotTranscriptEntry::MemoryUpdate { .. }
+            | BotTranscriptEntry::RoutineReport { .. }
             | BotTranscriptEntry::Issue { .. } => {
                 continue;
             }
@@ -491,6 +497,9 @@ pub fn bot_transcript_rows(
                 BotTranscriptEntry::ConnectorsLeftOut { id, connectors, .. } => {
                     self.rows
                         .push(BotTranscriptRow::ConnectorsLeftOut { id: id.clone(), connectors: connectors.clone() });
+                }
+                BotTranscriptEntry::RoutineReport { id, report } => {
+                    self.rows.push(BotTranscriptRow::RoutineReport { id: id.clone(), report: report.clone() });
                 }
                 BotTranscriptEntry::Issue { .. } | BotTranscriptEntry::ToolResult { .. } => {}
             }

@@ -13,6 +13,7 @@ pub const BOT_ROUTINE_CHANNELS: &[&str] = &[
     "bots:routines:update",
     "bots:routines:delete",
     "bots:routines:runNow",
+    "bots:routines:stop",
     "bots:routineProposals:respond",
 ];
 

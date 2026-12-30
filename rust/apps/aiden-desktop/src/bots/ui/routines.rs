@@ -1,6 +1,8 @@
 //! A Bot's routines and wake-ups as the person changes them: the editor, the switches, Cancel and
 //! Fix with Aiden.
 
+use aiden_feature_bots_pages::chat_pane::BotCard;
+
 use super::*;
 
 pub(in crate::bots) fn handle_routine_editor_change(app: &mut App, change: RoutineEditorChange) {
@@ -80,6 +82,14 @@ pub(in crate::bots) fn handle_bot_routines_action(app: &mut App, action: BotRout
                     app.bots_ui.toggling_routines.insert(id.clone(), enabled);
                 }
                 app.services.bots.set_routine_enabled_async(&bot_id, id, updated_at, enabled);
+            }
+        }
+        BotRoutinesAction::Stop(id) => {
+            let card = BotCard::RunningRoutine { routine_id: id.clone() };
+            if let Some(routine) = app.bots_ui.routines.iter().find(|routine| routine.id == id)
+                && app.bots_ui.chat_pane.send_card(card, "stop")
+            {
+                app.services.bots.stop_routine_async(&routine.bot_id, id, &routine.name);
             }
         }
         BotRoutinesAction::FixWithAiden(id) => {
