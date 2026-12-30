@@ -130,8 +130,7 @@ pub struct EngineManager {
     queued_loads: Vec<(String, String)>,
     /// The design canvas pages ([`design_page`]).
     design: design_page::DesignPages,
-    /// The session of the PDF pages ([`pdf_page`]), and how many there were.
-    pdf_context: Option<RequestContext>,
+    /// How many PDF pages there were ([`pdf_page`]).
     pdf_pages: u64,
     lifecycle: lifecycle::Lifecycle,
 }
@@ -214,7 +213,6 @@ impl EngineManager {
             cdp_scripts: HashMap::new(),
             queued_loads: Vec::new(),
             design: design_page::DesignPages::default(),
-            pdf_context: None,
             pdf_pages: 0,
             lifecycle: lifecycle::Lifecycle::default(),
         }

@@ -231,45 +231,41 @@ wrap_request_handler! {
     }
 }
 
-impl EngineManager {
-    /// The PDFs' own in-memory session: no scripts in a PDF, no printing, and a proxy that is not
-    /// there in front of every connection, loopback included.
-    fn pdf_context(&mut self) -> Result<RequestContext, String> {
-        if let Some(context) = &self.pdf_context {
-            return Ok(context.clone());
+/// An in-memory session for one PDF, which shares nothing with a tab or another PDF: no scripts in
+/// a PDF, no printing, and a proxy that is not there in front of every connection, loopback included.
+fn pdf_session() -> Result<RequestContext, String> {
+    let settings = RequestContextSettings { persist_session_cookies: 0, ..Default::default() };
+    let context =
+        cef::request_context_create_context(Some(&settings), None).ok_or("CEF failed to create the PDF session")?;
+    let nowhere = json!({
+        "mode": "fixed_servers",
+        // Port 9 discards; nothing listens there.
+        "server": "socks5://127.0.0.1:9",
+        // Takes away Chromium's own rule that loopback never goes through a proxy.
+        "bypass_list": "<-loopback>",
+    });
+    set_preference_when_ready(&context, "proxy", &nowhere.to_string())?;
+    for (name, value) in [
+        ("printing.enabled", "false"),
+        // No connection to a host that a link in the PDF only names.
+        ("net.network_prediction_options", "2"),
+        ("dns_prefetching.enabled", "false"),
+    ] {
+        if context.has_preference(Some(&CefString::from(name))) == 1 {
+            set_json_preference(&context, name, value)?;
         }
-        let settings = RequestContextSettings { persist_session_cookies: 0, ..Default::default() };
-        let context =
-            cef::request_context_create_context(Some(&settings), None).ok_or("CEF failed to create the PDF session")?;
-        let nowhere = json!({
-            "mode": "fixed_servers",
-            // Port 9 discards; nothing listens there.
-            "server": "socks5://127.0.0.1:9",
-            // Takes away Chromium's own rule that loopback never goes through a proxy.
-            "bypass_list": "<-loopback>",
-        });
-        set_preference_when_ready(&context, "proxy", &nowhere.to_string())?;
-        for (name, value) in [
-            ("printing.enabled", "false"),
-            // No connection to a host that a link in the PDF only names.
-            ("net.network_prediction_options", "2"),
-            ("dns_prefetching.enabled", "false"),
-        ] {
-            if context.has_preference(Some(&CefString::from(name))) == 1 {
-                set_json_preference(&context, name, value)?;
-            }
-        }
-        let origin = CefString::from(PDF_ORIGIN);
-        context.set_content_setting(
-            Some(&origin),
-            Some(&origin),
-            ContentSettingTypes::JAVASCRIPT,
-            ContentSettingValues::BLOCK,
-        );
-        self.pdf_context = Some(context.clone());
-        Ok(context)
     }
+    let origin = CefString::from(PDF_ORIGIN);
+    context.set_content_setting(
+        Some(&origin),
+        Some(&origin),
+        ContentSettingTypes::JAVASCRIPT,
+        ContentSettingValues::BLOCK,
+    );
+    Ok(context)
+}
 
+impl EngineManager {
     /// `create_pdf_page`: `{tabId, name, data, width, height, scale}`, `data` being the PDF in base64.
     pub(super) fn cmd_create_pdf_page(&mut self, params: &Value) -> Result<Value, String> {
         let text = |key: &str| params.get(key).and_then(Value::as_str);
@@ -321,7 +317,7 @@ impl EngineManager {
             ),
             None,
         );
-        let mut context = self.pdf_context()?;
+        let mut context = pdf_session()?;
         let mut window = WindowInfo::default().set_as_windowless(Default::default());
         window.shared_texture_enabled = 0;
         window.external_begin_frame_enabled = 0;

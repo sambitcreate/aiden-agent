@@ -131,6 +131,35 @@ fn hostile(site: &str) -> Vec<u8> {
 const LINKS: [f32; 6] = [103.0, 201.0, 298.0, 394.0, 491.0, 586.0];
 
 #[test]
+fn a_pdf_page_shares_no_cookies_or_storage_with_a_tab_or_with_the_next_pdf() {
+    const ORIGIN: &str = "https://pdf.aiden.invalid/";
+    let page = Page::new();
+    let cookie = json!({
+        "url": ORIGIN, "domain": "", "path": "/", "name": "tab", "value": "secret",
+        "secure": true, "httpOnly": false, "sameSite": "lax",
+    });
+    assert_eq!(page.engine.import_cookies("default", vec![cookie]).expect("a cookie of the ordinary tab"), 1);
+    page.poll(
+        "the tab's cookie",
+        || page.engine.cookies_list(Some(ORIGIN)).expect("the cookies"),
+        |kept| kept.to_string().contains("secret"),
+    );
+    page.engine.close_page(TAB).expect("close the ordinary tab");
+
+    let stored = "[document.cookie, localStorage.getItem('left')]";
+    open(&page, "one.pdf", pdf(&["One"]));
+    in_viewer(&page, PAGE_NUMBER);
+    assert_eq!(page.eval(stored), json!(["", null]));
+    page.eval("(document.cookie = 'left=1; Secure; path=/', localStorage.setItem('left', '1'), 1)");
+    assert_eq!(page.eval(stored), json!(["left=1", "1"]), "it can store something for itself");
+    page.engine.close_page(TAB).expect("close the first PDF");
+
+    open(&page, "two.pdf", pdf(&["Two"]));
+    in_viewer(&page, PAGE_NUMBER);
+    assert_eq!(page.eval(stored), json!(["", null]), "the next PDF finds nothing");
+}
+
+#[test]
 fn a_pdf_that_tries_to_get_out_reaches_nothing_and_stays_where_it_is() {
     let asked = Arc::new(Mutex::new(Vec::<String>::new()));
     let served: Arc<Mutex<Vec<u8>>> = Arc::default();
@@ -178,11 +207,13 @@ fn a_pdf_that_tries_to_get_out_reaches_nothing_and_stays_where_it_is() {
         format!("(new Image().src = '{}/pixel') && 1", site.origin),
         format!("(location.href = '{}/location') && 1", site.origin),
         format!("(window.open('{}/window'), 1)", site.origin),
-        "fetch('file:///etc/hosts').catch(() => 0) && 1".to_owned(),
-        "fetch('https://pdf.aiden.invalid/2/other.pdf').catch(() => 0) && 1".to_owned(),
     ] {
         page.eval(&attempt);
         settle();
+    }
+    for closed in ["file:///etc/hosts", "https://pdf.aiden.invalid/2/other.pdf"] {
+        let read = page.eval(&format!("fetch('{closed}').then(() => 'read', () => 'refused')"));
+        assert_eq!(read, "refused", "{closed}");
     }
     assert_eq!(address(&page), here);
     assert_eq!(asked(), Vec::<String>::new(), "nothing asked for anything");
