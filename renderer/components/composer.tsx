@@ -3148,6 +3148,7 @@ export const Composer = React.memo(function Composer({
         payload,
         remainingSlots,
         remainingInlineBytes,
+        attachmentVisionRef.current !== false,
       );
       if (!attachmentOperationRef.current.isCurrent(token)) return;
       const accepted = acceptReadAttachments(added, "No clipboard images were added.");
