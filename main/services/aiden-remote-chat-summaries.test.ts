@@ -1199,3 +1199,199 @@ test("feature-owned chats never reach summaries or the host feed", async () => {
   assert.equal(feed.botChatIds.has("owned-bot-chat"), false);
   assert.equal(feed.botChatIds.has("bot-chat"), true);
 });
+
+test("hostFeedChats memoizes 5,000 cloned rows and invalidates only affected chats across snooze, read-marker, triage, run-state, and metadata changes", async () => {
+  const COUNT = 5_000;
+  const baseMs = 1_700_000_000_000;
+  let nowMs = baseMs + 10_000;
+  const rows: ChatMeta[] = [];
+  for (let i = 0; i < COUNT; i += 1) {
+    // Include deliberate updatedAt ties (2 chats per timestamp) to exercise numeric + id tie-breaking.
+    const updatedAt = baseMs + Math.floor(i / 2) * 1_000;
+    rows.push(
+      metadata(`chat-${String(i).padStart(4, "0")}`, updatedAt, {
+        createdAt: baseMs,
+        lastAssistantAt: updatedAt,
+        lastAssistantSequence: 2,
+        lastAssistantMessageId: `msg-${i}-2`,
+      }),
+    );
+  }
+  rows.push(metadata("bot-chat-0", baseMs + 9_999_000, { botId: "bot-1" }));
+
+  const readThrough: Record<string, number> = {};
+  const triageChats: Record<
+    string,
+    {
+      revision: number;
+      updatedAt: number;
+      pinnedAt?: number;
+      doneAt?: number;
+      snoozedUntil?: number;
+    }
+  > = {
+    "chat-0001": {
+      revision: 1,
+      updatedAt: baseMs + 5_000,
+      snoozedUntil: baseMs + 15_000,
+    },
+  };
+  let activity: ChatActivitySnapshot = {
+    revision: 1,
+    activeChatIds: [],
+    approvalChatIds: [],
+    inputChatIds: [],
+  };
+  const runTimesByChat = new Map<string, AidenRemoteChatRunTimes>();
+  const pendingTitles = new Set<string>();
+
+  const streams = new AidenRemoteStreamService({
+    now: () => nowMs,
+    cancel: () => false,
+    approve: () => false,
+  });
+  const service = new AidenRemoteChatService({
+    application: {
+      list: async () => rows.map((row) => ({ ...row })),
+      listRegular: async () =>
+        rows.filter((row) => row.botId === undefined).map((row) => ({ ...row })),
+      // Shallow-clone every row on every call just like chat-store-core's readSummaryIndex().
+      listSummaryMetadata: async () => rows.map((row) => ({ ...row })),
+      get: async () => {
+        throw new Error("unused");
+      },
+      create: async () => {
+        throw new Error("unused");
+      },
+      rename: async () => {
+        throw new Error("unused");
+      },
+      moveEmptyToWorkspace: async () => {
+        throw new Error("unused");
+      },
+      remove: async () => undefined,
+    },
+    chatStore: {
+      get: async () => null,
+      appendMessage: async () => {
+        throw new Error("unused");
+      },
+    },
+    generation: { beginChatTurn: () => null, start: async () => false },
+    streams,
+    models: {
+      resolve: async () => {
+        throw new Error("unused");
+      },
+    },
+    bots: { get: async () => null },
+    botMutations: new BotMutationGate(),
+    now: () => nowMs,
+    summaryCursorSecret: Buffer.alloc(32, 9),
+    activitySnapshot: () => activity,
+    isTitlePending: (id) => pendingTitles.has(id),
+    runTimes: (id) => runTimesByChat.get(id),
+    readMarkers: {
+      snapshot: async () => ({
+        revision: 1,
+        baselineAt: baseMs - 1,
+        readThrough: { ...readThrough },
+      }),
+      markRead: async () => true,
+    },
+    triage: {
+      snapshot: async () => ({ revision: 1, chats: { ...triageChats } }),
+      set: async () => {
+        throw new Error("unused");
+      },
+    },
+  });
+
+  // Initial read: verify numeric sort descending by updatedAt, ascending by id on ties.
+  const first = await service.hostFeedChats();
+  assert.equal(first.summaries.length, COUNT);
+  assert.equal(first.botChatIds.has("bot-chat-0"), true);
+  assert.equal(first.summaries[0]!.id, "chat-4998");
+  assert.equal(first.summaries[1]!.id, "chat-4999");
+  assert.equal(first.summaries[COUNT - 2]!.id, "chat-0000");
+  assert.equal(first.summaries[COUNT - 1]!.id, "chat-0001");
+  assert.equal(first.summaries[COUNT - 1]!.inboxBucket, "snoozed");
+
+  // Repeat with fresh shallow-cloned ChatMeta objects while nowMs < snoozedUntil -> 100% reference reuse.
+  nowMs = baseMs + 14_999;
+  const beforeSnoozeEnd = await service.hostFeedChats();
+  for (let i = 0; i < COUNT; i += 1) {
+    assert.equal(beforeSnoozeEnd.summaries[i], first.summaries[i]);
+  }
+
+  // Exact snoozedUntil boundary (snoozedUntil === nowMs -> snooze expires): ONLY chat-0001 changes.
+  nowMs = baseMs + 15_000;
+  const atSnoozeEnd = await service.hostFeedChats();
+  assert.notEqual(atSnoozeEnd.summaries[COUNT - 1], first.summaries[COUNT - 1]);
+  assert.equal(atSnoozeEnd.summaries[COUNT - 1]!.inboxBucket, "updates");
+  for (let i = 0; i < COUNT - 1; i += 1) {
+    assert.equal(atSnoozeEnd.summaries[i], first.summaries[i]);
+  }
+
+  // Read marker change on chat-4998: ONLY index 0 changes.
+  readThrough["chat-4998"] = rows[4998]!.lastAssistantAt!;
+  const afterRead = await service.hostFeedChats();
+  assert.notEqual(afterRead.summaries[0], atSnoozeEnd.summaries[0]);
+  assert.equal(afterRead.summaries[0]!.unread, false);
+  assert.equal(afterRead.summaries[0]!.inboxBucket, "earlier");
+  assert.equal(afterRead.summaries[1], atSnoozeEnd.summaries[1]);
+
+  // Triage pin on chat-4999: ONLY index 1 changes.
+  triageChats["chat-4999"] = {
+    revision: 2,
+    updatedAt: nowMs,
+    pinnedAt: nowMs,
+  };
+  const afterPin = await service.hostFeedChats();
+  assert.equal(afterPin.summaries[0], afterRead.summaries[0]);
+  assert.notEqual(afterPin.summaries[1], afterRead.summaries[1]);
+  assert.equal(afterPin.summaries[1]!.inboxBucket, "pinned");
+  assert.equal(afterPin.summaries[2], afterRead.summaries[2]);
+
+  // Active run + approval + runTimes on chat-4997 (index 2): ONLY chat-4997 changes.
+  activity = {
+    revision: 2,
+    activeChatIds: ["chat-4997"],
+    approvalChatIds: ["chat-4997"],
+    inputChatIds: [],
+  };
+  runTimesByChat.set("chat-4997", { attentionSince: nowMs, runStartedAt: nowMs - 1_000 });
+  const afterRun = await service.hostFeedChats();
+  const chat4997Before = afterPin.summaries.find((s) => s.id === "chat-4997")!;
+  const chat4997After = afterRun.summaries.find((s) => s.id === "chat-4997")!;
+  assert.notEqual(chat4997After, chat4997Before);
+  assert.equal(chat4997After.rowState, "needs_approval");
+  assert.equal(chat4997After.inboxBucket, "needs_you");
+  assert.equal(chat4997After.attentionSince, new Date(nowMs).toISOString());
+  assert.equal(afterRun.summaries[0], afterPin.summaries[0]);
+
+  // Mutating 1 chat's metadata re-sorts it to top without rebuilding untouched rows.
+  rows[0] = {
+    ...rows[0]!,
+    title: "Promoted to top",
+    updatedAt: baseMs + 50_000_000,
+  };
+  const afterPromote = await service.hostFeedChats();
+  assert.equal(afterPromote.summaries[0]!.id, "chat-0000");
+  assert.equal(afterPromote.summaries[0]!.title, "Promoted to top");
+  assert.equal(afterPromote.summaries[1], afterRun.summaries[0]);
+
+  // Cursor pagination uses fast metadata validation and skips deleted chats mid-walk.
+  const page1 = await service.listSummaries(50);
+  assert.equal(page1.summaries.length, 50);
+  assert.ok(page1.nextCursor);
+  const deletedId = afterPromote.summaries[50]!.id;
+  const deletedIdx = rows.findIndex((row) => row.id === deletedId);
+  rows.splice(deletedIdx, 1);
+  const page2 = await service.listSummaries(50, page1.nextCursor);
+  assert.equal(page2.summaries.length, 50);
+  assert.equal(
+    page2.summaries.some((s) => s.id === deletedId),
+    false,
+  );
+});

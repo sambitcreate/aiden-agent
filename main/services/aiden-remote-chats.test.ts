@@ -6037,3 +6037,323 @@ test("real chat store rotation validates the O(1) cache across append, rename, s
   assert.equal(await diskToken(), afterDesignOn);
   assert.equal(await indexToken(created.id), afterDesignOn);
 });
+
+test("streaming chat revision hash is bit-identical to monolithic JSON.stringify and preserves surrogate boundaries", () => {
+  const referenceRevision = (visible: Record<string, unknown>): string =>
+    `rev_${createHash("sha256").update(JSON.stringify(visible)).digest("base64url")}`;
+
+  // 1. Empty chat
+  const emptyChat: Chat = {
+    id: "rev-empty",
+    title: "Empty chat",
+    workspaceId: "ws-1",
+    messages: [],
+    createdAt: 1_700_000_000_000,
+    updatedAt: 1_700_000_000_100,
+  };
+  assert.equal(
+    projectAidenRemoteChat(emptyChat).revision,
+    referenceRevision({
+      id: "rev-empty",
+      workspaceId: "ws-1",
+      title: "Empty chat",
+      providerId: null,
+      model: null,
+      createdAt: 1_700_000_000_000,
+      updatedAt: 1_700_000_000_100,
+      messages: [],
+    }),
+  );
+
+  // 2. Multi-message forked chat with model selection, thinking level, quotes/newlines/emoji, and reasoning
+  const forkedChat: Chat = {
+    id: "rev-forked",
+    title: 'Fork "quote"\nline 🚀',
+    workspaceId: "ws-1",
+    providerId: "anthropic",
+    model: "claude-sonnet-4-5",
+    thinkingLevel: "high",
+    forkedFrom: {
+      chatId: "origin-chat",
+      messageId: "origin-msg",
+      position: "after",
+      at: 1_700_000_000_050,
+      summary: {
+        state: "ready",
+        afterMessageId: "origin-msg",
+        instructions: "Focus on API changes",
+        text: "Summarized context",
+      },
+    },
+    messages: [
+      {
+        id: "m-1",
+        role: "user",
+        content: 'Line 1\n"quoted" \\ slash 😀',
+        createdAt: 1_700_000_000_200,
+      },
+      {
+        id: "m-sys",
+        role: "system",
+        content: "Hidden system prompt",
+        createdAt: 1_700_000_000_250,
+      },
+      {
+        id: "m-2",
+        role: "assistant",
+        content: "Answer with unicode café and 🚀",
+        reasoning: "Step 1 -> Step 2",
+        createdAt: 1_700_000_000_300,
+      },
+    ],
+    createdAt: 1_700_000_000_000,
+    updatedAt: 1_700_000_000_300,
+  };
+  const expectedForkedRevision = referenceRevision({
+    forkedFrom: {
+      chatId: "origin-chat",
+      messageId: "origin-msg",
+      position: "after",
+      at: new Date(1_700_000_000_050).toISOString(),
+      summary: {
+        state: "ready",
+        afterMessageId: "origin-msg",
+        focus: "Focus on API changes",
+        text: "Summarized context",
+      },
+    },
+    id: "rev-forked",
+    workspaceId: "ws-1",
+    title: 'Fork "quote"\nline 🚀',
+    providerId: "anthropic",
+    model: "claude-sonnet-4-5",
+    thinkingLevel: "high",
+    createdAt: 1_700_000_000_000,
+    updatedAt: 1_700_000_000_300,
+    messages: [
+      {
+        id: "m-1",
+        role: "user",
+        content: 'Line 1\n"quoted" \\ slash 😀',
+        reasoning: null,
+        createdAt: 1_700_000_000_200,
+        attachments: [],
+        htmlArtifacts: [],
+        visuals: [],
+        outcome: null,
+        timeline: null,
+      },
+      {
+        id: "m-2",
+        role: "assistant",
+        content: "Answer with unicode café and 🚀",
+        reasoning: "Step 1 -> Step 2",
+        createdAt: 1_700_000_000_300,
+        attachments: [],
+        htmlArtifacts: [],
+        visuals: [],
+        outcome: null,
+        timeline: null,
+      },
+    ],
+  });
+  assert.equal(projectAidenRemoteChat(forkedChat).revision, expectedForkedRevision);
+  assert.equal(
+    projectAidenRemoteChatMessagesWindow(forkedChat, { limit: 1 }).revision,
+    expectedForkedRevision,
+  );
+
+  // 3. Bot chat includes botId and excludes reasoning + thinkingLevel
+  const botChat: Chat = {
+    id: "rev-bot",
+    title: "Bot conversation",
+    workspaceId: "ws-bot",
+    botId: "bot-1",
+    providerId: "openai",
+    model: "gpt-5",
+    thinkingLevel: "medium",
+    messages: [
+      {
+        id: "bm-1",
+        role: "assistant",
+        content: "Bot reply",
+        reasoning: "Private bot thought",
+        createdAt: 1_700_000_000_400,
+      },
+    ],
+    createdAt: 1_700_000_000_000,
+    updatedAt: 1_700_000_000_400,
+  };
+  assert.equal(
+    projectAidenRemoteChat(botChat).revision,
+    referenceRevision({
+      id: "rev-bot",
+      workspaceId: "ws-bot",
+      botId: "bot-1",
+      title: "Bot conversation",
+      providerId: "openai",
+      model: "gpt-5",
+      createdAt: 1_700_000_000_000,
+      updatedAt: 1_700_000_000_400,
+      messages: [
+        {
+          id: "bm-1",
+          role: "assistant",
+          content: "Bot reply",
+          reasoning: null,
+          createdAt: 1_700_000_000_400,
+          attachments: [],
+          htmlArtifacts: [],
+          visuals: [],
+          outcome: null,
+          timeline: null,
+        },
+      ],
+    }),
+  );
+
+  // 4. boundedUnicodeScalarPrefix fast-path (<= 200k chars verbatim) and surrogate-pair truncation (> 200k)
+  const exact200k = "a".repeat(200_000);
+  const boundarySurrogate = `${"b".repeat(199_999)}🚀tail`;
+  const prefixChat: Chat = {
+    id: "rev-prefix",
+    title: `${"t".repeat(1_023)}🚀overflow`,
+    workspaceId: "ws-1",
+    messages: [
+      { id: "p-1", role: "user", content: exact200k, createdAt: 1_700_000_000_500 },
+      { id: "p-2", role: "assistant", content: boundarySurrogate, createdAt: 1_700_000_000_600 },
+    ],
+    createdAt: 1_700_000_000_000,
+    updatedAt: 1_700_000_000_600,
+  };
+  const projectedPrefix = projectAidenRemoteChat(prefixChat);
+  assert.equal(projectedPrefix.title, `${"t".repeat(1_023)}🚀`);
+  assert.equal(projectedPrefix.messages[0]!.text, exact200k);
+  assert.equal(projectedPrefix.messages[1]!.text, `${"b".repeat(199_999)}🚀`);
+});
+
+test("chatCache enforces the 32 MiB byte budget across 64 large chats and skips caching oversized chats", async () => {
+  const MAX_BUDGET_BYTES = 32 * 1024 * 1024;
+  let currentChat: Chat | null = null;
+  let onRemoved: ((chatId: string) => void) | undefined;
+  const streams = new AidenRemoteStreamService({
+    now: () => 10_000,
+    cancel: () => false,
+    approve: () => false,
+  });
+  const service = new AidenRemoteChatService({
+    application: {
+      list: async () => [],
+      listRegular: async () => [],
+      get: async () => ({
+        chat: currentChat,
+        reconciliation: null,
+        imageArtifactRecoveryPending: false,
+        imageArtifactRecoveryUnavailable: false,
+      }),
+      create: async () => {
+        throw new Error("unused");
+      },
+      rename: async () => {
+        throw new Error("unused");
+      },
+      moveEmptyToWorkspace: async () => {
+        throw new Error("unused");
+      },
+      remove: async () => {
+        throw new Error("unused");
+      },
+    },
+    chatStore: {
+      get: async () => currentChat,
+      onChatRemoved: (listener) => {
+        onRemoved = listener;
+        return () => {
+          onRemoved = undefined;
+        };
+      },
+      appendMessage: async () => {
+        throw new Error("unused");
+      },
+    },
+    generation: { beginChatTurn: () => null, start: async () => false },
+    streams,
+    models: {
+      resolve: async () => {
+        throw new Error("unused");
+      },
+    },
+    bots: { get: async () => null },
+    botMutations: new BotMutationGate(),
+  });
+
+  const makeLargeChat = (id: string, msgCount: number, charsPerMsg: number): Chat => {
+    const chunk = `row_${id}_0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ\n`;
+    const body = chunk.repeat(Math.ceil(charsPerMsg / chunk.length)).slice(0, charsPerMsg);
+    const messages: ChatMessage[] = [];
+    for (let i = 0; i < msgCount; i += 1) {
+      messages.push({
+        id: `${id}-m-${i}`,
+        role: i % 2 === 0 ? "user" : "assistant",
+        content: body,
+        createdAt: 1_700_000_000_000 + i,
+      });
+    }
+    return {
+      id,
+      title: `Large ${id}`,
+      workspaceId: "ws-default",
+      messages,
+      createdAt: 1_700_000_000_000,
+      updatedAt: 1_700_000_000_000 + msgCount,
+      summaryRevision: newChatSummaryRevision(),
+    };
+  };
+
+  const inspectCache = () =>
+    service as unknown as {
+      chatCache: Map<string, { estimatedBytes: number }>;
+      chatCacheBytes: number;
+    };
+
+  // Stream 64 large chats (100 msgs x 40 KiB = ~250 MiB total source, ~7.9 MiB estimated each).
+  let lastChat: Chat | null = null;
+  for (let i = 0; i < 64; i += 1) {
+    const chat = makeLargeChat(`large-chat-${i}`, 100, 40 * 1024);
+    currentChat = chat;
+    lastChat = chat;
+    const window = await service.messagesWindow(chat.id, { limit: 10 });
+    assert.ok(window.messages.length > 0);
+    const state = inspectCache();
+    assert.ok(
+      state.chatCacheBytes <= MAX_BUDGET_BYTES,
+      `chatCacheBytes ${state.chatCacheBytes} exceeded 32 MiB budget after chat ${i}`,
+    );
+  }
+
+  const afterBatch = inspectCache();
+  assert.ok(
+    afterBatch.chatCache.size > 0 && afterBatch.chatCache.size <= 8,
+    `expected byte-bounded eviction well below 64 entries, saw ${afterBatch.chatCache.size}`,
+  );
+  assert.equal(afterBatch.chatCache.has("large-chat-0"), false, "oldest large chat was evicted");
+  assert.equal(afterBatch.chatCache.has("large-chat-63"), true, "newest large chat stayed hot");
+
+  // Single oversized chat (> 32 MiB estimated) is served without caching or blowing the budget,
+  // and evicts any prior cached entry for the same chat id.
+  const oversized = makeLargeChat("large-chat-63", 430, 40 * 1024);
+  currentChat = oversized;
+  const oversizedWindow = await service.messagesWindow(oversized.id, { limit: 5 });
+  assert.ok(oversizedWindow.messages.length > 0);
+  const afterOversized = inspectCache();
+  assert.equal(afterOversized.chatCache.has("large-chat-63"), false);
+  assert.ok(afterOversized.chatCacheBytes <= MAX_BUDGET_BYTES);
+
+  // Removing every remaining cached chat decrements chatCacheBytes cleanly back to 0.
+  assert.ok(lastChat !== null);
+  for (const chatId of [...afterOversized.chatCache.keys()]) {
+    onRemoved?.(chatId);
+  }
+  assert.equal(afterOversized.chatCache.size, 0);
+  assert.equal(afterOversized.chatCacheBytes, 0);
+});
