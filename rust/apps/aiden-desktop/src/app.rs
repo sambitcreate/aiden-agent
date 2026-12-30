@@ -1137,9 +1137,7 @@ impl Services {
         );
         bots.set_opener(Arc::clone(&env.opener));
         let banners = Arc::new(crate::notifications::Banners::for_launch(env, ui.clone()));
-        bots.runtime
-            .services
-            .set_banner_sink(Some(Arc::clone(&banners) as Arc<dyn crate::bots::tools::DesktopBannerSink>));
+        bots.runtime.services.set_banner_sink(Some(banners.clone()));
         let late_ui = ui.clone();
         env.opener
             .on_late_failure(Box::new(move |message| late_ui.send(UiEvent::App(AppEvent::OpenFailed { message }))));
@@ -1260,22 +1258,12 @@ impl Services {
             )),
             display_image_artifacts,
             banners: Arc::clone(&banners),
-            remote: Arc::new(
-                crate::remote_access::DesktopRemoteHost::new(crate::remote_access::DesktopRemoteConfig {
-                    user_data: paths.user_data.clone(),
-                    app_version: env.version.clone(),
-                    platform: env.platform,
-                    clock: env.clock.clone(),
-                    profile: if aiden_profile::is_development_runtime(&env.env_snapshot, !cfg!(debug_assertions)) {
-                        aiden_profile::RuntimeProfileId::Development
-                    } else {
-                        aiden_profile::RuntimeProfileId::Production
-                    },
-                    loopback_only: env.env_snapshot.get("AIDEN_REMOTE_LOOPBACK_ONLY") == Some("1"),
-                    diagnostics: Some(remote_diagnostics),
-                })
-                .with_banners(Arc::clone(&banners)),
-            ),
+            remote: Arc::new(crate::remote_access::DesktopRemoteHost::for_launch(
+                env,
+                paths.user_data.clone(),
+                remote_diagnostics,
+                Arc::clone(&banners),
+            )),
             skills,
             mcp,
             credential_snapshot,

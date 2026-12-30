@@ -273,6 +273,29 @@ impl DesktopRemoteHost {
         }
     }
 
+    /// The host of this launch.
+    pub fn for_launch(
+        env: &crate::app::LaunchEnv,
+        user_data: PathBuf,
+        diagnostics: RemoteDiagnostics,
+        banners: Arc<crate::notifications::Banners>,
+    ) -> Self {
+        Self::new(DesktopRemoteConfig {
+            user_data,
+            app_version: env.version.clone(),
+            platform: env.platform,
+            clock: env.clock.clone(),
+            profile: if aiden_profile::is_development_runtime(&env.env_snapshot, !cfg!(debug_assertions)) {
+                RuntimeProfileId::Development
+            } else {
+                RuntimeProfileId::Production
+            },
+            loopback_only: env.env_snapshot.get("AIDEN_REMOTE_LOOPBACK_ONLY") == Some("1"),
+            diagnostics: Some(diagnostics),
+        })
+        .with_banners(banners)
+    }
+
     /// Shows connection requests with the app's banners.
     #[must_use]
     pub fn with_banners(mut self, banners: Arc<crate::notifications::Banners>) -> Self {
