@@ -22,7 +22,10 @@ pub use provenance::{
     parse_bot_routine_input_origin, resolve_bot_open_work_origin,
 };
 pub use service::{BotOpenWorkPeerPort, BotOpenWorkService, BotOpenWorkServiceOptions};
-pub use stop::{BotLinkedWorkEvidence, BotLinkedWorkExecutionPort, BotLinkedWorkInspection, BotLinkedWorkStopOutcome};
+pub use stop::{
+    BotLinkedInput, BotLinkedWorkEvidence, BotLinkedWorkExecutionPort, BotLinkedWorkInspection,
+    BotLinkedWorkStopOutcome,
+};
 pub use store::{
     BOT_OPEN_WORK_FILE, BOT_OPEN_WORK_STORE_LIMITS, BotOpenWorkOrigin, BotOpenWorkStore, BotOpenWorkStoreOptions,
     PeerReservation, PeerReservationInput, PublicationGuard,

@@ -7,12 +7,13 @@ use aiden_bot_runtime::bot_message_sessions::block_on_handle;
 use aiden_bot_runtime::bot_routine_sessions::{
     BotRoutineSessionHooks, BotSessionServiceRoutinePorts, routine_state_of, stopped_with_run,
 };
+use aiden_bot_runtime::harness_host::SessionSlot;
 use aiden_bots::capability::abort::BotAbortSignal;
 use aiden_bots::proactive::{BotWaitStore, RoutineNoUpdateTracker, render_active_bot_waits};
 use aiden_bots::routine_notes::BotRoutineNotesStore;
 use aiden_bots::scheduled_routines::{
-    BotRoutineExecutorPorts, BotRoutineFiled, BotRoutineSendError, BotRoutineSendRequest, BotRoutineSendResult,
-    BotRoutineSubmissionOutcome, BotSessionState,
+    BotRoutineExecutorPorts, BotRoutineFiled, BotRoutineReport, BotRoutineSendError, BotRoutineSendRequest,
+    BotRoutineSendResult, BotRoutineSession, BotRoutineSubmissionOutcome, BotSessionState,
 };
 
 use super::super::bot::turns::TurnEnd;
@@ -77,22 +78,26 @@ fn outcome_of(end: TurnEnd) -> BotRoutineSubmissionOutcome {
 }
 
 impl BotRoutineExecutorPorts for CliRoutinePorts {
-    fn state(&self, bot_id: &str) -> Result<BotSessionState, String> {
+    fn state(&self, session: BotRoutineSession<'_>) -> Result<BotSessionState, String> {
         // Whether its model can be used is asked with the send, which a cancelled run ends.
-        let (bots, reading) = (self.bots()?, bot_id.to_owned());
+        let (bots, slot) = (self.bots()?, SessionSlot::from(session));
         let sessions = bots.bot_service.clone();
-        let state = block_on_handle(&self.runtime, async move { sessions.routine_state(&reading).await })?;
+        let state = block_on_handle(&self.runtime, async move { sessions.routine_state_in(&slot).await })?;
         match routine_state_of(state) {
-            BotSessionState::Idle if !bots.has_model(bot_id)? => Ok(BotSessionState::NeedsModel),
+            BotSessionState::Idle if !bots.has_model(session.bot_id)? => Ok(BotSessionState::NeedsModel),
             state => Ok(state),
         }
     }
 
-    fn submission_for_request(&self, bot_id: &str, request_id: &str) -> Result<Option<String>, String> {
-        let known = self.sessions.submission_for_request(bot_id, request_id)?;
-        if known.is_some() {
+    fn submission_for_request(
+        &self,
+        session: BotRoutineSession<'_>,
+        request_id: &str,
+    ) -> Result<Option<String>, String> {
+        let known = self.sessions.submission_for_request(session, request_id)?;
+        if known.is_some() && session.routine_id.is_none() {
             // It may wait since its turn could not start.
-            let (bots, bot_id) = (self.bots()?, bot_id.to_owned());
+            let (bots, bot_id) = (self.bots()?, session.bot_id.to_owned());
             block_on_handle(&self.runtime, async move { bots.answer_queued(&bot_id).await });
         }
         Ok(known)
@@ -110,9 +115,10 @@ impl BotRoutineExecutorPorts for CliRoutinePorts {
     ) -> Result<BotRoutineSendResult, BotRoutineSendError> {
         let bots = self.bots().map_err(BotRoutineSendError::plain)?;
         let taking = {
-            let (bots, bot_id, request_id) = (Arc::clone(&bots), bot_id.to_owned(), request.request_id.clone());
+            let (bots, request_id) = (Arc::clone(&bots), request.request_id.clone());
+            let slot = SessionSlot::of(bot_id, request.routine_id.as_deref());
             let run = signal.clone();
-            async move { stopped_with_run(&run, |stop| bots.may_take_fire(&bot_id, &request_id, stop)).await }
+            async move { stopped_with_run(&run, |stop| bots.may_take_fire(&slot, &request_id, stop)).await }
         };
         block_on_handle(&self.runtime, taking).map_err(|error| BotRoutineSendError {
             message: error.message,
@@ -124,14 +130,20 @@ impl BotRoutineExecutorPorts for CliRoutinePorts {
 
     fn await_reply(
         &self,
-        bot_id: &str,
+        session: BotRoutineSession<'_>,
         submission_id: &str,
         signal: &BotAbortSignal,
     ) -> Result<BotRoutineSubmissionOutcome, String> {
         let bots = self.bots()?;
-        let (bot_id, submission_id, signal) = (bot_id.to_owned(), submission_id.to_owned(), signal.clone());
+        let (slot, submission_id, signal) = (SessionSlot::from(session), submission_id.to_owned(), signal.clone());
         block_on_handle(&self.runtime, async move {
-            let settled = bots.settled(&bot_id, &submission_id);
+            let settled = async {
+                if slot.is_main() {
+                    bots.settled(slot.bot_id(), &submission_id).await
+                } else {
+                    bots.routine_settled(&slot, &submission_id).await
+                }
+            };
             tokio::pin!(settled);
             let mut check = tokio::time::interval(CANCEL_CHECK);
             loop {
@@ -141,9 +153,14 @@ impl BotRoutineExecutorPorts for CliRoutinePorts {
                 }
                 if signal.aborted() {
                     // When the server stops, the turn is kept for later instead.
-                    if !bots.stopping.is_cancelled() {
+                    if bots.stopping.is_cancelled() {
+                        return Ok(BotRoutineSubmissionOutcome::Interrupted { settled: false });
+                    }
+                    if slot.is_main() {
                         let keep_waiting = signal.reason() == super::ROUTINE_EDITED;
-                        bots.cancel_submission(&bot_id, &submission_id, keep_waiting).await;
+                        bots.cancel_submission(slot.bot_id(), &submission_id, keep_waiting).await;
+                    } else {
+                        bots.cancel_routine(&slot, &submission_id).await;
                     }
                     return Ok(BotRoutineSubmissionOutcome::Interrupted { settled: false });
                 }
@@ -151,8 +168,12 @@ impl BotRoutineExecutorPorts for CliRoutinePorts {
         })
     }
 
-    fn mark_silent(&self, bot_id: &str, submission_id: &str) -> Result<(), String> {
-        self.sessions.mark_silent(bot_id, submission_id)
+    fn mark_silent(&self, session: BotRoutineSession<'_>, submission_id: &str) -> Result<(), String> {
+        self.sessions.mark_silent(session, submission_id)
+    }
+
+    fn append_routine_report(&self, bot_id: &str, report: BotRoutineReport) -> Result<(), String> {
+        self.sessions.append_routine_report(bot_id, report)
     }
 
     fn can_retry_routine_request(&self, bot_id: &str, request_id: &str) -> Result<bool, String> {
@@ -167,8 +188,8 @@ impl BotRoutineExecutorPorts for CliRoutinePorts {
         self.sessions.open_waits(bot_id, routine_id)
     }
 
-    fn consume_no_update(&self, bot_id: &str, request_id: &str) -> bool {
-        self.sessions.consume_no_update(bot_id, request_id)
+    fn consume_no_update(&self, session: BotRoutineSession<'_>, request_id: &str) -> bool {
+        self.sessions.consume_no_update(session, request_id)
     }
 
     fn wake_up_allowed(&self, bot_id: &str, generation: Option<&str>, signal: &BotAbortSignal) -> Result<bool, String> {

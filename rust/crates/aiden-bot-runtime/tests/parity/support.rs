@@ -101,7 +101,7 @@ use aiden_bot_runtime::durable_harness::{
 };
 use aiden_bot_runtime::error::BotSignal;
 use aiden_bot_runtime::harness_host::{
-    BotHarnessHost, BotHarnessHostCreateResult, BotHarnessHostOptions, create_bot_harness_host,
+    BotHarnessHost, BotHarnessHostCreateResult, BotHarnessHostOptions, SessionSlot, create_bot_harness_host,
 };
 use aiden_bot_runtime::tool_adapter::adapt_bot_tool_candidate;
 use aiden_bot_runtime::tools::BotToolCandidate;
@@ -265,7 +265,7 @@ pub async fn open_extension_harness(
 pub fn host_for(
     profile: &Path,
     models: Arc<dyn DurableModelProvider>,
-    build_registry: Arc<dyn Fn(&str) -> DurableRegistry + Send + Sync>,
+    build_registry: Arc<dyn Fn(&SessionSlot) -> DurableRegistry + Send + Sync>,
     max_retries: Option<u32>,
 ) -> BotHarnessHost {
     let opts = BotHarnessHostOptions {

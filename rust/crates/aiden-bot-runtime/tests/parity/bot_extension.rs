@@ -46,6 +46,7 @@ use aiden_bot_runtime::durable_harness::{
     SubmissionRecord, SubmitInput, TOOL_RESULT_ENTRY_KIND, ToolReplay,
 };
 use aiden_bot_runtime::error::BotSignal;
+use aiden_bot_runtime::harness_host::SessionSlot;
 use aiden_bot_runtime::live_projection::{BotToolResultStatus, BotTranscriptEntry, project_bot_transcript};
 use aiden_bot_runtime::tool_adapter::adapt_bot_tool_candidate;
 use aiden_bot_runtime::tools::{BotLiveApproval, BotToolCall, BotToolCandidate, BotToolReplay, to_aiden};
@@ -315,7 +316,7 @@ fn scenario_child_process() {
                     Err("the child is killed first".to_owned())
                 })
             });
-            let build = Arc::new(move |_: &str| sync_install_runtime(config.clone()));
+            let build = Arc::new(move |_: &SessionSlot| sync_install_runtime(config.clone()));
             let models = FauxModels::new(vec![faux_tool_use(vec![faux_call(
                 "script-1",
                 "codemode",
@@ -329,7 +330,7 @@ fn scenario_child_process() {
         }
         if kind == "stream-changed" {
             let (_, config) = runtime_recording(Vec::new(), None);
-            let build = Arc::new(move |_: &str| sync_install_runtime(config.clone()));
+            let build = Arc::new(move |_: &SessionSlot| sync_install_runtime(config.clone()));
             let models = Arc::new(StreamingHangModel);
             let host = host_for(Path::new(&profile), models, build, None);
             let opened = host.open(BOT).await.unwrap();
@@ -372,7 +373,7 @@ fn scenario_child_process() {
                 }));
             }
             let config = fixture.config();
-            let build = Arc::new(move |_: &str| sync_install_runtime(config.clone()));
+            let build = Arc::new(move |_: &SessionSlot| sync_install_runtime(config.clone()));
             let models = FauxModels::new(vec![faux_tool_use(vec![faux_call(
                 "duplicate-provider-call",
                 "browser_click",
@@ -431,7 +432,7 @@ fn scenario_child_process() {
                     Ok(result)
                 })
             }));
-            let build = Arc::new(move |_: &str| sync_install_runtime(config.clone()));
+            let build = Arc::new(move |_: &SessionSlot| sync_install_runtime(config.clone()));
             let models = FauxModels::new(vec![
                 faux_tool_use(vec![faux_call("duplicate-provider-call", "browser_click", json!({ "text": "Save" }))]),
                 faux_text("done"),
@@ -472,7 +473,7 @@ fn scenario_child_process() {
             }));
         }
         if kind == "tools" {
-            let build = Arc::new(move |_: &str| {
+            let build = Arc::new(move |_: &SessionSlot| {
                 let registry = registry_with(vec![
                     BotToolCandidate::bound(
                         Arc::new(CountingTool::new("unsafe_op")),
@@ -513,7 +514,7 @@ fn scenario_child_process() {
             print_tag("TOOL_RUNNING", &serde_json::to_string(&ids).unwrap());
             Arc::new(CountingTool::held(tool)) as Arc<dyn AgentTool>
         });
-        let build = Arc::new(move |_: &str| {
+        let build = Arc::new(move |_: &SessionSlot| {
             let registry = DurableRegistry::new();
             if kind == "answered" {
                 // The answer is saved before it reaches the transcript; the process dies in between.
@@ -573,7 +574,7 @@ struct Resumed {
 async fn resume(profile: &Path, candidates: Vec<BotToolCandidate>, config: BotExtensionConfig) -> Resumed {
     let models = FauxModels::new(vec![faux_text("recovered")]);
     let candidates = Mutex::new(Some(candidates));
-    let build = Arc::new(move |_: &str| {
+    let build = Arc::new(move |_: &SessionSlot| {
         installed(candidates.lock().unwrap().take().expect("the Bot opens once"), config.clone())
     });
     let host = host_for(profile, models.clone(), build, None);
@@ -927,11 +928,11 @@ async fn k_a_pause_that_lands_while_a_rule_handoffs_answer_is_being_recorded_clo
         })
     }));
     let models_provider: Arc<dyn DurableModelProvider> = Arc::clone(&models) as Arc<dyn DurableModelProvider>;
-    let models_for = Arc::new(move |_: &str| Arc::clone(&models_provider) as Arc<dyn DurableModelProvider>);
+    let models_for = Arc::new(move |_: &SessionSlot| Arc::clone(&models_provider) as Arc<dyn DurableModelProvider>);
     let config_for_build = config.clone();
-    let build_registry: Arc<dyn Fn(&str) -> DurableRegistry + Send + Sync> = Arc::new(move |bot_id| {
+    let build_registry: Arc<dyn Fn(&SessionSlot) -> DurableRegistry + Send + Sync> = Arc::new(move |slot| {
         let mut config = config_for_build.clone();
-        config.bot_id = bot_id.to_owned();
+        config.bot_id = slot.bot_id().to_owned();
         sync_install_runtime(config)
     });
     let known_id = bot_id.to_owned();
@@ -3383,7 +3384,7 @@ async fn runtime_resume_for(profile: &Path, bot_id: &str, config: BotExtensionRu
     let bot_id = bot_id.to_owned();
     let handle_slot: Arc<Mutex<Option<BotExtensionRuntimeHandle>>> = Arc::new(Mutex::new(None));
     let handle_build = Arc::clone(&handle_slot);
-    let build = Arc::new(move |_: &str| {
+    let build = Arc::new(move |_: &SessionSlot| {
         let (registry, handle) = sync_install_runtime_with_handle(config.clone());
         *handle_build.lock().unwrap() = Some(handle);
         registry

@@ -180,7 +180,7 @@ impl BotPeerRuntimePort for ActorRuntime {
     fn evidence(
         &self,
         _: &str,
-        _: &str,
+        _: aiden_bots::open_work::stop::BotLinkedInput<'_>,
         _: &str,
         _: Option<&BotPeerPublication>,
     ) -> Result<Option<BotPeerRuntimeEvidence>, String> {

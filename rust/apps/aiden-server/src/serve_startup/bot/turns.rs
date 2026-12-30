@@ -8,6 +8,7 @@ use aiden_bot_runtime::bot_session_service::{
 };
 use aiden_bot_runtime::durable_harness::{DurableConversation, SubmissionRecord};
 use aiden_bot_runtime::error::BotSignal;
+use aiden_bot_runtime::harness_host::SessionSlot;
 use tokio::time::sleep;
 
 use super::super::*;
@@ -187,8 +188,9 @@ impl CliBots {
     ) -> Result<Accepted, BotSendError> {
         self.host.bind(self);
         self.durable_bot(bot_id)?;
+        let slot = SessionSlot::main(bot_id);
         // One for the whole way: a Stop that comes while the access is read counts too.
-        let stop = self.bot_service.sending_stop(bot_id, input.stop.take());
+        let stop = self.bot_service.sending_stop(&slot, input.stop.take());
         input.stop = Some(stop.clone());
         let request_id = input.request_id.clone();
         let mut sent_again = false;
@@ -201,14 +203,14 @@ impl CliBots {
         {
             // A message whose turn failed may be sent again. A routine's fire runs once.
             sent_again = run_id_of(Some(request_id)).is_none()
-                && matches!(self.ended(bot_id, &submission_id).await, Some(TurnEnd::Failed { .. }));
+                && matches!(self.ended(&slot, &submission_id).await, Some(TurnEnd::Failed { .. }));
             if !sent_again {
                 // It may wait since its turn could not start.
                 self.answer_queued(bot_id).await;
                 return Ok(Accepted { submission_id, deduped: true });
             }
         }
-        self.may_work(bot_id, run_id_of(request_id.as_deref()), &stop).await?;
+        self.may_work(&slot, run_id_of(request_id.as_deref()), &stop).await?;
         if let (true, Some(request_id)) = (sent_again, request_id.as_deref()) {
             let conversation = self.open_conversation(bot_id).await?;
             let _ = conversation.release_failed_request(request_id).map_err(|error| error.to_string())?;
@@ -221,32 +223,32 @@ impl CliBots {
     /// Refuses a routine's fire the Bot can't take now. One it already has is never refused.
     pub(in crate::serve_startup) async fn may_take_fire(
         self: &Arc<Self>,
-        bot_id: &str,
+        slot: &SessionSlot,
         request_id: &str,
         stop: BotSignal,
     ) -> Result<(), BotSendError> {
         self.host.bind(self);
-        self.durable_bot(bot_id)?;
-        let stop = self.bot_service.sending_stop(bot_id, Some(stop));
-        self.may_work(bot_id, run_id_of(Some(request_id)), &stop).await
+        self.durable_bot(slot.bot_id())?;
+        let stop = self.bot_service.sending_stop(slot, Some(stop));
+        self.may_work(slot, run_id_of(Some(request_id)), &stop).await
     }
 
-    /// Whether the message sent as `request_id` ended without an answer because someone stopped it.
-    pub(in crate::serve_startup) async fn was_dismissed(&self, bot_id: &str, request_id: &str) -> bool {
-        let Ok(Some(submission_id)) = self.bot_service.submission_for_request(bot_id, request_id).await else {
+    /// Whether the message sent to `slot` as `request_id` ended without an answer because someone stopped it.
+    pub(in crate::serve_startup) async fn was_dismissed(&self, slot: &SessionSlot, request_id: &str) -> bool {
+        let Ok(Some(submission_id)) = self.bot_service.submission_for_request_in(slot, request_id).await else {
             return false;
         };
-        self.ended(bot_id, &submission_id).await == Some(TurnEnd::Dismissed)
+        self.ended(slot, &submission_id).await == Some(TurnEnd::Dismissed)
     }
 
     /// How a message ended. None while its answer may still come.
-    async fn ended(&self, bot_id: &str, submission_id: &str) -> Option<TurnEnd> {
-        let conversation = self.bot_service.conversation(bot_id).await.ok()?;
+    async fn ended(&self, slot: &SessionSlot, submission_id: &str) -> Option<TurnEnd> {
+        let conversation = self.bot_service.conversation_in(slot).await.ok()?;
         let record = conversation.submission_by_id(submission_id.parse().ok()?).ok()??;
         if is_open(&record) {
             return None;
         }
-        self.outcome(bot_id, submission_id).await.ok()
+        self.outcome(slot, submission_id).await.ok()
     }
 
     async fn open_conversation(&self, bot_id: &str) -> Result<DurableConversation, BotSendError> {
@@ -264,7 +266,8 @@ impl CliBots {
 
     /// Refuses a turn the Bot may not or can not run, in the words the CLI uses, and one that was stopped.
     /// `stop` ends the wait for the connections.
-    async fn may_work(&self, bot_id: &str, run: Option<&str>, stop: &BotSignal) -> Result<(), BotSendError> {
+    async fn may_work(&self, slot: &SessionSlot, run: Option<&str>, stop: &BotSignal) -> Result<(), BotSendError> {
+        let bot_id = slot.bot_id();
         if self.is_paused(bot_id)? {
             return Err(paused_refusal(bot_id));
         }
@@ -276,7 +279,7 @@ impl CliBots {
         }
         // The inner error is why a connection can't be used, a refusal like that of the access below.
         let opened = async { Ok(self.open_connections(bot_id).await) };
-        let opened = self.bot_service.before_sending(bot_id, Some(stop.clone()), opened).await;
+        let opened = self.bot_service.before_sending(slot, Some(stop.clone()), opened).await;
         opened.map_err(|failure| send_refusal(bot_id, failure))?.map_err(BotSendError::model)?;
         // Holds this thread, so a stop that comes now is only seen after it.
         let admitted = self.authority.admit(bot_id).map_err(BotSendError::model)?;
@@ -284,7 +287,7 @@ impl CliBots {
             return Err(BotSendError::because(BotSessionErrorReason::SpendingLimit, message));
         }
         self.admitted_model(&admitted, &admitted.authority().provider).map_err(BotSendError::model)?;
-        let stopped = self.bot_service.before_sending(bot_id, Some(stop.clone()), async { Ok(()) }).await;
+        let stopped = self.bot_service.before_sending(slot, Some(stop.clone()), async { Ok(()) }).await;
         stopped.map_err(|failure| send_refusal(bot_id, failure))
     }
 
@@ -345,6 +348,7 @@ impl CliBots {
         submission_id: &str,
     ) -> Result<TurnEnd, String> {
         let id: u64 = submission_id.parse().map_err(|_| "This reply is no longer tracked.".to_owned())?;
+        let slot = SessionSlot::main(bot_id);
         let (mut held, mut ran) = (false, false);
         loop {
             let changed = self.host.changed.notified();
@@ -362,7 +366,7 @@ impl CliBots {
                 return Err("This reply is no longer tracked.".to_owned());
             };
             if !is_open(&record) {
-                return self.outcome(bot_id, submission_id).await;
+                return self.outcome(&slot, submission_id).await;
             }
             let placed = conversation.placed_inputs().map_err(|error| error.to_string())?;
             let stuck = conversation.running_inputs().is_empty() && (!placed.is_empty() || self.is_paused(bot_id)?);
@@ -371,7 +375,7 @@ impl CliBots {
                     let cause = aiden_shared::redaction::redact_diagnostic_text(&cause.to_string());
                     eprintln!("aiden: the answer of Bot {bot_id} could not be saved: {cause}");
                     // An answer that is on disk was only not marked as the end of its turn.
-                    return match self.outcome(bot_id, submission_id).await? {
+                    return match self.outcome(&slot, submission_id).await? {
                         TurnEnd::Interrupted => Err(NOT_SAVED.to_owned()),
                         end => Ok(end),
                     };
@@ -392,13 +396,35 @@ impl CliBots {
         }
     }
 
-    async fn outcome(&self, bot_id: &str, submission_id: &str) -> Result<TurnEnd, String> {
-        Ok(match self.bot_service.reply_outcome(bot_id, submission_id, BotSignal::new()).await? {
+    async fn outcome(&self, slot: &SessionSlot, submission_id: &str) -> Result<TurnEnd, String> {
+        Ok(match self.bot_service.reply_outcome_in(slot, submission_id, BotSignal::new()).await? {
             BotReplyOutcome::Completed { text } => TurnEnd::Completed { reply: text },
             BotReplyOutcome::Failed { error, reason, detail } => TurnEnd::Failed { error, reason, detail },
             BotReplyOutcome::Interrupted { settled: true } => TurnEnd::Dismissed,
             BotReplyOutcome::Interrupted { settled: false } => TurnEnd::Interrupted,
         })
+    }
+
+    /// Waits until the run of a routine in its own conversation ended. When the server stops first, the run
+    /// is looked at again by the next one.
+    pub(in crate::serve_startup) async fn routine_settled(
+        &self,
+        slot: &SessionSlot,
+        submission_id: &str,
+    ) -> Result<TurnEnd, String> {
+        tokio::select! {
+            end = self.outcome(slot, submission_id) => end,
+            () = self.stopping.cancelled() => Ok(TurnEnd::Interrupted),
+        }
+    }
+
+    /// Ends the run of a routine in its own conversation for good.
+    pub(in crate::serve_startup) async fn cancel_routine(self: &Arc<Self>, slot: &SessionSlot, submission_id: &str) {
+        if let Err(failure) = self.bot_service.stop_routine_turn(slot, submission_id).await {
+            let error = aiden_shared::redaction::redact_diagnostic_text(&failure.message);
+            eprintln!("aiden: a routine of Bot {} could not be cancelled: {error}", slot.bot_id());
+        }
+        self.bot_changed(slot.bot_id());
     }
 
     /// Ends an interrupted turn without an answer. Repeating it does nothing.
@@ -453,7 +479,8 @@ impl CliBots {
     ) -> Result<Option<String>, BotSendError> {
         self.host.bind(self);
         self.durable_bot(bot_id)?;
-        let stop = self.bot_service.sending_stop(bot_id, None);
+        let slot = SessionSlot::main(bot_id);
+        let stop = self.bot_service.sending_stop(&slot, None);
         let conversation = self.open_conversation(bot_id).await?;
         let failed = |error: aiden_bot_runtime::durable_harness::DurableError| error.to_string();
         let first = conversation.placed_inputs().map_err(failed)?.first().copied();
@@ -464,7 +491,7 @@ impl CliBots {
             _ => None,
         };
         if let Some(waiting) = &waiting {
-            self.may_work(bot_id, run_id_of(Some(&name_of(waiting))), &stop).await?;
+            self.may_work(&slot, run_id_of(Some(&name_of(waiting))), &stop).await?;
         } else if self.is_paused(bot_id)? {
             return Err(paused_refusal(bot_id));
         }
