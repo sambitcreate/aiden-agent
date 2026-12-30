@@ -3460,7 +3460,7 @@ export class GitService {
           signature: string;
           additions?: number;
           deletions?: number;
-          binary: boolean;
+          binary?: boolean;
         };
         type ColdStatsCandidate = {
           kind: "cold";
