@@ -10,6 +10,7 @@ use aiden_bot_runtime::contracts::{BotHandoffKind, BotHandoffSource};
 use aiden_bots::BotCreateInput;
 use aiden_bots::delivery::{BotDeliveryClass, BotDeliveryInput, BotDeliveryOutcome};
 use aiden_e2e::{AppHarness, E2E_ASSISTANT_RESPONSE, Options, ToolScenario, read_optional_json};
+use aiden_feature_scheduled::ScheduledViewHost as _;
 use aiden_json::Value;
 use aiden_settings_core::SettingsSection;
 use aiden_shell_core::route::Route;

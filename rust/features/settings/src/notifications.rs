@@ -10,7 +10,7 @@ use aiden_settings_core::SettingsSection;
 use aiden_theme::generated::RADII;
 use aiden_ui::components::controls;
 use aiden_ui::components::settings::{FieldLayout, field_row_button_tx};
-use rune::{El, Tx, col, icon, row, text};
+use rune::{El, TextStyle, Tx, col, icon, row, text};
 
 use crate::Look;
 use crate::host::SettingsHost;
@@ -70,13 +70,15 @@ fn sample_banner(previews: bool, look: &Look) -> El {
         p.elevation.control,
     )
     .child(icon(&lucide::SPARKLES, 18.0).color(p.accent_foreground));
+    // `text-regular-strong` is no class of main's, so the name keeps the page's own 14/21 text.
+    let sender = TextStyle { line_height: 21.0, ..t.regular };
     let heading = row()
         .w_full()
-        .items_center()
+        .items_start()
         .justify_between()
         .gap(8.0)
-        .child(text(copy::SAMPLE_SENDER).font(t.strong).color(p.text).truncate().min_w(0.0))
-        .child(text(copy::SAMPLE_TIME).font(t.small).color(p.text3));
+        .child(text(copy::SAMPLE_SENDER).font(sender).color(p.text).truncate().min_w(0.0))
+        .child(text(copy::SAMPLE_TIME).font(t.small).color(p.text3).mt(3.0));
     let body = text(if previews { copy::SAMPLE_BODY_ON } else { copy::SAMPLE_BODY_OFF })
         .key(SAMPLE_BODY_KEY)
         .font(t.small)
