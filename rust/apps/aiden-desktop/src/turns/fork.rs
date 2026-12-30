@@ -1,13 +1,10 @@
 //! Chat fork, Edit in fork, and Duplicate chat (`main/services/chat-fork-service.ts`).
 
-use aiden_chat_orchestration::attachment_ingestion::PdfIntake;
 use aiden_chats::fork::{ChatForkError, ChatForkErrorCode, WorkspaceAssignment, WorkspaceHold};
 use aiden_json::Value;
-use aiden_protocol::AttachmentKind;
 use aiden_transcript_core::effects::ForkPosition;
 
 use crate::app::App;
-use crate::attachment_intake::pdf_intake;
 
 /// Forks or duplicates `source_chat_id`.
 ///
@@ -88,9 +85,6 @@ fn fork_chat(
         let prompt_text = messages[pos].get("content").and_then(Value::as_str).unwrap_or_default().to_owned();
         // `prefill = { text, attachments: attachmentsWithBytes(...), grabbedElements }`.
         (prefill_attachments, prefill_grabbed) = fork_prefill(source_chat_id, &messages[pos]);
-        if pdf_intake(&app.quick_chat_bridge) != PdfIntake::Accepted {
-            prefill_attachments.retain(|attachment| attachment.kind != AttachmentKind::Document);
-        }
         let earlier_prompt = messages[..pos].iter().any(|m| m.get("role").and_then(Value::as_str) == Some("user"));
         if !earlier_prompt && summary.is_some() {
             return Err("The first prompt has nothing before it to fork with a summary.".to_owned());

@@ -11,6 +11,7 @@ use aiden_agent_runtime::context_reduction::{
     ReductionHost, active_turn_boundary_index, compact_completed_tool_calls_pass, has_compaction_at_or_after_anchor,
     strip_thinking_pass,
 };
+use aiden_agent_runtime::media::projection::project_messages_for_model;
 use aiden_agent_runtime::media::{MediaLimitsResolver, resolve_media_limits, trim_request_media};
 use aiden_compaction::engine::{
     DEFAULT_COMPACTION_SETTINGS, estimate_context_tokens, estimate_tokens, render_system_message_update, should_compact,
@@ -31,8 +32,6 @@ const RESPONSE_RESERVE_RATIO: f64 = 0.2;
 const SAFETY_RESERVE_RATIO: f64 = 0.05;
 const MIN_RESERVE_TOKENS: f64 = 1_024.0;
 const CONTEXT_FALLBACK_TEXT: &str = "[Aiden context notice: The active conversation could not be safely retained within this model's context window. Explain that the user should retry with a larger-context model or fewer/lower-size attachments. Do not call tools for this notice.]";
-const OMITTED_IMAGE_TEXT: &str =
-    "[Image content retained in Aiden's private journal but omitted from this text-only model request.]";
 
 /// Discovery metadata for a tool in static context estimation / MCP section rendering.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -247,6 +246,8 @@ pub struct GenerationContextOptions {
     pub model_id: Option<String>,
     /// Whether this request accepts images (`None` defaults to `true`, matching `!== false`).
     pub supports_images: Option<bool>,
+    /// Whether this request takes PDFs themselves; else it gets their text.
+    pub supports_pdf: bool,
     /// Whether the model retains mid-conversation system updates (`compat.supportsMidConvoSystemMessages`).
     pub retains_system_updates: bool,
     /// Prompt sections recorded at assembly time for the static breakdown.
@@ -268,6 +269,7 @@ impl std::fmt::Debug for GenerationContextOptions {
             .field("provider_id", &self.provider_id)
             .field("model_id", &self.model_id)
             .field("supports_images", &self.supports_images)
+            .field("supports_pdf", &self.supports_pdf)
             .field("retains_system_updates", &self.retains_system_updates)
             .finish_non_exhaustive()
     }
@@ -283,6 +285,7 @@ impl Default for GenerationContextOptions {
             provider_id: None,
             model_id: None,
             supports_images: None,
+            supports_pdf: false,
             retains_system_updates: false,
             prompt_sections: IndexMap::new(),
             deferred_tools: Vec::new(),
@@ -743,43 +746,9 @@ fn transcript_message_tokens(messages: &[AgentMessage], options: &GenerationCont
         + if options.retains_system_updates { retained_system_update_tokens(messages) } else { 0.0 }
 }
 
-/// `projectMessagesForModel(messages, supportsImages)`.
-pub fn project_messages_for_model(messages: &[AgentMessage], supports_images: bool) -> Vec<AgentMessage> {
-    if supports_images {
-        return messages.to_vec();
-    }
-    messages
-        .iter()
-        .map(|message| match message {
-            AgentMessage::User(u) => {
-                let MessageContent::Blocks(blocks) = &u.content else {
-                    return message.clone();
-                };
-                if !blocks.iter().any(|p| matches!(p, Content::Image(_))) {
-                    return message.clone();
-                }
-                let mut next: Vec<Content> =
-                    blocks.iter().filter(|p| !matches!(p, Content::Image(_))).cloned().collect();
-                next.push(Content::text(OMITTED_IMAGE_TEXT));
-                AgentMessage::User(UserMessage { content: MessageContent::Blocks(next), timestamp: u.timestamp })
-            }
-            AgentMessage::ToolResult(tr) => {
-                if !tr.content.iter().any(|p| matches!(p, Content::Image(_))) {
-                    return message.clone();
-                }
-                let mut next: Vec<Content> =
-                    tr.content.iter().filter(|p| !matches!(p, Content::Image(_))).cloned().collect();
-                next.push(Content::text(OMITTED_IMAGE_TEXT));
-                AgentMessage::ToolResult(AgentToolResultMessage { content: next, ..tr.clone() })
-            }
-            _ => message.clone(),
-        })
-        .collect()
-}
-
 fn project_request_messages(messages: &[AgentMessage], options: &GenerationContextOptions) -> Vec<AgentMessage> {
     trim_request_media(
-        project_messages_for_model(messages, options.supports_images != Some(false)),
+        project_messages_for_model(messages, options.supports_images != Some(false), options.supports_pdf),
         resolve_media_limits(options.media_limits.as_ref()),
     )
 }

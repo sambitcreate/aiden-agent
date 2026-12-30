@@ -75,7 +75,6 @@ fn pictures_and_files_pasted_and_dropped_reach_the_bot() {
     assert!(app.has_text("3 attachments are ready."));
 
     // Bots don't take PDFs (`bot-chat-pane.tsx:1165` of v0.75.0), whatever ordinary chats do.
-    app.h.update(|s, _| s.quick_chat_bridge.pdf_attachments.store(true, std::sync::atomic::Ordering::Relaxed));
     let menu = app.workspace_dir().join("menu.pdf");
     fs::write(&menu, aiden_testkit::pdf::pdf(&["Soup"])).expect("write a PDF");
     drop_on_box(&mut app, vec![menu]);

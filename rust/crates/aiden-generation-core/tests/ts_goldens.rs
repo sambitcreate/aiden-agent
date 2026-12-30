@@ -370,7 +370,8 @@ mod settlement_goldens {
             let message: ChatMessage = aiden_json::from_value_ref(case.get("message").unwrap()).unwrap();
             let supports = case.get("supportsImages") == Some(&Value::Bool(true));
             let current = case.get("currentTurnContent").and_then(Value::as_js_string).cloned();
-            let output = chat_message_to_pi_message(&message, &model, supports, current.as_ref(), &NoGrabbedElements);
+            let output =
+                chat_message_to_pi_message(&message, &model, supports, false, current.as_ref(), &NoGrabbedElements);
             assert_eq!(
                 aiden_json::to_string(&output),
                 s(case.get("output").unwrap()),

@@ -371,6 +371,12 @@ pub(super) fn render_transcript(
                             Content::Text(t) => {
                                 Some(obj([("type", Value::from("input_text")), ("text", Value::from(t.text.as_str()))]))
                             }
+                            // `transformNativePdfPayload`: a PDF is a file with its name.
+                            Content::Image(i) if i.is_pdf() => Some(obj([
+                                ("type", Value::from("input_file")),
+                                ("filename", Value::from(aiden_shared::pdf_names::pdf_name(&i.data))),
+                                ("file_data", Value::from(format!("data:{};base64,{}", i.mime_type, i.data))),
+                            ])),
                             Content::Image(i) => Some(obj([
                                 ("type", Value::from("input_image")),
                                 ("detail", Value::from("auto")),

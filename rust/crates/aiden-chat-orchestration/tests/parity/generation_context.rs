@@ -13,11 +13,11 @@ use aiden_chat_orchestration::generation::context::{
     PromptCacheRetentionRecord, PromptCacheWindow, assert_generation_context_capacity,
     chat_context_pressure_from_projection, compact_generation_context, create_generation_context_transform,
     create_initial_system_message, estimate_context_breakdown, estimate_static_context_tokens,
-    get_current_system_prompt, get_current_tools, project_chat_context_pressure, project_messages_for_model,
-    project_next_context_usage, prompt_cache_window, render_mcp_servers_section, update_generation_context_options,
+    get_current_system_prompt, get_current_tools, project_chat_context_pressure, project_next_context_usage,
+    prompt_cache_window, render_mcp_servers_section, update_generation_context_options,
 };
 use aiden_chat_orchestration::generation::{
-    OLDER_BROWSER_SCREENSHOT_NOTE, OLDER_COMPUTER_SCREENSHOT_NOTE, trim_request_screenshots,
+    OLDER_BROWSER_SCREENSHOT_NOTE, OLDER_COMPUTER_SCREENSHOT_NOTE, project_messages_for_model, trim_request_screenshots,
 };
 use aiden_chat_orchestration::prompt::sections::McpServersSectionRefresher;
 use aiden_generation_core::compaction::{
@@ -255,8 +255,8 @@ fn projects_model_neutral_image_history_only_for_vision_requests() {
     });
     let neutral = vec![image_user];
 
-    assert!(messages_json(&project_messages_for_model(&neutral, true)).contains("private-image"));
-    let text_only = project_messages_for_model(&neutral, false);
+    assert!(messages_json(&project_messages_for_model(&neutral, true, false)).contains("private-image"));
+    let text_only = project_messages_for_model(&neutral, false, false);
     let text_only_json = messages_json(&text_only);
     assert!(!text_only_json.contains("private-image"));
     assert!(text_only_json.contains("retained in Aiden's private journal"));

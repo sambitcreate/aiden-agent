@@ -237,13 +237,25 @@ fn the_production_skill_turn_commits_safe_provenance_and_injects_private_instruc
         provider: "test-provider".to_owned(),
     };
     let chat_message: ChatMessage = aiden_json::from_value(current_user.clone()).unwrap();
-    let current_pi =
-        chat_message_to_pi_message(&chat_message, &model, false, Some(&JsString::from(prompt)), &NoGrabbedElements);
+    let current_pi = chat_message_to_pi_message(
+        &chat_message,
+        &model,
+        false,
+        false,
+        Some(&JsString::from(prompt)),
+        &NoGrabbedElements,
+    );
     let serialized = aiden_json::to_string(&current_pi);
     assert!(Regex::new(secret).unwrap().is_match(&serialized));
     assert!(serialized.contains("Check this patch."));
-    let without_prompt =
-        aiden_json::to_string(&chat_message_to_pi_message(&chat_message, &model, false, None, &NoGrabbedElements));
+    let without_prompt = aiden_json::to_string(&chat_message_to_pi_message(
+        &chat_message,
+        &model,
+        false,
+        false,
+        None,
+        &NoGrabbedElements,
+    ));
     assert!(!Regex::new(secret).unwrap().is_match(&without_prompt));
     assert!(!admission.handoff(&chat_id, "turn-a", "owner-a", |_, _| Ok::<(), ()>(())).unwrap());
 

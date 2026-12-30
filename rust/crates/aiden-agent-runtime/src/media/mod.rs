@@ -15,6 +15,7 @@
 
 pub mod limits;
 pub mod persistence;
+pub mod projection;
 
 use std::ops::Range;
 use std::sync::Arc;
@@ -305,12 +306,13 @@ fn trimmable_parts(message: &AgentMessage) -> &[Content] {
 fn image_sizes(message: &AgentMessage) -> impl Iterator<Item = usize> + '_ {
     trimmable_parts(message).iter().filter_map(|part| match part {
         // Base64 is ASCII, so its byte length is its length as sent.
-        Content::Image(image) => Some(image.data.len()),
+        Content::Image(image) if !image.is_pdf() => Some(image.data.len()),
         _ => None,
     })
 }
 
-/// `measureInlineMedia`: every inline image across user and tool result messages.
+/// `measureInlineMedia`: every inline image across user and tool result messages. PDFs don't count,
+/// and are never left out.
 pub fn measure_inline_media(messages: &[AgentMessage]) -> InlineMediaMeasurement {
     messages.iter().flat_map(image_sizes).fold(InlineMediaMeasurement::default(), |sum, size| InlineMediaMeasurement {
         image_count: sum.image_count + 1,
@@ -342,7 +344,9 @@ pub fn trim_request_media(messages: Vec<AgentMessage>, limits: ScreenshotTrimLim
         content
             .into_iter()
             .map(|part| match part {
-                Content::Image(_) if left_out.next() == Some(true) => Content::text(omitted_image_note(tool_name)),
+                Content::Image(image) if !image.is_pdf() && left_out.next() == Some(true) => {
+                    Content::text(omitted_image_note(tool_name))
+                }
                 other => other,
             })
             .collect()

@@ -102,6 +102,7 @@ pub async fn sync_chat_messages_to_pi_session(
             message,
             model,
             true,
+            true,
             content_overrides.get(&message.id),
             &StandardGrabbedElements,
         );

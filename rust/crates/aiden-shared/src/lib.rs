@@ -33,6 +33,7 @@ pub mod google_provider;
 pub mod js;
 pub mod mcp_apps;
 pub mod model_visibility;
+pub mod pdf_names;
 pub mod private_wire_keys;
 pub mod provider_failure;
 pub mod redaction;

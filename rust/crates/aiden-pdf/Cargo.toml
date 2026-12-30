@@ -9,6 +9,7 @@ description = "Recognises a PDF, tells whether it needs a password, and reads it
 [dependencies]
 aiden-core.workspace = true
 aes.workspace = true
+base64.workspace = true
 cbc.workspace = true
 flate2.workspace = true
 memchr.workspace = true
