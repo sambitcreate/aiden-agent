@@ -8,6 +8,7 @@
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use rusqlite::{Connection, ErrorCode, InterruptHandle, OptionalExtension as _};
 
@@ -85,6 +86,16 @@ pub fn sqlite_schema_state(database: &Connection) -> rusqlite::Result<(i64, bool
     )
 }
 
+/// How long a store waits for a lock another connection or program holds, a backup's for example
+/// (`DEFAULT_SQLITE_BUSY_TIMEOUT_MS`, `main/services/sqlite-connection.ts`).
+pub const SQLITE_BUSY_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// Makes the connection wait up to [`SQLITE_BUSY_TIMEOUT`] for a lock before it fails with "database
+/// is locked". Comes before anything that reads the file.
+pub fn wait_for_sqlite_locks(database: &Connection) -> rusqlite::Result<()> {
+    database.busy_timeout(SQLITE_BUSY_TIMEOUT)
+}
+
 /// Switch the database to write-ahead logging. SQLite answers "busy" to the switch at once, whatever
 /// the busy timeout, so while another connection opens the same new file this waits for its turn.
 pub fn enter_wal(database: &Connection) -> rusqlite::Result<()> {
@@ -93,7 +104,9 @@ pub fn enter_wal(database: &Connection) -> rusqlite::Result<()> {
         match database.execute_batch(WAL) {
             Err(error) if error.sqlite_error_code() == Some(ErrorCode::DatabaseBusy) => {
                 // This does use the busy timeout.
-                drop(database.execute_batch("BEGIN EXCLUSIVE; COMMIT"));
+                if database.execute_batch("BEGIN EXCLUSIVE; COMMIT").is_err() {
+                    break;
+                }
             }
             result => return result,
         }
@@ -438,10 +451,21 @@ pub fn convert_sqlite_to_incremental_auto_vacuum_with_cancel(
 mod tests {
     use rusqlite::Connection;
 
-    use super::{SQLITE_CACHE_SIZE_KIB, apply_sqlite_memory_caps, shrink_sqlite_memory};
+    use super::{
+        SQLITE_BUSY_TIMEOUT, SQLITE_CACHE_SIZE_KIB, apply_sqlite_memory_caps, shrink_sqlite_memory,
+        wait_for_sqlite_locks,
+    };
 
     fn pragma(database: &Connection, name: &str) -> i64 {
         database.query_row(&format!("PRAGMA {name}"), [], |row| row.get::<_, i64>(0)).unwrap()
+    }
+
+    #[test]
+    fn a_store_waits_as_long_as_main_for_a_lock() {
+        let db = Connection::open_in_memory().unwrap();
+        wait_for_sqlite_locks(&db).unwrap();
+        assert_eq!(SQLITE_BUSY_TIMEOUT.as_millis(), 5_000);
+        assert_eq!(pragma(&db, "busy_timeout"), 5_000);
     }
 
     #[test]

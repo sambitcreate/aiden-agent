@@ -30,7 +30,8 @@ use aiden_remote_host::lan_hostname::{LanHostnames, LanPlatform, lan_hostnames};
 use aiden_remote_host::lan_ports::default_lan_port;
 use aiden_remote_host::pairing::{PairingState, PairingTransport};
 use aiden_remote_host::pairing_requests::{
-    PairingRequestDecision, PairingRequestNotifier, PairingRequestNotifierDependencies, PairingRequestSettingsStore,
+    PairingRequestDecision, PairingRequestNotifier, PairingRequestNotifierDependencies, PairingRequestNotifierSystem,
+    PairingRequestSettingsStore,
 };
 use aiden_remote_host::state::{
     ConnectionMode, DataStoreStateStorage, StateDocument, StateRegistry, SystemStateDependencies, create_default_state,
@@ -225,6 +226,8 @@ pub struct DesktopRemoteHost {
     attachments: Arc<aiden_remote_host::attachments::AttachmentStore>,
     push_sender: OnceLock<Arc<dyn PushSender>>,
     tailscale_for_tests: OnceLock<Arc<dyn TailscaleCommandRunner>>,
+    /// Shows a connection request (`PairingRequestNotifier`); a host without one shows none.
+    banners: Option<Arc<crate::notifications::Banners>>,
     /// The phone requests this profile has handled, read when the first Remote service needs it.
     operations: Arc<aiden_remote_host::operations::ProfileOperations>,
 }
@@ -283,8 +286,39 @@ impl DesktopRemoteHost {
             attachments,
             push_sender: OnceLock::new(),
             tailscale_for_tests: OnceLock::new(),
+            banners: None,
             operations,
         }
+    }
+
+    /// The host of this launch.
+    pub fn for_launch(
+        env: &crate::app::LaunchEnv,
+        user_data: PathBuf,
+        diagnostics: RemoteDiagnostics,
+        banners: Arc<crate::notifications::Banners>,
+    ) -> Self {
+        Self::new(DesktopRemoteConfig {
+            user_data,
+            app_version: env.version.clone(),
+            platform: env.platform,
+            clock: env.clock.clone(),
+            profile: if aiden_profile::is_development_runtime(&env.env_snapshot, !cfg!(debug_assertions)) {
+                RuntimeProfileId::Development
+            } else {
+                RuntimeProfileId::Production
+            },
+            loopback_only: env.env_snapshot.get("AIDEN_REMOTE_LOOPBACK_ONLY") == Some("1"),
+            diagnostics: Some(diagnostics),
+        })
+        .with_banners(banners)
+    }
+
+    /// Shows connection requests with the app's banners.
+    #[must_use]
+    pub fn with_banners(mut self, banners: Arc<crate::notifications::Banners>) -> Self {
+        self.banners = Some(banners);
+        self
     }
 
     /// Returns the shared Remote attachment store so Bot sessions and workspace chats share
@@ -1127,13 +1161,14 @@ impl DesktopRemoteHost {
                 service_prompts.upgrade().map(|service| service.list_pairing_requests()).unwrap_or_default()
             }),
             broadcast: Arc::new(|| {}),
-            // Only a test binds loopback alone.
-            system: if self.config.loopback_only {
-                Arc::new(crate::notifications::NoNotifications)
-            } else {
-                Arc::new(crate::notifications::SystemNotifications::new())
+            system: match &self.banners {
+                Some(banners) => Arc::clone(banners) as Arc<dyn PairingRequestNotifierSystem>,
+                None => Arc::new(crate::notifications::NoNotifications),
             },
-            focus_app: Arc::new(|| {}),
+            focus_app: match &self.banners {
+                Some(banners) => banners.opening(crate::notifications::BannerPlace::Window),
+                None => Arc::new(|| {}),
+            },
             host_noun: if self.config.platform == Platform::MacOs { "Mac" } else { "Linux" }.to_owned(),
             on_error: Some(Arc::new(|stage: &str| {
                 eprintln!("Aiden Remote pairing-request notification failed: {stage}");

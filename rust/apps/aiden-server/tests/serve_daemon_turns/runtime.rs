@@ -16,7 +16,8 @@ use aiden_server::daemon_turns::{
 };
 
 use aiden_core::EnvSnapshot;
-use aiden_server::provider_sign_in::{ServerSignIns, SignInTerminal, account_login};
+use aiden_providers::auth_flow::AuthType;
+use aiden_server::provider_sign_in::{ServerSignIns, SignInTerminal, interactive_login};
 use aiden_server::serve_parity::credentials::CliProviderCredentials;
 
 const AIDEN_SERVER_BIN: &str = env!("CARGO_BIN_EXE_aiden-server");
@@ -532,7 +533,11 @@ async fn login(
 ) -> Result<serde_json::Value, String> {
     let store = CliProviderCredentials::new(agent_dir.join("auth.json"));
     let (runtime, terminal) = (tokio::runtime::Handle::current(), Arc::clone(terminal));
-    tokio::task::spawn_blocking(move || account_login(provider, sign_ins, store, runtime, terminal)).await.unwrap()
+    tokio::task::spawn_blocking(move || {
+        interactive_login(provider, AuthType::OAuth, sign_ins, store, runtime, terminal)
+    })
+    .await
+    .unwrap()
 }
 
 /// Rust-only: `aiden auth login github-copilot` with GitHub's device code, from the first question to

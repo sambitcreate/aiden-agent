@@ -119,11 +119,6 @@ pub enum SubagentsEvent {
     DetailRead(Box<crate::subagent_detail_reads::SavedDetailAnswer>),
     /// A helper chat action (Steer, Detach, Run again, Discard, View diff) settled.
     HelperSettled(HelperSettled),
-    /// The person clicked a background helper's notification.
-    OpenRun {
-        chat_id: String,
-        run_id: String,
-    },
 }
 
 /// A helper chat's async action came back, for the surface that asked.
@@ -442,7 +437,6 @@ impl DesktopSubagentRuntime {
         subagent_tools: Arc<DesktopSubagentTools>,
     ) -> Self {
         let notifications_chats = Arc::clone(&chats);
-        let notifications_ui = ui.clone();
         Self {
             ui,
             chats,
@@ -468,10 +462,9 @@ impl DesktopSubagentRuntime {
             escalations: OnceLock::new(),
             model_policies: Arc::default(),
             phones: Arc::default(),
-            notifications: Arc::new(
-                crate::subagent_notifications::DesktopSubagentNotifications::new(notifications_chats)
-                    .with_opener(notifications_ui),
-            ),
+            notifications: Arc::new(crate::subagent_notifications::DesktopSubagentNotifications::new(
+                notifications_chats,
+            )),
         }
     }
 
@@ -482,6 +475,14 @@ impl DesktopSubagentRuntime {
         drop(self.runtime_registry.set(Arc::clone(&core.runtime_registry)));
         drop(self.escalations.set(Arc::clone(&core.escalations)));
         drop(self.run_writer.set(Arc::clone(core)));
+        self
+    }
+
+    /// Shows the helpers' notifications with the app's banners.
+    #[must_use]
+    pub fn with_banners(mut self, banners: Arc<crate::notifications::Banners>) -> Self {
+        let notifications = crate::subagent_notifications::DesktopSubagentNotifications::new(Arc::clone(&self.chats));
+        self.notifications = Arc::new(notifications.with_banners(banners));
         self
     }
 
@@ -1688,7 +1689,6 @@ impl App {
                 self.reload_chats();
                 self.sync_sidebar_working_for_chat(&chat_id);
             }
-            SubagentsEvent::OpenRun { chat_id, run_id } => self.open_subagent_for_chat(&chat_id, &run_id),
             SubagentsEvent::PanelResume(event) => crate::subagent_panel_resume::handle(self, event),
             SubagentsEvent::DetailRead(answer) => crate::subagent_detail_reads::answer(self, *answer),
             SubagentsEvent::HelperSettled(settled) => match settled {

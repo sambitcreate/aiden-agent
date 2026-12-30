@@ -6,7 +6,7 @@ use std::collections::HashMap;
 
 use aiden_feature_bots_pages::remote_bot_chat_view::{RemoteBotChatEffect, RemoteBotChatViewState};
 
-use super::ui::{remote_bot_draft_key, save_remote_bot_draft, show_notices};
+use super::ui::{remote_bot_draft_key, save_remote_bot_draft, save_remote_bot_words, show_notices};
 use crate::app::App;
 
 /// What each closed chat still sends, by its name in the saved drafts.
@@ -47,28 +47,26 @@ pub(super) fn answered(
             active.state.sync_edits(&mut active.edits);
             queued_effects.push((active.generation, effects));
         }
+        super::ui::save_remote_draft(app);
         return true;
     }
     let Some(mut left) = app.bots_ui.left_sends.take_sending(key) else { return false };
     let draft_key = remote_bot_draft_key(&left.host_id, &left.bot_id);
+    left.draft = app.bots_ui.remote_drafts.typed_text(&draft_key);
     if refused {
         // The message goes before what waits in the closed chat's box.
-        left.draft = app.bots_ui.remote_drafts.load(&draft_key).text;
         left.attachments = app.bots_ui.remote_staged_attachments.remove(&draft_key).unwrap_or_default();
     }
     let effects = apply(&mut left);
+    let now_ms = app.now();
+    let bots = &mut app.bots_ui;
     if refused {
-        let now_ms = app.now();
-        save_remote_bot_draft(
-            &mut app.bots_ui.remote_drafts,
-            &mut app.bots_ui.remote_staged_attachments,
-            &left.host_id,
-            &left.bot_id,
-            &std::mem::take(&mut left.draft),
-            &std::mem::take(&mut left.attachments),
-            now_ms,
-        );
+        save_remote_bot_draft(&mut bots.remote_drafts, &mut bots.remote_staged_attachments, &left, now_ms);
+        left.attachments.clear();
+    } else {
+        save_remote_bot_words(&mut bots.remote_drafts, &left, now_ms);
     }
+    left.draft.clear();
     show_notices(app, std::mem::take(&mut left.toasts));
     if !left.has_no_sends() {
         app.bots_ui.left_sends.keep(draft_key, left);

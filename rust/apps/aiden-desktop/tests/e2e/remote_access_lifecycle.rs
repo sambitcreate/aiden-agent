@@ -160,7 +160,7 @@ fn host_request(port: u32, method: &str, path: &str, secret: Option<&str>, body:
     (status, parsed)
 }
 
-fn open_connection_request(port: u32, device_name: &str) -> (String, String) {
+pub(crate) fn open_connection_request(port: u32, device_name: &str) -> (String, String) {
     let kp = aiden_remote_crypto::generate_pairing_request_key_pair(&OsRandom).expect("pairing kp");
     let create_body = serde_json::json!({
         "deviceName": device_name,

@@ -8,6 +8,7 @@ use std::rc::Rc;
 use std::sync::{Mutex, PoisonError};
 
 use aiden_feature_models::ModelsHost as _;
+use aiden_remote_host::workspace_files::WorkspaceFileDocument;
 use aiden_shell::host::TopBarToolTab;
 use aiden_shell_core::close_guard_prompt::UnsavedFile;
 use rune::TextEdit;
@@ -16,6 +17,7 @@ use super::comments::FileComments;
 use super::index::{FileIndex, FileRows};
 use super::markdown_preview::MarkdownPreview;
 use super::preview::CodePreview;
+use super::save::SavingFile;
 use crate::app::{App, ToastKind};
 use crate::environment_ui::{EnvironmentUi, FileSaveError};
 
@@ -39,6 +41,8 @@ pub struct FilesUi {
     pub(in crate::environment_ui) shown: bool,
     /// When "Saved" leaves the editor's header.
     pub(in crate::environment_ui) saved_until: Option<i64>,
+    /// The saves on their way, at most one in a folder.
+    pub(in crate::environment_ui) saving: Vec<SavingFile>,
     pub(in crate::environment_ui) gutter: Gutter,
     /// The comment being written, and the lines commented on.
     pub(super) comments: FileComments,
@@ -84,6 +88,30 @@ struct FileDraft {
     saved_content: String,
     version: String,
     save_error: Option<FileSaveError>,
+}
+
+impl FilesUi {
+    fn put_aside(&mut self, folder: &Path, path: &str) -> Option<&mut Option<FileDraft>> {
+        let session = self.sessions.get_mut(folder)?;
+        (session.open_file.as_deref() == Some(path)).then_some(&mut session.draft)
+    }
+
+    /// A file saved after its folder was put aside: only what was typed since is still unsaved.
+    pub(super) fn put_aside_saved(&mut self, folder: &Path, path: &str, document: &WorkspaceFileDocument) {
+        let Some(draft) = self.put_aside(folder, path) else { return };
+        draft.take_if(|draft| draft.editor.text == document.content);
+        if let Some(draft) = draft {
+            draft.saved_content.clone_from(&document.content);
+            draft.version.clone_from(&document.version);
+            draft.save_error = None;
+        }
+    }
+
+    pub(super) fn put_aside_save_failed(&mut self, folder: &Path, path: &str, error: FileSaveError) {
+        if let Some(draft) = self.put_aside(folder, path).and_then(Option::as_mut) {
+            draft.save_error = Some(error);
+        }
+    }
 }
 
 /// The line-number column (`formatLineNumbers`), kept until the line count changes.
@@ -256,6 +284,9 @@ impl App {
         let ui = &mut self.environment_ui;
         for session in ui.files.sessions.values_mut() {
             session.draft = None;
+        }
+        for save in &mut ui.files.saving {
+            save.edits_given_up = true;
         }
         ui.file_save_error = None;
         if ui.file_dirty {

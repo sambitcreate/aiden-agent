@@ -395,9 +395,8 @@ fn history_traversal_keeps_unsaved_file_edits_until_they_are_saved() {
     assert_eq!(app.state().environment_ui.file_editor.text, "unsaved edit\n");
 
     app.h.click(FILE_SAVE_KEY);
-    app.pump();
+    app.wait_until("the save", |a| a.has_text_containing("Saved"));
     assert_eq!(std::fs::read_to_string(&notes).unwrap(), "unsaved edit\n");
-    assert!(app.has_text_containing("Saved"));
 
     app.click_button("Go forward");
     app.wait_until("Settings nav after save", |a| a.role("navigation", "Settings").is_some());

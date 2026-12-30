@@ -44,8 +44,10 @@ pub(super) fn resolve(app: &App, task: &ScheduledTask) -> Result<ModelSelection,
         return match model.or(last_model) {
             // ChatGPT leaves the list while it is signed out; the turn says so.
             Some(model) if provider_id == OPENAI_CODEX_PROVIDER_ID => on(provider_id, model),
-            _ => Err(aiden_pi_ai::catalog::without_transport(provider_id)
-                .or_else(|| app.providers.load_error.clone())
+            _ => Err(app
+                .providers
+                .load_error
+                .clone()
                 .unwrap_or_else(|| "The task provider no longer exists.".to_owned())),
         };
     };

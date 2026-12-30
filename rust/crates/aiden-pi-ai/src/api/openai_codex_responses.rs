@@ -308,7 +308,7 @@ impl ProtocolStream for Parser {
         self.inner.end(events)
     }
 
-    fn failure_message(&self, failure: &RequestFailure) -> String {
+    fn failure_message(&mut self, failure: &RequestFailure) -> String {
         match failure {
             RequestFailure::Http { status, body } => http_error(*status, body, self.started),
             RequestFailure::Connection(detail) if detail.is_empty() => "fetch failed".to_owned(),

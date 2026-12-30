@@ -1,22 +1,26 @@
-//! The desktop's system-notification backend (`electron.Notification` in the TS app), used by
-//! the Remote host's pairing-request notifier.
+//! The system's notifications (`electron.Notification` in the TS app).
 //!
-//! macOS posts through `/usr/bin/osascript`; Linux uses `notify-send`. Both spawn detached and
-//! never block the Remote host's request path. The notification click cannot reopen the Rune
-//! window through these CLIs, so the click callback is retained for a future native backend and
-//! the copy tells the person to open Aiden themselves.
+//! Every sender goes through [`Banners`], which picks one backend for the whole launch: the
+//! system's own service in the installed app ([`native`]), where a banner carries Aiden's name and
+//! icon and a click opens what it is about; `osascript` or `notify-send` for a program that has no
+//! app identity (`cargo run`), whose banners cannot be clicked; and nothing in tests.
 //!
 //! [`post_banner`] is the one way a banner of a task, a Bot or a goal gets its text
 //! (`main/services/os-notification-core.ts`, #1197). Helpers, pairing requests and usage limits
 //! keep their own fixed texts.
 
-use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::path::PathBuf;
+use std::process::Command;
 
 use aiden_config::stores::PortableConfigStores;
 use aiden_core::spawn_lock::SpawnLocked as _;
 use aiden_remote_host::pairing_requests::{PairingRequestNotificationContent, PairingRequestNotifierSystem};
 use aiden_shared::notification_preview::{FormattedNotification, NotificationCategory, format_notification};
+
+mod banners;
+mod native;
+
+pub use banners::{BannerClick, BannerPlace, Banners, open};
 
 /// A banner as its sender has it, before the rule for private text.
 #[derive(Debug, Clone, Copy)]
@@ -62,22 +66,37 @@ pub fn post_banner(
     show(format_notification(text.title, text.fallback, text.body, text.category, previews)).map(|()| true)
 }
 
-/// The platform notification backend.
-#[derive(Debug, Default, Clone, Copy)]
-pub struct SystemNotifications;
+/// Banners through the system's own tools, for a program the system does not know as an app.
+#[derive(Debug, Clone)]
+pub struct CommandNotifications {
+    notifier: Option<Notifier>,
+}
 
-impl SystemNotifications {
-    /// The backend for this build's platform.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Notifier {
+    Osascript(PathBuf),
+    NotifySend(PathBuf),
+}
+
+impl CommandNotifications {
+    /// The tool of this build's platform.
     pub fn new() -> Self {
-        Self
+        Self::on(std::env::consts::OS, find_in_path("notify-send"))
     }
 
-    fn supported_on(platform: &str, notify_send: Option<&Path>) -> bool {
-        match platform {
-            "macos" | "darwin" => Path::new("/usr/bin/osascript").exists(),
-            "linux" => notify_send.is_some(),
-            _ => false,
-        }
+    fn on(platform: &str, notify_send: Option<PathBuf>) -> Self {
+        let notifier = match platform {
+            "macos" => Some(Notifier::Osascript(PathBuf::from("/usr/bin/osascript"))),
+            "linux" => notify_send.map(Notifier::NotifySend),
+            _ => None,
+        };
+        Self { notifier }
+    }
+}
+
+impl Default for CommandNotifications {
+    fn default() -> Self {
+        Self::new()
     }
 }
 
@@ -90,51 +109,48 @@ impl PairingRequestNotifierSystem for NoNotifications {
         false
     }
 
-    fn notify(
-        &self,
-        _content: &PairingRequestNotificationContent,
-        _click: Arc<dyn Fn() + Send + Sync>,
-    ) -> Result<(), ()> {
+    fn notify(&self, _content: &PairingRequestNotificationContent, _click: BannerClick) -> Result<(), ()> {
         Err(())
     }
 }
 
-impl PairingRequestNotifierSystem for SystemNotifications {
+impl PairingRequestNotifierSystem for CommandNotifications {
     fn is_supported(&self) -> bool {
-        Self::supported_on(std::env::consts::OS, find_in_path("notify-send").as_deref())
+        self.notifier.is_some()
     }
 
-    fn notify(
-        &self,
-        content: &PairingRequestNotificationContent,
-        _click: Arc<dyn Fn() + Send + Sync>,
-    ) -> Result<(), ()> {
-        let mut command = if cfg!(target_os = "macos") {
-            let mut command = std::process::Command::new("/usr/bin/osascript");
-            command.args([
-                "-e",
-                &format!(
-                    "display notification {} with title {}",
-                    apple_script_literal(&content.body),
-                    apple_script_literal(&content.title)
-                ),
-            ]);
-            command
-        } else {
-            let Some(binary) = find_in_path("notify-send") else {
-                return Err(());
-            };
-            let mut command = std::process::Command::new(binary);
-            command.args(["--app-name", "Aiden", &content.title, &content.body]);
-            command
+    fn notify(&self, content: &PairingRequestNotificationContent, _click: BannerClick) -> Result<(), ()> {
+        let mut command = match self.notifier.as_ref().ok_or(())? {
+            Notifier::Osascript(program) => {
+                let mut command = Command::new(program);
+                command.args([
+                    "-e",
+                    &format!(
+                        "display notification {} with title {}",
+                        apple_script_literal(&content.body),
+                        apple_script_literal(&content.title)
+                    ),
+                ]);
+                command
+            }
+            Notifier::NotifySend(program) => {
+                let mut command = Command::new(program);
+                command.args(["--app-name", "Aiden", "--", &content.title, &content.body]);
+                command
+            }
         };
-        command
+        let mut notifier = command
             .stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null())
             .spawn_locked()
+            .map_err(drop)?;
+        // The sender goes on at once; the ended program is still collected.
+        std::thread::Builder::new()
+            .name("aiden-notifier".to_owned())
+            .spawn(move || notifier.wait().map(drop))
             .map(drop)
-            .map_err(|_| ())
+            .map_err(drop)
     }
 }
 
@@ -165,6 +181,8 @@ mod banner_tests;
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+
     use super::*;
 
     #[test]
@@ -175,8 +193,50 @@ mod tests {
 
     #[test]
     fn unsupported_platforms_report_no_notification_backend() {
-        assert!(!SystemNotifications::supported_on("win32", None));
-        assert!(!SystemNotifications::supported_on("linux", None));
-        assert!(SystemNotifications::supported_on("linux", Some(Path::new("/usr/bin/notify-send"))));
+        assert!(!CommandNotifications::on("win32", None).is_supported());
+        assert!(!CommandNotifications::on("linux", None).is_supported());
+        assert!(CommandNotifications::on("linux", Some(PathBuf::from("/usr/bin/notify-send"))).is_supported());
+        assert!(CommandNotifications::on("macos", None).is_supported());
+    }
+
+    /// A text such as "-5 degrees" is a text to `notify-send`, not an option, and its ended
+    /// program is collected: a zombie would still answer to its pid.
+    #[cfg(unix)]
+    #[test]
+    fn a_text_that_starts_with_a_dash_reaches_the_notifier_and_its_program_is_collected() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let dir = tempfile::tempdir().expect("a folder");
+        let program = dir.path().join("notify-send");
+        let (words, pid) = (dir.path().join("words"), dir.path().join("pid"));
+        let script = format!(
+            "#!/bin/sh\nprintf '%s\\n' \"$@\" > '{}'\necho $$ > '{}.new'\nmv '{}.new' '{}'\n",
+            words.display(),
+            pid.display(),
+            pid.display(),
+            pid.display()
+        );
+        // A program that starts meanwhile must not hold the script open for writing.
+        aiden_core::spawn_lock::with_spawn_lock(|| std::fs::write(&program, script)).expect("a notifier");
+        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).expect("it may run");
+        let content = PairingRequestNotificationContent { title: "-t".to_owned(), body: "-5 degrees".to_owned() };
+        CommandNotifications::on("linux", Some(program)).notify(&content, Arc::new(|| {})).expect("started");
+
+        let wait_for = |what: &str, done: &dyn Fn() -> bool| {
+            for _ in 0..500 {
+                if done() {
+                    return;
+                }
+                #[allow(clippy::disallowed_methods, reason = "waits for a real process")]
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            panic!("{what}");
+        };
+        wait_for("the notifier ran", &|| pid.exists());
+        let sent = std::fs::read_to_string(&words).expect("its arguments");
+        assert_eq!(sent.lines().collect::<Vec<_>>(), ["--app-name", "Aiden", "--", "-t", "-5 degrees"]);
+        let pid = std::fs::read_to_string(&pid).expect("its pid").trim().to_owned();
+        wait_for("the ended notifier is collected", &|| {
+            !Command::new("/bin/ps").args(["-p", &pid]).output_locked().expect("ps").status.success()
+        });
     }
 }

@@ -27,6 +27,12 @@ impl RemoteBotChatViewState {
         self.pending_sends = left.pending_sends;
     }
 
+    /// The words of the messages the paired computer has not taken yet, the oldest first.
+    pub fn words_on_their_way(&self) -> Option<String> {
+        let words: Vec<&str> = self.sends.iter().map(|send| send.draft.as_str()).filter(|w| !w.is_empty()).collect();
+        (!words.is_empty()).then(|| words.join("\n\n"))
+    }
+
     /// Nothing is left to wait for or to send again under its key.
     pub fn has_no_sends(&self) -> bool {
         self.sends.is_empty() && self.unsettled_send.is_none()

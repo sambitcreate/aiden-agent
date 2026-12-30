@@ -58,9 +58,7 @@ impl App {
         let sign_in = || Some(format!("Sign in with ChatGPT in {} to use Codex.", path()));
         let codex = selection.provider_id == OPENAI_CODEX_PROVIDER_ID;
         let Some(provider) = self.providers.list.iter().find(|provider| provider.id == selection.provider_id) else {
-            // Electron can use some providers that this app does not have yet.
-            let elsewhere = || aiden_pi_ai::catalog::without_transport(&selection.provider_id);
-            return if codex { sign_in() } else { elsewhere().or_else(|| Some(CHOOSE_MODEL.to_owned())) };
+            return if codex { sign_in() } else { Some(CHOOSE_MODEL.to_owned()) };
         };
         let readiness = AcpProviderReadiness {
             id: &provider.id,

@@ -164,6 +164,39 @@ pub(super) fn shown_view(app: &App) -> &str {
     if gone { "activity" } else { &ui.panel_tab }
 }
 
+/// Whether a dialog or a menu is open in what the panel shows now. A question left behind in another
+/// view is not on screen and does not count.
+pub(super) fn layer_open(app: &App) -> bool {
+    let bots = &app.bots_ui;
+    if !bots.panel_open || !chat_open(app) {
+        return false;
+    }
+    let id = shown_view(app);
+    let computer = &bots.computer_section;
+    let in_view = match id {
+        "activity" => bots.routine_editor.is_some(),
+        "settings" => {
+            bots.quiet_hours_open
+                || bots.advanced.tools.picking
+                || bots.model_picker.open
+                || bots.spending.menu_open()
+                || computer.confirm.is_some()
+                || computer.picker_open
+        }
+        "browser" => bots.browser_tab.menu_open,
+        "computer" => bots.computer_tab.computer.is_none() && (computer.confirm.is_some() || computer.picker_open),
+        "routines" => bots.routine_editor.is_some() || bots.connector_watches.confirm_remove_id.is_some(),
+        "memory" => bots.memory_page.edit_dialog.is_some() || bots.memory_page.confirm_forget_all,
+        "open_work" => bots.open_work_page.evidence.is_some(),
+        // The whole view is main's "Bot messaging" dialog (`bot-peers.tsx`).
+        "peers" => true,
+        _ => false,
+    };
+    in_view
+        || (!matches!(id, "activity" | "files") && bots.routine_model_dialog.is_some())
+        || (primary(id).is_some() && bots.photo_ui.look_open)
+}
+
 /// The person asks for a view: the panel opens on it and the keyboard follows. Choosing Computer
 /// from another view starts a stopped computer (`handleSelectTab`).
 pub(super) fn open(app: &mut App, id: &str) {

@@ -63,34 +63,30 @@ fn asked(app: &AppHarness, prompt: &str) -> usize {
     app.provider.requests().iter().filter(|request| aiden_json::to_string(&request.body).contains(prompt)).count()
 }
 
-/// Rust-only: Electron talks to Mistral, this app doesn't. The window keeps the choice and shows it as
-/// unavailable (`use-model-selection.ts:304-326`), and nothing runs on a provider nobody chose.
+/// Rust-only: the window keeps the saved default when its provider is gone and shows it as unavailable
+/// (`use-model-selection.ts:304-326`), and nothing runs on a provider nobody chose.
 #[test]
-fn a_task_on_an_app_default_that_does_not_work_here_says_so_and_goes_to_no_other_provider() {
-    let mut app = AppHarness::launch(Options::default().with_env("MISTRAL_API_KEY", "ordinary-mistral-credential"));
+fn a_task_on_an_app_default_that_is_gone_says_so_and_goes_to_no_other_provider() {
+    let mut app = AppHarness::launch(Options::default());
     app.finish_lm_studio_onboarding();
     let working = app.state().providers.selection.clone();
     let never_ran = save_unpinned(&mut app, "Never ran", "Follow the default, first task.");
     let ran = save_unpinned(&mut app, "Ran before", "Follow the default, second task.");
     assert_eq!(run(&mut app, &ran).0, "success");
     let before = asked(&app, "second task.");
-    choose(&mut app, "mistral", "mistral-medium-latest");
+    choose(&mut app, "deleted-provider", "some-model");
     let mut app = app.relaunch();
     app.wait_until("the providers", |a| a.state().providers.loaded);
-    assert_eq!(app.state().providers.selection.provider_id, "mistral", "the window keeps the choice");
+    assert_eq!(app.state().providers.selection.provider_id, "deleted-provider", "the window keeps the choice");
 
     for task in [&never_ran, &ran] {
-        let (result, error) = run(&mut app, task);
-        assert_eq!(result, "error", "{error}");
-        assert_eq!(error, "Mistral doesn't work in this version of Aiden yet. Choose another provider.");
+        assert_eq!(run(&mut app, task), ("error".to_owned(), "The task provider no longer exists.".to_owned()));
     }
     assert_eq!(asked(&app, "first task."), 0);
     assert_eq!(asked(&app, "second task."), before);
     let settings = app.state().services.settings.get().expect("the settings");
-    assert_eq!(settings.last_provider_id.as_deref(), Some("mistral"), "the choice stays");
+    assert_eq!(settings.last_provider_id.as_deref(), Some("deleted-provider"), "the choice stays");
 
-    choose(&mut app, "deleted-provider", "some-model");
-    assert_eq!(run(&mut app, &never_ran).1, "The task provider no longer exists.");
     choose(&mut app, &working.provider_id, &working.model);
     assert_eq!(run(&mut app, &never_ran).0, "success");
     assert_ne!(asked(&app, "first task."), 0);

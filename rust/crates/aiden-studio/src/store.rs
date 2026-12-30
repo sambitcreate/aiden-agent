@@ -1321,7 +1321,7 @@ fn open_database(file: &Path) -> Result<(Connection, bool), StudioAssetStoreErro
 
     let db = Connection::open(file)?;
     let init_result = (|| -> Result<bool, StudioAssetStoreError> {
-        db.execute_batch("PRAGMA busy_timeout=100;")?;
+        aiden_fs::sqlite::wait_for_sqlite_locks(&db)?;
         apply_sqlite_memory_caps(&db)?;
         initialize_sqlite_reclamation(&db)?;
         db.execute_batch("PRAGMA foreign_keys=ON; PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL;")?;

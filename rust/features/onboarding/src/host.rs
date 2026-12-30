@@ -129,6 +129,11 @@ pub struct LocalServerModels {
     pub base_url: String,
 }
 
+/// See [`InlineBuiltinAuth::types_key`].
+pub(crate) fn types_key(provider_id: &str, method_type: &str) -> bool {
+    method_type == "api_key" && !aiden_provider_prefs::helpers::asks_more_than_a_key(provider_id)
+}
+
 /// Active inline authentication session inside an expanded built-in provider card
 /// (`InlineBuiltinAuthBody`).
 #[derive(Debug, Clone)]
@@ -148,6 +153,12 @@ pub struct InlineBuiltinAuth {
 }
 
 impl InlineBuiltinAuth {
+    /// Whether the key is typed right here. Every other way in asks its own questions, also the key of a
+    /// provider that needs more than a key, such as Cloudflare's account id.
+    pub fn types_key(&self) -> bool {
+        types_key(&self.provider_id, &self.method_type)
+    }
+
     /// Whether what is typed can be sent. A plain question may have an empty answer: GitHub
     /// Copilot's "blank for github.com".
     pub fn can_submit(&self) -> bool {

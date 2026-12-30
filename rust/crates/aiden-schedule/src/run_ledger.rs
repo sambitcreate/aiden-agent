@@ -15,12 +15,12 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
-use std::time::Duration;
 
 use aiden_core::{IdSource, RandomIds};
 use aiden_fs::private_sqlite::sidecars;
 use aiden_fs::sqlite::{
     apply_sqlite_memory_caps, enter_wal, initialize_sqlite_reclamation, reclaim_sqlite_pages, sqlite_schema_state,
+    wait_for_sqlite_locks,
 };
 use aiden_fs::{PrivateSqliteFile, StoreError};
 use aiden_json::{Object, Value};
@@ -209,7 +209,7 @@ impl RunLedger {
             file.path(),
             OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX | OpenFlags::SQLITE_OPEN_NOFOLLOW,
         )?;
-        connection.busy_timeout(Duration::from_secs(5))?;
+        wait_for_sqlite_locks(&connection)?;
         // Read before any PRAGMA that writes, so a newer app's database stays byte for byte as it is.
         let (version, has_tables) = sqlite_schema_state(&connection)?;
         if version > NEWEST_SCHEMA_VERSION {
@@ -468,7 +468,7 @@ pub fn read_run_chat_ids(profile_dir: &Path, known_tasks: &HashSet<String>) -> R
     }
     let connection =
         Connection::open_with_flags(&path, OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX)?;
-    connection.busy_timeout(Duration::from_secs(5))?;
+    wait_for_sqlite_locks(&connection)?;
     let has_runs =
         connection.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'schedule_runs'")?.exists([])?;
     if !has_runs {

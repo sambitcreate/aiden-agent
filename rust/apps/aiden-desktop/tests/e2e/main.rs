@@ -7,6 +7,8 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, reason = "tests fail loudly")]
 
 mod accessibility;
+#[path = "account/cloud_providers.rs"]
+mod account_cloud_providers;
 #[path = "account/sign_in.rs"]
 mod account_sign_in;
 #[path = "account/spending.rs"]
@@ -163,8 +165,6 @@ mod remote_phone_files;
 mod remote_phone_forks;
 #[path = "remote/phone/helpers.rs"]
 mod remote_phone_helpers;
-#[path = "remote/phone/unsupported_provider.rs"]
-mod remote_phone_unsupported_provider;
 mod remote_provider_creation;
 #[path = "remote/restart_and_media.rs"]
 mod remote_restart_and_media;

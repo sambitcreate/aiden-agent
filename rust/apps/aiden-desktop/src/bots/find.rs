@@ -85,11 +85,16 @@ fn matches_in(transcript: &mut El, query: &str) -> usize {
     total
 }
 
+/// Whether the bar is open over the chat on show.
+pub(super) fn is_open(app: &App) -> bool {
+    let find = &app.bots_ui.find;
+    find.ui.open && find.bot_id == app.bots_ui.chat_pane.bot_id
+}
+
 /// Paints the matches over the conversation and puts the open bar at its top right.
 pub(super) fn over_transcript(app: &App, p: &Pal, t: &Type) -> TranscriptOverlay {
     let find = &app.bots_ui.find;
-    let shown = find.ui.open && find.bot_id == app.bots_ui.chat_pane.bot_id;
-    let ui = shown.then(|| find.ui.clone());
+    let ui = is_open(app).then(|| find.ui.clone());
     let (seen, p, t) = (find.seen.clone(), *p, *t);
     Rc::new(move |transcript: El| {
         // The frame is always there: the conversation keeps its place when the bar opens.
