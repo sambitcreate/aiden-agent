@@ -42,7 +42,8 @@ A rollback overwrites files, so it is refused, with the reason in the footer, un
 - the chat is not generating or being deleted, and still belongs to that workspace;
 - the workspace is a managed worktree, and its folder can be found; a person's own checkout is never rolled back;
 - no helper, no started chat that changed files, and no other chat works in that worktree, in a folder inside it, or in one around it. An idle chat a feature owns and an idle temporary chat do not count. A chat or helper that Aiden cannot place counts;
-- no file and not `HEAD` changed since the turn ended.
+- no file and not `HEAD` changed since the turn ended;
+- no file would be lost that neither state holds: where a file has to come back, there is no folder with an ignored file or a repository in it, and no ignored file stands where one of its folders has to be.
 
 Everything is checked twice: first in that order, then again right before the write, under the lock every change Aiden makes to the repository takes. A file saved in between is seen and kept. A turn that starts meanwhile waits.
 

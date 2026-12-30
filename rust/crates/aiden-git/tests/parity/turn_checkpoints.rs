@@ -658,6 +658,120 @@ fn a_restore_writes_only_what_differs_and_follows_a_file_that_became_a_folder() 
     assert_eq!(modified("kept.txt"), before);
 }
 
+/// Git deletes a whole folder to put a file in its place, and a file where a folder has to be.
+/// What it would delete with them and no checkpoint holds makes the restore refuse.
+#[test]
+fn a_restore_never_deletes_what_no_checkpoint_holds_to_make_room_for_a_file() {
+    type Change = fn(&Repo);
+    fn secret(repo: &Repo, path: &str) {
+        repo.write(path, "SECRET\n");
+    }
+    let to_folder: Change = |repo| {
+        std::fs::remove_file(repo.path().join("shape")).unwrap();
+        repo.write("shape/inner.txt", "a folder\n");
+    };
+    let cases: [(&str, Change, Change, &str); 6] = [
+        ("an ignored file", to_folder, |repo| secret(repo, "shape/.env"), "shape/.env"),
+        ("deeper", to_folder, |repo| secret(repo, "shape/a/b/.env"), "shape/a/b/.env"),
+        (
+            "a repository the turn cloned",
+            |repo| {
+                std::fs::remove_file(repo.path().join("shape")).unwrap();
+                repo.write("shape/sub/own.txt", "own\n");
+                repo.git(&["init", "-q", "shape/sub"]);
+                repo.git(&["-C", "shape/sub", "add", "own.txt"]);
+                repo.git(&["-C", "shape/sub", "commit", "-qm", "Own"]);
+            },
+            |_| {},
+            "shape/sub/own.txt",
+        ),
+        (
+            "a link that became a folder",
+            |repo| {
+                std::fs::remove_file(repo.path().join("link")).unwrap();
+                std::fs::create_dir(repo.path().join("link")).unwrap();
+            },
+            |repo| secret(repo, "link/.env"),
+            "link/.env",
+        ),
+        (
+            "a folder that became an ignored file",
+            |repo| std::fs::remove_dir_all(repo.path().join("folder")).unwrap(),
+            |repo| {
+                repo.write(".git/info/exclude", "/folder\n");
+                repo.write("folder", "SECRET\n");
+            },
+            "folder",
+        ),
+        (
+            "a file the turn stopped ignoring, in a new folder",
+            |repo| {
+                std::fs::remove_file(repo.path().join("shape")).unwrap();
+                std::fs::remove_file(repo.path().join(".gitignore")).unwrap();
+                repo.write("shape/.env", "SECRET\n");
+            },
+            |_| {},
+            "shape/.env",
+        ),
+    ];
+    for (name, change, later, survivor) in cases {
+        let (repo, service) = demo();
+        repo.write(".gitignore", ".env\n");
+        repo.write("shape", "a file\n");
+        repo.write("folder/inner.txt", "in a folder\n");
+        std::os::unix::fs::symlink("README.md", repo.path().join("link")).unwrap();
+        repo.commit_all("Shapes");
+        let pre = service.capture_pre_turn_checkpoint(repo.path(), "chat", "turn", None).unwrap().unwrap();
+        change(&repo);
+        let summary = service.capture_post_turn_checkpoint(repo.path(), "chat", "turn", &pre, None).unwrap();
+        later(&repo);
+        let before = files(repo.path());
+        assert!(before.iter().any(|(path, _)| path.ends_with(survivor)), "{name}");
+        assert_eq!(restore(&service, &repo, &summary), RestoreTurnCheckpoint::Diverged, "{name}");
+        assert_eq!(files(repo.path()), before, "{name}");
+    }
+}
+
+/// The same once the write has begun: that one file is not put back, and the error names it.
+#[test]
+fn a_file_that_appears_while_files_are_put_back_stays() {
+    let (repo, _) = demo();
+    repo.write("shape", "a file\n");
+    let env = repo.path().join("shape/.env");
+    let script = format!(
+        "#!/bin/sh\ncase \"$*\" in *checkout-index*) echo SECRET > '{}';; esac\nexec git \"$@\"\n",
+        env.display()
+    );
+    let wrapper = write_script(&repo.root().path().join("git-wrapper"), &script);
+    let service = fixture_service(repo.root(), Some(&wrapper), None);
+    let pre = service.capture_pre_turn_checkpoint(repo.path(), "chat", "turn", None).unwrap().unwrap();
+    std::fs::remove_file(repo.path().join("shape")).unwrap();
+    std::fs::create_dir(repo.path().join("shape")).unwrap();
+    repo.write(".gitignore", ".env\n");
+    repo.write("README.md", "# Demo\nby the turn\n");
+    let summary = service.capture_post_turn_checkpoint(repo.path(), "chat", "turn", &pre, None).unwrap();
+    let head = summary.post_head.as_deref();
+    let error = service
+        .restore_turn_checkpoint(repo.path(), &summary.pre_ref, Some(&summary.post_ref), head, &|| true, None)
+        .unwrap_err();
+    assert_eq!(error.message, "shape could not be put back: something else is in its place now.");
+    assert_eq!(std::fs::read_to_string(&env).unwrap(), "SECRET\n");
+    assert_eq!(read(&repo, "README.md"), README);
+}
+
+/// Folders with nothing in them are no reason to refuse.
+#[test]
+fn a_restore_puts_a_file_back_where_only_empty_folders_are() {
+    let (repo, service) = demo();
+    repo.write("shape", "a file\n");
+    let pre = service.capture_pre_turn_checkpoint(repo.path(), "chat", "turn", None).unwrap().unwrap();
+    std::fs::remove_file(repo.path().join("shape")).unwrap();
+    std::fs::create_dir_all(repo.path().join("shape/a/b")).unwrap();
+    let summary = service.capture_post_turn_checkpoint(repo.path(), "chat", "turn", &pre, None).unwrap();
+    assert!(matches!(restore(&service, &repo, &summary), RestoreTurnCheckpoint::Restored { .. }));
+    assert_eq!(read(&repo, "shape"), "a file\n");
+}
+
 /// The clean checkout's refs carry `HEAD`'s old date: named turns are kept whatever their dates.
 #[test]
 fn a_named_turn_is_kept_although_its_commit_is_old() {

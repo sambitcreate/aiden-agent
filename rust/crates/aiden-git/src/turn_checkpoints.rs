@@ -846,8 +846,9 @@ impl GitService {
                     return Ok(RestoreTurnCheckpoint::Diverged);
                 }
                 // From here on the files change, so nothing stops it halfway.
-                self.put_files_back(&repo, &index, &changes)?;
+                let written = self.put_files_back(&repo, &index, &changes);
                 self.invalidate_worktree_display_cache(&repo.top_level);
+                written?;
                 Ok(RestoreTurnCheckpoint::Restored { tree: target.clone() })
             })
         })
@@ -873,8 +874,8 @@ impl GitService {
         Ok(false)
     }
 
-    /// Whether a file about to be written holds something the comparison could not see: a file
-    /// that is ignored by now, or a repository of its own.
+    /// Whether a file about to be written would take the place of something the comparison could
+    /// not see: a file that is ignored by now, a repository of its own, or a folder that holds one.
     fn hides_other_work(
         &self,
         repo: &RepositoryPaths,
@@ -883,12 +884,26 @@ impl GitService {
     ) -> Result<bool, GitError> {
         let removed: HashSet<String> =
             changes.iter().filter(|change| change.status == 'D').map(|change| change.path.to_lowercase()).collect();
+        // What goes away before the files are written. Once the ignore rules change as well, some
+        // of these may stay, and none of them may make room for a file.
+        let rules_change = changes.iter().any(|change| is_ignore_file(&change.path));
+        let going: HashSet<&str> = changes
+            .iter()
+            .filter(|change| change.status == 'D' && change.old_mode != GITLINK_MODE && !rules_change)
+            .map(|change| change.path.as_str())
+            .collect();
         for change in changes.iter().filter(|change| change.status != 'D' && change.new_mode != GITLINK_MODE) {
             if change.old_mode == GITLINK_MODE {
                 return Ok(true);
             }
+            if change.status != 'A' {
+                continue;
+            }
+            if place_is_taken(&repo.top_level, &change.path, &going) {
+                return Ok(true);
+            }
             // The same file under another case is the one the turn renamed.
-            if change.status != 'A' || removed.contains(&change.path.to_lowercase()) {
+            if removed.contains(&change.path.to_lowercase()) {
                 continue;
             }
             let Ok(found) = std::fs::symlink_metadata(repo.top_level.join(&change.path)) else { continue };
@@ -906,15 +921,26 @@ impl GitService {
         Ok(false)
     }
 
-    /// Writes `changes` from `index`, which holds the files as they were.
+    /// Writes `changes` from `index`, which holds the files as they were. A file whose place
+    /// something else took at the last moment is left out and named in the error: Git would delete
+    /// a whole folder for it.
     fn put_files_back(&self, repo: &RepositoryPaths, index: &str, changes: &[TreeChange]) -> Result<(), GitError> {
         let options = RunOptions { git_index_file: Some(index), mutation: true, ..RunOptions::default() };
+        let nothing = HashSet::new();
         let write = |paths: &[&str]| -> Result<(), GitError> {
-            for group in argument_groups(paths) {
+            let (taken, free): (Vec<&str>, Vec<&str>) =
+                paths.iter().partition(|path| place_is_taken(&repo.top_level, path, &nothing));
+            for group in argument_groups(&free) {
                 let args = [&["checkout-index", "-f", "--"], group.as_slice()].concat();
                 self.run(&repo.top_level, &args, &options)?;
             }
-            Ok(())
+            match taken.first() {
+                None => Ok(()),
+                Some(path) => Err(GitError::new(
+                    GitErrorCode::CommandFailed,
+                    format!("{path} could not be put back: something else is in its place now."),
+                )),
+            }
         };
         let removed: Vec<&str> = changes
             .iter()
@@ -1002,6 +1028,38 @@ impl GitService {
             Ok(deleted)
         })
     }
+}
+
+/// Whether writing `path` below `root` would delete something other than the files in `going`:
+/// what is in a folder of that name, or a file where one of its own folders has to be. Folders
+/// with nothing in them don't count, and whatever cannot be read does.
+fn place_is_taken(root: &Path, path: &str, going: &HashSet<&str>) -> bool {
+    for (end, _) in path.match_indices('/') {
+        let parent = &path[..end];
+        match std::fs::symlink_metadata(root.join(parent)) {
+            Ok(found) if found.is_dir() => {}
+            // Nothing can be below a file that goes away, or below a folder that isn't there.
+            Ok(_) => return !going.contains(parent),
+            Err(error) => return error.kind() != std::io::ErrorKind::NotFound,
+        }
+    }
+    match std::fs::symlink_metadata(root.join(path)) {
+        Ok(found) => found.is_dir() && holds_other_files(&root.join(path), path, going),
+        Err(error) => error.kind() != std::io::ErrorKind::NotFound,
+    }
+}
+
+/// Whether the folder at `absolute`, `path` from the repository's root, holds a file that isn't
+/// one of `going`. Links are not followed.
+fn holds_other_files(absolute: &Path, path: &str, going: &HashSet<&str>) -> bool {
+    let Ok(entries) = std::fs::read_dir(absolute) else { return true };
+    entries.into_iter().any(|entry| {
+        let Ok(entry) = entry else { return true };
+        let name = entry.file_name();
+        let (Some(name), Ok(kind)) = (name.to_str(), entry.file_type()) else { return true };
+        let below = format!("{path}/{name}");
+        if kind.is_dir() { holds_other_files(&entry.path(), &below, going) } else { !going.contains(below.as_str()) }
+    })
 }
 
 /// Deletes one file and the folders it leaves empty, never the workspace folder itself.
