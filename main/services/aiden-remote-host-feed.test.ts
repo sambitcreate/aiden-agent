@@ -1060,3 +1060,179 @@ test("host feed diff skips serialization when identical summary object reference
     feed.close();
   }
 });
+
+test("bot live summary cache serves signals, needsYou, and recency from one read per Bot and updates immediately on invalidation", async () => {
+  const reads = new Map<string, number>();
+  const state = new Map<
+    string,
+    {
+      needsYou: boolean;
+      updatedAt: number | null;
+      lastReplyAt: number | null;
+      lastTurnEnd?: "failed" | "stopped";
+      preview: string | null;
+    }
+  >([
+    [
+      "bot-1",
+      {
+        needsYou: true,
+        updatedAt: Date.UTC(2026, 7, 18, 12, 0, 0),
+        lastReplyAt: Date.UTC(2026, 7, 18, 12, 0, 0),
+        lastTurnEnd: "failed",
+        preview: "Needs your approval",
+      },
+    ],
+    [
+      "bot-2",
+      {
+        needsYou: false,
+        updatedAt: Date.UTC(2026, 7, 18, 11, 0, 0),
+        lastReplyAt: Date.UTC(2026, 7, 18, 11, 0, 0),
+        preview: "All checks passed",
+      },
+    ],
+  ]);
+
+  let failNext: string | undefined;
+  let releaseHold: (() => void) | undefined;
+  let holdBotId: string | undefined;
+
+  const cache = createHostFeedBotSignalsCache({
+    summary: async (botId) => {
+      reads.set(botId, (reads.get(botId) ?? 0) + 1);
+      if (failNext === botId) {
+        failNext = undefined;
+        throw new Error("disk busy");
+      }
+      if (holdBotId === botId) {
+        await new Promise<void>((resolve) => {
+          releaseHold = resolve;
+        });
+      }
+      const row = state.get(botId);
+      if (!row) return undefined;
+      return {
+        state: { kind: "idle" } as BotSessionState,
+        needsYou: row.needsYou,
+        updatedAt: row.updatedAt,
+        lastReplyAt: row.lastReplyAt,
+        ...(row.lastTurnEnd ? { lastTurnEnd: row.lastTurnEnd } : {}),
+        preview: row.preview,
+      };
+    },
+  });
+
+  // Cold poll: needsYou followed by recency and hostFeed signals reads each Bot ONCE total.
+  const waiting = await cache.needsYou(["bot-1", "bot-2"]);
+  assert.deepEqual([...waiting], ["bot-1"]);
+  const recency = await cache.recency(["bot-1", "bot-2"]);
+  assert.deepEqual(recency.get("bot-1"), {
+    lastActiveAt: Date.UTC(2026, 7, 18, 12, 0, 0),
+    lastTurnEnd: "failed",
+  });
+  assert.deepEqual(recency.get("bot-2"), {
+    lastActiveAt: Date.UTC(2026, 7, 18, 11, 0, 0),
+  });
+  const signals = await cache.signals([{ id: "bot-1" }, { id: "bot-2" }]);
+  assert.equal(signals.get("bot-1")?.needsYou, true);
+  assert.equal(signals.get("bot-1")?.preview, "Needs your approval");
+  assert.deepEqual(
+    Object.fromEntries(reads),
+    { "bot-1": 1, "bot-2": 1 },
+    "needsYou, recency, and signals share one cold summary read per Bot",
+  );
+
+  // Repeated warm polls execute zero summary reads.
+  for (let i = 0; i < 5; i += 1) {
+    assert.deepEqual([...(await cache.needsYou(["bot-1", "bot-2"]))], ["bot-1"]);
+    assert.equal((await cache.recency(["bot-1", "bot-2"])).size, 2);
+  }
+  assert.deepEqual(Object.fromEntries(reads), { "bot-1": 1, "bot-2": 1 });
+
+  // Empty lists return empty without reading.
+  assert.equal((await cache.needsYou([])).size, 0);
+  assert.equal((await cache.recency([])).size, 0);
+
+  // bots:attention / handoff change invalidates only that Bot; needsYou + recency update immediately.
+  state.set("bot-2", {
+    needsYou: true,
+    updatedAt: Date.UTC(2026, 7, 18, 13, 30, 0),
+    lastReplyAt: Date.UTC(2026, 7, 18, 13, 30, 0),
+    lastTurnEnd: "stopped",
+    preview: "Waiting on handoff",
+  });
+  cache.invalidate("bot-2");
+  assert.deepEqual([...(await cache.needsYou(["bot-1", "bot-2"]))].sort(), ["bot-1", "bot-2"]);
+  assert.deepEqual((await cache.recency(["bot-1", "bot-2"])).get("bot-2"), {
+    lastActiveAt: Date.UTC(2026, 7, 18, 13, 30, 0),
+    lastTurnEnd: "stopped",
+  });
+  assert.deepEqual(
+    Object.fromEntries(reads),
+    { "bot-1": 1, "bot-2": 2 },
+    "only the invalidated Bot is re-read",
+  );
+
+  // Failed reads are never cached for needsYou or recency and recover on the next poll.
+  cache.invalidate("bot-1");
+  failNext = "bot-1";
+  assert.deepEqual([...(await cache.needsYou(["bot-1", "bot-2"]))], ["bot-2"]);
+  assert.equal((await cache.recency(["bot-1", "bot-2"])).has("bot-1"), true);
+  assert.deepEqual(
+    Object.fromEntries(reads),
+    { "bot-1": 3, "bot-2": 2 },
+    "failed read during needsYou was not cached, so recency retried and populated cache",
+  );
+
+  // Concurrent cold reads for the same Bot coalesce into one summary read.
+  cache.invalidate("bot-1");
+  holdBotId = "bot-1";
+  const [p1, p2] = [cache.needsYou(["bot-1"]), cache.recency(["bot-1"])];
+  await new Promise((resolve) => setImmediate(resolve));
+  holdBotId = undefined;
+  releaseHold?.();
+  releaseHold = undefined;
+  const [concurrentWaiting, concurrentRecency] = await Promise.all([p1, p2]);
+  assert.deepEqual([...concurrentWaiting], ["bot-1"]);
+  assert.equal(concurrentRecency.get("bot-1")?.lastTurnEnd, "failed");
+  assert.equal(reads.get("bot-1"), 4, "concurrent cold callers share one in-flight summary read");
+
+  // Bot deletion + invalidate evicts its cached entry cleanly without touching remaining Bots.
+  state.delete("bot-2");
+  cache.invalidate("bot-2");
+  assert.deepEqual([...(await cache.needsYou(["bot-1"]))], ["bot-1"]);
+  assert.equal((await cache.recency(["bot-1", "bot-2"])).has("bot-2"), false);
+  assert.deepEqual(Object.fromEntries(reads), { "bot-1": 4, "bot-2": 3 });
+});
+
+test("bot live summary cache supports synchronous needsYou override without re-reading summaries", async () => {
+  let summaryReads = 0;
+  let approvalPending = false;
+  const cache = createHostFeedBotSignalsCache({
+    summary: async () => {
+      summaryReads += 1;
+      return {
+        state: { kind: "idle" } as BotSessionState,
+        needsYou: approvalPending,
+        updatedAt: Date.UTC(2026, 7, 18, 15, 0, 0),
+        lastReplyAt: Date.UTC(2026, 7, 18, 15, 0, 0),
+        preview: "Ready",
+      };
+    },
+    needsYou: (_botId, summary) => summary.state.kind !== "unavailable" && approvalPending,
+  });
+
+  assert.deepEqual([...(await cache.needsYou(["bot-a"]))], []);
+  assert.equal((await cache.signals([{ id: "bot-a" }])).get("bot-a")?.needsYou, undefined);
+  assert.equal(summaryReads, 1);
+
+  approvalPending = true;
+  assert.deepEqual([...(await cache.needsYou(["bot-a"]))], ["bot-a"]);
+  assert.equal((await cache.signals([{ id: "bot-a" }])).get("bot-a")?.needsYou, true);
+  assert.equal(
+    summaryReads,
+    1,
+    "live needsYou override reflects pending approval immediately without re-opening transcript",
+  );
+});

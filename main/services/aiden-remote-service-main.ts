@@ -45,7 +45,6 @@ import {
   AidenRemoteInboxHintService,
   createAidenRemoteInboxHintTracker,
 } from "./aiden-remote-inbox-hints.js";
-import type { AidenRemoteBotRecency } from "./aiden-remote-protocol.js";
 import os from "node:os";
 import path from "node:path";
 import { execFile } from "node:child_process";
@@ -1636,6 +1635,7 @@ async function createRuntime(): Promise<AidenRemoteRuntime> {
           );
         const botSignalsCache = createHostFeedBotSignalsCache({
           summary: async (botId) => {
+            await ensureBotApplicationStarted();
             const { botLiveProjection } = await import("./bot-runtime/bot-session-main.js");
             return botLiveProjection().summary(botId);
           },
@@ -1755,6 +1755,7 @@ async function createRuntime(): Promise<AidenRemoteRuntime> {
               .catch(() => undefined);
           }),
           botHandoffs.onChange((botId) => {
+            botSignalsCache.invalidate(botId);
             const pending = botHandoffs.pending(botId);
             if (pending.length === 0) return;
             void botStore
@@ -1774,6 +1775,7 @@ async function createRuntime(): Promise<AidenRemoteRuntime> {
               })
               .catch(() => undefined);
           }),
+          () => botSignalsCache.invalidate(),
           () => setBotDeliveryPushSink(undefined),
         ];
         attachPushDeliverySink();
@@ -1887,38 +1889,10 @@ async function createRuntime(): Promise<AidenRemoteRuntime> {
                 bots,
                 botSessions,
                 // Revision 68 (`bot:needs-you`): the same signal this Mac's own Bot rows, the host feed
-                // and the Dock badge use, read without the transcript.
-                botNeedsYou: async (botIds: readonly string[]) => {
-                  if (botIds.length === 0) return new Set();
-                  await ensureBotApplicationStarted();
-                  const { botLiveProjection } = await import("./bot-runtime/bot-session-main.js");
-                  const live = botLiveProjection();
-                  const waiting = await mapWithConcurrency(botIds, 4, async (botId) =>
-                    (await live.needsYou(botId).catch(() => false)) ? botId : null,
-                  );
-                  return new Set(waiting.filter((botId): botId is string => botId !== null));
-                },
-                // Revision 71 (`bot:last-active`): the sidebar row's recency, read from the same summary.
-                botRecency: async (botIds: readonly string[]) => {
-                  if (botIds.length === 0) return new Map();
-                  await ensureBotApplicationStarted();
-                  const { botLiveProjection } = await import("./bot-runtime/bot-session-main.js");
-                  const live = botLiveProjection();
-                  const rows = await mapWithConcurrency(botIds, 4, async (botId) => {
-                    const summary = await live.summary(botId).catch(() => null);
-                    if (!summary) return null;
-                    const recency: AidenRemoteBotRecency = {
-                      ...(summary.updatedAt !== null ? { lastActiveAt: summary.updatedAt } : {}),
-                      ...(summary.lastTurnEnd ? { lastTurnEnd: summary.lastTurnEnd } : {}),
-                    };
-                    return [botId, recency] as const;
-                  });
-                  return new Map(
-                    rows.filter(
-                      (row): row is readonly [string, AidenRemoteBotRecency] => row !== null,
-                    ),
-                  );
-                },
+                // and the Dock badge use, shared with `hostFeed` and `botRecency` via `botSignalsCache`.
+                botNeedsYou: (botIds: readonly string[]) => botSignalsCache.needsYou(botIds),
+                // Revision 71 (`bot:last-active`): the sidebar row's recency, from the same cached summary.
+                botRecency: (botIds: readonly string[]) => botSignalsCache.recency(botIds),
                 botOpenWork: (await import("./bot-open-work/service-main.js")).botOpenWork,
                 botRoutineModels: {
                   ...(await import("./bot-routine-models-main.js")).botRoutineModels,

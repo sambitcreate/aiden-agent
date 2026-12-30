@@ -49,7 +49,10 @@ import { AidenRemoteBotService } from "./aiden-remote-bots.js";
 import { BotSessionError, type BotSessionState } from "./bot-runtime/bot-session-service.js";
 import { createBotTurnIntents } from "./bot-runtime/bot-turn-intents.js";
 import { createBotHandoffs } from "./bot-runtime/bot-handoffs.js";
-import { AidenRemoteHostFeedService } from "./aiden-remote-host-feed.js";
+import {
+  AidenRemoteHostFeedService,
+  createHostFeedBotSignalsCache,
+} from "./aiden-remote-host-feed.js";
 import { AidenRemoteHostRunService } from "./aiden-remote-host-runs.js";
 import { HostRunRegistry } from "./host-run-registry.js";
 import {
@@ -10798,6 +10801,184 @@ test("revision 71: Bot recency reaches only bot:last-active holders, and only wh
     assert.equal((await response.json()).bots[0].lastActiveAt, undefined);
   } finally {
     await app.close();
+  }
+});
+
+test("GET /bots shares cached Bot live summaries across needsYou and recency: 1 cold read per Bot, 0 warm 304/200 reads, immediate refresh on invalidation and deletion", async () => {
+  const botCount = 40;
+  let bots = Array.from({ length: botCount }, (_, index) => ({
+    id: `bot-${String(index).padStart(2, "0")}`,
+    name: `Bot ${index}`,
+    purpose: `Assistant ${index}`,
+    avatar: { semantic: { version: 1 as const, shape: "orb" as const, color: "rose" as const } },
+    createdAt: "2026-08-01T00:00:00.000Z",
+    updatedAt: "2026-08-18T12:00:00.000Z",
+    revision: `rev-${index}`,
+    health: "ready" as const,
+    sessionState: "idle" as const,
+  }));
+  const liveState = new Map<
+    string,
+    {
+      needsYou: boolean;
+      updatedAt: number;
+      lastReplyAt: number;
+      lastTurnEnd?: "failed" | "stopped";
+      preview: string;
+    }
+  >(
+    bots.map((bot, index) => [
+      bot.id,
+      {
+        needsYou: index % 10 === 0,
+        updatedAt: Date.UTC(2026, 7, 18, 12, index, 0),
+        lastReplyAt: Date.UTC(2026, 7, 18, 12, index, 0),
+        ...(index === 0 ? { lastTurnEnd: "failed" as const } : {}),
+        preview: `Summary ${index}`,
+      },
+    ]),
+  );
+  const summaryReads = new Map<string, number>();
+  let totalSummaryReads = 0;
+  const cache = createHostFeedBotSignalsCache({
+    summary: async (botId) => {
+      totalSummaryReads += 1;
+      summaryReads.set(botId, (summaryReads.get(botId) ?? 0) + 1);
+      // Simulate closed-Bot conversation read latency.
+      await new Promise((resolve) => setTimeout(resolve, 2));
+      const row = liveState.get(botId);
+      if (!row) return undefined;
+      return {
+        state: { kind: "idle" } as BotSessionState,
+        needsYou: row.needsYou,
+        updatedAt: row.updatedAt,
+        lastReplyAt: row.lastReplyAt,
+        ...(row.lastTurnEnd ? { lastTurnEnd: row.lastTurnEnd } : {}),
+        preview: row.preview,
+      };
+    },
+  });
+
+  const device = {
+    id: "phone-1",
+    name: "iPhone",
+    type: "iphone" as const,
+    capabilities: new Set<AidenRemoteCapability>([
+      "server:read",
+      "bot:read",
+      "bot:needs-you",
+      "bot:last-active",
+    ]),
+    acceptsBotCapabilities: true,
+    acceptsProgressCapabilities: true,
+    revoked: false,
+  };
+  const handler = createAidenRemoteRequestHandler({
+    now: Date.now,
+    log: () => {},
+    devices: {
+      authenticate: async () => device,
+      getAuthenticatedDevice: async () => device,
+      acquireDeviceAuthorization: () => () => {},
+    } as unknown as AidenRemoteRouterDependencies["devices"],
+    bots: {
+      list: async () => ({ bots, maxBots: 256 }),
+    } as unknown as NonNullable<AidenRemoteRouterDependencies["bots"]>,
+    botNeedsYou: (botIds: readonly string[]) => cache.needsYou(botIds),
+    botRecency: (botIds: readonly string[]) => cache.recency(botIds),
+  } as unknown as AidenRemoteRouterDependencies);
+
+  const server = createServer((req, res) => {
+    void handler(req, res);
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const address = server.address();
+  assert.ok(address && typeof address === "object");
+  const base = `http://127.0.0.1:${address.port}/api/aiden/v1`;
+  const headers = {
+    authorization: `Bearer ${"a".repeat(43)}`,
+    "aiden-protocol-version": "1",
+  };
+  try {
+    // 1. Cold first poll: reads each closed Bot ONCE (shared across needsYou + recency).
+    const cold = await fetch(`${base}/bots`, { headers });
+    assert.equal(cold.status, 200);
+    const rawEtag = cold.headers.get("etag");
+    if (!rawEtag) throw new Error("GET /bots did not return an ETag");
+    const etag: string = rawEtag;
+    const coldBody = parseAidenRemoteBotList(await cold.json());
+    assert.equal(coldBody.bots.length, botCount);
+    assert.equal(coldBody.bots[0]!.needsYou, true);
+    assert.equal(coldBody.bots[0]!.lastTurnEnd, "failed");
+    assert.equal(coldBody.bots[1]!.needsYou, undefined);
+    assert.equal(
+      totalSummaryReads,
+      botCount,
+      "cold GET /bots reads live.summary once per Bot instead of needsYou + summary twice",
+    );
+
+    // 2. Repeated warm 304 (If-None-Match) and warm 200 polls execute 0 closed-Bot reads.
+    for (let poll = 0; poll < 5; poll += 1) {
+      const warm304: Response = await fetch(`${base}/bots`, {
+        headers: { ...headers, "if-none-match": etag },
+      });
+      assert.equal(warm304.status, 304);
+      const warm200: Response = await fetch(`${base}/bots`, { headers });
+      assert.equal(warm200.status, 200);
+      assert.equal(warm200.headers.get("etag"), etag);
+    }
+    assert.equal(
+      totalSummaryReads,
+      botCount,
+      "warm 304 and 200 GET /bots polls open zero closed-Bot conversations",
+    );
+
+    // 3. Invalidation (bots:changed / bots:attention / handoff) updates only that Bot immediately.
+    const nextAt = Date.UTC(2026, 7, 18, 18, 45, 0);
+    liveState.set("bot-01", {
+      needsYou: true,
+      updatedAt: nextAt,
+      lastReplyAt: nextAt,
+      lastTurnEnd: "stopped",
+      preview: "Waiting on handoff",
+    });
+    cache.invalidate("bot-01");
+    const afterChange: Response = await fetch(`${base}/bots`, {
+      headers: { ...headers, "if-none-match": etag },
+    });
+    assert.equal(afterChange.status, 200, "invalidated Bot produces a fresh ETag and 200 response");
+    const afterChangeBody = parseAidenRemoteBotList(await afterChange.json());
+    const updatedBot = afterChangeBody.bots.find((bot) => bot.id === "bot-01")!;
+    assert.equal(updatedBot.needsYou, true);
+    assert.equal(updatedBot.lastActiveAt, new Date(nextAt).toISOString());
+    assert.equal(updatedBot.lastTurnEnd, "stopped");
+    assert.equal(
+      totalSummaryReads,
+      botCount + 1,
+      "only the invalidated Bot is re-read across all 40 Bots",
+    );
+    assert.equal(summaryReads.get("bot-01"), 2);
+    assert.equal(summaryReads.get("bot-02"), 1);
+
+    // 4. Bot deletion + invalidate evicts the deleted Bot with 0 reads of remaining Bots.
+    bots = bots.filter((bot) => bot.id !== "bot-39");
+    liveState.delete("bot-39");
+    cache.invalidate("bot-39");
+    const afterDelete = await fetch(`${base}/bots`, { headers });
+    assert.equal(afterDelete.status, 200);
+    const afterDeleteBody = parseAidenRemoteBotList(await afterDelete.json());
+    assert.equal(afterDeleteBody.bots.length, botCount - 1);
+    assert.equal(
+      afterDeleteBody.bots.some((bot) => bot.id === "bot-39"),
+      false,
+    );
+    assert.equal(
+      totalSummaryReads,
+      botCount + 1,
+      "deleting a Bot causes zero re-reads of unchanged Bots",
+    );
+  } finally {
+    server.close();
   }
 });
 

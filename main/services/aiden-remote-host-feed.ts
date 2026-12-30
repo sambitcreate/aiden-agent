@@ -6,6 +6,7 @@ import {
   AIDEN_REMOTE_HOST_FEED_BOT_PREVIEW_MAX,
   AIDEN_REMOTE_HOST_FEED_SNAPSHOT_CHUNK_BYTES,
   AIDEN_REMOTE_PROTOCOL_VERSION,
+  type AidenRemoteBotRecency,
   type AidenRemoteCapability,
   type AidenRemoteHostFeedEventType,
   type AidenRemoteRunState,
@@ -62,12 +63,13 @@ export interface AidenRemoteHostFeedBotSignals {
   summarized?: true;
 }
 
+/** Summary fields projected into host-feed signals, `bot:needs-you`, and `bot:last-active`. */
+export type HostFeedBotSummaryInput = Pick<BotLiveSummary, "state" | "needsYou" | "lastReplyAt"> &
+  Partial<Pick<BotLiveSummary, "preview" | "updatedAt" | "lastTurnEnd">>;
+
 /** The Inbox signals and preview of one Bot from its live summary; none when the summary is unknown. */
 export function hostFeedBotSignals(
-  live:
-    | (Pick<BotLiveSummary, "state" | "needsYou" | "lastReplyAt"> &
-        Partial<Pick<BotLiveSummary, "preview">>)
-    | undefined,
+  live: HostFeedBotSummaryInput | undefined,
 ): AidenRemoteHostFeedBotSignals {
   if (!live) return {};
   const failed = isFailedBotSession(live.state);
@@ -87,48 +89,153 @@ export function hostFeedBotSignals(
   };
 }
 
+function botRecencyFromSummary(live: HostFeedBotSummaryInput): AidenRemoteBotRecency {
+  return {
+    ...(live.updatedAt !== undefined && live.updatedAt !== null
+      ? { lastActiveAt: live.updatedAt }
+      : {}),
+    ...(live.lastTurnEnd ? { lastTurnEnd: live.lastTurnEnd } : {}),
+  };
+}
+
 export interface HostFeedBotSignalsCache {
   /** Each listed Bot's signals: kept ones as they are, the rest read again. */
   signals(
     bots: readonly { id: string }[],
   ): Promise<ReadonlyMap<string, AidenRemoteHostFeedBotSignals>>;
+  /**
+   * Revision 68 (`bot:needs-you`): which Bots wait on the person, backed by the
+   * same cached live summaries as `signals` and `recency`.
+   */
+  needsYou(botIds: readonly string[]): Promise<ReadonlySet<string>>;
+  /**
+   * Revision 71 (`bot:last-active`): each Bot's newest activity and how its
+   * last turn ended, backed by the same cached live summaries as `signals` and
+   * `needsYou`.
+   */
+  recency(botIds: readonly string[]): Promise<ReadonlyMap<string, AidenRemoteBotRecency>>;
   /** That Bot changed (`bots:changed`, `bots:attention`); with no Bot, every Bot did. */
   invalidate(botId?: string): void;
 }
 
+interface CachedBotLiveEntry {
+  summary: HostFeedBotSummaryInput | undefined;
+  signals: AidenRemoteHostFeedBotSignals;
+  recency: AidenRemoteBotRecency | undefined;
+}
+
 /**
- * Each Bot's host-feed signals, kept until that Bot itself changes. A closed
- * Bot's live summary opens its conversation, and the feed refreshes on every
- * chat, workspace or Bot change, so a refresh reads again only the Bots whose
- * own change arrived since: the same events this Mac's Bots list re-reads a
- * row on. A failed read is not kept, and a read a change overtook is not kept.
+ * Each Bot's live summary projections (host-feed signals, `needsYou`, and
+ * recency), kept until that Bot itself changes. A closed Bot's live summary
+ * opens its conversation, and both the host feed and phone `GET /bots` polls
+ * ask repeatedly across unchanged Bots, so reads happen once per Bot until its
+ * own change arrives. A failed read is not kept, a read a change overtook is
+ * not kept, and concurrent cold reads for the same Bot share one in-flight read.
  */
 export function createHostFeedBotSignalsCache(deps: {
-  summary(botId: string): Promise<Parameters<typeof hostFeedBotSignals>[0]>;
+  summary(botId: string): Promise<HostFeedBotSummaryInput | undefined>;
+  /**
+   * Optional synchronous override for `needsYou` on a cached summary (for hosts
+   * whose only waiting source is an in-memory store). Defaults to `summary.needsYou`.
+   */
+  needsYou?(botId: string, summary: HostFeedBotSummaryInput): boolean;
   /** At most this many summaries read at once (default 4). */
   concurrency?: number;
 }): HostFeedBotSignalsCache {
   const concurrency = Math.max(1, deps.concurrency ?? 4);
-  const kept = new Map<string, AidenRemoteHostFeedBotSignals>();
+  const kept = new Map<string, CachedBotLiveEntry>();
+  const inFlight = new Map<
+    string,
+    { generation: string; token: object; promise: Promise<CachedBotLiveEntry | undefined> }
+  >();
+  const inFlightCount = new Map<string, number>();
   // Change counts only rise, so a read a change overtook never matches again.
   let changes = 0;
   let everyBot = 0;
   const generations = new Map<string, number>();
   const generationOf = (botId: string) => `${everyBot}:${generations.get(botId) ?? 0}`;
 
-  async function read(botId: string): Promise<AidenRemoteHostFeedBotSignals> {
+  function toCachedEntry(live: HostFeedBotSummaryInput | undefined): CachedBotLiveEntry {
+    return {
+      summary: live,
+      signals: hostFeedBotSignals(live),
+      recency: live ? botRecencyFromSummary(live) : undefined,
+    };
+  }
+
+  function read(botId: string): Promise<CachedBotLiveEntry | undefined> {
     const hit = kept.get(botId);
-    if (hit) return hit;
+    if (hit) return Promise.resolve(hit);
     const generation = generationOf(botId);
-    let live: Parameters<typeof hostFeedBotSignals>[0];
-    try {
-      live = await deps.summary(botId);
-    } catch {
-      return {};
+    const active = inFlight.get(botId);
+    if (active && active.generation === generation) return active.promise;
+    inFlightCount.set(botId, (inFlightCount.get(botId) ?? 0) + 1);
+    const token = {};
+    const promise = (async (): Promise<CachedBotLiveEntry | undefined> => {
+      try {
+        const live = await deps.summary(botId);
+        const entry = toCachedEntry(live);
+        if (generationOf(botId) === generation) kept.set(botId, entry);
+        return entry;
+      } catch {
+        return undefined;
+      } finally {
+        if (inFlight.get(botId)?.token === token) inFlight.delete(botId);
+        const remaining = (inFlightCount.get(botId) ?? 1) - 1;
+        if (remaining <= 0) {
+          inFlightCount.delete(botId);
+          generations.delete(botId);
+        } else {
+          inFlightCount.set(botId, remaining);
+        }
+      }
+    })();
+    inFlight.set(botId, { generation, token, promise });
+    return promise;
+  }
+
+  async function loadEntries(
+    botIds: readonly string[],
+  ): Promise<Map<string, CachedBotLiveEntry | undefined>> {
+    const results = new Map<string, CachedBotLiveEntry | undefined>();
+    const missing: string[] = [];
+    for (const botId of botIds) {
+      if (results.has(botId)) continue;
+      const hit = kept.get(botId);
+      if (hit !== undefined) {
+        results.set(botId, hit);
+      } else {
+        results.set(botId, undefined);
+        missing.push(botId);
+      }
     }
-    const signals = hostFeedBotSignals(live);
-    if (generationOf(botId) === generation) kept.set(botId, signals);
-    return signals;
+    if (missing.length === 0) return results;
+    let next = 0;
+    await Promise.all(
+      Array.from({ length: Math.min(concurrency, missing.length) }, async () => {
+        while (next < missing.length) {
+          const botId = missing[next++]!;
+          results.set(botId, await read(botId));
+        }
+      }),
+    );
+    return results;
+  }
+
+  function needsYouOf(botId: string, entry: CachedBotLiveEntry | undefined): boolean {
+    if (!entry?.summary) return false;
+    return deps.needsYou ? deps.needsYou(botId, entry.summary) : entry.summary.needsYou;
+  }
+
+  function signalsOf(
+    botId: string,
+    entry: CachedBotLiveEntry | undefined,
+  ): AidenRemoteHostFeedBotSignals {
+    if (!entry) return {};
+    if (!deps.needsYou || !entry.summary) return entry.signals;
+    const waiting = deps.needsYou(botId, entry.summary);
+    if (waiting === entry.summary.needsYou) return entry.signals;
+    return hostFeedBotSignals({ ...entry.summary, needsYou: waiting });
   }
 
   return {
@@ -136,18 +243,30 @@ export function createHostFeedBotSignalsCache(deps: {
       const listed = new Set(bots.map((bot) => bot.id));
       for (const botId of [...kept.keys()]) if (!listed.has(botId)) kept.delete(botId);
       for (const botId of [...generations.keys()])
-        if (!listed.has(botId)) generations.delete(botId);
+        if (!listed.has(botId) && !inFlightCount.has(botId)) generations.delete(botId);
+      const entries = await loadEntries([...listed]);
       const results = new Map<string, AidenRemoteHostFeedBotSignals>();
-      const ids = [...listed];
-      let next = 0;
-      await Promise.all(
-        Array.from({ length: Math.min(concurrency, ids.length) }, async () => {
-          while (next < ids.length) {
-            const botId = ids[next++]!;
-            results.set(botId, await read(botId));
-          }
-        }),
-      );
+      for (const [botId, entry] of entries) {
+        results.set(botId, signalsOf(botId, entry));
+      }
+      return results;
+    },
+    async needsYou(botIds) {
+      if (botIds.length === 0) return new Set();
+      const entries = await loadEntries(botIds);
+      const waiting = new Set<string>();
+      for (const [botId, entry] of entries) {
+        if (needsYouOf(botId, entry)) waiting.add(botId);
+      }
+      return waiting;
+    },
+    async recency(botIds) {
+      if (botIds.length === 0) return new Map();
+      const entries = await loadEntries(botIds);
+      const results = new Map<string, AidenRemoteBotRecency>();
+      for (const [botId, entry] of entries) {
+        if (entry?.recency) results.set(botId, entry.recency);
+      }
       return results;
     },
     invalidate(botId) {
@@ -155,10 +274,13 @@ export function createHostFeedBotSignalsCache(deps: {
       if (botId === undefined) {
         everyBot = changes;
         kept.clear();
+        inFlight.clear();
         return;
       }
-      generations.set(botId, changes);
       kept.delete(botId);
+      inFlight.delete(botId);
+      if ((inFlightCount.get(botId) ?? 0) > 0) generations.set(botId, changes);
+      else generations.delete(botId);
     },
   };
 }

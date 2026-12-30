@@ -27,31 +27,15 @@ import {
   type BotLiveProjection,
 } from "../../../main/services/bot-runtime/live-projection.js";
 import {
-  hostFeedBotSignals,
+  createHostFeedBotSignalsCache,
   type AidenRemoteHostFeedBotSignals,
 } from "../../../main/services/aiden-remote-host-feed.js";
 import type { AidenRemoteBotRecency } from "../../../main/services/aiden-remote-protocol.js";
 
-/** Four at a time, like the desktop: each read may open a Bot's transcript. */
-async function eachBot<T>(
-  ids: readonly string[],
-  read: (id: string) => Promise<T>,
-): Promise<Array<readonly [string, T]>> {
-  const out: Array<readonly [string, T]> = [];
-  for (let start = 0; start < ids.length; start += 4) {
-    out.push(
-      ...(await Promise.all(
-        ids.slice(start, start + 4).map(async (id) => [id, await read(id)] as const),
-      )),
-    );
-  }
-  return out;
-}
-
 /**
  * The summary this host's Bot rows come from, as on the desktop: what waits on
  * the person (an approval), the run state, the newest reply and its line. A
- * Bot's transcript is read again only after its newest entry changes. As on
+ * Bot's transcript is read again only after its own change arrives. As on
  * the desktop, a running Bot's feed stays open until its run settles, so the
  * end of every turn (a reply, a failure) reaches the host feed with its row.
  */
@@ -76,51 +60,46 @@ export function createCliBotSignals(
     quietInputs: (botId, ids) => durable.runtime.quietInputs(botId, ids),
     approvalPending: (botId) => durable.approvals.pending(botId).length > 0,
     // A run ended: its reply, or why it failed, is now readable.
-    onRunSettled: () => changed(),
+    onRunSettled: (botId) => {
+      cache.invalidate(botId);
+      changed();
+    },
     onError: (botId, error) =>
       process.stderr.write(
         `aiden: Bot ${botId} row: ${error instanceof Error ? error.message : String(error)}\n`,
       ),
   });
+  const cache = createHostFeedBotSignalsCache({
+    summary: (botId) => live.summary(botId),
+    // In-memory approval check keeps `needsYou` immediate even without an approval event.
+    needsYou: (botId, summary) =>
+      summary.state.kind !== "unavailable" && durable.approvals.pending(botId).length > 0,
+  });
   // A turn started or ended, or a pause: the feed follows a running Bot to its end.
   const detach = [
     durable.stateChanges((botId, state) => {
       live.notifyState(botId, state);
+      cache.invalidate(botId);
       changed();
     }),
-    durable.approvals.onChange(() => changed()),
+    durable.approvals.onChange((botId) => {
+      cache.invalidate(botId);
+      changed();
+    }),
   ];
   return {
     /** Host feed Bot rows (revisions 52 and 66): Needs you, Failed, last reply and its line. */
-    botSignals: async (
+    botSignals: (
       bots: readonly { id: string }[],
-    ): Promise<ReadonlyMap<string, AidenRemoteHostFeedBotSignals>> =>
-      new Map(
-        await eachBot(
-          bots.map((bot) => bot.id),
-          async (id) => hostFeedBotSignals(await live.summary(id).catch(() => undefined)),
-        ),
-      ),
-    /** Revision 68 (`bot:needs-you`): which Bots wait on the person, without reading transcripts. */
-    botNeedsYou: async (botIds: readonly string[]): Promise<ReadonlySet<string>> =>
-      new Set(
-        (await eachBot(botIds, (id) => live.needsYou(id).catch(() => false)))
-          .filter(([, waiting]) => waiting)
-          .map(([id]) => id),
-      ),
+    ): Promise<ReadonlyMap<string, AidenRemoteHostFeedBotSignals>> => cache.signals(bots),
+    /** Revision 68 (`bot:needs-you`): which Bots wait on the person, from the cached live summary. */
+    botNeedsYou: (botIds: readonly string[]): Promise<ReadonlySet<string>> =>
+      cache.needsYou(botIds),
     /** Revision 71 (`bot:last-active`): each Bot's newest activity and how its last turn ended. */
-    botRecency: async (
-      botIds: readonly string[],
-    ): Promise<ReadonlyMap<string, AidenRemoteBotRecency>> =>
-      new Map(
-        await eachBot(botIds, async (id): Promise<AidenRemoteBotRecency> => {
-          const summary = await live.summary(id).catch(() => undefined);
-          return {
-            ...(summary?.updatedAt != null ? { lastActiveAt: summary.updatedAt } : {}),
-            ...(summary?.lastTurnEnd ? { lastTurnEnd: summary.lastTurnEnd } : {}),
-          };
-        }),
-      ),
+    botRecency: (botIds: readonly string[]): Promise<ReadonlyMap<string, AidenRemoteBotRecency>> =>
+      cache.recency(botIds),
+    /** Drop a Bot's cached live summary (or every Bot's when omitted). */
+    invalidate: (botId?: string): void => cache.invalidate(botId),
     /** A Bot's row changed: a turn started or ended, a pause, or an approval. */
     onChange(listener: () => void): () => void {
       listeners.add(listener);
@@ -131,6 +110,7 @@ export function createCliBotSignals(
     close: () => {
       for (const off of detach) off();
       listeners.clear();
+      cache.invalidate();
       return live.close();
     },
   };
@@ -158,13 +138,17 @@ export function createCliRemoteBots(
         },
       }
     : undefined;
+  const signals = runtime.durable ? createCliBotSignals(runtime.durable) : undefined;
   const bots = new AidenRemoteBotService({
     ...(messaging ? { messaging } : {}),
     avatar: createCliBotAvatars(agentDir, instanceId),
     application: runtime.application,
     ...(runtime.durable
       ? {
-          deleteBot: runtime.durable.runtime.deleteBot,
+          deleteBot: async (botId: string) => {
+            await runtime.durable!.runtime.deleteBot(botId);
+            signals?.invalidate(botId);
+          },
           sessionStates: async (ids: readonly string[]) =>
             new Map(
               await Promise.all(
@@ -182,6 +166,7 @@ export function createCliRemoteBots(
     chatStore: daemon.chatStore,
     idempotency,
     persistIdempotency,
+    notifyBotsChanged: (botId) => signals?.invalidate(botId),
     log: (message, error) => {
       process.stderr.write(
         `aiden: ${message} (${error instanceof Error ? error.message : "unknown error"})\n`,
@@ -264,9 +249,9 @@ export function createCliRemoteBots(
         memory: runtime.durable.memory,
         // A pause or unpause from `aiden bots` changes only the state; open phone streams hear it here.
         stateChanges: runtime.durable.stateChanges,
+        notifyBotsChanged: (botId) => signals?.invalidate(botId),
       })
     : undefined;
-  const signals = runtime.durable ? createCliBotSignals(runtime.durable) : undefined;
   // `signals` is for the host feed; the rest are Remote routes.
   return {
     bots,
