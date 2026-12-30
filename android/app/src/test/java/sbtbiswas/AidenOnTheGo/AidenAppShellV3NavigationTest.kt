@@ -17,16 +17,32 @@ import sbtbiswas.AidenOnTheGo.features.shell.AidenShellConversationTarget
 import sbtbiswas.AidenOnTheGo.features.shell.AidenShellV3Content
 import sbtbiswas.AidenOnTheGo.features.shell.AidenUnifiedInboxStore
 import sbtbiswas.AidenOnTheGo.features.shell.aidenShellCatchUpEntry
+import sbtbiswas.AidenOnTheGo.features.shell.aidenShellDrawerPinRows
 import sbtbiswas.AidenOnTheGo.features.shell.aidenShellInboxTarget
+import sbtbiswas.AidenOnTheGo.features.shell.aidenShellLiveVoiceTargetId
 import sbtbiswas.AidenOnTheGo.features.shell.aidenShellRecentItemForBot
 import sbtbiswas.AidenOnTheGo.features.shell.aidenShellRecentItemForChat
+import sbtbiswas.AidenOnTheGo.features.shell.aidenShellRecentItemForWorkspace
 import sbtbiswas.AidenOnTheGo.features.shell.aidenShellRecentTarget
 import sbtbiswas.AidenOnTheGo.features.shell.aidenShellSwitchActiveInstallation
 import sbtbiswas.AidenOnTheGo.features.shell.aidenShellV3Content
 import sbtbiswas.AidenOnTheGo.features.shell.aidenShellV3Destination
+import sbtbiswas.AidenOnTheGo.features.remote.AidenConnectionState
+import sbtbiswas.AidenOnTheGo.features.remote.AidenHostSummaryState
 import sbtbiswas.AidenOnTheGo.models.AidenAppTabV3
+import sbtbiswas.AidenOnTheGo.models.AidenBotAvatarColor
+import sbtbiswas.AidenOnTheGo.models.AidenBotAvatarRecipe
+import sbtbiswas.AidenOnTheGo.models.AidenBotAvatarShape
+import sbtbiswas.AidenOnTheGo.models.AidenBotAvatarView
+import sbtbiswas.AidenOnTheGo.models.AidenBotHealth
+import sbtbiswas.AidenOnTheGo.models.AidenBotSemanticAvatar
+import sbtbiswas.AidenOnTheGo.models.AidenBotSessionState
+import sbtbiswas.AidenOnTheGo.models.AidenBotSummary
 import sbtbiswas.AidenOnTheGo.models.AidenChatSummary
 import sbtbiswas.AidenOnTheGo.models.AidenChatSummaryActivity
+import sbtbiswas.AidenOnTheGo.models.AidenDockRecentKind
+import sbtbiswas.AidenOnTheGo.models.AidenDockRecents
+import sbtbiswas.AidenOnTheGo.models.AidenDrawerPin
 import sbtbiswas.AidenOnTheGo.models.AidenInboxSegment
 import sbtbiswas.AidenOnTheGo.models.AidenInstallation
 import sbtbiswas.AidenOnTheGo.models.AidenPairingExchange
@@ -122,8 +138,26 @@ class AidenAppShellV3NavigationTest {
     }
 
     @Test
+    fun workspaceDetailDecodeRejectsUnsafeIdsAndRoundTripsValidOnes() {
+        val root = AidenNavigationStack.Root
+        for (id in listOf("", "   ", "a|b", "../etc", "a".repeat(161))) {
+            assertEquals(
+                "$id should be rejected",
+                root,
+                AidenNavigationStack.decode(listOf("workspace|$id"))
+            )
+        }
+        for (id in listOf("ws-1", "workspace.local:0_a-B")) {
+            val stack = root.push(AidenScreen.WorkspaceDetail(id))
+            assertEquals("workspace|$id", stack.current.stateKey)
+            assertEquals(stack, AidenNavigationStack.decode(stack.encode()))
+        }
+    }
+
+    @Test
     fun newV3ScreensRoundTripThroughEncodeAndDecode() {
         val screens = listOf(
+            AidenScreen.WorkspaceDetail("ws-1") to "workspace|ws-1",
             AidenScreen.Search to "search",
             AidenScreen.Machines to "machines",
             AidenScreen.MachineDetail("mac-1") to "machine|mac-1",
@@ -148,6 +182,7 @@ class AidenAppShellV3NavigationTest {
         val expanded = AidenAdaptiveLayout.forWidth(1000.dp)
         val foldable = AidenAdaptiveLayout.forWidth(720.dp, hasVerticalHinge = true)
         val splitDestinations = listOf(
+            AidenScreen.WorkspaceDetail("ws-1"),
             AidenScreen.Machines,
             AidenScreen.MachineDetail("mac-1"),
             AidenScreen.ScheduledTasks,
@@ -237,6 +272,100 @@ class AidenAppShellV3NavigationTest {
             AidenShellConversationTarget.Bot("laptop", "bot|γ"),
             aidenShellRecentTarget(awkwardBot)
         )
+
+        val workspaceItem = aidenShellRecentItemForWorkspace(
+            instanceId = "studio",
+            deviceId = "device-studio",
+            machineName = "Studio Mac",
+            workspaceId = "ws-1",
+            title = "Aiden",
+            subtitle = "main"
+        )
+        assertEquals(AidenDockRecentKind.WORKSPACE, workspaceItem.resolvedKind)
+        assertEquals(
+            AidenShellConversationTarget.Workspace("studio", "ws-1"),
+            aidenShellRecentTarget(workspaceItem)
+        )
+        assertEquals(
+            listOf(workspaceItem),
+            AidenDockRecents.forTab(
+                AidenAppTabV3.WORKSPACES,
+                listOf(chatItem, botItem, workspaceItem)
+            )
+        )
+    }
+
+    @Test
+    fun homeLiveVoiceTargetPrefersRunOnComputerOverActiveInstallation() {
+        assertEquals(
+            "run-on-mac",
+            aidenShellLiveVoiceTargetId(runOnMachineId = "run-on-mac", activeInstallationId = "active-mac")
+        )
+        assertEquals(
+            "active-mac",
+            aidenShellLiveVoiceTargetId(runOnMachineId = null, activeInstallationId = "active-mac")
+        )
+        assertNull(aidenShellLiveVoiceTargetId(runOnMachineId = null, activeInstallationId = null))
+    }
+
+    @Test
+    fun drawerPinRowsResolveBotsWorkspacesAndDropStalePairings() {
+        val studio = installation("studio", "device-studio", "Studio Mac")
+        val avatar = AidenBotAvatarView(
+            semantic = AidenBotSemanticAvatar.Recipe(
+                AidenBotAvatarRecipe(
+                    shape = AidenBotAvatarShape.ORB,
+                    color = AidenBotAvatarColor.SKY
+                )
+            )
+        )
+        val bot = AidenBotSummary(
+            id = "bot-1",
+            name = "Scout",
+            purpose = "Checks builds",
+            avatar = avatar,
+            health = AidenBotHealth.READY,
+            sessionState = AidenBotSessionState.IDLE,
+            createdAt = now,
+            updatedAt = now,
+            revision = "rev-1",
+            needsYou = true
+        )
+        val workspace = AidenWorkspace(
+            id = "ws-1",
+            name = "Aiden",
+            permission = AidenWorkspacePermission.FULL,
+            updatedAt = now,
+            revision = "rev-ws"
+        )
+        val hostState = AidenHostSummaryState(
+            instanceId = "studio",
+            installation = studio,
+            pairing = studio.pairing,
+            connectionState = AidenConnectionState.CONNECTED,
+            connectionIssue = null,
+            serverInfo = null,
+            workspaces = listOf(workspace),
+            chats = emptyList(),
+            bots = listOf(bot),
+            needsYouCount = 1,
+            activeRunCount = 0
+        )
+        val pins = listOf(
+            AidenDrawerPin.bot("studio", "device-studio", "bot-1"),
+            AidenDrawerPin.workspace("studio", "device-studio", "ws-1"),
+            AidenDrawerPin.workspace("studio", "old-device", "ws-stale")
+        )
+
+        val rows = aidenShellDrawerPinRows(pins, listOf(hostState))
+        assertEquals(2, rows.size)
+        assertEquals("Scout", rows[0].name)
+        assertEquals(avatar, rows[0].botAvatar)
+        assertTrue(rows[0].needsYou)
+        assertTrue(rows[0].isOnline)
+        assertEquals("Aiden", rows[1].name)
+        assertNull(rows[1].botAvatar)
+        assertFalse(rows[1].needsYou)
     }
 
     @Test

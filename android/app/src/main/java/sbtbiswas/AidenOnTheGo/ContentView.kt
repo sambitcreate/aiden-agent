@@ -40,6 +40,7 @@ import sbtbiswas.AidenOnTheGo.features.shell.AidenChatsSegment
 import sbtbiswas.AidenOnTheGo.features.shell.AidenUnifiedInboxStore
 import sbtbiswas.AidenOnTheGo.models.AidenAppNavigationV3Store
 import sbtbiswas.AidenOnTheGo.models.AidenAppTabV3
+import sbtbiswas.AidenOnTheGo.models.AidenDrawerPinsStore
 import sbtbiswas.AidenOnTheGo.models.AidenMachinePreferencesStore
 import sbtbiswas.AidenOnTheGo.persistence.AidenChatCache
 import sbtbiswas.AidenOnTheGo.persistence.AidenInstallationStore
@@ -73,6 +74,7 @@ fun ContentView(
     onOpenUsage: (() -> Unit)? = null,
     hostRegistry: AidenHostRegistry? = null,
     machinePreferencesStore: AidenMachinePreferencesStore? = null,
+    drawerPinsStore: AidenDrawerPinsStore? = null,
     unifiedInboxStore: AidenUnifiedInboxStore? = null,
     navigationV3Store: AidenAppNavigationV3Store? = null,
     onOpenSearch: () -> Unit = {},
@@ -158,8 +160,10 @@ fun ContentView(
                     navigationStore = navigationStore,
                     hostRegistry = hostRegistry,
                     machinePreferencesStore = machinePreferencesStore,
+                    drawerPinsStore = drawerPinsStore,
                     unifiedInboxStore = inboxStore,
                     navigationV3Store = navigationV3Store,
+                    botsViewModel = botsViewModel,
                     shellTab = shellTab,
                     onShellTabChange = onShellTabChange,
                     chatsSegment = chatsSegment,

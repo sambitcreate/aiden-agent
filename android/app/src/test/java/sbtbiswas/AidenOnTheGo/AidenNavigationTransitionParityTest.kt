@@ -119,6 +119,7 @@ class AidenNavigationTransitionParityTest {
             AidenScreen.BotPeers("bot-1", "exchange-1"),
             AidenScreen.BotRoutineModels("bot-1"),
             AidenScreen.BotOpenWork("bot-1"),
+            AidenScreen.WorkspaceDetail("ws-1"),
             AidenScreen.WorkspaceFiles("ws-1"),
             AidenScreen.WorkspaceArtifacts("ws-1"),
             AidenScreen.WorkspaceGit("ws-1"),

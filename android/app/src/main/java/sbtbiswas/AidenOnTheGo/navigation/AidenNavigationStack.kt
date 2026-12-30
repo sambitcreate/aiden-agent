@@ -38,6 +38,7 @@ sealed class AidenScreen {
     data class BotPeers(val botId:String,val exchangeId:String?=null) : AidenScreen()
     data class BotRoutineModels(val botId: String) : AidenScreen()
     data class BotOpenWork(val botId: String) : AidenScreen()
+    data class WorkspaceDetail(val workspaceId: String) : AidenScreen()
     data class WorkspaceFiles(val workspaceId: String) : AidenScreen()
     data class WorkspaceArtifacts(val workspaceId: String) : AidenScreen()
     /**
@@ -93,6 +94,7 @@ sealed class AidenScreen {
             is BotPeers -> "bot-peers$SEPARATOR${screen.botId}"+(screen.exchangeId?.let{"$SEPARATOR$it"} ?: "")
             is BotRoutineModels -> "bot-routine-models$SEPARATOR${screen.botId}"
             is BotOpenWork -> "bot-open-work$SEPARATOR${screen.botId}"
+            is WorkspaceDetail -> "workspace$SEPARATOR${screen.workspaceId}"
             is WorkspaceFiles -> "files$SEPARATOR${screen.workspaceId}"
             is WorkspaceArtifacts -> "artifacts$SEPARATOR${screen.workspaceId}"
             is WorkspaceGit -> "git$SEPARATOR${screen.workspaceId}"
@@ -134,6 +136,7 @@ sealed class AidenScreen {
                 kind == "bot-peers" -> id.split(SEPARATOR).takeIf{it.size in 1..2 && it.all{part->SAFE_ID.matches(part)}}?.let{BotPeers(it[0],it.getOrNull(1))}
                 kind == "bot-routine-models" -> BotRoutineModels(id)
                 kind == "bot-open-work" -> BotOpenWork(id)
+                kind == "workspace" -> id.takeIf { isSafeId(it) }?.let(::WorkspaceDetail)
                 kind == "files" -> WorkspaceFiles(id)
                 kind == "artifacts" -> WorkspaceArtifacts(id)
                 kind == "git" -> WorkspaceGit(id)

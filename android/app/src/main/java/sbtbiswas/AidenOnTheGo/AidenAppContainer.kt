@@ -42,6 +42,7 @@ import sbtbiswas.AidenOnTheGo.models.AidenApprovalDecision
 import sbtbiswas.AidenOnTheGo.models.AidenBotAttention
 import sbtbiswas.AidenOnTheGo.models.AidenBotSessionState
 import sbtbiswas.AidenOnTheGo.models.AidenChatRowState
+import sbtbiswas.AidenOnTheGo.models.AidenDrawerPinsStore
 import sbtbiswas.AidenOnTheGo.models.AidenMachinePreferencesStore
 import sbtbiswas.AidenOnTheGo.models.AidenNoWorkspace
 import sbtbiswas.AidenOnTheGo.models.AidenQuestionAnswer
@@ -132,6 +133,7 @@ class AidenAppContainer(
         onSaved = { settingsStore.refresh() }
     )
     val machinePreferencesStore = AidenMachinePreferencesStore(filesDir)
+    val drawerPinsStore = AidenDrawerPinsStore(filesDir)
     val navigationV3Store = AidenAppNavigationV3Store(filesDir)
     val recentSearchesStore = AidenRecentSearchesStore(filesDir)
     val hostRegistry = AidenHostRegistry(
@@ -200,6 +202,10 @@ class AidenAppContainer(
                     val change = aidenPairingMembershipChange(previousPairings, pairings)
                     previousPairings = pairings
                     machinePreferencesStore.retainOnly(change.validInstanceIds)
+                    val currentInstallations = installationStore.installations.value
+                    scope.launch {
+                        drawerPinsStore.pruneRemovedInstallations(currentInstallations)
+                    }
                     if (change.isInitial) {
                         if (pairings.isNotEmpty()) hostRegistry.refreshAll()
                     } else {

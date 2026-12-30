@@ -50,8 +50,10 @@ import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextField
 import androidx.compose.material3.ripple
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -89,6 +91,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
 import sbtbiswas.AidenOnTheGo.R
+import sbtbiswas.AidenOnTheGo.features.bots.AidenBotsViewModel
 import sbtbiswas.AidenOnTheGo.features.bots.AidenRemoteBotDeleter
 import sbtbiswas.AidenOnTheGo.features.livevoice.aidenCanOfferLiveVoice
 import sbtbiswas.AidenOnTheGo.features.remote.AidenConnectionState
@@ -97,18 +100,26 @@ import sbtbiswas.AidenOnTheGo.features.remote.AidenHostSummaryState
 import sbtbiswas.AidenOnTheGo.features.remote.AidenRemoteCoordinator
 import sbtbiswas.AidenOnTheGo.features.shared.AidenMachineFinish
 import sbtbiswas.AidenOnTheGo.features.shared.AidenMachineKind
+import sbtbiswas.AidenOnTheGo.features.workspaces.AidenFolderBrowserSheet
 import sbtbiswas.AidenOnTheGo.features.workspaces.AidenKeepAwakeAccess
 import sbtbiswas.AidenOnTheGo.features.workspaces.AidenRemoteClientKeepAwakeTransport
 import sbtbiswas.AidenOnTheGo.models.AidenAppNavigationV3Snapshot
 import sbtbiswas.AidenOnTheGo.models.AidenAppNavigationV3Store
 import sbtbiswas.AidenOnTheGo.models.AidenAppTabV3
 import sbtbiswas.AidenOnTheGo.models.AidenBotAttention
+import sbtbiswas.AidenOnTheGo.models.AidenBotPreset
+import sbtbiswas.AidenOnTheGo.models.AidenBotSemanticAvatar
 import sbtbiswas.AidenOnTheGo.models.AidenBotSessionState
 import sbtbiswas.AidenOnTheGo.models.AidenBotSummary
 import sbtbiswas.AidenOnTheGo.models.AidenChatRowState
 import sbtbiswas.AidenOnTheGo.models.AidenDockRecentItem
+import sbtbiswas.AidenOnTheGo.models.AidenDockRecentKind
 import sbtbiswas.AidenOnTheGo.models.AidenDockRecents
 import sbtbiswas.AidenOnTheGo.models.AidenDrawerMachines
+import sbtbiswas.AidenOnTheGo.models.AidenDrawerPin
+import sbtbiswas.AidenOnTheGo.models.AidenDrawerPinKind
+import sbtbiswas.AidenOnTheGo.models.AidenDrawerPinRow
+import sbtbiswas.AidenOnTheGo.models.AidenDrawerPinsStore
 import sbtbiswas.AidenOnTheGo.models.AidenHomeActiveRunItem
 import sbtbiswas.AidenOnTheGo.models.AidenHomeBotEntry
 import sbtbiswas.AidenOnTheGo.models.AidenHomeFeedEntry
@@ -124,6 +135,8 @@ import sbtbiswas.AidenOnTheGo.models.AidenSearchWorkspaceEntry
 import sbtbiswas.AidenOnTheGo.models.AidenTurnStart
 import sbtbiswas.AidenOnTheGo.models.AidenUnifiedInboxEntry
 import sbtbiswas.AidenOnTheGo.models.AidenWorkspace
+import sbtbiswas.AidenOnTheGo.models.AidenWorkspaceCreate
+import sbtbiswas.AidenOnTheGo.models.AidenWorkspacePatch
 import sbtbiswas.AidenOnTheGo.models.AidenMachinePreferencesStore as AidenMachinePreferencesV3Store
 import sbtbiswas.AidenOnTheGo.persistence.AidenInstallationStore
 import sbtbiswas.AidenOnTheGo.persistence.AidenProductArea
@@ -140,9 +153,12 @@ import sbtbiswas.AidenOnTheGo.ui.theme.AidenTheme
 import sbtbiswas.AidenOnTheGo.ui.theme.AidenUi
 import sbtbiswas.AidenOnTheGo.ui.theme.LocalAidenHaptics
 import sbtbiswas.AidenOnTheGo.ui.theme.aidenReduceMotion
+import sbtbiswas.AidenOnTheGo.ui.theme.aidenTextFieldColors
 import sbtbiswas.AidenOnTheGo.ui.theme.currentAidenAdaptiveLayout
+import sbtbiswas.AidenOnTheGo.ui.theme.rememberAidenFullSheetState
 import sbtbiswas.AidenOnTheGo.ui.theme.tactilePress
 import java.time.Instant
+import java.util.UUID
 
 /** The shell content chosen from the paired computers and the selected tab/sub-mode. */
 internal sealed interface AidenShellV3Content {
@@ -218,6 +234,10 @@ internal sealed interface AidenShellConversationTarget {
     data class Bot(override val instanceId: String, val botId: String) : AidenShellConversationTarget {
         override val objectId: String get() = botId
     }
+
+    data class Workspace(override val instanceId: String, val workspaceId: String) : AidenShellConversationTarget {
+        override val objectId: String get() = workspaceId
+    }
 }
 
 internal fun aidenShellInboxTarget(entry: AidenUnifiedInboxEntry): AidenShellConversationTarget =
@@ -245,6 +265,7 @@ internal fun aidenShellSwitchActiveInstallation(
 
 private const val RECENT_CHAT_PREFIX = "chat"
 private const val RECENT_BOT_PREFIX = "bot"
+private const val RECENT_WORKSPACE_PREFIX = "workspace"
 private const val RECENT_SEPARATOR = '|'
 
 private fun aidenShellRecentId(prefix: String, instanceId: String, deviceId: String, objectId: String): String {
@@ -262,14 +283,21 @@ internal fun aidenShellRecentItemForChat(
     machineName: String,
     chatId: String,
     title: String,
-    workspaceName: String?
+    workspaceName: String?,
+    isRunning: Boolean = false,
+    needsYou: Boolean = false,
+    isOnline: Boolean = true
 ): AidenDockRecentItem = AidenDockRecentItem(
     id = aidenShellRecentId(RECENT_CHAT_PREFIX, instanceId, deviceId, chatId),
     title = title.ifBlank { chatId },
     subtitle = workspaceName,
     isBot = false,
     instanceId = instanceId,
-    machineName = machineName
+    machineName = machineName,
+    kind = AidenDockRecentKind.CHAT,
+    isRunning = isRunning,
+    needsYou = needsYou,
+    isOnline = isOnline
 )
 
 internal fun aidenShellRecentItemForBot(
@@ -277,14 +305,42 @@ internal fun aidenShellRecentItemForBot(
     deviceId: String,
     machineName: String,
     botId: String,
-    title: String
+    title: String,
+    isRunning: Boolean = false,
+    needsYou: Boolean = false,
+    isOnline: Boolean = true,
+    botAvatar: AidenBotSemanticAvatar? = null
 ): AidenDockRecentItem = AidenDockRecentItem(
     id = aidenShellRecentId(RECENT_BOT_PREFIX, instanceId, deviceId, botId),
     title = title.ifBlank { botId },
     subtitle = null,
     isBot = true,
     instanceId = instanceId,
-    machineName = machineName
+    machineName = machineName,
+    kind = AidenDockRecentKind.BOT,
+    isRunning = isRunning,
+    needsYou = needsYou,
+    isOnline = isOnline,
+    botAvatar = botAvatar
+)
+
+internal fun aidenShellRecentItemForWorkspace(
+    instanceId: String,
+    deviceId: String,
+    machineName: String,
+    workspaceId: String,
+    title: String,
+    subtitle: String? = null,
+    isOnline: Boolean = true
+): AidenDockRecentItem = AidenDockRecentItem(
+    id = aidenShellRecentId(RECENT_WORKSPACE_PREFIX, instanceId, deviceId, workspaceId),
+    title = title.ifBlank { workspaceId },
+    subtitle = subtitle,
+    isBot = false,
+    instanceId = instanceId,
+    machineName = machineName,
+    kind = AidenDockRecentKind.WORKSPACE,
+    isOnline = isOnline
 )
 
 internal fun aidenShellRecentTarget(item: AidenDockRecentItem): AidenShellConversationTarget? {
@@ -298,7 +354,51 @@ internal fun aidenShellRecentTarget(item: AidenDockRecentItem): AidenShellConver
     return when (prefix) {
         RECENT_CHAT_PREFIX -> AidenShellConversationTarget.Chat(hostId.instanceId, hostId.objectId)
         RECENT_BOT_PREFIX -> AidenShellConversationTarget.Bot(hostId.instanceId, hostId.objectId)
+        RECENT_WORKSPACE_PREFIX -> AidenShellConversationTarget.Workspace(hostId.instanceId, hostId.objectId)
         else -> null
+    }
+}
+
+/** Resolves the computer Home's Live Voice button targets: the selected Run-On computer, else active. */
+internal fun aidenShellLiveVoiceTargetId(
+    runOnMachineId: String?,
+    activeInstallationId: String?
+): String? = runOnMachineId ?: activeInstallationId
+
+/** Resolves persisted drawer pins against live host summaries for the navigation drawer. */
+internal fun aidenShellDrawerPinRows(
+    pins: List<AidenDrawerPin>,
+    hostStates: List<AidenHostSummaryState>
+): List<AidenDrawerPinRow> {
+    if (pins.isEmpty()) return emptyList()
+    val hostById = hostStates.associateBy { it.instanceId }
+    return pins.mapNotNull { pin ->
+        val host = hostById[pin.instanceId]
+        if (host != null && host.installation.deviceId != pin.deviceId) return@mapNotNull null
+        val isOnline = host?.isOnline == true
+        when (pin.kind) {
+            AidenDrawerPinKind.BOT -> {
+                val bot = host?.bots?.firstOrNull { it.id == pin.objectId }
+                val name = bot?.name?.takeIf { it.isNotBlank() } ?: pin.objectId
+                AidenDrawerPinRow(
+                    pin = pin,
+                    name = name,
+                    isOnline = isOnline,
+                    botAvatar = bot?.avatar,
+                    needsYou = bot != null && AidenBotAttention.needsYou(bot)
+                )
+            }
+            AidenDrawerPinKind.WORKSPACE -> {
+                val workspace = host?.workspaces?.firstOrNull { it.id == pin.objectId }
+                val name = workspace?.let { AidenNoWorkspace.label(it) }?.takeIf { it.isNotBlank() }
+                    ?: pin.objectId
+                AidenDrawerPinRow(
+                    pin = pin,
+                    name = name,
+                    isOnline = isOnline
+                )
+            }
+        }
     }
 }
 
@@ -451,7 +551,9 @@ fun AidenAppShellV3Screen(
     onStartLiveVoice: ((instanceId: String?, chatId: String?, botId: String?) -> Unit)? = null,
     onNavigateToChatWithVoice: (String, Boolean) -> Unit = { chatId, _ -> onNavigateToChat(chatId) },
     onOpenDrawer: () -> Unit = {},
-    useExternalNavigationChrome: Boolean = false
+    useExternalNavigationChrome: Boolean = false,
+    drawerPinsStore: AidenDrawerPinsStore? = null,
+    botsViewModel: AidenBotsViewModel? = null
 ) {
     val resources = LocalResources.current
     val context = LocalContext.current
@@ -483,10 +585,14 @@ fun AidenAppShellV3Screen(
     val fallbackHostStates = remember { MutableStateFlow<List<AidenHostSummaryState>>(emptyList()) }
     val fallbackPreferences = remember { MutableStateFlow(AidenMachinePreferencesSnapshot()) }
     val fallbackNavigation = remember { MutableStateFlow(AidenAppNavigationV3Snapshot()) }
+    val fallbackDrawerPins = remember { MutableStateFlow<List<AidenDrawerPin>>(emptyList()) }
+    val fallbackPresets = remember { MutableStateFlow<List<AidenBotPreset>>(emptyList()) }
     val registryStates by (hostRegistry?.hostStates ?: fallbackHostStates).collectAsStateWithLifecycle()
     val preferences by (machinePreferencesStore?.snapshot ?: fallbackPreferences).collectAsStateWithLifecycle()
     val inboxState by unifiedInboxStore.state.collectAsStateWithLifecycle()
     val navigationSnapshot by (navigationV3Store?.snapshot ?: fallbackNavigation).collectAsStateWithLifecycle()
+    val drawerPins by (drawerPinsStore?.pins ?: fallbackDrawerPins).collectAsStateWithLifecycle()
+    val botPresets by (botsViewModel?.presets ?: fallbackPresets).collectAsStateWithLifecycle()
     val archivedIdsByInstance by coordinator.archiveStore.workspaceIDsByInstance.collectAsStateWithLifecycle()
 
     LaunchedEffect(installations.map { it.instanceId }) {
@@ -497,11 +603,16 @@ fun AidenAppShellV3Screen(
     val activeHostState = registryStates.firstOrNull { it.instanceId == activeInstallationId }
     val activeInstallation = installations.firstOrNull { it.id == activeInstallationId }
     val liveVoiceStarter = onStartLiveVoice
-    val activeLiveVoiceOffered = aidenCanOfferLiveVoice(
-        installation = activeInstallation,
-        server = activeHostState?.serverInfo,
-        isOnline = activeHostState?.isOnline == true
-    )
+    LaunchedEffect(
+        botsViewModel,
+        activeInstallationId,
+        activeHostState?.isOnline,
+        activeHostState?.serverInfo?.supportsBotPresets
+    ) {
+        if (activeHostState?.isOnline == true && activeHostState.serverInfo?.supportsBotPresets == true) {
+            botsViewModel?.loadPresets()
+        }
+    }
     val activeConnection = hostRegistry?.connection(activeInstallationId.orEmpty())
     val activeKeepAwakeController = remember(activeInstallationId) { coordinator.keepAwakeController() }
     val activeKeepAwakeState by activeKeepAwakeController.state.collectAsStateWithLifecycle()
@@ -639,39 +750,120 @@ fun AidenAppShellV3Screen(
             ?: ""
     }
 
-    val derivedRecents = remember(registryStates, preferences) {
+    val derivedChatRecents = remember(registryStates, preferences, archivedIdsByInstance) {
         val items = ArrayList<Pair<Instant, AidenDockRecentItem>>()
         registryStates.forEach { state ->
             val machineName = aidenShellMachineDisplayName(state.installation, preferences)
             val deviceId = state.installation.deviceId
+            val archived = archivedIdsByInstance[state.instanceId].orEmpty()
             val workspaceNames = state.workspaces.associate { it.id to AidenNoWorkspace.label(it) }
-            state.chats.forEach { chat ->
-                items += chat.updatedAt to aidenShellRecentItemForChat(
-                    instanceId = state.instanceId,
-                    deviceId = deviceId,
-                    machineName = machineName,
-                    chatId = chat.id,
-                    title = chat.title,
-                    workspaceName = workspaceNames[chat.workspaceId]
-                )
-            }
+            state.chats
+                .filterNot { it.workspaceId in archived }
+                .forEach { chat ->
+                    items += chat.updatedAt to aidenShellRecentItemForChat(
+                        instanceId = state.instanceId,
+                        deviceId = deviceId,
+                        machineName = machineName,
+                        chatId = chat.id,
+                        title = chat.title,
+                        workspaceName = workspaceNames[chat.workspaceId],
+                        isRunning = chat.displayRowState == AidenChatRowState.WORKING,
+                        needsYou = chat.displayRowState == AidenChatRowState.NEEDS_APPROVAL ||
+                            chat.displayRowState == AidenChatRowState.NEEDS_INPUT,
+                        isOnline = state.isOnline
+                    )
+                }
+        }
+        items.sortedByDescending { it.first }.map { it.second }
+    }
+    val derivedBotRecents = remember(registryStates, preferences) {
+        val items = ArrayList<Pair<Instant, AidenDockRecentItem>>()
+        registryStates.forEach { state ->
+            val machineName = aidenShellMachineDisplayName(state.installation, preferences)
+            val deviceId = state.installation.deviceId
             state.bots.forEach { bot ->
-                items += bot.updatedAt to aidenShellRecentItemForBot(
+                val needsYou = AidenBotAttention.needsYou(bot)
+                items += (bot.lastActiveAt ?: bot.updatedAt) to aidenShellRecentItemForBot(
                     instanceId = state.instanceId,
                     deviceId = deviceId,
                     machineName = machineName,
                     botId = bot.id,
-                    title = bot.name
+                    title = bot.name,
+                    isRunning = bot.sessionState == AidenBotSessionState.RUNNING && !needsYou,
+                    needsYou = needsYou,
+                    isOnline = state.isOnline,
+                    botAvatar = bot.avatar.semantic
                 )
             }
         }
         items.sortedByDescending { it.first }.map { it.second }
     }
-    val recents = remember(derivedRecents, navigationSnapshot.recentDestinations) {
+    val derivedWorkspaceRecents = remember(registryStates, preferences, archivedIdsByInstance) {
+        val items = ArrayList<Pair<Instant, AidenDockRecentItem>>()
+        registryStates.forEach { state ->
+            val machineName = aidenShellMachineDisplayName(state.installation, preferences)
+            val deviceId = state.installation.deviceId
+            val archived = archivedIdsByInstance[state.instanceId].orEmpty()
+            val latestChatByWorkspace = state.chats
+                .groupBy { it.workspaceId }
+                .mapValues { (_, chats) -> chats.maxOfOrNull { it.updatedAt } }
+            AidenNoWorkspace.choices(state.workspaces)
+                .filterNot { it.id in archived }
+                .forEach { workspace ->
+                    val sortTime = latestChatByWorkspace[workspace.id]
+                        ?: workspace.updatedAt
+                        ?: workspace.createdAt
+                        ?: Instant.EPOCH
+                    val subtitle = workspace.git?.branch?.trim()?.takeIf { it.isNotEmpty() }
+                        ?: workspace.branchName?.trim()?.takeIf { it.isNotEmpty() }
+                        ?: workspace.repositoryName?.trim()?.takeIf { it.isNotEmpty() }
+                    items += sortTime to aidenShellRecentItemForWorkspace(
+                        instanceId = state.instanceId,
+                        deviceId = deviceId,
+                        machineName = machineName,
+                        workspaceId = workspace.id,
+                        title = workspace.name,
+                        subtitle = subtitle,
+                        isOnline = state.isOnline
+                    )
+                }
+        }
+        items.sortedByDescending { it.first }.map { it.second }
+    }
+    val drawerRecentChats = remember(derivedChatRecents, navigationSnapshot.recentDestinations) {
         AidenDockRecents.merge(
-            derivedRecents + navigationSnapshot.recentDestinations,
+            derivedChatRecents + navigationSnapshot.recentDestinations.filter {
+                it.resolvedKind == AidenDockRecentKind.CHAT
+            },
             AidenDockRecents.DRAWER_LIMIT
         )
+    }
+    val dockRecents = remember(
+        derivedChatRecents,
+        derivedBotRecents,
+        derivedWorkspaceRecents,
+        navigationSnapshot.recentDestinations
+    ) {
+        val persistedChats = navigationSnapshot.recentDestinations.filter {
+            it.resolvedKind == AidenDockRecentKind.CHAT
+        }
+        val persistedBots = navigationSnapshot.recentDestinations.filter {
+            it.resolvedKind == AidenDockRecentKind.BOT
+        }
+        val persistedWorkspaces = navigationSnapshot.recentDestinations.filter {
+            it.resolvedKind == AidenDockRecentKind.WORKSPACE
+        }
+        AidenDockRecents.merge(derivedChatRecents + persistedChats, AidenDockRecents.DRAWER_LIMIT) +
+            AidenDockRecents.merge(derivedBotRecents + persistedBots, AidenDockRecents.DRAWER_LIMIT) +
+            AidenDockRecents.merge(derivedWorkspaceRecents + persistedWorkspaces, AidenDockRecents.DRAWER_LIMIT)
+    }
+    val drawerPinRows = remember(drawerPins, registryStates) {
+        aidenShellDrawerPinRows(drawerPins, registryStates)
+    }
+    val pinnedWorkspaceIds = remember(drawerPins) {
+        drawerPins
+            .filter { it.kind == AidenDrawerPinKind.WORKSPACE }
+            .mapTo(HashSet()) { AidenHostObjectId(it.instanceId, it.deviceId, it.objectId) }
     }
 
     val chatHosts = remember(registryStates, preferences, archivedIdsByInstance) {
@@ -733,12 +925,35 @@ fun AidenAppShellV3Screen(
         machines = machineSummaries,
         preferredId = effectiveSelectedMachineId
     )
+    val liveVoiceTargetInstanceId = aidenShellLiveVoiceTargetId(
+        runOnMachineId = activeRunOnMachineId,
+        activeInstallationId = activeInstallationId
+    )
+    val liveVoiceTargetHostState = registryStates.firstOrNull { it.instanceId == liveVoiceTargetInstanceId }
+    val liveVoiceTargetInstallation = installations.firstOrNull { it.id == liveVoiceTargetInstanceId }
+    val activeLiveVoiceOffered = aidenCanOfferLiveVoice(
+        installation = liveVoiceTargetInstallation,
+        server = liveVoiceTargetHostState?.serverInfo,
+        isOnline = liveVoiceTargetHostState?.isOnline == true
+    )
 
     var composerText by rememberSaveable { mutableStateOf("") }
     var composerNotice by remember { mutableStateOf<String?>(null) }
     var isSending by remember { mutableStateOf(false) }
     var pendingBotDelete by remember { mutableStateOf<Pair<AidenHostObjectId, AidenBotSummary>?>(null) }
     var deletingBot by remember { mutableStateOf(false) }
+    var startingPresetId by remember { mutableStateOf<String?>(null) }
+    var workspacesFilter by remember { mutableStateOf<AidenUnifiedMachineFilter>(AidenUnifiedMachineFilter.All) }
+    var showNewWorkspaceDialog by remember { mutableStateOf(false) }
+    var newWorkspaceName by remember { mutableStateOf("") }
+    var showScratchConfirmDialog by remember { mutableStateOf(false) }
+    var showFolderBrowserSheet by remember { mutableStateOf(false) }
+    var workspaceMutating by remember { mutableStateOf(false) }
+    var pendingWorkspaceRename by remember { mutableStateOf<Pair<AidenHostObjectId, AidenWorkspace>?>(null) }
+    var workspaceRenameDraft by remember { mutableStateOf("") }
+    var pendingWorkspaceArchive by remember { mutableStateOf<Pair<AidenHostObjectId, AidenWorkspace>?>(null) }
+    var pendingWorkspaceRemove by remember { mutableStateOf<Pair<AidenHostObjectId, AidenWorkspace>?>(null) }
+    var pendingWorktreeDelete by remember { mutableStateOf<Pair<AidenHostObjectId, AidenWorkspace>?>(null) }
 
     fun openDrawer() {
         keyboardController?.hide()
@@ -785,6 +1000,58 @@ fun AidenAppShellV3Screen(
         when (target) {
             is AidenShellConversationTarget.Chat -> onNavigateToChat(target.chatId)
             is AidenShellConversationTarget.Bot -> onNavigateToBotChat(target.botId)
+            is AidenShellConversationTarget.Workspace -> {
+                navigationStore.setSelectedWorkspaceId(target.instanceId, target.workspaceId)
+                onNavigateToWorkspace(target.workspaceId)
+            }
+        }
+    }
+
+    fun workspaceTargetInstanceId(): String? = when (val filter = workspacesFilter) {
+        is AidenUnifiedMachineFilter.Machine -> filter.instanceId
+        AidenUnifiedMachineFilter.All -> activeRunOnMachineId ?: fallbackMachineId
+    }
+
+    fun clientForInstance(instanceId: String): sbtbiswas.AidenOnTheGo.networking.AidenRemoteClient? =
+        hostRegistry?.connection(instanceId)?.client
+            ?: coordinator.client.value?.takeIf { coordinator.activeInstanceId == instanceId }
+
+    fun refreshWorkspaceHost(instanceId: String) {
+        hostRegistry?.refresh(instanceId)
+        if (coordinator.activeInstanceId == instanceId) {
+            coordinator.refreshWorkspaces()
+        }
+    }
+
+    fun createWorkspaceOnTarget(create: AidenWorkspaceCreate) {
+        if (workspaceMutating) return
+        val targetId = workspaceTargetInstanceId()
+        if (targetId == null) {
+            onPairDesktop()
+            return
+        }
+        val client = clientForInstance(targetId)
+        if (client == null) {
+            coordinator.presentError(
+                resources.getString(R.string.shell_v3_error_computer_unavailable, machineNameFor(targetId))
+            )
+            return
+        }
+        workspaceMutating = true
+        uiScope.launch {
+            try {
+                client.createWorkspace(create)
+                refreshWorkspaceHost(targetId)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                coordinator.presentError(
+                    error.message?.takeIf { it.isNotBlank() }
+                        ?: resources.getString(R.string.workspace_create_failed)
+                )
+            } finally {
+                workspaceMutating = false
+            }
         }
     }
 
@@ -1054,6 +1321,7 @@ fun AidenAppShellV3Screen(
         feed = homeFeed,
         activeRuns = activeRunItems,
         selectedMachineId = activeRunOnMachineId,
+        greetingName = AidenTheme.config.homeGreetingName,
         lastVisit = lastHomeVisit,
         now = now,
         waitingChats = waitingChats,
@@ -1061,6 +1329,8 @@ fun AidenAppShellV3Screen(
         composerText = composerText,
         composerNotice = composerNotice,
         isSending = isSending,
+        isLoadingBots = homeBots.isEmpty() &&
+            registryStates.any { it.connectionState == AidenConnectionState.CONNECTING },
         hiddenMachineIds = hiddenMachineIds,
         recentChats = homeRecentChats
     )
@@ -1267,10 +1537,12 @@ fun AidenAppShellV3Screen(
                                                     showBottomRunsAccessory = !isHomeComposerFocused,
                                                     liveVoiceAvailable = activeLiveVoiceOffered && liveVoiceStarter != null,
                                                     onStartLiveVoice = liveVoiceStarter?.let { starter ->
-                                                        { starter(activeInstallationId, null, null) }
+                                                        { starter(liveVoiceTargetInstanceId, null, null) }
                                                     },
                                                     onComposerFocusedChange = { isHomeComposerFocused = it },
                                                     bottomExtraClearance = dockClearance,
+                                                    isRefreshing = refreshInFlight,
+                                                    onRefresh = { refreshHosts() },
                                                     modifier = Modifier.fillMaxSize()
                                                 )
                                             }
@@ -1389,9 +1661,37 @@ fun AidenAppShellV3Screen(
                                     onDeleteBot = { hostId, bot ->
                                         pendingBotDelete = hostId to bot
                                     },
+                                    presets = botPresets,
+                                    startingPresetId = startingPresetId,
+                                    onSelectTemplate = botsViewModel?.let { vm ->
+                                        { preset ->
+                                            if (startingPresetId == null) {
+                                                startingPresetId = preset.id
+                                                uiScope.launch {
+                                                    try {
+                                                        val createdBotId = vm.startPreset(preset)
+                                                        if (createdBotId != null) {
+                                                            activeInstallationId?.let { hostRegistry?.refresh(it) }
+                                                            onNavigateToBotChat(createdBotId)
+                                                        }
+                                                    } finally {
+                                                        startingPresetId = null
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    },
+                                    onOpenTemplateBot = { botId ->
+                                        onNavigateToBotChat(botId)
+                                    },
                                     onRefresh = { refreshHosts() },
                                     isRefreshing = refreshInFlight,
+                                    isLoading = botMachines.all { it.bots.isEmpty() } &&
+                                        registryStates.any { it.connectionState == AidenConnectionState.CONNECTING },
                                     coordinator = coordinator,
+                                    avatarClient = hostRegistry?.let { registry ->
+                                        { instanceId -> registry.connection(instanceId)?.client }
+                                    },
                                     contentWindowInsets = WindowInsets(0, 0, 0, 0),
                                     onOpenDrawer = ::openDrawer,
                                     showTopBar = true,
@@ -1410,9 +1710,21 @@ fun AidenAppShellV3Screen(
                                 AidenWorkspacesTabScreen(
                                     machines = workspaceMachines,
                                     onOpenWorkspace = { hostId, workspace ->
-                                        switchActiveHost(hostId.instanceId)
-                                        navigationStore.setSelectedWorkspaceId(hostId.instanceId, workspace.id)
-                                        onNavigateToWorkspace(workspace.id)
+                                        val subtitle = workspace.git?.branch?.trim()?.takeIf { it.isNotEmpty() }
+                                            ?: workspace.branchName?.trim()?.takeIf { it.isNotEmpty() }
+                                            ?: workspace.repositoryName?.trim()?.takeIf { it.isNotEmpty() }
+                                        val recent = aidenShellRecentItemForWorkspace(
+                                            instanceId = hostId.instanceId,
+                                            deviceId = hostId.deviceId,
+                                            machineName = machineNameFor(hostId.instanceId),
+                                            workspaceId = workspace.id,
+                                            title = workspace.name,
+                                            subtitle = subtitle
+                                        )
+                                        openConversationTarget(
+                                            AidenShellConversationTarget.Workspace(hostId.instanceId, workspace.id),
+                                            recent
+                                        )
                                     },
                                     onOpenFiles = { hostId, workspace ->
                                         switchActiveHost(hostId.instanceId)
@@ -1428,18 +1740,68 @@ fun AidenAppShellV3Screen(
                                     },
                                     onNewChat = { startChat(prompt = null) },
                                     onNewWorktree = {
-                                        coordinator.presentError(
-                                            resources.getString(R.string.shell_v3_worktree_unavailable)
-                                        )
+                                        newWorkspaceName = ""
+                                        showNewWorkspaceDialog = true
                                     },
                                     onAddComputer = onPairDesktop,
                                     modifier = Modifier.fillMaxSize(),
                                     onRefresh = { refreshHosts() },
                                     isRefreshing = refreshInFlight,
+                                    filter = workspacesFilter,
+                                    onFilterChange = { workspacesFilter = it },
                                     contentWindowInsets = WindowInsets(0, 0, 0, 0),
                                     onOpenDrawer = ::openDrawer,
                                     showTopBar = true,
-                                    bottomContentPadding = nonHomeBottomPadding
+                                    bottomContentPadding = nonHomeBottomPadding,
+                                    onNewWorkspace = {
+                                        newWorkspaceName = ""
+                                        showNewWorkspaceDialog = true
+                                    },
+                                    onNewManagedScratch = {
+                                        showScratchConfirmDialog = true
+                                    },
+                                    onAddFolder = {
+                                        val targetId = workspaceTargetInstanceId()
+                                        if (targetId == null) {
+                                            onPairDesktop()
+                                        } else {
+                                            switchActiveHost(targetId)
+                                            showFolderBrowserSheet = true
+                                        }
+                                    },
+                                    onRenameWorkspace = { hostId, workspace ->
+                                        pendingWorkspaceRename = hostId to workspace
+                                        workspaceRenameDraft = workspace.name
+                                    },
+                                    onToggleArchiveWorkspace = { hostId, workspace, currentlyArchived ->
+                                        if (currentlyArchived) {
+                                            coordinator.archiveStore.unarchive(workspace.id, hostId.instanceId)
+                                        } else if (!coordinator.archiveStore.hasAcknowledgedDeviceOnlyArchive.value) {
+                                            pendingWorkspaceArchive = hostId to workspace
+                                        } else {
+                                            coordinator.archiveStore.archive(workspace.id, hostId.instanceId)
+                                        }
+                                    },
+                                    onRemoveWorkspace = { hostId, workspace ->
+                                        pendingWorkspaceRemove = hostId to workspace
+                                    },
+                                    onDeleteManagedWorktree = { hostId, workspace ->
+                                        pendingWorktreeDelete = hostId to workspace
+                                    },
+                                    onPinWorkspace = drawerPinsStore?.let { store ->
+                                        { hostId, workspace ->
+                                            uiScope.launch {
+                                                store.togglePin(
+                                                    AidenDrawerPin.workspace(
+                                                        instanceId = hostId.instanceId,
+                                                        deviceId = hostId.deviceId,
+                                                        workspaceId = workspace.id
+                                                    )
+                                                )
+                                            }
+                                        }
+                                    },
+                                    pinnedWorkspaceIds = pinnedWorkspaceIds
                                 )
                             }
                         }
@@ -1513,7 +1875,7 @@ fun AidenAppShellV3Screen(
                         selection = selectedDrawerTab,
                         needsYouCount = inboxState.needsYouCount,
                         onSelect = { tab -> selectTab(tab) },
-                        recents = recents,
+                        recents = dockRecents,
                         onOpenRecent = { item -> openRecent(item) },
                         onNewChatFooter = { startChat(prompt = null) },
                         showAuxiliaryActions = false
@@ -1572,7 +1934,7 @@ fun AidenAppShellV3Screen(
                         onOpenAppearance()
                     },
                     usageEnabled = onOpenUsage != null,
-                    recentChats = recents.filter { !it.isBot },
+                    recentChats = drawerRecentChats,
                     onOpenRecent = { item ->
                         closeDrawer()
                         openRecent(item)
@@ -1589,7 +1951,25 @@ fun AidenAppShellV3Screen(
                     onOpenComputersSheet = {
                         closeDrawer()
                         showsRunOnSheet = true
-                    }
+                    },
+                    pinnedItems = drawerPinRows,
+                    onOpenPin = { item ->
+                        closeDrawer()
+                        when (item.pin.kind) {
+                            AidenDrawerPinKind.BOT -> openConversationTarget(
+                                AidenShellConversationTarget.Bot(item.pin.instanceId, item.pin.objectId)
+                            )
+                            AidenDrawerPinKind.WORKSPACE -> openConversationTarget(
+                                AidenShellConversationTarget.Workspace(item.pin.instanceId, item.pin.objectId)
+                            )
+                        }
+                    },
+                    onUnpin = drawerPinsStore?.let { store ->
+                        { pin -> uiScope.launch { store.unpin(pin) } }
+                    },
+                    isLoadingRecents = drawerRecentChats.isEmpty() &&
+                        registryStates.any { it.connectionState == AidenConnectionState.CONNECTING },
+                    coordinator = coordinator
                 )
             }
         ) {
@@ -1675,6 +2055,299 @@ fun AidenAppShellV3Screen(
                 AidenDialogDismissButton(
                     text = stringResource(R.string.action_cancel),
                     onClick = { if (!deletingBot) pendingBotDelete = null }
+                )
+            },
+            shape = AidenShape.Dialog,
+            containerColor = AidenTheme.palette.raised
+        )
+    }
+
+    if (showNewWorkspaceDialog) {
+        AlertDialog(
+            onDismissRequest = { if (!workspaceMutating) showNewWorkspaceDialog = false },
+            title = { Text(stringResource(R.string.workspace_menu_new)) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(stringResource(R.string.workspace_new_dialog_body))
+                    TextField(
+                        colors = aidenTextFieldColors(),
+                        value = newWorkspaceName,
+                        onValueChange = { newWorkspaceName = it },
+                        placeholder = { Text(stringResource(R.string.workspace_name_placeholder)) },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+            },
+            confirmButton = {
+                AidenDialogConfirmButton(
+                    text = stringResource(R.string.action_create),
+                    enabled = !workspaceMutating && newWorkspaceName.trim().isNotEmpty(),
+                    onClick = {
+                        val trimmed = newWorkspaceName.trim()
+                        if (trimmed.isNotEmpty()) {
+                            showNewWorkspaceDialog = false
+                            createWorkspaceOnTarget(AidenWorkspaceCreate.Folderless(name = trimmed))
+                        }
+                    }
+                )
+            },
+            dismissButton = {
+                AidenDialogDismissButton(
+                    text = stringResource(R.string.action_cancel),
+                    onClick = { showNewWorkspaceDialog = false }
+                )
+            },
+            shape = AidenShape.Dialog,
+            containerColor = AidenTheme.palette.raised
+        )
+    }
+
+    if (showScratchConfirmDialog) {
+        AlertDialog(
+            onDismissRequest = { if (!workspaceMutating) showScratchConfirmDialog = false },
+            title = { Text(stringResource(R.string.workspace_scratch_dialog_title)) },
+            text = { Text(stringResource(R.string.workspace_scratch_dialog_body)) },
+            confirmButton = {
+                AidenDialogConfirmButton(
+                    text = stringResource(R.string.workspace_scratch_dialog_confirm),
+                    enabled = !workspaceMutating,
+                    onClick = {
+                        showScratchConfirmDialog = false
+                        createWorkspaceOnTarget(AidenWorkspaceCreate.Scratch())
+                    }
+                )
+            },
+            dismissButton = {
+                AidenDialogDismissButton(
+                    text = stringResource(R.string.action_cancel),
+                    onClick = { showScratchConfirmDialog = false }
+                )
+            },
+            shape = AidenShape.Dialog,
+            containerColor = AidenTheme.palette.raised
+        )
+    }
+
+    if (showFolderBrowserSheet) {
+        val targetId = workspaceTargetInstanceId()
+        ModalBottomSheet(
+            onDismissRequest = { showFolderBrowserSheet = false },
+            sheetState = rememberAidenFullSheetState(),
+            containerColor = palette.canvas,
+            dragHandle = null,
+            sheetGesturesEnabled = AidenUi.ScrollableSheetGesturesEnabled
+        ) {
+            AidenFolderBrowserSheet(
+                coordinator = coordinator,
+                onDismiss = { showFolderBrowserSheet = false },
+                onFolderAdded = {
+                    showFolderBrowserSheet = false
+                    coordinator.refreshWorkspaces()
+                    targetId?.let { hostRegistry?.refresh(it) }
+                }
+            )
+        }
+    }
+
+    pendingWorkspaceRename?.let { (hostId, workspace) ->
+        AlertDialog(
+            onDismissRequest = { if (!workspaceMutating) pendingWorkspaceRename = null },
+            title = { Text(stringResource(R.string.workspace_rename_dialog_title)) },
+            text = {
+                TextField(
+                    colors = aidenTextFieldColors(),
+                    value = workspaceRenameDraft,
+                    onValueChange = { workspaceRenameDraft = it },
+                    label = { Text(stringResource(R.string.workspace_name_label)) },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            },
+            confirmButton = {
+                AidenDialogConfirmButton(
+                    text = stringResource(R.string.action_save),
+                    enabled = !workspaceMutating && workspaceRenameDraft.trim().isNotEmpty(),
+                    onClick = {
+                        val trimmed = workspaceRenameDraft.trim()
+                        if (trimmed.isEmpty() || trimmed == workspace.name) {
+                            pendingWorkspaceRename = null
+                            return@AidenDialogConfirmButton
+                        }
+                        val client = clientForInstance(hostId.instanceId)
+                        if (client == null) {
+                            coordinator.presentError(
+                                resources.getString(R.string.workspace_rename_failed, workspace.name)
+                            )
+                            pendingWorkspaceRename = null
+                            return@AidenDialogConfirmButton
+                        }
+                        workspaceMutating = true
+                        uiScope.launch {
+                            try {
+                                client.updateWorkspace(
+                                    id = workspace.id,
+                                    revision = workspace.revision,
+                                    patch = AidenWorkspacePatch(name = trimmed)
+                                )
+                                refreshWorkspaceHost(hostId.instanceId)
+                            } catch (cancelled: CancellationException) {
+                                throw cancelled
+                            } catch (error: Exception) {
+                                coordinator.presentError(
+                                    error.message?.takeIf { it.isNotBlank() }
+                                        ?: resources.getString(R.string.workspace_rename_failed, workspace.name)
+                                )
+                            } finally {
+                                workspaceMutating = false
+                                pendingWorkspaceRename = null
+                            }
+                        }
+                    }
+                )
+            },
+            dismissButton = {
+                AidenDialogDismissButton(
+                    text = stringResource(R.string.action_cancel),
+                    onClick = { if (!workspaceMutating) pendingWorkspaceRename = null }
+                )
+            },
+            shape = AidenShape.Dialog,
+            containerColor = AidenTheme.palette.raised
+        )
+    }
+
+    pendingWorkspaceArchive?.let { (hostId, workspace) ->
+        AlertDialog(
+            onDismissRequest = { pendingWorkspaceArchive = null },
+            title = { Text(stringResource(R.string.workspace_archive_dialog_title)) },
+            text = { Text(stringResource(R.string.workspace_archive_dialog_body)) },
+            confirmButton = {
+                AidenDialogConfirmButton(
+                    text = stringResource(R.string.workspace_archive_dialog_confirm),
+                    onClick = {
+                        coordinator.archiveStore.acknowledgeDeviceOnlyArchive()
+                        coordinator.archiveStore.archive(workspace.id, hostId.instanceId)
+                        pendingWorkspaceArchive = null
+                    }
+                )
+            },
+            dismissButton = {
+                AidenDialogDismissButton(
+                    text = stringResource(R.string.action_cancel),
+                    onClick = { pendingWorkspaceArchive = null }
+                )
+            },
+            shape = AidenShape.Dialog,
+            containerColor = AidenTheme.palette.raised
+        )
+    }
+
+    pendingWorkspaceRemove?.let { (hostId, workspace) ->
+        AlertDialog(
+            onDismissRequest = { if (!workspaceMutating) pendingWorkspaceRemove = null },
+            title = { Text(stringResource(R.string.workspace_remove_dialog_title)) },
+            text = { Text(stringResource(R.string.workspace_remove_dialog_body, workspace.name)) },
+            confirmButton = {
+                AidenDialogConfirmButton(
+                    text = stringResource(R.string.action_remove),
+                    destructive = true,
+                    enabled = !workspaceMutating,
+                    onClick = {
+                        val client = clientForInstance(hostId.instanceId)
+                        if (client == null) {
+                            coordinator.presentError(
+                                resources.getString(R.string.workspace_remove_failed, workspace.name)
+                            )
+                            pendingWorkspaceRemove = null
+                            return@AidenDialogConfirmButton
+                        }
+                        workspaceMutating = true
+                        uiScope.launch {
+                            try {
+                                client.removeWorkspace(workspace.id, workspace.revision)
+                                coordinator.archiveStore.forget(workspace.id, hostId.instanceId)
+                                drawerPinsStore?.unpin(
+                                    AidenDrawerPin.workspace(hostId.instanceId, hostId.deviceId, workspace.id)
+                                )
+                                refreshWorkspaceHost(hostId.instanceId)
+                            } catch (cancelled: CancellationException) {
+                                throw cancelled
+                            } catch (error: Exception) {
+                                coordinator.presentError(
+                                    error.message?.takeIf { it.isNotBlank() }
+                                        ?: resources.getString(R.string.workspace_remove_failed, workspace.name)
+                                )
+                            } finally {
+                                workspaceMutating = false
+                                pendingWorkspaceRemove = null
+                            }
+                        }
+                    }
+                )
+            },
+            dismissButton = {
+                AidenDialogDismissButton(
+                    text = stringResource(R.string.action_cancel),
+                    onClick = { if (!workspaceMutating) pendingWorkspaceRemove = null }
+                )
+            },
+            shape = AidenShape.Dialog,
+            containerColor = AidenTheme.palette.raised
+        )
+    }
+
+    pendingWorktreeDelete?.let { (hostId, workspace) ->
+        AlertDialog(
+            onDismissRequest = { if (!workspaceMutating) pendingWorktreeDelete = null },
+            title = { Text(stringResource(R.string.workspace_delete_worktree_dialog_title)) },
+            text = { Text(stringResource(R.string.workspace_delete_worktree_dialog_body)) },
+            confirmButton = {
+                AidenDialogConfirmButton(
+                    text = stringResource(R.string.workspace_delete_worktree_dialog_confirm),
+                    destructive = true,
+                    enabled = !workspaceMutating,
+                    onClick = {
+                        val client = clientForInstance(hostId.instanceId)
+                        if (client == null) {
+                            coordinator.presentError(
+                                resources.getString(R.string.workspace_delete_worktree_failed)
+                            )
+                            pendingWorktreeDelete = null
+                            return@AidenDialogConfirmButton
+                        }
+                        workspaceMutating = true
+                        uiScope.launch {
+                            try {
+                                client.deleteManagedGitWorktree(
+                                    workspaceId = workspace.id,
+                                    revision = workspace.revision,
+                                    idempotencyKey = UUID.randomUUID()
+                                )
+                                coordinator.archiveStore.forget(workspace.id, hostId.instanceId)
+                                drawerPinsStore?.unpin(
+                                    AidenDrawerPin.workspace(hostId.instanceId, hostId.deviceId, workspace.id)
+                                )
+                                refreshWorkspaceHost(hostId.instanceId)
+                            } catch (cancelled: CancellationException) {
+                                throw cancelled
+                            } catch (error: Exception) {
+                                coordinator.presentError(
+                                    error.message?.takeIf { it.isNotBlank() }
+                                        ?: resources.getString(R.string.workspace_delete_worktree_failed)
+                                )
+                            } finally {
+                                workspaceMutating = false
+                                pendingWorktreeDelete = null
+                            }
+                        }
+                    }
+                )
+            },
+            dismissButton = {
+                AidenDialogDismissButton(
+                    text = stringResource(R.string.action_cancel),
+                    onClick = { if (!workspaceMutating) pendingWorktreeDelete = null }
                 )
             },
             shape = AidenShape.Dialog,
