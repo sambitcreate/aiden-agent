@@ -46,11 +46,12 @@ fn sdk_message(status: u16, error: Option<&Value>, text_message: Option<&str>) -
 }
 
 /// What the OpenAI SDK makes of an HTTP error: `(error.message, error.error)` where `error.error`
-/// is the body's `error` member.
+/// is the body's `error` member, or the whole body of a provider that has none (`makeStatusError`).
 pub fn openai_sdk_error(status: u16, body: &str) -> (String, Option<Value>) {
     match aiden_json::parse(body) {
         Ok(json) => {
-            let inner = json.get("error").filter(|e| !e.is_null()).cloned();
+            let whole = || (json.is_object() || json.as_array().is_some()).then(|| json.clone());
+            let inner = json.get("error").filter(|e| !e.is_null()).cloned().or_else(whole);
             (sdk_message(status, inner.as_ref(), None), inner)
         }
         Err(_) => (sdk_message(status, None, Some(body)), None),

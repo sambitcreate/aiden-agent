@@ -9,16 +9,18 @@ use std::time::Duration;
 use aiden_core::Clock;
 
 use crate::api::{
-    self, Authorizer, HttpRequest, ProtocolStream, anthropic_messages, bedrock_converse_stream, google_generative_ai,
-    mistral_conversations, openai_codex_responses, openai_completions, openai_responses, pi_messages,
+    self, Authorizer, HttpRequest, ProtocolStream, anthropic_messages, azure_openai_responses, bedrock_converse_stream,
+    google_generative_ai, google_vertex, mistral_conversations, openai_codex_responses, openai_completions,
+    openai_responses, pi_messages,
 };
 use crate::error::RequestFailure;
 use crate::event::{AbortHandle, AssistantMessageEvent, EventStream};
 use crate::faux::FauxProvider;
+use crate::provider_requests;
 use crate::types::{
-    API_ANTHROPIC_MESSAGES, API_BEDROCK_CONVERSE_STREAM, API_FAUX, API_GOOGLE_GENERATIVE_AI, API_MISTRAL_CONVERSATIONS,
-    API_OPENAI_CODEX_RESPONSES, API_OPENAI_COMPLETIONS, API_OPENAI_RESPONSES, API_PI_MESSAGES, Context, Model,
-    SimpleStreamOptions,
+    API_ANTHROPIC_MESSAGES, API_AZURE_OPENAI_RESPONSES, API_BEDROCK_CONVERSE_STREAM, API_FAUX,
+    API_GOOGLE_GENERATIVE_AI, API_GOOGLE_VERTEX, API_MISTRAL_CONVERSATIONS, API_OPENAI_CODEX_RESPONSES,
+    API_OPENAI_COMPLETIONS, API_OPENAI_RESPONSES, API_PI_MESSAGES, Context, Model, SimpleStreamOptions,
 };
 
 const POLL: Duration = Duration::from_millis(25);
@@ -91,6 +93,8 @@ enum Protocol {
     PiMessages,
     MistralConversations,
     BedrockConverseStream,
+    AzureOpenAiResponses,
+    GoogleVertex,
 }
 
 impl Protocol {
@@ -104,6 +108,8 @@ impl Protocol {
             API_PI_MESSAGES => Self::PiMessages,
             API_MISTRAL_CONVERSATIONS => Self::MistralConversations,
             API_BEDROCK_CONVERSE_STREAM => Self::BedrockConverseStream,
+            API_AZURE_OPENAI_RESPONSES => Self::AzureOpenAiResponses,
+            API_GOOGLE_VERTEX => Self::GoogleVertex,
             _ => return None,
         })
     }
@@ -120,12 +126,12 @@ pub fn speaks(api: &str) -> bool {
 }
 
 /// Whether [`prepare`] can build a request that reaches somebody: the protocol is one of this app's
-/// and the address is complete. Pi's lists leave Azure's address empty and Cloudflare's with
-/// `{CLOUDFLARE_ACCOUNT_ID}` in it; nothing here fills those in.
-pub fn can_reach(api: &str, base_url: &str) -> bool {
+/// and the address is complete, or becomes it with what the person's sign-in says.
+pub fn can_reach(provider: &str, api: &str, base_url: &str) -> bool {
     Protocol::of(api).is_some_and(|protocol| match base_url.trim() {
-        "" => protocol.has_default_address(),
-        address => !address.contains(['{', '}']),
+        "" if protocol.has_default_address() => true,
+        address if !address.is_empty() && !address.contains(['{', '}']) => true,
+        address => provider_requests::completes(provider, api, address),
     })
 }
 
@@ -138,11 +144,14 @@ pub fn prepare(
 ) -> Result<(HttpRequest, Box<dyn ProtocolStream>), String> {
     let protocol =
         Protocol::of(&model.api).ok_or_else(|| format!("No API provider registered for api: {}", model.api))?;
+    let options = &*provider_requests::options_of(model, options);
+    let model = &*provider_requests::model_of(model, &options.env)?;
     Ok(match protocol {
-        Protocol::OpenAiCompletions => (
-            openai_completions::build_request(model, context, options)?,
-            Box::new(openai_completions::Parser::new(model, now)),
-        ),
+        Protocol::OpenAiCompletions => {
+            let mut request = openai_completions::build_request(model, context, options)?;
+            request.body = provider_requests::body_of(model, &options.env, request.body);
+            (request, Box::new(openai_completions::Parser::new(model, now)))
+        }
         Protocol::AnthropicMessages => (
             anthropic_messages::build_request(model, context, options)?,
             Box::new(anthropic_messages::Parser::new(model, context, options, now)),
@@ -168,6 +177,14 @@ pub fn prepare(
         ),
         Protocol::BedrockConverseStream => {
             let (request, parser) = bedrock_converse_stream::prepare(model, context, options, now)?;
+            (request, Box::new(parser))
+        }
+        Protocol::AzureOpenAiResponses => (
+            azure_openai_responses::build_request(model, context, options)?,
+            Box::new(openai_responses::Parser::azure(model, now)),
+        ),
+        Protocol::GoogleVertex => {
+            let (request, parser) = google_vertex::prepare(model, context, options, now)?;
             (request, Box::new(parser))
         }
     })

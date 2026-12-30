@@ -67,7 +67,7 @@ pub fn provider(id: &str) -> Option<&'static BuiltinProvider> {
 
 /// Whether this app can send to `model`, so that it may be offered.
 pub fn is_reachable(model: &Model) -> bool {
-    can_reach(&model.api, &model.base_url)
+    can_reach(&model.provider, &model.api, &model.base_url)
 }
 
 /// The [`pinned_models`] that this app can send to. Only these are offered; what is saved for the

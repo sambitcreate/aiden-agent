@@ -55,7 +55,15 @@ const PROVIDER_ENV_NAMES: &[(&str, &[&str])] = &[
     ),
     (
         "google-vertex",
-        &["HOME", "GOOGLE_APPLICATION_CREDENTIALS", "GOOGLE_CLOUD_PROJECT", "GCLOUD_PROJECT", "GOOGLE_CLOUD_LOCATION"],
+        &[
+            "HOME",
+            "USERPROFILE",
+            "APPDATA",
+            "GOOGLE_APPLICATION_CREDENTIALS",
+            "GOOGLE_CLOUD_PROJECT",
+            "GCLOUD_PROJECT",
+            "GOOGLE_CLOUD_LOCATION",
+        ],
     ),
     ("cloudflare-workers-ai", &["CLOUDFLARE_ACCOUNT_ID"]),
     ("cloudflare-ai-gateway", &["CLOUDFLARE_ACCOUNT_ID", "CLOUDFLARE_GATEWAY_ID"]),

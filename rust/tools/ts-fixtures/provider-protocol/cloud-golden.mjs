@@ -1,12 +1,13 @@
-// Byte goldens for the Rust pi-ai port's cloud providers: Mistral, Azure OpenAI, Google Vertex AI
-// and Amazon Bedrock. Drives the real @earendil-works/pi-ai adapters through `streamSimple` and
+// Byte goldens for the Rust pi-ai port's cloud providers: Mistral, Azure OpenAI, Google Vertex AI,
+// Cloudflare and Amazon Bedrock. Drives the real @earendil-works/pi-ai adapters through `streamSimple` and
 // records the request (URL, headers, body text), the response chunks and every event at push time
 // without `partial`.
 //
-// Mistral, Azure and Vertex go through `fetch`, which an in-process responder replaces. The AWS SDK
+// All but Bedrock go through `fetch`, which an in-process responder replaces. The AWS SDK
 // has no fetch hook: Bedrock talks HTTP/1.1 to a server on 127.0.0.1 that answers with the AWS
 // binary event stream. No other network, no real key, no AWS profile and no Google credential file:
-// every variable the SDKs read is cleared, and HOME is an empty folder.
+// every variable the SDKs read is cleared, and HOME is an empty folder. The credential files of the
+// Vertex cases are made up, and what Google's library asks for a token is recorded, not sent.
 //
 // Deterministic: Date.now() is fixed and response bodies are fixed. Dropped: `durationMs`, the
 // SDKs' telemetry headers (`x-stainless-*`, `x-goog-api-client`, `amz-sdk-*`, `x-amz-user-agent`)
@@ -15,16 +16,16 @@
 // Usage:
 //   node rust/tools/ts-fixtures/provider-protocol/cloud-golden.mjs [--pi-ai-root <checkout> --ts-commit <sha>]
 
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { writeFixture } from "../lib/fixture.mjs";
 import { pinnedPiRoot } from "../lib/preflight.mjs";
 import { awsEventStream, bedrockCases, targetCases } from "./cloud-bedrock-cases.mjs";
-import { azureCases, mistralCases, vertexCases } from "./cloud-fetch-cases.mjs";
+import { azureCases, cloudflareCases, mistralCases, vertexCases } from "./cloud-fetch-cases.mjs";
 
 const NOW = 1_767_225_600_000;
 const root = pinnedPiRoot(["openai", "@google/genai", "@aws-sdk/client-bedrock-runtime"]);
@@ -37,13 +38,21 @@ const home = mkdtempSync(join(tmpdir(), "aiden-cloud-golden-"));
 process.env.HOME = home;
 process.env.AWS_EC2_METADATA_DISABLED = "true";
 
+const { cloudflareAIGatewayProvider } = await load("providers/cloudflare-ai-gateway.js");
+const { cloudflareWorkersAIProvider } = await load("providers/cloudflare-workers-ai.js");
 const { AssistantMessageEventStream } = await load("utils/event-stream.js");
 const { normalizeContext } = await load("utils/transcript.js");
 const apis = {
   "mistral-conversations": await load("api/mistral-conversations.js"),
   "azure-openai-responses": await load("api/azure-openai-responses.js"),
   "google-vertex": await load("api/google-vertex.js"),
+  // Only Azure's provider changes the address and the model of a chat-completions request.
+  "openai-completions": (await load("providers/azure.js")).azureProvider(),
   "bedrock-converse-stream": await load("api/bedrock-converse-stream.js"),
+};
+const providers = {
+  "cloudflare-ai-gateway": cloudflareAIGatewayProvider(),
+  "cloudflare-workers-ai": cloudflareWorkersAIProvider(),
 };
 const piRequire = createRequire(join(dist, "api", "bedrock-converse-stream.js"));
 const fromPi = (name) => import(pathToFileURL(piRequire.resolve(name)).href);
@@ -51,8 +60,11 @@ const piVersion = JSON.parse(readFileSync(join(dist, "..", "package.json"), "utf
 Date.now = () => NOW;
 
 let recorded = [];
+/** Set when one stream passes the events of another on: only the outer one counts. */
+let outer;
 const originalPush = AssistantMessageEventStream.prototype.push;
 AssistantMessageEventStream.prototype.push = function push(event) {
+  if (outer && this !== outer) return originalPush.call(this, event);
   const { partial: _partial, ...rest } = event;
   const snapshot = JSON.parse(JSON.stringify(rest));
   for (const key of ["message", "error"]) if (snapshot[key]) delete snapshot[key].durationMs;
@@ -133,16 +145,72 @@ async function overLoopback(testCase, chunks, drive) {
   return request;
 }
 
+/** Puts credential files into HOME and answers what Google's library asks for a token. */
+async function withGoogleFiles({ files = {}, tokenReplies = [] }, asked, drive) {
+  for (const [name, content] of Object.entries(files)) {
+    const path = join(home, name);
+    mkdirSync(dirname(path), { recursive: true });
+    writeFileSync(path, JSON.stringify(content));
+  }
+  const vertexRequire = createRequire(join(dist, "api", "google-vertex.js"));
+  const authRequire = createRequire(createRequire(vertexRequire.resolve("@google/genai")).resolve("google-auth-library"));
+  const { Gaxios } = authRequire("gaxios");
+  const { request } = Gaxios.prototype;
+  const OriginalDate = globalThis.Date;
+  const replies = [...tokenReplies];
+  Gaxios.prototype.request = async (options) => {
+    // The library also looks for a machine at Google, whose project it would name.
+    if (/computeMetadata/u.test(String(options.url))) throw new Error("no such machine");
+    const { data } = options;
+    const headers = kept(new Headers(options.headers ?? {}));
+    delete headers["user-agent"];
+    asked.push({ method: options.method, url: String(options.url), headers, body: data instanceof URLSearchParams ? data.toString() : JSON.stringify(data) });
+    if (replies.length === 0) throw new Error("not expected");
+    return { status: 200, headers: new Headers(), data: structuredClone(replies.shift()) };
+  };
+  globalThis.Date = class extends OriginalDate {
+    constructor(...args) {
+      super(...(args.length === 0 ? [NOW] : args));
+    }
+  };
+  try {
+    return await drive();
+  } finally {
+    Gaxios.prototype.request = request;
+    globalThis.Date = OriginalDate;
+    for (const name of Object.keys(files)) rmSync(join(home, name));
+  }
+}
+
+/** The options of a request after the provider has turned the stored credential into its sign-in. */
+async function signedIn({ model, credential, ambient = {} }, options) {
+  if (!credential) return options;
+  const { signal } = new AbortController();
+  const ctx = { env: async (name) => ambient[name], fileExists: async () => false };
+  const { auth, env } = await providers[model.provider].auth.apiKey.resolve({ ctx, credential, signal });
+  return { ...options, ...auth, env, headers: { ...auth.headers, ...options.headers } };
+}
+
 async function run(testCase) {
-  const { name, model, context, options = {}, env = {}, ambient = {}, response = {} } = testCase;
+  const { name, model, context, options = {}, ambient = {}, response = {}, files, tokenReplies, credential } = testCase;
+  const env = Object.fromEntries(
+    Object.entries(testCase.env ?? {}).map(([key, value]) => [key, value.replace("{HOME}", home)]),
+  );
   recorded = [];
+  outer = undefined;
+  const tokenRequests = [];
   const body = Buffer.isBuffer(response.body) ? response.body : Buffer.from(response.body ?? "", "utf8");
   const chunks = chunk(body, response.chunkSize ?? 31);
   Object.assign(process.env, ambient);
   let thrown;
   const drive = async (target) => {
     try {
-      const stream = apis[model.api].streamSimple(target, normalizeContext(context), { ...options, env });
+      const signIn = await signedIn(testCase, options);
+      const stream = (providers[model.provider] ?? apis[model.api]).streamSimple(target, normalizeContext(context), {
+        ...signIn,
+        env: { ...env, ...signIn.env },
+      });
+      if (model.api === "openai-completions" || providers[model.provider]) outer = stream;
       for await (const _ of stream) {
         // Events are recorded at push time.
       }
@@ -152,7 +220,8 @@ async function run(testCase) {
   };
   let request;
   try {
-    request = await (model.api === "bedrock-converse-stream" ? overLoopback : overFetch)(testCase, chunks, drive);
+    const over = model.api === "bedrock-converse-stream" ? overLoopback : overFetch;
+    request = await withGoogleFiles(testCase, tokenRequests, () => over(testCase, chunks, drive));
   } finally {
     for (const key of Object.keys(ambient)) delete process.env[key];
   }
@@ -161,8 +230,10 @@ async function run(testCase) {
     model,
     context,
     options,
-    env,
+    env: testCase.env ?? {},
     ambient,
+    ...(credential ? { credential } : {}),
+    ...(files ? { files, tokenReplies, tokenRequests } : {}),
     ...(request ? { request } : {}),
     ...(thrown === undefined ? {} : { thrown }),
     response: {
@@ -245,7 +316,7 @@ async function signatures() {
 }
 
 const cases = [];
-for (const testCase of [...mistralCases, ...azureCases, ...vertexCases, ...bedrockCases]) cases.push(await run(testCase));
+for (const testCase of [...mistralCases, ...azureCases, ...vertexCases, ...cloudflareCases, ...bedrockCases]) cases.push(await run(testCase));
 const targets = [];
 for (const targetCase of targetCases) targets.push(await target(targetCase));
 const signed = await signatures();

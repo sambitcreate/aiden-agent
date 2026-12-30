@@ -266,7 +266,8 @@ pub(super) fn take_unreachable(providers: &mut Vec<CliRegisteredProvider>) -> Un
     let mut taken = Unreachable::default();
     providers.retain_mut(|provider| {
         let built_in = provider.can_refresh_models;
-        let works = |api: &str, address: &str| can_reach(api, address) || (!built_in && speaks(api));
+        let id = provider.id.clone();
+        let works = |api: &str, address: &str| can_reach(&id, api, address) || (!built_in && speaks(api));
         let models = std::mem::take(&mut provider.models).into_iter();
         let (kept, out): (Vec<Model>, Vec<Model>) = models.partition(|model| works(&model.api, &model.base_url));
         let stays = !kept.is_empty() || works(&provider.api, &provider.base_url);

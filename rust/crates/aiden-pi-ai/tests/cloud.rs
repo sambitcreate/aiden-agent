@@ -1,4 +1,5 @@
-//! Byte goldens for the cloud providers: Mistral, Azure OpenAI, Google Vertex AI and Amazon Bedrock.
+//! Byte goldens for the cloud providers: Mistral, Azure OpenAI, Google Vertex AI, Cloudflare and
+//! Amazon Bedrock.
 //!
 //! `rust/tools/ts-fixtures/provider-protocol/cloud-golden.mjs` drives the real pi-ai 1.10.0 adapters
 //! through `streamSimple` and records each request (URL, headers, exact body bytes), the response
@@ -11,7 +12,9 @@ use aiden_pi_ai::api::{self, ProtocolStream};
 use aiden_pi_ai::aws::credentials::Credentials;
 use aiden_pi_ai::aws::event_stream::EventStreamDecoder;
 use aiden_pi_ai::aws::sigv4::{Scope, Unsigned, sign};
+use aiden_pi_ai::credential_http::CredentialReply;
 use aiden_pi_ai::error::RequestFailure;
+use aiden_pi_ai::google_credentials;
 use aiden_pi_ai::provider_env::ProviderEnv;
 use aiden_pi_ai::transport::prepare;
 use aiden_pi_ai::{AssistantMessageEvent, CacheRetention, Context, Model, SimpleStreamOptions};
@@ -34,6 +37,24 @@ fn object(value: &Value, key: &str) -> Object {
     value.get(key).and_then(Value::as_object).cloned().unwrap_or_default()
 }
 
+/// The settings of a case: its environment and what the stored credential holds, with `home` as the
+/// person's own folder.
+fn settings(case: &Value, home: &str) -> ProviderEnv {
+    let ambient = object(case, "ambient");
+    let ambient = |name: &str| match name {
+        "HOME" => Some(home.to_owned()),
+        name => ambient.get(name).and_then(Value::as_str).map(str::to_owned),
+    };
+    let mut stored = object(case, "env");
+    for (name, value) in case.get("credential").map(|credential| object(credential, "env")).unwrap_or_default() {
+        stored.insert(name, value);
+    }
+    for (_, value) in stored.iter_mut() {
+        *value = Value::from(value.as_str().unwrap_or_default().replace("{HOME}", home));
+    }
+    ProviderEnv::of(text(case.get("model").expect("model"), "provider"), Some(&stored), &ambient)
+}
+
 fn options(case: &Value) -> SimpleStreamOptions {
     let raw = object(case, "options");
     let string = |key: &str| raw.get(key).and_then(Value::as_str).map(str::to_owned);
@@ -44,9 +65,9 @@ fn options(case: &Value) -> SimpleStreamOptions {
         assert!(known.contains(&&**key), "option {key} is not passed on");
     }
     let headers = raw.get("headers").and_then(Value::as_object).cloned().unwrap_or_default();
-    let ambient = object(case, "ambient");
+    let stored_key = case.get("credential").map(|credential| text(credential, "key").to_owned());
     SimpleStreamOptions {
-        api_key: string("apiKey"),
+        api_key: string("apiKey").or(stored_key),
         session_id: string("sessionId"),
         max_tokens: number("maxTokens"),
         temperature: number("temperature"),
@@ -58,11 +79,7 @@ fn options(case: &Value) -> SimpleStreamOptions {
             _ => CacheRetention::Short,
         }),
         headers: headers.iter().map(|(name, value)| (name.to_string(), value.as_str().map(str::to_owned))).collect(),
-        env: ProviderEnv::of(
-            text(case.get("model").expect("model"), "provider"),
-            Some(&object(case, "env")),
-            &|name| ambient.get(name).and_then(Value::as_str).map(str::to_owned),
-        ),
+        env: settings(case, "/nobody"),
         ..SimpleStreamOptions::default()
     }
 }
@@ -95,6 +112,41 @@ fn assert_same_json(actual: &str, expected: &str, what: &str) {
 /// The address without the machine: the AWS SDK sent its requests to the generator's own server.
 fn path_of(url: &str) -> &str {
     url.split_once("://").and_then(|(_, rest)| rest.find('/').map(|at| &rest[at..])).unwrap_or(url)
+}
+
+/// What lets a request through and is asked for when it is sent: a token of Google Cloud.
+fn is_token(name: &str) -> bool {
+    name == "authorization" || name == "x-goog-user-project"
+}
+
+/// Google's own library asked for these tokens, with these files.
+fn check_tokens(case: &Value, name: &str) {
+    let home = tempfile::tempdir().unwrap();
+    for (path, content) in object(case, "files").iter() {
+        let path = home.path().join(&**path);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, aiden_json::to_string(content)).unwrap();
+    }
+    let env = settings(case, &home.path().display().to_string());
+    let list = |key: &str| case.get(key).and_then(Value::as_array).cloned().unwrap_or_default();
+    let (expected, replies) = (list("tokenRequests"), list("tokenReplies"));
+    let sent = std::cell::Cell::new(0);
+    let headers = google_credentials::headers(&env, 1_767_225_600_000.0, &|request| {
+        let (index, recorded) = (sent.get(), &expected[sent.get()]);
+        sent.set(index + 1);
+        assert_eq!((request.method, request.url), (text(recorded, "method"), text(recorded, "url")), "{name}");
+        assert_eq!(request.body, Some(text(recorded, "body")), "{name}");
+        let headers = request.headers.iter().filter(|(name, _)| name != "content-type");
+        let headers: Object = headers.map(|(name, value)| (name.clone(), Value::from(value.as_str()))).collect();
+        assert_eq!(headers, object(recorded, "headers"), "{name}");
+        Ok(CredentialReply { status: 200, body: aiden_json::to_string(&replies[index]) })
+    });
+    assert_eq!(sent.get(), expected.len(), "{name}: requests for a token");
+    let recorded = object(case.get("request").expect("request"), "headers");
+    let recorded = recorded.iter().filter(|(name, _)| is_token(name));
+    let recorded: Vec<_> =
+        recorded.map(|(name, value)| (name.to_string(), value.as_str().unwrap().to_owned())).collect();
+    assert_eq!(headers, Ok(recorded), "{name}");
 }
 
 /// What signs a request changes with the time and the port, so a recorded signature names only the
@@ -138,7 +190,13 @@ fn check_case(name: &str) {
     assert_same_json(&built.body, text(request, "body"), &format!("{name}: body"));
     let mut actual_headers = built.headers.clone();
     actual_headers.sort();
-    pretty_assertions::assert_eq!(without_product(actual_headers), unsigned(headers(request)), "{name}: headers");
+    let mut expected_headers = unsigned(headers(request));
+    if case.get("tokenRequests").is_some() {
+        check_tokens(case, name);
+        assert!(parser.authorizer().is_some(), "{name}: the request asks for a token");
+        expected_headers.retain(|(name, _)| !is_token(name));
+    }
+    pretty_assertions::assert_eq!(without_product(actual_headers), expected_headers, "{name}: headers");
 
     let response = case.get("response").expect("response");
     let status = response.get("status").and_then(Value::as_f64).expect("status") as u16;
@@ -199,6 +257,35 @@ golden! {
     mistral_http_401 => "mistral-http-401",
     mistral_http_503_empty => "mistral-http-503-empty",
     mistral_no_key => "mistral-no-key",
+    azure_text => "azure-text",
+    azure_own_endpoint => "azure-own-endpoint",
+    azure_proxy_endpoint => "azure-proxy-endpoint",
+    azure_reasoning => "azure-reasoning",
+    azure_no_off => "azure-no-off",
+    azure_http_401 => "azure-http-401",
+    azure_http_404 => "azure-http-404",
+    azure_failed => "azure-failed",
+    azure_cut_off => "azure-cut-off",
+    azure_no_endpoint => "azure-no-endpoint",
+    azure_bad_endpoint => "azure-bad-endpoint",
+    azure_no_key => "azure-no-key",
+    azure_chat => "azure-chat",
+    azure_chat_no_endpoint => "azure-chat-no-endpoint",
+    vertex_api_key => "vertex-api-key",
+    vertex_person => "vertex-person",
+    vertex_service_account => "vertex-service-account",
+    vertex_impersonated => "vertex-impersonated",
+    vertex_own_address => "vertex-own-address",
+    vertex_own_address_and_version => "vertex-own-address-and-version",
+    vertex_blocked => "vertex-blocked",
+    vertex_cut_off => "vertex-cut-off",
+    vertex_http_403 => "vertex-http-403",
+    vertex_no_project => "vertex-no-project",
+    vertex_no_location => "vertex-no-location",
+    cloudflare_gateway_openai => "cloudflare-gateway-openai",
+    cloudflare_gateway_anthropic => "cloudflare-gateway-anthropic",
+    cloudflare_gateway_compat => "cloudflare-gateway-compat",
+    cloudflare_workers => "cloudflare-workers",
     bedrock_text => "bedrock-text",
     bedrock_long_cache => "bedrock-long-cache",
     bedrock_no_cache => "bedrock-no-cache",
