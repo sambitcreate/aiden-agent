@@ -8,6 +8,7 @@ import test from "node:test";
 import {
   MAIN_WINDOW_INITIAL_JS_BUDGET,
   budgetViolations,
+  collectStaticValueImportPaths,
   measureInitialJavaScript,
 } from "./check-renderer-bundle-budget.mjs";
 
@@ -135,4 +136,59 @@ test("fails when a forbidden lazy chunk enters the initial closure and passes wh
   const violations = budgetViolations(eagerMeasurement, { raw: Infinity, gzip: Infinity });
   assert.equal(violations.length, 1);
   assert.match(violations[0], /workspace-artifacts-view-abc123\.js/u);
+});
+
+test("collectStaticValueImportPaths follows static value imports/re-exports and ignores type-only or lazy imports", async (t) => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "aiden-static-imports-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  await writeFile(
+    path.join(root, "entry.tsx"),
+    [
+      'import type { TypeOnly } from "./type-only";',
+      'import { type InlineType } from "./inline-type";',
+      'import { value } from "./barrel";',
+      'export const loadLazy = () => import("./lazy-only");',
+      "export const used = value;",
+    ].join("\n"),
+  );
+  await writeFile(
+    path.join(root, "barrel.ts"),
+    [
+      'export type { TypeOnly } from "./type-only";',
+      'export { type InlineType } from "./inline-type";',
+      'export { value } from "./leaf";',
+    ].join("\n"),
+  );
+  await writeFile(path.join(root, "leaf.ts"), "export const value = 50;\n");
+  await writeFile(path.join(root, "type-only.ts"), "export type TypeOnly = string;\n");
+  await writeFile(path.join(root, "inline-type.ts"), "export type InlineType = number;\n");
+  await writeFile(path.join(root, "lazy-only.ts"), "export const lazy = true;\n");
+
+  const chains = await collectStaticValueImportPaths(["entry.tsx"], root);
+  assert.deepEqual([...chains.keys()].sort(), ["barrel.ts", "entry.tsx", "leaf.ts"]);
+  assert.deepEqual(chains.get("leaf.ts"), ["entry.tsx", "barrel.ts", "leaf.ts"]);
+});
+
+test("main-window startup entrypoints do not statically import lazy remote host or voice capture modules", async () => {
+  const chains = await collectStaticValueImportPaths([
+    "renderer/main/index.tsx",
+    "renderer/main/app.tsx",
+  ]);
+  assert.ok(
+    chains.has("renderer/lib/chat-window.ts"),
+    "expected startup import walk to reach renderer/lib/chat-window.ts",
+  );
+  const forbidden = [
+    "renderer/lib/hosts/remote-host-adapter.ts",
+    "renderer/lib/hosts/remote-images.ts",
+    "renderer/lib/hosts/host-resources.ts",
+    "renderer/lib/live-pcm-capture.ts",
+  ];
+  for (const target of forbidden) {
+    assert.equal(
+      chains.has(target),
+      false,
+      `${target} must stay behind a dynamic import boundary, but was reached via: ${(chains.get(target) ?? []).join(" -> ")}`,
+    );
+  }
 });
