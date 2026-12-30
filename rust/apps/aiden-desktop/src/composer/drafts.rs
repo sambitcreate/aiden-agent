@@ -366,17 +366,32 @@ fn workspaces_were_read(s: &App) -> bool {
         && matches!(local.loaded_from_unsafe_file(), Ok(false))
 }
 
-/// Launch: the words each chat was left with. Those of a chat or workspace that is gone are
-/// dropped, and leave the disk with the next save.
+/// Launch: the words each chat was left with, the first time in Electron. Those of a chat or
+/// workspace that is gone are dropped, and leave this app's file with the next save.
 pub(crate) fn restore(s: &mut App) {
     let path = s.paths.user_data.join(DRAFTS_FILE);
+    if crate::electron_data::never_written(&path) {
+        let typed = crate::electron_data::unsent_messages(&s.paths.user_data);
+        // Nothing is on disk here yet, so the first look at the boxes saves them.
+        put_back(s, &typed.into_iter().map(|(id, text)| (id, Saved { text, workspace: None })).collect());
+        return;
+    }
     let Ok(saved) = aiden_fs::read_regular_utf8_file(&path) else { return };
     let Some(saved) = aiden_json::parse(&saved).ok().as_ref().and_then(Value::as_object).map(from_json) else {
         eprintln!("aiden: the unsent text saved on this computer could not be read");
         return;
     };
+    put_back(s, &saved);
+    if let Some(saves) = s.kernel.slots.get_mut(&SAVES) {
+        saves.writer.lock().on_disk.clone_from(&saved);
+        saves.asked = saved;
+    }
+}
+
+/// Gives each chat that is still there its words.
+fn put_back(s: &mut App, saved: &Drafts) {
     let workspaces_were_read = workspaces_were_read(s);
-    for (id, Saved { text, workspace }) in &saved {
+    for (id, Saved { text, workspace }) in saved {
         if let Some(bot_id) = id.strip_prefix(message_boxes::BOT_DRAFT) {
             // Bots that can't be read now say nothing about which of them are gone.
             if !text.is_empty() && !matches!(s.services.bots.runtime.bot_store.get(bot_id), Ok(None)) {
@@ -401,10 +416,6 @@ pub(crate) fn restore(s: &mut App) {
         let mut edit = rune::TextEdit::new(text);
         edit.set_caret(text.len());
         s.composer_drafts.insert(id.clone(), (edit, Vec::new()));
-    }
-    if let Some(saves) = s.kernel.slots.get_mut(&SAVES) {
-        saves.writer.lock().on_disk.clone_from(&saved);
-        saves.asked = saved;
     }
 }
 
