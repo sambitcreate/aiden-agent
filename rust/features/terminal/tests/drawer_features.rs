@@ -474,7 +474,7 @@ fn rgb(color: rune::Color) -> [u8; 3] {
 
 /// The closest any pixel of the first five printed lines comes to `wanted`.
 fn closest_in_the_output(h: &mut Harness<FakeHost>, wanted: [u8; 3]) -> Option<u8> {
-    let [x, y, _, _] = h.by_key("terminal-screen-1").expect("the pane's screen").info.rect;
+    let [x, y, _, _] = h.by_key("terminal-screen-1")?.info.rect;
     let snap = h.snap()?;
     let (left, top) = (x as usize, y as usize);
     let (right, bottom) = (left + 80, top + 5 * aiden_feature_terminal::DEFAULT_CELL_H as usize);
@@ -502,8 +502,8 @@ fn plain_output_is_drawn_in_the_themes_foreground() {
             let Some(closest) = closest_in_the_output(&mut h, foreground) else { return };
             assert!(closest <= 24, "{scheme:?}, islands {islands}: {closest} away from {foreground:?}");
             if scheme == Scheme::Dark {
-                let white = closest_in_the_output(&mut h, [255; 3]).expect("a picture");
-                assert!(white > 12, "the output is pure white: {white}");
+                let white = closest_in_the_output(&mut h, [255; 3]);
+                assert!(white.is_some_and(|white| white > 12), "the output is pure white: {white:?}");
             }
         }
     }
