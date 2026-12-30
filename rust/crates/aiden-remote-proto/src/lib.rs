@@ -3,7 +3,7 @@
 //! `iso_millis`.
 //!
 //! Ports the v0.1 slice of `main/services/aiden-remote-protocol.ts` and `main/shared/strict-json.ts`
-//! against `protocol/aiden-remote/v1` (contract revision 76):
+//! against `protocol/aiden-remote/v1` (contract revision 77):
 //! - [`tokens`]: [`Capability`], [`FeatureToken`], [`ErrorCode`], [`EventType`] and the
 //!   forbidden wire keys, generated from the TS module (`tokens.mjs`).
 //! - [`routes`]: every OpenAPI operation with its router label, grants and feature, generated

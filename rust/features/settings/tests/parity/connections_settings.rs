@@ -232,6 +232,7 @@ fn status(state: PeerSupervisorState, feed: PeerFeedState, stale: bool) -> PeerH
         stale,
         last_synced_at: None,
         failure: None,
+        last_event_loop_stall: None,
     }
 }
 

@@ -12,6 +12,7 @@ use aiden_json::{Value, json};
 use aiden_peer::manager::ConnectionStateLookup;
 use aiden_peer::route_policy::{PEER_ROUTE_CHECK_INITIAL_MS, PEER_ROUTE_CHECK_MAX_MS, PEER_ROUTE_SWITCH_COOLDOWN_MS};
 use aiden_peer::transport::PeerStreamEndReason;
+use aiden_peer::types::PeerHostEventLoopStall;
 use aiden_peer::{
     PEER_BOT_SESSION_CHANNEL, PEER_FEED_BACKOFF_STEPS_MS, PEER_FEED_RETRY_LIMIT, PEER_RECYCLE_RECONNECT_JITTER_MS,
     PEER_RUN_FRAME_CHANNEL, PEER_STREAM_LIVENESS_LAN_GRACE_MS, PEER_STREAM_LIVENESS_TAILSCALE_GRACE_MS,
@@ -165,6 +166,10 @@ struct ControlledRegistry {
     /// Requests wait for the test to accept them.
     hold_open: AtomicBool,
     streams: Mutex<Vec<Arc<ControlledStream>>>,
+    /// Where the manager says how each host is connected.
+    states: Mutex<Option<ConnectionStateLookup>>,
+    /// What the manager answered, asked while it took a host's pause.
+    states_read: Mutex<Vec<Option<PeerConnectionState>>>,
 }
 
 impl ControlledRegistry {
@@ -176,6 +181,8 @@ impl ControlledRegistry {
             failure: Mutex::new(None),
             hold_open: AtomicBool::new(false),
             streams: Mutex::new(Vec::new()),
+            states: Mutex::new(None),
+            states_read: Mutex::new(Vec::new()),
         })
     }
 
@@ -204,6 +211,13 @@ impl PeerManagerRegistry for ControlledRegistry {
     async fn connect(&self, _id: &str, _signal: Option<CancellationToken>) -> Result<PeerHostView, PeerRegistryError> {
         self.connects.fetch_add(1, Ordering::SeqCst);
         Ok(self.view.clone())
+    }
+    fn take_event_loop_stall(&self, id: &str) -> Option<PeerHostEventLoopStall> {
+        let (states, id) = (lock(&self.states).clone()?, id.to_owned());
+        let (answer, answered) = std::sync::mpsc::channel();
+        std::thread::spawn(move || answer.send(states(&id)));
+        lock(&self.states_read).extend(answered.recv_timeout(Duration::from_secs(5)));
+        None
     }
     fn has_probe(&self) -> bool {
         true
@@ -259,7 +273,9 @@ impl PeerManagerRegistry for ControlledRegistry {
         1
     }
     fn off_changed(&self, _listener_id: u64) {}
-    fn attach_connection_state(&self, _state: ConnectionStateLookup) {}
+    fn attach_connection_state(&self, state: ConnectionStateLookup) {
+        *lock(&self.states) = Some(state);
+    }
 }
 
 fn host_view(id: &str, kind: PeerRouteKind, bots: bool) -> PeerHostView {
@@ -381,6 +397,17 @@ impl Harness {
         assert!(bot.is_ok(), "the Bot's chat is followed");
         settle().await;
     }
+}
+
+/// The registry lists hosts under its own lock and asks the manager how each is connected. Were the
+/// manager to hold its lock while it asks the registry, the two would wait for each other for ever.
+#[tokio::test]
+async fn the_registry_may_ask_for_connection_states_while_the_manager_takes_a_pause() {
+    let registry = ControlledRegistry::new(host_view("host_a", PeerRouteKind::Lan, true));
+    let h = Harness::start(registry.clone(), FakeTimers::new(), 0.5).await;
+    assert!(h.connected());
+    assert_eq!(lock(&registry.states_read).len(), 1, "the manager answered");
+    h.manager.close();
 }
 
 /// `peer-host-manager.test.ts:2052`: a failed or ended feed retries on its own from its cursor,

@@ -20,10 +20,11 @@ use aiden_bots::proactive::{
     parse_bot_routine_approved_read_actions, render_active_bot_waits, routine_approved_read_call_allowed,
 };
 use aiden_bots::scheduled_routines::{
-    BotRoutineExecutor, BotRoutineExecutorDeps, BotRoutineExecutorPorts, BotRoutineFiled, BotRoutineRunOptions,
-    BotRoutineSchedule, BotRoutineSendError, BotRoutineSendRequest, BotRoutineSendResult, BotRoutineService,
-    BotRoutineServiceDeps, BotRoutineSubmissionOutcome, BotRoutineUpdateInput, BotSessionState, ScheduleServiceCore,
-    ScheduleServiceCoreDeps, ScheduleStore, bot_routine_prompt_of, parse_bot_routine_create, parse_bot_routine_update,
+    BotRoutineExecutor, BotRoutineExecutorDeps, BotRoutineExecutorPorts, BotRoutineFiled, BotRoutineReport,
+    BotRoutineRunOptions, BotRoutineSchedule, BotRoutineSendError, BotRoutineSendRequest, BotRoutineSendResult,
+    BotRoutineService, BotRoutineServiceDeps, BotRoutineSession, BotRoutineSubmissionOutcome, BotRoutineUpdateInput,
+    BotSessionState, ScheduleServiceCore, ScheduleServiceCoreDeps, ScheduleStore, bot_routine_prompt_of,
+    parse_bot_routine_create, parse_bot_routine_update,
 };
 use aiden_schedule::settings::scheduled_settings_patch;
 use serde_json::json;
@@ -310,10 +311,14 @@ fn routine_no_update_collapses_executor_turn_to_silent_and_clears_on_failure() {
         sent_texts: std::sync::Mutex<Vec<String>>,
     }
     impl BotRoutineExecutorPorts for StubPorts {
-        fn state(&self, _bot_id: &str) -> Result<BotSessionState, String> {
+        fn state(&self, _: BotRoutineSession<'_>) -> Result<BotSessionState, String> {
             Ok(BotSessionState::Idle)
         }
-        fn submission_for_request(&self, _bot_id: &str, _request_id: &str) -> Result<Option<String>, String> {
+        fn submission_for_request(
+            &self,
+            _: BotRoutineSession<'_>,
+            _request_id: &str,
+        ) -> Result<Option<String>, String> {
             Ok(None)
         }
         fn filed_request(&self, _: &str, _: &str) -> Result<BotRoutineFiled, String> {
@@ -331,7 +336,7 @@ fn routine_no_update_collapses_executor_turn_to_silent_and_clears_on_failure() {
         }
         fn await_reply(
             &self,
-            _bot_id: &str,
+            _: BotRoutineSession<'_>,
             _submission_id: &str,
             _signal: &BotAbortSignal,
         ) -> Result<BotRoutineSubmissionOutcome, String> {
@@ -341,15 +346,18 @@ fn routine_no_update_collapses_executor_turn_to_silent_and_clears_on_failure() {
                 Ok(BotRoutineSubmissionOutcome::Completed { text: "Nothing new to report!".to_owned() })
             }
         }
-        fn mark_silent(&self, _bot_id: &str, submission_id: &str) -> Result<(), String> {
+        fn append_routine_report(&self, _: &str, _: BotRoutineReport) -> Result<(), String> {
+            Ok(())
+        }
+        fn mark_silent(&self, _: BotRoutineSession<'_>, submission_id: &str) -> Result<(), String> {
             self.marked_silent.lock().unwrap().push(submission_id.to_owned());
             Ok(())
         }
         fn open_waits(&self, _bot_id: &str, _routine_id: &str) -> Result<String, String> {
             Ok(format!("{BOT_OPEN_WAITS_HEADER}\n<open_waits>\n- id=\"w1\": wait note\n</open_waits>"))
         }
-        fn consume_no_update(&self, bot_id: &str, request_id: &str) -> bool {
-            self.tracker.consume(bot_id, request_id)
+        fn consume_no_update(&self, at: BotRoutineSession<'_>, request_id: &str) -> bool {
+            self.tracker.consume(at.bot_id, request_id)
         }
     }
 

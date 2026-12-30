@@ -9,7 +9,7 @@ use aiden_agent_core::signal::CancelSignal;
 use aiden_agent_core::tool::{AgentTool, AgentToolResult, ToolFailure, ToolUpdates};
 use aiden_bot_runtime::durable_harness::{DurableModelProvider, DurableModelRequest, SubmitInput};
 use aiden_bot_runtime::error::BotSignal;
-use aiden_bot_runtime::harness_host::BotInterruption;
+use aiden_bot_runtime::harness_host::{BotInterruption, SessionSlot};
 use aiden_bot_runtime::tools::{BotToolCandidate, BotToolReplay};
 use aiden_json::Object;
 use aiden_pi_ai::types::AssistantMessage;
@@ -78,7 +78,7 @@ async fn an_abandoned_host_leaves_its_run_interrupted_for_the_next_one() {
     let tool = Arc::new(NoteTool(aiden_json::Value::Object(Object::new())));
     let build = {
         let tool = Arc::clone(&tool);
-        Arc::new(move |_: &str| {
+        Arc::new(move |_: &SessionSlot| {
             registry_with(vec![BotToolCandidate::new(Arc::clone(&tool) as Arc<dyn AgentTool>, None)])
         })
     };

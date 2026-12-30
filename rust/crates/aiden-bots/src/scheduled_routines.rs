@@ -51,12 +51,16 @@ mod filed;
 mod host;
 mod replay;
 mod sending;
+mod session;
 
+use filed::FiledRun;
 pub use filed::{BotRoutineFiled, BotRoutineFiledRequest};
 pub use replay::PendingFireReplays;
 use replay::{from_real_trigger, replayed_fire};
 use sending::send_failure;
 pub use sending::{BotRoutineSendError, BotRoutineSendResult, BotRoutineSent};
+pub use session::{BOT_ROUTINE_REPORT_MAX_CHARS, BotRoutineReport, BotRoutineSession, bound_routine_report_text};
+use session::{has_report, report_success};
 
 /// The event payload a routine reads, in characters (`BOT_ROUTINE_EVENT_LIMITS.payloadChars`).
 const EVENT_PAYLOAD_CHARS: usize = 4_000;
@@ -1150,6 +1154,8 @@ pub struct BotRoutineSendRequest {
     pub if_not_interrupted: bool,
     /// Optional turn display label.
     pub label: Option<String>,
+    /// The routine whose own conversation takes it. None for the Bot's.
+    pub routine_id: Option<String>,
 }
 
 /// Delivery payload emitted by routine runs (`BotDeliveryInput` subset).
@@ -1199,26 +1205,35 @@ pub struct BotRoutineAnalyticsEvent {
 
 /// Runtime ports used by `BotRoutineExecutor`.
 pub trait BotRoutineExecutorPorts: Send + Sync {
-    /// Current Bot session state.
-    fn state(&self, bot_id: &str) -> Result<BotSessionState, String>;
-    /// Look up existing submission ID by request ID.
-    fn submission_for_request(&self, bot_id: &str, request_id: &str) -> Result<Option<String>, String>;
-    /// What became of a request Electron sent in a routine's own conversation file, which this app only
-    /// reads. `Err` when the Bot's files can't be asked now, as while another Aiden has them.
+    /// Current state of one of the Bot's conversations.
+    fn state(&self, session: BotRoutineSession<'_>) -> Result<BotSessionState, String>;
+    /// Look up existing submission ID by request ID, in this conversation only.
+    fn submission_for_request(
+        &self,
+        session: BotRoutineSession<'_>,
+        request_id: &str,
+    ) -> Result<Option<String>, String>;
+    /// What became of a request that was sent in a routine's own conversation. `Err` when the Bot's files can't be asked now, as while another Aiden has them.
     fn filed_request(&self, bot_id: &str, request_id: &str) -> Result<BotRoutineFiled, String>;
     /// Submit a routine prompt. `signal` ends the wait until the Bot takes it.
     fn send(&self, bot_id: &str, req: BotRoutineSendRequest, signal: &BotAbortSignal) -> BotRoutineSent;
     /// Await the reply for a submission (respecting `signal`).
     fn await_reply(
         &self,
-        bot_id: &str,
+        session: BotRoutineSession<'_>,
         submission_id: &str,
         signal: &BotAbortSignal,
     ) -> Result<BotRoutineSubmissionOutcome, String>;
     /// Mark a submission silent.
-    fn mark_silent(&self, bot_id: &str, submission_id: &str) -> Result<(), String>;
+    fn mark_silent(&self, session: BotRoutineSession<'_>, submission_id: &str) -> Result<(), String>;
+    /// Write what a routine did into the conversation the Bot has with the person, once a run.
+    fn append_routine_report(&self, bot_id: &str, report: BotRoutineReport) -> Result<(), String>;
     /// Waits for what [`Self::claim_execution`] reads. `signal` ends the wait.
-    fn prepare_execution(&self, _bot_id: &str, _signal: &BotAbortSignal) -> Result<(), BotRoutineSendError> {
+    fn prepare_execution(
+        &self,
+        _session: BotRoutineSession<'_>,
+        _signal: &BotAbortSignal,
+    ) -> Result<(), BotRoutineSendError> {
         Ok(())
     }
     /// Optional execution claim publication (runs before `state`).
@@ -1234,7 +1249,7 @@ pub trait BotRoutineExecutorPorts: Send + Sync {
         Ok(String::new())
     }
     /// True once when the Bot explicitly called `routine_no_update` on this routine run.
-    fn consume_no_update(&self, _bot_id: &str, _request_id: &str) -> bool {
+    fn consume_no_update(&self, _session: BotRoutineSession<'_>, _request_id: &str) -> bool {
         false
     }
     /// Whether the Bot's wake-up generation still matches. A host that can't tell never lets a
@@ -1254,7 +1269,7 @@ pub trait BotRoutineExecutorPorts: Send + Sync {
     }
     /// Whether the watchdog stopped this submission for stalling. Waits for a stop still being decided,
     /// and answers `true` once.
-    fn consume_stall(&self, _bot_id: &str, _submission_id: &str) -> bool {
+    fn consume_stall(&self, _session: BotRoutineSession<'_>, _submission_id: &str) -> bool {
         false
     }
     /// Optional spending stop reason lookup.
@@ -1262,7 +1277,7 @@ pub trait BotRoutineExecutorPorts: Send + Sync {
         None
     }
     /// Optional claim check on reply.
-    fn check_claims(&self, _bot_id: &str) -> Option<RoutineClaimCheck> {
+    fn check_claims(&self, _session: BotRoutineSession<'_>) -> Option<RoutineClaimCheck> {
         None
     }
     /// Optional setup fingerprint.
@@ -1364,7 +1379,7 @@ impl BotRoutineExecutor {
     fn execute(
         &self,
         task: &ScheduledTask,
-        bot_id: &str,
+        session: BotRoutineSession<'_>,
         trigger: &ScheduledRunTrigger,
         request_id: &str,
         ports: &dyn BotRoutineExecutorPorts,
@@ -1372,6 +1387,7 @@ impl BotRoutineExecutor {
         recovering: bool,
         existing_submission_id: Option<String>,
     ) -> Result<ExecOutcome, ExecError> {
+        let bot_id = session.bot_id;
         let note = task
             .prompt
             .as_deref()
@@ -1403,7 +1419,7 @@ impl BotRoutineExecutor {
                 routine_timing: timing.clone(),
                 retry_of: retry_of.clone(),
             };
-            if let Err(error) = ports.prepare_execution(bot_id, signal) {
+            if let Err(error) = ports.prepare_execution(session, signal) {
                 return Err(if signal.aborted() {
                     ExecError::Plain("Routine was cancelled.".into())
                 } else {
@@ -1418,7 +1434,7 @@ impl BotRoutineExecutor {
                 res.map_err(ExecError::Plain)?;
             }
         }
-        let state = ports.state(bot_id).map_err(ExecError::Plain)?;
+        let state = ports.state(session).map_err(ExecError::Plain)?;
         if signal.aborted() {
             return Err(ExecError::Plain("Routine was cancelled.".into()));
         }
@@ -1511,6 +1527,7 @@ impl BotRoutineExecutor {
                 retry_of,
                 if_not_interrupted: true,
                 label,
+                routine_id: session.routine_id.map(str::to_owned),
             };
             match ports.send(bot_id, send_req, signal) {
                 Ok(sub) => sub,
@@ -1523,7 +1540,7 @@ impl BotRoutineExecutor {
                     }
                     if replayable(trigger) {
                         // A failed send may have committed before its response was lost.
-                        match ports.submission_for_request(bot_id, request_id) {
+                        match ports.submission_for_request(session, request_id) {
                             Ok(Some(_)) | Err(_) => return Err(ExecError::Uncertain(err.message)),
                             Ok(None) => {}
                         }
@@ -1537,7 +1554,7 @@ impl BotRoutineExecutor {
             return Ok(ExecOutcome::quiet("skipped", Some("duplicate")));
         }
 
-        let outcome = match ports.await_reply(bot_id, &submission.submission_id, signal) {
+        let outcome = match ports.await_reply(session, &submission.submission_id, signal) {
             Ok(o) => {
                 if signal.aborted() {
                     if replayable(trigger) {
@@ -1556,9 +1573,9 @@ impl BotRoutineExecutor {
         };
 
         if !matches!(outcome, BotRoutineSubmissionOutcome::Completed { .. }) {
-            let _ = ports.consume_no_update(bot_id, request_id);
+            let _ = ports.consume_no_update(session, request_id);
         }
-        let stalled = ports.consume_stall(bot_id, &submission.submission_id);
+        let stalled = ports.consume_stall(session, &submission.submission_id);
         if !matches!(outcome, BotRoutineSubmissionOutcome::Completed { .. }) && stalled {
             return Err(ExecError::Failure {
                 message: "The routine stopped making progress.".into(),
@@ -1588,7 +1605,7 @@ impl BotRoutineExecutor {
                 if replayable(trigger) && !settled {
                     return Err(ExecError::Uncertain("The Bot turn is waiting for Resume.".into()));
                 }
-                if matches!(ports.state(bot_id), Ok(BotSessionState::Paused { .. })) {
+                if matches!(ports.state(session), Ok(BotSessionState::Paused { .. })) {
                     return Ok(ExecOutcome::quiet("skipped", Some("paused_by_person")));
                 }
                 if recovering || matches!(trigger, ScheduledRunTrigger::CatchUp { .. }) {
@@ -1597,12 +1614,12 @@ impl BotRoutineExecutor {
                 Err(ExecError::Plain("The Bot was interrupted while working on this routine.".into()))
             }
             BotRoutineSubmissionOutcome::Completed { text } => {
-                let marked_no_update = ports.consume_no_update(bot_id, request_id);
-                let claim = ports.check_claims(bot_id);
+                let marked_no_update = ports.consume_no_update(session, request_id);
+                let claim = ports.check_claims(session);
                 if (is_silent_bot_routine_reply(&text) || marked_no_update)
                     && claim.as_ref().is_none_or(|c| c.tool_names.is_empty())
                 {
-                    if let Err(e) = ports.mark_silent(bot_id, &submission.submission_id) {
+                    if let Err(e) = ports.mark_silent(session, &submission.submission_id) {
                         return Err(if replayable(trigger) { ExecError::Uncertain(e) } else { ExecError::Plain(e) });
                     }
                     return Ok(ExecOutcome::quiet("silent", None));
@@ -1667,6 +1684,13 @@ impl BotRoutineExecutor {
                 if (prior.result == "success" || prior.result == "error")
                     && let Some(ref deliver) = self.deps.deliver
                 {
+                    // The answer of a run in the person's own conversation is there already.
+                    if has_report(task, &prior)
+                        && let Ok(ports) = (self.deps.ports)()
+                        && let Ok(None) = ports.submission_for_request(BotRoutineSession::main(bot_id), &request_id)
+                    {
+                        report_success(ports.as_ref(), task, bot_id, &request_id, &prior);
+                    }
                     let title = routine_title(task);
                     let body = if prior.result == "error" {
                         prior.error.clone().unwrap_or_else(|| BOT_ROUTINE_FAILED_PREVIEW.to_owned())
@@ -1693,6 +1717,7 @@ impl BotRoutineExecutor {
 
         let mut ports_opt: Option<Arc<dyn BotRoutineExecutorPorts>> = None;
         let mut fingerprint: Option<String> = None;
+        let mut session = BotRoutineSession::of(task, bot_id);
 
         let exec_res: Result<ExecOutcome, ExecError> = (|| {
             let ports = (self.deps.ports)()
@@ -1704,16 +1729,21 @@ impl BotRoutineExecutor {
             } else {
                 None
             };
-            let existing_submission_id = if recovering {
-                ports.submission_for_request(bot_id, &request_id).map_err(ExecError::Uncertain)?
+            // An earlier version sent every routine in the Bot's own conversation: what is there goes on there.
+            let main = BotRoutineSession::main(bot_id);
+            let mut existing_submission_id = if recovering {
+                ports.submission_for_request(main, &request_id).map_err(ExecError::Uncertain)?
             } else {
                 None
             };
-            if existing_submission_id.is_none()
-                && (recovering || matches!(trigger, ScheduledRunTrigger::CatchUp { .. }))
-                && let Some(ended) = filed::outcome_of_filed_request(ports.as_ref(), bot_id, &request_id, &trigger)?
-            {
-                return Ok(ended);
+            if existing_submission_id.is_some() {
+                session = main;
+            } else if recovering || matches!(trigger, ScheduledRunTrigger::CatchUp { .. }) {
+                match filed::look_up(ports.as_ref(), bot_id, &request_id, &trigger)? {
+                    FiledRun::Nowhere => {}
+                    FiledRun::Running { submission_id } => existing_submission_id = Some(submission_id),
+                    FiledRun::Ended(outcome) => return Ok(*outcome),
+                }
             }
             if matches!(trigger, ScheduledRunTrigger::Retry { observe_only: true, .. })
                 && existing_submission_id.is_none()
@@ -1743,7 +1773,7 @@ impl BotRoutineExecutor {
                     .is_some_and(|p| p.result == "skipped" && p.reason.as_deref() == Some("bot_paused"));
             self.execute(
                 task,
-                bot_id,
+                session,
                 &trigger,
                 &request_id,
                 ports.as_ref(),
@@ -1867,6 +1897,13 @@ impl BotRoutineExecutor {
             std::thread::spawn(move || cb(ev));
         }
 
+        if outcome.surface
+            && !retrying
+            && session.routine_id.is_some()
+            && let Some(ports) = &ports_opt
+        {
+            report_success(ports.as_ref(), task, bot_id, &request_id, &run);
+        }
         if outcome.surface
             && !retrying
             && let Some(ref deliver) = self.deps.deliver

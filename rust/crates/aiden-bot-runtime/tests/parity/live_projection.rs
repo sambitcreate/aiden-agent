@@ -821,6 +821,7 @@ mod full_live_parity {
         DurableRegistry, EntryRecord, TOOL_RESULT_ENTRY_KIND, USER_ENTRY_KIND, WatchEnd,
     };
     use aiden_bot_runtime::error::BotSignal;
+    use aiden_bot_runtime::harness_host::SessionSlot;
     use aiden_bot_runtime::live_projection::{
         BOT_CONNECT_CARD_ENTRY_KIND, BOT_SHARED_IMAGE_ENTRY_KIND, BotConnectCardStatus, BotIssueCardStatus,
         BotLastTurnEnd, BotLiveActivity, BotLiveActivityInput, BotLiveActivityStep, BotLiveSessionState,
@@ -1281,7 +1282,7 @@ mod full_live_parity {
         fn new(
             models: Arc<dyn DurableModelProvider>,
             known_bots: Vec<&str>,
-            build_registry: Option<Arc<dyn Fn(&str) -> DurableRegistry + Send + Sync>>,
+            build_registry: Option<Arc<dyn Fn(&SessionSlot) -> DurableRegistry + Send + Sync>>,
             hooks_mut: impl FnOnce(&mut BotSessionServiceHooks),
             proj_mut: impl FnOnce(&mut SessionLiveProjectionDeps, Arc<BotSessionService>),
         ) -> Self {
@@ -1293,7 +1294,7 @@ mod full_live_parity {
             dir: TempDir,
             models: Arc<dyn DurableModelProvider>,
             known_bots: Vec<&str>,
-            build_registry: Option<Arc<dyn Fn(&str) -> DurableRegistry + Send + Sync>>,
+            build_registry: Option<Arc<dyn Fn(&SessionSlot) -> DurableRegistry + Send + Sync>>,
             hooks_mut: impl FnOnce(&mut BotSessionServiceHooks),
             proj_mut: impl FnOnce(&mut SessionLiveProjectionDeps, Arc<BotSessionService>),
         ) -> Self {
@@ -3640,7 +3641,7 @@ mod full_live_parity {
         let gated_runs = Arc::new(AtomicUsize::new(0));
         let (shell_c, gated_c) = (Arc::clone(&shell_runs), Arc::clone(&gated_runs));
         // The production extension refuses `run_command` by policy and asks the person about `send_email`.
-        let registry_fn: Arc<dyn Fn(&str) -> DurableRegistry + Send + Sync> = Arc::new(move |_| {
+        let registry_fn: Arc<dyn Fn(&SessionSlot) -> DurableRegistry + Send + Sync> = Arc::new(move |_| {
             let registry = registry_with(vec![
                 counted_tool("run_command", BotToolReplay::Unsafe, &shell_c, |_| {
                     Box::pin(async { Ok(AgentToolResult::text("ran")) })
@@ -4100,7 +4101,7 @@ mod full_live_parity {
         let live = LiveHarness::new(
             models,
             vec!["bot:a"],
-            Some(Arc::new(move |bot_id| registry_with(vec![bot_question_candidate(bot_id, &q_reg)]))),
+            Some(Arc::new(move |slot| registry_with(vec![bot_question_candidate(slot.bot_id(), &q_reg)]))),
             |_| {},
             |deps, _| {
                 deps.question = Some(Arc::new(move |bot_id| q_proj.pending(Some(bot_id)).into_iter().next()));
@@ -4256,8 +4257,8 @@ mod full_live_parity {
         let live = LiveHarness::new(
             models,
             vec!["bot:a"],
-            Some(Arc::new(move |bot_id| {
-                registry_with(vec![bot_handoff_candidate(bot_id, &h_reg, BotHandoffDeps::default())])
+            Some(Arc::new(move |slot| {
+                registry_with(vec![bot_handoff_candidate(slot.bot_id(), &h_reg, BotHandoffDeps::default())])
             })),
             |_| {},
             |deps, _| {
@@ -4342,8 +4343,8 @@ mod full_live_parity {
         let live = LiveHarness::new(
             models,
             vec!["bot:a"],
-            Some(Arc::new(move |bot_id| {
-                registry_with(vec![bot_handoff_candidate(bot_id, &h_reg, BotHandoffDeps::default())])
+            Some(Arc::new(move |slot| {
+                registry_with(vec![bot_handoff_candidate(slot.bot_id(), &h_reg, BotHandoffDeps::default())])
             })),
             |_| {},
             |deps, _| {
@@ -4401,7 +4402,7 @@ mod full_live_parity {
             faux_text("never"),
         ]);
         let models_c = Arc::clone(&models);
-        let slow_reader: Arc<dyn Fn(&str) -> DurableRegistry + Send + Sync> = Arc::new(|_| {
+        let slow_reader: Arc<dyn Fn(&SessionSlot) -> DurableRegistry + Send + Sync> = Arc::new(|_| {
             registry_with(vec![scripted_tool("read_file", BotToolReplay::Safe, |signal| {
                 Box::pin(async move {
                     while !signal.is_cancelled() {
@@ -5155,7 +5156,7 @@ mod full_live_parity {
         let tick = Arc::new(AtomicI64::new(1_000));
         let tick_c = Arc::clone(&tick);
 
-        let reader: Arc<dyn Fn(&str) -> DurableRegistry + Send + Sync> = Arc::new(move |_| {
+        let reader: Arc<dyn Fn(&SessionSlot) -> DurableRegistry + Send + Sync> = Arc::new(move |_| {
             let gate = Arc::clone(&gate_c);
             let rel = Arc::clone(&rel_c);
             registry_with(vec![scripted_tool("read_file", BotToolReplay::Safe, move |_| {
@@ -5431,7 +5432,7 @@ mod full_live_parity {
         let released = Arc::new(AtomicBool::new(false));
         let gate_c = Arc::clone(&gate);
         let rel_c = Arc::clone(&released);
-        let reader: Arc<dyn Fn(&str) -> DurableRegistry + Send + Sync> = Arc::new(move |_| {
+        let reader: Arc<dyn Fn(&SessionSlot) -> DurableRegistry + Send + Sync> = Arc::new(move |_| {
             let gate = Arc::clone(&gate_c);
             let rel = Arc::clone(&rel_c);
             registry_with(vec![scripted_tool("read_file", BotToolReplay::Safe, move |_| {

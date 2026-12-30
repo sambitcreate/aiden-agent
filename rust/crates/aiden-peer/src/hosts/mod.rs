@@ -4,6 +4,7 @@
 
 pub mod chat_intent_ledger;
 pub mod chat_session_control;
+pub mod freeze_notice;
 pub mod host_chat_adapter;
 pub mod host_resources;
 pub mod new_chat_targets;

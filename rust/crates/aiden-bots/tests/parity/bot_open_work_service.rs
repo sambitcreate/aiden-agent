@@ -4,7 +4,9 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use aiden_bots::open_work::service::{BotOpenWorkService, BotOpenWorkServiceOptions};
-use aiden_bots::open_work::stop::{BotLinkedWorkExecutionPort, BotLinkedWorkInspection, BotLinkedWorkStopOutcome};
+use aiden_bots::open_work::stop::{
+    BotLinkedInput, BotLinkedWorkExecutionPort, BotLinkedWorkInspection, BotLinkedWorkStopOutcome,
+};
 use aiden_bots::open_work::store::{BotOpenWorkOrigin, BotOpenWorkStore, BotOpenWorkStoreOptions};
 use aiden_bots::open_work::types::*;
 use tempfile::tempdir;
@@ -20,14 +22,14 @@ struct FlakyStopExecution {
 }
 
 impl BotLinkedWorkExecutionPort for FlakyStopExecution {
-    fn inspect(&self, _: &str, _: &str) -> Result<BotLinkedWorkInspection, String> {
+    fn inspect(&self, _: &str, _: BotLinkedInput<'_>) -> Result<BotLinkedWorkInspection, String> {
         if self.executing.load(Ordering::SeqCst) {
             Ok(BotLinkedWorkInspection::Running { task_id: "3".into(), input_submission_ids: vec!["1".into()] })
         } else {
             Ok(BotLinkedWorkInspection::Terminal { result_entry_id: None, stopped: true })
         }
     }
-    fn stop(&self, _: &str, _: &str, _: Option<&str>) -> Result<BotLinkedWorkStopOutcome, String> {
+    fn stop(&self, _: &str, _: BotLinkedInput<'_>, _: Option<&str>) -> Result<BotLinkedWorkStopOutcome, String> {
         if !self.executing.load(Ordering::SeqCst) {
             return Ok(BotLinkedWorkStopOutcome::AlreadyFinished);
         }
@@ -135,10 +137,10 @@ fn a_lost_stop_acknowledgement_survives_reopen_and_retry_does_not_repeat_the_ext
 
 struct MixedExecution;
 impl BotLinkedWorkExecutionPort for MixedExecution {
-    fn inspect(&self, _: &str, _: &str) -> Result<BotLinkedWorkInspection, String> {
+    fn inspect(&self, _: &str, _: BotLinkedInput<'_>) -> Result<BotLinkedWorkInspection, String> {
         Ok(BotLinkedWorkInspection::Running { task_id: "3".into(), input_submission_ids: vec!["1".into(), "4".into()] })
     }
-    fn stop(&self, _: &str, _: &str, _: Option<&str>) -> Result<BotLinkedWorkStopOutcome, String> {
+    fn stop(&self, _: &str, _: BotLinkedInput<'_>, _: Option<&str>) -> Result<BotLinkedWorkStopOutcome, String> {
         Ok(BotLinkedWorkStopOutcome::MixedInputs)
     }
 }

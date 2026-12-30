@@ -549,7 +549,7 @@ fn sort_workspace_entries(entries: &mut [WorkspaceFileEntry]) {
 }
 
 /// `SKIP_DIRECTORIES`.
-fn skip_directory(name: &str) -> bool {
+pub(crate) fn skip_directory(name: &str) -> bool {
     matches!(
         name,
         ".git" | ".cache" | ".build" | ".next" | ".turbo" | "build" | "coverage" | "dist" | "node_modules" | "release"

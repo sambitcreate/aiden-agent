@@ -79,7 +79,7 @@ async fn profile_host(
         profile,
         faux,
         Arc::new(move |id| {
-            let bot_id = if id.is_empty() { bot_for.clone() } else { id.to_owned() };
+            let bot_id = if id.bot_id().is_empty() { bot_for.clone() } else { id.bot_id().to_owned() };
             registry_with(question_entries(&bot_id, &questions_for))
         }),
         None,
@@ -115,7 +115,7 @@ fn question_scenario_child() {
         let host = host_for(
             Path::new(&profile),
             faux,
-            Arc::new(move |id| registry_with(question_entries(id, &questions_for_registry))),
+            Arc::new(move |id| registry_with(question_entries(id.bot_id(), &questions_for_registry))),
             None,
         );
         let opened = host.open(&bot_id).await.unwrap();

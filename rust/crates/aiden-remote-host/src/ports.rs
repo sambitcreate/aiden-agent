@@ -312,6 +312,10 @@ pub trait FilesPort: Send + Sync {
     }
     /// `files.read(deviceId, workspaceId, fileId)`.
     fn read(&self, device_id: &str, workspace_id: &str, file_id: &str) -> HostResult<Value>;
+    /// `files.readByPath(deviceId, workspaceId, relativePath)`; `None` when the host lacks it.
+    fn read_by_path(&self, _device_id: &str, _workspace_id: &str, _path: &str) -> HostResult<Value> {
+        Err(unavailable())
+    }
     /// `files.write(deviceId, workspaceId, fileId, body)`.
     fn write(&self, device_id: &str, workspace_id: &str, file_id: &str, body: &Value) -> HostResult<Value>;
 }

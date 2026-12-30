@@ -39,7 +39,7 @@ fn with(base: Value, fields: &[(&str, Option<Value>)]) -> Value {
 /// ts: revision 76 adds push:alerts opt-in, strict push registration and live activity parsers, and OpenAPI routes
 #[test]
 fn revision_76_adds_push_alerts_opt_in_strict_push_registration_and_live_activity_parsers_and_openapi_routes() {
-    assert_eq!((PUSH_CONTRACT_REVISION, CONTRACT_REVISION), (76, 76));
+    assert_eq!((PUSH_CONTRACT_REVISION, CONTRACT_REVISION), (76, 77));
     assert!(OPT_IN_CAPABILITIES.contains(&Capability::PushAlerts));
     assert!(NEGOTIABLE_CAPABILITIES.contains(&Capability::PushAlerts));
     assert!(!HOST_CAPABILITIES.contains(&Capability::PushAlerts));

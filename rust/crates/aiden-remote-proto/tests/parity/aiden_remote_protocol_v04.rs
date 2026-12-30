@@ -164,7 +164,7 @@ fn agent_roster_historical_turn_selectors_are_bounded_newest_first_and_current_t
 #[test]
 fn revision_73_agents_worktrees_decodes_shared_fixture_validates_openapi_and_rejects_unsafe_fields() {
     assert_eq!(AGENT_WORKTREES_CONTRACT_REVISION, 73);
-    assert_eq!(CONTRACT_REVISION, 76);
+    assert_eq!(CONTRACT_REVISION, 77);
     assert!(OPT_IN_CAPABILITIES.contains(&Capability::AgentsWorktrees));
     assert!(NEGOTIABLE_CAPABILITIES.contains(&Capability::AgentsWorktrees));
 
@@ -281,7 +281,7 @@ fn revision_73_agents_worktrees_decodes_shared_fixture_validates_openapi_and_rej
 #[test]
 fn revision_73_agents_background_v1_decodes_shared_fixture_validates_openapi_and_rejects_invalid_execution() {
     assert_eq!(AGENT_BACKGROUND_CONTRACT_REVISION, 73);
-    assert_eq!(CONTRACT_REVISION, 76);
+    assert_eq!(CONTRACT_REVISION, 77);
     assert!(OPT_IN_CAPABILITIES.contains(&Capability::AgentsBackgroundV1));
     assert!(NEGOTIABLE_CAPABILITIES.contains(&Capability::AgentsBackgroundV1));
 
@@ -374,7 +374,7 @@ fn revision_73_agents_control_v1_decodes_shared_fixture_validates_openapi_and_en
 fn revision_73_agents_questions_v1_decodes_shared_fixture_validates_openapi_and_enforces_strict_request_and_pending_question_guards()
  {
     assert_eq!(AGENT_QUESTIONS_CONTRACT_REVISION, 73);
-    assert_eq!(CONTRACT_REVISION, 76);
+    assert_eq!(CONTRACT_REVISION, 77);
     assert!(OPT_IN_CAPABILITIES.contains(&Capability::AgentsQuestionsV1));
     assert!(NEGOTIABLE_CAPABILITIES.contains(&Capability::AgentsQuestionsV1));
 
@@ -448,7 +448,7 @@ fn revision_73_agents_questions_v1_decodes_shared_fixture_validates_openapi_and_
 fn revision_73_agents_acceptance_v1_decodes_shared_fixture_validates_openapi_and_enforces_closed_enum_acceptance_status_and_verifying_milestone()
  {
     assert_eq!(AGENT_ACCEPTANCE_CONTRACT_REVISION, 73);
-    assert_eq!(CONTRACT_REVISION, 76);
+    assert_eq!(CONTRACT_REVISION, 77);
     assert!(OPT_IN_CAPABILITIES.contains(&Capability::AgentsAcceptanceV1));
     assert!(NEGOTIABLE_CAPABILITIES.contains(&Capability::AgentsAcceptanceV1));
 
@@ -520,7 +520,7 @@ fn revision_73_agents_custom_v1_decodes_shared_fixture_validates_openapi_and_enf
 fn revision_73_agents_usage_v1_decodes_shared_fixture_validates_openapi_and_enforces_strict_numeric_usage_and_forbidden_wire_keys()
  {
     assert_eq!(AGENT_USAGE_CONTRACT_REVISION, 73);
-    assert_eq!(CONTRACT_REVISION, 76);
+    assert_eq!(CONTRACT_REVISION, 77);
     assert!(OPT_IN_CAPABILITIES.contains(&Capability::AgentsUsageV1));
     assert!(NEGOTIABLE_CAPABILITIES.contains(&Capability::AgentsUsageV1));
     assert!(FORBIDDEN_WIRE_KEYS.contains(&"modelResponseAliases"));
@@ -593,7 +593,7 @@ fn revision_73_agents_usage_v1_decodes_shared_fixture_validates_openapi_and_enfo
 fn revision_73_agents_watchdog_v1_decodes_shared_fixture_validates_openapi_and_enforces_closed_watchdog_status_and_forbidden_wire_keys()
  {
     assert_eq!(AGENT_WATCHDOG_CONTRACT_REVISION, 73);
-    assert_eq!(CONTRACT_REVISION, 76);
+    assert_eq!(CONTRACT_REVISION, 77);
     assert!(OPT_IN_CAPABILITIES.contains(&Capability::AgentsWatchdogV1));
     assert!(NEGOTIABLE_CAPABILITIES.contains(&Capability::AgentsWatchdogV1));
     for key in ["watchdogGuidance", "watchdogFindings", "watchdogDigest", "watchdogPrompt", "watchdogReason"] {
@@ -637,9 +637,9 @@ fn revision_73_agents_watchdog_v1_decodes_shared_fixture_validates_openapi_and_e
 fn revision_73_agents_workflows_v1_decodes_shared_fixture_validates_openapi_and_enforces_closed_workflow_and_forbidden_wire_keys()
  {
     let raw = contract();
-    assert_eq!(raw.get("contractRevision").and_then(Value::as_f64), Some(76.0));
+    assert_eq!(raw.get("contractRevision").and_then(Value::as_f64), Some(77.0));
     assert_eq!(AGENT_WORKFLOWS_CONTRACT_REVISION, 73);
-    assert_eq!(CONTRACT_REVISION, 76);
+    assert_eq!(CONTRACT_REVISION, 77);
     assert!(Capability::ALL.contains(&Capability::AgentsWorkflowsV1));
     assert!(OPT_IN_CAPABILITIES.contains(&Capability::AgentsWorkflowsV1));
     assert!(NEGOTIABLE_CAPABILITIES.contains(&Capability::AgentsWorkflowsV1));
@@ -700,9 +700,9 @@ fn revision_73_agents_workflows_v1_decodes_shared_fixture_validates_openapi_and_
 #[test]
 fn revision_73_agents_workflow_resume_v1_decodes_shared_fixture_enforces_forbidden_wire_keys_and_validates_openapi() {
     let raw = contract();
-    assert_eq!(raw.get("contractRevision").and_then(Value::as_f64), Some(76.0));
+    assert_eq!(raw.get("contractRevision").and_then(Value::as_f64), Some(77.0));
     assert_eq!(AGENT_WORKFLOW_RESUME_CONTRACT_REVISION, 73);
-    assert_eq!(CONTRACT_REVISION, 76);
+    assert_eq!(CONTRACT_REVISION, 77);
     assert!(OPT_IN_CAPABILITIES.contains(&Capability::AgentsWorkflowResumeV1));
     assert!(NEGOTIABLE_CAPABILITIES.contains(&Capability::AgentsWorkflowResumeV1));
     for key in [
@@ -754,7 +754,7 @@ fn throws<T>(result: Result<T, ProtoError>, needle: &str) {
 fn revision_74_adds_inbox_events_and_runs_prompt_snapshot_opt_ins_strict_parsers_fixture_and_openapi_schemas() {
     let raw = contract();
     assert_eq!(SEAMLESS_SYNC_CONTRACT_REVISION, 74);
-    assert_eq!(CONTRACT_REVISION, 76);
+    assert_eq!(CONTRACT_REVISION, 77);
     for capability in [Capability::InboxEvents, Capability::RunsPromptSnapshot] {
         assert!(OPT_IN_CAPABILITIES.contains(&capability), "{capability:?}");
         assert!(NEGOTIABLE_CAPABILITIES.contains(&capability), "{capability:?}");

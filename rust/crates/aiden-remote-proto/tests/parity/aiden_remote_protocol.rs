@@ -1912,7 +1912,7 @@ fn browser_recordings_need_their_own_revision_and_a_recording_step_carries_only_
 #[test]
 fn revision_62_reads_only_the_steps_stop_cancelled_as_stopped_and_every_other_cancelled_step_stays_an_issue() {
     assert_eq!(aiden_remote_proto::STOPPED_BY_USER_CONTRACT_REVISION, 62);
-    assert_eq!(aiden_remote_proto::CONTRACT_REVISION, 76);
+    assert_eq!(aiden_remote_proto::CONTRACT_REVISION, 77);
     let raw = contract();
     let sections = aiden_remote_proto::fixture::parse_fixture_sections(&raw).unwrap();
     let stopped = sections.stopped_steps.as_ref().expect("the fixture carries stopped steps");
@@ -2049,7 +2049,7 @@ fn revision_62_reads_only_the_steps_stop_cancelled_as_stopped_and_every_other_ca
 #[test]
 fn revision_65_distinguishes_gap_recovery_snapshots_from_provider_resets_and_gates_stream_snapshot_reasons() {
     assert_eq!(aiden_remote_proto::STREAM_SNAPSHOT_REASONS_CONTRACT_REVISION, 65);
-    assert_eq!(aiden_remote_proto::CONTRACT_REVISION, 76);
+    assert_eq!(aiden_remote_proto::CONTRACT_REVISION, 77);
     let raw = contract();
     let sections = aiden_remote_proto::fixture::parse_fixture_sections(&raw).unwrap();
     let recovery = sections.stream_recovery.as_ref().expect("the fixture carries stream recovery");
@@ -2130,7 +2130,7 @@ fn slider_without_stop_key(slider: &Value, index: usize, key: &str) -> Value {
 #[test]
 fn revision_70_carries_the_agent_slider_on_models_and_the_chats_own_level_and_gates_chat_agent_slider() {
     assert_eq!(aiden_remote_proto::AGENT_SLIDER_CONTRACT_REVISION, 70);
-    assert_eq!(aiden_remote_proto::CONTRACT_REVISION, 76);
+    assert_eq!(aiden_remote_proto::CONTRACT_REVISION, 77);
     let raw = contract();
     let sections = aiden_remote_proto::fixture::parse_fixture_sections(&raw).unwrap();
     let section = sections.agent_slider.as_ref().expect("the fixture carries the Agent Slider");

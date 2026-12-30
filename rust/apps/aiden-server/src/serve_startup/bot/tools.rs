@@ -13,6 +13,7 @@ use aiden_bot_runtime::bot_tool_assembly::{
 };
 use aiden_bot_runtime::bot_tool_policy::composio_service_call_requires_foreground;
 use aiden_bot_runtime::error::BotSignal;
+use aiden_bot_runtime::harness_host::SessionSlot;
 use aiden_bot_runtime::tools::host::{HostTool, Outcome, failed, recall_candidate};
 use aiden_bot_runtime::tools::{
     BotToolCall, BotToolCandidate, BotToolReplay, arguments_to_serde, error_tool_result, text_result,
@@ -78,16 +79,16 @@ pub(in crate::serve_startup) fn single_routine(request_ids: &[Option<String>]) -
 }
 
 /// One offered tool: its declaration, and how a call finds its code.
-fn offered(bots: &Arc<CliBots>, bot_id: &str, tool: Tool, label: &str) -> BotToolCandidate {
+fn offered(bots: &Arc<CliBots>, slot: &SessionSlot, tool: Tool, label: &str) -> BotToolCandidate {
     let shape = HostTool::declared(&tool.name, label, &tool.description, tool.parameters, TOOL_GONE);
-    let (bots, bot_id, name) = (Arc::downgrade(bots), bot_id.to_owned(), tool.name);
+    let (bots, slot, name) = (Arc::downgrade(bots), slot.clone(), tool.name);
     BotToolCandidate::bound(Arc::new(shape.clone()), Some(BotToolReplay::Unsafe), move |call| {
-        let (bots, bot_id, name) = (bots.clone(), bot_id.clone(), name.clone());
+        let (bots, slot, name) = (bots.clone(), slot.clone(), name.clone());
         shape.running(move |_, arguments, _| {
-            let (bots, bot_id, name, call) = (bots.upgrade(), bot_id.clone(), name.clone(), call.clone());
+            let (bots, slot, name, call) = (bots.upgrade(), slot.clone(), name.clone(), call.clone());
             async move {
                 let bots = bots.ok_or_else(|| failed("Aiden is stopping."))?;
-                bots.run_bot_tool(&bot_id, &name, &call, &arguments_to_serde(&arguments)).await
+                bots.run_bot_tool(&slot, &name, &call, &arguments_to_serde(&arguments)).await
             }
         })
     })
@@ -98,38 +99,39 @@ fn tool(name: &str, description: &str, parameters: aiden_json::Value) -> Tool {
 }
 
 impl CliBots {
-    /// Every tool `bot_id` is offered now.
+    /// Every tool a turn of `slot` is offered now.
     pub(in crate::serve_startup) async fn bot_tools(
         self: &Arc<Self>,
-        bot_id: &str,
+        slot: &SessionSlot,
     ) -> Result<Vec<BotToolCandidate>, String> {
+        let bot_id = slot.bot_id();
         let access = self.bot_access(bot_id, None).await?;
-        self.note_left_out(access.admitted.authority()).await;
+        self.note_left_out(slot, access.admitted.authority()).await;
         let mut tools = Vec::new();
         for spec in &access.specs {
             let declared = tool(&spec.name, &spec.description, spec.parameters.clone());
-            tools.push(offered(self, bot_id, declared, &spec.label));
+            tools.push(offered(self, slot, declared, &spec.label));
         }
         for (handle, _) in &access.mcp {
             let description = handle.remote_descriptor.description.as_deref().unwrap_or(&handle.label);
             let declared = tool(&handle.name, description, serde_to_aiden_json(&handle.parameters));
-            tools.push(offered(self, bot_id, declared, &handle.label).mcp());
+            tools.push(offered(self, slot, declared, &handle.label).mcp());
         }
         for skill in &access.skills {
             let description = format!("{}: {}", skill.label, skill.description);
             let declared =
                 tool(&skill.tool_name, &description, aiden_json::json!({ "type": "object", "properties": {} }));
-            tools.push(offered(self, bot_id, declared, &skill.label));
+            tools.push(offered(self, slot, declared, &skill.label));
         }
         if let Some(vision) = &access.vision {
             let shape = self.image_reader(&access.admitted, vision, Vec::new());
             let declared = tool(INSPECT_IMAGE, shape.description(), shape.parameters().clone());
-            tools.push(offered(self, bot_id, declared, shape.label()));
+            tools.push(offered(self, slot, declared, shape.label()));
         }
         if access.subagents {
             let shape = bot_subagent_declaration();
             let declared = tool(SUBAGENT, &shape.description, serde_to_aiden_json(&shape.parameters));
-            tools.push(offered(self, bot_id, declared, shape.label));
+            tools.push(offered(self, slot, declared, shape.label));
         }
         let (owner, scheduling) = (Arc::downgrade(self), bot_id.to_owned());
         let options = BotMemoryToolOptions::new().with_can_schedule(Arc::new(move || {
@@ -265,7 +267,14 @@ impl CliBots {
     }
 
     /// Runs one call that passed its checks, with what the Bot may use now.
-    async fn run_bot_tool(self: &Arc<Self>, bot_id: &str, name: &str, call: &BotToolCall, args: &Value) -> Outcome {
+    async fn run_bot_tool(
+        self: &Arc<Self>,
+        slot: &SessionSlot,
+        name: &str,
+        call: &BotToolCall,
+        args: &Value,
+    ) -> Outcome {
+        let bot_id = slot.bot_id();
         let access = self.bot_access(bot_id, Some(name)).await.map_err(failed)?;
         let (cancel, _ends) = token_of(&call.signal, &access.admitted);
         let admission = access.admitted.port();
@@ -291,7 +300,7 @@ impl CliBots {
                 self.inspect_image(&access.admitted, vision, pictures, &call.call_id, args, &cancel).await
             }
             (SUBAGENT, _) if access.subagents => {
-                let clock = self.host.reply_clock(bot_id, call.input_ids().map_err(failed)?);
+                let clock = self.host.reply_clock(slot, call.input_ids().map_err(failed)?);
                 let asked = self
                     .ask_helpers(&access.admitted, helper_tools(&access), clock, args.clone(), cancel.clone())
                     .await;
