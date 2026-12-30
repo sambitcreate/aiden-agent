@@ -406,11 +406,12 @@ function SliderEditor({
    * while a newer one is queued is simply superseded: only the newest write
    * rolls back and reports a failure, and an older one never repaints over it.
    */
+  const { enqueue } = saveQueue;
   const write = React.useCallback(
     (next: Slider): Promise<boolean> => {
       const writeId = ++latestWriteRef.current;
       const isLatest = () => writeId === latestWriteRef.current;
-      return saveQueue.enqueue({
+      return enqueue({
         key: "agentSlider",
         failure: SAVE_ERROR_MESSAGE,
         optimistic: () => {
@@ -434,7 +435,7 @@ function SliderEditor({
         },
       });
     },
-    [queryClient, saveQueue],
+    [queryClient, enqueue],
   );
 
   const undo = React.useCallback(
