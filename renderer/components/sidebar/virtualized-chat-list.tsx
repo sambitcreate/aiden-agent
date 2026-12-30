@@ -297,27 +297,10 @@ export function VirtualizedSidebarChatList<T>({
     if (!isVirtualized && focusedKey === null) return;
     const listEl = listRef.current;
     if (!listEl || !(event.target instanceof Element)) return;
-    const pinnedWrapper = event.target.closest<HTMLElement>("[data-virtual-pinned-index]");
-    let index = -1;
-    if (pinnedWrapper && pinnedWrapper.parentElement === listEl) {
-      const parsed = Number(pinnedWrapper.dataset.virtualPinnedIndex);
-      if (Number.isInteger(parsed) && parsed >= 0 && parsed < items.length) index = parsed;
-    } else {
-      const rovingRow = event.target.closest<HTMLElement>("[data-roving-row]");
-      if (rovingRow && rovingRow.parentElement === listEl) {
-        let sliceOffset = 0;
-        for (const child of listEl.children) {
-          if (child === rovingRow) {
-            index = windowRange.startIndex + sliceOffset;
-            break;
-          }
-          if (!child.hasAttribute("data-virtual-pinned-index")) {
-            sliceOffset += 1;
-          }
-        }
-      }
-    }
-    if (index < 0 || index >= items.length) return;
+    const slot = event.target.closest<HTMLElement>("[data-virtual-index]");
+    if (!slot || slot.parentElement !== listEl) return;
+    const index = Number(slot.dataset.virtualIndex);
+    if (!Number.isInteger(index) || index < 0 || index >= items.length) return;
     const key = getItemKey(items[index]!);
     if (focusedKey !== key) setFocusedKey(key);
 
@@ -345,45 +328,37 @@ export function VirtualizedSidebarChatList<T>({
     if (focusedKey !== null) setFocusedKey(null);
   };
 
+  const renderSlot = (index: number, pinned: boolean) => {
+    const item = items[index]!;
+    return (
+      <div
+        key={getItemKey(item)}
+        data-virtual-index={index}
+        style={
+          pinned
+            ? {
+                position: "absolute",
+                top: index * rowStridePx,
+                left: 0,
+                right: 0,
+              }
+            : undefined
+        }
+      >
+        {renderItem(item, index)}
+      </div>
+    );
+  };
+
   const renderedRows: React.ReactNode[] = [];
   if (pinnedBeforeIndex >= 0) {
-    const item = items[pinnedBeforeIndex]!;
-    renderedRows.push(
-      <div
-        key={`pinned:${getItemKey(item)}`}
-        data-virtual-pinned-index={pinnedBeforeIndex}
-        className="pointer-events-auto"
-        style={{
-          position: "absolute",
-          top: pinnedBeforeIndex * rowStridePx,
-          left: 0,
-          right: 0,
-        }}
-      >
-        {renderItem(item, pinnedBeforeIndex)}
-      </div>,
-    );
+    renderedRows.push(renderSlot(pinnedBeforeIndex, true));
   }
   for (let index = windowRange.startIndex; index < windowRange.endIndex; index += 1) {
-    renderedRows.push(renderItem(items[index]!, index));
+    renderedRows.push(renderSlot(index, false));
   }
   if (pinnedAfterIndex >= 0) {
-    const item = items[pinnedAfterIndex]!;
-    renderedRows.push(
-      <div
-        key={`pinned:${getItemKey(item)}`}
-        data-virtual-pinned-index={pinnedAfterIndex}
-        className="pointer-events-auto"
-        style={{
-          position: "absolute",
-          top: pinnedAfterIndex * rowStridePx,
-          left: 0,
-          right: 0,
-        }}
-      >
-        {renderItem(item, pinnedAfterIndex)}
-      </div>,
-    );
+    renderedRows.push(renderSlot(pinnedAfterIndex, true));
   }
 
   const containerStyle: React.CSSProperties | undefined = isEmptyWindow

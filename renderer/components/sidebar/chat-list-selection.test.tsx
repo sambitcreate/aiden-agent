@@ -421,3 +421,40 @@ test("virtualized sidebar list preserves ArrowDown/ArrowUp, End/Home, and cross-
   );
   assert.equal(screen.getByRole("status").textContent, "200 selected");
 });
+
+test("scrolling a focused row past the virtual window boundary preserves its exact DOM node and focus", async () => {
+  const chats = makeManyChats(500);
+  const { container } = render(<VirtualizedChatListHarness chats={chats} current="chat-0" />);
+  const scrollEl = container.querySelector<HTMLElement>("[data-sidebar-scroll]")!;
+
+  const firstButton = row("Thread 0");
+  act(() => firstButton.focus());
+  assert.equal(document.activeElement === firstButton, true);
+
+  // Wheel-scroll far past windowRange.startIndex so row 0 transitions from in-window to pinned.
+  act(() => {
+    scrollEl.scrollTop = 250 * SIDEBAR_CHAT_ROW_STRIDE_PX;
+    fireEvent.scroll(scrollEl);
+  });
+  await act(() => Promise.resolve());
+  assert.equal(screen.queryByRole("button", { name: "Thread 1" }), null);
+  assert.ok(screen.getByRole("button", { name: "Thread 250" }));
+  assert.equal(
+    document.activeElement === firstButton,
+    true,
+    "focused row must keep exact DOM node identity and focus when scrolled above the window",
+  );
+
+  // Scroll back to the top so row 0 transitions from pinned back to in-window.
+  act(() => {
+    scrollEl.scrollTop = 0;
+    fireEvent.scroll(scrollEl);
+  });
+  await act(() => Promise.resolve());
+  assert.ok(screen.getByRole("button", { name: "Thread 1" }));
+  assert.equal(
+    document.activeElement === firstButton,
+    true,
+    "focused row must keep exact DOM node identity and focus when scrolled back into the window",
+  );
+});
