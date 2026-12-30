@@ -145,8 +145,12 @@ export interface PeerClient {
  * `bot:handoffs` (contract revision 37) is an opt-in too: the session's
  * hand-off card, the person's pause, and the routes that answer and lift them.
  * It has no feature token of its own, so it is asked for only when the host
- * lists it in `serverCapabilities`, and in a call of its own after the rest
- * (`"own_call"`): a host that does not know a name refuses the whole request.
+ * lists it in `serverCapabilities`. When the host advertises
+ * `serverCapabilities`, every missing wanted grant is confirmed known and sent
+ * in one batched `POST /device/capabilities` (chunked to stay within the host's
+ * 1,024-byte body cap), falling back to the legacy `batch` plus per-grant
+ * `"own_call"` sequence only if the host refuses the combined batch: a host
+ * that rejects one name refuses the whole request.
  * `bot:handoff-notes` (revision 40), asked for the same way, also tells this
  * Mac when a hand-off card takes no note, and `bot:handoff-on-mac` (revision
  * 43) when a step is on the Bot's own screen there. `bot:images` (revision 45)
@@ -179,6 +183,31 @@ const NEGOTIATED_GRANTS: ReadonlyArray<
   // Revision 50: no feature token; the host's own list is the whole signal.
   ["attachments:raw", null, "own_call"],
 ];
+
+/** Matches mobile clients' body budget under the host's 1,024-byte `POST /device/capabilities` cap. */
+const MAX_NEGOTIATION_BATCH_BYTES = 960;
+
+/** Split capability grants into `{ accepts }` payloads that stay within the host's JSON body limit. */
+function chunkCapabilityBatch(grants: readonly string[]): string[][] {
+  if (grants.length === 0) return [];
+  const chunks: string[][] = [];
+  let current: string[] = [];
+  for (const grant of grants) {
+    const candidate = [...current, grant];
+    if (
+      current.length > 0 &&
+      Buffer.byteLength(JSON.stringify({ accepts: candidate }), "utf8") >
+        MAX_NEGOTIATION_BATCH_BYTES
+    ) {
+      chunks.push(current);
+      current = [grant];
+    } else {
+      current = candidate;
+    }
+  }
+  if (current.length > 0) chunks.push(current);
+  return chunks;
+}
 
 /** Unary requests and streams (feed plus live runs) have separate budgets. */
 /**
@@ -547,7 +576,6 @@ export class PeerHostRegistry {
     } catch {
       throw new PeerTransportError("invalid_response");
     }
-    await this.refreshGrants(host.id, capabilities, features, current);
     if (features.includes("peer-routes-v1") && server.peerRoutes !== undefined) {
       // Route hints are optional: a malformed one is ignored, never a reason to drop the host.
       let hinted: ReturnType<typeof parsePeerRoutes> | undefined;
@@ -570,22 +598,78 @@ export class PeerHostRegistry {
       }
     }
     this.verified.add(verificationKey);
-    if (this.negotiated.has(host.id)) return;
-    this.negotiated.add(host.id);
-    const wanted = NEGOTIATED_GRANTS.filter(
-      ([grant, feature, call]) =>
-        !capabilities.includes(grant) &&
-        (feature === null || features.includes(feature)) &&
-        // A grant asked for alone has no feature token: only the host's own list names it.
-        (call === "own_call"
-          ? advertised?.includes(grant) === true
-          : advertised === undefined || advertised.includes(grant)),
-    );
-    const batch = wanted.filter(([, , call]) => call === undefined).map(([grant]) => grant);
-    const alone = wanted.filter(([, , call]) => call === "own_call").map(([grant]) => [grant]);
-    for (const accepts of batch.length > 0 ? [batch, ...alone] : alone) {
-      if (!current()) return;
-      await this.requestGrants(host, client, accepts, features, signal, current);
+    let latestCapabilities = capabilities;
+    try {
+      if (!this.negotiated.has(host.id)) {
+        this.negotiated.add(host.id);
+        const wanted = NEGOTIATED_GRANTS.filter(
+          ([grant, feature, call]) =>
+            !capabilities.includes(grant) &&
+            (feature === null || features.includes(feature)) &&
+            // A grant asked for alone has no feature token: only the host's own list names it.
+            (call === "own_call"
+              ? advertised?.includes(grant) === true
+              : advertised === undefined || advertised.includes(grant)),
+        );
+        const batch = wanted.filter(([, , call]) => call === undefined).map(([grant]) => grant);
+        const alone = wanted.filter(([, , call]) => call === "own_call").map(([grant]) => [grant]);
+        const fallbackGroups = batch.length > 0 ? [batch, ...alone] : alone;
+
+        if (advertised !== undefined && fallbackGroups.length > 1) {
+          // Every wanted grant is already listed in `serverCapabilities`: send them
+          // in one batched POST, falling back to `batch` + per-grant `own_call`
+          // probing only if the host refuses the combined request.
+          const chunks = chunkCapabilityBatch(wanted.map(([grant]) => grant));
+          for (const chunk of chunks) {
+            if (!current()) return;
+            const outcome = await this.requestGrants(host, client, chunk, signal, current);
+            if (outcome.capabilities) {
+              latestCapabilities = outcome.capabilities;
+              continue;
+            }
+            if (!outcome.answered) break;
+            if (outcome.fallback) {
+              const chunkSet = new Set(chunk);
+              const chunkFallbacks = fallbackGroups
+                .map((group) => group.filter((grant) => chunkSet.has(grant)))
+                .filter((group) => group.length > 0);
+              if (chunkFallbacks.length === 1 && chunkFallbacks[0]!.length === chunk.length) {
+                continue;
+              }
+              let transportFailed = false;
+              for (const accepts of chunkFallbacks) {
+                if (!current()) return;
+                const retry = await this.requestGrants(host, client, accepts, signal, current);
+                if (retry.capabilities) latestCapabilities = retry.capabilities;
+                else if (!retry.answered) {
+                  transportFailed = true;
+                  break;
+                }
+              }
+              if (transportFailed) break;
+            }
+          }
+        } else {
+          for (const accepts of fallbackGroups) {
+            if (!current()) return;
+            const outcome = await this.requestGrants(host, client, accepts, signal, current);
+            if (outcome.capabilities) latestCapabilities = outcome.capabilities;
+            else if (!outcome.answered) break;
+          }
+        }
+      }
+    } catch (error) {
+      if (current()) {
+        try {
+          await this.refreshGrants(host.id, latestCapabilities, features, current);
+        } catch {
+          // Do not mask the primary verification or authentication failure.
+        }
+      }
+      throw error;
+    }
+    if (current()) {
+      await this.refreshGrants(host.id, latestCapabilities, features, current);
     }
   }
   /** One `POST /device/capabilities`; the host answers with every grant this Mac now holds. */
@@ -593,10 +677,9 @@ export class PeerHostRegistry {
     host: StoredPeerHost,
     client: PeerClient,
     accepts: string[],
-    features: string[],
     signal: AbortSignal,
     current: () => boolean,
-  ): Promise<void> {
+  ): Promise<{ capabilities?: string[]; answered: boolean; fallback: boolean }> {
     try {
       const upgraded = peerRecord(
         await client.json({
@@ -607,17 +690,15 @@ export class PeerHostRegistry {
           body: { accepts },
         }),
       );
-      if (current()) {
-        const stall = parseAidenRemoteEventLoopStall(upgraded.lastEventLoopStall);
-        if (stall) this.lastEventLoopStalls.set(host.id, stall);
-        else this.lastEventLoopStalls.delete(host.id);
-        await this.refreshGrants(
-          host.id,
-          peerStrings(upgraded.capabilities, PEER_MAX_CAPABILITIES),
-          features,
-          current,
-        );
-      }
+      if (!current()) return { answered: false, fallback: false };
+      const stall = parseAidenRemoteEventLoopStall(upgraded.lastEventLoopStall);
+      if (stall) this.lastEventLoopStalls.set(host.id, stall);
+      else this.lastEventLoopStalls.delete(host.id);
+      return {
+        capabilities: peerStrings(upgraded.capabilities, PEER_MAX_CAPABILITIES),
+        answered: true,
+        fallback: false,
+      };
     } catch (error) {
       // An older host without the route, or a refusal, leaves the existing grants in place.
       // A lost answer is tried again on the next reconnect.
@@ -632,6 +713,15 @@ export class PeerHostRegistry {
         this.clearVerification(host.id);
         throw error;
       }
+      // A combined batch may be rejected as a whole if the host refuses one grant
+      // (400 invalid_request, 403 capability_denied, 404 not_found, 413 payload_too_large).
+      const fallback =
+        answered &&
+        (error.status === 400 ||
+          error.status === 403 ||
+          error.status === 404 ||
+          error.status === 413);
+      return { answered, fallback };
     }
   }
   /** Persist the grants and features a host reports, so views and gates stay current. */
