@@ -71,11 +71,13 @@ use crate::turn_prompt_cache::{
 };
 use crate::usage::{NoopUsageRecorder, ResponseUsage, UsageRecorder};
 
+mod checkpoints;
 mod codemode_host;
 mod command_run;
 mod continuation;
 mod dropped_calls;
 mod person_turns;
+mod prompt_hook_blocks;
 mod run_input;
 mod run_input_store;
 mod settling;
@@ -83,9 +85,11 @@ mod starting;
 mod stop;
 mod tool_review;
 
+pub use checkpoints::{OpenTurnCheckpoint, TurnCheckpoints};
 pub use continuation::{TurnContinuationHook, UndeliveredSteer};
 pub use dropped_calls::DroppedCalls;
 pub use person_turns::PersonTurnHook;
+use prompt_hook_blocks::{ChatStorePromptHookBlocks, NoPromptHookBlocks};
 
 /// The visible text when a turn cannot be built.
 pub const START_FAILED: &str = "The response could not start. Try again.";
@@ -491,32 +495,6 @@ fn hook_messages_event(owner: &GenerationOwner, stream_id: &str, messages: Vec<S
         owner: owner.clone(),
         stream_id: stream_id.to_owned(),
         body: GenerationEventBody::Status { phase: StatusPhase::HookMessages, fields },
-    }
-}
-
-/// The saved prompt's `hookBlocked` mark, through the chat store (`chatStore.setPromptHookBlock`).
-struct ChatStorePromptHookBlocks(Arc<ChatStore>);
-
-#[async_trait]
-impl aiden_hooks::PromptHookBlockStore for ChatStorePromptHookBlocks {
-    async fn set_prompt_hook_block(
-        &self,
-        chat_id: &str,
-        message_id: &str,
-        reason: Option<&str>,
-    ) -> Result<bool, String> {
-        let bounded = reason.map(aiden_hooks::bounded_hook_blocked_reason);
-        self.0.set_prompt_hook_block(chat_id, message_id, bounded.as_deref()).map_err(|err| err.to_string())
-    }
-}
-
-/// A store that is never written (a host without a chat store).
-struct NoPromptHookBlocks;
-
-#[async_trait]
-impl aiden_hooks::PromptHookBlockStore for NoPromptHookBlocks {
-    async fn set_prompt_hook_block(&self, _: &str, _: &str, _: Option<&str>) -> Result<bool, String> {
-        Ok(false)
     }
 }
 
@@ -1135,6 +1113,7 @@ struct Inner {
     admission: Mutex<Option<Arc<ChatRunInputAdmission>>>,
     chat_hooks: Mutex<Option<ChatHooksFactory>>,
     turn_continuation: Mutex<Option<Arc<dyn TurnContinuationHook>>>,
+    turn_checkpoints: Mutex<Option<Arc<dyn TurnCheckpoints>>>,
     prompt_cache: Mutex<Arc<dyn ChatPromptCacheHost>>,
     /// Settled turns whose warmer waits for the host to save the reply.
     settling_caches: Mutex<HashMap<String, Arc<TurnPromptCache>>>,
@@ -1213,6 +1192,7 @@ impl GenerationService {
             admission: Mutex::new(None),
             chat_hooks: Mutex::new(None),
             turn_continuation: Mutex::new(None),
+            turn_checkpoints: Mutex::new(None),
             prompt_cache: Mutex::new(Arc::new(NoPromptCacheHost)),
             settling_caches: Mutex::new(HashMap::new()),
             starting: Mutex::default(),
@@ -2130,6 +2110,7 @@ impl GenerationService {
             approvals: self.0.deps.approvals.clone(),
             continuation: lock(&self.0.turn_continuation).clone(),
         });
+        let checkpoint = self.checkpoint_before(&params, &stream_id, &starting.signal);
         self.register_live(starting, &live_entry);
         // A quit that began while this reply was being set up may not have seen it to stop it.
         if self.is_quitting() {
@@ -2260,7 +2241,8 @@ impl GenerationService {
                         attempts: 0,
                         provider_failure: None,
                     };
-                    service.settle(&stream_id, &owner, &projector, &stopped, &context_transform);
+                    let checkpoint = service.checkpoint_after(&stream_id, &chat_for_lease, checkpoint).await;
+                    service.settle(&stream_id, &owner, &projector, &stopped, &context_transform, checkpoint);
                     return;
                 }
                 Err(refusal) => {
@@ -2422,7 +2404,8 @@ impl GenerationService {
                         provider_failure: None,
                     })
             };
-            service.settle(&stream_id, &owner, &projector, &outcome, &context_transform);
+            let checkpoint = service.checkpoint_after(&stream_id, &chat_for_lease, checkpoint).await;
+            service.settle(&stream_id, &owner, &projector, &outcome, &context_transform, checkpoint);
         });
         Ok(StartReceipt { stream_id: receipt_stream, stopped: starting.is_stopped() })
     }
@@ -2468,6 +2451,7 @@ impl GenerationService {
         projector: &Projector,
         outcome: &TerminalOutcome,
         context_transform: &GenerationContextTransform,
+        turn_checkpoint: Option<Value>,
     ) {
         let (_settling, live) = self.begin_settling(stream_id);
         // The host's sink saves the visible assistant while it handles the terminal event below;
@@ -2527,6 +2511,7 @@ impl GenerationService {
             provider_failure: outcome.provider_failure.as_ref().map(|f| f.to_value()),
             timeline_snapshot: Some(snapshot),
             public_tool_call_ids: Some(public_tool_call_ids),
+            turn_checkpoint,
             ..GenerationEnd::default()
         };
         // `decideGenerationTerminal`: the closed copy, never the provider's raw error body (that

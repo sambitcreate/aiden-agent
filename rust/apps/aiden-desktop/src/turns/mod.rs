@@ -9,6 +9,7 @@ pub(crate) mod access;
 pub mod acp;
 pub mod btw;
 pub mod busy_send;
+pub(crate) mod checkpoints;
 pub mod command_output;
 pub mod context_lifecycle;
 pub mod extensions;

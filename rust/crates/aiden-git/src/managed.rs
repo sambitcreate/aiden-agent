@@ -361,7 +361,7 @@ fn is_snapshot_id(value: &str) -> bool {
     true
 }
 
-fn is_git_object_id(value: &str) -> bool {
+pub(crate) fn is_git_object_id(value: &str) -> bool {
     value.len() == 40 && value.bytes().all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
 }
 
@@ -371,7 +371,7 @@ fn managed_worktree_snapshot_ref(snapshot_id: &str) -> String {
 }
 
 /// `normalizedRelativeWorktreePath`.
-fn normalized_relative_worktree_path(candidate: &str) -> Option<String> {
+pub(crate) fn normalized_relative_worktree_path(candidate: &str) -> Option<String> {
     if candidate.is_empty()
         || candidate.len() > 512
         || candidate.contains('\\')
@@ -2409,25 +2409,32 @@ impl GitService {
         if let Some(tree) = work_tree {
             prefix.push(format!("--work-tree={}", tree.display()));
         }
-        let index = index_path.to_string_lossy().into_owned();
         let mut head_args = prefix.clone();
         head_args.extend(["rev-parse".to_owned(), "--verify".to_owned(), "HEAD".to_owned()]);
         let head_refs: Vec<&str> = head_args.iter().map(String::as_str).collect();
         let head =
             self.run(cwd, &head_refs, &RunOptions { allow_exit_codes: &[1], cancel, ..RunOptions::default() })?;
-        let mut read_tree = prefix.clone();
-        if head.exit_code == 0 {
-            read_tree.push("read-tree".to_owned());
-            read_tree.push(head.stdout.trim().to_owned());
-        } else {
-            read_tree.extend(["read-tree".to_owned(), "--empty".to_owned()]);
-        }
+        let head = (head.exit_code == 0).then(|| head.stdout.trim());
+        let index = index_path.to_string_lossy().into_owned();
+        let read_tree = [&prefix[..], &["read-tree".to_owned(), head.unwrap_or("--empty").to_owned()]].concat();
         let read_tree_refs: Vec<&str> = read_tree.iter().map(String::as_str).collect();
         self.run(
             cwd,
             &read_tree_refs,
             &RunOptions { git_index_file: Some(&index), mutation: true, cancel, ..RunOptions::default() },
         )?;
+        self.worktree_tree_over(cwd, prefix, index_path, cancel)
+    }
+
+    /// The tree of `cwd`'s non-ignored files; those in the index at `index_path` are tracked.
+    pub(crate) fn worktree_tree_over(
+        &self,
+        cwd: &Path,
+        prefix: Vec<String>,
+        index_path: &Path,
+        cancel: Option<&CancelToken>,
+    ) -> Result<String, GitError> {
+        let index = index_path.to_string_lossy().into_owned();
         let mut add_args = prefix.clone();
         add_args.extend(["add".to_owned(), "-A".to_owned(), "--".to_owned(), ".".to_owned()]);
         let add_refs: Vec<&str> = add_args.iter().map(String::as_str).collect();
@@ -2444,7 +2451,7 @@ impl GitService {
         Ok(tree.stdout.trim().to_owned())
     }
 
-    fn temporary_index_path(&self) -> PathBuf {
+    pub(crate) fn temporary_index_path(&self) -> PathBuf {
         std::env::temp_dir().join(format!("aiden-wt-index-{}", random_ownership_token(self.clock())))
     }
 

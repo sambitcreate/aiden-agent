@@ -199,6 +199,7 @@ mod svg_code_preview;
 mod terminal;
 mod transcript_image_consent;
 mod turn_admission;
+mod turn_checkpoints;
 mod usage_data;
 mod usage_limit_wait;
 mod voice_dictation;
