@@ -230,21 +230,11 @@ impl TurnAdvisorDeps {
 pub(super) struct TurnAdvisor {
     /// `None` when its journal cannot be used: then no request goes out.
     tool: Option<Arc<dyn AgentTool>>,
-    /// What the turn's instructions say about it.
-    prompt: Option<String>,
     /// The chat as it was at the call.
     conversation: Arc<Mutex<Vec<Message>>>,
 }
 
 impl TurnAdvisor {
-    /// `system_prompt` with the advisor's part at its end.
-    pub(super) fn instruct(&self, system_prompt: String) -> String {
-        match self.prompt.as_deref().map(str::trim).filter(|prompt| !prompt.is_empty()) {
-            Some(prompt) => format!("{system_prompt}\n\n{prompt}"),
-            None => system_prompt,
-        }
-    }
-
     /// Answers `call`. Whatever goes wrong with a consultation is an answer the model works with, never
     /// the end of the turn.
     pub(super) async fn consult(
@@ -324,7 +314,6 @@ impl DaemonChats {
         let extension = AdvisorRuntime::new(Arc::new(deps)).extension_for_generation(input).await;
         TurnAdvisor {
             tool: extension.as_ref().and_then(|extension| extension.tools().into_iter().next()),
-            prompt: extension.and_then(|extension| extension.system_prompt()),
             conversation,
         }
     }

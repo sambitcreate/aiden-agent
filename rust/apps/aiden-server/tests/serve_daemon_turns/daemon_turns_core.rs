@@ -716,7 +716,7 @@ async fn a_tool_request_too_large_for_the_phone_is_refused_without_a_prompt() {
 async fn a_tool_in_a_full_access_workspace_needs_no_prompt_and_one_in_a_disabled_workspace_never_runs() {
     let f = DaemonFixture::new(FixtureOptions { access: Some(WorkspaceAccess::Full), ..Default::default() }).await;
     std::fs::write(f.dir.join("visible.txt"), "x").unwrap();
-    f.server.push_step(call_tool("list_dir", json!({ "path": "." })));
+    f.server.push_step(call_tool("read_file", json!({ "path": "." })));
     f.server.push_step(reply("Finished"));
     let open =
         begin_turn(&f.daemon, &f.workspace, &f.provider_id, "full-access", BeginTurnOpts::default()).await.unwrap();
@@ -725,7 +725,7 @@ async fn a_tool_in_a_full_access_workspace_needs_no_prompt_and_one_in_a_disabled
     assert!(tool_result_seen(&f.server.request_bodies()[1]).contains("visible.txt"));
 
     workspace_command(&f.dir, &["access", &f.workspace.id, "none"]).unwrap();
-    f.server.push_step(call_tool("list_dir", json!({ "path": "." })));
+    f.server.push_step(call_tool("read_file", json!({ "path": "." })));
     f.server.push_step(reply("Finished"));
     let closed =
         begin_turn(&f.daemon, &f.workspace, &f.provider_id, "no-access", BeginTurnOpts::default()).await.unwrap();
@@ -1501,10 +1501,16 @@ async fn generated_event_orders_keep_one_holder_per_chat_capacity_and_honest_idl
     }
 }
 
-/// Blocker 2: `list_dir` refuses absolute paths outside the workspace, `..` traversal, outside
+/// Blocker 2: listing a folder, with `read_file` or `list_dir`, refuses absolute paths outside the workspace, `..` traversal, outside
 /// symlinks, `.env`, and protected credential paths while allowing valid workspace subdirectories.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn list_dir_enforces_workspace_containment_and_secret_path_policy() {
+async fn listing_a_folder_enforces_workspace_containment_and_secret_path_policy() {
+    // Full access declares no `list_dir` (coding-harness-assembly.ts:33-39).
+    refuses_paths_outside_the_workspace("full", "read_file").await;
+    refuses_paths_outside_the_workspace("ask", "list_dir").await;
+}
+
+async fn refuses_paths_outside_the_workspace(access: &str, tool: &str) {
     let f = SeparatedFixture::new(false, None);
     let outside = f.root.join("outside-secret");
     std::fs::create_dir_all(&outside).unwrap();
@@ -1518,20 +1524,31 @@ async fn list_dir_enforces_workspace_containment_and_secret_path_policy() {
 
     let ws_str = f.ws_dir.to_string_lossy().into_owned();
     let ws = workspace_command(&f.agent_dir, &["add", &ws_str]).unwrap();
-    let ws = workspace_command(&f.agent_dir, &["access", &ws.id, "full"]).unwrap();
+    let ws = workspace_command(&f.agent_dir, &["access", &ws.id, access]).unwrap();
 
     let outside_abs = outside.to_string_lossy().into_owned();
     f.server.push_step(call_tools(vec![
-        ("list_dir".to_owned(), json!({ "path": outside_abs })),
-        ("list_dir".to_owned(), json!({ "path": "../outside-secret" })),
-        ("list_dir".to_owned(), json!({ "path": "escape-link" })),
-        ("list_dir".to_owned(), json!({ "path": ".env" })),
-        ("list_dir".to_owned(), json!({ "path": ".ssh" })),
-        ("list_dir".to_owned(), json!({ "path": "allowed" })),
+        (tool.to_owned(), json!({ "path": outside_abs })),
+        (tool.to_owned(), json!({ "path": "../outside-secret" })),
+        (tool.to_owned(), json!({ "path": "escape-link" })),
+        (tool.to_owned(), json!({ "path": ".env" })),
+        (tool.to_owned(), json!({ "path": ".ssh" })),
+        (tool.to_owned(), json!({ "path": "allowed" })),
     ]));
     f.server.push_step(reply("Checked."));
 
-    let turn = begin_turn(&f.daemon, &ws, &f.provider_id, "containment", BeginTurnOpts::default()).await.unwrap();
+    let owner = DaemonTurnOwnerClient::new("owner");
+    let (daemon, document_id) = (Arc::downgrade(&f.daemon), owner.document_id.clone());
+    owner.on_event(Arc::new(move |channel: &str, payload: &Value| {
+        if channel == "chat:approval"
+            && let Some(daemon) = daemon.upgrade()
+        {
+            let id = payload.get("approvalId").and_then(Value::as_str).unwrap();
+            daemon.approve(id, DaemonApprovalDecision::Allow, &document_id);
+        }
+    }));
+    let options = BeginTurnOpts { owner: Some(owner), ..BeginTurnOpts::default() };
+    let turn = begin_turn(&f.daemon, &ws, &f.provider_id, "containment", options).await.unwrap();
     f.daemon.wait_for_chat_idle("containment").await;
     assert_eq!(turn.owner.of("chat:done").len(), 1);
 
@@ -1562,7 +1579,7 @@ async fn list_dir_enforces_workspace_containment_and_secret_path_policy() {
 }
 
 /// Blocker 3a: daemon chats execute real workspace file/shell/todo tools (`write_file`, `read_file`,
-/// `edit_file`, `glob`, `grep`, `run_command`, `todo`).
+/// `edit_file`, `run_command`, `todo`).
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn daemon_chat_executes_real_workspace_coding_and_todo_tools() {
     let f = DaemonFixture::new(FixtureOptions::default()).await;
@@ -1570,9 +1587,7 @@ async fn daemon_chat_executes_real_workspace_coding_and_todo_tools() {
         ("write_file".to_owned(), json!({ "path": "notes/hello.txt", "content": "alpha\nbeta\n" })),
         ("edit_file".to_owned(), json!({ "path": "notes/hello.txt", "old_string": "beta", "new_string": "gamma" })),
         ("read_file".to_owned(), json!({ "path": "notes/hello.txt" })),
-        ("glob".to_owned(), json!({ "pattern": "notes/*.txt" })),
-        ("grep".to_owned(), json!({ "pattern": "gamma", "path": "notes" })),
-        ("run_command".to_owned(), json!({ "command": "printf shell-ok", "description": "Print shell-ok" })),
+        ("run_command".to_owned(), json!({ "command": "ls notes; printf shell-ok" })),
         ("todo".to_owned(), json!({ "action": "create", "subject": "Verify tools" })),
     ]));
     f.server.push_step(reply("All tools ran."));
@@ -1585,9 +1600,8 @@ async fn daemon_chat_executes_real_workspace_coding_and_todo_tools() {
 
     let reqs = f.server.request_bodies();
     let seen = tool_result_seen(&reqs[1]);
-    assert!(seen.contains("gamma"), "read_file/grep should observe edited content: {seen}");
-    assert!(seen.contains("hello.txt"), "glob should find notes/hello.txt: {seen}");
-    assert!(seen.contains("shell-ok"), "run_command should return stdout: {seen}");
+    assert!(seen.contains("gamma"), "read_file should observe edited content: {seen}");
+    assert!(seen.contains("hello.txt\\nshell-ok"), "run_command should return stdout: {seen}");
     assert!(seen.contains("Verify tools") || seen.contains("t1"), "todo should record item: {seen}");
     f.daemon.stop().await;
 }

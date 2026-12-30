@@ -20,6 +20,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use crate::inspected::InspectedJournals;
+use crate::openings::Openings;
 use crate::session_migration::{
     MIGRATION_RECEIPT_SUFFIX, PI084_BACKUP_SUFFIX, V3_BACKUP_SUFFIX, current_journal_header_owns_chat,
     is_completed_empty_migration, is_disposable_pi084_backup, journal_header_owns_chat, migrate_pi_session_journal,
@@ -99,7 +100,7 @@ pub struct PiCompactionSessionStore {
     clock: Arc<dyn Clock>,
     ids: Arc<dyn IdSource>,
     sessions: Mutex<BTreeMap<String, Arc<JournalSession>>>,
-    opening: Mutex<BTreeSet<String>>,
+    opening: Openings,
     quarantined: Arc<Mutex<BTreeMap<String, Arc<Quarantine>>>>,
     index_mutation: tokio::sync::Mutex<()>,
     inspected: InspectedJournals,
@@ -272,7 +273,7 @@ impl PiCompactionSessionStore {
             clock,
             ids,
             sessions: Mutex::new(BTreeMap::new()),
-            opening: Mutex::new(BTreeSet::new()),
+            opening: Openings::default(),
             quarantined: Arc::new(Mutex::new(BTreeMap::new())),
             index_mutation: tokio::sync::Mutex::new(()),
             inspected: InspectedJournals::default(),
@@ -291,7 +292,7 @@ impl PiCompactionSessionStore {
             clock,
             ids,
             sessions: Mutex::new(BTreeMap::new()),
-            opening: Mutex::new(BTreeSet::new()),
+            opening: Openings::default(),
             quarantined: Arc::new(Mutex::new(BTreeMap::new())),
             index_mutation: tokio::sync::Mutex::new(()),
             inspected: InspectedJournals::default(),
@@ -439,10 +440,12 @@ impl PiCompactionSessionStore {
         if let Some(existing) = lock(&self.sessions).get(chat_id).cloned() {
             return Ok(existing);
         }
-        lock(&self.opening).insert(chat_id.to_owned());
-        let result = self.open_chat_inner(chat_id).await;
-        lock(&self.opening).remove(chat_id);
-        result
+        let _opening = self.opening.enter(chat_id).await;
+        // Someone else opened it meanwhile.
+        if let Some(existing) = lock(&self.sessions).get(chat_id).cloned() {
+            return Ok(existing);
+        }
+        self.open_chat_inner(chat_id).await
     }
 
     async fn open_chat_inner(&self, chat_id: &str) -> Result<Arc<JournalSession>, StoreError> {
@@ -630,7 +633,7 @@ impl PiCompactionSessionStore {
         }
         self.assert_not_quarantined(source_chat_id)?;
         self.assert_not_quarantined(target_chat_id)?;
-        if lock(&self.sessions).contains_key(target_chat_id) || lock(&self.opening).contains(target_chat_id) {
+        if lock(&self.sessions).contains_key(target_chat_id) || self.opening.contains(target_chat_id) {
             return Err(message("The fork already has a Pi journal."));
         }
         if !self.has_chat_history(source_chat_id).await? {
@@ -768,7 +771,7 @@ impl PiCompactionSessionStore {
             return Err(message("Invalid chat identity for the Pi compaction journal."));
         }
         if lock(&self.sessions).contains_key(chat_id)
-            || lock(&self.opening).contains(chat_id)
+            || self.opening.contains(chat_id)
             || lock(&self.quarantined).contains_key(chat_id)
         {
             return Ok(true);

@@ -193,13 +193,15 @@ fn a_task_made_in_a_chat_says_where_it_posts_and_can_move_to_its_own_chat() {
     assert!(stored(&app, "Issues").expect("the renamed task").get("originChatId").is_none());
 }
 
-/// Settings → Scheduled tasks counts the connectors that are on (`scheduled-tasks-settings.tsx:121`).
+/// The New task defaults card counts the connectors that are on. It starts closed, and its summary has
+/// no word about connectors (`scheduled-tasks-settings.tsx:132`, `:179`).
 #[test]
 fn connector_access_for_new_tasks_can_be_turned_on_once_a_connector_is_on() {
     let mut app = AppHarness::launch(Options::default());
     app.finish_lm_studio_onboarding();
     crate::mcp_turn::add_fixture_server(&app, &[]);
     crate::open_settings_section(&mut app, aiden_settings_core::SettingsSection::ScheduledTasks);
+    crate::open_settings_card(&mut app, aiden_feature_scheduled::settings_page::NEW_TASK_DEFAULTS_KEY);
     assert!(app.has_text("1 enabled connector"));
     app.click_role("switch", "Enable connector access for new scheduled tasks");
     let saved = settings(&app);

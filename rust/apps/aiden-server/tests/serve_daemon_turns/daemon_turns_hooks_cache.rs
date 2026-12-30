@@ -48,7 +48,7 @@ fn ask_before_listing() -> Value {
                     "permissionDecisionReason": "Listing needs a look."
                 }
             })),
-            Some("LS"),
+            Some("Read"),
         )
     })
 }
@@ -69,20 +69,20 @@ async fn a_hooks_ask_reaches_the_phone_on_a_full_access_chat_and_the_persons_ans
     let f = DaemonFixture::new(FixtureOptions { hooks: Some(ask_before_listing()), ..Default::default() }).await;
     std::fs::write(f.dir.join("visible.txt"), "x").unwrap();
 
-    f.server.push_step(call_tool("list_dir", json!({ "path": "." })));
+    f.server.push_step(call_tool("read_file", json!({ "path": "." })));
     f.server.push_step(reply("Finished"));
     let denied =
         begin_turn(&f.daemon, &f.workspace, &f.provider_id, "hook-deny", BeginTurnOpts::default()).await.unwrap();
     let approval = denied.owner.next("chat:approval").await;
     let summary = approval.get("summary").and_then(Value::as_str).unwrap();
     assert!(summary.contains("Listing needs a look."), "{summary}");
-    assert!(summary.contains("List folder: ."), "{summary}");
+    assert!(summary.contains("Read file: ."), "{summary}");
     let approval_id = approval.get("approvalId").and_then(Value::as_str).unwrap();
     assert!(f.daemon.approve(approval_id, DaemonApprovalDecision::Deny, &denied.owner.document_id));
     f.daemon.wait_for_chat_idle("hook-deny").await;
     assert!(!tool_result_seen(&f.server.request_bodies()[1]).contains("visible.txt"));
 
-    f.server.push_step(call_tool("list_dir", json!({ "path": "." })));
+    f.server.push_step(call_tool("read_file", json!({ "path": "." })));
     f.server.push_step(reply("Finished"));
     let allowed =
         begin_turn(&f.daemon, &f.workspace, &f.provider_id, "hook-allow", BeginTurnOpts::default()).await.unwrap();
@@ -108,11 +108,11 @@ async fn a_long_hook_reason_cant_push_the_end_of_the_tool_request_out_of_the_pho
                     "permissionDecisionReason": reason
                 }
             })),
-            Some("LS"),
+            Some("Read"),
         )
     });
     let f = DaemonFixture::new(FixtureOptions { hooks: Some(hooks), ..Default::default() }).await;
-    f.server.push_step(call_tool("list_dir", json!({ "path": path })));
+    f.server.push_step(call_tool("read_file", json!({ "path": path })));
     f.server.push_step(reply("Finished"));
     let turn =
         begin_turn(&f.daemon, &f.workspace, &f.provider_id, "hook-long", BeginTurnOpts::default()).await.unwrap();
@@ -132,7 +132,7 @@ async fn a_long_hook_reason_cant_push_the_end_of_the_tool_request_out_of_the_pho
 async fn a_hooks_ask_on_a_turn_nobody_attends_is_refused_without_a_prompt() {
     let f = DaemonFixture::new(FixtureOptions { hooks: Some(ask_before_listing()), ..Default::default() }).await;
     std::fs::write(f.dir.join("visible.txt"), "x").unwrap();
-    f.server.push_step(call_tool("list_dir", json!({ "path": "." })));
+    f.server.push_step(call_tool("read_file", json!({ "path": "." })));
     f.server.push_step(reply("Finished"));
     let turn = begin_turn(
         &f.daemon,

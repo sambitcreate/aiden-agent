@@ -54,7 +54,7 @@ async fn every_run_is_a_session_of_its_own() {
 }
 
 /// rust-only: the model is told what it is and which folder it works in, before the folder's own
-/// instructions (Pi's `buildSystemPromptSections` as Aiden brands it)
+/// instructions (`buildCoreCodingSystemPrompt`, main/services/coding-harness-assembly.ts)
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_model_is_told_which_folder_it_works_in() {
     let sandbox = Sandbox::new(Vec::new());
@@ -63,7 +63,7 @@ async fn the_model_is_told_which_folder_it_works_in() {
     let first = at(&sandbox.request(0), "messages").as_array().unwrap()[0].clone();
     assert_eq!(at(&first, "role").as_str(), Some("system"));
     let prompt = at(&first, "content").as_str().unwrap();
-    assert!(prompt.starts_with("You are a coding assistant running inside Aiden, a coding agent harness."), "{prompt}");
+    assert!(prompt.starts_with("You are a coding assistant in Aiden."), "{prompt}");
     let folder = prompt.find(&format!("<cwd>\n{}\n</cwd>", sandbox.work.display())).expect("the folder");
     assert!(prompt.find("Use tabs.").unwrap() > folder, "{prompt}");
 }

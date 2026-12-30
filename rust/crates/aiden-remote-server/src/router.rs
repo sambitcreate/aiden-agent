@@ -247,6 +247,8 @@ pub struct RouterExtensions {
     pub progress_port: Option<Arc<dyn aiden_remote_host::ports::ChatProgressPort>>,
     /// Host run streams and controls (`/runs/*`).
     pub host_runs: Option<Arc<dyn aiden_remote_host::ports::HostRunsPort>>,
+    /// Waits for a run that is still starting to take input, before a steer or queued follow-up.
+    pub run_input_start: Option<crate::turn_input::RunInputStart>,
     /// The host's background jobs.
     pub background_jobs: Option<Arc<dyn aiden_remote_host::ports::BackgroundJobsPort>>,
     /// Chat UI panels.
@@ -1311,6 +1313,13 @@ impl Router {
         &self.extensions
     }
 
+    async fn run_input_start(&self, stream_id: &str) -> Option<aiden_chat_orchestration::service::InputTurn> {
+        match &self.extensions.run_input_start {
+            Some(start) => start(stream_id).await,
+            None => None,
+        }
+    }
+
     fn support(&self) -> HostSupport {
         HostSupport {
             stream_replay: self.deps.streams.is_some() && self.deps.chats.is_some(),
@@ -2283,6 +2292,7 @@ impl Router {
                         self.json(request, 202, &value)
                     }
                     RouteLabel::RunInputs => {
+                        let _turn = self.run_input_start(&first_param).await;
                         let value = port.submit_input(&device.id, &first_param, &body, &key, access).await?;
                         self.json(request, 200, &value)
                     }
@@ -2535,6 +2545,8 @@ impl Router {
                     return Err(endpoint_unavailable());
                 }
                 let chat_id = streams.stream_chat_id(&device.id, &first_param)?;
+                // Not in the Bot's lane, where a Stop would have to wait for it.
+                let _input_turn = self.run_input_start(&first_param).await;
                 let _turn = begin_chat_mutation(chats, &device, &chat_id, "stream").await?;
                 let result = streams.submit_input(&device.id, &first_param, &body, &key).await?;
                 self.json(request, 200, &result)

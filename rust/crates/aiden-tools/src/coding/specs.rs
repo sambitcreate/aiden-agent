@@ -86,11 +86,15 @@ pub(super) fn write_file(run: Execute) -> ToolSpec {
     spec("write_file", "Write File", description, parameters, ReplayPolicy::Never, run)
 }
 
-pub(super) fn run_command(run: Execute) -> ToolSpec {
-    let parameters = json!({"type": "object", "required": ["command", "description"], "properties": {
-        "command": {"type": "string"},
-        "description": {"type": "string", "pattern": "\\S", "description": RUN_COMMAND_DESCRIPTION_GUIDANCE},
-    }});
+pub(super) fn run_command(run: Execute, described: bool) -> ToolSpec {
+    let parameters = if described {
+        json!({"type": "object", "required": ["command", "description"], "properties": {
+            "command": {"type": "string"},
+            "description": {"type": "string", "pattern": "\\S", "description": RUN_COMMAND_DESCRIPTION_GUIDANCE},
+        }})
+    } else {
+        json!({"type": "object", "required": ["command"], "properties": {"command": {"type": "string"}}})
+    };
     let description = "Run a shell command in the workspace folder.";
     spec("run_command", "Run Command", description, parameters, ReplayPolicy::Never, run)
 }
