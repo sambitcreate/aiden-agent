@@ -171,13 +171,14 @@ fn edited_instructions_are_in_the_next_request() {
     assert!(told(&app, "What do you do?").contains("Reads the news."));
 
     open_settings(&mut app);
-    app.click_button("Instructions Reads the news.");
+    // The row is named by its label alone (`bot-advanced.tsx:597`).
+    app.click_button("Instructions");
     app.wait_until("the editor", |a| a.role("dialog", "Instructions").is_some());
     app.fill(FIELD, "Waters the plants.");
     super::snap(&mut app, "bot-settings-instructions");
     app.click_button("Cancel");
     app.wait_until("the editor to close", |a| a.role("dialog", "Instructions").is_none());
-    app.click_button("Instructions Reads the news.");
+    app.click_button("Instructions");
     app.wait_until("the kept edit", |a| a.has_text("Your unsaved edit is back."));
 
     let bots = &app.state().services.bots;

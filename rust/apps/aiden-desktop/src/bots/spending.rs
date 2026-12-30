@@ -2,11 +2,11 @@
 
 use std::rc::Rc;
 
+use aiden_feature_bots_pages::panel_fields::PanelLook;
 use aiden_feature_bots_pages::spending_section::{
-    BotSpendingLimitChoice, BotSpendingSectionInput, SpendingDefaults, bot_spending_section_controlled,
+    BotSpendingLimitChoice, BotSpendingSectionInput, SpendingDefaults, bot_spending_section,
 };
 use aiden_limits::spending::{SpendingProviderFields, any_spending_limit_set, metered_provider_connected};
-use aiden_ui::{Pal, Type};
 use rune::El;
 
 use crate::app::App;
@@ -17,7 +17,6 @@ pub struct BotSpendingState {
     bot_id: Option<String>,
     choice: Option<BotSpendingLimitChoice>,
     unread: bool,
-    open: bool,
 }
 
 fn choice_of(limit: Option<Option<f64>>) -> BotSpendingLimitChoice {
@@ -39,16 +38,11 @@ fn limit_of(choice: &BotSpendingLimitChoice) -> Option<Option<f64>> {
 /// Reads the Bot's own limit when its settings open.
 pub(super) fn load(app: &mut App, bot_id: &str) {
     let read = app.services.limits.spending.own_bot_limit(bot_id);
-    app.bots_ui.spending = BotSpendingState {
-        bot_id: Some(bot_id.to_owned()),
-        unread: read.is_err(),
-        choice: read.ok().map(choice_of),
-        open: false,
-    };
+    app.bots_ui.spending =
+        BotSpendingState { bot_id: Some(bot_id.to_owned()), unread: read.is_err(), choice: read.ok().map(choice_of) };
 }
 
 fn change(app: &mut App, next: &BotSpendingLimitChoice) {
-    app.bots_ui.spending.open = false;
     let Some(bot_id) = app.bots_ui.spending.bot_id.clone() else { return };
     // The shown choice only moves once it is saved, so a failure leaves it as it was.
     match app.services.limits.spending.set_bot_limit(&bot_id, limit_of(next)) {
@@ -101,25 +95,20 @@ fn input(s: &App, bot_id: &str) -> BotSpendingSectionInput {
     }
 }
 
-pub(super) fn view(s: &App, p: &Pal, t: &Type) -> Option<El> {
+pub(super) fn view(s: &App, look: PanelLook<'_>) -> Option<El> {
     let bot_id = s.bots_ui.active_bot_id.as_deref()?;
     if s.bots_ui.spending.bot_id.as_deref() != Some(bot_id) {
         return None;
     }
-    Some(bot_spending_section_controlled::<App>(
+    bot_spending_section::<App>(
         &input(s, bot_id),
-        s.bots_ui.spending.open,
-        Rc::new(|app: &mut App| {
-            app.bots_ui.spending.open = !app.bots_ui.spending.open;
-            app.sync();
-        }),
+        (&s.bots_ui.panel_select, |app: &mut App| &mut app.bots_ui.panel_select),
         Rc::new(|app: &mut App, choice: BotSpendingLimitChoice| {
             change(app, &choice);
             app.sync();
         }),
-        p,
-        t,
-    ))
+        look,
+    )
 }
 
 #[cfg(test)]

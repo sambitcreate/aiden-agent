@@ -7,6 +7,7 @@ use aiden_feature_bots_pages::chat_places::{
     BotChatPlacesDialogState, BotChatPlacesView, StartedChatView, bot_chat_places_dialog, bot_chat_places_summary,
     started_chat_status, started_chat_working,
 };
+use aiden_feature_bots_pages::panel_fields::{PanelLook, PanelSelect};
 use rune::{Cx, El};
 
 use super::{all_text, has_role_name, kit, mount_with};
@@ -45,6 +46,7 @@ fn make_view(places: &[BotChatPlace], enabled: bool) -> BotChatPlacesView {
 }
 
 struct State {
+    select: PanelSelect,
     dialog: BotChatPlacesDialogState,
     saves: Vec<Vec<BotChatPlace>>,
     stops: Vec<String>,
@@ -53,9 +55,10 @@ struct State {
 }
 
 fn view(s: &State, _: &mut Cx<State>) -> El {
-    let (p, t, _) = kit();
+    let (p, t, m) = kit();
     bot_chat_places_dialog(
         &s.dialog,
+        (&s.select, |st: &mut State| &mut st.select),
         Rc::new(|st: &mut State, action: BotChatPlacesAction| match action {
             BotChatPlacesAction::Save(places) => {
                 if st.fail_saves {
@@ -63,15 +66,12 @@ fn view(s: &State, _: &mut Cx<State>) -> El {
                     return;
                 }
                 st.dialog.error = None;
-                st.dialog.close_menus();
                 let enabled = st.dialog.view.as_ref().is_none_or(|v| v.enabled);
                 st.saves.push(places.clone());
                 st.dialog.view = Some(make_view(&places, enabled));
                 st.dialog.candidate.clear();
             }
-            BotChatPlacesAction::SelectCandidate(id) => st.dialog.select_candidate(id),
-            BotChatPlacesAction::TogglePicker => st.dialog.toggle_picker(),
-            BotChatPlacesAction::ToggleApprovalMenu(ws) => st.dialog.toggle_approval_menu(&ws),
+            BotChatPlacesAction::SelectCandidate(id) => st.dialog.candidate = id,
             BotChatPlacesAction::StopChat(chat_id) => {
                 st.stops.push(chat_id.clone());
                 if let Some(list) = st.dialog.started.as_mut() {
@@ -91,8 +91,7 @@ fn view(s: &State, _: &mut Cx<State>) -> El {
             }
             _ => {}
         }),
-        &p,
-        &t,
+        PanelLook { m: &m, p: &p, t: &t },
     )
 }
 
@@ -101,6 +100,7 @@ fn view(s: &State, _: &mut Cx<State>) -> El {
 fn adding_a_workspace_saves_it_as_ask_each_time_and_offers_only_the_ones_not_on_the_list() {
     let mut h = mount_with(
         State {
+            select: PanelSelect::default(),
             dialog: BotChatPlacesDialogState {
                 bot_name: "COS".to_owned(),
                 view: Some(make_view(&[], true)),
@@ -147,6 +147,7 @@ fn a_workspace_can_be_switched_to_always_allow_or_removed() {
     ];
     let mut h = mount_with(
         State {
+            select: PanelSelect::default(),
             dialog: BotChatPlacesDialogState {
                 bot_name: "COS".to_owned(),
                 view: Some(make_view(&initial, true)),
@@ -188,6 +189,7 @@ fn a_failed_save_says_so_and_keeps_the_list_as_it_was() {
     let initial = vec![BotChatPlace { workspace_id: "ws-site".to_owned(), approval: BotChatPlaceApproval::Ask }];
     let mut h = mount_with(
         State {
+            select: PanelSelect::default(),
             dialog: BotChatPlacesDialogState {
                 bot_name: "COS".to_owned(),
                 view: Some(make_view(&initial, true)),
@@ -211,6 +213,7 @@ fn a_failed_save_says_so_and_keeps_the_list_as_it_was() {
 fn while_chats_cant_start_other_chats_the_dialog_says_where_to_turn_it_on() {
     let h = mount_with(
         State {
+            select: PanelSelect::default(),
             dialog: BotChatPlacesDialogState {
                 bot_name: "COS".to_owned(),
                 view: Some(make_view(&[], false)),
@@ -270,6 +273,7 @@ fn the_permissions_row_sums_up_the_list() {
 fn the_chats_a_bot_started_are_listed_with_their_state_a_working_one_can_be_stopped() {
     let mut h = mount_with(
         State {
+            select: PanelSelect::default(),
             dialog: BotChatPlacesDialogState {
                 bot_name: "COS".to_owned(),
                 view: Some(make_view(&[], true)),
@@ -320,6 +324,7 @@ fn the_chats_a_bot_started_are_listed_with_their_state_a_working_one_can_be_stop
 fn when_the_chats_it_started_cant_be_read_the_dialog_says_so_and_can_try_again() {
     let mut h = mount_with(
         State {
+            select: PanelSelect::default(),
             dialog: BotChatPlacesDialogState {
                 bot_name: "COS".to_owned(),
                 view: Some(make_view(&[], true)),

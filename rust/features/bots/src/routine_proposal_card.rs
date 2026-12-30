@@ -6,6 +6,7 @@
 //! replaced, and the new card follows it. A link routine's link is shown here once, right after
 //! Add routine, the same way the Bot's profile shows it; the Bot never sees it.
 
+use aiden_bots::routine_label::{ROUTINE_LINK_OFF_DESCRIPTION, routine_link_description};
 use aiden_icons::lucide;
 use aiden_ui::components::button::{Button, Size, Variant};
 use aiden_ui::pal::Pal;
@@ -25,18 +26,6 @@ pub const BOT_ROUTINE_PROPOSAL_REASON_LIMIT: usize = 280;
 pub const BOT_ROUTINE_PROPOSAL_ENTRY_KIND: &str = "aiden.routine-proposal";
 /// `BOT_ROUTINE_PROPOSAL_STATUS_ENTRY_KIND`.
 pub const BOT_ROUTINE_PROPOSAL_STATUS_ENTRY_KIND: &str = "aiden.routine-proposal-status";
-
-/// `ROUTINE_LINK_OFF_DESCRIPTION`.
-pub const ROUTINE_LINK_OFF_DESCRIPTION: &str =
-    "Turn on remote access in Settings → Connections to use this routine's link.";
-
-/// What a link routine's link is, naming this computer by its platform (`routineLinkDescription`).
-pub fn routine_link_description(platform: Option<&str>) -> String {
-    let computer = crate::access_request_card::local_computer_noun(platform);
-    format!(
-        "Works on your network or Tailscale while this {computer} is awake. It is shown only now; New link makes another and stops this one. The {computer}'s certificate is self-signed, so callers may need to allow that (curl -k)."
-    )
-}
 
 /// `BotRoutineProposalStatus`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

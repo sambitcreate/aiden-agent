@@ -4,6 +4,7 @@
 
 use aiden_browser::bot_workspaces::bot_id_for_browser_workspace;
 use aiden_browser::engine::UserAction;
+use aiden_browser::types::BrowserTab;
 use aiden_core::Platform;
 use aiden_e2e::AppHarness;
 
@@ -27,13 +28,17 @@ fn planner(bot_id: &str) -> (AppHarness, Held) {
     app.wait_until("Planner's browser in Activity", |a| a.button("Planner’s browser").is_some());
     app.click_button("Planner’s browser");
     app.wait_until("the page", |a| shows(a, "Slow page"));
-    assert!(app.state().browser.strip_state.is_none(), "the person has no page of their own");
     (app, engine)
 }
 
 fn shows(app: &AppHarness, title: &str) -> bool {
-    let tabs = &app.state().bots_ui.browser_tab.tabs;
-    app.state().bots_ui.panel_tab == "browser" && tabs.last().is_some_and(|tab| tab.title == title && !tab.loading)
+    let page = pages(app).pop();
+    app.state().bots_ui.panel_tab == "browser" && page.is_some_and(|tab| tab.title == title && !tab.loading)
+}
+
+/// The pages of the Bot's browser in its panel.
+fn pages(app: &AppHarness) -> Vec<BrowserTab> {
+    app.state().browser.strip_state.as_ref().map(|state| state.tabs.clone()).unwrap_or_default()
 }
 
 /// Every look at the browser asks for the next one, so no input is needed for what the page does.
@@ -45,18 +50,18 @@ fn looks_again_by_itself(app: &mut AppHarness) {
         asked = format!("{tx:?}");
     });
     let wakes = asked.split_once("wakes: [").and_then(|(_, rest)| rest.split_once(']')).expect("the wakes asked for").0;
-    assert!(wakes.contains("100ms"), "the wakes asked for: {wakes:?}");
+    assert!(wakes.contains("33ms"), "the wakes asked for: {wakes:?}");
 }
 
 #[test]
 fn back_in_a_bots_browser_shows_the_page_it_went_to() {
     let (mut app, engine) = planner("bot-planner-goes-back");
-    app.click_key("bp-nav-back");
+    app.click_key("browser-back-btn");
     app.wait_until("the engine to hold the step", |_| engine.holds("back"));
     looks_again_by_itself(&mut app);
     engine.let_go("back");
     app.wait_until("the page before", |a| shows(a, "Page before"));
-    let page = app.state().bots_ui.browser_tab.tabs[0].clone();
+    let page = pages(&app).remove(0);
     assert_eq!(page.url, "http://127.0.0.1:9/before");
     assert!(page.can_go_back && !page.can_go_forward);
 }
@@ -64,7 +69,38 @@ fn back_in_a_bots_browser_shows_the_page_it_went_to() {
 #[test]
 fn a_page_a_bots_page_opens_finishes_loading() {
     let (mut app, _engine) = planner("bot-planner-opens");
-    app.click_key("bp-nav-reload");
+    app.click_key("browser-reload-btn");
     app.wait_until("the page it opened", |a| shows(a, "Opened page"));
-    assert_eq!(app.state().bots_ui.browser_tab.tabs.len(), 2);
+    assert_eq!(pages(&app).len(), 2);
+}
+
+#[test]
+fn a_bots_page_shows_in_its_panel_and_the_chat_keeps_its_own_browser() {
+    let (mut app, _engine) = planner("bot-planner-shows");
+    crate::bot_side_panel::look::snap(&mut app, "browser-tab");
+    let panel = |a: &AppHarness| a.h.by_key("bot-panel-body").expect("the panel").info.rect;
+    let page = app.h.by_key("browser-panel").expect("the browser").info.rect;
+    assert_eq!(page, panel(&app), "the browser fills the view");
+    // Its own address bar and tabs, and none of the person's: `bot-browser-tab.test.tsx:124-190`.
+    let address = app.role("textbox", "Search or enter URL").expect("the address");
+    assert_eq!(address.info.text.as_deref(), Some("http://127.0.0.1:9/slow"));
+    assert!(app.role("tab", "Slow page").is_some() && app.button("New browser tab").is_some());
+    assert!(app.button("Choose browser profile").is_none() && app.button("Annotate").is_none());
+    let workspace = pages(&app).remove(0).workspace_id;
+    assert_eq!(app.state().active_browser_workspace_id(), workspace);
+    let visible = |a: &AppHarness| a.state().services.browser.get_state(&workspace).tabs[0].visible;
+    assert_eq!(visible(&app), Some(true));
+
+    // A new tab stays in the Bot's panel; the chat's side panel is left alone.
+    let tools = app.state().environment_ui.tools_open;
+    app.click_button("New browser tab");
+    app.wait_until("another tab", |a| pages(a).len() == 2);
+    assert_eq!(app.state().environment_ui.tools_open, tools);
+    assert_eq!(app.state().bots_ui.panel_tab, "browser");
+
+    // Leaving the view hides its pages and gives the browser back to the chat.
+    app.click_key("bot-panel-back");
+    app.wait_until("the chat's own browser", |a| a.state().active_browser_workspace_id() != workspace);
+    assert!(app.state().browser.strip_state.is_none(), "the person has no page of their own");
+    assert_eq!(visible(&app), Some(false));
 }

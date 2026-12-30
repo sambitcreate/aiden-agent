@@ -3835,6 +3835,7 @@
     },
     "rust": [
       "rust/features/bots-pages/tests/parity/bot_advanced.rs",
+      "rust/features/bots/tests/parity/look_popover.rs",
       "rust/apps/aiden-desktop/tests/e2e/bot_side_panel/rename.rs"
     ]
   },
@@ -3866,6 +3867,7 @@
     },
     "rust": [
       "rust/features/bots-pages/tests/parity/bot_browser_tab.rs",
+      "rust/features/browser/tests/parity/bot_panel.rs",
       "rust/apps/aiden-desktop/tests/e2e/bot_side_panel/browser.rs"
     ]
   },

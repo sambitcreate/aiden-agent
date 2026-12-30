@@ -9,6 +9,8 @@
 mod library;
 pub(crate) mod memory;
 mod overview;
+mod routines;
+mod settings;
 mod views;
 
 use std::collections::HashMap;
@@ -34,7 +36,8 @@ use rune::{Anim, El, ScrollSpec, Transition, Tx, col, el, row};
 
 pub use self::library::BotFilesRead;
 pub(super) use self::library::land as land_files;
-pub(super) use self::overview::{landed, routine_dialog};
+pub(super) use self::overview::{landed, read_again};
+pub(super) use self::routines::pick_model;
 use super::panel::BotPanelPart;
 use super::ui;
 use crate::app::App;
@@ -104,9 +107,6 @@ pub(super) fn restore(saved: &aiden_json::Object) -> (bool, String) {
     (get(BOT_PANEL_OPEN_KEY) == Some("true"), view_id(tab).to_owned())
 }
 
-/// How often the Browser view looks for what its page did.
-const PAGE_LOOK: std::time::Duration = std::time::Duration::from_millis(100);
-
 /// The app's name for one of Electron's views.
 const fn view_id(tab: BotPanelTab) -> &'static str {
     match tab {
@@ -129,9 +129,13 @@ fn sub_view_title(id: &str) -> Option<&'static str> {
     match id {
         "learning" => Some("What I’ve learned"),
         "open_work" => Some("Open work"),
-        "peers" => Some("Approved Bot pairs"),
         id => view_of(id).and_then(bot_panel_sub_view_title),
     }
+}
+
+/// The page under the view: Bot messaging is a dialog over Settings (`bot-peers.tsx:247`).
+fn page_of(id: &str) -> &str {
+    if id == "peers" { "settings" } else { id }
 }
 
 /// When the person's day began, in milliseconds since the epoch.
@@ -170,7 +174,6 @@ pub(super) fn open(app: &mut App, id: &str) {
     if !app.bots_ui.panel_open {
         app.bots_ui.side_panel.opened_from = None;
     }
-    app.bots_ui.side_panel.focus = true;
     let from_elsewhere = app.bots_ui.panel_tab != "computer";
     // Where the person sets one up when the Bot has none.
     let no_computer = id == "computer"
@@ -179,6 +182,8 @@ pub(super) fn open(app: &mut App, id: &str) {
     if id == "browser" {
         app.bots_ui.side_panel.browser_seen = true;
     }
+    // A dialog takes the keyboard itself.
+    app.bots_ui.side_panel.focus = id != "peers";
     show(app, if no_computer { "settings" } else { id });
     if id == "computer" && from_elsewhere && !no_computer {
         app.bots_ui.side_panel.start_computer = true;
@@ -248,10 +253,14 @@ pub(super) fn start_chosen_computer(app: &mut App) {
 pub(super) fn load(app: &mut App) {
     let Some(bot_id) = app.bots_ui.active_bot_id.clone() else { return };
     let id = shown_view(app).to_owned();
-    if id == "settings" {
+    let page = page_of(&id);
+    if page == "settings" {
         ui::load_settings_view(app);
     }
-    ui::load_bot_panel(app, &id);
+    ui::load_bot_panel(app, page);
+    if page != id {
+        ui::load_bot_panel(app, &id);
+    }
     app.bots_ui.side_panel.read = Some((bot_id, id));
 }
 
@@ -268,7 +277,7 @@ pub(super) fn open_file(app: &mut App, path: &str) {
 }
 
 fn focus_key(id: &str) -> String {
-    primary(id).map_or_else(|| BACK_KEY.to_owned(), tab_key)
+    primary(page_of(id)).map_or_else(|| BACK_KEY.to_owned(), tab_key)
 }
 
 /// Where the keyboard enters the open panel: its selected view, or the way back out of a focused one.
@@ -336,7 +345,7 @@ pub(super) fn poll(app: &mut App, tx: &mut Tx) -> bool {
     follow_changes(app);
     let id = shown_view(app).to_owned();
     let open = app.bots_ui.panel_open && chat_open(app);
-    if !open && id == "settings" {
+    if !open && page_of(&id) == "settings" {
         // The person may be connecting an app or a model for this Bot elsewhere.
         app.bots_ui.side_panel.read = None;
     }
@@ -373,8 +382,9 @@ pub(super) fn poll(app: &mut App, tx: &mut Tx) -> bool {
 fn follow_changes(app: &mut App) {
     let saved = app.services.bots.runtime.panel_changes.take_settings();
     let ui = &app.bots_ui;
-    let read = ui.side_panel.read.as_ref().is_some_and(|(bot, view)| saved.contains(bot) && view == "settings");
-    if read && ui.panel_open && shown_view(app) == "settings" {
+    let read =
+        ui.side_panel.read.as_ref().is_some_and(|(bot, view)| saved.contains(bot) && page_of(view) == "settings");
+    if read && ui.panel_open && page_of(shown_view(app)) == "settings" {
         ui::load_bot_settings(app);
     }
     let changes = app.services.bots.runtime.panel_changes.take();
@@ -383,7 +393,8 @@ fn follow_changes(app: &mut App) {
         return;
     }
     let Some(bot_id) = app.bots_ui.active_bot_id.clone() else { return };
-    let shown = BotPanelPart::of_tab(shown_view(app));
+    let id = shown_view(app);
+    let shown = [BotPanelPart::of_tab(page_of(id)), BotPanelPart::of_tab(id)].concat();
     let page = &app.bots_ui.memory_page;
     let parts: Vec<BotPanelPart> = changes
         .into_iter()
@@ -421,17 +432,12 @@ fn follow_browser(app: &mut App) -> bool {
     changed
 }
 
-/// Keeps the window awake while the Browser view shows a page: the engine's process cannot wake it.
-pub(crate) fn follow_shown_page(app: &App, tx: &mut Tx) {
+/// The open Bot's browser workspace, while its panel shows the Browser view.
+pub(crate) fn shown_browser(app: &App) -> Option<&str> {
     let ui = &app.bots_ui;
-    let tabs = &ui.browser_tab.tabs;
-    if tabs.is_empty() || !ui.panel_open || shown_view(app) != "browser" || !chat_open(app) {
-        return;
-    }
-    let browser = &app.services.browser;
-    if browser.engine().is_running() || tabs.iter().any(|tab| tab.loading || browser.tab_opening(&tab.id)) {
-        tx.wake_after(PAGE_LOOK);
-    }
+    let workspace = ui.browser_tab.workspace_id.as_str();
+    let on_screen = ui.panel_open && shown_view(app) == "browser" && chat_open(app);
+    (on_screen && aiden_browser::bot_workspaces::bot_id_for_browser_workspace(workspace).is_some()).then_some(workspace)
 }
 
 /// Shows the Browser view once for a tab held for the person, and remembers that the Bot has one.
@@ -484,7 +490,6 @@ fn header_action(app: &mut App, tx: &mut Tx, action: BotPanelHeaderAction) {
                 let typed = app.bots_ui.side_panel.rename.edit.text.clone();
                 let state = &mut app.bots_ui.advanced;
                 state.draft.name = (typed.trim() != state.saved_name).then_some(typed);
-                app.bots_ui.advanced_saved_notice = false;
             }
         }
         BotPanelHeaderAction::CommitRename { refocus } => {
@@ -573,10 +578,35 @@ pub(super) fn beside(s: &App, chat: El, p: &Pal, t: &Type) -> El {
     })
 }
 
+/// "Use recommended": the first model that is set up, with one for photos when it reads text only.
+pub(super) fn use_recommended_model(app: &mut App) {
+    let best = settings::recommended(app);
+    let model = best.provider_id.zip(best.model_id);
+    let photos = best.vision_provider_id.zip(best.vision_model_id);
+    match super::tool_access::save_model(app, model, photos) {
+        Ok(()) => ui::load_bot_settings(app),
+        Err(error) => app.toast_error_now(&error, None),
+    }
+}
+
+/// The dialogs of the view on screen, over the whole window.
+pub(super) fn dialogs(s: &App) -> Vec<El> {
+    if !s.bots_ui.panel_open || !chat_open(s) {
+        return Vec::new();
+    }
+    let mut dialogs = routines::dialogs(s);
+    let id = shown_view(s);
+    if page_of(id) == "settings" {
+        dialogs.extend(settings::dialogs(s));
+    }
+    dialogs.extend(views::dialogs(s, id));
+    dialogs
+}
+
 /// The open panel.
 fn view(s: &App, layout: PanelLayout, p: &Pal, t: &Type) -> El {
     let bots = &s.bots_ui;
-    let id = shown_view(s);
+    let id = page_of(shown_view(s));
     let primary_tab = primary(id);
     let header_view = match primary_tab {
         Some(tab) => BotPanelHeaderView::Hero(tab),
@@ -639,6 +669,9 @@ fn view(s: &App, layout: PanelLayout, p: &Pal, t: &Type) -> El {
         )));
     }
     panel_body = panel_body.child(body);
+    if id == "settings" {
+        panel_body = panel_body.children(settings::save_bar(s, p, t));
+    }
     let mut resize = aiden_shell::resize::ResizeOptions::new(layout.width, layout.min, layout.max);
     resize.panel = aiden_shell::resize::PanelSide::End;
     resize.collapsible = true;

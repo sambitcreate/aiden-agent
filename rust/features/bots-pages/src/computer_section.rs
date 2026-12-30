@@ -16,16 +16,13 @@ use aiden_bot_computers::shared::{
 use aiden_icons::lucide;
 use aiden_ui::components::button::{Button, Size, Variant};
 use aiden_ui::components::field::{SelectSize, select_trigger};
-use aiden_ui::components::overlay::{
-    AlertFrame, DialogActions, DialogLayer, DialogState, MenuEntry, MenuHandlers, MenuItem, alert_dialog,
-    dialog_footer, menu,
-};
-use aiden_ui::components::settings::{Chrome, FieldLayout, field, field_set, field_with};
+use aiden_ui::components::overlay::{MenuEntry, MenuHandlers, MenuItem, menu};
 use aiden_ui::components::text::{BadgeColor, badge};
 use aiden_ui::{Motion, Pal, Type};
-use rune::{El, Tx, col, el, row};
+use rune::{El, Tx, col, el, row, text};
 
 use crate::ActionCallback;
+use crate::panel_fields::{Ask, PanelLook, ask, group, loading_row, stacked};
 
 pub const GIVE_KEY: &str = "bot-computer-give";
 pub const PICKER_KEY: &str = "bot-computer-picker";
@@ -489,29 +486,56 @@ fn computer_row<S: 'static>(
     on_action: &ActionCallback<S, BotComputerSectionAction>,
     view: BotComputerSectionView<'_>,
 ) -> El {
+    let BotComputerSectionView { p, t, .. } = view;
     let name = &computer.computer_name;
-    let mut lines = vec![bot_computer_state_label(computer.state, &state.bot_name)];
+    let line = |words: String, color| text(words).font(t.small).color(color).wrap();
+    let color = if computer.shared { BadgeColor::Blue } else { BadgeColor::Gray };
+    let mut about = col()
+        .key("bot-computer-active-row-text")
+        .w_full()
+        .min_w(0.0)
+        .gap(2.0)
+        .child(
+            row()
+                .items_center()
+                .flex_wrap()
+                .gap(6.0)
+                .child(text("Computer").font(t.strong_plain).color(p.text))
+                .child(badge(name.clone(), color, false, p, t)),
+        )
+        .child(el().role("status").child(line(bot_computer_state_label(computer.state, &state.bot_name), p.text2)));
+    let mut waits = None;
     if let Some(position) = computer.queue_position {
         let holder = state.holder(computer).unwrap_or("another Bot");
-        lines.push(format!("Waiting for {holder} on {name} (queue #{position})."));
+        waits = Some(format!("Waiting for {holder} on {name} (queue #{position})."));
     } else if state.held_by_another(computer) {
-        lines.push(format!("{} is currently using {name}.", state.holder(computer).unwrap_or("Another Bot")));
+        waits = Some(format!("{} is currently using {name}.", state.holder(computer).unwrap_or("Another Bot")));
+    }
+    if let Some(waits) = waits {
+        about = about.child(el().role("status").child(line(waits, p.status[0].ink)));
     }
     let activity = computer.activity.as_ref().filter(|activity| !activity.is_empty());
     if let Some(activity) = activity.filter(|_| computer.state == BotComputerRunState::Running) {
-        lines.push(activity.clone());
+        about = about.child(text(activity.clone()).font(t.small).color(p.text2).truncate());
     }
     if state.used_by_others(computer) {
-        lines.push(format!(
-            "Bots on {name} share one Linux desktop, user (aiden-bot), and Chromium sign-ins, with separate working folders beside ~/Shared."
+        about = about.child(line(
+            format!(
+                "Bots on {name} share one Linux desktop, user (aiden-bot), and Chromium sign-ins, with separate working folders beside ~/Shared."
+            ),
+            p.text3,
         ));
     } else if can_select {
-        lines.push(
+        about = about.child(line(
             "Switching to another computer keeps this VM in Settings → Computers until you delete it there.".to_owned(),
-        );
+            p.text3,
+        ));
     }
     if computer.outdated {
-        lines.push("Made from an older base. Reset it to use the new one; resetting erases what's on it.".to_owned());
+        about = about.child(line(
+            "Made from an older base. Reset it to use the new one; resetting erases what's on it.".to_owned(),
+            p.text3,
+        ));
     }
 
     let acting = state.acting;
@@ -554,18 +578,17 @@ fn computer_row<S: 'static>(
             on_action,
             view,
         ));
-    let color = if computer.shared { BadgeColor::Blue } else { BadgeColor::Gray };
-    field_with(
-        "bot-computer-active-row",
-        "Computer",
-        Some(badge(name.clone(), color, false, view.p, view.t)),
-        Some(&lines.join("\n")),
-        actions,
-        FieldLayout::Vertical,
-        Chrome::Settings,
-        view.p,
-        view.t,
-    )
+    col()
+        .key("bot-computer-active-row")
+        .w_full()
+        .min_w(0.0)
+        .min_h(64.0)
+        .px(16.0)
+        .py(12.0)
+        .gap(8.0)
+        .justify_center()
+        .child(about)
+        .child(row().w_full().min_w(0.0).justify_end().child(actions.min_w(0.0)))
 }
 
 fn section_row<S: 'static>(
@@ -575,11 +598,11 @@ fn section_row<S: 'static>(
 ) -> El {
     let bot = &state.bot_name;
     let plain = |key: &str, description: &str, control: El| {
-        field(key, "Computer", Some(description), control, FieldLayout::Trailing, Chrome::Settings, view.p, view.t)
+        stacked(key, "Computer", Some(description), control, view.p, view.t)
     };
     let Some(status) = &state.status else {
         if !state.status_error {
-            return el().key("bot-computer-loading").role("status").label(format!("Checking {bot}'s computer"));
+            return loading_row("bot-computer-loading", &format!("Checking {bot}'s computer"), view.p);
         }
         let retry = button(
             (RETRY_KEY, "Try again"),
@@ -633,15 +656,13 @@ fn section_row<S: 'static>(
         .gap(8.0)
         .child(picker(state, state.acting, on_action, view))
         .child(give);
-    field(
+    stacked(
         "bot-computer-give-row",
         "Computer",
         Some(&format!(
             "Give {bot} a Linux computer, apart from yours. It starts when {bot} needs it and stops when idle."
         )),
         actions,
-        FieldLayout::Vertical,
-        Chrome::Settings,
         view.p,
         view.t,
     )
@@ -653,45 +674,26 @@ fn confirm_dialog<S: 'static>(
     on_action: &ActionCallback<S, BotComputerSectionAction>,
     view: BotComputerSectionView<'_>,
 ) -> El {
-    let Question { title, description, confirm: confirm_label, destructive } = question(state, confirm);
-    let opener = opener(confirm);
-    let mut dialog = DialogState::new();
-    dialog.open = true;
-    dialog.opener = Some(opener.to_owned());
-    let (cancel, accept, dismiss) = (Rc::clone(on_action), Rc::clone(on_action), Rc::clone(on_action));
-    let footer = dialog_footer(
-        DialogActions {
+    let Question { title, description, confirm: accept, destructive } = question(state, confirm);
+    let act = |action: BotComputerSectionAction| {
+        let on_action = Rc::clone(on_action);
+        move |s: &mut S| on_action(s, action.clone())
+    };
+    ask(
+        Ask {
             key: CONFIRM_KEY,
-            cancel_label: Some("Cancel"),
-            confirm_label: Some(confirm_label),
-            confirm_hidden: false,
-            confirm_disabled: state.acting,
-            confirm_destructive: destructive,
-            on_cancel: Box::new(move |s: &mut S, tx: &mut Tx| {
-                cancel(s, BotComputerSectionAction::CancelConfirm);
-                tx.return_focus(opener, tx.focus_visible());
-            }),
-            on_confirm: Box::new(move |s: &mut S, _: &mut Tx| accept(s, BotComputerSectionAction::Confirm)),
-        },
-        &dialog,
-        view.p,
-        view.t,
-    );
-    alert_dialog(
-        AlertFrame {
-            key: CONFIRM_KEY,
+            buttons: CONFIRM_KEY,
             title: &title,
-            description: Some(&description),
-            layer: DialogLayer::Modal,
+            description: &description,
+            confirm: accept,
+            destructive,
+            busy: state.acting,
+            opener: Some(opener(confirm).to_owned()),
             viewport: view.viewport,
         },
-        &dialog,
-        None,
-        footer,
-        move |s: &mut S, _: &mut Tx| dismiss(s, BotComputerSectionAction::CancelConfirm),
-        view.m,
-        view.p,
-        view.t,
+        act(BotComputerSectionAction::CancelConfirm),
+        act(BotComputerSectionAction::Confirm),
+        PanelLook { m: view.m, p: view.p, t: view.t },
     )
 }
 
@@ -705,15 +707,9 @@ pub fn bot_computer_section<S: 'static>(
     if !state.supported {
         return el();
     }
-    let section = col().key("bot-computer-section").child(field_set(
-        "bot-computer-fieldset",
-        "Computer",
-        None,
-        vec![section_row(state, on_action, view)],
-        Chrome::Settings,
-        view.p,
-        view.t,
-    ));
+    let rows = vec![section_row(state, on_action, view)];
+    let section =
+        col().key("bot-computer-section").child(group("bot-computer-fieldset", "Computer", None, rows, view.p, view.t));
     match &state.confirm {
         Some(confirm) => section.child(confirm_dialog(state, confirm, on_action, view)),
         None => section,

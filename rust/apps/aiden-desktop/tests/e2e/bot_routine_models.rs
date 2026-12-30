@@ -123,6 +123,13 @@ fn open_model_dialog(app: &mut AppHarness) {
     app.wait_until("the routine's model is read", |a| a.button("Save model").is_some());
 }
 
+/// Chooses `model` with the chooser called `label` (`BotModelPicker`, `bot-routine-models.tsx`).
+fn choose_model(app: &mut AppHarness, label: &str, model: &str) {
+    app.click_key(if label == "Primary model" { "rm-primary-btn" } else { "rm-fallback-btn" });
+    app.wait_until("the models are offered", |a| a.starting_with("option", model).is_some());
+    app.click_starting("option", model);
+}
+
 /// ts: a routine model and its explicit fallback can be saved from the Routines tab with responsive controls
 #[test]
 fn a_routine_model_and_its_explicit_fallback_can_be_saved_from_the_routines_tab_with_responsive_controls() {
@@ -172,36 +179,33 @@ fn a_routine_model_and_its_explicit_fallback_can_be_saved_from_the_routines_tab_
 
     open_routines(&mut app);
     open_model_dialog(&mut app);
-    assert!(app.role("dialog", "Routine model · Morning review").is_some());
+    // `bot-routine-models.tsx:322`.
+    assert!(app.role("dialog", "Model for Morning review").is_some());
     let initial = read_settings(&app, &routine_id);
     assert_eq!(initial["selection"], json!({ "mode": "inherit" }));
     assert!(initial.get("lastMutationId").is_none_or(Value::is_null), "nothing was saved yet: {initial}");
 
     // A routine model and its thinking come from the live catalog.
-    app.click_key("rm-mode-selected");
-    app.click_button("Primary service · Reasoner");
-    app.click_key("rm-primary-thinking-high");
+    app.click_key("rm-mode");
+    app.click_key("rm-mode-list-selected");
+    choose_model(&mut app, "Primary model", "Reasoner");
+    app.click_key("rm-primary-thinking");
+    app.click_key("rm-primary-thinking-list-high");
     assert!(!app.is_disabled("button", "Save model"));
 
     // A fallback is never chosen for the person: Save waits until they pick one.
     app.click_key("rm-fallback-switch");
     assert!(app.has_state("switch", "Allow a fallback I choose", "checked"));
     assert!(app.is_disabled("button", "Save model"));
-    let fallback = app
-        .all("button")
-        .into_iter()
-        .filter(|node| node.name() == Some("Fallback service · Writer"))
-        .find(|node| node.key().contains("rm-fallback-option"))
-        .expect("the fallback's own list offers Writer");
-    let key = fallback.key().to_owned();
-    // The dialog is longer than the panel, so the person scrolls to the last choices.
-    assert!(app.h.wheel("bot-panel-body", -2000.0), "the panel scrolls");
-    app.click_key(&key);
+    // The dialog is longer than the window, so the person scrolls to the last choices.
+    app.h.update(|_, tx| tx.scroll_into_view("rm-fallback-row".to_owned()));
+    app.pump();
+    choose_model(&mut app, "Fallback model", "Writer");
     assert!(!app.is_disabled("button", "Save model"));
 
     for width in [1280.0_f32, 600.0, 390.0] {
         app.resize((width, 900.0));
-        for key in ["rm-save-btn", "rm-mode-select", "bot-routine-model-dialog"] {
+        for key in ["rm-save-btn", "rm-mode", "bot-routine-model-dialog"] {
             // The panel glides to its new place after a resize.
             app.wait_until(&format!("{key} fits a {width} window"), |a| {
                 a.h.by_key(key).is_some_and(|node| {

@@ -3,9 +3,13 @@
 //! off elsewhere meanwhile stays off, and one granted elsewhere stays granted. Main keeps the whole
 //! edited list and writes it over whatever was saved since (`rebaseBotEditorAccessDraft`).
 
+use std::collections::BTreeSet;
+
+use aiden_bots::capability::shared::{self, next_bot_file_scope_ids};
+
 use crate::bot_access_draft::{
-    BOT_WEB_SEARCH_CAPABILITY_LABEL, BotAccessDraft, BotCapabilityCatalog, BotCapabilityOption, BotTool, BotToolKey,
-    BotToolRef, bot_tools_of, disable_bot_tool, enable_bot_tool,
+    BOT_WEB_SEARCH_CAPABILITY_LABEL, BotAccessDraft, BotCapabilityCatalog, BotCapabilityOption, BotFileScopeKind,
+    BotFileScopeOption, BotTool, BotToolKey, BotToolRef, bot_tools_of, disable_bot_tool, enable_bot_tool,
 };
 
 /// One unsaved switch.
@@ -17,6 +21,11 @@ pub enum BotToolChange {
     },
     /// "Use everything": Full access, with every tool on.
     Everything,
+    /// A place whose files a Bot without every tool may use (`FieldSet title="Files"`).
+    Files {
+        id: String,
+        on: bool,
+    },
 }
 
 /// One tool, app or skill of a Bot.
@@ -66,7 +75,48 @@ pub fn with_tool_changes(
             Some(tool) => disable_bot_tool(catalog, &draft, &tool),
             None => draft,
         },
+        BotToolChange::Files { id, on } => {
+            let file_scope_ids = next_bot_file_scope_ids(&draft.file_scope_ids, &places(catalog), id, *on);
+            BotAccessDraft { file_scope_ids, ..draft }
+        }
     })
+}
+
+/// The catalog's places as the saved policy names them.
+fn places(catalog: &BotCapabilityCatalog) -> Vec<shared::BotFileScopeOption> {
+    let kind = |kind| match kind {
+        BotFileScopeKind::FullMac => shared::BotFileScopeKind::FullMac,
+        BotFileScopeKind::BotHome => shared::BotFileScopeKind::BotHome,
+        BotFileScopeKind::ApprovedLocation => shared::BotFileScopeKind::ApprovedLocation,
+    };
+    let place = |scope: &BotFileScopeOption| shared::BotFileScopeOption {
+        id: scope.id.clone(),
+        label: scope.label.clone(),
+        available: scope.available,
+        description: scope.description.clone(),
+        kind: kind(scope.kind),
+    };
+    catalog.file_scopes.iter().map(place).collect()
+}
+
+/// Lets the Bot use the files of a place, or not, in `changes`.
+pub fn switch_files(
+    catalog: &BotCapabilityCatalog,
+    saved: &BotAccessDraft,
+    changes: &mut Vec<BotToolChange>,
+    id: &str,
+    on: bool,
+) {
+    let waiting = |change: &BotToolChange| matches!(change, BotToolChange::Files { .. });
+    let without: Vec<BotToolChange> = changes.iter().filter(|change| !waiting(change)).cloned().collect();
+    changes.push(BotToolChange::Files { id: id.to_owned(), on });
+    // Back where it was: nothing about files is left to save.
+    let places = |changes: &[BotToolChange]| -> BTreeSet<String> {
+        with_tool_changes(catalog, saved, changes).file_scope_ids.into_iter().collect()
+    };
+    if places(changes) == places(&without) {
+        *changes = without;
+    }
 }
 
 /// Adds a switch to `changes`. One that only takes an earlier switch back leaves nothing to save.

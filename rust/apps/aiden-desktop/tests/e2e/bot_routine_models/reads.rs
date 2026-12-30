@@ -23,9 +23,10 @@ fn open_routine(app: &mut AppHarness, name: &str) {
     app.wait_until("its editor opens", |app| app.role("dialog", "Edit routine").is_some());
 }
 
-/// The editor is longer than the panel, so the person scrolls to its last fields.
+/// The editor may be longer than the window, so the person scrolls to its last fields.
 fn scroll_to_save(app: &mut AppHarness) {
-    assert!(app.h.wheel("bot-panel-body", -2000.0), "the panel scrolls");
+    app.h.update(|_, tx| tx.scroll_into_view("re-save".to_owned()));
+    app.pump();
 }
 
 fn save_and_close(app: &mut AppHarness) {

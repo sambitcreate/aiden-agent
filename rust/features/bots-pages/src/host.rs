@@ -4,7 +4,6 @@
 //! management pages, browser/computer tabs, and settings navigation to the real app services.
 
 use crate::advanced::BotAdvancedAction;
-use crate::browser_tab::BotBrowserToolbarAction;
 use crate::chat_header::BotHeaderAction;
 use crate::chat_pane::{BotChatEffect, BotChatPaneAction, SharedResumeJournalStore};
 use crate::chat_pause::BotChatPauseAction;
@@ -19,7 +18,7 @@ use crate::memory_page::BotMemoryAction;
 use crate::open_work_page::BotOpenWorkAction;
 use crate::peers::BotPeerDialogAction;
 use crate::remote_bot_chat_view::{RemoteBotChatAction, RemoteBotChatEffect};
-use crate::routine_models::BotRoutineModelAction;
+use crate::routine_models::BotRoutineModelUiAction;
 use crate::routines::BotRoutinesAction;
 
 /// Host boundary for mounting all Bot UI pages inside `aiden-desktop`.
@@ -45,7 +44,7 @@ pub trait BotPagesHost {
     fn on_memory_action(&mut self, _bot_id: &str, _action: BotMemoryAction) {}
     fn on_open_work_action(&mut self, _bot_id: &str, _action: BotOpenWorkAction) {}
     fn on_peer_action(&mut self, _bot_id: &str, _action: BotPeerDialogAction) {}
-    fn on_routine_model_action(&mut self, _bot_id: &str, _routine_id: &str, _action: BotRoutineModelAction) {}
+    fn on_routine_model_action(&mut self, _bot_id: &str, _routine_id: &str, _action: BotRoutineModelUiAction) {}
     fn on_routines_action(&mut self, _bot_id: &str, _action: BotRoutinesAction) {}
     fn on_event_routine_action(&mut self, _bot_id: &str, _action: BotEventRoutineAction) {}
     fn on_connector_watch_action(&mut self, _bot_id: &str, _action: ConnectorWatchAction) {}
@@ -53,8 +52,6 @@ pub trait BotPagesHost {
     fn on_wake_up_cancel(&mut self, _bot_id: &str, _wake_up_id: &str) {}
     fn on_self_wake_ups_toggle(&mut self, _bot_id: &str, _enabled: bool) {}
     fn open_settings_section(&mut self, _section: &str) {}
-    /// Handles a toolbar or tab-strip action from the Bot browser panel.
-    fn on_browser_toolbar_action(&mut self, _bot_id: &str, _workspace_id: &str, _action: BotBrowserToolbarAction) {}
     /// Opens the native file/image picker for the Bot chat composer.
     fn on_pick_attachments(&mut self, _bot_id: &str) {}
     /// Starts (`start == true`) or stops (`start == false`) voice dictation for the Bot chat composer.

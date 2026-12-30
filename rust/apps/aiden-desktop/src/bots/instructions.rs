@@ -4,6 +4,7 @@
 
 use std::collections::HashMap;
 
+use aiden_bots::memory::format_count;
 use aiden_bots::types::BOT_INSTRUCTIONS_CHARS;
 use aiden_feature_bots_pages::chat_pane::BotCard;
 use aiden_ui::components::field::{Density, Focus, textarea};
@@ -199,7 +200,7 @@ pub(super) fn view(s: &App) -> Option<El> {
     } else {
         ("", p.text2)
     };
-    let count = format!("{units} / {BOT_INSTRUCTIONS_CHARS}");
+    let count = format!("{} / {}", format_count(units), format_count(BOT_INSTRUCTIONS_CHARS));
     let mut body = col().w_full().gap(8.0);
     if open.newer {
         let changed = format!("{}’s instructions changed while you were editing. They are now:", open.bot_name);
@@ -209,7 +210,7 @@ pub(super) fn view(s: &App) -> Option<El> {
             )
             .child(text(open.base.clone()).key("bot-instructions-newer-text").font(t.small).color(p.text2).wrap());
     }
-    body = body.child(field.min_h(240.0)).child(
+    body = body.child(field.min_h((s.viewport().1 / 2.0).min(384.0))).child(
         row()
             .items_center()
             .justify_between()

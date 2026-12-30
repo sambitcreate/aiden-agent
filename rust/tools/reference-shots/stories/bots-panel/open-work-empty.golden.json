@@ -1,0 +1,23 @@
+{
+  "story": "open-work-empty",
+  "module": "panel",
+  "fixture": "panel",
+  "path": "/bots/bot-planner?page=open-work",
+  "sizes": [
+    "1280x900"
+  ],
+  "case": {
+    "selector": "#root"
+  },
+  "localStorage": {
+    "aiden-agent.bot-panel.tab": "advanced"
+  },
+  "channels": {
+    "bots:openWork:snapshot": {
+      "botId": "bot-planner",
+      "revision": "o1",
+      "items": [],
+      "undo": []
+    }
+  }
+}

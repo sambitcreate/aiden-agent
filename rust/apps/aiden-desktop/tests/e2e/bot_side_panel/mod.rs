@@ -20,6 +20,7 @@ mod browser_steps;
 mod chat;
 mod follow;
 mod library;
+pub(crate) mod look;
 mod memory;
 mod motion;
 mod rename;
@@ -37,7 +38,9 @@ fn launch(platform: Platform) -> AppHarness {
 }
 
 fn launch_with(platform: Platform, bot_id: &str) -> AppHarness {
-    let mut app = AppHarness::launch(Options::default().with_platform(platform));
+    let mut app = AppHarness::launch(
+        Options { dark: crate::bot_side_panel::look::dark(), ..Options::default() }.with_platform(platform),
+    );
     app.resize((1280.0, 900.0));
     app.finish_lm_studio_onboarding();
     create_bot(&app, bot_id, "Planner");
@@ -278,7 +281,8 @@ fn memory_in_the_panel_opens_from_activity_and_edits_an_entry() {
     app.wait_until("the entry", |a| a.has_text("Prefers short answers."));
     wait_for_focus(&mut app, "bot-panel-back");
     let entry = app.state().services.bots.runtime.memory.view(BOT_ID).unwrap().user.entries.remove(0);
-    app.click_key(&format!("mem-edit-{}", entry.id));
+    app.click_key(&format!("mem-more-{}", entry.id));
+    app.click_key(&format!("mem-more-{}-list-edit", entry.id));
     app.h.focus("bot-memory-edit-input");
     app.press("mod+a");
     app.type_text("Prefers short, friendly answers.");
@@ -386,7 +390,6 @@ fn activity_shows_the_bots_routines_with_inline_enable_toggles_and_add_routine()
     app.click_key("bot-routines-add");
     app.fill("re-name", "Weekly meal prep");
     app.fill("re-prompt", "Plan this week's meals.");
-    app.h.wheel("bot-panel-body", -2000.0);
     app.click_key("re-save");
     app.wait_until("it saved", |a| a.state().bots_ui.routine_editor.is_none());
     app.click_key("bot-panel-back");

@@ -33,6 +33,7 @@ mod bot_tool_changes;
 mod bots_home;
 mod bots_view;
 mod handoff_card;
+mod look_popover;
 mod needs_you_slot;
 mod plan_card;
 mod routine_proposal_card;

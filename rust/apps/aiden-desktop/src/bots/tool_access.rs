@@ -8,9 +8,9 @@ use aiden_feature_bots::bot_access_draft::{
     access_draft_from_state,
 };
 use aiden_feature_bots::bot_tool_changes::{
-    BotToolChange, BotToolStatus, bot_tool_list, switch_tool, use_every_tool, with_tool_changes,
+    BotToolChange, BotToolStatus, bot_tool_list, switch_files, switch_tool, use_every_tool, with_tool_changes,
 };
-use aiden_feature_bots_pages::advanced_tools::BotToolRow;
+use aiden_feature_bots_pages::advanced_tools::{BotFilesRow, BotToolRow};
 
 use super::runtime::DESKTOP_AUDIENCE_ID;
 use super::ui::RecordedBotAccessUpdate;
@@ -129,7 +129,15 @@ fn list(app: &App) -> Vec<BotToolStatus> {
 
 /// Shows the tools as they are with the waiting switches.
 fn show(app: &mut App) {
-    let rows = list(app)
+    let list = list(app);
+    let about = list.iter().filter_map(|status| {
+        Some((
+            row_id(&BotToolRef::from(&status.tool)),
+            status.tool.description.clone().filter(|about| !about.is_empty())?,
+        ))
+    });
+    let about = about.collect();
+    let rows = list
         .into_iter()
         .map(|status| BotToolRow {
             id: row_id(&BotToolRef::from(&status.tool)),
@@ -141,11 +149,21 @@ fn show(app: &mut App) {
         .collect();
     let ui = &mut app.bots_ui;
     let access = &ui.tool_access;
-    ui.advanced.tools.full = access
-        .read
-        .as_ref()
-        .is_some_and(|read| with_tool_changes(&read.catalog, &read.access, &access.changes).uses_full_access);
+    let draft =
+        access.read.as_ref().map(|read| (read, with_tool_changes(&read.catalog, &read.access, &access.changes)));
+    ui.advanced.tools.full = draft.as_ref().is_some_and(|(_, draft)| draft.uses_full_access);
+    ui.advanced.tools.files = draft.map_or_else(Vec::new, |(read, draft)| {
+        let places = read.catalog.file_scopes.iter().map(|place| BotFilesRow {
+            id: place.id.clone(),
+            label: place.label.clone(),
+            description: place.description.clone(),
+            on: draft.file_scope_ids.contains(&place.id),
+            available: place.available,
+        });
+        places.collect()
+    });
     ui.advanced.tools.rows = rows;
+    ui.advanced.tools.about = about;
     ui.advanced.draft.tools_changed = !access.changes.is_empty();
 }
 
@@ -171,6 +189,7 @@ pub(super) fn pick(app: &mut App, open: bool) {
         load(app);
     }
     app.bots_ui.advanced.tools.picking = open;
+    app.bots_ui.advanced_edits.tool_search = Default::default();
 }
 
 /// Switches the tool of row `id`.
@@ -181,6 +200,15 @@ pub(super) fn switch(app: &mut App, id: &str, on: bool) {
         switch_tool(&read.catalog, &read.access, &mut access.changes, &status.tool, on);
     }
     app.bots_ui.advanced.tools.picking = false;
+    show(app);
+}
+
+/// Lets the Bot use the files of the place `id`, or not.
+pub(super) fn switch_place(app: &mut App, id: &str, on: bool) {
+    let access = &mut app.bots_ui.tool_access;
+    if let Some(read) = &access.read {
+        switch_files(&read.catalog, &read.access, &mut access.changes, id, on);
+    }
     show(app);
 }
 

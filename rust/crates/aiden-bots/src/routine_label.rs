@@ -6,6 +6,7 @@ use std::sync::OnceLock;
 
 use aiden_schedule::bot_routine::parse_bot_routine_date;
 use aiden_schedule::types::BotRoutineSchedule;
+use aiden_shared::bots::computer_noun::local_computer_noun_str;
 
 const DAY_NAMES: [&str; 7] = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
 const SHORT_DAY_NAMES: [&str; 7] = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
@@ -15,6 +16,18 @@ const SHORT_MONTH_NAMES: [&str; 12] =
 /// `Intl.DateTimeFormat("en-US", { timeZoneName: "longGeneric" })` for every IANA name the pinned
 /// runtime knows: `<name>\t<zone> <zone> …`.
 const TIMEZONE_NAMES: &str = include_str!("timezone_names.tsv");
+
+/// What a link routine says while remote access is off (`ROUTINE_LINK_OFF_DESCRIPTION`).
+pub const ROUTINE_LINK_OFF_DESCRIPTION: &str =
+    "Turn on remote access in Settings → Connections to use this routine's link.";
+
+/// What a link routine's link is, naming this computer by its platform (`routineLinkDescription`).
+pub fn routine_link_description(platform: Option<&str>) -> String {
+    let computer = local_computer_noun_str(platform);
+    format!(
+        "Works on your network or Tailscale while this {computer} is awake. It is shown only now; New link makes another and stops this one. The {computer}'s certificate is self-signed, so callers may need to allow that (curl -k)."
+    )
+}
 
 /// "9:05 AM".
 pub(crate) fn clock_12h(hour: u8, minute: u8) -> String {

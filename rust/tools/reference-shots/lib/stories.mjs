@@ -14,6 +14,9 @@
 //                the story is never grown.
 //   pointer      "keep" leaves the pointer where the last step put it (a hover state the Rust
 //                golden sets, e.g. `ThinkingUi { hovered: true }`); by default it is parked.
+//   module       the `.jsx` file to mount, when several stories show one screen (default: the story)
+//   fixture      the fixture to answer from, when several stories share one (default: the story)
+//   channels     answers of this story alone, over the fixture's `channels`; `localStorage` works the same way
 //   case         { selector } the captured element (default `[data-reference-story]`), and
 //                optional `tree` (selector whose subtree is `tree.json`, default the case)
 //   steps        what the capture does before the shot (see `runStep`)
@@ -209,7 +212,12 @@ async function captureStory({ browser, origin, contract, shard, manifest, varian
     page.on("console", (message) => {
       if (message.type() === "error") consoleLog.push(`${manifest.story}/${name} console.error: ${message.text().slice(0, 400)}`);
     });
-    const fixture = readFixture(shard, manifest.story, { required: true });
+    const shared = readFixture(shard, manifest.fixture ?? manifest.story, { required: true });
+    const fixture = {
+      ...shared,
+      channels: { ...shared.channels, ...manifest.channels },
+      localStorage: { ...shared.localStorage, ...manifest.localStorage },
+    };
     await page.addInitScript(
       installApiStub,
       stubOptions({
@@ -235,7 +243,7 @@ async function captureStory({ browser, origin, contract, shard, manifest, varian
     }
     const url = new URL("/__reference-story.html", origin);
     url.searchParams.set("shard", shard);
-    url.searchParams.set("story", manifest.story);
+    url.searchParams.set("story", manifest.module ?? manifest.story);
     url.searchParams.set("path", manifest.path ?? "/");
     // `load`, then the stub's own mounted flag, then `settle` (no request in flight): a cold Vite
     // server transforms the whole renderer graph on the first story, so the budget is generous
