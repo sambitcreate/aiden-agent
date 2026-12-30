@@ -622,6 +622,7 @@ To renew one after a change of the design:
 
 React references captured after v0.70 that the shared `rust/parity/reference/` does not hold yet
 live in the testing crate's `tests/golden/reference/<story>/<variant>/`, which is read first.
+The full-window scenes of `aiden-desktop` (`golden::assert_scene_pixels`) follow the same rules.
 
 #### 3.6.2 Linux golden container
 

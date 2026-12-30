@@ -1700,21 +1700,6 @@ fn select_strip_tab(s: &mut App, tab: &StripTab, tx: &mut Tx) {
     }
 }
 
-/// `workspaceToolIcon`.
-fn tool_icon(tab: EnvironmentTab) -> &'static rune::Icon {
-    match tab {
-        EnvironmentTab::NewTab => &lucide::PLUS,
-        EnvironmentTab::Files => &lucide::FOLDER,
-        EnvironmentTab::Review => &lucide::FILE_DIFF,
-        EnvironmentTab::Browser => &lucide::GLOBE,
-        EnvironmentTab::Context => &lucide::APP_WINDOW,
-        EnvironmentTab::Terminal => &lucide::TERMINAL,
-        EnvironmentTab::Subagents => &lucide::BOT,
-        EnvironmentTab::Artifacts => &lucide::LAYERS,
-        EnvironmentTab::Devices => &lucide::SMARTPHONE,
-    }
-}
-
 /// `tab` as the workbench strip draws it.
 fn workbench_tab(s: &App, tab: &StripTab, p: &Pal, t: &Type) -> WorkbenchTab {
     let (wrap, close, kind) = match &tab.target {
@@ -1724,7 +1709,7 @@ fn workbench_tab(s: &App, tab: &StripTab, p: &Pal, t: &Type) -> WorkbenchTab {
     };
     let mut out = WorkbenchTab::new(&tab.key, kind.id(), &tab.label, tab.selected);
     out.keys = Some([tab.key.clone(), format!("{wrap}-{}", tab.id), format!("{close}-{}", tab.id)]);
-    out.icon = Some(tool_icon(kind));
+    out.icon = Some(launcher::tool_icon(kind));
     out.closable = kind != EnvironmentTab::NewTab;
     let StripTarget::Device(Some(device)) = &tab.target else { return out };
     out.renameable = true;

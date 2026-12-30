@@ -365,12 +365,12 @@ impl<S: 'static> ChatRow<S> {
 }
 
 /// A plain sidebar row (TS `SidebarListItem`): New chat, Show n more, Retry, Settings, the
-/// primary nav. 36 pt, button corners, list fills, no ring.
+/// primary nav. 36 pt, button corners, list fills, no ring. `glyph` comes with its size.
 #[allow(clippy::too_many_arguments, reason = "mirrors the React props one to one")]
 pub fn list_item<S: 'static>(
     key: &str,
     title: &str,
-    glyph: Option<&'static rune::Icon>,
+    glyph: Option<(&'static rune::Icon, f32)>,
     selected: bool,
     disabled: bool,
     indent: Option<f32>,
@@ -402,8 +402,8 @@ pub fn list_item<S: 'static>(
     if selected {
         item = item.current(Current::Page);
     }
-    if let Some(g) = glyph {
-        item = item.child(icon(g, 18.0).color(p.text2));
+    if let Some((g, size)) = glyph {
+        item = item.child(icon(g, size).color(p.text2));
     }
     item = item.child(
         text(title.to_owned())

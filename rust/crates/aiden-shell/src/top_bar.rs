@@ -232,14 +232,15 @@ static QUICK_VIEW_ICON: rune::Icon = rune::Icon {
     body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="7" cy="7" r="2.5"/><path d="M12 7h7"/><circle cx="7" cy="17" r="2.5"/><path d="M12 17h7"/></g>"#,
 };
 
+/// `WORKSPACE_TOOLS`' icons (`renderer/lib/workspace-tools.ts`).
 fn tool_icon(tab: TopBarToolTab) -> &'static rune::Icon {
     match tab {
         TopBarToolTab::Review => &lucide::GIT_COMPARE_ARROWS,
         TopBarToolTab::Browser => &lucide::GLOBE,
         TopBarToolTab::Devices => &lucide::SMARTPHONE,
-        TopBarToolTab::Files => &lucide::FOLDER_OPEN,
-        TopBarToolTab::Context => &lucide::LAYERS,
-        TopBarToolTab::Subagents => &lucide::WORKFLOW,
+        TopBarToolTab::Files => &lucide::FILES,
+        TopBarToolTab::Context => &lucide::CIRCLE_GAUGE,
+        TopBarToolTab::Subagents => &lucide::USERS,
     }
 }
 

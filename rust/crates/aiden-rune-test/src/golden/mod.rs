@@ -289,3 +289,18 @@ pub fn assert_pixels(actual: &crate::Snap, reference_dir: &Path, text_mask: Opti
     let report = compare_pixels(&actual.rgba, reference.as_raw(), actual.width, actual.height, text_mask);
     assert!(report.passes(), "pixel golden differs from {}: {report:?}", path.display());
 }
+
+/// [`assert_pixels`] for a whole-window scene with [`assert_story`]'s two additions: the crate's
+/// own captures ([`story_reference_dir`]) and its reviewed pictures (`accepted.rs`).
+pub fn assert_scene_pixels(actual: &crate::Snap, shard: &str, scene: &str, variant: &str, mask: &[bool]) {
+    if !crate::pixel_goldens_enabled("pixel") {
+        return;
+    }
+    let dir = story_reference_dir(shard, scene, variant);
+    let report = pixel_report(actual, &dir, Some(mask))
+        .unwrap_or_else(|| panic!("pixel golden for {shard}/{scene} needs reference.png under {}", dir.display()));
+    let none = vec![false; mask.len()];
+    if let Err(e) = story_accepted(scene).picture(variant, actual, &dir.join("reference.png"), &report, &none) {
+        panic!("pixel golden for {shard}/{scene} ({variant}): {e}");
+    }
+}

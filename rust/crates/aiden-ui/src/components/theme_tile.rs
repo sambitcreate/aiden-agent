@@ -48,7 +48,7 @@ pub fn theme_tile(swatch_key: String, label: &str, palette: &Palette, checked: b
             .items_center()
             .justify_center()
             .box_shadow(Shadow { x: 0.0, y: 0.0, blur: 0.0, spread: 1.0, color: p.separator, inset: false })
-            .child(icon(&aiden_icons::lucide::CHECK, 11.0).color(p.accent));
+            .child(icon(&super::controls::BOLD_CHECK, 11.0).color(p.accent));
         swatch = swatch.child(p.apply_shadows(check, p.elevation.control));
     }
     // `.appearance-tile-label`: 12 pt at the body's 1.5 line height.

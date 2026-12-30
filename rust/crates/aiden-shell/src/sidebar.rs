@@ -1410,7 +1410,7 @@ fn group_el<H: SidebarHost>(
             list_item::<H>(
                 &format!("{key}-new-chat"),
                 "New chat",
-                Some(&lucide::SQUARE_PEN),
+                Some((&lucide::SQUARE_PEN, 18.0)),
                 false,
                 blocked,
                 Some(36.0),
@@ -1549,7 +1549,7 @@ fn scope_row<H: SidebarHost>(
     look: &Look,
 ) -> El {
     let focus = row_focus::<H>(key, shared.keys.clone());
-    list_item::<H>(key, title, Some(glyph), false, false, None, true, press, look)
+    list_item::<H>(key, title, Some((glyph, 18.0)), false, false, None, true, press, look)
         .tab_index(if tab_stop == Some(key) { 0 } else { -1 })
         .on_focus_change(move |s: &mut H, on, tx| focus(s, on, tx))
 }
@@ -2226,7 +2226,7 @@ fn sidebar_body<H: SidebarHost>(h: &H, cx: &Cx<H>, look: &Look) -> El {
         footer = footer.child(list_item::<H>(
             PROFILE_KEY,
             "Profile",
-            Some(&lucide::USER_ROUND),
+            Some((&lucide::USER_ROUND, 18.0)),
             data.pathname == "/profile",
             blocked,
             None,
@@ -2238,7 +2238,7 @@ fn sidebar_body<H: SidebarHost>(h: &H, cx: &Cx<H>, look: &Look) -> El {
     let settings_item = list_item::<H>(
         SETTINGS_KEY,
         "Settings",
-        Some(&lucide::SETTINGS),
+        Some((&lucide::SETTINGS, 18.0)),
         data.pathname == "/settings",
         blocked,
         None,
