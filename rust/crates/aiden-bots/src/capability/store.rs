@@ -421,8 +421,13 @@ impl BotCapabilityStore {
         Self::new(options)
     }
 
+    /// Whether [`Self::initialize`] has loaded the store. Until then every other call is refused.
+    pub fn is_initialized(&self) -> bool {
+        *self.initialized.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
     fn require_initialized(&self) -> CapResult<()> {
-        if !*self.initialized.lock().unwrap_or_else(std::sync::PoisonError::into_inner) {
+        if !self.is_initialized() {
             return Err(unavailable("Bot access storage is not initialized."));
         }
         Ok(())

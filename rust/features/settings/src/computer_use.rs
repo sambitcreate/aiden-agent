@@ -409,7 +409,7 @@ pub fn page<H: SettingsHost + 'static>(host: &H, look: &Look) -> El {
         rows.push(field(
             "computer-use-reset-grants-field",
             "Reset chat permissions",
-            Some("In Ask and Auto, every chat asks again before Aiden uses your computer, and Always allow turns off. Never ask still goes ahead."),
+            Some("In Ask and Auto, chats ask again and Always allow turns off. Never ask still goes ahead."),
             Button::<H>::new(RESET_GRANTS_KEY, reset_label)
                 .variant(Variant::Transparent)
                 .size(Size::Small)
@@ -429,7 +429,7 @@ pub fn page<H: SettingsHost + 'static>(host: &H, look: &Look) -> El {
         rows.push(field(
             "computer-use-form-fill-field",
             "Form fill specialist",
-            Some("Unavailable until Computer Use can keep each fill bound to the document you approved. Existing downloaded model files can be removed."),
+            Some("Unavailable until Computer Use binds fills to the approved document. Downloaded model files can be removed."),
             Button::<H>::new(FORM_FILL_REMOVE_KEY, remove_label)
                 .variant(Variant::Transparent)
                 .size(Size::Small)

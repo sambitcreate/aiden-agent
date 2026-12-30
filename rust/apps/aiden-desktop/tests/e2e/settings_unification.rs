@@ -18,6 +18,7 @@ use aiden_settings_core::{SettingsPageId, SettingsSection};
 use aiden_theme::WorkspacePathFormat;
 
 mod folds;
+mod info_buttons;
 mod leaving;
 mod notification_previews;
 mod save_banners;

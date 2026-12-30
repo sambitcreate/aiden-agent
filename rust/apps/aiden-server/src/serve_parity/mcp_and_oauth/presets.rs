@@ -48,7 +48,7 @@ pub(super) fn check_preset(id: &str) -> Result<(), String> {
     }
     let preset = get_mcp_preset(id).ok_or("MCP preset not found.")?;
     if preset.transport() == "stdio" {
-        return Err(format!("Set up {} in Settings → Connectors in Aiden Agent.", preset.name));
+        return Err(format!("Set up {} in Settings → Skills & Connectors → Connectors in Aiden Agent.", preset.name));
     }
     let server = server_from_preset(&preset, None, &McpPresetHost::current())?;
     if let McpPresetAuth::ApiKey { header_name, key_label, header_value_prefix, .. } = &preset.auth {

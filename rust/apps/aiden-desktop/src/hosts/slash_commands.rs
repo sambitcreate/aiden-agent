@@ -114,7 +114,7 @@ pub(super) fn session_blocked_reason(app: &App) -> Option<&'static str> {
     let images = crate::turns::recovery::image_recovery_state(app, chat_id);
     if images.unavailable {
         Some(
-            "Open Settings → About → Diagnostics and choose Reveal to locate the image staging file that needs repair.",
+            "Open Settings → Storage & About → About → Diagnostics and choose Reveal to locate the image staging file that needs repair.",
         )
     } else if images.pending {
         Some("Delete this chat to discard the unrecovered visual artifact before copying.")
@@ -138,8 +138,10 @@ fn side_question_blocked_reason(app: &App) -> Option<&'static str> {
     if app.open_chat_id().is_none() {
         return Some("Send the first message before asking a side question.");
     }
-    aiden_providers::remote_models::is_acp_harness_provider(&app.providers.selection.provider_id)
-        .then_some("Side questions are not available with agent-backed models.")
+    aiden_providers::remote_models::is_acp_harness_provider(
+        &aiden_feature_models::ModelsHost::model_selection(app).provider_id,
+    )
+    .then_some("Side questions are not available with agent-backed models.")
 }
 
 /// Why the approvals of this chat cannot be changed now (`composerControlBlockedReason`).

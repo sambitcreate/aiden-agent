@@ -12,10 +12,12 @@ use aiden_ui::components::settings::{FieldLayout, field_row_button_tx};
 use rune::{El, Tx, col, el, icon, row, text};
 
 use crate::Look;
-use crate::approvals::{BOT_MESSAGING_KEY, BOT_MESSAGING_ROW_KEY, bot_messaging_enabled, mode as approval_mode};
+use crate::approvals::{
+    BOT_MESSAGING_HINT_KEY, BOT_MESSAGING_KEY, BOT_MESSAGING_ROW_KEY, bot_messaging_enabled, mode as approval_mode,
+};
 use crate::host::SettingsHost;
 use crate::save_banner::{SaveOptions, save_banner, save_patch};
-use crate::widgets::{field, settings_group};
+use crate::widgets::{field, field_with_hint, info_hint, settings_group};
 
 /// Element keys for the Bots settings tab.
 pub const GROUP_KEY: &str = "bot-bubbles-settings";
@@ -236,10 +238,17 @@ pub fn page<H: SettingsHost + 'static>(host: &H, look: &Look) -> El {
     if disabled {
         bot_messaging_switch = bot_messaging_switch.disabled(true).opacity(aiden_ui::components::DISABLED_OPACITY);
     }
-    let messaging_row = field(
+    let messaging_row = field_with_hint(
         "approvals-bot-messaging-field",
         crate::approvals::copy::BOT_MESSAGING,
         Some(crate::approvals::copy::BOT_MESSAGING_DESCRIPTION),
+        Some(info_hint(
+            host,
+            BOT_MESSAGING_HINT_KEY,
+            "Bot messaging",
+            crate::approvals::copy::BOT_MESSAGING_HINT,
+            look,
+        )),
         row().key(BOT_MESSAGING_ROW_KEY).child(bot_messaging_switch),
         FieldLayout::Trailing,
         look,

@@ -392,13 +392,10 @@ impl RemoteModelService {
                 providers.push(projected);
             }
         }
-        let selected = providers
-            .iter()
-            .find(|provider| {
-                Some(provider.id.as_str()) == settings.last_provider_id.as_deref()
-                    && provider.models.iter().any(|model| !model.hidden)
-            })
-            .or_else(|| providers.iter().find(|provider| provider.models.iter().any(|model| !model.hidden)));
+        let chosen = settings.last_provider_id.as_deref().filter(|id| !id.is_empty());
+        let mut startable = providers.iter().filter(|provider| provider.models.iter().any(|model| !model.hidden));
+        // Main goes on to the first other provider when the chosen one can't answer (ELECTRON-DEFECTS.md).
+        let selected = startable.find(|provider| chosen.is_none_or(|chosen| provider.id == chosen));
         let provider_default = selected
             .and_then(|selected| configured.iter().find(|entry| entry.id == selected.id))
             .and_then(|entry| entry.default_model.as_deref());
@@ -416,8 +413,10 @@ impl RemoteModelService {
             })
             .or_else(|| selected.and_then(|provider| provider.models.iter().find(|model| !model.hidden)));
         let mut defaults = Object::new();
-        if let Some(selected) = selected {
-            defaults.insert("providerId", Value::from(selected.id.as_str()));
+        // A chosen provider that can't answer is still named, without a model: the phones then show no
+        // model and ask for one. Without a `providerId` they would start on the first listed provider.
+        if let Some(provider_id) = selected.map(|provider| provider.id.as_str()).or(chosen) {
+            defaults.insert("providerId", Value::from(provider_id));
         }
         if let Some(model) = selected_model {
             defaults.insert("modelId", Value::from(model.id.as_str()));

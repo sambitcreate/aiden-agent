@@ -26,7 +26,7 @@ use rune::{El, TextEdit, Tx, col, el, row, text, text_input};
 
 use crate::Look;
 use crate::host::{SettingsHost, computer_noun};
-use crate::widgets::{field, info_hint, settings_group};
+use crate::widgets::{field, field_with_hint, info_hint, settings_group};
 
 /// The page body's key.
 pub const PAGE_KEY: &str = "settings-limits-page";
@@ -547,12 +547,17 @@ fn prompt_cache_groups<H: SettingsHost + 'static>(host: &H, settings: &Object, l
     if warming_disabled {
         warming_sw = warming_sw.opacity(aiden_ui::components::DISABLED_OPACITY).disabled(true);
     }
-    let warming_row = field(
+    let warming_row = field_with_hint(
         "limits-cache-warming-row",
         "Warm caches during active chats",
-        Some(
-            "Optional paid one-token requests keep an eligible provider cache warm during long agent runs in Aiden Agent, and for a little while after a reply while the chat stays open. Off by default.",
-        ),
+        Some("Optional paid one-token requests keep eligible provider caches warm during long runs. Off by default."),
+        Some(info_hint(
+            host,
+            "limits-cache-warming-hint",
+            "cache warming",
+            "Also refreshes briefly after a reply while the chat stays open. Off by default.",
+            look,
+        )),
         warming_sw,
         FieldLayout::Trailing,
         look,
@@ -944,7 +949,7 @@ fn usage_limits_group<H: SettingsHost + 'static>(host: &H, settings: &Object, lo
             "limits-usage-wait-row",
             "Wait for a limit to clear",
             Some(
-                "When a provider’s rate limit or plan limit turns a reply away before it starts, Aiden waits and sends it again with the same model. Chats, Bots and routines all wait.",
+                "When a rate or plan limit blocks a reply before it starts, Aiden waits and retries for chats, Bots, and routines.",
             ),
             select,
             FieldLayout::Split,

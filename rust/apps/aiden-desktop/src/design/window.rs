@@ -121,6 +121,8 @@ pub struct DesktopDesignPane {
     pub pages: DesignPageHost,
     /// The canvas is mounted on screen for the open chat (its presence counts for live apps).
     canvas_active: bool,
+    /// The app's clock at the last [`Self::sync_canvas_host`].
+    now_ms: u64,
     /// The canvas region's size in the last layout, read by the view.
     pub canvas_size_seen: std::cell::Cell<Option<(f64, f64)>>,
     /// Whether the window has focus, for the shell that replaces this one too.
@@ -172,6 +174,7 @@ impl DesktopDesignPane {
             logs_poll_in_flight: false,
             pages,
             canvas_active: false,
+            now_ms: 0,
             canvas_size_seen: std::cell::Cell::new(None),
             window_focused: true,
             stacked_seen: std::cell::Cell::new(false),
@@ -195,6 +198,7 @@ impl DesktopDesignPane {
     /// reports reach main's presence count. `shown` is `Some(hidden)` while the open chat is in
     /// design mode, `hidden` on the stacked Chat pane; `None` unmounts. Returns whether to redraw.
     pub fn sync_canvas_host(&mut self, shown: Option<bool>, folder: Option<&Path>, now_ms: i64, tx: &mut Tx) -> bool {
+        self.now_ms = u64::try_from(now_ms).unwrap_or_default();
         let Some(hidden) = shown else {
             let was = std::mem::take(&mut self.canvas_active);
             if was {
@@ -513,7 +517,15 @@ impl DesktopDesignPane {
         );
         shell.keep_window_feedback(&self.shell);
         shell.sync.take_over_closed(&mut self.shell.sync);
+        // The new canvas counts what came for its chat before it: kept for the chat, or by its last canvas.
+        shell.focus_store = std::mem::take(&mut self.shell.focus_store);
+        let kept = shell.focus_store.take(chat_id).map(|request| (self.now_ms.saturating_sub(request.at), request));
+        let last = self.shell.pending_focus.take().filter(|_| self.shell.chat_id == chat_id);
+        let early = kept.or_else(|| last.map(|req| (self.shell.sync.now_ms.saturating_sub(req.at), req)));
         self.shell = shell;
+        if let Some((age, request)) = early {
+            self.shell.receive_early_focus(request, age);
+        }
         self.shared_stores = self.shell.stores.clone();
 
         self.app_chip = DesignAppChipState::with_chip_store(chat_id, design_live, self.element_chips.clone());
@@ -647,6 +659,7 @@ impl DesktopDesignPane {
                     self.shell.deliver_place_app_route_reply(req_id, reply);
                 }
                 DesignUiEvent::FocusRequested(req) => {
+                    let shown = req.chat_id == self.shell.chat_id && self.shell.mounted;
                     let request = CanvasFocusRequest {
                         ids: req.frame_ids,
                         page_id: Some(req.page_id),
@@ -654,9 +667,10 @@ impl DesktopDesignPane {
                         own: req.own == Some(true),
                         select: false,
                         keep_focus: false,
-                        at: self.shell.sync.now_ms,
+                        at: if shown { self.shell.sync.now_ms } else { self.now_ms },
                     };
-                    if req.chat_id == self.shell.chat_id {
+                    if shown {
+                        self.shell.focus_store.forget(&req.chat_id);
                         self.shell.receive_focus(request);
                     } else {
                         // Kept until that chat's canvas opens (`useCanvasFocusRequests`).

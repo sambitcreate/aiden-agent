@@ -22,7 +22,9 @@ const MAX_PER_SERVER: usize = 4;
 
 /// `McpStdioApprovalRequiredError`: the error copy Settings shows for an unapproved server.
 pub fn mcp_stdio_approval_required(server_name: &str) -> String {
-    format!("“{server_name}” was added outside Aiden. Approve it in Settings → Connectors before it can run.")
+    format!(
+        "“{server_name}” was added outside Aiden. Approve it in Settings → Skills & Connectors → Connectors before it can run."
+    )
 }
 
 /// Server id → approved launch fingerprints, oldest first (`Approvals`). Server ids keep the

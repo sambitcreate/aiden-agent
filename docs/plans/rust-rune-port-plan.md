@@ -199,18 +199,17 @@ deviations are in section 8.9 (earlier: 8.4–8.8).
 **Reference since 2026-12-30: `main` at the tag `v0.75.0` (`c99113fb02`)**, with Pi 1.10.0 and Remote API
 revision 77. This branch still carries the TypeScript of `bdb4b26c6` (v0.72.0), which the parity ledger
 reads; tests that `v0.75.0` added are `ts-ahead` entries with the tag's commit and the file's checksum, and
-new cases of older files are named in plain comments. Merging `main`'s TypeScript belongs to the final pull
+new cases of older files are named in plain comments ([tests.md](rust-rune-port/tests.md) 3.5.3). Merging `main`'s TypeScript belongs to the final pull
 request.
 
-**Paused 2026-12-25; resume here first.** The port was measured again against `main` at `f50cd3847e`
-(v0.74.1), which gave 60 work packages. 35 of them are merged on `claude/aiden-rust-rune-handoff-6ad7ea`
-(local, not pushed). 13 are half done on the local branches `claude/rust-port-lane-N`, 12 are not started,
-and the security fixes (commands and hiding secrets; lanes 4, 12 and 14) are not merged. Until they are,
-run the Rust app only with `--profile-dir` and a throwaway folder, never with a real profile or real keys.
-Where each lane stopped, the review findings and the order of the remaining work are in
-`.orch/handoff/PAUSE-2026-12-25.md` in that branch's worktree (untracked). Order: security first, then the
-half-done lanes, then the packages not started, then the current `main`, Remote API revision 76 with iOS
-and Android, and the final gates.
+**State on 2026-12-30; resume here first.** The port was measured again against `main` at v0.74.1 and then
+at v0.75.0. All 64 packages of the first and all 28 of the second are merged on
+`claude/aiden-rust-rune-handoff-6ad7ea` (local, not pushed), the security fixes among them. Still open are
+V75-REPEATED-FAILURES (tests that fail under load) and four packages that compare the screens with
+`main`'s: V75-BOT-CHAT-LOOK, V75-BOT-PANEL-LOOK, V75-LOOK-WORKBENCH and V75-LOOK-REST. After them: what was
+set aside in `.orch/LATER.md` (untracked, in that branch's worktree), the final gates, the merge of `main`,
+and the rollout items below. Run the Rust app only with `--profile-dir` and a throwaway folder until a
+packaged build has been accepted ([cutover plan](../electron-cutover.md)). `HANDOFF.md` has the details.
 
 **Resume here (v1.0).** `GATE_MILESTONE` in `rust/xtask/src/main.rs`, `.github/workflows/ci.yml`
 (`rust-parity`), and `scripts/check-ci-policy.test.mjs` are gated on `v0.7` (`0 errors, 0 warnings`;
@@ -262,7 +261,8 @@ Remaining v1.0 rollout/integration items (not worker-implementable offline; plan
   on real packaged macOS/Linux builds before Phase 2 dual-publish; real packaged-build
   acceptance/signing/notarization/Linux packaging/pkexec and Linux-only test execution (Docker/CI
   container); existing upstream Rune/rune-kit and load-sensitive golden/flake residuals listed in
-  §8.10 (`GATE_MILESTONE` stays `v0.7`; ledger 2,025 entries unchanged).
+  §8.10 (`GATE_MILESTONE` stays `v0.7`; on 2026-12-30 the ledger has 2,059 entries: 1,896 ported,
+  29 ahead of this checkout, 134 not applicable).
 
 This plan merges the ten area specs in [`rust-rune-port/`](rust-rune-port/) and settles their
 conflicts. Where a spec and this plan disagree, this plan wins. The specs stay the detailed
@@ -477,7 +477,7 @@ for the full crate map):
 | D9 | Busy send modes Queue and Steer both ship (agent-core ports steering). |
 | D10 | Unported providers, settings pages, sidebar rows and commands are hidden through the existing capability filters (`HostCapabilities`, `HostIntegrations`, `SettingsCapabilities.ported`), never shown disabled or stubbed. |
 | D11 | The Rust app never writes Pi journals in v0.1. Electron's `syncChatMessagesToPiSession` re-syncs visible messages when it reopens a chat. Rust run journals and compaction summaries persist in a Rust-owned `rust-runs/` folder in userData. **Amended 2026-12-22 (owner decision, shared profile with Electron):** the tool-effect journal is no longer Rust-owned. Both apps use main's `pi-runtime-effects-v1.sqlite` and the verification and workflow evidence files at the profile root; an earlier `rust-runs/pi-runtime-effects.json` is imported once, then removed. The Pi journals stay in `rust-runs/`, so the "this tool call was interrupted" note lands in the journal of the app that recovered it, and the other app does not repeat it. |
-| D12 | Renderer `localStorage` preferences (sidebar width, drafts, model choice) live in a Rust-owned `rust-ui-state.json` in userData. No LevelDB import in v0.1. |
+| D12 | Renderer `localStorage` preferences (sidebar width, drafts, model choice) live in a Rust-owned `rust-ui-state.json` in userData. The first start reads Electron's Local Storage once, read only, for unsent messages and the view choices listed in [the cutover guide](../electron-cutover.md). |
 | D13 | The ledger is one index plus per-package shards (section 7.2) so packages never edit the same file. |
 | D14 | Per-area TOML parity manifests proposed in agent.md and storage.md are replaced by the single ledger. |
 | D15 | `aiden-server` is a new headless binary. It does not replace `packages/cli` in v0.1; `aiden serve` parity is v0.6. |
@@ -918,7 +918,7 @@ packaging and signing.
 
 Each must also appear in the relevant ledger `excludedCases` or spec:
 
-- Renderer `localStorage` preferences start from defaults the first time (D12).
+- Renderer `localStorage` preferences that the first start does not take over from Electron start from defaults (D12).
 - Pi journals are not written (D11).
 - Providers whose API is not ported are hidden in the chooser (D10).
 - Schedules due while only the Rust app runs do not run; Electron catches up on next launch.

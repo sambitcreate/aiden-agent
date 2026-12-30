@@ -21,6 +21,7 @@ use aiden_bots::runtime_inventory_lease::BotRuntimeInventoryMutation;
 use aiden_config::PortableConfigStores;
 use aiden_core::{Clock, EnvSnapshot, IdSource, Platform};
 use aiden_json::Value;
+use aiden_pi_ai::env_api_keys::{AmbientSignIn, ambient_sign_in, credential_api_key};
 use aiden_provider_prefs::types::Provider;
 use aiden_providers::bundled_catalog::{preload_shipped_catalog, shipped_catalog_if_ready};
 use aiden_providers::catalog_service::{
@@ -214,20 +215,25 @@ fn models_dev_runtime(
 /// so an OAuth rotation and its write are one critical section (Pi `refreshStoredOAuthCredential`).
 use aiden_providers::pi_auth::EncryptedPiCredentials as PiCredentials;
 
-fn api_key_credential(key: &str) -> aiden_json::Value {
-    aiden_json::json!({ "type": "api_key", "key": key })
+fn api_key_credential(key: Option<&str>) -> aiden_json::Value {
+    key.map_or_else(
+        || aiden_json::json!({ "type": "api_key" }),
+        |key| aiden_json::json!({ "type": "api_key", "key": key }),
+    )
 }
 
-/// The API key `env` has for a built-in provider. A key that was read is masked in command output,
-/// errors and logs, like a stored one.
-fn read_env_api_key(provider_id: &str, env: &dyn Fn(&str) -> Option<String>) -> Option<String> {
-    let key = if provider_id == CONCENTRATE_PROVIDER_ID {
-        env(CONCENTRATE_API_KEY_ENV).filter(|key| !key.is_empty())
+/// What `env` sets a built-in provider up with: a key, or AWS or Google Cloud credentials that have
+/// none. A key that was read is masked in command output, errors and logs, like a stored one.
+fn read_env_sign_in(provider_id: &str, env: &dyn Fn(&str) -> Option<String>) -> Option<AmbientSignIn> {
+    let found = if provider_id == CONCENTRATE_PROVIDER_ID {
+        AmbientSignIn { key: Some(env(CONCENTRATE_API_KEY_ENV).filter(|key| !key.is_empty())?) }
     } else {
-        aiden_pi_ai::env_api_keys::env_api_key(provider_id, env)
-    }?;
-    remember_stored_secrets(Path::new("environment"), provider_id, &key, [&key]);
-    Some(key)
+        ambient_sign_in(provider_id, env, &|path| path.exists())?
+    };
+    if let Some(key) = &found.key {
+        remember_stored_secrets(Path::new("environment"), provider_id, key, [key]);
+    }
+    Some(found)
 }
 
 /// Pi's `auth.apiKey` for a built-in provider: the stored credential's key, else the first of
@@ -241,7 +247,10 @@ fn provider_auth(provider_id: &str, env: &EnvSnapshot, sign_ins: &ProviderOAuth)
             name: name.to_owned(),
             resolve: Arc::new(move |context| {
                 let lookup = |variable: &str| env.get(variable).map(str::to_owned).or_else(|| context.env(variable));
-                Ok(read_env_api_key(&id, &lookup).map(|key| (key.clone(), api_key_credential(&key))))
+                Ok(read_env_sign_in(&id, &lookup).map(|found| {
+                    let credential = api_key_credential(found.key.as_deref());
+                    (found.key.unwrap_or_default(), credential)
+                }))
             }),
         }
     });
@@ -249,13 +258,13 @@ fn provider_auth(provider_id: &str, env: &EnvSnapshot, sign_ins: &ProviderOAuth)
     (api_key.is_some() || oauth.is_some()).then_some(AuthConfig { api_key, oauth })
 }
 
-/// The pinned pi.dev collection: every built-in provider Aiden can send to (Codex has its own sign-in
+/// The pinned pi.dev collection: every built-in provider (Codex has its own sign-in
 /// UI), each wrapped in the credential-free pi.dev overlay except Radius, whose account catalog
 /// provider is its own refresh policy.
 pub fn pi_registry(clock: Arc<dyn Clock>, env: &EnvSnapshot, sign_ins: &ProviderOAuth) -> PiModelsRegistry {
     let registry = PiModelsRegistry::new();
     for id in aiden_pi_ai::catalog::builtin_provider_ids() {
-        if id == OPENAI_CODEX_PROVIDER_ID || aiden_pi_ai::catalog::without_transport(id).is_some() {
+        if id == OPENAI_CODEX_PROVIDER_ID {
             continue;
         }
         let provider: Arc<dyn CatalogProvider> = if id == "radius" {
@@ -568,7 +577,7 @@ impl ProviderServices {
         if is_builtin(&provider.id) {
             // An unreadable store is no credential, and leaves the environment's key unused.
             let stored = self.account_auth.stored(&provider.id);
-            return stored.is_ok_and(|stored| stored || self.env_api_key(&provider.id).is_some());
+            return stored.is_ok_and(|stored| stored || self.env_signed_in(&provider.id));
         }
         self.key_store.load(&provider_connection(provider)).is_some()
     }
@@ -582,14 +591,15 @@ impl ProviderServices {
         self.account_auth.stored(provider_id) == Ok(true)
     }
 
-    /// Pi's environment API key for built-in `provider_id` from the launch snapshot.
-    pub fn env_api_key(&self, provider_id: &str) -> Option<String> {
-        read_env_api_key(provider_id, &|name| self.env.get(name).map(str::to_owned))
+    /// Whether the launch environment sets built-in `provider_id` up, with a key or without one.
+    pub fn env_signed_in(&self, provider_id: &str) -> bool {
+        read_env_sign_in(provider_id, &|name| self.env.get(name).map(str::to_owned)).is_some()
     }
 
     /// The API key a turn authenticates with: a built-in's stored Pi `api_key` credential, or Pi's
     /// environment key when nothing is stored; a custom connection's key only for its exact
-    /// connection. An account sign-in has no key: [`AccountAuth::resolve`] is what uses it.
+    /// connection. An account sign-in has no key: [`AccountAuth::resolve`] is what uses it. Neither
+    /// have AWS and Google Cloud credentials: [`AccountAuth::request_env`] says where they are.
     ///
     /// # Errors
     /// The stored credential could not be read. The environment's key never takes its place.
@@ -597,13 +607,14 @@ impl ProviderServices {
         if !is_builtin(&provider.id) {
             return Ok(self.key_store.load(&provider_connection(provider)));
         }
+        let env = |name: &str| self.env.get(name).map(str::to_owned);
         let Some(credential) = self.account_auth.credential(&provider.id)? else {
-            return Ok(self.env_api_key(&provider.id).map(Zeroizing::new));
+            return Ok(read_env_sign_in(&provider.id, &env).and_then(|found| found.key).map(Zeroizing::new));
         };
         let key = (credential.get("type").and_then(Value::as_str) == Some("api_key"))
-            .then(|| credential.get("key").and_then(Value::as_str))
+            .then(|| credential_api_key(&provider.id, &credential, &env))
             .flatten();
-        Ok(key.map(|key| Zeroizing::new(key.to_owned())))
+        Ok(key.map(Zeroizing::new))
     }
 
     /// `getBuiltinRequestAuth(providerId)`'s key for a request outside chats, such as voice input: the
@@ -674,9 +685,9 @@ mod tests {
         let shown = || aiden_shared::command_output::redact_command_output_line(plain).contains(plain);
         assert!(shown());
         let env = |name: &str| (name == "OPENAI_API_KEY").then(|| plain.to_owned());
-        assert_eq!(read_env_api_key("anthropic", &env), None);
+        assert_eq!(read_env_sign_in("anthropic", &env).map(|found| found.key), None);
         assert!(shown());
-        assert_eq!(read_env_api_key("openai", &env).as_deref(), Some(plain));
+        assert_eq!(read_env_sign_in("openai", &env).and_then(|found| found.key).as_deref(), Some(plain));
         assert!(!shown());
     }
 

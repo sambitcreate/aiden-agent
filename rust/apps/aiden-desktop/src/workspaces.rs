@@ -306,7 +306,7 @@ pub fn prepare_no_workspace_send(s: &mut App) -> Result<PreparedNoWorkspaceSend,
         return Ok(PreparedNoWorkspaceSend::default());
     }
     // Never allocate a new hidden folder if the send cannot even be attempted.
-    if s.services.background.is_none() || s.providers.selection.model.is_empty() {
+    if s.services.background.is_none() || s.model_readiness_message().is_some() {
         return Ok(PreparedNoWorkspaceSend::default());
     }
     let Some(current_id) = s.composer_snap.active_workspace_id.clone() else {

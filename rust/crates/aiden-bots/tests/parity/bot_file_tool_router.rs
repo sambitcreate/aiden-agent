@@ -542,7 +542,8 @@ fn a_full_mac_bot_cannot_write_hook_or_agent_settings_files_in_any_project_but_c
     ] {
         let err = write.execute("w", json!({ "path": target, "content": "{}" })).unwrap_err();
         assert!(
-            err.contains("cannot change hook or agent settings files") && err.contains("Settings → Hooks"),
+            err.contains("cannot change hook or agent settings files")
+                && err.contains("Settings → Skills & Connectors → Hooks"),
             "{target}: {err}"
         );
     }

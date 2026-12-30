@@ -16,9 +16,9 @@ pub const ASSISTANT_AUTOMATION_MCP_SERVER_ID_LIMIT: usize = 160;
 pub const ASSISTANT_AUTOMATION_MCP_SERVER_NAME_LIMIT: usize = 120;
 
 const MCP_SERVER_FIELD_INSTRUCTION: &str = "Use exact server ids only in schedule_task.mcpServerIds or edit_automation.mcpServerIds. Never put an MCP server id in workspaceId.";
-const NO_MCP_SERVER_INSTRUCTION: &str = "No MCP server is enabled. Do not create or add external-service access. Tell the user to connect a server in Settings → Connectors.";
+const NO_MCP_SERVER_INSTRUCTION: &str = "No MCP server is enabled. Do not create or add external-service access. Tell the user to connect a server in Settings → Skills & Connectors → Connectors.";
 const TRUNCATED_MCP_SERVER_INSTRUCTION: &str = "Only part of the enabled MCP server inventory is shown. Use only an exact shown server id. Do not infer or select an omitted server; ask the user to narrow the enabled server set.";
-const INVALID_MCP_IDENTITY_INSTRUCTION: &str = "One or more enabled MCP servers have identities that cannot be shown safely. Use only exact shown server ids and ask the user to repair the omitted server names or IDs in Settings → Connectors.";
+const INVALID_MCP_IDENTITY_INSTRUCTION: &str = "One or more enabled MCP servers have identities that cannot be shown safely. Use only exact shown server ids and ask the user to repair the omitted server names or IDs in Settings → Skills & Connectors → Connectors.";
 
 fn has_unsafe_identity_character(value: &str) -> bool {
     value.chars().any(|character| {

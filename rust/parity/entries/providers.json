@@ -55,7 +55,8 @@
     "milestone": "v0.1",
     "status": "ported",
     "rust": [
-      "rust/crates/aiden-providers/tests/parity/models.rs"
+      "rust/crates/aiden-providers/tests/parity/models.rs",
+      "rust/crates/aiden-providers/tests/parity/working_limits.rs"
     ],
     "portedAgainst": {
       "commit": "bdb4b26c6",

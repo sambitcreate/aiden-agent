@@ -555,3 +555,58 @@ fn matching_settings_sections_returns_every_match_in_priority_order() {
         }
     }
 }
+
+/// rust-only: v0.75.0 "settingsPathLabel formats single-tab pages, multi-tab pages, anchors, and subpages"
+#[test]
+fn settings_path_label_formats_single_tab_pages_multi_tab_pages_anchors_and_subpages() {
+    // Every section, as `settingsPathLabel` of 949c8031c2 answers it.
+    let expected = [
+        ("providers", "Settings → Models & Providers → Providers"),
+        ("agentSlider", "Settings → Models & Providers → Agent Slider"),
+        ("limits", "Settings → Models & Providers → Context & Limits"),
+        ("subagentModels", "Settings → Subagents → Models & Scope"),
+        ("subagents", "Settings → Subagents → Agents"),
+        ("subagentWatchdog", "Settings → Subagents → Watchdog & Verification"),
+        ("skills", "Settings → Skills & Connectors → Skills"),
+        ("mcp", "Settings → Skills & Connectors → Connectors"),
+        ("hooks", "Settings → Skills & Connectors → Hooks"),
+        ("websearch", "Settings → Web & Media → Web Search"),
+        ("imageGeneration", "Settings → Web & Media → Image Generation"),
+        ("remoteAccess", "Settings → Connections → Control this device"),
+        ("peerHosts", "Settings → Connections → Control other devices"),
+        ("otherApps", "Settings → Connections → Apps using Aiden"),
+        ("approvals", "Settings → Approvals & Automation → Approvals"),
+        ("appControls", "Settings → Approvals & Automation → Controls in chat"),
+        ("computerUse", "Settings → Devices & Bots → Computer Use"),
+        ("bots", "Settings → Devices & Bots → Bots"),
+        ("botComputers", "Settings → Devices & Bots → Bot computers"),
+        ("botBubbles", "Settings → Devices & Bots → Bot bubbles"),
+        ("simulator", "Settings → Devices & Bots → Simulator"),
+        ("memory", "Settings → Memory"),
+        ("scheduledTasks", "Settings → Approvals & Automation → Scheduled tasks"),
+        ("geminiLive", "Settings → Voice & Speech → Aiden Live"),
+        ("voice", "Settings → Voice & Speech → Voice"),
+        ("tts", "Settings → Voice & Speech → Text to Speech"),
+        ("links", "Settings → Preferences → Links"),
+        ("shortcut", "Settings → Preferences → Keyboard shortcuts"),
+        ("appearance", "Settings → Preferences → Appearance"),
+        ("notifications", "Settings → Notifications"),
+        ("storage", "Settings → Storage & About → Storage"),
+        ("experiments", "Settings → Experiments"),
+        ("about", "Settings → Storage & About → About"),
+    ];
+    let actual = aiden_settings_core::section::SETTINGS_SECTIONS.map(|s| (s.id(), settings_path_label(s, &[])));
+    assert_eq!(actual.each_ref().map(|(id, label)| (*id, label.as_str())), expected);
+
+    assert_eq!(settings_path_label(S::About, &["Diagnostics"]), "Settings → Storage & About → About → Diagnostics");
+    assert_eq!(
+        settings_path_label(S::Approvals, &["Advanced"]),
+        "Settings → Approvals & Automation → Approvals → Advanced"
+    );
+    assert_eq!(settings_path_label(S::Websearch, &["Web pages"]), "Settings → Web & Media → Web Search → Web pages");
+    assert_eq!(settings_path_label(S::Memory, &["What Aiden remembers"]), "Settings → Memory → What Aiden remembers");
+    assert_eq!(
+        settings_path_label(S::Providers, &["  Manage ", "", "Advanced"]),
+        "Settings → Models & Providers → Providers → Manage → Advanced"
+    );
+}

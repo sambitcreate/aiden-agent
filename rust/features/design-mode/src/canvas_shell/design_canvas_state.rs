@@ -2791,9 +2791,17 @@ impl DesignCanvasShell {
     }
 
     /// Applies a `designCanvas:focus` request (`receiveFocus`).
-    pub fn receive_focus(&mut self, mut request: CanvasFocusRequest) {
+    pub fn receive_focus(&mut self, request: CanvasFocusRequest) {
+        let age = self.sync.now_ms.saturating_sub(request.at);
+        self.receive_early_focus(request, age);
+    }
+
+    /// Takes over a request that came `age_ms` ago, while no canvas showed the chat (`takeCanvasFocus`): this
+    /// canvas's clock started later.
+    pub fn receive_early_focus(&mut self, mut request: CanvasFocusRequest, age_ms: u64) {
         let now = self.sync.now_ms;
-        let fresh = now.saturating_sub(request.at) <= FOCUS_WAIT_MS;
+        request.at = now.saturating_sub(age_ms);
+        let fresh = age_ms <= FOCUS_WAIT_MS;
         if request.focus_id.is_some() {
             let doc = self.shown_doc();
             self.view.apply_focus(
@@ -2871,7 +2879,9 @@ impl DesignCanvasShell {
             waited_ms: self.sync.now_ms.saturating_sub(req.at),
             max_wait_ms: FOCUS_WAIT_MS,
         });
-        if decision == CanvasFocusResolution::Wait {
+        // "Show the page" can come before the read that brings the page's first frame: it waits for that too.
+        let empty_page = nodes.is_empty() && self.sync.now_ms.saturating_sub(req.at) < FOCUS_WAIT_MS;
+        if decision == CanvasFocusResolution::Wait || empty_page {
             return;
         }
         self.pending_focus = None;

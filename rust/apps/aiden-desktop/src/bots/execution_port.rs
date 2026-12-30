@@ -67,11 +67,27 @@ fn locked<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 }
 
 /// Routine model state kept inside the protected capability store.
-pub struct CapabilityRoutineModels(pub Arc<BotCapabilityStore>);
+pub struct CapabilityRoutineModels {
+    pub store: Arc<BotCapabilityStore>,
+    /// Starts the Bots, or waits for the start that runs.
+    pub start: Box<dyn Fn() -> Result<(), String> + Send + Sync>,
+}
+
+impl CapabilityRoutineModels {
+    /// The store, once it is loaded. Main opens its window only then; here a person, or a phone, can send,
+    /// resume or dismiss while the Bots still start. The start itself reads through here too, with the
+    /// store loaded.
+    fn started(&self) -> Result<&BotCapabilityStore, String> {
+        if !self.store.is_initialized() {
+            (self.start)()?;
+        }
+        Ok(&self.store)
+    }
+}
 
 impl BotRoutineModelPersistence for CapabilityRoutineModels {
     fn read(&self) -> Result<Option<String>, String> {
-        self.0.get_routine_models_state().map_err(|e| e.to_string())
+        self.started()?.get_routine_models_state().map_err(|e| e.to_string())
     }
 
     fn write(
@@ -82,7 +98,9 @@ impl BotRoutineModelPersistence for CapabilityRoutineModels {
         is_current: &dyn Fn() -> bool,
     ) -> Result<(), String> {
         let assert_current = || assert_current().map_err(CapabilityError::Unavailable);
-        self.0.save_routine_models_state(previous, next, &assert_current, is_current).map_err(|e| e.to_string())
+        self.started()?
+            .save_routine_models_state(previous, next, &assert_current, is_current)
+            .map_err(|e| e.to_string())
     }
 }
 
@@ -1179,9 +1197,25 @@ impl BotExecutionPort for DesktopBotExecutionPort {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use aiden_bots::capability::store::BotCapabilityStoreOptions;
 
     fn model() -> Model {
         Model { id: "m".to_owned(), provider: "p".to_owned(), api: "openai-completions".to_owned(), ..Model::default() }
+    }
+
+    /// rust-only: right after a relaunch this was refused with "Bot access storage is not initialized.", so a
+    /// person's Dismiss or message did nothing.
+    #[test]
+    fn saved_claims_are_read_while_the_bots_still_start() {
+        let profile = tempfile::tempdir().expect("profile");
+        let root = profile.path().to_path_buf();
+        let store = Arc::new(BotCapabilityStore::new(BotCapabilityStoreOptions::new(move || root.clone())));
+        let starting = Arc::clone(&store);
+        let claims = CapabilityRoutineModels {
+            store,
+            start: Box::new(move || starting.initialize().map_err(|error| error.to_string())),
+        };
+        assert_eq!(claims.read(), Ok(None));
     }
 
     #[test]

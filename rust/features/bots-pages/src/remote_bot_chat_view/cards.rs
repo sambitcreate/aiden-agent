@@ -200,7 +200,10 @@ fn access_card<S: 'static>(
     let mut actions = ask_actions("rb-access-actions", deny, once, more, None, p, t);
     if offers("always") && state.access_menu_open {
         let cb = cb.clone();
-        let hint = format!("{} can use this folder from now on. Remove it in Settings → Approvals.", state.bot_name);
+        let hint = format!(
+            "{} can use this folder from now on. Remove it in Settings → Approvals & Automation → Approvals.",
+            state.bot_name
+        );
         actions = actions.child(remember_menu(
             "rb-access-menu",
             "rb-access-always",

@@ -3,7 +3,7 @@
 use std::collections::BTreeSet;
 
 use aiden_peer::hosts::host_chat_adapter::{HostAvailability, HostChatCapability};
-use aiden_peer::hosts::host_resources::{HostModelCatalog, HostModelChoice};
+use aiden_peer::hosts::host_resources::{HostModelCatalog, HostModelChoice, host_model_choice_needed};
 use aiden_peer::hosts::new_chat_targets::{NewChatMachine, RemoteProjectChoice};
 use aiden_peer::hosts::remote_new_chat::RemoteNewChatSnapshot;
 use aiden_peer::hosts::sidebar_remote_groups::local_computer_noun;
@@ -54,6 +54,9 @@ pub fn remote_new_chat_send_blocked_reason(snap: &RemoteNewChatViewSnapshot) -> 
                 local_computer_noun(snap.platform.as_deref())
             ))
         };
+    }
+    if host_model_choice_needed(snap.models.as_ref(), snap.model.as_ref()) {
+        return Some(format!("Choose a model on {} first.", snap.host.host.label));
     }
     None
 }

@@ -251,7 +251,7 @@ pub fn onboarding_features() -> Vec<GalleryFeature> {
             group: FeatureGroupId::Extend,
             title: "Agent Slider",
             description: t(
-                "Slide between the models and reasoning efforts you choose, right in the composer, and follow thinking as it streams. Set its 3 to 7 stops, configured custom models included, in Settings → Agent Slider. Live catalog checks happen only when you choose provider setup or Update model catalogs; ordinary browsing stays offline.",
+                "Slide between the models and reasoning efforts you choose, right in the composer, and follow thinking as it streams. Set its 3 to 7 stops, configured custom models included, in Settings → Models & Providers → Agent Slider. Live catalog checks happen only when you choose provider setup or Update model catalogs; ordinary browsing stays offline.",
             ),
             size: FeatureArtSize::Tall,
             tint: "sky",
@@ -281,7 +281,7 @@ pub fn onboarding_features() -> Vec<GalleryFeature> {
             group: FeatureGroupId::Extend,
             title: "Reusable Skills",
             description: t(
-                "Use your local skill folders and enabled installed Claude Code plugin skills. Skills can allow automatic use, explicit attachment with $, or both. Turn all skills off anytime in Settings → Skills.",
+                "Use your local skill folders and enabled installed Claude Code plugin skills. Skills can allow automatic use, explicit attachment with $, or both. Turn all skills off anytime in Settings → Skills & Connectors → Skills.",
             ),
             size: FeatureArtSize::Wide,
             tint: "plum",

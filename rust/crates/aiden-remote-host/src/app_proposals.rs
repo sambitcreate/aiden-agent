@@ -297,7 +297,7 @@ impl RemoteAppProposals {
     fn allowed(&self, authority: &CardAuthority) -> HostResult<()> {
         if !(authority.current)() || !self.host.remote_controls_enabled() {
             return Err(denied(
-                "Allow paired-device chat controls in Aiden Agent on your computer first, in Settings → Approvals → Controls in chat.",
+                "Allow paired-device chat controls in Aiden Agent on your computer first, in Settings → Approvals & Automation → Controls in chat.",
             ));
         }
         if self.host.app_control_enabled() {

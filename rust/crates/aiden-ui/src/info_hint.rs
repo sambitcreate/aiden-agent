@@ -206,6 +206,9 @@ pub struct OpenHint {
     open: Option<String>,
     pinned: bool,
     focused: Option<String>,
+    /// The hint whose button, and the one whose text, the pointer rests on.
+    on_button: Option<String>,
+    on_text: Option<String>,
 }
 
 impl OpenHint {
@@ -222,6 +225,7 @@ impl OpenHint {
     /// Closes the open hint; `false` when none was open.
     pub fn close(&mut self) -> bool {
         self.pinned = false;
+        self.on_text = None;
         self.open.take().is_some()
     }
 
@@ -234,11 +238,32 @@ impl OpenHint {
         }
     }
 
-    /// The pointer rested on the hint, or has been away from it for the grace.
+    /// The pointer rested on the button, or has been away from it for the grace.
     pub fn hover(&mut self, key: &str, over: bool) {
         if over {
+            self.on_button = Some(key.to_owned());
             self.show(key, false);
-        } else if self.is_open(key) && !self.pinned && self.focused.as_deref() != Some(key) {
+        } else {
+            self.on_button.take_if(|on| on == key);
+            self.close_when_left(key);
+        }
+    }
+
+    /// The pointer moved onto the open hint's text, or has been away from it for the grace.
+    pub fn hover_text(&mut self, key: &str, over: bool) {
+        if over {
+            self.on_text = Some(key.to_owned());
+        } else {
+            self.on_text.take_if(|on| on == key);
+            self.close_when_left(key);
+        }
+    }
+
+    /// Closes `key` once nothing holds it open: a pin, the focus, or the pointer on the button or
+    /// on the text.
+    fn close_when_left(&mut self, key: &str) {
+        let held = [&self.focused, &self.on_button, &self.on_text].iter().any(|by| by.as_deref() == Some(key));
+        if self.is_open(key) && !self.pinned && !held {
             self.close();
         }
     }
@@ -253,7 +278,8 @@ impl OpenHint {
         if self.focused.as_deref() == Some(key) {
             self.focused = None;
         }
-        if self.is_open(key) {
+        // A press on the text of an unpinned hint takes the focus, but does not leave the hint.
+        if self.is_open(key) && (self.pinned || self.on_text.as_deref() != Some(key)) {
             self.close();
         }
     }

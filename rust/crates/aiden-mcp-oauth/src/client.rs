@@ -306,7 +306,7 @@ pub fn explain_mcp_oauth_failure(error: &McpOAuthFailure) -> ExplainedMcpOAuthFa
             ExplainedMcpOAuthFailure { message, cause: Some(error.clone()) }
         }
         FailureKind::IssuerMismatch => ExplainedMcpOAuthFailure {
-            message: "This MCP server's authorization server reported a different issuer than expected, so sign-in was stopped. For a custom server, set its Authorization metadata URL in Settings → Connectors to the provider's own metadata document, then try Authorize again.".to_owned(),
+            message: "This MCP server's authorization server reported a different issuer than expected, so sign-in was stopped. For a custom server, set its Authorization metadata URL in Settings → Skills & Connectors → Connectors to the provider's own metadata document, then try Authorize again.".to_owned(),
             cause: Some(error.clone()),
         },
         FailureKind::Network | FailureKind::Message => {

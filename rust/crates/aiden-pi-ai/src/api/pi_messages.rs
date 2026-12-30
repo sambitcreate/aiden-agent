@@ -254,7 +254,7 @@ impl ProtocolStream for Parser {
         Err(format!("{} stream ended without a terminal event", self.output.provider))
     }
 
-    fn failure_message(&self, failure: &RequestFailure) -> String {
+    fn failure_message(&mut self, failure: &RequestFailure) -> String {
         match failure {
             RequestFailure::Http { status, body } => {
                 let parsed = aiden_json::parse(body).ok();

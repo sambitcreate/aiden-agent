@@ -4309,8 +4309,8 @@ fn approval_card_host_slot_receives_bot_metadata_and_mounts_custom_card() {
     assert!(has_role_name(&h, "region", "Request from Planner: Review before Calendar create event"));
     assert!(all_text(&h).contains("Planner needs approval for Calendar create event"));
     assert!(all_text(&h).contains("You’ve allowed this 4 times in the last 2 weeks."));
-    assert!(all_text(&h).contains("Planner won’t ask again for this. Undo in Settings → Approvals."));
-
+    let undo = "Planner won’t ask again for this. Undo in Settings → Approvals & Automation → Approvals.";
+    assert!(all_text(&h).contains(undo));
     assert!(click_role(&mut h, "button", "Always allow for Planner"));
     h.settle();
     assert!(h.state().effects.iter().any(|e| matches!(

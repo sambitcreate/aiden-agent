@@ -13,7 +13,7 @@ use rune::{El, col, row, text};
 
 use crate::Look;
 use crate::host::SettingsHost;
-use crate::widgets::{field, settings_group};
+use crate::widgets::{field, field_with_hint, info_hint, settings_group};
 
 /// Element key for the "Agent app actions" policy combobox.
 pub const POLICY_TRIGGER_KEY: &str = "app-controls-policy-trigger";
@@ -111,12 +111,11 @@ pub fn page<H: SettingsHost + 'static>(host: &H, look: &Look) -> El {
         t,
     );
 
-    let mut policy_col = col().w_full().child(field(
+    let mut policy_col = col().w_full().child(field_with_hint(
         "app-controls-policy-row",
         "Agent app actions",
-        Some(
-            "Safe controls permits reversible presentation changes and turning features off. Enablement requires your foreground choice. Workspace file access grants no app authority.",
-        ),
+        Some("Controls which app settings agents may change. Workspace file access grants no app authority."),
+Some(info_hint(host, "app-controls-policy-hint", "agent app actions", "Safe controls permits reversible presentation changes and turning features off. Enabling features still requires your foreground choice.", look)),
         trigger,
         FieldLayout::Trailing,
         look,

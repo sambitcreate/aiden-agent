@@ -188,7 +188,6 @@ fn ended(app: &mut App, flow: &str, update: impl FnOnce(&mut App)) {
 /// `refreshCodexProviderState`: the provider list and the card's status.
 fn refresh_provider_state(app: &mut App) {
     app.reload_providers();
-    app.save_selection();
     card::refresh_status(app);
 }
 

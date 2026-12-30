@@ -29,7 +29,6 @@ mod settings_links;
 mod spent_once;
 mod tries_again;
 mod unknown_cost;
-mod unsupported_provider;
 
 pub(crate) use outside_content::saved_inputs;
 

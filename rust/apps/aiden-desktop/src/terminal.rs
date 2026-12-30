@@ -14,9 +14,9 @@ pub use aiden_feature_terminal::{
     TERMINAL_FIND_BAR_KEY, TERMINAL_FIND_CLOSE_KEY, TERMINAL_FIND_COUNT_KEY, TERMINAL_FIND_INPUT_KEY,
     TERMINAL_FIND_NEXT_KEY, TERMINAL_FIND_PREV_KEY, TERMINAL_HEADER_KEY, TERMINAL_HEIGHT_STORAGE_KEY,
     TERMINAL_HIDE_KEY, TERMINAL_INPUT_KEY, TERMINAL_MOVE_PLACEMENT_KEY, TERMINAL_NEW_TAB_KEY, TERMINAL_OUTPUT_KEY,
-    TERMINAL_RESIZE_HANDLE_KEY, TERMINAL_SPLIT_H_KEY, TERMINAL_SPLIT_V_KEY, TerminalDrawerProps, TerminalFindProps,
-    TerminalHost, TerminalPaneView, TerminalPlacement, clamp_drawer_height, max_drawer_height, terminal_drawer,
-    terminal_overlay,
+    TERMINAL_PLACEMENT_STORAGE_KEY, TERMINAL_RESIZE_HANDLE_KEY, TERMINAL_SPLIT_H_KEY, TERMINAL_SPLIT_V_KEY,
+    TerminalDrawerProps, TerminalFindProps, TerminalHost, TerminalPaneView, TerminalPlacement, clamp_drawer_height,
+    max_drawer_height, terminal_drawer, terminal_overlay,
 };
 use aiden_feature_terminal::{
     DEFAULT_CELL_H, DEFAULT_CELL_W, MENU_ADD_TO_CHAT, MENU_COPY, MENU_PASTE, MENU_SELECT_ALL, TabRowCaches,
@@ -55,6 +55,9 @@ pub const TERMINAL_TOGGLE_KEY: &str = aiden_shell::top_bar::TERMINAL_TOGGLE_KEY;
 /// The size a shell starts at before its pane is first laid out.
 const INITIAL_COLS: u16 = 80;
 const INITIAL_ROWS: u16 = 24;
+
+/// The saved placement of a terminal in the side panel; any other is the bottom drawer.
+const SIDE: &str = "side";
 
 /// Drawer lifecycle phase (`integrations.md` §3.4).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -230,10 +233,14 @@ impl Default for TerminalState {
 }
 
 impl TerminalState {
-    /// Restores the persisted bottom drawer height from `<userData>/rust-ui-state.json`
-    /// (`aiden-agent.terminal-height-v2`), clamped to the window's bounds.
-    pub fn restore_height(&mut self, user_data: &Path, window_height: f32) {
+    /// Restores where the terminal shows and the persisted bottom drawer height from
+    /// `<userData>/rust-ui-state.json` (`aiden-agent.terminal-placement`,
+    /// `aiden-agent.terminal-height-v2`), the height clamped to the window's bounds.
+    pub fn restore(&mut self, user_data: &Path, window_height: f32) {
         let saved = crate::ui_state::load_from(user_data);
+        if saved.get(TERMINAL_PLACEMENT_STORAGE_KEY).and_then(aiden_json::Value::as_str) == Some(SIDE) {
+            self.placement = TerminalPlacement::Side;
+        }
         if let Some(raw) = saved.get(TERMINAL_HEIGHT_STORAGE_KEY).and_then(aiden_json::Value::as_str)
             && let Ok(parsed) = raw.parse::<f32>()
             && parsed.is_finite()
@@ -726,7 +733,7 @@ pub fn toggle(s: &mut App, tx: &mut Tx) {
 /// live sessions and VT screens.
 pub fn move_to(s: &mut App, next: TerminalPlacement, tx: &mut Tx) {
     s.terminal.context_menu = None;
-    s.terminal.placement = next;
+    set_placement(s, next);
     s.terminal.phase = DrawerPhase::Open;
     if s.terminal.panes.is_empty()
         && let Some(ctx) = spawn_ctx(s)
@@ -750,9 +757,16 @@ pub fn move_to(s: &mut App, next: TerminalPlacement, tx: &mut Tx) {
     tx.focus(TERMINAL_INPUT_KEY, false);
 }
 
+/// Where the terminal shows, now and at the next launch.
+fn set_placement(s: &mut App, next: TerminalPlacement) {
+    s.terminal.placement = next;
+    let next = if next == TerminalPlacement::Side { SIDE } else { "bottom" };
+    crate::ui_state::persist(s, TERMINAL_PLACEMENT_STORAGE_KEY, next);
+}
+
 /// Called by Environment panel when the user picks "Terminal" from the New tab launcher.
 pub fn reveal_in_side_panel(s: &mut App, tx: &mut Tx) {
-    s.terminal.placement = TerminalPlacement::Side;
+    set_placement(s, TerminalPlacement::Side);
     s.terminal.phase = DrawerPhase::Open;
     if s.terminal.panes.is_empty()
         && let Some(ctx) = spawn_ctx(s)

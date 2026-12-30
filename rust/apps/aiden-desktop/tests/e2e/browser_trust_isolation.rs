@@ -42,30 +42,27 @@ fn bundled_browser_engine() -> std::path::PathBuf {
 fn serve() -> String {
     let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind loopback");
     let port = listener.local_addr().expect("addr").port();
-    std::thread::spawn(move || {
+    crate::page_server::serve_each(listener, move |mut stream| {
         use std::io::{Read, Write};
-        for stream in listener.incoming() {
-            let Ok(mut stream) = stream else { break };
-            let mut buf = [0u8; 4096];
-            let n = stream.read(&mut buf).unwrap_or(0);
-            let request = String::from_utf8_lossy(&buf[..n]).into_owned();
-            let next = request.starts_with("GET /next ");
-            let body = format!(
-                "<!doctype html><title>Isolation race</title>{}",
-                if next {
-                    "<script>Object.defineProperties(window,{innerWidth:{value:320},innerHeight:{value:320}})</script>"
-                } else {
-                    ""
-                }
-            );
-            drop(stream.write_all(
+        let mut buf = [0u8; 4096];
+        let n = stream.read(&mut buf).unwrap_or(0);
+        let request = String::from_utf8_lossy(&buf[..n]).into_owned();
+        let next = request.starts_with("GET /next ");
+        let body = format!(
+            "<!doctype html><title>Isolation race</title>{}",
+            if next {
+                "<script>Object.defineProperties(window,{innerWidth:{value:320},innerHeight:{value:320}})</script>"
+            } else {
+                ""
+            }
+        );
+        drop(stream.write_all(
                 format!(
                     "HTTP/1.1 200 OK\r\ncontent-type: text/html\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
                     body.len()
                 )
                 .as_bytes(),
             ));
-        }
     });
     format!("http://127.0.0.1:{port}")
 }

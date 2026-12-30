@@ -70,7 +70,7 @@ pub fn create(s: &mut App, change: &Approved) -> Committed {
         );
         if !confirmed {
             return Err("Full computer access for Bots has not been confirmed yet. Create a Custom-access Bot or \
-                        confirm Full access in Settings → Bots first."
+                        confirm Full access in Settings → Devices & Bots → Bots first."
                 .to_owned());
         }
         None

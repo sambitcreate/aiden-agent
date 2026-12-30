@@ -1,3 +1,5 @@
+//! port-of: main/services/bot-runtime/bot-extension.test.ts
+//!
 //! The reply-language reminder of the first run after a compaction (v0.75.0 bot-extension.test.ts).
 
 use std::sync::Arc;

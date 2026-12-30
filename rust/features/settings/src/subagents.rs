@@ -1451,7 +1451,7 @@ pub fn models_page<H: SettingsHost + 'static>(host: &H, look: &Look) -> El {
         adv_body = adv_body.child(field(
             "subagent-auto-resume",
             "Auto-resume interrupted workflows on reopen",
-            Some("Automatically resume interrupted workflows within 24 hours when reopening Aiden. Steps requiring fresh Ask approval pause visibly for confirmation."),
+            Some("Resume interrupted workflows within 24 hours on reopen. Steps needing fresh Ask approval pause for confirmation."),
             switch(
                 "subagent-auto-resume-switch",
                 "Auto-resume interrupted workflows on reopen",

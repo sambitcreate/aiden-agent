@@ -28,7 +28,8 @@ use crate::types::{
     StopReason, TextContent, ThinkingContent, Tool, ToolCall, Usage,
 };
 
-const TOOL_CALL_PROVIDERS: [&str; 3] = ["openai", "openai-codex", "opencode"];
+/// With Azure, whose list in Pi is this one and itself.
+const TOOL_CALL_PROVIDERS: [&str; 4] = ["openai", "openai-codex", "opencode", "azure"];
 const MIN_OUTPUT_TOKENS: f64 = 16.0;
 const CONFIGURATION_UPDATE_REQUEST_EFFORT: &str = "medium";
 
@@ -491,18 +492,8 @@ pub(super) fn render_transcript(
     (out, efforts.request)
 }
 
-/// `streamSimple` up to the request.
-pub fn build_request(model: &Model, context: &Context, options: &SimpleStreamOptions) -> Result<HttpRequest, String> {
-    let api_key = match options.api_key.as_deref().filter(|k| !k.is_empty()) {
-        Some(key) => key.to_owned(),
-        None if has_option_header(&options.headers, "authorization")
-            || has_option_header(&options.headers, "cf-aig-authorization") =>
-        {
-            "unused".to_owned()
-        }
-        None => return Err(format!("No API key for provider: {}", model.provider)),
-    };
-    let c = compat(model);
+/// `buildParams`: the body of the request.
+pub(super) fn build_body(model: &Model, context: &Context, options: &SimpleStreamOptions, c: &Compat) -> Object {
     let messages = normalize_context(context);
     let max_tokens = clamp_max_tokens_to_context(model, &messages, options.max_tokens.unwrap_or(model.max_tokens));
     let sampling =
@@ -514,8 +505,8 @@ pub fn build_request(model: &Model, context: &Context, options: &SimpleStreamOpt
         .flatten()
         .and_then(|v| v.as_str().map(str::to_owned));
     let normalized = resolve_transcript(&messages, c.supports_mid_convo_system_messages);
-    let transcript_tools = resolve_transcript_tools(&normalized, tool_support(&c));
-    let input = convert_messages(model, &normalized, &c, configuration_effort.as_deref());
+    let transcript_tools = resolve_transcript_tools(&normalized, tool_support(c));
+    let input = convert_messages(model, &normalized, c, configuration_effort.as_deref());
     let retention = resolve_cache_retention(options);
     let omit = is_chatgpt_sign_in(model, api_key_opt);
     let mut params = Object::new();
@@ -583,6 +574,24 @@ pub fn build_request(model: &Model, context: &Context, options: &SimpleStreamOpt
             params.insert(k, v);
         }
     }
+    params
+}
+
+/// `streamSimple` up to the request.
+pub fn build_request(model: &Model, context: &Context, options: &SimpleStreamOptions) -> Result<HttpRequest, String> {
+    let api_key = match options.api_key.as_deref().filter(|k| !k.is_empty()) {
+        Some(key) => key.to_owned(),
+        None if has_option_header(&options.headers, "authorization")
+            || has_option_header(&options.headers, "cf-aig-authorization") =>
+        {
+            "unused".to_owned()
+        }
+        None => return Err(format!("No API key for provider: {}", model.provider)),
+    };
+    let c = compat(model);
+    let messages = normalize_context(context);
+    let retention = resolve_cache_retention(options);
+    let params = build_body(model, context, options, &c);
     let mut headers = Headers::default();
     headers.set("accept", Some("application/json"));
     headers.set("content-type", Some("application/json"));
@@ -671,6 +680,13 @@ impl Parser {
             reasoning_by_id: HashMap::new(),
             saw_terminal: false,
         }
+    }
+
+    /// The same stream from Azure (`api/azure-openai-responses.js`).
+    pub(crate) fn azure(model: &Model, timestamp: f64) -> Self {
+        let error_prefix = "Azure OpenAI API error".to_owned();
+        let output = AssistantMessage::pending(model, timestamp);
+        Self { output, error_prefix, ..Self::new(model, &SimpleStreamOptions::default(), timestamp) }
     }
 
     fn create_slot(&mut self, output_index: i64, item: &Value, events: &mut Vec<AssistantMessageEvent>) -> bool {
@@ -1046,7 +1062,7 @@ impl ProtocolStream for Parser {
         Ok(())
     }
 
-    fn failure_message(&self, failure: &RequestFailure) -> String {
+    fn failure_message(&mut self, failure: &RequestFailure) -> String {
         match failure {
             RequestFailure::Http { status, body } => format_openai_http_error(*status, body, Some(&self.error_prefix)),
             RequestFailure::Connection(detail) => connection_error(detail),
@@ -1054,5 +1070,5 @@ impl ProtocolStream for Parser {
         }
     }
 
-    fn before_error(&mut self) {}
+    fn before_error(&mut self, _aborted: bool) {}
 }

@@ -7,6 +7,8 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, reason = "tests fail loudly")]
 
 mod accessibility;
+#[path = "account/cloud_providers.rs"]
+mod account_cloud_providers;
 #[path = "account/sign_in.rs"]
 mod account_sign_in;
 #[path = "account/spending.rs"]
@@ -119,12 +121,14 @@ mod mcp_turn;
 mod memory_list;
 mod menu_and_window;
 mod model_call_retry;
+mod model_choice;
 mod navigation_queue;
 mod no_workspace_chat;
 mod notice_delivery_wake;
 mod onboarding_lmstudio;
 mod open_files;
 mod owed_turn_approval;
+mod page_server;
 mod pdf_attachments;
 mod peer_project_clone;
 mod peer_project_clone_stop;
@@ -161,8 +165,6 @@ mod remote_phone_files;
 mod remote_phone_forks;
 #[path = "remote/phone/helpers.rs"]
 mod remote_phone_helpers;
-#[path = "remote/phone/unsupported_provider.rs"]
-mod remote_phone_unsupported_provider;
 mod remote_provider_creation;
 #[path = "remote/restart_and_media.rs"]
 mod remote_restart_and_media;
@@ -432,6 +434,8 @@ mod subagent_nested_delegation;
 mod subagent_outbound_approval;
 mod subagent_turn_audience;
 mod subagent_usage_limits;
+#[path = "shared_databases/switch_from_electron.rs"]
+mod switch_from_electron;
 mod switch_to_auto;
 mod terminal_close_request;
 mod terminal_drawer;

@@ -650,7 +650,7 @@ fn host_without_agent_tools_does_not_install() {
             let err = env.service.agent_target("chat-1", "ssh-mini01", REMOTE_PHONE).unwrap_err();
             assert_eq!(
                 err,
-                "Agent tools are not installed on Mac mini. Ask the user to install them in Settings → Simulator."
+                "Agent tools are not installed on Mac mini. Ask the user to install them in Settings → Devices & Bots → Simulator."
             );
             assert!(ssh_logs(env, "ssh-mini01").contains(&"ensureAgentReady:false".to_string()));
             assert!(!ssh_logs(env, "ssh-mini01").iter().any(|l| l == "ensureAgentReady:true"));

@@ -8,6 +8,7 @@ mod serve_daemon_turns {
     pub mod advisor;
     pub mod bot_chat_hooks;
     pub mod bot_fixtures;
+    pub mod cloud_providers;
     pub mod compaction;
     pub mod connector_changes;
     pub mod connector_sign_ins;

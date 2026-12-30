@@ -373,7 +373,7 @@ pub mod state {
             Ok(())
         }
 
-        fn failure_message(&self, failure: &aiden_pi_ai::error::RequestFailure) -> String {
+        fn failure_message(&mut self, failure: &aiden_pi_ai::error::RequestFailure) -> String {
             format!("{failure:?}")
         }
     }
@@ -1959,19 +1959,29 @@ pub mod mcp_and_oauth {
 
         // Wait up to overall `loopback.timeout_ms` for a valid callback (rejecting bad state/iss with 400).
         let overall_deadline = tokio::time::Instant::now() + Duration::from_millis(loopback.timeout_ms.max(1_000));
+        // A browser may open a connection it never uses, so each is read on its own.
+        let mut readers = tokio::task::JoinSet::new();
         let auth_code = loop {
-            let remaining = overall_deadline.saturating_duration_since(tokio::time::Instant::now());
-            if remaining.is_zero() {
-                return Err("Timed out waiting for OAuth sign-in callback.".to_owned());
-            }
-            let accepted = tokio::time::timeout(remaining, listener.accept())
+            let next = async {
+                loop {
+                    tokio::select! {
+                        accepted = listener.accept() => {
+                            let (mut sock, _) = accepted.map_err(|e| format!("Callback accept failed: {e}"))?;
+                            readers.spawn(async move {
+                                let mut buf = vec![0u8; 8192];
+                                let n = sock.read(&mut buf).await.unwrap_or(0);
+                                buf.truncate(n);
+                                (sock, buf)
+                            });
+                        }
+                        Some(Ok(request)) = readers.join_next() => return Ok::<_, String>(request),
+                    }
+                }
+            };
+            let (mut sock, buf) = tokio::time::timeout_at(overall_deadline, next)
                 .await
-                .map_err(|_| "Timed out waiting for OAuth sign-in callback.".to_owned())?
-                .map_err(|e| format!("Callback accept failed: {e}"))?;
-            let (mut sock, _) = accepted;
-            let mut buf = vec![0u8; 8192];
-            let n = sock.read(&mut buf).await.unwrap_or(0);
-            let req_text = String::from_utf8_lossy(&buf[..n]);
+                .map_err(|_| "Timed out waiting for OAuth sign-in callback.".to_owned())??;
+            let req_text = String::from_utf8_lossy(&buf);
             let req_line = req_text.lines().next().unwrap_or("");
             let path = req_line.split_whitespace().nth(1).unwrap_or("/");
             let cb_url = url::Url::parse(&format!("http://127.0.0.1:{bound_port}{path}")).ok();

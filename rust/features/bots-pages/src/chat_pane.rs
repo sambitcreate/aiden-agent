@@ -2919,12 +2919,9 @@ impl BotChatPaneState {
         let card_label = approval_card_label(&self.bot_name, first);
         let tool = aiden_approvals::card_model::tool_label(&first.tool_name);
         let live_status = format!("{} needs approval for {tool}", self.bot_name);
-        let always_option = first.always.as_ref().map(|_| {
-            (
-                bot_always_allow_label(&self.bot_name),
-                format!("{} won’t ask again for this. Undo in Settings → Approvals.", self.bot_name),
-            )
-        });
+        let bot = &self.bot_name;
+        let hint = "won’t ask again for this. Undo in Settings → Approvals & Automation → Approvals.";
+        let always_option = first.always.as_ref().map(|_| (bot_always_allow_label(bot), format!("{bot} {hint}")));
         let notes = match &first.always {
             Some(always) if always.count >= 3 => {
                 vec![format!("You’ve allowed this {} times in the last 2 weeks.", always.count)]

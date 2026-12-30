@@ -554,7 +554,7 @@ async fn service_three_approvals_offer_always_once_assigns_one_durable_weekly_hi
         &BotApprovalHintContext {
             label: "Google Calendar · Create event".to_owned(),
             choice: "Always allow for Jester".to_owned(),
-            place: Some("add a rule in Settings → Approvals".to_owned()),
+            place: Some("add a rule in Settings → Approvals & Automation → Approvals".to_owned()),
         },
         4,
     );

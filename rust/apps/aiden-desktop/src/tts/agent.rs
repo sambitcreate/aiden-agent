@@ -76,10 +76,12 @@ impl Speech {
     fn check_ready(&self) -> Result<(), String> {
         let status = self.status();
         if !status.settings.enabled {
-            return Err("Text-to-Speech is turned off in Settings → Voice.".to_owned());
+            return Err("Text-to-Speech is turned off in Settings → Voice & Speech → Text to Speech.".to_owned());
         }
         if !status.credential_ready {
-            return Err("Text-to-Speech needs a Google API key in Settings → Voice.".to_owned());
+            return Err(
+                "Text-to-Speech needs a Google API key in Settings → Voice & Speech → Text to Speech.".to_owned()
+            );
         }
         Ok(())
     }

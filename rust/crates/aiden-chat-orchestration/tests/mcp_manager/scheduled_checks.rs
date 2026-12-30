@@ -262,7 +262,7 @@ fn an_exact_connector_that_was_turned_off_is_refused_without_starting_it() {
     assert_eq!(refused(SERVER_ID), "MCP server \"Remote\" is disabled.");
     assert_eq!(
         refused("hidden"),
-        "MCP server \"Hidden\" is off for the model. Turn it on in Settings → Connectors or edit this task."
+        "MCP server \"Hidden\" is off for the model. Turn it on in Settings → Skills & Connectors → Connectors or edit this task."
     );
     assert_eq!(refused("gone"), "The approved MCP server \"gone\" no longer exists.");
     assert_eq!(fake.contacts(), 0);

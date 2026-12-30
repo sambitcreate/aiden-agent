@@ -71,7 +71,8 @@ pub mod copy {
     pub const CONNECTING: &str = "Connecting…";
     pub const VALIDATING_KEY: &str = "Validating key…";
     pub const DISCOVERING_MODELS: &str = "Discovering models…";
-    pub const SKIPPED_BODY: &str = "Provider setup skipped — connect a provider anytime in Settings → Providers.";
+    pub const SKIPPED_BODY: &str =
+        "Provider setup skipped — connect a provider anytime in Settings → Models & Providers → Providers.";
     pub const TOUR_TITLE: &str = "Project folder & safety";
     pub const TOUR_BODY: &str = "Configure your starter chat. Future folders follow Settings → Approvals & Automation → Approvals unless customized.";
     pub const FOLDER_SECTION: &str = "Project folder (optional)";
@@ -83,8 +84,8 @@ pub mod copy {
     pub const CHAT_ONLY_DESCRIPTION: &str = "Chat without reading files or running commands in this workspace.";
     pub const EXPLORE: &str = "Explore capabilities";
     pub const OTHER: &str = "Privacy & billing notes";
-    pub const PROMPT_CACHE: &str = "Settings → Context & Limits offers optional prompt cache warming. It is off by default; enabling it allows paid refresh requests during active Aiden Agent chats when estimated savings justify the cost.";
-    pub const IMAGE_KEYS: &str = "Image generation uses separate keys configured in Settings → Image Generation. Your chat connection here is never used for images.";
+    pub const PROMPT_CACHE: &str = "Settings → Models & Providers → Context & Limits offers optional prompt cache warming. It is off by default; enabling it allows paid refresh requests during active Aiden Agent chats when estimated savings justify the cost.";
+    pub const IMAGE_KEYS: &str = "Image generation uses separate keys configured in Settings → Web & Media → Image Generation. Your chat connection here is never used for images.";
     pub const BOT_FULL_ACCESS_DISCLOSURE: &str = "Bots you make start with Full access: they can use your files, apps and the web as you can. Start using Aiden accepts this; you can narrow a Bot’s access any time in its Settings tab.";
     pub const BOT_UNKNOWN_ACCESS_DISCLOSURE: &str = "You can choose what a Bot may reach any time in its Settings tab.";
     pub const BACK: &str = "Back";
@@ -272,7 +273,7 @@ pub fn usage_data_notice<H: OnboardingHost + 'static>(host: &H, look: &Look) -> 
                         )
                         .child(
                             text(format!(
-                                "{} You can turn it off anytime in Settings → About.",
+                                "{} You can turn it off anytime in Settings → Storage & About → About.",
                                 copy::USAGE_DATA_SUMMARY
                             ))
                             .font(t.small)

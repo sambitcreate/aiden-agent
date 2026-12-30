@@ -363,7 +363,7 @@ fn removing_a_learned_route_and_forgetting_a_computer_keep_asking_until_they_wor
             "route:route_learned",
             "Remove learned route?",
             "peer-remove-route-actions-confirm",
-            "Aiden will stop using this route and won't learn it again until you choose Restore learned routes.",
+            "Stops using this route until you choose Restore learned routes.",
             "Couldn't remove this route.",
             "remove route install_studio route_learned",
         ),

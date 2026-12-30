@@ -1325,7 +1325,7 @@ fn remove_route_dialog<H: SettingsHost + 'static>(host: &H, target: &PeerHostVie
             key: "peer-remove-route-dialog",
             title: "Remove learned route?",
             description: Some(
-                "Aiden will stop using this route and won't learn it again until you choose Restore learned routes. Removing the active route may briefly interrupt this connection.",
+                "Stops using this route until you choose Restore learned routes. Removing the active route may briefly interrupt it.",
             ),
             layer: DialogLayer::Modal,
             viewport: (host.viewport_width().max(600.0), host.settings_viewport_height()),

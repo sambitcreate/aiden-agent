@@ -178,7 +178,9 @@ pub struct ModelRuntimeDependencies {
 pub fn pi_transport_stream(client: Client) -> Arc<StreamSimple> {
     Arc::new(move |model: &Model, context: &Context, options: &RuntimeStreamOptions| {
         let abort = options.abort.clone().unwrap_or_default();
-        stream_simple_with_payload(&client, model, context, &options.options, abort, options.on_payload.as_deref())
+        let env = options.options.env.clone().with_credential(options.env.as_ref());
+        let request = SimpleStreamOptions { env, ..options.options.clone() };
+        stream_simple_with_payload(&client, model, context, &request, abort, options.on_payload.as_deref())
     })
 }
 
@@ -322,7 +324,10 @@ pub fn resolve_model_runtime_with(
     let stored_api_key = if provider.needs_key { (dependencies.get_api_key)(&provider)? } else { None };
     let api_key = resolve_runtime_api_key(provider.needs_key, stored_api_key.as_deref());
     if provider.needs_key && api_key.is_none() {
-        return Err(format!("No API key set for {}. Add one in Settings → Providers.", provider.label));
+        return Err(format!(
+            "No API key set for {}. Add one in Settings → Models & Providers → Providers.",
+            provider.label
+        ));
     }
     let limits = (dependencies.resolve_runtime_limits)(&provider, model_id)?;
     let mut model = build_model(&CatalogProvider::from(&provider), model_id, &limits);

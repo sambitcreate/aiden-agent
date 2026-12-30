@@ -1,3 +1,5 @@
+//! port-of: main/services/scheduled-bot-routines.test.ts
+//!
 //! A routine runs in its own conversation and reports to the person's (#1204,
 //! main/services/scheduled-bot-routines.ts of v0.75.0). Titles the TypeScript in this tree does not have yet
 //! carry `rust-only`.

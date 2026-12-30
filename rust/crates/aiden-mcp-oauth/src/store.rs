@@ -13,7 +13,7 @@ use base64::engine::general_purpose::STANDARD;
 use crate::session::{McpOAuthSession, parse_mcp_oauth_session};
 
 /// `McpOAuthCredentialStorageError`'s line: a saved sign-in exists but cannot be read.
-pub const CREDENTIAL_STORAGE_UNAVAILABLE: &str = "Aiden could not read the saved sign-in for this MCP server because secure credential storage is unavailable. Unlock the keychain or sign in again in Settings → Connectors.";
+pub const CREDENTIAL_STORAGE_UNAVAILABLE: &str = "Aiden could not read the saved sign-in for this MCP server because secure credential storage is unavailable. Unlock the keychain or sign in again in Settings → Skills & Connectors → Connectors.";
 
 /// The error a store mutation reports.
 #[derive(Debug, Clone, PartialEq, Eq)]

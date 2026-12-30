@@ -88,7 +88,7 @@ pub const APPROVAL_TOOL_NAMES: [&str; 3] = ["write_file", "edit_file", "run_comm
 pub const DISCLOSURE_APPROVAL_TOOL_NAMES: [&str; 3] = ["share_image", "generate_image", "classify"];
 
 /// `PROTECTED_AGENT_CONFIG_WRITE_MESSAGE`.
-pub const PROTECTED_AGENT_CONFIG_WRITE_MESSAGE: &str = "File tools cannot change hook or agent settings files (.aiden/hooks.json, .aiden/hooks/, .aiden/agents/, .aiden/WATCHDOG.md, .aiden/workflows/, .claude/settings.json, .claude/settings.local.json, .claude/hooks/, .claude/plugins/, .codex/config.toml, .codex/hooks.json, .codex/hooks/, .aiden/scripts/, anything in or named .git, or Aiden's own hooks/scripts/agent/watchdog/workflow trust stores) because they run commands on this computer or control agent trust. Ask the person to change it in Settings → Hooks or Settings → Subagents, or to edit the file by hand.";
+pub const PROTECTED_AGENT_CONFIG_WRITE_MESSAGE: &str = "File tools cannot change hook or agent settings files (.aiden/hooks.json, .aiden/hooks/, .aiden/agents/, .aiden/WATCHDOG.md, .aiden/workflows/, .claude/settings.json, .claude/settings.local.json, .claude/hooks/, .claude/plugins/, .codex/config.toml, .codex/hooks.json, .codex/hooks/, .aiden/scripts/, anything in or named .git, or Aiden's own hooks/scripts/agent/watchdog/workflow trust stores) because they run commands on this computer or control agent trust. Ask the person to change it in Settings → Skills & Connectors → Hooks or Settings → Subagents → Agents, or to edit the file by hand.";
 
 /// `RUN_COMMAND_DESCRIPTION_GUIDANCE`.
 pub const RUN_COMMAND_DESCRIPTION_GUIDANCE: &str =

@@ -28,7 +28,7 @@ pub const BOT_ROUTINE_PROPOSAL_STATUS_ENTRY_KIND: &str = "aiden.routine-proposal
 
 /// `ROUTINE_LINK_OFF_DESCRIPTION`.
 pub const ROUTINE_LINK_OFF_DESCRIPTION: &str =
-    "Turn on remote access in Settings → Connections to use this routine's link.";
+    "Turn on remote access in Settings → Connections → Control this device to use this routine's link.";
 
 /// What a link routine's link is, naming this computer by its platform (`routineLinkDescription`).
 pub fn routine_link_description(platform: Option<&str>) -> String {

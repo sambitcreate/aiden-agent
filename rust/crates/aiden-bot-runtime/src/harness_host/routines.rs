@@ -11,7 +11,8 @@ use tokio::sync::OwnedMutexGuard;
 use super::routine_files::{routine_directory_name, routine_ids};
 use super::{
     BOT_ROUTINES_DIR, BotHarnessHost, BotHarnessHostError, BotSuspendOutcome, DEFAULT_BOT_SUSPEND_TIMEOUT_MS,
-    DESTROY_ABORT_TIMEOUT_MS, SessionSlot, assert_slot, bot_directory_name, bot_id_from_directory_name, remove_dir,
+    DESTROY_ABORT_TIMEOUT_MS, SessionSlot, assert_slot, bot_directory_name, bot_id_from_directory_name,
+    remove_busy_dir, remove_dir,
 };
 use crate::pi_session::has_unfinished_input;
 use crate::profile_lock::{ProfileLockResult, acquire_bot_profile_lock};
@@ -276,6 +277,6 @@ impl BotHarnessHost {
         self.hold_profile()?;
         self.inner.deleted.lock().unwrap_or_else(|e| e.into_inner()).insert(slot.clone());
         let _guard = self.end_harness(slot).await;
-        remove_dir(&self.slot_dir(slot)?)
+        remove_busy_dir(&self.slot_dir(slot)?).await
     }
 }

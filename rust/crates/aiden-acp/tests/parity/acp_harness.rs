@@ -288,7 +288,7 @@ fn a_signed_out_agent_model_explains_the_surface_first_then_asks_for_a_sign_in_n
     );
     assert_eq!(
         acp_harness_readiness_message(signed_out, None).as_deref(),
-        Some("Sign in to Google Antigravity in Settings → Providers to use it.")
+        Some("Sign in to Google Antigravity in Settings → Models & Providers → Providers to use it.")
     );
     assert_eq!(acp_harness_readiness_message(AcpProviderReadiness { has_key: true, ..signed_out }, None), None);
     assert_eq!(

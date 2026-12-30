@@ -181,7 +181,8 @@ fn the_hints_say_what_the_modes_and_the_advanced_switches_leave_out() {
     ] {
         assert!(!has_text(&h, says), "{topic} starts closed");
         let trigger = h.by_role("button", &format!("About {topic}")).unwrap_or_else(|| panic!("{topic}"));
-        assert!(h.click(trigger.key()));
+        // By keyboard: the open hint lies over the buttons below it.
+        h.focus(trigger.key());
         h.settle();
         assert!(has_text(&h, says), "{topic}");
         assert_eq!(h.all_by_role("tooltip").len(), 1);
@@ -486,7 +487,10 @@ fn a_workspace_follows_the_global_mode_until_customized_with_all_mode_descriptio
     assert!(h.by_role("radiogroup", "Approvals in this workspace").is_some());
     assert_eq!(checked_in(&h, WORKSPACE_APPROVALS_KEY).as_deref(), Some("Use Settings (Never ask)"));
     assert_eq!(radios_in(&h, WORKSPACE_APPROVALS_KEY), ["Use Settings (Never ask)", "Auto", "Ask", "Never ask"]);
-    assert!(has_text(&h, "Follows Settings → Approvals. Runs commands on your Mac, changes files"));
+    assert!(has_text(
+        &h,
+        "Follows Settings → Approvals & Automation → Approvals. Runs commands on your Mac, changes files"
+    ));
     assert!(has_text(&h, "A model approves routine actions and asks you about the rest."));
     assert!(has_text(&h, "Asks before sending, spending or changing anything."));
 

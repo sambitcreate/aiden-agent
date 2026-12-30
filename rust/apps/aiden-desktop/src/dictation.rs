@@ -2279,16 +2279,10 @@ fn request_cleanup_with_timeout(
     let options = SimpleStreamOptions {
         api_key: runtime.api_key.clone(),
         temperature: Some(0.1),
-        sampling_params: None,
         max_tokens: Some(1024.0),
         cache_retention: Some(CacheRetention::None),
-        session_id: None,
         headers: runtime.headers.clone(),
-        metadata: None,
-        tool_choice: None,
-        reasoning: None,
-        thinking_budgets: None,
-        user_agent: None,
+        ..SimpleStreamOptions::default()
     };
     let mut stream =
         runtime.streams.stream_simple(&runtime.model, &context, &options).map_err(|_| UsageRequestStatus::Failed)?;
@@ -3572,10 +3566,11 @@ impl DictationHistoryRetryDeps for HistoryRetryDeps {
     }
 }
 
-const OPENAI_KEY_MISSING: &str = "Set up OpenAI in Settings → Providers to use voice input.";
-const GEMINI_KEY_MISSING: &str = "Set up Google Gemini in Settings → Providers to use voice input.";
+const OPENAI_KEY_MISSING: &str = "Set up OpenAI in Settings → Models & Providers → Providers to use voice input.";
+const GEMINI_KEY_MISSING: &str =
+    "Set up Google Gemini in Settings → Models & Providers → Providers to use voice input.";
 const LOCAL_MODEL_MISSING: &str =
-    "The selected voice model isn't downloaded. Download it in Settings → Voice & Speech.";
+    "The selected voice model isn't downloaded. Download it in Settings → Voice & Speech → Voice.";
 
 /// History's Retry (`dictation:historyRetry`): transcribes the saved recording again with the
 /// current voice settings, applies the dictionary, copies the text and updates the entry. The

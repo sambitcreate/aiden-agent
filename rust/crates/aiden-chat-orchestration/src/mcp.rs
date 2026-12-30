@@ -380,7 +380,7 @@ impl McpConnectionCredentialDependencies for ManagerCredentialDeps {
     }
 
     fn missing_key(&self, preset_name: &str) -> String {
-        format!("{preset_name} needs an API key — add one in Settings → Connectors.")
+        format!("{preset_name} needs an API key — add one in Settings → Skills & Connectors → Connectors.")
     }
 
     fn host(&self) -> McpPresetHost {
