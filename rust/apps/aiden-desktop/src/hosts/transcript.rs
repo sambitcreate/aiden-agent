@@ -517,6 +517,11 @@ impl TranscriptHost for App {
         &self.transcript_ui
     }
     fn subagent_group_visibility_changed(&mut self, group_key: &str, slot_id: &str, on: bool) {
+        if !on {
+            // What ended while its card was on screen has been seen, also when no event came since (the
+            // tray was closed over it, or the saved reply says it ended).
+            self.sync_subagents_pill_for_open_chat();
+        }
         self.transcript_ui.set_subagent_group_on_screen(group_key, slot_id, on);
         // A settled batch whose card is back on screen has been seen (`chat-pane.tsx`).
         self.sync_subagents_pill_for_open_chat();
