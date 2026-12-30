@@ -41,7 +41,9 @@ fn card(app: &App) -> Option<Card> {
     }
 }
 
-/// A dialog, a menu or a drawer of the Bots pages is open on top of the chat.
+/// A dialog, a menu or a drawer is open on a Bots page: the chat's, the side panel's, the sidebar's or
+/// a bubble head's (`typingRedirectBlockedByOverlay`, `renderer/lib/composer-type-focus.ts:130`). A new
+/// layer that a Bots page draws is added here, or to the part of the page that draws it.
 fn covered(app: &App) -> bool {
     let bots = &app.bots_ui;
     let pane = &bots.chat_pane;
@@ -58,8 +60,11 @@ fn covered(app: &App) -> bool {
         || bots.chat_places.is_some()
         || bots.image_preview.is_some()
         || super::instructions::view(app).is_some()
-        || super::side_panel::routine_dialog(app).is_some()
+        || super::side_panel::layer_open(app)
+        || bots.sidebar.layer_open()
+        || bots.bubble_heads.menu_open
         || bots.chat_header.menu_open
+        || pane.cost_consent.is_some()
         || pane.access_menu_open
         || pane.approval_menu_open.is_some()
         || pane.message_menu.is_some()

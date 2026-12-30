@@ -1,5 +1,6 @@
 //! A Bot chat end to end through the real runtime: nothing here injects a snapshot.
 
+mod approval_keys_under_layers;
 mod bot_settings;
 mod browser_actions;
 mod composer;

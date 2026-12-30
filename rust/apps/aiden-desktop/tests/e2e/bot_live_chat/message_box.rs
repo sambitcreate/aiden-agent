@@ -9,14 +9,14 @@ use super::*;
 const BOX: &str = "bcp-composer";
 const CARD: &str = "bcp-composer-card";
 
-fn launch(workspace: &str) -> AppHarness {
+pub(super) fn launch(workspace: &str) -> AppHarness {
     let mut app = AppHarness::launch(Options::default().with_workspace(workspace));
     app.resize((1280.0, 900.0));
     app.finish_lm_studio_onboarding();
     app
 }
 
-fn new_bot(app: &mut AppHarness, name: &str) -> String {
+pub(super) fn new_bot(app: &mut AppHarness, name: &str) -> String {
     let id = create_bot(app, name);
     app.wait_until("the self-intro finished", |a| {
         let pane = &a.state().bots_ui.chat_pane;
@@ -151,7 +151,7 @@ fn hold_allow(app: &mut AppHarness, repeat: bool) {
 }
 
 /// ⌘↩ (`allow`) or ⌘⌫.
-fn answer_key(app: &mut AppHarness, allow: bool, repeat: bool) {
+pub(super) fn answer_key(app: &mut AppHarness, allow: bool, repeat: bool) {
     let mac = cfg!(target_os = "macos");
     let mods = rune::Mods { cmd: true, logo: mac, ctrl: !mac, ..rune::Mods::default() };
     let (code, key) = if allow {
@@ -172,7 +172,12 @@ fn answer_key(app: &mut AppHarness, allow: bool, repeat: bool) {
 }
 
 /// The Bot waits for an answer to one tool call, on a thread of its own.
-fn ask(app: &AppHarness, bot_id: &str, wait: &str, command: &str) -> std::thread::JoinHandle<BotApprovalAnswer> {
+pub(super) fn ask(
+    app: &AppHarness,
+    bot_id: &str,
+    wait: &str,
+    command: &str,
+) -> std::thread::JoinHandle<BotApprovalAnswer> {
     let mut request = BotApprovalRequest::new(bot_id, wait, wait, "shell", command, command);
     request.arguments_hash = Some(wait.to_owned());
     request.run_hash = Some("run".to_owned());
