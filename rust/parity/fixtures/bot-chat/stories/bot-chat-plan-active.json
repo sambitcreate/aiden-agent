@@ -1,0 +1,279 @@
+{
+ "about": "bot-chat/bot-chat-plan-active: main's Bot chat, state plan-active.",
+ "now": 1767225660000,
+ "channels": {
+  "bots:list": [
+   {
+    "id": "bot-planner",
+    "revision": "rev-1",
+    "name": "Planner",
+    "description": "Plans meals",
+    "instructions": "Plans meals.",
+    "avatar": {
+     "version": 1,
+     "shape": "wisp",
+     "color": "lilac"
+    },
+    "createdAt": 1,
+    "updatedAt": 1767225600000
+   },
+   {
+    "id": "bot-inbox",
+    "revision": "rev-1",
+    "name": "Inbox Helper",
+    "description": "Reads mail",
+    "instructions": "Reads mail.",
+    "avatar": {
+     "version": 1,
+     "shape": "wisp",
+     "color": "lilac"
+    },
+    "createdAt": 1,
+    "updatedAt": 1767225600000
+   }
+  ],
+  "bots:get": {
+   "$byArg": {
+    "bot-planner": {
+     "id": "bot-planner",
+     "revision": "rev-1",
+     "name": "Planner",
+     "description": "Plans meals",
+     "instructions": "Plans meals.",
+     "avatar": {
+      "version": 1,
+      "shape": "wisp",
+      "color": "lilac"
+     },
+     "createdAt": 1,
+     "updatedAt": 1767225600000
+    },
+    "bot-inbox": {
+     "id": "bot-inbox",
+     "revision": "rev-1",
+     "name": "Inbox Helper",
+     "description": "Reads mail",
+     "instructions": "Reads mail.",
+     "avatar": {
+      "version": 1,
+      "shape": "wisp",
+      "color": "lilac"
+     },
+     "createdAt": 1,
+     "updatedAt": 1767225600000
+    }
+   }
+  },
+  "bots:live:subscribe": {
+   "botId": "bot-planner",
+   "epoch": "epoch-1",
+   "seq": 0,
+   "entries": [
+    {
+     "id": "u1",
+     "type": "user",
+     "text": "Plan dinners for this week, and put what I need to buy in a list.",
+     "imageCount": 0,
+     "at": 1767225600000
+    },
+    {
+     "id": "a1",
+     "type": "assistant",
+     "text": "",
+     "toolCalls": [
+      {
+       "id": "c1",
+       "name": "read_file",
+       "kind": "reading",
+       "label": "Read 1 file",
+       "detail": "pantry.md"
+      },
+      {
+       "id": "c2",
+       "name": "write_file",
+       "kind": "editing",
+       "label": "Edited 1 file",
+       "detail": "lists/groceries.md"
+      }
+     ],
+     "stopReason": "toolUse",
+     "at": 1767225601000
+    },
+    {
+     "id": "r1",
+     "type": "tool_result",
+     "toolCallId": "c1",
+     "toolName": "read_file",
+     "isError": false,
+     "status": "ok",
+     "durationMs": 1200,
+     "at": 1767225603000
+    },
+    {
+     "id": "r2",
+     "type": "tool_result",
+     "toolCallId": "c2",
+     "toolName": "write_file",
+     "isError": false,
+     "status": "ok",
+     "durationMs": 1200,
+     "at": 1767225603000
+    },
+    {
+     "id": "f1",
+     "type": "file",
+     "path": "lists/groceries.md",
+     "operation": "written",
+     "at": 1767225604000
+    },
+    {
+     "id": "a2",
+     "type": "assistant",
+     "text": "Here’s your week. I kept Tuesday light because of the late meeting.\n\n- **Monday:** lemon chicken with rice\n- **Tuesday:** tomato soup and toast\n- **Wednesday:** vegetable curry\n\nThe full list is in `lists/groceries.md`. Want me to add breakfasts?",
+     "toolCalls": [],
+     "stopReason": "stop",
+     "at": 1767225605000
+    },
+    {
+     "id": "u2",
+     "type": "user",
+     "text": "Yes please",
+     "imageCount": 0,
+     "at": 1767225600000
+    },
+    {
+     "id": "f2",
+     "type": "file",
+     "path": "lists/groceries.md",
+     "operation": "edited",
+     "at": 1767225608000
+    },
+    {
+     "id": "a3",
+     "type": "assistant",
+     "text": "Done. Breakfasts are at the end of the list.",
+     "toolCalls": [],
+     "stopReason": "stop",
+     "at": 1767225609000
+    }
+   ],
+   "partial": null,
+   "state": {
+    "kind": "idle"
+   },
+   "question": null,
+   "handoff": null,
+   "accessRequest": null,
+   "plan": {
+    "planId": "plan-1",
+    "botId": "bot-planner",
+    "status": "active",
+    "title": "Order this week’s groceries",
+    "why": "You asked me to keep the kitchen stocked.",
+    "steps": [
+     {
+      "text": "Read the grocery list",
+      "status": "done"
+     },
+     {
+      "text": "Fill the cart at Corner Market",
+      "status": "in_progress"
+     },
+     {
+      "text": "Place the order",
+      "status": "pending"
+     }
+    ],
+    "items": [
+     {
+      "id": "i1",
+      "line": "Shop · Add to cart (up to 20)",
+      "details": [
+       "Add item"
+      ],
+      "used": 0,
+      "max": 20
+     }
+    ],
+    "revision": 1
+   },
+   "activity": null,
+   "queued": [],
+   "activeRoutines": []
+  },
+  "bots:live:unsubscribe": null,
+  "bots:live:summary": {
+   "$byArg": {
+    "bot-planner": {
+     "botId": "bot-planner",
+     "preview": "Done. Breakfasts are at the end of the list.",
+     "updatedAt": 1767225600000,
+     "state": {
+      "kind": "idle"
+     },
+     "needsYou": false,
+     "lastReplyAt": 1767225600000
+    },
+    "bot-inbox": {
+     "botId": "bot-inbox",
+     "preview": null,
+     "updatedAt": null,
+     "state": {
+      "kind": "idle"
+     },
+     "needsYou": false,
+     "lastReplyAt": null
+    }
+   }
+  },
+  "bots:pendingApprovals": [],
+  "profile:get": {
+   "name": "E2E Local User"
+  },
+  "mcp:list": [],
+  "mcp:presets": [],
+  "bots:getCanonicalPhoto": null,
+  "bots:browser:workspace": null,
+  "bots:routines:list": [],
+  "botComputers:status": {
+   "setup": {
+    "kind": "not_set_up"
+   },
+   "settings": {
+    "maxRunning": 2,
+    "idleStopMinutes": 10,
+    "defaultComputerMode": "shared"
+   },
+   "diskUsedBytes": 0,
+   "vms": [],
+   "computers": [],
+   "requirements": {
+    "downloadBytes": 1,
+    "baseDiskBytes": 1,
+    "setupFreeBytes": 1,
+    "memoryPerComputerBytes": 1,
+    "baseVersion": "13",
+    "maxRunningLimit": 2
+   }
+  },
+  "providers:list": [
+   {
+    "id": "custom:lmstudio",
+    "kind": "openai",
+    "label": "LM Studio (local)",
+    "baseUrl": "http://127.0.0.1:1234/v1",
+    "deployment": "local",
+    "models": [
+     "aiden-e2e-vision"
+    ],
+    "defaultModel": "aiden-e2e-vision",
+    "needsKey": false,
+    "hasKey": false
+   }
+  ],
+  "providers:refreshIfStale": {
+   "providers": [],
+   "errors": []
+  }
+ }
+}

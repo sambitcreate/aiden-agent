@@ -284,13 +284,40 @@ pub(super) fn allow_more_spending(app: &mut App, bot_id: &str) {
     }
 }
 
-/// Starts dictation into the open Bot's composer.
-pub(super) fn start_voice(app: &mut App, bot_id: &str) {
+/// The Bot chat on screen, as [`crate::bots::ui::BotsUi::voice_bot`] names it: a Bot of this
+/// computer by its id, a paired computer's by both ids.
+fn listening_chat(app: &App) -> Option<String> {
+    match super::composer_sync::open_box(app)? {
+        DesktopBotsRoute::Bot { bot_id } => Some(bot_id),
+        DesktopBotsRoute::RemoteBot { host_id, bot_id } => Some(paired_voice_bot(&host_id, &bot_id)),
+        DesktopBotsRoute::Home | DesktopBotsRoute::Create => None,
+    }
+}
+
+pub(super) fn paired_voice_bot(host_id: &str, bot_id: &str) -> String {
+    format!("{host_id}/{bot_id}")
+}
+
+/// What the open chat's microphone shows.
+fn shown_voice(app: &mut App) -> Option<&mut BotVoiceInputState> {
+    match super::composer_sync::open_box(app)? {
+        DesktopBotsRoute::Bot { .. } => Some(&mut app.bots_ui.chat_pane.voice_state),
+        DesktopBotsRoute::RemoteBot { .. } => {
+            app.bots_ui.remote_bot.as_mut().map(|active| &mut active.state.voice_state)
+        }
+        DesktopBotsRoute::Home | DesktopBotsRoute::Create => None,
+    }
+}
+
+/// Starts dictation into the open Bot's composer, named as [`listening_chat`] names it.
+pub(super) fn start_voice(app: &mut App, chat: &str) {
     if app.bots_ui.voice_bot.is_some() || app.composer_dictation.is_textbox_readonly() {
-        app.bots_ui.chat_pane.on_voice_stopped();
+        if let Some(shown) = shown_voice(app) {
+            *shown = BotVoiceInputState::Idle;
+        }
         return;
     }
-    app.bots_ui.voice_bot = Some(bot_id.to_owned());
+    app.bots_ui.voice_bot = Some(chat.to_owned());
     crate::dictation::toggle_composer(app);
     sync_voice(app);
 }
@@ -304,8 +331,8 @@ pub(super) fn stop_voice(app: &mut App) {
 
 /// Shows where dictation into a Bot's composer stands, and ends it when that chat is left.
 pub(crate) fn sync_voice(app: &mut App) -> bool {
-    let Some(bot_id) = app.bots_ui.voice_bot.clone() else { return false };
-    let open = open_chat(app).as_deref() == Some(bot_id.as_str());
+    let Some(chat) = app.bots_ui.voice_bot.clone() else { return false };
+    let open = listening_chat(app).as_deref() == Some(chat.as_str());
     if !open && app.dictation.composer_recording() {
         // The microphone never stays open behind a chat nobody is looking at.
         crate::dictation::toggle_composer(app);
@@ -318,20 +345,34 @@ pub(crate) fn sync_voice(app: &mut App) -> bool {
         app.bots_ui.voice_bot = None;
         BotVoiceInputState::Idle
     };
-    if !open || app.bots_ui.chat_pane.voice_state == state {
-        return false;
+    match shown_voice(app) {
+        Some(shown) if open && *shown != state => {
+            *shown = state;
+            true
+        }
+        _ => false,
     }
-    app.bots_ui.chat_pane.voice_state = state;
-    true
 }
 
 /// Puts dictated words in the composer of the Bot they were spoken to. Returns whether a Bot's
 /// composer was listening; words for a chat the person has left are dropped.
 pub(crate) fn take_transcript(app: &mut App, words: &str) -> bool {
-    let Some(bot_id) = app.bots_ui.voice_bot.clone() else { return false };
-    if open_chat(app).as_deref() == Some(bot_id.as_str()) {
-        app.bots_ui.chat_pane.on_voice_transcript(words);
-        app.bots_ui.chat_edits.composer.replace_text(app.bots_ui.chat_pane.draft.as_str());
+    let Some(chat) = app.bots_ui.voice_bot.clone() else { return false };
+    if listening_chat(app).as_deref() != Some(chat.as_str()) {
+        return true;
+    }
+    match super::composer_sync::open_box(app) {
+        Some(DesktopBotsRoute::RemoteBot { .. }) => {
+            if let Some(active) = &mut app.bots_ui.remote_bot {
+                active.state.on_voice_transcript(words);
+                active.state.sync_edits(&mut active.edits);
+            }
+            super::ui::save_remote_draft(app);
+        }
+        _ => {
+            app.bots_ui.chat_pane.on_voice_transcript(words);
+            app.bots_ui.chat_edits.composer.replace_text(app.bots_ui.chat_pane.draft.as_str());
+        }
     }
     true
 }
