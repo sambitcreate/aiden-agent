@@ -57,7 +57,6 @@ export type SettingsPageId =
   | "connections"
   | "preferences"
   | "notifications"
-  | "experiments"
   | "storageAbout";
 
 export type SettingsPageEntry = {
@@ -130,19 +129,13 @@ export const SETTINGS_PAGES: readonly SettingsPageEntry[] = [
     title: "Preferences",
     group: "App",
     tabs: ["appearance", "shortcut"],
-    anchors: ["links"],
+    anchors: ["links", "experiments"],
   },
   {
     id: "notifications",
     title: "Notifications",
     group: "App",
     tabs: ["notifications"],
-  },
-  {
-    id: "experiments",
-    title: "Experiments",
-    group: "App",
-    tabs: ["experiments"],
   },
   {
     id: "storageAbout",

@@ -3,7 +3,6 @@ import {
   Bell,
   Bot,
   ChevronLeft,
-  FlaskConical,
   Globe,
   Hash,
   Info,
@@ -53,7 +52,6 @@ const NAV_ICONS: Record<SettingsPageId, React.ReactNode> = {
   connections: <Link2 />,
   preferences: <Settings />,
   notifications: <Bell />,
-  experiments: <FlaskConical />,
   storageAbout: <Info />,
 };
 

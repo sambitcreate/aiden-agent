@@ -119,7 +119,7 @@ function searchOptions(): HTMLElement[] {
   return screen.getAllByRole("option");
 }
 
-test("browse mode shows all 13 settings pages without listbox semantics or nested rows", async () => {
+test("browse mode shows all 12 settings pages without listbox semantics or nested rows", async () => {
   const { searchInput } = await mountSettingsSidebar("providers");
 
   assert.equal(screen.getByRole("combobox", { name: "Search settings" }), searchInput);
@@ -130,7 +130,33 @@ test("browse mode shows all 13 settings pages without listbox semantics or neste
   assert.equal(screen.queryByRole("listbox"), null);
   const nav = screen.getByRole("navigation", { name: "Settings" });
   const buttons = nav.querySelectorAll("button");
-  assert.equal(buttons.length, 13);
+  assert.equal(buttons.length, 12);
+  assert.equal(screen.queryByRole("button", { name: "Experiments" }), null);
+});
+
+test("searching 'chat bubbles' surfaces Experiments under Preferences and Enter opens it as an anchor", async () => {
+  const { router, history, searchInput } = await mountSettingsSidebar("providers");
+  const initialHistoryLength = history.length;
+
+  fireEvent.change(searchInput, { target: { value: "chat bubbles" } });
+
+  const options = searchOptions();
+  const experimentsIndex = options.findIndex((option) =>
+    /Experiments.*Section/u.test(option.textContent ?? ""),
+  );
+  assert.ok(experimentsIndex >= 0, "Experiments anchor appears in search results");
+  for (let step = 0; step < experimentsIndex; step += 1) {
+    fireEvent.keyDown(searchInput, { key: "ArrowDown" });
+  }
+  assert.equal(options[experimentsIndex]?.getAttribute("aria-selected"), "true");
+
+  fireEvent.keyDown(searchInput, { key: "Enter" });
+
+  await waitFor(() => {
+    assert.equal(router.state.location.search.section, "experiments");
+  });
+  assert.equal(typeof router.state.location.state.aidenSettingsAnchor, "number");
+  assert.equal(history.length, initialHistoryLength);
 });
 
 test("searching 'open links' surfaces Links under Preferences and Enter opens it with replace navigation", async () => {
