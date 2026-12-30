@@ -198,6 +198,17 @@ interface HelperMessageProps {
 function HelperMessageView({ runId, index, entry, runState }: HelperMessageProps) {
   const timeline = subagentHelperTimeline(runId, index, entry, runState);
   const running = timeline.status === "running";
+  // Paint text already present when opening a mid-turn helper immediately; only
+  // subsequent streamed tokens wait on the reveal gate.
+  const messageKey = `${runId}:${index}`;
+  const [replayed, setReplayed] = React.useState(() => ({
+    key: messageKey,
+    length: entry.text.length,
+  }));
+  if (replayed.key !== messageKey) {
+    setReplayed({ key: messageKey, length: entry.text.length });
+  }
+  const replayedTextLength = replayed.key === messageKey ? replayed.length : entry.text.length;
   const rows = assistantPresentationRows(entry.text, timeline);
   if (!rows) {
     const activity = timeline.steps.length
@@ -223,6 +234,8 @@ function HelperMessageView({ runId, index, entry, runState }: HelperMessageProps
             imageScope={runId}
             role="assistant"
             content={entry.text}
+            replayedTextLength={replayedTextLength}
+            streaming={running}
             showCopy={false}
           />
         ) : null}
@@ -257,6 +270,8 @@ function HelperMessageView({ runId, index, entry, runState }: HelperMessageProps
             imageScope={runId}
             role="assistant"
             content={row.content}
+            replayedTextLength={Math.max(0, replayedTextLength - row.startOffset)}
+            streaming={running}
             textClosed={rowIndex < rows.length - 1}
             showCopy={false}
           />

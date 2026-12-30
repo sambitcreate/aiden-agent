@@ -53,6 +53,8 @@ interface MarkdownContentProps extends MarkdownProps {
    * incremental highlighting instead of re-highlighting the full block.
    */
   streaming?: boolean;
+  /** Optional per-block cap when enforcing `MAX_RICH_LINKS_PER_MESSAGE` across split blocks. */
+  richLinkLimit?: number;
 }
 
 export const MARKDOWN_CLASSNAME = cn(
@@ -85,27 +87,59 @@ interface MarkdownNode {
   children?: MarkdownNode[];
 }
 
-function remarkRichLinkLimit() {
-  return (tree: MarkdownNode) => {
-    let richLinkCount = 0;
+const BLOCK_RICH_LINK_COUNT_CACHE_LIMIT = 512;
+const blockRichLinkCountCache = new Map<string, number>();
+
+function rememberBlockRichLinkCount(content: string, count: number): void {
+  if (content.length > MARKDOWN_BLOCK_CACHE_MAX_CHARS) return;
+  if (blockRichLinkCountCache.has(content)) {
+    blockRichLinkCountCache.delete(content);
+  } else if (blockRichLinkCountCache.size >= BLOCK_RICH_LINK_COUNT_CACHE_LIMIT) {
+    const oldest = blockRichLinkCountCache.keys().next().value;
+    if (oldest !== undefined) blockRichLinkCountCache.delete(oldest);
+  }
+  blockRichLinkCountCache.set(content, count);
+}
+
+function createRemarkRichLinkLimit(limit: number) {
+  return () => (tree: MarkdownNode, file: { value: unknown }) => {
+    let totalRichLinks = 0;
     const visit = (node: MarkdownNode) => {
       if (
         node.type === "link" &&
         typeof node.url === "string" &&
-        richLinkCount < MAX_RICH_LINKS_PER_MESSAGE &&
+        totalRichLinks < MAX_RICH_LINKS_PER_MESSAGE &&
         describeRichLink(node.url)
       ) {
-        richLinkCount += 1;
-        node.data = node.data ?? {};
-        node.data.hProperties = {
-          ...node.data.hProperties,
-          "data-rich-link": "true",
-        };
+        if (totalRichLinks < limit) {
+          node.data = node.data ?? {};
+          node.data.hProperties = {
+            ...node.data.hProperties,
+            "data-rich-link": "true",
+          };
+        }
+        totalRichLinks += 1;
       }
       node.children?.forEach(visit);
     };
     visit(tree);
+    rememberBlockRichLinkCount(String(file.value), totalRichLinks);
   };
+}
+
+const remarkRichLinkLimit = createRemarkRichLinkLimit(MAX_RICH_LINKS_PER_MESSAGE);
+const remarkRichLinkLimitCache = new Map<number, ReturnType<typeof createRemarkRichLinkLimit>>();
+const remarkRichPluginsByCap = new Map<number, NonNullable<Options["remarkPlugins"]>>();
+const remarkStreamingRichPluginsByCap = new Map<number, NonNullable<Options["remarkPlugins"]>>();
+
+function getRemarkRichLinkPlugin(limit: number) {
+  if (limit >= MAX_RICH_LINKS_PER_MESSAGE) return remarkRichLinkLimit;
+  let plugin = remarkRichLinkLimitCache.get(limit);
+  if (!plugin) {
+    plugin = createRemarkRichLinkLimit(limit);
+    remarkRichLinkLimitCache.set(limit, plugin);
+  }
+  return plugin;
 }
 
 const FENCE_OPENER = /^ {0,3}(`{3,}|~{3,})/u;
@@ -159,7 +193,36 @@ const REMARK_STREAMING_RICH: NonNullable<Options["remarkPlugins"]> = [
   remarkOpenFence,
 ];
 
-function useMarkdownPlugins(content: string, richLinks: boolean, streaming = false) {
+function getPlainRemarkPlugins(
+  richLinkCap: number,
+  streaming: boolean,
+): NonNullable<Options["remarkPlugins"]> {
+  if (richLinkCap <= 0) return streaming ? REMARK_STREAMING : REMARK_BASE;
+  if (richLinkCap >= MAX_RICH_LINKS_PER_MESSAGE) {
+    return streaming ? REMARK_STREAMING_RICH : REMARK_RICH;
+  }
+  const cache = streaming ? remarkStreamingRichPluginsByCap : remarkRichPluginsByCap;
+  let plugins = cache.get(richLinkCap);
+  if (!plugins) {
+    const richPlugin = getRemarkRichLinkPlugin(richLinkCap);
+    plugins = streaming ? [remarkGfm, richPlugin, remarkOpenFence] : [remarkGfm, richPlugin];
+    cache.set(richLinkCap, plugins);
+  }
+  return plugins;
+}
+
+function effectiveRichLinkCap(richLinks: boolean, richLinkLimit?: number): number {
+  if (!richLinks) return 0;
+  if (richLinkLimit === undefined) return MAX_RICH_LINKS_PER_MESSAGE;
+  return Math.max(0, Math.min(MAX_RICH_LINKS_PER_MESSAGE, richLinkLimit));
+}
+
+function useMarkdownPlugins(
+  content: string,
+  richLinks: boolean,
+  streaming = false,
+  richLinkLimit?: number,
+) {
   const needsMath = contentMayContainMath(content);
   // Only messages that can hold math re-render when KaTeX arrives.
   React.useSyncExternalStore(
@@ -171,18 +234,18 @@ function useMarkdownPlugins(content: string, richLinks: boolean, streaming = fal
     if (needsMath) void loadMarkdownMath();
   }, [needsMath]);
   const math = needsMath ? markdownMathPlugins() : null;
+  const richLinkCap = effectiveRichLinkCap(richLinks, richLinkLimit);
   const remarkPlugins = React.useMemo(() => {
     if (!math) {
-      if (streaming) return richLinks ? REMARK_STREAMING_RICH : REMARK_STREAMING;
-      return richLinks ? REMARK_RICH : REMARK_BASE;
+      return getPlainRemarkPlugins(richLinkCap, streaming);
     }
     return [
       remarkGfm,
       math.remark,
-      ...(richLinks ? [remarkRichLinkLimit] : []),
+      ...(richLinkCap > 0 ? [getRemarkRichLinkPlugin(richLinkCap)] : []),
       ...(streaming ? [remarkOpenFence] : []),
     ];
-  }, [math, richLinks, streaming]);
+  }, [math, richLinkCap, streaming]);
   const rehypePlugins = React.useMemo(
     () => (math ? [streaming ? math.rehypeStreaming : math.rehype] : NO_REHYPE_PLUGINS),
     [math, streaming],
@@ -302,7 +365,7 @@ function getCachedSplitBlocks(content: string): readonly SplitMarkdownBlock[] | 
 
 function renderSettledMarkdownTree(
   content: string,
-  richLinks: boolean,
+  richLinkCap: number,
   mathVersionTag: number,
   plugins: {
     remarkPlugins: Options["remarkPlugins"];
@@ -317,7 +380,7 @@ function renderSettledMarkdownTree(
       children: content,
     });
   }
-  const key = `${richLinks ? 1 : 0}\0${mathVersionTag}\0${content}`;
+  const key = `${richLinkCap}\0${mathVersionTag}\0${content}`;
   const hit = markdownTreeCache.get(key);
   if (hit !== undefined) {
     markdownTreeCache.delete(key);
@@ -337,6 +400,147 @@ function renderSettledMarkdownTree(
   return tree;
 }
 
+const urlCandidateCountByBlock = new WeakMap<SplitMarkdownBlock, number>();
+
+function countUrlCandidates(text: string): number {
+  let count = 0;
+  let offset = 0;
+  while (true) {
+    const next = text.indexOf("://", offset);
+    if (next < 0) return count;
+    count += 1;
+    offset = next + 3;
+  }
+}
+
+function getBlockUrlCandidates(block: SplitMarkdownBlock): number {
+  const cached = urlCandidateCountByBlock.get(block);
+  if (cached !== undefined) return cached;
+  const count = countUrlCandidates(block.text);
+  urlCandidateCountByBlock.set(block, count);
+  return count;
+}
+
+function countBlockRichLinksDirect(text: string): number {
+  let totalRichLinks = 0;
+  const countPlugin = () => (tree: MarkdownNode) => {
+    const visit = (node: MarkdownNode) => {
+      if (
+        node.type === "link" &&
+        typeof node.url === "string" &&
+        totalRichLinks < MAX_RICH_LINKS_PER_MESSAGE &&
+        describeRichLink(node.url)
+      ) {
+        totalRichLinks += 1;
+      }
+      node.children?.forEach(visit);
+    };
+    visit(tree);
+  };
+  const needsMath = contentMayContainMath(text);
+  const math = needsMath ? markdownMathPlugins() : null;
+  ReactMarkdown({
+    remarkPlugins: math ? [remarkGfm, math.remark, countPlugin] : [remarkGfm, countPlugin],
+    rehypePlugins: NO_REHYPE_PLUGINS,
+    urlTransform,
+    components,
+    children: text,
+  });
+  rememberBlockRichLinkCount(text, totalRichLinks);
+  return totalRichLinks;
+}
+
+function getOrCountBlockRichLinks(
+  text: string,
+  restricted: RestrictedMarkdown | undefined,
+): number {
+  const cached = blockRichLinkCountCache.get(text);
+  if (cached !== undefined) return cached;
+  if (!restricted && text.length <= MARKDOWN_BLOCK_CACHE_MAX_CHARS) {
+    const needsMath = contentMayContainMath(text);
+    const math = needsMath ? markdownMathPlugins() : null;
+    const mathTag = math ? markdownMathVersion() : 0;
+    const remarkPlugins = math ? [remarkGfm, math.remark, remarkRichLinkLimit] : REMARK_RICH;
+    const rehypePlugins = math ? [math.rehype] : NO_REHYPE_PLUGINS;
+    renderSettledMarkdownTree(text, MAX_RICH_LINKS_PER_MESSAGE, mathTag, {
+      remarkPlugins,
+      rehypePlugins,
+      urlTransform,
+    });
+    const populated = blockRichLinkCountCache.get(text);
+    if (populated !== undefined) return populated;
+  }
+  return countBlockRichLinksDirect(text);
+}
+
+interface SegmentRichLinkBudget {
+  readonly richLinks: boolean;
+  readonly richLinkLimit?: number;
+}
+
+function collectRenderableSegments(blocks: readonly SplitMarkdownBlock[]): SplitMarkdownBlock[] {
+  const segments: SplitMarkdownBlock[] = [];
+  for (const block of blocks) {
+    if (block.looseList) {
+      for (const item of block.looseList.items) segments.push(item);
+    } else {
+      segments.push(block);
+    }
+  }
+  return segments;
+}
+
+/**
+ * Enforces `MAX_RICH_LINKS_PER_MESSAGE` across split blocks and loose-list items
+ * without abandoning block splitting. Returns `null` on the common fast path
+ * when total URL candidates do not exceed the per-message budget.
+ */
+function resolveBlockRichLinkBudgets(
+  blocks: readonly SplitMarkdownBlock[],
+  restricted: RestrictedMarkdown | undefined,
+): SegmentRichLinkBudget[] | null {
+  const segments = collectRenderableSegments(blocks);
+  let totalCandidates = 0;
+  for (const segment of segments) {
+    totalCandidates += getBlockUrlCandidates(segment);
+    if (totalCandidates > MAX_RICH_LINKS_PER_MESSAGE) break;
+  }
+  if (totalCandidates <= MAX_RICH_LINKS_PER_MESSAGE) return null;
+
+  const budgets: SegmentRichLinkBudget[] = new Array(segments.length);
+  let remaining = MAX_RICH_LINKS_PER_MESSAGE;
+  const lastIndex = segments.length - 1;
+  for (let i = 0; i < segments.length; i += 1) {
+    if (remaining <= 0) {
+      budgets[i] = { richLinks: false };
+      continue;
+    }
+    const segment = segments[i]!;
+    const candidates = getBlockUrlCandidates(segment);
+    if (candidates === 0) {
+      // Keep `richLinks: true` so committed linkless blocks before URL #51 keep
+      // identical props and skip React.memo re-renders.
+      budgets[i] = { richLinks: true };
+      continue;
+    }
+    if (i === lastIndex) {
+      budgets[i] =
+        candidates <= remaining
+          ? { richLinks: true }
+          : { richLinks: true, richLinkLimit: remaining };
+      continue;
+    }
+    const actualCount = getOrCountBlockRichLinks(segment.text, restricted);
+    if (actualCount <= remaining) {
+      budgets[i] = { richLinks: true };
+    } else {
+      budgets[i] = { richLinks: true, richLinkLimit: remaining };
+    }
+    remaining = Math.max(0, remaining - actualCount);
+  }
+  return budgets;
+}
+
 /**
  * Idle-time pre-warm for adjacent settled turn cards in TurnDeck: populates
  * the pure block-split & unified/remark AST->ReactNode LRU cache without
@@ -348,23 +552,29 @@ export function prewarmSettledMarkdown(
   deadline?: { timeRemaining(): number },
 ): void {
   if (!content || content.length > MARKDOWN_BLOCK_CACHE_MAX_CHARS) return;
-  const overBudget = richLinks && exceedsRichLinkBudget(content);
-  const blocks = overBudget ? null : getCachedSplitBlocks(content);
-  const chunks = blocks ? blocks.map((b) => b.text) : [content];
-  for (const text of chunks) {
+  const blocks = getCachedSplitBlocks(content);
+  const segments = blocks ? collectRenderableSegments(blocks) : null;
+  const budgets = richLinks && blocks ? resolveBlockRichLinkBudgets(blocks, undefined) : null;
+  const entries = segments
+    ? segments.map((segment, index) => ({
+        text: segment.text,
+        richLinks: budgets ? budgets[index]!.richLinks : richLinks,
+        richLinkLimit: budgets ? budgets[index]!.richLinkLimit : undefined,
+      }))
+    : [{ text: content, richLinks, richLinkLimit: undefined }];
+  for (const entry of entries) {
     if (deadline && deadline.timeRemaining() < 3) return;
-    if (text.length > MARKDOWN_BLOCK_CACHE_MAX_CHARS) continue;
-    const needsMath = contentMayContainMath(text);
+    if (entry.text.length > MARKDOWN_BLOCK_CACHE_MAX_CHARS) continue;
+    const needsMath = contentMayContainMath(entry.text);
     const math = needsMath ? markdownMathPlugins() : null;
     if (needsMath && !math) continue;
     const mathTag = math ? markdownMathVersion() : 0;
+    const richLinkCap = effectiveRichLinkCap(entry.richLinks, entry.richLinkLimit);
     const remarkPlugins = math
-      ? [remarkGfm, math.remark, ...(richLinks ? [remarkRichLinkLimit] : [])]
-      : richLinks
-        ? REMARK_RICH
-        : REMARK_BASE;
+      ? [remarkGfm, math.remark, ...(richLinkCap > 0 ? [getRemarkRichLinkPlugin(richLinkCap)] : [])]
+      : getPlainRemarkPlugins(richLinkCap, false);
     const rehypePlugins = math ? [math.rehype] : NO_REHYPE_PLUGINS;
-    renderSettledMarkdownTree(text, richLinks, mathTag, {
+    renderSettledMarkdownTree(entry.text, richLinkCap, mathTag, {
       remarkPlugins,
       rehypePlugins,
       urlTransform,
@@ -375,16 +585,18 @@ export function prewarmSettledMarkdown(
 export const MarkdownContent = React.memo(function MarkdownContent({
   content,
   richLinks = false,
+  richLinkLimit,
   restricted,
   streaming = false,
   imageScope,
 }: MarkdownContentProps) {
-  const plugins = useMarkdownPlugins(content, richLinks, streaming);
+  const plugins = useMarkdownPlugins(content, richLinks, streaming, richLinkLimit);
+  const richLinkCap = effectiveRichLinkCap(richLinks, richLinkLimit);
   const tree =
     !restricted && !streaming
       ? renderSettledMarkdownTree(
           content,
-          richLinks,
+          richLinkCap,
           contentMayContainMath(content) && markdownMathPlugins() ? markdownMathVersion() : 0,
           plugins,
         )
@@ -402,20 +614,44 @@ export const MarkdownContent = React.memo(function MarkdownContent({
 
 export const MarkdownBlock = MarkdownContent;
 
-interface MarkdownBlocksProps extends MarkdownContentProps {
-  blocks?: readonly SplitMarkdownBlock[] | null;
+interface LooseListItemProps {
+  content: string;
+  richLinks: boolean;
+  richLinkLimit?: number;
+  restricted?: RestrictedMarkdown;
+  streaming: boolean;
+  imageScope?: string;
 }
 
-function exceedsRichLinkBudget(content: string): boolean {
-  let count = 0;
-  let offset = 0;
-  while (true) {
-    const next = content.indexOf("://", offset);
-    if (next < 0) return false;
-    count += 1;
-    if (count > MAX_RICH_LINKS_PER_MESSAGE) return true;
-    offset = next + 3;
-  }
+const LooseListItem = React.memo(function LooseListItem({
+  content,
+  richLinks,
+  richLinkLimit,
+  restricted,
+  streaming,
+  imageScope,
+}: LooseListItemProps) {
+  return (
+    <>
+      <li>
+        {"\n"}
+        <MarkdownBlock
+          content={content}
+          richLinks={richLinks}
+          richLinkLimit={richLinkLimit}
+          restricted={restricted}
+          streaming={streaming}
+          imageScope={imageScope}
+        />
+        {"\n"}
+      </li>
+      {"\n"}
+    </>
+  );
+});
+
+interface MarkdownBlocksProps extends MarkdownContentProps {
+  blocks?: readonly SplitMarkdownBlock[] | null;
 }
 
 /**
@@ -430,15 +666,15 @@ export const MarkdownBlocks = React.memo(function MarkdownBlocks({
   streaming = false,
   imageScope,
 }: MarkdownBlocksProps) {
-  const overRichLinkBudget = React.useMemo(
-    () => richLinks && exceedsRichLinkBudget(content),
-    [content, richLinks],
-  );
   const computedBlocks = React.useMemo(
-    () => (overRichLinkBudget || blocksProp !== undefined ? null : getCachedSplitBlocks(content)),
-    [blocksProp, content, overRichLinkBudget],
+    () => (blocksProp !== undefined ? null : getCachedSplitBlocks(content)),
+    [blocksProp, content],
   );
-  const blocks = overRichLinkBudget ? null : blocksProp === undefined ? computedBlocks : blocksProp;
+  const blocks = blocksProp === undefined ? computedBlocks : blocksProp;
+  const richLinkBudgets = React.useMemo(
+    () => (blocks && richLinks ? resolveBlockRichLinkBudgets(blocks, restricted) : null),
+    [blocks, restricted, richLinks],
+  );
   if (blocks === null) {
     return (
       <MarkdownContent
@@ -451,20 +687,55 @@ export const MarkdownBlocks = React.memo(function MarkdownBlocks({
       />
     );
   }
+  let segmentIndex = 0;
   return (
     <>
-      {blocks.map((block, index) => (
-        <React.Fragment key={block.key}>
-          {index > 0 ? "\n" : null}
-          <MarkdownBlock
-            content={block.text}
-            richLinks={richLinks}
-            restricted={restricted}
-            streaming={streaming && !block.committed}
-            imageScope={imageScope}
-          />
-        </React.Fragment>
-      ))}
+      {blocks.map((block, index) => {
+        if (block.looseList) {
+          const { ordered, start, items } = block.looseList;
+          const ListTag = ordered ? "ol" : "ul";
+          const startAttr = ordered && start !== 1 ? start : undefined;
+          const itemNodes = items.map((item) => {
+            const budget = richLinkBudgets ? richLinkBudgets[segmentIndex]! : null;
+            segmentIndex += 1;
+            return (
+              <LooseListItem
+                key={item.key}
+                content={item.text}
+                richLinks={budget ? budget.richLinks : richLinks}
+                richLinkLimit={budget?.richLinkLimit}
+                restricted={restricted}
+                streaming={streaming && !item.committed}
+                imageScope={imageScope}
+              />
+            );
+          });
+          return (
+            <React.Fragment key={block.key}>
+              {index > 0 ? "\n" : null}
+              <ListTag start={startAttr}>
+                {"\n"}
+                {itemNodes}
+              </ListTag>
+            </React.Fragment>
+          );
+        }
+        const budget = richLinkBudgets ? richLinkBudgets[segmentIndex]! : null;
+        segmentIndex += 1;
+        return (
+          <React.Fragment key={block.key}>
+            {index > 0 ? "\n" : null}
+            <MarkdownBlock
+              content={block.text}
+              richLinks={budget ? budget.richLinks : richLinks}
+              richLinkLimit={budget?.richLinkLimit}
+              restricted={restricted}
+              streaming={streaming && !block.committed}
+              imageScope={imageScope}
+            />
+          </React.Fragment>
+        );
+      })}
     </>
   );
 });

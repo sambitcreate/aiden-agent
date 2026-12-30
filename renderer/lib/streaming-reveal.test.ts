@@ -490,18 +490,84 @@ test("splitMarkdownBlocks splits safe top-level blocks and keeps fences/math int
   );
 });
 
-test("splitMarkdownBlocks falls back on reference links, footnotes, loose lists, indented code, and unclosed HTML", () => {
+test("splitMarkdownBlocks falls back on reference links, footnotes, and unclosed HTML", () => {
   const fallbackCases = [
     "Read [notes][n].\n\n[n]: https://example.com",
     "Claim[^1]\n\n[^1]: source",
-    "- Item 1\n\n  Continued paragraph.\n\n- Item 2",
-    "- Item 1\n\n- Item 2",
-    "1. First\n\n2. Second",
-    "    code 1\n\n    code 2",
     "<!-- unclosed\n\ncomment -->\n\nAfter",
   ];
   for (const sample of fallbackCases) {
     assert.equal(splitMarkdownBlocks(sample), null, JSON.stringify(sample));
+  }
+});
+
+test("splitMarkdownBlocks keeps loose lists and multi-paragraph indented code intact without aborting surrounding blocks", () => {
+  const looseOrdered = splitMarkdownBlocks("Intro.\n\n1. First\n\n2. Second\n\n## After\n\nTail.");
+  assert.ok(looseOrdered);
+  assert.deepEqual(
+    looseOrdered.map((b) => [b.key, b.text, b.committed, Boolean(b.looseList)]),
+    [
+      ["block:0", "Intro.\n\n", true, false],
+      ["block:8", "1. First\n\n2. Second\n\n", true, true],
+      ["block:29", "## After\n\n", true, false],
+      ["block:39", "Tail.", false, false],
+    ],
+  );
+  assert.deepEqual(looseOrdered[1]?.looseList, {
+    ordered: true,
+    start: 1,
+    items: [
+      { key: "item:8", start: 8, text: "First", committed: true },
+      { key: "item:18", start: 18, text: "Second", committed: true },
+    ],
+  });
+
+  const looseUnordered = splitMarkdownBlocks("- Item 1\n\n  Continued paragraph.\n\n- Item 2");
+  assert.ok(looseUnordered);
+  assert.equal(looseUnordered.length, 1);
+  assert.equal(looseUnordered[0]?.committed, false);
+  assert.deepEqual(looseUnordered[0]?.looseList, {
+    ordered: false,
+    start: 1,
+    items: [
+      { key: "item:0", start: 0, text: "Item 1\n\nContinued paragraph.", committed: true },
+      { key: "item:34", start: 34, text: "Item 2", committed: false },
+    ],
+  });
+
+  const indentedCode = splitMarkdownBlocks("Before.\n\n    code 1\n\n    code 2\n\nAfter.");
+  assert.ok(indentedCode);
+  assert.deepEqual(
+    indentedCode.map((b) => [b.text, b.committed]),
+    [
+      ["Before.\n\n", true],
+      ["    code 1\n\n    code 2\n\n", true],
+      ["After.", false],
+    ],
+  );
+
+  // Thematic break closes the preceding list instead of merging into it.
+  const thematicBreak = splitMarkdownBlocks("- Item 1\n\n---\n\nAfter.");
+  assert.ok(thematicBreak);
+  assert.deepEqual(
+    thematicBreak.map((b) => b.text),
+    ["- Item 1\n\n", "---\n\n", "After."],
+  );
+});
+
+test("splitMarkdownBlocks keeps complex lists as single blocks without aborting surrounding blocks", () => {
+  const cases = [
+    "- [x] Done\n\n- [ ] Todo\n\nAfter.",
+    "- Dash\n\n* Star\n\nAfter.",
+    "1. Line 1\nlazy wrap\n\n2. Item 2\n\nAfter.",
+    "1. First\n\n\tindented\n\n2. Second\n\nAfter.",
+  ];
+  for (const sample of cases) {
+    const blocks = splitMarkdownBlocks(sample);
+    assert.ok(blocks, JSON.stringify(sample));
+    assert.equal(blocks.length, 2, JSON.stringify(sample));
+    assert.equal(blocks[0]?.looseList, undefined, JSON.stringify(sample));
+    assert.equal(blocks[1]?.text, "After.", JSON.stringify(sample));
   }
 });
 
@@ -538,4 +604,49 @@ test("IncrementalMarkdownBlockSplitter matches full splits across prefixes and p
   // Late link reference triggers fallback, and non-append resets cleanly.
   assert.equal(splitter.parse(`${response}\n\n[ref]: https://example.com`), null);
   assert.deepEqual(splitter.parse("Fresh.\n\nSecond."), splitMarkdownBlocks("Fresh.\n\nSecond."));
+});
+
+test("IncrementalMarkdownBlockSplitter matches full splits across every prefix of mixed loose lists and preserves committed item refs", () => {
+  const response = [
+    "Intro.\n\n",
+    "1. First step\n\n",
+    "   Extra detail.\n\n",
+    "2. Second step\n\n",
+    "3. Third step\n\n",
+    "## After\n\n",
+    "Done.",
+  ].join("");
+  const splitter = new IncrementalMarkdownBlockSplitter();
+  let previousListBlockKey: string | null = null;
+  let previousCommittedItems: ReturnType<typeof splitMarkdownBlocks> = [];
+
+  for (let end = 1; end <= response.length; end += 1) {
+    const prefix = response.slice(0, end);
+    const incremental = splitter.parse(prefix);
+    assert.deepEqual(incremental, splitMarkdownBlocks(prefix), `prefix ${end}`);
+    assert.ok(incremental);
+    const tail = incremental[incremental.length - 1];
+    if (tail?.looseList && !tail.committed) {
+      const committedItems = tail.looseList.items.filter((item) => item.committed);
+      if (previousListBlockKey === tail.key && previousCommittedItems) {
+        for (let i = 0; i < previousCommittedItems.length; i += 1) {
+          assert.equal(
+            committedItems[i],
+            previousCommittedItems[i],
+            `committed loose-list item ${i} keeps reference identity at prefix ${end}`,
+          );
+        }
+      }
+      previousListBlockKey = tail.key;
+      previousCommittedItems = committedItems;
+    } else {
+      previousListBlockKey = null;
+      previousCommittedItems = [];
+    }
+  }
+
+  // Replacing an uncommitted multi-line string of shorter/equal length with a ref def must fall back.
+  const fresh = new IncrementalMarkdownBlockSplitter();
+  assert.ok(fresh.parse("a\nb\nc"));
+  assert.equal(fresh.parse("[ref]: https://example.com\nfoo\nbar"), null);
 });
