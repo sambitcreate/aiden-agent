@@ -4,7 +4,9 @@
 
 use std::sync::Arc;
 
+use aiden_chat_orchestration::service::WorkspaceRefusalProbe;
 use aiden_json::{Object, Value};
+use aiden_skills::workspace_gate::{WORKSPACE_CHANGING, WorkspaceMutationGate};
 
 use crate::app::App;
 
@@ -13,6 +15,13 @@ use crate::app::App;
 pub(crate) struct WorkspaceChange {
     chosen: Object,
     pub permission_before: String,
+}
+
+/// Why no reply may start in a workspace now (`llm-client.ts`, `startInitialization`): the change
+/// under way has stopped the replies there, and one that came after them would keep the old access.
+pub(crate) fn refuses_while_changing(gate: &Arc<WorkspaceMutationGate>) -> WorkspaceRefusalProbe {
+    let gate = Arc::clone(gate);
+    Arc::new(move |workspace_id| gate.is_changing(Some(workspace_id)).then(|| WORKSPACE_CHANGING.to_owned()))
 }
 
 impl App {

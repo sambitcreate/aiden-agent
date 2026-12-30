@@ -112,7 +112,7 @@ rust/crates/aiden-chat-orchestration/src/background_jobs.rs 1968
 rust/crates/aiden-chat-orchestration/src/generation/context.rs 1921
 rust/crates/aiden-chat-orchestration/src/listening_ports.rs 1603
 rust/crates/aiden-chat-orchestration/src/mcp.rs 2965
-rust/crates/aiden-chat-orchestration/src/service.rs 3536
+rust/crates/aiden-chat-orchestration/src/service.rs 3533
 rust/crates/aiden-chat-orchestration/tests/generation_service.rs 2455
 rust/crates/aiden-chat-orchestration/tests/parity/chat_orchestration_child_chats.rs 2055
 rust/crates/aiden-chat-orchestration/tests/parity/generation_context.rs 1820

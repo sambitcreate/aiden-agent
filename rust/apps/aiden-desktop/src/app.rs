@@ -2180,6 +2180,7 @@ impl App {
         )
         .with_chat_store(s.chats.clone())
         .with_is_chat_deleting(Arc::new(move |chat_id| deleting_chats.is_deleting(chat_id)))
+        .with_workspace_refusal(crate::workspaces::update::refuses_while_changing(&self.workspace_changes.mutations))
         .with_quit_fence(s.quit.clone())
         .with_owed_turn_host(Arc::new(DesktopOwedTurnHost {
             ui: s.ui.clone(),

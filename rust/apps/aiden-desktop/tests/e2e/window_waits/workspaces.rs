@@ -1,5 +1,6 @@
 //! Removing a workspace and changing its access, while a job there takes four seconds to stop.
 
+use aiden_desktop::terminal::{TERMINAL_NEW_TAB_KEY, TERMINAL_TOGGLE_KEY};
 use aiden_desktop::workspace_remove::REMOVE_WORKSPACE_TITLE;
 use aiden_e2e::{AppHarness, E2E_WORKSPACE_ID, Options};
 use aiden_fake_provider::{ScriptedCall, ToolScenario};
@@ -63,6 +64,71 @@ fn changing_a_workspaces_access_leaves_the_window_free() {
     app.wait_until("the new access", |a| a.state().workspace_permission_for(E2E_WORKSPACE_ID) == "none");
     assert!(!job_runs(&app, &job));
     app.wait_until("the choice to be free again", |a| !a.is_disabled("combobox", "Folder access"));
+}
+
+const CHANGING: &str = "The workspace is changing. Try again in a moment.";
+
+/// Picks "Chat only" for the open workspace's folder and closes its settings.
+fn take_access_away(app: &mut AppHarness) {
+    app.h.click(aiden_shell::top_bar::CHIP_KEY);
+    app.pump();
+    app.click_role("menuitem", "Workspace settings…");
+    app.wait_until("Workspace settings", |a| a.role("dialog", "Workspace settings").is_some());
+    app.h.click(WORKSPACE_ACCESS_KEY);
+    app.pump();
+    app.click_role("option", "Chat only");
+    app.pump();
+    app.press("Escape");
+    app.wait_until("the settings to close", |a| a.role("dialog", "Workspace settings").is_none());
+}
+
+/// `llm-client.ts` refuses to prepare a reply while `workspaceMutationGate.isChanging`.
+#[test]
+fn no_reply_starts_in_a_workspace_while_its_access_is_taken_away() {
+    let mut app = AppHarness::launch(Options::default().with_workspace("Aiden E2E workspace"));
+    let job = chat_with_a_stubborn_job(&mut app);
+    let asked = app.provider.requests().len();
+
+    take_access_away(&mut app);
+    app.send("List the files here");
+    app.wait_until("the refusal", |a| a.has_text_containing(CHANGING));
+    assert!(job_runs(&app, &job), "the change was still under way");
+    assert!(app.state().turns.live.is_empty());
+    assert!(app.has_text_containing("List the files here"), "the message is kept");
+
+    app.wait_until("the new access", |a| a.state().workspace_permission_for(E2E_WORKSPACE_ID) == "none");
+    assert!(app.state().turns.live.is_empty());
+    assert_eq!(app.provider.requests().len(), asked, "no model was asked with the old access");
+    app.send("And now without the folder");
+    app.wait_for_reply("And now without the folder");
+    assert!(app.provider.requests().len() > asked, "the chat goes on with its new access");
+}
+
+/// `terminal:create` takes `workspaceMutationGate.admit`.
+#[test]
+fn no_terminal_opens_in_a_workspace_while_its_access_is_taken_away() {
+    let mut app = AppHarness::launch(Options::default().with_workspace("Aiden E2E workspace"));
+    let job = chat_with_a_stubborn_job(&mut app);
+    app.click_key(TERMINAL_TOGGLE_KEY);
+    app.wait_until("a terminal", |a| a.state().terminal.panes.len() == 1);
+
+    take_access_away(&mut app);
+    app.wait_until("its terminals to close", |a| a.state().terminal.panes.is_empty());
+    let shells = |app: &AppHarness| app.state().terminal.all_panes().count();
+    // Another tab; then the terminal put away and brought back.
+    for presses in [&[TERMINAL_NEW_TAB_KEY][..], &[TERMINAL_TOGGLE_KEY, TERMINAL_TOGGLE_KEY]] {
+        presses.iter().for_each(|key| app.click_key(key));
+        assert!(job_runs(&app, &job), "the change was still under way");
+        assert_eq!(shells(&app), 0, "{presses:?} started a shell");
+        assert!(app.state().live_toasts().iter().any(|toast| toast.contains(CHANGING)), "{presses:?}");
+    }
+
+    app.wait_until("the job to end", |a| !job_runs(a, &job));
+    app.wait_until("the new access", |a| a.state().workspace_permission_for(E2E_WORKSPACE_ID) == "none");
+    if app.h.by_key(TERMINAL_NEW_TAB_KEY).is_some() {
+        app.click_key(TERMINAL_NEW_TAB_KEY);
+    }
+    assert_eq!(shells(&app), 0, "a workspace without access has no terminal");
 }
 
 /// The settings card of a chat changes the same workspace.
