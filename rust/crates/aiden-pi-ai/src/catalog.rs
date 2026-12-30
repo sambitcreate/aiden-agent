@@ -1,4 +1,4 @@
-//! The bundled pi-ai 1.8.0 catalog for the providers Aiden ships natively (`providers/data/*.json`,
+//! The bundled pi-ai 1.10.0 catalog for the providers Aiden ships natively (`providers/data/*.json`,
 //! copied verbatim into `data/providers/`). Nothing here fetches; models.dev and other catalogs
 //! stay manual-only in the app.
 
@@ -44,7 +44,7 @@ pub fn builtin_model(provider: &str, id: &str) -> Option<Model> {
     builtin_models(provider).into_iter().find(|m| m.id == id)
 }
 
-/// Every pinned pi-ai 1.8.0 provider's chat models (`getBuiltinModels(provider)`), including the
+/// Every pinned pi-ai 1.10.0 provider's chat models (`getBuiltinModels(provider)`), including the
 /// providers Aiden reaches through Pi rather than bundling itself.
 pub fn pinned_models(provider: &str) -> Vec<Model> {
     provider_data(provider).map(flatten_chat).unwrap_or_default()
@@ -106,7 +106,7 @@ pub fn available_models(provider: &str, has_stored_auth: bool) -> Vec<Model> {
     if has_stored_auth { pinned_models(provider) } else { Vec::new() }
 }
 
-/// `PI_DEFAULT_MODEL_PER_PROVIDER`, copied from the pinned pi-coding-agent (Pi 1.8.0).
+/// `PI_DEFAULT_MODEL_PER_PROVIDER`, copied from the pinned pi-coding-agent (Pi 1.10.0).
 pub const PI_DEFAULT_MODEL_PER_PROVIDER: &[(&str, &str)] = &[
     ("amazon-bedrock", "us.anthropic.claude-opus-5-5"),
     ("ant-ling", "Ling-3.1-flash"),
@@ -114,11 +114,12 @@ pub const PI_DEFAULT_MODEL_PER_PROVIDER: &[(&str, &str)] = &[
     ("openai", "gpt-6.2-sol"),
     ("azure", "gpt-6.2-sol"),
     ("openai-codex", "gpt-6.2-sol"),
-    ("radius", "balanced"),
+    ("radius", "deepseek-v4.1-flash"),
     ("nvidia", "nvidia/nemotron-3.5-super-vl-120b-a12b"),
     ("deepseek", "deepseek-v4-pro"),
     ("google", "gemini-4-argon"),
     ("google-vertex", "gemini-4-argon"),
+    ("google-ai-ultra", "gemini-4-hydrogen"),
     ("github-copilot", "gpt-6.1-sol"),
     ("openrouter", "moonshotai/kimi-k2.7-code"),
     ("vercel-ai-gateway", "zai/glm-5.3"),

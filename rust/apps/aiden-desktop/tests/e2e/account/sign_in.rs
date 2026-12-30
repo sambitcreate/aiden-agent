@@ -107,7 +107,7 @@ fn a_copilot_account_signs_in_with_a_code_and_chats_with_its_own_models() {
                 Response::json(r#"{"token":"copilot-token","expires_at":4102444800}"#)
             }
             "/api.individual.githubcopilot.com/models" => Response::json(
-                r#"{"data":[{"id":"kimi-k3","model_picker_enabled":true,"policy":{"state":"enabled"}}]}"#,
+                r#"{"data":[{"id":"gemini-4-carbon","model_picker_enabled":true,"policy":{"state":"enabled"}}]}"#,
             ),
             "/api.individual.githubcopilot.com/chat/completions" => completion("Hello from Copilot."),
             _ => return None,
@@ -122,12 +122,12 @@ fn a_copilot_account_signs_in_with_a_code_and_chats_with_its_own_models() {
     assert_eq!(opened(&app), ["https://github.com/login/device"]);
     app.wait_until("the account", |a| a.h.by_key(BUILTIN_DIALOG).is_none());
     let listed = |a: &AppHarness| a.state().providers.list.iter().find(|p| p.id == "github-copilot").cloned().unwrap();
-    app.wait_until("its models", |a| listed(a).models == ["kimi-k3"]);
+    app.wait_until("its models", |a| listed(a).models == ["gemini-4-carbon"]);
     assert!(listed(&app).has_key);
     assert_eq!(stored(&app, "github-copilot").unwrap().get("refresh"), Some(&json!("gho_1")));
 
     app.click_button("Back to app");
-    choose(&mut app, "github-copilot", "kimi-k3");
+    choose(&mut app, "github-copilot", "gemini-4-carbon");
     app.send("Hi");
     app.wait_for_reply("Hello from Copilot.");
     let chat = &to(&hosted, "/api.individual.githubcopilot.com/chat/completions")[0];
@@ -243,9 +243,9 @@ fn a_saved_model_that_the_account_may_not_use_is_refused_with_nothing_sent() {
     app.finish_lm_studio_onboarding();
     let expires = (app.state().now() + 24 * HOUR_MS) as f64;
     let credential = json!({ "type": "oauth", "access": "copilot-token", "refresh": "gho_1", "expires": expires,
-        "availableModelIds": ["kimi-k3"] });
+        "availableModelIds": ["gemini-4-carbon"] });
     store(&mut app, "github-copilot", credential);
-    let other = aiden_pi_ai::catalog::pinned_models("github-copilot").into_iter().find(|model| model.id != "kimi-k3");
+    let other = aiden_pi_ai::catalog::pinned_models("github-copilot").into_iter().find(|model| model.id != "gemini-4-carbon");
     let other = other.expect("another model").id;
     choose(&mut app, "github-copilot", &other);
     app.send("Hi");

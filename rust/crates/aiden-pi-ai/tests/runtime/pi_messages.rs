@@ -12,7 +12,7 @@ use aiden_testkit::net::{FakeHttp, Response};
 use super::{client, final_message, kinds, text_of, user};
 
 fn model(base_url: &str) -> Model {
-    let pinned = pinned_model("radius", "balanced").expect("a pinned Radius model");
+    let pinned = pinned_model("radius", "deepseek-v4.1-flash").expect("a pinned Radius model");
     assert_eq!(pinned.api, "pi-messages");
     Model { base_url: format!("{base_url}/v1/"), ..pinned }
 }
@@ -71,7 +71,7 @@ fn a_reply_carries_its_text_thinking_and_usage() {
     assert_eq!((request.method.as_str(), request.path.as_str()), ("POST", "/v1/messages"));
     assert_eq!(request.header("authorization"), Some("Bearer radius-access"));
     let body = aiden_json::parse(&request.body_text()).unwrap();
-    assert_eq!(body.get("model"), Some(&json!("balanced")));
+    assert_eq!(body.get("model"), Some(&json!("deepseek-v4.1-flash")));
     assert_eq!(body.get("options"), Some(&json!({ "reasoning": "high", "sessionId": "chat-1" })));
     let messages = body.get("context").and_then(|context| context.get("messages")).and_then(Value::as_array).unwrap();
     let roles: Vec<_> = messages.iter().map(|message| message.get("role").and_then(Value::as_str).unwrap()).collect();

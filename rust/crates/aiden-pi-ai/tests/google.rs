@@ -1,6 +1,6 @@
 //! Byte goldens and loopback behaviour for the Google Gemini wire (`google-generative-ai`).
 //!
-//! `rust/tools/ts-fixtures/provider-protocol/google-golden.mjs` drives the real pi-ai 1.8.0
+//! `rust/tools/ts-fixtures/provider-protocol/google-golden.mjs` drives the real pi-ai 1.10.0
 //! adapter through `streamSimple` with the global `fetch` replaced by an in-process responder, and
 //! records each request (URL, headers, exact body bytes), the SSE chunks and every event.
 

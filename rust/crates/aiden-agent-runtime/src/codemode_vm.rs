@@ -186,6 +186,8 @@ fn boot<'js>(
             aiden_json::to_string(&aiden_json::Value::Array(tools)),
             aiden_json::to_string(&aiden_json::Value::Array(globals)),
             aiden_json::to_string(&aiden_json::Value::Object(store)),
+            // `pendingJson`: Aiden starts a script only when its tools are there.
+            "[]",
         ))?;
         let settle: Function<'js> = api.get("settle")?;
         let run: Function<'js> = api.get("run")?;
@@ -206,7 +208,7 @@ fn boot<'js>(
     let mut options = EvalOptions::default();
     options.strict = false;
     options.filename = Some("codemode.js".to_owned());
-    let source = format!("(async (tools, console) => {{{}\n}})", start.code);
+    let source = format!("(async () => {{{}\n}})", start.code);
     let script: Function<'js> = match ctx.eval_with_options(source, options) {
         Ok(script) => script,
         Err(rquickjs::Error::Exception) => {
