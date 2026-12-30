@@ -217,6 +217,16 @@ fn select<S>(s: &mut S, on_select: &SelectHandler<S>, tablist: &str, (id, keys):
     on_select(s, id, tx);
 }
 
+/// Shows the selected tab when it, or the number of tabs, changes: however it was opened, and when
+/// the strip first shows (the layout effect on `[selectedId, tabs.length]`).
+fn keep_in_view(tablist: &str, wrap_key: &str, count: usize) -> El {
+    let (list, tab) = (tablist.to_owned(), wrap_key.to_owned());
+    // The key names what it follows, so a change is a new element that mounts.
+    el().key(format!("{wrap_key}-in-view-{count}"))
+        .a11y_hidden()
+        .on_mount_any(move |tx: &mut Tx| tx.scroll_into_view_in(list.clone(), tab.clone()))
+}
+
 /// `WorkbenchTabStrip`.
 pub fn workbench_tab_strip<S: 'static>(strip: WorkbenchStrip<S>, look: &WorkbenchLook<'_, S>) -> El {
     let WorkbenchStrip { tabs, prefix, keys, busy, on_select, on_close_tab, on_rename, .. } = strip;
@@ -306,10 +316,12 @@ pub fn workbench_tab_strip<S: 'static>(strip: WorkbenchStrip<S>, look: &Workbenc
             (None, Some(wrap)) => wrap(button),
             (None, None) => button,
         };
+        let in_view = tab.selected.then(|| keep_in_view(&keys.tablist, &wrap_key, order.len()));
         let mut wrapper = row().key(wrap_key).items_center().radius(RADII.control).child(shown);
         if tab.selected {
             wrapper = wrapper.fill(p.list_selection);
         }
+        wrapper = wrapper.children(in_view);
         if closable {
             let removed = Rc::clone(&on_close_tab);
             wrapper = wrapper.child(

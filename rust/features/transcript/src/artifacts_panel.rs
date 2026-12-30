@@ -162,12 +162,24 @@ pub struct ArtifactsPanelUi {
     pub work: ArtifactWork,
     /// Last seen `(artifact_id, revision, approved, active)` for auto-refresh edge detection.
     pub last_refresh_key: Option<(String, u64, bool, bool)>,
+    /// The interval of the page on screen (`setInterval` in `useArtifactRefresh`).
+    pub interval: Option<RefreshInterval>,
     /// Local page state remembered per `artifact_id` (`(revision, state)`).
     pub remembered_state: BTreeMap<String, (u64, BTreeMap<String, serde_json::Value>)>,
     /// Active `(artifact_id, revision)` currently rendered, to detect page/revision switches.
     pub rendered_page: Option<(String, u64)>,
     /// Pending unsaved state `(artifact_id, revision, state)` waiting to flush.
     pub dirty_state: Option<(String, u64, BTreeMap<String, serde_json::Value>)>,
+}
+
+/// A shown page's running interval.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RefreshInterval {
+    workspace_id: String,
+    artifact_id: String,
+    seconds: u64,
+    /// When it next comes due, on the host's clock.
+    due_ms: u64,
 }
 
 /// What the Artifacts panel reads from and asks its host to do.
@@ -414,7 +426,8 @@ pub fn artifacts_panel_sync(host: &mut dyn ArtifactsPanelHost) {
         pid == &view.artifact.id && *prev_rev == view.artifact.revision && !prev_approved && approved
     });
     host.artifacts_ui_mut().last_refresh_key = Some(next_key);
-    if !active || !view.artifact.refresh.on_open {
+    // Allowing the page's commands loads what they read, also on a page that does not refresh when opened.
+    if !active || !(view.artifact.refresh.on_open || newly_approved) {
         return;
     }
     let ws_access = ws_ref.as_ref();
@@ -434,6 +447,45 @@ pub fn artifacts_panel_sync(host: &mut dyn ArtifactsPanelHost) {
     if should_refresh {
         host.artifacts_refresh(&ws_ref.id, &view.artifact.id);
     }
+}
+
+/// Re-reads the shown page's sources each time its `refresh.intervalSeconds` have passed while its tab is
+/// active; an interval that comes due while the window is hidden is skipped. Returns how many
+/// milliseconds from now the next one comes due, for the host to call this again.
+pub fn artifacts_panel_interval(host: &mut dyn ArtifactsPanelHost, window_visible: bool) -> Option<u64> {
+    let now_ms = host.now_ms().max(0.0) as u64;
+    let shown = running_interval(host);
+    let previous = host.artifacts_ui_mut().interval.take();
+    let (workspace_id, artifact_id, seconds) = shown?;
+    let period_ms = seconds.saturating_mul(1_000);
+    let mut due_ms = previous
+        .filter(|p| p.workspace_id == workspace_id && p.artifact_id == artifact_id && p.seconds == seconds)
+        // A clock set back must not hold the page for longer than its interval.
+        .map_or(now_ms + period_ms, |p| p.due_ms.min(now_ms + period_ms));
+    let due = now_ms >= due_ms;
+    if due {
+        due_ms = now_ms + period_ms;
+    }
+    host.artifacts_ui_mut().interval =
+        Some(RefreshInterval { workspace_id: workspace_id.clone(), artifact_id: artifact_id.clone(), seconds, due_ms });
+    if due && window_visible {
+        host.artifacts_refresh(&workspace_id, &artifact_id);
+    }
+    Some(due_ms - now_ms)
+}
+
+/// `(workspace, page, seconds)` of the shown page, when it has an interval and may read its sources.
+fn running_interval(host: &dyn ArtifactsPanelHost) -> Option<(String, String, u64)> {
+    let workspace = host.artifacts_workspace().filter(|_| host.artifacts_active())?;
+    let state = host.artifacts_state();
+    if state.workspace_id.as_deref() != Some(workspace.id.as_str()) {
+        return None;
+    }
+    let shown = pick_workspace_artifact(&state.views, host.artifacts_selected_id())?;
+    let view = state.views.iter().find(|view| view.artifact.id == shown)?;
+    let seconds = view.artifact.refresh.interval_seconds.filter(|seconds| *seconds > 0)?;
+    workspace_artifact_can_refresh(view, Some(&workspace.as_ref()))
+        .then(|| (workspace.id.clone(), view.artifact.id.clone(), seconds))
 }
 
 /// Shows what `importPreview` answered: a ready page opens the preview dialog (focus returns to

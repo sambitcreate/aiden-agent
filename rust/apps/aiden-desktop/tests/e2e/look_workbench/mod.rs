@@ -89,7 +89,25 @@ pub(super) fn snap(app: &mut AppHarness, story: &str) {
 
 fn open(app: &mut AppHarness, tab: EnvironmentTab) {
     app.h.update(move |s, tx| s.open_environment_tab(tab, tx));
-    app.pump();
+    for _ in 0..40 {
+        app.pump();
+    }
+    the_selected_tab_shows(app);
+}
+
+/// The strip keeps the selected tool's tab in view, however it was opened (`WorkbenchTabStrip`).
+fn the_selected_tab_shows(app: &AppHarness) {
+    let strips = app.h.all_by_role("tablist");
+    let selected = app.h.all_by_role("tab").into_iter().filter(|tab| tab.info.item_selected);
+    let mut seen = 0;
+    for tab in selected {
+        let inside = |strip: &&aiden_e2e::Node| tab.info.path.starts_with(&format!("{}/", strip.info.path));
+        let Some(strip) = strips.iter().find(inside) else { continue };
+        let ([x, _, w, _], [left, _, room, _]) = (tab.info.rect, strip.info.rect);
+        assert!(x >= left - 0.5 && x + w <= left + room + 0.5, "{:?} is outside {:?}", tab.info, strip.info.rect);
+        seen += 1;
+    }
+    assert!(seen > 0, "no tab is selected");
 }
 
 /// The tools of the workbench that need nothing but a workspace with changes.
@@ -127,12 +145,46 @@ fn the_workbench_tools_as_main_draws_them() {
     open(&mut app, EnvironmentTab::Subagents);
     snap(&mut app, "subagents-empty");
     open(&mut app, EnvironmentTab::Browser);
+    assert!(app.role("tab", "Browser").is_some(), "the Browser without a page has its tab");
     snap(&mut app, "browser-empty");
     open(&mut app, EnvironmentTab::Terminal);
     for _ in 0..200 {
         app.pump();
     }
     snap(&mut app, "terminal");
+}
+
+/// The Subagents tab with a helper at work, one that is done and one that failed.
+#[test]
+fn the_list_of_helpers_as_main_draws_it() {
+    let mut app = launch(workspace());
+    app.send("Help me plan the launch checklist.");
+    app.wait_for_reply(aiden_e2e::E2E_ASSISTANT_RESPONSE);
+    let chat = app.state().open_chat_id().expect("an open chat").to_owned();
+    let story: serde_json::Value =
+        serde_json::from_str(include_str!("../../../../../parity/fixtures/workbench/stories/subagents.json"))
+            .expect("the story");
+    // The same moments as in the story, moved to now.
+    let shift = app.state().now() - 1_764_000_100_000;
+    for mut run in story["channels"]["subagents:list"].as_array().expect("its helpers").clone() {
+        run["chatId"] = chat.clone().into();
+        for time in ["startedAt", "updatedAt", "finishedAt"] {
+            if let Some(at) = run[time].as_i64() {
+                run[time] = (at + shift).into();
+            }
+        }
+        let run = aiden_subagents::wire::parse_subagent_run_snapshot(&run).expect("a valid helper");
+        let chat = chat.clone();
+        app.h.update(move |s, _| {
+            s.handle_subagents_event(aiden_desktop::subagents_ui::SubagentsEvent::Snapshot {
+                chat_id: chat,
+                snapshot: run,
+            });
+        });
+    }
+    open(&mut app, EnvironmentTab::Subagents);
+    app.wait_until("the helpers", |a| a.h.by_key("subagent-usage-run-2").is_some());
+    snap(&mut app, "subagents");
 }
 
 /// Quick View with its cards open, the Git menu and its two dialogs.
@@ -255,7 +307,11 @@ fn the_design_canvas_as_main_draws_it() {
         select(&mut app, "f2", Some(tab));
         snap(&mut app, story);
     }
-    app.h.update(|s, _| s.design_pane.shell.panel.open = false);
+    // The canvas is narrower than its actions here; the panel's own button still closes it.
+    let close = app.button("Hide side panel").expect("the panel's button");
+    assert!(app.h.hittable(&close), "{:?}", close.info.rect);
+    app.h.click_node(&close);
+    app.wait_until("the panel to close", |a| a.button("Show side panel").is_some());
     app.click_key(aiden_feature_design_mode::panels::find::FIND_BUTTON_KEY);
     app.wait_until("the frames", |a| a.role("listbox", "Frames").is_some());
     snap(&mut app, "design-find");

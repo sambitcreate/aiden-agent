@@ -1698,6 +1698,16 @@ fn strip_tabs(s: &App) -> Vec<StripTab> {
             target: StripTarget::Tool(tab),
         });
     }
+    // Without a page the Browser is a tool like the others (`environment-panel-surface.tsx:446-478`).
+    if active == EnvironmentTab::Browser && browser.tabs.is_empty() {
+        tabs.push(StripTab {
+            key: active.tab_key().to_owned(),
+            id: active.id().to_owned(),
+            label: active.label().to_owned(),
+            selected: true,
+            target: StripTarget::Tool(active),
+        });
+    }
     tabs
 }
 

@@ -18,7 +18,7 @@ use aiden_transcript_core::subagent_tree::{
     build_subagent_workflow_trees, subagent_tree_is_expanded, subagent_tree_key_result,
 };
 use aiden_transcript_core::subagent_view::{
-    SubagentRunView, snapshot_fields, subagent_activity_mark, subagent_model_display,
+    SubagentRunView, SubagentViewState, snapshot_fields, subagent_activity_mark, subagent_model_display,
 };
 use aiden_transcript_core::subagent_view_state::{
     SubagentRunPresentation, SubagentRunPresentationState, ValidatedSubagentSnapshot, derive_subagent_run_presentation,
@@ -33,7 +33,8 @@ use crate::helper_chat::{
 };
 use crate::panel_state::{
     SubagentDetailAnnouncementState, SubagentDetailPresentation, SubagentPanelFocusSurface,
-    subagent_detail_pending_loading, subagent_detail_presentation,
+    format_subagent_usage_summary_line, subagent_detail_pending_loading, subagent_detail_presentation,
+    subagent_run_usage_total_tokens,
 };
 use aiden_subagents::escalation_v2::SubagentPendingEscalationView;
 use aiden_transcript_core::subagent_helper_chat::subagent_helper_transcript_refetch_reason;
@@ -41,6 +42,7 @@ use aiden_transcript_core::subagent_transcript::MergedSubagentTranscript;
 use aiden_ui::activity_mark::{self, ActivityMark as UiMark, MarkProps};
 use aiden_ui::components::button::{Button, Size, Variant};
 use aiden_ui::components::text::{BadgeColor, badge};
+use aiden_ui::typo::TABULAR;
 use aiden_ui::{Pal, Type};
 use rune::{El, Key, ScrollSpec, Tx, col, el, icon, row, text};
 
@@ -721,7 +723,15 @@ fn roster_node<H: SubagentsPanelHost>(
     let role = run.role.map(|r| r.as_str()).unwrap_or("unknown");
     let expanded = subagent_tree_is_expanded(node, props.tree_expansion);
     // `presentationByRunId`: Stopping…, or the stale-active / saving copy (`displayState`).
-    let display_state = subagent_run_presentation(props, run).label;
+    let presentation = subagent_run_presentation(props, run);
+    let display_state = presentation.label;
+    // `stateTone`, and `presentation.state === "stale_active"`.
+    let state_ink = match run.state {
+        SubagentViewState::Failed => p.support[0].fill,
+        SubagentViewState::TimedOut | SubagentViewState::NeedsAttention => p.support[2].fill,
+        _ if presentation.state == SubagentRunPresentationState::StaleActive => p.support[2].fill,
+        _ => p.text3,
+    };
     // `contextUsageByRunId`: supplied for active runs only.
     let context_usage = props.context_usage.get(&run_id).filter(|_| run.state.is_active()).copied();
     let context_labels = context_usage.map(subagent_context_usage_labels);
@@ -753,7 +763,7 @@ fn roster_node<H: SubagentsPanelHost>(
         label.push_str(&format!(", {hidden} hidden descendant{}", if hidden == 1 { "" } else { "s" }));
     }
 
-    let mut lines = col().grow(1.0).min_w(0.0).child(text(&run.label).font(t.small_strong).color(p.text).nowrap());
+    let mut lines = col().grow(1.0).min_w(0.0).child(text(&run.label).font(t.small_strong).color(p.text).truncate());
     lines = lines.child(
         text(pending_question.clone().unwrap_or_else(|| {
             run.snapshot.as_ref().map_or_else(
@@ -761,13 +771,31 @@ fn roster_node<H: SubagentsPanelHost>(
                 |snapshot| snapshot_fields(snapshot).task_preview.to_owned(),
             )
         }))
+        .key(format!("subagent-task-{run_id}"))
         .font(t.small)
         .color(p.text2)
-        .nowrap(),
+        .mt(2.0)
+        .truncate(),
     );
     if let Some(model) = recorded_model.as_ref().filter(|model| model.child_specific) {
         let line = [Some(model.model.as_str()), model.effort].into_iter().flatten().collect::<Vec<_>>().join(" · ");
-        lines = lines.child(text(line).key(format!("subagent-model-{run_id}")).font(t.small).color(p.text3).nowrap());
+        lines = lines
+            .child(text(line).key(format!("subagent-model-{run_id}")).font(t.small).color(p.text3).mt(2.0).truncate());
+    }
+    let usage = match &run.snapshot {
+        Some(SubagentRunSnapshot::V2(snapshot)) => snapshot.usage.as_ref(),
+        _ => None,
+    };
+    if let Some(usage) = usage.filter(|usage| subagent_run_usage_total_tokens(usage) > 0) {
+        let line = format_subagent_usage_summary_line(usage);
+        lines = lines.child(
+            text(line)
+                .key(format!("subagent-usage-{run_id}"))
+                .font(t.small.features(TABULAR))
+                .color(p.text3)
+                .mt(2.0)
+                .truncate(),
+        );
     }
     let mut item = row()
         .key(roster_row_key(&run_id))
@@ -814,9 +842,11 @@ fn roster_node<H: SubagentsPanelHost>(
             Some(_) => format!("{} active · {display_state}", node.active_descendant_count),
             None => display_state.clone(),
         })
+        .key(format!("subagent-state-{run_id}"))
         .font(t.small)
-        .color(p.text3)
-        .nowrap(),
+        .color(state_ink)
+        .max_w(144.0)
+        .truncate(),
     );
     if !node.children.is_empty() {
         item = item.expanded(expanded);
@@ -985,9 +1015,9 @@ fn workflow_lane<H: SubagentsPanelHost>(
         name.push_str(&format!(" Blocked at {blocked}"));
     }
     name.push_str(&format!(" {stepper} {pill_label}"));
-    let mut title = col().grow(1.0).min_w(0.0).child(text(&lane.label).font(t.small_strong).color(p.text).nowrap());
+    let mut title = col().grow(1.0).min_w(0.0).child(text(&lane.label).font(t.small_strong).color(p.text).truncate());
     if let Some(blocked) = &lane.blocked_by_stage_key {
-        title = title.child(text(format!("Blocked at {blocked}")).font(t.small).color(p.text3).nowrap());
+        title = title.child(text(format!("Blocked at {blocked}")).font(t.small).color(p.text3).truncate());
     }
     // `data-subagent-workflow-lane` (its status reads from the pill).
     let mut lane_col =
@@ -1067,8 +1097,8 @@ fn workflow_lane<H: SubagentsPanelHost>(
                     col()
                         .grow(1.0)
                         .min_w(0.0)
-                        .child(text(&stage.run.label).font(t.small).color(p.text).nowrap())
-                        .child(text(sub).font(t.small).color(p.text3).nowrap()),
+                        .child(text(&stage.run.label).font(t.small).color(p.text).truncate())
+                        .child(text(sub).font(t.small).color(p.text3).truncate()),
                 )
                 .child(workflow_status_pill(stage.status, p, t));
             if is_selected {

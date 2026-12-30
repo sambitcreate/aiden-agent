@@ -499,7 +499,22 @@ fn render_loaded_canvas<S: HasDesignCanvasShell>(
         );
     }
 
-    // The tools and the canvas's actions float over the pane, as `StudioCanvas` draws them.
+    if !presenting && state.sync.view().status == DesignCanvasStatus::Error {
+        surface = surface.child(
+            row()
+                .key("save-error-place")
+                .pin(Some(8.0), Some(56.0), Some(8.0), None)
+                .justify_center()
+                .raise()
+                .child(render_save_error_banner(host, pal, ty)),
+        );
+    }
+
+    region = region.child(surface);
+
+    // The tools and the canvas's actions float over the pane, as `StudioCanvas` draws them. They
+    // stand outside its clip: on a narrow pane the actions run over the edge of the side panel, so
+    // the button that closes that panel stays in reach.
     if !presenting {
         let bar = row()
             .key("design-canvas-top-bar")
@@ -511,20 +526,8 @@ fn render_loaded_canvas<S: HasDesignCanvasShell>(
             .child(col().min_w(0.0).shrink().child(render_composed_toolbar(host, doc, pal, ty, motion)))
             .child(el().grow(1.0))
             .child(render_actions_toolbar(host, pal, ty, motion));
-        surface = surface.child(bar);
-        if state.sync.view().status == DesignCanvasStatus::Error {
-            surface = surface.child(
-                row()
-                    .key("save-error-place")
-                    .pin(Some(8.0), Some(56.0), Some(8.0), None)
-                    .justify_center()
-                    .raise()
-                    .child(render_save_error_banner(host, pal, ty)),
-            );
-        }
+        region = region.child(bar);
     }
-
-    region = region.child(surface);
 
     // Active dialogs / popovers / open menus (painted above canvas surface).
     if let Some(menu) = &state.open_menu {
