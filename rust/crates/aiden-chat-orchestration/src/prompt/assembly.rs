@@ -9,10 +9,10 @@ use aiden_agent_core::AgentMessage;
 use aiden_generation_core::contracts::{MemoryFactsPort, MemoryScope, PortError};
 use aiden_generation_core::prompt_cache::stable_head_of;
 
-use super::memory_ext::{MEMORY_EXTENSION_ID, create_memory_extension};
+use super::memory_ext::{MEMORY_EXTENSION_ID, create_memory_extension, saves_memory, with_memory_guidance};
 use super::on_demand::{
-    AdmittedTool, OnDemandTools, create_on_demand_tools, default_on_demand_tool_names, is_codemode_callable,
-    partition_codemode_tools,
+    AdmittedTool, OnDemandTools, create_on_demand_tools, default_on_demand_tool_names, has_on_demand_load_notes,
+    is_codemode_callable, partition_codemode_tools,
 };
 use super::system::{
     BotDefinition, BotManagedWorkspaceResolution, BotWorkspacePromptAuthority, ChatSystemPromptPermission,
@@ -296,6 +296,15 @@ pub fn resolve_contribution_snapshot(
     })
 }
 
+/// Whether an extension's prompt comes with the `load_tools` answer instead: every tool it brings is held
+/// back and carries its guidance as load notes.
+fn guidance_waits_for_load(tools: &[AdmittedTool], held: &[AdmittedTool]) -> bool {
+    !tools.is_empty()
+        && tools
+            .iter()
+            .all(|tool| has_on_demand_load_notes(tool) && held.iter().any(|entry| entry.name() == tool.name()))
+}
+
 /// `assembleChatPrompt(input)`.
 pub fn assemble_chat_prompt(input: &ChatPromptAssemblyInput) -> Result<ChatPromptAssembly, String> {
     let bot_prompt = match &input.bot {
@@ -304,15 +313,32 @@ pub fn assemble_chat_prompt(input: &ChatPromptAssemblyInput) -> Result<ChatPromp
         }
         None => input.base_prompt.clone(),
     };
-    let resolved = resolve_contribution_snapshot(
+    let mut resolved = resolve_contribution_snapshot(
         &bot_prompt,
         &input.tools,
         &input.base_skill_resources,
         &input.extensions,
         input.extension_revision,
     )?;
+    let tools_off = input.model_options.as_ref().is_some_and(PromptModelOptions::tools_off);
+    let (declared, deferred_tools) = partition_codemode_tools(if tools_off { &[] } else { &resolved.tools });
+    let on_demand_tools =
+        if input.bot.is_none() && input.allow_on_demand_tools && declared.iter().any(|t| t.name() == "codemode") {
+            create_on_demand_tools(&declared, &default_on_demand_tool_names())
+        } else {
+            None
+        };
+    // Guidance that `load_tools` answers with is left out of the prompt until then.
+    if let Some(held) = &on_demand_tools {
+        for extension in &mut resolved.extensions {
+            if guidance_waits_for_load(&extension.tools, &held.on_demand) {
+                extension.system_prompt = None;
+            }
+        }
+        resolved.system_prompt = compose_system_prompt(&bot_prompt, &resolved.extensions);
+    }
     let mut contributions = resolved.clone();
-    if input.model_options.as_ref().is_some_and(PromptModelOptions::tools_off) {
+    if tools_off {
         contributions.tools.clear();
     }
 
@@ -334,13 +360,6 @@ pub fn assemble_chat_prompt(input: &ChatPromptAssemblyInput) -> Result<ChatPromp
         bot_instructions: bot_prompt[input.base_prompt.len()..].to_owned(),
     };
 
-    let (declared, deferred_tools) = partition_codemode_tools(&contributions.tools);
-    let on_demand_tools =
-        if input.bot.is_none() && input.allow_on_demand_tools && declared.iter().any(|t| t.name() == "codemode") {
-            create_on_demand_tools(&declared, &default_on_demand_tool_names())
-        } else {
-            None
-        };
     let on_demand_callable = on_demand_tools
         .as_ref()
         .map(|od| od.on_demand.iter().filter(|t| is_codemode_callable(t)).cloned().collect())
@@ -381,7 +400,9 @@ pub fn assemble_workspace_prompt_with_memory(
     let mut extensions = extra_extensions;
     if let Some((port, scope)) = memory {
         let mem_ext = create_memory_extension(port, scope).map_err(|e| e.to_string())?;
-        extensions.push(mem_ext);
+        let tools_off = model_options.as_ref().is_some_and(PromptModelOptions::tools_off);
+        extensions
+            .push(with_memory_guidance(mem_ext, !tools_off && saves_memory(tools.iter().map(AdmittedTool::name))));
     }
     let mut base_tool_names: Vec<String> = tools.iter().map(|t| t.name().to_owned()).collect();
     for ext in &extensions {

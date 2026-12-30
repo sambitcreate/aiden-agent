@@ -464,6 +464,22 @@
     }
   },
   {
+    "ts": "main/services/bot-routine-events/connector-discovery.test.ts",
+    "area": "bots",
+    "spec": "docs/plans/rust-rune-port-plan.md",
+    "kind": "integration",
+    "milestone": "v0.7",
+    "status": "ts-ahead",
+    "rust": [
+      "rust/apps/aiden-desktop/src/bots/routine_events/tests/connector_discovery.rs"
+    ],
+    "reason": "ported from main at 949c8031c2; this checkout does not have the TS file yet. The Bot source search runs over the real desktop host with real loopback MCP servers; the task source search shares ask_servers with it.",
+    "portedAgainst": {
+      "commit": "949c8031c2",
+      "sha256": "e592ea1206078789b9f7644e767e58eb729802ff3748f8ac9ef3a05969d4221a"
+    }
+  },
+  {
     "ts": "main/services/chat-attach-workspace.test.ts",
     "area": "agent",
     "spec": "docs/plans/rust-rune-port/agent.md",
@@ -1842,6 +1858,22 @@
     }
   },
   {
+    "ts": "main/services/mcp-push-events.test.ts",
+    "area": "agent",
+    "spec": "docs/plans/rust-rune-port/agent.md",
+    "kind": "integration",
+    "milestone": "v0.7",
+    "status": "ts-ahead",
+    "rust": [
+      "rust/crates/aiden-schedule/tests/parity/mcp_push_events.rs"
+    ],
+    "reason": "ported from main at 949c8031c2; this checkout does not have the TS file yet. The codemode watches and event subscriptions run in codemode/triggers.rs, and the stop of a listing in the desktop: a_stopped_listing_ends_at_once_and_asks_no_further_server.",
+    "portedAgainst": {
+      "commit": "949c8031c2",
+      "sha256": "14d316efd1ece14fa1fd998eb2196e58a7c7d91958143578d65b1f3a3cda8326"
+    }
+  },
+  {
     "ts": "main/services/mcp-resources.test.ts",
     "area": "agent",
     "spec": "docs/plans/rust-rune-port/agent.md",
@@ -2043,7 +2075,7 @@
     "rust": [
       "rust/crates/aiden-chat-orchestration/tests/parity/on_demand_tools.rs"
     ],
-    "reason": "14/14 cases ported, plus main v0.74's drawing-tool case. Workspace chat turns hold tools back behind load_tools through aiden_chat_orchestration::prompt::on_demand_turn, in the desktop app and in aiden serve; aiden_desktop e2e automation_runtime_contract::a_held_back_tool_is_declared_once_loaded_and_stays_for_the_next_message drives it through the app. apply_design_canvas_on_demand_summaries and withheld_until_loaded serve the design canvas tools.",
+    "reason": "14/14 cases ported, plus main v0.74's drawing-tool case. Workspace chat turns hold tools back behind load_tools through aiden_chat_orchestration::prompt::on_demand_turn, in the desktop app and in aiden serve; aiden_desktop e2e automation_runtime_contract::a_held_back_tool_is_declared_once_loaded_and_stays_for_the_next_message drives it through the app. apply_design_canvas_on_demand_summaries and withheld_until_loaded serve the design canvas tools. v0.75.0 (#1246): \"todo, web_search, and memory tools are on-demand and todo delivers its guidance on load\" is a unit test of on_demand_turn.rs over the real todo extension; e2e extensions_flows::todo_web_search_and_memory_wait_for_a_load_and_the_prompt_start_stays_put drives it through the app over three turns.",
     "portedAgainst": {
       "commit": "262ece632",
       "sha256": "80da2ebe1b06bf19354720b4372b17dbb8d92c2e65cd4b2d3089ac7b73a63730"
@@ -2997,6 +3029,22 @@
     "portedAgainst": {
       "commit": "c72afd766",
       "sha256": "241f9af24594b811b0e2501639b819da015b68f32ac9d1e9804fbabef0c15f04"
+    }
+  },
+  {
+    "ts": "main/shared/concurrency.test.ts",
+    "area": "agent",
+    "spec": "docs/plans/rust-rune-port/agent.md",
+    "kind": "unit",
+    "milestone": "v0.7",
+    "status": "ts-ahead",
+    "rust": [
+      "rust/crates/aiden-schedule/tests/parity/server_requests.rs"
+    ],
+    "reason": "ported from main at 949c8031c2; this checkout does not have the TS file yet. mapWithConcurrency is aiden_schedule::server_requests::ask_servers with its one limit, 4: the limit, the order and an empty list are ported. A limit of 0, a fraction or NaN does not exist for a const usize; a failure is an answer (Result), and a stop is checked by each question.",
+    "portedAgainst": {
+      "commit": "949c8031c2",
+      "sha256": "0fe1ff0c98c1e767c46accb0a8f2fe13ccf7941baecd2a88a19a79d850466ad3"
     }
   },
   {

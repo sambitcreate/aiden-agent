@@ -1,8 +1,8 @@
 //! port-of: renderer/lib/composer-draft-store.test.ts
 
 use aiden_composer_core::draft_store::{
-    COMPOSER_DRAFT_WRITE_DELAY_MS, COMPOSER_DRAFT_WRITE_MAX_WAIT_MS, DraftDelivery, DraftStore, MemoryDraftStorage,
-    StageOptions,
+    COMPOSER_DRAFT_WRITE_DELAY_MS, COMPOSER_DRAFT_WRITE_MAX_WAIT_MS, DraftChips, DraftDelivery, DraftStore,
+    MemoryDraftStorage, StageOptions,
 };
 use aiden_json::{Value, json};
 use aiden_protocol::Attachment;
@@ -199,6 +199,7 @@ fn grabbed_elements_and_thumbnails_stay_in_memory_per_chat_and_never_write_to_lo
         "Retry this",
         std::slice::from_ref(&thumb),
         std::slice::from_ref(&element),
+        &DraftChips::default(),
     );
     drafts.unmount("chat-live");
     let Some(DraftDelivery::Restored { text, grabbed_elements, .. }) = restored else { panic!("delivered") };
@@ -210,7 +211,55 @@ fn grabbed_elements_and_thumbnails_stay_in_memory_per_chat_and_never_write_to_lo
         .collect();
     assert_eq!(grabbed_ids, vec!["el-1"]);
 
-    drafts.restore_unsent_message("chat-closed", "Later", std::slice::from_ref(&thumb), std::slice::from_ref(&element));
+    drafts.restore_unsent_message(
+        "chat-closed",
+        "Later",
+        std::slice::from_ref(&thumb),
+        std::slice::from_ref(&element),
+        &DraftChips::default(),
+    );
     assert_eq!(drafts.grabbed_elements("chat-closed")[0].get("id").and_then(Value::as_str), Some("el-1"));
     drafts.discard("chat-closed");
+}
+
+/// rust-only: v0.75.0: review comment drafts stay in memory per chat, clear on discard, and restore on failed send
+#[test]
+fn review_comment_drafts_stay_in_memory_per_chat_clear_on_discard_and_restore_on_failed_send() {
+    use aiden_composer_core::review_comments::ReviewComment;
+    let chips = |comment: ReviewComment| DraftChips { review_comments: vec![comment], ..DraftChips::default() };
+    let review = "renderer/components/review-panel.tsx";
+    let a = chips(ReviewComment::on_diff("rc-a", review, "L10-L12", "Check truncation", &["+const a = 1;"]));
+    let files = "renderer/components/files-panel.tsx";
+    let b = chips(ReviewComment::on_file("rc-b", files, "const b = 2;", 1, 1, "Simplify handler"));
+
+    let mut drafts = store();
+    drafts.save_chips("chat-rc-a", &a);
+    drafts.save_chips("chat-rc-b", &b);
+    assert_eq!((drafts.chips("chat-rc-a"), drafts.chips("chat-rc-b")), (a.clone(), b.clone()));
+    drafts.flush_all();
+    assert!(drafts.storage().items.is_empty(), "nothing of a chip is ever saved");
+
+    drafts.discard("chat-rc-a");
+    assert_eq!((drafts.chips("chat-rc-a"), drafts.chips("chat-rc-b")), (DraftChips::default(), b));
+
+    drafts.restore_unsent_message("chat-rc-a", "Retry comment", &[], &[], &a);
+    assert_eq!(drafts.chips("chat-rc-a"), a);
+    assert_eq!(drafts.load("chat-rc-a").text, "Retry comment");
+}
+
+/// `seedComposerAttachments` (renderer/lib/composer-draft-store.ts:322 of v0.75.0) takes a PDF with
+/// its bytes only.
+#[test]
+fn a_seeded_pdf_needs_its_bytes() {
+    let pdf = |id: &str, data: Option<&str>| -> Attachment {
+        let mut pdf =
+            json!({ "id": id, "name": "a.pdf", "mimeType": "application/pdf", "kind": "document", "size": 5 });
+        if let (Some(data), Some(pdf)) = (data, pdf.as_object_mut()) {
+            pdf.insert("data", data.into());
+        }
+        aiden_json::from_value(pdf).expect("a PDF")
+    };
+    let mut drafts = store();
+    drafts.seed_attachments("chat", &[pdf("whole", Some("JVBERi0=")), pdf("reference", None)]);
+    assert_eq!(drafts.take_attachment_seed("chat"), Some(vec![pdf("whole", Some("JVBERi0="))]));
 }

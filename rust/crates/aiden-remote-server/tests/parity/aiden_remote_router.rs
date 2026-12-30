@@ -2201,7 +2201,7 @@ async fn revision_75_agents_acceptance_v1_advertises_on_server() {
     let server = app.get("/server").await.json().unwrap();
     assert!(strings(server.get("serverCapabilities")).contains(&"agents:acceptance-v1".to_owned()));
     let health = app.get("/health?detail=host").await.json().unwrap();
-    assert_eq!(health.get("contractRevision").and_then(Value::as_f64), Some(76.0));
+    assert_eq!(health.get("contractRevision").and_then(Value::as_f64), Some(77.0));
 }
 
 /// ts: revision 76: agents:custom-v1 advertises on /server and negotiates via /device/capabilities
@@ -2216,7 +2216,7 @@ async fn revision_76_agents_custom_v1_advertises_on_server() {
     let server = app.get("/server").await.json().unwrap();
     assert!(strings(server.get("serverCapabilities")).contains(&"agents:custom-v1".to_owned()));
     let health = app.get("/health?detail=host").await.json().unwrap();
-    assert_eq!(health.get("contractRevision").and_then(Value::as_f64), Some(76.0));
+    assert_eq!(health.get("contractRevision").and_then(Value::as_f64), Some(77.0));
 }
 
 /// ts: revision 77: agents:usage-v1 advertises on /server and negotiates via /device/capabilities
@@ -2231,7 +2231,7 @@ async fn revision_77_agents_usage_v1_advertises_on_server() {
     let server = app.get("/server").await.json().unwrap();
     assert!(strings(server.get("serverCapabilities")).contains(&"agents:usage-v1".to_owned()));
     let health = app.get("/health?detail=host").await.json().unwrap();
-    assert_eq!(health.get("contractRevision").and_then(Value::as_f64), Some(76.0));
+    assert_eq!(health.get("contractRevision").and_then(Value::as_f64), Some(77.0));
 }
 
 /// ts: revision 78: agents:watchdog-v1 advertises on /server and negotiates via /device/capabilities
@@ -2246,7 +2246,7 @@ async fn revision_78_agents_watchdog_v1_advertises_on_server() {
     let server = app.get("/server").await.json().unwrap();
     assert!(strings(server.get("serverCapabilities")).contains(&"agents:watchdog-v1".to_owned()));
     let health = app.get("/health?detail=host").await.json().unwrap();
-    assert_eq!(health.get("contractRevision").and_then(Value::as_f64), Some(76.0));
+    assert_eq!(health.get("contractRevision").and_then(Value::as_f64), Some(77.0));
 }
 
 /// ts: revision 79: agents:workflows-v1 advertises on /server and negotiates via /device/capabilities
@@ -2261,7 +2261,7 @@ async fn revision_79_agents_workflows_v1_advertises_on_server() {
     let server = app.get("/server").await.json().unwrap();
     assert!(strings(server.get("serverCapabilities")).contains(&"agents:workflows-v1".to_owned()));
     let health = app.get("/health?detail=host").await.json().unwrap();
-    assert_eq!(health.get("contractRevision").and_then(Value::as_f64), Some(76.0));
+    assert_eq!(health.get("contractRevision").and_then(Value::as_f64), Some(77.0));
 }
 
 /// ts: chat:continue-in-new-chat is offered only while the host can continue a chat elsewhere, and its body reaches the fork route

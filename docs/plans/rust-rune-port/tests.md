@@ -599,6 +599,31 @@ Captures pin the page timezone to UTC (the Rust goldens use a fixed UTC clock) a
 Chromium through `lib/chromium-classic-scrollbars.sh` (`-AppleShowScrollBars Always`; Playwright
 rejects non-flag `args`), so scrollbar gutters do not depend on the host's settings.
 
+#### 3.6.1a Reviewed differences from the React references
+
+`golden::assert_story` compares every story with React first, at the limits of section 3.3 (they are
+the same for every story). Rune and Chromium smooth edges differently, so many right pictures miss
+the limits by a few edge pixels. Such a story keeps, in the crate that tests it,
+`tests/golden/accepted/<story>/`: `<variant>.png`, the Rust picture somebody compared with React's,
+and `accepted.json`, with the reason and the fingerprint of the `reference.png` it was judged
+against (and tree rows or rects that are different on purpose). From then on the render must match
+that picture, text included. These pictures are not references: deleting `accepted/` shows every
+remaining difference from React again. An entry without a reason, one judged against another React
+picture and one that is no longer needed fail.
+
+To renew one after a change of the design:
+
+1. `AIDEN_UPDATE_GOLDENS=1 cargo test -p <crate> --test golden` writes the new pictures with an
+   empty reason, so the next normal run is still red.
+2. Look at the old picture (git), the new one and React's `reference.png`, and compare with the
+   renderer's own code. If the app is wrong, fix it and start again. The text mask of React's
+   comparison hides moved text, so check the text's place by eye.
+3. Write the reason of each picture into `accepted.json` and run the test again.
+
+React references captured after v0.70 that the shared `rust/parity/reference/` does not hold yet
+live in the testing crate's `tests/golden/reference/<story>/<variant>/`, which is read first.
+The full-window scenes of `aiden-desktop` (`golden::assert_scene_pixels`) follow the same rules.
+
 #### 3.6.2 Linux golden container
 
 Linux Chromium references and the Rune render they are compared with are produced in **one**

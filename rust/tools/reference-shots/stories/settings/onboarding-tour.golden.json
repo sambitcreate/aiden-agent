@@ -10,18 +10,13 @@
     "selector": "[data-reference-story]",
     "tree": "[data-onboarding-active='true']"
   },
-  "steps": [
-    {
-      "click": "summary:has-text('Other features and privacy')"
-    }
-  ],
   "rects": {
     "case": {
       "selector": ":scope",
       "rune": "case"
     },
     "panel": {
-      "selector": "[data-onboarding-active='true'] > section",
+      "selector": "[data-onboarding-active='true'] div:has(> [data-onboarding-scroll])",
       "scope": "document",
       "rune": "onboarding-panel"
     },

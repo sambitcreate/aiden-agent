@@ -1,0 +1,22 @@
+[package]
+name = "aiden-pdf"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Recognises a PDF, tells whether it needs a password, and reads its text within fixed limits."
+
+[dependencies]
+aiden-core.workspace = true
+aes.workspace = true
+cbc.workspace = true
+flate2.workspace = true
+memchr.workspace = true
+sha2.workspace = true
+
+[dev-dependencies]
+aiden-testkit.workspace = true
+pretty_assertions.workspace = true
+
+[lints]
+workspace = true

@@ -95,6 +95,28 @@ Commands like `/goal` and `/until` act on the computer, and `/until` runs a shel
 
 The record is `TypedText` in `rust/crates/aiden-ui/src/typed_text.rs`. It is closed by default: code that writes to a message box and says nothing makes the text words. A draft that goes on in another chat's box is copied with its authorship and gets a record of its own, so what the person does in one box says nothing about the other. A deletion leaves the text the person's only when the record describes the text the box held just before it. Who wrote a draft is not saved: one that comes back after a restart is words until the person types in it.
 
+## Review comments and quotes (Rust app)
+
+A message takes up to 10 review comments (a note on lines of a file or a diff) and up to 10 quotes (a passage of a reply or a file). Each is a chip above the message box; resting on it or clicking it opens a card with the whole text.
+
+- To quote a message, select text in it. When the selection ends, a small **Quote** button appears beside it; Escape hides it until the selection changes. Right-click on the selected text, or `⇧F10`, has **Copy** and **Quote** too, above the forks. Only text of one finished message can be quoted. The Cards view has no Quote button.
+- A sent message shows its quotes as cards above its text. A click opens the whole quote. The message's own text and its Copy leave the quotes out. A block that Aiden did not write exactly so stays plain text.
+- They go with the next message. The model gets the quotes first, then the typed words, then the review comments with their excerpts, marked as reference material and not as instructions. A message can consist of chips alone.
+- Backspace at the start of the text takes the last chip: page elements go first, then review comments, then quotes. A chip's own button removes that chip.
+- Each chat keeps its own chips while another chat is open. They are held in memory only, so quitting Aiden drops them.
+- A send that fails, a canceled **New worktree** send and an early Stop put the typed words and the chips back as they were.
+- Steer sends quotes as part of the text. A message with review comments waits in the queue instead.
+- Commands get the typed words only, and the chips stay for the next message. `/btw` is refused while a review comment is attached. (The Electron app drops the chips when a command runs.)
+- All limits count: 1 MB for the whole message, 8,000 characters per excerpt, with a note when it was cut, and 64 KB of review comments or 128 KB of quotes. What does not fit is refused with its reason.
+
 ## Desktop question countdown
 
 While a question with a deadline is open, the desktop composer shows one countdown above the question card. Chat updates preserve the current answer and update that countdown in place. Answering or dismissing the question removes the countdown; a later question starts with its own card and countdown.
+
+## Attached PDFs
+
+A PDF up to 8 MB can be picked, dropped or pasted into a message, 16 MB of images and PDFs together. A file without the `.pdf` ending counts as one when it begins like one. An empty, damaged, too large or password-protected PDF is refused with its reason; one that only limits printing or copying is taken. The chip says how the chosen model reads it: **Native PDF** when the catalog lists both image and PDF input, **Text only** when it doesn't, and **PDF** when nothing is known about the model. A draft, a queued message, an early Stop and **Edit in fork** keep the PDF with its words.
+
+In the Rust app `rust/crates/aiden-pdf` recognises a PDF and reads its text: at most 100,000 characters, 200 pages, 16 MiB unpacked (4 MiB from one stream), 20,000 objects and 5 seconds, always off the window's thread, with the last 64 texts kept in memory. The bytes come from strangers, so nothing in it recurses and every scan counts against the time limit. Text of files that are encrypted without a password, and text inside form XObjects, is not read.
+
+`QuickChatBridge::pdf_attachments` is the one switch of the feature for both windows. It stays off, and a PDF is refused like any other unknown file, until models are sent PDFs. Bots answer "Bots take photos and text files for now."; phones and paired computers take images and text only (`docs/aiden-remote-api-v1.md`).

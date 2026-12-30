@@ -1,0 +1,20 @@
+{
+  "pictures": {
+    "aiden-dark-14-1280x800": {
+      "react": "80883404a6aa8bd0",
+      "reason": "Same layout, colours and text; only the smoothing of icons, rows and dialog corners differs by a pixel. In the wide window Cancel is unshaded: Chromium counts focus set by a script as keyboard focus and shades it, the app shades it only when the dialog was opened from the keyboard."
+    },
+    "aiden-dark-14-600x800": {
+      "react": "492a32fbcaf952f4",
+      "reason": "Same layout, colours and text; only the smoothing of icons, rows and dialog corners differs by a pixel."
+    },
+    "aiden-light-14-1280x800": {
+      "react": "7716b3efe4504333",
+      "reason": "Same layout, colours and text; only the smoothing of icons, rows and dialog corners differs by a pixel. In the wide window Cancel is unshaded: Chromium counts focus set by a script as keyboard focus and shades it, the app shades it only when the dialog was opened from the keyboard."
+    },
+    "aiden-light-14-600x800": {
+      "react": "db699e3f0668724e",
+      "reason": "Same layout, colours and text; only the smoothing of icons, rows and dialog corners differs by a pixel."
+    }
+  }
+}

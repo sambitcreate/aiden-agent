@@ -11,6 +11,7 @@ use std::rc::Rc;
 
 use aiden_markdown::highlight::{
     ALIASES, GRAMMARS, HighlightLanguages, SyntaxToken, highlight_grammar, resolve_highlight_language,
+    resolve_highlight_language_for_path,
 };
 
 /// ts: common fence labels resolve to a supported grammar
@@ -21,6 +22,39 @@ fn common_fence_labels_resolve_to_a_supported_grammar() {
     assert_eq!(resolve_highlight_language(Some("html")), Some("xml"));
     assert_eq!(resolve_highlight_language(Some("c++")), Some("cpp"));
     assert_eq!(resolve_highlight_language(Some("python")), Some("python"));
+}
+
+/// rust-only: v0.75.0 "common fence labels and file paths resolve to supported grammars"
+#[test]
+fn common_fence_labels_and_file_paths_resolve_to_supported_grammars() {
+    assert_eq!(GRAMMARS.len(), 39);
+    for (label, grammar) in
+        [("cfg", "ini"), ("conf", "ini"), ("htm", "xml"), ("m", "objectivec"), ("psm1", "powershell")]
+    {
+        assert_eq!(resolve_highlight_language(Some(label)), Some(grammar), "{label}");
+    }
+
+    for (path, grammar) in [
+        ("src/app.tsx", "typescript"),
+        ("scripts/build.py", "python"),
+        ("docker/Dockerfile", "dockerfile"),
+        ("Dockerfile.prod", "dockerfile"),
+        ("Makefile", "makefile"),
+        ("GNUmakefile", "makefile"),
+        ("README.md", "markdown"),
+        ("styles/theme.scss", "scss"),
+        ("ios/Podfile", "ruby"),
+        ("home\\.zshrc", "bash"),
+        ("include/aiden.h", "c"),
+        ("ios/View.mm", "objectivec"),
+        ("etc/app.ini", "ini"),
+        ("Info.plist", "xml"),
+    ] {
+        assert_eq!(resolve_highlight_language_for_path(path), Some(grammar), "{path}");
+    }
+    for path in ["unknown.xyz", "", "  ", ".gitignore", "notes.", "src/"] {
+        assert_eq!(resolve_highlight_language_for_path(path), None, "{path:?}");
+    }
 }
 
 /// ts: unlabeled and unknown fences stay plain text

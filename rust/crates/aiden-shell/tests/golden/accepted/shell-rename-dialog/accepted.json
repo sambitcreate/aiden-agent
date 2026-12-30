@@ -1,0 +1,20 @@
+{
+  "pictures": {
+    "aiden-dark-14-1280x800": {
+      "react": "f1e0cc984e0525c4",
+      "reason": "Same layout, colours and text; only the smoothing of icons, field and dialog corners differs by a pixel. The selected name has Rune's highlight; main leaves it to Chromium, which uses the system's highlight colour."
+    },
+    "aiden-dark-14-600x800": {
+      "react": "6bba35b5e6d4eda6",
+      "reason": "Same layout, colours and text; only the smoothing of icons, field and dialog corners differs by a pixel. The selected name has Rune's highlight; main leaves it to Chromium, which uses the system's highlight colour."
+    },
+    "aiden-light-14-1280x800": {
+      "react": "4aff669c0b32a5f2",
+      "reason": "Same layout, colours and text; only the smoothing of icons, field and dialog corners differs by a pixel. The selected name has Rune's highlight; main leaves it to Chromium, which uses the system's highlight colour."
+    },
+    "aiden-light-14-600x800": {
+      "react": "eaea4435aa9611da",
+      "reason": "Same layout, colours and text; only the smoothing of icons, field and dialog corners differs by a pixel. The selected name has Rune's highlight; main leaves it to Chromium, which uses the system's highlight colour."
+    }
+  }
+}

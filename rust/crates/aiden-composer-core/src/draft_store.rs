@@ -13,7 +13,9 @@ use aiden_json::{Value, json};
 use aiden_protocol::Attachment;
 use indexmap::IndexMap;
 
+use crate::review_comments::{ReviewComment, merge_failed_send_review_comments};
 use crate::text::is_blank;
+use crate::text_quotes::{TextQuote, extract_leading_text_quotes, merge_failed_send_quotes};
 
 /// How long a pause in typing is before the edits are written.
 pub const COMPOSER_DRAFT_WRITE_DELAY_MS: f64 = 400.0;
@@ -123,7 +125,60 @@ pub enum DraftDelivery {
         attachments: Vec<Attachment>,
         /// Its grabbed browser elements, when any.
         grabbed_elements: Option<Vec<Value>>,
+        /// Its review comments and quotes, which its text then leaves out.
+        chips: DraftChips,
     },
+}
+
+/// The review comments and quotes a draft shows as chips. They stay in memory: only the words of a
+/// draft are ever saved.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct DraftChips {
+    /// The review comments, in the order they were added.
+    pub review_comments: Vec<ReviewComment>,
+    /// The quotes, in the order they were added.
+    pub quotes: Vec<TextQuote>,
+}
+
+impl DraftChips {
+    /// Whether the draft has neither.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.review_comments.is_empty() && self.quotes.is_empty()
+    }
+
+    /// Takes back the chips of a message that was not sent, before the ones added since.
+    pub fn give_back(&mut self, sent: &Self) {
+        self.review_comments = merge_failed_send_review_comments(&sent.review_comments, &self.review_comments);
+        self.quotes = merge_failed_send_quotes(&sent.quotes, &self.quotes);
+        for later in 1..self.quotes.len() {
+            let (kept, rest) = self.quotes.split_at_mut(later);
+            if let Some(quote) = rest.first_mut() {
+                while kept.iter().any(|other| other.id == quote.id) {
+                    quote.id.push('+');
+                }
+            }
+        }
+    }
+
+    /// Drops the chips that go with a message, and keeps the ones added while it was prepared.
+    pub fn remove_sent(&mut self, sent: &Self) {
+        self.review_comments.retain(|kept| !sent.review_comments.iter().any(|gone| gone.id == kept.id));
+        self.quotes.retain(|kept| !sent.quotes.iter().any(|gone| gone.id == kept.id));
+    }
+}
+
+/// Undelivered guidance as the person wrote it: the quotes it carries, and their own words. Electron
+/// puts the whole text into the message box, tags and all.
+pub fn guidance_without_quotes(guidance: &[String]) -> (Vec<String>, DraftChips) {
+    let mut chips = DraftChips::default();
+    let mut texts = Vec::new();
+    for text in guidance {
+        let (quotes, words) = extract_leading_text_quotes(text);
+        chips.give_back(&DraftChips { quotes, ..DraftChips::default() });
+        texts.push(words.to_owned());
+    }
+    (texts, chips)
 }
 
 /// `StageComposerTextOptions`.
@@ -149,6 +204,7 @@ pub struct DraftStore<S: DraftStorage> {
     timer: DraftTimer,
     attachment_seeds: BTreeMap<String, Vec<Attachment>>,
     grabbed: BTreeMap<String, GrabbedDraft>,
+    chips: BTreeMap<String, DraftChips>,
     worktree_grabbed: BTreeMap<String, Vec<Value>>,
     mounted: BTreeSet<String>,
 }
@@ -200,6 +256,7 @@ impl<S: DraftStorage> DraftStore<S> {
             timer: DraftTimer::default(),
             attachment_seeds: BTreeMap::new(),
             grabbed: BTreeMap::new(),
+            chips: BTreeMap::new(),
             worktree_grabbed: BTreeMap::new(),
             mounted: BTreeSet::new(),
         }
@@ -329,6 +386,7 @@ impl<S: DraftStorage> DraftStore<S> {
     pub fn discard(&mut self, chat_id: &str) {
         self.attachment_seeds.remove(chat_id);
         self.grabbed.remove(chat_id);
+        self.chips.remove(chat_id);
         self.take_pending(chat_id);
         self.storage.remove(&key(chat_id));
     }
@@ -362,7 +420,9 @@ impl<S: DraftStorage> DraftStore<S> {
         if self.mounted.contains(chat_id) {
             return Some(DraftDelivery::Guidance(guidance.to_vec()));
         }
-        self.merge_into_draft(chat_id, |current| merge_restored_guidance(current, guidance));
+        let (words, chips) = guidance_without_quotes(guidance);
+        self.merge_into_draft(chat_id, |current| merge_restored_guidance(current, &words));
+        self.give_back_chips(chat_id, &chips);
         None
     }
 
@@ -376,6 +436,27 @@ impl<S: DraftStorage> DraftStore<S> {
         }
         self.merge_into_draft(chat_id, |current| merge_staged_composer_text(current, text, options.once));
         None
+    }
+
+    /// `saveComposerDraftReviewComments` and `saveComposerDraftQuotes`.
+    pub fn save_chips(&mut self, chat_id: &str, chips: &DraftChips) {
+        if chips.is_empty() {
+            self.chips.remove(chat_id);
+        } else {
+            self.chips.insert(chat_id.to_owned(), chips.clone());
+        }
+    }
+
+    /// `loadComposerDraftReviewComments` and `loadComposerDraftQuotes`.
+    pub fn chips(&self, chat_id: &str) -> DraftChips {
+        self.chips.get(chat_id).cloned().unwrap_or_default()
+    }
+
+    /// The chips of a message that was not sent, back in the draft of its closed chat.
+    pub fn give_back_chips(&mut self, chat_id: &str, chips: &DraftChips) {
+        let mut kept = self.chips(chat_id);
+        kept.give_back(chips);
+        self.save_chips(chat_id, &kept);
     }
 
     /// `saveComposerDraftGrabbedElements`: elements (with a `thumbnailAttachmentId`) and their thumbnails.
@@ -431,15 +512,15 @@ impl<S: DraftStorage> DraftStore<S> {
         self.worktree_grabbed.get(draft_id).cloned()
     }
 
-    /// `seedComposerAttachments`: usable attachments (images with bytes, text with a body).
+    /// `seedComposerAttachments`: usable attachments (images and PDFs with bytes, text with a body).
     pub fn seed_attachments(&mut self, chat_id: &str, attachments: &[Attachment]) {
         let usable: Vec<Attachment> = attachments
             .iter()
             .filter(|a| {
-                if a.kind == aiden_protocol::AttachmentKind::Image {
-                    a.data.as_deref().is_some_and(|d| !d.is_empty())
-                } else {
+                if a.kind == aiden_protocol::AttachmentKind::Text {
                     a.text.is_some()
+                } else {
+                    a.data.as_deref().is_some_and(|d| !d.is_empty())
                 }
             })
             .cloned()
@@ -463,12 +544,14 @@ impl<S: DraftStorage> DraftStore<S> {
         text: &str,
         attachments: &[Attachment],
         grabbed_elements: &[Value],
+        chips: &DraftChips,
     ) -> Option<DraftDelivery> {
         if self.mounted.contains(chat_id) {
             return Some(DraftDelivery::Restored {
                 text: text.to_owned(),
                 attachments: attachments.to_vec(),
                 grabbed_elements: (!grabbed_elements.is_empty()).then(|| grabbed_elements.to_vec()),
+                chips: chips.clone(),
             });
         }
         if !is_blank(text) {
@@ -480,6 +563,7 @@ impl<S: DraftStorage> DraftStore<S> {
         if !grabbed_elements.is_empty() {
             self.save_grabbed_elements(chat_id, grabbed_elements, attachments);
         }
+        self.give_back_chips(chat_id, chips);
         None
     }
 }

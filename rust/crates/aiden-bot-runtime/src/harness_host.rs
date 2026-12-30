@@ -36,9 +36,13 @@ use crate::sqlite_preflight::{
 };
 
 mod routine_files;
+mod routines;
+mod session_slot;
 
-pub use routine_files::BOT_ROUTINES_DIR;
+pub use routine_files::{BOT_ROUTINES_DIR, assert_routine_id, routine_directory_name, routine_id_from_directory_name};
 use routine_files::{remove_session_folder, request_in_routine_files};
+pub use routines::{BotRoutineInterruption, remove_closed_routine};
+pub use session_slot::SessionSlot;
 
 /// Pi attribution headers stripped from Bot requests to OpenRouter (`OPENROUTER_ATTRIBUTION_HEADERS`).
 pub const OPENROUTER_ATTRIBUTION_HEADERS: [&str; 4] =
@@ -70,9 +74,11 @@ impl BotModelSpec {
 
 /// One Bot's model stream (`BotModelRuntime.streams`).
 pub trait BotModelStream: Send + Sync {
-    /// Answer one model request using the Bot's resolved model (its headers included).
+    /// Answer one model request of the conversation `slot`, with the Bot's resolved model (its headers
+    /// included).
     fn generate(
         &self,
+        slot: &SessionSlot,
         model: &BotModelSpec,
         request: DurableModelRequest,
         signal: BotSignal,
@@ -82,13 +88,14 @@ pub trait BotModelStream: Send + Sync {
     /// Bot's chat shows no text until the whole reply is done.
     fn generate_streaming(
         &self,
+        slot: &SessionSlot,
         model: &BotModelSpec,
         request: DurableModelRequest,
         signal: BotSignal,
         partial: DurablePartialSink,
     ) -> Pin<Box<dyn Future<Output = Result<AssistantMessage, String>> + Send>> {
         let _ = partial;
-        self.generate(model, request, signal)
+        self.generate(slot, model, request, signal)
     }
 }
 
@@ -130,13 +137,13 @@ impl BotRuntimeModels {
 
     /// The model provider view of one Bot: generation looks up the model reference in that Bot's
     /// own runtime map, so another Bot registering the same model never replaces this Bot's headers.
-    pub fn models_for(&self, bot_id: &str) -> Arc<dyn DurableModelProvider> {
-        Arc::new(BotRuntimeModelsProvider { models: self.clone(), bot_id: bot_id.to_owned() })
+    pub fn models_for(&self, slot: &SessionSlot) -> Arc<dyn DurableModelProvider> {
+        Arc::new(BotRuntimeModelsProvider { models: self.clone(), slot: slot.clone() })
     }
 
     /// The same view for background chores (memory review, compaction).
     pub fn background_models_for(&self, bot_id: &str) -> Arc<dyn DurableModelProvider> {
-        self.models_for(bot_id)
+        self.models_for(&SessionSlot::main(bot_id))
     }
 
     /// Drop everything a deleted Bot resolved.
@@ -152,13 +159,13 @@ impl BotRuntimeModels {
 
 struct BotRuntimeModelsProvider {
     models: BotRuntimeModels,
-    bot_id: String,
+    slot: SessionSlot,
 }
 
 impl BotRuntimeModelsProvider {
     /// The runtime `conversation` is answered with. Without one, the request itself says what is missing.
     fn runtime_of(&self, conversation: &DurableConversation) -> Option<Arc<BotModelRuntime>> {
-        self.models.runtime_for(&self.bot_id, &conversation.model()?)
+        self.models.runtime_for(self.slot.bot_id(), &conversation.model()?)
     }
 }
 
@@ -178,15 +185,15 @@ impl DurableModelProvider for BotRuntimeModelsProvider {
         partial: DurablePartialSink,
     ) -> Pin<Box<dyn Future<Output = Result<AssistantMessage, String>> + Send>> {
         let models = self.models.clone();
-        let bot_id = self.bot_id.clone();
+        let slot = self.slot.clone();
         Box::pin(async move {
             let Some(model_ref) = request.model.as_ref() else {
                 return Err("This Bot's AI model is not ready yet.".to_owned());
             };
-            let Some(runtime) = models.runtime_for(&bot_id, model_ref) else {
+            let Some(runtime) = models.runtime_for(slot.bot_id(), model_ref) else {
                 return Err("This Bot's AI model is not ready yet.".to_owned());
             };
-            runtime.stream.generate_streaming(&runtime.model, request, signal, partial).await
+            runtime.stream.generate_streaming(&slot, &runtime.model, request, signal, partial).await
         })
     }
 
@@ -195,10 +202,10 @@ impl DurableModelProvider for BotRuntimeModelsProvider {
         conversation: DurableConversation,
         signal: BotSignal,
     ) -> Pin<Box<dyn Future<Output = Result<(), String>> + Send>> {
-        let (runtime, bot_id) = (self.runtime_of(&conversation), self.bot_id.clone());
+        let (runtime, slot) = (self.runtime_of(&conversation), self.slot.clone());
         Box::pin(async move {
             let Some(runtime) = runtime else { return Ok(()) };
-            recovery::make_room(&bot_id, runtime, conversation, signal).await
+            recovery::make_room(&slot, runtime, conversation, signal).await
         })
     }
 
@@ -209,10 +216,10 @@ impl DurableModelProvider for BotRuntimeModelsProvider {
         before: ModelFailures,
         signal: BotSignal,
     ) -> Pin<Box<dyn Future<Output = Result<bool, String>> + Send>> {
-        let (runtime, bot_id) = (self.runtime_of(&conversation), self.bot_id.clone());
+        let (runtime, slot) = (self.runtime_of(&conversation), self.slot.clone());
         Box::pin(async move {
             let Some(runtime) = runtime else { return Ok(false) };
-            recovery::recover(&bot_id, runtime, conversation, failed, before, signal).await
+            recovery::recover(&slot, runtime, conversation, failed, before, signal).await
         })
     }
 }
@@ -260,8 +267,9 @@ const MAX_BOT_ID_LENGTH: usize = 200;
 /// Options for [`create_bot_harness_host`].
 pub struct BotHarnessHostOptions {
     pub profile_dir: PathBuf,
-    pub build_registry: Arc<dyn Fn(&str) -> DurableRegistry + Send + Sync>,
-    pub models: Arc<dyn Fn(&str) -> Arc<dyn DurableModelProvider> + Send + Sync>,
+    /// The tools and sections of one conversation. Each has its own.
+    pub build_registry: Arc<dyn Fn(&SessionSlot) -> DurableRegistry + Send + Sync>,
+    pub models: Arc<dyn Fn(&SessionSlot) -> Arc<dyn DurableModelProvider> + Send + Sync>,
     pub idle_close_ms: Option<u64>,
     pub max_retries: Option<u32>,
     pub now: Option<Arc<dyn Fn() -> i64 + Send + Sync>>,
@@ -303,6 +311,8 @@ pub enum BotHarnessHostCreateResult {
 pub enum BotHarnessHostError {
     #[error("Invalid Bot id: {0:?}")]
     InvalidBotId(String),
+    #[error("Invalid routine id: {0:?}")]
+    InvalidRoutineId(String),
     #[error("Bot {0} was deleted")]
     Deleted(String),
     #[error("The Bot runtime is shut down")]
@@ -316,23 +326,29 @@ pub enum BotHarnessHostError {
     Io(String),
 }
 
-/// Validate a Bot id is a single safe printable token (no control chars, `/`, or `\`).
-pub fn assert_bot_id(bot_id: &str) -> Result<(), BotHarnessHostError> {
-    let unsafe_char = bot_id.chars().any(|c| {
+/// Whether an id is a single safe printable token (no control chars, `/`, or `\`).
+fn is_safe_id(id: &str) -> bool {
+    let unsafe_char = id.chars().any(|c| {
         let code = c as u32;
         code < 0x20 || code == 0x7f || c == '/' || c == '\\'
     });
-    if bot_id.is_empty() || bot_id.encode_utf16().count() > MAX_BOT_ID_LENGTH || unsafe_char {
-        return Err(BotHarnessHostError::InvalidBotId(bot_id.to_owned()));
-    }
-    Ok(())
+    !id.is_empty() && id.encode_utf16().count() <= MAX_BOT_ID_LENGTH && !unsafe_char
+}
+
+/// Validate a Bot id is a single safe printable token (no control chars, `/`, or `\`).
+pub fn assert_bot_id(bot_id: &str) -> Result<(), BotHarnessHostError> {
+    if is_safe_id(bot_id) { Ok(()) } else { Err(BotHarnessHostError::InvalidBotId(bot_id.to_owned())) }
 }
 
 /// Encode `bot_id` as a safe single path segment (`[A-Za-z0-9_-]` verbatim, others `~xx` UTF-8).
 pub fn bot_directory_name(bot_id: &str) -> Result<String, BotHarnessHostError> {
     assert_bot_id(bot_id)?;
-    let mut name = String::with_capacity(bot_id.len());
-    for ch in bot_id.chars() {
+    Ok(directory_name(bot_id))
+}
+
+fn directory_name(id: &str) -> String {
+    let mut name = String::with_capacity(id.len());
+    for ch in id.chars() {
         if ch.is_ascii_alphanumeric() || ch == '_' || ch == '-' {
             name.push(ch);
         } else {
@@ -342,7 +358,7 @@ pub fn bot_directory_name(bot_id: &str) -> Result<String, BotHarnessHostError> {
             }
         }
     }
-    Ok(name)
+    name
 }
 
 /// Inverse of [`bot_directory_name`], or `None` for any name it would never produce.
@@ -377,6 +393,11 @@ pub fn bot_id_from_directory_name(name: &str) -> Option<String> {
     if bot_directory_name(&bot_id).ok().as_deref() == Some(name) { Some(bot_id) } else { None }
 }
 
+fn assert_slot(slot: &SessionSlot) -> Result<(), BotHarnessHostError> {
+    assert_bot_id(slot.bot_id())?;
+    slot.routine_id().map_or(Ok(()), assert_routine_id)
+}
+
 fn remove_dir(dir: &Path) -> Result<(), BotHarnessHostError> {
     match std::fs::remove_dir_all(dir) {
         Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(BotHarnessHostError::Io(error.to_string())),
@@ -393,6 +414,8 @@ struct OpenEntry {
     /// Only the startup scan has asked for this session, so the scan may close it again.
     scan_only: bool,
 }
+
+type OpenHook = Arc<dyn Fn(&SessionSlot) -> Result<(), String> + Send + Sync>;
 
 struct ActiveCompaction {
     cancel: CancellationToken,
@@ -412,12 +435,12 @@ struct HostInner {
     sqlite_preflight: Mutex<SqlitePreflightOptions>,
     idle_compaction: Mutex<Option<SessionCompactionRunOptions>>,
     lock: Mutex<Option<BotProfileLock>>,
-    open: Mutex<HashMap<String, OpenEntry>>,
-    deleted: Mutex<HashSet<String>>,
-    bot_locks: Mutex<HashMap<String, Arc<AsyncMutex<()>>>>,
-    active_compactions: Mutex<HashMap<String, ActiveCompaction>>,
+    open: Mutex<HashMap<SessionSlot, OpenEntry>>,
+    deleted: Mutex<HashSet<SessionSlot>>,
+    locks: Mutex<HashMap<SessionSlot, Arc<AsyncMutex<()>>>>,
+    active_compactions: Mutex<HashMap<SessionSlot, ActiveCompaction>>,
     active_inspections: AsyncRwLock<()>,
-    on_open: Mutex<Option<Arc<dyn Fn(&str) -> Result<(), String> + Send + Sync>>>,
+    on_open: Mutex<Option<OpenHook>>,
     shutdown_cancel: CancellationToken,
     shut_down: AtomicBool,
     /// Held for the whole shutdown; `true` once it finished.
@@ -463,7 +486,7 @@ impl BotHarnessHost {
                 lock: Mutex::new(lock),
                 open: Mutex::new(HashMap::new()),
                 deleted: Mutex::new(HashSet::new()),
-                bot_locks: Mutex::new(HashMap::new()),
+                locks: Mutex::new(HashMap::new()),
                 active_compactions: Mutex::new(HashMap::new()),
                 active_inspections: AsyncRwLock::new(()),
                 on_open: Mutex::new(None),
@@ -510,8 +533,8 @@ impl BotHarnessHost {
         !self.inner.bots_dir.exists() || self.hold_profile().is_ok()
     }
 
-    /// Register a hook run whenever a Bot's harness is opened from disk.
-    pub fn set_on_open(&self, hook: Arc<dyn Fn(&str) -> Result<(), String> + Send + Sync>) {
+    /// Register a hook run whenever a conversation's harness is opened from disk.
+    pub fn set_on_open(&self, hook: Arc<dyn Fn(&SessionSlot) -> Result<(), String> + Send + Sync>) {
         *self.inner.on_open.lock().unwrap_or_else(|e| e.into_inner()) = Some(hook);
     }
 
@@ -526,37 +549,37 @@ impl BotHarnessHost {
         Ok(self.inner.bots_dir.join(bot_directory_name(bot_id)?))
     }
 
-    fn session_file(&self, bot_id: &str) -> Result<PathBuf, BotHarnessHostError> {
-        Ok(self.bot_dir(bot_id)?.join(BOT_SESSION_FILE))
+    fn session_file(&self, slot: &SessionSlot) -> Result<PathBuf, BotHarnessHostError> {
+        Ok(self.slot_dir(slot)?.join(BOT_SESSION_FILE))
     }
 
-    fn bot_lock(&self, bot_id: &str) -> Arc<AsyncMutex<()>> {
-        let mut map = self.inner.bot_locks.lock().unwrap_or_else(|e| e.into_inner());
-        map.entry(bot_id.to_owned()).or_insert_with(|| Arc::new(AsyncMutex::new(()))).clone()
+    fn slot_lock(&self, slot: &SessionSlot) -> Arc<AsyncMutex<()>> {
+        let mut map = self.inner.locks.lock().unwrap_or_else(|e| e.into_inner());
+        map.entry(slot.clone()).or_insert_with(|| Arc::new(AsyncMutex::new(()))).clone()
     }
 
-    fn open_harness_sync(&self, bot_id: &str) -> Result<(DurableHarness, DurableConversation), DurableError> {
+    fn open_harness_sync(&self, slot: &SessionSlot) -> Result<(DurableHarness, DurableConversation), DurableError> {
         if let Some(hook) = self.inner.on_open.lock().unwrap_or_else(|e| e.into_inner()).clone() {
-            hook(bot_id).map_err(DurableError::Other)?;
+            hook(slot).map_err(DurableError::Other)?;
         }
-        let session = self.session_file(bot_id).map_err(|e| DurableError::Other(e.to_string()))?;
+        let session = self.session_file(slot).map_err(|e| DurableError::Other(e.to_string()))?;
         let max_pages = *self.inner.sqlite_max_page_count.lock().unwrap_or_else(|e| e.into_inner());
         // The Electron app's session is opened as it is; one from a newer app is refused untouched.
         let storage = SqliteDurableStorage::open_file_with_max_pages(&session, max_pages)?;
         let _ = storage.reclaim_pages();
         let host_for_err = self.clone();
-        let bot_id_for_err = bot_id.to_owned();
+        let slot_for_err = slot.clone();
         storage.set_on_storage_error(Arc::new(move |err| {
-            host_for_err.report(&bot_id_for_err, err);
-            let removed = host_for_err.inner.open.lock().unwrap_or_else(|e| e.into_inner()).remove(&bot_id_for_err);
+            host_for_err.report(&slot_for_err, err);
+            let removed = host_for_err.inner.open.lock().unwrap_or_else(|e| e.into_inner()).remove(&slot_for_err);
             if let Some(mut entry) = removed
                 && let Some(timer) = entry.idle_timer.take()
             {
                 timer.abort();
             }
         }));
-        let registry = (self.inner.opts.build_registry)(bot_id);
-        let models = (self.inner.opts.models)(bot_id);
+        let registry = (self.inner.opts.build_registry)(slot);
+        let models = (self.inner.opts.models)(slot);
         let harness = DurableHarness::open(
             Arc::clone(&storage),
             DurableHarnessOptions { models, registry, max_retries: self.inner.opts.max_retries },
@@ -565,9 +588,9 @@ impl BotHarnessHost {
         Ok((harness, conversation))
     }
 
-    fn move_corrupt_aside(&self, bot_id: &str) -> Result<String, BotHarnessHostError> {
-        let dir = self.bot_dir(bot_id)?;
-        let session = self.session_file(bot_id)?;
+    fn move_corrupt_aside(&self, slot: &SessionSlot) -> Result<String, BotHarnessHostError> {
+        let dir = self.slot_dir(slot)?;
+        let session = self.session_file(slot)?;
         let stamp = self.now();
         let moved = format!("{BOT_SESSION_FILE}.corrupt-{stamp}");
         for suffix in ["", "-wal", "-shm"] {
@@ -580,16 +603,16 @@ impl BotHarnessHost {
         Ok(moved)
     }
 
-    fn schedule_idle(&self, bot_id: &str) {
+    fn schedule_idle(&self, slot: &SessionSlot) {
         let host = self.clone();
-        let bot_id_owned = bot_id.to_owned();
+        let slot_owned = slot.clone();
         let delay = Duration::from_millis(self.inner.idle_close_ms);
         let handle = tokio::spawn(async move {
             tokio::time::sleep(delay).await;
-            host.close_if_idle(&bot_id_owned).await;
+            host.close_if_idle(&slot_owned).await;
         });
         let mut open = self.inner.open.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(entry) = open.get_mut(bot_id) {
+        if let Some(entry) = open.get_mut(slot) {
             if let Some(prev) = entry.idle_timer.take() {
                 prev.abort();
             }
@@ -599,15 +622,15 @@ impl BotHarnessHost {
         }
     }
 
-    async fn close_if_idle(&self, bot_id: &str) {
+    async fn close_if_idle(&self, slot: &SessionSlot) {
         if self.inner.shut_down.load(Ordering::SeqCst) {
             return;
         }
-        let lock = self.bot_lock(bot_id);
+        let lock = self.slot_lock(slot);
         let _guard = lock.lock().await;
         let harness = {
             let mut open = self.inner.open.lock().unwrap_or_else(|e| e.into_inner());
-            let Some(entry) = open.get_mut(bot_id) else { return };
+            let Some(entry) = open.get_mut(slot) else { return };
             // This task is that timer: closing must not cancel itself halfway.
             entry.idle_timer = None;
             entry.harness.clone()
@@ -617,22 +640,22 @@ impl BotHarnessHost {
                 || !insp.queued_submissions.is_empty()
                 || !insp.interrupted_submissions.is_empty())
         {
-            self.schedule_idle(bot_id);
+            self.schedule_idle(slot);
             return;
         }
-        if let Err(error) = self.close_entry_locked(bot_id).await {
-            self.report(bot_id, &error.to_string());
+        if let Err(error) = self.close_entry_locked(slot).await {
+            self.report(slot, &error.to_string());
         } else {
-            self.maybe_start_idle_compaction(bot_id);
+            self.maybe_start_idle_compaction(slot);
         }
     }
 
-    async fn preflight_session_file(&self, bot_id: &str) -> Option<SessionPreflight> {
+    async fn preflight_session_file(&self, slot: &SessionSlot) -> Option<SessionPreflight> {
         let preflight_opts = self.inner.sqlite_preflight.lock().unwrap_or_else(|e| e.into_inner()).clone();
         if preflight_opts.enabled == Some(false) {
             return None;
         }
-        let Ok(session) = self.session_file(bot_id) else {
+        let Ok(session) = self.session_file(slot) else {
             return None;
         };
         let identity = match read_session_file_identity(&session) {
@@ -658,13 +681,13 @@ impl BotHarnessHost {
 
     fn quarantine_confirmed_corrupt(
         &self,
-        bot_id: &str,
+        slot: &SessionSlot,
         preflight: &SessionPreflight,
     ) -> Result<Option<String>, BotHarnessHostError> {
         let Some(expected) = preflight.identity else {
             return Ok(None);
         };
-        let session = self.session_file(bot_id)?;
+        let session = self.session_file(slot)?;
         let current = match read_session_file_identity(&session) {
             Ok(Some(identity)) => identity,
             Ok(None) => return Ok(None),
@@ -673,125 +696,122 @@ impl BotHarnessHost {
         if current != expected {
             return Ok(None);
         }
-        Ok(Some(self.move_corrupt_aside(bot_id)?))
+        Ok(Some(self.move_corrupt_aside(slot)?))
     }
 
-    async fn cancel_compaction(&self, bot_id: &str) {
+    async fn cancel_compaction(&self, slot: &SessionSlot) {
         let active = {
             let map = self.inner.active_compactions.lock().unwrap_or_else(|e| e.into_inner());
-            map.get(bot_id).map(|entry| (entry.cancel.clone(), Arc::clone(&entry.done)))
+            map.get(slot).map(|entry| (entry.cancel.clone(), Arc::clone(&entry.done)))
         };
         if let Some((cancel, done)) = active {
             let notified = done.notified();
             cancel.cancel();
-            if self.inner.active_compactions.lock().unwrap_or_else(|e| e.into_inner()).contains_key(bot_id) {
+            if self.inner.active_compactions.lock().unwrap_or_else(|e| e.into_inner()).contains_key(slot) {
                 notified.await;
             }
         }
     }
 
     async fn cancel_all_compactions(&self) {
-        let actives: Vec<(String, CancellationToken, Arc<Notify>)> = self
+        let actives: Vec<(SessionSlot, CancellationToken, Arc<Notify>)> = self
             .inner
             .active_compactions
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .iter()
-            .map(|(bot_id, entry)| (bot_id.clone(), entry.cancel.clone(), Arc::clone(&entry.done)))
+            .map(|(slot, entry)| (slot.clone(), entry.cancel.clone(), Arc::clone(&entry.done)))
             .collect();
         for (_, cancel, _) in &actives {
             cancel.cancel();
         }
-        for (bot_id, _, done) in actives {
+        for (slot, _, done) in actives {
             let notified = done.notified();
-            if self.inner.active_compactions.lock().unwrap_or_else(|e| e.into_inner()).contains_key(&bot_id) {
+            if self.inner.active_compactions.lock().unwrap_or_else(|e| e.into_inner()).contains_key(&slot) {
                 notified.await;
             }
         }
     }
 
-    fn maybe_start_idle_compaction(&self, bot_id: &str) {
+    fn maybe_start_idle_compaction(&self, slot: &SessionSlot) {
         let Some(opts) = *self.inner.idle_compaction.lock().unwrap_or_else(|e| e.into_inner()) else {
             return;
         };
-        if self.inner.shut_down.load(Ordering::SeqCst)
-            || self.inner.deleted.lock().unwrap_or_else(|e| e.into_inner()).contains(bot_id)
-            || self.is_open(bot_id)
-        {
+        if self.inner.shut_down.load(Ordering::SeqCst) || self.is_deleted(slot) || self.is_slot_open(slot) {
             return;
         }
-        let Ok(session) = self.session_file(bot_id) else {
+        let Ok(session) = self.session_file(slot) else {
             return;
         };
         let cancel = self.inner.shutdown_cancel.child_token();
         let done = Arc::new(Notify::new());
         {
             let mut map = self.inner.active_compactions.lock().unwrap_or_else(|e| e.into_inner());
-            if map.contains_key(bot_id) {
+            if map.contains_key(slot) {
                 return;
             }
-            map.insert(bot_id.to_owned(), ActiveCompaction { cancel: cancel.clone(), done: Arc::clone(&done) });
+            map.insert(slot.clone(), ActiveCompaction { cancel: cancel.clone(), done: Arc::clone(&done) });
         }
         let host = self.clone();
-        let bot_owned = bot_id.to_owned();
+        let slot_owned = slot.clone();
         tokio::spawn(async move {
             if let Err(error) = run_session_compaction(session, opts, cancel).await {
-                host.report(&bot_owned, &format!("Idle Bot session compaction failed: {error}"));
+                host.report(&slot_owned, &format!("Idle Bot session compaction failed: {error}"));
             }
-            host.inner.active_compactions.lock().unwrap_or_else(|e| e.into_inner()).remove(&bot_owned);
+            host.inner.active_compactions.lock().unwrap_or_else(|e| e.into_inner()).remove(&slot_owned);
             done.notify_waiters();
         });
     }
 
-    fn report(&self, bot_id: &str, message: &str) {
+    fn report(&self, slot: &SessionSlot, message: &str) {
         if let Some(on_report) = &self.inner.opts.on_report {
-            on_report(bot_id, message);
+            on_report(slot.bot_id(), message);
         }
     }
 
     async fn ensure_open(
         &self,
-        bot_id: &str,
+        slot: &SessionSlot,
         take_notice: bool,
     ) -> Result<(DurableHarness, DurableConversation, Option<String>), BotHarnessHostError> {
-        self.ensure_open_for(bot_id, take_notice, None, false).await
+        self.ensure_open_for(slot, take_notice, None, false).await
     }
 
     /// [`Self::ensure_open`], or the startup `scan`'s own opening with the check it already made.
     async fn ensure_open_for(
         &self,
-        bot_id: &str,
+        slot: &SessionSlot,
         take_notice: bool,
         precomputed_preflight: Option<SessionPreflight>,
         scan: bool,
     ) -> Result<(DurableHarness, DurableConversation, Option<String>), BotHarnessHostError> {
-        assert_bot_id(bot_id)?;
+        assert_slot(slot)?;
         if self.inner.shut_down.load(Ordering::SeqCst) {
             return Err(BotHarnessHostError::Closed);
         }
-        if self.inner.deleted.lock().unwrap_or_else(|e| e.into_inner()).contains(bot_id) {
-            return Err(BotHarnessHostError::Deleted(bot_id.to_owned()));
+        if self.is_deleted(slot) {
+            return Err(BotHarnessHostError::Deleted(slot.bot_id().to_owned()));
         }
-        self.cancel_compaction(bot_id).await;
-        let lock = self.bot_lock(bot_id);
+        self.cancel_compaction(slot).await;
+        let lock = self.slot_lock(slot);
         let _guard = lock.lock().await;
         if self.inner.shut_down.load(Ordering::SeqCst) {
             return Err(BotHarnessHostError::Closed);
         }
-        if self.inner.deleted.lock().unwrap_or_else(|e| e.into_inner()).contains(bot_id) {
-            return Err(BotHarnessHostError::Deleted(bot_id.to_owned()));
+        if self.is_deleted(slot) {
+            return Err(BotHarnessHostError::Deleted(slot.bot_id().to_owned()));
         }
-        self.cancel_compaction(bot_id).await;
+        self.cancel_compaction(slot).await;
         self.hold_profile()?;
         let needs_teardown = {
             let mut open = self.inner.open.lock().unwrap_or_else(|e| e.into_inner());
-            if let Some(entry) = open.get_mut(bot_id) {
+            if let Some(entry) = open.get_mut(slot) {
                 if !entry.needs_teardown {
                     entry.scan_only &= scan;
                     let notice = if take_notice { entry.pending_notice.take() } else { None };
                     let res = (entry.harness.clone(), entry.conversation.clone(), notice);
                     drop(open);
-                    self.schedule_idle(bot_id);
+                    self.schedule_idle(slot);
                     return Ok(res);
                 }
                 true
@@ -800,43 +820,37 @@ impl BotHarnessHost {
             }
         };
         if needs_teardown {
-            self.close_entry_locked(bot_id).await?;
+            self.close_entry_locked(slot).await?;
         }
-        let dir = self.bot_dir(bot_id)?;
-        std::fs::create_dir_all(&dir).map_err(|e| BotHarnessHostError::Io(e.to_string()))?;
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt as _;
-            let _ = std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700));
-        }
+        self.create_slot_dir(slot)?;
 
         let mut notice = None;
         let mut preflight = match precomputed_preflight {
             Some(precomputed) => Some(precomputed),
-            None => self.preflight_session_file(bot_id).await,
+            None => self.preflight_session_file(slot).await,
         };
         if let Some(ref check) = preflight {
             match &check.result {
                 SqlitePreflightResult::Ok => {}
                 SqlitePreflightResult::Corrupt { .. } => {
-                    notice = self.quarantine_confirmed_corrupt(bot_id, check)?;
+                    notice = self.quarantine_confirmed_corrupt(slot, check)?;
                     if notice.is_none() {
                         // The file changed after the scan-time verdict: re-check once before opening.
-                        preflight = self.preflight_session_file(bot_id).await;
+                        preflight = self.preflight_session_file(slot).await;
                         if let Some(ref recheck) = preflight {
                             match &recheck.result {
                                 SqlitePreflightResult::Ok => {}
                                 SqlitePreflightResult::Corrupt { .. } => {
-                                    notice = self.quarantine_confirmed_corrupt(bot_id, recheck)?;
+                                    notice = self.quarantine_confirmed_corrupt(slot, recheck)?;
                                 }
                                 SqlitePreflightResult::Timeout { timeout_ms } => {
                                     self.report(
-                                        bot_id,
+                                        slot,
                                         &format!("SQLite preflight timed out after {timeout_ms} ms; falling back to in-process open."),
                                     );
                                 }
                                 SqlitePreflightResult::Error { message } => {
-                                    self.report(bot_id, message);
+                                    self.report(slot, message);
                                 }
                             }
                         }
@@ -844,12 +858,12 @@ impl BotHarnessHost {
                 }
                 SqlitePreflightResult::Timeout { timeout_ms } => {
                     self.report(
-                        bot_id,
+                        slot,
                         &format!("SQLite preflight timed out after {timeout_ms} ms; falling back to in-process open."),
                     );
                 }
                 SqlitePreflightResult::Error { message } => {
-                    self.report(bot_id, message);
+                    self.report(slot, message);
                 }
             }
         }
@@ -857,11 +871,11 @@ impl BotHarnessHost {
             return Err(BotHarnessHostError::Closed);
         }
 
-        let (harness, conversation) = match self.open_harness_sync(bot_id) {
+        let (harness, conversation) = match self.open_harness_sync(slot) {
             Ok(pair) => pair,
             Err(err) if err.is_corrupt_database() && notice.is_none() => {
-                notice = Some(self.move_corrupt_aside(bot_id)?);
-                self.open_harness_sync(bot_id)?
+                notice = Some(self.move_corrupt_aside(slot)?);
+                self.open_harness_sync(slot)?
             }
             Err(err) => return Err(BotHarnessHostError::Durable(err)),
         };
@@ -869,7 +883,7 @@ impl BotHarnessHost {
         {
             let mut open = self.inner.open.lock().unwrap_or_else(|e| e.into_inner());
             open.insert(
-                bot_id.to_owned(),
+                slot.clone(),
                 OpenEntry {
                     harness: harness.clone(),
                     conversation: conversation.clone(),
@@ -881,14 +895,14 @@ impl BotHarnessHost {
                 },
             );
         }
-        self.schedule_idle(bot_id);
+        self.schedule_idle(slot);
         Ok((harness, conversation, if take_notice { notice } else { None }))
     }
 
-    async fn close_entry_locked(&self, bot_id: &str) -> Result<(), BotHarnessHostError> {
+    async fn close_entry_locked(&self, slot: &SessionSlot) -> Result<(), BotHarnessHostError> {
         let harness = {
             let mut open = self.inner.open.lock().unwrap_or_else(|e| e.into_inner());
-            let Some(entry) = open.get_mut(bot_id) else { return Ok(()) };
+            let Some(entry) = open.get_mut(slot) else { return Ok(()) };
             if let Some(timer) = entry.idle_timer.take() {
                 timer.abort();
             }
@@ -896,12 +910,12 @@ impl BotHarnessHost {
         };
         // Listed as open until its turn has really stopped; an open waits behind the Bot's lock.
         if let Err(error) = harness.close().await {
-            if let Some(entry) = self.inner.open.lock().unwrap_or_else(|e| e.into_inner()).get_mut(bot_id) {
+            if let Some(entry) = self.inner.open.lock().unwrap_or_else(|e| e.into_inner()).get_mut(slot) {
                 entry.needs_teardown = true;
             }
             return Err(BotHarnessHostError::Durable(error));
         }
-        self.inner.open.lock().unwrap_or_else(|e| e.into_inner()).remove(bot_id);
+        self.inner.open.lock().unwrap_or_else(|e| e.into_inner()).remove(slot);
         Ok(())
     }
 
@@ -926,30 +940,50 @@ impl BotHarnessHost {
 
     /// Lazily open a Bot's durable harness and root conversation.
     pub async fn open(&self, bot_id: &str) -> Result<BotHarnessOpenResult, BotHarnessHostError> {
-        let (harness, conversation, recovered_corrupt_file) = self.ensure_open(bot_id, true).await?;
+        self.open_slot(&SessionSlot::main(bot_id)).await
+    }
+
+    /// [`Self::open`] for any of a Bot's conversations.
+    pub async fn open_slot(&self, slot: &SessionSlot) -> Result<BotHarnessOpenResult, BotHarnessHostError> {
+        let (harness, conversation, recovered_corrupt_file) = self.ensure_open(slot, true).await?;
         Ok(BotHarnessOpenResult { harness, conversation, recovered_corrupt_file })
     }
 
     /// The Bot's conversation, opened if needed, leaving a damaged session's notice for [`Self::open`].
     pub async fn peek(&self, bot_id: &str) -> Result<DurableConversation, BotHarnessHostError> {
-        Ok(self.ensure_open(bot_id, false).await?.1)
+        self.peek_slot(&SessionSlot::main(bot_id)).await
+    }
+
+    /// [`Self::peek`] for any of a Bot's conversations.
+    pub async fn peek_slot(&self, slot: &SessionSlot) -> Result<DurableConversation, BotHarnessHostError> {
+        Ok(self.ensure_open(slot, false).await?.1)
     }
 
     /// Restart the idle close timer for `bot_id`.
     pub fn touch(&self, bot_id: &str) -> Result<(), BotHarnessHostError> {
+        self.touch_slot(&SessionSlot::main(bot_id))
+    }
+
+    /// [`Self::touch`] for any of a Bot's conversations.
+    pub fn touch_slot(&self, slot: &SessionSlot) -> Result<(), BotHarnessHostError> {
         if self.inner.shut_down.load(Ordering::SeqCst) {
             return Err(BotHarnessHostError::Closed);
         }
-        if self.is_open(bot_id) {
-            self.schedule_idle(bot_id);
+        if self.is_slot_open(slot) {
+            self.schedule_idle(slot);
         }
         Ok(())
     }
 
     /// Inspect an open (or openable) Bot without starting its scheduler.
     pub async fn inspect(&self, bot_id: &str) -> Result<HarnessInspection, BotHarnessHostError> {
+        self.inspect_slot(&SessionSlot::main(bot_id)).await
+    }
+
+    /// [`Self::inspect`] for any of a Bot's conversations.
+    pub async fn inspect_slot(&self, slot: &SessionSlot) -> Result<HarnessInspection, BotHarnessHostError> {
         let _inspect_guard = self.inner.active_inspections.read().await;
-        let (harness, _, _) = self.ensure_open(bot_id, false).await?;
+        let (harness, _, _) = self.ensure_open(slot, false).await?;
         Ok(harness.inspect_async().await?)
     }
 
@@ -968,20 +1002,21 @@ impl BotHarnessHost {
             let Some(bot_id) = bot_id_from_directory_name(&name) else {
                 continue;
             };
-            if self.inner.deleted.lock().unwrap_or_else(|e| e.into_inner()).contains(&bot_id) {
+            let bot = SessionSlot::main(bot_id);
+            if self.is_deleted(&bot) {
                 continue;
             }
-            let session = match self.session_file(&bot_id) {
+            let session = match self.session_file(&bot) {
                 Ok(path) => path,
                 Err(error) => {
-                    self.report(&bot_id, &error.to_string());
+                    self.report(&bot, &error.to_string());
                     continue;
                 }
             };
             match std::fs::metadata(&session) {
-                Ok(_) => candidates.push(bot_id),
+                Ok(_) => candidates.push(bot),
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
-                Err(error) => self.report(&bot_id, &error.to_string()),
+                Err(error) => self.report(&bot, &error.to_string()),
             }
         }
 
@@ -993,52 +1028,56 @@ impl BotHarnessHost {
             .max_concurrency
             .unwrap_or(BOT_SQLITE_PREFLIGHT_CONCURRENCY)
             .max(1);
-        let mut preflight_by_bot: HashMap<String, SessionPreflight> = HashMap::new();
-        let needs_preflight: Vec<String> = candidates.iter().filter(|id| !self.is_open(id)).cloned().collect();
+        let mut preflight_by_bot: HashMap<SessionSlot, SessionPreflight> = HashMap::new();
+        let needs_preflight: Vec<SessionSlot> =
+            candidates.iter().filter(|bot| !self.is_slot_open(bot)).cloned().collect();
         if !needs_preflight.is_empty() {
             let semaphore = Arc::new(Semaphore::new(max_concurrency));
             let mut handles = Vec::with_capacity(needs_preflight.len());
-            for bot_id in needs_preflight {
+            for bot in needs_preflight {
                 let host = self.clone();
                 let sem = Arc::clone(&semaphore);
                 handles.push(tokio::spawn(async move {
                     let Ok(_permit) = sem.acquire_owned().await else {
-                        return (bot_id, None);
+                        return (bot, None);
                     };
-                    let check = host.preflight_session_file(&bot_id).await;
-                    (bot_id, check)
+                    let check = host.preflight_session_file(&bot).await;
+                    (bot, check)
                 }));
             }
             for handle in handles {
-                if let Ok((bot_id, Some(check))) = handle.await {
-                    preflight_by_bot.insert(bot_id, check);
+                if let Ok((bot, Some(check))) = handle.await {
+                    preflight_by_bot.insert(bot, check);
                 }
             }
         }
 
         let mut result = Vec::new();
-        for bot_id in candidates {
+        for bot in candidates {
             if self.inner.shut_down.load(Ordering::SeqCst) {
                 break;
             }
-            if self.inner.deleted.lock().unwrap_or_else(|e| e.into_inner()).contains(&bot_id) {
+            if self.is_deleted(&bot) {
                 continue;
             }
-            let preflight = preflight_by_bot.remove(&bot_id);
-            match self.ensure_open_for(&bot_id, false, preflight, true).await {
+            let preflight = preflight_by_bot.remove(&bot);
+            match self.ensure_open_for(&bot, false, preflight, true).await {
                 Ok((harness, _, _)) => match harness.inspect() {
                     Ok(insp) => {
                         if let Some(sub_id) = insp.interrupted_submissions.first().or(insp.active_submissions.first()) {
-                            result.push(BotInterruption { bot_id, submission_id: sub_id.clone() });
+                            result.push(BotInterruption {
+                                bot_id: bot.bot_id().to_owned(),
+                                submission_id: sub_id.clone(),
+                            });
                         } else if insp.queued_submissions.is_empty() {
-                            self.close_after_scan(&bot_id).await;
+                            self.close_after_scan(&bot).await;
                         }
                     }
-                    Err(error) => self.report(&bot_id, &error.to_string()),
+                    Err(error) => self.report(&bot, &error.to_string()),
                 },
                 Err(BotHarnessHostError::Closed) => return Err(BotHarnessHostError::Closed),
                 Err(BotHarnessHostError::Deleted(_)) => continue,
-                Err(error) => self.report(&bot_id, &error.to_string()),
+                Err(error) => self.report(&bot, &error.to_string()),
             }
         }
         Ok(result)
@@ -1047,85 +1086,41 @@ impl BotHarnessHost {
     /// Nothing to recover: do not keep this Bot's database open. A launch shows its window before the
     /// scan ends, so a session someone else asked for meanwhile (the open chat) stays open: closing it
     /// ended that chat's feed. The idle timer closes it later.
-    async fn close_after_scan(&self, bot_id: &str) {
-        let lock = self.bot_lock(bot_id);
+    async fn close_after_scan(&self, slot: &SessionSlot) {
+        let lock = self.slot_lock(slot);
         let _guard = lock.lock().await;
-        let ours = self.inner.open.lock().unwrap_or_else(|e| e.into_inner()).get(bot_id).is_some_and(|e| e.scan_only);
-        if ours && let Err(error) = self.close_entry_locked(bot_id).await {
-            self.report(bot_id, &error.to_string());
+        let ours = self.inner.open.lock().unwrap_or_else(|e| e.into_inner()).get(slot).is_some_and(|e| e.scan_only);
+        if ours && let Err(error) = self.close_entry_locked(slot).await {
+            self.report(slot, &error.to_string());
         }
     }
 
     /// Close a Bot's harness.
     pub async fn close(&self, bot_id: &str) -> Result<(), BotHarnessHostError> {
+        self.close_slot(&SessionSlot::main(bot_id)).await
+    }
+
+    /// [`Self::close`] for any of a Bot's conversations.
+    pub async fn close_slot(&self, slot: &SessionSlot) -> Result<(), BotHarnessHostError> {
         if self.inner.shut_down.load(Ordering::SeqCst) {
             return Err(BotHarnessHostError::Closed);
         }
-        let lock = self.bot_lock(bot_id);
+        let lock = self.slot_lock(slot);
         let _guard = lock.lock().await;
-        self.close_entry_locked(bot_id).await
+        self.close_entry_locked(slot).await
     }
 
-    /// Suspend a Bot's harness (close while keeping any active turn `placed`/interrupted).
-    pub async fn suspend(
-        &self,
-        bot_id: &str,
-        timeout_ms: Option<u64>,
-    ) -> Result<BotSuspendOutcome, BotHarnessHostError> {
-        if self.inner.shut_down.load(Ordering::SeqCst) {
-            return Err(BotHarnessHostError::Closed);
-        }
-        assert_bot_id(bot_id)?;
-        if !self.is_open(bot_id) {
-            return Ok(BotSuspendOutcome::NotOpen);
-        }
-        let timeout = Duration::from_millis(timeout_ms.unwrap_or(DEFAULT_BOT_SUSPEND_TIMEOUT_MS));
-        let host = self.clone();
-        let bot_owned = bot_id.to_owned();
-        let closing = tokio::spawn(async move {
-            let lock = host.bot_lock(&bot_owned);
-            let _guard = lock.lock().await;
-            host.close_entry_locked(&bot_owned).await
-        });
-        match tokio::time::timeout(timeout, closing).await {
-            Ok(Ok(Ok(()))) => Ok(BotSuspendOutcome::Closed),
-            Ok(Ok(Err(e))) => Err(e),
-            Ok(Err(error)) => Err(BotHarnessHostError::Io(format!("The Bot's session did not close: {error}"))),
-            Err(_) => {
-                self.report(
-                    bot_id,
-                    &format!("The Bot's session did not close within {} ms; it keeps closing.", timeout.as_millis()),
-                );
-                Ok(BotSuspendOutcome::TimedOut)
-            }
-        }
-    }
-
-    /// Abort any live run, close the harness, and remove `bots/<dir>/`.
+    /// Abort any live run, close the harnesses, and remove `bots/<dir>/` with its routines' folders.
     pub async fn destroy(&self, bot_id: &str) -> Result<(), BotHarnessHostError> {
         if self.inner.shut_down.load(Ordering::SeqCst) {
             return Err(BotHarnessHostError::Closed);
         }
-        assert_bot_id(bot_id)?;
+        let main = SessionSlot::main(bot_id);
+        assert_slot(&main)?;
         self.hold_profile()?;
-        self.inner.deleted.lock().unwrap_or_else(|e| e.into_inner()).insert(bot_id.to_owned());
-        self.cancel_compaction(bot_id).await;
-        let lock = self.bot_lock(bot_id);
-        let _guard = lock.lock().await;
-        self.cancel_compaction(bot_id).await;
-        let conv =
-            self.inner.open.lock().unwrap_or_else(|e| e.into_inner()).get(bot_id).map(|e| e.conversation.clone());
-        if let Some(conv) = conv {
-            // Both waits are bounded: a tool that ignores its signal cannot block deletion.
-            let bound = Duration::from_millis(DESTROY_ABORT_TIMEOUT_MS);
-            if tokio::time::timeout(bound, conv.abort()).await.is_err() {
-                self.report(bot_id, "A tool did not stop while its Bot was deleted.");
-            }
-            let closed = tokio::time::timeout(bound, self.close_entry_locked(bot_id)).await;
-            if !matches!(closed, Ok(Ok(()))) {
-                self.inner.open.lock().unwrap_or_else(|e| e.into_inner()).remove(bot_id);
-            }
-        }
+        self.inner.deleted.lock().unwrap_or_else(|e| e.into_inner()).insert(main.clone());
+        self.end_routine_harnesses(bot_id).await;
+        let _guard = self.end_harness(&main).await;
         remove_dir(&self.bot_dir(bot_id)?)
     }
 
@@ -1149,23 +1144,19 @@ impl BotHarnessHost {
             }
             let dir = self.inner.bots_dir.join(&name);
             let Some(id) = bot_id_from_directory_name(&name) else {
-                self.report(&name, "Its folder is no Bot's session, so it stays.");
+                self.report(&SessionSlot::main(name.as_str()), "Its folder is no Bot's session, so it stays.");
                 continue;
             };
             if known_bot_ids.contains(&id) {
                 continue;
             }
-            self.cancel_compaction(&id).await;
-            let lock = self.bot_lock(&id);
-            let _guard = lock.lock().await;
-            self.cancel_compaction(&id).await;
-            if let Err(error) = self.close_entry_locked(&id).await {
-                self.report(&id, &error.to_string());
-            }
+            let main = SessionSlot::main(id.as_str());
+            self.end_routine_harnesses(&id).await;
+            let _guard = self.end_harness(&main).await;
             if remove_session_folder(&dir).map_err(|error| BotHarnessHostError::Io(error.to_string()))? {
                 removed.push(name);
             } else {
-                self.report(&id, "This Bot is gone, but its folder holds other files, so it stays.");
+                self.report(&main, "This Bot is gone, but its folder holds other files, so it stays.");
             }
         }
         Ok(removed)
@@ -1187,7 +1178,7 @@ impl BotHarnessHost {
 
     /// Whether `bot_id` currently has an open harness.
     pub fn is_open(&self, bot_id: &str) -> bool {
-        self.inner.open.lock().unwrap_or_else(|e| e.into_inner()).contains_key(bot_id)
+        self.is_slot_open(&SessionSlot::main(bot_id))
     }
 
     /// Path to `<profileDir>/bots`.
@@ -1216,20 +1207,20 @@ impl BotHarnessHost {
             return Ok(());
         }
         self.cancel_all_compactions().await;
-        // Every Bot that ever took its lock, not only the open ones: an open admitted just before the
+        // Every conversation that ever took its lock, not only the open ones: an open admitted just before the
         // flag was set still holds its lock and is closed here once it lets go.
-        let locks: Vec<(String, Arc<AsyncMutex<()>>)> = self
+        let locks: Vec<(SessionSlot, Arc<AsyncMutex<()>>)> = self
             .inner
-            .bot_locks
+            .locks
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .iter()
-            .map(|(bot_id, lock)| (bot_id.clone(), Arc::clone(lock)))
+            .map(|(slot, lock)| (slot.clone(), Arc::clone(lock)))
             .collect();
         let mut failed = None;
-        for (bot_id, lock) in locks {
+        for (slot, lock) in locks {
             let _guard = lock.lock().await;
-            if let Err(error) = self.close_entry_locked(&bot_id).await {
+            if let Err(error) = self.close_entry_locked(&slot).await {
                 failed.get_or_insert(error);
             }
         }

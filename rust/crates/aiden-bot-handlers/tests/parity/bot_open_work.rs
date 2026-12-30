@@ -9,7 +9,7 @@ use aiden_bot_handlers::bot_open_work::{
 };
 use aiden_bot_handlers::ipc::{BotHandlerRegistry, IpcResult, RendererDocumentOwner};
 use aiden_bots::open_work::{
-    BotLinkedWorkExecutionPort, BotLinkedWorkInspection, BotLinkedWorkStopOutcome, BotOpenWorkEvidence,
+    BotLinkedInput, BotLinkedWorkExecutionPort, BotLinkedWorkInspection, BotLinkedWorkStopOutcome, BotOpenWorkEvidence,
     BotOpenWorkMutation, BotOpenWorkResult, BotOpenWorkService, BotOpenWorkServiceOptions, BotOpenWorkSnapshot,
     BotOpenWorkStore, BotOpenWorkStoreOptions,
 };
@@ -24,7 +24,7 @@ struct CountingExecution {
 }
 
 impl BotLinkedWorkExecutionPort for CountingExecution {
-    fn inspect(&self, _bot_id: &str, _submission_id: &str) -> Result<BotLinkedWorkInspection, String> {
+    fn inspect(&self, _bot_id: &str, _input: BotLinkedInput<'_>) -> Result<BotLinkedWorkInspection, String> {
         self.inspected.fetch_add(1, Ordering::SeqCst);
         Ok(BotLinkedWorkInspection::Missing)
     }
@@ -32,7 +32,7 @@ impl BotLinkedWorkExecutionPort for CountingExecution {
     fn stop(
         &self,
         _bot_id: &str,
-        _submission_id: &str,
+        _input: BotLinkedInput<'_>,
         _intent_id: Option<&str>,
     ) -> Result<BotLinkedWorkStopOutcome, String> {
         self.stopped.fetch_add(1, Ordering::SeqCst);

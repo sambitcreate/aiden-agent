@@ -5,6 +5,8 @@
 //! - The accessibility tree is checked against the React `tree.json` under
 //!   `rust/parity/reference/desktop/<scene>/<variant>/` when present, falling back to the
 //!   Rust-owned `rune-tree.json` (`AIDEN_BLESS_GOLDENS=1` writes a missing fallback).
+//! - The scenes whose design changed in v0.75 (`tests/golden/reference/`) are compared with those
+//!   newer React captures, and reviewed differences live in `tests/golden/accepted/`.
 //! - Pixel parity comes from `reference.png` captured from the React app. All 7 scenes below have
 //!   React references (`PIXEL_REFERENCE_PENDING` is empty); `inline-visuals` in `src/scenes.rs`
 //!   has no React reference story yet and is not listed here. An unlisted scene without a reference
@@ -14,7 +16,9 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, reason = "tests fail loudly on missing goldens")]
 
 use aiden_e2e::{AppHarness, Options};
-use aiden_rune_test::golden::{assert_pixels, assert_tree, rect_mask, reference_dir, rune_masks};
+use aiden_rune_test::golden::{
+    assert_scene_pixels, assert_tree, rect_mask, reference_dir, rune_masks, story_reference_dir,
+};
 
 const SHARD: &str = "desktop";
 
@@ -154,9 +158,9 @@ fn render(scene: &str) {
         app.h.settle();
         assert!(ready(scene, &app), "{scene} is not ready at capture");
 
-        let dir = reference_dir(SHARD, scene, variant(dark));
+        let dir = story_reference_dir(SHARD, scene, variant(dark));
         let tree = app.h.tree();
-        let stored = dir.join("rune-tree.json");
+        let stored = reference_dir(SHARD, scene, variant(dark)).join("rune-tree.json");
         let expected = match std::fs::read_to_string(&stored).ok().and_then(|s| serde_json::from_str(&s).ok()) {
             Some(v) => v,
             None if env.get("AIDEN_BLESS_GOLDENS").is_some() => {
@@ -174,18 +178,14 @@ fn render(scene: &str) {
             }
             // Pixel references are per platform: `linux-<variant>` holds the Linux Chromium capture.
             let platform = aiden_rune_test::golden::platform::platform();
-            let pixels = reference_dir(
-                SHARD,
-                scene,
-                &aiden_rune_test::golden::platform::reference_variant(platform, variant(dark)),
-            );
-            check_reference_status(scene, &pixels);
+            let pixels = aiden_rune_test::golden::platform::reference_variant(platform, variant(dark));
+            check_reference_status(scene, &story_reference_dir(SHARD, scene, &pixels));
             // Apply the same automatic plan §5.6 text and rounded-corner masks that `assert_story`
             // uses across every other golden shard (SSIM still covers every pixel).
             let (vw, vh) = app.h.viewport();
             let masked = rune_masks(&app.h.elements(), [0.0, 0.0, vw, vh]);
             let mask = rect_mask(&masked, snap.width, snap.height, aiden_rune_test::RENDER_SCALE);
-            assert_pixels(&snap, &pixels, Some(&mask));
+            assert_scene_pixels(&snap, SHARD, scene, &pixels, &mask);
         }
     }
 }

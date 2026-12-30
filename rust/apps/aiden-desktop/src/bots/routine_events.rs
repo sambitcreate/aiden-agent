@@ -82,6 +82,7 @@ use aiden_bot_runtime::bot_session_service::{
     BotReplyOutcome, BotSendInput, BotSessionFailure, BotSessionState as RuntimeSessionState,
 };
 use aiden_bot_runtime::error::BotSignal;
+use aiden_bot_runtime::harness_host::SessionSlot;
 use aiden_bots::bot_store::BotStore;
 use aiden_bots::capability::abort::BotAbortSignal;
 use aiden_bots::capability::store::BotCapabilityStore;
@@ -101,10 +102,11 @@ use aiden_bots::runtime_authority::BotRuntimeAuthorityAdmission;
 use aiden_bots::scheduled_routines::{
     BotRoutineCatchUp, BotRoutineCatchUpTrigger, BotRoutineDeliveryInput, BotRoutineExecutionClaimInput,
     BotRoutineExecutor, BotRoutineExecutorDeps, BotRoutineExecutorPorts, BotRoutineFiled, BotRoutineHookEvent,
-    BotRoutineRunOptions, BotRoutineSendError, BotRoutineSendRequest, BotRoutineSendResult as RoutineSendResult,
-    BotRoutineSent, BotRoutineService, BotRoutineServiceDeps, BotRoutineSubmissionOutcome,
-    BotSessionState as RoutineSessionState, PendingFireReplays, PendingRoutineFire, ScheduleServiceCore,
-    ScheduleServiceCoreDeps, ScheduleStore as BotScheduleStore, ScheduledRun, ScheduledRunTrigger, ScheduledTask,
+    BotRoutineReport, BotRoutineRunOptions, BotRoutineSendError, BotRoutineSendRequest,
+    BotRoutineSendResult as RoutineSendResult, BotRoutineSent, BotRoutineService, BotRoutineServiceDeps,
+    BotRoutineSession, BotRoutineSubmissionOutcome, BotSessionState as RoutineSessionState, PendingFireReplays,
+    PendingRoutineFire, ScheduleServiceCore, ScheduleServiceCoreDeps, ScheduleStore as BotScheduleStore, ScheduledRun,
+    ScheduledRunTrigger, ScheduledTask,
 };
 use aiden_bots::wake_ups::{BotWakeUpDependencies, BotWakeUps, WakeUpToolOutput, execute_wake_up_tool};
 use aiden_chat_orchestration::mcp::controls::McpSecretStore;
@@ -128,6 +130,7 @@ use aiden_remote_server::bots::session::{NotificationOptions, RoutineNotificatio
 use aiden_remote_server::bots::webhooks::{
     BotRoutineWebhook, BotRoutineWebhookCall, TaskTriggerAdmission, TaskTriggerDelivery, TaskTriggerWebhook,
 };
+use aiden_schedule::server_requests::ask_servers;
 use aiden_schedule::triggers_runtime::ScheduledTaskTriggers;
 use async_trait::async_trait;
 
@@ -645,16 +648,19 @@ impl DesktopRoutineExecutorPorts {
 }
 
 impl BotRoutineExecutorPorts for DesktopRoutineExecutorPorts {
-    fn state(&self, bot_id: &str) -> Result<RoutineSessionState, String> {
-        let sessions = Arc::clone(&self.sessions);
-        let bot_id = bot_id.to_owned();
-        run_on_handle(&self.handle, async move { sessions.routine_state(&bot_id).await }).map(routine_state_of)
+    fn state(&self, session: BotRoutineSession<'_>) -> Result<RoutineSessionState, String> {
+        let (sessions, slot) = (Arc::clone(&self.sessions), SessionSlot::from(session));
+        run_on_handle(&self.handle, async move { sessions.routine_state(&slot).await }).map(routine_state_of)
     }
 
-    fn submission_for_request(&self, bot_id: &str, request_id: &str) -> Result<Option<String>, String> {
+    fn submission_for_request(
+        &self,
+        session: BotRoutineSession<'_>,
+        request_id: &str,
+    ) -> Result<Option<String>, String> {
         let sessions = Arc::clone(&self.sessions);
-        let (bot_id, request_id) = (bot_id.to_owned(), request_id.to_owned());
-        run_on_handle(&self.handle, async move { sessions.submission_for_request(&bot_id, &request_id).await })
+        let (slot, request_id) = (SessionSlot::from(session), request_id.to_owned());
+        run_on_handle(&self.handle, async move { sessions.submission_for_request(&slot, &request_id).await })
     }
 
     fn filed_request(&self, bot_id: &str, request_id: &str) -> Result<BotRoutineFiled, String> {
@@ -670,6 +676,7 @@ impl BotRoutineExecutorPorts for DesktopRoutineExecutorPorts {
         input.request_id = Some(request.request_id);
         input.if_not_interrupted = request.if_not_interrupted;
         input.routine_label = request.label;
+        input.routine_id = request.routine_id;
         input.routine_origin = request.routine_origin.map(|origin| {
             issue_bot_routine_input_origin(aiden_bots::open_work::BotRoutineInputOrigin {
                 version: u32::from(origin.version),
@@ -691,7 +698,7 @@ impl BotRoutineExecutorPorts for DesktopRoutineExecutorPorts {
 
     fn await_reply(
         &self,
-        bot_id: &str,
+        session: BotRoutineSession<'_>,
         submission_id: &str,
         signal: &BotAbortSignal,
     ) -> Result<BotRoutineSubmissionOutcome, String> {
@@ -699,9 +706,9 @@ impl BotRoutineExecutorPorts for DesktopRoutineExecutorPorts {
         let bot_signal = BotSignal::new();
         let abort_target = bot_signal.clone();
         let wait_signal = signal.clone();
-        let (bot_id, submission_id) = (bot_id.to_owned(), submission_id.to_owned());
+        let (slot, submission_id) = (SessionSlot::from(session), submission_id.to_owned());
         let outcome = run_on_handle(&self.handle, async move {
-            let wait = sessions.reply_outcome(&bot_id, &submission_id, bot_signal.clone());
+            let wait = sessions.reply_outcome(&slot, &submission_id, bot_signal.clone());
             tokio::pin!(wait);
             let mut tick = tokio::time::interval(Duration::from_millis(25));
             loop {
@@ -725,22 +732,33 @@ impl BotRoutineExecutorPorts for DesktopRoutineExecutorPorts {
         }
     }
 
-    fn mark_silent(&self, bot_id: &str, submission_id: &str) -> Result<(), String> {
+    fn mark_silent(&self, session: BotRoutineSession<'_>, submission_id: &str) -> Result<(), String> {
         let sessions = Arc::clone(&self.sessions);
-        let (bot_id, submission_id) = (bot_id.to_owned(), submission_id.to_owned());
-        run_on_handle(&self.handle, async move { sessions.mark_silent(&bot_id, &submission_id).await })
+        let (slot, submission_id) = (SessionSlot::from(session), submission_id.to_owned());
+        run_on_handle(&self.handle, async move { sessions.mark_silent(&slot, &submission_id).await })
     }
 
-    fn prepare_execution(&self, bot_id: &str, signal: &BotAbortSignal) -> Result<(), BotRoutineSendError> {
+    fn append_routine_report(&self, bot_id: &str, report: BotRoutineReport) -> Result<(), String> {
+        let (sessions, bot_id) = (Arc::clone(&self.sessions), bot_id.to_owned());
+        run_on_handle(&self.handle, async move { sessions.append_routine_report(&bot_id, report).await })
+    }
+
+    fn prepare_execution(
+        &self,
+        session: BotRoutineSession<'_>,
+        signal: &BotAbortSignal,
+    ) -> Result<(), BotRoutineSendError> {
         // Nothing is started for a Bot that takes no routines now.
-        let state = self.state(bot_id);
-        if matches!(state, Ok(RoutineSessionState::Paused { .. } | RoutineSessionState::Interrupted { .. })) {
+        if matches!(
+            self.state(session),
+            Ok(RoutineSessionState::Paused { .. } | RoutineSessionState::Interrupted { .. })
+        ) {
             return Ok(());
         }
         let connector = active_connector_restriction().map(|restriction| restriction.binding.server_id);
-        let (sessions, bot_id, run) = (Arc::clone(&self.sessions), bot_id.to_owned(), signal.clone());
+        let (sessions, slot, run) = (Arc::clone(&self.sessions), SessionSlot::from(session), signal.clone());
         let prepared = run_on_handle(&self.handle, async move {
-            stopped_with_run(&run, |stop| sessions.prepare_claim(&bot_id, connector, stop)).await
+            stopped_with_run(&run, |stop| sessions.prepare_claim(&slot, connector, stop)).await
         });
         prepared.map_err(routine_send_error)
     }
@@ -785,30 +803,31 @@ impl BotRoutineExecutorPorts for DesktopRoutineExecutorPorts {
         Ok(aiden_bots::proactive::render_active_bot_waits(&matching))
     }
 
-    fn consume_no_update(&self, bot_id: &str, request_id: &str) -> bool {
-        let in_memory = self.bots.as_ref().is_some_and(|b| b.services.no_update_tracker.consume(bot_id, request_id));
+    fn consume_no_update(&self, session: BotRoutineSession<'_>, request_id: &str) -> bool {
+        let tracked =
+            |bots: &Arc<DesktopBotRuntime>| bots.services.no_update_tracker.consume(session.bot_id, request_id);
+        let in_memory = self.bots.as_ref().is_some_and(tracked);
         let sessions = Arc::clone(&self.sessions);
-        let (bot_id, request_id) = (bot_id.to_owned(), request_id.to_owned());
+        let (slot, request_id) = (SessionSlot::from(session), request_id.to_owned());
         let persisted =
-            run_on_handle(&self.handle, async move { sessions.consume_routine_no_update(&bot_id, &request_id).await })
+            run_on_handle(&self.handle, async move { sessions.consume_routine_no_update(&slot, &request_id).await })
                 .unwrap_or(false);
         in_memory || persisted
     }
 
-    fn consume_stall(&self, bot_id: &str, submission_id: &str) -> bool {
+    fn consume_stall(&self, session: BotRoutineSession<'_>, submission_id: &str) -> bool {
         let Some(stalls) = self.bots.as_ref().map(|bots| bots.services.run_stalls.clone()) else { return false };
-        let (bot_id, submission_id) = (bot_id.to_owned(), submission_id.to_owned());
-        run_on_handle(&self.handle, async move { stalls.consume(&bot_id, &submission_id).await })
+        let (run, submission_id) = (SessionSlot::from(session).run_key(), submission_id.to_owned());
+        run_on_handle(&self.handle, async move { stalls.consume(&run, &submission_id).await })
     }
 
     fn spending_stop(&self, _bot_id: &str, request_id: &str) -> Option<String> {
         self.bots.as_ref()?.spending_stops.reason(request_id)
     }
 
-    fn check_claims(&self, bot_id: &str) -> Option<RoutineClaimCheck> {
-        let bots = Arc::clone(self.bots.as_ref()?);
-        let bot_id = bot_id.to_owned();
-        run_on_handle(&self.handle, async move { bots.turn_claims(&bot_id).await })
+    fn check_claims(&self, session: BotRoutineSession<'_>) -> Option<RoutineClaimCheck> {
+        let (bots, slot) = (Arc::clone(self.bots.as_ref()?), SessionSlot::from(session));
+        run_on_handle(&self.handle, async move { bots.turn_claims(&slot).await })
     }
 
     fn wake_up_allowed(&self, bot_id: &str, generation: Option<&str>, signal: &BotAbortSignal) -> Result<bool, String> {
@@ -2163,12 +2182,12 @@ impl DesktopBotEventRoutinesHost {
                         }
                     }
                     let authority = Arc::clone(&authority);
-                    let handle = handle.clone();
                     let bot_id_owned = bot_id.to_owned();
                     let routine_id_owned = routine_id.to_owned();
                     run_on_handle(&handle, async move {
                         drop(authority.revoke(&bot_id_owned, &routine_id_owned).await);
                     });
+                    run_on_handle(&handle, session_port::remove_conversation(bots.as_ref(), bot_id, routine_id));
                     for key in [
                         format!("event_claim:{routine_id}"),
                         format!("event_folder:{routine_id}"),
@@ -2306,57 +2325,57 @@ impl DesktopBotEventRoutinesHost {
                             .filter(|server| server.enabled && mcp_server_offers_tools(Some(server.exposure)))
                             .cloned()
                             .collect();
+                        let calendar_available = calendar.available();
+                        // Mail first, then Composio, whatever server answers first.
+                        let sources = mail_servers
+                            .iter()
+                            .map(|server| (server, true))
+                            .chain(composio_servers.iter().map(|server| (server, false)));
+                        let answers = ask_servers(sources, |(server, is_mail)| {
+                            let (signal, assert_active) = (signal.clone(), assert_active.clone());
+                            let (bot_id, mail, calendar, inspector) = (&bot_id, &mail, &calendar, &inspector);
+                            async move {
+                                assert_active().await?;
+                                let found: Result<Vec<BotConnectorWatchBinding>, _> = if is_mail {
+                                    let found =
+                                        mail.discover(bot_id, &server.id, signal.clone(), assert_active.clone()).await;
+                                    found.map(|found| found.into_iter().map(BotConnectorWatchBinding::from).collect())
+                                } else if calendar_available {
+                                    let found = calendar
+                                        .discover(bot_id, &server.id, signal.clone(), assert_active.clone())
+                                        .await;
+                                    found.map(|found| found.into_iter().map(BotConnectorWatchBinding::from).collect())
+                                } else {
+                                    let inspected = inspector
+                                        .inspect(bot_id, server.clone(), signal.clone(), assert_active.clone())
+                                        .await;
+                                    // What the inspection says is why there is no source yet.
+                                    inspected.and_then(|reason| Err(BotConnectorWatchError::unavailable(reason)))
+                                };
+                                if found.is_err() && signal.is_aborted() {
+                                    return found.map(Ok);
+                                }
+                                if is_mail {
+                                    assert_active().await?;
+                                }
+                                Ok(found)
+                            }
+                        })
+                        .await;
                         let mut bindings: Vec<BotConnectorWatchBinding> = Vec::new();
                         let mut unavailable_reasons: Vec<String> = Vec::new();
-                        for server in &mail_servers {
-                            assert_active().await?;
-                            match mail.discover(&bot_id, &server.id, signal.clone(), assert_active.clone()).await {
-                                Ok(found) => bindings.extend(found.into_iter().map(BotConnectorWatchBinding::from)),
-                                Err(error) => {
-                                    if signal.is_aborted() {
-                                        return Err(error);
-                                    }
-                                    unavailable_reasons.push(error.message);
-                                }
-                            }
-                            assert_active().await?;
-                        }
-                        for server in &composio_servers {
-                            assert_active().await?;
-                            if calendar.available() {
-                                match calendar
-                                    .discover(&bot_id, &server.id, signal.clone(), assert_active.clone())
-                                    .await
-                                {
-                                    Ok(found) => bindings.extend(found.into_iter().map(BotConnectorWatchBinding::from)),
-                                    Err(error) => {
-                                        if signal.is_aborted() {
-                                            return Err(error);
-                                        }
-                                        unavailable_reasons.push(error.message);
-                                    }
-                                }
-                            } else {
-                                match inspector
-                                    .inspect(&bot_id, server.clone(), signal.clone(), assert_active.clone())
-                                    .await
-                                {
-                                    Ok(message) => unavailable_reasons.push(message),
-                                    Err(error) => {
-                                        if signal.is_aborted() {
-                                            return Err(error);
-                                        }
-                                        unavailable_reasons.push(error.message);
-                                    }
-                                }
+                        for answer in answers {
+                            match answer? {
+                                Ok(found) => bindings.extend(found),
+                                Err(error) => unavailable_reasons.push(error.message),
                             }
                         }
-                        if !mail_servers.is_empty() || !composio_servers.is_empty() {
-                        } else {
+                        assert_active().await?;
+                        if mail_servers.is_empty() && composio_servers.is_empty() {
                             unavailable_reasons
                                 .push("Connect and allow an app in Settings → Connectors first.".to_owned());
                         }
-                        if !calendar.available() {
+                        if !calendar_available {
                             unavailable_reasons.push(
                                 "Calendar watches await verified Composio account routing, schemas and read-response acceptance."
                                     .to_owned(),
@@ -3212,7 +3231,7 @@ impl DesktopBotEventRoutinesHost {
             }
         }
         for bot_id in bots_with_routines {
-            if let Ok(state) = self.sessions.routine_state(&bot_id).await {
+            if let Ok(state) = self.sessions.routine_state(&SessionSlot::main(bot_id.as_str())).await {
                 self.catch_up_trigger.on_state(&bot_id, routine_session_state_kind(&state));
             }
         }
@@ -3433,6 +3452,8 @@ impl RoutineNotificationsPort for DesktopRoutineNotificationsPort {
 
 #[cfg(test)]
 mod tests {
+    mod connector_discovery;
+
     use aiden_bot_runtime::bot_session_service::BotSendResult;
 
     use super::*;
@@ -3451,6 +3472,7 @@ mod tests {
     };
     use aiden_bots::delivery::{BotDeliveryAppendInput, BotDeliveryClass, BotDeliveryRow};
     use aiden_bots::mcp_inventory::BotMcpRemoteTool;
+    use aiden_bots::open_work::host_origin::bot_routine_task_id_of;
     use aiden_bots::routine_notifications::BotRoutineNotificationList;
     use aiden_bots::scheduled_routines::BotRoutineCreateInput;
     use aiden_bots::types::BotCreateInput;
@@ -3467,7 +3489,7 @@ mod tests {
         reply: Mutex<String>,
         can_retry: AtomicBool,
         sent: Mutex<Vec<String>>,
-        submissions: Mutex<HashMap<String, String>>,
+        submissions: Mutex<HashMap<(SessionSlot, String), String>>,
         counter: AtomicUsize,
     }
 
@@ -3490,39 +3512,46 @@ mod tests {
 
     #[async_trait]
     impl DesktopRoutineSessionPort for TestSession {
-        async fn routine_state(&self, _bot_id: &str) -> Result<RuntimeSessionState, String> {
+        async fn routine_state(&self, _slot: &SessionSlot) -> Result<RuntimeSessionState, String> {
             Ok(locked(&self.state).clone())
         }
 
-        async fn try_send(&self, _bot_id: &str, input: BotSendInput) -> Result<BotSendResult, BotSessionFailure> {
+        async fn try_send(&self, bot_id: &str, input: BotSendInput) -> Result<BotSendResult, BotSessionFailure> {
             locked(&self.sent).push(input.text);
             let n = self.counter.fetch_add(1, Ordering::SeqCst);
             let id = format!("sub-{n}");
+            let slot = SessionSlot::of(bot_id, input.routine_id.as_deref());
             if let Some(request_id) = input.request_id {
-                locked(&self.submissions).insert(request_id, id.clone());
+                locked(&self.submissions).insert((slot, request_id), id.clone());
             }
             Ok(BotSendResult { submission_id: id, deduped: false })
         }
 
         async fn reply_outcome(
             &self,
-            _bot_id: &str,
+            _slot: &SessionSlot,
             _submission_id: &str,
             _signal: BotSignal,
         ) -> Result<BotReplyOutcome, String> {
             Ok(BotReplyOutcome::Completed { text: locked(&self.reply).clone() })
         }
 
-        async fn mark_silent(&self, _bot_id: &str, _submission_id: &str) -> Result<(), String> {
+        async fn mark_silent(&self, _slot: &SessionSlot, _submission_id: &str) -> Result<(), String> {
             Ok(())
         }
 
-        async fn submission_for_request(&self, _bot_id: &str, request_id: &str) -> Result<Option<String>, String> {
-            Ok(locked(&self.submissions).get(request_id).cloned())
+        async fn append_routine_report(&self, _bot_id: &str, _report: BotRoutineReport) -> Result<(), String> {
+            Ok(())
         }
 
-        async fn filed_routine_request(&self, _: &str, _: &str) -> Result<BotRoutineFiled, String> {
-            Ok(BotRoutineFiled::Nowhere)
+        async fn submission_for_request(&self, slot: &SessionSlot, request_id: &str) -> Result<Option<String>, String> {
+            Ok(locked(&self.submissions).get(&(slot.clone(), request_id.to_owned())).cloned())
+        }
+
+        async fn filed_routine_request(&self, bot_id: &str, request_id: &str) -> Result<BotRoutineFiled, String> {
+            let own = bot_routine_task_id_of(request_id).map(|routine| SessionSlot::of(bot_id, Some(routine)));
+            let known = own.and_then(|own| locked(&self.submissions).get(&(own, request_id.to_owned())).cloned());
+            Ok(known.map_or(BotRoutineFiled::Nowhere, |submission_id| BotRoutineFiled::Running { submission_id }))
         }
 
         async fn can_retry_routine_request(&self, _bot_id: &str, _request_id: &str) -> bool {
@@ -4560,20 +4589,40 @@ mod tests {
         fingerprint: &str,
         metadata: &[BotMcpRemoteTool],
     ) -> Arc<BotCapabilityStore> {
-        let grant = imcp_source_connection(server_id, fingerprint, metadata).expect("mail grant");
-        let tools: Vec<serde_json::Value> = grant
-            .tools
-            .iter()
-            .map(|tool| {
-                serde_json::json!({
-                    "name": tool.name,
-                    "inputSchemaFingerprint": tool.input_schema_fingerprint,
-                    "outputSchemaFingerprint": tool.output_schema_fingerprint,
-                    "effect": tool.effect,
-                    "effectFingerprint": tool.effect_fingerprint
+        full_capability_store_for(dir, bot_id, &[server_id], fingerprint, metadata)
+    }
+
+    fn full_capability_store_for(
+        dir: &Path,
+        bot_id: &str,
+        server_ids: &[&str],
+        fingerprint: &str,
+        metadata: &[BotMcpRemoteTool],
+    ) -> Arc<BotCapabilityStore> {
+        let connection = |server_id: &&str| {
+            let grant = imcp_source_connection(server_id, fingerprint, metadata).expect("mail grant");
+            let tools: Vec<serde_json::Value> = grant
+                .tools
+                .iter()
+                .map(|tool| {
+                    serde_json::json!({
+                        "name": tool.name,
+                        "inputSchemaFingerprint": tool.input_schema_fingerprint,
+                        "outputSchemaFingerprint": tool.output_schema_fingerprint,
+                        "effect": tool.effect,
+                        "effectFingerprint": tool.effect_fingerprint
+                    })
                 })
+                .collect();
+            serde_json::json!({
+                "sourceId": server_id,
+                "label": "Mail",
+                "available": true,
+                "connectionFingerprint": fingerprint,
+                "tools": tools
             })
-            .collect();
+        };
+        let connections: Vec<serde_json::Value> = server_ids.iter().map(connection).collect();
         let inventory = serde_json::json!({
             "providers": [{
                 "sourceId": "unavailable-default",
@@ -4592,13 +4641,7 @@ mod tests {
                 { "sourceId": "home", "label": "Home", "kind": "bot_home", "available": true, "scopeFingerprint": "e".repeat(64) }
             ],
             "shell": { "available": false, "shellFingerprint": "f".repeat(64) },
-            "connections": [{
-                "sourceId": server_id,
-                "label": "Mail",
-                "available": true,
-                "connectionFingerprint": fingerprint,
-                "tools": tools
-            }],
+            "connections": connections,
             "skills": [],
             "otherCapabilities": [{
                 "kind": "schedules",

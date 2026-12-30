@@ -19,6 +19,7 @@ use aiden_ui::activity_mark::{self, ActivityMark, MarkProps};
 use aiden_ui::components::button::{Button, Size, Variant};
 use aiden_ui::components::text::{BadgeColor, badge_colors};
 use aiden_ui::pal::{CLEAR, Tone};
+use aiden_ui::shape::ShapeExt;
 use rune::{Current, El, PointerPress, ScrollSpec, col, el, icon, row, text};
 
 use crate::chat_row::{RowAction, RowFocus, RowMenu};
@@ -685,7 +686,7 @@ pub fn inbox_row_el_timed<S: 'static>(
         .gap(2.0)
         .px(10.0)
         .py(6.0)
-        .radius(RADII.control)
+        .button_shape()
         .fill(if selected { p.list_selection } else { CLEAR })
         .hover_fill(if selected { p.list_selection } else { p.list_hover })
         .press_fill(p.list_selection)
@@ -923,7 +924,7 @@ pub fn inbox_view_el_with_shelf_max_height<S: 'static>(
                         .items_center()
                         .px(10.0)
                         .py(4.0)
-                        .radius(RADII.control)
+                        .button_shape()
                         .fill(CLEAR)
                         .hover_fill(p.list_hover)
                         // `active:bg-list-selection`, and a visible keyboard focus like the rows'.

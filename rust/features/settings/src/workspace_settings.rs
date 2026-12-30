@@ -13,10 +13,11 @@ use aiden_ui::components::overlay::{MenuEntry, MenuHandlers, MenuItem, menu};
 use aiden_ui::components::settings::FieldLayout;
 use aiden_ui::components::text::{BadgeColor, badge, callout, separator};
 use aiden_ui::focus::FocusExt;
+use aiden_ui::shape::ShapeExt;
 use rune::{Align, El, Key, KeyEvent, Side, TextEdit, Tx, col, el, icon, row, text, text_input};
 
 use crate::Look;
-use crate::widgets::{field, settings_group};
+use crate::widgets::{field, field_title, field_titled, settings_group};
 
 /// Element keys for the workspace settings dialog.
 pub const WORKSPACE_MEMORY_SWITCH_KEY: &str = "workspace-settings-memory-switch";
@@ -284,12 +285,14 @@ pub fn workspace_memory_field<H: WorkspaceMemoryHost>(host: &H, look: &Look) -> 
     } else {
         "Memory is off in Settings. This choice applies when it's back on."
     };
-    let mut container = col().key("workspace-settings-memory-block").w_full().child(field(
-        "workspace-settings-memory-row",
-        "Use memory in this workspace",
+    const LABEL: &str = "Use memory in this workspace";
+    let glyph = aiden_ui::components::marks::memory_card_icon(16.0, p).color(p.text2).a11y_hidden();
+    let mut container = col().key("workspace-settings-memory-block").w_full().child(field_titled(
+        ("workspace-settings-memory-row", LABEL),
+        field_title(Some(glyph), LABEL, None, look),
         Some(description),
         sw,
-        FieldLayout::Trailing,
+        (FieldLayout::Trailing, false),
         look,
     ));
     if !global_on {
@@ -436,7 +439,7 @@ pub fn workspace_settings_dialog_body<H: WorkspaceSettingsHost>(
             .min_h(36.0)
             .px(12.0)
             .py(6.0)
-            .radius(RADII.control)
+            .button_shape()
             .hover_fill(if selected { p.list_selection } else { p.list_hover })
             .on_press(move |s: &mut H| {
                 s.ws_ui_mut().tab = tab;

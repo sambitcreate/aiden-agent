@@ -353,8 +353,11 @@ fn advanced<H: ProvidersHost + 'static>(host: &H, look: &Look) -> El {
                 if !disabled {
                     let hover = aiden_ui::components::button::look(p, Variant::Transparent, false).hover;
                     opt = opt.hover_fill(hover).on_press(move |s: &mut H| {
-                        s.set_chat_title_provider_id(val);
                         s.providers_ui_mut().title_select_open = false;
+                        // Radix's `onValueChange` runs on a change only.
+                        if !active {
+                            s.set_chat_title_provider_id(val);
+                        }
                     });
                 }
                 options = options.child(opt);

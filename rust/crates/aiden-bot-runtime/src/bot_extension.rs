@@ -131,6 +131,14 @@ pub const BOT_CODEMODE_TOOL_NAME: &str = "codemode";
 /// Lookups a codemode script may call besides file and connection tools.
 const BOT_SCRIPT_LOOKUPS: &[&str] = &["web_search", "bot_recall"];
 
+/// The tools a Bot declares only once loaded (`BOT_ON_DEMAND_TOOL_NAMES`): a chat's, without the script
+/// lookups, which stay declared so that codemode's own docs of them match.
+pub fn bot_on_demand_tool_names() -> HashSet<String> {
+    let mut names = aiden_chat_orchestration::prompt::default_on_demand_tool_names();
+    names.retain(|name| !BOT_SCRIPT_LOOKUPS.contains(&name.as_str()));
+    names
+}
+
 type BoxFuture<T> = Pin<Box<dyn Future<Output = T> + Send>>;
 
 /// Whether a codemode script may invoke `tool_name`. Everything not listed is called directly, where the
@@ -3375,10 +3383,8 @@ impl Runtime {
                     }
                 })
                 .collect();
-            let loading = aiden_chat_orchestration::prompt::create_on_demand_tools(
-                &admitted,
-                &aiden_chat_orchestration::prompt::default_on_demand_tool_names(),
-            );
+            let loading =
+                aiden_chat_orchestration::prompt::create_on_demand_tools(&admitted, &bot_on_demand_tool_names());
             let on_demand: HashSet<String> = loading
                 .as_ref()
                 .map(|loaded| loaded.on_demand.iter().map(|tool| tool.name().to_owned()).collect())

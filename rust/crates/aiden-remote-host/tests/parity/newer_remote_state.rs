@@ -80,7 +80,7 @@ async fn phones_from_every_newer_revision_sign_in_and_keep_their_grants_and_push
     for (index, credential) in credentials.iter().enumerate() {
         let device = state.registry.authenticate(credential).await.unwrap().unwrap();
         assert!(device.has(Capability::ServerRead));
-        // This build serves revision 76, so those grants work.
+        // This build serves these revisions, so those grants work.
         assert_eq!(device.has(Capability::InboxEvents), index > 0);
         assert_eq!(device.has(Capability::RunsPromptSnapshot), index > 0);
         assert_eq!(device.has(Capability::AppProposalsRead), index > 1);

@@ -8,6 +8,7 @@ use serde_json::Value;
 use super::{BotSessionErrorReason, BotSessionFailure, BotSessionService, ServiceInner};
 use crate::bot_linked_work::parse_submission_id;
 use crate::durable_harness::DurableConversation;
+use crate::harness_host::SessionSlot;
 use crate::live_projection::BOT_PEER_MESSAGE_ENTRY_KIND;
 
 const SHARED_STOP: &str = "This peer task shares inputs. Use its linked exchange Stop to preserve the other work.";
@@ -126,7 +127,7 @@ impl ServiceInner {
         if conversation.submissions_with_status("queued").map_err(BotSessionFailure::plain)?.is_empty() {
             return Ok(());
         }
-        if let Err(error) = self.prepare_to_run(bot_id, conversation).await {
+        if let Err(error) = self.prepare_to_run(&SessionSlot::main(bot_id), conversation).await {
             self.report(bot_id, &error.message);
         }
         self.assert_open(bot_id)?;

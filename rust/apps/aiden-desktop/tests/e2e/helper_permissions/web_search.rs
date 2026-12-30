@@ -52,14 +52,15 @@ pub(crate) fn searches(service: &LoopbackServer) -> Vec<String> {
     service.requests().into_iter().map(|(_, body)| body).collect()
 }
 
-/// Whether any model request of this app offered `web_search`.
+/// Whether any model request of this app offered `web_search`, declared or behind `load_tools`.
 fn offered_web_search(app: &AppHarness) -> bool {
     app.provider.requests().iter().any(|request| {
         let tools = request.body.get("tools").and_then(Value::as_array);
-        tools
-            .into_iter()
-            .flatten()
-            .any(|tool| tool.get("function").and_then(|f| f.get("name")).and_then(Value::as_str) == Some("web_search"))
+        tools.into_iter().flatten().filter_map(|tool| tool.get("function")).any(|function| {
+            let field = |key: &str| function.get(key).and_then(Value::as_str).unwrap_or_default();
+            field("name") == "web_search"
+                || (field("name") == "load_tools" && field("description").contains("- web_search:"))
+        })
     })
 }
 

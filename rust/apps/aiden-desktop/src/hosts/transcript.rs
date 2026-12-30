@@ -3,6 +3,7 @@
 
 use std::sync::Arc;
 
+use aiden_composer_core::text_quotes::TextQuoteInput;
 use aiden_feature_bots_pages::transcript_rows::BotTranscriptRow;
 use aiden_feature_transcript::mcp_app_frame::{McpAppCalls, McpAppChat, McpAppEnvironment};
 use aiden_feature_transcript::{
@@ -16,6 +17,7 @@ use aiden_transcript_core::effects::TranscriptEffect;
 use rune::{El, Tx};
 
 use crate::app::App;
+use crate::composer::chips;
 
 mod open;
 pub(crate) use open::OpenedTranscripts;
@@ -164,6 +166,18 @@ impl TranscriptActions for App {
                 self.toast_now(aiden_ui::toast::ToastKind::Info, &msg, None);
             }
         }
+    }
+    fn quote_selection(&mut self, quote: TextQuoteInput, tx: &mut Tx) {
+        // The shown transcript is the open chat's, so its message box takes the quote.
+        let owner = crate::remote_chat::background::draft_owner(self);
+        chips::add_quote(self, chips::Recipient::Chat(&owner), quote, tx);
+    }
+    fn copy_quoted_text(&mut self, text: &str, tx: &mut Tx) {
+        tx.copy_then(text, |app: &mut App, copied, _: &mut Tx| {
+            if copied.is_err() {
+                app.toast_now(aiden_ui::toast::ToastKind::Error, "Couldn't copy quoted text.", None);
+            }
+        });
     }
     /// `useProviderFailureAction`: Open Providers opens Settings; Try again and Continue send
     /// their visible follow-up turn; Compact runs a manual compaction that holds the queue.

@@ -650,6 +650,7 @@ impl PromptSource for Prompt {
         chat_id: &str,
         model: &Model,
         _memory: Option<&dyn MemoryFactsPort>,
+        tools: &[Arc<dyn aiden_agent_core::AgentTool>],
         branch: &[aiden_agent_runtime::SessionEntry],
         prompt: bool,
     ) -> Option<aiden_chat_orchestration::prompt::PromptHeadPlan> {
@@ -663,6 +664,7 @@ impl PromptSource for Prompt {
                 no_workspace: inputs.no_workspace,
                 tools: inputs.tools,
                 memory: inputs.memory,
+                saves_memory: aiden_chat_orchestration::prompt::saves_memory(tools.iter().map(|tool| tool.name())),
                 extra_extensions: Vec::new(),
                 model_options: PromptModelOptions::saved(self.models.as_ref(), model),
                 allow_on_demand_tools: true,

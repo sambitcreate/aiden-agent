@@ -305,8 +305,18 @@ struct SnapshottedExtension {
 
 /// Freezes an extension's metadata, tools, resources, and entry projectors into a snapshot.
 pub fn snapshot_extension(extension: Arc<dyn RuntimeExtension>) -> Arc<dyn RuntimeExtension> {
+    Arc::new(snapshotted(extension))
+}
+
+/// The same extension without its cache-stable prompt, for a turn that gives its guidance another way
+/// (`load_tools` answers with it). Its tools, hooks and volatile text stay.
+pub fn without_system_prompt(extension: Arc<dyn RuntimeExtension>) -> Arc<dyn RuntimeExtension> {
+    Arc::new(SnapshottedExtension { system_prompt: None, ..snapshotted(extension) })
+}
+
+fn snapshotted(extension: Arc<dyn RuntimeExtension>) -> SnapshottedExtension {
     let tools = extension.tools().into_iter().map(snapshot_tool).collect();
-    Arc::new(SnapshottedExtension {
+    SnapshottedExtension {
         id: extension.id().to_owned(),
         system_prompt: extension.system_prompt(),
         volatile_system_prompt: extension.volatile_system_prompt(),
@@ -320,7 +330,7 @@ pub fn snapshot_extension(extension: Arc<dyn RuntimeExtension>) -> Arc<dyn Runti
         observes_runtime_events: extension.observes_runtime_events(),
         observes_events: extension.observes_events(),
         inner: extension,
-    })
+    }
 }
 
 #[async_trait]

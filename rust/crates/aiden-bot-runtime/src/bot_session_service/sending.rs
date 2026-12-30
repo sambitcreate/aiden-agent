@@ -5,6 +5,7 @@ use std::future::Future;
 
 use super::{BotSessionErrorReason, BotSessionFailure, BotSessionService, ServiceInner, lock};
 use crate::error::BotSignal;
+use crate::harness_host::SessionSlot;
 
 /// What `work` ends with, unless the person stops the Bot first.
 pub(super) async fn unless_stopped<T>(
@@ -22,47 +23,47 @@ pub(super) async fn unless_stopped<T>(
 pub const SEND_STOPPED: &str = "You stopped this message before it was sent.";
 
 impl ServiceInner {
-    /// What stops an input of `bot_id` that is not accepted yet: a Stop of the Bot, or the input's `own`.
-    pub(super) fn stops_sending(&self, bot_id: &str, own: Option<BotSignal>) -> BotSignal {
-        let stop = lock(&self.sending).entry(bot_id.to_owned()).or_default().clone();
+    /// What stops an input of this conversation that is not accepted yet: a Stop there, or its `own`.
+    pub(super) fn stops_sending(&self, slot: &SessionSlot, own: Option<BotSignal>) -> BotSignal {
+        let stop = lock(&self.sending).entry(slot.clone()).or_default().clone();
         own.map_or(stop.clone(), |own| BotSignal::any(&[stop, own]))
     }
 }
 
 impl BotSessionService {
-    /// What stops an input from now until the Bot has it: a Stop of the Bot, or the input's `own`. A caller
+    /// What stops an input from now until the Bot has it: a Stop there, or the input's `own`. A caller
     /// with work of its own before the send takes it first, and gives it to the send as the input's stop.
-    pub fn sending_stop(&self, bot_id: &str, own: Option<BotSignal>) -> BotSignal {
-        self.inner.stops_sending(bot_id, own)
+    pub fn sending_stop(&self, slot: &SessionSlot, own: Option<BotSignal>) -> BotSignal {
+        self.inner.stops_sending(slot, own)
     }
 
-    /// Does `work` for an input that is about to be sent. A Stop of the Bot or the input's own `stop` ends
+    /// Does `work` for an input that is about to be sent to `slot`. A Stop there or the input's own `stop` ends
     /// it as they end the send.
     ///
     /// # Errors
     /// What `work` fails with, or [`SEND_STOPPED`].
     pub async fn before_sending<T>(
         &self,
-        bot_id: &str,
+        slot: &SessionSlot,
         stop: Option<BotSignal>,
         work: impl Future<Output = Result<T, BotSessionFailure>>,
     ) -> Result<T, BotSessionFailure> {
-        unless_stopped(&self.inner.stops_sending(bot_id, stop), work).await
+        unless_stopped(&self.inner.stops_sending(slot, stop), work).await
     }
 
-    /// Waits for what a claim for `bot_id` reads, for a caller that claims before it sends. A Stop of the
-    /// Bot or `stop` ends the wait.
+    /// Waits for what a claim in this conversation reads, for a caller that claims before it sends. A Stop
+    /// there or `stop` ends the wait.
     ///
     /// # Errors
     /// Why the Bot can't take the input, or [`SEND_STOPPED`].
     pub async fn prepare_claim(
         &self,
-        bot_id: &str,
+        slot: &SessionSlot,
         connector_server_id: Option<String>,
         stop: BotSignal,
     ) -> Result<(), BotSessionFailure> {
         let Some(execution) = self.inner.hooks.execution.clone() else { return Ok(()) };
-        let stop = self.inner.stops_sending(bot_id, Some(stop));
-        execution.prepare(bot_id, connector_server_id, stop).await
+        let stop = self.inner.stops_sending(slot, Some(stop));
+        execution.prepare(slot.bot_id(), connector_server_id, stop).await
     }
 }

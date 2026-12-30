@@ -344,7 +344,8 @@
       "rust/crates/aiden-remote-host/src/files.rs",
       "rust/crates/aiden-remote-host/src/workspace_files.rs",
       "rust/crates/aiden-remote-host/tests/parity/aiden_remote_files.rs",
-      "rust/crates/aiden-remote-server/tests/parity/aiden_remote_files_http.rs"
+      "rust/crates/aiden-remote-server/tests/parity/aiden_remote_files_http.rs",
+      "rust/crates/aiden-remote-host/tests/parity/aiden_remote_files/by_path.rs"
     ],
     "reason": "15/15 cases pass (14 host + the Files HTTP route case); aiden-server serves /workspaces/{id}/files* over AidenRemoteFileService and the desktop host wires it through RouterExtensions.files.",
     "portedAgainst": {
@@ -888,7 +889,8 @@
     "milestone": "v0.4",
     "status": "ported",
     "rust": [
-      "rust/crates/aiden-peer/tests/parity/peer_host_manager.rs"
+      "rust/crates/aiden-peer/tests/parity/peer_host_manager.rs",
+      "rust/crates/aiden-peer/tests/parity/peer_host_manager/freeze.rs"
     ],
     "portedAgainst": {
       "commit": "bc5766395",

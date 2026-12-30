@@ -11,9 +11,10 @@ use aiden_bots::routine_models::BotRoutineModelError;
 use aiden_bots::routine_trigger::{BotRoutineTrigger, format_bot_routine_trigger_label, parse_bot_routine_trigger};
 use aiden_bots::scheduled_routines::{
     BOT_ROUTINE_SILENT_INSTRUCTION, BotRoutineExecutionClaimInput, BotRoutineExecutor, BotRoutineExecutorDeps,
-    BotRoutineExecutorPorts, BotRoutineFiled, BotRoutineRunOptions, BotRoutineSendRequest, BotRoutineSendResult,
-    BotRoutineSent, BotRoutineSubmissionOutcome, BotSessionState, ScheduleStore, ScheduledRun, ScheduledRunTrigger,
-    ScheduledTask, bot_routine_event_block, bot_routine_message, bot_routine_request_id,
+    BotRoutineExecutorPorts, BotRoutineFiled, BotRoutineReport, BotRoutineRunOptions, BotRoutineSendRequest,
+    BotRoutineSendResult, BotRoutineSent, BotRoutineSession, BotRoutineSubmissionOutcome, BotSessionState,
+    ScheduleStore, ScheduledRun, ScheduledRunTrigger, ScheduledTask, bot_routine_event_block, bot_routine_message,
+    bot_routine_request_id,
 };
 use async_trait::async_trait;
 use futures_util::future::{join, join3};
@@ -266,10 +267,10 @@ struct Session {
 }
 
 impl BotRoutineExecutorPorts for Session {
-    fn state(&self, _: &str) -> Result<BotSessionState, String> {
+    fn state(&self, _: BotRoutineSession<'_>) -> Result<BotSessionState, String> {
         Ok(BotSessionState::Idle)
     }
-    fn submission_for_request(&self, _: &str, _: &str) -> Result<Option<String>, String> {
+    fn submission_for_request(&self, _: BotRoutineSession<'_>, _: &str) -> Result<Option<String>, String> {
         Ok(None)
     }
     fn filed_request(&self, _: &str, _: &str) -> Result<BotRoutineFiled, String> {
@@ -281,7 +282,12 @@ impl BotRoutineExecutorPorts for Session {
         Ok(BotRoutineSendResult { submission_id: format!("sub-{}", sent.len()), deduped: false })
     }
     /// Without a reply the turn hangs until the run is cancelled, and is then slow to let go.
-    fn await_reply(&self, _: &str, _: &str, signal: &BotAbortSignal) -> Result<BotRoutineSubmissionOutcome, String> {
+    fn await_reply(
+        &self,
+        _: BotRoutineSession<'_>,
+        _: &str,
+        signal: &BotAbortSignal,
+    ) -> Result<BotRoutineSubmissionOutcome, String> {
         if let Some(text) = self.reply {
             return Ok(BotRoutineSubmissionOutcome::Completed { text: text.to_owned() });
         }
@@ -291,7 +297,10 @@ impl BotRoutineExecutorPorts for Session {
         std::thread::sleep(Duration::from_millis(40));
         Err("Routine was cancelled.".to_owned())
     }
-    fn mark_silent(&self, _: &str, _: &str) -> Result<(), String> {
+    fn mark_silent(&self, _: BotRoutineSession<'_>, _: &str) -> Result<(), String> {
+        Ok(())
+    }
+    fn append_routine_report(&self, _: &str, _: BotRoutineReport) -> Result<(), String> {
         Ok(())
     }
     fn claim_execution(&self, _: &str, input: &BotRoutineExecutionClaimInput) -> Option<Result<String, String>> {
@@ -1804,17 +1813,6 @@ async fn the_daily_count_follows_the_owners_calendar_day() {
         let day = saved(&store, "bot-a").await.day.unwrap();
         assert_eq!((day.key.as_str(), day.count), (key, count));
     }
-}
-
-/// A body is read the way `TextDecoder` and `slice` read it, and bounds count UTF-16 units.
-#[test]
-fn a_webhook_body_drops_one_byte_order_mark_and_is_cut_by_utf16_length() {
-    assert_eq!(webhook_payload("text/plain", "\u{feff}\u{feff}hi".as_bytes()).unwrap(), "\u{feff}hi");
-    assert_eq!(webhook_payload("application/json", "\u{feff}{}".as_bytes()).unwrap(), "{}");
-    assert_eq!(webhook_payload("application/json", b"{"), None);
-    let long = webhook_payload("text/plain", "😀".repeat(5_000).as_bytes()).unwrap();
-    assert_eq!(long.encode_utf16().count(), 8_000);
-    assert_eq!(webhook_payload("text/plain", b"\xff!").unwrap(), "\u{fffd}!");
 }
 
 /// A Bot whose ID is not a plain folder name keeps its routines in an encoded one, private to this

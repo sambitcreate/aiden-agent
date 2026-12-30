@@ -2,8 +2,7 @@
 //!
 //! The v0.5 Bot cases: sessions, activity, hand-offs, issues, images, messaging, access requests,
 //! plans, the allowed list, host-feed rows and session pages, against the shared fixture and the
-//! OpenAPI schemas. `undefined` members of the TypeScript samples have no JSON spelling; those
-//! samples are the ones with the key removed, where the parser requires the key.
+//! OpenAPI schemas. A TypeScript sample with an `undefined` member is one without the key here.
 
 use aiden_json::{Object, Value, json};
 use aiden_remote_proto::ProtoError;
@@ -975,7 +974,7 @@ fn revision_56_plans_decode_strictly_preserve_absent_versus_null_and_exclude_pri
     assert_eq!(section.respond_request, text(source, "respond.request.decision"));
     assert_eq!(&aiden_json::to_value(&section.expired).unwrap(), at(source, "expired"));
     assert_eq!(BOT_PLANS_CONTRACT_REVISION, 56);
-    assert_eq!(CONTRACT_REVISION, 76);
+    assert_eq!(CONTRACT_REVISION, 77);
     assert_eq!(text(&section.pending, "status"), "pending");
     assert_eq!(text(&section.active, "steps.0.status"), "done");
     for change in [
@@ -1148,7 +1147,7 @@ fn revision_57_allowed_fixture_is_strict_and_exposes_only_bounded_public_list_an
     }
     assert_eq!(&aiden_json::to_value(&section.denied).unwrap(), at(source, "denied"));
     assert_eq!(BOT_ALLOWED_CONTRACT_REVISION, 57);
-    assert_eq!(CONTRACT_REVISION, 76);
+    assert_eq!(CONTRACT_REVISION, 77);
     let all: Vec<&Value> =
         list(&section.first_page, "entries").iter().chain(list(&section.next_page, "entries")).collect();
     assert_eq!(all.len(), 53);
@@ -1269,7 +1268,7 @@ fn revision_66_host_feed_bot_rows_carry_a_one_line_preview_and_refuse_anything_e
 #[test]
 fn revision_67_session_pages_and_queued_withdraw_receipts_decode_strictly_and_match_the_open_api_contract() {
     assert_eq!(BOT_SESSION_PAGES_CONTRACT_REVISION, 67);
-    assert_eq!(CONTRACT_REVISION, 76);
+    assert_eq!(CONTRACT_REVISION, 77);
     let raw = contract();
     let entries = list(&raw, "botSession.entries")[..2].to_vec();
     let page = json!({
@@ -1307,7 +1306,7 @@ fn revision_67_session_pages_and_queued_withdraw_receipts_decode_strictly_and_ma
 #[test]
 fn revision_68_bot_summaries_carry_needs_you_only_as_true_and_the_opt_in_is_negotiable() {
     assert_eq!(BOT_NEEDS_YOU_CONTRACT_REVISION, 68);
-    assert_eq!(CONTRACT_REVISION, 76);
+    assert_eq!(CONTRACT_REVISION, 77);
     assert!(negotiable("bot:needs-you"));
     let raw = contract();
     let bot = at(&raw, "botList.bots.0");
@@ -1580,6 +1579,7 @@ fn openapi_freezes_every_planned_route_under_authenticated_aiden_v1_semantics() 
         "/speech/transcriptions",
         "/usage",
         "/workspaces/{workspaceId}/files",
+        "/workspaces/{workspaceId}/files/by-path",
         "/workspaces/{workspaceId}/files/{fileId}",
         "/workspaces/{workspaceId}/git/review",
         "/workspaces/{workspaceId}/git/diff",
@@ -2709,7 +2709,7 @@ fn revision_71_adds_host_bot_recency_and_memory_text_keep_awake_spend_by_bot_and
 fn revision_72_carries_live_voice_for_phones_behind_the_negotiable_live_voice_opt_in() {
     let raw = contract();
     assert_eq!(LIVE_VOICE_CONTRACT_REVISION, 72);
-    assert_eq!(CONTRACT_REVISION, 76);
+    assert_eq!(CONTRACT_REVISION, 77);
     assert!(negotiable("live:voice"));
     assert_eq!(
         parse_device_capabilities_update_request(&json!({ "accepts": ["live:voice"] })).unwrap(),

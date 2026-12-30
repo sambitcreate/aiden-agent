@@ -141,8 +141,7 @@ fn blur(app: &AppHarness) -> f32 {
 /// Starts the chat without touching the focus, as a send from elsewhere does.
 fn start_keeping_focus(app: &mut AppHarness) {
     app.h.update(|s, _| {
-        let draft =
-            SubmittedDraft { text: PROMPT.to_owned(), attachments: vec![], skill: None, grabbed_elements: vec![] };
+        let draft = SubmittedDraft::text_only(PROMPT);
         s.send(draft, SendMode::Send).expect("the message is sent");
     });
     app.wait_until("the summary bar", |a| a.state().composer_snap.has_messages && !workspace_chip(a));

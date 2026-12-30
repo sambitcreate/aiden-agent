@@ -123,6 +123,25 @@ fn an_import_reads_a_pi_journal_and_writes_one_pi_can_read() {
     assert_eq!(staged.map_or(0, Iterator::count), 0);
 }
 
+/// A chat with a PDF, as the desktop app exports it, comes over with the file's name.
+#[test]
+fn an_import_names_the_pdf_of_a_message() {
+    use base64::Engine as _;
+
+    let cli = Cli::new();
+    let bytes = aiden_testkit::pdf::pdf(&["The plan"]);
+    let pdf = json!({
+        "id": "a1", "name": "plan.pdf", "mimeType": "application/pdf", "kind": "document", "size": bytes.len(),
+        "data": base64::engine::general_purpose::STANDARD.encode(&bytes),
+    });
+    let message = json!({ "role": "user", "content": "Read this", "createdAt": 1, "attachments": [pdf] });
+    let chat = json!({ "schema": "aiden.chat.export", "version": 1, "chat": { "messages": [message] } });
+    cli.write("project/chat.json", &chat);
+    let imported = cli.json(&["import", cli.project().join("chat.json").to_str().unwrap()]);
+    let journal = fs::read_to_string(imported["path"].as_str().unwrap()).unwrap();
+    assert!(journal.contains("Read this") && journal.contains("[Document unavailable: plan.pdf]"), "{journal}");
+}
+
 #[test]
 fn an_import_refuses_what_it_cannot_carry_over() {
     let cli = Cli::new();

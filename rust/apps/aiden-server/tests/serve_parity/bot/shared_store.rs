@@ -75,7 +75,7 @@ impl Host {
     }
 }
 
-/// A model of another app that answers with `replies`.
+/// A model of another app that answers with `replies`. An empty one never comes.
 struct Script(Mutex<VecDeque<&'static str>>);
 
 impl DurableModelProvider for Script {
@@ -85,6 +85,9 @@ impl DurableModelProvider for Script {
         _signal: BotSignal,
     ) -> Pin<Box<dyn Future<Output = Result<aiden_pi_ai::AssistantMessage, String>> + Send>> {
         let text = self.0.lock().unwrap().pop_front().unwrap_or("no reply left");
+        if text.is_empty() {
+            return Box::pin(std::future::pending());
+        }
         let message = json!({
             "role": "assistant", "content": [{ "type": "text", "text": text }], "api": "test", "provider": "test",
             "model": "test", "stopReason": "stop", "timestamp": 1, "usage": aiden_pi_ai::Usage::default(),
@@ -94,7 +97,7 @@ impl DurableModelProvider for Script {
 }
 
 /// The desktop app or the npm CLI over the same profile: the shared session service with its own model.
-fn other_app(dir: &Path, replies: &[&'static str]) -> BotSessionService {
+pub fn other_app(dir: &Path, replies: &[&'static str]) -> BotSessionService {
     let model: Arc<dyn DurableModelProvider> = Arc::new(Script(Mutex::new(replies.iter().copied().collect())));
     create_bot_session_service(BotSessionServiceOptions {
         profile_dir: dir.to_owned(),

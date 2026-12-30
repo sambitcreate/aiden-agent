@@ -63,14 +63,16 @@ pub use frozen_state::{
 };
 pub use head::{GitBranchLookup, PromptHeadPlan, WorkspaceHeadTurn, plan_workspace_prompt_head, turn_git_branch};
 pub use memory_ext::{
-    MEMORY_EXTENSION_ID, MemoryRecallMatch, RECALL_MEMORY_TOOL_NAME, RecallFn, approved_memory_fact_lines,
-    create_memory_extension, create_memory_extension_with, format_always_on_memory, format_memory_fact_line,
+    MEMORY_EXTENSION_ID, MEMORY_SYSTEM_PROMPT, MemoryRecallMatch, RECALL_MEMORY_TOOL_NAME, RecallFn,
+    approved_memory_fact_lines, create_memory_extension, create_memory_extension_with, format_always_on_memory,
+    format_memory_fact_line, saves_memory, with_memory_guidance,
 };
 pub use on_demand::{
     AdmittedTool, LOAD_TOOLS_TOOL_NAME, MAX_ON_DEMAND_ROUTING_CHARACTERS, ON_DEMAND_DECLARED_ENTRY,
     ON_DEMAND_TOOL_NAMES, OnDemandLoadNote, OnDemandTools, create_on_demand_tools, declare_on_demand_load_notes,
-    declare_on_demand_summary, default_on_demand_tool_names, is_codemode_callable, on_demand_catalog_line,
-    on_demand_declared_names, on_demand_tool_summary, on_demand_tools_used, partition_codemode_tools,
+    declare_on_demand_summary, default_on_demand_tool_names, has_on_demand_load_notes, is_codemode_callable,
+    on_demand_catalog_line, on_demand_declared_names, on_demand_tool_summary, on_demand_tools_used,
+    partition_codemode_tools,
 };
 pub use sections::{
     AGENTS_INSTRUCTION_BYTES, AgentsInstructionRefresher, CONNECTORS_WITHHELD_TURN_NOTE, ChatMcpServersSection,

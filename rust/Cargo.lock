@@ -611,6 +611,7 @@ dependencies = [
  "aiden-mcp",
  "aiden-mcp-oauth",
  "aiden-memory",
+ "aiden-pdf",
  "aiden-pi-ai",
  "aiden-protocol",
  "aiden-provider-prefs",
@@ -954,6 +955,7 @@ dependencies = [
  "aiden-mcp-oauth",
  "aiden-mcp-server",
  "aiden-memory",
+ "aiden-pdf",
  "aiden-peer",
  "aiden-pi-ai",
  "aiden-profile",
@@ -1002,6 +1004,7 @@ dependencies = [
  "rune-kit-core",
  "rusqlite",
  "rustix",
+ "rustls",
  "serde",
  "serde_json",
  "tempfile",
@@ -2003,6 +2006,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "aiden-pdf"
+version = "0.1.0"
+dependencies = [
+ "aes",
+ "aiden-core",
+ "aiden-testkit",
+ "cbc",
+ "flate2",
+ "memchr",
+ "pretty_assertions",
+ "sha2",
+]
+
+[[package]]
 name = "aiden-peer"
 version = "0.1.0"
 dependencies = [
@@ -2333,6 +2350,7 @@ dependencies = [
  "aiden-testkit",
  "async-trait",
  "base64",
+ "futures-util",
  "getrandom 0.4.3",
  "oxc_allocator",
  "oxc_ast",

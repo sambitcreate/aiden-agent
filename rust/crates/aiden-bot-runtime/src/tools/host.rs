@@ -17,6 +17,7 @@ use aiden_pi_ai::types::Content;
 use serde_json::Value;
 
 use crate::bot_compaction::durable_to_memory_entry;
+use crate::bot_execution_scope::bot_execution_slot;
 use crate::bot_session_service::BotSessionService;
 use crate::durable_harness::DurableConversation;
 use crate::error::BotSignal;
@@ -97,17 +98,18 @@ pub fn stopped(signal: &BotSignal) -> ToolFailure {
     ToolFailure(signal.reason_or("This operation was aborted"))
 }
 
-/// The calling conversation. A pause or delete holds the Bot's lane while it waits for this call to
+/// The calling conversation, a routine's own when it calls from there. A pause or delete holds the Bot's lane while it waits for this call to
 /// end, so the wait gives up as soon as the call is stopped.
 pub async fn conversation(
     sessions: &BotSessionService,
     bot_id: &str,
     call: &BotToolCall,
 ) -> Result<DurableConversation, ToolFailure> {
+    let slot = bot_execution_slot(bot_id);
     tokio::select! {
         biased;
         () = call.signal.cancelled() => Err(stopped(&call.signal)),
-        opened = sessions.conversation(bot_id) => opened.map_err(failed),
+        opened = sessions.conversation_in(&slot) => opened.map_err(failed),
     }
 }
 

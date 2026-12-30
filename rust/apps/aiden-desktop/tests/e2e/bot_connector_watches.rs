@@ -26,11 +26,13 @@ use aiden_bot_runtime::bot_session_service::{
     BotReplyOutcome, BotSendInput, BotSendResult, BotSessionFailure, BotSessionState as RuntimeSessionState,
 };
 use aiden_bot_runtime::error::BotSignal;
+use aiden_bot_runtime::harness_host::SessionSlot;
 use aiden_bots::application_service::CreateBotApplicationInput;
 use aiden_bots::capability::state_checkpoint::BOT_CAPABILITY_STATE_HEAD_FILE;
 use aiden_bots::delivery::BotDeliveryOutcome;
 use aiden_bots::mcp_inventory::BotMcpRemoteTool;
-use aiden_bots::scheduled_routines::BotRoutineFiled;
+use aiden_bots::open_work::host_origin::bot_routine_task_id_of;
+use aiden_bots::scheduled_routines::{BotRoutineFiled, BotRoutineReport};
 use aiden_bots::types::BotCreateInput;
 use aiden_composio::service_tool::COMPOSIO_SERVICE_SERVER_ID;
 use aiden_core::{EnvSnapshot, Platform};
@@ -446,7 +448,7 @@ impl BotConnectorMcpClientPort for MockCalendarClient {
 
 struct RecordingRoutineSession {
     admissions: AtomicUsize,
-    submissions: Mutex<HashMap<String, String>>,
+    submissions: Mutex<HashMap<(SessionSlot, String), String>>,
     counter: AtomicUsize,
 }
 
@@ -466,39 +468,46 @@ impl RecordingRoutineSession {
 
 #[async_trait]
 impl DesktopRoutineSessionPort for RecordingRoutineSession {
-    async fn routine_state(&self, _bot_id: &str) -> Result<RuntimeSessionState, String> {
+    async fn routine_state(&self, _slot: &SessionSlot) -> Result<RuntimeSessionState, String> {
         Ok(RuntimeSessionState::Idle)
     }
 
-    async fn try_send(&self, _bot_id: &str, input: BotSendInput) -> Result<BotSendResult, BotSessionFailure> {
+    async fn try_send(&self, bot_id: &str, input: BotSendInput) -> Result<BotSendResult, BotSessionFailure> {
         self.admissions.fetch_add(1, Ordering::SeqCst);
         let n = self.counter.fetch_add(1, Ordering::SeqCst);
         let id = format!("sub-{n}");
+        let slot = SessionSlot::of(bot_id, input.routine_id.as_deref());
         if let Some(request_id) = input.request_id {
-            self.submissions.lock().unwrap().insert(request_id, id.clone());
+            self.submissions.lock().unwrap().insert((slot, request_id), id.clone());
         }
         Ok(BotSendResult { submission_id: id, deduped: false })
     }
 
     async fn reply_outcome(
         &self,
-        _bot_id: &str,
+        _slot: &SessionSlot,
         _submission_id: &str,
         _signal: BotSignal,
     ) -> Result<BotReplyOutcome, String> {
         Ok(BotReplyOutcome::Completed { text: "Checked.".to_owned() })
     }
 
-    async fn mark_silent(&self, _bot_id: &str, _submission_id: &str) -> Result<(), String> {
+    async fn mark_silent(&self, _slot: &SessionSlot, _submission_id: &str) -> Result<(), String> {
         Ok(())
     }
 
-    async fn submission_for_request(&self, _bot_id: &str, request_id: &str) -> Result<Option<String>, String> {
-        Ok(self.submissions.lock().unwrap().get(request_id).cloned())
+    async fn append_routine_report(&self, _bot_id: &str, _report: BotRoutineReport) -> Result<(), String> {
+        Ok(())
     }
 
-    async fn filed_routine_request(&self, _: &str, _: &str) -> Result<BotRoutineFiled, String> {
-        Ok(BotRoutineFiled::Nowhere)
+    async fn submission_for_request(&self, slot: &SessionSlot, request_id: &str) -> Result<Option<String>, String> {
+        Ok(self.submissions.lock().unwrap().get(&(slot.clone(), request_id.to_owned())).cloned())
+    }
+
+    async fn filed_routine_request(&self, bot_id: &str, request_id: &str) -> Result<BotRoutineFiled, String> {
+        let own = bot_routine_task_id_of(request_id).map(|routine| SessionSlot::of(bot_id, Some(routine)));
+        let known = own.and_then(|own| self.submissions.lock().unwrap().get(&(own, request_id.to_owned())).cloned());
+        Ok(known.map_or(BotRoutineFiled::Nowhere, |submission_id| BotRoutineFiled::Running { submission_id }))
     }
 
     async fn can_retry_routine_request(&self, _bot_id: &str, _request_id: &str) -> bool {

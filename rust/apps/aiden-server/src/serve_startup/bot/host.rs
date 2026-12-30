@@ -22,8 +22,8 @@ use aiden_bot_runtime::durable_harness::{
 };
 use aiden_bot_runtime::error::BotSignal;
 use aiden_bot_runtime::harness_host::{
-    BotModelRuntime, BotModelSpec, BotModelStream, BotRuntimeModels, bot_directory_name, bot_id_from_directory_name,
-    create_bot_runtime_models,
+    BotModelRuntime, BotModelSpec, BotModelStream, BotRuntimeModels, SessionSlot, bot_directory_name,
+    bot_id_from_directory_name, create_bot_runtime_models,
 };
 use aiden_bot_runtime::import_serve_session;
 use aiden_bot_runtime::live_projection::BotLeftOutConnector;
@@ -73,16 +73,16 @@ pub(in crate::serve_startup) struct BotHost {
     pub(in crate::serve_startup) models: BotRuntimeModels,
     /// The connections every Bot shares while the server runs.
     pub(in crate::serve_startup) mcp: CliMcpPool,
-    registries: Mutex<HashMap<String, DurableRegistry>>,
-    extensions: Mutex<HashMap<String, BotExtensionRuntimeHandle>>,
-    /// Whose turn each Bot answers now, for what it spends.
-    answering: Mutex<HashMap<String, Vec<Option<String>>>>,
-    /// The helpers' clock of each Bot's current turn.
-    reply_clocks: Mutex<HashMap<String, TurnClock>>,
+    registries: Mutex<HashMap<SessionSlot, DurableRegistry>>,
+    extensions: Mutex<HashMap<SessionSlot, BotExtensionRuntimeHandle>>,
+    /// Whose turn each conversation of a Bot answers now, for what it spends.
+    answering: Mutex<HashMap<SessionSlot, Vec<Option<String>>>>,
+    /// The helpers' clock of each conversation's current turn.
+    reply_clocks: Mutex<HashMap<SessionSlot, TurnClock>>,
     /// Whether the model each Bot answers with reads images.
     image_inputs: Mutex<HashMap<String, bool>>,
-    /// The connections each Bot's tools were last made without.
-    pub(super) left_out: Mutex<HashMap<String, Vec<BotLeftOutConnector>>>,
+    /// The connections the tools of each conversation were last made without.
+    pub(super) left_out: Mutex<HashMap<SessionSlot, Vec<BotLeftOutConnector>>>,
     managed_workspace: Arc<BotManagedWorkspaceCore>,
     /// Bots that are being deleted.
     closing: Mutex<HashSet<String>>,
@@ -175,39 +175,48 @@ impl BotHost {
     pub(in crate::serve_startup) fn forget(&self, bot_id: &str) {
         self.memory.forget_bot(bot_id);
         self.models.forget(bot_id);
-        locked(&self.registries).remove(bot_id);
-        locked(&self.extensions).remove(bot_id);
-        locked(&self.answering).remove(bot_id);
-        locked(&self.reply_clocks).remove(bot_id);
+        self.forget_conversations(|slot| slot.bot_id() == bot_id);
         locked(&self.image_inputs).remove(bot_id);
-        locked(&self.left_out).remove(bot_id);
         locked(&self.told).remove(bot_id);
     }
 
+    /// Drops what the turns of the conversations that are `gone` left.
+    pub(in crate::serve_startup) fn forget_conversations(&self, gone: impl Fn(&SessionSlot) -> bool) {
+        locked(&self.registries).retain(|slot, _| !gone(slot));
+        locked(&self.extensions).retain(|slot, _| !gone(slot));
+        locked(&self.answering).retain(|slot, _| !gone(slot));
+        locked(&self.reply_clocks).retain(|slot, _| !gone(slot));
+        locked(&self.left_out).retain(|slot, _| !gone(slot));
+    }
+
     /// The hour the helpers of the turn that answers `run` share.
-    pub(in crate::serve_startup) fn reply_clock(&self, bot_id: &str, run: Vec<String>) -> Arc<SubagentReplyClock> {
+    pub(in crate::serve_startup) fn reply_clock(
+        &self,
+        slot: &SessionSlot,
+        run: Vec<String>,
+    ) -> Arc<SubagentReplyClock> {
         let mut clocks = locked(&self.reply_clocks);
-        if let Some((of, clock)) = clocks.get(bot_id)
+        if let Some((of, clock)) = clocks.get(slot)
             && *of == run
         {
             return Arc::clone(clock);
         }
         let clock = Arc::new(SubagentReplyClock::new());
-        clocks.insert(bot_id.to_owned(), (run, Arc::clone(&clock)));
+        clocks.insert(slot.clone(), (run, Arc::clone(&clock)));
         clock
     }
 
-    fn registry(&self, bot_id: &str) -> DurableRegistry {
+    fn registry(&self, slot: &SessionSlot) -> DurableRegistry {
         let registry = DurableRegistry::new();
-        locked(&self.registries).insert(bot_id.to_owned(), registry.clone());
-        // What was installed belongs to the conversation that was open before.
-        locked(&self.extensions).remove(bot_id);
+        locked(&self.registries).insert(slot.clone(), registry.clone());
+        // What was installed belongs to the session that was open before.
+        locked(&self.extensions).remove(slot);
         registry
     }
 
-    /// The routine `bot_id` runs now.
-    fn routine_run(&self, bot_id: &str) -> Option<String> {
-        locked(&self.answering).get(bot_id)?.iter().flatten().find(|id| id.starts_with("routine:")).cloned()
+    /// The routine that `slot` runs now.
+    fn routine_run(&self, slot: &SessionSlot) -> Option<String> {
+        locked(&self.answering).get(slot)?.iter().flatten().find(|id| id.starts_with("routine:")).cloned()
     }
 
     /// Before a Bot's session opens: brings over what an earlier version of this server kept.
@@ -280,8 +289,8 @@ pub(in crate::serve_startup) fn open_bot_service(
         profile_dir: host.agent_dir.clone(),
         config_dir: None,
         service_dir: None,
-        models: Arc::new(move |bot_id| models.models.models_for(bot_id)),
-        build_registry: Some(Arc::new(move |bot_id| registries.registry(bot_id))),
+        models: Arc::new(move |slot| models.models.models_for(slot)),
+        build_registry: Some(Arc::new(move |slot| registries.registry(slot))),
         resolve_model: Arc::new(|_| Box::pin(async { Ok(None) })),
         known_bot_ids: Some(known),
         after_paused: Vec::new(),
@@ -319,9 +328,9 @@ pub(in crate::serve_startup) fn open_bot_service(
         on_report: Some(Arc::new(|bot_id, error| {
             eprintln!("aiden: Bot {bot_id}: {}", aiden_shared::redaction::redact_diagnostic_text(error));
         })),
-        prepare_tools: Some(Arc::new(move |bot_id, _| {
+        prepare_tools: Some(Arc::new(move |slot, _| {
             let host = Arc::clone(&preparing);
-            Box::pin(async move { host.prepare(&bot_id).await })
+            Box::pin(async move { host.prepare(&slot).await })
         })),
         on_session_open: Some(Arc::new(move |bot_id| opened.bring_over(bot_id))),
         before_delete: Some(Arc::new(move |bot_id| {
@@ -355,34 +364,35 @@ pub(in crate::serve_startup) const PENDING_PURGE: &str = "pending-purge";
 
 impl BotHost {
     /// Installs the Bot's tools, sections and checks, or reads them again for the next turn.
-    async fn prepare(&self, bot_id: &str) -> Result<(), String> {
-        self.owner()?.open_connections(bot_id).await?;
-        let installed = locked(&self.extensions).get(bot_id).cloned();
+    async fn prepare(&self, slot: &SessionSlot) -> Result<(), String> {
+        self.owner()?.open_connections(slot.bot_id()).await?;
+        let installed = locked(&self.extensions).get(slot).cloned();
         if let Some(extension) = installed {
             return extension.refresh().await;
         }
         require_bot_protected_roots()?;
         let bots = self.owner()?;
-        let registry = locked(&self.registries).get(bot_id).cloned().ok_or(STOPPING)?;
-        let extension = install_bot_extension_runtime(&registry, extension_config(&bots, bot_id)).await?;
+        let registry = locked(&self.registries).get(slot).cloned().ok_or(STOPPING)?;
+        let extension = install_bot_extension_runtime(&registry, extension_config(&bots, slot)).await?;
         extension.refresh().await?;
-        locked(&self.extensions).insert(bot_id.to_owned(), extension);
+        locked(&self.extensions).insert(slot.clone(), extension);
         Ok(())
     }
 }
 
-/// How a Bot's turns ask the server for everything (`bot-durable.ts:358-690`).
-fn extension_config(bots: &Arc<CliBots>, bot_id: &str) -> BotExtensionRuntimeConfig {
+/// How the turns of one conversation of a Bot ask the server for everything (`bot-durable.ts:358-690`).
+fn extension_config(bots: &Arc<CliBots>, slot: &SessionSlot) -> BotExtensionRuntimeConfig {
+    let bot_id = slot.bot_id();
     let owner = Arc::downgrade(bots);
     // Each callback finds the Bots again: the runtime must not keep a stopped server alive.
     let bots_of = move || owner.upgrade().ok_or_else(|| STOPPING.to_owned());
     let (check, ask) = (bots_of.clone(), bots_of.clone());
-    let checked = bot_id.to_owned();
+    let checked = slot.clone();
     let mut config = BotExtensionRuntimeConfig::new(
         bot_id,
         Arc::new(move |call| {
-            let (bots, bot_id) = (check(), checked.clone());
-            Box::pin(async move { bots?.check_bot_tool(&bot_id, call).await })
+            let (bots, slot) = (check(), checked.clone());
+            Box::pin(async move { bots?.check_bot_tool(slot.bot_id(), call).await })
         }),
         Arc::new(move |request| {
             let bots = ask();
@@ -410,10 +420,10 @@ fn extension_config(bots: &Arc<CliBots>, bot_id: &str) -> BotExtensionRuntimeCon
         let (bots, bot_id) = (of(), bot.clone());
         Box::pin(async move { Ok(with_bot_memory_edits("", &bots?.host.memory.take_edits(&bot_id))) })
     }));
-    let (of, bot) = (bots_of.clone(), bot_id.to_owned());
+    let (of, conversation) = (bots_of.clone(), slot.clone());
     config.current_tools = Some(Arc::new(move || {
-        let (bots, bot_id) = (of(), bot.clone());
-        Box::pin(async move { bots?.bot_tools(&bot_id).await })
+        let (bots, slot) = (of(), conversation.clone());
+        Box::pin(async move { bots?.bot_tools(&slot).await })
     }));
     let allows = with_bot_memory_ingress(Arc::new(bot_ingress_allows_tool));
     config.turn_allows = Some(Arc::new(move |name, request_ids| {
@@ -434,19 +444,19 @@ fn extension_config(bots: &Arc<CliBots>, bot_id: &str) -> BotExtensionRuntimeCon
         let (bots, bot_id) = (of(), bot_id.to_owned());
         Box::pin(async move { Ok(locked(&bots?.host.image_inputs).get(&bot_id).copied().unwrap_or(false)) })
     }));
-    let of = bots_of.clone();
+    let (of, conversation) = (bots_of.clone(), slot.clone());
     config.hooks = Some(person_hooks(bots));
     config.spending = Some(BotSpendingHooks {
-        refusal: Arc::new(move |bot_id, request_ids| {
-            let (bots, bot_id, ids) = (of(), bot_id.to_owned(), request_ids.to_vec());
+        refusal: Arc::new(move |_, request_ids| {
+            let (bots, slot, ids) = (of(), conversation.clone(), request_ids.to_vec());
             Box::pin(async move {
                 let bots = bots?;
-                locked(&bots.host.answering).insert(bot_id.clone(), ids);
-                let run = bots.host.routine_run(&bot_id);
-                let refusal = bots.spending_refusal(&bot_id, run.as_deref())?;
+                locked(&bots.host.answering).insert(slot.clone(), ids);
+                let run = bots.host.routine_run(&slot);
+                let refusal = bots.spending_refusal(slot.bot_id(), run.as_deref())?;
                 if refusal.is_none() {
                     // The model is asked now, so the turn has begun and its message is in the conversation.
-                    bots.tell_left_out(&bot_id).await;
+                    bots.tell_left_out(&slot).await;
                 }
                 Ok(refusal)
             })
@@ -461,42 +471,44 @@ fn extension_config(bots: &Arc<CliBots>, bot_id: &str) -> BotExtensionRuntimeCon
 /// Sends a Bot's requests to the model it is bound to, with the credentials it has now.
 struct ServeModelStream {
     bots: Weak<CliBots>,
-    bot_id: String,
 }
 
 impl BotModelStream for ServeModelStream {
     fn generate(
         &self,
+        slot: &SessionSlot,
         model: &BotModelSpec,
         request: DurableModelRequest,
         signal: BotSignal,
     ) -> Pin<Box<dyn Future<Output = Result<AssistantMessage, String>> + Send>> {
-        self.answer(model, request, signal, None)
+        self.answer(slot, model, request, signal, None)
     }
 
     fn generate_streaming(
         &self,
+        slot: &SessionSlot,
         model: &BotModelSpec,
         request: DurableModelRequest,
         signal: BotSignal,
         partial: DurablePartialSink,
     ) -> Pin<Box<dyn Future<Output = Result<AssistantMessage, String>> + Send>> {
-        self.answer(model, request, signal, Some(partial))
+        self.answer(slot, model, request, signal, Some(partial))
     }
 }
 
 impl ServeModelStream {
     fn answer(
         &self,
+        slot: &SessionSlot,
         model: &BotModelSpec,
         request: DurableModelRequest,
         signal: BotSignal,
         partial: Option<DurablePartialSink>,
     ) -> Pin<Box<dyn Future<Output = Result<AssistantMessage, String>> + Send>> {
-        let (bots, bot_id, model) = (self.bots.upgrade(), self.bot_id.clone(), model.clone());
+        let (bots, slot, model) = (self.bots.upgrade(), slot.clone(), model.clone());
         Box::pin(async move {
             let bots = bots.ok_or_else(|| STOPPING.to_owned())?;
-            bots.answer_request(&bot_id, &model, request, &signal, partial).await
+            bots.answer_request(&slot, &model, request, &signal, partial).await
         })
     }
 }
@@ -554,27 +566,27 @@ impl CliBots {
         let reads_images = resolved.model.input.iter().any(|input| input == "image");
         locked(&self.host.image_inputs).insert(bot_id.to_owned(), reads_images);
         let (provider, model_id) = (bound.source_provider_id.clone(), bound.source_model_id.clone());
-        let stream = ServeModelStream { bots: Arc::downgrade(self), bot_id: bot_id.to_owned() };
+        let stream = ServeModelStream { bots: Arc::downgrade(self) };
         let runtime = BotModelRuntime {
             model: BotModelSpec::new(provider.as_str(), model_id.as_str(), HashMap::new()),
             stream: Arc::new(stream),
-            compaction: Some(self.compaction(bot_id, resolved.model.context_window)),
+            compaction: Some(self.compaction(resolved.model.context_window)),
         };
         self.host.models.register(bot_id, runtime);
         Ok(Some(DurableModelRef { provider, model_id }))
     }
 
-    /// How the conversation of `bot_id` is shortened: main's CLI leaves it to pi-durable, which asks the
+    /// How the conversations of a Bot are shortened: main's CLI leaves it to pi-durable, which asks the
     /// Bot's hooks first (`beforeCompact`, bot-extension.ts:2216-2240).
-    fn compaction(self: &Arc<Self>, bot_id: &str, context_window: f64) -> BotModelCompaction {
-        let (owner, bot_id) = (Arc::downgrade(self), bot_id.to_owned());
+    fn compaction(self: &Arc<Self>, context_window: f64) -> BotModelCompaction {
+        let owner = Arc::downgrade(self);
         BotModelCompaction {
             context_window: if context_window > 0.0 { context_window as usize } else { UNKNOWN_CONTEXT_WINDOW },
             before_compact: Arc::new(move |compaction| {
-                let (bots, bot_id) = (owner.upgrade(), bot_id.clone());
+                let bots = owner.upgrade();
                 Box::pin(async move {
                     let bots = bots.ok_or_else(|| STOPPING.to_owned())?;
-                    bots.before_compact(&bot_id, compaction).await
+                    bots.before_compact(compaction).await
                 })
             }),
         }
@@ -582,16 +594,17 @@ impl CliBots {
 
     /// Before a summary is asked for: it is paid from what the turn may spend, and the person's
     /// `PreCompact` hooks hear of it.
-    async fn before_compact(&self, bot_id: &str, compaction: BotBeforeCompact) -> Result<Option<String>, String> {
+    async fn before_compact(&self, compaction: BotBeforeCompact) -> Result<Option<String>, String> {
+        let slot = compaction.slot.clone();
         let answered = compaction.conversation.iter().flat_map(|conversation| {
             let inputs = conversation.running_inputs().into_iter();
             inputs.filter_map(|id| conversation.submission_by_id(id).ok().flatten().map(|input| input.request_id))
         });
-        locked(&self.host.answering).insert(bot_id.to_owned(), answered.collect());
-        if let Some(refusal) = self.spending_refusal(bot_id, self.host.routine_run(bot_id).as_deref())? {
+        locked(&self.host.answering).insert(slot.clone(), answered.collect());
+        if let Some(refusal) = self.spending_refusal(slot.bot_id(), self.host.routine_run(&slot).as_deref())? {
             return Err(refusal);
         }
-        let extension = locked(&self.host.extensions).get(bot_id).cloned();
+        let extension = locked(&self.host.extensions).get(&slot).cloned();
         match extension {
             Some(extension) => Ok(extension.before_compact(compaction).await),
             None => Ok(None),
@@ -644,12 +657,13 @@ impl CliBots {
     /// Answers one request of a Bot's turn, and counts what it cost.
     async fn answer_request(
         &self,
-        bot_id: &str,
+        slot: &SessionSlot,
         model: &BotModelSpec,
         request: DurableModelRequest,
         signal: &BotSignal,
         partial: Option<DurablePartialSink>,
     ) -> Result<AssistantMessage, String> {
+        let bot_id = slot.bot_id();
         let admitted = self.authority.admit(bot_id)?;
         let bound = &admitted.authority().provider;
         if bound.source_provider_id != model.provider || bound.source_model_id != model.model_id {
@@ -657,7 +671,7 @@ impl CliBots {
         }
         let resolved = self.admitted_model(&admitted, bound)?;
         admitted.revalidate()?;
-        let registry = locked(&self.host.registries).get(bot_id).cloned().ok_or(STOPPING)?;
+        let registry = locked(&self.host.registries).get(slot).cloned().ok_or(STOPPING)?;
         let declared: Vec<Tool> = request
             .tool_names
             .iter()
@@ -702,7 +716,7 @@ impl CliBots {
         if message.stop_reason != StopReason::Aborted {
             let local = matches!(model.provider.as_str(), "ollama" | "lmstudio");
             let auth_type = self.provider_auth_type(&model.provider);
-            let run = self.host.routine_run(bot_id);
+            let run = self.host.routine_run(slot);
             self.spending.record_request(bot_id, run.as_deref(), cost, local, auth_type.as_deref())?;
         }
         message.usage.cost.total = cost;

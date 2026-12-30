@@ -150,6 +150,7 @@ fn set_connection(
         stale: false,
         last_synced_at: None,
         failure,
+        last_event_loop_stall: None,
     }];
     *studio.statuses.lock().unwrap() = statuses.clone();
     app.state().peers.faults.lock().unwrap().override_statuses = Some(statuses);

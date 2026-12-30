@@ -265,10 +265,12 @@ async fn ask<T>(ui: &UiSender, build: impl FnOnce(oneshot::Sender<T>) -> Schedul
     rx.await.ok()
 }
 
+mod list_mcp_events;
 mod pending_turns;
 mod task_model;
 #[cfg(test)]
 mod tests;
+pub(crate) use list_mcp_events::list_mcp_events_tool;
 use pending_turns::PendingTurn;
 pub(crate) use pending_turns::{poll, turn_settled};
 
@@ -562,6 +564,7 @@ pub(crate) fn start(app: &mut App, handle: tokio::runtime::Handle) {
 
 /// The desktop ports behind Find sources and a connected-app check
 /// (`scheduled-task-connector-main.ts`): connections that are already open only.
+#[derive(Clone)]
 struct DesktopConnectorPorts {
     mcp: Arc<aiden_chat_orchestration::mcp::McpManager>,
     clock: Arc<dyn Clock>,
@@ -667,8 +670,14 @@ impl aiden_schedule::connector_trigger::TaskConnectorPorts for DesktopConnectorP
             .filter(|server| server.server.enabled && server.offers_tools())
             .filter(|server| server.authority.preset_id.as_deref() == Some("composio"))
             .collect();
-        for server in &mail {
-            match self.mailboxes(&server.server.id) {
+        // Each call waits for its server on a thread of its own.
+        let listed = aiden_schedule::server_requests::ask_servers(&mail, |server| {
+            let (ports, server_id) = (self.clone(), server.server.id.clone());
+            async move { tokio::task::spawn_blocking(move || ports.mailboxes(&server_id)).await }
+        })
+        .await;
+        for (server, listed) in mail.iter().zip(listed) {
+            match listed.unwrap_or_else(|error| Err(error.to_string())) {
                 Ok(mailboxes) => {
                     for (mailbox, account) in mailboxes {
                         bindings.push(self.binding(server, &mailbox, &account));
@@ -2091,38 +2100,6 @@ pub(crate) fn schedule_task_tool(
     spec.description = aiden_schedule::tool_options::SCHEDULE_TOOL_DESCRIPTION.to_owned();
     spec.parameters =
         aiden_json::parse(&aiden_schedule::tool_options::schedule_tool_parameters().to_string()).unwrap_or_default();
-    Some(spec)
-}
-
-/// `createListMcpEventsTool`: what the connected servers this workspace uses can push. It never
-/// opens a connection.
-pub(crate) fn list_mcp_events_tool(
-    stores: &PortableConfigStores,
-    mcp: Arc<aiden_chat_orchestration::mcp::McpManager>,
-    disabled: Vec<String>,
-) -> Option<aiden_tools::seam::ToolSpec> {
-    use aiden_schedule::mcp_push::events_tool as events;
-    let handle = scheduler_for_stores(stores)?.handle.clone();
-    let mut spec = aiden_tools::seam::ToolSpec::new(
-        events::LIST_MCP_EVENTS_TOOL_NAME,
-        Arc::new(move |call, signal| {
-            let connected = mcp.configured_servers().into_iter().filter_map(|server| {
-                let offered = server.enabled && !disabled.contains(&server.id);
-                let client = offered.then(|| mcp.live_client_if_connected(&server.id)).flatten()?;
-                let client = Arc::new(crate::scheduled_ext::mcp_push_driver::McpClientPushAdapter(client));
-                Some(events::ConnectedMcpServer { id: server.id, name: server.name, client })
-            });
-            let args = to_serde(&call.arguments);
-            let listed = block_on(&handle, events::list_connected_mcp_events(&args, connected.collect()));
-            if signal.is_some_and(aiden_approvals::coordinator::AbortSignal::aborted) {
-                return Err(aiden_tools::seam::ToolError::new("Listing MCP events was cancelled."));
-            }
-            Ok(aiden_tools::seam::ToolResult::text(format!("{listed:#}")))
-        }),
-    );
-    spec.label = events::LIST_MCP_EVENTS_TOOL_LABEL.to_owned();
-    spec.description = events::LIST_MCP_EVENTS_TOOL_DESCRIPTION.to_owned();
-    spec.parameters = aiden_json::parse(&events::list_mcp_events_tool_parameters().to_string()).unwrap_or_default();
     Some(spec)
 }
 

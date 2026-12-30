@@ -28,7 +28,7 @@ use super::frozen_state::{
     ChatTurnState, chat_head_journaling, extension_chat_state, journaled_chat_state, plan_chat_turn_state,
     with_approved_memory_facts, with_head_chat_state,
 };
-use super::memory_ext::create_memory_extension;
+use super::memory_ext::{create_memory_extension, with_memory_guidance};
 use super::on_demand::AdmittedTool;
 use super::system::{ChatSystemPromptPermission, SkillRegistrySnapshot};
 
@@ -101,6 +101,9 @@ pub struct WorkspaceHeadTurn<'a> {
     pub tools: Vec<AdmittedTool>,
     /// Workspace memory: the facts port and the scope the always-on block states.
     pub memory: Option<(Arc<dyn MemoryFactsPort>, MemoryScope)>,
+    /// Whether the turn has the tool that saves memory ([`super::memory_ext::saves_memory`]). `tools`
+    /// does not say: they are the chat's, and only an attended turn gets that one.
+    pub saves_memory: bool,
     /// The turn's other extensions.
     pub extra_extensions: Vec<PromptExtension>,
     /// Custom model options (`toolCall: false` strips tools).
@@ -122,7 +125,10 @@ pub fn plan_workspace_prompt_head(turn: WorkspaceHeadTurn<'_>) -> Result<PromptH
     // always-on block, and `extensionChatState` reads the memory and canvas volatile text.
     let mut extensions = turn.extra_extensions;
     if let Some((port, scope)) = &turn.memory {
-        extensions.push(create_memory_extension(Arc::clone(port), scope).map_err(|error| error.to_string())?);
+        let memory = create_memory_extension(Arc::clone(port), scope).map_err(|error| error.to_string())?;
+        // A model with Tool calling off gets no tool, so it is told nothing of saving memory.
+        let tools_off = turn.model_options.as_ref().is_some_and(PromptModelOptions::tools_off);
+        extensions.push(with_memory_guidance(memory, turn.saves_memory && !tools_off));
     }
     let (memory, canvas) = extension_chat_state(&extensions);
     let current = ChatTurnState { branch: turn.branch, permission: turn.permission, memory, approved: None, canvas };
@@ -190,6 +196,7 @@ mod tests {
             no_workspace: false,
             tools: Vec::new(),
             memory: None,
+            saves_memory: false,
             extra_extensions: Vec::new(),
             model_options: None,
             allow_on_demand_tools: false,

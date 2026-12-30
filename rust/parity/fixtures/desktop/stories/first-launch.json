@@ -10,6 +10,12 @@
     },
     "providers:list": [],
     "workspaces:list": [],
-    "chats:list": []
+    "chats:list": [],
+    "analytics:status": {
+      "enabled": true,
+      "envDisabled": false,
+      "hasKey": false,
+      "noticePending": false
+    }
   }
 }
