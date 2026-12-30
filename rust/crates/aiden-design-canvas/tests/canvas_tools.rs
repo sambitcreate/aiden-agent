@@ -56,3 +56,5 @@ mod skill;
 mod styles_frames;
 #[path = "canvas_tools/text_write.rs"]
 mod text_write;
+#[path = "canvas_tools/unlisted_chats.rs"]
+mod unlisted_chats;

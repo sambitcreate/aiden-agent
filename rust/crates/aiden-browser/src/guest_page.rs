@@ -14,6 +14,8 @@
 use base64::Engine as _;
 use serde_json::Value;
 
+use crate::engine::{BrowserEngine, BrowserEngineError};
+
 /// The console prefix the host page relays guest events under. The engine forwards only
 /// messages logged by the `data:` host page itself (never by the `about:srcdoc` guest).
 pub const GUEST_RELAY_PREFIX: &str = "\u{1}aiden-genui-host:";
@@ -72,6 +74,8 @@ pub struct GuestPage {
     /// The slot's size in CSS px.
     pub width: f32,
     pub height: f32,
+    /// Device pixels for each CSS px.
+    pub scale: f32,
     /// The only `https://` origins (`https://host`, `https://*.host`) anything in the tab may load
     /// from; empty for a page with no network at all. The guest's own policy narrows them further.
     pub allowed_origins: Vec<String>,
@@ -82,7 +86,15 @@ impl GuestPage {
     /// painted `background` behind the guest's transparent inline canvas.
     pub fn visual(tab_id: &str, document: String, title: &str, background: &str) -> Self {
         let url = host_page_url(GUEST_HOST_PAGE_CSP, title, "", background);
-        Self { tab_id: tab_id.to_owned(), url, document, width: 0.0, height: 0.0, allowed_origins: Vec::new() }
+        Self {
+            tab_id: tab_id.to_owned(),
+            url,
+            document,
+            width: 0.0,
+            height: 0.0,
+            scale: 1.0,
+            allowed_origins: Vec::new(),
+        }
     }
 
     /// The page of a connector's app (`mcp-apps-document.ts`): untrusted HTML in the same isolated
@@ -104,14 +116,15 @@ impl GuestPage {
             document: with_mcp_app_csp(app_html, &app_csp),
             width: 0.0,
             height: 0.0,
+            scale: 1.0,
             allowed_origins: aiden_shared::mcp_apps::mcp_app_allowed_origins(csp),
         }
     }
 
-    /// The page in a slot of `width` by `height` CSS px.
+    /// The page in a slot of `width` by `height` CSS px, drawn at `scale` device pixels for each.
     #[must_use]
-    pub fn sized(mut self, width: f32, height: f32) -> Self {
-        (self.width, self.height) = (width, height);
+    pub fn sized(mut self, width: f32, height: f32, scale: f32) -> Self {
+        (self.width, self.height, self.scale) = (width, height, scale);
         self
     }
 
@@ -126,6 +139,7 @@ impl GuestPage {
             "allowedOrigins": self.allowed_origins,
             "width": self.width,
             "height": self.height,
+            "scale": self.scale,
         })
     }
 
@@ -164,6 +178,39 @@ impl PdfPage {
             "height": self.height,
         })
     }
+}
+
+/// Chromium's PDF viewer, the frame that draws a [`PdfPage`].
+const PDF_VIEWER: &str = "chrome-extension://mhjfbmdgcfjbbpaeojofohoefgiehjai/";
+
+/// Has the viewer keep the web and mail links of its PDF that are clicked, and gives those kept so far.
+/// Every other link goes on as before: to another page of the PDF, or nowhere, as the engine refuses it.
+const PDF_LINKS: &str = r"(() => {
+  const viewer = document.querySelector('pdf-viewer');
+  if (!viewer || typeof viewer.handleNavigate_ !== 'function') return [];
+  if (!viewer.aidenLinks) {
+    viewer.aidenLinks = [];
+    const go = viewer.handleNavigate_;
+    viewer.handleNavigate_ = function (url, ...rest) {
+      if (/^(https?|mailto):/i.test(url)) viewer.aidenLinks.push(String(url));
+      else return go.call(this, url, ...rest);
+    };
+  }
+  return viewer.aidenLinks.splice(0);
+})()";
+
+/// The web and mail links of `tab_id`'s PDF that were clicked since the last call. Clicks before the
+/// first call are not in it: ask once before the click goes to the page. The PDF chose the addresses, so
+/// they are checked and shown to the person like any link of a stranger.
+pub fn clicked_pdf_links(engine: &dyn BrowserEngine, tab_id: &str) -> Result<Vec<String>, BrowserEngineError> {
+    let frames = engine.interact(tab_id, "frames", serde_json::json!({}))?;
+    let is_viewer = |frame: &&Value| frame["url"].as_str().is_some_and(|url| url.starts_with(PDF_VIEWER));
+    let Some(viewer) = frames["frames"].as_array().and_then(|all| all.iter().find(is_viewer)) else {
+        return Ok(Vec::new());
+    };
+    let asked = serde_json::json!({ "expression": PDF_LINKS, "frame": viewer["index"] });
+    let answer = engine.interact(tab_id, "evaluate", asked)?;
+    Ok(serde_json::from_value(answer["value"].clone()).unwrap_or_default())
 }
 
 /// The host page: one empty sandboxed frame, the relay of what its own window posts, and the
@@ -263,7 +310,7 @@ mod tests {
 
     #[test]
     fn a_visuals_page_sandboxes_its_guest_without_same_origin_or_network() {
-        let visual = GuestPage::visual("t", "<p>\"x\"</p>".to_owned(), "T\"", "#ffffff").sized(320.0, 200.0);
+        let visual = GuestPage::visual("t", "<p>\"x\"</p>".to_owned(), "T\"", "#ffffff").sized(320.0, 200.0, 2.0);
         let page = page_of(&visual);
         assert!(page.contains(r#"title="T&quot;" sandbox="allow-scripts" referrerpolicy="no-referrer"></iframe>"#));
         assert!(!page.contains("allow-same-origin"));

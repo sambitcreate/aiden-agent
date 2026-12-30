@@ -3,24 +3,26 @@
 //! (the image must be stored in that chat, safe file names, never overwriting) live in
 //! [`aiden_chats::chat_image_actions`]; this module gives them the app's stores and feedback.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use aiden_chats::chat_image_actions::{ChatImageActionDeps, ChatImageActions};
 use aiden_core::OpenRequest;
 use aiden_json::{Object, Value};
+use aiden_protocol::Attachment;
 use aiden_transcript_core::effects::ImageAction;
 use aiden_ui::toast::{ToastAction, ToastKind, ToastSpec};
 use rune::Tx;
 
 use crate::app::App;
+use crate::html_guests::PdfSource;
 
 /// A toast action id that reveals the file a save just wrote.
 const SHOW_SAVED_ACTION_PREFIX: &str = "show-saved-image:";
 
 /// The session's image actions, with the bytes the last Copy handed to the clipboard.
 pub struct ImageActions {
-    actions: ChatImageActions,
+    actions: Arc<ChatImageActions>,
     clipboard: Arc<Mutex<Option<Vec<u8>>>>,
 }
 
@@ -56,7 +58,7 @@ fn actions(s: &App) -> &ImageActions {
                 drop(opener.open(OpenRequest::Reveal(PathBuf::from(path))));
             }),
         });
-        ImageActions { actions, clipboard }
+        ImageActions { actions: Arc::new(actions), clipboard }
     })
 }
 
@@ -83,21 +85,40 @@ pub fn run(s: &mut App, chat_id: &str, attachment_id: &str, action: ImageAction,
             Err(message) => s.toast_error_now(&message, None),
         },
         ImageAction::SaveToDownloads => match actions(s).actions.save_to_downloads(&input) {
-            Ok(path) => {
-                let spec = ToastSpec {
-                    kind: ToastKind::Normal,
-                    title: "Saved to Downloads".to_owned(),
-                    action: Some(ToastAction {
-                        label: "Show in Finder".to_owned(),
-                        id: format!("{SHOW_SAVED_ACTION_PREFIX}{}", path.display()),
-                    }),
-                    ..ToastSpec::default()
-                };
-                let now = s.now() as f64;
-                s.toasts.push(spec, crate::app::toast_height(false), now);
-            }
+            Ok(path) => saved(s, &path),
             Err(message) => s.toast_error_now(&message, None),
         },
+    }
+}
+
+fn saved(s: &mut App, path: &Path) {
+    let spec = ToastSpec {
+        kind: ToastKind::Normal,
+        title: "Saved to Downloads".to_owned(),
+        action: Some(ToastAction {
+            label: "Show in Finder".to_owned(),
+            id: format!("{SHOW_SAVED_ACTION_PREFIX}{}", path.display()),
+        }),
+        ..ToastSpec::default()
+    };
+    let now = s.now() as f64;
+    s.toasts.push(spec, crate::app::toast_height(false), now);
+}
+
+/// Save on a PDF in the full view. Its file may be large, so it is read and written beside the window.
+pub fn save_pdf(s: &mut App, attachment: &Attachment) {
+    let actions = Arc::clone(&actions(s).actions);
+    let source = PdfSource::new(s, attachment);
+    let name = attachment.name.to_string();
+    let started = s.run_apart(
+        move || actions.save_pdf_to_downloads(&name, &source.read()?),
+        |s, result| match result {
+            Ok(path) => saved(s, &path),
+            Err(message) => s.toast_error_now(&message, None),
+        },
+    );
+    if let Err(message) = started {
+        s.toast_error_now(&message, None);
     }
 }
 
