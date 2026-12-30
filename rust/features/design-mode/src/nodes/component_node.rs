@@ -1445,7 +1445,7 @@ pub fn component_node_view_titled<S: 'static>(
                 .child(el().w(8.0).h(8.0).radius(RADII.pill).fill(dot_color).a11y_hidden()),
         );
     }
-    title_slot = title_slot.child(text(state.frame.title.clone()).font(t.strong).color(p.text).truncate());
+    title_slot = title_slot.child(text(state.frame.title.clone()).font(t.strong_plain).color(p.text).truncate());
     if let Some(exp) = &state.frame.export_name
         && exp != &state.frame.title
     {
@@ -1620,7 +1620,8 @@ pub fn component_node_view_titled<S: 'static>(
     }
 
     if let Some(ov) = &overlay {
-        let mut inner = col().items_center().gap(space::S2).child(text(ov.title.clone()).font(t.strong).color(p.text2));
+        let mut inner =
+            col().items_center().gap(space::S2).child(text(ov.title.clone()).font(t.strong_plain).color(p.text2));
         if let Some(detail) = &ov.detail {
             inner = inner.child(text(detail.clone()).font(t.small).color(p.text2).wrap());
         }

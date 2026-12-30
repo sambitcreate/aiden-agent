@@ -1,6 +1,7 @@
 //! The palette's mode tabs, under the search field: Tab reaches the strip, ←→ (or a click)
 //! switches what is searched and keeps the query.
 
+use aiden_ui::ShapeExt as _;
 use std::rc::Rc;
 
 use aiden_keymap::CommandId;
@@ -89,7 +90,7 @@ pub(super) fn strip(s: &App, current: PaletteMode, p: &Pal, t: &Type) -> El {
                 .h(28.0)
                 .px(12.0)
                 .items_center()
-                .radius(aiden_theme::generated::RADII.menu)
+                .button_shape()
                 .fill(if selected { p.control } else { aiden_ui::pal::CLEAR })
                 .hover_fill(p.control)
                 .focus_default(p)

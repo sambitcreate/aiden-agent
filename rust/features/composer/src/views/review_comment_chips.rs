@@ -2,6 +2,7 @@
 
 use aiden_composer_core::review_comments::{ReviewComment, ReviewCommentSource, format_review_comments_for_prompt};
 use aiden_icons::lucide;
+use aiden_ui::ShapeExt as _;
 use aiden_ui::components::text::{BadgeColor, badge};
 use aiden_ui::pal::Tone;
 use aiden_ui::{Motion, Pal, Type};
@@ -83,7 +84,7 @@ fn review_comment_chip<H: ComposerHost + 'static>(
         .min_w(0.0)
         .pl(10.0)
         .pr(6.0)
-        .radius(aiden_theme::generated::RADII.control)
+        .button_shape()
         .on_hover_change(move |h: &mut H, inside: bool, tx: &mut Tx| hover_chip(h, &hovered, inside, tx))
         .on_press(move |h: &mut H| toggle(h, &pressed))
         .child(icon(source_icon(comment), 14.0).color(p.accent_text).a11y_hidden())

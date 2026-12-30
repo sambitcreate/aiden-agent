@@ -5,6 +5,7 @@ use aiden_create_images::ipc_types::GalleryItem;
 use aiden_icons::lucide;
 use aiden_theme::generated::RADII;
 use aiden_ui::FocusExt as _;
+use aiden_ui::ShapeExt as _;
 use aiden_ui::components::button::{Button, Size, Variant};
 use aiden_ui::components::overlay::{DialogActions, DialogFrame, DialogLayer, DialogSize, dialog, dialog_footer};
 use aiden_ui::components::shell::SCROLLBAR_GUTTER;
@@ -228,7 +229,7 @@ fn filmstrip<H: ImagesHost>(h: &H, items: &[GalleryItem], index: usize) -> Optio
             .key(strip_key(&item.asset_id))
             .label(format!("Image {}", position_label(position, items.len())))
             .size(48.0, 48.0)
-            .radius(RADII.control)
+            .button_shape()
             .fill(p.control)
             .opacity(if active { 1.0 } else { 0.5 })
             .focusable(true)

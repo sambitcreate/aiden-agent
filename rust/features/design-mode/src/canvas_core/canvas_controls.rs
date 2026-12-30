@@ -262,7 +262,7 @@ pub fn canvas_node_chrome(props: CanvasNodeChromeProps, p: &Pal, t: &Type) -> El
 
     let title_el = props
         .title_slot
-        .unwrap_or_else(|| text(props.title).font(t.strong).color(p.text).min_w(0.0).grow(1.0).truncate());
+        .unwrap_or_else(|| text(props.title).font(t.strong_plain).color(p.text).min_w(0.0).grow(1.0).truncate());
     header = header.child(title_el);
 
     if let Some(status_el) = props.status_el {

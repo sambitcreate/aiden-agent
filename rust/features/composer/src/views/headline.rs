@@ -1,6 +1,5 @@
 //! `NewChatHeadline` (`new-chat-headline.tsx`).
-
-use aiden_theme::generated::RADII;
+use aiden_ui::ShapeExt as _;
 use aiden_ui::{Pal, Type};
 use rune::{El, HasPopup, Span, TextStyle, Tx, el, row, text};
 
@@ -42,7 +41,7 @@ pub fn new_chat_headline<S: 'static>(
             .has_popup(HasPopup::Dialog)
             .focusable(true)
             .px(2.0)
-            .radius(RADII.sm)
+            .button_shape()
             .hover_fill(p.list_hover)
             .on_press(move |s: &mut S, tx: &mut Tx| f(s, tx))
             .child(text(shown).font(body).color(p.text))

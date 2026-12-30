@@ -2,6 +2,7 @@
 //! `quote-chip.tsx`): one at a time, on a click or while the pointer rests on its chip.
 
 use aiden_icons::lucide;
+use aiden_ui::ShapeExt as _;
 use aiden_ui::components::button::{Button, Size, Variant};
 use aiden_ui::components::overlay::{PopupMotion, popup_motion};
 use aiden_ui::{Motion, Pal, Type};
@@ -148,7 +149,7 @@ pub(super) fn remove_button<H: ComposerHost + 'static>(
         .h(32.0)
         .items_center()
         .justify_center()
-        .radius(aiden_theme::generated::RADII.control)
+        .button_shape()
         .hover_fill(p.list_hover)
         .press_fill(p.list_selection)
         .opacity(if disabled { 0.45 } else { 1.0 })

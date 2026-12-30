@@ -249,7 +249,7 @@ struct Field {
 
 impl<S: 'static> Form<'_, S> {
     fn labelled(&self, key: &str, label: &str, control: El) -> El {
-        let label = text(label.to_owned()).font(self.t.small_strong).color(self.p.text);
+        let label = text(label.to_owned()).font(self.t.small_strong_plain).color(self.p.text);
         col().key(format!("{key}-field")).w_full().min_w(0.0).gap(6.0).child(label).child(control)
     }
 

@@ -695,7 +695,7 @@ pub fn ssh_host_editor_form<H: DevicesHost>(host: &H) -> El {
         let mut field = col()
             .w_full()
             .gap(4.0)
-            .child(text(label.to_owned()).font(t.small_strong).color(p.text))
+            .child(text(label.to_owned()).font(t.small_strong_plain).color(p.text))
             .child(input::<H>(key, label, edit, access, placeholder, flags, unfocused, p, t));
         if let Some(problem) = problem {
             field = field.child(note(problem, p, t).key(format!("{key}-error")).color(red));

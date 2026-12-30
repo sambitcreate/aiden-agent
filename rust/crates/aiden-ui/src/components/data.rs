@@ -1,7 +1,7 @@
 //! `Stat`, `DataTable` and `Disclosure` (`ui-primitives.tsx`).
 
+use crate::shape::ShapeExt as _;
 use aiden_icons::lucide;
-use aiden_theme::generated::RADII;
 use rune::{El, col, el, icon, row, text};
 
 use crate::components::text::{Ink, Step, styled};
@@ -102,7 +102,7 @@ pub fn disclosure<S: 'static>(
         .expanded(open)
         .items_center()
         .gap(6.0)
-        .radius(RADII.menu)
+        .button_shape()
         .px(8.0)
         .py(4.0)
         .hover_fill(p.list_hover)

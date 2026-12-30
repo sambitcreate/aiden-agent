@@ -267,7 +267,7 @@ pub fn usage_data_notice<H: OnboardingHost + 'static>(host: &H, look: &Look) -> 
                             text("Aiden now shares anonymous usage data")
                                 .role("heading")
                                 .level(2)
-                                .font(t.strong)
+                                .font(t.strong_plain)
                                 .color(p.text),
                         )
                         .child(

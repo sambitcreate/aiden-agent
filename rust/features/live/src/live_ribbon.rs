@@ -1404,7 +1404,7 @@ fn menu_radio<S: 'static>(
 }
 
 fn menu_label(key: &'static str, label: &'static str, p: &Pal, t: &Type) -> El {
-    text(label).key(key).role("label").font(t.small_strong).color(p.text3).px(8.0).py(6.0)
+    text(label).key(key).role("label").font(t.small_strong_plain).color(p.text3).px(8.0).py(6.0)
 }
 
 /// Renders the `•••` menu's rows (`LiveRibbonMenuItems`): voice submenu, speaking speed and

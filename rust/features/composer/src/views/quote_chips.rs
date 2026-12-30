@@ -2,6 +2,7 @@
 
 use aiden_composer_core::text_quotes::{QuoteSource, TextQuote};
 use aiden_icons::lucide;
+use aiden_ui::ShapeExt as _;
 use aiden_ui::components::text::{BadgeColor, badge};
 use aiden_ui::{Motion, Pal, Type};
 use rune::{El, col, icon, row, text};
@@ -81,7 +82,7 @@ fn quote_chip<H: ComposerHost + 'static>(
         .py(6.0)
         .pl(10.0)
         .pr(4.0)
-        .radius(aiden_theme::generated::RADII.control)
+        .button_shape()
         .on_press(move |h: &mut H| toggle(h, &pressed))
         .child(source_icon(quote, p))
         .child(

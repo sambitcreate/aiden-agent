@@ -88,7 +88,7 @@ pub fn view(s: &App) -> Option<El> {
         "Aiden"
     };
     header = header
-        .child(text(mode_label(state.mode)).font(t.small_strong).color(p.text2))
+        .child(text(mode_label(state.mode)).font(t.small_strong_plain).color(p.text2))
         .child(text("/").font(t.regular).color(p.text3).mx(8.0))
         .child(text(workspace_label).font(t.small).color(p.text3).truncate())
         .child(row().grow(1.0))

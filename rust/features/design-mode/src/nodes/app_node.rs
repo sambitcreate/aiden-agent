@@ -2368,7 +2368,7 @@ pub fn app_frame_view_titled<S: 'static>(
                 .child(sr_only(text("Updated").font(t.small).color(p.text))),
         );
     }
-    title_slot = title_slot.child(text(state.frame.title.clone()).font(t.strong).color(p.text).truncate());
+    title_slot = title_slot.child(text(state.frame.title.clone()).font(t.strong_plain).color(p.text).truncate());
     if let Some(lbl) = &state.frame.label {
         title_slot = title_slot.child(text(lbl.clone()).font(t.small).color(p.text2).truncate());
     }
@@ -2538,7 +2538,7 @@ pub fn app_frame_view_titled<S: 'static>(
             &key_prefix,
             &state.frame.title,
             snapshot.as_deref(),
-            text(card_text).font(t.strong).color(p.text2),
+            text(card_text).font(t.strong_plain).color(p.text2),
             p,
         )
     } else if let (Some(ov), None, Some(s_err)) = (&overlay, &shown, &server_err) {
@@ -2559,7 +2559,8 @@ pub fn app_frame_view_titled<S: 'static>(
         );
         app_frame_card(&key_prefix, &state.frame.title, snapshot.as_deref(), card, p)
     } else if let (Some(ov), None) = (&overlay, &shown) {
-        let mut inner = col().items_center().gap(space::S2).child(text(ov.text.clone()).font(t.strong).color(p.text2));
+        let mut inner =
+            col().items_center().gap(space::S2).child(text(ov.text.clone()).font(t.strong_plain).color(p.text2));
         if let Some(act) = ov.action {
             let lid = lookup_id.clone();
             inner = inner.child(
@@ -2632,7 +2633,7 @@ pub fn app_frame_view_titled<S: 'static>(
             let stuck_content = col()
                 .items_center()
                 .gap(space::S2)
-                .child(text("This page leads outside the app.").font(t.strong).color(p.text2))
+                .child(text("This page leads outside the app.").font(t.strong_plain).color(p.text2))
                 .child(
                     Button::<S>::new(format!("{key_prefix}-stuck-reload"), "Reload")
                         .variant(Variant::Muted)

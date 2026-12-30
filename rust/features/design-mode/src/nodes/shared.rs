@@ -584,7 +584,7 @@ pub fn canvas_node_chrome(
     t: &Type,
 ) -> El {
     let header_bg = if selected { p.list_selection } else { p.popover };
-    let title_el = title_slot.unwrap_or_else(|| text(title.to_owned()).font(t.strong).color(p.text).truncate());
+    let title_el = title_slot.unwrap_or_else(|| text(title.to_owned()).font(t.strong_plain).color(p.text).truncate());
 
     let mut trailing = row().items_center().gap(space::S1_5);
     let mut has_trailing = false;
@@ -716,7 +716,7 @@ pub fn app_frame_error_card_for<S: 'static, H: AppFrameErrorCardHost + 'static>(
         .padding(12.0)
         .radius(RADII.button)
         .fill(p.status(Tone::Red).surface)
-        .child(text(heading).key("app-frame-error-heading").font(t.strong).color(p.text).wrap())
+        .child(text(heading).key("app-frame-error-heading").font(t.strong_plain).color(p.text).wrap())
         .child(message_el);
 
     if is_long {
@@ -881,7 +881,7 @@ pub fn missing_frame<S: 'static>(
         .justify_center()
         .gap(space::S2)
         .padding(space::S4)
-        .child(text(label.to_owned()).font(t.strong).color(p.text));
+        .child(text(label.to_owned()).font(t.strong_plain).color(p.text));
     if let Some(path_str) = path
         && !path_str.is_empty()
     {

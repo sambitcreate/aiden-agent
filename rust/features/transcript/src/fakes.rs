@@ -22,7 +22,7 @@ pub fn solid_image(width: u32, height: u32) -> rune::Image {
     let cache = rune::ImageCache::new(std::sync::Arc::new(|| {}));
     let image = cache.rgba(width, height, vec![255u8; (width * height * 4) as usize]);
     // The mips are built on a worker; a picture drawn before they are ready has an empty tile.
-    image.wait().expect("a solid image decodes");
+    image.wait().ok();
     image
 }
 

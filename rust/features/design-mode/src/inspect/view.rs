@@ -1,6 +1,7 @@
 //! Real Rune UI views for Design Inspect (`design-inspect.tsx`) and Kept Measures
 //! (`kept-measures.tsx`), styled exclusively with `aiden-ui` / `aiden-theme` tokens.
 
+use aiden_ui::ShapeExt as _;
 use std::collections::BTreeSet;
 use std::rc::Rc;
 
@@ -617,7 +618,7 @@ pub fn inspect_popover_view_for<S: 'static>(host: &S, hooks: InspectViewHooks<S>
         .gap(2.0)
         .radius(RADII.control)
         .focus_default(p)
-        .child(text(heading_text.to_owned()).font(t.strong).color(p.text).truncate());
+        .child(text(heading_text.to_owned()).font(t.strong_plain).color(p.text).truncate());
     if let Some(el_data) = element
         && let Some(comp) = el_data.source.as_ref().and_then(|s| s.component.as_deref())
         && comp != el_data.tag
@@ -947,7 +948,7 @@ fn step_button<S: 'static>(
         .size(28.0, 28.0)
         .items_center()
         .justify_center()
-        .radius(RADII.button)
+        .button_shape()
         .hover_fill(p.list_hover)
         .focus_default(p)
         .child(icon(glyph, 16.0).color(p.text).a11y_hidden())
@@ -974,7 +975,7 @@ fn keep_parent_button<S: 'static>(can_keep: bool, hooks: InspectViewHooks<S>, p:
         .size(28.0, 28.0)
         .items_center()
         .justify_center()
-        .radius(RADII.button)
+        .button_shape()
         .hover_fill(p.list_hover)
         .focus_default(p)
         .child(icon(&lucide::PIN, 14.0).color(p.text).a11y_hidden())

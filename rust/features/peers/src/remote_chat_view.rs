@@ -312,7 +312,7 @@ pub fn remote_chat_header<S: 'static>(
     p: &Pal,
     t: &Type,
 ) -> El {
-    let title_text = text(title.to_owned()).font(t.strong).color(p.text).truncate().min_w(0.0);
+    let title_text = text(title.to_owned()).font(t.strong_plain).color(p.text).truncate().min_w(0.0);
     let heading = if let Some(lineage) = lineage {
         let content = match (&lineage.source_chat_id, on_open_source) {
             (Some(source), Some(open)) => {

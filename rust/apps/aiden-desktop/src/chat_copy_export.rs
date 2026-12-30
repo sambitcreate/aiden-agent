@@ -360,7 +360,7 @@ pub fn fork_picker_dialog(s: &App) -> Option<El> {
                             .w_full()
                             .child(
                                 text(format!("Turn {turn_num}: {}", turn.label))
-                                    .font(t.small_strong)
+                                    .font(t.small_strong_plain)
                                     .color(p.text)
                                     .truncate()
                                     .min_w(0.0),

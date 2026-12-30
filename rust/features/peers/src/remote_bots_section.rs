@@ -262,7 +262,7 @@ fn remote_bot_row<S: 'static>(
         .gap(10.0)
         .px(8.0)
         .py(6.0)
-        .radius(RADII.control)
+        .button_shape()
         .fill(rest)
         .hover_fill(if current { p.list_selection } else { p.list_hover })
         .press_fill(p.list_selection)

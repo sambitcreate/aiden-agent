@@ -935,7 +935,7 @@ pub(crate) fn design_tweaks_editor_view_rc<S: 'static>(
         .w_full()
         .items_center()
         .gap(4.0)
-        .child(text("Versions").font(t.small_strong).color(p.text2).grow(1.0).min_w(0.0));
+        .child(text("Versions").font(t.small_strong_plain).color(p.text2).grow(1.0).min_w(0.0));
     if !versions.is_empty() {
         let fid = frame.id.clone();
         let on_show_all_cb = Rc::clone(&on_show_all);
@@ -1006,7 +1006,7 @@ pub(crate) fn design_tweaks_editor_view_rc<S: 'static>(
             .items_center()
             .gap(4.0)
             .px(4.0)
-            .radius(RADII.button)
+            .button_shape()
             .hover_fill(p.list_hover)
             .focus_default(p)
             .on_press(move |s: &mut S| fold(s, &mut |st| st.toggle_folder(&fname)))
@@ -1016,7 +1016,7 @@ pub(crate) fn design_tweaks_editor_view_rc<S: 'static>(
                     .color(p.text2)
                     .a11y_hidden(),
             )
-            .child(text(folder_name.to_owned()).font(t.small_strong).color(p.text2).grow(1.0).min_w(0.0).truncate());
+            .child(text(folder_name.to_owned()).font(t.button).color(p.text2).grow(1.0).min_w(0.0).truncate());
         let mut folder_el = col().w_full().gap(8.0).child(toggle);
         if open {
             let mut inner = col().w_full().gap(8.0).pl(16.0);
@@ -1154,7 +1154,7 @@ fn build_version_chip<S: 'static>(
         .gap(6.0)
         .pl(4.0)
         .pr(8.0)
-        .radius(RADII.button)
+        .button_shape()
         .focus_default(p)
         .on_press(move |s: &mut S| show(s, &mut |st| st.show_version(&vid_show)));
 
@@ -1653,7 +1653,7 @@ pub fn design_tweaks_float_view<S: 'static>(
                 .color(p.text2)
                 .a11y_hidden(),
         )
-        .child(text("Tweaks").font(t.small_strong).color(p.text).grow(1.0).min_w(0.0))
+        .child(text("Tweaks").font(t.button).color(p.text).grow(1.0).min_w(0.0))
         .child(text(st.frame.title.clone()).font(t.small).color(p.text2).max_w(128.0).truncate());
 
     let mut panel = col()

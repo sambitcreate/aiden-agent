@@ -1435,7 +1435,7 @@ fn branch_name_row(s: &App, branch_name: Option<&str>, disabled: bool, p: &Pal, 
         .items_center()
         .gap(8.0)
         .px(8.0)
-        .radius(RADII.control)
+        .button_shape()
         .child(rune::icon(&lucide::PENCIL_LINE, 16.0).color(p.text3).a11y_hidden())
         .child(text("Branch name").font(t.regular).color(p.text).a11y_hidden())
         .child(text(shown).font(t.small).color(p.text3).truncate().grow(1.0).min_w(0.0).align(rune::Align::End));
@@ -1773,7 +1773,7 @@ fn branch_list(s: &App, current: &str, branches: Option<&GitBranches>, p: &Pal, 
             .px(8.0)
             .radius(RADII.control)
             .child(rune::icon(&lucide::GIT_BRANCH, 16.0).color(p.text3).a11y_hidden())
-            .child(text(name.clone()).font(t.small_strong).color(p.text).truncate().grow(1.0).min_w(0.0));
+            .child(text(name.clone()).font(t.small_strong_plain).color(p.text).truncate().grow(1.0).min_w(0.0));
         if active {
             option = option.child(rune::icon(&lucide::CHECK, 16.0).color(p.accent_text).a11y_hidden());
         }

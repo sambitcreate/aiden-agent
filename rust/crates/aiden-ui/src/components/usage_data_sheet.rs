@@ -83,7 +83,7 @@ fn sheet_section(title: &str, rows: Vec<El>, p: &Pal, t: &Type) -> El {
         .role("region")
         .label(title.to_owned())
         .gap(8.0)
-        .child(text(title.to_owned()).role("heading").level(3).font(t.strong).color(p.text))
+        .child(text(title.to_owned()).role("heading").level(3).font(t.strong_plain).color(p.text))
         .child(box_el)
 }
 

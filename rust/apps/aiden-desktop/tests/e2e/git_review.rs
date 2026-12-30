@@ -548,12 +548,13 @@ fn the_commit_dialog_paints_above_the_floating_environment_panel() {
     let c = confirm.info.rect;
     assert!(c[0] + c[2] / 2.0 > p[0], "the fixture places the Commit button over the panel: {c:?} vs {p:?}");
     assert!(app.hittable(&confirm), "the Commit button takes the pointer over the Environment panel");
-    // Paint: the enabled Commit button's accent fill is what shows at its centre, not the panel.
+    // Paint: the enabled Commit button's accent fill is what shows left of its label, not the panel.
     let png = app.root().join("commit-over-panel.png");
     drop(app.h.snap_to(&png));
     let img = image::open(&png).expect("the snapshot").to_rgba8();
     let scale = img.width() as f32 / 1280.0;
-    let (x, y) = (((c[0] + c[2] / 2.0) * scale) as u32, ((c[1] + c[3] / 2.0) * scale) as u32);
+    let (x, y) = (((c[0] + 6.0) * scale) as u32, ((c[1] + c[3] / 2.0) * scale) as u32);
+    assert!(c[0] + 6.0 > p[0], "that point is over the panel too: {c:?} vs {p:?}");
     let [r, g, b, _] = img.get_pixel(x, y).0;
     // The light accent fill is blue (dimmed while the button is disabled); the panel is white.
     assert!(

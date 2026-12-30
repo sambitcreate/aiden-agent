@@ -523,7 +523,7 @@ fn links_in_place(elements: Vec<ElementInfo>) -> Vec<ElementInfo> {
         let name: Vec<&str> =
             words.iter().filter(|(path, _)| path.starts_with(&inside)).map(|(_, text)| text.as_str()).collect();
         if !name.is_empty() {
-            cell.label = Some(name.join(" ").into());
+            cell.label = Some(name.join(" "));
         }
     }
     for link in links.into_iter().rev() {

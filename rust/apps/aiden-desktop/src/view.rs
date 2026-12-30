@@ -1123,15 +1123,15 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
         // Retired and studio routes redirect home on navigation (`App::navigate`); anything
         // else unknown is the full-window not-found page.
         // NOTE R-sched-A2: `/scheduled` is the Scheduled tasks view, inside the chat shell.
-        Route::NotFound { pathname } if pathname == crate::hosts::scheduled::SCHEDULED_PATH => chat_shell(
-            s,
-            cx,
-            aiden_feature_scheduled::task_view::render_scheduled_tasks_view(s, &{
-                let l = aiden_feature_settings::Look::applied(&s.applied, s.applied.reduce_motion)
-                    .with_system_and_tier(cx.system_contrast(), cx.render_tier());
-                crate::hosts::scheduled::scheduled_view_look(s, l.p, l.t)
-            }),
-        ),
+        Route::NotFound { pathname } if pathname == crate::hosts::scheduled::SCHEDULED_PATH => {
+            let l = aiden_feature_settings::Look::applied(&s.applied, s.applied.reduce_motion)
+                .with_system_and_tier(cx.system_contrast(), cx.render_tier());
+            let look = crate::hosts::scheduled::scheduled_view_look(s, l.p, l.t);
+            // Its own title and buttons are the header (`scheduled-tasks-view.tsx:767`).
+            chat_shell_with_top_bar(s, cx, |_local_top_bar| {
+                aiden_feature_scheduled::task_view::render_scheduled_tasks_view(s, &look)
+            })
+        }
         // NOTE V7-10: `/profile`; its header replaces the local top bar, as on the host routes.
         Route::NotFound { pathname } if pathname == crate::profile_page::PROFILE_PATH => {
             aiden_shell::split::chat_shell_with_top_bar(s, cx, |_local_top_bar| crate::profile_page::view(s))
