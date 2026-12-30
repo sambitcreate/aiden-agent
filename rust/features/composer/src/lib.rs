@@ -300,6 +300,8 @@ pub struct ComposerSnapshot {
     /// The chat's model reads text only (`visionSupported === false`): grabbed element chips
     /// say "Text context only for this model".
     pub text_only_model: bool,
+    /// Whether the chat's model reads PDFs itself (`pdfSupported`); `None` when that is not known.
+    pub native_pdf: Option<bool>,
 }
 
 /// The active workspace's approval fields (`ApprovalWorkspaceFields`).

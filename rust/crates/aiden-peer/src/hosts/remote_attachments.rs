@@ -4,7 +4,7 @@ use std::fmt;
 
 use aiden_protocol::{Attachment, AttachmentKind};
 use aiden_shared::attachment_contract::{
-    MAX_ATTACHMENT_INLINE_BYTES, MAX_INLINE_IMAGE_BYTES, is_canonical_raster_image_mime_type,
+    InlineAttachment, MAX_ATTACHMENT_INLINE_BYTES, MAX_INLINE_IMAGE_BYTES, is_canonical_raster_image_mime_type,
 };
 use base64::Engine as _;
 
@@ -85,6 +85,10 @@ pub fn remote_attachment_uploads(
                 return Err(RemoteAttachmentError(format!("{raw_name} is too large to send to another computer.")));
             }
             uploads.push(HostChatAttachmentUpload::Image { name, mime_type: mime, data: data.clone() });
+        } else if attachment.kind == AttachmentKind::Document {
+            return Err(RemoteAttachmentError(format!(
+                "{raw_name} can't be sent to another computer. It takes photos and text files."
+            )));
         } else {
             let Some(text) = &attachment.text else {
                 return Err(RemoteAttachmentError(format!("{raw_name} could not be read.")));
@@ -119,11 +123,7 @@ fn renamed(name: &str, mime_type: &str) -> String {
 }
 
 fn inline_bytes(attachment: &Attachment) -> usize {
-    if attachment.kind == AttachmentKind::Image {
-        attachment.size.max(0.0) as usize
-    } else {
-        attachment.text.as_ref().map(|t| t.as_str().len()).unwrap_or(0)
-    }
+    InlineAttachment::from(attachment).bytes().max(0.0) as usize
 }
 
 /// `prepareRemoteAttachmentUploads` with an injectable decoder.

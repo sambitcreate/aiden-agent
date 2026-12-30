@@ -2983,6 +2983,7 @@ impl App {
         self.composer_snap.ready = model_ready && !reconciliation_required && !image_recovery.blocked();
         // NOTE O-browser5a: `visionSupported === false` (grabbed element chips say so).
         self.composer_snap.text_only_model = crate::browser_grab::text_only_model(self);
+        self.composer_snap.native_pdf = self.composer_model_reads_pdfs();
         // `modelReadinessMessage` (chat-pane.tsx).
         self.composer_snap.readiness_message = chat_readiness_message.clone().or_else(|| {
             (!model_ready).then(|| if self.providers.loaded { CHOOSE_MODEL } else { "Loading chat models…" }.to_owned())

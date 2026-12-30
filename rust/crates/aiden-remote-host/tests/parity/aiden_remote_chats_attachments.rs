@@ -11,6 +11,7 @@ use aiden_json::{Value, json};
 use aiden_remote_host::HostError;
 use aiden_remote_host::attachments::{ATTACHMENT_TTL_MS, AttachmentStore, AttachmentStoreOptions};
 use aiden_remote_proto::ErrorCode;
+use aiden_testkit::pdf::pdf;
 use base64::Engine as _;
 
 const ONE_PIXEL_GIF: &str = "R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==";
@@ -192,4 +193,27 @@ fn attachments_that_cannot_be_restaged_are_omitted_without_failing_the_rest() {
     assert_eq!(code(&error), Some(ErrorCode::NotFound));
     assert_eq!(error.as_service_error().status, 404);
     deleting.finish();
+}
+
+/// Phones keep out PDFs on purpose: the contract (docs/aiden-remote-api-v1.md) knows images and text.
+/// A PDF is refused as an upload and left out of what a fork stages.
+#[test]
+fn a_pdf_is_no_upload_and_no_fork_stages_one() {
+    let store = AttachmentStore::new(AttachmentStoreOptions::default());
+    let bytes = pdf(&["The plan"]);
+    let data = base64::engine::general_purpose::STANDARD.encode(&bytes);
+    for upload in [
+        json!({ "name": "a.pdf", "mimeType": "application/pdf", "kind": "document", "data": data }),
+        json!({ "name": "a.pdf", "mimeType": "application/pdf", "kind": "image", "data": data }),
+        json!({ "name": "a.pdf", "mimeType": "image/png", "kind": "image", "data": data }),
+        json!({ "name": "a.pdf", "mimeType": "application/pdf", "kind": "text", "text": "words" }),
+    ] {
+        assert_eq!(code(&store.upload("device", "chat", &upload).unwrap_err()), Some(ErrorCode::InvalidRequest));
+    }
+    let kept = json!({
+        "id": "stored", "name": "a.pdf", "mimeType": "application/pdf", "kind": "document", "size": bytes.len(),
+        "data": data,
+    });
+    let staged = store.stage("device", "fork", &[kept]).unwrap();
+    assert_eq!((staged.staged.len(), staged.omitted), (0, 1));
 }

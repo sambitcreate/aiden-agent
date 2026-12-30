@@ -62,6 +62,7 @@ aiden-shell.workspace = true
 aiden-markdown.workspace = true
 aiden-transcript-core.workspace = true
 aiden-composer-core.workspace = true
+aiden-pdf.workspace = true
 aiden-slash.workspace = true
 aiden-app-proposals.workspace = true
 aiden-approvals.workspace = true

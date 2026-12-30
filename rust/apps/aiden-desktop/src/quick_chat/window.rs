@@ -192,6 +192,9 @@ impl Default for BridgeInner {
 pub struct QuickChatBridge {
     inner: Mutex<BridgeInner>,
     attachment_admission: aiden_chat_orchestration::attachment_ingestion::AttachmentIngestionAdmission,
+    /// Whether both windows let people attach PDFs. The one switch of this feature: it is off
+    /// until models are sent the PDFs too.
+    pub pdf_attachments: std::sync::atomic::AtomicBool,
 }
 
 impl QuickChatBridge {

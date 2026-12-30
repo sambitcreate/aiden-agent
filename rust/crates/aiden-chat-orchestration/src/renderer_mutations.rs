@@ -223,6 +223,7 @@ pub(crate) fn attachment_value(attachment: &ParsedAttachment) -> Value {
         match attachment.kind {
             ParsedAttachmentKind::Image => "image",
             ParsedAttachmentKind::Text => "text",
+            ParsedAttachmentKind::Document => "document",
         }
         .into(),
     );

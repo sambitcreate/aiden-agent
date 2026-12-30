@@ -148,15 +148,7 @@ pub fn terminal_context_attachment(
     if attachment_slots_remaining(existing.len() as f64) == 0 {
         return None;
     }
-    let texts: Vec<Option<String>> = existing.iter().map(|a| a.text.as_ref().map(ToString::to_string)).collect();
-    let inlined: Vec<InlineAttachment<'_>> = existing
-        .iter()
-        .zip(&texts)
-        .map(|(attachment, text)| match attachment.kind {
-            aiden_protocol::AttachmentKind::Text => InlineAttachment::Text { text: text.as_deref() },
-            _ => InlineAttachment::Image { size: attachment.size },
-        })
-        .collect();
+    let inlined: Vec<InlineAttachment<'_>> = existing.iter().map(InlineAttachment::from).collect();
     if body.len() as u64 > attachment_inline_bytes_remaining(&inlined) {
         return None;
     }

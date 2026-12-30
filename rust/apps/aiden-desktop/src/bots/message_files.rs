@@ -5,6 +5,7 @@
 use std::path::{Path, PathBuf};
 
 use aiden_bot_runtime::bot_session_service::BotInputAttachment;
+use aiden_chat_orchestration::attachment_ingestion::PdfIntake;
 use aiden_feature_bots_pages::chat_pane::BotChatAttachment;
 use aiden_feature_bots_pages::composer_extras::BotIncomingFiles;
 use aiden_feature_bots_pages::remote_bot_chat_view::RemoteBotAttachment;
@@ -50,6 +51,9 @@ pub(super) fn receive(app: &mut App, incoming: BotIncomingFiles<'_>) {
     }
 }
 
+/// Bots don't take PDFs, on this computer or another (`bot-chat-pane.tsx:1165` of v0.75.0).
+const PDFS: PdfIntake = PdfIntake::Refused("Bots take photos and text files for now.");
+
 fn is_image(attachment: &BotChatAttachment) -> bool {
     attachment.mime_type.starts_with("image/")
 }
@@ -68,7 +72,7 @@ fn staged(app: &App, file: Attachment) -> BotChatAttachment {
 fn carried(attachment: &BotChatAttachment) -> Result<Attachment, String> {
     let missing = || format!("Couldn’t read {}.", attachment.name);
     let Some(data) = &attachment.data else {
-        return read_attachment(Path::new(attachment.path.as_ref().ok_or_else(missing)?));
+        return read_attachment(Path::new(attachment.path.as_ref().ok_or_else(missing)?), PDFS);
     };
     let image = is_image(attachment);
     // Every four base64 letters are three bytes.
@@ -93,7 +97,7 @@ fn carried(attachment: &BotChatAttachment) -> Result<Attachment, String> {
 fn room(app: &mut App) -> Option<AttachmentRoom> {
     let staged: Vec<Attachment> =
         app.bots_ui.chat_pane.attachments.iter().filter_map(|attachment| carried(attachment).ok()).collect();
-    let room = AttachmentRoom::beside(&staged, true);
+    let room = AttachmentRoom::beside(&staged, true, PDFS);
     if room.is_empty() {
         app.toast("This message has reached its attachment limit.", None);
         return None;
@@ -154,7 +158,7 @@ pub(super) fn attach_remote_bot_files(app: &mut App, host_id: &str, bot_id: &str
     let mut files = Vec::new();
     // One more than a message takes is enough for the chat to say so.
     for path in paths.iter().take(MAX_ATTACHMENTS_PER_MESSAGE + 1) {
-        match read_attachment(path) {
+        match read_attachment(path, PDFS) {
             Ok(file) => files.push(file),
             Err(error) => app.toast_error_now(&error, None),
         }
@@ -164,7 +168,7 @@ pub(super) fn attach_remote_bot_files(app: &mut App, host_id: &str, bot_id: &str
 
 fn attach_remote_bot_picture(app: &mut App, host_id: &str, bot_id: &str, png: &[u8]) {
     // The chat checks what is already in the box, as it does for picked files.
-    if let Some(files) = pasted(app, png, AttachmentRoom::beside(&[], true)) {
+    if let Some(files) = pasted(app, png, AttachmentRoom::beside(&[], true, PDFS)) {
         stage_remote(app, host_id, bot_id, files);
     }
 }
