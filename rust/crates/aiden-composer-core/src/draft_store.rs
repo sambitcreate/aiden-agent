@@ -357,6 +357,11 @@ impl<S: DraftStorage> DraftStore<S> {
         StoredDraft { text, ..record }
     }
 
+    /// What the box itself holds, without the words of a message still on its way.
+    pub fn typed_text(&self, chat_id: &str) -> String {
+        self.read(chat_id).text
+    }
+
     /// `saveComposerDraftText`: a keystroke; the write waits for a pause.
     pub fn save_text(&mut self, chat_id: &str, text: &str, now: f64) {
         let current = self.pending.get(chat_id).cloned().unwrap_or_else(|| self.read_stored(chat_id));

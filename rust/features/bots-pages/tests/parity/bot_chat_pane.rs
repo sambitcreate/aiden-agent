@@ -25,6 +25,7 @@ use rune::{Cx, El, Key, KeyEvent, Mods, TextEdit};
 use super::{all_text, click_role, field, has_role_name, kit, mount_with, set_text, states, subtree_text};
 
 mod issue_card;
+mod look;
 mod stopped_send;
 
 struct PaneHarness {
@@ -3263,9 +3264,9 @@ fn only_a_pending_plan_gates_the_composer_active_ended_and_cleared_host_events_r
         }
     });
     h.settle();
-    assert!(!states(&h, "button", "Send message").iter().any(|s| s == "disabled"));
     assert!(has_role_name(&h, "button", "Stop plan"));
-    set_text(&mut h, "bcp-composer", "A normal message");
+    set_text(&mut h, "bcp-composer", "A normal message"); // An empty box sends nothing (composer.tsx:4840).
+    assert!(!states(&h, "button", "Send message").iter().any(|s| s == "disabled"));
     click_send(&mut h);
     assert_eq!(send_effects(&h).len(), 1);
     let mut finished = pending_plan("finished");
@@ -3731,7 +3732,7 @@ fn several_questions_are_answered_together_and_the_next_prompt_starts_empty() {
     let next = BotPendingQuestion { wait_id: "wait-2".to_owned(), ..colour_question() };
     emit(&mut h, BotLiveEventKind::Question(Some(next)));
     assert!(has_role_name(&h, "heading", "Which colour should the banner use?"));
-    assert!(states(&h, "button", "Submit").iter().any(|s| s == "disabled"), "nothing is chosen for it yet");
+    assert!(!has_role_name(&h, "button", "Submit"), "nothing is chosen (ask-user-question-composer.tsx:417)");
 }
 
 /// rust-only (`selectOption` at renderer/components/ask-user-question-composer.tsx:133): an option picked
@@ -4310,7 +4311,6 @@ fn approval_card_host_slot_receives_bot_metadata_and_mounts_custom_card() {
     assert!(all_text(&h).contains("You’ve allowed this 4 times in the last 2 weeks."));
     let undo = "Planner won’t ask again for this. Undo in Settings → Approvals & Automation → Approvals.";
     assert!(all_text(&h).contains(undo));
-
     assert!(click_role(&mut h, "button", "Always allow for Planner"));
     h.settle();
     assert!(h.state().effects.iter().any(|e| matches!(
