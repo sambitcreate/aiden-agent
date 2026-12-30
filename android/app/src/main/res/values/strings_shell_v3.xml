@@ -1,0 +1,33 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- iOS v3 unified shell (features/shell/AidenAppShellV3Screen.kt) -->
+    <string name="shell_v3_open_menu">Open menu</string>
+    <string name="shell_v3_error_create_chat">Aiden couldn’t start a chat on %1$s.</string>
+    <string name="shell_v3_error_no_workspace">Add a workspace on %1$s before starting a chat.</string>
+    <string name="shell_v3_error_computer_unavailable">Connect to %1$s to start a chat.</string>
+    <string name="shell_v3_rename_failed">Aiden couldn’t rename that chat.</string>
+    <string name="shell_v3_delete_bot_title">Delete %1$s?</string>
+    <string name="shell_v3_delete_bot_body">This permanently erases %1$s’s chat, memory, instructions, routines, files, and photo. This can’t be undone.</string>
+    <string name="shell_v3_delete_bot_confirm">Delete Bot</string>
+
+    <!-- MainActivity navigation, deep links, and chat creation -->
+    <string name="shell_v3_error_pair_computer_first">Pair a computer in Aiden first.</string>
+    <string name="shell_v3_error_connect_before_chat">Connect to %1$s before starting a chat.</string>
+    <string name="shell_v3_error_approve_chat_access">Approve chat access on %1$s to start a new chat.</string>
+    <string name="shell_v3_error_no_available_workspace">No available workspace on %1$s.</string>
+    <string name="shell_v3_error_create_chat_check_workspaces">Aiden couldn’t create the chat. Check Workspaces before trying again.</string>
+    <string name="shell_v3_error_connect_paired_before_link">Connect to the paired Aiden installation before opening this link.</string>
+    <string name="shell_v3_error_choose_workspace_before_chat">Open this installation and choose an available workspace before starting a chat.</string>
+    <string name="shell_v3_error_installation_unpaired">This Aiden installation is no longer paired. Pair it again to continue.</string>
+    <string name="shell_v3_error_live_voice_unavailable">Live Voice isn’t available on this computer.</string>
+    <string name="shell_v3_error_connect_before_link">Connect to Aiden Agent before opening this link.</string>
+    <string name="shell_v3_error_chat_workspace_archived">That chat belongs to a workspace archived on this device.</string>
+    <string name="shell_v3_error_chat_unavailable">That chat is unavailable.</string>
+    <string name="shell_v3_error_bot_chat_unavailable">That Bot chat is no longer available.</string>
+    <string name="shell_v3_error_bot_unavailable">That Bot is unavailable.</string>
+    <string name="shell_v3_new_chat_consent_title">Create a new chat?</string>
+    <string name="shell_v3_new_chat_consent_body">Create a chat in %1$s on %2$s? Use the microphone button when you are ready to dictate.</string>
+    <string name="shell_v3_new_chat_consent_confirm">Create Chat</string>
+    <string name="shell_v3_workspace_unavailable_title">Workspace unavailable</string>
+    <string name="shell_v3_workspace_unavailable_body">This workspace isn’t available on the current computer.</string>
+</resources>

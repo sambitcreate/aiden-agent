@@ -1,0 +1,34 @@
+<?xml version="1.0" encoding="utf-8"?>
+<shortcuts xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools"
+    tools:ignore="UnusedResources">
+    <!-- Static launcher shortcuts referenced by AndroidManifest's android.app.shortcuts meta-data. -->
+    <shortcut
+        android:enabled="true"
+        android:icon="@mipmap/ic_launcher"
+        android:shortcutDisabledMessage="@string/shortcut_disabled_message"
+        android:shortcutId="new_chat"
+        android:shortcutLongLabel="@string/shortcut_new_chat_long"
+        android:shortcutShortLabel="@string/shortcut_new_chat_short">
+        <intent
+            android:action="android.intent.action.VIEW"
+            android:data="aiden-otg://new-chat"
+            android:targetClass="sbtbiswas.AidenOnTheGo.MainActivity"
+            android:targetPackage="sbtbiswas.AidenOnTheGo" />
+        <categories android:name="android.shortcut.conversation" />
+    </shortcut>
+    <shortcut
+        android:enabled="true"
+        android:icon="@mipmap/ic_launcher"
+        android:shortcutDisabledMessage="@string/shortcut_disabled_message"
+        android:shortcutId="catch_up"
+        android:shortcutLongLabel="@string/shortcut_catch_up_long"
+        android:shortcutShortLabel="@string/shortcut_catch_up_short">
+        <intent
+            android:action="android.intent.action.VIEW"
+            android:data="aiden-otg://catch-up"
+            android:targetClass="sbtbiswas.AidenOnTheGo.MainActivity"
+            android:targetPackage="sbtbiswas.AidenOnTheGo" />
+        <categories android:name="android.shortcut.conversation" />
+    </shortcut>
+</shortcuts>

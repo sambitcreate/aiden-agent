@@ -30,6 +30,17 @@ interface AidenBotSessionTransport {
     fun events(botId: String): Flow<AidenBotSessionEvent>
     /** `whenBusy` is Steer or Queue while the Bot works; only a Mac announcing `bot-activity-v1` takes it. */
     suspend fun send(botId: String, text: String, key: UUID, whenBusy: AidenStreamInputMode? = null): AidenBotSessionSendResponse
+    /**
+     * Revision 33 (`bot-attachments-v1`): a message may carry staged upload references
+     * (`attachmentIds`) and an empty [text]. Transports that predate attachments ignore them.
+     */
+    suspend fun send(
+        botId: String,
+        text: String,
+        key: UUID,
+        whenBusy: AidenStreamInputMode?,
+        attachmentIds: List<String>
+    ): AidenBotSessionSendResponse = send(botId, text, key, whenBusy)
     suspend fun resumeStatus(botId: String): AidenBotResumeStatus = throw AidenRemoteClientException.InvalidResponse()
     suspend fun resumeWithAcknowledgement(botId: String, key: UUID, request: AidenBotResumeRequest): AidenBotSessionStateView {
         if(request.acknowledgeUnknownCost == true) throw AidenRemoteClientException.InvalidResponse()
@@ -114,11 +125,30 @@ interface AidenBotSessionTransport {
  * the controller decides `whenBusy` once (only for a Mac offering `bot-activity-v1`), so a retry
  * under the same Idempotency-Key is byte-identical even if the Mac's announcement changed since.
  */
-class AidenRemoteBotSessionTransport(private val client: AidenRemoteClient) : AidenBotSessionTransport {
+/**
+ * Revision 74 (`Last-Event-ID`): a transport that can resume a Bot feed from an in-memory live
+ * cursor (`<epoch>:<seq>`). Transports without this interface open a fresh feed instead.
+ */
+interface AidenBotSessionResumeTransport {
+    fun events(botId: String, lastEventId: String?): Flow<AidenBotSessionEvent>
+}
+
+class AidenRemoteBotSessionTransport(private val client: AidenRemoteClient) :
+    AidenBotSessionTransport, AidenBotSessionResumeTransport {
     override suspend fun session(botId: String) = client.botSession(botId)
     override fun events(botId: String) = client.botSessionEvents(botId)
+    override fun events(botId: String, lastEventId: String?) = client.botSessionEvents(botId, lastEventId)
     override suspend fun send(botId: String, text: String, key: UUID, whenBusy: AidenStreamInputMode?) =
-        client.sendBotMessage(botId, text, key, whenBusy, supportsBotActivity = whenBusy != null)
+        send(botId, text, key, whenBusy, emptyList())
+    override suspend fun send(botId: String, text: String, key: UUID, whenBusy: AidenStreamInputMode?, attachmentIds: List<String>) =
+        client.sendBotMessage(
+            botId,
+            text,
+            key,
+            whenBusy,
+            supportsBotActivity = whenBusy != null,
+            attachmentIds = attachmentIds
+        )
     override suspend fun resumeStatus(botId: String) = client.botRoutineResumeStatus(botId)
     override suspend fun resumeWithAcknowledgement(botId: String, key: UUID, request: AidenBotResumeRequest) = client.resumeBotSession(botId,key,request)
     override suspend fun resume(botId: String, key: UUID) = client.resumeBotSession(botId, key)
@@ -393,6 +423,14 @@ fun aidenBotLostAccess(error: Exception): Boolean = when (error) {
     else -> false
 }
 
+/** Revision 74 (`Last-Event-ID`): the host discarded the stream cursor (`410` or `stream_gone`). */
+fun aidenBotStreamGone(error: Throwable): Boolean = when (error) {
+    is AidenRemoteClientException.Server ->
+        error.statusCode == 410 || (error.isDecodedEnvelope && error.body.code == AidenRemoteErrorCode.STREAM_GONE)
+    is AidenRemoteClientException.UnexpectedStatus -> error.statusCode == 410
+    else -> false
+}
+
 /**
  * The Mac refused this phone this Bot chat (a decoded 403 `capability_denied`, or another decoded
  * 401/403) while the pairing stands. The chat says it has no access; nothing unsent is discarded.
@@ -461,6 +499,8 @@ data class AidenBotSessionUiState(
     val loadFailed: Boolean = false,
     /** The Mac no longer has this Bot (deleted elsewhere): the feed stops. */
     val botMissing: Boolean = false,
+    /** Attachment IDs carried by each accepted submission, preserved across fast SSE echoes and queued turns. */
+    val attachmentIdsBySubmissionId: Map<String, List<String>> = emptyMap(),
     /** The Mac refused this phone (401/403, or the pairing is gone): retrying can't help. */
     val accessLost: Boolean = false,
     /** A message request is on its way to the Mac. The composer doesn't wait for it (R14). */
@@ -735,6 +775,14 @@ class AidenBotSessionController(
     private val claimedEntries = mutableSetOf<String>()
     private var claimsEpoch: String? = null
     /**
+     * Revision 74: the latest live SSE `<epoch>:<seq>` cursor. Only frames received live in this
+     * instance set it, never a disk-hydrated transcript cache.
+     */
+    private var lastSseEventId: String? = null
+    /** Bumped on each feed open; a grant change suppresses `Last-Event-ID` until a fresh frame lands. */
+    private var feedConnectionGeneration = 0L
+    private var resumeCursorRequiresGeneration: Long? = null
+    /**
      * Stop was taken for the running turn, here or on another device: its end is quiet (the
      * avatar rests at idle, not done). A new run lets go of it.
      */
@@ -814,6 +862,8 @@ class AidenBotSessionController(
         unheldTimers.values.forEach { it.cancel() }
         unheldTimers.clear()
         sharedImages.clear()
+        lastSseEventId = null
+        resumeCursorRequiresGeneration = null
     }
 
     /** Adopt every audience transition, including a loss back to the first-open set. */
@@ -834,6 +884,10 @@ class AidenBotSessionController(
         approvalGeneration++
         _state.update { it.copy(isRespondingToApproval = false, approvalSuccessNotice = null) }
         invalidatePlanResponses()
+        // The Mac shapes a feed by this phone's grants, so the next connection must not resume
+        // with a cursor minted for the previous audience until a fresh frame arrives.
+        lastSseEventId = null
+        resumeCursorRequiresGeneration = feedConnectionGeneration + 1
         if (released || feedJob?.isActive != true) return
         feedJob?.cancel()
         feedJob = scope.launch { follow() }
@@ -958,14 +1012,28 @@ class AidenBotSessionController(
         return when (val outcome = aidenApplyBotSessionEvent(_state.value.session, event)) {
             is AidenBotSessionEventOutcome.Applied -> {
                 apply(outcome.session, event.payload)
+                rememberSseCursor(event)
                 true
             }
             AidenBotSessionEventOutcome.Ignored -> true
             // Keep showing what we have; a failed refetch reopens the feed, whose first
             // frame is a fresh snapshot.
-            AidenBotSessionEventOutcome.Refetch -> load(authoritative = true)
-            AidenBotSessionEventOutcome.Reconnect -> false
+            AidenBotSessionEventOutcome.Refetch -> {
+                // A replay gap (foreign epoch or skipped sequence): the old cursor can't be trusted.
+                lastSseEventId = null
+                load(authoritative = true)
+            }
+            AidenBotSessionEventOutcome.Reconnect -> {
+                lastSseEventId = null
+                false
+            }
         }
+    }
+
+    /** Remembers the live frame's cursor for a revision 74 reconnect; stale frames never move it back. */
+    private fun rememberSseCursor(event: AidenBotSessionEvent) {
+        if (event.botId != botId) return
+        lastSseEventId = if (event.epoch.isNotEmpty() && event.seq > 0) "${event.epoch}:${event.seq}" else null
     }
 
     private fun apply(session: AidenBotSession, payload: AidenBotSessionEventPayload) {
@@ -1114,8 +1182,18 @@ class AidenBotSessionController(
         load(authoritative = false)
         while (scope.isActive && !_state.value.botMissing) {
             var clean = true
+            val connectionGeneration = ++feedConnectionGeneration
+            val lastEventId = if (resumeCursorRequiresGeneration == null) lastSseEventId else null
+            val events = if (transport is AidenBotSessionResumeTransport) {
+                transport.events(botId, lastEventId)
+            } else {
+                transport.events(botId)
+            }
             try {
-                transport.events(botId).collect { event ->
+                events.collect { event ->
+                    if (resumeCursorRequiresGeneration?.let { connectionGeneration >= it } == true) {
+                        resumeCursorRequiresGeneration = null
+                    }
                     streamUp()
                     if (!handle(event)) throw ReopenFeed(clean = event.payload is AidenBotSessionEventPayload.Closed)
                 }
@@ -1139,6 +1217,13 @@ class AidenBotSessionController(
                     if (lost) purgeForAccessLoss()
                     _state.update { it.copy(isLoading = false, loadFailed = it.session == null, accessLost = true) }
                     return
+                }
+                // Revision 74: the host's ring-journal cursor expired or the stream was evicted
+                // (`410`/`stream_gone`). Drop the cursor and read a clean live snapshot before reconnecting.
+                if (aidenBotStreamGone(error)) {
+                    lastSseEventId = null
+                    resumeCursorRequiresGeneration = null
+                    load(authoritative = true)
                 }
                 clean = false
             }
@@ -1182,14 +1267,23 @@ class AidenBotSessionController(
      *
      * Returns true when the message was taken (its bubble shows), false when refused.
      */
-    suspend fun send(text: String, whenBusy: AidenStreamInputMode? = null): Boolean {
+    suspend fun send(
+        text: String,
+        whenBusy: AidenStreamInputMode? = null,
+        attachmentIds: List<String> = emptyList()
+    ): Boolean {
         val trimmed = text.trim()
-        if (trimmed.isEmpty() || trimmed.codePointCount(0, trimmed.length) > AidenBotSessionWire.MAX_MESSAGE_LENGTH) return false
+        if (trimmed.isEmpty() && attachmentIds.isEmpty()) return false
+        if (trimmed.codePointCount(0, trimmed.length) > AidenBotSessionWire.MAX_MESSAGE_LENGTH) return false
+        if (attachmentIds.size > AidenBotSessionWire.MAX_MESSAGE_ATTACHMENTS ||
+            attachmentIds.toSet().size != attachmentIds.size ||
+            attachmentIds.any { !AidenBotSessionWire.isAttachmentId(it) }
+        ) return false
         val current = _state.value
         if (!current.canSend || current.composerHeldForPlan) return false
         _state.update { it.copy(actionError = null, notice = null) }
         val mode = if (current.offersBusyModes) whenBusy ?: AidenStreamInputMode.QUEUE else null
-        if (!enqueue(trimmed, mode, retryOf = null)) return false
+        if (!enqueue(trimmed, mode, retryOf = null, attachmentIds = attachmentIds)) return false
         ensureRestored()
         flushNow()
         return true
@@ -1199,9 +1293,21 @@ class AidenBotSessionController(
      * Adds a message, unless the chat already holds as many (or as much) as it can keep for a
      * later launch: then it says so, and nothing is stored that the next launch couldn't read.
      */
-    private fun enqueue(text: String, mode: AidenStreamInputMode?, retryOf: String?): Boolean {
+    private fun enqueue(
+        text: String,
+        mode: AidenStreamInputMode?,
+        retryOf: String?,
+        attachmentIds: List<String> = emptyList()
+    ): Boolean {
         val current = _state.value
-        val next = current.outbox + AidenBotOutgoingMessage.create(text, mode, current.isRunning, retryOf, nowMs())
+        val next = current.outbox + AidenBotOutgoingMessage.create(
+            text,
+            mode,
+            current.isRunning,
+            retryOf,
+            nowMs(),
+            attachmentIds = attachmentIds
+        )
         if (!fits(next)) {
             _state.update { it.copy(notice = AidenBotSessionNotice.OUTBOX_FULL) }
             return false
@@ -1329,6 +1435,7 @@ class AidenBotSessionController(
         val queuedIds = current.queued.map { it.submissionId }.toSet()
         val claimedQueued = owned.toMutableSet()
         val kept = mutableListOf<AidenBotOutgoingMessage>()
+        val discoveredAttachments = mutableMapOf<String, List<String>>()
         for (original in current.outbox) {
             var message = original
             if (!message.mayHaveReachedMac) {
@@ -1339,6 +1446,9 @@ class AidenBotSessionController(
                 val echo = echoEntry(message, owned, entries)
                 if (echo != null) {
                     claimedEntries += echo.id
+                    if (message.attachmentIds.isNotEmpty() && echo.submissionId != null) {
+                        discoveredAttachments[echo.submissionId] = message.attachmentIds
+                    }
                     // Settled: the Mac's entry stands for it now.
                     if (message.status != AidenBotOutgoingStatus.SENDING) continue
                     message = message.copy(echoed = true, echoEntryId = echo.id, echoSubmissionId = echo.submissionId)
@@ -1347,6 +1457,9 @@ class AidenBotSessionController(
             if (!message.echoed) {
                 val id = message.submissionId
                 if (id != null) {
+                    if (message.attachmentIds.isNotEmpty()) {
+                        discoveredAttachments[id] = message.attachmentIds
+                    }
                     if (id in queuedIds) {
                         message = message.copy(queuedId = id, unheld = false)
                     } else if (current.activitySupported) {
@@ -1362,11 +1475,17 @@ class AidenBotSessionController(
                     val match = current.queued.firstOrNull { it.submissionId !in claimedQueued && it.text == message.text }
                     if (match != null) {
                         claimedQueued += match.submissionId
+                        if (message.attachmentIds.isNotEmpty()) {
+                            discoveredAttachments[match.submissionId] = message.attachmentIds
+                        }
                         message = message.copy(queuedId = match.submissionId)
                     }
                 }
             }
             kept += message
+        }
+        if (discoveredAttachments.isNotEmpty()) {
+            _state.update { it.copy(attachmentIdsBySubmissionId = it.attachmentIdsBySubmissionId + discoveredAttachments) }
         }
         setOutbox(kept)
         trackUnheld()
@@ -1491,14 +1610,31 @@ class AidenBotSessionController(
         val writes = stateWrites
         _state.update { it.copy(isSending = true) }
         try {
-            val receipt = bounded { transport.send(botId, request.text, key, request.sentMode) }
+            val receipt = bounded {
+                if (request.attachmentIds.isEmpty()) {
+                    transport.send(botId, request.text, key, request.sentMode)
+                } else {
+                    transport.send(botId, request.text, key, request.sentMode, request.attachmentIds)
+                }
+            }
             // A message the Mac took starts a new turn: a Stop from a finished turn doesn't carry
             // into it. One queued behind a running turn leaves that turn's Stop in place.
             if (!current.isRunning) {
                 stopRequestedThisTurn = false
                 stopStartedAt = null
             }
-            _state.update { if (it.endedByStop) it.copy(endedByStop = false) else it }
+            _state.update { state ->
+                val updatedAttachments = if (request.attachmentIds.isNotEmpty()) {
+                    state.attachmentIdsBySubmissionId + (receipt.submissionId to request.attachmentIds)
+                } else {
+                    state.attachmentIdsBySubmissionId
+                }
+                if (state.endedByStop || updatedAttachments !== state.attachmentIdsBySubmissionId) {
+                    state.copy(endedByStop = false, attachmentIdsBySubmissionId = updatedAttachments)
+                } else {
+                    state
+                }
+            }
             if (stateWrites == writes) applyStateView(receipt.stateView)
             updateMessage(key) { latest ->
                 var settled = latest
@@ -1593,11 +1729,19 @@ class AidenBotSessionController(
 
     /** Access ended: nothing unsent is kept for this chat, in memory or on disk, and the person is told. */
     private fun purgeForAccessLoss() {
+        lastSseEventId = null
+        resumeCursorRequiresGeneration = null
         val hadUnsent = _state.value.outbox.any { it.status != AidenBotOutgoingStatus.SENT }
         // A disk restore still under way is stale from here on, and the chat has nothing on disk left to wait for.
         purgeGeneration += 1
         approvalGeneration++
-        _state.update { it.copy(isRespondingToApproval = false, approvalSuccessNotice = null) }
+        _state.update {
+            it.copy(
+                isRespondingToApproval = false,
+                approvalSuccessNotice = null,
+                attachmentIdsBySubmissionId = emptyMap()
+            )
+        }
         invalidatePlanResponses()
         _state.update { it.copy(session = it.session?.copy(plan = null)) }
         restoreJob?.cancel()

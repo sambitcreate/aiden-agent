@@ -1,0 +1,66 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Live Voice call screen -->
+    <string name="live_voice_title">Aiden</string>
+    <string name="live_voice_subtitle_format">Voice · %1$s</string>
+    <string name="live_voice_pill_fallback">Voice</string>
+    <string name="live_voice_machine_cd">Voice call with %1$s</string>
+    <string name="live_voice_close_cd">Close</string>
+    <string name="live_voice_captions_label">Captions</string>
+    <string name="live_voice_status_connecting">Connecting…</string>
+    <string name="live_voice_status_reconnecting">Reconnecting…</string>
+    <string name="live_voice_status_listening">Listening</string>
+    <string name="live_voice_status_thinking">Thinking</string>
+    <string name="live_voice_status_speaking">Speaking</string>
+    <string name="live_voice_status_muted">Muted</string>
+    <string name="live_voice_status_paused_by_system">Paused while another call uses audio</string>
+    <string name="live_voice_status_ended">Call ended</string>
+    <string name="live_voice_status_error">Call failed</string>
+    <string name="live_voice_status_ready">Ready</string>
+    <string name="live_voice_status_permission">Microphone access needed</string>
+    <string name="live_voice_speaker_you">You</string>
+    <string name="live_voice_speaker_aiden">Aiden</string>
+    <string name="live_voice_caption_ellipsis">…</string>
+
+    <!-- Live Voice call controls -->
+    <string name="live_voice_camera_cd">Camera</string>
+    <string name="live_voice_mute_cd">Mute</string>
+    <string name="live_voice_unmute_cd">Unmute</string>
+    <string name="live_voice_end_call_cd">End call</string>
+    <string name="live_voice_retry">Call again</string>
+    <string name="live_voice_done">Close</string>
+    <string name="live_voice_error_default">The call could not start. Try again.</string>
+    <string name="live_voice_ended_default">The call ended.</string>
+    <string name="live_voice_error_connection_lost">The connection to your computer was lost.</string>
+    <string name="live_voice_error_mic_stopped">The microphone stopped.</string>
+    <string name="live_voice_error_mic_unavailable">The microphone isn\'t available right now.</string>
+    <string name="live_voice_error_not_connected">Not connected to your computer.</string>
+    <string name="live_voice_error_unavailable">Live calls aren\'t available right now.</string>
+    <string name="live_voice_error_revoked">This phone can no longer make Live calls to your computer.</string>
+    <string name="live_voice_error_start_failed">Your computer couldn\'t start the call.</string>
+    <string name="live_voice_error_audio_interrupted">The call was interrupted by another audio session.</string>
+    <string name="live_voice_ended_time_limit">The call reached its time limit.</string>
+    <string name="live_voice_ended_host">Your computer ended the call.</string>
+    <string name="live_voice_start_call">Start Live Voice</string>
+    <string name="live_voice_idle_ready_body">Start a call to talk with Aiden through your computer. Your voice goes to it and its replies come back here.</string>
+    <string name="live_voice_about_title">About Live calls</string>
+    <string name="live_voice_about_body">Your computer holds this call with its own Google account. Your voice goes to it and its replies come back here. Nothing from the call is saved to a chat.</string>
+
+    <!-- Microphone permission -->
+    <string name="live_voice_permission_title">Microphone access</string>
+    <string name="live_voice_permission_body">Allow microphone access so Aiden can hear you during a Live call.</string>
+    <string name="live_voice_permission_blocked">Microphone access is off for Aiden. Turn it on in Settings to talk during a Live call.</string>
+    <string name="live_voice_permission_allow">Allow microphone</string>
+    <string name="live_voice_permission_open_settings">Open Settings</string>
+
+    <!-- Live Voice entry pill -->
+    <string name="live_voice_entry_label">Live</string>
+    <string name="live_voice_entry_cd">Start a Live call</string>
+    <string name="live_voice_entry_cd_machine">Start a Live call. Talk with Aiden through %1$s.</string>
+
+    <!-- Pairing progressive entry & scanner -->
+    <string name="pairing_enter_address_and_code">Enter address and code</string>
+    <string name="pairing_share_link_cd">Share %1$s link</string>
+    <string name="pairing_viewfinder_code_found">Code found</string>
+    <string name="pairing_viewfinder_cd">Camera viewfinder. Point it at the pairing code on your computer.</string>
+</resources>
