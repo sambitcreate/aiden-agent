@@ -19,7 +19,8 @@ use aiden_composer_core::expired_cache_return::{
 use aiden_generation_core::compaction::{CompactionEngine, compaction_engine_from};
 use aiden_generation_core::contracts::GenerationOwner;
 use aiden_json::Value;
-use aiden_pi_ai::Model;
+use aiden_pi_ai::types::UserMessage;
+use aiden_pi_ai::{Content, MessageContent, Model};
 use aiden_settings_service::ConfigStore;
 
 use crate::app::{App, AppEvent, UiEvent, UiSender};
@@ -28,14 +29,39 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-/// What the next request of a shortened chat starts from. The visible messages still hold everything
-/// the summary took the place of.
+/// What the next request of a chat starts from. The visible messages leave out what tools gave back,
+/// and still hold everything a summary took the place of.
 #[derive(Clone)]
-pub(crate) struct CompactedContext {
-    /// The journal's messages: the summary and what came after it.
-    pub(crate) messages: Arc<Vec<AgentMessage>>,
+pub(crate) struct JournalContext {
+    /// The journal's messages: after a compaction the summary and what came after it. Images and PDFs
+    /// are there without their bytes.
+    messages: Arc<Vec<AgentMessage>>,
+    /// The same for a model that is sent the text of a PDF. The text itself is not read for this.
+    pdfs_as_text: Arc<Vec<AgentMessage>>,
     /// The last visible message they cover.
     pub(crate) through: Option<String>,
+}
+
+impl JournalContext {
+    fn new(messages: Vec<AgentMessage>, through: Option<String>) -> Self {
+        use aiden_agent_runtime::media::projection::{estimate_pdfs, without_media_bytes};
+        let has_pdf = |part: &Content| matches!(part, Content::Image(file) if file.is_pdf());
+        let any_pdf = messages.iter().any(|message| match message {
+            AgentMessage::User(UserMessage { content: MessageContent::Blocks(blocks), .. }) => {
+                blocks.iter().any(has_pdf)
+            }
+            AgentMessage::ToolResult(result) => result.content.iter().any(has_pdf),
+            _ => false,
+        });
+        let as_text = any_pdf.then(|| Arc::new(without_media_bytes(estimate_pdfs(messages.clone()))));
+        let messages = Arc::new(without_media_bytes(messages));
+        Self { pdfs_as_text: as_text.unwrap_or_else(|| Arc::clone(&messages)), messages, through }
+    }
+
+    /// The messages as a request to a model that does or doesn't take PDFs counts them.
+    pub(crate) fn priced(&self, supports_pdf: bool) -> &Arc<Vec<AgentMessage>> {
+        if supports_pdf { &self.messages } else { &self.pdfs_as_text }
+    }
 }
 
 /// The newest journal replies of one chat, back to the last one that used the cache: all the
@@ -47,15 +73,15 @@ struct JournalTail {
     /// A read is running.
     reading: bool,
     replies: Arc<Vec<AgentMessage>>,
-    /// Only for a chat that goes on from a summary.
-    compacted: Option<CompactedContext>,
+    /// Only while a window shows the chat.
+    context: Option<JournalContext>,
 }
 
 /// What one read of a journal found.
 #[derive(Default)]
 struct JournalRead {
     replies: Vec<AgentMessage>,
-    compacted: Option<CompactedContext>,
+    context: Option<JournalContext>,
 }
 
 /// What the running turns and the window share about prompt caches.
@@ -98,7 +124,7 @@ impl DesktopPromptCaches {
         for id in left {
             // A whole context is kept only while its chat is shown; the chat reads it again.
             if let Some(tail) = lock(&self.tails).get_mut(&id)
-                && tail.compacted.take().is_some()
+                && tail.context.take().is_some()
             {
                 tail.revision = None;
             }
@@ -236,10 +262,10 @@ impl App {
         Some(PromptCacheWindow { ttl_ms: window.ttl_ms, last_request_at: window.last_request_at })
     }
 
-    /// The context of a chat that goes on from a summary, read like the countdown.
-    pub(crate) fn chat_compacted_context(&self, chat_id: &str) -> Option<CompactedContext> {
+    /// The chat's journal (`journalMessages`, context-pressure.ts:256-276), read like the countdown.
+    pub(crate) fn chat_journal_context(&self, chat_id: &str) -> Option<JournalContext> {
         self.refresh_journal_tail(chat_id);
-        lock(&self.services.prompt_caches.tails).get(chat_id)?.compacted.clone()
+        lock(&self.services.prompt_caches.tails).get(chat_id)?.context.clone()
     }
 
     fn refresh_journal_tail(&self, chat_id: &str) {
@@ -264,6 +290,7 @@ impl App {
         let finish = {
             let (caches, chat_id) = (Arc::clone(&caches), chat_id.to_owned());
             move |read: Option<JournalRead>| {
+                let shown = lock(&caches.shown).contains(&chat_id);
                 let mut tails = lock(&caches.tails);
                 // The chat was deleted while its journal was read.
                 let Some(tail) = tails.get_mut(&chat_id) else { return };
@@ -271,7 +298,11 @@ impl App {
                 tail.revision = revision;
                 let read = read.unwrap_or_default();
                 tail.replies = Arc::new(read.replies);
-                tail.compacted = read.compacted;
+                tail.context = read.context.filter(|_| shown);
+                if !shown {
+                    // Left meanwhile: the chat reads its context again when it comes back.
+                    tail.revision = None;
+                }
                 drop(tails);
                 caches.changed();
             }
@@ -294,10 +325,9 @@ impl App {
                 let through = caches.last_message(&chat_id);
                 let session = store.open_chat(&chat_id).await.ok()?;
                 let context = aiden_agent_runtime::SessionPort::build_context(session.as_ref()).await.ok()?;
-                let compacted = context.messages.iter().any(|m| matches!(m, AgentMessage::CompactionSummary(_)));
                 Some(JournalRead {
                     replies: cache_replies(&context.messages),
-                    compacted: compacted.then(|| CompactedContext { messages: Arc::new(context.messages), through }),
+                    context: Some(JournalContext::new(context.messages, through)),
                 })
             }
             .await;

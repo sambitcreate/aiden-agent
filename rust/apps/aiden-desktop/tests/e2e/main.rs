@@ -119,6 +119,7 @@ mod mcp_turn;
 mod memory_list;
 mod menu_and_window;
 mod model_call_retry;
+mod model_choice;
 mod navigation_queue;
 mod no_workspace_chat;
 mod notice_delivery_wake;

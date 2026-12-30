@@ -86,12 +86,9 @@ fn stored(app: &AppHarness, id: &str) -> Option<Value> {
     app.state().services.provider_services.pi_credentials.read(id, None).expect("readable").map(Value::Object)
 }
 
+/// The model the person picks in the composer: the open chat's own one once it has messages.
 pub(crate) fn choose(app: &mut AppHarness, provider: &str, model: &str) {
-    let (provider_id, model) = (provider.to_owned(), model.to_owned());
-    app.h.update(move |s, _| {
-        s.providers.selection = aiden_feature_models::ModelSelection { provider_id, model, thinking_level: None };
-        s.save_selection();
-    });
+    app.h.update(|s, _| aiden_feature_models::ModelsHost::choose_model(s, provider, model));
     app.pump();
 }
 
@@ -249,7 +246,12 @@ fn a_saved_model_that_the_account_may_not_use_is_refused_with_nothing_sent() {
         aiden_pi_ai::catalog::pinned_models("github-copilot").into_iter().find(|model| model.id != "gemini-4-carbon");
     let other = other.expect("another model").id;
     choose(&mut app, "github-copilot", &other);
+    // `modelReadinessMessage` (chat-pane.tsx:893-894) holds the composer.
     app.send("Hi");
+    app.wait_until("the reason", |a| a.has_text_containing("Choose a model from GitHub Copilot."));
+    assert_eq!(app.state().open_chat_id(), None, "nothing started");
+    // A turn that starts without the composer is refused as well.
+    app.h.update(|s, _| s.send_message("Hi").expect("the message is saved"));
     let refusal = format!("Model \"{other}\" is not currently available through Pi's GitHub Copilot provider.");
     app.wait_until("the refusal", |a| a.has_text_containing(&refusal));
     assert_eq!(to(&hosted, "/api.individual.githubcopilot.com/chat/completions").len(), 0);

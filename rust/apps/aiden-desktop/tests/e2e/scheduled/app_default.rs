@@ -63,8 +63,8 @@ fn asked(app: &AppHarness, prompt: &str) -> usize {
     app.provider.requests().iter().filter(|request| aiden_json::to_string(&request.body).contains(prompt)).count()
 }
 
-/// Rust-only: Electron talks to Mistral, this app doesn't. The window then shows the next provider that
-/// works, but nobody chose that one for a prompt that runs unattended.
+/// Rust-only: Electron talks to Mistral, this app doesn't. The window keeps the choice and shows it as
+/// unavailable (`use-model-selection.ts:304-326`), and nothing runs on a provider nobody chose.
 #[test]
 fn a_task_on_an_app_default_that_does_not_work_here_says_so_and_goes_to_no_other_provider() {
     let mut app = AppHarness::launch(Options::default().with_env("MISTRAL_API_KEY", "ordinary-mistral-credential"));
@@ -77,7 +77,7 @@ fn a_task_on_an_app_default_that_does_not_work_here_says_so_and_goes_to_no_other
     choose(&mut app, "mistral", "mistral-medium-latest");
     let mut app = app.relaunch();
     app.wait_until("the providers", |a| a.state().providers.loaded);
-    assert_eq!(app.state().providers.selection.provider_id, working.provider_id, "the window fell back");
+    assert_eq!(app.state().providers.selection.provider_id, "mistral", "the window keeps the choice");
 
     for task in [&never_ran, &ran] {
         let (result, error) = run(&mut app, task);

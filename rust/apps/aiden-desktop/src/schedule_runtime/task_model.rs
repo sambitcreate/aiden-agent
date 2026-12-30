@@ -11,29 +11,18 @@ use aiden_shared::model_visibility::first_visible_model_for_provider;
 use crate::app::App;
 
 /// `prepareLlm`'s provider and model (`main/services/schedule-execution.ts:478-505`): the task's own,
-/// else the saved app default. Never the model the window fell back to, because its provider may be
-/// one that the person did not choose for this prompt.
-///
-/// `None`: an unpinned task posts into a chat that has a model of its own, and the chat keeps it.
+/// else the saved app default. A chat the task posts into keeps the model it has (`keepChatModel`).
 ///
 /// # Errors
 /// There is no such provider or model, or no unattended run may use it.
-pub(super) fn resolve(
-    app: &App,
-    task: &ScheduledTask,
-    chat_id: &str,
-    in_a_persons_chat: bool,
-) -> Result<Option<ModelSelection>, String> {
+pub(super) fn resolve(app: &App, task: &ScheduledTask) -> Result<ModelSelection, String> {
     let on = |provider_id: &str, model: &str| {
-        Ok(Some(ModelSelection { provider_id: provider_id.to_owned(), model: model.to_owned(), thinking_level: None }))
+        Ok(ModelSelection { provider_id: provider_id.to_owned(), model: model.to_owned(), thinking_level: None })
     };
     let pinned = task.provider_id.as_deref().filter(|id| !id.is_empty());
     let model = task.model.as_deref().filter(|id| !id.is_empty());
     if let (Some(provider_id), Some(model)) = (pinned, model) {
         return on(provider_id, model);
-    }
-    if pinned.is_none() && in_a_persons_chat && app.chat_owns_model(chat_id) {
-        return Ok(None);
     }
     let document = app.services.stores.settings.load().map_err(|error| error.to_string())?;
     let settings = document.get("settings");

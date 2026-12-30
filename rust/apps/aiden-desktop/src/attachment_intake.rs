@@ -176,7 +176,7 @@ impl App {
     /// `pdfSupported`: whether the composer's model reads PDFs itself. `None` when that is not
     /// known.
     pub(crate) fn composer_model_reads_pdfs(&self) -> Option<bool> {
-        let selection = &self.providers.selection;
+        let selection = aiden_feature_models::ModelsHost::model_selection(self);
         let model = self.providers.models_info.as_ref()?.get(&selection.provider_id)?.get(&selection.model)?;
         let reads = model.input_modalities.iter().flatten().any(|modality| modality == "pdf");
         // Main asks the catalog alone, and also calls a PDF native over an API that gets its text

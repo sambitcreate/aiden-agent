@@ -59,6 +59,25 @@ fn models_on_the_phone(dir: &Path, env: &EnvSnapshot) -> String {
     aiden_json::to_string(&cli_remote_models(dir.to_owned(), env.clone()).list().unwrap())
 }
 
+/// `getSettings` (remote-chats.ts:132-138): phones start on the model this computer uses for new work, and on
+/// no other provider when that one can't answer.
+#[test]
+fn phones_start_on_the_model_the_agent_profile_names() {
+    use aiden_remote_host::ports::ModelsPort as _;
+    let dir = tempfile::tempdir().unwrap();
+    let keys = [("ANTHROPIC_API_KEY", "a"), ("OPENAI_API_KEY", "o")];
+    let defaults = |keys: &[(&str, &str)], settings: Value| {
+        atomic_json(&dir.path().join("settings.json"), &settings).unwrap();
+        let models = cli_remote_models(dir.path().to_owned(), EnvSnapshot::from_pairs(keys.iter().copied()));
+        models.list().unwrap().get("defaults").cloned().unwrap()
+    };
+    let first = defaults(&keys, json!({}));
+    assert_eq!(first.get("providerId").and_then(Value::as_str), Some("anthropic"));
+    let chosen = json!({ "defaultProvider": "openai", "defaultModel": "gpt-4.1" });
+    assert_eq!(defaults(&keys, chosen.clone()), json!({ "providerId": "openai", "modelId": "gpt-4.1" }));
+    assert_eq!(defaults(&keys[..1], chosen), json!({ "providerId": "openai" }));
+}
+
 /// The gateway refuses the request and repeats the headers it was sent.
 fn refuse_and_repeat_the_headers() -> StepFn {
     Box::new(|stream, _, headers| {

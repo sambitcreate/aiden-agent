@@ -103,6 +103,24 @@ pub fn estimate_pdfs(mut messages: Vec<AgentMessage>) -> Vec<AgentMessage> {
     messages
 }
 
+/// `messages` without the bytes of their images and PDFs, which cost the same whatever they hold: a
+/// reading of the context is made again with each typed word.
+pub fn without_media_bytes(mut messages: Vec<AgentMessage>) -> Vec<AgentMessage> {
+    for message in &mut messages {
+        let content = match message {
+            AgentMessage::User(UserMessage { content: MessageContent::Blocks(blocks), .. }) => blocks,
+            AgentMessage::ToolResult(result) => &mut result.content,
+            _ => continue,
+        };
+        for part in content {
+            if let Content::Image(image) = part {
+                "x".clone_into(&mut image.data);
+            }
+        }
+    }
+    messages
+}
+
 fn pdfs(content: &[Content]) -> impl Iterator<Item = &str> {
     content.iter().filter_map(|part| match part {
         Content::Image(file) if file.is_pdf() => Some(file.data.as_str()),

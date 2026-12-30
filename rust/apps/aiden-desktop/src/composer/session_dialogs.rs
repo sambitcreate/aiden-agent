@@ -341,7 +341,6 @@ pub(crate) fn signed_out(s: &mut App, provider_id: &str, result: Result<bool, St
         Ok(still_works) => {
             drop(kernel_features::close(s, SIGN_OUT_CONFIRM_KEY, &SIGN_OUT));
             s.reload_providers();
-            s.save_selection();
             let words = if still_works {
                 format!("Removed Aiden's saved {label} credential. Another system credential is still available.")
             } else {

@@ -1067,6 +1067,9 @@ impl App {
         // NOTE R-sched-A1: a scheduled task's turn runs on the task's model.
         let scheduled_override = crate::schedule_runtime::take_model_override(self, chat_id);
         let scheduled = scheduled_override.is_some();
+        // `keepChatModel` (schedule-execution.ts:475-505): a task that posts into the person's chat
+        // runs on its own model and leaves the chat's alone.
+        let keep_chat_model = scheduled && notice.is_some();
         let selection = scheduled_override.unwrap_or_else(|| self.chat_model_selection_for(chat_id));
         // NOTE R-github: borrowed after the override, which needs `&mut self`.
         let Some(background) = &self.services.background else {
@@ -1254,12 +1257,18 @@ impl App {
             let append_result = aiden_chats::append_commit::append_chat_message_with_reconciliation(
                 &message_id,
                 || {
+                    let (saved_provider, saved_model) =
+                        aiden_chat_orchestration::generation::initialization_terminal::generation_model_meta(
+                            &provider_id,
+                            &model,
+                            Some(keep_chat_model),
+                        );
                     self.services.chats.append_message(
                         &chat_id,
                         &message,
                         AppendMeta {
-                            provider_id: Some(provider_id.clone()),
-                            model: Some(model.clone()),
+                            provider_id: saved_provider.map(str::to_owned),
+                            model: saved_model.map(str::to_owned),
                             auto_title: true,
                             is_current: Some(&is_current),
                             ..AppendMeta::default()
@@ -1369,6 +1378,9 @@ impl App {
                 }
                 if scheduled {
                     extra.insert("scheduledRun", Value::Bool(true));
+                }
+                if keep_chat_model {
+                    extra.insert("keepChatModel", Value::Bool(true));
                 }
                 if visualize {
                     extra.insert("visualize", Value::Bool(true));
