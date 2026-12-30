@@ -747,8 +747,7 @@ impl App {
             .filter(|s| !s.is_empty())
             .or_else(|| meta.as_ref().and_then(|m| m.get("model")).and_then(aiden_json::Value::as_str))
             .filter(|s| !s.is_empty())?;
-        let (model, _) =
-            aiden_chat_orchestration::ModelCatalog::resolve(&self.services.providers, provider_id, model_id)?;
+        let (model, _) = self.services.providers.resolve_now(provider_id, model_id)?;
         if !model.context_window.is_finite() || model.context_window <= 0.0 {
             return None;
         }

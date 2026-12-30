@@ -11,7 +11,7 @@ use base64::engine::general_purpose::STANDARD as BASE64;
 
 const CLIPBOARD_IMAGE_NAME: &str = "Pasted image.png";
 
-fn safe_png_bytes() -> Vec<u8> {
+pub(crate) fn safe_png_bytes() -> Vec<u8> {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../resources/app-icon.png");
     std::fs::read(&path).expect("read resources/app-icon.png")
 }
@@ -23,7 +23,7 @@ fn paste_image(app: &mut AppHarness, png_bytes: &[u8], text: &str) {
     app.wait_until("pasted image chip", |a| a.button(&remove_label).is_some());
 }
 
-fn paste_clipboard_image(app: &mut AppHarness, png_bytes: &[u8], text: &str) {
+pub(crate) fn paste_clipboard_image(app: &mut AppHarness, png_bytes: &[u8], text: &str) {
     app.h.focus("composer-input");
     let image = rune::ClipboardImage::from_png(png_bytes.to_vec()).expect("a PNG clipboard image");
     app.h.rt.paste_content(rune::ClipboardContent::new(text).with_image(image));

@@ -18,7 +18,9 @@ use aiden_pi_ai::{
     AbortHandle, Context, EventStream, Message, MessageContent, Model, ModelCost, SimpleStreamOptions, UserMessage,
 };
 use aiden_provider_prefs::types::Provider;
-use aiden_providers::catalog::{RuntimeModelLimits, conservative_runtime_limits};
+use aiden_providers::catalog::{
+    ModelCatalog, RuntimeModelLimits, conservative_runtime_limits, resolve_provider_runtime_limits,
+};
 use aiden_providers::generation_runtime::resolve_generation_thinking_level;
 use aiden_providers::pi_metadata::pi_levels_for_model;
 use aiden_providers::runtime::*;
@@ -680,12 +682,8 @@ fn custom_effort_presets_serialize_explicit_thinking_controls_through_the_real_p
         let mut all = std::collections::BTreeMap::new();
         all.insert("private-model".to_owned(), metadata);
         configured.model_metadata = Some(all);
-        let limits = aiden_providers::catalog::resolve_provider_runtime_limits(
-            &Object::new(),
-            &catalog_of(&configured),
-            "private-model",
-            None,
-        );
+        let limits =
+            resolve_provider_runtime_limits(&ModelCatalog::new(), &catalog_of(&configured), "private-model", None);
         let model =
             aiden_providers::generation_runtime::build_model(&catalog_of(&configured), "private-model", &limits);
         let expected_levels: Vec<String> = match expected.and_then(|(_, _, selected)| selected) {
@@ -758,12 +756,7 @@ fn custom_effort_settings_do_not_enable_reasoning_or_alter_other_api_formats_imp
     let disabled = aiden_providers::generation_runtime::build_model(
         &catalog_of(&configured),
         "private-model",
-        &aiden_providers::catalog::resolve_provider_runtime_limits(
-            &Object::new(),
-            &catalog_of(&configured),
-            "private-model",
-            None,
-        ),
+        &resolve_provider_runtime_limits(&ModelCatalog::new(), &catalog_of(&configured), "private-model", None),
     );
     assert!(!disabled.reasoning);
     assert_eq!(disabled.compat, None);
@@ -775,12 +768,7 @@ fn custom_effort_settings_do_not_enable_reasoning_or_alter_other_api_formats_imp
     let cleared = aiden_providers::generation_runtime::build_model(
         &catalog_of(&configured),
         "private-model",
-        &aiden_providers::catalog::resolve_provider_runtime_limits(
-            &Object::new(),
-            &catalog_of(&configured),
-            "private-model",
-            None,
-        ),
+        &resolve_provider_runtime_limits(&ModelCatalog::new(), &catalog_of(&configured), "private-model", None),
     );
     assert_eq!(cleared.compat, None);
     assert_eq!(cleared.thinking_level_map, None);
@@ -792,12 +780,7 @@ fn custom_effort_settings_do_not_enable_reasoning_or_alter_other_api_formats_imp
     let anthropic = aiden_providers::generation_runtime::build_model(
         &catalog_of(&configured),
         "private-model",
-        &aiden_providers::catalog::resolve_provider_runtime_limits(
-            &Object::new(),
-            &catalog_of(&configured),
-            "private-model",
-            None,
-        ),
+        &resolve_provider_runtime_limits(&ModelCatalog::new(), &catalog_of(&configured), "private-model", None),
     );
     assert_eq!(anthropic.api, "anthropic-messages");
     assert_eq!(anthropic.compat, None);
@@ -809,12 +792,8 @@ fn custom_effort_settings_do_not_enable_reasoning_or_alter_other_api_formats_imp
 fn a_listed_custom_endpoint_routes_by_the_chat_id_and_an_unlisted_one_sends_no_cache_key() {
     let sent = |base_url: &str, cache_retention: Option<&str>| {
         let configured = provider("custom:affinity", "openai", "Private", base_url, &["private-model"], false);
-        let limits = aiden_providers::catalog::resolve_provider_runtime_limits(
-            &Object::new(),
-            &catalog_of(&configured),
-            "private-model",
-            None,
-        );
+        let limits =
+            resolve_provider_runtime_limits(&ModelCatalog::new(), &catalog_of(&configured), "private-model", None);
         let model =
             aiden_providers::generation_runtime::build_model(&catalog_of(&configured), "private-model", &limits);
         let context = Context {

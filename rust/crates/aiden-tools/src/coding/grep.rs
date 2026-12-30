@@ -5,6 +5,7 @@
 
 use std::sync::{Mutex, PoisonError};
 
+use super::grep_options::{ContextLines, GrepOptions, parse_grep_pattern};
 use super::literals::LiteralPrefilter;
 use super::unsearched::{
     MAX_GREP_BYTES, MAX_GREP_FILE_BYTES, MAX_GREP_MATCHES, PendingItem, describe_unsearched, is_binary_sample,
@@ -23,6 +24,8 @@ const OVERSIZED_SKIPPED: &str = "… [search incomplete: oversized files skipped
 #[derive(Default)]
 struct GrepProgress {
     lines: Vec<String>,
+    /// Matching lines among `lines`; the others are context.
+    hits: usize,
     warnings: Vec<String>,
     /// A stack: the end is searched next, and whatever is left was never searched.
     pending: Vec<PendingItem>,
@@ -37,7 +40,9 @@ struct GrepSearch {
     root: PathBuf,
     start: PathBuf,
     matcher: fancy_regex::Regex,
-    prefilter: LiteralPrefilter,
+    /// `None` for a search that ignores case, which literal bytes cannot rule out.
+    prefilter: Option<LiteralPrefilter>,
+    options: GrepOptions,
     progress: Arc<Mutex<GrepProgress>>,
 }
 
@@ -46,8 +51,11 @@ pub(super) fn grep(ws: &Workspace, call: &ToolCall, run: &ForegroundRun) -> Resu
     let p = optional_string_arg(&call.arguments, "path")?.unwrap_or(".");
     run.check("File search cancelled.")?;
     validate_pattern(pattern)?;
+    let options = GrepOptions::requested(call)?;
+    let (source, flags) = parse_grep_pattern(pattern, options.ignore_case);
     let (root, start) = ws.resolve_existing(p)?;
-    let matcher = fancy_regex::RegexBuilder::new(pattern)
+    let flagged = if flags.is_empty() { source.to_owned() } else { format!("(?{flags}){source}") };
+    let matcher = fancy_regex::RegexBuilder::new(&flagged)
         .backtrack_limit(GREP_BACKTRACK_LIMIT)
         .build()
         .map_err(|error| err(format!("Invalid regular expression: {error}")))?;
@@ -57,7 +65,8 @@ pub(super) fn grep(ws: &Workspace, call: &ToolCall, run: &ForegroundRun) -> Resu
         root: root.clone(),
         start: start.clone(),
         matcher,
-        prefilter: LiteralPrefilter::new(pattern),
+        prefilter: (!flags.contains('i')).then(|| LiteralPrefilter::new(source)),
+        options,
         progress: Arc::clone(&progress),
     };
     let salvage = ws.search_slots.deadline_in(SEARCH_SALVAGE);
@@ -94,7 +103,9 @@ impl GrepSearch {
     fn run(&self, run: &ForegroundRun) -> Result<(), ToolError> {
         let mut budget = ParentScanBudget::new(run);
         let start_is_file = fs::symlink_metadata(&self.start).is_ok_and(|stat| stat.is_file());
-        lock(&self.progress).pending.push(PendingItem { full: self.start.clone(), is_file: start_is_file });
+        if !start_is_file || self.options.wants(&relative(&self.root, &self.start)) {
+            lock(&self.progress).pending.push(PendingItem { full: self.start.clone(), is_file: start_is_file });
+        }
         let byte_limit = self.ws.observer.max_grep_bytes.unwrap_or(MAX_GREP_BYTES);
         while !lock(&self.progress).pending.is_empty() && !budget.stopped(run)? {
             // A read asks for one byte past its limit, so the search never passes its own.
@@ -157,8 +168,12 @@ impl GrepSearch {
             let ignored = entry.name.starts_with('.')
                 || entry.link
                 || (entry.directory && SKIP_DIRS.contains(&entry.name.as_str()));
-            if !ignored && (entry.directory || entry.file) {
-                progress.pending.push(PendingItem { full: full.join(&entry.name), is_file: entry.file });
+            if ignored || !(entry.directory || entry.file) {
+                continue;
+            }
+            let full = full.join(&entry.name);
+            if entry.directory || self.options.wants(&relative(&self.root, &full)) {
+                progress.pending.push(PendingItem { full, is_file: entry.file });
             }
         }
         Ok(())
@@ -188,7 +203,7 @@ impl GrepSearch {
             budget.warn(&scan_stopped(byte_limit));
         } else if truncated {
             budget.warn(OVERSIZED_SKIPPED);
-        } else if !is_binary_sample(&bytes) && self.prefilter.may_match(&bytes) {
+        } else if !is_binary_sample(&bytes) && self.prefilter.as_ref().is_none_or(|filter| filter.may_match(&bytes)) {
             return Ok(Some(String::from_utf8_lossy(&bytes).into_owned()));
         }
         Ok(None)
@@ -201,22 +216,30 @@ impl GrepSearch {
         budget: &mut ParentScanBudget,
         run: &ForegroundRun,
     ) -> Result<(), ToolError> {
+        let path = relative(&self.root, full);
+        let mut shown = ContextLines::new(&path, self.options.context);
         for (index, line) in searched_lines(text).enumerate() {
             if index % 128 == 0 && budget.stopped(run)? {
                 return Ok(());
             }
+            let number = index + 1;
             if !self.line_matches(line, budget, run)? {
+                shown.other(number, line, &mut lock(&self.progress).lines);
                 continue;
             }
             let mut progress = lock(&self.progress);
-            if progress.lines.len() == MAX_GREP_MATCHES {
+            if progress.hits == MAX_GREP_MATCHES {
                 progress.match_limited = true;
                 budget.stopped = true;
                 budget.warn(&format!("… [truncated at {MAX_GREP_MATCHES} matches]"));
+                // The last match shown keeps the lines after it.
+                for (index, line) in searched_lines(text).enumerate().skip(index).take(shown.after) {
+                    shown.other(index + 1, line, &mut progress.lines);
+                }
                 return Ok(());
             }
-            let preview = slice_utf16(js_trim(line), 200);
-            progress.lines.push(format!("{}:{}: {preview}", relative(&self.root, full), index + 1));
+            progress.hits += 1;
+            shown.hit(number, line, &mut progress.lines);
         }
         Ok(())
     }

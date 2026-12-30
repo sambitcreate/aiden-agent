@@ -4,7 +4,7 @@ use std::fmt;
 use std::sync::Arc;
 
 use aiden_approvals::coordinator::AbortSignal;
-use aiden_json::Value;
+use aiden_json::{Object, Value};
 
 /// How the runtime may schedule a tool's calls.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -106,6 +106,9 @@ impl ToolError {
 /// The call body.
 pub type Execute = Arc<dyn Fn(&ToolCall, Option<&AbortSignal>) -> Result<ToolResult, ToolError> + Send + Sync>;
 
+/// Rewrites raw arguments before they are checked against the schema; `None` keeps them.
+pub type PrepareArguments = fn(&Object) -> Option<Object>;
+
 /// How a crash recovery may replay a call (`declarePiRuntimeReplay`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ReplayPolicy {
@@ -136,6 +139,8 @@ pub struct ToolSpec {
     pub codemode: bool,
     /// Crash replay.
     pub replay: Option<ReplayPolicy>,
+    /// `prepareArguments`, for a tool that takes more forms than its schema names.
+    pub prepare_arguments: Option<PrepareArguments>,
     /// The call body.
     pub execute: Execute,
 }
@@ -163,6 +168,7 @@ impl ToolSpec {
             mcp: None,
             codemode: false,
             replay: None,
+            prepare_arguments: None,
             execute,
         }
     }

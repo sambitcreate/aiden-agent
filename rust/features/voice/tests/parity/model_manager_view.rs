@@ -206,9 +206,9 @@ fn the_model_manager_lists_an_installed_onnx_model_beside_a_deleting_one() {
     h.settle();
     assert!(h.by_key("model-delete-sense-voice").expect("SenseVoice Delete").info.focusable);
     assert!(h.by_key("model-delete-whisper-turbo-spinner").is_some());
-    // The page keeps the only h1 (main's settings-page.test.tsx:538).
+    // Its heading replaces the page's own (main's settings-page.test.tsx:695).
     let title = h.by_role("heading", "Transcription models").expect("the subpage heading");
-    assert_eq!(title.info.level, Some(2));
+    assert_eq!(title.info.level, Some(1));
     #[allow(
         clippy::disallowed_methods,
         reason = "opt-in offscreen review snapshot, read only by this test; the view never reads env"

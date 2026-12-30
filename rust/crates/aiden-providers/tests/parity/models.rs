@@ -696,9 +696,10 @@ fn runtime_metadata_stays_offline_and_only_models_dev_data_is_packaged() {
         .filter(|m| m.get("name").and_then(Value::as_str).is_some_and(|n| !n.trim().is_empty()))
         .count();
     assert!(named > 0, "the release snapshot should include model display names");
+    // v0.75.0 also says that the model reads PDF files (models.test.ts).
     assert_eq!(
         resolve_runtime_limits(&c, "gemini", "gemini-2.5-pro", None),
-        limits(1_048_576.0, 65_536.0, true, &["text", "image"])
+        limits(1_048_576.0, 65_536.0, true, &["text", "image", "pdf"])
     );
 }
 

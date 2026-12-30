@@ -10,6 +10,8 @@ use aiden_pi_ai::{AbortHandle, Model};
 use aiden_provider_prefs::custom_model_options::{stored_max_images, stored_tool_calling_off};
 use aiden_provider_prefs::helpers::is_local_provider_deployment;
 use aiden_provider_prefs::types::Provider;
+use aiden_providers::bundled_catalog::{shipped_catalog, shipped_catalog_if_ready};
+use aiden_providers::catalog::{CatalogProvider, ModelCatalog as ShippedModels, with_working_limits};
 use aiden_providers::provider_list::OPENAI_CODEX_PROVIDER_ID;
 use aiden_providers::runtime::AuthResult;
 use tokio::sync::watch;
@@ -89,12 +91,60 @@ impl ProviderBook {
         self.3.get().cloned()
     }
 
-    /// `models.getModel(providerId, modelId)`: a built-in's current model record.
+    /// `models.getModel(providerId, modelId)`: a built-in's current model record, with the context a
+    /// chat uses of it ([`Self::with_working_limits`]).
     pub fn native_model(&self, provider_id: &str, model_id: &str) -> Option<Model> {
+        self.registered_model(provider_id, model_id).map(|model| self.with_working_limits(model))
+    }
+
+    /// The record as the provider gives it. Never waits for the shipped model list.
+    pub(crate) fn registered_model(&self, provider_id: &str, model_id: &str) -> Option<Model> {
         match self.2.get() {
             Some(registry) => registry.get_model(provider_id, model_id),
             None => aiden_pi_ai::catalog::pinned_model(provider_id, model_id),
         }
+    }
+
+    /// `withResolvedWorkingLimits`: a built-in's model with the context a chat should use of it, or
+    /// what the person set. Waits for the shipped model list when it is still being read.
+    pub(crate) fn with_working_limits(&self, model: Model) -> Model {
+        self.with_limits_of(&shipped_catalog(), model)
+    }
+
+    fn with_limits_of(&self, list: &ShippedModels, model: Model) -> Model {
+        let mut source = CatalogProvider::new(&model.provider, &model.base_url);
+        if let Some(provider) = self.0.borrow().iter().flatten().find(|p| p.id == model.provider) {
+            source.base_url.clone_from(&provider.base_url);
+            source.deployment.clone_from(&provider.deployment);
+            let metadata = provider.model_metadata.as_ref().and_then(|all| all.get(&model.id));
+            source.model_metadata = metadata.map(|own| [(model.id.clone(), own.clone())].into());
+        }
+        with_working_limits(list, &source, model)
+    }
+
+    /// [`ModelCatalog::resolve`] for the window, which never waits: while the shipped model list is
+    /// still being read, a price step or PDF files may be missing from the answer.
+    pub(crate) fn resolve_now(&self, provider_id: &str, model: &str) -> Option<(Model, Deployment)> {
+        self.resolve_with(&shipped_catalog_if_ready().unwrap_or_default(), provider_id, model)
+    }
+
+    fn resolve_with(&self, list: &ShippedModels, provider_id: &str, model: &str) -> Option<(Model, Deployment)> {
+        let provider = self.get(provider_id)?;
+        let deployment =
+            if provider.deployment.as_deref() == Some("local") { Deployment::Local } else { Deployment::Hosted };
+        // `models.find(provider, id)`: a harness model comes from `provider.getModels()`, so the
+        // agent's native id per reasoning level (`thinkingLevelMap`) survives into the turn.
+        if provider_id == aiden_acp::antigravity::ANTIGRAVITY_PROVIDER_ID
+            && let Some(live) = self.1.get().and_then(|p| p.get_models().into_iter().find(|m| m.id == model))
+        {
+            return Some((live, deployment));
+        }
+        if provider.is_builtin == Some(true)
+            && let Some(native) = self.registered_model(provider_id, model)
+        {
+            return Some((self.with_limits_of(list, native), deployment));
+        }
+        Some((build_model(list, &provider, model), deployment))
     }
 
     /// Replaces the list.
@@ -127,22 +177,7 @@ impl ProviderBook {
 
 impl ModelCatalog for ProviderBook {
     fn resolve(&self, provider_id: &str, model: &str) -> Option<(Model, Deployment)> {
-        let provider = self.get(provider_id)?;
-        let deployment =
-            if provider.deployment.as_deref() == Some("local") { Deployment::Local } else { Deployment::Hosted };
-        // `models.find(provider, id)`: a harness model comes from `provider.getModels()`, so the
-        // agent's native id per reasoning level (`thinkingLevelMap`) survives into the turn.
-        if provider_id == aiden_acp::antigravity::ANTIGRAVITY_PROVIDER_ID
-            && let Some(live) = self.1.get().and_then(|p| p.get_models().into_iter().find(|m| m.id == model))
-        {
-            return Some((live, deployment));
-        }
-        if provider.is_builtin == Some(true)
-            && let Some(native) = self.native_model(provider_id, model)
-        {
-            return Some((native, deployment));
-        }
-        Some((build_model(&provider, model), deployment))
+        self.resolve_with(&shipped_catalog(), provider_id, model)
     }
 
     fn assert_available(&self, provider_id: &str, model: &str) -> Result<(), String> {

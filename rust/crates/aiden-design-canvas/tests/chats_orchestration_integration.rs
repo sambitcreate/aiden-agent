@@ -1635,12 +1635,8 @@ fn admitted_from_canvas_tool(tool: &CanvasTool) -> AdmittedTool {
         label: tool.label.to_owned(),
         description: tool.description.clone(),
         parameters: JValue::from(tool.parameters.clone()),
-        output_schema: None,
-        execution_mode: None,
-        mcp: None,
-        codemode: false,
         replay: Some(replay),
-        execute: Arc::new(|_, _| Ok(ToolResult::text("ok"))),
+        ..ToolSpec::new("", Arc::new(|_, _| Ok(ToolResult::text("ok"))))
     };
     let mut admitted = AdmittedTool::from_spec(spec);
     if let Some(summary) = tool.catalog_line {
@@ -1672,12 +1668,8 @@ fn b7_01_real_design_mode_tool_definition_matches_on_demand_registry_and_catalog
         label: def.label.to_owned(),
         description: def.description.to_owned(),
         parameters: def.parameters.clone(),
-        output_schema: None,
-        execution_mode: None,
-        mcp: None,
-        codemode: false,
         replay: Some(ReplayPolicy::Never),
-        execute: Arc::new(|_, _| Ok(ToolResult::text("ok"))),
+        ..ToolSpec::new("", Arc::new(|_, _| Ok(ToolResult::text("ok"))))
     };
     let design_mode = declare_on_demand_summary(AdmittedTool::from_spec(spec), def.on_demand_summary).unwrap();
     let tools = vec![plain_admitted("read_file", "Read a file."), design_mode];

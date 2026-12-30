@@ -934,8 +934,8 @@ Each must also appear in the relevant ledger `excludedCases` or spec:
   anonymous default is ported). Spending limits refuse at admission; a held provider usage limit
   waits in `PiRuntime` like `usage-limit-stream.ts`. `usage-limits.json` saves immediately (TS
   debounces 500 ms, same file).
-- Usage-data consent persists in `settings.json` with a Noop transport (PostHog is v0.3). Rust
-  ships no bundled `models.dev` snapshot (display details come from the manual device cache).
+- Usage-data consent persists in `settings.json` with a Noop transport (PostHog is v0.3). The
+  bundled `models.dev` list (`resources/model-capabilities.json`) is read once, on its own thread.
 - Visual pixel goldens: React 2x pixel references exist for design, shell-view, settings, transcript-view, composer-view, models-ui, and desktop scenes. Remaining non-design pixel diffs come from upstream Rune device-pixel snapping (`anomalyco/rune` `pixel_snap.rs`) vs Chromium CSS-pixel rounding, CoreText-vs-Parley glyph widths, and Skia SVG vs glyph-atlas icon AA (Skia stroke coverage about 4% heavier, same geometry).
   Also: Chromium resolves the monospace stack to Menlo; long-chat windowing needs a Rune overscan
   knob; upstream rune-kit Markdown zeroes the first heading's top margin and draws loose lists

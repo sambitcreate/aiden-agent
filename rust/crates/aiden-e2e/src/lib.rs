@@ -561,6 +561,8 @@ impl AppHarness {
             Ok(lease) => lease,
             Err(e) => panic!("the profile lease was refused: {e}"),
         };
+        // The app shows models without these facts until its own thread has read them; tests start after that.
+        aiden_providers::bundled_catalog::shipped_catalog();
         let opener = Arc::new(RecordingOpener::default());
         let redirect = (options.config == ConfigSeed::Empty).then(|| OriginRedirect {
             from: DEFAULT_LM_STUDIO_ORIGIN.to_owned(),

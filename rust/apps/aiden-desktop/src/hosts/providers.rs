@@ -18,7 +18,8 @@ pub(super) fn providers_page(s: &App, _section: SettingsSection, look: &Look) ->
     aiden_feature_providers::providers_page(s, &look)
 }
 
-/// How a settings search opens the disclosures on pages other features own.
+/// How a settings search opens the disclosures on pages other features own, and how the shell tells
+/// that one of them shows a subpage.
 pub(super) fn with_disclosures(mut registry: PageRegistry<App>) -> PageRegistry<App> {
     registry
         .register_disclosure(aiden_feature_providers::page::ADVANCED_KEY, |s| s.providers_ui.advanced_open = true)
@@ -37,7 +38,11 @@ pub(super) fn with_disclosures(mut registry: PageRegistry<App>) -> PageRegistry<
         .register_disclosure("live-voice-and-look", |s| s.live.settings_page.voice_and_look.fold.set_open(true))
         .register_disclosure("live-audio-group", |s| {
             s.live.settings_page.audio_fold.set_open(true);
-        });
+        })
+        .register_disclosure(aiden_feature_scheduled::settings_page::NEW_TASK_DEFAULTS_KEY, |s| {
+            s.scheduled.settings_state.defaults_fold.set_open(true);
+        })
+        .register_subpage(SettingsSection::Voice, |s| s.voice_ui.local_voice.manager_open);
     registry
 }
 

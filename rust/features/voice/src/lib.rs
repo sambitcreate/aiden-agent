@@ -110,6 +110,18 @@ pub fn voice_speech_page_view<S: 'static>(
 ) -> El {
     let cb_vi = on_action.clone();
     let cb_lv = on_action.clone();
+    // The transcription models take the whole page's place.
+    if state.local_voice.manager_open {
+        return local_voice_settings_view(
+            &state.local_voice,
+            move |s: &mut S| &mut access(s).local_voice,
+            move |s, a| cb_lv(s, VoiceSpeechPageAction::LocalVoice(a)),
+            banners.local_voice,
+            m,
+            p,
+            t,
+        );
+    }
     let cb_sc = on_action.clone();
     let cb_hr = on_action.clone();
     let cb_ho = on_action.clone();

@@ -57,8 +57,6 @@ fn open_notion_connector(app: &mut AppHarness) {
 fn removing_a_connector_a_bot_uses_names_the_bot() {
     let mut app = launch_with_a_bot_that_uses_notion();
     open_notion_connector(&mut app);
-    app.wait_until("the Advanced disclosure", |a| a.h.by_key("mcp-detail-advanced").is_some());
-    click_revealed(&mut app, "mcp-detail-advanced");
     app.wait_until("the remove button", |a| a.h.by_key("mcp-remove-preset-notion").is_some());
     click_revealed(&mut app, "mcp-remove-preset-notion");
     app.wait_until("the confirmation names the Bot", |a| {
@@ -109,7 +107,7 @@ fn show_tool_activity_starts_on_for_a_detailed_bot() {
     let bot_id = create_bot(&mut app, "Meal Planner");
     let on = |a: &AppHarness| a.has_state("switch", "Show tool activity", "checked");
     open_settings_section(&mut app, SettingsSection::Appearance);
-    app.wait_until("the switch", |a| a.h.by_key(TOOL_ACTIVITY_KEY).is_some());
+    crate::open_settings_card(&mut app, aiden_feature_settings::appearance::CHAT_DETAILS_KEY);
     assert!(!on(&app), "no Bot is Detailed yet");
 
     app.state()

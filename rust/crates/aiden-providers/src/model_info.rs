@@ -163,6 +163,29 @@ pub fn merge_codex_model_info(model_id: &str, pinned: Option<ModelInfo>, catalog
     }
 }
 
+/// The provider whose rows of the public list describe `provider`'s models.
+pub fn listed_as(provider: CatalogProvider) -> CatalogProvider {
+    if provider.id == OPENAI_CODEX_PROVIDER_ID { codex_catalog_provider() } else { provider }
+}
+
+/// What the app shows of one model: its row of the public list, corrected by what the connection and
+/// the person say (`withProviderFallback`), or by Pi's record of a ChatGPT model
+/// (`mergeCodexModelInfo`).
+pub fn shown_model_info(
+    provider_id: &str,
+    metadata: Option<&ProviderModelMetadata>,
+    model_id: &str,
+    listed: Option<ModelInfo>,
+    codex_model_info: &dyn Fn(&str) -> Option<ModelInfo>,
+) -> ModelInfo {
+    let listed = listed.unwrap_or_else(|| unmatched(model_id));
+    if provider_id == OPENAI_CODEX_PROVIDER_ID {
+        merge_codex_model_info(model_id, codex_model_info(model_id), &listed)
+    } else {
+        with_provider_fallback(model_id, listed, metadata, provider_id)
+    }
+}
+
 /// `createProviderModelInfo`.
 #[derive(Debug)]
 pub struct ProviderModelInfo(ProviderModelInfoDependencies);
@@ -173,45 +196,30 @@ impl ProviderModelInfo {
         Self(dependencies)
     }
 
+    fn provider(&self, provider_id: &str) -> Result<CatalogProvider, String> {
+        if provider_id == OPENAI_CODEX_PROVIDER_ID {
+            Ok(codex_catalog_provider())
+        } else {
+            (self.0.legacy_provider)(provider_id)
+        }
+    }
+
+    fn shown(&self, provider: &CatalogProvider, model_id: &str, listed: Option<ModelInfo>) -> ModelInfo {
+        let metadata = provider.model_metadata.as_ref().and_then(|all| all.get(model_id));
+        shown_model_info(&provider.id, metadata, model_id, listed, &self.0.codex_model_info)
+    }
+
     /// One model.
     pub fn info(&self, provider_id: &str, model_id: &str) -> Result<ModelInfo, String> {
-        let deps = &self.0;
-        if provider_id != OPENAI_CODEX_PROVIDER_ID {
-            let provider = (deps.legacy_provider)(provider_id)?;
-            let catalog = deps.models_catalog.info(&provider, model_id);
-            return Ok(with_provider_fallback(
-                model_id,
-                catalog,
-                provider.model_metadata.as_ref().and_then(|m| m.get(model_id)),
-                &provider.id,
-            ));
-        }
-        let catalog = deps.models_catalog.info(&codex_catalog_provider(), model_id);
-        Ok(merge_codex_model_info(model_id, (deps.codex_model_info)(model_id), &catalog))
+        let provider = self.provider(provider_id)?;
+        let listed = self.0.models_catalog.info(&provider, model_id);
+        Ok(self.shown(&provider, model_id, Some(listed)))
     }
 
     /// Many models, in request order.
     pub fn info_many(&self, provider_id: &str, model_ids: &[String]) -> Result<IndexMap<String, ModelInfo>, String> {
-        let deps = &self.0;
-        if provider_id != OPENAI_CODEX_PROVIDER_ID {
-            let provider = (deps.legacy_provider)(provider_id)?;
-            let mut catalog = deps.models_catalog.info_many(&provider, model_ids);
-            return Ok(model_ids
-                .iter()
-                .map(|id| {
-                    let row = catalog.shift_remove(id).unwrap_or_else(|| unmatched(id));
-                    let metadata = provider.model_metadata.as_ref().and_then(|m| m.get(id));
-                    (id.clone(), with_provider_fallback(id, row, metadata, &provider.id))
-                })
-                .collect());
-        }
-        let catalog = deps.models_catalog.info_many(&codex_catalog_provider(), model_ids);
-        Ok(model_ids
-            .iter()
-            .map(|id| {
-                let row = catalog.get(id).cloned().unwrap_or_else(|| unmatched(id));
-                (id.clone(), merge_codex_model_info(id, (deps.codex_model_info)(id), &row))
-            })
-            .collect())
+        let provider = self.provider(provider_id)?;
+        let mut listed = self.0.models_catalog.info_many(&provider, model_ids);
+        Ok(model_ids.iter().map(|id| (id.clone(), self.shown(&provider, id, listed.shift_remove(id)))).collect())
     }
 }

@@ -36,3 +36,4 @@ mod provider_model_info_core;
 mod provider_registry;
 mod provider_registry_legacy_migration_core;
 mod retired_model_scoring_cleanup_core;
+mod working_limits;

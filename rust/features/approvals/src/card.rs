@@ -889,10 +889,16 @@ fn file_change(
             group = group.child(text(shown).font(t.small.family(t.code.family)).color(p.text).nowrap().px(16.0));
             continue;
         }
+        if line.line_type == PreviewLineType::Note {
+            let key = format!("approval-line-{i}-note");
+            let above = if i == 0 { 0.0 } else { 8.0 };
+            group = group.child(text(shown).key(key).font(t.small).color(p.text3).px(16.0).pt(above).pb(2.0));
+            continue;
+        }
         let (mark, sr, fill, ink) = match line.line_type {
             PreviewLineType::Removed => ("- ", "Removed: ", p.status(Tone::Red).surface, p.status(Tone::Red).ink),
             PreviewLineType::Added => ("+ ", "Added: ", p.status(Tone::Green).surface, p.status(Tone::Green).ink),
-            PreviewLineType::Context => ("  ", "", aiden_ui::pal::CLEAR, p.text3),
+            PreviewLineType::Context | PreviewLineType::Note => ("  ", "", aiden_ui::pal::CLEAR, p.text3),
         };
         let mut band = row().key(format!("approval-line-{i}-{}", line.line_type.as_str())).w_full().px(16.0).fill(fill);
         if !sr.is_empty() {

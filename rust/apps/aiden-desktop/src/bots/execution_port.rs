@@ -107,7 +107,7 @@ fn resolve_model(
         return pi.model_runtime_identity(provider_id, model_id).map(|(_, model)| model);
     }
     let provider = providers.get(provider_id).ok_or_else(|| format!("Provider {provider_id} is not configured."))?;
-    Ok(build_model(&provider, model_id))
+    Ok(build_model(&aiden_providers::bundled_catalog::shipped_catalog(), &provider, model_id))
 }
 
 /// Saved conversation messages as provider messages. The system prompt travels apart from them, and a
